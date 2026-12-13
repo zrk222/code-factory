@@ -4,7 +4,7 @@ A model reads each old-side file that a case's fix changed (no tests, no files t
 
 - `hunter.md`: the hunter prompt (`hunter.v5`). One Claude Opus subagent per batch file. `v5` adds hybrid static anchor leads (`ANCHORS`), adaptive overlapping chunking for monoliths (`>900` lines, full lines up to `1200` chars), deterministic operation-based family normalization, and preserves `finding.reason` for verification.
 - `confirm.md`: dedicated second-opinion confirmation prompt (`hunter-confirm.v1`) replacing static-FP `elephant.md` for hunter leads. Evaluates `hunter_reason`, `file_header`, `enclosing_symbol`, `static_agreement`, and 1-hop `callers`, routing missing-caller cases to `UNCLEAR` (`needs_caller_lines`) rather than `FP`.
-- Scope. By default the hunter reads the ecosystem-language files the recall harness scores (`packets --score S --workdir W`). With `--hunt-index I --hunt-workdir H` it reads the expanded source scope from `scripts/hunt_sources.mjs fetch [--with-callers]`: every source, template, markup and script type a fix changed (including `.svg`, `.xml`, `.phtml`, `.aspx`, `.mdx`, `.eex`/`.heex`, `.sh`, `.sql`) plus optional 1-hop caller snippets (`callers.json`). `evaluate` reports the source scope as primary and `ecosystem_scope` beside it. Q9 registers the source scope as primary.
+- Scope. By default the hunter reads the ecosystem-language files the recall harness scores (`packets --score S --workdir W`). With `--hunt-index I --hunt-workdir H` it reads the expanded source scope from `scripts/hunt_sources.mjs fetch [--with-callers]`: every source, template, markup and script type a fix changed (including `.svg`, `.xml`, `.phtml`, `.aspx`, `.mdx`, `.eex`/`.heex`, `.sh`, `.sql`) plus optional 1-hop caller snippets (`callers.json`). `--with-callers` indexes every function defined in a hunted file (up to 60 a file and 200 a case, in file order, never chosen by the fix) and keeps up to three repository callers a symbol, one a file, outside the fix files. Packets combine these with callers in the same file outside the shown window and in the other fix files, up to five. To add callers to a run already reviewed under an index without them, pass a later `fetch --with-callers` of the same cohort as `--callers-index I2 --callers-workdir H2`; it is refused unless every case's diff and old-side files match the registered index byte for byte. `evaluate` reports the source scope as primary and `ecosystem_scope` beside it. Q9 registers the source scope as primary.
 - Second opinion & 1-hop caller pass: `lead_hunter_cli.mjs verify-packets` builds enriched confirmation packets; `confirm` keeps `TP` lines and records `UNCLEAR` (`needs_caller_lines`); `caller-packets` expands `UNCLEAR` lines to ±120 lines + 1-hop callers for an optional `--second-elephant` pass.
 - `labeller.md`, `adjudicator.md`: the confirmed-line precision protocol. Labellers see the line, its context and the suspected families, never which lane flagged it.
 
@@ -26,7 +26,14 @@ altered report with recorded alerts makes the run incomplete.
 3. Give a separate reviewer the `falsify-packets` output. Pass that file as
    `--falsify-packets` and its answers as `--falsifier` to `confirm`.
    Only agreement on TP earns dual confirmation. Never copy first-pass IDs.
-4. Keep the v2 confirmation and its input files together for `precision-packets`.
+   Add `--items --findings --score --workdir` (and the hunt index) to
+   `falsify-packets` to widen each survivor to the caller pass's evidence:
+   ±120 lines and every caller found. The falsifier's main reason for
+   `UNCLEAR` is an unseen caller, so it should see what the caller pass saw.
+4. `confirm` reports a `funnel`: cases with a family-matched lead on a fix
+   hunk, cases verified, cases confirmed, and where the rest were lost
+   (verifier `FP` or `UNCLEAR`, falsifier `FP` or `UNCLEAR`).
+5. Keep the v2 confirmation and its input files together for `precision-packets`.
    Preserve the score and source index across stages. Use the registered commit
    for v1 receipts. A new run on previously reviewed cases is development evidence.
 

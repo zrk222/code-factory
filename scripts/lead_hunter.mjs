@@ -2,6 +2,7 @@
 // Packets omit repository, advisory, CWE, fix diff, and hunk details.
 import { createHash } from 'node:crypto';
 import { FAMILIES, isTestPath, parseHunks, scopeExtensions } from './recall_harness.mjs';
+import { snippet } from './lead_router.mjs';
 
 /** Prompt and packet format version; pinned with deploy/deep-adapters/hunter/hunter.md. */
 export const HUNTER_VERSION = 'hunter.v5';
@@ -23,14 +24,14 @@ const sha256 = value => createHash('sha256').update(value).digest('hex');
 const TEMPLATE_EXT_RE = /\.(?:html|htm|xhtml|svg|xml|xsl|xslt|vue|svelte|astro|mdx|twig|tpl|tmpl|gohtml|gotmpl|jinja2?|j2|njk|erb|haml|slim|jspx?|jspf|tag|vm|ftlh?|mustache|hbs|handlebars|ejs|pug|jade|cshtml|razor|aspx|ascx|master|liquid|latte|phtml|eex|heex|gsp)$/i;
 
 const STATIC_ANCHOR_RULES = Object.freeze([
-  ['xss', /(\|\s*(?:safe|raw)\b|\{\{\{|<%-|v-html\b|dangerouslySetInnerHTML|\{@html\b|template\.HTML\b|th:utext\b|<\?=|innerHTML\b|outerHTML\b|document\.write\s*\(|mark_safe\s*\()/i],
-  ['code', /(\beval\s*\(|\bexec\s*\(|new\s+Function\s*\(|render_template_string\s*\(|\bTemplate\s*\(|\bvm\.runIn|ScriptEngine|SpelExpressionParser|Ognl\.|MVEL\.|create_function\s*\()/i],
-  ['deser', /(\bpickle\.loads?\s*\(|\byaml\.(?:unsafe_)?load\s*\(|\bunserialize\s*\(|ObjectInputStream|Marshal\.load|BinaryFormatter|torch\.load\s*\(|joblib\.load\s*\(|readObject\s*\(|IonReader)/i],
-  ['cmd', /(\bos\.system\s*\(|\bsubprocess\.(?:Popen|run|call|check_output|check_call)\s*\(|\bchild_process\b|\bexecSync\s*\(|\bspawnSync\s*\(|shell_exec\s*\(|passthru\s*\(|proc_open\s*\(|exec\.Command\s*\(|Runtime\.getRuntime\(\)\.exec)/i],
-  ['path', /(\bos\.path\.join\s*\(|filepath\.Join\s*\(|path\.join\s*\(|send_file\s*\(|send_from_directory\s*\(|\bextractall\s*\(|ZipInputStream|file_get_contents\s*\(|readFile(?:Sync)?\s*\()/i],
-  ['sql', /(?:SELECT|INSERT|UPDATE|DELETE)\b[^;\n]*(?:\+|\$\{|\{\s*\w|%s|%v|\.\s*\$)/i],
+  ['xss', /(\|\s*(?:safe|raw|safeHTML)\b|\{\{\{|<%-|<%==|v-html\b|dangerouslySetInnerHTML|\{@html\b|template\.HTML\b|th:utext\b|<\?=|innerHTML\b|outerHTML\b|document\.write(?:ln)?\s*\(|mark_safe\s*\(|insertAdjacentHTML\s*\(|\bsrcdoc\b|bypassSecurityTrust\w*\s*\(|\btrustAsHtml\s*\(|Html\.Raw\s*\(|\bHtmlString\s*\(|\bhtml_safe\b|\{%-?\s*autoescape\s+(?:false|off)\b|\bnofilter\b|\.html\s*\(\s*["'`]\s*<|\$\(\s*["'`]\s*<[a-z][^"'`]*["'`]\s*\+)/i],
+  ['code', /(\beval\s*\(|\bexec\s*\(|new\s+Function\s*\(|render_template_string\s*\(|\bTemplate\s*\(|\bvm\.runIn|ScriptEngine|SpelExpressionParser|Ognl\.|MVEL\.|create_function\s*\(|GroovyShell|createValueExpression|JexlEngine|Velocity\.evaluate|\$where\b|set(?:Timeout|Interval)\s*\(\s*["'`]|\b(?:instance|class)_eval\b)/i],
+  ['deser', /(\bpickle\.loads?\s*\(|\byaml\.(?:unsafe_)?load\s*\(|\bunserialize\s*\(|ObjectInputStream|Marshal\.load|BinaryFormatter|torch\.load\s*\(|joblib\.load\s*\(|readObject\s*\(|IonReader|XMLDecoder|\.fromXML\s*\(|(?:enable|activate)DefaultTyping|jsonpickle\.decode|\b(?:dill|cloudpickle)\.loads?\s*\(|\bshelve\.open\s*\(|HessianInput|new\s+Yaml\s*\()/i],
+  ['cmd', /(\bos\.system\s*\(|\bsubprocess\.(?:Popen|run|call|check_output|check_call)\s*\(|\bchild_process\b|\bexecSync\s*\(|\bspawnSync\s*\(|shell_exec\s*\(|passthru\s*\(|proc_open\s*\(|exec\.Command\s*\(|Runtime\.getRuntime\(\)\.exec|\bpopen\s*\(|ProcessBuilder\s*\(|\bexecFile(?:Sync)?\s*\(|shell\s*=\s*True|Open3\.|IO\.popen|%x\{|\bsystem\s*\()/i],
+  ['path', /(\bos\.path\.join\s*\(|filepath\.Join\s*\(|path\.join\s*\(|send_file\s*\(|send_from_directory\s*\(|\bextractall\s*\(|ZipInputStream|file_get_contents\s*\(|readFile(?:Sync)?\s*\(|sendFile\s*\(|res\.download\s*\(|create(?:Read|Write)Stream\s*\(|http\.ServeFile\s*\(|\bos\.(?:Open|OpenFile|Create|ReadFile|WriteFile|Remove|RemoveAll)\s*\(|ioutil\.(?:ReadFile|WriteFile)\s*\(|new\s+File(?:InputStream|OutputStream|Reader|Writer)?\s*\(|Files\.(?:newInputStream|newOutputStream|newBufferedReader|readAllBytes|readString|write|copy|delete|move)\s*\(|Paths\.get\s*\(|\bfopen\s*\(|\bunlink\s*\(|move_uploaded_file\s*\(|shutil\.(?:copy\w*|move|rmtree)\s*\(|tarfile\.open\s*\()/i],
+  ['sql', /((?:SELECT|INSERT|UPDATE|DELETE)\b[^;\n]*(?:\+|\$\{|\{\s*\w|%s|%v|\.\s*\$)|\b(?:where|orderBy|having|select)Raw\s*\(|DB::raw\s*\(|Sequelize\.literal\s*\(|\.(?:query|execute|raw)\s*\(\s*f["']|createNativeQuery\s*\(|\.extra\s*\(\s*where)/i],
   ['incl', /(\b(?:include|require)(?:_once)?\s*\(|\bimportlib\.import_module\s*\(|__import__\s*\()/i],
-  ['tls', /(InsecureSkipVerify|verify\s*=\s*False|rejectUnauthorized\s*:\s*false|CERT_NONE|VERIFY_NONE|SSL_VERIFYPEER)/i],
+  ['tls', /(InsecureSkipVerify|verify\s*=\s*False|rejectUnauthorized\s*:\s*false|CERT_NONE|VERIFY_NONE|SSL_VERIFYPEER|CURLOPT_SSL_VERIFYHOST\s*,\s*(?:0|false)|_create_unverified_context|ALLOW_ALL_HOSTNAME_VERIFIER|NODE_TLS_REJECT_UNAUTHORIZED|setHostnameVerifier\s*\(|TrustAll)/i],
 ]);
 
 const BOUNDARY_DEF_RE = /^\s*(?:export\s+)?(?:default\s+)?(?:public|private|protected|static|async|override|\s)*(?:def|function|func|fn|class|interface|struct|impl)\s+[A-Za-z_]/;
@@ -41,10 +42,7 @@ export function hunterId(caseId, path) {
   return `H${sha256(`${HUNTER_VERSION}|${caseId}|${path}`).slice(0, 16)}`;
 }
 
-/**
- * Old-side files the harness can score for a case: ecosystem scope, no test paths, at least
- * one old-side hunk line (a file added by the fix has none), sorted.
- */
+/** Old-side files the harness can score: ecosystem scope, not tests, with an old-side hunk line (added files have none), sorted. */
 export function huntedFiles(diff, ecosystem) {
   return Object.entries(parseHunks(diff, scopeExtensions(ecosystem)))
     .filter(([path, hunk]) => hunk.old.length && !isTestPath(path)).map(([path]) => path).sort();
@@ -64,57 +62,64 @@ export function extractStaticAnchors(path, text, { startLine = 1, endLine = Infi
   for (const lead of extraLeads) {
     if (lead.line >= startLine && lead.line <= limitEnd && knownFamily(lead.family)) byLine.set(lead.line, { line: lead.line, family: lead.family, source: 'sink' });
   }
-  for (let lineNo = startLine; lineNo <= limitEnd && byLine.size < maxAnchors * 2; lineNo += 1) {
-    if (byLine.has(lineNo)) continue;
-    const family = matchStaticAnchor(lines[lineNo - 1]);
-    if (family) byLine.set(lineNo, { line: lineNo, family, source: 'static' });
+  const chosen = new Map([...byLine.values()].sort((a, b) => a.line - b.line).slice(0, maxAnchors).map(anchor => [anchor.line, anchor]));
+  const byFamily = new Map();
+  for (let lineNo = startLine; lineNo <= limitEnd; lineNo += 1) {
+    const family = byLine.has(lineNo) ? null : matchStaticAnchor(lines[lineNo - 1]);
+    if (family) (byFamily.get(family) ?? byFamily.set(family, []).get(family)).push({ line: lineNo, family, source: 'static' });
   }
-  return [...byLine.values()].sort((a, b) => (a.source === 'sink' ? 0 : 1) - (b.source === 'sink' ? 0 : 1) || a.line - b.line)
-    .slice(0, maxAnchors).sort((a, b) => a.line - b.line);
+  // Rarest family first, one line each in turn, so a repeated family cannot crowd out a rarer one.
+  const queues = [...byFamily.values()].sort((a, b) => a.length - b.length || (a[0].family < b[0].family ? -1 : 1));
+  for (let round = 0; chosen.size < maxAnchors && queues.some(queue => queue.length > round); round += 1) {
+    for (const queue of queues) if (chosen.size < maxAnchors && queue[round]) chosen.set(queue[round].line, queue[round]);
+  }
+  return [...chosen.values()].sort((a, b) => a.line - b.line);
 }
 
 /** Extract top file header/import lines for chunks or verification windows that start past line 1. */
 export function extractHeaderLines(text, maxLines = 25) {
-  const lines = String(text).split('\n').slice(0, maxLines);
-  const out = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i].trim();
-    if (!trimmed) continue;
-    if (/^(?:import|from|require|use|using|package|include|#include|const|let|var|namespace|module|def\b|class\b|@)/.test(trimmed) || i < 8) {
-      out.push(`   ${String(i + 1).padStart(5)} | ${lines[i].slice(0, HUNTER_LIMITS.lineChars)}`);
-    }
-  }
-  return out;
+  const header = /^(?:import|from|require|use|using|package|include|#include|const|let|var|namespace|module|def\b|class\b|@)/;
+  return String(text).split('\n').slice(0, maxLines).flatMap((line, i) => (line.trim() && (i < 8 || header.test(line.trim()))
+    ? [`   ${String(i + 1).padStart(5)} | ${line.slice(0, HUNTER_LIMITS.lineChars)}`] : []));
+}
+
+// Also `def name` without parentheses, typed methods, class methods and arrow-function constants.
+const DEFINITION_RES = Object.freeze([ENCLOSING_DEF_RE,
+  /^\s*(?:def|defp|fun)\s+(?:self\.)?([A-Za-z_][A-Za-z0-9_]{1,63})\b/,
+  /^\s*(?:(?:public|private|protected|internal|static|final|abstract|synchronized|override|virtual|async|open|suspend|inline|unsafe|extern|partial|sealed)\s+)*([A-Za-z_][\w<>[\],.?]*)\s+([A-Za-z_][A-Za-z0-9_]{1,63})\s*\([^;=]*$/,
+  /^\s*(?:(?:public|private|protected|static|async|override|readonly)\s+)*([A-Za-z_$][\w$]{1,63})\s*\([^)]*\)\s*(?::\s*[^={;]+)?\{\s*$/,
+  /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]{1,63})\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/]);
+const NOT_DEFINED = new Set(['if', 'for', 'foreach', 'while', 'switch', 'catch', 'return', 'new', 'constructor', 'else', 'elif', 'do', 'try', 'with', 'throw', 'await', 'yield',
+  'case', 'echo', 'print', 'typeof', 'sizeof', 'function', 'using', 'lock', 'goto', 'raise', 'assert', 'defer', 'go', 'func', 'def', 'fn', 'when', 'synchronized', 'unless', 'until', 'rescue', 'del', 'import', 'from', 'require', 'include', 'puts', 'println', 'printf', 'not', 'and', 'or', 'in', 'is', 'lambda', 'instanceof']);
+
+/** The function or method a source line defines, or null for calls, control flow and statements. */
+export function definedSymbol(line) {
+  const text = String(line ?? ''), matches = text.length > 400 ? [] : DEFINITION_RES.map(pattern => text.match(pattern));
+  // A typed method's first token is its return type, so control flow there is not a definition.
+  const match = matches.find((m, index) => m && !(index === 2 && NOT_DEFINED.has(m[1].toLowerCase())) && !NOT_DEFINED.has(m.at(-1).toLowerCase()));
+  return match ? match.at(-1) : null;
 }
 
 /** Walk backward from a target line to find the enclosing function or method name. */
 export function findEnclosingSymbol(text, targetLine) {
   const lines = String(text).split('\n');
   const start = Math.min(lines.length, Math.max(1, targetLine)) - 1;
-  const skip = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'new', 'constructor']);
-  for (let i = start; i >= Math.max(0, start - 120); i -= 1) {
-    const match = lines[i].match(ENCLOSING_DEF_RE);
-    if (match && !skip.has(match[1].toLowerCase())) return match[1];
-  }
+  for (let i = start; i >= Math.max(0, start - 120); i -= 1) if (definedSymbol(lines[i])) return definedSymbol(lines[i]);
   return null;
 }
 
-/** Find 1-hop caller snippets for `symbol` across sibling old-side files in the same case. */
-export function findSiblingCallers(fileMap, targetPath, symbol, { maxCallers = 3, radius = 10 } = {}) {
+/** 1-hop caller snippets for `symbol` in sibling files, and with `self` ({ low, high }) in the target file outside those lines. */
+export function findSiblingCallers(fileMap, targetPath, symbol, { maxCallers = 3, radius = 10, self = null } = {}) {
   if (!symbol || symbol.length < 3) return [];
   const pattern = new RegExp(`\\b${symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\(`);
   const hits = [];
-  for (const [path, text] of fileMap.entries()) {
-    if (path === targetPath || isTestPath(path)) continue;
+  const ordered = [...fileMap.entries()].sort(([a], [b]) => Number(b === targetPath) - Number(a === targetPath));
+  for (const [path, text] of ordered) {
+    if ((path === targetPath && !self) || isTestPath(path)) continue;
+    const outside = index => path !== targetPath || index + 1 < self.low || index + 1 > self.high;
     const lines = String(text).split('\n');
-    const idx = lines.findIndex(line => pattern.test(line));
-    if (idx < 0) continue;
-    const low = Math.max(1, idx + 1 - radius), high = Math.min(lines.length, idx + 1 + radius);
-    const out = [];
-    for (let n = low; n <= high; n += 1) {
-      out.push(`${n === idx + 1 ? '>>' : '  '} ${String(n).padStart(5)} | ${lines[n - 1].slice(0, 240)}`);
-    }
-    hits.push({ path, line: idx + 1, context: out.join('\n') });
+    const idx = lines.findIndex((line, index) => outside(index) && pattern.test(line) && definedSymbol(line) !== symbol);
+    if (idx >= 0) hits.push({ path, line: idx + 1, context: snippet(text, idx + 1, { before: radius, after: radius }) });
     if (hits.length >= maxCallers) break;
   }
   return hits;
@@ -139,14 +144,6 @@ export function findSiblingCallees(fileMap, currentPath, text, lineNo, limit = 3
   return hits;
 }
 
-function formatLineSlice(lines, startLine, endLine) {
-  const out = [];
-  for (let n = startLine; n <= endLine; n += 1) {
-    out.push(`${String(n).padStart(5)} | ${lines[n - 1].slice(0, HUNTER_LIMITS.lineChars)}`);
-  }
-  return out;
-}
-
 /** One blinded item: numbered code of a file (or chunk), with optional static anchor header. */
 export function hunterItem(caseId, path, text, options = {}) {
   const allLines = String(text).split('\n');
@@ -158,14 +155,12 @@ export function hunterItem(caseId, path, text, options = {}) {
   const anchors = options.includeAnchors ? extractStaticAnchors(path, text, { startLine, endLine, extraLeads: options.extraLeads ?? [] }) : [];
   const rangeNote = options.chunkCount > 1 ? ` | lines ${startLine}-${endLine} of ${cappedCount} (chunk ${options.chunkIndex}/${options.chunkCount})` : ` | ${cappedCount} lines`;
   const header = [`===== ITEM ${id} | file: ${path}${rangeNote} =====`];
-  if (anchors.length) {
-    header.push(`ANCHORS (unverified static leads — inspect, trace, or refute): ${anchors.map(a => `L${a.line}:${a.family}`).join(', ')}`);
-  }
+  if (anchors.length) header.push(`ANCHORS (unverified static leads — inspect, trace, or refute): ${anchors.map(a => `L${a.line}:${a.family}`).join(', ')}`);
   if (startLine > 1) {
     const fileHead = extractHeaderLines(text, 20);
     if (fileHead.length) header.push('--- FILE HEADER (imports/declarations) ---', ...fileHead, `--- CHUNK LINES ${startLine}-${endLine} ---`);
   }
-  const body = formatLineSlice(allLines, startLine, endLine);
+  const body = allLines.slice(startLine - 1, endLine).map((line, i) => `${String(startLine + i).padStart(5)} | ${line.slice(0, HUNTER_LIMITS.lineChars)}`);
   return {
     id, case: caseId, path, lines: cappedCount, start_line: startLine, end_line: endLine,
     ...(options.chunkCount > 1 ? { chunk: options.chunkIndex, chunks: options.chunkCount } : {}),
@@ -174,21 +169,15 @@ export function hunterItem(caseId, path, text, options = {}) {
 }
 
 function chooseSplitLine(lines, targetEnd, minEnd, maxEnd) {
-  for (let n = Math.min(targetEnd, maxEnd); n >= minEnd; n -= 1) {
-    if (BOUNDARY_DEF_RE.test(lines[n - 1])) return n - 1;
-  }
-  for (let n = Math.min(targetEnd, maxEnd); n >= minEnd; n -= 1) {
-    if (!lines[n - 1].trim()) return n;
-  }
+  for (let n = Math.min(targetEnd, maxEnd); n >= minEnd; n -= 1) if (BOUNDARY_DEF_RE.test(lines[n - 1])) return n - 1;
+  for (let n = Math.min(targetEnd, maxEnd); n >= minEnd; n -= 1) if (!lines[n - 1].trim()) return n;
   return Math.min(targetEnd, maxEnd);
 }
 
 /** Split oversized files (> chunkThreshold lines) into overlapping function-aligned chunks. */
 export function hunterItemsForFile(caseId, path, text, options = {}) {
   const lines = String(text).split('\n').slice(0, HUNTER_LIMITS.fileLines);
-  if (lines.length <= HUNTER_LIMITS.chunkThreshold) {
-    return [hunterItem(caseId, path, text, options)];
-  }
+  if (lines.length <= HUNTER_LIMITS.chunkThreshold) return [hunterItem(caseId, path, text, options)];
   const ranges = [];
   let start = 1;
   while (start <= lines.length) {
@@ -198,16 +187,14 @@ export function hunterItemsForFile(caseId, path, text, options = {}) {
     if (end >= lines.length) break;
     start = Math.max(start + 1, end - HUNTER_LIMITS.chunkOverlap + 1);
   }
-  return ranges.map(([startLine, endLine], index) => hunterItem(caseId, path, text, {
-    ...options, startLine, endLine, chunkIndex: index + 1, chunkCount: ranges.length,
-  }));
+  return ranges.map(([startLine, endLine], index) => hunterItem(caseId, path, text,
+    { ...options, startLine, endLine, chunkIndex: index + 1, chunkCount: ranges.length }));
 }
 
 /** Deterministic plain-text batches bounded by HUNTER_LIMITS.batchLines; first line lists ids. */
 export function hunterBatches(items) {
   const batches = [];
-  let current = [];
-  let size = 0;
+  let current = [], size = 0;
   for (const item of items) {
     if (current.length && size + item.text.length > HUNTER_LIMITS.batchLines) { batches.push(current); current = []; size = 0; }
     current.push(item);
@@ -279,35 +266,22 @@ const CO_FAMILY_RULES = Object.freeze([
   [['path'], text => SHELL_OP_RE.test(text), ['cmd']],
 ]);
 
-/**
- * Deterministic, out-of-sample-safe family normalization based on the flagged source line
- * and file type (zero extra lines emitted, zero chance-density inflation).
- */
+/** Family normalization from the flagged line and file type alone: no extra lines, so no chance-density inflation. */
 export function normalizeFindingFamilies(families, lineText = '', path = '') {
   const set = new Set(families.filter(knownFamily));
   const text = String(lineText ?? '');
-  for (const [triggers, matches, extras] of CO_FAMILY_RULES) {
-    if (triggers.some(f => set.has(f)) && matches(text, path)) {
-      for (const extra of extras) set.add(extra);
-    }
-  }
+  for (const [triggers, matches, extras] of CO_FAMILY_RULES) if (triggers.some(f => set.has(f)) && matches(text, path)) extras.forEach(extra => set.add(extra));
   return [...set].sort();
 }
 
 function lineAt(readLine, path, lineNo) {
-  if (!readLine) return '';
-  try { return readLine(path, lineNo) ?? ''; }
-  catch { return ''; }
+  try { return readLine?.(path, lineNo) ?? ''; } catch { return ''; }
 }
 
+// Findings on one line merge: the first reason, every family (a new line keeps its own order).
 function mergeLeadEntry(entries, line, fams, reason) {
-  const existing = entries.get(line);
-  if (!existing) {
-    entries.set(line, { line, families: [...fams], ...(reason ? { reason } : {}) });
-    return;
-  }
-  existing.families = [...new Set([...existing.families, ...fams])].sort();
-  if (!existing.reason && reason) existing.reason = reason;
+  const known = entries.get(line);
+  entries.set(line, { line, families: known ? [...new Set([...known.families, ...fams])].sort() : [...fams], ...(known?.reason || reason ? { reason: known?.reason || reason } : {}) });
 }
 
 /** Hunter leads of one case as harness findings, deduplicated and capped at `top` per file. */

@@ -747,10 +747,35 @@ test('the opt-in review queue ranks distinct unresolved cases and preserves obse
   assert.deepEqual(first.cases, legacy.observations.slice(0, 2).map(
     ({ advisory, evidence_sha256, observation_sha256, detector_evidence }) => ({
       advisory, evidence_sha256, observation_sha256, detector_evidence_sha256: caseDigest([detector_evidence]),
-      detector_checks: ['verify_capture_accounting'],
+      detector_checks: ['verify_capture_accounting'], review_ready: true, deleted_line_candidate: false,
     })));
   const { queue_sha256, ...payload } = queue;
   assert.equal(queue_sha256, caseDigest([payload]));
+  assert.deepEqual(queue.rank_basis, ['deleted_line_candidate_cases', 'review_ready_cases', 'distinct_unresolved_cases']);
+  assert.ok(queue.items.every(item => item.review_ready_cases === item.distinct_unresolved_cases && item.deleted_line_candidate_cases === 0));
+});
+
+test('the review queue ranks groups with a deleted-line candidate before larger groups', t => {
+  const root = mkdtempSync(join(tmpdir(), 'cf-recall-review-deleted-'));
+  t.after(() => rmSync(root, { recursive: true }));
+  const onDeleted = { ...alert, path: 'deleted.ts', on_registered_hunk: true, on_deleted_line: true };
+  const located = { changed_file_family_alerts: [{ old: { alerts: [onDeleted] }, old_sarif_sha256: sourceReport,
+    fixed: { alerts: [] }, fixed_sarif_sha256: sourceReport }] };
+  const cases = [
+    caseReceipt({ advisory: 'miss-a', manifestSha: exposedManifest, traceFlow: { native_detector_pairing: { missing_families: ['sql'], paired_families: [] } } }),
+    caseReceipt({ advisory: 'miss-b', manifestSha: exposedManifest, traceFlow: { native_detector_pairing: { missing_families: ['sql'], paired_families: [] } } }),
+    caseReceipt({ advisory: 'miss-c', manifestSha: exposedManifest,
+      traceFlow: { native_detector_pairing: { missing_families: ['xss'], paired_families: [] }, ...located } }),
+  ];
+  const input = { ...receipt(), manifest_sha256: exposedManifest,
+    pattern_join: { verified_pattern_cases: cases.length, combined_hunk_hits: 0, case_evidence: cases } };
+  const bytes = JSON.stringify(input), out = join(root, 'observations.json');
+  writeRecallObservations(out, input, sha256(bytes), { includeReviewQueue: true });
+  const { review_queue: queue } = JSON.parse(readFileSync(out));
+  assert.deepEqual(queue.items.map(item => [item.detector_family, item.distinct_unresolved_cases, item.deleted_line_candidate_cases]),
+    [['xss', 1, 1], ['sql', 2, 0]]);
+  assert.deepEqual(queue.items.map(item => item.rank), [1, 2]);
+  assert.equal(queue.items[0].cases[0].deleted_line_candidate, true);
 });
 
 test('the review queue refuses an unregistered manifest and a broken observation chain', t => {

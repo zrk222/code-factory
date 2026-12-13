@@ -60,23 +60,34 @@ function huntFor(option, score) {
   if (index.manifest_cases_sha256 !== score.manifest_cases_sha256) throw new HunterUsageError('--hunt-index comes from a different cohort');
   const workdir = need(option('hunt-workdir'), '--hunt-workdir is required with --hunt-index');
   const ready = new Map(index.cases.filter(row => row.status === 'ready').map(row => [row.ghsa, row]));
+  const extra = callerIndexFor(option, index, ready);
   const get = ghsa => {
     const row = ready.get(ghsa);
     if (!row) return null;
     const caseReader = containedReader(workdir);
     const diff = caseReader(join(row.root, 'diff.patch'), row.diff_sha256).toString('utf8');
     const read = containedReader(join(workdir, row.root, 'old'), new Map(row.old.map(item => [normalizeLeadPath(item.path), item.sha256])));
-    const callers = loadCaseCallers(caseReader, row);
+    const callers = extra ? extra(ghsa) : loadCaseCallers(caseReader, row);
     return { scope: 'source', diff, read, callers, extensions: SOURCE_EXTENSIONS, paths: row.old.map(item => item.path) };
   };
   return { index, sha256: option.digests['hunt-index'], ready, get };
 }
 
+// --callers-index: callers from a later `fetch --with-callers`, only if its diffs and old files match byte for byte.
+function callerIndexFor(option, index, ready) {
+  if (!option('callers-index')) return null;
+  const extra = option.read('callers-index'), workdir = need(option('callers-workdir'), '--callers-workdir is required with --callers-index');
+  const rows = new Map(extra.cases.filter(row => row.status === 'ready').map(row => [row.ghsa, row]));
+  const same = row => rows.get(row.ghsa)?.diff_sha256 === row.diff_sha256 && JSON.stringify(rows.get(row.ghsa).old) === JSON.stringify(row.old);
+  if (extra.schema !== HUNT_SOURCES_SCHEMA || extra.manifest_cases_sha256 !== index.manifest_cases_sha256 || ![...ready.values()].every(same))
+    throw new HunterUsageError('--callers-index sources differ from --hunt-index');
+  return ghsa => loadCaseCallers(containedReader(workdir), rows.get(ghsa));
+}
+
 function loadCaseCallers(caseReader, row) {
-  if (!row.callers_sha256) return null;
-  const parsed = JSON.parse(caseReader(join(row.root, 'callers.json'), row.callers_sha256));
-  if (parsed?.schema !== 'factory.hunt-callers.v1') throw new HunterUsageError('bad caller index');
-  return parsed.callers ?? {};
+  const parsed = row.callers_sha256 ? JSON.parse(caseReader(join(row.root, 'callers.json'), row.callers_sha256)) : null;
+  if (row.callers_sha256 && parsed?.schema !== 'factory.hunt-callers.v1') throw new HunterUsageError('bad caller index');
+  return parsed ? parsed.callers ?? {} : null;
 }
 
 // Cases with sources: harness-scored cases, plus any case the hunt index has ready sources for.
@@ -95,6 +106,12 @@ function sourcesOf(ghsa, row, workdir, hunt) {
   return { scope: 'ecosystem', diff, read, extensions: scopeExtensions(row.ecosystem), paths: huntedFiles(diff, row.ecosystem) };
 }
 
+// A case's sources, its files' text and its sink leads by path: what a verify packet is built from.
+function caseEvidence(caseId, row, workdir, hunt, familyOf) {
+  const sources = sourcesOf(caseId, row, workdir, hunt);
+  return [sources, new Map(sources.paths.map(path => [path, sources.read(path).toString('utf8')])), sinkLeadsForRow(row, workdir, familyOf)];
+}
+
 function sinkLeadsForRow(row, workdir, familyOf) {
   const capture = row?.captures?.old, report = capture?.sarif;
   if (!report && !capture?.sarif_path && !capture?.report_path && !row?.family_alerts_in_changed_files) return new Map();
@@ -108,8 +125,7 @@ function sinkLeadsForRow(row, workdir, familyOf) {
 
 function runPackets({ option, flag }) {
   const score = option.read('score');
-  const workdir = need(option('workdir'), '--workdir is required');
-  const dir = need(option('out-dir'), '--out-dir is required');
+  const workdir = need(option('workdir'), '--workdir is required'), dir = need(option('out-dir'), '--out-dir is required');
   const hunt = huntFor(option, score);
   const includeAnchors = !flag('no-anchors');
   const familyOf = includeAnchors && sinkFamilies(score);
@@ -154,9 +170,7 @@ function runMerge({ option }) {
   const findings = {};
   paths.forEach((path, index) => {
     const items = file.items.filter(item => item.batch === index + 1);
-    let answers;
-    try { answers = parseHunterAnswer(readJson(path, path), items); }
-    catch (error) { throw new HunterUsageError(`${path}: ${error.message}`); }
+    const answers = (() => { try { return parseHunterAnswer(readJson(path, path), items); } catch (error) { throw new HunterUsageError(`${path}: ${error.message}`); } })();
     for (const item of items) findings[item.id] = answers.get(item.id);
   });
   const out = { schema: 'factory.lead-hunter-findings.v1', hunter: HUNTER_VERSION, items_sha256: option.digests.items, findings };
@@ -178,11 +192,7 @@ const rate = (count, total) => ({ hits: count, of: total, rate: total ? Math.rou
 
 function fileLineReader(read) {
   const cache = new Map();
-  return (path, lineNo) => {
-    let lines = cache.get(path);
-    if (!lines) { lines = read(path).toString('utf8').split('\n'); cache.set(path, lines); }
-    return lines[lineNo - 1] ?? '';
-  };
+  return (path, lineNo) => (cache.get(path) ?? cache.set(path, read(path).toString('utf8').split('\n')).get(path))[lineNo - 1] ?? '';
 }
 
 function staticInfo(baseRow, row, context, inScope, families) {
@@ -322,20 +332,17 @@ function runVerifyPackets({ option }, second = false) {
   const { score, rows, hunt, workdir } = reviewScope(option);
   if (!second) checkScope(file, hunt, score);
   const prior = second ? reviewPackets(option) : null;
-  if (second && (file.inputs.packets !== prior.digest || file.inputs.score !== option.digests.score
-      || file.inputs['hunt-index'] !== hunt?.sha256))
+  if (second && (file.inputs.packets !== prior.digest || file.inputs.score !== option.digests.score || file.inputs['hunt-index'] !== hunt?.sha256))
     throw new HunterUsageError('caller review inputs changed');
   const top = positiveInt(option, 'top', HUNTER_LIMITS.findings), familyOf = sinkFamilies(score);
   const packets = new Map(), skipped = [];
   for (const [caseId, items] of Map.groupBy(second ? file.needs_caller_lines : file.items, item => item.case)) {
     try {
-      const sources = sourcesOf(caseId, rows.get(caseId), workdir, hunt);
-      const caseFiles = new Map(sources.paths.map(path => [path, sources.read(path).toString('utf8')]));
-      const sinkByPath = sinkLeadsForRow(rows.get(caseId), workdir, familyOf);
+      const [sources, caseFiles, sinkByPath] = caseEvidence(caseId, rows.get(caseId), workdir, hunt, familyOf);
       const leads = second ? items.map(line => ({ ...line, rule: 'hunter.' + line.families.join('-'),
         reason: prior.byId.get(line.id)?.hunter_reason })) : hunterLeads(items, answers, top, { normalize: true, readLine: fileLineReader(sources.read) });
       for (const lead of leads) {
-        const packet = verifyPacket(caseId, lead, sources, caseFiles, sinkByPath, second ? { before: 120, after: 120 } : STAGES.elephant);
+        const packet = verifyPacket(caseId, lead, sources, caseFiles, sinkByPath, second ? WIDE_WINDOW : STAGES.elephant);
         addVerifyPacket(packets, second ? prior.bind('caller', packet) : packet);
       }
     } catch (error) { skipped.push(caseId + ': ' + error.message); }
@@ -360,22 +367,26 @@ function verifyPacket(caseId, lead, sources, caseFiles, sinkByPath, window = STA
   const families = lead.rule.slice('hunter.'.length).split('-');
   const text = caseFiles.get(lead.path) ?? sources.read(lead.path).toString('utf8');
   const symbol = findEnclosingSymbol(text, lead.line);
-  const indexed = symbol && sources.callers?.[symbol];
-  const callers = !symbol ? [] : indexed?.length ? indexed : findSiblingCallers(caseFiles, lead.path, symbol);
+  const callers = symbol ? leadCallers(sources, caseFiles, lead, symbol, window) : [];
   const callees = findSiblingCallees(caseFiles, lead.path, text, lead.line);
   const fileHeader = lead.line > window.before + 1 ? extractHeaderLines(text, 25) : [];
   const staticAgreement = (sinkByPath.get(normalizeLeadPath(lead.path)) ?? []).some(e => families.includes(e.family) && Math.abs(e.line - lead.line) <= 2);
   return {
     id: packetId(caseId, lead.path, lead.line), stage: 'elephant', path: lead.path, line: lead.line,
     rules: families.map(family => ({ id: `hunter.${family}`, family, tier: 'lead', message: `A first reviewer flagged this line as possible ${FAMILY_TEXT[family]}.` })),
-    ...(lead.reason ? { hunter_reason: lead.reason } : {}),
-    static_agreement: staticAgreement,
-    ...(symbol ? { enclosing_symbol: symbol } : {}),
-    ...(fileHeader.length ? { file_header: fileHeader.join('\n') } : {}),
-    ...(callers.length ? { callers } : {}),
-    ...(callees.length ? { callees } : {}),
+    ...(lead.reason ? { hunter_reason: lead.reason } : {}), static_agreement: staticAgreement, ...(symbol ? { enclosing_symbol: symbol } : {}),
+    ...(fileHeader.length ? { file_header: fileHeader.join('\n') } : {}), ...(callers.length ? { callers } : {}), ...(callees.length ? { callees } : {}),
     context: snippet(text, lead.line, window),
   };
+}
+
+const MAX_PACKET_CALLERS = 5, WIDE_WINDOW = Object.freeze({ before: 120, after: 120 });
+
+// Callers of the enclosing symbol: own file outside the window, other fix files, then the repository index; one a file.
+function leadCallers(sources, caseFiles, lead, symbol, window) {
+  const local = findSiblingCallers(caseFiles, lead.path, symbol, { maxCallers: MAX_PACKET_CALLERS, self: { low: lead.line - window.before, high: lead.line + window.after } });
+  const seen = new Set(local.map(hit => hit.path));
+  return [...local, ...(sources.callers?.[symbol] ?? []).filter(hit => !seen.has(hit.path))].slice(0, MAX_PACKET_CALLERS);
 }
 
 function reviewScope(option) {
@@ -390,8 +401,7 @@ function loadConfirmed(option) {
 }
 
 function routerMemory(path) {
-  try { return memoryFrom(path); }
-  catch (error) { throw new HunterUsageError(error.message); }
+  try { return memoryFrom(path); } catch (error) { throw new HunterUsageError(error.message); }
 }
 
 // Hunter lines of every case keyed by packet id, with their case and families.
@@ -399,10 +409,7 @@ function hunterLines(file, answers, top, { rows, workdir, hunt } = {}) {
   const lines = new Map();
   for (const [caseId, items] of Map.groupBy(file.items, item => item.case)) {
     let readLine = null;
-    if (rows) {
-      try { readLine = fileLineReader(sourcesOf(caseId, rows.get(caseId), workdir, hunt).read); }
-      catch { readLine = null; }
-    }
+    try { readLine = rows ? fileLineReader(sourcesOf(caseId, rows.get(caseId), workdir, hunt).read) : null; } catch { readLine = null; }
     for (const lead of hunterLeads(items, answers, top, { normalize: Boolean(readLine), readLine })) {
       const id = packetId(caseId, lead.path, lead.line);
       const known = lines.get(id);
@@ -454,26 +461,45 @@ function reviewVerdicts(option) {
   return { packets, verdicts, reconcile };
 }
 
+// With --score each survivor carries the caller pass's evidence (wide window, every caller); else the first-pass packet.
 function runFalsifyPackets({ option }) {
   const { packets, verdicts } = reviewVerdicts(option);
+  const widen = option('score') ? widenedPackets(option, packets) : null;
   const survivors = packets.file.packets.filter(p => verdicts.get(p.id) === 'TP')
-    .map(p => packets.bind('falsify', { ...p, stage: 'falsify' }));
-  writeOutput(option, { ...packets.file, stage: 'falsify', packets: survivors });
-  return { packets: survivors.length, source_packets: packets.byId.size };
+    .map(p => packets.bind('falsify', { ...(widen?.(p) ?? p), stage: 'falsify' }));
+  writeOutput(option, { ...packets.file, stage: 'falsify', ...(widen ? { window: WIDE_WINDOW } : {}), packets: survivors });
+  return { packets: survivors.length, source_packets: packets.byId.size, widened: Boolean(widen) };
+}
+
+function widenedPackets(option, packets) {
+  const { score, hunt, workdir, rows, lines } = boundLines(option, packets), familyOf = sinkFamilies(score), cases = new Map();
+  return packet => {
+    const line = need(lines.get(packet.id), 'packet lines do not match hunter findings');
+    if (!cases.has(line.case)) cases.set(line.case, caseEvidence(line.case, rows.get(line.case), workdir, hunt, familyOf));
+    const lead = { path: packet.path, line: packet.line, rule: 'hunter.' + packet.rules.map(rule => rule.family).join('-'), reason: packet.hunter_reason };
+    const wide = verifyPacket(line.case, lead, ...cases.get(line.case), WIDE_WINDOW);
+    if (wide.id !== packet.id) throw new HunterUsageError('widened packet differs from its first-pass line');
+    return { ...wide, rules: packet.rules, static_agreement: packet.static_agreement };
+  };
+}
+
+// Hunter lines of the run the packets were built from, keyed by packet id, after the cohort and input checks.
+function boundLines(option, packets) {
+  const file = loadItems(option), answers = loadFindings(option, file), scope = reviewScope(option);
+  checkScope(file, scope.hunt, scope.score);
+  if (packets.file.manifest_cases_sha256 !== scope.score.manifest_cases_sha256 ||
+      ['items', 'findings', 'score', 'hunt-index'].some(k => packets.file.inputs?.[k] !== option.digests[k]))
+    throw new HunterUsageError('packet cohort or input mismatch');
+  return { ...scope, unreadable: file.unreadable_cases, lines: hunterLines(file, answers, positiveInt(option, 'top', HUNTER_LIMITS.findings), scope) };
 }
 
 function runConfirm({ option }) {
-  const file = loadItems(option), answers = loadFindings(option, file);
   const { packets, verdicts, reconcile } = reviewVerdicts(option);
-  const { score, hunt, workdir, rows } = reviewScope(option);
-  checkScope(file, hunt, score);
-  if (packets.file.manifest_cases_sha256 !== score.manifest_cases_sha256 ||
-      ['items', 'findings', 'score', 'hunt-index'].some(k => packets.file.inputs?.[k] !== option.digests[k]))
-    throw new HunterUsageError('packet cohort or input mismatch');
-  const familiesOf = new Map(score.cases.map(r => [r.ghsa, r.families ?? familiesFor(r.cwes ?? [])]));
-  const lines = [...hunterLines(file, answers, positiveInt(option, 'top', HUNTER_LIMITS.findings), { rows, workdir, hunt }).values()];
+  const { score, hunt, workdir, rows, unreadable, lines: byId } = boundLines(option, packets);
+  const familiesOf = new Map(score.cases.map(r => [r.ghsa, r.families ?? familiesFor(r.cwes ?? [])])), lines = [...byId.values()];
   if (lines.length !== verdicts.size || lines.some(line => !verdicts.has(line.id))) throw new HunterUsageError('packet lines do not match hunter findings');
-  const withHunk = line => ({ ...line, fix_hunk: fixHunkHit(line, rows.get(line.case), familiesOf.get(line.case) ?? [], workdir, hunt) });
+  const hunks = new Map(), withHunk = line => ({ ...line, fix_hunk: hunks.get(line.id)
+    ?? hunks.set(line.id, fixHunkHit(line, rows.get(line.case), familiesOf.get(line.case) ?? [], workdir, hunt)).get(line.id) });
   const tpLines = lines.filter(l => verdicts.get(l.id) === 'TP').map(withHunk), fPath = option('falsifier');
   const falsified = fPath ? reconcile('falsifier', 'falsify', tpLines.map(l => l.id)) : null;
   const confirmed = falsified ? tpLines.filter(l => falsified.get(l.id) === 'TP') : tpLines;
@@ -482,21 +508,34 @@ function runConfirm({ option }) {
   const needsCaller = [...lines.filter(l => verdicts.get(l.id) === 'UNCLEAR').map(withHunk), ...disputed];
   const cases = new Set(confirmed.filter(l => l.fix_hunk).map(l => l.case)), regCount = score.cases.length;
   const out = { schema: 'factory.lead-hunter-confirmed.v2', hunter: HUNTER_VERSION, scope: scopeOf(hunt), consensus: Boolean(fPath),
-    unreadable_cases: [...new Set([...file.unreadable_cases, ...packets.file.unreadable_cases])],
-    registered: regCount, confirmed_fix_hunk_recall: rate(cases.size, regCount),
-    inputs: option.digests,
+    unreadable_cases: [...new Set([...unreadable, ...packets.file.unreadable_cases])],
+    registered: regCount, confirmed_fix_hunk_recall: rate(cases.size, regCount), inputs: option.digests,
     verified: lines.length, labels: Object.fromEntries(['TP', 'FP', 'UNCLEAR'].map(lbl => [lbl, lines.filter(l => verdicts.get(l.id) === lbl).length])),
     ...(fPath ? { falsifier_rejected: falsifierRejected, disputed: disputed.length } : {}),
     confirmed: confirmed.length, fix_hunk_lines: confirmed.filter(l => l.fix_hunk).length,
-    needs_caller: needsCaller.length, advisories_with_confirmed_fix_hunk: [...cases].sort(), lines: confirmed, needs_caller_lines: needsCaller };
+    needs_caller: needsCaller.length, advisories_with_confirmed_fix_hunk: [...cases].sort(),
+    funnel: confirmFunnel(lines.map(withHunk), verdicts, falsified), lines: confirmed, needs_caller_lines: needsCaller };
   writeOutput(option, out);
   return { verified: out.verified, confirmed: out.confirmed, fix_hunk_lines: out.fix_hunk_lines, advisories: cases.size, ...(fPath ? { falsifier_rejected: falsifierRejected, disputed: disputed.length } : {}) };
 }
 
+// Fix-hunk cases at each stage; a lost case counts under the best label its fix-hunk lines reached where it stopped.
+function confirmFunnel(lines, verdicts, falsified) {
+  const lost = { verify_fp: 0, verify_unclear: 0, ...(falsified ? { falsifier_fp: 0, falsifier_unclear: 0 } : {}) };
+  const passes = (caseLines, label, stage) => {
+    const got = new Set(caseLines.map(line => label.get(line.id)));
+    if (!got.has('TP')) lost[`${stage}_${got.has('UNCLEAR') ? 'unclear' : 'fp'}`] += 1;
+    return got.has('TP');
+  };
+  const leads = [...Map.groupBy(lines.filter(line => line.fix_hunk), line => line.case).values()];
+  const verified = leads.filter(caseLines => passes(caseLines, verdicts, 'verify')).map(caseLines => caseLines.filter(line => verdicts.get(line.id) === 'TP'));
+  const confirmed = falsified ? verified.filter(tp => passes(tp, falsified, 'falsifier')) : verified;
+  return { lead_cases: leads.length, verified_cases: verified.length, confirmed_cases: confirmed.length, lost };
+}
+
 function parseVerdictsSafe(option, name, ids) {
   let parsed;
-  try { parsed = parseVerdicts(option.read(name), ids); }
-  catch (error) { throw new HunterUsageError(`--${name}: ${error.message}`); }
+  try { parsed = parseVerdicts(option.read(name), ids); } catch (error) { throw new HunterUsageError(`--${name}: ${error.message}`); }
   if (parsed.missing.length) throw new HunterUsageError(`${parsed.missing.length} hunter lines have no ${name} verdict (first ${parsed.missing[0]}); rerun that batch`);
   return parsed.verdicts;
 }

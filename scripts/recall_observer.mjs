@@ -1083,24 +1083,20 @@ function advisoryReviewSection(context, result, sourceScoreSha) {
     cases: bindAdvisoryReviewContext(result, sourceScoreSha, context.receipt, context.pattern) } };
 }
 
+// Cheapest recall first: groups with a bound candidate on a deleted line, then any ready candidate, then the most cases.
+const REVIEW_RANK_BASIS = Object.freeze(['deleted_line_candidate_cases', 'review_ready_cases', 'distinct_unresolved_cases']);
+const reviewReadiness = ({ follow_up, candidates = [], alternate_pattern_candidates = [], family_attribution_candidates = [] }) => ({
+  review_ready: ['candidate_ready_for_review', 'family_attribution_review_needed'].includes(follow_up),
+  deleted_line_candidate: [...candidates, ...alternate_pattern_candidates, ...family_attribution_candidates].some(alert => alert.on_deleted_line === true) });
+
 function reviewQueue(receipt, result, sourceScoreSha) {
-  const roles = new Map([
-    ['resolve_source_routes', 'source_coverage_reviewer'],
-    ['resolve_pattern_coverage', 'source_coverage_reviewer'],
-    ['resolve_native_extraction', 'source_coverage_reviewer'],
-    ['resolve_native_classpath', 'source_coverage_reviewer'],
-    ['capture_registered_pair', 'source_coverage_reviewer'],
-    ['capture_registered_php_pair', 'source_coverage_reviewer'],
-    ['refresh_registered_php_plan', 'source_coverage_reviewer'],
-    ['enhance_native_family_model', 'detector_reviewer'],
-    ['native_family_unmapped', 'detector_reviewer'],
-    ['no_registered_native_plan', 'detector_reviewer'],
-    ['review_native_alert_locations', 'attribution_reviewer'],
-    ['review_native_family_attribution', 'attribution_reviewer'],
-    ['review_pattern_family_attribution', 'attribution_reviewer'],
-    ['review_registered_fix', 'attribution_reviewer'],
-    ['review_cross_language_change', 'attribution_reviewer'],
-  ]);
+  const roles = new Map(Object.entries({
+    source_coverage_reviewer: ['resolve_source_routes', 'resolve_pattern_coverage', 'resolve_native_extraction', 'resolve_native_classpath',
+      'capture_registered_pair', 'capture_registered_php_pair', 'refresh_registered_php_plan'],
+    detector_reviewer: ['enhance_native_family_model', 'native_family_unmapped', 'no_registered_native_plan'],
+    attribution_reviewer: ['review_native_alert_locations', 'review_native_family_attribution', 'review_pattern_family_attribution',
+      'review_registered_fix', 'review_cross_language_change'],
+  }).flatMap(([role, routes]) => routes.map(route => [route, role])));
   const pairings = new Map(receipt.pattern_join.case_evidence.map(row =>
     [row.advisory, row.layers[2].native_detector_pairing]));
   const groups = new Map();
@@ -1110,7 +1106,8 @@ function reviewQueue(receipt, result, sourceScoreSha) {
     const families = missing_families.length ? missing_families : paired_families;
     const entry = { advisory, evidence_sha256, observation_sha256,
       detector_evidence_sha256: caseDigest([detector_evidence]),
-      detector_checks: [...new Set(detector_evidence.map(arm => arm.next_check))] };
+      detector_checks: [...new Set(detector_evidence.map(arm => arm.next_check))],
+      ...reviewReadiness(evidence) };
     for (const detector_family of new Set(families.length ? families : [null])) {
       const id = caseDigest([result.manifest_sha256, route, detector_family]);
       if (!groups.has(id)) groups.set(id, { id, route, detector_family, cases: [] });
@@ -1119,15 +1116,16 @@ function reviewQueue(receipt, result, sourceScoreSha) {
   }
   const items = [...groups.values()].map(({ cases, ...item }) => ({
     ...item, owner_role: roles.get(item.route) ?? 'recall_evidence_reviewer', distinct_unresolved_cases: cases.length,
+    review_ready_cases: cases.filter(entry => entry.review_ready).length, deleted_line_candidate_cases: cases.filter(entry => entry.deleted_line_candidate).length,
     cases: cases.sort((a, b) => a.advisory.localeCompare(b.advisory, 'en')),
-  })).sort((a, b) => b.distinct_unresolved_cases - a.distinct_unresolved_cases || a.id.localeCompare(b.id, 'en'));
+  })).sort((a, b) => REVIEW_RANK_BASIS.reduce((order, key) => order || b[key] - a[key], 0) || a.id.localeCompare(b.id, 'en'));
   const queue = { schema: 'factory.recall-review-queue.v1', authority: 'review_only',
     manifest_sha256: result.manifest_sha256, source_score_sha256: sourceScoreSha,
     distinct_unresolved_cases: result.observations.length,
     unresolved_roster_sha256: caseDigest(result.observations
       .map(({ advisory, input_sha256, observation_sha256 }) => [advisory, input_sha256, observation_sha256])
       .sort(([a], [b]) => a.localeCompare(b, 'en'))),
-    rank_basis: 'distinct_unresolved_cases', measured_recall_gain: null,
+    rank_basis: REVIEW_RANK_BASIS, measured_recall_gain: null,
     items: items.map((item, index) => ({ ...item, rank: index + 1 })) };
   return { ...queue, queue_sha256: caseDigest([queue]) };
 }
