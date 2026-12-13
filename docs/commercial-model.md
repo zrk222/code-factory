@@ -6,6 +6,12 @@ Full Suite Stripe links are active and the licence service is deployed.
 A live purchase and redemption remain unverified. RED-TEAM Pro is
 available now as a separate paid service.
 
+## Full Suite checkout
+
+[Subscribe monthly · US$12.95](https://buy.stripe.com/6oUaERfadgAldjG54p5Ne01) · [Subscribe annually · US$139.95](https://buy.stripe.com/5kQ5kxgeh3Nzbby0O95Ne02)
+
+Subscriptions bill immediately and renew automatically. You can wait until January 15 to subscribe. Live licence redemption has not yet been verified. If delivery fails, [contact support](mailto:rick@sudhi.app) with your receipt before paying again.
+
 ## Published Python package licenses
 
 The five current wheels declare `MIT OR Apache-2.0` in the SPDX

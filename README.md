@@ -107,6 +107,10 @@ lanes, denominators and limits.
 
 **Code Factory core is free through January 14, 2027.** From January 15 UTC, Basic includes five workflows and two scans each month. Full Suite includes **100 workflows and 100 scans per named seat each month**. The US$12.95 monthly promotion runs through April 30, 2027. The rate may change afterward. Pay **US$139.95 annually** to lock in 12 months, US$15.45 less than twelve payments at the promotional price. Applicable taxes are extra. [Plan details](https://github.com/zrk222/code-factory/blob/main/docs/commercial-model.md).
 
+[Subscribe monthly · US$12.95](https://buy.stripe.com/6oUaERfadgAldjG54p5Ne01) · [Subscribe annually · US$139.95](https://buy.stripe.com/5kQ5kxgeh3Nzbby0O95Ne02)
+
+Subscriptions bill immediately and renew automatically. You can wait until January 15 to subscribe. Live licence redemption has not yet been verified. If delivery fails, [contact support](mailto:rick@sudhi.app) with your receipt before paying again.
+
 ### RED-TEAM · 25-tool MCP security suite
 
 The optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) checks whether the private service lists all 25 tools. Track a job in Code Factory Live, retrieve its brief and compare redacted reports in Graph Ops. Local proof works without a service key.

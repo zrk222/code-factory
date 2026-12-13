@@ -2020,3 +2020,28 @@ def test_optional_bridge_previews_are_scoped_to_the_separate_service():
         assert (
             "limit misuse" in text.lower() and "authorized reviews" in text.lower()
         ), path
+
+
+def test_full_suite_checkout_terms_are_distinct_from_tips_and_pro():
+    for page in ("README.md", "docs/commercial-model.md"):
+        text = (ROOT / page).read_text(encoding="utf-8")
+        assert (
+            "[Subscribe monthly · US$12.95](https://buy.stripe.com/6oUaERfadgAldjG54p5Ne01)"
+            in text
+        )
+        assert (
+            "[Subscribe annually · US$139.95](https://buy.stripe.com/5kQ5kxgeh3Nzbby0O95Ne02)"
+            in text
+        )
+        assert "Subscriptions bill immediately and renew automatically" in text
+        assert (
+            "January 15" in text
+            and "Live licence redemption has not yet been verified" in text
+        )
+    assert (
+        "buy.stripe.com"
+        not in (ROOT / "README.md")
+        .read_text(encoding="utf-8")
+        .split("### RED-TEAM ·", 1)[1]
+        .split("## Built-in", 1)[0]
+    )
