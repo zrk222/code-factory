@@ -69,7 +69,10 @@ class FactoryLineAuditPanel(private val project: Project) : JPanel(BorderLayout(
                     val args = lane.args + listOf("--root", root.toString()) + if (lane.executable == "factory") listOf("--json") else emptyList()
                     val result = try {
                         val process = FactoryLineRunner.withPreparedExternalRead {
-                            CapturingProcessHandler(GeneralCommandLine(executable).withParameters(args).withWorkDirectory(root.toFile()))
+                            CapturingProcessHandler(GeneralCommandLine(executable)
+                                .withParameters(args)
+                                .withEnvironment("FACTORY_LIVE_HOST", "jetbrains")
+                                .withWorkDirectory(root.toFile()))
                                 .runProcess(120_000)
                         }
                         val report = runCatching { JsonParser.parseString(process.stdout.trim()).asJsonObject }.getOrNull()

@@ -3481,6 +3481,110 @@ def test_live_app_and_t3_tabs_isolate_same_workspace(tmp_path, monkeypatch):
     assert run_live(["--root", str(tmp_path), "--app", "../private", "--attach"]) == 2
 
 
+@pytest.mark.parametrize("host", ["codex", "claude", "jetbrains", "muse"])
+def test_live_local_client_is_opt_in_and_preserves_results(tmp_path, monkeypatch, host):
+    from factoryline import cli_bootstrap, live_activity as live
+
+    monkeypatch.chdir(tmp_path)
+    for name in ("T3CODE_THREAD_ID", "FACTORY_LIVE_APP", "FACTORY_LIVE_OPERATION"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", "private-1")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "private-2")
+    monkeypatch.setenv("FACTORY_LIVE_HOST", host)
+    app = live.client_app(host)
+    assert app.startswith(host) and "private" not in app
+    calls = []
+
+    def work(args):
+        calls.append(args)
+        if len(calls) == 2:
+            row = live.live_view_snapshot(tmp_path)["active_by_brick"]["factory"]
+            assert row["host"] == host and row["action"] == "scan"
+        return 7
+
+    monkeypatch.setattr(cli_bootstrap, "_run_command", work)
+    assert cli_bootstrap.main(["scan"]) == 7
+    assert not (tmp_path / ".factory").exists()
+    with live.app_scope(app):
+        directory = live.live_directory(tmp_path, create=True)
+        live.write_live_record(directory / "viewer.json", {"port": 4567})
+    assert cli_bootstrap.main(["scan"]) == 7
+    assert len(calls) == 2
+    with live.app_scope(app):
+        snapshot = live.live_view_snapshot(tmp_path)
+        assert snapshot["operations"][0]["exit_code"] == 7
+        assert "private" not in json.dumps(snapshot)
+    assert not live.live_view_snapshot(tmp_path)["operations"]
+
+
+def test_observe_client_interruption_is_recorded_once(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+
+    monkeypatch.chdir(tmp_path)
+    directory = live.live_directory(tmp_path, create=True)
+    live.write_live_record(directory / "viewer.json", {"port": 4567})
+    calls = []
+
+    def cancel():
+        calls.append("attempt")
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        live.observe_client("jetbrains", "factory", "verify", cancel)
+    assert calls == ["attempt"]
+    assert live.live_view_snapshot(tmp_path)["operations"][0]["status"] == "interrupted"
+    assert live._DIRECT.get() is None
+
+
+def test_live_token_preview_command_and_connection_states(tmp_path):
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Token preview requires Node")
+    html = (Path(__file__).parents[1] / "factoryline/studio_live.html").read_text(
+        encoding="utf8"
+    )
+    assert '#connection[data-state="offline"]' in html
+    assert 'signal("offline", "Disconnected")' in html
+    assert 'isActive ? "Connected" : "Idle"' in html
+    script = tmp_path / "preview.cjs"
+    script.write_text(
+        """
+const assert = require('node:assert/strict');
+const countFormat = new Intl.NumberFormat("en-US");
+const nodes = {};
+const document = {getElementById(id) {return nodes[id] ??= {addEventListener(){}};}};
+"""
+        + html[
+            html.index("    function tokenDifference") : html.index(
+                "    function paintTokenSavings"
+            )
+        ]
+        + """
+const set = (...inputs) => { pairLab.querySelectorAll = () => inputs.map(value => ({value})); updatePair(); };
+set('4800','1200','100','50');
+assert.equal(pairOutput.textContent, 'Preview · 3,600 saved · 75.0% less');
+assert.equal(pairCLI.textContent, '');
+nodes['pair-match'].checked = true;
+set('0','5','100','50');
+assert.equal(pairOutput.textContent,'Preview · 5 more');
+assert.match(pairCLI.textContent,/--baseline-tokens 0 --factory-tokens 5/);
+set('', '', '1500', '800');
+assert.match(pairCLI.textContent,/--baseline-usage-json baseline.json --factory-usage-json factory.json/);
+set('1;exit','7','120','41');
+assert.equal(pairCLI.textContent,'');
+assert.equal(pairCopy.hidden,true);
+set('11','11','0','0');
+assert.equal(pairOutput.textContent,'Preview · No change');
+assert.equal(pairCLI.textContent,'');
+""",
+        encoding="utf8",
+    )
+    subprocess.run([node, str(script)], check=True, timeout=30)
+
+
 def test_live_file_limits_and_stale_history(tmp_path):
     from factoryline import live_activity as live
 

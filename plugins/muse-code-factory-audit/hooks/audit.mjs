@@ -104,6 +104,7 @@ function isRelevantWork(command, toolName = '') {
 function runRtk(args, cwd, input, timeoutMs = CLI_TIMEOUT_MS) {
   const result = spawnSync('rtk', ['proxy', ...args], {
     cwd,
+    env: { ...process.env, FACTORY_LIVE_HOST: 'muse' },
     encoding: 'utf8',
     input,
     windowsHide: true,

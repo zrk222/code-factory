@@ -874,6 +874,16 @@ class FactoryLineCoreTest {
     }
 
     @Test
+    fun liveActivityAcceptsOnlyOneLocalUrl() {
+        val local = "http://127.0.0.1:43117/activity"
+        assertEquals(local, StudioUrl.activity("$local\n"))
+        assertNull(StudioUrl.activity("$local?token=x"))
+        assertNull(StudioUrl.activity("prefix $local"))
+        assertNull(StudioUrl.activity("http://127.0.0.1:65536/activity"))
+        assertNull(StudioUrl.activity("http://example.com:43117/activity"))
+    }
+
+    @Test
     fun studioUrlAcceptsOnlyLiteralLoopbackOutput() {
         assertEquals(
             "http://127.0.0.1:43117/",

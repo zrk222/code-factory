@@ -64,6 +64,24 @@ def app_scope(name):
         _APP.reset(token)
 
 
+_DIRECT = ContextVar("live_direct", default=None)
+
+
+def client_app(host: str) -> str:
+    """Use only host-supplied identifiers, projecting an opaque short label."""
+    if live_app() or os.environ.get("T3CODE_THREAD_ID"):
+        return live_app()
+    ids = {
+        "claude": os.environ.get("CLAUDE_CODE_SESSION_ID"),
+        "codex": os.environ.get("CODEX_THREAD_ID"),
+    }
+    if host == "terminal":
+        host = next((name for name, value in ids.items() if value), host)
+    if value := ids.get(host):
+        return host + "-" + sha256(value.encode()).hexdigest()[:12]
+    return host if host in {"muse", "jetbrains", "claude", "junie", "codex"} else ""
+
+
 def _scope() -> tuple[str, str]:
     app = live_app()
     thread = os.environ.get("T3CODE_THREAD_ID", "")
@@ -545,7 +563,7 @@ def _file_channel(operation: str, pid: int) -> dict | None:
 @contextmanager
 def processing_file(path):
     """Report a file only during its actual work, independently of proof state."""
-    operation = os.environ.get("FACTORY_LIVE_OPERATION")
+    operation = _DIRECT.get() or os.environ.get("FACTORY_LIVE_OPERATION")
     if not operation:
         yield
         return
@@ -645,6 +663,50 @@ class LiveOperation:
         write_live_record(self.path, self.state)
         if status != "running":
             self.path.with_suffix(".current").unlink(missing_ok=True)
+
+
+def _refresh_direct(operation, done):
+    while not done.wait(1):
+        try:
+            operation.record()
+        except OSError:
+            return
+
+
+def observe_client(host, brick, action, run):
+    """Track a local adapter only after attachment. Never dispatch twice."""
+    from threading import Event, Thread
+
+    try:
+        directory = live_directory(Path.cwd())
+        if not live_record(directory / "viewer.json").get("port"):
+            directory = None
+    except (OSError, ValueError):
+        directory = None
+    if directory is None:
+        return run()
+    try:
+        operation = LiveOperation(directory, brick, action, host)
+        done = Event()
+        worker = Thread(target=_refresh_direct, args=(operation, done), daemon=True)
+        worker.start()
+    except (OSError, RuntimeError):
+        return run()
+    token = _DIRECT.set(operation.path.name)
+    result = None
+    try:
+        result = run()
+        return result
+    finally:
+        _DIRECT.reset(token)
+        done.set()
+        worker.join()
+        try:
+            operation.record(
+                status="interrupted" if result is None else "finished", exit_code=result
+            )
+        except OSError:
+            pass
 
 
 def _legacy_handoffs(activity: dict) -> list[dict]:

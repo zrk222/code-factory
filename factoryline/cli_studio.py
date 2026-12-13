@@ -1176,10 +1176,10 @@ def _live_target(root: Path, directory: Path, options, command: list[str]) -> in
 def run_live(values: list[str]) -> int:
     """Launch the read-only pane or wrap a real brick invocation."""
 
-    from .live_activity import app_scope
+    from .live_activity import app_scope, client_app
 
     options, command = _live_options(values)
-    with app_scope(options.app):
+    with app_scope(options.app or client_app(options.host)):
         if options.app and not command and not options.background:
             options.attach = True
         return _run_live_scope(options, command)

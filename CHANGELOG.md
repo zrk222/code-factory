@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Live adds per-client views, an opt-in JetBrains launcher, a connection indicator and a local token comparison with a receipt command. Counts without outcome evidence remain previews.
+
 - Use `factory live --app NAME --attach` for separate app tabs in one workspace. T3 thread IDs select distinct views automatically when provided.
 
 - Code Factory Live shows the current filename inside its working brick during local Python scans, repository First Proof attempts and supported single-file companion commands. Only the basename appears. It clears when work ends.
