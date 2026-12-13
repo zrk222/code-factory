@@ -135,12 +135,12 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.52.9**
+**Code Factory 0.52.10**
 
-- **See the file under test.** Live lifts the working brick, shows its current filename and keeps separate app tabs in one workspace.
-- **Compare token usage.** Preview the difference between two runs, then record a comparison with evidence of the same outcome.
-- **Trace a release.** The offline bundle follows the approved tag. Pull request evaluations use read-only permissions and a separate workflow publishes advisory summaries.
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.9)
+- **Build a mobile starter.** Use `factory appforge build` to create an Android debug APK or an Expo project for iOS and Android.
+- **Check what Muse returned.** Run `factory muse prove` to compare signed responses with independently pinned expectations. Missing or conflicting evidence stops the gate.
+- **Follow RED-TEAM reports.** Press **7** in Code Factory Live to see the reporting operation, elapsed time and result alongside the six assembly bricks.
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.10)
 
 ## Reference
 
