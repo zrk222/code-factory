@@ -1,0 +1,183 @@
+{
+ "schema": "factory.recall-heldout-plan.v1",
+ "date": "2026-12-13",
+ "status": "registered 2026-12-13 before any scan, source read or model call on these cases",
+ "cohort": {
+  "file": "heldout-recall-manifest-20261213-q10-2024q4.json",
+  "sha256": "2cdbfdf1e4e84fc80c275bec3bf9003a5b807c89cbde3f2e6a6ca63dad0cd146",
+  "cases_sha256": "c43b6069822857b17ac372c8cb2b270878b2b2ae7ea383c1bb52ecab4d781fff",
+  "window": [
+   "2024-10-01",
+   "2024-12-31"
+  ],
+  "source": {
+   "advisory_database": "https://github.com/github/advisory-database",
+   "commit": "665c246250484c56246ec399833baf8a8b9775a2",
+   "paths": [
+    "advisories/github-reviewed/2024/10",
+    "advisories/github-reviewed/2024/11",
+    "advisories/github-reviewed/2024/12"
+   ]
+  },
+  "candidates": {
+   "advisories": 781,
+   "rows": 330,
+   "sha256": "f80d327f424241e78412f551274810f7b5012e6883742dc5d065157dd0566249",
+   "prefilter": "Q5-Q9: not withdrawn; exactly one affected ecosystem among the harness LANGUAGES; exactly one https://github.com/<repo>/commit/<40-hex> reference",
+   "prefilter_drops": {
+    "withdrawn": 29,
+    "no_github_fix_commit": 342,
+    "multiple_fix_commits": 64,
+    "multi_ecosystem": 10,
+    "ecosystem": 6
+   }
+  },
+  "eligible": {
+   "cases": 113,
+   "cases_sha256": "9b29cedd31cf84c60d67dd7dd042073faecf8274407cf0b28c34d68efb18989f",
+   "harness_drops": {
+    "family": 188,
+    "prior_id": 2,
+    "prior_fix": 1,
+    "window": 1,
+    "duplicate_fix": 6,
+    "repository_cap": 19
+   },
+   "exclusions": {
+    "prior_ids": 2486,
+    "prior_fix_commits": 3564,
+    "prior_set_sha256": "47065ab06cb06714f8464642f17e7ab502f4f8fc937b4b235350d7b24b79a888"
+   },
+   "freeze": "node scripts/recall_harness.mjs freeze --candidates candidates-2024q4.json --from 2024-10-01 --to 2024-12-31 --out <eligible> --exclude-dir docs/evidence"
+  },
+  "draw": {
+   "from_cases_sha256": "9b29cedd31cf84c60d67dd7dd042073faecf8274407cf0b28c34d68efb18989f",
+   "eligible": 113,
+   "n": 30,
+   "rule": "first n by sha256(seed + ghsa), seed = eligible cases_sha256"
+  },
+  "registered": 30,
+  "counts": {
+   "Packagist": 10,
+   "npm": 5,
+   "PyPI": 3,
+   "Go": 7,
+   "Maven": 4,
+   "crates.io": 1
+  },
+  "isolation": "nothing read",
+  "isolation_scope": "Advisory metadata only. No case source, fix diff, scan output or label was read before this registration.",
+  "training_note": "Published before the models' training cutoff, like Q5-Q9; held out from development only."
+ },
+ "purpose": "Low-cost held-out check of the Hunter confirmation chain after the recall-machinery changes (definition matching, repository caller index, widened falsifier packets, anchors v2, funnel), comparable to Q9 consensus 24/102.",
+ "candidate": {
+  "name": "sink-coverage v2 + hunter.v5 + hunter-confirm.v2 + hunter-falsify.v1 + recall machinery",
+  "freeze_commit": "bba7b8dd207b085502ab1a2da701c76e2dcb1fdd",
+  "sha256": {
+   "deploy/deep-adapters/rules/semgrep-sink-coverage.yml": "c7984a81698a6d5f965f73fa6056f2214206b8b214b5215a30ab6ed4f2add212",
+   "deploy/deep-adapters/profiles/semgrep-sink-coverage.json": "2d188b7f11d58961b44fd9aac4a9235134fce04b2dd3f04a14f0a695195cf56b",
+   "deploy/deep-adapters/rules/sink-coverage-priors.json": "5b6eaf03019a387bea8fa907cc2558099809b07d5f0030f86e120265fa8ee7d9",
+   "deploy/deep-adapters/rules/semgrep-pattern-limited.yml": "ac237cd4252b78c82648f841686e7fd862ab98a34fff62d036ae22fa8097b2aa",
+   "deploy/deep-adapters/profiles/semgrep-pattern-limited.json": "657730fbdac5770864220139d3880cadabae9e0903b1ac4a07d7980cfb0bf5ee",
+   "scripts/recall_harness.mjs": "a963ee9e271825e1bad7fb92b51b45c14b3f86fffbc45eb2129e42c412d53ca5",
+   "scripts/recall_coverage.mjs": "56a31e2fd60d3ee7f3cd9dd5c9532d3c959235613322ed70e22e67204240f756",
+   "scripts/sink_coverage.mjs": "339f643ac8d87b54a9e356a3da50c291285988c63fd62769bd85c1ef9c951497",
+   "scripts/sink_coverage_cli.mjs": "85d85e5ae15c5400e1d6c8dbbff5d689e514985c7c20e6a7c5bc1a0028c97cd3",
+   "scripts/lead_router.mjs": "2d118b347369ccf1a73addb0f239b36b94413a5daa9833bd2e39677c92a9463c",
+   "scripts/lead_router_cli.mjs": "11c2478dee1fedee850d1211586c82308cc0eae614aa4ef0aab095e30e62e4fe",
+   "scripts/lead_hunter.mjs": "037416215db5c8cf546e74af698dce3f76d3e8c70177ed1a76c4db07f36d2bb3",
+   "scripts/lead_hunter_cli.mjs": "60f87d882f7d309572970d70d304fc94cc43d3570a278da4deb2f40ebad1ff86",
+   "scripts/hunt_sources.mjs": "1ac7b557caed21f49b2f7f90deafa16dff365f797bd17b8499d98b2069cd61ce",
+   "scripts/recall_losses.mjs": "b5a622969c6f44c1aa267f0780f5083d18e033316e0e0155a9266093349809d8",
+   "deploy/deep-adapters/router/goldfish.md": "70d1df2e75b3b4efd356799a8fab5a4d601facf2e8d0a8d88e177da105d14da1",
+   "deploy/deep-adapters/router/elephant.md": "46e0f2ad9c45d187b414da25ee812ccdb75fb52ff16853d83ba8660f17573240",
+   "deploy/deep-adapters/router/memory.json": "7629feb09d644992612133b88592bfb8cd9e14333e46eef66b8bc64cd8879a12",
+   "deploy/deep-adapters/hunter/hunter.md": "ca5b9d6af40ba7d8601081f4f03ff67704d1ebe871ad690eb73edcbf881ec29d",
+   "deploy/deep-adapters/hunter/confirm.md": "92035373c817c70e89c04c3fbf865ed55779cba7e9ed2a91678e114ea33349df",
+   "deploy/deep-adapters/hunter/falsify.md": "0c115efe2ab19eb29dd144421a0be29ca373d3dc41ff6b707bc3c6baf4d3cde7",
+   "deploy/deep-adapters/hunter/labeller.md": "6a782030237e4f6d2ccb0833b3fe292d5a34c7e157266318aa9453cb37c61b72",
+   "deploy/deep-adapters/hunter/adjudicator.md": "94a325bd6304c6f46e9c52c77e0c08cc64ea7d34019d97fb01e0fedf9d9969e2"
+  },
+  "note": "Any byte change to a pinned file between registration and the final confirm voids the run."
+ },
+ "models": {
+  "hunter": [
+   "claude-opus-5-5",
+   "Claude Code subagent default effort"
+  ],
+  "verify_and_caller_pass": [
+   "claude-opus-5-5",
+   "Claude Code subagent default effort"
+  ],
+  "falsifier": [
+   "claude-opus-5-5",
+   "Claude Code subagent default effort"
+  ],
+  "transport": "fresh Claude Code subagents per batch; the falsifier batches go to subagents separate from the verify batches"
+ },
+ "roles": {
+  "curator": "the session that wrote the candidate (declared deviation from the Q10 protocol: the code is frozen first and every curator step is a deterministic CLI step)",
+  "runner": "fresh subagents that receive one batch or packet file and the pinned prompt only, instructed not to read anything else",
+  "registrar": "the user"
+ },
+ "scope": {
+  "lanes": [
+   "baseline and sink static (M3)",
+   "hunter chain: packets, verify, caller pass, widened falsifier, confirm"
+  ],
+  "excluded": [
+   "router lane",
+   "decoy files",
+   "precision audit",
+   "v4 control"
+  ],
+  "files": "source scope from hunt_sources fetch --with-callers, fix files only (as Q9)"
+ },
+ "runner_commands": [
+  "node scripts/recall_harness.mjs score --manifest docs/evidence/heldout-recall-manifest-20261213-q10-2024q4.json --rules deploy/deep-adapters/rules/semgrep-pattern-limited.yml --profile deploy/deep-adapters/profiles/semgrep-pattern-limited.json --opengrep <opengrep 2.1.0> --workdir <W>/work-base --checkpoint-dir <W>/ckpt-base --jobs 4 --extra-arg --timeout=15 --extra-arg --jobs=1 --scanner-path-policy true --out baseline-score.json",
+  "node scripts/recall_harness.mjs score --manifest docs/evidence/heldout-recall-manifest-20261213-q10-2024q4.json --rules deploy/deep-adapters/rules/semgrep-sink-coverage.yml --profile deploy/deep-adapters/profiles/semgrep-sink-coverage.json --opengrep <opengrep 2.1.0> --workdir <W>/work-sink --checkpoint-dir <W>/ckpt-sink --jobs 4 --extra-arg --timeout=15 --extra-arg --jobs=1 --scanner-path-policy true --out sink-score.json",
+  "node scripts/sink_coverage_cli.mjs evaluate --score sink-score.json --workdir <W>/work-sink --baseline baseline-score.json --out sink-evaluation.json",
+  "node scripts/hunt_sources.mjs fetch --manifest docs/evidence/heldout-recall-manifest-20261213-q10-2024q4.json --workdir <W>/hunt --out hunt-index.json --jobs 8 --with-callers",
+  "node scripts/lead_hunter_cli.mjs packets --score sink-score.json --workdir <W>/work-sink --hunt-index hunt-index.json --hunt-workdir <W>/hunt --out-dir <W>/hunter",
+  "runners answer every batch with hunter.md; curator: lead_hunter_cli.mjs merge, then evaluate (M2)",
+  "verify-packets; runners answer with confirm.md; confirm (first pass); caller-packets on needs_caller_lines; runners answer with confirm.md",
+  "falsify-packets with --score (widened); separate runners answer with falsify.md; confirm --falsifier (M1, funnel)"
+ ],
+ "deviations": {
+  "allowed": [
+   "one re-ask with the identical packet for a malformed or missing answer",
+   "packets rendered without truncation"
+  ],
+  "void": [
+   "a byte change to a pinned file",
+   "relabelling after scores exist",
+   "a runner reading the manifest, workdir, scores or diffs, or naming a case's GHSA id, repository or fix sha (leak audit over runner outputs)",
+   "any other unregistered deviation"
+  ]
+ },
+ "metrics": {
+  "M1_primary": "confirmed_fix_hunk_recall of dual-TP consensus lines (hunk rule), denominator 30, Wilson 95%",
+  "M1_del": "M1 under the deleted-line rule",
+  "M2": "hunter and union lead recall, hunk and deleted-line rules, with chance-expected and above-chance counts",
+  "M3": "baseline and sink static recall",
+  "funnel": "confirm funnel: lead, verified and confirmed cases, and where the rest were lost",
+  "misses_by_class": [
+   "ecosystem",
+   "CWE family",
+   "fix size (old-side hunk lines <=10, 11-50, >50)",
+   "number of fix files (1, 2-3, >3)"
+  ]
+ },
+ "decision": {
+  "comparator": "Q9 consensus 24/102 = 23.5%",
+  "IMPROVED": "Wilson 95% lower bound of M1 > 0.235, i.e. M1 >= 12/30",
+  "REGRESSED": "M1 <= 2/30 (one-sided exact binomial at p = 0.235, alpha <= 0.033)",
+  "CONSISTENT": "otherwise",
+  "VOID": "any void deviation, or more than 3 of 30 cases without an evaluation row (those still count as misses)",
+  "report": "the first completed result of every metric, whatever its direction"
+ },
+ "cost": {
+  "estimate_tokens": "about 4-6M",
+  "static": "local CPU, $0"
+ }
+}
