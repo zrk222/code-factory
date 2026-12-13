@@ -260,7 +260,9 @@ factory github redteam run --base origin/main --head HEAD --repo OWNER/REPO --pr
 
 `--mcp-save report.json` keeps the combined brief, and `--mcp-report report.json`
 reuses it. Hosted runners have no RED-TEAM server or key, so in CI this lane
-shows "not checked" unless a saved report is passed in.
+shows "not checked" unless a saved report is passed in. With no target and no
+report the lane does not apply: its check run is `skipped` and strict mode
+does not fail on it.
 
 Results appear three ways:
 
