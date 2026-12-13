@@ -1,6 +1,11 @@
 # Changelog
 
-## 1.5.0 - Release candidate
+## 1.5.1 - 2026-12-13
+
+- The optional Sponsor link supports Code Factory with a one-time tip. It grants no licence or paid features.
+- Update installation and optional reporting guidance for Code Factory 0.52.10.
+
+## 1.5.0 - 2026-12-11
 
 - Pair with Code Factory 0.52.7 and its signed offline six-brick bundle.
 - Update setup and evidence guidance for the published core.

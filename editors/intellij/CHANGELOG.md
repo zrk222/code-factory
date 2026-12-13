@@ -1,6 +1,11 @@
 # FactoryLine for IntelliJ Changelog
 
-## 1.5.0 - Release candidate
+## 1.5.1 - 2026-12-13
+
+- Open Code Factory Live from the tool window after confirming the workspace. The plugin opens the local activity page in your browser.
+- Update installation and optional reporting guidance for Code Factory 0.52.10.
+
+## 1.5.0 - 2026-12-11
 
 - Pair with Code Factory 0.52.7 and its signed offline six-brick bundle.
 - Update setup and evidence guidance for the published core.
