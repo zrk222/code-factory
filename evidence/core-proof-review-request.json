@@ -1049,6 +1049,10 @@
         "tests/test_huggingface_surface.py::test_preview_separates_candidate_regressions_from_accuracy_and_review",
         "tests/test_huggingface_surface.py::test_huggingface_space_has_static_metadata_and_canonical_release_links",
         "tests/test_langchain_plugin.py::test_cross_tool_plugin_manifests_are_aligned_and_version_bound",
+        "tests/test_mcp_registry_distribution.py::test_registry_publication_is_post_pypi_oidc_and_fails_closed_on_drift",
+        "tests/test_mcp_registry_distribution.py::test_registry_release_binding",
+        "tests/test_mcp_registry_distribution.py::test_registry_readback_requires_active_exact_launch",
+        "tests/test_mcp_registry_distribution.py::test_pypi_ownership_and_wheel_gate",
         "tests/test_mcp_registry_distribution.py::test_pypi_long_description_source_and_registry_guide_carry_the_exact_marker",
         "tests/test_publication_metadata.py::test_offline_app_is_bound_to_the_validated_release_wheel"
       ],
@@ -1056,6 +1060,7 @@
         ".github/CODEOWNERS",
         ".github/workflows/attest-release.yml",
         ".github/workflows/hosted-adapter.yml",
+        ".github/workflows/mcp-registry.yml",
         ".github/workflows/publish-from-tag.yml",
         ".github/workflows/publish.yml",
         ".zenodo.json",

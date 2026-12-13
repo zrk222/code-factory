@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import json
+import urllib.request
+
+import pytest
+import yaml
 from pathlib import Path
 
 try:  # pragma: no cover - each branch is selected by the test runtime.
@@ -117,6 +122,14 @@ def test_registry_publication_is_post_pypi_oidc_and_fails_closed_on_drift() -> N
     assert "publish_mcp_registry:" in workflow
     assert "needs: [guard, publish]" in workflow
     assert "ref: ${{ needs.guard.outputs.candidate_commit }}" in workflow
+    job = yaml.safe_load(workflow)["jobs"]["publish_mcp_registry"]
+    assert "if" not in job and job["needs"] == ["guard", "publish"]
+    assert job["uses"] == "./.github/workflows/mcp-registry.yml"
+    assert job["permissions"] == {"contents": "read", "id-token": "write"}
+    workflow = WORKFLOW.with_name("mcp-registry.yml").read_text(encoding="utf-8")
+    assert "workflow_call:" in workflow and "workflow_dispatch:" in workflow
+    assert "github.ref_protected" in workflow and "refs/heads/main" in workflow
+    assert "git merge-base --is-ancestor" in workflow
     assert "id-token: write" in workflow
     assert "Validate release tag and MCP Registry metadata" in workflow
     assert "Wait for PyPI package and ownership marker" in workflow
@@ -128,4 +141,124 @@ def test_registry_publication_is_post_pypi_oidc_and_fails_closed_on_drift() -> N
     assert "mcp-publisher publish mcp/server.json" in workflow
     assert "mcp-publisher_linux_amd64.tar.gz" in workflow
     assert "sha256sum --check --strict --status" in workflow
-    assert "secrets." not in workflow[workflow.index("publish_mcp_registry:") :]
+    assert "secrets." not in workflow
+    steps = yaml.safe_load(workflow)["jobs"]["registry"]["steps"]
+    assert steps[-1]["name"] == "Verify the active public entry"
+    assert all(
+        step["if"] == "steps.lookup.outputs.current == 'false'" for step in steps[-4:]
+    )
+    assert workflow.index("PYPI_MCP_OWNERSHIP_MARKER_VERIFIED") < workflow.index(
+        "mcp-publisher login"
+    )
+    assert workflow.index("mcp-publisher publish") < workflow.index(
+        "Verify the active public entry"
+    )
+
+
+def _registry_step(name):
+    source = WORKFLOW.with_name("mcp-registry.yml").read_text(encoding="utf-8")
+    steps = yaml.safe_load(source)["jobs"]["registry"]["steps"]
+    body = next(step["run"] for step in steps if step.get("name") == name)
+    return compile(body.split("<<'PY'\n", 1)[1].split("\nPY", 1)[0], name, "exec")
+
+
+def test_registry_release_binding(tmp_path, monkeypatch):
+    monkeypatch.chdir(ROOT)
+    tag = "v" + __version__
+    commit = "a" * 40
+    env = tmp_path / "env"
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_ENV", str(env))
+    monkeypatch.setenv("RELEASE_TAG", tag)
+    monkeypatch.setenv("CANDIDATE_SHA", commit)
+    release = {
+        "draft": False,
+        "prerelease": False,
+        "tag_name": tag,
+        "target_commitish": commit,
+        "assets": [
+            {
+                "name": f"factoryline_code_factory-{__version__}-py3-none-any.whl",
+                "digest": "sha256:" + "b" * 64,
+            }
+        ],
+    }
+    code = _registry_step("Validate release tag and MCP Registry metadata")
+    for drift in (
+        {"draft": True},
+        {"prerelease": True},
+        {"tag_name": "v0.0.1"},
+        {"target_commitish": "c" * 40},
+        {"assets": []},
+    ):
+        (tmp_path / "release.json").write_text(json.dumps({**release, **drift}))
+        with pytest.raises(SystemExit):
+            exec(code, {})
+        assert not env.exists()
+    (tmp_path / "release.json").write_text(json.dumps(release))
+    exec(code, {})
+    assert env.read_text().strip() == "WHEEL_DIGEST=sha256:" + "b" * 64
+
+
+def test_pypi_ownership_and_wheel_gate(monkeypatch):
+    import sys
+
+    code = _registry_step("Wait for PyPI package and ownership marker")
+    monkeypatch.setattr(sys, "argv", ["-", __version__])
+    monkeypatch.setenv("WHEEL_DIGEST", "sha256:" + "b" * 64)
+    info = {"version": __version__, "description": MARKER}
+    wheel = {
+        "filename": f"factoryline_code_factory-{__version__}-py3-none-any.whl",
+        "digests": {"sha256": "b" * 64},
+        "yanked": False,
+    }
+    payload = {"info": info, "urls": [wheel]}
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda *a, **kw: io.BytesIO(json.dumps(payload).encode()),
+    )
+    exec(code, {})
+    for drift in (
+        {"info": dict(info, description="")},
+        {"info": dict(info, version="0.0.1")},
+        {"urls": []},
+        {"urls": [dict(wheel, yanked=True)]},
+        {"urls": [dict(wheel, digests={"sha256": "a" * 64})]},
+    ):
+        with monkeypatch.context() as ctx:
+            ctx.setattr(
+                urllib.request,
+                "urlopen",
+                lambda *a, **kw: io.BytesIO(json.dumps({**payload, **drift}).encode()),
+            )
+            with pytest.raises(SystemExit):
+                exec(code, {})
+
+
+def test_registry_readback_requires_active_exact_launch(monkeypatch):
+    monkeypatch.chdir(ROOT)
+    code = _registry_step("Check the active registry entry")
+    expected = _server()
+    official = {"status": "active", "isLatest": True}
+    payload = {
+        "server": expected,
+        "_meta": {"io.modelcontextprotocol.registry/official": official},
+    }
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda *a, **kw: io.BytesIO(json.dumps(payload).encode()),
+    )
+    exec(code, {})
+    payload["server"] = dict(expected, version="0.0.1")
+    with pytest.raises(SystemExit) as missing:
+        exec(code, {})
+    assert missing.value.code == 3
+    payload["server"] = dict(expected, packages=[])
+    with pytest.raises(SystemExit, match="launch metadata"):
+        exec(code, {})
+    payload["server"] = expected
+    official["isLatest"] = False
+    with pytest.raises(SystemExit, match="active"):
+        exec(code, {})
