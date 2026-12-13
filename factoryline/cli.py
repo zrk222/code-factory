@@ -4650,12 +4650,12 @@ def _dispatch_route_group_41(a, capture_command, p):
 
 # X-SPD-1: groups whose module registers only its own top-level commands can be parsed without building the
 # full parser (about 130 ms cold). Unknown arguments fall back to the full parser, as the common fast path does.
-# Derive parser ownership from dispatch. Scan uses the common parser and the
-# bridge retains full registration. Agent has its own result renderer.
+# Derive parser ownership from dispatch. Scan uses the common parser; the
+# redteam bridge registers only its own command. Agent has its own renderer.
 FAST_GROUP_MODULES = {
     command: module
     for command, (module, _) in _DIRECT_ROUTES.items()
-    if command not in {"scan", "redteam"}
+    if command != "scan"
 } | {"agent": "cli_agent"}
 
 # These modules delegate registration to foundations. Keep their runtime

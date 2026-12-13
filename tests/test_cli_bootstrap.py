@@ -1895,9 +1895,12 @@ def test_all_scoped_command_schemas_match_full_registry():
         ["architecture", "health", "--strict"],
         ["telemetry", "inventory"],
         ["appforge", "next"],
+        ["redteam", "status", "--json"],
     ):
         _, args = cli._parse_command(argv)
         assert vars(args) == vars(parser.parse_args(argv))
+    # Every routed command owns its parser except scan, which shares the common one.
+    assert set(cli._DIRECT_ROUTES) - set(cli.FAST_GROUP_MODULES) == {"scan"}
     for name in sorted(cli.FAST_GROUP_MODULES):
         group = _parser_subcommands(cli.group_parser(name))
         assert _parser_action_schema(group[name]) == _parser_action_schema(
