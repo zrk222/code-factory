@@ -102,6 +102,30 @@ def test_proof_review_workflow_diffs_from_the_fork_point_not_the_base_tip():
     assert '--policy-ref "$base_sha"' in runs
 
 
+@pytest.mark.parametrize(
+    "filename", ["architecture-health.yml", "security-sensors.yml"]
+)
+def test_pr_workflows_cancel_superseded_pr_runs_only(filename):
+    import yaml
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows" / filename).read_bytes())
+    concurrency = workflow["concurrency"]
+    assert "github.event.pull_request.number" in concurrency["group"]
+    # Pushes to main and releases must finish; only superseded PR runs cancel.
+    assert concurrency["cancel-in-progress"] == (
+        "${{ github.event_name == 'pull_request' }}"
+    )
+
+
+def test_proof_review_job_running_pr_code_has_a_timeout():
+    import yaml
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/factory-pr-proof-review.yml").read_bytes()
+    )
+    assert workflow["jobs"]["advisory-proof-review"]["timeout-minutes"] <= 45
+
+
 def test_native_proof_review_structural_policy():
     from factoryline.review_audits import audit_code
 
