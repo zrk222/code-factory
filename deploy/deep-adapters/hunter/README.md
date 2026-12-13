@@ -26,6 +26,9 @@ altered report with recorded alerts makes the run incomplete.
 3. Give a separate reviewer the `falsify-packets` output. Pass that file as
    `--falsify-packets` and its answers as `--falsifier` to `confirm`.
    Only agreement on TP earns dual confirmation. Never copy first-pass IDs.
+   `falsify.md` v2 treats public library API parameters as attacker-controlled
+   (as `confirm.md` does) and does not count a setting that only enables a feature
+   as a trust boundary.
    Add `--items --findings --score --workdir` (and the hunt index) to
    `falsify-packets` to widen each survivor to the caller pass's evidence:
    ±120 lines and every caller found. The falsifier's main reason for

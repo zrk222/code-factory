@@ -11,7 +11,7 @@ export const HUNTER_FAMILIES = Object.freeze([...new Set(Object.values(FAMILIES)
 /** Bounds for files, adaptive chunks, line length, batches, findings per file, reason and answers. */
 export const HUNTER_LIMITS = Object.freeze({
   fileLines: 8000, chunkLines: 600, chunkOverlap: 40, chunkThreshold: 900,
-  lineChars: 1200, batchLines: 6000, findings: 8, reason: 400, items: 2000,
+  lineChars: 1200, batchLines: 6000, findings: 8, reason: 400, items: 2000, calleeLines: 30,
 });
 
 /** Plain words for each family, shown to verifiers and labellers instead of rule ids or lanes. */
@@ -137,7 +137,7 @@ export function findSiblingCallees(fileMap, currentPath, text, lineNo, limit = 3
       if (isTestPath(path)) continue;
       const lines = String(raw).split('\n');
       const idx = lines.findIndex((l, i) => !(path === currentPath && Math.abs(i + 1 - lineNo) <= 80) && defRe.test(l) && !/[;]$/.test(l.trim()));
-      if (idx >= 0) { hits.push({ path, line: idx + 1, symbol: sym, snippet: lines.slice(idx, idx + 6).map((l, k) => `${String(idx + 1 + k).padStart(5)} | ${l.slice(0, 240)}`).join('\n') }); break; }
+      if (idx >= 0) { hits.push({ path, line: idx + 1, symbol: sym, snippet: lines.slice(idx, idx + HUNTER_LIMITS.calleeLines).map((l, k) => `${String(idx + 1 + k).padStart(5)} | ${l.slice(0, 240)}`).join('\n') }); break; }
     }
     if (hits.length >= limit) break;
   }

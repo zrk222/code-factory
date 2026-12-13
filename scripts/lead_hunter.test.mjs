@@ -22,7 +22,7 @@ test('hunter version, families and limits are pinned', () => {
   assert.deepEqual(HUNTER_FAMILIES, ['cmd', 'code', 'deser', 'incl', 'overflow', 'path', 'sql', 'tls', 'xss']);
   assert.deepEqual({ ...HUNTER_LIMITS }, {
     fileLines: 8000, chunkLines: 600, chunkOverlap: 40, chunkThreshold: 900,
-    lineChars: 1200, batchLines: 6000, findings: 8, reason: 400, items: 2000,
+    lineChars: 1200, batchLines: 6000, findings: 8, reason: 400, items: 2000, calleeLines: 30,
   });
   assert.ok(Object.isFrozen(HUNTER_LIMITS) && Object.isFrozen(HUNTER_FAMILIES) && Object.isFrozen(FAMILY_TEXT));
   assert.deepEqual(Object.keys(FAMILY_TEXT).sort(), HUNTER_FAMILIES);
@@ -694,6 +694,9 @@ test('findSiblingCallees preserves line identity and bound on a synthetic arithm
     [['triple', 'math.js', 2], ['double', 'math.js', 1]]);
   assert.deepEqual(findSiblingCallees(files, 'main.js', caller, 1, 1), hits.slice(0, 1));
   assert.deepEqual(findSiblingCallees(files, 'main.js', caller, 2), []);
+  // A callee's guard further down its body stays visible to the reviewers.
+  const body = ['function load(p) {', ...Array(10).fill('  step();'), '  if (p.includes("..")) throw new Error("bad");', '}'].join('\n');
+  assert.match(findSiblingCallees(new Map([['a.js', 'load(x);'], ['b.js', body]]), 'a.js', 'load(x);', 1)[0].snippet, /includes\("\.\."\)/);
 });
 
 test('static anchors cover more sink APIs and no family crowds out a rarer one', () => {
