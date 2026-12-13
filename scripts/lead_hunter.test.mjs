@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chanceOfHit, extractHeaderLines, extractStaticAnchors, FAMILY_TEXT, findEnclosingSymbol, findSiblingCallers, HUNTER_FAMILIES, HUNTER_LIMITS, HUNTER_VERSION,
+import { chanceOfHit, extractHeaderLines, extractStaticAnchors, FAMILY_TEXT, findEnclosingSymbol, findSiblingCallers, findSiblingCallees, HUNTER_FAMILIES, HUNTER_LIMITS, HUNTER_VERSION,
   huntedFiles, hunterBatches, hunterId, hunterItem, hunterItemsForFile, hunterLeads, hunterRules, normalizeFindingFamilies, parseHunterAnswer } from './lead_hunter.mjs';
 import { HUNTER_USAGE, hunterMain, HunterUsageError, runModelProvider, SUPPORTED_MODEL_PROVIDERS } from './lead_hunter_cli.mjs';
 import { packetId } from './lead_router.mjs';
@@ -633,4 +633,18 @@ test('verify-packets extracts sibling callees and falsify-packets + confirm --fa
     writeFileSync(join(out, 'p.json'), JSON.stringify(changed));
     assert.throws(() => confirm('f1.json'), /unknown packet/);
   } finally { rmSync(work, { recursive: true, force: true }); }
+});
+
+test('findSiblingCallees preserves line identity and bound on a synthetic arithmetic fixture', () => {
+  const caller = 'const answer = triple(4) + double(1) + triple(2);';
+  const files = new Map([
+    ['main.js', caller],
+    ['tests/math.js', 'function triple(n) { return 0; }'],
+    ['math.js', 'function double(n) { return n * 2; }\nfunction triple(n) { return n * 3; }'],
+  ]);
+  const hits = findSiblingCallees(files, 'main.js', caller, 1);
+  assert.deepEqual(hits.map(({symbol, path, line}) => [symbol, path, line]),
+    [['triple', 'math.js', 2], ['double', 'math.js', 1]]);
+  assert.deepEqual(findSiblingCallees(files, 'main.js', caller, 1, 1), hits.slice(0, 1));
+  assert.deepEqual(findSiblingCallees(files, 'main.js', caller, 2), []);
 });

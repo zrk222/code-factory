@@ -10,7 +10,10 @@ into zero.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
+import os
+import re
 from functools import lru_cache
 from heapq import nlargest
 import json
@@ -432,10 +435,123 @@ def _operation_paths(directory: Path) -> list[Path]:
     return nlargest(OPERATION_LIMIT * 2, directory.glob("operation-*.json"))
 
 
+def _display_file(value: object) -> str | None:
+    """Project plain basenames only, never directory names, control text or key files."""
+    if not isinstance(value, str) or not 1 <= len(value) <= 255:
+        return None
+    if (
+        not value.isprintable()
+        or value.startswith(".")
+        or any(c in value for c in "/\\:")
+    ):
+        return None
+    if value.lower().endswith((".key", ".pem", ".p12", ".env", ".pfx")):
+        return None
+    return value
+
+
+def _sample_files(record: Path, active: dict) -> None:
+    """Coalesce fast file switches without writes on the scan's critical path."""
+    target = record.with_suffix(".current")
+    previous, refresh = None, 0.0
+    while True:
+        time.sleep(0.15)
+        current = next(reversed(active.copy().values()), None)
+        if current == previous and time.monotonic() < refresh:
+            continue
+        try:
+            if (
+                live_directory(record.parents[2]) != record.parent
+                or live_record(record).get("status") != "running"
+            ):
+                return
+            if current:
+                write_live_record(target, {"name": current, "at": _now()})
+            elif previous:
+                target.unlink(missing_ok=True)
+            previous, refresh = current, time.monotonic() + 1
+        except (OSError, ValueError):
+            return
+
+
+@lru_cache(maxsize=1)
+def _file_channel(operation: str, pid: int) -> dict | None:
+    """Each wrapped process, including forked workers, owns its sampling thread."""
+    from threading import Thread
+
+    if not re.fullmatch(r"operation-[0-9]{20}-[0-9a-f]{32}\.json", operation):
+        return None
+    try:
+        record = live_directory(Path.cwd()) / operation
+        if live_record(record).get("status") != "running":
+            return None
+        active = {}
+        Thread(target=_sample_files, args=(record, active), daemon=True).start()
+        return active
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+@contextmanager
+def processing_file(path):
+    """Report a file only during its actual work, independently of proof state."""
+    operation = os.environ.get("FACTORY_LIVE_OPERATION")
+    if not operation:
+        yield
+        return
+    active = _file_channel(operation, os.getpid())
+    key = object()
+    if active is not None:
+        active[key] = _display_file(Path(path).name)
+    try:
+        yield
+    finally:
+        if active is not None:
+            active.pop(key, None)
+
+
+def _current_file(path, row, status, now):
+    if status != "running":
+        return None
+    item = live_record(path.with_suffix(".current"))
+    stamp = _parse_time(item.get("at"))
+    if stamp and 0 <= (now - stamp).total_seconds() < 2:
+        return _display_file(item.get("name"))
+    return _display_file(row.get("input_file"))
+
+
+def live_input_file(root, brick, args):
+    """Recognize only explicit, single-file companion inputs in the workspace."""
+    if brick not in {"specline", "forge", "hsf", "prestige", "appforge"}:
+        return None
+    if len(args) < 2 or args[0] not in {
+        "strict",
+        "compile",
+        "audit",
+        "critique",
+        "verify-tokens",
+        "challenge",
+        "verify",
+    }:
+        return None
+    name = args[1]
+    if name.startswith("-") or name.startswith(("\\", "//")) or ":" in name:
+        return None
+    try:
+        path = (root / name).resolve(strict=True)
+        if path.is_relative_to(root.resolve()) and path.is_file():
+            return _display_file(path.name)
+    except (ValueError, OSError, RuntimeError):
+        pass
+    return None
+
+
 class LiveOperation:
     """Measure an actual local subprocess without retaining arguments or output."""
 
-    def __init__(self, directory: Path, brick: str, action: str, host: str):
+    def __init__(
+        self, directory: Path, brick: str, action: str, host: str, *, input_file=None
+    ):
         import uuid
 
         path = f"operation-{time.time_ns():020d}-{uuid.uuid4().hex}.json"
@@ -449,6 +565,8 @@ class LiveOperation:
             "status": "running",
             "started_at": _now(),
         }
+        if name := _display_file(input_file):
+            self.state["input_file"] = name
         self.record()
         for old in _operation_paths(directory)[OPERATION_LIMIT:]:
             previous = live_record(old)
@@ -461,6 +579,7 @@ class LiveOperation:
             )
             if expired or previous.get("status") in {"finished", "interrupted"}:
                 old.unlink(missing_ok=True)
+                old.with_suffix(".current").unlink(missing_ok=True)
 
     def record(self, *, status: str = "running", exit_code: int | None = None) -> None:
         """Refresh the heartbeat or record the final subprocess status."""
@@ -470,7 +589,11 @@ class LiveOperation:
             elapsed_ms=round((time.monotonic() - self.started) * 1000),
             exit_code=exit_code,
         )
+        if status != "running":
+            self.state.pop("input_file", None)
         write_live_record(self.path, self.state)
+        if status != "running":
+            self.path.with_suffix(".current").unlink(missing_ok=True)
 
 
 def _legacy_handoffs(activity: dict) -> list[dict]:
@@ -519,7 +642,9 @@ def _operation_view(path: Path, now: datetime) -> dict | None:
     ):
         status = "stale"
     elapsed, exit_code = row.get("elapsed_ms"), row.get("exit_code")
+    filename = _current_file(path, row, status, now)
     return {
+        **({"current_file": filename} if filename else {}),
         "brick": row["brick"],
         "action": action
         if isinstance(action, str) and action in OPERATIONS

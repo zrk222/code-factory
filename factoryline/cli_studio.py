@@ -1022,6 +1022,17 @@ def _live_action(arguments: list[str]) -> str:
     )
 
 
+def _live_env(operation):
+    """Bind only this invocation, never a parent command's activity."""
+    import os
+
+    env = os.environ.copy()
+    env.pop("FACTORY_LIVE_OPERATION", None)
+    if operation:
+        env["FACTORY_LIVE_OPERATION"] = operation.path.name
+    return env
+
+
 def _run_live_operation(
     root: Path, directory: Path | None, command: list[str], host: str
 ) -> int:
@@ -1029,7 +1040,7 @@ def _run_live_operation(
     import shutil
     import subprocess
     import sys
-    from .live_activity import LiveOperation
+    from .live_activity import LiveOperation, live_input_file
 
     brick, *arguments = command
     if brick == "factory" and arguments[:1] == ["appforge"]:
@@ -1052,7 +1063,13 @@ def _run_live_operation(
     operation = None
     if directory is not None:
         try:
-            operation = LiveOperation(directory, brick, action, host)
+            operation = LiveOperation(
+                directory,
+                brick,
+                action,
+                host,
+                input_file=live_input_file(root, brick, arguments),
+            )
         except OSError as error:
             print(f"Factory Live telemetry unavailable: {error}", file=sys.stderr)
 
@@ -1065,7 +1082,7 @@ def _run_live_operation(
             pass
 
     try:
-        child = subprocess.Popen(argv, cwd=root)
+        child = subprocess.Popen(argv, cwd=root, env=_live_env(operation))
     except OSError as error:
         record(status="finished", exit_code=127)
         print(f"Could not start {brick}: {error}", file=sys.stderr)

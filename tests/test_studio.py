@@ -3378,6 +3378,86 @@ def test_t3_mission_decision_shares_active_proof_only_at_its_checkpoint(tmp_path
     )
 
 
+def test_live_file_tracks_only_work_in_progress(tmp_path, monkeypatch):
+    import time
+    from factoryline import live_activity as live
+    from factoryline.cli_studio import _live_env
+
+    monkeypatch.chdir(tmp_path)
+    directory = live.live_directory(tmp_path, create=True)
+    first = live.LiveOperation(directory, "factory", "scan", "codex")
+    other = live.LiveOperation(
+        directory, "prestige", "audit", "terminal", input_file="ui.html"
+    )
+    monkeypatch.setenv(
+        "FACTORY_LIVE_OPERATION", _live_env(first)["FACTORY_LIVE_OPERATION"]
+    )
+    assert "FACTORY_LIVE_OPERATION" not in _live_env(None)
+
+    def see(name):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            active = live.live_view_snapshot(tmp_path)["active_by_brick"]
+            assert active["prestige"]["current_file"] == "ui.html"
+            if active["factory"].get("current_file") == name:
+                return
+            time.sleep(0.03)
+        pytest.fail(f"did not see active file {name}")
+
+    with live.processing_file(tmp_path / "private" / "Résumé.py"):
+        see("Résumé.py")
+        assert "private" not in first.path.with_suffix(".current").read_text()
+        with live.processing_file("orders.py"):
+            see("orders.py")
+        see("Résumé.py")
+    see(None)
+    first.record(status="finished", exit_code=1)
+    other.record(status="interrupted")
+    assert "ui.html" not in other.path.read_text()
+    assert all(
+        "current_file" not in row
+        for row in live.live_view_snapshot(tmp_path)["operations"]
+    )
+
+
+def test_live_file_limits_and_stale_history(tmp_path):
+    from factoryline import live_activity as live
+
+    target = tmp_path / "demo.html"
+    target.write_text("<main></main>")
+    assert (
+        live.live_input_file(tmp_path, "prestige", ["audit", target.name])
+        == target.name
+    )
+    assert live.live_input_file(tmp_path, "factory", ["command", target.name]) is None
+    assert live.live_input_file(tmp_path, "forge", ["verify", "--key"]) is None
+    for name in (
+        ".env",
+        "private.pem",
+        "a/b",
+        r"a\b",
+        "bad\ntext",
+        "a" * 256,
+        "x\u202ey",
+        42,
+    ):
+        assert live._display_file(name) is None
+    op = live.LiveOperation(
+        live.live_directory(tmp_path, create=True), "hsf", "compile", "codex"
+    )
+    live.write_live_record(
+        op.path.with_suffix(".current"),
+        {"name": "stale.py", "at": "2000-01-01T00:00:00+00:00"},
+    )
+    assert "current_file" not in live.live_view_snapshot(tmp_path)["operations"][0]
+    live.write_live_record(
+        op.path.with_suffix(".current"), {"name": "secret/hidden.py", "at": live._now()}
+    )
+    assert "current_file" not in live.live_view_snapshot(tmp_path)["operations"][0]
+    op.record(status="finished", exit_code=0)
+    assert not op.path.with_suffix(".current").exists()
+
+
 def test_live_activity_projects_concurrent_bricks_and_assembly(tmp_path):
     from factoryline.live_activity import (
         LiveActivity,

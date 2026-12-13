@@ -3651,9 +3651,12 @@ def _first_proof_search(
         for candidate in candidates:
             if _first_proof_stop(tried, chosen, started):
                 break
-            row, proof = _first_proof_try_copied(
-                workspace, destination, setup, len(tried), candidate, copied
-            )
+            from .live_activity import processing_file
+
+            with processing_file(candidate["module_file"]):
+                row, proof = _first_proof_try_copied(
+                    workspace, destination, setup, len(tried), candidate, copied
+                )
             tried.append(row)
             if proof is not None and row["outcome"] in {"hollow", "caught"}:
                 keep = chosen and (

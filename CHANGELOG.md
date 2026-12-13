@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Code Factory Live shows the current filename inside its working brick during local Python scans, repository First Proof attempts and supported single-file companion commands. Only the basename appears. It clears when work ends.
+
+- Separate native observation storage from optional Jev review. Python callers using the internal `context_efficiency.build_informed_actionability_case` helper should use the existing `factoryline.jev_classifier.build_informed_actionability_case` entry point.
+
 - Calibration and recall receipts share one implementation for precision, recall and Wilson intervals. Reading these metrics no longer loads the benchmark runner. Benchmark receipts now include the metrics source hash.
 - Intake and strict intent compilation share a single PRD parse. Fenced examples no longer supply requirements, actors, goals or framework recommendations. Mark fenced acceptance scenarios as `gherkin` or `feature`. Receipts still bind the original bytes and line numbers.
 - Keep non-goals separate from delivery requirements. Acceptance needs a connected Given, When and Then sequence with nonempty steps.

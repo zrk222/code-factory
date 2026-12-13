@@ -11,6 +11,7 @@ from .atomic_review_audit import (
     FINGERPRINT_SCHEMA as FINGERPRINT_SCHEMA,
     ReviewAuditError as ReviewAuditError,
     build_audit_fingerprint,
+    retain_native_observations,
 )
 from .import_context import (
     _FUNCTION_NODES,
@@ -5347,8 +5348,6 @@ def _security_scan_tree(
         )
     findings.extend(configuration_findings(tree, aliases, relative, nodes=nodes))
     findings.extend(redirect_source_findings(relative, tree, aliases, nodes))
-    from .audit_rule_search import retain_native_observations
-
     retain_native_observations(tree, path, findings)
     return findings
 

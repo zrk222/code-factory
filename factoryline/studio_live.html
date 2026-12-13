@@ -256,6 +256,11 @@
       padding: 2px 5px; background: rgba(7, 11, 16, 0.72);
     }
     .brick-description { color: var(--muted); font-size: .78rem; overflow-wrap: anywhere; flex: 1; }
+    .brick-description[data-file] {
+      display: block; min-width: 0; max-width: 100%; overflow: hidden;
+      text-overflow: ellipsis; white-space: nowrap; color: var(--status-ink);
+      font: 600 .78rem/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
     .brick-state {
       display: inline-flex; align-items: center; gap: 5px; align-self: flex-start;
       margin-top: 8px; padding: 2px 8px; border-radius: 99px;
@@ -1027,6 +1032,19 @@
       paintedOperations = seen;
       operations.replaceChildren(list);
     }
+    function paintFile(card, file) {
+      const label = card.querySelector(".brick-description");
+      if (!label) return;
+      if (file && typeof file === "string") {
+        if (!label.hasAttribute("data-file")) label.dataset.file = label.textContent;
+        if (label.textContent !== file) label.textContent = file;
+        label.title = file;
+      } else if (label.hasAttribute("data-file")) {
+        label.textContent = label.dataset.file;
+        label.removeAttribute("data-file");
+        label.removeAttribute("title");
+      }
+    }
     function paintBricks(latestCommands, activeCommands, live, current) {
       const activeBrick = current && brickOf(current.module);
       const nativeStages = latestAssemblyStages(live);
@@ -1054,6 +1072,7 @@
         if (card.dataset.state !== "running" && state === "running") announce(names[brick] + " started");
         card.dataset.state = state;
         card.dataset.running = String(working);
+        paintFile(card, active?.current_file);
         const label = card.querySelector(".brick-state");
         label.textContent = active ? "Running · " + active.action + " · " + elapsed(active.elapsed_ms)
           : brick === activeBrick ? "Running · " + current.stage
@@ -1202,7 +1221,7 @@
           failures++;
           signal("offline", failures > 3 ? "Viewer offline · run factory live --attach" : "Reconnecting…");
           reconnect.hidden = false;
-          for (const card of cards) card.dataset.running = "false";
+          for (const card of cards) { card.dataset.running = "false"; paintFile(card); }
         }
       } finally {
         inFlight = false;

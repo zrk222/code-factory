@@ -59,8 +59,6 @@ def _pre_pr_fixture(root, monkeypatch):
     import factoryline.verification as verification
 
     _scope_git(root, "init")
-    _scope_git(root, "config", "user.email", "factoryline@example.test")
-    _scope_git(root, "config", "user.name", "FactoryLine Test")
     (root / ".gitignore").write_text(".factory/\n")
     (root / "app.py").write_text("VALUE = 1\n")
     (root / "check.py").write_text("from app import VALUE\nassert VALUE == 2\n")
@@ -933,13 +931,20 @@ def _scope_git(root: Path, *args: str) -> None:
 
 def _scope_commit(root: Path, message: str) -> None:
     _scope_git(root, "add", "--all")
-    _scope_git(root, "commit", "-m", message)
+    _scope_git(
+        root,
+        "-c",
+        "user.email=factoryline@example.test",
+        "-c",
+        "user.name=FactoryLine Test",
+        "commit",
+        "-m",
+        message,
+    )
 
 
 def _scope_repository(root: Path) -> None:
     _scope_git(root, "init")
-    _scope_git(root, "config", "user.email", "factoryline@example.test")
-    _scope_git(root, "config", "user.name", "FactoryLine Test")
     (root / ".factory").mkdir()
     (root / ".factory/repository-scope.json").write_text(
         json.dumps(SCOPE_POLICY), encoding="utf-8"
@@ -1353,8 +1358,6 @@ def test_scope_guard_upgrades_only_trusted_legacy_base(tmp_path: Path) -> None:
     }
     (tmp_path / ".factory/repository-scope.json").write_text(json.dumps(legacy))
     subprocess.run(["git", "init", str(tmp_path)], check=True, capture_output=True)
-    _scope_git(tmp_path, "config", "user.name", "FactoryLine Test")
-    _scope_git(tmp_path, "config", "user.email", "factoryline@example.test")
     _scope_commit(tmp_path, "legacy trusted base")
     review = check_repository_scope(
         tmp_path,

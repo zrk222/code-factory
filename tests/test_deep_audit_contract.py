@@ -1723,22 +1723,67 @@ def _coordinator_wait_in_lease(root, child, observe):
 
 
 def _coordinator_cli_wait_terminal(root, request, child):
-    from factoryline.agentic_control import CoordinatorRequestStore
+    from factoryline.agentic_control import AgenticControlError, CoordinatorRequestStore
 
-    key = request["session_nonce"] + ":" + request["request_id"]
+    nonce, request_id = request["session_nonce"], request["request_id"]
+    key = f"{nonce}:{request_id}"
+    store = CoordinatorRequestStore(root)
+    pending = {"ADMITTED", "RUNNING"}
 
     def settled(rows):
         try:
-            state = json.loads(rows[key][0])["state"]
+            if json.loads(rows[key][0])["state"] in pending:
+                return None
         except (KeyError, IndexError, TypeError, ValueError):
             return None
-        return True if state not in {"ADMITTED", "RUNNING"} else None
+        # An atomic replacement can be visible before the writer releases
+        # the lock. Keep the verified read inside the same child/lease bound.
+        try:
+            terminal = store.read(nonce, request_id)
+        except AgenticControlError as exc:
+            if exc.code != "E_COORDINATOR_BUSY":
+                raise
+            return None
+        return None if terminal["state"] in pending else terminal
 
-    if not _coordinator_wait_in_lease(root, child, settled):
+    terminal = _coordinator_wait_in_lease(root, child, settled)
+    if terminal is None:
         pytest.fail("CLI did not settle the request within its own lease")
-    return CoordinatorRequestStore(root).read(
-        request["session_nonce"], request["request_id"]
-    )
+    return terminal
+
+
+@pytest.mark.parametrize("code", ["E_COORDINATOR_BUSY", "E_COORDINATOR_INTEGRITY"])
+def test_coordinator_terminal_read_respects_writer_lock(tmp_path, monkeypatch, code):
+    from factoryline.agentic_control import AgenticControlError, CoordinatorRequestStore
+
+    request = {"session_nonce": "s", "request_id": "r"}
+    terminal = {"state": "INCOMPLETE", "run_id": "verified"}
+    rows = {"s:r": [json.dumps({"state": "INCOMPLETE"})]}
+    reads = []
+
+    def read(_store, nonce, key):
+        reads.append((nonce, key))
+        if len(reads) == 1:
+            raise AgenticControlError(code, "writer active")
+        return terminal
+
+    def observe_in_lease(_root, _child, observe):
+        assert observe({}) is None
+        for _ in range(2):
+            result = observe(rows)
+            if result is not None:
+                return result
+        pytest.fail("did not observe verified state on the second read")
+
+    monkeypatch.setattr(CoordinatorRequestStore, "read", read)
+    monkeypatch.setitem(globals(), "_coordinator_wait_in_lease", observe_in_lease)
+    if code == "E_COORDINATOR_BUSY":
+        assert _coordinator_cli_wait_terminal(tmp_path, request, None) is terminal
+        assert reads == [("s", "r")] * 2
+    else:
+        with pytest.raises(AgenticControlError) as exc:
+            _coordinator_cli_wait_terminal(tmp_path, request, None)
+        assert exc.value.code == code and reads == [("s", "r")]
 
 
 def _coordinator_cli_assert_unsupported(result, root):

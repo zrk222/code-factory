@@ -1498,3 +1498,71 @@ def build_audit_fingerprint(
     if out_path is not None:
         _write_fingerprint(workspace, out_path, result)
     return result
+
+
+_NATIVE_OBSERVATION_KEYS = ("code", "path", "line", "column", "end_line", "end_column")
+_NATIVE_OBSERVATION_SCHEMA = "factory.native-observation-retention.v3"
+
+
+def retain_native_observations(tree, path, findings):
+    """Index complete producer reports by finding on their source generation."""
+    model = getattr(tree, "_security_source_model", None)
+    raw = model.source_bytes.get(path) if model is not None else None
+    if (
+        isinstance(raw, bytes)
+        and model.snapshots.get(path) is tree
+        and model.validate(path)
+    ):
+        grouped = {}
+        for row in findings:
+            if row.get("facts", {}).get("security_precondition"):
+                identity = tuple(row.get(key) for key in _NATIVE_OBSERVATION_KEYS)
+                grouped.setdefault(identity, []).append(
+                    {
+                        **dict(zip(_NATIVE_OBSERVATION_KEYS, identity)),
+                        "security_precondition": row["facts"]["security_precondition"],
+                    }
+                )
+        entries = {}
+        for identity, rows in grouped.items():
+            encoded = json.dumps(rows, sort_keys=True, ensure_ascii=True)
+            entries[identity] = {
+                "count": len(rows),
+                "sha256": sha256(encoded.encode()).hexdigest(),
+                "chunks": tuple(
+                    encoded[i : i + 64000] for i in range(0, len(encoded), 64000)
+                ),
+            }
+        tree._secondary_native_observations = (
+            raw,
+            {
+                "schema": _NATIVE_OBSERVATION_SCHEMA,
+                "count": sum(entry["count"] for entry in entries.values()),
+                "entries": entries,
+                "index_sha256": _native_observation_index_digest(entries),
+            },
+        )
+
+
+def _native_observation_index_digest(entries):
+    rows = [(key, entry["count"], entry["sha256"]) for key, entry in entries.items()]
+    if any(
+        not isinstance(key, tuple) or len(key) != len(_NATIVE_OBSERVATION_KEYS)
+        for key, _, _ in rows
+    ):
+        raise ValueError("invalid native observation identity key")
+    return sha256(json.dumps(rows, ensure_ascii=True).encode()).hexdigest()
+
+
+def _native_observation_entry(payload, finding):
+    entries = payload["entries"]
+    counts = [entry["count"] for entry in entries.values()]
+    if (
+        payload["schema"] != _NATIVE_OBSERVATION_SCHEMA
+        or type(payload["count"]) is not int
+        or any(type(count) is not int or count < 1 for count in counts)
+        or sum(counts) != payload["count"]
+        or _native_observation_index_digest(entries) != payload["index_sha256"]
+    ):
+        raise ValueError("inconsistent native observation inventory")
+    return entries.get(tuple(finding.get(key) for key in _NATIVE_OBSERVATION_KEYS))

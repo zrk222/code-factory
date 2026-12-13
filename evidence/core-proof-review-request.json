@@ -1135,6 +1135,39 @@
       "safe_to_skip": false
     },
     {
+      "name": "companion-and-launch-policy",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/companion-and-launch-policy.xml",
+        "tests/test_factoryline.py::test_companion_minimums_have_one_source",
+        "tests/test_commercial_packaging.py::test_effective_commercial_mode_uses_configured_policy_override",
+        "tests/test_change_review.py::test_change_review_blocks_and_says_so_when_the_scope_policy_is_unreadable",
+        "tests/test_change_review.py::test_scope_guard_upgrades_only_trusted_legacy_base",
+        "tests/test_change_review.py::test_pre_pr_final_revalidates_release_contract"
+      ],
+      "inputs": [
+        ".github/workflows/factory-proof.yml",
+        "evidence/core-proof-review-request.json",
+        "factory.topology.json",
+        "factoryline/change_review.py",
+        "factoryline/cli_bootstrap.py",
+        "factoryline/enterprise_enforcement.py",
+        "factoryline/protocol.py",
+        "pyproject.toml",
+        "tests/test_change_review.py",
+        "tests/test_commercial_packaging.py",
+        "tests/test_factoryline.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/companion-and-launch-policy.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
+    },
+    {
       "name": "muse-signed-read-scope",
       "command": [
         "python",
@@ -1463,6 +1496,51 @@
       ],
       "outputs": [
         ".factory/github-proof-review/proof-readers-and-confirmation.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
+    },
+    {
+      "name": "coordinator-and-review-boundaries",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/coordinator-and-review-boundaries.xml",
+        "tests/test_architecture_health.py::test_read_only_evidence_does_not_import_its_executors",
+        "tests/test_context_efficiency.py::test_context_call_evidence_and_order_context_candidates_bind_unambiguous_paths",
+        "tests/test_audit_rule_search.py::test_native_observation_zero_is_explicit_and_duplicates_are_preserved",
+        "tests/test_audit_rule_search.py::test_retrieval_revalidates_excerpts_before_projection",
+        "tests/test_audit_rule_search.py::test_native_observation_rekey_cannot_hide_retained_rows",
+        "tests/test_deep_audit_contract.py::test_coordinator_terminal_read_respects_writer_lock",
+        "tests/test_studio.py::test_live_file_tracks_only_work_in_progress",
+        "tests/test_studio.py::test_live_file_limits_and_stale_history",
+        "tests/test_studio.py::test_live_pane_runs_current_svg_states_and_denies_studio_post",
+        "tests/test_adoption.py::test_repo_scan_phase_telemetry_preserves_source_and_no_source_results"
+      ],
+      "inputs": [
+        "CHANGELOG.md",
+        "evidence/core-proof-review-request.json",
+        "factoryline/adoption.py",
+        "factoryline/atomic_review_audit.py",
+        "factoryline/audit_rule_search.py",
+        "factoryline/cli_studio.py",
+        "factoryline/context_efficiency.py",
+        "factoryline/jev_classifier.py",
+        "factoryline/live_activity.py",
+        "factoryline/review_audits.py",
+        "factoryline/studio_live.html",
+        "scripts/lead_hunter.test.mjs",
+        "tests/test_adoption.py",
+        "tests/test_architecture_health.py",
+        "tests/test_audit_rule_search.py",
+        "tests/test_context_efficiency.py",
+        "tests/test_deep_audit_contract.py",
+        "tests/test_studio.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/coordinator-and-review-boundaries.xml"
       ],
       "read_only": true,
       "safe_to_skip": false

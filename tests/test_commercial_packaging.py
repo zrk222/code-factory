@@ -108,10 +108,14 @@ def test_effective_commercial_mode_uses_configured_policy_override(
     path.write_text(json.dumps(configured), encoding="utf-8")
     monkeypatch.setenv("FACTORY_COMMERCIAL_POLICY", str(path))
     monkeypatch.delenv("FACTORY_COMMERCIAL_MODE", raising=False)
-    assert (
-        effective_commercial_mode(now=datetime(2027, 1, 1, tzinfo=timezone.utc), env={})
-        == "enforce"
-    )
+    moment = datetime(2027, 1, 1, tzinfo=timezone.utc)
+    assert effective_commercial_mode(now=moment, env={}) == "enforce"
+
+    # The same policy passed directly must still override the bundled launch date.
+    monkeypatch.delenv("FACTORY_COMMERCIAL_POLICY")
+    explicit = cp.parse_policy(configured)
+    assert effective_commercial_mode(now=moment, env={}) == "off"
+    assert effective_commercial_mode(policy=explicit, now=moment, env={}) == "enforce"
 
 
 def test_launch_mode_replaces_blank_environment_default(monkeypatch):
