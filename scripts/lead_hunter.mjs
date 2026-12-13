@@ -56,20 +56,18 @@ function matchStaticAnchor(raw) {
 
 /** Extract blinded high-signal static sink/template anchors for hybrid hunting. */
 export function extractStaticAnchors(path, text, { startLine = 1, endLine = Infinity, extraLeads = [], maxAnchors = 10 } = {}) {
-  const lines = String(text).split('\n');
-  const limitEnd = Math.min(lines.length, endLine);
-  const byLine = new Map();
-  for (const lead of extraLeads) {
-    if (lead.line >= startLine && lead.line <= limitEnd && knownFamily(lead.family)) byLine.set(lead.line, { line: lead.line, family: lead.family, source: 'sink' });
-  }
+  const lines = String(text).split('\n'), limitEnd = Math.min(lines.length, endLine), inRange = line => line >= startLine && line <= limitEnd;
+  const byLine = new Map(extraLeads.filter(lead => inRange(lead.line) && knownFamily(lead.family))
+    .map(lead => [lead.line, { line: lead.line, family: lead.family, source: 'sink' }]));
   const chosen = new Map([...byLine.values()].sort((a, b) => a.line - b.line).slice(0, maxAnchors).map(anchor => [anchor.line, anchor]));
-  const byFamily = new Map();
-  for (let lineNo = startLine; lineNo <= limitEnd; lineNo += 1) {
-    const family = byLine.has(lineNo) ? null : matchStaticAnchor(lines[lineNo - 1]);
-    if (family) (byFamily.get(family) ?? byFamily.set(family, []).get(family)).push({ line: lineNo, family, source: 'static' });
-  }
-  // Rarest family first, one line each in turn, so a repeated family cannot crowd out a rarer one.
-  const queues = [...byFamily.values()].sort((a, b) => a.length - b.length || (a[0].family < b[0].family ? -1 : 1));
+  const statics = Array.from({ length: Math.max(0, limitEnd - startLine + 1) }, (_, i) => startLine + i).filter(line => !byLine.has(line))
+    .map(line => ({ line, family: matchStaticAnchor(lines[line - 1]), source: 'static' })).filter(anchor => anchor.family);
+  return takeRarestFirst([...Map.groupBy(statics, anchor => anchor.family).values()], chosen, maxAnchors);
+}
+
+// Rarest family first, one line each in turn, so a repeated family cannot crowd out a rarer one.
+function takeRarestFirst(groups, chosen, maxAnchors) {
+  const queues = groups.sort((a, b) => a.length - b.length || (a[0].family < b[0].family ? -1 : 1));
   for (let round = 0; chosen.size < maxAnchors && queues.some(queue => queue.length > round); round += 1) {
     for (const queue of queues) if (chosen.size < maxAnchors && queue[round]) chosen.set(queue[round].line, queue[round]);
   }
