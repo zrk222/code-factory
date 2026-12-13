@@ -1741,10 +1741,19 @@ if [[ "$FAIL" == preflight ]]; then set -- --preflight; fi
 if [[ "$FAIL" == missing ]]; then set -- "$@" missing; fi
 source run.sh
 """
+    env = {**os.environ, "FAIL": failure}
+    if os.name == "nt":
+        # Git Bash searches the inherited developer PATH for every fixture process.
+        git = Path(bash).parent.parent
+        system = Path(os.environ["SystemRoot"])
+        env["PATH"] = os.pathsep.join(
+            str(path)
+            for path in (git / "bin", git / "usr/bin", system / "System32", system)
+        )
     result = subprocess.run(
         [bash, "-c", command],
         cwd=tmp_path,
-        env={**os.environ, "FAIL": failure},
+        env=env,
         capture_output=True,
         text=True,
         timeout=15,
