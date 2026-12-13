@@ -1806,6 +1806,23 @@ def test_lightweight_worker_and_pr_import_boundaries():
     )
 
 
+def test_change_review_import_defers_graph_and_audit_stacks():
+    # scope-check and GitHub proof review import change_review on every PR;
+    # graph_ops alone pulls ~50 projection modules (~2 s cold).
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, factoryline.github_proof_review; "
+            "loaded = {'factoryline.graph_ops', 'factoryline.review_audits'} "
+            "& sys.modules.keys(); "
+            "assert not loaded, loaded",
+        ],
+        check=True,
+        cwd=Path(__file__).resolve().parents[1],
+    )
+
+
 def test_protocol_import_defers_importlib_metadata():
     subprocess.run(
         [
