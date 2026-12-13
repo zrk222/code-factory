@@ -6,10 +6,12 @@ from pathlib import Path
 
 import pytest
 
+from factoryline import appforge_native_surface as native
 from factoryline.appforge_native_surface import (
     ANDROID_CONTRACT_SCHEMA,
     CONTRACT_SCHEMA,
     EVIDENCE_SCHEMA,
+    build_android_app,
     create_surface_matrix,
     native_surface_projection,
     verify_native_surface,
@@ -41,6 +43,74 @@ def _candidate(root: Path) -> Path:
         root / "candidate.json",
         {"schema": "factory.appforge.release-candidate.v1", "candidate": CANDIDATE},
     )
+
+
+def _android_candidate(root: Path, **edits: str) -> Path:
+    return _write(
+        root / "candidate.json",
+        {
+            "schema": "factory.appforge.release-candidate.v1",
+            "candidate": CANDIDATE | {"source_commit": "a" * 40} | edits,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        {"bundle_identifier": "app.example; bad"},
+        {"version": '1.0" broken'},
+        {"build_number": "2100000001"},
+    ],
+)
+def test_android_build_rejects_invalid_candidate(tmp_path, edits):
+    output = tmp_path / "android"
+    candidate = _android_candidate(tmp_path, **edits)
+    with pytest.raises(RevenueForgeError, match="valid Android package"):
+        build_android_app(tmp_path, candidate, output)
+    assert not output.exists()
+
+
+def test_android_build_rejects_invalid_source_commit(tmp_path):
+    candidate = _android_candidate(tmp_path, source_commit="abc123")
+    output = tmp_path / "android"
+    with pytest.raises(RevenueForgeError, match="40-character source commit SHA"):
+        build_android_app(tmp_path, candidate, output)
+    assert not output.exists()
+
+
+def test_android_build_preserves_existing_output(tmp_path):
+    output = tmp_path / "android"
+    original = _write(output / "original.json", {"data": "preserved"})
+    with pytest.raises(RevenueForgeError, match="new Android build output"):
+        build_android_app(tmp_path, _android_candidate(tmp_path), output)
+    assert original.read_bytes() == b'{"data": "preserved"}'
+
+
+def test_android_build_rejects_escaping_output(tmp_path):
+    workspace = tmp_path / "repo"
+    candidate = _android_candidate(workspace)
+    output = tmp_path / "outside"
+    with pytest.raises(RevenueForgeError, match="inside the workspace"):
+        build_android_app(workspace, candidate, output)
+    assert not output.exists()
+
+
+def test_android_build_cleans_scratch_after_failed_verification(tmp_path, monkeypatch):
+    candidate = _android_candidate(tmp_path)
+    output = tmp_path / "android"
+    monkeypatch.setattr(native, "_android_toolchain", lambda: {})
+    monkeypatch.setattr(
+        native, "_android_compile", lambda stage, *args: stage / "bad.apk"
+    )
+
+    def reject(*_args):
+        raise RevenueForgeError("APPFORGE_ANDROID_BUILD_FAILED", "Invalid signature")
+
+    monkeypatch.setattr(native, "_android_apk_readback", reject)
+    with pytest.raises(RevenueForgeError, match="Invalid signature"):
+        build_android_app(tmp_path, candidate, output)
+    assert list(tmp_path.iterdir()) == [candidate]
 
 
 def _contract(root: Path, source: Path) -> Path:

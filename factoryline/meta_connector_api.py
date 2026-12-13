@@ -86,6 +86,8 @@ MCP_TOOLS = (
 
 READ_SCHEMA = "factory.muse.read.v1"
 SCOPE_SCHEMA = "factory.muse.scope.v1"
+PROOF_SCOPE_SCHEMA = "factory.muse.proof-scope.v1"
+EXPECTED_OUTPUT_SCHEMA = "factory.muse.expected-output.v1"
 PAYLOAD_TYPE = "application/vnd.factory.muse.read.v1+json"
 NOTICE_VERSION = "muse-audit-read-proof-v1"
 SCOPE_HEADER = "HTTP_X_FACTORY_MUSE_SCOPE"
@@ -1935,6 +1937,13 @@ def _workspace_bytes(workspace: Path, target: Path) -> bytes:
         return handle.read(MAX_BYTES + 1)
 
 
+def _unique_json_members(pairs: list[tuple[str, Any]]) -> dict:
+    members = dict(pairs)
+    if len(members) != len(pairs):
+        raise ValueError("Muse proof JSON contains duplicate members")
+    return members
+
+
 def _read(workspace: Path, path: Path, digest: str) -> object:
     from hashlib import sha256
 
@@ -1948,7 +1957,7 @@ def _read(workspace: Path, path: Path, digest: str) -> object:
     if len(raw) > MAX_BYTES or sha256(raw).hexdigest() != _digest(digest, "input"):
         raise ValueError("Muse proof input digest or size is invalid")
     try:
-        return json.loads(raw)
+        return json.loads(raw, object_pairs_hook=_unique_json_members)
     except RecursionError as exc:
         raise ValueError("Muse proof JSON is nested too deeply") from exc
 
@@ -2045,7 +2054,7 @@ def _verified_reads(
 
 
 def _scope_targets(scope: dict) -> list[tuple[str, str, str, str | None]]:
-    if scope.get("schema") != SCOPE_SCHEMA:
+    if scope.get("schema") not in (SCOPE_SCHEMA, PROOF_SCOPE_SCHEMA):
         raise ValueError("invalid Muse scope manifest")
     for field in ("account_sha256", "policy_sha256"):
         _digest(scope.get(field), field)
@@ -2063,13 +2072,92 @@ def _scope_targets(scope: dict) -> list[tuple[str, str, str, str | None]]:
     return targets
 
 
+def _expected_targets(workspace: Path, scope: dict, targets: list[tuple]) -> dict:
+    identity_fields = {"operation", "object_sha256", "page_sha256"}
+    if any(row.keys() != identity_fields for row in scope["required"]):
+        raise ValueError("Muse proof-scope reads must declare only their identity")
+    expected = _read_object(workspace, scope["expected"], "expected output")
+    if (
+        set(expected) != {"schema", "required"}
+        or expected["schema"] != EXPECTED_OUTPUT_SCHEMA
+    ):
+        raise ValueError("invalid Muse expected-output manifest")
+    rows = expected["required"]
+    if not isinstance(rows, list) or len(rows) != len(targets):
+        raise ValueError("Muse expectations must cover the declared reads exactly once")
+    expected_fields = identity_fields | {"payload_sha256"}
+    if any(not isinstance(row, dict) or row.keys() != expected_fields for row in rows):
+        raise ValueError("invalid Muse expected-output row")
+    expected_reads = {
+        row[:3]: _digest(row[3], "Muse expected payload")
+        for row in map(_read_operation, rows)
+    }
+    declared = {row[:3] for row in targets if row[3] is None}
+    if len(expected_reads) != len(targets) or expected_reads.keys() != declared:
+        raise ValueError("Muse expectations must cover the declared reads exactly once")
+    return expected_reads
+
+
+def _prove_expected_reads(
+    expected: dict, reads: set, coverage: dict, scope: dict
+) -> dict:
+    observed = {target: set() for target in expected}
+    unexpected = set()
+    for *parts, payload in reads:
+        target = tuple(parts)
+        if target in observed:
+            observed[target].add(payload)
+        else:
+            unexpected.add(target)
+    conflicts = sum(len(values) > 1 for values in observed.values())
+    mismatches = sum(
+        bool(values) and values != {expected[target]}
+        for target, values in observed.items()
+    )
+    proof = {
+        **coverage,
+        "schema": "factory.muse.proof.v1",
+        "state": "INCOMPLETE"
+        if coverage["state"] != "COMPLETE" or mismatches or unexpected
+        else "COMPLETE",
+        "covered": coverage["covered"] - mismatches,
+        "expected_sha256": scope["expected"]["sha256"],
+        "trust_root_sha256": scope["trust_root"]["sha256"],
+        "mismatched": mismatches,
+        "conflicting": conflicts,
+        "unexpected": len(unexpected),
+    }
+    return {**proof, "proof_sha256": canonical_sha(proof)}
+
+
+def _missing_muse_reads(targets: list[tuple], reads: set) -> list[tuple]:
+    """Match pinned responses exactly and legacy scope identities by their first three fields."""
+    observed = {row[:3] for row in reads}
+    return [
+        row
+        for row in targets
+        if (row not in reads if row[3] is not None else row[:3] not in observed)
+    ]
+
+
 def verify_muse_scope(
-    root: Path, scope_ref: dict, receipt_ref: dict, *, now: datetime | None = None
+    root: Path,
+    scope_ref: dict,
+    receipt_ref: dict,
+    *,
+    now: datetime | None = None,
+    require_expected: bool = False,
 ) -> dict:
     """Report coverage of the exact declared reads against trusted DSSE proofs."""
     workspace = Path(root).resolve()
     scope = _read_object(workspace, scope_ref, "scope")
     targets = _scope_targets(scope)
+    proof_scope = scope["schema"] == PROOF_SCOPE_SCHEMA
+    if require_expected and not proof_scope:
+        raise ValueError(
+            "Muse prove requires a proof scope with pinned expected output"
+        )
+    expected = _expected_targets(workspace, scope, targets) if proof_scope else None
     envelopes = _read_ref(workspace, receipt_ref)
     if not isinstance(envelopes, list) or len(envelopes) > MAX_RECEIPTS:
         raise ValueError("Muse proof bundle must contain at most 128 envelopes")
@@ -2081,13 +2169,8 @@ def verify_muse_scope(
         trust_root,
         now or datetime.now(timezone.utc),
     )
-    observed = {row[:3] for row in reads}
-    missing = [
-        row
-        for row in targets
-        if (row not in reads if row[3] is not None else row[:3] not in observed)
-    ]
-    return {
+    missing = _missing_muse_reads(targets, reads)
+    coverage = {
         "schema": "factory.muse.coverage.v1",
         "state": "INCOMPLETE" if missing or rejected else "COMPLETE",
         "scope_sha256": scope_ref["sha256"],
@@ -2103,3 +2186,8 @@ def verify_muse_scope(
         ],
         "rejected": rejected,
     }
+    return (
+        _prove_expected_reads(expected, reads, coverage, scope)
+        if expected is not None
+        else coverage
+    )

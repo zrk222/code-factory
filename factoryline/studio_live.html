@@ -192,9 +192,17 @@
 
     .lane {
       display: grid; gap: 10px; align-items: stretch;
-      grid-template-columns: repeat(6, minmax(0, 1fr));
+      grid-template-columns: repeat(7, minmax(0, 1fr));
     }
-    @media (max-width: 980px) { .lane { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 1130px) {
+      .lane { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .brick-slot:last-child { grid-column: 1 / -1; }
+      .brick[data-brick="redteam"] { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; }
+      .brick[data-brick="redteam"] .glyph { grid-row: 1 / 3; margin: 0; }
+      .brick[data-brick="redteam"] .brick-head { grid-column: 2; margin: 0; }
+      .brick[data-brick="redteam"] .brick-description { grid-column: 2; grid-row: 2; }
+      .brick[data-brick="redteam"] .brick-state { grid-column: 3; grid-row: 1 / 3; align-self: center; margin: 0; }
+    }
     @media (max-width: 600px) { .lane { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
     .brick-slot { position: relative; display: flex; align-items: stretch; min-width: 0; }
@@ -204,7 +212,7 @@
       display: grid; place-items: center;
     }
     .brick-slot:last-child .brick-link { display: none; }
-    @media (max-width: 980px) { .brick-link { display: none; } }
+    @media (max-width: 1130px) { .brick-link { display: none; } }
     .brick-link svg { width: 16px; height: 16px; overflow: visible; }
     .brick-link path { stroke: rgba(147, 169, 189, 0.35); stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
     .brick-link[data-hot="true"] path {
@@ -232,6 +240,8 @@
     .brick[data-brick="hsf"] { --brick-tint: #b692ff; }
     .brick[data-brick="prestige"] { --brick-tint: #f472b6; }
     .brick[data-brick="appforge"] { --brick-tint: #38bdf8; }
+    .brick[data-brick="redteam"] { --brick-tint: #fda4af; }
+    .brick[data-brick="redteam"] .brick-title { white-space: nowrap; font-size: .9rem; }
     .brick:hover { border-color: var(--brick-tint); }
     .brick[aria-pressed="true"] {
       outline: 2px solid var(--brick-tint); outline-offset: 2px;
@@ -257,8 +267,8 @@
     @keyframes working-glow {
       50% { border-color: #7ef8cb; box-shadow: 0 0 0 2px rgba(94, 242, 190, 0.35), 0 6px 22px rgba(94, 242, 190, 0.25); }
     }
-    .brick-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
-    .brick-title { display: block; font-size: .98rem; font-weight: 700; color: var(--text); }
+    .brick-head { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
+    .brick-title { overflow-wrap: anywhere; display: block; font-size: .98rem; font-weight: 700; color: var(--text); }
     .kbd {
       font: 700 .7rem/1 ui-monospace, SFMono-Regular, Consolas, monospace;
       color: var(--muted); border: 1px solid var(--border); border-radius: 5px;
@@ -272,6 +282,7 @@
       font: 600 .78rem/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
     }
     .brick-state {
+      max-width: 100%; overflow-wrap: anywhere;
       display: inline-flex; align-items: center; gap: 5px; align-self: flex-start;
       margin-top: 8px; padding: 2px 8px; border-radius: 99px;
       font-size: .75rem; font-weight: 600; font-variant-numeric: tabular-nums;
@@ -284,6 +295,8 @@
     }
     .ink { stroke: var(--status-ink); }
     .glyph .motion { transform-box: fill-box; transform-origin: center; }
+    [data-running="true"][data-brick="redteam"] .motion { animation: sweep-report 1.6s ease-in-out infinite; }
+    @keyframes sweep-report { 50% { transform: translateY(19px); } }
     [data-running="true"][data-brick="factory"] .motion { animation: pulse 1.5s ease-in-out infinite; }
     [data-running="true"][data-brick="specline"] .motion { stroke-dasharray: 22; animation: write 1.7s ease-in-out infinite; }
     [data-running="true"][data-brick="forge"] .motion { animation: strike 1.2s ease-in-out infinite; }
@@ -398,7 +411,7 @@
     /* Motion polish (all disabled under reduced motion below) */
     @property --ring { syntax: "<number>"; inherits: false; initial-value: 0; }
     .brick::after {
-      content: ""; position: absolute; inset: -1px; border-radius: inherit; padding: 2px; pointer-events: none;
+      content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 2px; pointer-events: none;
       background: conic-gradient(from -90deg, var(--brick-tint) calc(var(--ring) * 360deg), transparent 0);
       -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
       -webkit-mask-composite: xor; mask-composite: exclude;
@@ -508,7 +521,7 @@
         </div>
         <div>
           <h1>Code Factory Live<span id="workflow-label"></span></h1>
-          <p class="subtitle">Follow work, handoffs and retries across six bricks.</p>
+          <p class="subtitle">Follow six assembly bricks and RED-TEAM reporting.</p>
         </div>
       </div>
       <div class="controls">
@@ -572,7 +585,7 @@
     <section class="pipeline-wrap" aria-label="Code Factory and its bricks">
       <div class="pipeline-header">
         <h2>Assembly pipeline</h2>
-        <span class="live-flow-tag">Keys <span class="kbd">1</span>–<span class="kbd">6</span> inspect · <span class="kbd">Space</span> pause · <span class="kbd">/</span> filter</span>
+        <span class="live-flow-tag">Keys <span class="kbd">1</span>–<span class="kbd">7</span> inspect · <span class="kbd">Space</span> pause · <span class="kbd">/</span> filter</span>
       </div>
       <div id="live-handoff-banner" class="handoff-banner" data-active="false" role="status">
         <span class="handoff-tag" id="handoff-badge">Handoff flow</span>
@@ -652,6 +665,17 @@
             </svg>
             <span class="brick-head"><span class="brick-title">AppForge</span><span class="kbd">6</span></span>
             <span class="brick-description">Assemble app delivery</span><span class="brick-state">Idle</span>
+          </button>
+        </div>
+        <div class="brick-slot">
+          <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail bridge" data-state="idle" data-brick="redteam" data-cmd="factory redteam status">
+            <svg class="glyph" viewBox="0 0 96 64" aria-hidden="true">
+              <path d="M48 6 71 15v15q0 17-23 28Q25 47 25 30V15Z"/>
+              <path d="M40 23h16m-16 7h16m-16 7h9" opacity=".7"/>
+              <path class="ink motion" d="M32 20h32" stroke-width="3"/>
+            </svg>
+            <span class="brick-head"><span class="brick-title">RED-TEAM</span><span class="kbd">7</span></span>
+            <span class="brick-description">Security reports</span><span class="brick-state">Idle</span>
           </button>
         </div>
       </div>
@@ -894,7 +918,16 @@
     const currentStage = live => live?.status === "active" ? live.current_stage : null;
     const brickOf = module => stageBrick[String(module).toLowerCase()];
     const stageSummary = exit => ({ ok: "Complete", failed: "Failed", skipped: "Skipped", "would-run": "Previewed" })[exit] || exit;
+    const bridgeNames = {
+        "redteam-doctor": "Service check", "redteam-wire": "Setup", "redteam-status": "Configuration",
+        "redteam-submit": "Job submission", "redteam-report": "Report retrieval",
+        "redteam-jobs": "Job list", "redteam-call": "Service request", "redteam-drop-zone": "Report location"
+      };
+    const actionName = row => row.brick === "redteam" ? bridgeNames[row.action] || "Reporting" : row.action;
     const outcome = row => row.resolved ? "Resolved"
+      : row.status === "finished" && row.action === "redteam-submit" && row.exit_code === 0 ? "Submitted"
+      : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 0 ? "Request returned"
+      : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 3 ? "Job pending"
       : row.status === "finished" ? row.exit_code === 0 ? "Complete" : "Exit " + row.exit_code
       : row.status === "stale" ? "No recent heartbeat" : row.status === "interrupted" ? "Interrupted" : "Running";
     function line(name, summary, tone = "") {
@@ -942,7 +975,12 @@
         entries.push(line(stg.stage, "Assembly · " + outcome + " · " + elapsed(stg.wall_ms), tone));
       }
       for (const row of rows.filter(row => row.brick === selected)) {
-        entries.push(commandLine(row.action, row));
+        entries.push(commandLine(actionName(row), row));
+      }
+      if (selected === "redteam") {
+        const report = document.getElementById("bridge-report");
+        if (!report.hidden) entries.push(line("Report", report.textContent));
+        if (!entries.length) entries.push(line("Idle", "Waiting for a local RED-TEAM command"));
       }
       if (!entries.length) entries.push(line("Idle", "Waiting for work in this workspace"));
       document.getElementById("brick-detail-title").textContent = names[selected] + " activity";
@@ -1114,7 +1152,7 @@
       const list = document.createDocumentFragment();
       const seen = new Set();
       for (const row of filtered) {
-        const item = commandLine((names[row.brick] || row.brick) + " · " + row.action, row);
+        const item = commandLine((names[row.brick] || row.brick) + " · " + actionName(row), row);
         const key = row.id || row.started_at || ((row.brick || "") + row.action);
         seen.add(key);
         if (paintedOperations && !paintedOperations.has(key)) item.classList.add("enter");
@@ -1163,9 +1201,11 @@
         if (card.dataset.state !== "running" && state === "running") announce(names[brick] + " started");
         card.dataset.state = state;
         card.dataset.running = String(working);
-        paintFile(card, active?.current_file);
+        const reporting = brick === "redteam";
+        paintFile(card, reporting ? active && actionName(active) : active?.current_file);
         const label = card.querySelector(".brick-state");
-        label.textContent = active ? "Running · " + active.action + " · " + elapsed(active.elapsed_ms)
+        label.textContent = reporting && active ? "Running · " + elapsed(active.elapsed_ms)
+          : active ? "Running · " + active.action + " · " + elapsed(active.elapsed_ms)
           : brick === activeBrick ? "Running · " + current.stage
           : newerStage ? stageSummary(native.status) + " · " + elapsed(native.wall_ms)
           : latest ? outcome(latest) + " · " + elapsed(latest.elapsed_ms) : "Idle";
@@ -1198,11 +1238,7 @@
       const status = document.getElementById("bridge-status");
       const report = document.getElementById("bridge-report");
       const request = document.getElementById("bridge-request");
-      const name = ({
-        "redteam-doctor": "Service check", "redteam-wire": "Setup", "redteam-status": "Configuration",
-        "redteam-submit": "Job submission", "redteam-report": "Report retrieval",
-        "redteam-jobs": "Job list", "redteam-call": "Service request", "redteam-drop-zone": "Report location"
-      })[latest?.action];
+      const name = bridgeNames[latest?.action];
       const running = latest?.status === "running";
       const ok = latest?.status === "finished" && latest.exit_code === 0;
       panel.dataset.phase = !name ? "idle" : running || ok ? "active" : "review";
@@ -1321,7 +1357,18 @@
           failures++;
           signal("offline", "Disconnected");
           reconnect.hidden = false;
-          for (const card of cards) { card.dataset.running = "false"; paintFile(card); }
+          for (const card of cards) {
+            if (card.dataset.running === "true") {
+              card.dataset.state = "idle";
+              card.querySelector(".brick-state").textContent = "Disconnected";
+            }
+            card.dataset.running = "false";
+            paintFile(card);
+          }
+          document.getElementById("bridge-status").dataset.state = "offline";
+          document.getElementById("bridge").dataset.phase = "idle";
+          lastBridge = "";
+          document.getElementById("bridge-status").textContent = "Disconnected";
         }
       } finally {
         inFlight = false;

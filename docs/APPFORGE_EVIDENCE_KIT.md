@@ -1,5 +1,31 @@
 # AppForge evidence kit
 
+## Build a first local app
+
+Run the `init` example below with `--framework native --platform android`
+for Android or `--framework expo --platform both` for Expo. Choose one path
+per candidate. Use a new output folder each time.
+
+```sh
+factory appforge build --target android --candidate .factory/appforge/start-42/release-candidate.json --out-dir android-preview
+factory appforge build --target expo --candidate .factory/appforge/start-42/release-candidate.json --out-dir expo-preview
+```
+
+The Android command builds a Daily Focus starter that remembers a task locally.
+It requires a JDK and Android SDK with API 35 and build tools 35, and checks
+the debug signature, package, version, launcher and permissions before returning
+the APK path and receipt. Use a dedicated emulator for a test install.
+
+Expo generates a session-only task editor for the selected platforms. The starter
+receipt binds the init receipt, candidate and three generated files. Run
+`npm install` and `npm start` inside the output folder to preview it. Use
+`npm run export` to bundle the selected platforms. Dependency installation
+requires network access on first use.
+
+Both commands produce a fixed starter under the chosen app identity. Neither
+compiles arbitrary feature requests, signs production releases, proves device
+behavior or publishes to a store. Collect that evidence separately.
+
 ## Start from an iOS or Android release candidate
 
 For a native, Flutter, Kotlin Multiplatform or Expo app, select the platform

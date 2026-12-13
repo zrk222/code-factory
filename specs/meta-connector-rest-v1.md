@@ -240,7 +240,8 @@ host's private `FACTORY_META_MUSE_RECEIPT_KEY_PEM` environment secret, and setti
 `code-factory` issuer. Pin the public trust root with the `muse-read` role.
 Keep the key file in the host's private secret store.
 
-Supply `X-Factory-Muse-Scope: <scope SHA-256>` on a GET of an audit list,
+Set `X-Factory-Muse-Scope` to the approved scope file's lowercase SHA-256
+hex digest on a GET of an audit list,
 item, findings, coverage, or repair plan. A successful authorized response
 includes a JSON DSSE envelope in `X-Factory-Muse-Receipt`. The signed
 `factory.muse.read.v1` payload binds the exact scope, policy, operation,
@@ -249,6 +250,9 @@ scope, observation time, seven-day validation window and privacy notice
 version. It contains no raw audit content or tokens. Denied and excluded
 requests return an HTTP error without coverage evidence. If a client opts in
 and signing is unavailable, that request fails closed. Ordinary reads continue.
+
+In the shell examples, set `APPROVED_SCOPE_SHA256` to the independently approved
+scope digest and `READS_SHA256` to the SHA-256 of the saved receipt bundle.
 
 A `factory.muse.scope.v1` manifest names `account_sha256`, `policy_sha256`,
 the mission `feature`, its `source_commit`, the exact `trust_root` reference,
@@ -261,11 +265,36 @@ exploratory read to prepare the manifest, then request fresh proofs against
 the final manifest digest. Write the response envelopes to a JSON array.
 
 ```text
-factory muse status --scope scope.json --scope-sha256 <sha256> --receipts reads.json --receipts-sha256 <sha256> --json
+factory muse status --scope scope.json --scope-sha256 "$APPROVED_SCOPE_SHA256" --receipts reads.json --receipts-sha256 "$READS_SHA256" --json
 ```
+
+Use `factory muse prove` when the expected output must come from an
+independent fixture or reviewed evaluator. Create the expected-output manifest
+before collecting signed reads. Its schema is `factory.muse.expected-output.v1`
+and its `required` array has one row per scope read with `operation`,
+`object_sha256`, `page_sha256`, and the canonical JSON `payload_sha256`
+calculated from the independent output. Keep response bodies out of both
+manifests. Use the `factory.muse.proof-scope.v1` schema with the same scope
+fields, omit inline payload digests from its `required` rows, and add an
+`expected` reference containing the expected manifest's workspace-relative
+`path` and exact file `sha256`. Request fresh receipts using the final scope
+digest. The signed receipts bind that digest, which also pins the expectations
+and trust root.
+
+```text
+factory muse prove --scope proof-scope.json --scope-sha256 "$APPROVED_SCOPE_SHA256" --receipts reads.json --receipts-sha256 "$READS_SHA256" --json
+```
+
+The proof is incomplete for missing, invalid, unexpected, or differing reads.
+Repeated receipts for the same output are accepted. Divergent signed outputs
+for the same target fail even when one matches the expectation. The JSON
+report binds the scope, expected manifest, receipt bundle and trust root
+digests and reports coverage counts without exposing response bodies or
+credentials. The caller owns the provenance of the expected digest.
 
 Assembly verifies coverage when the release contract declares `muse:scope`
 and supplies `evidence["muse:scope"]` with `scope` and `receipts` references.
+With a proof scope, Assembly also requires expected-output verification.
 A reference contains the workspace-relative `path` and exact `sha256`.
 The release operator supplies the approved scope hash separately in
 `FACTORY_MUSE_RELEASE_SCOPE_SHA256`. This pins the trust root, account,

@@ -333,6 +333,95 @@ def test_evidence_kit_refuses_overwrite_and_invalid_candidate_schema(
         create_evidence_kit(tmp_path, invalid, design, Path("other-kit"))
 
 
+@pytest.mark.parametrize("framework", ["expo", "native"])
+def test_expo_starter_respects_single_platform_and_framework(tmp_path, framework):
+    from factoryline.appforge_evidence_kit import create_expo_starter
+
+    initialize_appforge(
+        tmp_path,
+        Path("start"),
+        app_name="Daily Focus",
+        bundle_identifier="app.demo.focus",
+        version="1",
+        build_number="1",
+        source_commit="a" * 40,
+        audience="Students",
+        primary_job="Complete a task",
+        desired_emotion="Focus",
+        platform="ios",
+        framework=framework,
+    )
+    source = tmp_path / "start/release-candidate.json"
+    output = tmp_path / "output"
+    if framework == "native":
+        with pytest.raises(ValueError, match="framework expo"):
+            create_expo_starter(tmp_path, source, output)
+        assert not output.exists()
+    else:
+        create_expo_starter(tmp_path, source, output)
+        assert json.loads((output / "app.json").read_bytes())["expo"]["platforms"] == [
+            "ios"
+        ]
+
+
+def test_expo_cli_binds_starter_and_rejects_drift(tmp_path, capsys):
+    initialize_appforge(
+        tmp_path,
+        Path("init"),
+        app_name="Mira's focus",
+        bundle_identifier="app.example.focus",
+        version="1.0.1",
+        build_number="23",
+        source_commit="c" * 40,
+        audience="Writers",
+        primary_job="Finish one task",
+        desired_emotion="Calm",
+        platform="both",
+        framework="expo",
+    )
+    candidate = tmp_path / "init/release-candidate.json"
+    args = [
+        "appforge",
+        "build",
+        "--target",
+        "expo",
+        "--root",
+        str(tmp_path),
+        "--candidate",
+        str(candidate),
+        "--json",
+        "--out-dir",
+    ]
+    assert main([*args, "mobile"]) == 0
+    output = json.loads(capsys.readouterr().out)
+    project = tmp_path / output["project_path"]
+    assert json.loads((tmp_path / output["receipt_path"]).read_bytes()) == output
+    assert (
+        output["candidate_sha256"] == hashlib.sha256(candidate.read_bytes()).hexdigest()
+    )
+    assert output["authority"]["native_build"] is False
+    assert set(output["files"]) == {"app.json", "index.js", "package.json"}
+    for path, digest in output["files"].items():
+        assert hashlib.sha256((project / path).read_bytes()).hexdigest() == digest
+    app = json.loads((project / "app.json").read_bytes())["expo"]
+    assert app["platforms"] == ["ios", "android"]
+    assert app["name"] == "Mira's focus"
+    assert (
+        app["ios"]["bundleIdentifier"]
+        == app["android"]["package"]
+        == "app.example.focus"
+    )
+    assert app["ios"]["buildNumber"] == "23" and app["android"]["versionCode"] == 23
+    assert "Mira's" not in (project / "index.js").read_text(encoding="utf8")
+    assert main([*args, "mobile"]) == 2
+    assert main([*args, "../outside"]) == 2
+    stale = json.loads(candidate.read_bytes())
+    stale["candidate"]["version"] = "2.0.0"
+    _write(candidate, stale)
+    assert main([*args, "stale"]) == 2
+    assert not (tmp_path / "stale").exists()
+
+
 def test_appforge_init_captures_user_mission_without_claiming_evidence(
     tmp_path: Path,
 ) -> None:
