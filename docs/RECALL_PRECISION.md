@@ -190,7 +190,8 @@ pooled shipped v2 comparator of 43/120 (35.8%), v4 is **IMPROVED**.
 The Hunter reached 45 of 60 fixes (21 expected by chance). Verification lost 21 of
 those cases with v2 and 12 with v4. One labeller answer was missing and was
 re-asked once, as registered. v4 was written on earlier cohorts; Q15 is its only
-held-out test, from a single run of one model family.
+held-out test, from a single run of one model family. Following the registered
+decision, v4 is now the shipped verifier and falsifier.
 
 ### Reproducing Q9 and registering the next run
 
