@@ -78,7 +78,7 @@ test identities emit
 
 **In Code Factory Live**, use the switch on brick 7 or **Live reports** in the RED-TEAM panel. Both control the same read-only connection in this tab. They show existing jobs across the configured key. Monitoring never starts a scan. Choose **Read summary** for the available report tier and item count. Access requests open email separately.
 
-Animated arrows follow recorded Assembly handoffs, including returns to an earlier brick. A successful retry resolves the matching failure and keeps it in history. Unrelated commands are never drawn as transfers. Live opens in light mode. Use `?theme=dark` for a dark pane.
+Animated arrows follow recorded Assembly handoffs, including returns to an earlier brick. When a run pauses or finishes, choose **Replay handoffs** to trace up to five recorded transfers. Replay leaves commands, counts, and receipts untouched. An approval pause stays open until the authorized reviewer acts. A successful retry resolves the matching failure and keeps it in history. Unrelated commands are never drawn as transfers. Live opens in light mode. Use `?theme=dark` for a dark pane.
 
 Wrapped commands show service checks, submissions and report retrieval. The latest structured brief shows its receipt time, reported tier and item count when available. A submitted job can still be pending. Live stores no raw brief or job identifier. The offer describes the plan, not a remaining balance.
 

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Follow existing RED-TEAM jobs from brick 7 or the Live reports switch. Live opens in light mode. Animated arrows connect the actual sender and recipient, including cross-brick returns after repairs. Monitoring starts no scan.
+- Follow existing RED-TEAM jobs from brick 7 or the Live reports switch. Live opens in light mode. Replay recent handoffs, see which approval is pending, and follow cross-brick returns after repairs. Monitoring starts no scan.
 - Require the current Assembly sequence and its approvals. Recheck watcher inputs and fleet manifests before returning results. Run incident and test repair proofs separately.
 
 - Run approved Assembly stages with `factory check --task … --run-bricks`. Agent PR checks require a named or mapped mission. Detect nested mobile projects and explain missing evidence.

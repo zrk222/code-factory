@@ -489,6 +489,9 @@ BRIDGE_ACTIONS = frozenset(
 OPERATIONS = {
     *BRIDGE_ACTIONS,
     "assemble",
+    "check",
+    "controls",
+    "render-audit",
     "build",
     "architecture",
     "efficiency",
@@ -902,7 +905,21 @@ def _assembly_view(root: Path) -> dict | None:
         current = _project_activity(state, STALE_AFTER_SECONDS)
         if "recent_handoffs" not in current:
             current["recent_handoffs"] = _legacy_handoffs(current)
+        pause = current.get("paused_at")
         return {
+            **(
+                {"paused_at": pause}
+                if current.get("status") == "waiting_for_human"
+                and pause
+                in (
+                    "architecture_contract",
+                    "architecture_approval",
+                    "implementation_fill",
+                    "decision_goldens",
+                    "nfr_conflict",
+                )
+                else {}
+            ),
             **_activity_labels(
                 current,
                 (
@@ -1245,4 +1262,5 @@ def activity_identity(root: Path) -> dict:
         "schema": "factory.live-view.v1",
         "workspace_sha256": identity,
         "reporting": "read-only.v1",
+        "handoffs": "replay.v1",
     }

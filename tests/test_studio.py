@@ -3878,10 +3878,47 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.emulate_media(reduced_motion="reduce")
             expect(route.locator(".pulse")).to_have_css("animation-name", "none")
+            replay = page.locator("#replay-flow")
+            expect(replay).to_be_hidden()
+            assembly.update(
+                available=True,
+                status="waiting_for_human",
+                paused_at="architecture_approval",
+                current_stage=None,
+            )
+            assembly["recent_handoffs"].insert(
+                0,
+                dict(
+                    from_module="specline",
+                    from_stage="gate-plan",
+                    to_module="forgeline",
+                    to_stage="expand",
+                    started_at="2026-12-14T10:55:00Z",
+                ),
+            )
+            page.evaluate("clearTimeout(timer); poll()")
+            expect(page.locator("#assembly-stage")).to_contain_text(
+                "approve the ForgeLine architecture"
+            )
+            replay.click()
+            expect(page.locator("#handoff-badge")).to_have_text("Replay 1 of 2")
+            expect(route).to_have_attribute("data-from", "specline")
+            expect(route).to_have_attribute("data-to", "forge")
+            expect(route).to_have_attribute("data-live", "false")
+            expect(route.locator(".pulse")).to_have_css("animation-name", "none")
+            expect(page.locator("#running-count")).to_have_text("6")
+            page.locator("#pause").click()
+            expect(route).to_have_attribute("data-from", "hsf")
+            expect(replay).to_be_disabled()
+            page.locator("#pause").click()
+            expect(replay).to_be_enabled()
+            replay.click()
             page.set_viewport_size({"width": 1280, "height": 900})
             snapshot["assembly"] = None
             page.evaluate("clearTimeout(timer); poll()")
             expect(route).to_be_hidden()
+            expect(replay).to_be_hidden()
+            expect(page.locator("#handoff-badge")).to_have_text("Handoffs")
             expect(cards[0]).to_have_css("animation-name", "none")
             expect(cards[0]).not_to_have_css("transform", "none")
 
@@ -4714,3 +4751,45 @@ def test_live_reporting_switch_limits_private_reads(tmp_path, monkeypatch):
         bridge, "call_tool", lambda *_: {"data": {"jobs": [None]}, "is_error": False}
     )
     assert reporting_snapshot(tmp_path, read=True) == {"state": "unavailable"}
+
+
+def test_live_pause_reasons_and_check_retries_are_scoped(tmp_path):
+    from factoryline.cli_studio import _live_action
+    from factoryline.live_activity import (
+        LiveActivity,
+        LiveOperation,
+        live_directory,
+        live_view_snapshot,
+    )
+
+    path = live_directory(tmp_path, create=True)
+    run = LiveActivity(tmp_path, "run", "checkout", 4)
+    run.start()
+    run.stage_started("specline", "gate-plan")
+    run.stage_finished("specline", "gate-plan", "ok")
+    run.stage_started("forgeline", "expand")
+    run.stage_finished("forgeline", "expand", "ok")
+    run.finish("waiting_for_human", paused_at="architecture_approval")
+    state = live_view_snapshot(tmp_path)["assembly"]
+    assert state["paused_at"] == "architecture_approval"
+    assert (
+        state["current_stage"] is None
+        and state["recent_handoffs"][0]["to_module"] == "forgeline"
+    )
+    run.finish("waiting_for_human", paused_at="PRIVATE_PATH")
+    assert "PRIVATE_PATH" not in json.dumps(live_view_snapshot(tmp_path))
+    for args, code in [
+        (["check", "--staged"], 2),
+        (["controls", "fleet"], 0),
+        (["check", "--help"], 0),
+    ]:
+        LiveOperation(path, "factory", _live_action(args), "codex").record(
+            status="finished", exit_code=code
+        )
+    view = live_view_snapshot(tmp_path)
+    assert view["latest_by_brick"]["factory"]["action"] == "check"
+    assert view["resolved_commands"] == 0
+    LiveOperation(path, "factory", _live_action(["check", "--staged"]), "codex").record(
+        status="finished", exit_code=0
+    )
+    assert live_view_snapshot(tmp_path)["resolved_commands"] == 1
