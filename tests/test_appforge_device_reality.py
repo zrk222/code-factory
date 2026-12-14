@@ -769,6 +769,74 @@ def test_physical_release_matrix_replays_both_platforms_read_only(
 
 
 @pytest.mark.parametrize(
+    ("path", "mobile"),
+    [
+        ("apps/shop/android/app/src/main/Checkout.kt", True),
+        ("products/shop/ios/Checkout.swift", True),
+        ("apps/mobile/src/Checkout.tsx", True),
+        ("packages/mobile/src/checkout.ts", True),
+        ("products/Shop.xcodeproj/project.pbxproj", True),
+        ("products/shop/AndroidManifest.xml", True),
+        ("docs/mobile/checklist.md", False),
+        ("apps/web/src/mobile-layout.tsx", False),
+    ],
+)
+def test_daily_appforge_routes_nested_mobile_paths(tmp_path, path, mobile):
+    from types import SimpleNamespace
+    from factoryline.cli_first_lap import _daily_bricks
+
+    args = SimpleNamespace(physical_matrix=None, since=None)
+    report = {"snapshot": {"paths": [path]}, "actions": [], "lanes": []}
+    assert _daily_bricks(args, tmp_path, 0, report, []) is mobile
+    assert report["lanes"] == (
+        [{"lane": "appforge", "state": "BLOCK"}] if mobile else []
+    )
+    if mobile:
+        assert "clean revision" in report["actions"][0]
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_action"),
+    [
+        ("current", None),
+        ("stale", "different source commit"),
+        ("missing", "referenced local evidence is missing"),
+        ("invalid", "failed verification"),
+        ("billing", "independently approved --billing-policy-sha256"),
+    ],
+)
+def test_daily_appforge_gate_uses_fixed_guidance_without_exposing_payload(
+    tmp_path, physical_matrix, billing_policy_sha256, case, expected_action
+):
+    from factoryline.cli_first_lap import _brick_packet
+
+    head = CANDIDATE["source_commit"]
+    private_text = "synthetic-private-evidence-value"
+    matrix_path = physical_matrix
+    if case == "stale":
+        head = "b" * 40
+    elif case == "missing":
+        matrix_path = tmp_path / f"{private_text}.json"
+    elif case == "invalid":
+        physical_matrix.write_text(
+            json.dumps({"schema": private_text}), encoding="utf-8"
+        )
+    elif case == "billing":
+        billing_policy_sha256 = None
+    packet = _brick_packet(
+        tmp_path, [], False, head, str(matrix_path), billing_policy_sha256
+    )
+    lane = packet["lanes"][0]
+    assert lane["state"] == ("PASS" if expected_action is None else "BLOCK")
+    assert set(lane) == {"lane", "state", "receipt_sha256"}
+    assert private_text not in json.dumps(packet)
+    if expected_action:
+        assert expected_action in packet["actions"][0]
+    else:
+        assert packet["actions"] == []
+
+
+@pytest.mark.parametrize(
     ("mutation", "message"),
     [
         ("missing-platform", "both iOS and Android"),

@@ -2419,6 +2419,10 @@ def test_repair_cli_errors_do_not_disclose_absolute_host_paths(
 
 
 def test_one_repair_requires_same_break_and_unchanged_candidate(tmp_path):
+    import sys
+    from time import monotonic
+
+    from factoryline import compat_sha
     from factoryline.repair_loop import assertion_candidate, verify_assertion_candidate
 
     root, copy = tmp_path / "project", tmp_path / "copy"
@@ -2426,34 +2430,39 @@ def test_one_repair_requires_same_break_and_unchanged_candidate(tmp_path):
     subject = dict(
         test=test,
         function="totals.py:sum_two",
-        interpreter="python",
-        mutation={"line": 5, "broken": "return None"},
+        interpreter=sys.executable,
+        mutation={"line": 2, "original": "return a + b", "broken": "return None"},
     )
     intent = {
         "scope": ["."],
         "values": {test: {"function": subject["function"], "expected": 3}},
     }
-    original = (
-        b"def test_sum():\n    result = sum_two(1, 2)\n    assert result is not False\n"
-    )
+    original = b"from totals import sum_two\n\ndef test_sum():\n    result = sum_two(1, 2)\n    assert result is not False\n"
     for folder in (root, copy):
         folder.mkdir()
         (folder / "test_total.py").write_bytes(original)
+        (folder / "totals.py").write_text(
+            "def sum_two(a, b):\n    return a + b\n", encoding="utf-8"
+        )
     patch = assertion_candidate(root, copy, subject, intent)
     assert "+    assert result == 3" in patch["patch"]
     assert (root / "test_total.py").read_bytes() == original
-    before = dict(
-        subject=subject,
-        marker="HOLLOW_TEST_DETECTED",
-        receipt_sha256="a" * 64,
-        demo=False,
+    core = dict(schema="factory.first-proof.v1", subject=subject, demo=False)
+    before = dict(core, marker="HOLLOW_TEST_DETECTED", proof_receipt_sha256="a" * 64)
+    after = dict(core, marker="TEST_CAUGHT_BREAK", proof_receipt_sha256="b" * 64)
+    before["receipt_sha256"] = compat_sha(before)
+    after["receipt_sha256"] = compat_sha(after)
+    deadline = monotonic() + 150
+    checked = verify_assertion_candidate(before, after, patch, copy, deadline=deadline)
+    assert (
+        checked["negative_control"]["exact_mutation"]["outcome"] == "assertion_failed"
     )
-    after = dict(
-        subject=subject, marker="TEST_CAUGHT_BREAK", receipt_sha256="b" * 64, demo=False
-    )
-    checked = verify_assertion_candidate(before, after, patch, copy)
     assert checked["state"] == "ACCEPTED_CANDIDATE" and checked["attempts"] == 1
     assert not checked["applied"] and not checked["merge"]
+    with pytest.raises(ValueError, match="patch"):
+        verify_assertion_candidate(
+            before, after, {**patch, "patch": "changed"}, copy, deadline=deadline
+        )
     for change in (
         dict(demo=True),
         dict(marker="HOLLOW_TEST_DETECTED"),
@@ -2461,10 +2470,16 @@ def test_one_repair_requires_same_break_and_unchanged_candidate(tmp_path):
         dict(subject=dict(subject, mutation={"line": 6})),
     ):
         with pytest.raises(ValueError):
-            verify_assertion_candidate(before, {**after, **change}, patch, copy)
+            verify_assertion_candidate(
+                before, {**after, **change}, patch, copy, deadline=deadline
+            )
+    (copy / "totals.py").write_text("def sum_two(a, b): return 8\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="module bytes changed"):
+        verify_assertion_candidate(before, after, patch, copy, deadline=deadline)
+    (copy / "totals.py").write_bytes((root / "totals.py").read_bytes())
     (copy / "test_total.py").write_bytes(original)
     with pytest.raises(ValueError, match="bytes changed"):
-        verify_assertion_candidate(before, after, patch, copy)
+        verify_assertion_candidate(before, after, patch, copy, deadline=deadline)
     with pytest.raises(ValueError, match="scope"):
         assertion_candidate(root, copy, subject, dict(intent, scope=["other"]))
     with pytest.raises(ValueError, match="expectation"):
@@ -2516,21 +2531,44 @@ def test_one_repair_preserves_assertion_and_binding(tmp_path):
         assert "assert _factory_observed == 3" in patched
     test = tmp_path / "test_count.py"
     test.write_text(patched, encoding="utf8")
-    subject = {"function": "plus", "mutation": "one"}
+    module = tmp_path / "counts.py"
+    module.write_text("def plus(value): return value + 2\n", encoding="utf-8")
+    subject = {
+        "test": "test_count.py::test_count",
+        "function": "counts.py:plus",
+        "mutation": "one",
+    }
     proof = {
+        "schema": "factory.first-proof.v1",
         "marker": "TEST_CAUGHT_BREAK",
         "subject": subject,
         "demo": False,
-        "receipt_sha256": "c" * 64,
+        "proof_receipt_sha256": "c" * 64,
+    }
+    proof["receipt_sha256"] = compat_sha(proof)
+    control = {
+        "subject_sha256": repair._sha(subject),
+        "before_proof": "a" * 64,
+        "after_proof": "b" * 64,
+        "module_sha256": hashlib.sha256(module.read_bytes()).hexdigest(),
+        "test_sha256": hashlib.sha256(test.read_bytes()).hexdigest(),
+        "current": {"outcome": "passed"},
+        "exact_mutation": {"outcome": "assertion_failed"},
     }
     candidate = {
         "state": "ACCEPTED_CANDIDATE",
-        "nodeid": "test_count.py::test_count",
+        "nodeid": subject["test"],
         "test_path": test.name,
-        "after_sha256": hashlib.sha256(test.read_bytes()).hexdigest(),
-        "subject_sha256": repair._sha(subject),
-        "patch_sha256": "a" * 64,
+        "module_path": module.name,
+        "module_sha256": control["module_sha256"],
+        "after_sha256": control["test_sha256"],
+        "subject_sha256": control["subject_sha256"],
+        "patch": "fixture patch",
+        "patch_sha256": hashlib.sha256(b"fixture patch").hexdigest(),
         "contract_sha256": "b" * 64,
+        "before_proof": "a" * 64,
+        "after_proof": "b" * 64,
+        "negative_control": {**control, "receipt_sha256": repair._sha(control)},
     }
     receipt = {"schema": "factory.check.v1", "repair": candidate}
     pin = compat_sha(receipt)
@@ -2538,6 +2576,16 @@ def test_one_repair_preserves_assertion_and_binding(tmp_path):
     path.write_text(json.dumps(dict(receipt, receipt_sha256=pin)), encoding="utf8")
     assert repair.previous_repair(tmp_path, path, pin, "b" * 64) == candidate
     assert repair.verified_regression(candidate, proof)["state"] == "VERIFIED"
+    with pytest.raises(ValueError, match="rehearsal"):
+        repair.verified_regression(
+            {**candidate, "negative_control": {**control, "receipt_sha256": "0" * 64}},
+            proof,
+        )
+    source = module.read_bytes()
+    module.write_text("def plus(value): return value + 3\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="module"):
+        repair.previous_repair(tmp_path, path, pin, "b" * 64)
+    module.write_bytes(source)
     with pytest.raises(ValueError):
         repair.previous_repair(tmp_path, path, "d" * 64, "b" * 64)
     with pytest.raises(ValueError):

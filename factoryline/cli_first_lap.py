@@ -333,6 +333,11 @@ def _check_options(sub: Any) -> None:
     check = sub.add_parser(
         "check", help="one bounded local verdict for staged files or a clean PR"
     )
+    check.add_argument(
+        "--run-bricks",
+        action="store_true",
+        help="run Assembly for approved, trusted --task missions before checking evidence",
+    )
     check.add_argument("--root", default=".")
     check.add_argument(
         "--recheck-repair",
@@ -799,7 +804,7 @@ def _reprove_once(root, deadline, args, activation):
             subject["interpreter"],
         )
         accepted = verify_assertion_candidate(
-            activation, proof["activation"], patch, copied
+            activation, proof["activation"], patch, copied, deadline=deadline
         )
     checked_expectations(root, args.repair_oracle, args.intent_sha256)
     return {
@@ -810,6 +815,11 @@ def _reprove_once(root, deadline, args, activation):
 
 
 def _validate_mission(args):
+    if args.run_bricks and not args.task:
+        raise ValueError(
+            "Use --run-bricks only with a trusted --task, --since BASE and --trust-tests."
+        )
+
     if args.check_deps and not args.since:
         raise ValueError(
             "Dependency checks need --since BASE. Staged checks stay offline."
@@ -999,6 +1009,13 @@ def _check_proof(root, deadline, base, report, args):
         raise ValueError(
             "Proof incomplete. Check test discovery and the language runtime."
         )
+    if args.task in {"fix", "debug", "refactor"} and not (
+        args.heal_receipt or incident
+    ):
+        raise ValueError(
+            "A passing test alone cannot verify the repair. Use --recheck-repair "
+            "with the original proposal, a pinned incident, or a verified healing receipt."
+        )
     if incident:
         from .live_feedback import verify_incident_regression
 
@@ -1090,25 +1107,39 @@ def _mission_check(root, feature, report, ui):
     return not ok
 
 
+def _daily_mobile_path(path: str) -> bool:
+    parts = path.casefold().split("/")
+    directories = parts[:-1]
+    return (
+        any(part in {"android", "ios", "appforge"} for part in directories)
+        or any(
+            parent in {"apps", "packages"} and child == "mobile"
+            for parent, child in zip(directories, directories[1:])
+        )
+        or parts[-1] == "androidmanifest.xml"
+        or path.casefold().endswith(".xcodeproj/project.pbxproj")
+    )
+
+
 def _daily_bricks(args, root, deadline, report, missions):
     paths = report["snapshot"]["paths"]
     mobile = args.physical_matrix
-    if mobile is None and any(
-        p.startswith(("android/", "ios/", "appforge/"))
-        or p.endswith((".xcodeproj/project.pbxproj", "AndroidManifest.xml"))
-        for p in paths
-    ):
+    if mobile is None and any(_daily_mobile_path(path) for path in paths):
         mobile = Path(".factory/appforge/physical-release-matrix.json")
     if not (missions or mobile):
         return False
     if not args.since:
-        report["actions"].append(
-            "Assembly needs a clean revision. Run factory check --since BASE after committing."
-        )
+        if missions:
+            report["actions"].append(
+                "Assembly needs a clean revision. Run factory check --since BASE after committing."
+            )
         for name in missions:
             report["lanes"].append(dict(lane="assembly", feature=name, state="BLOCK"))
         if mobile:
             report["lanes"].append(dict(lane="appforge", state="BLOCK"))
+            report["actions"].append(
+                "Physical release evidence needs a clean revision. Run factory check --since BASE after committing."
+            )
         return True
     ui = any(
         Path(f).suffix.lower()
@@ -1122,8 +1153,10 @@ def _daily_bricks(args, root, deadline, report, missions):
         report["snapshot"]["head"],
         str(mobile) if mobile else None,
         args.billing_policy_sha256,
-        report["snapshot"]["base"] if args.task else None,
+        report["snapshot"]["base"] if (args.task or args.agent) else None,
     ]
+    if getattr(args, "run_bricks", False):
+        request.append(True)
     packet = _bounded_bricks(request, deadline)
     report["lanes"].extend(packet["lanes"])
     report["actions"].extend(packet["actions"])
@@ -1204,31 +1237,96 @@ def _mission_guard(root, head, base, packet):
         )
 
 
-def _brick_packet(root, missions, ui, head, mobile, pin, guard_base=None):
+def _daily_mobile_action(matrix, head):
+    """Project fixed guidance without including evidence paths or device details."""
+    if matrix["ok"] is True:
+        if matrix["candidate"]["source_commit"] == head:
+            return None
+        return "Physical release matrix is for a different source commit. Supply evidence for this HEAD with --physical-matrix PATH."
+    finding = next(iter(matrix["findings"]), {})
+    if finding.get("code") == "APPFORGE_DEVICE_REALITY_INPUT_UNAVAILABLE":
+        return "Physical release matrix or referenced local evidence is missing. Supply the complete bundle with --physical-matrix PATH."
+    if any(
+        term in finding.get("detail", "")
+        for term in (
+            "billing policy",
+            "billing exemption",
+            "billing applicability",
+            "billing_policy_sha256",
+        )
+    ):
+        return "Check billing applicability and pass the independently approved --billing-policy-sha256 for any exemptions."
+    return "Physical release evidence failed verification. Run factory appforge physical-release-matrix --matrix PATH --json to inspect it locally."
+
+
+def _prepare_mission(root, feature):
+    """Build only from current, approved intent. Never promote a skipped stage."""
+    from .assembly import assemble, _current_spec_gate
+    from . import compat_sha
+
+    if not _current_spec_gate(root, feature):
+        return {"state": "BLOCK", "reason": "spec"}
+    execution = assemble(root, feature)
+    stages = execution.get("stages", [])
+    complete = bool(stages) and all(row.get("status") == "ok" for row in stages)
+    return {
+        "state": "PASS" if complete else "BLOCK",
+        "execution_sha256": compat_sha(execution),
+        "stages": [
+            {
+                "module": row.get("module"),
+                "stage": row.get("stage"),
+                "status": row.get("status"),
+            }
+            for row in stages
+        ],
+    }
+
+
+def _mission_lane(root, name, packet, ui, run):
+    build = _prepare_mission(root, name) if run else None
+    if build and build["state"] != "PASS":
+        packet["lanes"].append(
+            dict(lane="assembly", feature=name, state="BLOCK", build=build)
+        )
+        packet["actions"].append(
+            f"Check the approved spec and incomplete Assembly stages for {name}."
+        )
+        return
+    _mission_check(root, name, packet, ui)
+    if build:
+        packet["lanes"][-1]["build"] = build
+
+
+def _brick_packet(root, missions, ui, head, mobile, pin, guard_base=None, run=False):
     root = Path(root)
     packet = {"lanes": [], "actions": []}
-    for name in missions:
-        _mission_check(root, name, packet, ui)
+    guard = {"lanes": [], "actions": []}
     if guard_base:
-        _mission_guard(root, head, guard_base, packet)
+        _mission_guard(root, head, guard_base, guard)
+    for name in missions:
+        if run and (guard["actions"] or packet["actions"]):
+            packet["lanes"].append(dict(lane="assembly", feature=name, state="BLOCK"))
+            continue
+        _mission_lane(root, name, packet, ui, run)
+    packet["lanes"].extend(guard["lanes"])
+    packet["actions"].extend(guard["actions"])
     if mobile:
         from .appforge_device_reality import verify_physical_release_matrix
 
         matrix = verify_physical_release_matrix(
             root, Path(mobile), billing_policy_sha256=pin
         )
-        ok = matrix["ok"] is True and matrix["candidate"]["source_commit"] == head
+        action = _daily_mobile_action(matrix, head)
         packet["lanes"].append(
             dict(
                 lane="appforge",
-                state="PASS" if ok else "BLOCK",
+                state="BLOCK" if action else "PASS",
                 receipt_sha256=matrix["receipt_sha256"],
             )
         )
-        if not ok:
-            packet["actions"].append(
-                "Supply physical iOS and Android evidence for this HEAD with --physical-matrix PATH."
-            )
+        if action:
+            packet["actions"].append(action)
     return packet
 
 
@@ -1289,8 +1387,7 @@ def _daily_scan_lane(args, root, deadline, report, snapshot):
         if args.check_deps:
             flags.append("--check-deps")
         return _check_child(root, deadline, "scan", *flags)
-    identity = _watch_identity(root, deadline)
-    report["scanner_sha256"] = identity
+    identity = report["scanner_sha256"]
     report["reused_scan"] = (
         cache.get("snapshot") == snapshot and cache.get("identity") == identity
     )
@@ -1323,6 +1420,14 @@ def _watch_checks(args):
             file=sys.stderr,
         )
         return 2
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        args._watch_pool = pool
+        return _watch_requests(args)
+
+
+def _watch_requests(args):
     args._warm = {}
     args.watch = False
     last = 0
@@ -1445,6 +1550,12 @@ def _check_healing(args, root, deadline, report):
 
 
 def _daily_coverage(args, root, deadline, report, snapshot):
+    if args.run_bricks and snapshot != _check_snapshot(
+        root, deadline, args.since, args.trust_tests
+    ):
+        raise ValueError(
+            "Git snapshot changed during Assembly. Review changes before running tests."
+        )
     paths = snapshot["paths"]
     scan = _daily_scan_lane(args, root, deadline, report, snapshot)
     row = _check_scan(scan, not args.since)
@@ -1470,28 +1581,46 @@ def _daily_coverage(args, root, deadline, report, snapshot):
     return blocked
 
 
+def _daily_inputs(args, root, deadline, report):
+    """Overlap immutable scanner hashing with Git reads under the original deadline."""
+    pool = getattr(args, "_watch_pool", None)
+    identity = pool.submit(_watch_identity, root, deadline) if pool else None
+    try:
+        snapshot = _check_snapshot(root, deadline, args.since, args.trust_tests)
+        report["snapshot"] = snapshot
+        cache = getattr(args, "_warm", {})
+        if cache.get("snapshot") == snapshot and "rules" in cache:
+            rules = cache["rules"]
+        else:
+            rules = _check_policy(root, deadline, snapshot)
+        if identity:
+            report["scanner_sha256"] = identity.result(timeout=_remaining(deadline))
+        return snapshot, rules
+    finally:
+        if identity:
+            identity.cancel()
+
+
 def _daily_check(args, root, deadline, report):
-    snapshot = _check_snapshot(root, deadline, args.since, args.trust_tests)
-    report["snapshot"] = snapshot
+    snapshot, rules = _daily_inputs(args, root, deadline, report)
     paths = snapshot["paths"]
     if not paths:
         raise ValueError(
             "No changes selected. Stage a file or choose another --since base."
         )
-    rules = _check_policy(root, deadline, snapshot)
     levels = {rules.get(Path(p).suffix.lower(), rules.get("*", "warn")) for p in paths}
     strict = args.strict or args.agent or bool(args.task) or "block" in levels
     report["policy"] = "block" if strict else "warn" if "warn" in levels else "observe"
     missions = _daily_routes(paths, rules, args.feature)
     report["missions"] = missions
-    if args.task and not missions:
+    if (args.task or (args.agent and args.since)) and not missions:
         raise ValueError(
             "Name the mission with --feature NAME or map its paths in the base .factory/check.json."
         )
+    _check_healing(args, root, deadline, report)
     required_block = _daily_bricks(args, root, deadline, report, missions)
     if args.since and required_block:
         return "BLOCK"
-    _check_healing(args, root, deadline, report)
     blocked = _daily_coverage(args, root, deadline, report, snapshot)
     if args.trust_tests and not blocked:
         blocked = _check_proof(root, deadline, snapshot["base"], report, args)
@@ -1502,6 +1631,8 @@ def _daily_check(args, root, deadline, report):
 
     if snapshot != _check_snapshot(root, deadline, args.since, args.trust_tests):
         raise ValueError("Git snapshot changed. Re-run on the current revision.")
+    if getattr(args, "_warm", None):
+        args._warm["rules"] = rules
     _daily_economy(report, root)
     _remaining(deadline)
     if required_block or blocked or (report["actions"] and strict):

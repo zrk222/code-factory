@@ -2683,7 +2683,15 @@ def test_daily_check_task_requires_current_bricks_and_guard(
         "-qm",
         "new",
     )
-    flags = ["--since", "HEAD~1", "--trust-tests", "--task", "fix", "--budget", "120"]
+    flags = [
+        "--since",
+        "HEAD~1",
+        "--trust-tests",
+        "--task",
+        "feature",
+        "--budget",
+        "120",
+    ]
     assert _daily_verdict(tmp_path, capsys, *flags)["verdict"] == "BLOCK"
 
     def missing(request, deadline):
@@ -2802,3 +2810,132 @@ def test_daily_check_rejects_divergent_policy_and_stale_healing(tmp_path, monkey
     snapshot["head"] = snapshot["base"]
     with pytest.raises(ValueError, match="exact patch"):
         daily._check_healing(args, tmp_path, deadline, report)
+
+
+def test_daily_check_assembly_requires_intent_and_complete_stages(
+    tmp_path, monkeypatch
+):
+    from factoryline import assembly, cli_first_lap as daily
+
+    calls = []
+
+    def assemble(root, name):
+        calls.append(name)
+        return {
+            "stages": [
+                {"module": "specline", "stage": "strict", "status": "ok"},
+                {"module": "forgeline", "stage": "challenge", "status": "skipped"},
+            ]
+        }
+
+    monkeypatch.setattr(assembly, "assemble", assemble)
+    monkeypatch.setattr(assembly, "_current_spec_gate", lambda *_: False)
+    assert daily._prepare_mission(tmp_path, "checkout")["state"] == "BLOCK"
+    assert not calls
+    monkeypatch.setattr(assembly, "_current_spec_gate", lambda *_: True)
+    assert daily._prepare_mission(tmp_path, "checkout")["state"] == "BLOCK"
+    assert calls == ["checkout"]
+
+    def guard(root, head, base, packet):
+        packet["lanes"].append({"lane": "janitor", "state": "BLOCK"})
+        packet["actions"].append("Guard blocked.")
+
+    monkeypatch.setattr(daily, "_mission_guard", guard)
+    gated = daily._brick_packet(
+        str(tmp_path), ["checkout"], False, "a" * 40, None, None, "b" * 40, True
+    )
+    assert gated["actions"] and [r["state"] for r in gated["lanes"]] == [
+        "BLOCK",
+        "BLOCK",
+    ]
+    assert calls == ["checkout"]
+
+
+def test_daily_check_assembly_reverifies_after_build(tmp_path, monkeypatch):
+    from factoryline import assembly, cli_first_lap as daily, verification
+
+    events = []
+    monkeypatch.setattr(assembly, "_current_spec_gate", lambda *_: True)
+
+    def assemble(*_):
+        events.append("assemble")
+        return {"stages": [{"module": "specline", "stage": "strict", "status": "ok"}]}
+
+    monkeypatch.setattr(assembly, "assemble", assemble)
+
+    def verify(*_, strict_release):
+        assert strict_release
+        events.append("verify")
+        return {
+            "modules": [
+                {"module": name, "required": ["stage"], "status": "ok"}
+                for name in ("specline", "forgeline")
+            ],
+            "blockers": [],
+            "release_ready": True,
+        }
+
+    monkeypatch.setattr(verification, "verify_feature", verify)
+    for ui in (False, True):
+        packet = {"lanes": [], "actions": []}
+        daily._mission_lane(tmp_path, "checkout", packet, ui, True)
+        lane = packet["lanes"][0]
+        assert len(lane["build"]["execution_sha256"]) == 64
+        assert lane["state"] == ("BLOCK" if ui else "PASS")
+        assert lane["missing"] == (["prestige"] if ui else [])
+    assert events == ["assemble", "verify"] * 2
+
+
+def test_daily_check_agent_requires_a_mapped_intent(tmp_path, monkeypatch, capsys):
+    from factoryline import cli_first_lap as daily
+
+    assert _daily_verdict(tmp_path, capsys, "--run-bricks")["verdict"] == "BLOCK"
+    snapshot = {
+        "head": "a" * 40,
+        "base": "b" * 40,
+        "paths": ["file.py"],
+        "change_sha256": "0" * 64,
+    }
+    monkeypatch.setattr(daily, "_daily_inputs", lambda *_: (snapshot, {}))
+    result = _daily_verdict(
+        tmp_path, capsys, "--since", "HEAD~1", "--agent", "--trust-tests"
+    )
+    assert result["verdict"] == "BLOCK" and "--feature" in result["actions"][0]
+
+
+@pytest.mark.parametrize("task", ["fix", "debug", "refactor"])
+def test_daily_check_oracle_alone_cannot_verify_a_repair(tmp_path, monkeypatch, task):
+    from factoryline import cli_first_lap as daily
+
+    args = argparse.Namespace(
+        task=task,
+        repair_oracle=tmp_path / "intent.json",
+        recheck_repair=None,
+        incident=None,
+        heal_receipt=None,
+        native_manifest=None,
+        typescript_manifest=None,
+        python=None,
+    )
+    activation = {
+        "demo": False,
+        "marker": "TEST_CAUGHT_BREAK",
+        "receipt_sha256": "b" * 64,
+    }
+    monkeypatch.setattr(daily, "_check_child", lambda *a: {"activation": activation})
+    with pytest.raises(ValueError, match="passing test alone"):
+        daily._check_proof(tmp_path, 0, "base", {"lanes": []}, args)
+    args.heal_receipt = tmp_path / "verified.json"
+    assert daily._check_proof(tmp_path, 0, "base", {"lanes": []}, args) is False
+
+
+def test_daily_check_rejects_assembly_drift_before_scan(tmp_path, monkeypatch):
+    from factoryline import cli_first_lap as daily
+
+    args = argparse.Namespace(run_bricks=True, since="base", trust_tests=True)
+    monkeypatch.setattr(daily, "_check_snapshot", lambda *a: {"head": "changed"})
+    monkeypatch.setattr(
+        daily, "_daily_scan_lane", lambda *a: pytest.fail("unexpected scan")
+    )
+    with pytest.raises(ValueError, match="snapshot changed during Assembly"):
+        daily._daily_coverage(args, tmp_path, 0, {}, {"head": "prior"})

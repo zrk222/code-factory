@@ -3455,6 +3455,72 @@ def audit_paired_study(receipt_path, evidence, work, expected_sha256=None):
     )
 
 
+_ROLE_FIELDS = {"provider", "model", "revision", "prompt_sha256"}
+_RUNNER_FIELDS = _ROLE_FIELDS | {
+    "cutoff",
+    "runner_id",
+    "decoding",
+    "budget",
+    "runner_sha256",
+}
+_LIMIT_FIELDS = {
+    "max_input_tokens",
+    "max_output_tokens",
+    "total_tokens",
+    "max_seconds",
+    "max_attempts",
+}
+
+
+def _check_runner(pin):
+    from datetime import date
+
+    _check_study(set(pin) == _RUNNER_FIELDS, "Incomplete runner identity")
+    if pin["provider"] == "openai":
+        _check_study(
+            pin["model"].endswith("-" + pin["revision"]),
+            "Model ID differs from pinned snapshot",
+        )
+    _check_study(
+        _hash(pin["runner_sha256"])
+        and isinstance(pin["runner_id"], str)
+        and re.fullmatch(r"[a-z0-9][a-z0-9._-]{1,95}", pin["runner_id"]),
+        "Invalid runner",
+    )
+    _check_study(
+        date.fromisoformat(pin["cutoff"]).isoformat() == pin["cutoff"], "Invalid cutoff"
+    )
+    limits = pin["budget"]
+    _check_study(
+        set(limits) == _LIMIT_FIELDS
+        and all(type(n) is int and n > 0 for n in limits.values())
+        and limits["max_attempts"] == 1
+        and limits["total_tokens"]
+        >= limits["max_input_tokens"] + limits["max_output_tokens"],
+        "Invalid runner budget",
+    )
+    params = pin["decoding"]
+    _check_study(
+        isinstance(params, dict)
+        and params.get("effort") in ("low", "medium", "high")
+        and set(params) == {"effort", "tools", "sampling"}
+        and params["tools"] is False
+        and params["sampling"] == "provider-default",
+        "Invalid decoding",
+    )
+
+
+def _same_runner_fields(registered, observed):
+    rich = any(set(pin) != _ROLE_FIELDS for pin in registered.values())
+    for name, pin in registered.items():
+        if rich:
+            _check_runner(pin)
+        _check_study(
+            _study_json(pin, sort=True) == _study_json(observed[name], sort=True),
+            "Changed role: " + name,
+        )
+
+
 def verify_study_roles(plan, observed):
     """Compare registered and reported metadata. No provider identity is inferred."""
     from datetime import date
@@ -3471,6 +3537,7 @@ def verify_study_roles(plan, observed):
     _check_study(
         set(plan) == set(observed) == set(roles), "Missing or undeclared model role"
     )
+    _same_runner_fields(plan, observed)
     for role in roles:
         pin = plan[role]
         for key in ("provider", "model", "revision", "prompt_sha256"):
@@ -3493,7 +3560,14 @@ def verify_study_roles(plan, observed):
             "Unpinned role model: " + role,
         )
         revision = pin["revision"]
-        if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", revision):
+        if (
+            pin["provider"] == "anthropic"
+            and revision == pin["model"] == "claude-opus-4-8"
+        ):
+            _check_study(
+                set(pin) == _RUNNER_FIELDS, "Pinned provider ID needs runner metadata"
+            )
+        elif not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", revision):
             _check_study(
                 re.fullmatch(r"\d{4}(-?)\d{2}\1\d{2}", revision),
                 "Unpinned role: " + role,
@@ -3506,6 +3580,107 @@ def verify_study_roles(plan, observed):
         _check_study(_hash(pin["prompt_sha256"]), "Invalid prompt digest")
     return dict(
         schema="factory.role-comparison.v1", matched=roles, provider_attested=False
+    )
+
+
+def _runner_prompt(protocol, arm, role):
+    if role in ("verify", "caller", "falsify"):
+        key = "falsify" if role == "falsify" else "confirm"
+        return protocol["arm_pins"][arm][key]["sha256"]
+    key = "labeller" if role.startswith("labeller_") else role
+    return protocol["candidate"]["sha256"][f"deploy/deep-adapters/hunter/{key}.md"]
+
+
+def _runner_pair(protocol, runners):
+    from datetime import date
+
+    first_day = date.fromisoformat(protocol["eligible_from_utc"][:10])
+    seen = set()
+    for role, pin in runners["v2"].items():
+        other = runners["v4"][role]
+        varying = {"runner_id", "prompt_sha256"}
+        _check_study(
+            all(pin[k] == other[k] for k in _RUNNER_FIELDS - varying),
+            "Unequal arm settings",
+        )
+        if role == "hunter":
+            _check_study(
+                pin == other
+                and pin["prompt_sha256"] == protocol["shared_prompt"]["hunter"],
+                "Hunter must be shared",
+            )
+        for arm, row in (("v2", pin), ("v4", other)):
+            _check_study(
+                date.fromisoformat(row["cutoff"]) < first_day, "Overlapping cutoff"
+            )
+            _check_study(
+                row["prompt_sha256"] == _runner_prompt(protocol, arm, role),
+                "Wrong role prompt",
+            )
+            if role == "hunter" and arm == "v4":
+                continue
+            _check_study(row["runner_id"] not in seen, "Reused blinded runner")
+            seen.add(row["runner_id"])
+    return len(seen)
+
+
+def verify_runner_manifest(
+    manifest_path, protocol_path, manifest_sha256, protocol_sha256
+):
+    """Check a pre-sampling declaration. Never count it as a provider observation."""
+
+    def read(path):
+        with path.open("rb") as stream:
+            data = stream.read(1048577)
+        _check_study(len(data) <= 1048576, "Oversized preflight metadata")
+        return data
+
+    raw = read(manifest_path)
+    policy = read(protocol_path)
+    _check_study(
+        hashlib.sha256(raw).hexdigest() == manifest_sha256
+        and hashlib.sha256(policy).hexdigest() == protocol_sha256,
+        "External pin mismatch",
+    )
+    data, protocol = strict_json(raw), strict_json(policy)
+    _check_study(
+        data["schema"] == "factory.study-runners.v1"
+        and data["protocol_sha256"] == protocol_sha256
+        and data["candidate_commit"] == protocol["candidate"]["commit"],
+        "Foreign protocol",
+    )
+    runners = data["registered_roles"]
+    _check_study(set(runners) == {"v2", "v4"}, "Both paired arms required")
+    for entries in runners.values():
+        verify_study_roles(entries, entries)
+        for row in entries.values():
+            _check_runner(row)
+            _check_study(
+                row["runner_sha256"]
+                == protocol["candidate"]["sha256"]["scripts/lead_hunter_cli.mjs"],
+                "Changed packet runner",
+            )
+    count = _runner_pair(protocol, runners)
+    if "study_total_token_cap" in data:
+        total = sum(
+            pin["budget"]["total_tokens"]
+            for arm, entries in runners.items()
+            for name, pin in entries.items()
+            if arm == "v2" or name != "hunter"
+        )
+        _check_study(
+            type(data["study_total_token_cap"]) is int
+            and total == data["study_total_token_cap"],
+            "Unbalanced token cap",
+        )
+    return dict(
+        schema="factory.runner-preflight.v1",
+        manifest_sha256=manifest_sha256,
+        protocol_sha256=protocol_sha256,
+        distinct_runners=count,
+        metadata_verified=True,
+        provider_attested=False,
+        sampling_authorized=False,
     )
 
 
@@ -3856,8 +4031,8 @@ def score_frozen_selections(
     )
 
 
-def study_main(argv) -> int:
-    """Reconcile a paired study or prepare a review order."""
+def _study_parser():
+    """Declare the read-only study commands."""
 
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
@@ -3866,6 +4041,7 @@ def study_main(argv) -> int:
         ("order", ("first", "packets")),
         ("check-order", ("first", "packets", "schedule")),
         ("verify-roles", ("registered", "observed")),
+        ("verify-runners", ("manifest", "protocol")),
         ("calibrate", ("packet", "custodian", "labels", "attestations", "trust")),
         ("score-selections", ("plan", "packets", "outputs", "answer_key")),
     ):
@@ -3874,6 +4050,9 @@ def study_main(argv) -> int:
             command.add_argument(field, type=Path)
         if name == "audit":
             command.add_argument("--receipt-sha256")
+        if name == "verify-runners":
+            command.add_argument("--manifest-sha256", required=True)
+            command.add_argument("--protocol-sha256", required=True)
         if name == "score-selections":
             command.add_argument("--plan-sha256", required=True)
             command.add_argument("--outputs-sha256", required=True)
@@ -3882,6 +4061,12 @@ def study_main(argv) -> int:
             command.add_argument("--trust-sha256", required=True)
         if name == "check-order":
             command.add_argument("--order-sha256", required=True)
+    return parser
+
+
+def study_main(argv) -> int:
+    """Reconcile a paired study or prepare a review order."""
+    parser = _study_parser()
     args = parser.parse_args(argv)
     try:
         if args.command == "audit":
@@ -3902,6 +4087,10 @@ def study_main(argv) -> int:
                 args.answer_key,
                 args.plan_sha256,
                 args.outputs_sha256,
+            )
+        elif args.command == "verify-runners":
+            result = verify_runner_manifest(
+                args.manifest, args.protocol, args.manifest_sha256, args.protocol_sha256
             )
         elif args.command == "calibrate":
             result = score_study_calibration(

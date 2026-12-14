@@ -4186,3 +4186,96 @@ def test_study_labels_reject_changed_consensus_and_missing_adjudication():
         read()
     labels["adjudicated"] = vote("FP")
     assert not read()["line"]["true"]
+
+
+def test_study_runner_manifest_freezes_full_policy(tmp_path):
+    protocol_path, manifest_path = tmp_path / "protocol.json", tmp_path / "runners.json"
+
+    def digest(raw):
+        return hashlib.sha256(raw).hexdigest()
+
+    packet = "f" * 64
+    prompts = {"scripts/lead_hunter_cli.mjs": packet}
+    for name in ("labeller", "hunter", "adjudicator"):
+        prompts[f"deploy/deep-adapters/hunter/{name}.md"] = "a" * 64
+    arms = {"v2": "2" * 64, "v4": "4" * 64}
+    plan = dict(
+        candidate=dict(commit="c" * 40, sha256=prompts),
+        eligible_from_utc="2026-12-15T00:00:00Z",
+        arm_pins={
+            k: {r: dict(sha256=h) for r in ("confirm", "falsify")}
+            for k, h in arms.items()
+        },
+        shared_prompt={"hunter": "a" * 64},
+    )
+    protocol_path.write_text(json.dumps(plan), encoding="utf8")
+    pin = digest(protocol_path.read_bytes())
+    registered = {}
+    for arm in arms:
+        registered[arm] = {}
+        for (
+            role
+        ) in "hunter verify caller falsify labeller_a labeller_b adjudicator".split():
+            registered[arm][role] = dict(
+                provider="openai",
+                model="fixture-2026-03-05",
+                revision="2026-03-05",
+                prompt_sha256=arms[arm]
+                if role in ("verify", "caller", "falsify")
+                else "a" * 64,
+                cutoff="2025-08-31",
+                runner_id=role if role == "hunter" else arm + "-" + role,
+                runner_sha256=packet,
+                decoding=dict(
+                    effort="medium", tools=False, sampling="provider-default"
+                ),
+                budget=dict(
+                    max_attempts=1,
+                    max_seconds=5,
+                    max_input_tokens=3,
+                    max_output_tokens=2,
+                    total_tokens=5,
+                ),
+            )
+
+    def check(settings, expected=None):
+        manifest_path.write_text(
+            json.dumps(
+                dict(
+                    schema="factory.study-runners.v1",
+                    protocol_sha256=pin,
+                    candidate_commit="c" * 40,
+                    registered_roles=settings,
+                )
+            ),
+            encoding="utf8",
+        )
+        return _gain["verify_runner_manifest"](
+            manifest_path,
+            protocol_path,
+            expected or digest(manifest_path.read_bytes()),
+            pin,
+        )
+
+    ok = check(registered)
+    assert (
+        ok["distinct_runners"] == 13
+        and not ok["provider_attested"]
+        and not ok["sampling_authorized"]
+    )
+    with pytest.raises(ValueError):
+        check(registered, "0" * 64)
+    for key, bad in (
+        ("runner_id", "v2-verify"),
+        ("cutoff", "2026-12-15"),
+        ("runner_sha256", "0" * 64),
+        ("prompt_sha256", "2" * 64),
+        ("budget", dict(registered["v4"]["verify"]["budget"], max_attempts=True)),
+        ("decoding", dict(registered["v4"]["verify"]["decoding"], effort="low")),
+    ):
+        changed = copy.deepcopy(registered)
+        changed["v4"]["verify"][key] = bad
+        with pytest.raises(ValueError):
+            check(changed)
+        with pytest.raises(ValueError):
+            _gain["verify_study_roles"](registered["v4"], changed["v4"])

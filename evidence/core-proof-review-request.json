@@ -460,7 +460,12 @@
         "tests/test_adoption.py::test_first_proof_since_includes_worktree_edits_before_commit",
         "tests/test_publication_metadata.py::test_github_demo_pages_link_the_same_playable_image_and_verified_proof_card",
         "tests/test_audit_rule_search.py::test_counterexample_rejects_vague_requirement_before_planning",
-        "tests/test_redteam_bridge.py::test_v2_surface_contract_is_complete"
+        "tests/test_redteam_bridge.py::test_v2_surface_contract_is_complete",
+        "tests/test_cli_bootstrap.py::test_daily_check_assembly_requires_intent_and_complete_stages",
+        "tests/test_cli_bootstrap.py::test_daily_check_assembly_reverifies_after_build",
+        "tests/test_cli_bootstrap.py::test_daily_check_agent_requires_a_mapped_intent",
+        "tests/test_cli_bootstrap.py::test_daily_check_oracle_alone_cannot_verify_a_repair",
+        "tests/test_cli_bootstrap.py::test_daily_check_rejects_assembly_drift_before_scan"
       ],
       "inputs": [
         "factoryline/cli_wrap.py",
@@ -909,7 +914,9 @@
         "tests/test_github_proof_review.py::test_github_proof_review_cli_is_machine_readable_and_local_only",
         "tests/test_specforge_promotion.py::test_specforge_promotion_fails_closed_on_intent_drift_and_missing_selected_gates",
         "tests/test_studio.py::test_decision_in_force_preserves_uncovered_rows_and_rejects_drift",
-        "tests/test_cli_bootstrap.py::test_deep_audit_registrar_preserves_runtime_parallelism_bounds"
+        "tests/test_cli_bootstrap.py::test_deep_audit_registrar_preserves_runtime_parallelism_bounds",
+        "tests/test_appforge_device_reality.py::test_daily_appforge_routes_nested_mobile_paths",
+        "tests/test_appforge_device_reality.py::test_daily_appforge_gate_uses_fixed_guidance_without_exposing_payload"
       ],
       "inputs": [
         "factoryline/ops_telemetry.py",
@@ -1475,7 +1482,8 @@
         "tests/test_commercial_packaging.py::test_tampered_stored_copy_is_dropped",
         "tests/test_deep_audit.py::test_worker_images_ship_entrypoint_import_closure_and_detect_omissions",
         "tests/test_enterprise_receipts.py::test_require_commercial_issuer_binds_nested_content_not_key_order",
-        "tests/test_product_missions.py::test_analyze_product_source_keeps_one_snapshot_for_strict_and_preview_intake"
+        "tests/test_product_missions.py::test_analyze_product_source_keeps_one_snapshot_for_strict_and_preview_intake",
+        "tests/test_benchmark_lab.py::test_study_runner_manifest_freezes_full_policy"
       ],
       "inputs": [
         "scripts/verify_precision_gain.py",

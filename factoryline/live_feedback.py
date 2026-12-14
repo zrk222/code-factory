@@ -790,6 +790,7 @@ def _incident_replay(
     current_oid: bytes,
     deployed_oid: bytes,
     test_oid: bytes,
+    activation_sha256: str,
 ) -> dict[str, Any]:
     from tempfile import TemporaryDirectory
     import tarfile
@@ -839,6 +840,17 @@ def _incident_replay(
         ) from exc
     core = {
         "scope": "current committed snapshot with only the affected module substituted in the negative control",
+        "incident_record_sha256": incident["record_sha256"],
+        "deployment_revision": incident["deployment_revision"],
+        "snapshot_revision": head,
+        "first_proof_activation_sha256": activation_sha256,
+        "subject_sha256": _sha(
+            {
+                "test": incident["test_nodeid"],
+                "function": f"{affected}:{incident['changed_function']}",
+                "interpreter": interpreter,
+            }
+        ),
         "test_sha256": sha256(test_source).hexdigest(),
         **results,
     }
@@ -907,6 +919,7 @@ def verify_incident_regression(
         current,
         deployed,
         test_oid,
+        receipt,
     )
     return {
         "state": "VERIFIED",

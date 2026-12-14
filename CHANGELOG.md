@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Run approved Assembly stages with `factory check --task … --run-bricks`. Agent PR checks require a named or mapped mission. Detect nested mobile projects and explain missing evidence.
+- Require assertion-only rehearsal and matching module bytes for test repairs. Regenerate old proposals before rechecking them.
+- Validate frozen paired study runners, including role isolation, model cutoffs, decoding and token limits. This metadata check cannot authorize sampling.
+
 - Turn on RED-TEAM reporting in Live to check service access, follow existing jobs and read a limited summary. No scan starts from the dashboard.
 
 - Discover local test routes with `factory adopt`. Reuse identical staged scans in `factory check --watch --json` and verify named maintenance missions against their trusted base.

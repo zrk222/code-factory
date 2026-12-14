@@ -1234,7 +1234,14 @@ def _fleet_isolated_child(launch, deadline, *args, max_stream_bytes):
 
 
 def _fleet_check_receipt(root: Path, deadline: float) -> dict[str, Any]:
-    launch = "import sys;sys.path.insert(0,sys.argv.pop(1));from factoryline.cli_bootstrap import main;sys.exit(main())"
+    # Fixed staged requests need only the check parser. Preserve the same
+    # receipt, isolated process, child scan, deadlines and cleanup checks.
+    launch = (
+        "import argparse,sys;sys.path.insert(0,sys.argv.pop(1));"
+        "from factoryline.cli_first_lap import _check_options,_run_check;"
+        "p=argparse.ArgumentParser();_check_options(p.add_subparsers(dest='cmd'));"
+        "sys.exit(_run_check(p.parse_args()))"
+    )
     child = _fleet_isolated_child(
         launch,
         deadline,

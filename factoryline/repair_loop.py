@@ -738,6 +738,48 @@ def _compound_assertion(source, stmt, call, indent, end):
     )
 
 
+def _repair_activation(activation, marker):
+    from . import compat_sha
+
+    proof = _hash(activation.get("receipt_sha256"), "activation digest")
+    _hash(activation.get("proof_receipt_sha256"), "underlying proof digest")
+    if (
+        activation.get("schema") != "factory.first-proof.v1"
+        or activation.get("marker") != marker
+        or activation.get("demo") is not False
+        or proof
+        != compat_sha({k: v for k, v in activation.items() if k != "receipt_sha256"})
+    ):
+        raise ValueError("Repair requires an intact, matching First Proof activation.")
+    return proof
+
+
+def _repair_file_digest(root, relative):
+    target = _inside(root, relative, required=True)
+    if target != root / relative or target.stat().st_size > MAX_BYTES:
+        raise ValueError("Repair requires a bounded, regular workspace file.")
+    return _file_sha(target)
+
+
+def _repair_rehearsal(candidate):
+    control = candidate["negative_control"]
+    core = {k: v for k, v in control.items() if k != "receipt_sha256"}
+    if (
+        core.get("module_sha256") != candidate["module_sha256"]
+        or core.get("test_sha256") != candidate["after_sha256"]
+        or core.get("subject_sha256") != candidate["subject_sha256"]
+        or core.get("before_proof") != candidate["before_proof"]
+        or core.get("after_proof") != candidate["after_proof"]
+        or core.get("current", {}).get("outcome") != "passed"
+        or core.get("exact_mutation", {}).get("outcome") != "assertion_failed"
+        or control.get("receipt_sha256") != _sha(core)
+    ):
+        raise ValueError(
+            "Repair rehearsal is not bound to the original subject and candidate."
+        )
+    return control["receipt_sha256"]
+
+
 def previous_repair(root, path, expected, intent_pin):
     """Recover a pinned proposal only after its exact test bytes have been applied."""
     from . import compat_sha
@@ -763,27 +805,49 @@ def previous_repair(root, path, expected, intent_pin):
             "Repair or approved intent differs from the original proposal."
         )
     test = candidate["test_path"]
-    _bound_file(
-        root, {"path": test, "sha256": candidate["after_sha256"]}, "applied test"
-    )
+    if (
+        _repair_file_digest(root, _path(test, "applied test"))
+        != candidate["after_sha256"]
+    ):
+        raise ValueError("Applied test does not match the original proposal.")
     if not candidate["nodeid"].startswith(test + "::"):
         raise ValueError("Candidate is not bound to the repaired test.")
+    if not {"module_path", "module_sha256", "negative_control"} <= candidate.keys():
+        raise ValueError(
+            "Recreate the repair candidate with a sealed assertion replay."
+        )
+    module = _path(candidate["module_path"], "tested module")
+    if (
+        _repair_file_digest(root, module) != candidate["module_sha256"]
+        or hashlib.sha256(candidate["patch"].encode()).hexdigest()
+        != candidate["patch_sha256"]
+    ):
+        raise ValueError(
+            "Tested module or repair patch differs from the original proposal."
+        )
+    _repair_rehearsal(candidate)
     return candidate
 
 
 def verified_regression(candidate, activation):
+    proof = _repair_activation(activation, "TEST_CAUGHT_BREAK")
+    subject = activation["subject"]
     if (
-        activation.get("marker") != "TEST_CAUGHT_BREAK"
-        or activation.get("demo") is not False
+        _sha(subject) != candidate["subject_sha256"]
+        or subject.get("test") != candidate["nodeid"]
+        or subject.get("function", "").rpartition(":")[0] != candidate["module_path"]
+        or proof in {candidate["before_proof"], candidate["after_proof"]}
     ):
-        raise ValueError("The applied test must catch the original break.")
-    if _sha(activation["subject"]) != candidate["subject_sha256"]:
-        raise ValueError("Regression test, interpreter or mutation drifted.")
+        raise ValueError(
+            "Regression proof, test, interpreter, module or mutation drifted."
+        )
     return {
         "state": "VERIFIED",
         "patch_sha256": candidate["patch_sha256"],
         "test_sha256": candidate["after_sha256"],
-        "proof_sha256": activation["receipt_sha256"],
+        "module_sha256": candidate["module_sha256"],
+        "proof_sha256": proof,
+        "rehearsal_sha256": _repair_rehearsal(candidate),
         "contract_sha256": candidate["contract_sha256"],
     }
 
@@ -869,6 +933,10 @@ def assertion_candidate(root, copied, subject, intent):
     ):
         raise ValueError("The tested file or test is outside the approved scope.")
     relative = _path(filename, "test")
+    module = _path(module, "tested module")
+    module_digest = _repair_file_digest(root, module)
+    if _repair_file_digest(copied, module) != module_digest:
+        raise ValueError("Tested module changed during repair capture.")
     path = _inside(copied, relative, required=True)
     if (
         path != copied / relative
@@ -877,7 +945,7 @@ def assertion_candidate(root, copied, subject, intent):
     ):
         raise ValueError("Repair needs a regular bounded Python test.")
     original = path.read_bytes()
-    if original != _inside(root, relative, required=True).read_bytes():
+    if hashlib.sha256(original).hexdigest() != _repair_file_digest(root, relative):
         raise ValueError("Test changed during repair capture.")
     source = original.decode("utf8")
     candidate = _repair_assertion(source, name, function, binding["expected"])
@@ -895,40 +963,133 @@ def assertion_candidate(root, copied, subject, intent):
     return {
         "patch": patch,
         "test_path": relative,
+        "module_path": module,
+        "module_sha256": module_digest,
         "before_sha256": hashlib.sha256(original).hexdigest(),
         "after_sha256": _file_sha(path),
         "patch_sha256": hashlib.sha256(patch.encode()).hexdigest(),
     }
 
 
-def verify_assertion_candidate(original, rerun, candidate, copied):
-    """Acceptance is confined to the patch. The original workspace remains unverified."""
+def _repair_mutant(path, function, mutation):
+    from .adoption import _first_proof_function, first_proof_apply_site
+
+    cache = {}
+    target = _first_proof_function(path, function, cache)
+    if not target:
+        raise ValueError("Cannot reconstruct the original First Proof mutation.")
+    fn, sites = target
+    expected = mutation["original"], mutation["broken"]
+    matches = []
+    for site in sites:
+        if site["line"] == mutation["line"]:
+            original, broken, source = first_proof_apply_site(cache[path][0], fn, site)
+            if (original, broken) == expected:
+                matches.append(source)
+    if len(matches) != 1:
+        raise ValueError(
+            "Cannot uniquely reconstruct the original First Proof mutation."
+        )
+    return matches[0].encode()
+
+
+def _repair_candidate_files(workspace, candidate):
     if (
-        original.get("demo") is not False
-        or original.get("marker") != "HOLLOW_TEST_DETECTED"
+        _repair_file_digest(workspace, candidate["test_path"])
+        != candidate["after_sha256"]
+        or _repair_file_digest(workspace, candidate["module_path"])
+        != candidate["module_sha256"]
     ):
-        raise ValueError("Repair requires an observed surviving mutation.")
-    if rerun.get("demo") is not False or rerun.get("marker") != "TEST_CAUGHT_BREAK":
-        raise ValueError("Candidate did not catch the break. No repair accepted.")
+        raise ValueError("Candidate test or module bytes changed during re-proof.")
+
+
+def _repair_control(copied, subject, candidate, deadline, before, after):
+    from .adoption import _first_proof_copy
+    from .live_feedback import _INCIDENT_RUNNER, _incident_run_copy
+    from time import monotonic
+
+    if deadline <= monotonic():
+        raise ValueError("Repair re-proof deadline exhausted.")
+    module, _, function = subject["function"].rpartition(":")
+    interpreter = subject["interpreter"]
+    if module != candidate["module_path"] or not Path(interpreter).is_absolute():
+        raise ValueError("Repair must replay the bound module and interpreter.")
+    mutant = _repair_mutant(copied / module, function, subject["mutation"])
+    control = {
+        "affected_file": module,
+        "test_nodeid": subject["test"],
+        "changed_function": function,
+    }
+    with tempfile.TemporaryDirectory(prefix="cf-repair-control-") as folder:
+        scratch = Path(folder).resolve()
+        altered = scratch / "altered"
+        _first_proof_copy(copied, altered)
+        _repair_candidate_files(altered, candidate)
+        (altered / module).write_bytes(mutant)
+        runner = scratch / "runner.py"
+        runner.write_text(_INCIDENT_RUNNER, encoding="utf-8")
+        try:
+            results = {
+                side: _incident_run_copy(
+                    interpreter,
+                    runner,
+                    workspace,
+                    scratch / f"{side}.json",
+                    control,
+                    deadline,
+                    expected_error=side == "exact_mutation",
+                )
+                for side, workspace in (
+                    ("current", copied),
+                    ("exact_mutation", altered),
+                )
+            }
+        except ValueError as exc:
+            raise ValueError(
+                "The repaired assertion did not catch the original mutation in replay."
+            ) from exc
+    core = {
+        "subject_sha256": _sha(subject),
+        "before_proof": before,
+        "after_proof": after,
+        "test_sha256": candidate["after_sha256"],
+        "module_sha256": candidate["module_sha256"],
+        "mutant_sha256": hashlib.sha256(mutant).hexdigest(),
+        **results,
+    }
+    return {**core, "receipt_sha256": _sha(core)}
+
+
+def verify_assertion_candidate(original, rerun, candidate, copied, *, deadline):
+    """Accept a test-only candidate after its same mutation fails by assertion."""
+    before = _repair_activation(original, "HOLLOW_TEST_DETECTED")
+    after = _repair_activation(rerun, "TEST_CAUGHT_BREAK")
+    subject = original["subject"]
     if (
-        original["subject"] != rerun["subject"]
-        or original["receipt_sha256"] == rerun["receipt_sha256"]
+        subject != rerun["subject"]
+        or before == after
+        or subject["test"].partition("::")[0] != candidate["test_path"]
+        or subject["function"].rpartition(":")[0] != candidate["module_path"]
     ):
         raise ValueError(
             "Re-proof changed test, interpreter or mutation. No repair accepted."
         )
     if (
-        _file_sha(_inside(copied, candidate["test_path"], required=True))
-        != candidate["after_sha256"]
+        hashlib.sha256(candidate["patch"].encode()).hexdigest()
+        != candidate["patch_sha256"]
     ):
-        raise ValueError("Candidate bytes changed during re-proof.")
+        raise ValueError("Repair patch does not match the rehearsal candidate.")
+    _repair_candidate_files(copied, candidate)
+    control = _repair_control(copied, subject, candidate, deadline, before, after)
+    _repair_candidate_files(copied, candidate)
     return {
         **candidate,
         "state": "ACCEPTED_CANDIDATE",
-        "before_proof": original["receipt_sha256"],
-        "nodeid": original["subject"]["test"],
-        "subject_sha256": _sha(original["subject"]),
-        "after_proof": rerun["receipt_sha256"],
+        "before_proof": before,
+        "nodeid": subject["test"],
+        "subject_sha256": _sha(subject),
+        "after_proof": after,
+        "negative_control": control,
         "attempts": 1,
         "applied": False,
         "merge": False,

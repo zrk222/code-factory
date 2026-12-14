@@ -189,10 +189,15 @@ and setting up a local signing key with `factory ops janitor keygen`, run
 factory check --since origin/main --task feature --feature checkout --trust-tests --json
 ```
 
-The check reads strict SpecLine and ForgeLine evidence before project tests.
+By default the check reads strict SpecLine and ForgeLine evidence before
+project tests. On a trusted checkout, add `--run-bricks` to the named task
+to execute Assembly before verification. This can run project code and
+write artifacts. The Janitor guard and current SpecLine gate must pass
+before Assembly runs. A skipped stage blocks the task. A changed snapshot
+requires a new check. An agent PR check (`--agent --since BASE`) needs a
+mapped mission or explicit `--feature NAME`.
 It checks applicable decision and UI proofs and a signed Janitor guard.
-Missing evidence blocks the mission. The command does not generate a spec,
-run an agent or approve a merge. A `dependency` mission requires
+Missing evidence blocks the mission. The check never approves a merge. A `dependency` mission requires
 `--check-deps`, which sends package names and versions to OSV. `fix`, `debug`
 and `refactor` require a pinned incident, test repair or Journey proof. For
 Journey use `--heal-receipt PATH --heal-sha256 HASH` with an independently
@@ -230,7 +235,8 @@ returns a reviewable test patch in `repair.patch` when the same test catches
 the same break. The original checkout stays blocked until you apply the patch
 and check it again. Repeat the Oracle command with
 `--recheck-repair PRIOR.json --prior-sha256 DIGEST` using the original
-`receipt_sha256`. For a production regression, use
+`receipt_sha256`. Regenerate older candidates that lack the module hash
+and isolated assertion replay. The test, module and mutation must still match. For a production regression, use
 `--incident PATH --incident-sha256 HASH` with a sanitized, approved incident
 instead. The selected test must pass now and fail by assertion when CF
 restores the deployment's affected module. This replays one module in the

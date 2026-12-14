@@ -1700,6 +1700,13 @@ def test_incident_regression_requires_exact_committed_proof(tmp_path, old_behavi
         assert incident_path.read_bytes() == raw
         return
     result = verify(activation)
+    assert result["negative_control"]["incident_record_sha256"] == pin
+    assert (
+        result["negative_control"]["first_proof_activation_sha256"]
+        == activation["receipt_sha256"]
+    )
+    assert result["negative_control"]["deployment_revision"] == deployment
+    assert result["negative_control"]["snapshot_revision"] == head
     assert result["negative_control"]["current"]["outcome"] == "passed"
     assert (
         result["negative_control"]["deployment_module"]["outcome"] == "assertion_failed"

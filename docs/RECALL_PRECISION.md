@@ -797,3 +797,20 @@ Report selection coverage over the registered roster, including failures
 and omissions. Selection does not establish localization, consensus precision
 or human calibration. A historical comparison on disclosed cases cannot
 supply a new blind estimate.
+
+### Check a frozen runner declaration
+
+Before sampling, the registrar freezes both arms against an externally pinned
+protocol. Keep the two SHA-256 values outside the files being checked.
+
+```sh
+python scripts/verify_precision_gain.py study verify-runners runner-manifest.json protocol.json --manifest-sha256 "$RUNNERS_SHA" --protocol-sha256 "$PROTOCOL_SHA"
+```
+
+The check compares the shared Hunter and both sets of six blinded roles.
+Each slot binds its packet runner, prompt, provider, model revision, cutoff,
+decoding and per-request and total token limits. For an observed run, compare
+the registered and observed role objects using `study verify-roles` for each
+arm. Do not use the declaration as an observation. Treat provider attestation,
+spending authority, independent registration, cohort eligibility and human
+calibration as separate evidence. A changed runner requires a new registration.
