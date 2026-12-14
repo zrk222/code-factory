@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { CALLER_SYMBOLS, containedPath, extractDefinedSymbols, huntCase, parseSymbolCalls, huntPaths, huntSources, huntSourcesMain, HUNT_SOURCES_SCHEMA, HUNT_SOURCES_USAGE, HuntSourcesUsageError, MAX_FILE_BYTES,
+import { CALLER_SYMBOLS, containedPath, extractCalledSymbols, extractDefinedSymbols, huntCase, parseSymbolCalls, parseSymbolDefinitions, huntPaths, huntSources, huntSourcesMain, HUNT_SOURCES_SCHEMA, HUNT_SOURCES_USAGE, HuntSourcesUsageError, MAX_FILE_BYTES,
   SOURCE_EXTENSIONS } from './hunt_sources.mjs';
 import { caseDigest, LANGUAGES, SCANNABLE_EXTENSIONS, sha256 } from './recall_harness.mjs';
 
@@ -88,6 +88,46 @@ test('caller index reads every definition and keeps one real call per file', () 
   assert.deepEqual(found.get('renderPage'), [{ path: 'web/c.java', line: 7 }]);
   assert.equal(found.has('absent'), false);
   assert.deepEqual(CALLER_SYMBOLS, { perFile: 60, perCase: 200 });
+});
+
+test('callee index: called-not-defined names, first real definition outside fix files and tests', () => {
+  const text = ['def view(req):', '    if check(req):', '        return render_note(load_user_file(req.args["p"]))', '    print(x)', 'def render_note(b):', '    return b'].join('\n');
+  assert.deepEqual(extractCalledSymbols(text, new Set(['render_note'])), ['check', 'load_user_file']);
+  assert.equal(extractCalledSymbols(text, new Set(), 1).length, 1);
+  const grep = ['P:tests/t.py:1:def load_user_file(n):', 'P:fix.py:2:def load_user_file(n):', 'P:vendor/x/u.py:4:def load_user_file(n):',
+    'P:lib/a.py:3:    return load_user_file(n)', 'P:lib/b.py:5:def load_user_file(name):', 'P:lib/c.md:1:def check(x):',
+    'P:lib/m.py:1:def get_name(self):', 'P:lib/n.py:7:def get_name(self):'].join('\n');
+  const found = parseSymbolDefinitions(grep, ['load_user_file', 'check', 'get_name'], new Set(['fix.py']));
+  // Fix files, tests, vendored code and non-source files are not definitions; a name defined twice is ambiguous and dropped.
+  assert.deepEqual(found.get('load_user_file'), { path: 'lib/b.py', line: 5 });
+  assert.deepEqual([found.has('check'), found.has('get_name')], [false, false]);
+});
+
+test('--with-callees indexes the definitions a hunted file calls, beside its callers', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hunt-callees-'));
+  try {
+    const repo = join(root, 'remotes', 'acme', 'app.git');
+    mkdirSync(repo, { recursive: true });
+    run(repo, 'init', '-q', '-b', 'main');
+    for (const [k, v] of [['uploadpack.allowFilter', 'true'], ['uploadpack.allowAnySHA1InWant', 'true']]) run(repo, 'config', k, v);
+    writeFileSync(join(repo, 'helper.py'), 'def load_user_file(name):\n    return open(name).read()\n');
+    writeFileSync(join(repo, 'views.py'), 'from helper import load_user_file\ndef view(req):\n    return load_user_file(req.args["p"])\n');
+    run(repo, 'add', '-A');
+    run(repo, 'commit', '-q', '-m', 'base');
+    writeFileSync(join(repo, 'views.py'), 'from helper import load_user_file\ndef view(req):\n    return load_user_file(safe(req.args["p"]))\n');
+    run(repo, 'add', '-A');
+    run(repo, 'commit', '-q', '-m', 'fix');
+    const row = { ghsa: 'GHSA-1111-2222-4444', ecosystem: 'PyPI', cwes: ['CWE-22'], repository: 'acme/app', fix: run(repo, 'rev-parse', 'HEAD') };
+    const workdir = join(root, 'work'), repoBase = pathToFileURL(join(root, 'remotes')).href;
+    const idx = await huntSources(manifestOf([row]), { workdir, repoBase, withCallees: true });
+    assert.equal(idx.cases[0].callee_symbols, 1);
+    const index = JSON.parse(readFileSync(join(workdir, idx.cases[0].root, 'callers.json'), 'utf8'));
+    assert.equal(index.schema, 'factory.hunt-callers.v1');
+    assert.deepEqual([index.callees.load_user_file.path, index.callees.load_user_file.line], ['helper.py', 1]);
+    assert.match(index.callees.load_user_file.snippet, /^ +1 \| def load_user_file\(name\):\n +2 \| +return open/);
+    const plain = await huntSources(manifestOf([row]), { workdir: join(root, 'plain'), repoBase, withCallers: true });
+    assert.equal('callees' in JSON.parse(readFileSync(join(root, 'plain', plain.cases[0].root, 'callers.json'), 'utf8')), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('diff paths are contained and test paths are not hunted', () => {
