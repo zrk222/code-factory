@@ -163,6 +163,37 @@ precision is **88/94 (93.6%, 86.8–97.0%)**. On Q13 the Hunter reached 21 of 30
 fixes (13 expected by chance). Verification lost 11 of those 21 cases, so most
 remaining misses happen after detection.
 
+### Held-out Q14 paired test of verifier v3 · 2026-12-14
+
+Q14 was [registered](evidence/fresh-test-plan-q14-2023q4.json) before any model
+call on 30 unseen 2023-Q4 cases. One Hunter run fed both arms. The shipped v2
+verifier and falsifier and the v3 prompts judged the same verify packets once
+each, and both arms were scored with the shipped reject-only rule. Two blind
+labellers and an adjudicator labelled the union of both arms' lines without
+seeing which arm produced them ([result](evidence/heldout-recall-result-q14-2023q4.json)).
+
+| Q14, held out | v2 (shipped) | v3 |
+| --- | --- | --- |
+| Confirmed fix-hunk recall | 15/30 (50.0%, 33.2–66.9%) | 14/30 (46.7%, 30.2–63.9%) |
+| Labelled precision | 37/38 (97.4%, 86.5–99.5%) | 43/44 (97.7%, 88.2–99.6%) |
+| F1 | 0.661 | 0.632 |
+
+The registered decision is **REJECT**: v3 confirmed one case that v2 missed and
+missed two that v2 confirmed, where adopting it needed a net gain of at least one.
+Its extra lines were all real (8/8), so the precision guard passes. The
+relative-recall target (+25%) is not met (−6.7%). The +4-case gain seen when
+the Q12b answers were replayed was in-sample and did not repeat. v3 confirmed
+fewer cases at verification (14 against 16); v2 lost one more at the falsifier.
+v2 stays shipped.
+
+No runner output named a cohort advisory, CVE, fix commit or repository, and no
+answer was re-asked. The Hunter reached 25 of 30 fixes on this cohort (12 expected
+by chance), more than on Q13, so the higher recall of both arms reflects an
+easier cohort as well as the reject-only rule. With the shipped configuration
+(v2 prompts, reject-only rule), the two held-out cohorts Q13 and Q14 give
+confirmed fix-hunk recall of **25/60 (41.7%, 30.1–54.3%)** and labelled
+precision of **72/77 (93.5%, 85.7–97.2%)**.
+
 ### Reproducing Q9 and registering the next run
 
 Both Q9 workflow jobs use the original [source commit](https://github.com/zrk222/code-factory/commit/a68440f5f53d7d58ff96132d3775fe2eef23937e).
