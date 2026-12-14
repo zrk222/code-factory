@@ -163,6 +163,36 @@ precision is **88/94 (93.6%, 86.8–97.0%)**. On Q13 the Hunter reached 21 of 30
 fixes (13 expected by chance). Verification lost 11 of those 21 cases, so most
 remaining misses happen after detection.
 
+### Held-out Q15 test of verifier and falsifier v4 · 2026-12-14
+
+Q15 was [registered](evidence/fresh-test-plan-q15-2023q23.json) as the final run,
+before any model call, on 60 unseen 2023-Q2/Q3 cases. One Hunter pass fed both
+arms under the reject-only rule: the shipped v2 verifier and falsifier, and the v4
+candidate pinned at commit `543117ea`. Two blind labellers and an adjudicator
+labelled every confirmed line without its arm or case
+([result](evidence/heldout-recall-result-q15-2023q23.json)).
+
+| Q15, held out | Shipped v2 | v4 |
+| --- | --- | --- |
+| Confirmed fix-hunk recall | 24/60 (40.0%, 28.6–52.6%) | 33/60 (55.0%, 42.5–66.9%) |
+| Labelled fix-hunk recall | 24/60 (40.0%) | 31/60 (51.7%, 39.3–63.8%) |
+| Labelled precision | 124/124 (100%, 97.0–100%) | 172/180 (95.6%, 91.5–97.7%) |
+| F1 | 0.571 | 0.698 |
+
+The registered decision is **ADOPT_CLEAR**. v4 confirmed a fix-hunk line in 9
+cases where v2 did not, and v2 in none where v4 did not (one-sided McNemar
+p = 0.002). The 25% target is met on both registered measures: +37.5% confirmed
+and +29.2% labelled recall. The precision guard passes: 50 of the 58 lines only v4
+confirmed were real (86.2%, 75.1–92.8%), with 7 false and 1 unclear. Decision and
+target hold without the one flagged case, whose CVE a verifier named. Against the
+pooled shipped v2 comparator of 43/120 (35.8%), v4 is **IMPROVED**.
+
+The Hunter reached 45 of 60 fixes (21 expected by chance). Verification lost 21 of
+those cases with v2 and 12 with v4. One labeller answer was missing and was
+re-asked once, as registered. v4 was written on earlier cohorts; Q15 is its only
+held-out test, from a single run of one model family. Following the registered
+decision, v4 is now the shipped verifier and falsifier.
+
 ### Reproducing Q9 and registering the next run
 
 Both Q9 workflow jobs use the original [source commit](https://github.com/zrk222/code-factory/commit/a68440f5f53d7d58ff96132d3775fe2eef23937e).
