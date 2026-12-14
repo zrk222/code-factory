@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { containedPath, extractDefinedSymbols, huntCase, huntPaths, huntSources, huntSourcesMain, HUNT_SOURCES_SCHEMA, HUNT_SOURCES_USAGE, HuntSourcesUsageError, MAX_FILE_BYTES,
+import { CALLER_SYMBOLS, containedPath, extractDefinedSymbols, huntCase, parseSymbolCalls, huntPaths, huntSources, huntSourcesMain, HUNT_SOURCES_SCHEMA, HUNT_SOURCES_USAGE, HuntSourcesUsageError, MAX_FILE_BYTES,
   SOURCE_EXTENSIONS } from './hunt_sources.mjs';
 import { caseDigest, LANGUAGES, SCANNABLE_EXTENSIONS, sha256 } from './recall_harness.mjs';
 
@@ -55,11 +55,13 @@ test('extractDefinedSymbols and --with-callers index 1-hop callers from the old-
     mkdirSync(repo, { recursive: true });
     run(repo, 'init', '-q', '-b', 'main');
     for (const [k, v] of [['uploadpack.allowFilter', 'true'], ['uploadpack.allowAnySHA1InWant', 'true']]) run(repo, 'config', k, v);
-    writeFileSync(join(repo, 'helper.py'), 'def load_user_file(name):\n    return open(name).read()\n');
+    // 55 earlier definitions put load_user_file in the second git grep batch.
+    const fillers = Array.from({ length: 55 }, (_, i) => `def filler_${i}(x):\n    return x\n`).join('');
+    writeFileSync(join(repo, 'helper.py'), `${fillers}def load_user_file(name):\n    return open(name).read()\n`);
     writeFileSync(join(repo, 'views.py'), 'from helper import load_user_file\ndef view(req):\n    return load_user_file(req.args["p"])\n');
     run(repo, 'add', '-A');
     run(repo, 'commit', '-q', '-m', 'base');
-    writeFileSync(join(repo, 'helper.py'), 'def load_user_file(name):\n    return open(safe(name)).read()\n');
+    writeFileSync(join(repo, 'helper.py'), `${fillers}def load_user_file(name):\n    return open(safe(name)).read()\n`);
     run(repo, 'add', '-A');
     run(repo, 'commit', '-q', '-m', 'fix');
     const fix = run(repo, 'rev-parse', 'HEAD');
@@ -71,6 +73,21 @@ test('extractDefinedSymbols and --with-callers index 1-hop callers from the old-
     assert.equal(callers.callers.load_user_file[0].path, 'views.py');
     assert.equal(callers.callers.load_user_file[0].line, 3);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('caller index reads every definition and keeps one real call per file', () => {
+  const text = ['class Store {', '  public String renderPage(String name) {', '    return name;', '  }', '}',
+    'def fetch_page(url):', '    return url', 'export const parse = (raw) => raw', 'def read(x):', '    pass'].join('\n');
+  assert.deepEqual(extractDefinedSymbols(text), ['renderPage', 'fetch_page', 'parse']);
+  assert.equal(extractDefinedSymbols(text, 1).length, 1);
+  const grep = ['P:web/a.py:4:    return fetch_page(u)', 'P:web/a.py:9:    fetch_page(v)', 'P:web/b.py:2:def fetch_page(url):',
+    'P:tests/t.py:1:fetch_page(1)', 'P:fix.py:3:fetch_page(2)', 'P:web/c.java:7:  s = store.renderPage (n);', 'P:web/d.md:1:fetch_page(3)',
+    'P:web/e.py:1:prefetch_page(4)', 'P:web/f.py:1:x.fetch_page(5)', 'P:web/g.py:1:fetch_page(6)', 'P:web/h.py:1:fetch_page(7)'].join('\n');
+  const found = parseSymbolCalls(grep, ['fetch_page', 'renderPage', 'absent'], new Set(['fix.py']));
+  assert.deepEqual(found.get('fetch_page'), [{ path: 'web/a.py', line: 4 }, { path: 'web/f.py', line: 1 }, { path: 'web/g.py', line: 1 }]);
+  assert.deepEqual(found.get('renderPage'), [{ path: 'web/c.java', line: 7 }]);
+  assert.equal(found.has('absent'), false);
+  assert.deepEqual(CALLER_SYMBOLS, { perFile: 60, perCase: 200 });
 });
 
 test('diff paths are contained and test paths are not hunted', () => {

@@ -1,20 +1,16 @@
-// Source-scope hunt sources: for each manifest case, the fix diff and the old-side files over
-// every source or template file type, whatever the advisory's ecosystem. The recall harness
-// keeps its registered ecosystem scope for the static arms; this widens only what the lead
-// hunter reads and what the source-scope union counts (registered from Q9 on).
-//
-//   node scripts/hunt_sources.mjs fetch --manifest M --workdir W --out INDEX [--repo-base URL] [--jobs 4]
-//
-// Per case: fetch the fix with --filter=blob:none --depth=2, verify the fix sha, diff the
-// parent with the harness's diff options over SOURCE_EXTENSIONS, and write
-// W/cases/<GHSA>/diff.patch and the old side of every file with old hunk lines (test paths,
-// symlinks, submodules and files over MAX_FILE_BYTES skipped) under W/cases/<GHSA>/old/.
+// Source-scope hunt sources: per manifest case, the fix diff and the old side of every source or template file, whatever
+// the ecosystem. The harness keeps its registered scope for the static arms; this widens only what the lead hunter reads
+// and what the source-scope union counts (registered from Q9 on). Usage: HUNT_SOURCES_USAGE.
+// Per case: a blob-less --depth=2 fetch, the fix sha checked, the parent diffed with the harness's options over
+// SOURCE_EXTENSIONS, then W/cases/<GHSA>/diff.patch and old/ (no tests, symlinks, submodules or files over MAX_FILE_BYTES).
 import { execFile } from 'node:child_process';
 import { availableParallelism } from 'node:os';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { caseDigest, familiesFor, isTestPath, parseHunks, SCANNABLE_EXTENSIONS, sha256, validateRecallManifest } from './recall_harness.mjs';
+import { definedSymbol } from './lead_hunter.mjs';
+import { snippet } from './lead_router.mjs';
 
 /** Scannable code plus templates, markup, scripts and config-templates a fix may change (CWE-79/94/22/78 fixes often live there). */
 export const SOURCE_EXTENSIONS = Object.freeze([...new Set([...SCANNABLE_EXTENSIONS,
@@ -24,7 +20,7 @@ export const SOURCE_EXTENSIONS = Object.freeze([...new Set([...SCANNABLE_EXTENSI
   'eex', 'heex', 'ex', 'exs', 'kt', 'kts', 'scala', 'groovy', 'gsp', 'sh', 'bash', 'sql', 'graphql'])]);
 export const HUNT_SOURCES_SCHEMA = 'factory.hunt-sources.v1';
 export const MAX_FILE_BYTES = 2 * 1024 * 1024;
-export const MAX_CALLERS_PER_SYMBOL = 3;
+export const MAX_CALLERS_PER_SYMBOL = 3, GREP_SYMBOLS_PER_CALL = 50;
 export const CALLER_SNIPPET_RADIUS = 10;
 
 // The harness's byte-pinned diff options (recall_harness.mjs prepareChanges).
@@ -59,8 +55,8 @@ async function treeModes(repo, revision, paths) {
     const listed = await git(repo, ['--literal-pathspecs', 'ls-tree', '-z', revision, '--', ...paths.slice(index, index + 200)]);
     if (listed.status !== 0) throw new Error('old tree could not be listed');
     for (const entry of listed.stdout.split('\0').filter(Boolean)) {
-      const [meta, path] = [entry.slice(0, entry.indexOf('\t')), entry.slice(entry.indexOf('\t') + 1)];
-      modes.set(path, meta.split(' ')[0]);
+      const tab = entry.indexOf('\t');
+      modes.set(entry.slice(tab + 1), entry.slice(0, tab).split(' ')[0]);
     }
   }
   return modes;
@@ -100,68 +96,69 @@ async function materializeOld(repo, parent, caseDir, paths) {
   return { old, skipped };
 }
 
-const SYMBOL_DEF_RE = /(?:^|\s)(?:async\s+)?(?:def|function|func|fn|public|private|protected|static|export)\s+(?:async\s+)?(?:function\s+)?(?:\([^)]*\)\s+)?([A-Za-z_][A-Za-z0-9_]{2,63})\s*\(/gm;
-const SKIP_SYMBOLS = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'new', 'init', 'main', 'get', 'set', 'run', 'new', 'test', 'constructor']);
+const SKIP_SYMBOLS = new Set(['init', 'main', 'get', 'set', 'run', 'test', 'call', 'apply', 'handle', 'process', 'execute', 'update',
+  'create', 'delete', 'render', 'index', 'show', 'load', 'save', 'open', 'close', 'read', 'write', 'start', 'stop', 'value', 'toString']);
+/** Symbols indexed per hunted file and per case; every definition in file order, none chosen by the fix. */
+export const CALLER_SYMBOLS = Object.freeze({ perFile: 60, perCase: 200 });
+const escapeRe = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** Extract bounded candidate symbol names defined in old-side hunted files (for 1-hop caller lookup). */
-export function extractDefinedSymbols(text, maxSymbols = 24) {
-  const found = [];
-  const seen = new Set();
-  for (const match of String(text).matchAll(SYMBOL_DEF_RE)) {
-    const name = match[1];
-    if (seen.has(name) || SKIP_SYMBOLS.has(name.toLowerCase())) continue;
-    seen.add(name);
-    found.push(name);
-    if (found.length >= maxSymbols) break;
+/** Symbol names an old-side hunted file defines, in file order; generic names a text search cannot tell apart are skipped. */
+export function extractDefinedSymbols(text, maxSymbols = CALLER_SYMBOLS.perFile) {
+  const found = new Set();
+  for (const name of String(text).split('\n').map(definedSymbol)) {
+    if (name?.length >= 3 && !SKIP_SYMBOLS.has(name)) found.add(name);
+    if (found.size >= maxSymbols) break;
   }
-  return found;
+  return [...found];
 }
 
-function callerWindow(text, lineNumber) {
-  const lines = text.split('\n');
-  const low = Math.max(1, lineNumber - CALLER_SNIPPET_RADIUS);
-  const high = Math.min(lines.length, lineNumber + CALLER_SNIPPET_RADIUS);
-  const out = [];
-  for (let n = low; n <= high; n += 1) {
-    out.push(`${n === lineNumber ? '>>' : '  '} ${String(n).padStart(5)} | ${lines[n - 1].slice(0, 240)}`);
+/** Calls of `symbols` in `git grep -n` output outside the fix files and tests.
+ * One a file and MAX_CALLERS_PER_SYMBOL a symbol, in path order; never a definition. */
+export function parseSymbolCalls(grepOutput, symbols, excludePaths) {
+  const calls = symbols.map(symbol => ({ symbol, re: new RegExp(`(?:^|[^A-Za-z0-9_$])${escapeRe(symbol)}\\s*\\(`), hits: [] }));
+  const rows = String(grepOutput).split('\n').map(line => line.match(/^[^:]+:([^:]+):(\d+):(.*)$/)).filter(Boolean)
+    .map(([, path, line, body]) => ({ path, line: Number(line), body }))
+    .filter(({ path }) => !excludePaths.has(path) && !isTestPath(path) && SOURCE_EXTENSIONS.some(ext => path.endsWith(`.${ext}`)))
+    .sort((a, b) => a.path.localeCompare(b.path, 'en') || a.line - b.line);
+  for (const { path, line, body } of rows) {
+    const defined = definedSymbol(body);
+    for (const call of calls) {
+      const room = call.hits.length < MAX_CALLERS_PER_SYMBOL && !call.hits.some(hit => hit.path === path);
+      if (room && defined !== call.symbol && call.re.test(body)) call.hits.push({ path, line });
+    }
   }
-  return out.join('\n');
+  return new Map(calls.filter(call => call.hits.length).map(call => [call.symbol, call.hits]));
 }
 
-async function grepSymbolCallers(repo, parent, symbol, excludePaths) {
-  const res = await git(repo, ['grep', '-n', '-I', '-F', '--max-count=6', `${symbol}(`, parent]);
-  if (res.status !== 0 || !res.stdout) return [];
-  const callRe = new RegExp(`\\b${symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\(`);
-  const hits = [];
-  const seenPaths = new Set();
-  for (const line of res.stdout.split('\n')) {
-    const match = line.match(/^[^:]+:([^:]+):(\d+):(.*)$/);
-    if (!match) continue;
-    const [, path, lineStr, body] = match;
-    if (excludePaths.has(path) || isTestPath(path) || seenPaths.has(path)) continue;
-    if (!callRe.test(body) || !SOURCE_EXTENSIONS.some(ext => path.endsWith(`.${ext}`))) continue;
-    seenPaths.add(path);
-    const blob = await git(repo, ['cat-file', 'blob', `${parent}:${path}`], { encoding: 'buffer' });
-    if (blob.status !== 0 || blob.stdout.length > MAX_FILE_BYTES) continue;
-    hits.push({ path, line: Number(lineStr), context: callerWindow(blob.stdout.toString('utf8'), Number(lineStr)) });
-    if (hits.length >= MAX_CALLERS_PER_SYMBOL) break;
+async function grepSymbolCallers(repo, parent, symbols, excludePaths) {
+  // The fetch was blob-less: read the parent's blobs in one pack rather than one by one.
+  await git(repo, ['fetch', '-q', '--refetch', `--filter=blob:limit=${MAX_FILE_BYTES}`, '--depth=1', 'origin', parent]);
+  let output = '';
+  for (let i = 0; i < symbols.length; i += GREP_SYMBOLS_PER_CALL) { // bounded command lines: Windows caps them near 32k characters
+    const patterns = symbols.slice(i, i + GREP_SYMBOLS_PER_CALL).flatMap(symbol => ['-e', `${symbol}(`, '-e', `${symbol} (`]);
+    const res = await git(repo, ['grep', '-n', '-I', '-F', ...patterns, parent, '--', ...SOURCE_EXTENSIONS.map(ext => `*.${ext}`)]);
+    if (res.status > 1) throw new Error('caller search failed'); // status 1 only means no match
+    output += res.stdout ?? '';
   }
-  return hits;
+  const found = parseSymbolCalls(output, symbols, excludePaths), texts = new Map();
+  for (const hit of [...found.values()].flat()) {
+    if (!texts.has(hit.path)) {
+      const blob = await git(repo, ['cat-file', 'blob', `${parent}:${hit.path}`], { encoding: 'buffer' });
+      texts.set(hit.path, blob.status === 0 && blob.stdout.length <= MAX_FILE_BYTES ? blob.stdout.toString('utf8') : null);
+    }
+    if (texts.get(hit.path) !== null) hit.context = snippet(texts.get(hit.path), hit.line, { before: CALLER_SNIPPET_RADIUS, after: CALLER_SNIPPET_RADIUS });
+  }
+  return new Map([...found].map(([symbol, hits]) => [symbol, hits.filter(hit => hit.context)]).filter(([, hits]) => hits.length));
 }
 
 async function collectCaseCallers(repo, parent, caseDir, oldFiles) {
-  const excludePaths = new Set(oldFiles.map(item => item.path));
   const symbols = new Set();
   for (const item of oldFiles) {
     const text = readFileSync(join(caseDir, 'old', ...item.path.split('/')), 'utf8');
-    for (const sym of extractDefinedSymbols(text, 12)) symbols.add(sym);
-    if (symbols.size >= 36) break;
+    for (const sym of extractDefinedSymbols(text)) if (symbols.size < CALLER_SYMBOLS.perCase) symbols.add(sym);
   }
-  const callers = {};
-  for (const symbol of symbols) {
-    const hits = await grepSymbolCallers(repo, parent, symbol, excludePaths);
-    if (hits.length) callers[symbol] = hits;
-  }
+  const found = symbols.size ? await grepSymbolCallers(repo, parent, [...symbols], new Set(oldFiles.map(item => item.path))) : new Map();
+  const callers = Object.fromEntries([...found].sort(([a], [b]) => (a < b ? -1 : 1)));
   const payload = `${JSON.stringify({ schema: 'factory.hunt-callers.v1', callers }, null, 1)}\n`;
   writeFileSync(join(caseDir, 'callers.json'), payload);
   return { callers_sha256: sha256(payload), caller_symbols: Object.keys(callers).length };
@@ -197,8 +194,7 @@ export async function huntCase(row, { workdir, repoBase = 'https://github.com/',
 }
 
 async function pool(items, jobs, run) {
-  const out = new Array(items.length);
-  let next = 0;
+  const out = new Array(items.length); let next = 0;
   await Promise.all(Array.from({ length: Math.min(jobs, items.length) }, async () => {
     while (next < items.length) { const index = next++; out[index] = await run(items[index]); }
   }));
@@ -208,8 +204,7 @@ async function pool(items, jobs, run) {
 export async function huntSources(manifest, { workdir, repoBase, jobs = Math.min(12, Math.max(4, availableParallelism())), withCallers = false }) {
   const manifestDigest = validateRecallManifest(manifest);
   const cases = await pool(manifest.cases, jobs, row => huntCase(row, { workdir, repoBase, withCallers }));
-  const counts = {};
-  for (const row of cases) counts[row.status] = (counts[row.status] ?? 0) + 1;
+  const counts = cases.reduce((acc, row) => ({ ...acc, [row.status]: (acc[row.status] ?? 0) + 1 }), {});
   return { schema: HUNT_SOURCES_SCHEMA, manifest_cases_sha256: manifestDigest, extensions_sha256: caseDigest([SOURCE_EXTENSIONS]),
     max_file_bytes: MAX_FILE_BYTES, counts, cases };
 }

@@ -169,8 +169,9 @@ still depend on the language, captured source and registered scoring policy.
 
 Use `node scripts/recall_observer.mjs SCORE SHA256 OUT --review-queue` to turn
 the registered exposed paired score into a local review queue. Queue groups
-rank routes and detector families by distinct unresolved cases and link each
-case to its verified observation. A case may belong to more than one group.
+rank routes and detector families first by cases with a bound candidate on a
+deleted line, then by cases with any ready candidate, then by distinct
+unresolved cases, and link each case to its verified observation. A case may belong to more than one group.
 The observer canonicalizes each case once and verifies every stage digest.
 Across 30 paired local trials on the same 161-case receipt, median observation
 analysis took 42.5 ms, down from 55.0 ms, with byte-identical analysis output.

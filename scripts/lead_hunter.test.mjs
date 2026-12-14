@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chanceOfHit, extractHeaderLines, extractStaticAnchors, FAMILY_TEXT, findEnclosingSymbol, findSiblingCallers, findSiblingCallees, HUNTER_FAMILIES, HUNTER_LIMITS, HUNTER_VERSION,
+import { chanceOfHit, definedSymbol, extractHeaderLines, extractStaticAnchors, FAMILY_TEXT, findEnclosingSymbol, findSiblingCallers, findSiblingCallees, HUNTER_FAMILIES, HUNTER_LIMITS, HUNTER_VERSION,
   huntedFiles, hunterBatches, hunterId, hunterItem, hunterItemsForFile, hunterLeads, hunterRules, normalizeFindingFamilies, parseHunterAnswer } from './lead_hunter.mjs';
 import { HUNTER_USAGE, hunterMain, HunterUsageError, runModelProvider, SUPPORTED_MODEL_PROVIDERS } from './lead_hunter_cli.mjs';
 import { packetId } from './lead_router.mjs';
@@ -22,7 +22,7 @@ test('hunter version, families and limits are pinned', () => {
   assert.deepEqual(HUNTER_FAMILIES, ['cmd', 'code', 'deser', 'incl', 'overflow', 'path', 'sql', 'tls', 'xss']);
   assert.deepEqual({ ...HUNTER_LIMITS }, {
     fileLines: 8000, chunkLines: 600, chunkOverlap: 40, chunkThreshold: 900,
-    lineChars: 1200, batchLines: 6000, findings: 8, reason: 400, items: 2000,
+    lineChars: 1200, batchLines: 6000, findings: 8, reason: 400, items: 2000, calleeLines: 30,
   });
   assert.ok(Object.isFrozen(HUNTER_LIMITS) && Object.isFrozen(HUNTER_FAMILIES) && Object.isFrozen(FAMILY_TEXT));
   assert.deepEqual(Object.keys(FAMILY_TEXT).sort(), HUNTER_FAMILIES);
@@ -619,6 +619,8 @@ test('verify-packets extracts sibling callees and falsify-packets + confirm --fa
     assert.deepEqual([summary.confirmed, summary.falsifier_rejected, summary.disputed], [1, 1, 1]);
     const conf = JSON.parse(readFileSync(join(out, 'c.json'), 'utf8'));
     assert.equal(conf.consensus, true);
+    assert.deepEqual(conf.funnel, { lead_cases: 1, verified_cases: 1, confirmed_cases: 1,
+      lost: { verify_fp: 0, verify_unclear: 0, falsifier_fp: 0, falsifier_unclear: 0 } });
     assert.equal(conf.inputs['falsify-packets'], digest(readFileSync(join(out, 'pf.json'))));
     const saved = readFileSync(join(out, 'pf.json'));
     const modified = JSON.parse(saved);
@@ -632,7 +634,52 @@ test('verify-packets extracts sibling callees and falsify-packets + confirm --fa
     changed.packets[0].context = 'changed';
     writeFileSync(join(out, 'p.json'), JSON.stringify(changed));
     assert.throws(() => confirm('f1.json'), /unknown packet/);
+
+    // Widened falsify packets: the caller pass's window and callers, still bound to the first pass.
+    const original = readFileSync(join(out, 'p.json'), 'utf8');
+    writeFileSync(join(out, 'p.json'), JSON.stringify({ ...JSON.parse(original), packets }));
+    const scope = ['--items', join(out, 'items.json'), '--findings', join(out, 'f.json'), '--score', join(work, 'sink.json'), '--workdir', work, ...huntArgs];
+    const wideMade = hunterMain(['falsify-packets', '--packets', join(out, 'p.json'), '--elephant', join(out, 'e1.json'), '--out', join(out, 'pw.json'), ...scope]);
+    assert.deepEqual([wideMade.packets, wideMade.widened], [3, true]);
+    const wide = JSON.parse(readFileSync(join(out, 'pw.json'), 'utf8'));
+    assert.deepEqual(wide.window, { before: 120, after: 120 });
+    const w3 = wide.packets.find(p => p.line === 3), w9 = wide.packets.find(p => p.line === 9);
+    assert.match(w3.context, /^ +1 \| import os/);
+    assert.match(w3.context, /read_helper\(x\)/);
+    assert.equal(w9.callees[0].path, 'util.py');
+    assert.ok(wide.packets.every(p => p.stage === 'falsify' && packets.some(q => q.id === p.parent_id)));
+    writeFileSync(join(out, 'fw.json'), JSON.stringify(wide.packets.map(p => ({ id: p.id, label: p.line === 6 ? 'FP' : 'TP', reason: 'shown' }))));
+    const wideConfirm = hunterMain(['confirm', '--packets', join(out, 'p.json'), '--elephant', join(out, 'e1.json'),
+      '--falsify-packets', join(out, 'pw.json'), '--falsifier', join(out, 'fw.json'), '--out', join(out, 'cw.json'), ...scope]);
+    assert.deepEqual([wideConfirm.confirmed, wideConfirm.falsifier_rejected, wideConfirm.disputed], [2, 1, 0]);
+    const wrongScope = scope.map(arg => (arg === join(out, 'f.json') ? join(out, 'a1.json') : arg));
+    assert.throws(() => hunterMain(['falsify-packets', '--packets', join(out, 'p.json'), '--elephant', join(out, 'e1.json'),
+      '--out', join(out, 'px.json'), ...wrongScope]));
   } finally { rmSync(work, { recursive: true, force: true }); }
+});
+
+test('definedSymbol recognises definitions across languages and same-file callers skip the definition', () => {
+  const defined = [['def read(path):', 'read'], ['    def render_note body', 'render_note'], ['  defp sanitize(input) do', 'sanitize'],
+    ['func (s *Srv) Handle(w http.ResponseWriter, r *http.Request) {', 'Handle'], ['public function store(Request $req)', 'store'],
+    ['    public String renderPage(String name) {', 'renderPage'], ['  private static List<User> findUsers(String q,', 'findUsers'],
+    ['  async loadFile(name) {', 'loadFile'], ['export const parse = (raw) => {', 'parse'], ['fun handle(call: ApplicationCall) {', 'handle'],
+    ['  public IActionResult Upload(IFormFile file)', 'Upload']];
+  for (const [line, name] of defined) assert.equal(definedSymbol(line), name, line);
+  for (const line of ['  return foo(bar);', '  if (x) {', '  } else if (y) {', '  String s = build(x);', '  foo(a, b);', '  new Thread(r).start();',
+    '  for (int i = 0; i < n; i++) {', '  throw new Error(msg);', '  await save(user);', '  while (true) {', '  catch (Exception e) {', '  return new Foo(a,',
+    '    raise ValueError("empty")', '    assert check(x)', '    synchronized (lock) {', '    when (state) {', '    go func() {', '    defer conn.Close(x)',
+    '    puts render(x)', "    require helper('x')"]) {
+    assert.equal(definedSymbol(line), null, line);
+  }
+  const body = ['def fetch_page(url):', '    return get(url)', ...Array(20).fill('    pass'), 'def view(req):', '    return fetch_page(req.args["u"])'].join('\n');
+  const files = new Map([['app.py', body], ['other.py', 'fetch_page(x)\n']]);
+  assert.equal(findEnclosingSymbol(body, 2), 'fetch_page');
+  // A statement between the definition and the line does not become the enclosing symbol.
+  assert.equal(findEnclosingSymbol('def load(path):\n    if not path:\n        raise ValueError("empty")\n    return open(path)', 4), 'load');
+  assert.deepEqual(findSiblingCallers(files, 'app.py', 'fetch_page').map(hit => hit.path), ['other.py']);
+  const self = findSiblingCallers(files, 'app.py', 'fetch_page', { self: { low: 1, high: 10 } });
+  assert.deepEqual(self.map(hit => [hit.path, hit.line]), [['app.py', 24], ['other.py', 1]]);
+  assert.deepEqual(findSiblingCallers(files, 'app.py', 'fetch_page', { self: { low: 1, high: 30 } }).map(hit => hit.path), ['other.py']);
 });
 
 test('findSiblingCallees preserves line identity and bound on a synthetic arithmetic fixture', () => {
@@ -647,4 +694,25 @@ test('findSiblingCallees preserves line identity and bound on a synthetic arithm
     [['triple', 'math.js', 2], ['double', 'math.js', 1]]);
   assert.deepEqual(findSiblingCallees(files, 'main.js', caller, 1, 1), hits.slice(0, 1));
   assert.deepEqual(findSiblingCallees(files, 'main.js', caller, 2), []);
+  // A callee's guard further down its body stays visible to the reviewers.
+  const body = ['function load(p) {', ...Array(10).fill('  step();'), '  if (p.includes("..")) throw new Error("bad");', '}'].join('\n');
+  assert.match(findSiblingCallees(new Map([['a.js', 'load(x);'], ['b.js', body]]), 'a.js', 'load(x);', 1)[0].snippet, /includes\("\.\."\)/);
+});
+
+test('static anchors cover more sink APIs and no family crowds out a rarer one', () => {
+  const sinks = [['el.insertAdjacentHTML("beforeend", row)', 'xss'], ['{% autoescape off %}', 'xss'], ['<%== @comment.body %>', 'xss'],
+    ['{$title nofilter}', 'xss'], ['GroovyShell shell = new GroovyShell();', 'code'], ['find({ $where: input })', 'code'],
+    ['new XMLDecoder(in).readObject()', 'deser'], ['mapper.activateDefaultTyping(ptv);', 'deser'], ['new ProcessBuilder(cmd).start()', 'cmd'],
+    ['subprocess_run(args, shell=True)', 'cmd'], ['res.sendFile(req.query.p)', 'path'], ['f, _ := os.Open(name)', 'path'],
+    ['Files.readAllBytes(Paths.get(dir, name))', 'path'], ['User.whereRaw(`name = ${q}`)', 'sql'], ['cur.execute(f"DELETE FROM t WHERE id={i}")', 'sql'],
+    ['curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 0);', 'tls']];
+  for (const [line, family] of sinks) assert.deepEqual(extractStaticAnchors('x', line).map(a => a.family), [family], line);
+  const crowded = [...Array(30).fill('p = os.path.join(base, name)'), 'eval(code)', 'pickle.loads(blob)'].join('\n');
+  const anchors = extractStaticAnchors('a.py', crowded);
+  assert.equal(anchors.length, 10);
+  assert.deepEqual(anchors.filter(a => a.family !== 'path').map(a => [a.line, a.family]), [[31, 'code'], [32, 'deser']]);
+  const sinkFirst = extractStaticAnchors('a.py', crowded, { extraLeads: [{ line: 5, family: 'path' }], maxAnchors: 3 });
+  assert.equal(sinkFirst.length, 3);
+  assert.ok(sinkFirst.some(a => a.source === 'sink' && a.line === 5));
+  assert.deepEqual(sinkFirst.filter(a => a.source === 'static').map(a => a.family).sort(), ['code', 'deser']);
 });
