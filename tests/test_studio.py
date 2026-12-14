@@ -3683,7 +3683,37 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 url, lambda route: route.fulfill(content_type="text/html", body=html)
             )
             page.route("http://studio.test/api/live", live_response)
+            reports = []
+
+            def monitor(route):
+                assert route.request.headers["x-factory-studio-token"] == "test-token"
+                reports.append(route.request.url)
+                data = {"state": "connected", "active": 1, "ready": 1, "failed": 0}
+                if route.request.url.endswith("/summary"):
+                    data["summary"] = {"items": 3, "tier": "free-trial"}
+                route.fulfill(json=data)
+
+            page.route("http://studio.test/api/live/reporting", monitor)
+            page.route("http://studio.test/api/live/reporting/summary", monitor)
             page.goto(url)
+            switch = page.get_by_role("switch", name="RED-TEAM reporting")
+            expect(switch).to_have_attribute("aria-checked", "false")
+            assert not reports
+            switch.click()
+            expect(page.locator("#report-health")).to_contain_text("1 active")
+            expect(page.locator('[data-brick="redteam"]')).to_contain_text(
+                "active on key"
+            )
+            assert len(reports) == 1
+            page.locator("#report-read").click()
+            expect(page.locator("#report-summary")).to_contain_text("Full trial")
+            assert reports[-1].endswith("/summary")
+            switch.click()
+            expect(page.locator("#report-controls")).to_be_hidden()
+            expect(page.locator('[data-brick="redteam"]')).to_have_attribute(
+                "data-running", "false"
+            )
+            page.keyboard.press("1")
             expect(page.locator("#connection")).to_have_text("Idle")
             expect(page.locator("#proof-count")).to_have_text(
                 "No completed local proof pairs."
@@ -4145,6 +4175,29 @@ def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
             assert 'id="resolved-count"' in body
             assert 'id="tokens-saved">Not measured' in body
             assert "First Proof outcomes" in body
+            for endpoint in ("/api/live/reporting", "/api/live/reporting/summary"):
+                connection.request("GET", endpoint)
+                response = connection.getresponse()
+                assert response.status == 403
+                response.read()
+                connection.request(
+                    "GET",
+                    endpoint,
+                    headers={
+                        "X-Factory-Studio-Token": "local-proof",
+                        "Sec-Fetch-Site": "cross-site",
+                    },
+                )
+                response = connection.getresponse()
+                assert response.status == 403
+                response.read()
+                connection.request(
+                    "GET", endpoint, headers={"X-Factory-Studio-Token": "local-proof"}
+                )
+                response = connection.getresponse()
+                assert response.status == 200 and json.loads(response.read()) == {
+                    "state": "unwired"
+                }
             connection.request("GET", "/api/live/health")
             health = connection.getresponse()
             assert health.status == 200
@@ -4530,3 +4583,63 @@ def test_appforge_gallery_media_rejects_matching_hash_for_non_image(
         jpeg,
         "image/jpeg",
     )
+
+
+def test_live_reporting_switch_limits_private_reads(tmp_path, monkeypatch):
+    from factoryline import redteam_bridge as bridge
+    from factoryline.live_activity import reporting_snapshot
+
+    calls = []
+
+    def reply(url, tool, params, key, timeout):
+        assert url == bridge.DEFAULT_URL and key == "local-example"
+        calls.append((tool, params))
+        data = {
+            "jobs": [
+                {"job_id": "private-id", "status": "DONE"},
+                {"status": "RUNNING"},
+                {"status": "FAILED"},
+            ]
+        }
+        if tool == "job_report":
+            data = {
+                "job_id": "private-id",
+                "tier": "free-trial (1 full passes left)",
+                "findings": [{"body": "private finding"}],
+            }
+        return {"data": data, "is_error": False}
+
+    monkeypatch.setattr(bridge, "call_tool", reply)
+    assert reporting_snapshot(tmp_path)["state"] == "unwired"
+    config = tmp_path / ".factory/mcp.json"
+    config.parent.mkdir()
+
+    def wire(url):
+        config.write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "red-team": {
+                            "url": url,
+                            "headers": {"authorization": "Bearer local-example"},
+                        }
+                    }
+                }
+            ),
+            encoding="utf8",
+        )
+
+    wire("https://example.invalid")
+    assert reporting_snapshot(tmp_path)["state"] == "unavailable" and not calls
+    wire(bridge.DEFAULT_URL)
+    summary = reporting_snapshot(tmp_path)
+    assert summary == {"state": "connected", "ready": 1, "active": 1, "failed": 1}
+    assert calls == [("job_list", {})]
+    assert reporting_snapshot(tmp_path, read=True) == dict(
+        summary, summary={"tier": "free-trial", "items": 1}
+    )
+    assert calls[-1] == ("job_report", {"job_id": "private-id"})
+    monkeypatch.setattr(
+        bridge, "call_tool", lambda *_: {"data": {"jobs": [None]}, "is_error": False}
+    )
+    assert reporting_snapshot(tmp_path, read=True) == {"state": "unavailable"}

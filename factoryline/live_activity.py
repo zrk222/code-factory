@@ -1050,6 +1050,92 @@ def _bridge_report(root: Path) -> dict | None:
     return {"received_at": when, **fields}
 
 
+def _monitor_key(root):
+    """Never fall back to a user-global key, configured proxy or arbitrary URL."""
+    from .redteam_bridge import DEFAULT_URL
+
+    record = live_record(_local_directory(root / ".factory") / "mcp.json")
+    entry = record.get("mcpServers", {}).get("red-team")
+    if not isinstance(entry, dict):
+        return None
+    if entry.get("url") != DEFAULT_URL:
+        raise ValueError("Non-default reporting endpoint")
+    auth = entry.get("headers", {}).get("authorization")
+    if not isinstance(auth, str) or not auth.startswith("Bearer "):
+        return None
+    key = auth[7:]
+    return (
+        key
+        if key.isascii()
+        and key.isprintable()
+        and 0 < len(key) <= 4096
+        and not any(c.isspace() for c in key)
+        else None
+    )
+
+
+def _monitor_jobs(payload):
+    rows = payload.get("jobs")
+    if (
+        not isinstance(rows, list)
+        or len(rows) > 1000
+        or not all(isinstance(item, dict) for item in rows)
+    ):
+        raise ValueError("Bad job list")
+    active = {"PENDING", "QUEUED", "RUNNING", "IN_PROGRESS"}
+    done = [r for r in rows if r.get("status") == "DONE"]
+    return {
+        "state": "connected",
+        "active": sum(r.get("status") in active for r in rows),
+        "ready": len(done),
+        "failed": sum(r.get("status") in {"FAILED", "ERROR", "ABORTED"} for r in rows),
+    }, done
+
+
+def reporting_snapshot(root: Path, *, read: bool = False) -> dict:
+    """Summarize existing jobs on the wired local account. No target or tool arguments from a browser."""
+    from .redteam_bridge import DEFAULT_URL, call_tool
+    from urllib.error import HTTPError
+
+    try:
+        return _read_reporting(root, read, DEFAULT_URL, call_tool)
+    except FileNotFoundError:
+        return {"state": "unwired"}
+    except HTTPError as exc:
+        return {"state": "unauthorized" if exc.code in (401, 403) else "unavailable"}
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, RecursionError):
+        return {"state": "unavailable"}
+
+
+def _read_reporting(root, read, endpoint, call_tool):
+    key = _monitor_key(root)
+    if not key:
+        return {"state": "unwired"}
+    reply = call_tool(endpoint, "job_list", {}, key, 2.0)
+    if reply["is_error"]:
+        return {"state": "unavailable"}
+    view, done = _monitor_jobs(reply["data"])
+    if read and done:
+        job = done[0]["job_id"]
+        if not isinstance(job, str) or not job or len(job) > 160:
+            raise ValueError("Invalid report id")
+        result = call_tool(endpoint, "job_report", {"job_id": job}, key, 2.0)
+        payload = result["data"]
+        if (
+            result["is_error"]
+            or payload.get("job_id") != job
+            or payload.get("status", "DONE") != "DONE"
+            or not isinstance(payload.get("findings"), list)
+        ):
+            return {"state": "report_unavailable"}
+        view["summary"] = _brief_fields(
+            {"tier": payload.get("tier"), "items": len(payload["findings"])}
+        )
+        if str(payload.get("tier", "")).startswith("free-trial ("):
+            view["summary"]["tier"] = "free-trial"
+    return view
+
+
 def live_view_snapshot(root: Path) -> dict[str, Any]:
     """Project bounded state. Command arguments, logs, and source stay local."""
     try:

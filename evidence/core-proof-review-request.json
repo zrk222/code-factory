@@ -393,7 +393,10 @@
         "tests/test_studio.py::test_t3_actions_open_the_appforge_gallery",
         "tests/test_publication_metadata.py::test_python_wheel_data_is_explicit_and_does_not_depend_on_package_discovery",
         "tests/test_publication_metadata.py::test_release_integrity_rejects_unlisted_studio_asset",
-        "tests/test_studio.py::test_appforge_gallery_media_rejects_matching_hash_for_non_image"
+        "tests/test_studio.py::test_appforge_gallery_media_rejects_matching_hash_for_non_image",
+        "tests/test_studio.py::test_live_reporting_switch_limits_private_reads",
+        "tests/test_studio.py::test_live_pane_runs_current_svg_states_and_denies_studio_post",
+        "tests/test_studio.py::test_live_brick_depth_tracks_active_operations"
       ],
       "inputs": [
         "factoryline/live_activity.py",
@@ -408,7 +411,10 @@
         "pyproject.toml",
         "t3.json",
         "tests/test_publication_metadata.py",
-        "tests/test_studio.py"
+        "tests/test_studio.py",
+        "factoryline/redteam_bridge.py",
+        "docs/EXTERNAL_RUNTIME_EVIDENCE.md",
+        "CHANGELOG.md"
       ],
       "outputs": [
         ".factory/github-proof-review/live-gallery-delivery.xml"

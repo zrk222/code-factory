@@ -3244,6 +3244,21 @@ class _ActivityHandler(_StudioHandler):
     frame_ancestors = ACTIVITY_FRAME_ANCESTORS
     image_sources = "'self' blob:"
 
+    def _serve_reporting(self):
+        from .live_activity import reporting_snapshot
+
+        if (
+            not self._has_local_host()
+            or not self._has_valid_token()
+            or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
+        ):
+            self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+            return
+        self._json(
+            200,
+            reporting_snapshot(self.studio_root, read=self.path.endswith("/summary")),
+        )
+
     def _serve_appforge_media(self, capture_id: str) -> None:
         from .appforge_design import appforge_gallery_media
 
@@ -3274,6 +3289,8 @@ class _ActivityHandler(_StudioHandler):
             self._json(200, activity_identity(self.studio_root))
         elif self.path.partition("?")[0] in {"/", "/activity"}:
             self._serve_html(_activity_html)
+        elif self.path in ("/api/live/reporting", "/api/live/reporting/summary"):
+            self._serve_reporting()
         elif self.path == "/api/live":
             self._serve_token_json(live_view_snapshot)
         elif self.path.partition("?")[0] == "/appforge":

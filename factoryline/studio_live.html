@@ -513,6 +513,20 @@
     #pair-cli { display: block; white-space: pre-wrap; overflow-wrap:anywhere; margin: 10px 0; }
     #token-lab [hidden] { display: none; }
     #token-lab :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    #report-switch {display:inline-flex;align-items:center;gap:9px;min-height:44px;padding:8px 14px;border-radius:24px;letter-spacing:.03em;font-size:.8rem}
+    .pipeline-header {flex-wrap:wrap}
+    .report-track {width:34px;height:20px;padding:3px;border-radius:14px;box-sizing:border-box;background:#586779;box-shadow:inset 0 2px 4px #0006}
+    .report-track::after {content:"";display:block;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0006}
+    #report-switch[aria-checked="true"] {color:var(--accent);border-color:currentColor}
+    #report-switch[aria-checked="true"] .report-track {background:#087e56}
+    #report-switch[aria-checked="true"] .report-track::after {transform:translateX(14px)}
+    #report-controls:not([hidden]) {display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:14px 16px;border-left:3px solid var(--cyan);background:color-mix(in srgb,var(--cyan) 6%,transparent);border-radius:8px;margin:8px 0 14px}
+    #report-controls p {margin:4px 0 0}
+    #report-controls a {color:var(--cyan);display:inline-flex;align-items:center;min-height:44px}
+    #report-controls [hidden] {display:none}
+    #report-controls[data-connection="connected"] {border-color:var(--accent)}
+    #report-controls[data-connection="error"] {border-color:var(--danger)}
+    @media (prefers-reduced-motion:no-preference) {.report-track::after {transition:transform .16s ease}}
   </style>
 </head>
 <body>
@@ -598,8 +612,22 @@
     <section class="pipeline-wrap" aria-label="Code Factory and its bricks">
       <div class="pipeline-header">
         <h2>Assembly pipeline</h2>
+        <button id="report-switch" role="switch" aria-label="RED-TEAM reporting" aria-checked="false" aria-controls="report-controls">
+          <span class="report-track" aria-hidden="true"></span>RED-TEAM <strong id="report-mode">Off</strong>
+        </button>
         <span class="live-flow-tag">Keys <span class="kbd">1</span>–<span class="kbd">7</span> inspect · <span class="kbd">Space</span> pause · <span class="kbd">/</span> filter</span>
       </div>
+      <section id="report-controls" aria-label="Private reporting" hidden>
+        <div><strong id="report-health" role="status">Checking reporting service</strong>
+          <p id="report-help" class="details">Reads existing jobs for this agent key. No new scans.</p>
+          <p class="details" id="report-summary" hidden></p>
+        </div>
+        <div class="actions">
+          <button id="report-refresh" type="button">Refresh</button>
+          <button id="report-read" type="button" hidden>Read summary</button>
+          <a id="report-setup" href="#bridge" hidden>Set up access</a>
+        </div>
+      </section>
       <div id="live-handoff-banner" class="handoff-banner" data-active="false" role="status">
         <span class="handoff-tag" id="handoff-badge">Handoff flow</span>
         <div id="handoff-banner-chain" class="handoff-chain">
@@ -1195,9 +1223,10 @@
         const brick = card.dataset.brick;
         const latest = latestCommands[brick];
         const active = activeCommands[brick];
+        const keyActive = brick === "redteam" && keyJobs > 0 && !active;
         const stages = nativeStages.filter(stg => brickOf(stg.module) === brick);
         const native = stages.find(stg => stg.status === "failed") || stages[0];
-        const working = Boolean(active || brick === activeBrick);
+        const working = keyActive || Boolean(active || brick === activeBrick);
         const commandNeedsReview = latest && (latest.status !== "finished" || latest.exit_code !== 0);
         const newerStage = native && (native.status === "failed" || (!commandNeedsReview
           && (!latest || Date.parse(native.finished_at) > Date.parse(latest.heartbeat_at))));
@@ -1217,7 +1246,8 @@
         const reporting = brick === "redteam";
         paintFile(card, reporting ? active && actionName(active) : active?.current_file);
         const label = card.querySelector(".brick-state");
-        label.textContent = reporting && active ? "Running · " + elapsed(active.elapsed_ms)
+        label.textContent = keyActive ? keyJobs + " active on key"
+          : reporting && active ? "Running · " + elapsed(active.elapsed_ms)
           : active ? "Running · " + active.action + " · " + elapsed(active.elapsed_ms)
           : brick === activeBrick ? "Running · " + current.stage
           : newerStage ? stageSummary(native.status) + " · " + elapsed(native.wall_ms)
@@ -1242,6 +1272,83 @@
       }
       return [...stages.values()];
     }
+    const monitor = document.getElementById("report-switch");
+    const controls = document.getElementById("report-controls");
+    const health = document.getElementById("report-health");
+    const readBrief = document.getElementById("report-read");
+    const refreshJobs = document.getElementById("report-refresh");
+    const summary = document.getElementById("report-summary");
+    const serviceHelp = document.getElementById("report-help");
+    const setupLink = document.getElementById("report-setup");
+    let reportRequest = null, nextCheck = 0, keyJobs = 0;
+
+    function serviceState(data) {
+      const connected = data.state === "connected";
+      keyJobs = connected ? data.active : 0;
+      controls.dataset.connection = connected ? "connected" : "error";
+      readBrief.hidden = !connected || !data.ready;
+      setupLink.hidden = connected;
+      const errors = {
+        unwired: "Connect an agent key in this workspace",
+        unauthorized: "Agent key was rejected",
+        report_unavailable: "Could not verify this report"
+      };
+      health.textContent = connected ? "Connected · " + data.active + " active · " + data.ready + " ready · " + data.failed + " failed"
+        : errors[data.state] || "Reporting service unavailable";
+      serviceHelp.textContent = connected
+        ? "Jobs for this key across projects. " + (data.ready ? "Read the first completed summary in service order." : "Waiting for an authorized report.") + " No scan started."
+        : "Check local setup with factory redteam status and factory redteam doctor. No remote connections.";
+      if (!connected) summary.hidden = true;
+      if (data.summary) {
+        const tier = ({pro:"Pro",free:"Basic · limited output","free-trial":"Full trial"})[data.summary.tier] || "Access unknown";
+        summary.textContent = "Last read · " + tier + " · " + data.summary.items + " items · " + new Date().toLocaleTimeString();
+        summary.hidden = false;
+      }
+    }
+    async function checkReports(read = false) {
+      if (controls.hidden || paused || document.hidden || reportRequest) return;
+      const request = new AbortController();
+      reportRequest = request;
+      const timeout = setTimeout(() => request.abort(), 6000);
+      refreshJobs.disabled = readBrief.disabled = true;
+      health.textContent = read ? "Reading report summary…" : "Checking reporting service…";
+      try {
+        const reply = await fetch("/api/live/reporting" + (read ? "/summary" : ""), {
+          headers: {"X-Factory-Studio-Token":token}, cache:"no-store", signal:request.signal
+        });
+        if (!reply.ok) throw new Error();
+        const result = await reply.json();
+        if (request === reportRequest && !paused) serviceState(result);
+      } catch {
+        if (request === reportRequest && !paused) serviceState({state:"unavailable"});
+      } finally {
+        clearTimeout(timeout);
+        if (request === reportRequest) {
+          reportRequest = null;
+          nextCheck = Date.now() + (keyJobs ? 5000 : 30000);
+          refreshJobs.disabled = readBrief.disabled = false;
+        }
+      }
+    }
+    monitor.addEventListener("click", () => {
+      const enabled = controls.hidden;
+      monitor.setAttribute("aria-checked", String(enabled));
+      document.getElementById("report-mode").textContent = enabled ? "On" : "Off";
+      controls.hidden = !enabled;
+      keyJobs = nextCheck = 0;
+      if (enabled) {
+        selectBrick("redteam");
+        health.textContent = paused ? "Live updates paused" : "Checking reporting service…";
+        checkReports();
+      } else {
+        reportRequest?.abort();
+        reportRequest = null;
+        summary.hidden = readBrief.hidden = setupLink.hidden = true;
+        refreshJobs.disabled = readBrief.disabled = false;
+      }
+    });
+    refreshJobs.addEventListener("click", () => checkReports());
+    readBrief.addEventListener("click", () => checkReports(true));
     let lastBridge = "";
     function paintBridge({ latest, brief } = {}) {
       const signature = JSON.stringify([latest?.action, latest?.status, latest?.exit_code, brief]);
@@ -1318,6 +1425,7 @@
       paintProofOutcomes(data.proof_outcomes);
       paintWorkflow(data.workflow_label);
       paintBridge(data.redteam);
+      if (!controls.hidden && Date.now() >= nextCheck) checkReports();
       const {operations: rows, assembly: live, token_savings: savings} = data;
       paintTokenSavings(savings, data.token_usage);
       lastPaint = [rows, live, data.issue_history || rows];
@@ -1387,6 +1495,11 @@
           isActive = false;
           failures++;
           signal("offline", "Disconnected");
+          if (!controls.hidden) {
+            keyJobs = 0;
+            health.textContent = "Live disconnected · reporting paused";
+            nextCheck = 0;
+          }
           reconnect.hidden = false;
           for (const card of cards) {
             if (card.dataset.running === "true") {

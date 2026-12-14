@@ -98,6 +98,20 @@ First Proof uses mutation testing. It needs no RED-TEAM account. Full Suite
 seats and RED-TEAM Pro are separate. Only the private service can verify
 engagement scope, pass balances and access to paid reports.
 
+**Live reporting.** Switch on **RED-TEAM** beside Assembly pipeline to check
+the local service. The switch starts off in each tab. It monitors existing
+jobs for the workspace's agent key across projects. Choose **Read summary**
+to see the tier and item count for the first completed job in service order.
+Live never starts a scan or requests a full pass. Two full reads are included
+per key, then free reports show limited output. The service controls access.
+
+If the switch cannot connect, check `factory redteam status` and
+`factory redteam doctor` in the same workspace. Live requires the local
+`.factory/mcp.json` entry and the default loopback service. It never uses
+a fallback key or an alternate server. Job IDs, findings and keys stay out
+of browser responses. Switching off stops polling. Work already running
+on the private service continues.
+
 | Command under "factory redteam" | Purpose |
 | --- | --- |
 | wire | Save the service binding locally. Keep the key out of source control and shell history. |

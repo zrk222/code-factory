@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Turn on RED-TEAM reporting in Live to check service access, follow existing jobs and read a limited summary. No scan starts from the dashboard.
+
 - Discover local test routes with `factory adopt`. Reuse identical staged scans in `factory check --watch --json` and verify named maintenance missions against their trusted base.
 - Rebuild C and C++ First Proof trials with Clang. Require a named assertion failure between two passing builds.
 - Require explicit execution and an approved validator digest for `factory wrap`. See [the migration example](docs/EVIDENCE_SUPPLY_LINE.md).
