@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chanceOfHit, definedSymbol, extractHeaderLines, extractStaticAnchors, FAMILY_TEXT, findEnclosingSymbol, findSiblingCallers, findSiblingCallees, HUNTER_FAMILIES, HUNTER_LIMITS, HUNTER_VERSION,
+import { calledNames, calleeSnippet, chanceOfHit, definedSymbol, extractHeaderLines, extractStaticAnchors, FAMILY_TEXT, findEnclosingSymbol, findSiblingCallers, findSiblingCallees, HUNTER_FAMILIES, HUNTER_LIMITS, HUNTER_VERSION,
   huntedFiles, hunterBatches, hunterId, hunterItem, hunterItemsForFile, hunterLeads, hunterRules, normalizeFindingFamilies, parseHunterAnswer } from './lead_hunter.mjs';
 import { HUNTER_USAGE, hunterMain, HunterUsageError } from './lead_hunter_cli.mjs';
 import { packetId } from './lead_router.mjs';
@@ -739,6 +739,19 @@ test('findSiblingCallees preserves line identity and bound on a synthetic arithm
   // A callee's guard further down its body stays visible to the reviewers.
   const body = ['function load(p) {', ...Array(10).fill('  step();'), '  if (p.includes("..")) throw new Error("bad");', '}'].join('\n');
   assert.match(findSiblingCallees(new Map([['a.js', 'load(x);'], ['b.js', body]]), 'a.js', 'load(x);', 1)[0].snippet, /includes\("\.\."\)/);
+});
+
+test('calledNames keeps each distinct callee once and skips control flow and generic helpers', () => {
+  assert.deepEqual(calledNames('if (check(a)) return render(load(a), check(b)) + len(x) + go(y);'), ['check', 'render', 'load']);
+  assert.deepEqual(calledNames('const total = 1 + 2;'), []);
+});
+
+test('calleeSnippet numbers lines from the definition and caps their count and width', () => {
+  const lines = ['skip', 'function f() {', `  ${'x'.repeat(300)}`, ...Array(HUNTER_LIMITS.calleeLines).fill('  step();')];
+  const rows = calleeSnippet(lines, 1).split('\n');
+  assert.equal(rows.length, HUNTER_LIMITS.calleeLines);
+  assert.equal(rows[0], '    2 | function f() {');
+  assert.equal(rows[1].length, '    3 | '.length + 240);
 });
 
 test('static anchors cover more sink APIs and no family crowds out a rarer one', () => {

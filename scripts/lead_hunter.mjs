@@ -127,8 +127,8 @@ export function findSiblingCallers(fileMap, targetPath, symbol, { maxCallers = 3
 
 const CALL_SKIP = new Set(['if', 'for', 'while', 'switch', 'return', 'catch', 'new', 'typeof', 'sizeof', 'function', 'def', 'func', 'print', 'len', 'str', 'int', 'bool', 'open', 'join', 'format', 'append', 'push', 'map', 'filter', 'slice', 'split', 'trim', 'toString', 'require', 'import', 'super', 'this']);
 /** Distinct names called on one source row, control-flow and generic names skipped: the names a callee is looked up by. */
-export const calledNames = row => [...new Set([...String(row).matchAll(/\b([A-Za-z_][A-Za-z0-9_]{2,})\s*\(/g)].map(m => m[1]))].filter(n => !CALL_SKIP.has(n));
-export const calleeSnippet = (lines, idx) => lines.slice(idx, idx + HUNTER_LIMITS.calleeLines).map((l, k) => `${String(idx + 1 + k).padStart(5)} | ${l.slice(0, 240)}`).join('\n');
+export function calledNames(row) { return [...new Set([...String(row).matchAll(/\b([A-Za-z_][A-Za-z0-9_]{2,})\s*\(/g)].map(m => m[1]))].filter(n => !CALL_SKIP.has(n)); }
+export function calleeSnippet(lines, idx) { return lines.slice(idx, idx + HUNTER_LIMITS.calleeLines).map((l, k) => `${String(idx + 1 + k).padStart(5)} | ${l.slice(0, 240)}`).join('\n'); }
 /** First definition of `sym` in a non-test file of `fileMap`, outside the +/-80 window around `lineNo` of `currentPath` (undefined if none). */
 function definitionIn(fileMap, currentPath, lineNo, sym) {
   const defRe = new RegExp(`^(?:\\s*(?:export|public|private|protected|static|async|override|inline|fn)\\b\\s*)*(?:(?:def|function|func|fn)\\s+${sym}\\b|(?:const|let|var)\\s+${sym}\\s*=\\s*(?:async\\s*)?(?:\\([^)]*\\)|[A-Za-z_][A-Za-z0-9_]*)\\s*=>|(?:[A-Za-z_][\\w<>\\[\\], ]+\\s+)?${sym}\\s*\\()`);

@@ -139,8 +139,8 @@ export function parseSymbolDefinitions(grepOutput, symbols, excludePaths) {
 }
 
 /** Names an old-side hunted file calls but does not define, in file order: the names its packets look callees up by. */
-export const extractCalledSymbols = (text, defined, maxSymbols = CALLER_SYMBOLS.perFile) => [...new Set(String(text).split('\n')
-  .flatMap(row => calledNames(row).filter(name => !defined.has(name) && name !== definedSymbol(row))))].slice(0, maxSymbols);
+export function extractCalledSymbols(text, defined, maxSymbols = CALLER_SYMBOLS.perFile) { return [...new Set(String(text).split('\n')
+  .flatMap(row => calledNames(row).filter(name => !defined.has(name) && name !== definedSymbol(row))))].slice(0, maxSymbols); }
 
 async function grepSymbols(repo, parent, symbols) { // `symbol(` and `symbol (` lines of the parent tree
   let output = '';
