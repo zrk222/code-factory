@@ -25,7 +25,10 @@ altered report with recorded alerts makes the run incomplete.
    `--second-elephant` to both `falsify-packets` and the final `confirm`.
 3. Give a separate reviewer the `falsify-packets` output. Pass that file as
    `--falsify-packets` and its answers as `--falsifier` to `confirm`.
-   Only agreement on TP earns dual confirmation. Never copy first-pass IDs.
+   The falsifier only rejects (`falsifier_rule: "reject-only"`): its `FP` drops a
+   verified line, and its `UNCLEAR` keeps the line, marked `disputed: true`. On
+   Q10, Q11 and Q12b, blind labels judged 35 of 39 such lines real, including all
+   10 in fix hunks (in-sample; see `docs/RECALL_PRECISION.md`). Never copy first-pass IDs.
    `falsify.md` v2 treats public library API parameters as attacker-controlled
    (as `confirm.md` does) and does not count a setting that only enables a feature
    as a trust boundary.
@@ -35,7 +38,7 @@ altered report with recorded alerts makes the run incomplete.
    `UNCLEAR` is an unseen caller, so it should see what the caller pass saw.
 4. `confirm` reports a `funnel`: cases with a family-matched lead on a fix
    hunk, cases verified, cases confirmed, and where the rest were lost
-   (verifier `FP` or `UNCLEAR`, falsifier `FP` or `UNCLEAR`).
+   (verifier `FP` or `UNCLEAR`, or falsifier `FP` on every verified fix-hunk line).
 5. Keep the v2 confirmation and its input files together for `precision-packets`.
    Preserve the score and source index across stages. Use the registered commit
    for v1 receipts. A new run on previously reviewed cases is development evidence.

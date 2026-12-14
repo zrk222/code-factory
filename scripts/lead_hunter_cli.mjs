@@ -492,16 +492,17 @@ function runConfirm({ option }) {
     ?? hunks.set(line.id, fixHunkHit(line, rows.get(line.case), familiesOf.get(line.case) ?? [], workdir, hunt)).get(line.id) });
   const tpLines = lines.filter(l => verdicts.get(l.id) === 'TP').map(withHunk), fPath = option('falsifier');
   const falsified = fPath ? reconcile('falsifier', 'falsify', tpLines.map(l => l.id)) : null;
-  const confirmed = falsified ? tpLines.filter(l => falsified.get(l.id) === 'TP') : tpLines;
+  // Reject-only falsifier: FP removes a verified line; UNCLEAR (usually an unseen caller) keeps it, flagged as disputed.
   const disputed = falsified ? tpLines.filter(l => falsified.get(l.id) === 'UNCLEAR') : [];
+  const confirmed = falsified ? tpLines.filter(l => falsified.get(l.id) !== 'FP').map(l => (disputed.includes(l) ? { ...l, disputed: true } : l)) : tpLines;
   const falsifierRejected = falsified ? tpLines.filter(l => falsified.get(l.id) === 'FP').length : 0;
-  const needsCaller = [...lines.filter(l => verdicts.get(l.id) === 'UNCLEAR').map(withHunk), ...disputed];
+  const needsCaller = lines.filter(l => verdicts.get(l.id) === 'UNCLEAR').map(withHunk);
   const cases = new Set(confirmed.filter(l => l.fix_hunk).map(l => l.case)), regCount = score.cases.length;
   const out = { schema: 'factory.lead-hunter-confirmed.v2', hunter: HUNTER_VERSION, scope: scopeOf(hunt), consensus: Boolean(fPath),
     unreadable_cases: [...new Set([...unreadable, ...packets.file.unreadable_cases])],
     registered: regCount, confirmed_fix_hunk_recall: rate(cases.size, regCount), inputs: option.digests,
     verified: lines.length, labels: Object.fromEntries(['TP', 'FP', 'UNCLEAR'].map(lbl => [lbl, lines.filter(l => verdicts.get(l.id) === lbl).length])),
-    ...(fPath ? { falsifier_rejected: falsifierRejected, disputed: disputed.length } : {}),
+    ...(fPath ? { falsifier_rule: 'reject-only', falsifier_rejected: falsifierRejected, disputed: disputed.length } : {}),
     confirmed: confirmed.length, fix_hunk_lines: confirmed.filter(l => l.fix_hunk).length,
     needs_caller: needsCaller.length, advisories_with_confirmed_fix_hunk: [...cases].sort(),
     funnel: confirmFunnel(lines.map(withHunk), verdicts, falsified), lines: confirmed, needs_caller_lines: needsCaller };
@@ -510,12 +511,14 @@ function runConfirm({ option }) {
 }
 
 // Fix-hunk cases at each stage; a lost case counts under the best label its fix-hunk lines reached where it stopped.
+// The falsifier only rejects, so a case is lost there only when it marks every verified fix-hunk line FP.
 function confirmFunnel(lines, verdicts, falsified) {
-  const lost = { verify_fp: 0, verify_unclear: 0, ...(falsified ? { falsifier_fp: 0, falsifier_unclear: 0 } : {}) };
+  const lost = { verify_fp: 0, verify_unclear: 0, ...(falsified ? { falsifier_fp: 0 } : {}) };
   const passes = (caseLines, label, stage) => {
     const got = new Set(caseLines.map(line => label.get(line.id)));
-    if (!got.has('TP')) lost[`${stage}_${got.has('UNCLEAR') ? 'unclear' : 'fp'}`] += 1;
-    return got.has('TP');
+    const ok = stage === 'falsifier' ? [...got].some(l => l !== 'FP') : got.has('TP');
+    if (!ok) lost[`${stage}_${got.has('UNCLEAR') ? 'unclear' : 'fp'}`] += 1;
+    return ok;
   };
   const leads = [...Map.groupBy(lines.filter(line => line.fix_hunk), line => line.case).values()];
   const verified = leads.filter(caseLines => passes(caseLines, verdicts, 'verify')).map(caseLines => caseLines.filter(line => verdicts.get(line.id) === 'TP'));

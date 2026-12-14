@@ -615,12 +615,17 @@ test('verify-packets extracts sibling callees and falsify-packets + confirm --fa
       { id: p6.id, label: 'FP', reason: 'constant literal only' },
       { id: f9.id, label: 'UNCLEAR', reason: 'caller provenance unshown' },
     ]));
+    // Reject-only falsifier: FP drops line 6; UNCLEAR keeps line 9 as a disputed confirmation.
     const summary = confirm('f1.json');
-    assert.deepEqual([summary.confirmed, summary.falsifier_rejected, summary.disputed], [1, 1, 1]);
+    assert.deepEqual([summary.confirmed, summary.falsifier_rejected, summary.disputed], [2, 1, 1]);
     const conf = JSON.parse(readFileSync(join(out, 'c.json'), 'utf8'));
     assert.equal(conf.consensus, true);
+    assert.equal(conf.falsifier_rule, 'reject-only');
     assert.deepEqual(conf.funnel, { lead_cases: 1, verified_cases: 1, confirmed_cases: 1,
-      lost: { verify_fp: 0, verify_unclear: 0, falsifier_fp: 0, falsifier_unclear: 0 } });
+      lost: { verify_fp: 0, verify_unclear: 0, falsifier_fp: 0 } });
+    writeFileSync(join(out, 'f_all_fp.json'), JSON.stringify([p3, p6, f9].map(p => ({ id: p.id, label: 'FP', reason: 'guarded' }))));
+    assert.deepEqual([confirm('f_all_fp.json').confirmed, JSON.parse(readFileSync(join(out, 'c.json'), 'utf8')).funnel.lost.falsifier_fp], [0, 1]);
+    confirm('f1.json');
     assert.equal(conf.inputs['falsify-packets'], digest(readFileSync(join(out, 'pf.json'))));
     const saved = readFileSync(join(out, 'pf.json'));
     const modified = JSON.parse(saved);
@@ -628,8 +633,8 @@ test('verify-packets extracts sibling callees and falsify-packets + confirm --fa
     writeFileSync(join(out, 'pf.json'), JSON.stringify(modified));
     assert.throws(() => confirm('f1.json'), /changed falsify evidence/);
     writeFileSync(join(out, 'pf.json'), saved);
-    assert.equal(conf.lines[0].line, 3);
-    assert.equal(conf.needs_caller_lines[0].line, 9);
+    assert.deepEqual(conf.lines.map(l => [l.line, l.disputed ?? false]), [[3, false], [9, true]]);
+    assert.deepEqual(conf.needs_caller_lines, []);
     const changed = JSON.parse(readFileSync(join(out, 'p.json'), 'utf8'));
     changed.packets[0].context = 'changed';
     writeFileSync(join(out, 'p.json'), JSON.stringify(changed));

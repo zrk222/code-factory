@@ -116,6 +116,27 @@ localization rates within those files, not repository or pull-request recall.
 The random-placement null ignores code structure. Confirmed recall is not
 chance-corrected.
 
+### Reject-only falsifier · 2026-12-14 (in-sample development evidence)
+
+On the registered Q11 and Q12b held-out tests, the falsifier left 23 verified lines
+`UNCLEAR`, most often because it could not see the caller that supplies attacker
+input. `confirm` now keeps such lines, marked `disputed`, and drops only falsifier
+`FP` lines. Two blind labellers and an adjudicator labelled every disputed line of
+the shipped v2 falsifier on Q10, Q11 and Q12b
+([labels](evidence/falsifier-reject-only-labels-20261214.json)): 35 of 39 were
+real (89.7%, Wilson 95% interval 76.4–95.9%), including all 10 in fix hunks.
+
+| Shipped v2, Q11 + Q12b | Before | Reject-only |
+| --- | --- | --- |
+| Confirmed fix-hunk recall | 19/60 (31.7%) | 22/60 (36.7%) |
+| Labelled precision | 55/57 (96.5%) | 74/80 (92.5%) |
+| F1 | 0.477 | 0.525 |
+
+Replaying the retained verdicts also lifts Q10 from 10/30 to 13/30 and the
+rejected Q12b v3 arm from 9/30 to 15/30. The rule was chosen after these cohorts
+were seen, so the gain is not held-out evidence until a fresh registered cohort
+repeats it.
+
 ### Reproducing Q9 and registering the next run
 
 Both Q9 workflow jobs use the original [source commit](https://github.com/zrk222/code-factory/commit/a68440f5f53d7d58ff96132d3775fe2eef23937e).
