@@ -465,7 +465,11 @@
         "tests/test_cli_bootstrap.py::test_daily_check_assembly_reverifies_after_build",
         "tests/test_cli_bootstrap.py::test_daily_check_agent_requires_a_mapped_intent",
         "tests/test_cli_bootstrap.py::test_daily_check_oracle_alone_cannot_verify_a_repair",
-        "tests/test_cli_bootstrap.py::test_daily_check_rejects_assembly_drift_before_scan"
+        "tests/test_cli_bootstrap.py::test_daily_check_rejects_assembly_drift_before_scan",
+        "tests/test_continuity.py::test_fleet_manifest_drift_blocks_results",
+        "tests/test_cli_bootstrap.py::test_daily_check_rejects_paused_and_mismatched_runs",
+        "tests/test_cli_bootstrap.py::test_daily_check_incident_cannot_be_displaced_by_repair",
+        "tests/test_cli_bootstrap.py::test_daily_check_watch_rejects_runtime_drift_on_hit"
       ],
       "inputs": [
         "factoryline/cli_wrap.py",
@@ -916,7 +920,8 @@
         "tests/test_studio.py::test_decision_in_force_preserves_uncovered_rows_and_rejects_drift",
         "tests/test_cli_bootstrap.py::test_deep_audit_registrar_preserves_runtime_parallelism_bounds",
         "tests/test_appforge_device_reality.py::test_daily_appforge_routes_nested_mobile_paths",
-        "tests/test_appforge_device_reality.py::test_daily_appforge_gate_uses_fixed_guidance_without_exposing_payload"
+        "tests/test_appforge_device_reality.py::test_daily_appforge_gate_uses_fixed_guidance_without_exposing_payload",
+        "tests/test_appforge_device_reality.py::test_daily_appforge_implicit_matrix_checks_target_head"
       ],
       "inputs": [
         "factoryline/ops_telemetry.py",

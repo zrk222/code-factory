@@ -1294,3 +1294,32 @@ def _android_fixture_main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(_android_fixture_main())
+
+
+def test_daily_appforge_implicit_matrix_checks_target_head(
+    tmp_path, physical_matrix, billing_policy_sha256
+):
+    import time
+    from types import SimpleNamespace
+    from factoryline.cli_first_lap import _daily_bricks
+
+    target = tmp_path / ".factory/appforge/physical-release-matrix.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(physical_matrix.read_bytes())
+    args = SimpleNamespace(
+        physical_matrix=None,
+        billing_policy_sha256=billing_policy_sha256,
+        since="base",
+        task=None,
+        agent=False,
+    )
+    for head, blocked in [(CANDIDATE["source_commit"], False), ("b" * 40, True)]:
+        report = {
+            "snapshot": {"head": head, "paths": ["apps/mobile/lib/example.dart"]},
+            "lanes": [],
+            "actions": [],
+        }
+        assert (
+            _daily_bricks(args, tmp_path, time.monotonic() + 80, report, []) is blocked
+        )
+        assert report["lanes"][0]["state"] == ("BLOCK" if blocked else "PASS")

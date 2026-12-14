@@ -2859,14 +2859,34 @@ def test_daily_check_assembly_reverifies_after_build(tmp_path, monkeypatch):
 
     def assemble(*_):
         events.append("assemble")
-        return {"stages": [{"module": "specline", "stage": "strict", "status": "ok"}]}
+        return {
+            "run_id": "current",
+            "sequence_run_id": "current",
+            "sequence_recorded": True,
+            "stages": [
+                {"module": "specline", "stage": "strict", "status": "ok"},
+                {
+                    "module": "prestige",
+                    "stage": "score",
+                    "status": "skipped",
+                    "reason": "ui_scope_not_declared",
+                },
+                {
+                    "module": "hsf",
+                    "stage": "compile",
+                    "status": "skipped",
+                    "reason": "no deterministic decision spec",
+                },
+            ],
+        }
 
     monkeypatch.setattr(assembly, "assemble", assemble)
 
-    def verify(*_, strict_release):
-        assert strict_release
+    def verify(*_, strict_release, sequence_run_id):
+        assert strict_release and sequence_run_id == "current"
         events.append("verify")
         return {
+            "sequence": {"run_id": sequence_run_id, "ok": True},
             "modules": [
                 {"module": name, "required": ["stage"], "status": "ok"}
                 for name in ("specline", "forgeline")
@@ -2939,3 +2959,94 @@ def test_daily_check_rejects_assembly_drift_before_scan(tmp_path, monkeypatch):
     )
     with pytest.raises(ValueError, match="snapshot changed during Assembly"):
         daily._daily_coverage(args, tmp_path, 0, {}, {"head": "prior"})
+
+
+def test_daily_check_rejects_paused_and_mismatched_runs(tmp_path, monkeypatch):
+    from factoryline import assembly, cli_first_lap as daily, verification
+
+    run = dict(
+        run_id="new",
+        sequence_run_id="new",
+        sequence_recorded=True,
+        stages=[dict(module="specline", stage="strict", status="ok")],
+    )
+    monkeypatch.setattr(assembly, "assemble", lambda *_: run)
+    monkeypatch.setattr(assembly, "_current_spec_gate", lambda *_: True)
+    for field, value in [
+        ("paused_at", "implementation_fill"),
+        ("sequence_run_id", "old"),
+        ("sequence_recorded", False),
+    ]:
+        with monkeypatch.context() as patch:
+            patch.setitem(run, field, value)
+            assert daily._prepare_mission(tmp_path, "sample")["state"] == "BLOCK"
+    run["stages"].append(
+        dict(
+            module="forgeline",
+            stage="review",
+            status="skipped",
+            reason="ui_scope_not_declared",
+        )
+    )
+    assert daily._prepare_mission(tmp_path, "sample")["state"] == "BLOCK"
+    run["stages"].pop()
+    monkeypatch.setattr(
+        verification,
+        "verify_feature",
+        lambda *_, **kw: dict(
+            sequence={"run_id": "old", "ok": True},
+            release_ready=True,
+            blockers=[],
+            modules=[
+                dict(module=m, required=["stage"], status="ok")
+                for m in ("specline", "forgeline")
+            ],
+        ),
+    )
+    packet = {"actions": [], "lanes": []}
+    daily._mission_lane(tmp_path, "sample", packet, False, True)
+    assert packet["lanes"][0]["missing"] == ["current_sequence"] and packet["actions"]
+
+
+def test_daily_check_incident_cannot_be_displaced_by_repair(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli_first_lap as daily
+
+    monkeypatch.setattr(
+        daily,
+        "_daily_inputs",
+        lambda *_: pytest.fail("must stop before reading the project"),
+    )
+    result = _daily_verdict(
+        tmp_path,
+        capsys,
+        "--since",
+        "HEAD~1",
+        "--trust-tests",
+        "--incident",
+        "incident.json",
+        "--incident-sha256",
+        "a" * 64,
+        "--repair-oracle",
+        "oracle.json",
+        "--intent-sha256",
+        "b" * 64,
+    )
+    assert result["verdict"] == "BLOCK" and "separately" in result["actions"][0]
+
+
+def test_daily_check_watch_rejects_runtime_drift_on_hit(tmp_path, monkeypatch, capsys):
+    from factoryline.cli_bootstrap import main
+
+    daily, _, _ = _daily_fixture(tmp_path, monkeypatch)
+    identities = iter(["one", "one", "one", "two", "two", "two"])
+    monkeypatch.setattr(daily, "_watch_identity", lambda *_: next(identities))
+    import io
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("check\ncheck\ncheck\nquit\n"))
+    assert main(["check", "--root", str(tmp_path), "--watch", "--json"]) == 0
+    checks = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [r["verdict"] for r in checks] == ["PASS", "BLOCK", "PASS"]
+    assert "configuration changed" in checks[1]["actions"][0]
+    assert checks[2]["reused_scan"] is False

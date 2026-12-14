@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -454,7 +454,7 @@
       .panel { padding: 12px; }
     }
 
-    /* Light theme: follows the host or ?theme=light */
+    /* Light by default. Embedded clients can request ?theme=dark. */
     :root[data-theme="light"] {
       color-scheme: light;
       --bg: #f3f6f9; --surface: #ffffff; --panel: #ffffff; --panel-2: #edf2f6;
@@ -513,20 +513,57 @@
     #pair-cli { display: block; white-space: pre-wrap; overflow-wrap:anywhere; margin: 10px 0; }
     #token-lab [hidden] { display: none; }
     #token-lab :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-    #report-switch {display:inline-flex;align-items:center;gap:9px;min-height:44px;padding:8px 14px;border-radius:24px;letter-spacing:.03em;font-size:.8rem}
+    .access-note summary {cursor:pointer;color:var(--muted);font-size:.82rem;margin-top:8px}
+    #report-switch {position:absolute;right:5px;top:8px;width:46px;height:44px;display:grid;place-items:center;background:transparent;padding:2px 0;border:0;z-index:2;font-size:.72rem;line-height:1.5;letter-spacing:.03em;color:var(--muted)}
+    .brick[data-brick="redteam"] .glyph {width:calc(100% - 36px)}
+    @media(max-width:1130px) {
+      #report-switch {top:50%;transform:translateY(-50%)}
+      .brick[data-brick="redteam"] {padding-right:56px;grid-template-columns:36px minmax(0,1fr) minmax(0,auto)}
+      .brick[data-brick="redteam"] .glyph {width:100%}
+      .brick[data-brick="redteam"] .brick-state {max-width:96px}
+    }
+    @media(max-width:390px) {
+      .brick[data-brick="redteam"] {grid-template-columns:32px minmax(0,1fr)}
+      .brick[data-brick="redteam"] .brick-state {grid-column:2;grid-row:3;justify-self:start;max-width:100%}
+    }
+    .report-toggle:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+    #bridge-switch {display:inline-flex;align-items:center;gap:9px;min-height:44px;padding:8px 14px;border-radius:24px;letter-spacing:.03em;font-size:.8rem}
     .pipeline-header {flex-wrap:wrap}
     .report-track {width:34px;height:20px;padding:3px;border-radius:14px;box-sizing:border-box;background:#586779;box-shadow:inset 0 2px 4px #0006}
     .report-track::after {content:"";display:block;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0006}
-    #report-switch[aria-checked="true"] {color:var(--accent);border-color:currentColor}
-    #report-switch[aria-checked="true"] .report-track {background:#087e56}
-    #report-switch[aria-checked="true"] .report-track::after {transform:translateX(14px)}
+    .report-toggle[aria-checked="true"] {color:var(--accent);border-color:currentColor}
+    .report-toggle[aria-checked="true"] .report-track {background:#087e56}
+    .report-toggle[aria-checked="true"] .report-track::after {transform:translateX(14px)}
     #report-controls:not([hidden]) {display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:14px 16px;border-left:3px solid var(--cyan);background:color-mix(in srgb,var(--cyan) 6%,transparent);border-radius:8px;margin:8px 0 14px}
     #report-controls p {margin:4px 0 0}
-    #report-controls a {color:var(--cyan);display:inline-flex;align-items:center;min-height:44px}
     #report-controls [hidden] {display:none}
     #report-controls[data-connection="connected"] {border-color:var(--accent)}
     #report-controls[data-connection="error"] {border-color:var(--danger)}
     @media (prefers-reduced-motion:no-preference) {.report-track::after {transition:transform .16s ease}}
+    [data-theme="light"] .brick[data-state="idle"] {
+      --status-ink:color-mix(in srgb,var(--brick-tint) 55%,#10233f);
+      --status-edge:color-mix(in srgb,var(--brick-tint) 36%,#bfcedd);
+      --status-surface:color-mix(in srgb,var(--brick-tint) 12%,white);
+    }
+    [data-theme="light"] .brick[data-running="true"] {background:linear-gradient(155deg,#f0fff8,#b8f6d9)}
+    [data-theme="light"] .brick[data-state="idle"] .brick-state {background:#fff4d6;border-color:#ecc97a;color:#805008}
+    [data-theme="light"] .brick-state {background:#fffc;border-color:var(--status-edge)}
+    [data-theme="light"] .brick-link {color:#607d92}
+    [data-theme="light"] .brief a.primary {box-shadow:0 3px 8px #0a614322}
+    .lane {position:relative;isolation:isolate}
+    .lane[data-route] {padding-top:30px;row-gap:34px}
+    #route-map {position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:4;color:var(--cyan)}
+    #route-map[data-repaired="true"] {color:var(--accent)}
+    .wire,.pulse {fill:none;stroke:currentColor;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}
+    .wire {opacity:.38}
+    .pulse {stroke-dasharray:3 13;stroke-width:3.5}
+    #route-map[data-live="true"] .pulse {animation:route-pulse 1.35s linear infinite}
+    #route-map[data-live="false"] .pulse {opacity:0}
+    #route-map[data-live="false"].arrived .pulse {animation:route-pulse 1.1s ease-out}
+    #live-handoff-banner[data-active="false"] .conduit-flow,.handoffs .conduit-flow {animation:none}
+    @keyframes route-pulse {from{stroke-dashoffset:64;opacity:1}to{stroke-dashoffset:0;opacity:1}}
+    [data-paused="true"] #route-map .pulse {animation-play-state:paused!important}
+    @media(prefers-reduced-motion:reduce){#route-map .pulse{animation:none!important}}
   </style>
 </head>
 <body>
@@ -581,68 +618,23 @@
       </article>
     </section>
 
-    <section class="panel proof-outcomes" aria-labelledby="proof-heading">
-      <h2 id="proof-heading">First Proof outcomes</h2>
-      <p id="proof-count">No completed local proof pairs.</p>
-      <ul id="proof-trend" class="proof-trend" aria-label="Proof outcomes by UTC day"></ul>
-      <p id="proof-time" class="proof-measured" hidden></p>
-      <p id="proof-next">Run <code>factory first-proof --mine</code> with a change and its direct regression test.</p>
-    </section>
-
-    <details id="token-lab" class="panel">
-      <summary>Compare token usage</summary>
-      <p>Compare the same task with and without Code Factory. Counts stay in this tab. A preview never changes your measured savings.</p>
-      <div class="pair-inputs">
-        <label>Without CF · tokens<input class="search" id="base-count" inputmode="numeric" maxlength="18" autocomplete="off"></label>
-        <label>With CF · tokens<input class="search" id="cf-count" inputmode="numeric" maxlength="18" autocomplete="off"></label>
-        <label>Without CF · milliseconds<input class="search" id="base-ms" inputmode="numeric" maxlength="12" autocomplete="off"></label>
-        <label>With CF · milliseconds<input class="search" id="cf-ms" inputmode="numeric" maxlength="12" autocomplete="off"></label>
-      </div>
-      <output id="pair-result" aria-live="polite">Enter token counts for a preview.</output>
-      <label><input type="checkbox" id="pair-match"> Both runs achieved the same outcome. I saved the comparison in <code>comparison.txt</code>.</label>
-      <p id="pair-tip">Add both durations and confirm the evidence to prepare a receipt command.</p>
-      <code id="pair-cli" hidden></code>
-      <button type="button" id="copy-pair" hidden>Copy receipt command</button>
-      <details>
-        <summary>Use provider receipts instead</summary>
-        <p>Save exact Assembly receipts or Code Factory provider usage exports as baseline.json and factory.json in the workspace. Enter the measured durations and confirm the outcome above. Leave both token fields blank to import usage from the files.</p>
-      </details>
-    </details>
-
     <section class="pipeline-wrap" aria-label="Code Factory and its bricks">
       <div class="pipeline-header">
         <h2>Assembly pipeline</h2>
-        <button id="report-switch" role="switch" aria-label="RED-TEAM reporting" aria-checked="false" aria-controls="report-controls">
-          <span class="report-track" aria-hidden="true"></span>RED-TEAM <strong id="report-mode">Off</strong>
-        </button>
         <span class="live-flow-tag">Keys <span class="kbd">1</span>–<span class="kbd">7</span> inspect · <span class="kbd">Space</span> pause · <span class="kbd">/</span> filter</span>
       </div>
-      <section id="report-controls" aria-label="Private reporting" hidden>
-        <div><strong id="report-health" role="status">Checking reporting service</strong>
-          <p id="report-help" class="details">Reads existing jobs for this agent key. No new scans.</p>
-          <p class="details" id="report-summary" hidden></p>
-        </div>
-        <div class="actions">
-          <button id="report-refresh" type="button">Refresh</button>
-          <button id="report-read" type="button" hidden>Read summary</button>
-          <a id="report-setup" href="#bridge" hidden>Set up access</a>
-        </div>
-      </section>
       <div id="live-handoff-banner" class="handoff-banner" data-active="false" role="status">
         <span class="handoff-tag" id="handoff-badge">Handoff flow</span>
-        <div id="handoff-banner-chain" class="handoff-chain">
-          <span class="handoff-node">Code Factory</span>
-          <svg class="conduit-svg" viewBox="0 0 42 16" aria-hidden="true">
-            <path class="conduit-track" d="M2 8h34"/>
-            <path class="conduit-flow" d="M2 8h34"/>
-            <polygon class="conduit-head" points="35,4 41,8 35,12"/>
-          </svg>
-          <span class="handoff-node">SpecLine → ForgeLine → HSF → Prestige</span>
-          <span style="color:var(--muted);font-size:.82rem;margin-left:auto">Waiting for live brick handoff</span>
-        </div>
+        <div id="handoff-banner-chain" class="handoff-chain">Waiting for an Assembly handoff</div>
       </div>
-
       <div class="lane">
+        <svg id="route-map" aria-hidden="true" style="display:none">
+          <defs><marker id="tip" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
+            <path d="M0 0L6 3L0 6Z" fill="currentColor"/></marker></defs>
+          <path class="wire" marker-end="url(#tip)"/>
+          <path class="pulse" pathLength="100"/>
+          <circle r="4" fill="currentColor"/>
+        </svg>
         <div class="brick-slot">
           <button type="button" class="brick" aria-pressed="false" aria-controls="brick-detail" data-state="idle" data-brick="factory" data-cmd="factory scan --root .">
             <svg class="glyph" viewBox="0 0 96 64" aria-hidden="true">
@@ -718,6 +710,9 @@
             <span class="brick-head"><span class="brick-title">RED-TEAM</span><span class="kbd">7</span></span>
             <span class="brick-description">Security reports</span><span class="brick-state">Idle</span>
           </button>
+          <button class="report-toggle" id="report-switch" role="switch" aria-label="RED-TEAM reporting" aria-checked="false" aria-controls="report-controls" aria-describedby="report-purpose" title="Follow existing RED-TEAM reports">
+            <span class="report-track" aria-hidden="true"></span><span id="brick-mode">Off</span>
+          </button>
         </div>
       </div>
     </section>
@@ -745,17 +740,62 @@
 
     <section class="panel panel-full brief" id="bridge" aria-labelledby="bridge-title">
       <div class="panel-head">
-        <h2 id="bridge-title">RED-TEAM · 25-tool MCP security suite <span id="bridge-status" class="pill" role="status">No activity yet</span></h2>
+        <h2 id="bridge-title">RED-TEAM · 25-tool MCP security suite <span id="bridge-status" class="pill" role="status">Reporting off</span></h2>
         <div class="actions">
+          <button type="button" class="report-toggle" id="bridge-switch" role="switch" aria-label="Live reports" aria-checked="false" aria-controls="report-controls" aria-describedby="report-purpose">
+            <span class="report-track" aria-hidden="true"></span>Live reports <strong id="report-mode">Off</strong>
+          </button>
           <a href="https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge" target="_blank" rel="noopener noreferrer">How it works</a>
           <a class="primary" id="bridge-request" href="mailto:rick@sudhi.app?subject=Code%20Factory%20RED-TEAM%20access">Request free access</a>
         </div>
       </div>
+      <section id="report-controls" aria-label="Private reporting" hidden>
+        <div><strong id="report-health" role="status">Checking reporting service</strong>
+          <p id="report-help" class="details">Reads existing jobs for this agent key. No new scans.</p>
+          <p class="details" id="report-summary" hidden></p>
+        </div>
+        <div class="actions">
+          <button id="report-refresh" type="button">Refresh</button>
+          <button id="report-read" type="button" hidden>Read summary</button>
+
+        </div>
+      </section>
       <p id="bridge-report" class="report" hidden></p>
       <p class="details" id="bridge-offer">Free basic audit and two free deep reports per agent key. Pro adds repair guidance and retests beyond the trial.</p>
-      <p class="details">This powerful suite stays private to limit misuse. Authorized reviews only.</p>
+      <p id="report-purpose" class="details">Follow existing jobs on your agent key. Turning this on starts no scan and uses no free report.</p>
+      <details class="access-note"><summary>Access and privacy</summary>
+        <p class="details">The suite stays private to limit misuse. Authorized reviews only. Basic reports have limited output.</p>
       <p class="details" id="bridge-privacy">Opens an email to rick@sudhi.app. No project data is attached.</p>
+      </details>
     </section>
+
+    <section class="panel proof-outcomes" aria-labelledby="proof-heading">
+      <h2 id="proof-heading">First Proof outcomes</h2>
+      <p id="proof-count">No completed local proof pairs.</p>
+      <ul id="proof-trend" class="proof-trend" aria-label="Proof outcomes by UTC day"></ul>
+      <p id="proof-time" class="proof-measured" hidden></p>
+      <p id="proof-next">Run <code>factory first-proof --mine</code> with a change and its direct regression test.</p>
+    </section>
+
+    <details id="token-lab" class="panel">
+      <summary>Compare token usage</summary>
+      <p>Compare the same task with and without Code Factory. Counts stay in this tab. A preview never changes your measured savings.</p>
+      <div class="pair-inputs">
+        <label>Without CF · tokens<input class="search" id="base-count" inputmode="numeric" maxlength="18" autocomplete="off"></label>
+        <label>With CF · tokens<input class="search" id="cf-count" inputmode="numeric" maxlength="18" autocomplete="off"></label>
+        <label>Without CF · milliseconds<input class="search" id="base-ms" inputmode="numeric" maxlength="12" autocomplete="off"></label>
+        <label>With CF · milliseconds<input class="search" id="cf-ms" inputmode="numeric" maxlength="12" autocomplete="off"></label>
+      </div>
+      <output id="pair-result" aria-live="polite">Enter token counts for a preview.</output>
+      <label><input type="checkbox" id="pair-match"> Both runs achieved the same outcome. I saved the comparison in <code>comparison.txt</code>.</label>
+      <p id="pair-tip">Add both durations and confirm the evidence to prepare a receipt command.</p>
+      <code id="pair-cli" hidden></code>
+      <button type="button" id="copy-pair" hidden>Copy receipt command</button>
+      <details>
+        <summary>Use provider receipts instead</summary>
+        <p>Save exact Assembly receipts or Code Factory provider usage exports as baseline.json and factory.json in the workspace. Enter the measured durations and confirm the outcome above. Leave both token fields blank to import usage from the files.</p>
+      </details>
+    </details>
 
     <section class="panel panel-full" aria-labelledby="operations-title">
       <div class="panel-head">
@@ -788,14 +828,8 @@
   <script>
     "use strict";
     const token = __FACTORY_TOKEN__;
-    const themeQuery = matchMedia("(prefers-color-scheme: light)");
     const requestedTheme = new URLSearchParams(location.search).get("theme");
-    function applyTheme() {
-      const theme = requestedTheme === "light" || requestedTheme === "dark" ? requestedTheme : themeQuery.matches ? "light" : "dark";
-      document.documentElement.dataset.theme = theme;
-    }
-    applyTheme();
-    themeQuery.addEventListener?.("change", applyTheme);
+    if (requestedTheme === "dark") document.documentElement.dataset.theme = "dark";
     const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
     const announcer = document.getElementById("announcer");
     const announce = text => { if (announcer.textContent !== text) announcer.textContent = text; };
@@ -864,7 +898,7 @@
       muse: "Muse", opencode: "OpenCode", vscode: "VS Code", terminal: "Terminal" };
     const stageBrick = { spec: "specline", specline: "specline", forge: "forge", forgeline: "forge",
       hsf: "hsf", "harness-factory": "hsf", prestige: "prestige", "prestige-design": "prestige",
-      appforge: "appforge", factory: "factory", factoryline: "factory" };
+      appforge: "appforge", factory: "factory", factoryline: "factory", redteam: "redteam", "red-team":"redteam" };
     const detail = document.getElementById("brick-detail");
     const work = document.getElementById("brick-work");
     const handoffs = document.getElementById("handoffs");
@@ -1021,67 +1055,75 @@
       if (selected === "redteam") {
         const report = document.getElementById("bridge-report");
         if (!report.hidden) entries.push(line("Report", report.textContent));
-        if (!entries.length) entries.push(line("Idle", "Waiting for a local RED-TEAM command"));
+        if (!controls.hidden) entries.push(line("Live reports", health.textContent));
+        if (!summary.hidden) entries.push(line("Summary", summary.textContent));
+        if (!entries.length) entries.push(line("Reporting off", "Use the switch on brick 7 to follow existing reports."));
       }
       if (!entries.length) entries.push(line("Idle", "Waiting for work in this workspace"));
       document.getElementById("brick-detail-title").textContent = names[selected] + " activity";
       work.replaceChildren(...entries);
       detail.hidden = false;
     }
-    function paintHandoffs(live, rows) {
-      const transfers = (live?.recent_handoffs || []).filter(transfer => {
-        const from = brickOf(transfer.from_module), to = brickOf(transfer.to_module);
-        return from && to && from !== to;
+    const routeMap = document.getElementById("route-map");
+    const lane = routeMap.parentElement;
+    const slots = new Map(cards.map(card => [card.dataset.brick, card.parentElement]));
+    function traceRoute() {
+      const from = slots.get(routeMap.dataset.from), to = slots.get(routeMap.dataset.to);
+      if (!from || !to) return;
+      const x = from.offsetLeft + from.offsetWidth / 2, y = from.offsetTop;
+      const end = to.offsetLeft + to.offsetWidth / 2, bottom = to.offsetTop;
+      const rail = x + end > lane.clientWidth ? lane.clientWidth + 6 : -6;
+      const turn = y === bottom ? "" : " H" + rail + " V" + (bottom - 19);
+      const d = "M" + x + " " + (y - 2) + " V" + (y - 19) + turn + " H" + end + " V" + (bottom - 6);
+      for (const path of routeMap.querySelectorAll(".wire,.pulse")) path.setAttribute("d", d);
+      const source = routeMap.querySelector("circle");
+      source.setAttribute("cx", x);
+      source.setAttribute("cy", y - 2);
+    }
+    const resizeRoute = new ResizeObserver(traceRoute);
+    resizeRoute.observe(lane);
+    for (const slot of slots.values()) resizeRoute.observe(slot);
+    function paintHandoffs(live) {
+      const transfers = (live?.recent_handoffs || []).filter(t => {
+        const from = brickOf(t.from_module), to = brickOf(t.to_module);
+        return slots.has(from) && slots.has(to) && from !== to && t.from_stage && t.to_stage && t.started_at;
       }).slice(-5);
-      const hotFrom = new Set();
-      const latestTransfer = transfers.at(-1);
-      if (latestTransfer) {
-        const fromB = brickOf(latestTransfer.from_module);
-        const toB = brickOf(latestTransfer.to_module);
-        hotFrom.add(fromB);
-        handoffBanner.dataset.active = "true";
-        handoffBadge.textContent = "Live handoff";
-        const fromNode = document.createElement("span");
-        fromNode.className = "handoff-node";
-        fromNode.textContent = names[fromB] + " · " + latestTransfer.from_stage;
-        const toNode = document.createElement("span");
-        toNode.className = "handoff-node";
-        toNode.dataset.role = "to";
-        toNode.textContent = names[toB] + " · " + latestTransfer.to_stage;
-        const meta = document.createElement("span");
-        meta.style.cssText = "color:var(--muted);font-size:.82rem;margin-left:auto";
-        meta.textContent = transfers.length + (transfers.length === 1 ? " handoff observed" : " handoffs observed");
-        handoffBannerChain.replaceChildren(fromNode, makeConduitSvg(), toNode, meta);
-      } else {
-        const distinct = [];
-        for (const r of rows) {
-          if (r.brick && distinct[distinct.length - 1] !== r.brick) distinct.push(r.brick);
-          if (distinct.length >= 2) break;
-        }
-        if (distinct.length === 2) {
-          const [toB, fromB] = distinct;
-          hotFrom.add(fromB);
-          handoffBanner.dataset.active = "true";
-          handoffBadge.textContent = "Recent flow";
-          const fromNode = document.createElement("span");
-          fromNode.className = "handoff-node";
-          fromNode.textContent = names[fromB] || fromB;
-          const toNode = document.createElement("span");
-          toNode.className = "handoff-node";
-          toNode.dataset.role = "to";
-          toNode.textContent = names[toB] || toB;
-          handoffBannerChain.replaceChildren(fromNode, makeConduitSvg(), toNode);
-        } else {
-          handoffBanner.dataset.active = "false";
-          handoffBadge.textContent = "Handoff flow";
-        }
-      }
-      for (const link of links) {
-        link.dataset.hot = String(hotFrom.has(link.dataset.link));
-      }
-      const key = latestTransfer?.started_at;
+      const last = transfers.at(-1), current = currentStage(live);
+      const active = !!last && current?.started_at === last.started_at &&
+        current.module === last.to_module && current.stage === last.to_stage;
+      const repaired = !!last && (live.recent_stages || []).some(s =>
+        s.resolved && s.module === last.from_module && s.stage === last.from_stage &&
+        Date.parse(s.finished_at) <= Date.parse(last.started_at));
+      const key = JSON.stringify([transfers, active, repaired]);
       if (key === handoffKey) return;
       handoffKey = key;
+      handoffBanner.dataset.active = String(active);
+      for (const link of links) link.dataset.hot = "false";
+      routeMap.style.display = last ? "block" : "none";
+      lane.toggleAttribute("data-route", !!last);
+      if (last) {
+        const from = brickOf(last.from_module), to = brickOf(last.to_module);
+        const adjacent = slots.get(from).nextElementSibling === slots.get(to);
+        const fresh = !shownHandoffs.has(last.started_at) && Date.now() - Date.parse(last.started_at) < 4000;
+        Object.assign(routeMap.dataset, {from, to, live:String(active), repaired:String(repaired)});
+        if (adjacent && active) slots.get(from).querySelector(".brick-link")?.setAttribute("data-hot","true");
+        traceRoute();
+        if (fresh && !active) flash(routeMap, "arrived");
+        handoffBadge.textContent = repaired ? "Resolved" : active ? "Live handoff" : "Last handoff";
+        const nodes = [from,to].map((brick,i) => {
+          const node = document.createElement("span");
+          node.className = "handoff-node";
+          node.dataset.role = i ? "to" : "from";
+          node.textContent = names[brick] + " \u00b7 " + (i ? last.to_stage : last.from_stage);
+          return node;
+        });
+        handoffBannerChain.replaceChildren(nodes[0], makeConduitSvg(), nodes[1]);
+      } else {
+        delete routeMap.dataset.from;
+        delete routeMap.dataset.to;
+        handoffBadge.textContent = "Handoffs";
+        handoffBannerChain.textContent = "Waiting for an Assembly handoff";
+      }
       handoffs.hidden = !transfers.length;
       handoffRows.replaceChildren(...transfers.slice().reverse().map(transfer => {
         const row = document.createElement("div");
@@ -1251,7 +1293,7 @@
           : active ? "Running · " + active.action + " · " + elapsed(active.elapsed_ms)
           : brick === activeBrick ? "Running · " + current.stage
           : newerStage ? stageSummary(native.status) + " · " + elapsed(native.wall_ms)
-          : latest ? outcome(latest) + " · " + elapsed(latest.elapsed_ms) : "Idle";
+          : latest ? outcome(latest) + " · " + elapsed(latest.elapsed_ms) : reporting && !controls.hidden ? reportState() : "Idle";
       }
       const label = `${attention} ${attention === 1 ? "brick needs" : "bricks need"} attention`;
       if (attentionCount.textContent !== String(attention)) {
@@ -1279,15 +1321,22 @@
     const refreshJobs = document.getElementById("report-refresh");
     const summary = document.getElementById("report-summary");
     const serviceHelp = document.getElementById("report-help");
-    const setupLink = document.getElementById("report-setup");
+    const bridgeSwitch = document.getElementById("bridge-switch");
+    let latestLive = null;
     let reportRequest = null, nextCheck = 0, keyJobs = 0;
 
+    function reportState() {
+      if (paused) return "Paused";
+      if (controls.dataset.connection === "error") return "Check setup";
+      if (controls.dataset.connection !== "connected") return "Connecting";
+      return readBrief.hidden ? "Listening" : "Report ready";
+    }
     function serviceState(data) {
       const connected = data.state === "connected";
       keyJobs = connected ? data.active : 0;
       controls.dataset.connection = connected ? "connected" : "error";
       readBrief.hidden = !connected || !data.ready;
-      setupLink.hidden = connected;
+      if (!connected || data.summary) controls.dataset.tier = data.summary?.tier || "";
       const errors = {
         unwired: "Connect an agent key in this workspace",
         unauthorized: "Agent key was rejected",
@@ -1297,7 +1346,8 @@
         : errors[data.state] || "Reporting service unavailable";
       serviceHelp.textContent = connected
         ? "Jobs for this key across projects. " + (data.ready ? "Read the first completed summary in service order." : "Waiting for an authorized report.") + " No scan started."
-        : "Check local setup with factory redteam status and factory redteam doctor. No remote connections.";
+        : data.state === "unwired" ? "Already have access? Check this workspace with factory redteam status."
+        : "Check the local reporting service, then refresh.";
       if (!connected) summary.hidden = true;
       if (data.summary) {
         const tier = ({pro:"Pro",free:"Basic · limited output","free-trial":"Full trial"})[data.summary.tier] || "Access unknown";
@@ -1327,13 +1377,21 @@
           reportRequest = null;
           nextCheck = Date.now() + (keyJobs ? 5000 : 30000);
           refreshJobs.disabled = readBrief.disabled = false;
+          refreshReportView();
         }
       }
     }
-    monitor.addEventListener("click", () => {
+    function refreshReportView() {
+      lastBridge = "";
+      if (!latestLive || failures || paused) return;
+      paint(latestLive);
+    }
+    for (const toggle of [monitor, bridgeSwitch]) toggle.addEventListener("click", () => {
       const enabled = controls.hidden;
-      monitor.setAttribute("aria-checked", String(enabled));
-      document.getElementById("report-mode").textContent = enabled ? "On" : "Off";
+      for (const node of [monitor, bridgeSwitch]) node.setAttribute("aria-checked", String(enabled));
+      controls.dataset.connection = "pending";
+      controls.dataset.tier = "";
+      document.getElementById("brick-mode").textContent = document.getElementById("report-mode").textContent = enabled ? "On" : "Off";
       controls.hidden = !enabled;
       keyJobs = nextCheck = 0;
       if (enabled) {
@@ -1343,9 +1401,11 @@
       } else {
         reportRequest?.abort();
         reportRequest = null;
-        summary.hidden = readBrief.hidden = setupLink.hidden = true;
+        summary.hidden = readBrief.hidden = true;
+        summary.textContent = "";
         refreshJobs.disabled = readBrief.disabled = false;
       }
+      refreshReportView();
     });
     refreshJobs.addEventListener("click", () => checkReports());
     readBrief.addEventListener("click", () => checkReports(true));
@@ -1371,7 +1431,12 @@
         if (latest.exit_code === 5) state = "Incomplete report";
       }
       status.dataset.state = ok || running ? "active" : "idle";
-      const label = name ? name + " · " + state : "No activity yet";
+      const online = !controls.hidden && controls.dataset.connection === "connected";
+      const follow = controls.hidden ? "Reporting off" : online
+        ? keyJobs ? keyJobs + " active on key" : readBrief.hidden ? "Connected · idle" : "Report ready"
+        : controls.dataset.connection === "error" ? "Check connection" : "Connecting…";
+      const label = name ? name + " · " + state : follow;
+      if (!name && online) status.dataset.state = "active";
       if (status.textContent !== label) status.textContent = label;
       report.hidden = !brief;
       if (brief) {
@@ -1380,15 +1445,16 @@
         report.textContent = "Last accepted report · " + tier + " · " + countFormat.format(brief.items)
           + (brief.items === 1 ? " item" : " items") + " · " + when;
       }
-      const pro = brief?.tier === "pro";
-      const upgrade = brief?.tier === "free" || brief?.tier === "free-trial";
-      request.hidden = pro;
+      const tier = (online && controls.dataset.tier) || brief?.tier;
+      const pro = tier === "pro";
+      const upgrade = tier === "free" || tier === "free-trial";
+      request.hidden = pro || (online && !upgrade);
       request.textContent = upgrade ? "Request Pro access" : "Request free access";
       request.href = "mailto:rick@sudhi.app?subject=" + encodeURIComponent(
         "Code Factory RED-TEAM " + (upgrade ? "Pro" : "free") + " access request");
       document.getElementById("bridge-offer").textContent = pro
         ? "Review your brief in the terminal. Compare redacted reports in Graph Ops after a repair."
-        : brief?.tier === "free"
+        : tier === "free"
           ? "Basic audits stay free. Get repair guidance and retests with Pro."
           : "Free basic audit and two free deep reports per agent key. Pro adds repair guidance and retests beyond the trial.";
       document.getElementById("bridge-privacy").textContent = pro
@@ -1422,6 +1488,7 @@
         Object.assign(document.createElement("li"), {textContent: `${day.day} · ${day.caught}/${day.attempted} caught`})));
     }
     function paint(data) {
+      latestLive = data;
       paintProofOutcomes(data.proof_outcomes);
       paintWorkflow(data.workflow_label);
       paintBridge(data.redteam);
@@ -1445,7 +1512,7 @@
         stageFailureHistory.textContent = " · Assembly stage failures · " + countFormat.format(live.failed_stages);
       }
       const current = currentStage(live);
-      isActive = Boolean(running.length || current);
+      isActive = Boolean(running.length || current || keyJobs);
       const firstWork = (current && brickOf(current.module)) || running[0]?.brick || rows[0]?.brick;
       if (!selected && firstWork) selectBrick(firstWork);
       signal(isActive ? "active" : "idle", isActive ? "Connected" : "Idle");
@@ -1469,7 +1536,7 @@
         }
       }
       paintDetail(rows, live);
-      paintHandoffs(live, rows);
+      paintHandoffs(live);
       paintOperations(rows);
     }
     let failures = 0;
@@ -1497,6 +1564,10 @@
           signal("offline", "Disconnected");
           if (!controls.hidden) {
             keyJobs = 0;
+            reportRequest?.abort();
+            reportRequest = null;
+            controls.dataset.connection = "pending";
+            summary.hidden = readBrief.hidden = true;
             health.textContent = "Live disconnected · reporting paused";
             nextCheck = 0;
           }
@@ -1511,6 +1582,7 @@
           }
           document.getElementById("bridge-status").dataset.state = "offline";
           document.getElementById("bridge").dataset.phase = "idle";
+          paintHandoffs(null);
           lastBridge = "";
           document.getElementById("bridge-status").textContent = "Disconnected";
         }

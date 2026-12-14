@@ -193,7 +193,7 @@ By default the check reads strict SpecLine and ForgeLine evidence before
 project tests. On a trusted checkout, add `--run-bricks` to the named task
 to execute Assembly before verification. This can run project code and
 write artifacts. The Janitor guard and current SpecLine gate must pass
-before Assembly runs. A skipped stage blocks the task. A changed snapshot
+before Assembly runs. A skipped required stage, missing approval or mismatched run blocks the task. A changed snapshot
 requires a new check. An agent PR check (`--agent --since BASE`) needs a
 mapped mission or explicit `--feature NAME`.
 It checks applicable decision and UI proofs and a signed Janitor guard.

@@ -3697,6 +3697,10 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             page.route("http://studio.test/api/live/reporting/summary", monitor)
             page.goto(url)
             switch = page.get_by_role("switch", name="RED-TEAM reporting")
+            secondary = page.get_by_role("switch", name="Live reports")
+            expect(page.locator(".brick-slot #report-switch")).to_be_visible()
+            expect(secondary).to_have_attribute("aria-checked", "false")
+            expect(page.locator("#bridge-status")).to_have_text("Reporting off")
             expect(switch).to_have_attribute("aria-checked", "false")
             assert not reports
             switch.click()
@@ -3704,11 +3708,18 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             expect(page.locator('[data-brick="redteam"]')).to_contain_text(
                 "active on key"
             )
+            expect(secondary).to_have_attribute("aria-checked", "true")
+            expect(page.locator("#bridge-status")).to_have_text("1 active on key")
+            expect(page.locator("#bridge-request")).to_be_hidden()
             assert len(reports) == 1
             page.locator("#report-read").click()
             expect(page.locator("#report-summary")).to_contain_text("Full trial")
             assert reports[-1].endswith("/summary")
-            switch.click()
+            expect(page.locator("#bridge-request")).to_have_text("Request Pro access")
+            secondary.click()
+            expect(switch).to_have_attribute("aria-checked", "false")
+            expect(page.locator("#report-summary")).to_have_text("")
+            expect(page.locator("#bridge-status")).to_have_text("Reporting off")
             expect(page.locator("#report-controls")).to_be_hidden()
             expect(page.locator('[data-brick="redteam"]')).to_have_attribute(
                 "data-running", "false"
@@ -3810,7 +3821,67 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             page.keyboard.press("Shift+Tab")
             expect(cards[0]).to_be_focused()
             expect(cards[0]).to_have_css("outline-style", "solid")
+            import re
+
+            route = page.locator("#route-map")
+            expect(route).to_be_hidden()
+            for source, target in [
+                ("specline", "forgeline"),
+                ("prestige", "specline"),
+                ("hsf", "appforge"),
+            ]:
+                ts = "2026-12-14T11:00:00Z"
+                assembly = dict(
+                    status="active",
+                    available=False,
+                    current_stage=dict(module=target, stage="check", started_at=ts),
+                    recent_handoffs=[
+                        dict(
+                            from_module=source,
+                            from_stage="proof",
+                            to_module=target,
+                            to_stage="check",
+                            started_at=ts,
+                        )
+                    ],
+                    recent_stages=[
+                        dict(
+                            module=source,
+                            stage="proof",
+                            status="failed",
+                            resolved=True,
+                            finished_at="2026-12-14T10:59:00Z",
+                        ),
+                        dict(
+                            module=source,
+                            stage="proof",
+                            status="ok",
+                            finished_at="2026-12-14T10:59:59Z",
+                        ),
+                    ],
+                )
+                snapshot["assembly"] = assembly
+                page.evaluate("clearTimeout(timer); poll()")
+                expect(route).to_have_attribute("data-from", source)
+                expect(route).to_have_attribute(
+                    "data-to", "forge" if target == "forgeline" else target
+                )
+                expect(route).to_have_attribute("data-repaired", "true")
+                expect(route.locator(".pulse")).to_have_css(
+                    "animation-name", "route-pulse"
+                )
+                expect(page.locator("#handoff-badge")).to_have_text("Resolved")
+            page.set_viewport_size({"width": 375, "height": 800})
+            expect(route.locator(".wire")).to_have_attribute(
+                "d", re.compile(r".* H[-0-9.]+ V[-0-9.]+ H.*")
+            )
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.emulate_media(reduced_motion="reduce")
+            expect(route.locator(".pulse")).to_have_css("animation-name", "none")
+            page.set_viewport_size({"width": 1280, "height": 900})
+            snapshot["assembly"] = None
+            page.evaluate("clearTimeout(timer); poll()")
+            expect(route).to_be_hidden()
             expect(cards[0]).to_have_css("animation-name", "none")
             expect(cards[0]).not_to_have_css("transform", "none")
 

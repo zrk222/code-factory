@@ -2,11 +2,12 @@
 
 ## Unreleased
 
+- Follow existing RED-TEAM jobs from brick 7 or the Live reports switch. Live opens in light mode. Animated arrows connect the actual sender and recipient, including cross-brick returns after repairs. Monitoring starts no scan.
+- Require the current Assembly sequence and its approvals. Recheck watcher inputs and fleet manifests before returning results. Run incident and test repair proofs separately.
+
 - Run approved Assembly stages with `factory check --task … --run-bricks`. Agent PR checks require a named or mapped mission. Detect nested mobile projects and explain missing evidence.
 - Require assertion-only rehearsal and matching module bytes for test repairs. Regenerate old proposals before rechecking them.
 - Validate frozen paired study runners, including role isolation, model cutoffs, decoding and token limits. This metadata check cannot authorize sampling.
-
-- Turn on RED-TEAM reporting in Live to check service access, follow existing jobs and read a limited summary. No scan starts from the dashboard.
 
 - Discover local test routes with `factory adopt`. Reuse identical staged scans in `factory check --watch --json` and verify named maintenance missions against their trusted base.
 - Rebuild C and C++ First Proof trials with Clang. Require a named assertion failure between two passing builds.

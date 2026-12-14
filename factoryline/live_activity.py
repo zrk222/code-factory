@@ -1241,4 +1241,8 @@ def workspace_activity(root: Path) -> dict:
 def activity_identity(root: Path) -> dict:
     """Identify a local viewer by workspace hash without exposing its path."""
     identity = sha256((str(root.resolve()) + _scope()[0]).encode("utf-8")).hexdigest()
-    return {"schema": "factory.live-view.v1", "workspace_sha256": identity}
+    return {
+        "schema": "factory.live-view.v1",
+        "workspace_sha256": identity,
+        "reporting": "read-only.v1",
+    }

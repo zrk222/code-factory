@@ -106,9 +106,11 @@ def _hash_field(value: Any, field: str) -> None:
     )
 
 
-def _load_json(path: Path) -> dict[str, Any]:
+def _load_json(path: Path, *, data: bytes | None = None) -> dict[str, Any]:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(
+            path.read_text(encoding="utf-8") if data is None else data.decode("utf-8")
+        )
     except FileNotFoundError as exc:
         raise ControlsError("E_SOURCE_MISSING", f"missing JSON source: {path}") from exc
     except json.JSONDecodeError as exc:
@@ -1124,8 +1126,10 @@ def write_controls_dossier(
     }
 
 
-def _fleet_manifest(workspace: Path, fleet_path: str) -> tuple[list, list]:
-    raw = _load_json(_rooted(workspace, fleet_path))
+def _fleet_manifest(workspace: Path, fleet_path: str) -> tuple[list, list, str]:
+    path = _rooted(workspace, fleet_path)
+    data = _fleet_read(path, 1024 * 1024)
+    raw = _load_json(path, data=data)
     _require(
         raw.get("schema") == FLEET_SCHEMA,
         "E_INVALID_FLEET",
@@ -1155,7 +1159,7 @@ def _fleet_manifest(workspace: Path, fleet_path: str) -> tuple[list, list]:
         ids.add(key)
         paths.add(directory)
         projects.append(project)
-    return sorted(set(baseline)), projects
+    return sorted(set(baseline)), projects, _sha_bytes(data)
 
 
 def _fleet_project(workspace: Path, item: Any) -> tuple[dict[str, str], Path]:
@@ -1191,7 +1195,7 @@ def fleet_coverage(
 ) -> dict[str, Any]:
     """Report inherited policy coverage and missing baseline controls by repository."""
     workspace = Path(root).resolve()
-    baseline, repos = _fleet_manifest(workspace, fleet_path)
+    baseline, repos, _ = _fleet_manifest(workspace, fleet_path)
     entries = []
     for item in repos:
         pack = load_policy_pack(workspace / item["path"], item["policy"])
@@ -1531,7 +1535,7 @@ def fleet_history(root, fleet_path, state_key):
     }
 
 
-def _fleet_queue_runtime(workspace, fleet_path, deadline):
+def _fleet_queue_runtime(workspace, fleet_path, deadline, manifest_sha=None):
     from .cli_first_lap import _remaining
 
     _require(
@@ -1549,7 +1553,9 @@ def _fleet_queue_runtime(workspace, fleet_path, deadline):
         "E_FLEET_STATE",
         "clear repository selection variables before resuming fleet checks",
     )
-    manifest_sha = _sha_bytes(_fleet_read(_rooted(workspace, fleet_path), 1024 * 1024))
+    manifest_sha = manifest_sha or _sha_bytes(
+        _fleet_read(_rooted(workspace, fleet_path), 1024 * 1024)
+    )
     launch = "import sys;sys.path.insert(0,sys.argv.pop(1));from factoryline.deep_audit_io import _full_repository_scanner_identity;print(_full_repository_scanner_identity())"
     child = _fleet_isolated_child(launch, deadline, max_stream_bytes=4096)
     _remaining(deadline)
@@ -1565,17 +1571,29 @@ def _fleet_queue_runtime(workspace, fleet_path, deadline):
     return _sha([manifest_sha, fingerprint.decode("ascii"), sys.executable])
 
 
-def _fleet_run_queue(workspace, fleet_path, state_key, deadline, projects, count):
+def _check_fleet_manifest(workspace, fleet_path, expected):
+    actual = _sha_bytes(_fleet_read(_rooted(workspace, fleet_path), 1024 * 1024))
+    _require(
+        actual == expected,
+        "E_FLEET_INPUT_DRIFT",
+        "Fleet manifest changed. Check the updated queue and retry.",
+    )
+
+
+def _fleet_run_queue(
+    workspace, fleet_path, state_key, deadline, projects, count, manifest_sha
+):
     path, key, queue_id = _fleet_queue_paths(workspace, fleet_path, state_key)
     with _fleet_queue_lock(path.with_suffix(".lock")):
         started = time.monotonic()
-        identity = _fleet_queue_runtime(workspace, fleet_path, deadline)
+        identity = _fleet_queue_runtime(workspace, fleet_path, deadline, manifest_sha)
         state = _fleet_queue_load(path, key, queue_id)
         if state["identity"] != identity:
             state.update(identity=identity, rows={})
         rows = list(
             _fleet_queue_rows(workspace, deadline, projects, count, state, path, key)
         )
+        _check_fleet_manifest(workspace, fleet_path, manifest_sha)
         totals = _fleet_queue_totals(rows, started)
         state["history"] = [*state["history"], {"finished_at": _iso(_now()), **totals}][
             -20:
@@ -1647,11 +1665,13 @@ def fleet_check(
     )
     deadline = time.monotonic() + budget
     workspace = Path(root).resolve()
-    _, projects = _fleet_manifest(workspace, fleet_path)
+    _, projects, manifest_sha = _fleet_manifest(workspace, fleet_path)
     projects.sort(key=lambda item: (-SEVERITIES[item["risk"]], item["id"]))
     count = optimal_worker_count("cpu_bound", items=len(projects), cap=workers)
     rows, totals = (
-        _fleet_run_queue(workspace, fleet_path, state_key, deadline, projects, count)
+        _fleet_run_queue(
+            workspace, fleet_path, state_key, deadline, projects, count, manifest_sha
+        )
         if state_key
         else (
             list(
@@ -1662,8 +1682,11 @@ def fleet_check(
             None,
         )
     )
+    if not state_key:
+        _check_fleet_manifest(workspace, fleet_path, manifest_sha)
     result = {
         "schema": FLEET_CHECK_SCHEMA,
+        "manifest_sha256": manifest_sha,
         "budget_seconds": budget,
         "workers": count,
         "repositories": rows,

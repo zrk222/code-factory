@@ -2717,3 +2717,28 @@ def test_rollout_evidence_randomization_requires_sticky_unique_assignments():
     rows[0]["arm"] = "control" if rows[0]["arm"] == "treatment" else "treatment"
     with pytest.raises(OperationsError):
         _rollout_assignment(body)
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_fleet_manifest_drift_blocks_results(tmp_path, monkeypatch, resume):
+    from factoryline import continuous_controls as api
+
+    root = tmp_path / "project"
+    path = root / "controls/fleet.json"
+    key = tmp_path / "state.key"
+    key.write_bytes(bytes(range(32)))
+    doc = {
+        "schema": api.FLEET_SCHEMA,
+        "repositories": [{"id": "app", "path": ".", "policy": "policy.json"}],
+    }
+    _write(path, doc)
+    monkeypatch.setattr(api, "_fleet_queue_runtime", lambda *_: "a" * 64)
+
+    def changed(_, deadline, project, checkpoint=None):
+        _write(path, {**doc, "baseline_controls": ["new"]})
+        return dict(project, verdict="INCOMPLETE")
+
+    monkeypatch.setattr(api, "_fleet_check_project", changed)
+    with pytest.raises(ControlsError) as err:
+        api.fleet_check(root, state_key=str(key) if resume else None)
+    assert err.value.code == "E_FLEET_INPUT_DRIFT"

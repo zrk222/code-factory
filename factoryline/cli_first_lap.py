@@ -364,7 +364,7 @@ def _check_options(sub: Any) -> None:
     )
     check.add_argument(
         "--billing-policy-sha256",
-        help="trusted billing exemption digest for --physical-matrix",
+        help="trusted exemption digest for the explicit or detected physical matrix",
     )
     check.add_argument(
         "--check-deps",
@@ -845,8 +845,8 @@ def _validate_check_args(args, budget, cap):
         not args.since or not args.worker_config.strip()
     ):
         raise ValueError("Use a signed --worker-config PATH with --since BASE.")
-    if args.billing_policy_sha256 is not None and not args.physical_matrix:
-        raise ValueError("Use a billing exemption only with --physical-matrix.")
+    if args.incident and (args.repair_oracle or args.intent_sha256 is not None):
+        raise ValueError("Recheck the repair and replay the incident separately.")
     if args.task and not (args.since and args.trust_tests):
         raise ValueError(
             "A mission needs a clean revision and trusted tests. Use --since BASE --trust-tests."
@@ -1074,13 +1074,14 @@ def _daily_routes(paths, rules, feature):
     return sorted(names)
 
 
-def _mission_check(root, feature, report, ui):
+def _mission_check(root, feature, report, ui, run_id=None):
     """Reuse the strict verifier, including SpecLine, ForgeLine and conditional bricks."""
     from .verification import verify_feature
     from .contract import decision_source
     from . import compat_sha
 
-    result = verify_feature(root, feature, strict_release=True)
+    selected = {"sequence_run_id": run_id} if run_id else {}
+    result = verify_feature(root, feature, strict_release=True, **selected)
     required = {"specline", "forgeline"}
     if decision_source(root, feature) == "decision_table":
         required.add("hsf")
@@ -1088,6 +1089,10 @@ def _mission_check(root, feature, report, ui):
         required.add("prestige")
     modules = {row["module"]: row for row in result["modules"] if row["required"]}
     missing = required - modules.keys()
+    if run_id and (
+        result["sequence"]["run_id"] != run_id or result["sequence"]["ok"] is not True
+    ):
+        missing.add("current_sequence")
     ok = result["release_ready"] is True and not missing
     report["lanes"].append(
         dict(
@@ -1126,6 +1131,8 @@ def _daily_bricks(args, root, deadline, report, missions):
     mobile = args.physical_matrix
     if mobile is None and any(_daily_mobile_path(path) for path in paths):
         mobile = Path(".factory/appforge/physical-release-matrix.json")
+    if getattr(args, "billing_policy_sha256", None) is not None and not mobile:
+        raise ValueError("Use a billing exemption only with a mobile release matrix.")
     if not (missions or mobile):
         return False
     if not args.since:
@@ -1259,8 +1266,25 @@ def _daily_mobile_action(matrix, head):
     return "Physical release evidence failed verification. Run factory appforge physical-release-matrix --matrix PATH --json to inspect it locally."
 
 
+def _mission_stage_valid(row):
+    """Only Assembly's explicit out-of-scope reasons can reach strict verification."""
+    if row.get("status") == "ok":
+        return True
+    return row.get("status") == "skipped" and (
+        row.get("module"),
+        row.get("stage"),
+        row.get("reason"),
+    ) in {
+        ("prestige", "score", "ui_scope_not_declared"),
+        ("prestige", "states", "interaction_states_not_declared"),
+        ("hsf", "compile", "no deterministic decision spec"),
+        ("hsf", "harness-check", "harness_not_declared"),
+        ("specline", "evidence", "acceptance_evidence_not_declared"),
+    }
+
+
 def _prepare_mission(root, feature):
-    """Build only from current, approved intent. Never promote a skipped stage."""
+    """Build only from current intent, then require this exact recorded sequence."""
     from .assembly import assemble, _current_spec_gate
     from . import compat_sha
 
@@ -1268,9 +1292,19 @@ def _prepare_mission(root, feature):
         return {"state": "BLOCK", "reason": "spec"}
     execution = assemble(root, feature)
     stages = execution.get("stages", [])
-    complete = bool(stages) and all(row.get("status") == "ok" for row in stages)
+    run = execution.get("sequence_run_id")
+    complete = (
+        run
+        and run == execution.get("run_id")
+        and execution.get("sequence_recorded") is True
+        and not execution.get("paused_at")
+        and stages
+        and all(_mission_stage_valid(row) for row in stages)
+    )
     return {
         "state": "PASS" if complete else "BLOCK",
+        "run_id": run,
+        "paused_at": execution.get("paused_at"),
         "execution_sha256": compat_sha(execution),
         "stages": [
             {
@@ -1289,11 +1323,18 @@ def _mission_lane(root, name, packet, ui, run):
         packet["lanes"].append(
             dict(lane="assembly", feature=name, state="BLOCK", build=build)
         )
-        packet["actions"].append(
-            f"Check the approved spec and incomplete Assembly stages for {name}."
+        hint = {
+            "architecture_contract": "Provide the reviewed SSAT architecture contract",
+            "architecture_approval": "Obtain human approval of the architecture",
+            "implementation_fill": "Complete the approved implementation",
+            "decision_goldens": "Add expected decision cases",
+        }.get(
+            build.get("paused_at"),
+            "Check the approved spec and incomplete Assembly stages",
         )
+        packet["actions"].append(f"{hint} for {name}, then re-run the check.")
         return
-    _mission_check(root, name, packet, ui)
+    _mission_check(root, name, packet, ui, build["run_id"] if build else None)
     if build:
         packet["lanes"][-1]["build"] = build
 
@@ -1395,8 +1436,6 @@ def _daily_scan_lane(args, root, deadline, report, snapshot):
         return cache["scan"]
     cache.clear()
     scan = _check_child(root, deadline, "scan", "--staged")
-    if identity != _watch_identity(root, deadline):
-        raise ValueError("Scanner or Git configuration changed. Restart the watcher.")
     if scan["static_security"]["audit_coverage"]["complete"] is True:
         cache.update(snapshot=snapshot, scan=scan, identity=identity)
     return scan
@@ -1601,6 +1640,24 @@ def _daily_inputs(args, root, deadline, report):
             identity.cancel()
 
 
+def _recheck_inputs(args, root, deadline, report, snapshot):
+    """Overlap the two final reads without skipping either one on a cache hit."""
+    pool = getattr(args, "_watch_pool", None)
+    pending = pool.submit(_watch_identity, root, deadline) if pool else None
+    try:
+        if snapshot != _check_snapshot(root, deadline, args.since, args.trust_tests):
+            raise ValueError("Git snapshot changed. Re-run on the current revision.")
+        if pending and report["scanner_sha256"] != pending.result(
+            timeout=_remaining(deadline)
+        ):
+            raise ValueError(
+                "Scanner or Git configuration changed. Restart the watcher."
+            )
+    finally:
+        if pending:
+            pending.cancel()
+
+
 def _daily_check(args, root, deadline, report):
     snapshot, rules = _daily_inputs(args, root, deadline, report)
     paths = snapshot["paths"]
@@ -1629,8 +1686,7 @@ def _daily_check(args, root, deadline, report):
             "First Proof skipped. Review project tests before enabling --trust-tests."
         )
 
-    if snapshot != _check_snapshot(root, deadline, args.since, args.trust_tests):
-        raise ValueError("Git snapshot changed. Re-run on the current revision.")
+    _recheck_inputs(args, root, deadline, report, snapshot)
     if getattr(args, "_warm", None):
         args._warm["rules"] = rules
     _daily_economy(report, root)
@@ -1668,11 +1724,14 @@ def _run_check(args):
         report.pop("incident", None)
         report.pop("regression", None)
         report["verdict"] = "BLOCK"
-        report["actions"].append(
-            str(exc)
-            if type(exc) is ValueError
-            else "Invalid or missing evidence. Check the repository, policy and lane output."
+        message = (
+            "Invalid or missing evidence. Check the repository, policy and lane output."
         )
+        if isinstance(exc, TimeoutError):
+            message = (
+                "Check timed out verifying input identity. Retry or use the PR check."
+            )
+        report["actions"].append(str(exc) if type(exc) is ValueError else message)
     report["elapsed_ms"] = round((time.monotonic() - start) * 1000)
     report["receipt_sha256"] = compat_sha(report)
     if args.json:
