@@ -163,6 +163,9 @@ Python get a coverage warning even when their pattern checks ran.
 a surviving mutation, timeout, or stale evidence. `--strict` also blocks on
 warnings. `--agent` requires a caught mutation. Only `--trust-tests` enables
 test execution. Those tests can access your network and environment.
+If Code Factory cannot find pytest, install your test dependencies in the
+project environment and pass `--trust-tests --python .venv/bin/python`
+(Windows: `--trust-tests --python .venv\Scripts\python.exe`).
 To set extension policy, commit `{".py":"block","*":"warn"}` in
 `.factory/check.json` on the trusted base. `observe` records advisory leads
 without prompting, but cannot suppress missing coverage or blocking results.

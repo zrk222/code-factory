@@ -2421,11 +2421,26 @@ def test_daily_check_proof_trust_and_coverage(tmp_path, monkeypatch, capsys):
 
     def child(_root, _deadline, command, *flags):
         calls.append(command)
+        if command == "first-proof" and "--python" in flags:
+            assert flags[-1] == sys.executable
+            calls.append("explicit-python")
         return report if command == "scan" else {"activation": marker}
 
     monkeypatch.setattr(daily, "_check_child", child)
     assert _daily_verdict(tmp_path, capsys, "--agent")["verdict"] == "BLOCK"
+    assert (
+        _daily_verdict(tmp_path, capsys, "--python", sys.executable)["verdict"]
+        == "BLOCK"
+    )
+    assert _daily_verdict(tmp_path, capsys, "--since", "")["verdict"] == "BLOCK"
     assert calls == ["scan"]
+    assert (
+        _daily_verdict(tmp_path, capsys, "--trust-tests", "--python", sys.executable)[
+            "verdict"
+        ]
+        == "PASS"
+    )
+    assert calls[-1] == "explicit-python"
     assert _daily_verdict(tmp_path, capsys, "--trust-tests")["verdict"] == "PASS"
     marker["demo"] = True
     assert _daily_verdict(tmp_path, capsys, "--trust-tests")["verdict"] == "BLOCK"
@@ -2509,3 +2524,34 @@ def test_daily_check_explains_non_python_only_index(tmp_path, monkeypatch, capsy
     assert "No Python sources" in result["actions"][0]
     assert ".ts" in result["actions"][-1]
     assert result["lanes"][0]["pattern_files"] == 1
+
+
+def test_daily_check_offline_and_proof_error_guidance(monkeypatch, tmp_path):
+    from factoryline import cli, cli_first_lap, assembly_process
+    import time
+
+    tty = SimpleNamespace(isatty=lambda: True)
+    assert not cli._interactive_update_check_allowed(
+        ["check"], stdin=tty, stderr=tty, environ={}
+    )
+    error = {
+        "schema": "factory.first-proof.error.v1",
+        "code": "E_FIRST_PROOF_NOT_RUNNABLE",
+        "message": "pytest is not installed for PRIVATE_PATH",
+    }
+    child = dict(
+        reason=None,
+        cleanup_confirmed=True,
+        exit_code=2,
+        stdout=b"",
+        stderr=json.dumps(error).encode(),
+    )
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", lambda *a, **kw: child)
+    with pytest.raises(ValueError, match="pytest is missing.*--python") as exc:
+        cli_first_lap._check_child(tmp_path, time.monotonic() + 5, "first-proof")
+    assert "PRIVATE_PATH" not in str(exc.value)
+    child.update(
+        stdout=b'{"schema":"factory.first-proof.skipped.v1"}', stderr=b"", exit_code=0
+    )
+    with pytest.raises(ValueError, match="No eligible test"):
+        cli_first_lap._check_child(tmp_path, time.monotonic() + 5, "first-proof")

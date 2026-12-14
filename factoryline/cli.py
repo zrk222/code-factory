@@ -4832,6 +4832,7 @@ def _interactive_update_check_allowed(
     ):
         return False
     if values[0] in {
+        "check",
         "update",
         "update-check",
         "version",

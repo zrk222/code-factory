@@ -328,6 +328,12 @@ def _check_options(sub: Any) -> None:
         "check", help="one bounded local verdict for staged files or a clean PR"
     )
     check.add_argument("--root", default=".")
+    check.add_argument(
+        "--python",
+        type=Path,
+        metavar="PATH",
+        help="project interpreter with pytest (requires --trust-tests)",
+    )
     scope = check.add_mutually_exclusive_group()
     scope.add_argument(
         "--staged", action="store_true", help="offline index scan (default)"
@@ -499,6 +505,28 @@ def _check_policy(root, deadline, snapshot):
     return rules
 
 
+def _check_lane_error(command, stderr):
+    # Only relay known error categories. Raw test output may contain secrets.
+    if command == "first-proof":
+        try:
+            error = json.loads(stderr)
+        except ValueError:
+            error = None
+        if (
+            isinstance(error, dict)
+            and error.get("schema") == "factory.first-proof.error.v1"
+        ):
+            if error.get("code") == "E_FIRST_PROOF_NOT_RUNNABLE":
+                if str(error.get("message", "")).startswith(
+                    "pytest is not installed for "
+                ):
+                    return "E_FIRST_PROOF_NOT_RUNNABLE: pytest is missing. Install the project test dependencies and retry with --trust-tests --python PATH."
+                return "E_FIRST_PROOF_NOT_RUNNABLE: run factory first-proof --discover and check your test environment."
+            if error.get("code") == "E_FIRST_PROOF_INCOMPLETE":
+                return "E_FIRST_PROOF_INCOMPLETE: narrow the project root or check test discovery."
+    return f"Missing {command} receipt. Run factory {command} separately to inspect the error."
+
+
 def _check_child(root, deadline, command, *flags):
     from .assembly_process import run_cli_detailed
 
@@ -530,9 +558,7 @@ def _check_child(root, deadline, command, *flags):
     try:
         result = json.loads(child["stdout"])
     except ValueError as exc:
-        raise ValueError(
-            f"Missing {command} receipt. Run factory {command} separately to inspect the error."
-        ) from exc
+        raise ValueError(_check_lane_error(command, child["stderr"])) from exc
     if not isinstance(result, dict) or (
         child["exit_code"] != 0 and result.get("state") != "BLOCKED"
     ):
@@ -548,6 +574,10 @@ def _check_child(root, deadline, command, *flags):
             else {k: v for k, v in result.items() if k != "fast_checks"}
         )
         _check_digest(signed, "run_receipt_sha256")
+    elif result.get("schema") == "factory.first-proof.skipped.v1":
+        raise ValueError(
+            "No eligible test for this change. Add a direct test or run factory first-proof --discover for other languages."
+        )
     else:
         _check_digest(result.get("activation") or {}, "receipt_sha256")
     return result
@@ -631,8 +661,9 @@ def _check_scan_actions(row, scan, paths, policy):
     return gaps
 
 
-def _check_proof(root, deadline, base, report):
-    proof = _check_child(root, deadline, "first-proof", "--since", base)
+def _check_proof(root, deadline, base, report, python):
+    flags = ["--python", str(python.absolute())] if python else []
+    proof = _check_child(root, deadline, "first-proof", "--since", base, *flags)
     activation = proof.get("activation") or {}
     marker = activation.get("marker")
     if activation.get("demo") is not False or not activation.get("receipt_sha256"):
@@ -686,7 +717,7 @@ def _daily_check(args, root, deadline, report):
     if blocked:
         row["state"] = "BLOCK"
     if args.trust_tests and not blocked:
-        blocked = _check_proof(root, deadline, snapshot["base"], report)
+        blocked = _check_proof(root, deadline, snapshot["base"], report, args.python)
     elif (args.since or args.agent) and not blocked:
         report["actions"].append(
             "First Proof skipped. Review project tests before enabling --trust-tests."
@@ -715,6 +746,16 @@ def _run_check(args):
         "release_approval": False,
     }
     try:
+        if args.python and not args.trust_tests:
+            raise ValueError(
+                "Review the project before enabling --trust-tests with --python."
+            )
+        if args.python and not args.python.is_file():
+            raise ValueError(
+                "Use --python with the path to an existing project interpreter."
+            )
+        if args.since is not None and not args.since.strip():
+            raise ValueError("Provide a Git base for --since or use --staged.")
         if not 1 <= budget <= cap:
             raise ValueError(f"Choose a budget from 1 to {cap} seconds.")
         report["verdict"] = _daily_check(
