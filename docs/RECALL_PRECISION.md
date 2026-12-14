@@ -137,6 +137,32 @@ rejected Q12b v3 arm from 9/30 to 15/30. The rule was chosen after these cohorts
 were seen, so the gain is not held-out evidence until a fresh registered cohort
 repeats it.
 
+### Held-out Q13 test of the reject-only rule · 2026-12-13
+
+Q13 was [registered](evidence/fresh-test-plan-q13-2024q1.json) before any model
+call on 30 unseen 2024-Q1 cases. Models answered once; the same answers were
+scored with the old rule (falsifier `UNCLEAR` drops a line) and the reject-only
+rule ([result](evidence/heldout-recall-result-q13-2024q1.json)).
+
+| Q13, held out | Old rule | Reject-only |
+| --- | --- | --- |
+| Confirmed fix-hunk recall | 9/30 (30.0%) | 10/30 (33.3%, 19.2–51.2%) |
+| Labelled precision | 33/37 (89.2%) | 35/39 (89.7%, 76.4–95.9%) |
+| F1 | 0.449 | 0.486 |
+
+The registered decision is **INCONCLUSIVE**: the rule added one fix-hunk case
+where keeping it needed two. Both lines it added were real, so the precision
+guard passes. The decision does not change without two flagged cases: a verifier
+named the CVE of an aiohttp case, and the pgx case's own source links its
+advisory. One hunter answer cited a line outside its window and was re-asked
+once, as registered.
+
+Across the three held-out cohorts run with the old rule (Q11, Q12b and Q13, 90
+cases), confirmed fix-hunk recall is **28/90 (31.1%, 22.5–41.3%)** and labelled
+precision is **88/94 (93.6%, 86.8–97.0%)**. On Q13 the Hunter reached 21 of 30
+fixes (13 expected by chance). Verification lost 11 of those 21 cases, so most
+remaining misses happen after detection.
+
 ### Reproducing Q9 and registering the next run
 
 Both Q9 workflow jobs use the original [source commit](https://github.com/zrk222/code-factory/commit/a68440f5f53d7d58ff96132d3775fe2eef23937e).
