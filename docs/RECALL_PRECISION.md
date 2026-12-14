@@ -75,8 +75,8 @@ all 523 items. Sink coverage's 2,718 changed-file alerts became 93 unique
 review lines, about 29 times fewer. Counting only lines that both labellers
 called true positives gives a lower bound of 66/93 (71.0%, 61.1–79.2%). This
 bound comes from the same labels and is not an independent precision estimate.
-All 26 adjudicated labels were ruled true positives. Cost, the v4 control, the
-model-arm chance controls and the human audit remain missing.
+All 26 adjudicated labels were ruled true positives. Cost, the v4 control and
+the human audit remain missing. The lead chance control is reported below.
 
 ### Retained Q9 evidence check · 2026-12-13
 
@@ -92,6 +92,29 @@ This sensitivity check does not replace the original result.
 Lead recall was 85/102. Dual-confirmed Hunter recall was 24/102.
 The blind human audit remains at 0/60. The checks reproduce accounting
 only and cannot validate real-world accuracy or qualify the model lane.
+
+### Q9 lead chance control · 2026-12-13
+
+A [chance control](evidence/q9-chance-control-20261213.json) reads the retained
+Hunter evaluation, whose digest the model addendum registers. It counts the hits
+expected if each lane's family-matching leads were placed at random over the
+same files. No scans, model calls or source checkouts were needed.
+
+| Lane | Hunk-rule hits | Expected by chance | Deleted-line hits | Expected by chance |
+| --- | --- | --- | --- | --- |
+| Baseline | 10/102 | 4.4 | 8/102 | 1.4 |
+| Sink coverage | 57/102 | 36.7 | 42/102 | 11.7 |
+| Hunter leads | 79/102 | 38.1 | 64/102 | 10.6 |
+| Union leads | 85/102 | 55.9 | 70/102 | 19.6 |
+
+Every lane beats chance (one-sided p below 0.001). Chance explains about
+two-thirds of the union lead hits under the registered hunk rule. The
+chance-corrected union rate, (hits − expected) / (102 − expected), is about 63%
+(bootstrap 95% interval 49–77%) on the hunk rule and 61% (51–71%) on the
+deleted-line rule. The Hunter reads only the files a fix changed, so these are
+localization rates within those files, not repository or pull-request recall.
+The random-placement null ignores code structure. Confirmed recall is not
+chance-corrected.
 
 ### Reproducing Q9 and registering the next run
 
