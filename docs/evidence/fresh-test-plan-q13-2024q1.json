@@ -1,0 +1,223 @@
+{
+ "schema": "factory.recall-heldout-plan.v1",
+ "date": "2026-12-13",
+ "status": "registered 2026-12-13 before any scan, case source read or model call on the cohort",
+ "cohort": {
+  "file": "heldout-recall-manifest-20261213-q13-2024q1.json",
+  "sha256": "17847d77d6b93b489cdfc3907897187228027cbb14c705fd199e7236da9ba487",
+  "cases_sha256": "ef557784f7accbb3ed19195b643fdf2346ce5a2511ed2e21e55aa6ff1a6e8021",
+  "window": [
+   "2024-01-01",
+   "2024-03-31"
+  ],
+  "source": {
+   "advisory_database": "https://github.com/github/advisory-database",
+   "commit": "665c246250484c56246ec399833baf8a8b9775a2",
+   "paths": [
+    "advisories/github-reviewed/2024/01",
+    "advisories/github-reviewed/2024/02",
+    "advisories/github-reviewed/2024/03",
+    "advisories/github-reviewed/2024/04",
+    "advisories/github-reviewed/2024/05",
+    "advisories/github-reviewed/2024/06",
+    "advisories/github-reviewed/2024/07",
+    "advisories/github-reviewed/2024/08",
+    "advisories/github-reviewed/2024/09",
+    "advisories/github-reviewed/2024/10",
+    "advisories/github-reviewed/2024/11",
+    "advisories/github-reviewed/2024/12"
+   ]
+  },
+  "candidates": {
+   "advisories": 3682,
+   "rows": 1495,
+   "sha256": "0dc7c8259854d21838cbdaac0c8edef87ead38068e07a9722cc0537becdf714f",
+   "prefilter": "as Q5-Q12b: not withdrawn; exactly one affected ecosystem among the harness LANGUAGES; exactly one https://github.com/<repo>/commit/<40-hex> reference",
+   "note": "built over 2024-01..12; the freeze window keeps 2024-01-01..03-31"
+  },
+  "eligible": {
+   "cases": 109,
+   "cases_sha256": "a466dcac29da0133aced228cbbb6832c094afc9448f28323f3f4690d80863428",
+   "harness_drops": {
+    "window": 1101,
+    "family": 269,
+    "prior_id": 2,
+    "repository_cap": 6,
+    "duplicate_fix": 8
+   },
+   "exclusions": {
+    "prior_ids": 2586,
+    "prior_fix_commits": 3668,
+    "prior_set_sha256": "e6918061ab31a58139eb44c92750efd13d1d2412ad3881c85f1aa184240b7eb1"
+   },
+   "freeze": "node scripts/recall_harness.mjs freeze --candidates candidates-2024.json --from 2024-01-01 --to 2024-03-31 --out <eligible> --exclude-dir docs/evidence (run at the freeze commit, where docs/evidence holds every cohort through Q12b)"
+  },
+  "isolation": "nothing read",
+  "isolation_scope": "Advisory metadata and source-fetch status only. No case source, fix diff, scan output or label was read before this registration.",
+  "training_note": "Published before the models' training cutoff, like Q5-Q12b; held out from development only. Q11 showed one runner recognising a case from memory; see deviations.",
+  "pool": {
+   "file": "heldout-recall-pool-20261213-q13-2024q1.json",
+   "sha256": "0f90d0a120ca0b5f2502abab3c596f63cf4c4769bdb9c58b426d2855fc1ce008",
+   "cases_sha256": "57087345fdd48cc8fc1e2d68e41d116de0b6ff607d1cd8e4139cc12cb49d54af",
+   "draw": {
+    "from_cases_sha256": "a466dcac29da0133aced228cbbb6832c094afc9448f28323f3f4690d80863428",
+    "eligible": 109,
+    "n": 40,
+    "rule": "first n by sha256(seed + ghsa), seed = eligible cases_sha256"
+   },
+   "n": 40,
+   "counts": {
+    "PyPI": 9,
+    "Packagist": 13,
+    "Maven": 8,
+    "Go": 8,
+    "npm": 2
+   }
+  },
+  "selection": {
+   "rule": "the registered source fetch (hunt_sources fetch --with-callers) ran on the pool; the cohort is the first 30 cases in sha256(seed + ghsa) order whose fetch status is ready",
+   "script": "select.mjs (the Q12b script, unchanged)",
+   "script_sha256": "6ffb49223778ea06d445272f8e3769f2ab8472fa6c1690ec9dab800ce63b65cf",
+   "skipped": [],
+   "then": "every runner command below runs on the committed cohort manifest (fetch included, again)",
+   "blindness": "selection used fetch status only; no output beyond fetch status was read"
+  },
+  "draw": {
+   "from_cases_sha256": "a466dcac29da0133aced228cbbb6832c094afc9448f28323f3f4690d80863428",
+   "eligible": 109,
+   "n": 30,
+   "rule": "first n in sha256(seed + ghsa) order whose registered source fetch status is ready",
+   "pool": 40,
+   "pool_cases_sha256": "57087345fdd48cc8fc1e2d68e41d116de0b6ff607d1cd8e4139cc12cb49d54af",
+   "skipped": []
+  },
+  "registered": 30,
+  "counts": {
+   "PyPI": 7,
+   "Packagist": 8,
+   "Maven": 8,
+   "Go": 6,
+   "npm": 1
+  }
+ },
+ "purpose": "Held-out test of the reject-only falsifier rule (PR #708): a falsifier FP drops a verified line, an UNCLEAR keeps it marked disputed. The rule was chosen after Q10, Q11 and Q12b verdicts were seen (in-sample: pooled Q11+Q12b recall 19/60 -> 22/60, precision 55/57 -> 74/80); this cohort is out of sample.",
+ "candidate": {
+  "freeze_commit": "95e51a068079957c22a160cbd1e0532359792b83",
+  "sha256": {
+   "deploy/deep-adapters/rules/semgrep-sink-coverage.yml": "c7984a81698a6d5f965f73fa6056f2214206b8b214b5215a30ab6ed4f2add212",
+   "deploy/deep-adapters/profiles/semgrep-sink-coverage.json": "2d188b7f11d58961b44fd9aac4a9235134fce04b2dd3f04a14f0a695195cf56b",
+   "deploy/deep-adapters/rules/sink-coverage-priors.json": "5b6eaf03019a387bea8fa907cc2558099809b07d5f0030f86e120265fa8ee7d9",
+   "deploy/deep-adapters/rules/semgrep-pattern-limited.yml": "ac237cd4252b78c82648f841686e7fd862ab98a34fff62d036ae22fa8097b2aa",
+   "deploy/deep-adapters/profiles/semgrep-pattern-limited.json": "657730fbdac5770864220139d3880cadabae9e0903b1ac4a07d7980cfb0bf5ee",
+   "scripts/recall_harness.mjs": "a963ee9e271825e1bad7fb92b51b45c14b3f86fffbc45eb2129e42c412d53ca5",
+   "scripts/recall_coverage.mjs": "56a31e2fd60d3ee7f3cd9dd5c9532d3c959235613322ed70e22e67204240f756",
+   "scripts/sink_coverage.mjs": "339f643ac8d87b54a9e356a3da50c291285988c63fd62769bd85c1ef9c951497",
+   "scripts/sink_coverage_cli.mjs": "85d85e5ae15c5400e1d6c8dbbff5d689e514985c7c20e6a7c5bc1a0028c97cd3",
+   "scripts/lead_router.mjs": "2d118b347369ccf1a73addb0f239b36b94413a5daa9833bd2e39677c92a9463c",
+   "scripts/lead_router_cli.mjs": "11c2478dee1fedee850d1211586c82308cc0eae614aa4ef0aab095e30e62e4fe",
+   "scripts/lead_hunter.mjs": "a8f18923499b16e987f58e26d42dc61ded5fcc8dbc0578863be069511426e23c",
+   "scripts/lead_hunter_cli.mjs": "787db7afb042ebbcb52b9fa2f5073c0a0a4ab5decccea037cd1c0eff39234cc5",
+   "scripts/hunt_sources.mjs": "b1f4f1f1519caba2ae1d09b1afc14499524be847384fa69a21943aecc5600de6",
+   "scripts/recall_losses.mjs": "b5a622969c6f44c1aa267f0780f5083d18e033316e0e0155a9266093349809d8",
+   "deploy/deep-adapters/router/goldfish.md": "70d1df2e75b3b4efd356799a8fab5a4d601facf2e8d0a8d88e177da105d14da1",
+   "deploy/deep-adapters/router/elephant.md": "46e0f2ad9c45d187b414da25ee812ccdb75fb52ff16853d83ba8660f17573240",
+   "deploy/deep-adapters/router/memory.json": "7629feb09d644992612133b88592bfb8cd9e14333e46eef66b8bc64cd8879a12",
+   "deploy/deep-adapters/hunter/hunter.md": "ca5b9d6af40ba7d8601081f4f03ff67704d1ebe871ad690eb73edcbf881ec29d",
+   "deploy/deep-adapters/hunter/confirm.md": "92035373c817c70e89c04c3fbf865ed55779cba7e9ed2a91678e114ea33349df",
+   "deploy/deep-adapters/hunter/falsify.md": "ea4a2369c87f820b653055806b5ee658104235e43ee7c8ca888063c5d3694b63",
+   "deploy/deep-adapters/hunter/labeller.md": "6a782030237e4f6d2ccb0833b3fe292d5a34c7e157266318aa9453cb37c61b72",
+   "deploy/deep-adapters/hunter/adjudicator.md": "94a325bd6304c6f46e9c52c77e0c08cc64ea7d34019d97fb01e0fedf9d9969e2"
+  },
+  "prompts": {
+   "hunter": "ca5b9d6af40ba7d8601081f4f03ff67704d1ebe871ad690eb73edcbf881ec29d",
+   "confirm": "92035373c817c70e89c04c3fbf865ed55779cba7e9ed2a91678e114ea33349df",
+   "falsify": "ea4a2369c87f820b653055806b5ee658104235e43ee7c8ca888063c5d3694b63",
+   "note": "confirm.md and falsify.md are v2, byte-identical to the Q12b v2 arm"
+  },
+  "scorings": {
+   "NEW": {
+    "rule": "reject-only",
+    "cli": "scripts/lead_hunter_cli.mjs at 95e51a06",
+    "sha256": "787db7afb042ebbcb52b9fa2f5073c0a0a4ab5decccea037cd1c0eff39234cc5"
+   },
+   "OLD": {
+    "rule": "falsifier UNCLEAR drops the line (as Q11 and Q12b)",
+    "cli": "scripts/lead_hunter_cli.mjs at 5094e35f",
+    "sha256": "d0c11826081cd2fea1131f2078db1a2641b1776c84b020187e228ca570b6e224",
+    "how": "a detached worktree at 5094e35f; between 5094e35f and 95e51a06 no pinned file other than scripts/lead_hunter_cli.mjs differs"
+   }
+  },
+  "note": "One paid chain. Models answer each packet once with the pinned prompts; NEW and OLD score the same retained answers. Any byte change to a pinned file between registration and the final confirm voids the run."
+ },
+ "models": {
+  "all_roles": [
+   "claude-opus-5-5",
+   "Claude Code subagent default effort"
+  ],
+  "transport": "fresh Claude Code subagents per batch; every stage uses its own subagents"
+ },
+ "roles": {
+  "curator": "the session that wrote the rule (declared deviation: code frozen first; every curator step is a CLI step or a declared curator script)",
+  "runner": "fresh subagents that receive one batch file and the pinned prompt only",
+  "registrar": "the user"
+ },
+ "runner_commands": [
+  "node scripts/recall_harness.mjs score --manifest docs/evidence/heldout-recall-manifest-20261213-q13-2024q1.json --rules deploy/deep-adapters/rules/semgrep-pattern-limited.yml --profile deploy/deep-adapters/profiles/semgrep-pattern-limited.json --opengrep <opengrep 2.1.0> --workdir <W>/work-base --checkpoint-dir <W>/ckpt-base --jobs 4 --extra-arg --timeout=15 --extra-arg --jobs=1 --scanner-path-policy true --out baseline-score.json",
+  "node scripts/recall_harness.mjs score --manifest docs/evidence/heldout-recall-manifest-20261213-q13-2024q1.json --rules deploy/deep-adapters/rules/semgrep-sink-coverage.yml --profile deploy/deep-adapters/profiles/semgrep-sink-coverage.json --opengrep <opengrep 2.1.0> --workdir <W>/work-sink --checkpoint-dir <W>/ckpt-sink --jobs 4 --extra-arg --timeout=15 --extra-arg --jobs=1 --scanner-path-policy true --out sink-score.json",
+  "node scripts/sink_coverage_cli.mjs evaluate --score sink-score.json --workdir <W>/work-sink --baseline baseline-score.json --out sink-evaluation.json",
+  "node scripts/hunt_sources.mjs fetch --manifest docs/evidence/heldout-recall-manifest-20261213-q13-2024q1.json --workdir <W>/hunt --out hunt-index.json --jobs 8 --with-callers",
+  "node scripts/lead_hunter_cli.mjs packets --score sink-score.json --workdir <W>/work-sink --hunt-index hunt-index.json --hunt-workdir <W>/hunt --out-dir <W>/hunter",
+  "runners answer every batch with hunter.md; curator: lead_hunter_cli.mjs merge, then evaluate (M2)",
+  "verify-packets; runners answer with confirm.md; confirm (first pass), caller-packets, runners answer with confirm.md",
+  "falsify-packets with --score (widened); separate runners answer with falsify.md",
+  "score NEW: confirm --falsifier with the NEW cli; score OLD: the same command and inputs with the OLD cli",
+  "labelling: every line confirmed under NEW (a superset of OLD), shuffled by sha256(cases_sha256|packet id), as labeller.md items (path, line, leads, +-30 lines); two independent labellers each label all; adjudicator.md on any disagreement or UNCLEAR (both labels and reasons, whole file when <= 600 lines)"
+ ],
+ "deviations": {
+  "allowed": [
+   "one re-ask with the identical packet for a malformed or missing answer",
+   "label items built by a curator script in the labelItem format (as Q11)",
+   "a labeller's items may be split across subagents"
+  ],
+  "memorisation": "a runner output naming a case's GHSA or CVE id, repository or fix sha is reported; the decision is recomputed without that case; if it differs, the result is INCONCLUSIVE",
+  "void": [
+   "a byte change to a pinned file",
+   "relabelling after scores exist",
+   "a curator leak of case identity into any runner input",
+   "any other unregistered deviation"
+  ]
+ },
+ "metrics": {
+  "P1_primary": "fix-hunk cases confirmed under NEW minus under OLD (hunk rule)",
+  "PREC": "final-label TP rate of lines confirmed under NEW but not OLD (disputed-kept), of lines confirmed under OLD, and of all NEW lines (UNCLEAR counts as not TP)",
+  "M1_new": "confirmed_fix_hunk_recall under NEW, denominator 30, Wilson 95%",
+  "M1_old": "same under OLD",
+  "M2": "hunter and union lead recall with chance-expected counts",
+  "M3": "baseline and sink static recall",
+  "funnel": "confirm funnel under each scoring",
+  "misses_by_class": [
+   "ecosystem",
+   "CWE family",
+   "fix size",
+   "number of fix files"
+  ]
+ },
+ "decision": {
+  "KEEP": "P1 >= 2 fix-hunk cases, and the precision of disputed-kept lines >= 0.75 and >= (precision of OLD lines - 0.15)",
+  "REVERT": "the precision guard fails; the rule goes back to dropping UNCLEAR in one PR",
+  "INCONCLUSIVE": "otherwise (guard passes, P1 is 0 or 1)",
+  "absolute": {
+   "comparator": "pooled Q11+Q12b shipped v2, 19/60 (31.7%)",
+   "IMPROVED": "M1_new >= 13/30",
+   "REGRESSED": "M1_new <= 5/30",
+   "CONSISTENT": "otherwise"
+  },
+  "VOID": "any void deviation, or more than 3 of 30 cases without an evaluation row",
+  "report": "the first completed result of every metric, whatever its direction"
+ },
+ "cost": {
+  "estimate_tokens": "below Q12b's registered 6-8M, which covered two verify/caller/falsify arms; this run has one arm plus one Hunter chain and labelling (estimate, not measured)",
+  "static": "local CPU, $0",
+  "rescoring": "OLD and NEW scoring reuse the same answers, $0"
+ }
+}
