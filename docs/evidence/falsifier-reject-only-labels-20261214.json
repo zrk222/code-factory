@@ -1,0 +1,583 @@
+{
+ "schema": "factory.falsifier-rule-labels.v1",
+ "date": "2026-12-14",
+ "status": "post hoc, in-sample development evidence: the reject-only rule was chosen after seeing Q10, Q11 and Q12b",
+ "question": "Are lines the verifier called TP and the falsifier left UNCLEAR real weaknesses?",
+ "population": "every disputed line (verifier TP after the caller pass, falsifier UNCLEAR) of the shipped v2 falsifier on Q10 (dev-v2 run), Q11 and Q12b",
+ "protocol": "Q8 precision protocol: two blind labellers saw only the line, 30 lines of context and the suspected families (no cohort, case, advisory or verdict); disagreements and UNCLEAR went to a blind adjudicator given both reasons and the whole file when <= 600 lines. Order sha256(seed|cohort|id).",
+ "seed": "disputed-lines-20261214",
+ "leak_audit": "no advisory, GHSA or CVE mention in any labeller or adjudicator output",
+ "prompt_sha256": {
+  "labeller": "6a782030237e4f6d2ccb0833b3fe292d5a34c7e157266318aa9453cb37c61b72",
+  "adjudicator": "94a325bd6304c6f46e9c52c77e0c08cc64ea7d34019d97fb01e0fedf9d9969e2"
+ },
+ "inputs": {
+  "q10": "cf-q10-2024q4 work + dev-v2 falsifier",
+  "q11": "heldout-recall-result-q11-2024q3.json inputs, falsify v2",
+  "q12b": "heldout-recall-result-q12b-2024q2.json inputs, v2 arm"
+ },
+ "result": {
+  "q10": {
+   "disputed_lines": 16,
+   "tp": 16,
+   "labels": {
+    "TP": 16
+   },
+   "precision": 1.0,
+   "wilson95": [
+    0.8064,
+    1.0
+   ],
+   "fix_hunk_lines": 4,
+   "fix_hunk_tp": 4
+  },
+  "q11": {
+   "disputed_lines": 6,
+   "tp": 5,
+   "labels": {
+    "TP": 5,
+    "FP": 1
+   },
+   "precision": 0.8333,
+   "wilson95": [
+    0.4365,
+    0.9699
+   ],
+   "fix_hunk_lines": 2,
+   "fix_hunk_tp": 2
+  },
+  "q12b": {
+   "disputed_lines": 17,
+   "tp": 14,
+   "labels": {
+    "FP": 2,
+    "TP": 14,
+    "UNCLEAR": 1
+   },
+   "precision": 0.8235,
+   "wilson95": [
+    0.5897,
+    0.9381
+   ],
+   "fix_hunk_lines": 4,
+   "fix_hunk_tp": 4
+  },
+  "all_disputed": {
+   "lines": 39,
+   "tp": 35,
+   "precision": 0.8974,
+   "wilson95": [
+    0.7642,
+    0.9594
+   ],
+   "labels": {
+    "FP": 3,
+    "TP": 35,
+    "UNCLEAR": 1
+   },
+   "labeller_agreement": 32,
+   "adjudicated": 9
+  },
+  "shipped_v2_pooled": {
+   "now": {
+    "recall": "19/60",
+    "precision": "55/57",
+    "p": 0.9649,
+    "p_wilson95": [
+     0.8808,
+     0.9903
+    ],
+    "f1": 0.477
+   },
+   "falsifier_only_rejects": {
+    "recall": "22/60",
+    "precision": "74/80",
+    "p": 0.925,
+    "p_wilson95": [
+     0.8459,
+     0.9652
+    ],
+    "f1": 0.525
+   },
+   "new_only_precision": "19/23",
+   "guard": {
+    "rule": "new-only precision >= 0.75 and >= confirmed precision - 0.15",
+    "passes": true
+   },
+   "cases_whose_new_fix_line_is_labelled_tp": [
+    "GHSA-927p-xrc2-x2gj",
+    "GHSA-c34r-238x-f7qx",
+    "GHSA-pmv9-3xqp-8w42",
+    "GHSA-wx43-g55g-2jf4"
+   ]
+  }
+ },
+ "replay": {
+  "note": "scripts/lead_hunter_cli.mjs confirm with the reject-only rule on the retained verdicts; confirmed fix-hunk cases",
+  "q10_v2_falsifier": {
+   "before": 10,
+   "after": 13
+  },
+  "q11_v2": {
+   "before": 10,
+   "after": 11
+  },
+  "q12b_v2": {
+   "before": 9,
+   "after": 11
+  },
+  "q12b_v3": {
+   "before": 9,
+   "after": 15
+  }
+ },
+ "items": [
+  {
+   "label_id": "D001",
+   "cohort": "q12b",
+   "case": "GHSA-j46q-5pxx-8vmw",
+   "path": "mlflow/server/handlers.py",
+   "line": 977,
+   "fix_hunk": false,
+   "labeller_a": "UNCLEAR",
+   "labeller_b": "FP",
+   "adjudicator": "FP",
+   "adjudicator_reason": "The request path passes validate_path_is_safe before list_artifacts, so the flagged call receives a guarded relative path. The concern about a client-set artifact root is speculative here, and nearby code shows artifact-location validation.",
+   "final": "FP"
+  },
+  {
+   "label_id": "D002",
+   "cohort": "q10",
+   "case": "GHSA-6hqr-c69m-r76q",
+   "path": "ql/src/java/org/apache/hadoop/hive/ql/optimizer/ppr/PartitionExpressionForMetastore.java",
+   "line": 88,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D003",
+   "cohort": "q10",
+   "case": "GHSA-8fh4-942r-jf2g",
+   "path": "includes/html/pages/device/services.inc.php",
+   "line": 87,
+   "fix_hunk": true,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D004",
+   "cohort": "q10",
+   "case": "GHSA-6hqr-c69m-r76q",
+   "path": "ql/src/java/org/apache/hadoop/hive/ql/optimizer/ppr/PartitionExpressionForMetastore.java",
+   "line": 57,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D005",
+   "cohort": "q10",
+   "case": "GHSA-5545-r4hg-rj4m",
+   "path": "services/src/main/java/org/keycloak/vault/FilesPlainTextVaultProvider.java",
+   "line": 52,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D006",
+   "cohort": "q12b",
+   "case": "GHSA-97jm-g33h-f46g",
+   "path": "forms/HtmlEditorField.php",
+   "line": 240,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D007",
+   "cohort": "q12b",
+   "case": "GHSA-27jx-ffw8-xrqv",
+   "path": "web/pgadmin/utils/__init__.py",
+   "line": 230,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D008",
+   "cohort": "q10",
+   "case": "GHSA-6hqr-c69m-r76q",
+   "path": "standalone-metastore/metastore-server/src/main/java/org/apache/hadoop/hive/metastore/ObjectStore.java",
+   "line": 3492,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D009",
+   "cohort": "q11",
+   "case": "GHSA-pmv9-3xqp-8w42",
+   "path": "mesop/server/static_file_serving.py",
+   "line": 97,
+   "fix_hunk": true,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D010",
+   "cohort": "q10",
+   "case": "GHSA-6hqr-c69m-r76q",
+   "path": "standalone-metastore/metastore-server/src/main/java/org/apache/hadoop/hive/metastore/ObjectStore.java",
+   "line": 3506,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D011",
+   "cohort": "q10",
+   "case": "GHSA-5545-r4hg-rj4m",
+   "path": "services/src/main/java/org/keycloak/vault/FilesPlainTextVaultProvider.java",
+   "line": 59,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D012",
+   "cohort": "q10",
+   "case": "GHSA-586p-749j-fhwp",
+   "path": "internal/volumes/volumes.go",
+   "line": 405,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D013",
+   "cohort": "q11",
+   "case": "GHSA-wq9x-qwcq-mmgf",
+   "path": "diesel/src/mysql/connection/bind.rs",
+   "line": 227,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "UNCLEAR",
+   "adjudicator": "FP",
+   "adjudicator_reason": "Truncating usize to c_ulong only matters for values over 4 GB on 32-bit c_ulong platforms, and it only shortens the length reported for a valid, owned buffer. It causes no out-of-bounds access and no realistic attacker-driven overflow.",
+   "final": "FP"
+  },
+  {
+   "label_id": "D014",
+   "cohort": "q12b",
+   "case": "GHSA-927p-xrc2-x2gj",
+   "path": "src/ansibleguy-webui/aw/static/js/jobs/logs.js",
+   "line": 95,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D015",
+   "cohort": "q12b",
+   "case": "GHSA-927p-xrc2-x2gj",
+   "path": "src/ansibleguy-webui/aw/static/js/aw.js",
+   "line": 230,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "UNCLEAR",
+   "adjudicator": "TP",
+   "adjudicator_reason": "Raw responseText from any failing API call is written with document.write into a same-origin iframe. Error bodies can echo stored or reflected user-supplied names in this multi-user web UI, so injected markup or script would execute.",
+   "final": "TP"
+  },
+  {
+   "label_id": "D016",
+   "cohort": "q12b",
+   "case": "GHSA-927p-xrc2-x2gj",
+   "path": "src/ansibleguy-webui/aw/static/js/jobs/logs.js",
+   "line": 105,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D017",
+   "cohort": "q11",
+   "case": "GHSA-fg86-4c2r-7wxw",
+   "path": "library/includes/functions.php",
+   "line": 1179,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D018",
+   "cohort": "q11",
+   "case": "GHSA-wq9x-qwcq-mmgf",
+   "path": "diesel/src/pg/connection/stmt/mod.rs",
+   "line": 36,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D019",
+   "cohort": "q12b",
+   "case": "GHSA-j46q-5pxx-8vmw",
+   "path": "mlflow/server/handlers.py",
+   "line": 572,
+   "fix_hunk": false,
+   "labeller_a": "UNCLEAR",
+   "labeller_b": "FP",
+   "adjudicator": "FP",
+   "adjudicator_reason": "The path is validated with validate_path_is_safe before the artifact repository and _send_artifact use it. The flagged line only obtains the run's repository, and the root-control concern is not shown to be unguarded.",
+   "final": "FP"
+  },
+  {
+   "label_id": "D020",
+   "cohort": "q12b",
+   "case": "GHSA-6v6g-j5fq-hpvw",
+   "path": "gradio/data_classes.py",
+   "line": 211,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D021",
+   "cohort": "q12b",
+   "case": "GHSA-wx43-g55g-2jf4",
+   "path": "backend/go/transcribe/transcript.go",
+   "line": 24,
+   "fix_hunk": true,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D022",
+   "cohort": "q10",
+   "case": "GHSA-586p-749j-fhwp",
+   "path": "internal/volumes/volumes.go",
+   "line": 428,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D023",
+   "cohort": "q10",
+   "case": "GHSA-27wf-5967-98gx",
+   "path": "pkg/volume/git_repo/git_repo.go",
+   "line": 199,
+   "fix_hunk": false,
+   "labeller_a": "UNCLEAR",
+   "labeller_b": "UNCLEAR",
+   "adjudicator": "TP",
+   "adjudicator_reason": "Pod creators control the repository, directory and revision. git clone and checkout run on the node in an attacker-chosen repository and subdirectory with hooks enabled. The '--' and leading-dash checks block option injection only, not repo-driven command execution.",
+   "final": "TP"
+  },
+  {
+   "label_id": "D024",
+   "cohort": "q12b",
+   "case": "GHSA-927p-xrc2-x2gj",
+   "path": "src/ansibleguy-webui/aw/static/js/aw.js",
+   "line": 241,
+   "fix_hunk": true,
+   "labeller_a": "TP",
+   "labeller_b": "UNCLEAR",
+   "adjudicator": "TP",
+   "adjudicator_reason": "statusText and responseJSON.msg are concatenated into errorHTML and assigned through innerHTML without escaping. Server messages can include user-supplied object names in this multi-user UI, which gives stored or reflected XSS.",
+   "final": "TP"
+  },
+  {
+   "label_id": "D025",
+   "cohort": "q12b",
+   "case": "GHSA-927p-xrc2-x2gj",
+   "path": "src/ansibleguy-webui/aw/static/js/jobs/logs.js",
+   "line": 98,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D026",
+   "cohort": "q12b",
+   "case": "GHSA-927p-xrc2-x2gj",
+   "path": "src/ansibleguy-webui/aw/static/js/jobs/manage.js",
+   "line": 20,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D027",
+   "cohort": "q12b",
+   "case": "GHSA-927p-xrc2-x2gj",
+   "path": "src/ansibleguy-webui/aw/static/js/jobs/manage.js",
+   "line": 78,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D028",
+   "cohort": "q10",
+   "case": "GHSA-6hqr-c69m-r76q",
+   "path": "ql/src/java/org/apache/hadoop/hive/ql/optimizer/ppr/PartitionExpressionForMetastore.java",
+   "line": 111,
+   "fix_hunk": true,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D029",
+   "cohort": "q12b",
+   "case": "GHSA-927p-xrc2-x2gj",
+   "path": "src/ansibleguy-webui/aw/static/js/aw.js",
+   "line": 215,
+   "fix_hunk": true,
+   "labeller_a": "TP",
+   "labeller_b": "UNCLEAR",
+   "adjudicator": "TP",
+   "adjudicator_reason": "result.msg from API success responses is assigned through innerHTML unescaped. These messages typically echo user-supplied entity names, so another user's stored input can execute as HTML or script.",
+   "final": "TP"
+  },
+  {
+   "label_id": "D030",
+   "cohort": "q12b",
+   "case": "GHSA-927p-xrc2-x2gj",
+   "path": "src/ansibleguy-webui/aw/static/js/jobs/logs.js",
+   "line": 103,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D031",
+   "cohort": "q10",
+   "case": "GHSA-8fh4-942r-jf2g",
+   "path": "includes/html/pages/device/services.inc.php",
+   "line": 88,
+   "fix_hunk": true,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D032",
+   "cohort": "q10",
+   "case": "GHSA-5545-r4hg-rj4m",
+   "path": "services/src/main/java/org/keycloak/vault/AbstractVaultProvider.java",
+   "line": 59,
+   "fix_hunk": true,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D033",
+   "cohort": "q12b",
+   "case": "GHSA-j46q-5pxx-8vmw",
+   "path": "mlflow/server/handlers.py",
+   "line": 496,
+   "fix_hunk": false,
+   "labeller_a": "UNCLEAR",
+   "labeller_b": "UNCLEAR",
+   "adjudicator": "UNCLEAR",
+   "adjudicator_reason": "_send_artifact downloads and serves whatever path it is given. One shown caller validates the path, but other callers and the repository root's provenance are not visible, so safety depends on code outside the context.",
+   "final": "UNCLEAR"
+  },
+  {
+   "label_id": "D034",
+   "cohort": "q10",
+   "case": "GHSA-586p-749j-fhwp",
+   "path": "internal/volumes/volumes.go",
+   "line": 412,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D035",
+   "cohort": "q11",
+   "case": "GHSA-c34r-238x-f7qx",
+   "path": "src/fides/api/service/messaging/message_dispatch_service.py",
+   "line": 388,
+   "fix_hunk": true,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D036",
+   "cohort": "q10",
+   "case": "GHSA-6hqr-c69m-r76q",
+   "path": "standalone-metastore/metastore-server/src/main/java/org/apache/hadoop/hive/metastore/ObjectStore.java",
+   "line": 3698,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D037",
+   "cohort": "q10",
+   "case": "GHSA-6hqr-c69m-r76q",
+   "path": "standalone-metastore/metastore-server/src/main/java/org/apache/hadoop/hive/metastore/ObjectStore.java",
+   "line": 3513,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  },
+  {
+   "label_id": "D038",
+   "cohort": "q11",
+   "case": "GHSA-wq9x-qwcq-mmgf",
+   "path": "diesel/src/pg/query_builder/copy/copy_from.rs",
+   "line": 59,
+   "fix_hunk": false,
+   "labeller_a": "TP",
+   "labeller_b": "UNCLEAR",
+   "adjudicator": "TP",
+   "adjudicator_reason": "The COPY DEFAULT string is pushed into SQL between single quotes with no escaping, and the comment admits binds are unavailable. A value containing a quote breaks out and injects SQL through a public, safe-looking String API.",
+   "final": "TP"
+  },
+  {
+   "label_id": "D039",
+   "cohort": "q12b",
+   "case": "GHSA-wx43-g55g-2jf4",
+   "path": "backend/go/transcribe/transcript.go",
+   "line": 15,
+   "fix_hunk": true,
+   "labeller_a": "TP",
+   "labeller_b": "TP",
+   "final": "TP"
+  }
+ ]
+}
