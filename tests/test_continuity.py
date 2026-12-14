@@ -880,6 +880,176 @@ def test_fleet_check_rejects_invalid_projects_before_scheduling(tmp_path, duplic
     assert error.value.code == "E_FLEET_BUDGET"
 
 
+def test_fleet_checkpoint_resume_history_and_authentication(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import continuous_controls as api
+    from factoryline import cli_first_lap
+
+    root = tmp_path / "workspace"
+    key = tmp_path / "key"
+    key.write_bytes(bytes(range(32)))
+    _write(
+        root / "controls/fleet.json",
+        {
+            "schema": api.FLEET_SCHEMA,
+            "repositories": [{"id": "app", "path": ".", "policy": "policy.json"}],
+        },
+    )
+    current = {"runtime": "a", "source": "one", "exists": True}
+    monkeypatch.setattr(api, "_fleet_queue_runtime", lambda *_: current["runtime"])
+    monkeypatch.setattr(api, "_fleet_input_digest", lambda *_: current["source"])
+    snapshots = []
+
+    def snapshot(*_):
+        snapshots.append(1)
+        if not current["exists"]:
+            raise ValueError("temporarily unavailable")
+        return {"paths": [], "head": "c" * 40, "change_sha256": "d" * 64}
+
+    monkeypatch.setattr(cli_first_lap, "_check_snapshot", snapshot)
+    args = ["controls", "fleet", "--root", str(root), "--state-key", str(key)]
+
+    def invoke(*modes, status=0):
+        assert main([*args, *modes, "--json"]) == status
+        return json.loads(capsys.readouterr().out)
+
+    assert invoke("--check", "--resume")["queue"]["fresh"] == 1
+    assert invoke("--check", "--resume")["queue"]["reused"] == 1
+    assert len(snapshots) == 2
+    current["source"] = "two"
+    assert invoke("--check", "--resume")["queue"]["fresh"] == 1
+    current["runtime"] = "b"
+    current["exists"] = False
+    assert invoke("--check", "--resume", status=1)["queue"]["failed"] == 1
+    current["exists"] = True
+    assert invoke("--check", "--resume")["queue"]["fresh"] == 1
+    history = invoke("--history")["history"]
+    assert len(history) == 5 and history[-2]["failed"] == 1
+
+    path, _, _ = api._fleet_queue_paths(root, "controls/fleet.json", key)
+    with api._fleet_queue_lock(path.with_suffix(".lock")):
+        assert (
+            invoke("--check", "--resume", status=1)["error"]["code"] == "E_FLEET_BUSY"
+        )
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["body"]["rows"]["app"]["verdict"] = "PASS"
+    _write(path, raw)
+    assert invoke("--history", status=1)["error"]["code"] == "E_FLEET_STATE_AUTH"
+
+
+def test_fleet_checkpoint_survives_interrupted_run(tmp_path, monkeypatch):
+    import time
+
+    from factoryline import continuous_controls as api
+    from factoryline import cli_first_lap
+
+    root = tmp_path / "fleet"
+    key = tmp_path / "key"
+    key.write_bytes(bytes(range(32)))
+    _write(
+        root / "controls/fleet.json",
+        {
+            "schema": api.FLEET_SCHEMA,
+            "repositories": [
+                {"id": name, "path": name, "policy": "p.json"} for name in ("a", "b")
+            ],
+        },
+    )
+    monkeypatch.setattr(api, "_fleet_queue_runtime", lambda *_: "runtime")
+    monkeypatch.setattr(
+        api, "_fleet_input_digest", lambda _, project, *_rest: project["id"]
+    )
+    monkeypatch.setattr(
+        cli_first_lap,
+        "_check_snapshot",
+        lambda *_: {"paths": [], "head": "", "change_sha256": "a" * 64},
+    )
+    save = api._fleet_queue_save
+
+    def interrupt_after_first(*args):
+        save(*args)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(api, "_fleet_queue_save", interrupt_after_first)
+    with pytest.raises(KeyboardInterrupt):
+        api.fleet_check(root, workers=1, state_key=str(key))
+    monkeypatch.setattr(api, "_fleet_queue_save", save)
+    assert api.fleet_history(root, "controls/fleet.json", key)["checkpointed"] == 1
+    path, secret, queue_id = api._fleet_queue_paths(root, "controls/fleet.json", key)
+    old = api._fleet_queue_load(path, secret, queue_id)
+    project = {"id": "a", "path": "a", "policy": "p.json", "risk": "MEDIUM"}
+    (expired,) = api._fleet_queue_rows(
+        root, time.monotonic() - 1, [project], 1, old, path, secret
+    )
+    assert (
+        expired["verdict"] == "INCOMPLETE"
+        and expired["error_code"] == "E_FLEET_DEADLINE"
+    )
+    assert (
+        api._fleet_queue_load(path, secret, queue_id)["rows"]["a"]["verdict"]
+        == "NO_CHANGES"
+    )
+    resumed = api.fleet_check(root, workers=1, state_key=str(key))
+    assert [
+        (row["id"], bool(row.get("reused"))) for row in resumed["repositories"]
+    ] == [("a", True), ("b", False)]
+
+
+def test_fleet_runtime_uses_remaining_budget_in_isolated_child(tmp_path, monkeypatch):
+    import time
+    from factoryline import assembly_process, continuous_controls as api
+
+    _write(tmp_path / "manifest.json", {"schema": api.FLEET_SCHEMA})
+    calls = []
+
+    def timeout(exe, argv, cwd, *, timeout, max_stream_bytes):
+        assert argv[:2] == ["-I", "-c"]
+        assert "_full_repository_scanner_identity" in argv[2]
+        assert argv[3:] == [str(cwd)] and cwd != tmp_path
+        assert 0 < timeout <= 2 and max_stream_bytes == 4096
+        calls.append(1)
+        return {
+            "reason": "stage timed out",
+            "stdout": b"",
+            "cleanup_confirmed": True,
+            "exit_code": 1,
+        }
+
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", timeout)
+    with pytest.raises(ControlsError) as err:
+        api._fleet_queue_runtime(tmp_path, "manifest.json", time.monotonic() + 2)
+    assert err.value.code == "E_FLEET_RUNTIME_IDENTITY"
+    with pytest.raises(ValueError, match="Time budget exhausted"):
+        api._fleet_queue_runtime(tmp_path, "manifest.json", time.monotonic() - 1)
+    assert calls == [1]
+
+
+def test_fleet_input_follows_staged_capture_factory_exclusions(tmp_path, monkeypatch):
+    from factoryline import cli_first_lap, continuous_controls as api
+
+    oid = "a" * 40
+    raw = f":000000 100644 {'0' * 40} {oid} A\0.factory/state.json\0:000000 100644 {'0' * 40} {oid} A\0sample.py\0".encode()
+    snapshot = {
+        "paths": [".factory/state.json", "sample.py"],
+        "head": "",
+        "change_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+    monkeypatch.setattr(
+        cli_first_lap,
+        "_check_git",
+        lambda _, __, *args: raw if args[0] == "diff" else b"config",
+    )
+    monkeypatch.setattr(cli_first_lap, "_check_snapshot", lambda *_: snapshot)
+
+    def capture(directory, rows, deadline):
+        assert rows == [("sample.py", oid)]
+        return [("sample.py", "b" * 64)]
+
+    monkeypatch.setattr(api, "_fleet_blob_hashes", capture)
+    assert api._fleet_input_digest(tmp_path, {"policy": "missing.json"}, snapshot, 5)
+
+
 def _operator(tenant: str = "tenant-a", subject: str = "operator") -> Principal:
     return Principal(subject=subject, tenant_id=tenant, roles=("operator",))
 

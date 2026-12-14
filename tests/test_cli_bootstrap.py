@@ -2555,3 +2555,250 @@ def test_daily_check_offline_and_proof_error_guidance(monkeypatch, tmp_path):
     )
     with pytest.raises(ValueError, match="No eligible test"):
         cli_first_lap._check_child(tmp_path, time.monotonic() + 5, "first-proof")
+
+
+def test_daily_check_watch_reuses_only_clean_identical_requests(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline.cli_bootstrap import main
+    from factoryline import compat_sha
+
+    daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    current = ["scanner1"]
+    monkeypatch.setattr(daily, "_watch_identity", lambda *_: current[0])
+
+    def events():
+        yield "check"
+        yield "check"
+        (tmp_path / "value.py").write_text("value = 2\n", encoding="utf8")
+        git("add", "value.py")
+        yield "check"
+        current[0] = "scanner2"
+        yield "check"
+        yield "quit"
+
+    lines = events()
+    monkeypatch.setattr(
+        sys, "stdin", type("Stdin", (), {"readline": lambda *_: next(lines)})()
+    )
+    assert main(["check", "--root", str(tmp_path), "--watch", "--json"]) == 0
+    reports = [json.loads(s) for s in capsys.readouterr().out.splitlines()]
+    assert [r["reused_scan"] for r in reports] == [False, True, False, False]
+    for r in reports:
+        assert r.pop("receipt_sha256") == compat_sha(r)
+        assert r["verdict"] == "PASS"
+
+
+def test_daily_check_routes_required_bricks_and_pins(tmp_path, monkeypatch, capsys):
+    daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    assert daily._daily_routes(
+        ["specs/write.ssat.yaml", "src/t.py"], {"missions": {"base": ["src/"]}}, "extra"
+    ) == ["base", "extra", "write"]
+    with pytest.raises(ValueError):
+        daily._daily_routes(["src/t.py"], {"missions": {"bad": ["../src"]}}, None)
+    for flags in (
+        ["--feature", "write"],
+        ["--physical-matrix", "missing.json"],
+        ["--billing-policy-sha256", "1" * 64],
+        ["--task", "debug"],
+        ["--worker-config", "workers.json"],
+    ):
+        assert _daily_verdict(tmp_path, capsys, *flags)["verdict"] == "BLOCK"
+    (tmp_path / "android").mkdir()
+    (tmp_path / "android" / "AndroidManifest.xml").touch()
+    git("add", "android")
+    blocked = _daily_verdict(tmp_path, capsys)
+    assert blocked["verdict"] == "BLOCK"
+    assert {"lane": "appforge", "state": "BLOCK"} in blocked["lanes"]
+
+
+def test_daily_check_bounded_bricks_rejects_missing_or_late_results(
+    tmp_path, monkeypatch
+):
+    import time
+    from factoryline import cli_first_lap as daily, assembly_process
+
+    message = {
+        "reason": None,
+        "cleanup_confirmed": True,
+        "exit_code": 0,
+        "stdout": '{"actions":[],"lanes":[]}',
+    }
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", lambda *a, **kw: message)
+    request = [str(tmp_path), ["job"], False, "a" * 40, None, None]
+    with pytest.raises(ValueError, match="Incomplete brick"):
+        daily._bounded_bricks(request, time.monotonic() + 10)
+    message["reason"] = "timeout"
+    with pytest.raises(ValueError, match="incomplete"):
+        daily._bounded_bricks(request, time.monotonic() + 10)
+
+
+def test_daily_check_adoption_and_language_receipt(tmp_path, capsys):
+    from factoryline.cli_bootstrap import main
+    from factoryline import cli_first_lap as daily, compat_sha
+
+    (tmp_path / "ship_test.cpp").write_text(
+        "int test_ship(){return 1;}", encoding="utf8"
+    )
+    assert main(["adopt", "--root", str(tmp_path), "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["ran_tests"] is False and result["languages"][0]["language"] == "C++"
+    assert result.pop("receipt_sha256") == compat_sha(result)
+    assert all(
+        x.relative_to(tmp_path).as_posix().startswith(".factory/ops/lifecycle/")
+        for x in (tmp_path / ".factory").rglob("*")
+        if x.is_file()
+    )
+    assert (tmp_path / "ship_test.cpp").read_bytes() == b"int test_ship(){return 1;}"
+    result = {"schema": "factory.first-proof.native.v1", "status": "INCOMPLETE"}
+    result["receipt_sha256"] = compat_sha(result)
+    with pytest.raises(ValueError, match="incomplete"):
+        daily._language_result(result, 0, ["--native-manifest"])
+    result["status"] = "CAUGHT"
+    with pytest.raises(ValueError, match="digest"):
+        daily._language_result(result, 0, ["--native-manifest"])
+
+
+def test_daily_check_task_requires_current_bricks_and_guard(
+    tmp_path, monkeypatch, capsys
+):
+    daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "initial",
+    )
+    (tmp_path / "value.py").write_text("value = 2\n", encoding="utf8")
+    git("add", "value.py")
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "new",
+    )
+    flags = ["--since", "HEAD~1", "--trust-tests", "--task", "fix", "--budget", "120"]
+    assert _daily_verdict(tmp_path, capsys, *flags)["verdict"] == "BLOCK"
+
+    def missing(request, deadline):
+        assert request[1] == ["count"] and len(request[-1]) >= 40
+        return {
+            "actions": ["Missing guard receipt."],
+            "lanes": [{"lane": "janitor", "state": "BLOCK"}],
+        }
+
+    monkeypatch.setattr(daily, "_bounded_bricks", missing)
+    monkeypatch.setattr(
+        daily, "_check_child", lambda *_: pytest.fail("should stop before tests")
+    )
+    result = _daily_verdict(tmp_path, capsys, *flags, "--feature", "count")
+    assert result["verdict"] == "BLOCK" and "Missing guard" in result["actions"][0]
+
+
+def test_daily_check_coverage_and_watcher_inputs(tmp_path, monkeypatch):
+    import time
+
+    daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    scan = {
+        "fast_checks": {
+            "dependencies": {
+                "state": "OK",
+                "checked_count": 1,
+                "unknown_count": 0,
+                "unpinned_count": 0,
+                "breach_count": 0,
+            }
+        }
+    }
+    report = {"lanes": []}
+    daily._dependency_lane(scan, report)
+    assert report["lanes"][0]["state"] == "PASS"
+    for field in ("unknown_count", "unpinned_count", "breach_count"):
+        scan["fast_checks"]["dependencies"][field] = 1
+        with pytest.raises(ValueError, match="OSV"):
+            daily._dependency_lane(scan, report)
+        scan["fast_checks"]["dependencies"][field] = 0
+    code = tmp_path / "package"
+    code.mkdir()
+    monkeypatch.setattr(daily, "__file__", str(code / "cli.py"))
+    (code / "cli.py").write_bytes(b"same length a")
+    deadline = time.monotonic() + 15
+    baseline = daily._watch_identity(tmp_path, deadline)
+    (code / "cli.py").write_bytes(b"same length b")
+    second = daily._watch_identity(tmp_path, deadline)
+    assert second != baseline
+    git("config", "user.name", "new")
+    assert daily._watch_identity(tmp_path, deadline) != second
+
+
+def test_daily_check_rejects_divergent_policy_and_stale_healing(tmp_path, monkeypatch):
+    import time
+    import hashlib
+    import argparse
+    from factoryline.journey_proof import _digest
+
+    daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.invalid")
+    git("commit", "-qm", "initial")
+    git("branch", "start")
+    git("checkout", "-qb", "untrusted")
+    (tmp_path / "value.py").write_text("value = 3\n", encoding="utf8")
+    git("commit", "-qam", "side")
+    git("checkout", "-qb", "candidate", "start")
+    (tmp_path / "value.py").write_text("value = 2\n", encoding="utf8")
+    git("commit", "-qam", "fix")
+    deadline = time.monotonic() + 60
+    with pytest.raises(ValueError, match="trusted ancestor"):
+        daily._check_snapshot(tmp_path, deadline, "untrusted", True)
+    snapshot = daily._check_snapshot(tmp_path, deadline, "start", True)
+    diff = daily._check_git(
+        tmp_path,
+        deadline,
+        "diff",
+        "--binary",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "start",
+        "HEAD",
+        "--",
+    )
+    receipt = {
+        "schema": "factory.proof-gated-healing-receipt.v1",
+        "marker": "HEALING_PROOF_ADMISSIBLE",
+        "decision": "admissible_for_human_review",
+        "patch": {
+            "changed_paths": ["value.py"],
+            "sha256": hashlib.sha256(diff).hexdigest(),
+        },
+        "facts": dict.fromkeys(
+            [
+                "positive_exit_zero",
+                "negative_exit_nonzero",
+                "coverage_preserved",
+                "semantic_identity_valid",
+            ],
+            True,
+        ),
+    }
+    receipt["receipt_sha256"] = _digest(receipt)
+    path = tmp_path / "heal.json"
+    path.write_text(json.dumps(receipt), encoding="utf8")
+    args = argparse.Namespace(
+        heal_receipt=path,
+        heal_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        since="start",
+    )
+    report = {"snapshot": snapshot, "lanes": []}
+    daily._check_healing(args, tmp_path, deadline, report)
+    assert report["lanes"][0]["state"] == "PASS"
+    snapshot["head"] = snapshot["base"]
+    with pytest.raises(ValueError, match="exact patch"):
+        daily._check_healing(args, tmp_path, deadline, report)

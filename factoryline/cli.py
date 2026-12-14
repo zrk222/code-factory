@@ -2321,7 +2321,7 @@ _DIRECT_ROUTES = {
         ("cli_pack", "pack"),
         ("cli_studio", "studio"),
         ("cli_audit", "audit"),
-        ("cli_first_lap", "first-lap first-proof scan check"),
+        ("cli_first_lap", "first-lap first-proof scan check adopt"),
         (
             "cli_review_surfaces",
             "proof-card adoption counterexample guardrail resilience",

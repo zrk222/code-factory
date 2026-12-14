@@ -2501,3 +2501,50 @@ def test_daily_check_keeps_unrelated_findings_after_a_test_repair():
     actions = _check_static_actions(row, evidence)
     assert len(actions) == 1
     assert "test_a.py" in actions[0] and ":6 QUALITY_WEAK_TEST_ORACLE" in actions[0]
+
+
+def test_one_repair_preserves_assertion_and_binding(tmp_path):
+    import hashlib
+    import json
+    import pytest
+    from factoryline import repair_loop as repair, compat_sha
+
+    for expr in ("plus(1)", "isinstance(plus(1), int)"):
+        src = f"def test_count():\n    assert {expr}\n"
+        patched = repair._repair_assertion(src, "test_count", "plus", 3)
+        assert patched.count("plus(1)") == 1 and patched.count("assert ") == 2
+        assert "assert _factory_observed == 3" in patched
+    test = tmp_path / "test_count.py"
+    test.write_text(patched, encoding="utf8")
+    subject = {"function": "plus", "mutation": "one"}
+    proof = {
+        "marker": "TEST_CAUGHT_BREAK",
+        "subject": subject,
+        "demo": False,
+        "receipt_sha256": "c" * 64,
+    }
+    candidate = {
+        "state": "ACCEPTED_CANDIDATE",
+        "nodeid": "test_count.py::test_count",
+        "test_path": test.name,
+        "after_sha256": hashlib.sha256(test.read_bytes()).hexdigest(),
+        "subject_sha256": repair._sha(subject),
+        "patch_sha256": "a" * 64,
+        "contract_sha256": "b" * 64,
+    }
+    receipt = {"schema": "factory.check.v1", "repair": candidate}
+    pin = compat_sha(receipt)
+    path = tmp_path / "prior.json"
+    path.write_text(json.dumps(dict(receipt, receipt_sha256=pin)), encoding="utf8")
+    assert repair.previous_repair(tmp_path, path, pin, "b" * 64) == candidate
+    assert repair.verified_regression(candidate, proof)["state"] == "VERIFIED"
+    with pytest.raises(ValueError):
+        repair.previous_repair(tmp_path, path, "d" * 64, "b" * 64)
+    with pytest.raises(ValueError):
+        repair.previous_repair(tmp_path, path, pin, "d" * 64)
+    subject["mutation"] = "two"
+    with pytest.raises(ValueError):
+        repair.verified_regression(candidate, proof)
+    test.write_text(src, encoding="utf8")
+    with pytest.raises((ValueError, repair.RepairLoopError)):
+        repair.previous_repair(tmp_path, path, pin, "b" * 64)

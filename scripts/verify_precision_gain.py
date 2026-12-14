@@ -3690,6 +3690,172 @@ def score_study_calibration(
     )
 
 
+def _opaque_selection_ids(values):
+    _check_study(
+        isinstance(values, list)
+        and all(
+            isinstance(value, str) and re.fullmatch(r"[a-f0-9]{32}", value)
+            for value in values
+        )
+        and len(values) == len(set(values)),
+        "Invalid or repeated opaque ID",
+    )
+    return set(values)
+
+
+def _selection_rosters(packet, key):
+    packets = _study_index(packet["repositories"], "repo_id")
+    answers = _study_index(key["repositories"], "repo_id")
+    _opaque_selection_ids(list(packets))
+    _check_study(
+        set(packet) == set(key) == {"schema", "repositories"}
+        and packet["schema"] == "factory.selection-packets.v1"
+        and key["schema"] == "factory.selection-answer-key.v1"
+        and packets
+        and packets.keys() == answers.keys(),
+        "Selection roster and answer key differ",
+    )
+    options, positives = {}, {}
+    for repo, row in packets.items():
+        _check_study(
+            set(row) == {"repo_id", "options"}
+            and set(answers[repo]) == {"repo_id", "positives"},
+            "Unexpected opaque roster metadata",
+        )
+        options[repo] = _opaque_selection_ids(row["options"])
+        positives[repo] = _opaque_selection_ids(answers[repo]["positives"])
+        _check_study(
+            options[repo] and positives[repo] <= options[repo],
+            "Answer outside frozen scope",
+        )
+    _check_study(any(positives.values()), "Answer key has no positives")
+    return options, positives
+
+
+def _selection_arm(rows, options, positives, budget):
+    outputs = _study_index(rows, "repo_id")
+    _check_study(outputs.keys() <= options.keys(), "Output outside frozen roster")
+    counts = Counter()
+    counts["missing"] = len(options) - len(outputs)
+    for repo, row in outputs.items():
+        _check_study(
+            set(row) == {"repo_id", "status", "selected", "reported"}
+            and row["status"] in {"completed", "error"},
+            "Invalid selection output row",
+        )
+        selected = _opaque_selection_ids(row["selected"])
+        reported = _opaque_selection_ids(row["reported"])
+        _check_study(
+            reported <= selected <= options[repo]
+            and len(selected) <= budget
+            and (row["status"] == "completed" or not selected),
+            "Output violates selection scope or budget",
+        )
+        selected_hits, reported_hits = (
+            selected & positives[repo],
+            reported & positives[repo],
+        )
+        counts.update(
+            {
+                row["status"]: 1,
+                "selected_units": len(selected),
+                "selected_true_units": len(selected_hits),
+                "reported_units": len(reported),
+                "reported_true_units": len(reported_hits),
+                "repositories_selected": bool(selected_hits),
+                "repositories_hit": bool(reported_hits),
+                "completed_without_reports": row["status"] == "completed"
+                and not reported,
+            }
+        )
+    n, gold = len(options), sum(map(len, positives.values()))
+    reported = counts["reported_units"]
+    return dict(
+        registered_repositories=n,
+        completed=counts["completed"],
+        errors=counts["error"],
+        missing=counts["missing"],
+        completed_without_reports=counts["completed_without_reports"],
+        selection=dict(
+            units=counts["selected_units"],
+            true_units=counts["selected_true_units"],
+            answer_units=gold,
+            recall=counts["selected_true_units"] / gold,
+            repositories_with_answer=counts["repositories_selected"],
+            repository_rate=counts["repositories_selected"] / n,
+        ),
+        downstream=dict(
+            reports=reported,
+            true_reports=counts["reported_true_units"],
+            answer_units=gold,
+            recall=counts["reported_true_units"] / gold,
+            precision=counts["reported_true_units"] / reported if reported else None,
+            repositories_with_hit=counts["repositories_hit"],
+            repository_rate=counts["repositories_hit"] / n,
+        ),
+    )
+
+
+def score_frozen_selections(
+    plan_path, packets_path, outputs_path, key_path, plan_sha256, outputs_sha256
+):
+    """Score sealed opaque selections without a runner, repository access or label inference."""
+    _check_study(
+        _hash(plan_sha256) and _hash(outputs_sha256),
+        "External evidence digests required",
+    )
+    plan, plan_digest = _benchmark_evidence(plan_path, plan_sha256)
+    arms = {"baseline", "candidate"}
+    budget = plan["max_selected_per_repository"]
+    _check_study(
+        set(plan)
+        == {
+            "schema",
+            "packets_sha256",
+            "answer_key_sha256",
+            "max_selected_per_repository",
+            "registered_roles",
+        }
+        and plan["schema"] == "factory.frozen-selection-plan.v1"
+        and type(budget) is int
+        and budget > 0
+        and set(plan["registered_roles"]) == arms,
+        "Invalid frozen selection registration",
+    )
+    packet, packet_digest = _benchmark_evidence(packets_path, plan["packets_sha256"])
+    result, result_digest = _benchmark_evidence(outputs_path, outputs_sha256)
+    _check_study(
+        set(result)
+        == {"schema", "registration_sha256", "packets_sha256", "observed_roles", "arms"}
+        and result["schema"] == "factory.frozen-selection-outputs.v1"
+        and result["registration_sha256"] == plan_digest
+        and result["packets_sha256"] == packet_digest
+        and set(result["arms"]) == set(result["observed_roles"]) == arms,
+        "Selection outputs have different registration or scope",
+    )
+    roles = {
+        arm: verify_study_roles(
+            plan["registered_roles"][arm], result["observed_roles"][arm]
+        )
+        for arm in sorted(arms)
+    }
+    key, key_digest = _benchmark_evidence(key_path, plan["answer_key_sha256"])
+    options, positives = _selection_rosters(packet, key)
+    return dict(
+        schema="factory.frozen-selection-score.v1",
+        registration_sha256=plan_digest,
+        packets_sha256=packet_digest,
+        outputs_sha256=result_digest,
+        answer_key_sha256=key_digest,
+        role_pins=roles,
+        arms={
+            arm: _selection_arm(result["arms"][arm], options, positives, budget)
+            for arm in roles
+        },
+        human_label_attribution="not_established_by_opaque_answer_key",
+    )
+
+
 def study_main(argv) -> int:
     """Reconcile a paired study or prepare a review order."""
 
@@ -3701,12 +3867,16 @@ def study_main(argv) -> int:
         ("check-order", ("first", "packets", "schedule")),
         ("verify-roles", ("registered", "observed")),
         ("calibrate", ("packet", "custodian", "labels", "attestations", "trust")),
+        ("score-selections", ("plan", "packets", "outputs", "answer_key")),
     ):
         command = commands.add_parser(name)
         for field in files:
             command.add_argument(field, type=Path)
         if name == "audit":
             command.add_argument("--receipt-sha256")
+        if name == "score-selections":
+            command.add_argument("--plan-sha256", required=True)
+            command.add_argument("--outputs-sha256", required=True)
         if name == "calibrate":
             command.add_argument("--seal-sha256", required=True)
             command.add_argument("--trust-sha256", required=True)
@@ -3723,6 +3893,15 @@ def study_main(argv) -> int:
         elif args.command == "check-order":
             result = verify_study_order(
                 args.first, args.packets, args.schedule, args.order_sha256
+            )
+        elif args.command == "score-selections":
+            result = score_frozen_selections(
+                args.plan,
+                args.packets,
+                args.outputs,
+                args.answer_key,
+                args.plan_sha256,
+                args.outputs_sha256,
             )
         elif args.command == "calibrate":
             result = score_study_calibration(

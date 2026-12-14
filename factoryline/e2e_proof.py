@@ -14,6 +14,7 @@ from . import canonical_json_compat_bytes as _canonical
 
 from base64 import b64decode
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -408,7 +409,10 @@ _NATIVE_SUFFIX = {
     "kotlin": ".kt",
     "rust": ".rs",
     "swift": ".swift",
+    "c": ".c",
+    "cpp": ".cpp",
 }
+_C_FAMILY_COMPILERS = {"c": ("clang", "c17"), "cpp": ("clang++", "c++17")}
 _MAVEN_PROOF_LANGUAGES = {"java", "kotlin"}
 _NATIVE_FLIPS = {
     "===": "!==",
@@ -479,7 +483,12 @@ def _validate_native_paths(root, manifest):
             not isinstance(relative, str)
             or not re.fullmatch(r"[\w./-]+", relative)
             or any(part in {"", ".", "..", ".git"} for part in relative.split("/"))
-            or Path(relative).suffix != _NATIVE_SUFFIX[language]
+            or Path(relative).suffix
+            not in (
+                {".cpp", ".cc", ".cxx"}
+                if language == "cpp"
+                else {_NATIVE_SUFFIX[language]}
+            )
         ):
             raise ValueError("invalid relative native source or test path")
         if not workspace_path_without_links(root, Path(relative)).is_file():
@@ -1610,6 +1619,103 @@ def _windows_swift_sdk() -> Path | None:
     return Path(sdk).resolve(strict=True) if sdk else None
 
 
+def _windows_c_sdk_args() -> list[str]:
+    # The bounded runner strips inherited compiler environment variables.
+    # Forward the configured SDK search paths as explicit tool arguments.
+    return [
+        arg
+        for variable, flag in (("INCLUDE", "-isystem"), ("LIB", "-L"))
+        for directory in dict.fromkeys(
+            map(Path, os.environ.get(variable, "").split(os.pathsep))
+        )
+        if directory.is_absolute() and directory.is_dir()
+        for arg in (flag, str(directory))
+    ]
+
+
+def _c_family_trial(trial, reports, phase, manifest):
+    """Build and execute just the two reviewed translation units and a named harness."""
+    import shutil
+    import time
+
+    from .runtime_audit_process import (
+        bounded_file_sha256,
+        run_bounded_command,
+        validate_production_mutation_process,
+    )
+
+    compiler, standard = _C_FAMILY_COMPILERS[manifest["language"]]
+    tool = shutil.which(compiler)
+    if not tool:
+        raise ValueError(f"{compiler} unavailable")
+    name = manifest["test_name"]
+    wrapper = reports / (".factory-driver" + _NATIVE_SUFFIX[manifest["language"]])
+    wrapper.write_text(
+        "#include <stdio.h>\n"
+        f"int {name}(void);\n"
+        f"int main(void) {{ int status = {name}(); "
+        f'printf("FACTORY_NATIVE_TEST {name} %d\\n", status); return status; }}\n',
+        encoding="utf-8",
+    )
+    binary = reports / ("native-test.exe" if os.name == "nt" else "native-test")
+    timeout = manifest.get("timeout_s", 60)
+    deadline = time.monotonic() + timeout
+    build = run_bounded_command(
+        [
+            tool,
+            f"-std={standard}",
+            "-I.",
+            f"-I{Path(manifest['source_path']).parent}",
+            *(_windows_c_sdk_args() if os.name == "nt" else ()),
+            "./" + manifest["source_path"],
+            "./" + manifest["test_path"],
+            str(wrapper),
+            "-o",
+            str(binary),
+        ],
+        trial,
+        timeout,
+        reports / "build-runtime",
+        windows_compiler_discovery=os.name == "nt",
+    )
+    result = {
+        "phase": phase,
+        "observation": "incomplete",
+        "process": build,
+        "build": build,
+    }
+    remaining = int(deadline - time.monotonic())
+    if not (
+        validate_production_mutation_process(build)
+        and build["exit_code"] == 0
+        and binary.is_file()
+        and remaining > 0
+    ):
+        return {
+            **result,
+            "reason": "compiler failed, produced no executable, or exhausted the trial budget",
+        }
+    result["binary_sha256"] = bounded_file_sha256(binary, 64 * 1024 * 1024)
+    stdout = reports / "stdout"
+    process = run_bounded_command(
+        [str(binary)], trial, remaining, reports / "test-runtime", stdout_path=stdout
+    )
+    result["process"] = process
+    if validate_production_mutation_process(process):
+        code = process["exit_code"]
+        lines = stdout.read_text(encoding="utf-8", errors="replace").splitlines()
+        observations = [
+            line for line in lines if line.startswith("FACTORY_NATIVE_TEST ")
+        ]
+        if observations == [f"FACTORY_NATIVE_TEST {name} {code}"]:
+            result["observation"] = "passed" if code == 0 else "assertion"
+            return result
+    result["reason"] = (
+        "selected native test did not report a matching assertion outcome"
+    )
+    return result
+
+
 def _native_trial(parent, phase, files, manifest):
     from .runtime_audit_process import (
         run_bounded_command,
@@ -1620,6 +1726,8 @@ def _native_trial(parent, phase, files, manifest):
     reports.mkdir()
     trial.mkdir()
     _write_trial_tree(trial, files)
+    if manifest["language"] in _C_FAMILY_COMPILERS:
+        return _c_family_trial(trial, reports, phase, manifest)
     uses_maven = manifest["language"] in _MAVEN_PROOF_LANGUAGES
     if uses_maven and (trial / "target/surefire-reports").exists():
         raise ValueError("pre-existing Surefire reports in native snapshot")
@@ -1682,6 +1790,8 @@ def _reviewed_native_change(files, manifest, hashes):
         "ruby": r"(?m)^\s*def\s+%s\b",
         "rust": r"(?m)^\s*fn\s+%s\s*\(",
         "swift": r"\bfunc\s+%s\s*\(",
+        "c": r"\bint\s+%s\s*\(\s*(?:void\s*)?\)\s*\{",
+        "cpp": r"\bint\s+%s\s*\(\s*(?:void\s*)?\)\s*\{",
     }[manifest["language"]]
     if not re.search(test_pattern % manifest["test_name"], files[test].decode("utf-8")):
         raise ValueError("selected test declaration missing from reviewed test file")
@@ -1754,6 +1864,8 @@ def run_native_first_proof(
         snapshot_sha256 = _native_inputs_digest(files)
         mutant = _reviewed_native_change(files, manifest, hashes)
         status = _run_reviewed_trials(files, manifest, mutant, phases)
+        if status == "INCOMPLETE":
+            reason = next((row["reason"] for row in phases if "reason" in row), "")
         if snapshot_sha256 != native_snapshot_sha256(root, snapshot_paths):
             raise ValueError("captured project inputs changed during proof")
         if bounded_file_sha256(manifest_file, 64_000) != _sha_bytes(raw) or any(

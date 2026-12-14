@@ -1595,3 +1595,132 @@ def test_fix_cli_stopped_rejects_history_before_unbounded_read(
     result = json.loads(capsys.readouterr().err)
     assert code == 2
     assert result["authority"] == "none"
+
+
+@pytest.mark.parametrize(
+    "old_behavior",
+    ["assertion", "already_passes", "import_error"],
+)
+def test_incident_regression_requires_exact_committed_proof(tmp_path, old_behavior):
+    import subprocess
+    from time import monotonic
+
+    from factoryline import compat_sha
+    from factoryline.live_feedback import (
+        load_incident_regression,
+        verify_incident_regression,
+    )
+
+    root = tmp_path / "repo"
+    root.mkdir()
+
+    def git(*args):
+        return (
+            subprocess.check_output(["git", *args], cwd=root, stderr=subprocess.PIPE)
+            .decode()
+            .strip()
+        )
+
+    git("init")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    source = root / "sample.py"
+    test = root / "test_sample.py"
+    old_source = {
+        "assertion": "def answer(): return 1\n",
+        "already_passes": "def answer(): return 2  # older\n",
+        "import_error": "import fixture_missing_dependency_for_incident\ndef answer(): return 1\n",
+    }
+    source.write_text(old_source[old_behavior], encoding="utf-8")
+    test.write_text("def test_answer(): pass\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "deployment")
+    deployment = git("rev-parse", "HEAD")
+    source.write_text("def answer(): return 2\n", encoding="utf-8")
+    test.write_text(
+        "from sample import answer\n\ndef test_answer(): assert answer() == 2\n",
+        encoding="utf-8",
+    )
+    git("add", ".")
+    git("commit", "-m", "revision")
+    head = git("rev-parse", "HEAD")
+    incident_path = tmp_path / "incident.json"
+    raw = json.dumps(
+        {
+            "schema": "factory.incident-regression.v1",
+            "incident_id": "INC-123",
+            "deployment_revision": deployment,
+            "affected_file": "sample.py",
+            "test_nodeid": "test_sample.py::test_answer",
+            "changed_function": "answer",
+            "acceptance": "Check the answer for a handled request.",
+        }
+    ).encode()
+    incident_path.write_bytes(raw)
+    pin = hashlib.sha256(raw).hexdigest()
+    incident = load_incident_regression(incident_path, pin)
+    with pytest.raises(ValueError, match="digest"):
+        load_incident_regression(incident_path, "0" * 64)
+    subject = {
+        "function": "sample.py:answer",
+        "test": "test_sample.py::test_answer",
+        "interpreter": sys.executable,
+    }
+    core = {
+        "schema": "factory.first-proof.v1",
+        "marker": "TEST_CAUGHT_BREAK",
+        "demo": False,
+        "subject": subject,
+        "proof_receipt_sha256": "a" * 64,
+    }
+    snapshot = {
+        "base": deployment,
+        "head": head,
+        "paths": ["sample.py", "test_sample.py"],
+    }
+
+    def verify(activation, *, context=None, time_limit=None):
+        return verify_incident_regression(
+            root,
+            incident,
+            activation,
+            snapshot=context or snapshot,
+            deadline=monotonic() + 150 if time_limit is None else time_limit,
+        )
+
+    activation = {**core, "receipt_sha256": compat_sha(core)}
+    generated = root / ".factory/adoption/first-proof"
+    generated.mkdir(parents=True)
+    (generated / "activation.json").write_text("{}", encoding="utf-8")
+    if old_behavior != "assertion":
+        with pytest.raises(
+            ValueError, match="Previous deployment module did not fail by assertion"
+        ):
+            verify(activation)
+        assert incident_path.read_bytes() == raw
+        return
+    result = verify(activation)
+    assert result["negative_control"]["current"]["outcome"] == "passed"
+    assert (
+        result["negative_control"]["deployment_module"]["outcome"] == "assertion_failed"
+    )
+    assert (
+        result["negative_control"]["current"]["module_sha256"]
+        != result["negative_control"]["deployment_module"]["module_sha256"]
+    )
+    assert result["state"] == "VERIFIED"
+    assert result["incident_id"] == "INC-123" and result["record_sha256"] == pin
+    assert result["first_proof_activation_sha256"] == activation["receipt_sha256"]
+    assert "acceptance" not in result and incident_path.read_bytes() == raw
+    with pytest.raises(ValueError, match="exact incident"):
+        verify({**activation, "observed_at": "changed"})
+    other = {**core, "subject": {**subject, "test": "test_sample.py::unrelated"}}
+    with pytest.raises(ValueError, match="exact incident"):
+        verify({**other, "receipt_sha256": compat_sha(other)})
+    with pytest.raises(ValueError, match="contents have not changed"):
+        verify(activation, context={**snapshot, "base": head})
+    with pytest.raises(ValueError, match="deadline"):
+        verify(activation, time_limit=monotonic() - 1)
+    source.write_text("uncommitted drift\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="snapshot changed"):
+        verify(activation)

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Discover local test routes with `factory adopt`. Reuse identical staged scans in `factory check --watch --json` and verify named maintenance missions against their trusted base.
+- Rebuild C and C++ First Proof trials with Clang. Require a named assertion failure between two passing builds.
+- Require explicit execution and an approved validator digest for `factory wrap`. See [the migration example](docs/EVIDENCE_SUPPLY_LINE.md).
+- Recheck applied test repairs, replay sanitized production regressions, require physical mobile evidence and resume authenticated fleet runs. Live displays measured proof outcomes.
+- Score file selection separately from downstream recall using frozen opaque inputs. Missing and failed cases stay in the denominator.
+
 - Try one sealed, test-only assertion repair in a disposable copy and recheck the same break. Review the resulting patch before applying it.
 - Schedule staged fleet checks under one budget. Verify the exact Git diff and receipt before publishing a PR review.
 - Require matching model-role pins for v2 study registrations and signed, complete human calibration before scoring a 60-item review.

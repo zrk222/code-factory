@@ -188,27 +188,53 @@ def test_cli_draft_and_wrap_are_exposed(tmp_path: Path, capsys) -> None:
 
     validators = _validators(tmp_path)
     admission = _admission(tmp_path, "cli-wrap")
-    code = main(
-        [
-            "wrap",
-            "--root",
-            str(tmp_path),
-            "--admission",
-            str(admission),
-            "--validators",
-            str(validators),
-            "--run-id",
-            "cli-wrap",
-            "--json",
-            "--",
-            sys.executable,
-            "-c",
-            "from pathlib import Path; Path('product.txt').write_text('ready')",
-        ]
+    args = [
+        "wrap",
+        "--root",
+        str(tmp_path),
+        "--admission",
+        str(admission),
+        "--validators",
+        str(validators),
+        "--run-id",
+        "cli-wrap",
+        "--json",
+    ]
+    command = [
+        "--",
+        sys.executable,
+        "-c",
+        "from pathlib import Path; Path('product.txt').write_text('ready')",
+    ]
+    from hashlib import sha256
+
+    approved = sha256(validators.read_bytes()).hexdigest()
+    assert main([*args, *command]) == 2
+    incomplete = json.loads(capsys.readouterr().err)
+    assert incomplete["verdict"] == "INCOMPLETE"
+    assert incomplete["code"] == "SESSION_APPROVAL_REQUIRED"
+    assert any("hsf harness check" in step for step in incomplete["harness_guidance"])
+    assert not (tmp_path / "product.txt").exists()
+
+    changed = json.loads(validators.read_bytes())
+    changed["verifier_subject"] = "updated-verifier"
+    wrong_pin = sha256(json.dumps(changed).encode()).hexdigest()
+    assert main([*args, "--execute", "--validators-sha256", wrong_pin, *command]) == 2
+    assert (
+        json.loads(capsys.readouterr().err)["code"] == "SESSION_VALIDATOR_PIN_MISMATCH"
     )
+    assert not (tmp_path / "product.txt").exists()
+    assert not (tmp_path / ".factory/session-recorder/cli-wrap").exists()
+
+    code = main([*args, "--execute", "--validators-sha256", approved, *command])
     payload = json.loads(capsys.readouterr().out)
     assert code == 0
     assert payload["session"]["passed"] is True
+    assert payload["proof_verification"]["ok"] is True
+    assert (
+        payload["proof_verification"]["session_sha256"]
+        == payload["session"]["session_sha256"]
+    )
 
 
 def test_claude_hook_plugin_hashes_input_without_retaining_it(tmp_path: Path) -> None:

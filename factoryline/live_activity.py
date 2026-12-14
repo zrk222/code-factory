@@ -20,10 +20,11 @@ from functools import lru_cache
 from heapq import nlargest
 import json
 from pathlib import Path
+from statistics import median
 import tempfile
 import time
 from typing import Any
-from . import utc_iso as _now
+from . import compat_sha, utc_iso as _now
 
 
 ACTIVITY_SCHEMA = "factory.live-activity.v1"
@@ -308,6 +309,87 @@ def activity_snapshot(
     if not isinstance(value, dict) or value.get("schema") != ACTIVITY_SCHEMA:
         return unavailable
     return {**_project_activity(value, stale_after_seconds), "redteam_brief": brief}
+
+
+_PROOF_OUTCOME_MARKERS = {
+    "TEST_CAUGHT_BREAK": "E2E_PROOF_PASS",
+    "HOLLOW_TEST_DETECTED": "HOLLOW_E2E_TEST",
+}
+
+
+def _proof_outcome(directory: Path) -> tuple[datetime, str, bool, list[int]] | None:
+    from .journey_proof import E2EProofError, validate_e2e_proof_receipt
+
+    try:
+        activation = live_record(_local_directory(directory) / "activation.json")
+        when = _parse_time(activation.get("observed_at"))
+        marker = _PROOF_OUTCOME_MARKERS.get(activation.get("marker"))
+        pin = activation.get("proof_receipt_sha256")
+        if (
+            activation.get("schema") != "factory.first-proof.v1"
+            or activation.get("demo") is not False
+            or not when
+            or not marker
+            or not isinstance(pin, str)
+            or not re.fullmatch(r"[a-f0-9]{64}", pin)
+            or activation.get("receipt_sha256")
+            != compat_sha(
+                {
+                    key: value
+                    for key, value in activation.items()
+                    if key != "receipt_sha256"
+                }
+            )
+        ):
+            return None
+        evidence = _local_directory(directory / "evidence")
+        proof = validate_e2e_proof_receipt(
+            live_record(evidence / f"e2e-proof-{pin[:12]}.json")
+        )
+        if proof["receipt_sha256"] != pin or proof["marker"] != marker:
+            return None
+        durations = [
+            row["duration_ms"]
+            for side in ("positive", "negative")
+            if (row := proof["commands"][side]).get("status") == "completed"
+            and type(row.get("duration_ms")) is int
+            and row["duration_ms"] >= 0
+        ]
+        return when.astimezone(timezone.utc), pin, marker == "E2E_PROOF_PASS", durations
+    except (OSError, ValueError, TypeError, KeyError, E2EProofError):
+        return None
+
+
+@lru_cache(maxsize=16)
+def _live_proof_outcomes(root: Path, refresh_window: int) -> dict[str, Any]:
+    """Project recent linked outcomes, with no receipt names or free text."""
+    try:
+        path = root
+        for part in (".factory", "adoption", "first-proof"):
+            path = _local_directory(path / part)
+        paths = nlargest(24, path.glob("first-proof-*"))
+    except (OSError, ValueError):
+        paths = []
+    outcomes = {}
+    for directory in paths:
+        if (pair := _proof_outcome(directory)) is not None:
+            outcomes.setdefault(pair[1], pair)
+    timeline = sorted(outcomes.values())
+    days, timings = {}, []
+    for when, _, caught, durations in timeline:
+        day = when.date().isoformat()
+        counts = days.setdefault(day, {"day": day, "caught": 0, "attempted": 0})
+        counts["attempted"] += 1
+        counts["caught"] += caught
+        timings.extend(durations)
+    return {
+        "attempted": len(timeline),
+        "caught": sum(row[2] for row in timeline),
+        "trend": list(days.values())[-6:],
+        "timed_commands": len(timings),
+        "median_command_ms": median(timings) if timings else None,
+        "latest_caught": timeline[-1][2] if timeline else None,
+    }
 
 
 def _project_activity(value: dict, stale_after_seconds: float) -> dict[str, Any]:
@@ -1010,6 +1092,7 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
         "assembly": _assembly_view(root),
         "token_savings": _live_token_savings(workspace, window),
         "token_usage": _live_run_usage(workspace, window),
+        "proof_outcomes": _live_proof_outcomes(workspace, window),
     }
 
 

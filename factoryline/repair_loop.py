@@ -710,6 +710,84 @@ def checked_expectations(root: Path, oracle: Path, pin: str) -> dict:
     }
 
 
+def _compound_assertion(source, stmt, call, indent, end):
+    """Keep an existing type or truth assertion and evaluate the call only once."""
+    import ast
+
+    if not isinstance(stmt, ast.Assert):
+        raise ValueError("Select a direct call or assertion.")
+    expression = stmt.test
+    is_type = (
+        isinstance(expression, ast.Call)
+        and getattr(expression.func, "id", None) == "isinstance"
+        and len(expression.args) == 2
+        and expression.args[0] is call
+    )
+    if expression is not call and not is_type:
+        raise ValueError("Repair supports direct truth and type assertions.")
+    name = "_factory_observed"
+    if name in source:
+        raise ValueError("Reserved result variable is already used.")
+    text = ast.get_source_segment(source, stmt)
+    fragment = ast.get_source_segment(source, call)
+    if text.count(fragment) != 1:
+        raise ValueError("Ambiguous assertion source.")
+    return (
+        name,
+        f"{indent}{name} = {fragment}{end}{indent}{text.replace(fragment, name, 1)}{end}",
+    )
+
+
+def previous_repair(root, path, expected, intent_pin):
+    """Recover a pinned proposal only after its exact test bytes have been applied."""
+    from . import compat_sha
+
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise ValueError("The prior repair receipt exceeds 1 MiB.")
+    data = json.loads(raw)
+    receipt = data.pop("receipt_sha256")
+    if (
+        receipt != expected
+        or compat_sha(data) != expected
+        or data["schema"] != "factory.check.v1"
+    ):
+        raise ValueError("Pin the original check receipt digest.")
+    candidate = data["repair"]
+    if (
+        candidate["state"] != "ACCEPTED_CANDIDATE"
+        or candidate["contract_sha256"] != intent_pin
+    ):
+        raise ValueError(
+            "Repair or approved intent differs from the original proposal."
+        )
+    test = candidate["test_path"]
+    _bound_file(
+        root, {"path": test, "sha256": candidate["after_sha256"]}, "applied test"
+    )
+    if not candidate["nodeid"].startswith(test + "::"):
+        raise ValueError("Candidate is not bound to the repaired test.")
+    return candidate
+
+
+def verified_regression(candidate, activation):
+    if (
+        activation.get("marker") != "TEST_CAUGHT_BREAK"
+        or activation.get("demo") is not False
+    ):
+        raise ValueError("The applied test must catch the original break.")
+    if _sha(activation["subject"]) != candidate["subject_sha256"]:
+        raise ValueError("Regression test, interpreter or mutation drifted.")
+    return {
+        "state": "VERIFIED",
+        "patch_sha256": candidate["patch_sha256"],
+        "test_sha256": candidate["after_sha256"],
+        "proof_sha256": activation["receipt_sha256"],
+        "contract_sha256": candidate["contract_sha256"],
+    }
+
+
 def _repair_assertion(source, name, function, expected):
     """Strengthen one unambiguous direct call, without repeating it or learning from output."""
     import ast
@@ -731,18 +809,27 @@ def _repair_assertion(source, name, function, expected):
             "Repair requires exactly one direct call to the tested function."
         )
     call = calls[0]
-    stmt = next((n for n in nodes[0].body if getattr(n, "value", None) is call), None)
-    if not isinstance(stmt, (ast.Expr, ast.Assign)) or stmt.lineno != stmt.end_lineno:
-        raise ValueError(
-            "Use one direct, single-line call or assignment for automatic repair."
-        )
+    stmt = next(
+        (
+            n
+            for n in nodes[0].body
+            if isinstance(n, (ast.Expr, ast.Assign, ast.Assert)) and call in ast.walk(n)
+        ),
+        None,
+    )
+    if stmt is None or stmt.lineno != stmt.end_lineno:
+        raise ValueError("Use an isolated single-line call, assignment or assertion.")
+    if not isinstance(stmt, ast.Assert) and stmt.value is not call:
+        raise ValueError("Select a direct function call.")
     lines = source.splitlines(keepends=True)
     line = lines[stmt.lineno - 1]
     if line.strip() != ast.get_source_segment(source, stmt):
         raise ValueError("Repair needs an isolated statement without trailing code.")
     indent = line[: len(line) - len(line.lstrip())]
     end = "\r\n" if line.endswith("\r\n") else "\n"
-    if isinstance(stmt, ast.Assign):
+    if isinstance(stmt, ast.Assert):
+        expression, keep = _compound_assertion(source, stmt, call, indent, end)
+    elif isinstance(stmt, ast.Assign):
         if len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name):
             raise ValueError("Repair supports a single local result variable.")
         expression = stmt.targets[0].id
@@ -839,6 +926,8 @@ def verify_assertion_candidate(original, rerun, candidate, copied):
         **candidate,
         "state": "ACCEPTED_CANDIDATE",
         "before_proof": original["receipt_sha256"],
+        "nodeid": original["subject"]["test"],
+        "subject_sha256": _sha(original["subject"]),
         "after_proof": rerun["receipt_sha256"],
         "attempts": 1,
         "applied": False,

@@ -318,6 +318,73 @@ def test_studio_savings_records_exact_pair_and_rejects_path_escape(tmp_path):
         )
 
 
+def test_activity_proof_outcomes_require_linked_receipts(tmp_path):
+    import sys
+
+    from factoryline import compat_sha
+    from factoryline.e2e_proof import verify_e2e_proof, write_e2e_proof_artifacts
+    from factoryline.live_activity import live_view_snapshot
+
+    history = tmp_path / ".factory" / "adoption" / "first-proof"
+    for day, outcome in ((13, "HOLLOW_TEST_DETECTED"), (14, "TEST_CAUGHT_BREAK")):
+        directory = history / f"first-proof-202612{day}T120000Z"
+        directory.mkdir(parents=True)
+        manifest = directory / "manifest.json"
+        code = int(outcome == "TEST_CAUGHT_BREAK")
+        manifest.write_text(
+            json.dumps(
+                {
+                    "schema": "factory.e2e_proof_manifest.v1",
+                    "id": f"first-proof-fixture-{day}",
+                    "approval": {
+                        "state": "approved",
+                        "approved_by": "private-fixture-operator",
+                    },
+                    "working_directory": ".",
+                    "timeout_seconds": 30,
+                    "network_egress": "not_granted",
+                    "positive": {"argv": [sys.executable, "-c", "pass"]},
+                    "negative": {
+                        "argv": [sys.executable, "-c", f"raise SystemExit({code})"]
+                    },
+                    "artifact_paths": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        proof = verify_e2e_proof(tmp_path, manifest)
+        artifacts = write_e2e_proof_artifacts(proof, directory / "evidence")
+        activation = {
+            "schema": "factory.first-proof.v1",
+            "observed_at": f"2026-12-{day}T12:00:00Z",
+            "demo": False,
+            "marker": outcome,
+            "subject": {"test": "private-fixture-test"},
+            "proof_receipt_sha256": proof["receipt_sha256"],
+        }
+        (directory / "activation.json").write_text(
+            json.dumps({**activation, "receipt_sha256": compat_sha(activation)}),
+            encoding="utf-8",
+        )
+        if day == 14:
+            tampered = Path(artifacts["paths"]["json"])
+    observed = live_view_snapshot(tmp_path)["proof_outcomes"]
+    assert observed["attempted"] == 2 and observed["caught"] == 1
+    assert observed["timed_commands"] == 4 and observed["median_command_ms"] >= 0
+    assert observed["trend"] == [
+        {"day": "2026-12-13", "attempted": 1, "caught": 0},
+        {"day": "2026-12-14", "attempted": 1, "caught": 1},
+    ]
+    assert "private-fixture" not in json.dumps(observed)
+    tampered.write_text("{}", encoding="utf-8")
+    from factoryline.live_activity import _live_proof_outcomes
+
+    _live_proof_outcomes.cache_clear()
+    observed = live_view_snapshot(tmp_path)["proof_outcomes"]
+    assert observed["attempted"] == 1 and observed["caught"] == 0
+    assert observed["latest_caught"] is False
+
+
 def test_activity_view_requests_the_workspace_token(tmp_path):
     from factoryline.live_activity import LiveActivity
 
@@ -3618,6 +3685,29 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             page.route("http://studio.test/api/live", live_response)
             page.goto(url)
             expect(page.locator("#connection")).to_have_text("Idle")
+            expect(page.locator("#proof-count")).to_have_text(
+                "No completed local proof pairs."
+            )
+            expect(page.locator("#proof-time")).to_be_hidden()
+            snapshot["proof_outcomes"] = {
+                "attempted": 2,
+                "caught": 1,
+                "trend": [{"day": "2026-12-14", "caught": 1, "attempted": 2}],
+                "median_command_ms": 1250,
+                "timed_commands": 4,
+                "latest_caught": False,
+            }
+            page.evaluate("clearTimeout(timer); poll()")
+            expect(page.locator("#proof-count")).to_have_text(
+                "1 of 2 recorded proof pairs caught the break"
+            )
+            expect(page.locator("#proof-time")).to_contain_text("1.25 s")
+            expect(page.locator("#proof-trend")).to_contain_text(
+                "2026-12-14 · 1/2 caught"
+            )
+            expect(page.locator("#proof-next")).to_contain_text(
+                "Strengthen the assertion"
+            )
 
             cards = [page.locator(f'[data-brick="{brick}"]') for brick in BRICKS]
             cards[0].hover()
@@ -4054,6 +4144,7 @@ def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
             assert "prefers-reduced-motion" in body
             assert 'id="resolved-count"' in body
             assert 'id="tokens-saved">Not measured' in body
+            assert "First Proof outcomes" in body
             connection.request("GET", "/api/live/health")
             health = connection.getresponse()
             assert health.status == 200
@@ -4069,6 +4160,7 @@ def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
             assert response.status == 200
             payload = json.loads(response.read())
             assert payload["operations"][0]["status"] == "running"
+            assert payload["proof_outcomes"]["attempted"] == 0
             assert payload["token_savings"] == {
                 "pairs": 1,
                 "recorded_pairs": 1,

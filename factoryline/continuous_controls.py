@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from . import canonical_json_compat_bytes as _canonical
 
+from contextlib import contextmanager
+import hmac
 import json
+import os
 import re
 import sys
 import time
@@ -27,6 +30,8 @@ EXCEPTION_SCHEMA = "factory.control-exception.v1"
 DOSSIER_SCHEMA = "factory.control-dossier.v1"
 FLEET_SCHEMA = "factory.control-fleet.v1"
 FLEET_CHECK_SCHEMA = "factory.control-fleet-check.v1"
+FLEET_QUEUE_SCHEMA = "factory.control-fleet-queue.v1"
+_FLEET_REUSABLE = {"PASS", "WARN", "NO_CHANGES"}
 CONTROL_PROVENANCE = {
     "human_confirmed",
     "trusted_source",
@@ -1214,27 +1219,30 @@ def fleet_coverage(
     }
 
 
-def _fleet_check_receipt(root: Path, deadline: float) -> dict[str, Any]:
+def _fleet_isolated_child(launch, deadline, *args, max_stream_bytes):
     from .assembly_process import run_cli_detailed
     from .cli_first_lap import _remaining
 
     package = Path(__file__).resolve().parents[1]
-    launch = "import sys;sys.path.insert(0,sys.argv.pop(1));from factoryline.cli_bootstrap import main;sys.exit(main())"
-    child = run_cli_detailed(
+    return run_cli_detailed(
         sys.executable,
-        [
-            "-I",
-            "-c",
-            launch,
-            str(package),
-            "check",
-            "--root",
-            str(root),
-            "--staged",
-            "--json",
-        ],
+        ["-I", "-c", launch, str(package), *args],
         package,
         timeout=_remaining(deadline),
+        max_stream_bytes=max_stream_bytes,
+    )
+
+
+def _fleet_check_receipt(root: Path, deadline: float) -> dict[str, Any]:
+    launch = "import sys;sys.path.insert(0,sys.argv.pop(1));from factoryline.cli_bootstrap import main;sys.exit(main())"
+    child = _fleet_isolated_child(
+        launch,
+        deadline,
+        "check",
+        "--root",
+        str(root),
+        "--staged",
+        "--json",
         max_stream_bytes=1024 * 1024,
     )
     _require(
@@ -1259,26 +1267,346 @@ def _fleet_check_receipt(root: Path, deadline: float) -> dict[str, Any]:
     return receipt
 
 
-def _fleet_check_project(workspace: Path, deadline: float, project: dict) -> dict:
+def _fleet_check_project(workspace, deadline, project, checkpoint=None):
     from .cli_first_lap import _check_digest, _check_snapshot, _remaining
 
     row = dict(project)
+    identity = None
     try:
+        _remaining(deadline)
         directory = _rooted(workspace, project["path"])
         snapshot = _check_snapshot(directory, deadline, None, False)
         row.update(head=snapshot["head"], change_sha256=snapshot["change_sha256"])
-        if not snapshot["paths"]:
-            return dict(row, verdict="NO_CHANGES")
-        receipt = _fleet_check_receipt(directory, deadline)
-        _check_digest(receipt, "receipt_sha256")
+        identity = (
+            _fleet_input_digest(directory, project, snapshot, deadline)
+            if checkpoint is not None
+            else None
+        )
+        if (
+            identity
+            and checkpoint.get("input_sha256") == identity
+            and checkpoint.get("verdict") in _FLEET_REUSABLE
+        ):
+            _remaining(deadline)
+            return dict(checkpoint, reused=True)
+        if snapshot["paths"]:
+            receipt = _fleet_check_receipt(directory, deadline)
+            _check_digest(receipt, "receipt_sha256")
+            row.update(_fleet_receipt_row(receipt, snapshot))
+        else:
+            row["verdict"] = "NO_CHANGES"
+        if identity:
+            _require(
+                identity == _fleet_input_digest(directory, project, snapshot, deadline),
+                "E_FLEET_INPUT_DRIFT",
+                "fleet inputs changed during the check",
+            )
+            row["input_sha256"] = identity
         _remaining(deadline)
-        return dict(row, **_fleet_receipt_row(receipt, snapshot))
+        return row
     except (ValueError, OSError, TypeError, KeyError) as exc:
+        row.pop("receipt_sha256", None)
+        row.pop("input_sha256", None)
+        error_code = getattr(exc, "code", "E_FLEET_CHECK_INCOMPLETE")
+        if identity is None and time.monotonic() >= deadline:
+            error_code = "E_FLEET_DEADLINE"
         return dict(
             row,
             verdict="INCOMPLETE",
-            error_code=getattr(exc, "code", "E_FLEET_CHECK_INCOMPLETE"),
+            error_code=error_code,
         )
+
+
+def _fleet_input_digest(directory, project, snapshot, deadline):
+    from .cli_first_lap import _INDEX_DIFF, _check_git, _check_snapshot, _index_changes
+
+    raw = _check_git(directory, deadline, *_INDEX_DIFF)
+    _require(
+        _sha_bytes(raw) == snapshot["change_sha256"],
+        "E_FLEET_INPUT_DRIFT",
+        "Git index changed",
+    )
+    _, rows = _index_changes(raw)
+    config = _check_git(
+        directory, deadline, "config", "--null", "--list", "--show-origin"
+    )
+    policy = _rooted(directory, project["policy"])
+    policy_hash = (
+        _sha_bytes(_fleet_read(policy, 1024 * 1024)) if policy.exists() else None
+    )
+    blobs = _fleet_blob_hashes(
+        directory, [row for row in rows if not row[0].startswith(".factory/")], deadline
+    )
+    _require(
+        _check_snapshot(directory, deadline, None, False) == snapshot,
+        "E_FLEET_INPUT_DRIFT",
+        "staged snapshot changed",
+    )
+    return _sha([project, snapshot, _sha_bytes(config), policy_hash, blobs])
+
+
+def _fleet_blob_hashes(directory, rows, deadline):
+    from io import BytesIO
+    from .cli_ops import _JANITOR_FILE_BYTES, _JANITOR_LIMIT
+
+    _require(
+        len(rows) <= _JANITOR_LIMIT, "E_FLEET_INPUT_LIMIT", "too many staged paths"
+    )
+    if not rows:
+        return []
+    sizes = _fleet_git_batch(
+        directory, deadline, "--batch-check", [oid for _, oid in rows]
+    ).splitlines()
+    selected = []
+    for header, (name, oid) in zip(sizes, rows, strict=True):
+        found, kind, size = header.decode("ascii").split()
+        _require(
+            (found, kind) == (oid, "blob"), "E_FLEET_INPUT_DRIFT", "missing staged blob"
+        )
+        if int(size) <= _JANITOR_FILE_BYTES:
+            selected.append((name, oid, int(size)))
+    _require(
+        sum(size for _, _, size in selected) <= 96_000_000,
+        "E_FLEET_INPUT_LIMIT",
+        "staged source exceeds the byte budget",
+    )
+    stream = BytesIO(
+        _fleet_git_batch(
+            directory, deadline, "--batch", [oid for _, oid, _ in selected]
+        )
+    )
+    packets = []
+    for path, oid, size in selected:
+        _require(
+            stream.readline() == f"{oid} blob {size}\n".encode("ascii"),
+            "E_FLEET_INPUT_DRIFT",
+            "staged blob header changed",
+        )
+        value = stream.read(size)
+        _require(
+            len(value) == size and stream.read(1) == b"\n",
+            "E_FLEET_INPUT_DRIFT",
+            "staged blob capture incomplete",
+        )
+        packets.append((path, _sha_bytes(value)))
+    return [tuple(s.decode("ascii") for s in sizes), packets]
+
+
+def _fleet_git_batch(directory, deadline, mode, oids):
+    from subprocess import run, SubprocessError
+    from .cli_first_lap import _remaining
+
+    try:
+        return run(
+            [
+                "git",
+                "--no-replace-objects",
+                "-c",
+                "core.fsmonitor=false",
+                "cat-file",
+                mode,
+            ],
+            cwd=directory,
+            check=True,
+            timeout=_remaining(deadline),
+            capture_output=True,
+            input="".join(oid + "\n" for oid in oids).encode("ascii"),
+            env=dict(os.environ, GIT_NO_LAZY_FETCH="1"),
+        ).stdout
+    except SubprocessError as exc:
+        raise ControlsError(
+            "E_FLEET_INPUT_DRIFT", "staged blobs could not be read before the deadline"
+        ) from exc
+
+
+def _fleet_read(path, limit):
+    _require(path.is_file(), "E_FLEET_STATE", "fleet input must be a regular file")
+    with path.open("rb") as source:
+        raw = source.read(limit + 1)
+    _require(
+        len(raw) <= limit, "E_FLEET_INPUT_LIMIT", "fleet input exceeds its byte limit"
+    )
+    return raw
+
+
+@contextmanager
+def _fleet_queue_lock(path):
+    # Closing the descriptor also releases the OS lock after a process crash.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _require(not path.is_symlink(), "E_FLEET_STATE", "fleet lock cannot be a symlink")
+    with path.open("a+b") as stream:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise ControlsError(
+                "E_FLEET_BUSY",
+                "fleet queue cannot be locked; retry after the active run",
+            ) from exc
+        yield
+
+
+def _fleet_queue_paths(workspace, fleet_path, state_key):
+    from .repo_coordination import workspace_path_without_links
+
+    key_path = Path(state_key).resolve(strict=True)
+    _require(
+        not key_path.is_relative_to(workspace),
+        "E_FLEET_STATE",
+        "state key must be outside the fleet workspace",
+    )
+    key = _fleet_read(key_path, 32)
+    _require(len(key) == 32, "E_FLEET_STATE", "state key must contain 32 random bytes")
+    manifest = _rooted(workspace, fleet_path)
+    queue_id = _sha([os.path.normcase(str(workspace)), _rel(workspace, manifest)])
+    path = workspace_path_without_links(
+        workspace, Path(f".factory/controls/fleet/{queue_id}.json"), missing=True
+    )
+    return path, key, queue_id
+
+
+def _fleet_queue_load(path, key, queue_id):
+    if not path.exists():
+        return {
+            "schema": FLEET_QUEUE_SCHEMA,
+            "queue_id": queue_id,
+            "identity": None,
+            "rows": {},
+            "history": [],
+        }
+    envelope = json.loads(_fleet_read(path, 2 * 1024 * 1024))
+    _require(
+        isinstance(envelope, dict),
+        "E_FLEET_STATE_AUTH",
+        "invalid fleet checkpoint envelope",
+    )
+    body, mac = envelope.get("body"), envelope.get("mac")
+    _require(
+        isinstance(body, dict)
+        and isinstance(mac, str)
+        and re.fullmatch(r"[0-9a-f]{64}", mac)
+        and hmac.compare_digest(mac, hmac.digest(key, _canonical(body), "sha256").hex())
+        and body.get("queue_id") == queue_id
+        and body.get("schema") == FLEET_QUEUE_SCHEMA,
+        "E_FLEET_STATE_AUTH",
+        "fleet checkpoint authentication failed",
+    )
+    return body
+
+
+def _fleet_queue_save(path, key, state):
+    from .contract import write_atomic_json
+
+    write_atomic_json(
+        path,
+        {"body": state, "mac": hmac.digest(key, _canonical(state), "sha256").hex()},
+        durable=True,
+    )
+
+
+def fleet_history(root, fleet_path, state_key):
+    path, key, queue_id = _fleet_queue_paths(
+        Path(root).resolve(), fleet_path, state_key
+    )
+    state = _fleet_queue_load(path, key, queue_id)
+    return {
+        "schema": FLEET_QUEUE_SCHEMA,
+        "history": state["history"],
+        "checkpointed": len(state["rows"]),
+        "release_approval": False,
+    }
+
+
+def _fleet_queue_runtime(workspace, fleet_path, deadline):
+    from .cli_first_lap import _remaining
+
+    _require(
+        not any(
+            k in os.environ
+            for k in (
+                "GIT_DIR",
+                "GIT_COMMON_DIR",
+                "GIT_INDEX_FILE",
+                "GIT_WORK_TREE",
+                "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            )
+        ),
+        "E_FLEET_STATE",
+        "clear repository selection variables before resuming fleet checks",
+    )
+    manifest_sha = _sha_bytes(_fleet_read(_rooted(workspace, fleet_path), 1024 * 1024))
+    launch = "import sys;sys.path.insert(0,sys.argv.pop(1));from factoryline.deep_audit_io import _full_repository_scanner_identity;print(_full_repository_scanner_identity())"
+    child = _fleet_isolated_child(launch, deadline, max_stream_bytes=4096)
+    _remaining(deadline)
+    fingerprint = child["stdout"].strip()
+    _require(
+        not child["reason"]
+        and child["cleanup_confirmed"]
+        and child["exit_code"] == 0
+        and re.fullmatch(rb"[0-9a-f]{64}", fingerprint),
+        "E_FLEET_RUNTIME_IDENTITY",
+        "unable to establish the fleet implementation identity within the deadline",
+    )
+    return _sha([manifest_sha, fingerprint.decode("ascii"), sys.executable])
+
+
+def _fleet_run_queue(workspace, fleet_path, state_key, deadline, projects, count):
+    path, key, queue_id = _fleet_queue_paths(workspace, fleet_path, state_key)
+    with _fleet_queue_lock(path.with_suffix(".lock")):
+        started = time.monotonic()
+        identity = _fleet_queue_runtime(workspace, fleet_path, deadline)
+        state = _fleet_queue_load(path, key, queue_id)
+        if state["identity"] != identity:
+            state.update(identity=identity, rows={})
+        rows = list(
+            _fleet_queue_rows(workspace, deadline, projects, count, state, path, key)
+        )
+        totals = _fleet_queue_totals(rows, started)
+        state["history"] = [*state["history"], {"finished_at": _iso(_now()), **totals}][
+            -20:
+        ]
+        _fleet_queue_save(path, key, state)
+    return rows, totals
+
+
+def _fleet_queue_rows(workspace, deadline, projects, count, state, path, key):
+    from .worker_budget import ordered_work
+
+    def check(project):
+        return _fleet_check_project(
+            workspace, deadline, project, state["rows"].get(project["id"], {})
+        )
+
+    for row in ordered_work(check, projects, count):
+        prior = state["rows"].get(row["id"], {})
+        unvalidated = (
+            row.get("error_code") == "E_FLEET_DEADLINE"
+            and prior.get("verdict") in _FLEET_REUSABLE
+        )
+        if not row.get("reused") and not unvalidated:
+            state["rows"][row["id"]] = row
+            _fleet_queue_save(path, key, state)
+        yield row
+
+
+def _fleet_queue_totals(rows, started):
+    reused = sum(bool(row.get("reused")) for row in rows)
+    successes = sum(row["verdict"] in _FLEET_REUSABLE for row in rows)
+    return {
+        "elapsed_ms": round((time.monotonic() - started) * 1000),
+        "fresh": len(rows) - reused,
+        "reused": reused,
+        "successful": successes,
+        "failed": len(rows) - successes,
+    }
 
 
 def _fleet_receipt_row(receipt: dict, snapshot: dict) -> dict:
@@ -1296,6 +1624,7 @@ def fleet_check(
     *,
     budget: int = 30,
     workers: int = 4,
+    state_key: str | None = None,
 ) -> dict[str, Any]:
     """Run bounded staged checks in descending declared risk order."""
     from functools import partial
@@ -1314,9 +1643,16 @@ def fleet_check(
     _, projects = _fleet_manifest(workspace, fleet_path)
     projects.sort(key=lambda item: (-SEVERITIES[item["risk"]], item["id"]))
     count = optimal_worker_count("cpu_bound", items=len(projects), cap=workers)
-    rows = list(
-        ordered_work(
-            partial(_fleet_check_project, workspace, deadline), projects, count
+    rows, totals = (
+        _fleet_run_queue(workspace, fleet_path, state_key, deadline, projects, count)
+        if state_key
+        else (
+            list(
+                ordered_work(
+                    partial(_fleet_check_project, workspace, deadline), projects, count
+                )
+            ),
+            None,
         )
     )
     result = {
@@ -1326,6 +1662,8 @@ def fleet_check(
         "repositories": rows,
         "release_approval": False,
     }
+    if totals is not None:
+        result["queue"] = totals
     return dict(result, report_sha256=_sha(result))
 
 

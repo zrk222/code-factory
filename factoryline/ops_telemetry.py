@@ -287,6 +287,8 @@ def is_read_only_command(argv: Iterable[str]) -> bool:
         ("revenue", "memory-query"),
         ("appforge", "status"),
         ("appforge", "next"),
+        ("appforge", "physical-release-matrix"),
+        ("revenue", "appforge-physical-release-matrix"),
     }
 
 

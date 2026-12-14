@@ -498,6 +498,11 @@
       --top: #ffafb1; --base: #ff6c78; --edge: #962639; --ink: #410815;
     }
     #connection::before { background: var(--ink); box-shadow: 0 1px 0 #fff7; }
+    .proof-outcomes { margin-top: 12px; }
+    .proof-outcomes h2 { margin: 0 0 6px; font-size: 1rem; }
+    .proof-outcomes p { margin: 4px 0; }
+    .proof-measured, .proof-trend { color: var(--muted); font-size: .85rem; }
+    .proof-trend { display: flex; flex-wrap: wrap; gap: 4px 16px; list-style: none; padding: 0; margin: 6px 0; }
     #token-lab { margin-top: 12px; color: var(--text); }
     #token-lab summary { cursor: pointer; color: var(--accent); font-weight: 650; padding: 8px 0; }
     #token-lab p { color: var(--muted); font-size: .88rem; margin-block: 8px; }
@@ -560,6 +565,14 @@
         <span class="stat-sub" id="token-totals" hidden></span>
         <span class="token-readout" id="token-usage">Assembly usage unknown</span>
       </article>
+    </section>
+
+    <section class="panel proof-outcomes" aria-labelledby="proof-heading">
+      <h2 id="proof-heading">First Proof outcomes</h2>
+      <p id="proof-count">No completed local proof pairs.</p>
+      <ul id="proof-trend" class="proof-trend" aria-label="Proof outcomes by UTC day"></ul>
+      <p id="proof-time" class="proof-measured" hidden></p>
+      <p id="proof-next">Run <code>factory first-proof --mine</code> with a change and its direct regression test.</p>
     </section>
 
     <details id="token-lab" class="panel">
@@ -1284,7 +1297,25 @@
       document.title = label ? label + " · Code Factory Live" : "Code Factory Live";
       tokenSavings.querySelector(".stat-label span").textContent = label ? "Workspace token savings" : "Token savings";
     }
+    function paintProofOutcomes(proofs) {
+      const attempts = proofs?.attempted ?? 0;
+      document.getElementById("proof-count").textContent = attempts
+        ? `${proofs.caught} of ${attempts} recorded proof pairs caught the break`
+        : "No completed local proof pairs.";
+      const time = document.getElementById("proof-time");
+      time.hidden = proofs?.median_command_ms == null;
+      if (!time.hidden) {
+        time.textContent = `Median test command time ${(proofs.median_command_ms / 1000).toFixed(2)} s · ${proofs.timed_commands} measured commands`;
+      }
+      document.getElementById("proof-next").textContent = !attempts
+        ? "Run factory first-proof --mine with a change and its direct regression test."
+        : proofs.latest_caught ? "Rerun First Proof after changing the tested behavior."
+          : "Strengthen the assertion for the missed break, then rerun First Proof.";
+      document.getElementById("proof-trend").replaceChildren(...(proofs?.trend ?? []).map(day =>
+        Object.assign(document.createElement("li"), {textContent: `${day.day} · ${day.caught}/${day.attempted} caught`})));
+    }
     function paint(data) {
+      paintProofOutcomes(data.proof_outcomes);
       paintWorkflow(data.workflow_label);
       paintBridge(data.redteam);
       const {operations: rows, assembly: live, token_savings: savings} = data;

@@ -12,6 +12,7 @@ from . import canonical_json_compat_bytes as _canonical
 
 from base64 import b64decode
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,7 @@ from .agent_contract import (
     SESSION_RECEIPT_SCHEMA as SESSION_RECEIPT_SCHEMA,
     SessionRecorderError as SessionRecorderError,
     session_relative as _relative,
+    _session_document,
     inside_session_scope as _inside_scope,
     load_session_input as _load_json,
     verify_session_receipt as verify_session_receipt,
@@ -190,14 +192,22 @@ def _validator_entry(item: Any, seen: set[str]) -> dict[str, Any]:
     }
 
 
-def _validators(root: Path, path: Path) -> tuple[str, list[dict[str, Any]], str, str]:
-    value, resolved, relative = _load_json(root, path, "validator manifest")
+def _validators(
+    root: Path, path: Path, expected_sha256: str | None = None
+) -> tuple[str, list[dict[str, Any]], str, str]:
+    value, _, relative, raw = _session_document(root, path, "validator manifest")
+    digest = sha256(raw).hexdigest()
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise SessionRecorderError(
+            "SESSION_VALIDATOR_PIN_MISMATCH",
+            "validator manifest differs from the approved bytes",
+        )
     subject, entries = _validator_entries(value)
     normalized: list[dict[str, Any]] = []
     seen: set[str] = set()
     for item in entries:
         normalized.append(_validator_entry(item, seen))
-    return subject, normalized, relative, _file_sha(resolved)
+    return subject, normalized, relative, digest
 
 
 def _run(argv: list[str], root: Path, timeout: int) -> dict[str, Any]:
@@ -299,14 +309,17 @@ def _admission_timeout(request: dict[str, Any]) -> int:
 
 
 def _admission_context(
-    workspace: Path, admission_path: Path, validator_manifest_path: Path
+    workspace: Path,
+    admission_path: Path,
+    validator_manifest_path: Path,
+    validators_sha256: str | None = None,
 ) -> dict[str, Any]:
     request, admission_relative, ready = _load_ready_admission(
         workspace, admission_path
     )
     agent = _admission_agent(request)
     verifier, validators, manifest, manifest_sha256 = _validators(
-        workspace, validator_manifest_path
+        workspace, validator_manifest_path, validators_sha256
     )
     if verifier == agent["subject"]:
         raise SessionRecorderError(
@@ -536,6 +549,8 @@ def run_observed_session(
     validator_manifest_path: Path,
     command: list[str],
     run_id: str,
+    *,
+    validators_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Run an admitted command, observe its delta, validate, and record evidence."""
     workspace = Path(root).resolve()
@@ -552,7 +567,9 @@ def run_observed_session(
         raise SessionRecorderError(
             "SESSION_RUN_EXISTS", "the admitted run id has already been consumed"
         )
-    context = _admission_context(workspace, admission_path, validator_manifest_path)
+    context = _admission_context(
+        workspace, admission_path, validator_manifest_path, validators_sha256
+    )
     if context["request"].get("id") != run_id:
         raise SessionRecorderError(
             "SESSION_RUN_ID_MISMATCH",

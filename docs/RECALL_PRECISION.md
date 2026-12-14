@@ -782,3 +782,18 @@ top-level package modules when function-local imports are included. The
 same inventory contains 756 distinct internal function-local import edges
 and 24 modules above 5,000 lines. The size target remains at most 20 modules
 above 5,000 lines.
+
+### Separate file selection from localization
+
+Freeze the opaque case roster and role versions before evaluation. Store the
+plan digest independently. Seal the selector outputs before revealing the
+answer key. Run the comparison with those two externally retained digests.
+
+```sh
+python scripts/verify_precision_gain.py study score-selections PLAN PACKETS OUTPUTS ANSWER_KEY --plan-sha256 REGISTERED_DIGEST --outputs-sha256 PRE_UNBLINDING_OUTPUT_DIGEST
+```
+
+Report selection coverage over the registered roster, including failures
+and omissions. Selection does not establish localization, consensus precision
+or human calibration. A historical comparison on disclosed cases cannot
+supply a new blind estimate.

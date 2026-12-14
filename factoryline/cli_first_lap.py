@@ -113,6 +113,12 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
 def add_parser(sub: Any) -> None:
     """Register scan and the First Lap activation and observation commands."""
     _check_options(sub)
+    adopt = sub.add_parser(
+        "adopt",
+        help="inspect local tools and choose a project proof without running tests",
+    )
+    adopt.add_argument("--root", default=".")
+    adopt.add_argument("--json", action="store_true")
     first_proof = sub.add_parser(
         "first-proof",
         help="see a test pass even after its example feature is broken",
@@ -329,6 +335,66 @@ def _check_options(sub: Any) -> None:
     )
     check.add_argument("--root", default=".")
     check.add_argument(
+        "--recheck-repair",
+        type=Path,
+        metavar="RECEIPT",
+        help="verify an applied test patch against its pinned prior check",
+    )
+    check.add_argument(
+        "--prior-sha256", help="previous check receipt_sha256 from trusted storage"
+    )
+    check.add_argument(
+        "--watch",
+        action="store_true",
+        help="reuse one staged worker via check/quit lines on stdin; requires --json",
+    )
+    check.add_argument(
+        "--feature",
+        help="also verify this assembly feature against current local evidence",
+    )
+    check.add_argument(
+        "--physical-matrix",
+        type=Path,
+        help="require physical iOS and Android evidence for this commit",
+    )
+    check.add_argument(
+        "--billing-policy-sha256",
+        help="trusted billing exemption digest for --physical-matrix",
+    )
+    check.add_argument(
+        "--check-deps",
+        action="store_true",
+        help="allow package names and versions to be checked with OSV on a clean revision",
+    )
+    check.add_argument(
+        "--heal-receipt",
+        type=Path,
+        help="approved Journey heal-verify receipt for the current Git patch",
+    )
+    check.add_argument(
+        "--heal-sha256", help="trusted SHA-256 of the full Journey receipt file"
+    )
+    manifests = check.add_mutually_exclusive_group()
+    manifests.add_argument(
+        "--native-manifest", help="reviewed native mutation on the changed paths"
+    )
+    manifests.add_argument(
+        "--typescript-manifest",
+        help="reviewed JavaScript or TypeScript mutation on the changed paths",
+    )
+    check.add_argument(
+        "--worker-config", help="use local signed native workers on a clean PR revision"
+    )
+    check.add_argument(
+        "--task",
+        choices=("feature", "fix", "debug", "refactor", "dependency"),
+        help="require an explicit maintenance mission and its change evidence",
+    )
+    check.add_argument(
+        "--incident", type=Path, help="pinned sanitized production regression record"
+    )
+    check.add_argument("--incident-sha256", help="externally retained incident digest")
+    check.add_argument(
         "--repair-oracle",
         type=Path,
         metavar="PATH",
@@ -417,6 +483,7 @@ def _check_dirty(git, since):
         "--",
         ".",
         ":(exclude).factory/ops/lifecycle/**",
+        ":(exclude).factory/janitor/receipts/*.json",
         ":(exclude).factory/adoption/events/**",
         ":(exclude).factory/adoption/first-proof/**",
         ":(exclude).factory/cache/security-sensors.v1.json",
@@ -468,6 +535,13 @@ def _check_snapshot(root, deadline, since, trust):
         if since
         else head
     )
+    if since:
+        try:
+            git("merge-base", "--is-ancestor", base, head)
+        except ValueError as exc:
+            raise ValueError(
+                "Use a trusted ancestor of HEAD as --since BASE. Check the Git history and time budget."
+            ) from exc
     if since or trust:
         dirty = _check_dirty(git, since)
         if dirty or not head:
@@ -480,15 +554,17 @@ def _check_snapshot(root, deadline, since, trust):
     else:
         raw = git(
             "diff",
+            "--raw",
+            "--no-abbrev",
             "--no-ext-diff",
             "--no-textconv",
             "--no-renames",
-            "--name-only",
             "-z",
             base,
             head,
+            "--",
         )
-        names = sorted(p.decode() for p in raw.split(b"\0") if p)
+        names, _ = _index_changes(raw)
     return {
         "head": head,
         "base": base,
@@ -505,7 +581,8 @@ def _check_policy(root, deadline, snapshot):
         return {}
     rules = json.loads(_check_git(root, deadline, "show", f"{base}:{path}"))
     if not isinstance(rules, dict) or not all(
-        re.fullmatch(r"\.[a-z0-9]+|\*", key) and v in ("observe", "warn", "block")
+        key == "missions"
+        or (re.fullmatch(r"\.[a-z0-9]+|\*", key) and v in ("observe", "warn", "block"))
         for key, v in rules.items()
     ):
         raise ValueError(
@@ -540,7 +617,17 @@ def _check_child(root, deadline, command, *flags):
     from .assembly_process import run_cli_detailed
 
     package = Path(__file__).resolve().parents[1]
-    launch = "import sys;sys.path.insert(0,sys.argv.pop(1));from factoryline.cli_bootstrap import main;sys.exit(main())"
+    launch = "import sys;sys.path.insert(0,sys.argv.pop(1));"
+    if command == "scan" and flags == ("--staged",):
+        # The outer check records the operation. Avoid constructing the entire CLI
+        # a second time for a fixed, offline request. Keep normal scan admission.
+        launch += (
+            "import argparse;from factoryline.cli_first_lap import add_scan_parser,_run_scan;"
+            "p=argparse.ArgumentParser();add_scan_parser(p.add_subparsers(dest='cmd'));"
+            "sys.exit(_run_scan(p.parse_args()))"
+        )
+    else:
+        launch += "from factoryline.cli_bootstrap import main;sys.exit(main())"
     child = run_cli_detailed(
         sys.executable,
         [
@@ -568,6 +655,10 @@ def _check_child(root, deadline, command, *flags):
         result = json.loads(child["stdout"])
     except ValueError as exc:
         raise ValueError(_check_lane_error(command, child["stderr"])) from exc
+    if command == "first-proof" and any(
+        f in flags for f in ("--native-manifest", "--typescript-manifest")
+    ):
+        return _language_result(result, child["exit_code"], flags)
     if not isinstance(result, dict) or (
         child["exit_code"] != 0 and result.get("state") != "BLOCKED"
     ):
@@ -718,7 +809,50 @@ def _reprove_once(root, deadline, args, activation):
     }
 
 
+def _validate_mission(args):
+    if args.check_deps and not args.since:
+        raise ValueError(
+            "Dependency checks need --since BASE. Staged checks stay offline."
+        )
+    if args.task == "dependency" and not args.check_deps:
+        raise ValueError(
+            "Allow dependency names and versions to be sent to OSV with --check-deps."
+        )
+    if args.native_manifest is not None or args.typescript_manifest is not None:
+        if not (
+            args.trust_tests
+            and args.since
+            and (args.native_manifest or args.typescript_manifest)
+        ) or any((args.python, args.incident, args.repair_oracle)):
+            raise ValueError(
+                "Use a reviewed language manifest with --since BASE --trust-tests and no Python proof options."
+            )
+
+
 def _validate_check_args(args, budget, cap):
+    _validate_mission(args)
+    if args.worker_config is not None and (
+        not args.since or not args.worker_config.strip()
+    ):
+        raise ValueError("Use a signed --worker-config PATH with --since BASE.")
+    if args.billing_policy_sha256 is not None and not args.physical_matrix:
+        raise ValueError("Use a billing exemption only with --physical-matrix.")
+    if args.task and not (args.since and args.trust_tests):
+        raise ValueError(
+            "A mission needs a clean revision and trusted tests. Use --since BASE --trust-tests."
+        )
+    if args.recheck_repair or args.prior_sha256 is not None:
+        if (
+            not all((args.recheck_repair, args.prior_sha256, args.repair_oracle))
+            or args.incident
+        ):
+            raise ValueError(
+                "An applied repair needs its prior receipt, --prior-sha256 and --repair-oracle. Check incidents separately."
+            )
+    _validate_check_scope(args, budget, cap)
+
+
+def _validate_check_scope(args, budget, cap):
     if args.python and not args.trust_tests:
         raise ValueError(
             "Review the project before enabling --trust-tests with --python."
@@ -729,6 +863,12 @@ def _validate_check_args(args, budget, cap):
         )
     if args.since is not None and not args.since.strip():
         raise ValueError("Provide a Git base for --since or use --staged.")
+    if (args.incident or args.incident_sha256 is not None) and not all(
+        (args.incident, args.incident_sha256, args.trust_tests, args.since)
+    ):
+        raise ValueError(
+            "Regression checks require --incident PATH --incident-sha256 HASH --trust-tests --since BASE."
+        )
     if not 1 <= budget <= cap:
         raise ValueError(f"Choose a budget from 1 to {cap} seconds.")
     if args.repair_oracle or args.intent_sha256 is not None:
@@ -751,10 +891,79 @@ def _validate_check_args(args, budget, cap):
         )
 
 
+def _proof_selection(args, root):
+    if args.recheck_repair:
+        from .repair_loop import previous_repair
+
+        prior = previous_repair(
+            root, args.recheck_repair, args.prior_sha256, args.intent_sha256
+        )
+        return ["--test", prior["nodeid"]], None, prior
+    if args.incident:
+        from .live_feedback import load_incident_regression
+
+        incident = load_incident_regression(args.incident, args.incident_sha256)
+        return ["--test", incident["test_nodeid"]], incident, None
+    return None, None, None
+
+
+def _language_result(result, code, flags):
+    kind = "native" if "--native-manifest" in flags else "typescript"
+    if result.get("schema") != f"factory.first-proof.{kind}.v1":
+        raise ValueError(
+            "Missing language proof. Review the manifest and installed compiler."
+        )
+    body = {k: v for k, v in result.items() if k != "receipt_path"}
+    _check_digest(body, "receipt_sha256")
+    if code != 0 or result["status"] != "CAUGHT":
+        raise ValueError(
+            "Mutation was missed or incomplete. Review project test assertions and compiler output with factory first-proof."
+        )
+    return body
+
+
+def _language_lane(root, deadline, report, args):
+    from . import file_sha256
+
+    kind, manifest = (
+        ("native", args.native_manifest)
+        if args.native_manifest
+        else ("typescript", args.typescript_manifest)
+    )
+    result = _check_child(
+        root, deadline, "first-proof", "--" + kind + "-manifest", manifest
+    )
+    if result["source_path"] not in report["snapshot"]["paths"]:
+        raise ValueError("The reviewed mutant must test a changed source file.")
+    for field in (
+        ("manifest", "source", "test") if kind == "native" else ("manifest", "source")
+    ):
+        candidate = (root / result[field + "_path"]).resolve(strict=True)
+        if (
+            not candidate.is_relative_to(root)
+            or file_sha256(candidate) != result[field + "_sha256"]
+        ):
+            raise ValueError("Language proof inputs changed.")
+    report["lanes"].append(
+        dict(
+            lane="first-proof",
+            state="TEST_CAUGHT_BREAK",
+            language=result.get("language", kind),
+            receipt_sha256=result["receipt_sha256"],
+            source_path=result["source_path"],
+        )
+    )
+    return False
+
+
 def _check_proof(root, deadline, base, report, args):
+    if args.native_manifest or args.typescript_manifest:
+        return _language_lane(root, deadline, report, args)
     python = args.python
     flags = ["--python", str(python.absolute())] if python else []
-    proof = _check_child(root, deadline, "first-proof", "--since", base, *flags)
+    selection, incident, prior = _proof_selection(args, root)
+    selection = selection or ["--since", base]
+    proof = _check_child(root, deadline, "first-proof", *selection, *flags)
     activation = proof.get("activation") or {}
     marker = activation.get("marker")
     if activation.get("demo") is not False or not activation.get("receipt_sha256"):
@@ -768,6 +977,13 @@ def _check_proof(root, deadline, base, report, args):
             "receipt_sha256": activation["receipt_sha256"],
         }
     )
+    if prior:
+        from .repair_loop import verified_regression, checked_expectations
+
+        checked_expectations(root, args.repair_oracle, args.intent_sha256)
+        _proof_selection(args, root)
+        report["regression"] = verified_regression(prior, activation)
+        return False
     if marker == "HOLLOW_TEST_DETECTED" and args.repair_oracle:
         report["repair"] = _reprove_once(root, deadline, args, activation)
         report["actions"].append(
@@ -783,7 +999,475 @@ def _check_proof(root, deadline, base, report, args):
         raise ValueError(
             "Proof incomplete. Check test discovery and the language runtime."
         )
+    if incident:
+        from .live_feedback import verify_incident_regression
+
+        _proof_selection(args, root)
+        report["incident"] = verify_incident_regression(
+            root, incident, activation, snapshot=report["snapshot"], deadline=deadline
+        )
     return False
+
+
+def _daily_routes(paths, rules, feature):
+    """Only the base revision can add mappings. A CLI selection never removes one."""
+    routes = rules.get("missions", {})
+    if not isinstance(routes, dict) or len(routes) > 32:
+        raise ValueError("Use a missions object with at most 32 features.")
+    names = {feature} if feature is not None else set()
+    for name, prefixes in routes.items():
+        if (
+            not isinstance(prefixes, list)
+            or not prefixes
+            or len(prefixes) > 128
+            or not all(
+                isinstance(p, str)
+                and p
+                and not p.startswith("/")
+                and "\\" not in p
+                and len(p) <= 512
+                and ".." not in p.split("/")
+                for p in prefixes
+            )
+        ):
+            raise ValueError("Map each mission to a nonempty list of repository paths.")
+        if any(
+            p == "." or f == p or f.startswith(p.rstrip("/") + "/")
+            for p in prefixes
+            for f in paths
+        ):
+            names.add(name)
+    for path in paths:
+        match = re.fullmatch(
+            r"(?:specs|plans|smoke|\.factory/release-contracts)/([^/]+?)\.(?:md|ui|ssat\.yaml|yaml|json)",
+            path,
+        )
+        if match:
+            names.add(match[1])
+    if (
+        not all(
+            re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}", n)
+            for n in names | routes.keys()
+        )
+        or len(names) > 32
+    ):
+        raise ValueError(
+            "Check feature names or split the mission into smaller changes."
+        )
+    return sorted(names)
+
+
+def _mission_check(root, feature, report, ui):
+    """Reuse the strict verifier, including SpecLine, ForgeLine and conditional bricks."""
+    from .verification import verify_feature
+    from .contract import decision_source
+    from . import compat_sha
+
+    result = verify_feature(root, feature, strict_release=True)
+    required = {"specline", "forgeline"}
+    if decision_source(root, feature) == "decision_table":
+        required.add("hsf")
+    if ui:
+        required.add("prestige")
+    modules = {row["module"]: row for row in result["modules"] if row["required"]}
+    missing = required - modules.keys()
+    ok = result["release_ready"] is True and not missing
+    report["lanes"].append(
+        dict(
+            lane="assembly",
+            feature=feature,
+            state="PASS" if ok else "BLOCK",
+            stages={name: row["status"] for name, row in modules.items()},
+            missing=sorted(missing),
+            blockers=sorted({b["code"] for b in result["blockers"]}),
+            verification_sha256=compat_sha(result),
+        )
+    )
+    if not ok:
+        report["actions"].append(
+            f"Refresh {feature} evidence. Run factory verify {feature} --strict-release."
+        )
+    return not ok
+
+
+def _daily_bricks(args, root, deadline, report, missions):
+    paths = report["snapshot"]["paths"]
+    mobile = args.physical_matrix
+    if mobile is None and any(
+        p.startswith(("android/", "ios/", "appforge/"))
+        or p.endswith((".xcodeproj/project.pbxproj", "AndroidManifest.xml"))
+        for p in paths
+    ):
+        mobile = Path(".factory/appforge/physical-release-matrix.json")
+    if not (missions or mobile):
+        return False
+    if not args.since:
+        report["actions"].append(
+            "Assembly needs a clean revision. Run factory check --since BASE after committing."
+        )
+        for name in missions:
+            report["lanes"].append(dict(lane="assembly", feature=name, state="BLOCK"))
+        if mobile:
+            report["lanes"].append(dict(lane="appforge", state="BLOCK"))
+        return True
+    ui = any(
+        Path(f).suffix.lower()
+        in {".tsx", ".jsx", ".css", ".html", ".vue", ".svelte", ".ui"}
+        for f in report["snapshot"]["paths"]
+    )
+    request = [
+        str(root),
+        missions,
+        ui,
+        report["snapshot"]["head"],
+        str(mobile) if mobile else None,
+        args.billing_policy_sha256,
+        report["snapshot"]["base"] if args.task else None,
+    ]
+    packet = _bounded_bricks(request, deadline)
+    report["lanes"].extend(packet["lanes"])
+    report["actions"].extend(packet["actions"])
+    return bool(packet["actions"])
+
+
+def _bounded_bricks(request, deadline):
+    """Enforce the shared PR deadline even if a verifier stalls."""
+    from .assembly_process import run_cli_detailed
+
+    package = Path(__file__).resolve().parents[1]
+    launch = (
+        "import json,sys;sys.path.insert(0,sys.argv[1]);"
+        "from factoryline.cli_first_lap import _brick_packet;"
+        "print(json.dumps(_brick_packet(*json.loads(sys.argv[2]))))"
+    )
+    child = run_cli_detailed(
+        sys.executable,
+        ["-I", "-c", launch, str(package), json.dumps(request)],
+        package,
+        timeout=_remaining(deadline),
+        max_stream_bytes=262144,
+    )
+    if child["reason"] or not child["cleanup_confirmed"] or child["exit_code"] != 0:
+        raise ValueError(
+            "Brick verification incomplete. Check the mission, matrix and remaining time."
+        )
+    packet = json.loads(child["stdout"])
+    expected = [("assembly", x) for x in request[1]]
+    if len(request) > 6 and request[6]:
+        expected.append(("janitor", None))
+    if request[4]:
+        expected.append(("appforge", None))
+    lanes = packet["lanes"]
+    if [(v["lane"], v.get("feature")) for v in lanes] != expected or any(
+        v["state"] != "PASS" for v in lanes
+    ) != bool(packet["actions"]):
+        raise ValueError("Incomplete brick verification packet.")
+    return packet
+
+
+def _mission_guard(root, head, base, packet):
+    """Only publish the signed receipt digest and counts, never lead text or keys."""
+    from . import cli_ops, compat_sha
+
+    try:
+        key = cli_ops._janitor_key(None)
+        data = cli_ops._janitor_guard(
+            root, staged=False, base=base, history=False, allowlist=None
+        )
+        sealed = cli_ops._janitor_store(root, data, key)
+        body = cli_ops._janitor_verify(sealed, key.public_key(), "guard")
+    except (OSError, ValueError, ImportError):
+        packet["lanes"].append(dict(lane="janitor", state="BLOCK"))
+        packet["actions"].append(
+            "Check signing and scope with factory ops janitor guard. Use factory ops janitor keygen for first use."
+        )
+        return
+    ok = (
+        body["head"] == head
+        and body["base"] == base
+        and body["state"] == "OBSERVED"
+        and body["blocked"] is False
+    )
+    packet["lanes"].append(
+        dict(
+            lane="janitor",
+            state="PASS" if ok else "BLOCK",
+            leads=len(body["leads"]),
+            findings=len(body["findings"]),
+            receipt_sha256=compat_sha(sealed),
+            receipt_id=body["receipt_id"],
+        )
+    )
+    if not ok:
+        packet["actions"].append(
+            "Review the signed Janitor guard and restore complete credential coverage."
+        )
+
+
+def _brick_packet(root, missions, ui, head, mobile, pin, guard_base=None):
+    root = Path(root)
+    packet = {"lanes": [], "actions": []}
+    for name in missions:
+        _mission_check(root, name, packet, ui)
+    if guard_base:
+        _mission_guard(root, head, guard_base, packet)
+    if mobile:
+        from .appforge_device_reality import verify_physical_release_matrix
+
+        matrix = verify_physical_release_matrix(
+            root, Path(mobile), billing_policy_sha256=pin
+        )
+        ok = matrix["ok"] is True and matrix["candidate"]["source_commit"] == head
+        packet["lanes"].append(
+            dict(
+                lane="appforge",
+                state="PASS" if ok else "BLOCK",
+                receipt_sha256=matrix["receipt_sha256"],
+            )
+        )
+        if not ok:
+            packet["actions"].append(
+                "Supply physical iOS and Android evidence for this HEAD with --physical-matrix PATH."
+            )
+    return packet
+
+
+def _watch_package(folder, digest, deadline):
+    import os
+
+    with os.scandir(folder) as entries:
+        for item in sorted(entries, key=lambda e: e.name):
+            if item.name == "__pycache__":
+                continue
+            _remaining(deadline)
+            if (
+                item.is_symlink()
+                or getattr(item.stat(follow_symlinks=False), "st_file_attributes", 0)
+                & 0x400
+            ):
+                raise ValueError("Cannot reuse a scan with linked package files.")
+            digest.update(os.fsencode(item.name) + b"\0")
+            if item.is_dir():
+                _watch_package(item.path, digest, deadline)
+                digest.update(b"\0")
+            elif item.is_file():
+                with open(item.path, "rb") as stream:
+                    file_hash = hashlib.sha256()
+                    while block := stream.read(131072):
+                        file_hash.update(block)
+                    digest.update(file_hash.digest())
+            else:
+                raise ValueError("Unsupported entry in scanner package.")
+
+
+def _watch_identity(root, deadline):
+    """Include code, runtime, local Git config and index bytes in cache validity."""
+    from importlib.metadata import version, PackageNotFoundError
+
+    digest = hashlib.sha256(sys.version.encode())
+    for name in ("cryptography", "httpx", "PyYAML", "sqlglot", "pytest"):
+        try:
+            installed = version(name)
+        except PackageNotFoundError:
+            installed = "unavailable"
+        digest.update((name + ":" + installed + "\n").encode())
+    package = Path(__file__).resolve().parent
+    _watch_package(package, digest, deadline)
+    implementation = digest.hexdigest()
+    git_config = _check_git(
+        root, deadline, "config", "--null", "--list", "--show-origin"
+    )
+    return hashlib.sha256(implementation.encode() + b"\0" + git_config).hexdigest()
+
+
+def _daily_scan_lane(args, root, deadline, report, snapshot):
+    cache = getattr(args, "_warm", None)
+    if cache is None:
+        flags = ["--static-only" if args.since else "--staged"]
+        if args.worker_config:
+            flags = ["--deep", "--worker-config", args.worker_config]
+        if args.check_deps:
+            flags.append("--check-deps")
+        return _check_child(root, deadline, "scan", *flags)
+    identity = _watch_identity(root, deadline)
+    report["scanner_sha256"] = identity
+    report["reused_scan"] = (
+        cache.get("snapshot") == snapshot and cache.get("identity") == identity
+    )
+    if report["reused_scan"]:
+        return cache["scan"]
+    cache.clear()
+    scan = _check_child(root, deadline, "scan", "--staged")
+    if identity != _watch_identity(root, deadline):
+        raise ValueError("Scanner or Git configuration changed. Restart the watcher.")
+    if scan["static_security"]["audit_coverage"]["complete"] is True:
+        cache.update(snapshot=snapshot, scan=scan, identity=identity)
+    return scan
+
+
+def _watch_checks(args):
+    """Keep one offline process alive. No arbitrary argv, shell, tests or disk cache."""
+    if not args.json or any(
+        (
+            args.since is not None,
+            args.trust_tests,
+            args.repair_oracle,
+            args.agent,
+            args.incident,
+            args.feature,
+            args.physical_matrix,
+        )
+    ):
+        print(
+            "--watch needs --json and staged scans only. Send check or quit on stdin.",
+            file=sys.stderr,
+        )
+        return 2
+    args._warm = {}
+    args.watch = False
+    last = 0
+    while line := sys.stdin.readline(32):
+        if line.strip() == "quit":
+            break
+        if line.strip() != "check":
+            print(
+                json.dumps({"verdict": "BLOCK", "actions": ["Send check or quit."]}),
+                flush=True,
+            )
+            return 2
+        last = _run_check(args)
+        if last:
+            args._warm.clear()
+    return last
+
+
+def _daily_economy(report, root):
+    """Only count comparable outcomes. No hypothetical token conversion."""
+    import time
+
+    report["token_economy"] = {
+        "scope": "workspace_pairs",
+        "pairs": 0,
+        "saved_tokens": None,
+    }
+    if (root / ".factory" / "savings").is_dir():
+        from .live_activity import _live_token_savings
+
+        report["token_economy"].update(_live_token_savings(root, int(time.time()) // 5))
+
+
+def _dependency_lane(scan, report):
+    deps = scan["fast_checks"]["dependencies"]
+    ok = (
+        deps["state"] == "OK"
+        and deps["checked_count"] > 0
+        and deps["unknown_count"] == deps["unpinned_count"] == deps["breach_count"] == 0
+    )
+    report["lanes"].append(
+        {
+            "lane": "dependencies",
+            "state": "PASS" if ok else "BLOCK",
+            "checked": deps.get("checked_count", 0),
+            "advisories": deps.get("breach_count", 0),
+        }
+    )
+    if not ok:
+        raise ValueError(
+            "Pin dependencies and resolve missing OSV results or advisories with factory scan --check-deps."
+        )
+
+
+def _check_healing(args, root, deadline, report):
+    """Link the exact reviewed repair. Never run commands from the supplied receipt."""
+    from .journey_proof import _digest
+
+    path = args.heal_receipt
+    if path is None:
+        if args.heal_sha256 is not None or (
+            args.task in {"fix", "refactor", "debug"}
+            and not any((args.repair_oracle, args.incident))
+        ):
+            raise ValueError(
+                "Supply factory journey heal-verify evidence with --heal-receipt PATH --heal-sha256 HASH, or use a pinned incident or repair."
+            )
+        return
+    if not args.since or not args.heal_sha256:
+        raise ValueError(
+            "Supply a trusted --heal-sha256 and --since BASE for Journey verification."
+        )
+    with path.open("rb") as stream:
+        raw = stream.read(1048577)
+    if len(raw) > 1048576 or hashlib.sha256(raw).hexdigest() != args.heal_sha256:
+        raise ValueError("Journey receipt is oversized or its approved digest differs.")
+    data = json.loads(raw)
+    digest = data.pop("receipt_sha256")
+    snapshot = report["snapshot"]
+    patch = _check_git(
+        root,
+        deadline,
+        "diff",
+        "--binary",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        snapshot["base"],
+        snapshot["head"],
+        "--",
+    )
+    if (
+        data["schema"] != "factory.proof-gated-healing-receipt.v1"
+        or digest != _digest(data)
+        or data["decision"] != "admissible_for_human_review"
+        or data["marker"] != "HEALING_PROOF_ADMISSIBLE"
+        or data["patch"]["sha256"] != hashlib.sha256(patch).hexdigest()
+        or sorted(data["patch"]["changed_paths"]) != sorted(snapshot["paths"])
+        or not all(
+            data["facts"][name] is True
+            for name in (
+                "positive_exit_zero",
+                "negative_exit_nonzero",
+                "coverage_preserved",
+                "semantic_identity_valid",
+            )
+        )
+    ):
+        raise ValueError(
+            "Journey evidence does not prove this exact patch. Repeat heal-verify on the current Git diff."
+        )
+    report["lanes"].append(
+        dict(
+            lane="journey",
+            state="PASS",
+            receipt_sha256=digest,
+            patch_sha256=data["patch"]["sha256"],
+        )
+    )
+
+
+def _daily_coverage(args, root, deadline, report, snapshot):
+    paths = snapshot["paths"]
+    scan = _daily_scan_lane(args, root, deadline, report, snapshot)
+    row = _check_scan(scan, not args.since)
+    if args.worker_config and (
+        scan["state"] != "PASS" or not scan.get("deep_audit", {}).get("lanes")
+    ):
+        raise ValueError(
+            "Native coverage incomplete. Run factory scan --deep with the same signed worker configuration."
+        )
+    if (
+        not args.since
+        and scan["staged_scope"]["change_sha256"] != snapshot["change_sha256"]
+    ):
+        raise ValueError("Git snapshot changed during capture. Retry the check.")
+    report["lanes"].append(row)
+    report["actions"].extend(_check_scan_actions(row, scan, paths, report["policy"]))
+    if args.check_deps:
+        _dependency_lane(scan, report)
+    row["state"] = "REVIEW" if report["actions"] else "PASS"
+    blocked = "BLOCKED" in (row["full_scan_state"], row["static_state"])
+    if blocked:
+        row["state"] = "BLOCK"
+    return blocked
 
 
 def _daily_check(args, root, deadline, report):
@@ -796,38 +1480,38 @@ def _daily_check(args, root, deadline, report):
         )
     rules = _check_policy(root, deadline, snapshot)
     levels = {rules.get(Path(p).suffix.lower(), rules.get("*", "warn")) for p in paths}
-    strict = args.strict or args.agent or "block" in levels
+    strict = args.strict or args.agent or bool(args.task) or "block" in levels
     report["policy"] = "block" if strict else "warn" if "warn" in levels else "observe"
-    scan = _check_child(
-        root, deadline, "scan", "--static-only" if args.since else "--staged"
-    )
-    row = _check_scan(scan, not args.since)
-    if (
-        not args.since
-        and scan["staged_scope"]["change_sha256"] != snapshot["change_sha256"]
-    ):
-        raise ValueError("Git snapshot changed during capture. Retry the check.")
-    report["lanes"].append(row)
-    report["actions"].extend(_check_scan_actions(row, scan, paths, report["policy"]))
-    row["state"] = "REVIEW" if report["actions"] else "PASS"
-    blocked = "BLOCKED" in (row["full_scan_state"], row["static_state"])
-    if blocked:
-        row["state"] = "BLOCK"
+    missions = _daily_routes(paths, rules, args.feature)
+    report["missions"] = missions
+    if args.task and not missions:
+        raise ValueError(
+            "Name the mission with --feature NAME or map its paths in the base .factory/check.json."
+        )
+    required_block = _daily_bricks(args, root, deadline, report, missions)
+    if args.since and required_block:
+        return "BLOCK"
+    _check_healing(args, root, deadline, report)
+    blocked = _daily_coverage(args, root, deadline, report, snapshot)
     if args.trust_tests and not blocked:
         blocked = _check_proof(root, deadline, snapshot["base"], report, args)
     elif (args.since or args.agent) and not blocked:
         report["actions"].append(
             "First Proof skipped. Review project tests before enabling --trust-tests."
         )
+
     if snapshot != _check_snapshot(root, deadline, args.since, args.trust_tests):
         raise ValueError("Git snapshot changed. Re-run on the current revision.")
+    _daily_economy(report, root)
     _remaining(deadline)
-    if blocked or (report["actions"] and strict):
+    if required_block or blocked or (report["actions"] and strict):
         return "BLOCK"
     return "WARN" if report["actions"] else "PASS"
 
 
 def _run_check(args):
+    if args.watch:
+        return _watch_checks(args)
     import time
     from . import compat_sha
 
@@ -837,6 +1521,7 @@ def _run_check(args):
     report = {
         "schema": "factory.check.v1",
         "scope": "pr" if args.since else "staged",
+        "task": args.task,
         "budget_seconds": budget,
         "lanes": [],
         "actions": [],
@@ -849,6 +1534,8 @@ def _run_check(args):
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         report.pop("repair", None)
+        report.pop("incident", None)
+        report.pop("regression", None)
         report["verdict"] = "BLOCK"
         report["actions"].append(
             str(exc)
@@ -858,20 +1545,64 @@ def _run_check(args):
     report["elapsed_ms"] = round((time.monotonic() - start) * 1000)
     report["receipt_sha256"] = compat_sha(report)
     if args.json:
-        print(json.dumps(report, sort_keys=True))
+        print(json.dumps(report, sort_keys=True), flush=True)
     else:
         print(
             f"{report['verdict']}  {report['scope']} check ({report['elapsed_ms']} ms). Local scope only."
         )
         for lane in report["lanes"]:
             print(f"  {lane['lane']}  {lane['state']}")
+        savings = report.get("token_economy", {})
+        if savings.get("pairs"):
+            print(
+                f"  Workspace tokens saved: {savings['saved_tokens']} across {savings['pairs']} matched pairs."
+            )
         for action in report["actions"]:
             print(f"  {action}")
     return 2 if report["verdict"] == "BLOCK" else 0
 
 
+def _adopt(args):
+    from .adoption import first_proof_survey
+    from . import compat_sha
+
+    root = Path(args.root).resolve()
+    if not root.is_dir():
+        print("Select a project directory with --root.", file=sys.stderr)
+        return 2
+    survey = first_proof_survey(root)
+    routes = list(_proof_routes(survey))
+    steps = ["factory first-proof --discover", "factory check --staged"]
+    if not (root / "harness/harness.yaml").exists():
+        steps.append("hsf harness seed --from all")
+    if not (root / ".factory/native-worker-config.json").exists() and routes:
+        steps.append("factory doctor --strict")
+    packet = {
+        "schema": "factory.adopt.v1",
+        "languages": routes,
+        "steps": steps,
+        "ran_tests": False,
+        "release_approval": False,
+    }
+    packet["receipt_sha256"] = compat_sha(packet)
+    if args.json:
+        print(json.dumps(packet, sort_keys=True))
+    else:
+        print("Local project inventory. No tests or installers ran.")
+        _show_proof_routes(survey)
+        print(
+            "Next steps",
+            *steps,
+            sep="\
+  ",
+        )
+    return 0
+
+
 def run(args: Any) -> int:
     """Execute a First Lap command after parser selection."""
+    if args.cmd == "adopt":
+        return _adopt(args)
     if args.cmd == "check":
         return _run_check(args)
     if args.cmd == "first-proof":
@@ -1313,6 +2044,8 @@ def _type_only_assertion(source: str, stmt: Any, fn_name: str) -> str | None:
 
 _PROOF_TOOLS = {
     "JavaScript/TypeScript": ("node", "Node 22 and the factory extra"),
+    "C": ("clang", "Clang and the platform C SDK"),
+    "C++": ("clang++", "Clang++ and the platform C++ SDK"),
     "Go": ("go", "Go test"),
     "Java": ("mvn", "Maven Surefire"),
     "Kotlin": ("mvn", "Maven Surefire"),

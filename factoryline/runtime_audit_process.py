@@ -675,6 +675,7 @@ def run_bounded_command(
     artifact_tree: Path | None = None,
     tool_context: dict | None = None,
     swift_sdk: Path | None = None,
+    windows_compiler_discovery: bool = False,
 ) -> dict:
     """Hash streams without retaining logs; terminate on timeout/output overflow."""
     facts = _facts()
@@ -705,6 +706,21 @@ def run_bounded_command(
         )
     try:
         environment = _environment(scratch, swift_sdk=swift_sdk)
+        if (
+            windows_compiler_discovery
+            and os.name == "nt"
+            and argv
+            and Path(argv[0]).stem.lower() in {"clang", "clang++"}
+        ):
+            for key in (
+                "ProgramFiles",
+                "ProgramFiles(x86)",
+                "ProgramData",
+                "ALLUSERSPROFILE",
+            ):
+                directory = Path(os.environ.get(key, ""))
+                if directory.is_absolute() and directory.is_dir():
+                    environment[key] = str(directory)
         if go_cache is not None:
             environment["GOCACHE"] = str(go_cache)
             environment["LOCALAPPDATA"] = environment["HOME"]

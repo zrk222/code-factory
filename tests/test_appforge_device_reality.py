@@ -15,14 +15,17 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
+from factoryline import compat_sha
 from factoryline.appforge_device_reality import (
     ANDROID_OBSERVATION_SCHEMA,
     DEVICE_FIRST_PROOF_APPROVAL_SCHEMA,
     DEVICE_FIRST_PROOF_SCHEMA,
+    PHYSICAL_RELEASE_MATRIX_SCHEMA,
     create_device_reality_intent_envelope,
     device_reality_projection,
     verify_device_first_proof,
     verify_device_reality,
+    verify_physical_release_matrix,
 )
 from factoryline.cli import main
 from factoryline.oracle_firewall import capture_intent_handoff, seal_oracle_contract
@@ -388,19 +391,37 @@ def test_device_reality_cli_seals_then_verifies_only_workspace_scoped_inputs(
 
 
 def _device_proof(
-    tmp_path: Path, mutant_xml: str, *, oracle_match: bool = True
+    tmp_path: Path,
+    mutant_xml: str,
+    *,
+    oracle_match: bool = True,
+    scope: Path | None = None,
+    platform: str = "android",
+    runner: str = "espresso",
+    assertion: str = "expired-access-blocked",
 ) -> Path:
+    def reference(path: Path) -> dict[str, str]:
+        return {
+            "path": path.relative_to(scope or tmp_path).as_posix(),
+            "sha256": _sha(path),
+        }
+
     def artifact(name: str, text: str) -> dict[str, str]:
         path = tmp_path / name
         path.write_text(text, encoding="utf-8")
-        return {"path": name, "sha256": _sha(path)}
+        return reference(path)
 
-    binaries = [artifact("original.apk", "original"), artifact("mutant.apk", "mutant")]
+    extension = "ipa" if platform == "ios" else "apk"
+    prefix = f"{platform} " if scope else ""
+    binaries = [
+        artifact(f"original.{extension}", f"{prefix}original"),
+        artifact(f"mutant.{extension}", f"{prefix}mutant"),
+    ]
     sources = [
         artifact("original.tar", "original source"),
         artifact("mutant.tar", "mutant source"),
     ]
-    profile = {"candidate": CANDIDATE, "platform": "android", "runner": "espresso"}
+    profile = {"candidate": CANDIDATE, "platform": platform, "runner": runner}
     approval = _write(
         tmp_path / "approval.json",
         {
@@ -410,7 +431,7 @@ def _device_proof(
             "approved_at": "2026-12-10T01:00:00+00:00",
             "test_classname": "RestoreJourney",
             "test_name": "expiredAccessStaysBlocked",
-            "assertion": "expired-access-blocked",
+            "assertion": assertion,
             "baseline_binary_sha256": binaries[0]["sha256"],
             "mutant_binary_sha256": binaries[1]["sha256"],
             "baseline_source_sha256": sources[0]["sha256"],
@@ -422,12 +443,16 @@ def _device_proof(
             },
         },
     )
-    device = {"device_id": "lab-phone", "device_kind": "physical", "os_version": "15"}
+    device = {
+        "device_id": "00008020-0011223344556677" if platform == "ios" else "lab-phone",
+        "device_kind": "physical",
+        "os_version": "15",
+    }
     evidence = {
         "schema": DEVICE_FIRST_PROOF_SCHEMA,
         **profile,
         **device,
-        "approval": {"path": approval.name, "sha256": _sha(approval)},
+        "approval": reference(approval),
         "runs": [],
     }
     for index, phase in enumerate(("baseline", "mutant", "restore"), start=1):
@@ -441,7 +466,7 @@ def _device_proof(
             {
                 **device,
                 "phase": phase,
-                "run_id": f"device-run-{phase}",
+                "run_id": f"{platform}-{assertion}-{phase}",
                 "started_at": f"2026-12-10T01:{index}0:00Z",
                 "finished_at": f"2026-12-10T01:{index}1:00Z",
                 "returncode": int(bool(is_mutant and mutant_xml)),
@@ -450,6 +475,28 @@ def _device_proof(
                 "report": artifact(f"{phase}.xml", report),
             }
         )
+        if runner == "android-instrumentation":
+            run = evidence["runs"][-1]
+            binary_sha = run["binary"]["sha256"]
+            transcript = artifact(
+                f"{phase}-native.txt",
+                "INSTRUMENTATION_CODE: -1\n"
+                f"INSTRUMENTATION_RESULT: run_id={run['run_id']}\n"
+                f"INSTRUMENTATION_RESULT: {assertion}={'failed' if run['returncode'] else 'passed'}\n",
+            )
+            run["native_observation"] = reference(
+                _write(
+                    tmp_path / f"{phase}-native.json",
+                    {
+                        "schema": ANDROID_OBSERVATION_SCHEMA,
+                        "run_id": run["run_id"],
+                        "device_id": run["device_id"],
+                        "installed_before_sha256": binary_sha,
+                        "installed_after_sha256": binary_sha,
+                        "transcript": transcript,
+                    },
+                )
+            )
     observed_tree = (
         '{"role":"button","name":"Restore"}'
         if oracle_match
@@ -603,6 +650,208 @@ def test_device_first_proof_rejects_wrong_source_and_chronology(tmp_path: Path) 
     _write(manifest, proof)
     with pytest.raises(RevenueForgeError, match="restore timestamp order differs"):
         verify_device_first_proof(tmp_path, manifest)
+
+
+@pytest.fixture
+def physical_matrix(tmp_path):
+    platforms = {}
+    for platform, runner, raw_inventory in (
+        (
+            "ios",
+            "xcuitest",
+            "== Devices ==\nLab iPhone (15) (00008020-0011223344556677)\n"
+            "== Simulators ==\niPhone Simulator (15) (F5C600E1-5387-40DD-885A-143B9087B68F)\n",
+        ),
+        (
+            "android",
+            "android-instrumentation",
+            "List of devices attached\nlab-phone device usb:3-1 product:example model:Lab\n",
+        ),
+    ):
+        folder = tmp_path / platform
+        folder.mkdir()
+        inventory = folder / "inventory.txt"
+        inventory.write_text(raw_inventory, encoding="utf-8")
+        journeys = ["upgrade", "offline", "accessibility", "rollback"]
+        billing = platform == "ios"
+        if billing:
+            journeys.append("billing")
+        proofs = {}
+        for journey in journeys:
+            evidence_folder = folder / journey
+            evidence_folder.mkdir()
+            manifest = _device_proof(
+                evidence_folder,
+                f'<failure message="APPFORGE_ASSERTION:{journey}"/>',
+                scope=tmp_path,
+                platform=platform,
+                runner=runner,
+                assertion=journey,
+            )
+            proofs[journey] = _ref(tmp_path, manifest)
+        binary = json.loads(manifest.read_bytes())["runs"][0]["binary"]
+        platforms[platform] = {
+            "artifact": binary,
+            "inventory": _ref(tmp_path, inventory),
+            "billing": billing,
+            "proofs": proofs,
+        }
+        if not billing:
+            platforms[platform]["billing_exemption"] = {
+                "reviewed_by": "Synthetic release reviewer",
+                "reason": "No Android purchases",
+            }
+    matrix = {
+        "schema": PHYSICAL_RELEASE_MATRIX_SCHEMA,
+        "candidate": CANDIDATE,
+        "platforms": platforms,
+    }
+    return _write(tmp_path / "physical-release.json", matrix)
+
+
+@pytest.fixture
+def billing_policy_sha256(physical_matrix):
+    matrix = json.loads(physical_matrix.read_bytes())
+    android = matrix["platforms"]["android"]
+    return compat_sha(
+        {
+            "candidate": matrix["candidate"],
+            "exemptions": {
+                "android": {
+                    **android["billing_exemption"],
+                    "artifact_sha256": android["artifact"]["sha256"],
+                },
+            },
+        }
+    )
+
+
+def test_physical_release_matrix_replays_both_platforms_read_only(
+    tmp_path, physical_matrix, billing_policy_sha256, capsys
+):
+    before = {path: _sha(path) for path in tmp_path.rglob("*") if path.is_file()}
+    expected = verify_physical_release_matrix(
+        tmp_path, physical_matrix, billing_policy_sha256=billing_policy_sha256
+    )
+    assert before == {
+        path: _sha(path) for path in tmp_path.rglob("*") if path.is_file()
+    }
+    assert (
+        main(
+            [
+                "appforge",
+                "physical-release-matrix",
+                "--root",
+                str(tmp_path),
+                "--matrix",
+                str(physical_matrix),
+                "--billing-policy-sha256",
+                billing_policy_sha256,
+                "--json",
+            ]
+        )
+        == 0
+    )
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["marker"] == "APPFORGE_PHYSICAL_RELEASE_MATRIX_READY"
+    assert set(receipt["platforms"]) == {"ios", "android"}
+    assert set(receipt["platforms"]["ios"]["proofs"]) == {
+        "upgrade",
+        "offline",
+        "accessibility",
+        "billing",
+        "rollback",
+    }
+    assert receipt == expected
+    assert before == {
+        path: _sha(path) for path in tmp_path.rglob("*") if path.is_file()
+    }
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        ("missing-platform", "both iOS and Android"),
+        ("missing-journey", "these journeys"),
+        ("unspecified-billing", "billing applicability"),
+        ("missing-exemption", "billing exemption"),
+        ("same-candidate-drift", "billing policy digest differs"),
+        ("exemption-drift", "billing policy digest differs"),
+        ("exempt-artifact-drift", "billing policy digest differs"),
+        ("missing-policy-pin", "externally pinned billing policy"),
+        ("other-artifact", "CAUGHT proof"),
+        ("changed-artifact", "artifact digest differs"),
+        ("emulator-inventory", "inventory is missing"),
+        ("ios-simulator", "inventory is missing"),
+        ("virtual-run", "CAUGHT proof"),
+        ("wrong-journey", "CAUGHT proof"),
+        ("reported-pass", "CAUGHT proof"),
+    ],
+)
+def test_physical_release_matrix_fails_closed(
+    tmp_path, physical_matrix, billing_policy_sha256, mutation, message
+):
+    matrix = json.loads(physical_matrix.read_bytes())
+    android = matrix["platforms"]["android"]
+    ios = matrix["platforms"]["ios"]
+    if mutation == "missing-platform":
+        del matrix["platforms"]["android"]
+    elif mutation == "missing-journey":
+        del android["proofs"]["rollback"]
+    elif mutation == "unspecified-billing":
+        del android["billing"]
+    elif mutation == "missing-exemption":
+        del android["billing_exemption"]
+    elif mutation == "same-candidate-drift":
+        matrix["candidate"]["source_commit"] = "b" * 40
+    elif mutation == "exemption-drift":
+        android["billing_exemption"]["reviewed_by"] = "Different reviewer"
+    elif mutation == "exempt-artifact-drift":
+        android["artifact"] = ios["artifact"]
+    elif mutation == "missing-policy-pin":
+        billing_policy_sha256 = None
+    elif mutation == "other-artifact":
+        ios["artifact"] = android["artifact"]
+    elif mutation == "changed-artifact":
+        (tmp_path / android["artifact"]["path"]).write_bytes(b"new release package")
+    elif mutation in {"emulator-inventory", "ios-simulator"}:
+        row = android if mutation == "emulator-inventory" else ios
+        inventory = tmp_path / row["inventory"]["path"]
+        inventory.write_text(
+            "List of devices attached\nemulator-5554 device product:sdk\n"
+            if row is android
+            else "== Devices ==\n== Simulators ==\nSimulator (15) (00008020-0011223344556677)",
+            encoding="utf-8",
+        )
+        row["inventory"] = _ref(tmp_path, inventory)
+    elif mutation == "wrong-journey":
+        android["proofs"]["offline"] = android["proofs"]["upgrade"]
+    else:
+        path = tmp_path / ios["proofs"]["offline"]["path"]
+        evidence = json.loads(path.read_bytes())
+        if mutation == "virtual-run":
+            evidence["device_kind"] = "virtual"
+            for run in evidence["runs"]:
+                run["device_kind"] = "virtual"
+        else:
+            run = evidence["runs"][1]
+            report = tmp_path / run["report"]["path"]
+            report.write_text(
+                report.read_text(encoding="utf-8").replace(
+                    '<failure message="APPFORGE_ASSERTION:offline"/>', ""
+                ),
+                encoding="utf-8",
+            )
+            run["report"] = _ref(tmp_path, report)
+            run["returncode"] = 0
+        _write(path, evidence)
+        ios["proofs"]["offline"] = _ref(tmp_path, path)
+    _write(physical_matrix, matrix)
+    receipt = verify_physical_release_matrix(
+        tmp_path, physical_matrix, billing_policy_sha256=billing_policy_sha256
+    )
+    assert receipt["ok"] is False
+    assert message in receipt["findings"][0]["detail"]
 
 
 @pytest.mark.parametrize(

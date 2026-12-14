@@ -195,6 +195,113 @@ def test_study_counts_preserve_losses_and_unclear_lines():
     )
 
 
+def test_frozen_selection_evaluation_binds_roster_key_and_outputs(tmp_path):
+    digest = _gain["digest"]
+    repos = [f"{index:032x}" for index in range(4)]
+    positive, other = "a" * 32, "b" * 32
+    packet = {
+        "schema": "factory.selection-packets.v1",
+        "repositories": [
+            {"repo_id": repo, "options": [positive, other]} for repo in repos
+        ],
+    }
+    key = {
+        "schema": "factory.selection-answer-key.v1",
+        "repositories": [{"repo_id": repo, "positives": [positive]} for repo in repos],
+    }
+
+    def save(name, value):
+        path = tmp_path / name
+        raw = json.dumps(value).encode()
+        path.write_bytes(raw)
+        return path, digest(raw)
+
+    packet_path, packet_sha = save("packet.json", packet)
+    key_path, key_sha = save("key.json", key)
+    pin = dict(
+        provider="fixture",
+        model="fixture",
+        revision="2026-12-14",
+        prompt_sha256="f" * 64,
+    )
+    roles = {
+        role: pin
+        for role in (
+            "hunter",
+            "verify",
+            "caller",
+            "falsify",
+            "labeller_a",
+            "labeller_b",
+            "adjudicator",
+        )
+    }
+    model_roles = {"baseline": roles, "candidate": roles}
+    plan = dict(
+        schema="factory.frozen-selection-plan.v1",
+        packets_sha256=packet_sha,
+        answer_key_sha256=key_sha,
+        max_selected_per_repository=1,
+        registered_roles=model_roles,
+    )
+    plan_path, plan_sha = save("plan.json", plan)
+    output = dict(
+        schema="factory.frozen-selection-outputs.v1",
+        registration_sha256=plan_sha,
+        packets_sha256=packet_sha,
+        observed_roles=copy.deepcopy(model_roles),
+        arms={
+            "baseline": [],
+            "candidate": [
+                dict(
+                    repo_id=repos[0],
+                    status="completed",
+                    selected=[positive],
+                    reported=[positive],
+                ),
+                dict(
+                    repo_id=repos[1],
+                    status="completed",
+                    selected=[positive],
+                    reported=[],
+                ),
+                dict(repo_id=repos[2], status="error", selected=[], reported=[]),
+            ],
+        },
+    )
+    output_path, output_sha = save("output.json", output)
+    score = _gain["score_frozen_selections"]
+    args = (plan_path, packet_path, output_path, key_path, plan_sha)
+    report = score(*args, output_sha)["arms"]
+    candidate = report["candidate"]
+    assert candidate["registered_repositories"] == 4
+    assert (candidate["completed"], candidate["errors"], candidate["missing"]) == (
+        2,
+        1,
+        1,
+    )
+    assert candidate["completed_without_reports"] == 1
+    assert candidate["selection"]["recall"] == 0.5
+    assert candidate["downstream"]["recall"] == 0.25
+    assert candidate["downstream"]["precision"] == 1.0
+    assert report["baseline"]["downstream"]["precision"] is None
+    with pytest.raises(ValueError, match="digest mismatch"):
+        score(plan_path, packet_path, output_path, key_path, "f" * 64, output_sha)
+    with pytest.raises(ValueError, match="digest mismatch"):
+        score(*args, "f" * 64)
+    key["repositories"][0]["positives"] = [other]
+    save("key.json", key)
+    with pytest.raises(ValueError, match="digest mismatch"):
+        score(*args, output_sha)
+    output["observed_roles"]["candidate"]["verify"]["revision"] = "2026-12-15"
+    _, changed_sha = save("output.json", output)
+    with pytest.raises(ValueError, match="Changed role"):
+        score(*args, changed_sha)
+    packet["repositories"][0]["answer_hint"] = positive
+    with pytest.raises(ValueError, match="Unexpected opaque roster metadata"):
+        _gain["_selection_rosters"](packet, key)
+
+
 def test_prospective_study_pins_require_observed_roles():
     roles = (
         "hunter",

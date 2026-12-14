@@ -171,6 +171,46 @@ To set extension policy, commit `{".py":"block","*":"warn"}` in
 without prompting, but cannot suppress missing coverage or blocking results.
 No model or hosted review runs in this command.
 
+### Start with the change you have
+
+Run `factory adopt` to see test hints, available tools and suggested next steps.
+It does not install software or execute project tests. For repeated staged
+checks, start `factory check --watch --json` and send one `check` per line
+on stdin, then `quit`. Reuse requires the same index changes, HEAD, Git
+configuration and scanner fingerprint. A blocked request clears the cache.
+
+For a named maintenance mission, start with a clean commit and a trusted
+ancestor. Map paths on the base revision with
+`{"missions":{"checkout":["src/shop/","tests/shop/"]}}` in `.factory/check.json`
+or add a feature explicitly. For example, after preparing the mission evidence
+and setting up a local signing key with `factory ops janitor keygen`, run
+
+```sh
+factory check --since origin/main --task feature --feature checkout --trust-tests --json
+```
+
+The check reads strict SpecLine and ForgeLine evidence before project tests.
+It checks applicable decision and UI proofs and a signed Janitor guard.
+Missing evidence blocks the mission. The command does not generate a spec,
+run an agent or approve a merge. A `dependency` mission requires
+`--check-deps`, which sends package names and versions to OSV. `fix`, `debug`
+and `refactor` require a pinned incident, test repair or Journey proof. For
+Journey use `--heal-receipt PATH --heal-sha256 HASH` with an independently
+retained file digest. The approved patch must match
+`git diff --binary --no-ext-diff --no-textconv --no-renames BASE HEAD --`.
+
+Add `--native-manifest PATH` or `--typescript-manifest PATH` to a trusted PR
+check to prove a reviewed mutation in a changed source file. C and C++ trials
+build the source, named test and generated driver with Clang. The test
+returns 0 for success and 1 for a failed assertion. A build error is
+incomplete. `--worker-config PATH` requests configured signed native scanning.
+A mutation result cannot fill a missing language scan.
+
+Mobile changes require a current iOS and Android matrix at
+`.factory/appforge/physical-release-matrix.json` or `--physical-matrix PATH`.
+A billing exemption also needs a separate approved `--billing-policy-sha256`
+bound to the candidate, exempt artifact, reviewer and reason.
+
 ### Check a proposed repair or a fleet
 
 For a trusted Python checkout, use a sealed Oracle contract with a
@@ -185,10 +225,22 @@ factory controls fleet --root . --manifest controls/fleet.json --check --workers
 ```
 
 A surviving mutation gets one attempt on a disposable copy. Only an
-unambiguous direct call or assignment is eligible. `ACCEPTED_CANDIDATE`
+unambiguous direct call, assignment, truth assertion or type assertion is eligible. `ACCEPTED_CANDIDATE`
 returns a reviewable test patch in `repair.patch` when the same test catches
 the same break. The original checkout stays blocked until you apply the patch
-and check it again. Temporary copies do not restrict the tests' permissions.
+and check it again. Repeat the Oracle command with
+`--recheck-repair PRIOR.json --prior-sha256 DIGEST` using the original
+`receipt_sha256`. For a production regression, use
+`--incident PATH --incident-sha256 HASH` with a sanitized, approved incident
+instead. The selected test must pass now and fail by assertion when CF
+restores the deployment's affected module. This replays one module in the
+current test environment. Temporary copies do not restrict test permissions.
+
+For durable fleet checks add `--resume --state-key PATH` with an independent
+32-byte key outside the workspaces. Read authenticated results with
+`factory controls fleet --root . --manifest controls/fleet.json --history --state-key PATH`.
+Live shows measured proof outcomes and timing. Token comparisons require
+paired runs with equivalent results.
 
 Fleet mode reads the existing `factory.control-fleet.v1` manifest. Each
 repository needs `id`, `path` and `policy`. Optional `risk` orders work from

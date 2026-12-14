@@ -3113,6 +3113,8 @@ FIRST_PROOF_OTHER_TEST_PATTERNS = {
         ".test.cjs",
         ".spec.cjs",
     ),
+    "C": ("_test.c", "Test.c"),
+    "C++": ("_test.cpp", "Test.cpp", "_test.cc", "_test.cxx"),
     "Go": ("_test.go",),
     "Java": ("Test.java", "Tests.java"),
     "Ruby": ("_spec.rb", "_test.rb"),
