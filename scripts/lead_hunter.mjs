@@ -125,22 +125,24 @@ export function findSiblingCallers(fileMap, targetPath, symbol, { maxCallers = 3
   return hits;
 }
 
-/** Find up to `limit` callee definitions invoked on `lineNo` outside its +/-80 window or in sibling files. */
-export function findSiblingCallees(fileMap, currentPath, text, lineNo, limit = 3) {
-  const row = String(text ?? '').split('\n')[lineNo - 1] ?? '';
-  const skip = new Set(['if', 'for', 'while', 'switch', 'return', 'catch', 'new', 'typeof', 'sizeof', 'function', 'def', 'func', 'print', 'len', 'str', 'int', 'bool', 'open', 'join', 'format', 'append', 'push', 'map', 'filter', 'slice', 'split', 'trim', 'toString', 'require', 'import', 'super', 'this']);
-  const names = [...new Set([...row.matchAll(/\b([A-Za-z_][A-Za-z0-9_]{2,})\s*\(/g)].map(m => m[1]))].filter(n => !skip.has(n));
-  const hits = [];
+const CALL_SKIP = new Set(['if', 'for', 'while', 'switch', 'return', 'catch', 'new', 'typeof', 'sizeof', 'function', 'def', 'func', 'print', 'len', 'str', 'int', 'bool', 'open', 'join', 'format', 'append', 'push', 'map', 'filter', 'slice', 'split', 'trim', 'toString', 'require', 'import', 'super', 'this']);
+/** Distinct names called on one source row, control-flow and generic names skipped: the names a callee is looked up by. */
+export const calledNames = row => [...new Set([...String(row).matchAll(/\b([A-Za-z_][A-Za-z0-9_]{2,})\s*\(/g)].map(m => m[1]))].filter(n => !CALL_SKIP.has(n));
+export const calleeSnippet = (lines, idx) => lines.slice(idx, idx + HUNTER_LIMITS.calleeLines).map((l, k) => `${String(idx + 1 + k).padStart(5)} | ${l.slice(0, 240)}`).join('\n');
+/** Up to `limit` callee definitions invoked on `lineNo`: outside its +/-80 window or in sibling files, then from `repo` (hunt-index callees). */
+export function findSiblingCallees(fileMap, currentPath, text, lineNo, limit = 3, repo = null) {
+  const names = calledNames(String(text ?? '').split('\n')[lineNo - 1] ?? ''), hits = [];
   for (const sym of names) {
     const defRe = new RegExp(`^(?:\\s*(?:export|public|private|protected|static|async|override|inline|fn)\\b\\s*)*(?:(?:def|function|func|fn)\\s+${sym}\\b|(?:const|let|var)\\s+${sym}\\s*=\\s*(?:async\\s*)?(?:\\([^)]*\\)|[A-Za-z_][A-Za-z0-9_]*)\\s*=>|(?:[A-Za-z_][\\w<>\\[\\], ]+\\s+)?${sym}\\s*\\()`);
     for (const [path, raw] of fileMap.entries()) {
       if (isTestPath(path)) continue;
       const lines = String(raw).split('\n');
       const idx = lines.findIndex((l, i) => !(path === currentPath && Math.abs(i + 1 - lineNo) <= 80) && defRe.test(l) && !/[;]$/.test(l.trim()));
-      if (idx >= 0) { hits.push({ path, line: idx + 1, symbol: sym, snippet: lines.slice(idx, idx + HUNTER_LIMITS.calleeLines).map((l, k) => `${String(idx + 1 + k).padStart(5)} | ${l.slice(0, 240)}`).join('\n') }); break; }
+      if (idx >= 0) { hits.push({ path, line: idx + 1, symbol: sym, snippet: calleeSnippet(lines, idx) }); break; }
     }
     if (hits.length >= limit) break;
   }
+  for (const sym of names) if (repo && hits.length < limit && Object.hasOwn(repo, sym) && !hits.some(hit => hit.symbol === sym)) hits.push({ ...repo[sym], symbol: sym });
   return hits;
 }
 
