@@ -38,9 +38,10 @@ it, and FactoryLine verifies the evidence. [Run the five-brick example](docs/OVE
 By default, Code Factory keeps your source and release decisions local.
 Opt-in model review sends selected code context to the configured provider.
 
-**Working in multiple languages?** Run `factory first-proof --discover` to see
-test file hints, local tools and the next command for each language. Discovery
-never runs project tests. Review each manifest before executing its commands.
+**Working in multiple languages?** First Proof supports Python, JavaScript and
+TypeScript, Kotlin, Rust, and Swift. Run `factory first-proof --discover` to list
+test file hints, local tools and the next command. Discovery never runs project
+tests. Review each manifest before executing its commands.
 
 Run a reviewed JavaScript or TypeScript proof with the [JavaScript example](examples/first-proof-js)
 or the [TypeScript example](examples/first-proof-ts). Node 22 and the factory extra
@@ -64,6 +65,20 @@ In [T3 Code](docs/T3_CODE.md), run First Proof and follow live brick activity be
 `factory --help` shows the common paths, and `factory guide` helps you choose
 the next step. The [quick guide](docs/START_HERE.md) explains scan results and
 CI options.
+
+## Install
+
+With [uv](https://docs.astral.sh/uv/) installed, put the core CLI on your PATH:
+
+```sh
+uv tool install factoryline-code-factory
+```
+
+For the optional SpecLine, ForgeLine, HSF and Prestige bricks, use
+`uv tool install --python 3.11 'factoryline-code-factory[factory]'`. AppForge is
+included in the core. For offline installation, download and verify the [offline
+application bundle](docs/RELEASE_CHANNELS.md#install-all-six-bricks-offline)
+before copying it to the offline machine.
 
 ## The five bricks
 
@@ -116,6 +131,42 @@ Subscriptions bill immediately and renew automatically. You can wait until Janua
 The optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) checks whether the private service lists all 25 tools. Track a job in Code Factory Live, retrieve its brief and compare redacted reports in Graph Ops. Local proof works without a service key.
 
 **Free basic audit and two free deep reports per agent key.** RED-TEAM Pro is a separate paid service available now. A Full Suite seat does not include Pro. This powerful suite stays private to limit misuse. Authorized reviews only. [Request free access](mailto:rick@sudhi.app?subject=Code%20Factory%20RED-TEAM%20free%20access%20request).
+
+## GitLab CI
+
+With a build that includes `factory check`, add this job to
+`.gitlab-ci.yml` for protected-branch pushes. Install your project's test
+dependencies in the job before the check. Use `--trust-tests` only on a clean
+checkout whose code and test commands you trust, since it permits project tests
+to execute. Strict mode fails when requested coverage is incomplete.
+
+```yaml
+factory-proof:
+  image: python:3.11
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BEFORE_SHA != "0000000000000000000000000000000000000000"'
+  script:
+    - python -m pip install factoryline-code-factory
+    - factory check --since "$CI_COMMIT_BEFORE_SHA" --strict --trust-tests --json
+```
+
+Run `factory check` for a local, offline scan of the staged Git bytes.
+The staged budget is 10 seconds. A clean checkout with `--since BASE` gets
+300 seconds. Lower either limit with `--budget SECONDS`. Save `--json` output
+outside the worktree to keep a receipt. A PASS covers the requested local
+checks only. The full scan can still be INCOMPLETE. Other languages beyond
+Python get a coverage warning even when their pattern checks ran.
+
+`WARN` exits 0 with next steps. `BLOCK` exits 2 for blocking scan results,
+a surviving mutation, timeout, or stale evidence. `--strict` also blocks on
+warnings. `--agent` requires a caught mutation. Only `--trust-tests` enables
+test execution. Those tests can access your network and environment.
+To set extension policy, commit `{".py":"block","*":"warn"}` in
+`.factory/check.json` on the trusted base. `observe` records advisory leads
+without prompting, but cannot suppress missing coverage or blocking results.
+No model or hosted review runs in this command.
 
 ## Built-in quick checks
 

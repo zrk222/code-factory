@@ -112,6 +112,7 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
 
 def add_parser(sub: Any) -> None:
     """Register scan and the First Lap activation and observation commands."""
+    _check_options(sub)
     first_proof = sub.add_parser(
         "first-proof",
         help="see a test pass even after its example feature is broken",
@@ -322,8 +323,429 @@ def add_parser(sub: Any) -> None:
     first_lap_verify.add_argument("--json", action="store_true")
 
 
+def _check_options(sub: Any) -> None:
+    check = sub.add_parser(
+        "check", help="one bounded local verdict for staged files or a clean PR"
+    )
+    check.add_argument("--root", default=".")
+    scope = check.add_mutually_exclusive_group()
+    scope.add_argument(
+        "--staged", action="store_true", help="offline index scan (default)"
+    )
+    scope.add_argument(
+        "--since",
+        metavar="BASE",
+        help="scan clean checkout and check changes since BASE",
+    )
+    check.add_argument(
+        "--trust-tests",
+        action="store_true",
+        help="allow First Proof to execute project tests with your permissions",
+    )
+    check.add_argument(
+        "--strict", action="store_true", help="block on incomplete requested checks"
+    )
+    check.add_argument(
+        "--agent",
+        action="store_true",
+        help="require complete coverage and a caught mutation",
+    )
+    check.add_argument(
+        "--budget",
+        type=int,
+        help="shorten the shared deadline in seconds (10 staged, 300 PR)",
+    )
+    check.add_argument("--json", action="store_true")
+
+
+def _remaining(deadline):
+    import time
+
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ValueError(
+            "Time budget exhausted. Narrow the change or run the PR check."
+        )
+    return remaining
+
+
+def _check_git(root, deadline, *args):
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            ["git", "--no-replace-objects", "-c", "core.fsmonitor=false", *args],
+            cwd=root,
+            capture_output=True,
+            timeout=_remaining(deadline),
+            check=True,
+        )
+    except subprocess.SubprocessError as exc:
+        raise ValueError(
+            "Check the Git root, base revision and remaining time budget."
+        ) from exc
+    return result.stdout
+
+
+def _check_dirty(git, since):
+    # Never exempt tracked edits, even under CF-owned output directories.
+    tracked = (
+        ["diff", "--no-ext-diff", "--no-textconv", "HEAD"] if since else ["diff-files"]
+    )
+    if git(*tracked, "--name-only", "-z"):
+        return True
+    return git(
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+        ".",
+        ":(exclude).factory/ops/lifecycle/**",
+        ":(exclude).factory/adoption/events/**",
+        ":(exclude).factory/adoption/first-proof/**",
+        ":(exclude).factory/cache/security-sensors.v1.json",
+    )
+
+
+_INDEX_DIFF = (
+    "diff",
+    "--cached",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--raw",
+    "--no-abbrev",
+    "-z",
+)
+
+
+def _index_changes(raw):
+    """One Git read for path, mode and blob identity, including unborn HEAD."""
+    fields = raw.split(b"\0")
+    names, rows = [], []
+    for meta, path in zip(fields[:-1:2], fields[1::2], strict=True):
+        _, mode, _, oid, status = meta.split()
+        if status == b"U":
+            raise ValueError(
+                "Resolve Git index conflicts before scanning staged changes"
+            )
+        names.append(path.decode("utf8"))
+        if mode in (b"100644", b"100755"):
+            rows.append((names[-1], oid.decode("ascii")))
+    return sorted(names), sorted(rows)
+
+
+def _check_snapshot(root, deadline, since, trust):
+    from functools import partial
+
+    git = partial(_check_git, root, deadline)
+    prefix, _, head_bytes = git(
+        "rev-parse", "--show-prefix", "--revs-only", "HEAD"
+    ).partition(b"\n")
+    if prefix.strip():
+        raise ValueError("Use --root with the Git repository root.")
+    head = head_bytes.decode().strip()
+    base = (
+        git("rev-parse", "--verify", "--end-of-options", since + "^{commit}")
+        .decode()
+        .strip()
+        if since
+        else head
+    )
+    if since or trust:
+        dirty = _check_dirty(git, since)
+        if dirty or not head:
+            raise ValueError(
+                "Proof needs a clean worktree matching the snapshot and a committed base."
+            )
+    if not since:
+        raw = git(*_INDEX_DIFF)
+        names, _ = _index_changes(raw)
+    else:
+        raw = git(
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            base,
+            head,
+        )
+        names = sorted(p.decode() for p in raw.split(b"\0") if p)
+    return {
+        "head": head,
+        "base": base,
+        "change_sha256": hashlib.sha256(raw).hexdigest(),
+        "paths": names,
+    }
+
+
+def _check_policy(root, deadline, snapshot):
+    """Read policy from the trusted base, never from a proposed edit."""
+    base = snapshot["base"]
+    path = ".factory/check.json"
+    if not base or not _check_git(root, deadline, "ls-tree", base, "--", path):
+        return {}
+    rules = json.loads(_check_git(root, deadline, "show", f"{base}:{path}"))
+    if not isinstance(rules, dict) or not all(
+        re.fullmatch(r"\.[a-z0-9]+|\*", key) and v in ("observe", "warn", "block")
+        for key, v in rules.items()
+    ):
+        raise ValueError(
+            "Use extension keys and observe, warn or block in .factory/check.json."
+        )
+    return rules
+
+
+def _check_child(root, deadline, command, *flags):
+    from .assembly_process import run_cli_detailed
+
+    package = Path(__file__).resolve().parents[1]
+    launch = "import sys;sys.path.insert(0,sys.argv.pop(1));from factoryline.cli_bootstrap import main;sys.exit(main())"
+    child = run_cli_detailed(
+        sys.executable,
+        [
+            "-I",
+            "-c",
+            launch,
+            str(package),
+            command,
+            "--root",
+            str(root),
+            "--json",
+            *flags,
+        ],
+        package,
+        timeout=_remaining(deadline),
+        max_stream_bytes=16 * 1024 * 1024,
+    )
+    if child["reason"] or not child["cleanup_confirmed"]:
+        raise ValueError(
+            f"{command} did not finish cleanly. Check the deadline and process limits."
+        )
+    if child["exit_code"] == 3:
+        raise ValueError("Scan allowance unavailable. Check factory license status.")
+    try:
+        result = json.loads(child["stdout"])
+    except ValueError as exc:
+        raise ValueError(
+            f"Missing {command} receipt. Run factory {command} separately to inspect the error."
+        ) from exc
+    if not isinstance(result, dict) or (
+        child["exit_code"] != 0 and result.get("state") != "BLOCKED"
+    ):
+        raise ValueError(
+            f"{command} failed. Review the command output before retrying."
+        )
+    if command == "scan":
+        # Workspace scans append advisory checks after issuing their receipt.
+        # Staged receipts already include them. Bind both in the outer report.
+        signed = (
+            result
+            if "--staged" in flags
+            else {k: v for k, v in result.items() if k != "fast_checks"}
+        )
+        _check_digest(signed, "run_receipt_sha256")
+    else:
+        _check_digest(result.get("activation") or {}, "receipt_sha256")
+    return result
+
+
+def _check_digest(payload, field):
+    from . import compat_sha
+
+    if payload.get(field) != compat_sha(
+        {k: v for k, v in payload.items() if k != field}
+    ):
+        raise ValueError(
+            "Lane receipt digest mismatch. Rerun the check on unchanged files."
+        )
+
+
+def _check_scan(scan, staged):
+    from . import compat_sha
+
+    if scan.get("schema") != "factory.repo-scan.v1" or not scan.get(
+        "run_receipt_sha256"
+    ):
+        raise ValueError("Invalid scan receipt. Re-run factory scan.")
+    security = scan["static_security"]
+    coverage = security["audit_coverage"]
+    fast = scan.get("fast_checks") or {}
+    scope = scan.get("staged_scope") or {}
+    if scan["state"] not in {"PASS", "INCOMPLETE", "BLOCKED"}:
+        raise ValueError("Unexpected scan state. Check the analysis environment.")
+    if staged and scope.get("kind") != "git_index":
+        raise ValueError("Missing Git index evidence. Re-run factory scan --staged.")
+    return {
+        "lane": "scan",
+        "full_scan_state": scan["state"],
+        "static_state": security["state"],
+        "audited": coverage.get("files_audited", 0),
+        "complete": coverage.get("complete") is True,
+        "pattern_files": fast.get("patterns", {}).get("files_scanned", 0),
+        "omitted": sum(
+            len(scope.get(k, []))
+            for k in ("excluded", "deleted_or_nonregular", "excluded_factory_paths")
+        ),
+        "pattern_state": fast.get("patterns", {}).get("state"),
+        "advisory_sha256": compat_sha(fast),
+        "leads": len(fast.get("findings", [])),
+        "receipt_sha256": scan["run_receipt_sha256"],
+    }
+
+
+def _check_scan_actions(row, scan, paths, policy):
+    if row["full_scan_state"] == "BLOCKED" or row["static_state"] == "BLOCKED":
+        locs = [
+            f"{f.get('path', '?')}:{f.get('line', '?')} {f.get('code', '')}"
+            for f in _scan_findings(scan)[:5]
+        ]
+        return ["Review blocking scan results before retrying. " + " ".join(locs)]
+    gaps = []
+    if row["static_state"] == "NO_SOURCES":
+        gaps.append(
+            f"No Python sources. Offline patterns checked {row['pattern_files']} files. Review language coverage before proceeding."
+        )
+    elif row["static_state"] != "CLEAN" or not row["complete"] or not row["audited"]:
+        gaps.append(
+            "Check static coverage, file limits and parse errors with factory scan."
+        )
+    if row["omitted"]:
+        gaps.append("Inspect excluded, deleted or nonregular staged paths.")
+    if row["pattern_state"] != "OK" or (row["leads"] and policy != "observe"):
+        gaps.append(
+            "Inspect offline pattern coverage and advisory leads with factory scan."
+        )
+    other = sorted(
+        {Path(p).suffix.lower() or "(no extension)" for p in paths} - {".py"}
+    )
+    if other:
+        gaps.append(
+            "Python static coverage excludes "
+            + ", ".join(other)
+            + ". Run the matching language checks."
+        )
+    return gaps
+
+
+def _check_proof(root, deadline, base, report):
+    proof = _check_child(root, deadline, "first-proof", "--since", base)
+    activation = proof.get("activation") or {}
+    marker = activation.get("marker")
+    if activation.get("demo") is not False or not activation.get("receipt_sha256"):
+        raise ValueError(
+            "No project proof. Add a direct test for the changed behavior."
+        )
+    report["lanes"].append(
+        {
+            "lane": "first-proof",
+            "state": marker,
+            "receipt_sha256": activation["receipt_sha256"],
+        }
+    )
+    if marker == "HOLLOW_TEST_DETECTED":
+        report["actions"].append(
+            "Strengthen the assertion and rerun this check. The test survived the break."
+        )
+        return True
+    if marker != "TEST_CAUGHT_BREAK":
+        raise ValueError(
+            "Proof incomplete. Check test discovery and the language runtime."
+        )
+    return False
+
+
+def _daily_check(args, root, deadline, report):
+    snapshot = _check_snapshot(root, deadline, args.since, args.trust_tests)
+    report["snapshot"] = snapshot
+    paths = snapshot["paths"]
+    if not paths:
+        raise ValueError(
+            "No changes selected. Stage a file or choose another --since base."
+        )
+    rules = _check_policy(root, deadline, snapshot)
+    levels = {rules.get(Path(p).suffix.lower(), rules.get("*", "warn")) for p in paths}
+    strict = args.strict or args.agent or "block" in levels
+    report["policy"] = "block" if strict else "warn" if "warn" in levels else "observe"
+    scan = _check_child(
+        root, deadline, "scan", "--static-only" if args.since else "--staged"
+    )
+    row = _check_scan(scan, not args.since)
+    if (
+        not args.since
+        and scan["staged_scope"]["change_sha256"] != snapshot["change_sha256"]
+    ):
+        raise ValueError("Git snapshot changed during capture. Retry the check.")
+    report["lanes"].append(row)
+    report["actions"].extend(_check_scan_actions(row, scan, paths, report["policy"]))
+    row["state"] = "REVIEW" if report["actions"] else "PASS"
+    blocked = "BLOCKED" in (row["full_scan_state"], row["static_state"])
+    if blocked:
+        row["state"] = "BLOCK"
+    if args.trust_tests and not blocked:
+        blocked = _check_proof(root, deadline, snapshot["base"], report)
+    elif (args.since or args.agent) and not blocked:
+        report["actions"].append(
+            "First Proof skipped. Review project tests before enabling --trust-tests."
+        )
+    if snapshot != _check_snapshot(root, deadline, args.since, args.trust_tests):
+        raise ValueError("Git snapshot changed. Re-run on the current revision.")
+    _remaining(deadline)
+    if blocked or (report["actions"] and strict):
+        return "BLOCK"
+    return "WARN" if report["actions"] else "PASS"
+
+
+def _run_check(args):
+    import time
+    from . import compat_sha
+
+    start = time.monotonic()
+    cap = 300 if args.since else 10
+    budget = args.budget if args.budget is not None else cap
+    report = {
+        "schema": "factory.check.v1",
+        "scope": "pr" if args.since else "staged",
+        "budget_seconds": budget,
+        "lanes": [],
+        "actions": [],
+        "release_approval": False,
+    }
+    try:
+        if not 1 <= budget <= cap:
+            raise ValueError(f"Choose a budget from 1 to {cap} seconds.")
+        report["verdict"] = _daily_check(
+            args, Path(args.root).resolve(), start + budget, report
+        )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        report["verdict"] = "BLOCK"
+        report["actions"].append(
+            str(exc)
+            if type(exc) is ValueError
+            else "Invalid or missing evidence. Check the repository, policy and lane output."
+        )
+    report["elapsed_ms"] = round((time.monotonic() - start) * 1000)
+    report["receipt_sha256"] = compat_sha(report)
+    if args.json:
+        print(json.dumps(report, sort_keys=True))
+    else:
+        print(
+            f"{report['verdict']}  {report['scope']} check ({report['elapsed_ms']} ms). Local scope only."
+        )
+        for lane in report["lanes"]:
+            print(f"  {lane['lane']}  {lane['state']}")
+        for action in report["actions"]:
+            print(f"  {action}")
+    return 2 if report["verdict"] == "BLOCK" else 0
+
+
 def run(args: Any) -> int:
     """Execute a First Lap command after parser selection."""
+    if args.cmd == "check":
+        return _run_check(args)
     if args.cmd == "first-proof":
         return _run_first_proof(args)
     if args.cmd == "scan":
@@ -501,14 +923,17 @@ def _first_proof_checkpoint(args: Any) -> int:
                 )
             )
         else:
-            print(f"First Proof BLOCKED · {exc}", file=sys.stderr)
+            print(
+                f"First Proof BLOCKED ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {exc}",
+                file=sys.stderr,
+            )
         return 2
     if args.json:
         print(json.dumps(receipt, indent=2))
     else:
         checkpoint = receipt["checkpoint"]
         print(
-            f"First Proof {receipt['status']} · run {checkpoint['run_id']} · checkpoint {checkpoint['checkpoint_id']}"
+            f"First Proof {receipt['status']} ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· run {checkpoint['run_id']} ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· checkpoint {checkpoint['checkpoint_id']}"
         )
     return 0
 
@@ -516,7 +941,7 @@ def _first_proof_checkpoint(args: Any) -> int:
 def _mission_text(mission: dict) -> str:
     feedback = mission["feedback"]
     return (
-        f"Mission {mission['feature'] or 'unbound'} · {feedback['status']}\n"
+        f"Mission {mission['feature'] or 'unbound'} ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {feedback['status']}\n"
         f"{feedback['next_human_action']}"
     )
 
@@ -599,13 +1024,20 @@ def _first_proof_native(args: Any) -> int:
             out_dir=Path(args.out_dir) if args.out_dir else None,
         )
     except (E2EProofError, OSError, TypeError, ValueError) as exc:
-        return _proof_usage_error(args, f"Native First Proof BLOCKED · {exc}")
+        return _proof_usage_error(
+            args,
+            f"Native First Proof BLOCKED ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {exc}",
+        )
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
-        reason = f" · {result['reason']}" if result["reason"] else ""
+        reason = (
+            f" ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {result['reason']}"
+            if result["reason"]
+            else ""
+        )
         print(
-            f"Native First Proof {result['status']}{reason} · "
+            f"Native First Proof {result['status']}{reason} ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· "
             f"evidence {result['receipt_path']}"
         )
     return {"CAUGHT": 0, "MISSED": 1, "INCOMPLETE": 2}.get(result["status"], 2)
@@ -1131,7 +1563,7 @@ def _step_summary_lines(activation: dict[str, Any], since: str | None) -> list[s
     subject = activation["subject"]
     mutation = subject["mutation"]
     where = f"`{subject['function']}`, line {mutation['line']}"
-    change = f"`{mutation['original']}` → `{mutation['broken']}`"
+    change = f"`{mutation['original']}` ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ `{mutation['broken']}`"
     title = "### Test check on this change" if since else "### Test check"
     if activation["marker"] == "HOLLOW_TEST_DETECTED":
         verdict = (
@@ -1326,7 +1758,7 @@ def _scan_staged(args: Any) -> dict:
 
     from . import compat_sha
     from .adoption import run_repo_scan
-    from .cli_ops import _janitor_capture, _janitor_git, _janitor_selected
+    from .cli_ops import _janitor_capture, _janitor_git
     from .security_sensors.fast_checks import run_fast_checks
 
     if (
@@ -1347,11 +1779,9 @@ def _scan_staged(args: Any) -> dict:
             "Staged scans use offline source checks on the captured Git index"
         )
     workspace = Path(args.root).resolve()
-    if _janitor_git(workspace, "ls-files", "--unmerged", "-z"):
-        raise ValueError("Resolve Git index conflicts before scanning staged changes")
-    changed = _janitor_git(workspace, "diff", "--cached", "--name-only", "-z")
-    names = set(changed.decode("utf-8").split("\0")) - {""}
-    rows = _janitor_selected(workspace, staged=True, base=None)
+    raw = _janitor_git(workspace, *_INDEX_DIFF)
+    changed, rows = _index_changes(raw)
+    names = set(changed)
     selected = {name for name, _ in rows}
     generated = sorted(name for name in selected if name.startswith(".factory/"))
     generated_names = set(generated)
@@ -1364,6 +1794,7 @@ def _scan_staged(args: Any) -> dict:
             result["fast_checks"] = run_fast_checks(captured, deps=False)
     result["staged_scope"] = {
         "kind": "git_index",
+        "change_sha256": hashlib.sha256(raw).hexdigest(),
         "captured": packets,
         "excluded": excluded,
         "excluded_factory_paths": generated,

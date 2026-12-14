@@ -117,6 +117,67 @@ def test_pr_workflows_cancel_superseded_pr_runs_only(filename):
     )
 
 
+def test_receipt_freshness_runs_in_isolation_and_rejects_drift(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    import json
+    import yaml
+    from factoryline import compat_sha
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/factory-pr-proof-review.yml").read_bytes()
+    )
+    job = workflow["jobs"]["receipt-freshness"]
+    assert job["needs"] == "advisory-proof-review"
+    download, check = job["steps"]
+    assert download["uses"].startswith("actions/download-artifact@")
+    assert download["with"]["name"] == "cf-advisory-${{ github.run_attempt }}"
+    assert 'test "$PRODUCER" = success' in check["run"]
+    assert 'gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER"' in check["run"]
+    code = check["run"].split("<<'PY'\n")[1].rsplit("\nPY", 1)[0]
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("EXPECTED_HEAD", HEAD_SHA)
+    monkeypatch.setenv("EXPECTED_BASE", "a" * 40)
+    folder = tmp_path / "review"
+    folder.mkdir()
+
+    def verify(head=HEAD_SHA, base="a" * 40, **changes):
+        core = {"head_sha": HEAD_SHA, "changed_paths": ["café.py"], "schema": schema}
+        receipt = {
+            **core,
+            "payload_sha256": compat_sha(core),
+            "check": {"head_sha": HEAD_SHA},
+            **changes,
+        }
+        (folder / "advisory.json").write_text(json.dumps(receipt))
+        (tmp_path / "revisions.json").write_text(json.dumps(["open", head, base]))
+        return subprocess.run(
+            [sys.executable, "-I", "-"],
+            input=code,
+            text=True,
+            capture_output=True,
+            timeout=15,
+        )
+
+    for schema in (
+        "factory.github_proof_review.v1",
+        "factory.github_plan_proof_review.v1",
+    ):
+        result = verify()
+        assert result.returncode == 0, result.stderr
+        for mutation in (
+            {"head": "f" * 40},
+            {"base": "f" * 40},
+            {"check": {"head_sha": "f" * 40}},
+            {"head_sha": "f" * 40},
+            {"changed_paths": []},
+            {"schema": "unknown"},
+        ):
+            failure = verify(**mutation)
+            assert failure.returncode == 1 and "Traceback" not in failure.stderr
+
+
 def test_proof_review_job_running_pr_code_has_a_timeout():
     import yaml
 

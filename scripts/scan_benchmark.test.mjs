@@ -29,6 +29,14 @@ test('summary requires identical output and reports the spread', () => {
   assert.equal(drift.stable_timing, false);
 });
 
+test('incomplete cold runs and drift in coverage or interpreter fail closed', () => {
+  const row = { seconds: 1, audited: 10, digest: 'same', state: 'ok', version: '3.12' };
+  assert.throws(() => summarize({}, 1, [row], {}, 2), /incomplete/);
+  for (const change of [{audited:9}, {version:'3.11'}, {state:'error'}, {digest:''}]) {
+    assert.throws(() => summarize({}, 1, [row, {...row, ...change}], {}), /inconsistent/);
+  }
+});
+
 test('cold samples retain upper tails and resource spikes', () => {
   const samples = Array.from({length: 100}, (_, i) => ({seconds: i + 1, peak: 500 - i, digest:'same'}));
   const row = summarize({lines: 100}, 1, samples, {});

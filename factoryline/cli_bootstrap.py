@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 _QUICK_HELP = """Code Factory - find the tests that would not notice your code breaking.
 
 Start here:
+  Check staged files factory check
   Test my tests      factory first-proof --mine
   Re-check one test  factory first-proof --test <file>::<test>
   Check a PR         factory first-proof --since origin/main

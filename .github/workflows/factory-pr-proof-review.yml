@@ -270,3 +270,48 @@ jobs:
           path: ${{ runner.temp }}/advisory.json
           if-no-files-found: error
           retention-days: 3
+
+  receipt-freshness:
+    name: Proof receipt freshness
+    needs: advisory-proof-review
+    if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: cf-advisory-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/review
+      - name: Check receipt integrity and current revisions without running PR code
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
+          PRODUCER: ${{ needs.advisory-proof-review.result }}
+        run: |
+          set -euo pipefail
+          test "$PRODUCER" = success
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.state,.head.sha,.base.sha]' > "$RUNNER_TEMP/revisions.json"
+          python -I - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          path = root / "review" / "advisory.json"
+          if path.is_symlink() or not 0 < path.stat().st_size <= 8 * 1024 * 1024:
+              raise SystemExit("Invalid proof artifact")
+          data = json.loads(path.read_bytes())
+          expected = os.environ["EXPECTED_HEAD"]
+          revisions = json.loads((root / "revisions.json").read_bytes())
+          if revisions != ["open", expected, os.environ["EXPECTED_BASE"]]:
+              raise SystemExit("PR changed during evaluation. Re-run on the current revisions.")
+          if data["schema"] not in {"factory.github_proof_review.v1", "factory.github_plan_proof_review.v1"}:
+              raise SystemExit("Unknown receipt schema")
+          if data["head_sha"] != expected or data["check"]["head_sha"] != expected:
+              raise SystemExit("Stale proof receipt")
+          core = {k: v for k, v in data.items() if k not in {"payload_sha256", "check", "github_comment", "artifacts"}}
+          raw = json.dumps(core, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+          if hashlib.sha256(raw.encode()).hexdigest() != data["payload_sha256"]:
+              raise SystemExit("Proof receipt digest mismatch")
+          print("Current review receipt. This check verifies freshness only.")
+          PY

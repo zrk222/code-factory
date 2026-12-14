@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Add `factory check` for staged changes and trusted, clean CI checkouts.
+- Publish and verify the Official MCP Registry descriptor through a dedicated workflow that can recover missing listings (#700).
+- Update FactoryLine editor packages to 1.5.1. VS Code and Open VSX add the one-time Sponsor link, and JetBrains adds Code Factory Live to the tool window (#703, #705).
+- Update the optional review adapter with more repository context and a second-review option for disputed evidence (#708, #714, #715).
+
 ## 0.52.10 (2026-12-13)
 
 - **Build a mobile starter.** Use `factory appforge build` to create an Android debug APK or an Expo project for iOS and Android.

@@ -2331,3 +2331,181 @@ def test_github_commands_default_to_preview_and_report_errors(
         == 2
     )
     assert "sign in required" in capsys.readouterr().err
+
+
+def _daily_fixture(repo, monkeypatch):
+    from factoryline import cli_first_lap as daily
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    (repo / "value.py").write_text("value = 1\n", encoding="utf8")
+    git("add", "value.py")
+    report = {
+        "schema": "factory.repo-scan.v1",
+        "state": "INCOMPLETE",
+        "run_receipt_sha256": "a" * 64,
+        "staged_scope": {"kind": "git_index", "captured": [{"path": "value.py"}]},
+        "static_security": {
+            "state": "CLEAN",
+            "audit_coverage": {"files_audited": 1, "complete": True},
+        },
+        "fast_checks": {"patterns": {"state": "OK"}, "findings": []},
+    }
+
+    def capture(*_):
+        import hashlib
+
+        raw = subprocess.check_output(["git", "-C", str(repo), *daily._INDEX_DIFF])
+        report["staged_scope"]["change_sha256"] = hashlib.sha256(raw).hexdigest()
+        return report
+
+    capture()
+    monkeypatch.setattr(daily, "_check_child", capture)
+    return daily, git, report
+
+
+def _daily_verdict(repo, capsys, *flags):
+    from factoryline.cli_bootstrap import main
+    from factoryline import compat_sha
+
+    code = main(["check", "--root", str(repo), "--budget", "10", "--json", *flags])
+    result = json.loads(capsys.readouterr().out)
+    assert code == (2 if result["verdict"] == "BLOCK" else 0)
+    assert result.pop("receipt_sha256") == compat_sha(result)
+    assert result["release_approval"] is False
+    if result["verdict"] != "PASS":
+        assert result["actions"]
+    return result
+
+
+def test_daily_check_index_policy_and_stale_snapshot(tmp_path, monkeypatch, capsys):
+    daily, git, report = _daily_fixture(tmp_path, monkeypatch)
+    assert _daily_verdict(tmp_path, capsys)["verdict"] == "PASS"
+    report["static_security"]["audit_coverage"]["complete"] = False
+    assert _daily_verdict(tmp_path, capsys)["verdict"] == "WARN"
+    assert _daily_verdict(tmp_path, capsys, "--strict")["verdict"] == "BLOCK"
+    report["state"] = "BLOCKED"
+    assert _daily_verdict(tmp_path, capsys)["verdict"] == "BLOCK"
+
+    def moved(*_):
+        (tmp_path / "value.py").write_text("value = 2\n", encoding="utf8")
+        git("add", "value.py")
+        return report
+
+    monkeypatch.setattr(daily, "_check_child", moved)
+    assert "snapshot changed" in _daily_verdict(tmp_path, capsys)["actions"][-1]
+
+
+def test_daily_check_proof_trust_and_coverage(tmp_path, monkeypatch, capsys):
+    daily, git, report = _daily_fixture(tmp_path, monkeypatch)
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory/check.json").write_text('{".py":"block"}', encoding="utf8")
+    git("add", "-f", ".factory/check.json")
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "start",
+    )
+    assert _daily_verdict(tmp_path, capsys)["verdict"] == "BLOCK"
+    (tmp_path / "value.py").write_text("value = 2\n", encoding="utf8")
+    git("add", "value.py")
+    marker = {"demo": False, "marker": "TEST_CAUGHT_BREAK", "receipt_sha256": "b" * 64}
+    calls = []
+    daily._check_child()
+
+    def child(_root, _deadline, command, *flags):
+        calls.append(command)
+        return report if command == "scan" else {"activation": marker}
+
+    monkeypatch.setattr(daily, "_check_child", child)
+    assert _daily_verdict(tmp_path, capsys, "--agent")["verdict"] == "BLOCK"
+    assert calls == ["scan"]
+    assert _daily_verdict(tmp_path, capsys, "--trust-tests")["verdict"] == "PASS"
+    marker["demo"] = True
+    assert _daily_verdict(tmp_path, capsys, "--trust-tests")["verdict"] == "BLOCK"
+    marker.update(demo=False, marker="HOLLOW_TEST_DETECTED")
+    assert _daily_verdict(tmp_path, capsys, "--trust-tests")["verdict"] == "BLOCK"
+    (tmp_path / "value.py").write_text("value = 3\n", encoding="utf8")
+    assert (
+        "clean worktree"
+        in _daily_verdict(tmp_path, capsys, "--trust-tests")["actions"][0]
+    )
+
+
+def test_daily_check_refuses_timeout_and_dirty_pr(tmp_path, monkeypatch, capsys):
+    daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    assert _daily_verdict(tmp_path, capsys, "--budget", "0")["verdict"] == "BLOCK"
+    with pytest.raises(ValueError, match="budget"):
+        daily._remaining(0)
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "start",
+    )
+    (tmp_path / "extra").touch()
+    assert (
+        "clean worktree"
+        in _daily_verdict(tmp_path, capsys, "--since", "HEAD")["actions"][0]
+    )
+
+
+def test_daily_check_detects_changed_lane_bytes():
+    from factoryline import cli_first_lap as daily, compat_sha
+
+    data = {"marker": "TEST_CAUGHT_BREAK"}
+    data["receipt_sha256"] = compat_sha(data)
+    daily._check_digest(data, "receipt_sha256")
+    data["marker"] = "HOLLOW_TEST_DETECTED"
+    with pytest.raises(ValueError, match="digest mismatch"):
+        daily._check_digest(data, "receipt_sha256")
+
+
+def test_daily_check_index_conflicts_and_language_policy():
+    from factoryline import cli_first_lap as daily
+
+    with pytest.raises(ValueError, match="conflicts"):
+        daily._index_changes(b":100644 000000 abc 000 U\0conflict.py\0")
+    names, rows = daily._index_changes(
+        b":100644 100644 abc def M\0a\tb.py\0:100644 000000 abc 000 D\0gone\0"
+    )
+    assert names == ["a\tb.py", "gone"] and rows == [("a\tb.py", "def")]
+    row = dict(
+        full_scan_state="INCOMPLETE",
+        static_state="CLEAN",
+        complete=True,
+        audited=1,
+        omitted=0,
+        pattern_state="OK",
+        leads=1,
+    )
+    assert not daily._check_scan_actions(row, {}, ["value.py"], "observe")
+    assert daily._check_scan_actions(row, {}, ["value.py"], "warn")
+    for ext in ("js", "ts", "go", "java", "php", "kt", "swift", "rs"):
+        gaps = daily._check_scan_actions(row, {}, ["component." + ext], "observe")
+        assert "." + ext in gaps[0]
+
+
+def test_daily_check_explains_non_python_only_index(tmp_path, monkeypatch, capsys):
+    _, git, report = _daily_fixture(tmp_path, monkeypatch)
+    (tmp_path / "sample.ts").write_text("export const n=1;", encoding="utf8")
+    git("add", "sample.ts")
+    git("rm", "--cached", "value.py")
+    report["static_security"].update(
+        state="NO_SOURCES", audit_coverage={"measurement_state": "not_applicable"}
+    )
+    report["fast_checks"]["patterns"]["files_scanned"] = 1
+    result = _daily_verdict(tmp_path, capsys, "--strict")
+    assert result["verdict"] == "BLOCK"
+    assert "No Python sources" in result["actions"][0]
+    assert ".ts" in result["actions"][-1]
+    assert result["lanes"][0]["pattern_files"] == 1

@@ -8,37 +8,34 @@ import { pathToFileURL } from 'node:url';
 import { join, relative } from 'node:path';
 
 export function corpusDigest(root) {
-  function* sources(dir) {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) yield* sources(path);
-      else if (entry.isFile() && entry.name.endsWith('.py')) yield path;
-    }
-  }
-  const files = [...sources(root)];
-  const key = path => relative(root, path).split('\\').join('/');
-  files.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+  const files = readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name.endsWith('.py'))
+    .map(entry => relative(root, join(entry.parentPath ?? entry.path, entry.name)).split('\\').join('/')).sort();
   const digest = createHash('sha256');
   let lines = 0;
   for (const path of files) {
-    const data = readFileSync(path);
-    digest.update(Buffer.concat([Buffer.from(key(path) + '\0'), createHash('sha256').update(data).digest()]));
+    const data = readFileSync(join(root, path));
+    digest.update(Buffer.concat([Buffer.from(path + '\0'), createHash('sha256').update(data).digest()]));
     lines += data.toString('latin1').split('\n').length - 1;
   }
   return { corpus_sha256: digest.digest('hex'), python_files: files.length, lines };
 }
 
-export function summarize(corpus, workers, results, host) {
+export function summarize(corpus, workers, results, host, expectedRuns = results.length) {
+  if (results.length !== expectedRuns) throw new Error('incomplete trial count');
+  if (results.some(r => typeof r.digest !== 'string' || !r.digest ||
+      r.audited !== results[0].audited || r.state !== results[0].state || r.version !== results[0].version))
+    throw new Error('inconsistent measurement profile');
   const times = results.map(run => run.seconds).sort((a, b) => a - b);
   const outputs = [...new Set(results.map(run => run.digest))].sort();
   const quantile = q => times[Math.ceil(times.length * q) - 1];
-  const median = (times[Math.floor((times.length - 1)/2)] + times[Math.floor(times.length/2)]) / 2;
+  const median = (quantile(.5) + times[Math.floor(times.length/2)]) / 2;
   const rss = results.map(r => r.peak);
   if (!times.length || times.some(t => !Number.isFinite(t) || t < 0)) throw new Error('invalid timings');
   const spread = median ? (times.at(-1) - times[0]) / median : 0;
   const round = (value, places) => Number(value.toFixed(places));
   return { schema: 'factory.scan-benchmark.v1', ...corpus, host, workers,
-    p95_seconds: round(quantile(.95), 3), p99_seconds: round(quantile(.99), 3),
+    sample_count: results.length, p95_seconds: round(quantile(.95), 3), p99_seconds: round(quantile(.99), 3),
     peak_parent_rss_bytes: rss.every(Number.isSafeInteger) ? Math.max(...rss) : null,
     overall_state: results[0].state, static_files_audited: results[0].audited,
     runs_seconds: times.map(time => round(time, 3)), median_seconds: round(median, 3), spread: round(spread, 4),
@@ -66,7 +63,8 @@ function main(argv) {
   if (before.corpus_sha256 !== corpusDigest(corpus).corpus_sha256 ||
       results.some(r => r.audited !== before.python_files)) throw new Error('input or coverage mismatch');
   const host = { cpus: cpus().length, system: platform(), python: results[0].version };
-  const receipt = summarize(before, workers, results, host);
+  const receipt = summarize(before, workers, results, { ...host, source_commit: process.env.GITHUB_SHA ?? null }, runs);
+  receipt.tail_note = runs < 100 ? 'Sample quantiles only. Fewer than 100 cold starts.' : 'Empirical sample quantiles.';
   writeFileSync(out, JSON.stringify(receipt, null, 2) + '\n');
   console.log(JSON.stringify({ median_seconds: receipt.median_seconds, spread: receipt.spread, stable_output: receipt.stable_output, stable_timing: receipt.stable_timing }));
   return receipt.stable_output ? 0 : 1;

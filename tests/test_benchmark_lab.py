@@ -39,6 +39,192 @@ _gain = runpy.run_path(
 )
 
 
+def test_study_review_order(tmp_path):
+    digest = "a" * 64
+    first = {
+        "schema": "factory.lead-hunter-confirmed.v2",
+        "inputs": {"packets": digest, "score": digest},
+        "hunter": "v5",
+        "consensus": False,
+        "unreadable_cases": [],
+        "needs_caller": 6,
+        "labels": {"UNCLEAR": 6},
+        "needs_caller_lines": [
+            {
+                "id": str(i),
+                "case": name,
+                "path": "private",
+                "line": 5,
+                "fix_hunk": i % 2 == 0,
+            }
+            for i, name in enumerate("aaabcc")
+        ],
+    }
+    body = dict(stage="elephant", path="private", line=5)
+    packets = [
+        {
+            **body,
+            "parent_id": str(i),
+            "id": _gain["digest"](
+                _gain["_study_json"](["caller", digest, str(i), body])
+            ),
+        }
+        for i in range(6)
+    ]
+    a, b = tmp_path / "first.json", tmp_path / "packets.json"
+    a.write_bytes(_gain["_study_json"](first))
+    batch = {
+        "schema": "factory.lead-router-packets.v1",
+        "stage": "elephant",
+        "pass": 2,
+        "hunter": "v5",
+        "unreadable_cases": [],
+        "unreadable_lines": [],
+        "manifest_cases_sha256": digest,
+        "inputs": {
+            "confirmed": _gain["digest"](a.read_bytes()),
+            "packets": digest,
+            "score": digest,
+        },
+        "packets": packets,
+    }
+    b.write_bytes(_gain["_study_json"](batch))
+    result = _gain["study_review_order"](a, b)
+    assert result["order"] == [packets[i]["id"] for i in [0, 3, 4, 1, 5, 2]]
+    assert "private" not in str(result)
+    saved = tmp_path / "schedule.json"
+    saved.write_bytes(_gain["_study_json"](result))
+    pin = _gain["digest"](saved.read_bytes())
+    verify = _gain["verify_study_order"]
+    assert verify(a, b, saved, pin)["required"] == 6
+    saved.write_bytes(_gain["_study_json"]({**result, "order": result["order"][::-1]}))
+    for bad_pin in [pin, _gain["digest"](saved.read_bytes())]:
+        with pytest.raises(ValueError):
+            verify(a, b, saved, bad_pin)
+    for changes in (
+        {"unreadable_lines": ["omitted"]},
+        {"unreadable_cases": None},
+        {"hunter": "v3"},
+        {"inputs": {**batch["inputs"], "score": "c" * 64}},
+    ):
+        with pytest.raises(ValueError):
+            _gain["_caller_order"](
+                first, {**batch, **changes}, batch["inputs"]["confirmed"]
+            )
+    for row in first["needs_caller_lines"]:
+        row["fix_hunk"] = not row["fix_hunk"]
+    a.write_bytes(_gain["_study_json"](first))
+    with pytest.raises(ValueError):
+        _gain["study_review_order"](a, b)
+    batch["inputs"]["confirmed"] = _gain["digest"](a.read_bytes())
+    assert (
+        _gain["_caller_order"](first, batch, batch["inputs"]["confirmed"])
+        == result["order"]
+    )
+    for changes in ({"extra": 1}, {"parent_id": "1"}, {"id": packets[1]["id"]}):
+        changed = copy.deepcopy(batch)
+        changed["packets"][0].update(changes)
+        with pytest.raises(ValueError):
+            _gain["_caller_order"](first, changed, batch["inputs"]["confirmed"])
+    packets.pop()
+    with pytest.raises(ValueError):
+        _gain["_caller_order"](first, batch, batch["inputs"]["confirmed"])
+
+
+def test_order_control_matches_exhaustive_permutations():
+    from itertools import permutations, product, zip_longest
+
+    pending = {i: {"case": name} for i, name in enumerate("aaabbc")}
+    rows = [
+        dict(id=i, case=x["case"], true=i in (1, 3, 5), fix_hunk=True)
+        for i, x in pending.items()
+    ]
+    rows += [dict(id=6, case="c", true=True, fix_hunk=True)]
+    groups = [[0, 1, 2], [3, 4], [5]]
+    uniform = list(permutations(pending))
+    balanced = [
+        [i for wave in zip_longest(*order) for i in wave if i is not None]
+        for internal in product(*(permutations(g) for g in groups))
+        for order in permutations(internal)
+    ]
+    for n in range(7):
+        expected = _gain["_order_control"](pending, rows, n)
+        for mode, orders in [("uniform", uniform), ("balanced", balanced)]:
+            distinct = [
+                len({pending[i]["case"] for i in order[:n]}) for order in orders
+            ]
+            hits = [1 + int(1 in order[:n]) + int(3 in order[:n]) for order in orders]
+            assert expected[mode + "_cases_reviewed"] == round(
+                statistics.mean(distinct), 6
+            )
+            assert expected[mode + "_labelled_cases"] == round(statistics.mean(hits), 6)
+    assert _gain["_order_control"]({}, rows, 0)["balanced_cases_reviewed"] == 0
+
+
+def test_study_counts_preserve_losses_and_unclear_lines():
+    def line(case, label="TP", hit=True):
+        return dict(
+            case=case, label=label, true=label == "TP", agreed=False, fix_hunk=hit
+        )
+
+    before = [line("a"), line("a"), line("b")]
+    after = [line("a"), line("b", "UNCLEAR"), line("c"), line("d", hit=False)]
+    assert _gain["_study_paired"](before, after) == dict(gained=1, lost=1, retained=1)
+    assert _gain["_study_counts"](after) == dict(
+        lines=4,
+        true_lines=3,
+        unclear=1,
+        agreed_true_lines=0,
+        confirmed_cases=3,
+        labelled_cases=2,
+        agreed_cases=0,
+    )
+    assert _gain["_study_targets"](
+        dict(lines=180, true_lines=172, labelled_cases=31), 60
+    ) == dict(
+        target_cases=42,
+        additional_distinct_cases=11,
+        minimum_additional_true_lines=11,
+        max_other_lines_at_minimum=1,
+    )
+    assert (
+        _gain["_study_targets"](dict(lines=100, true_lines=90, labelled_cases=43), 61)[
+            "minimum_additional_true_lines"
+        ]
+        == 100
+    )
+
+
+def test_study_role_pins_and_artifacts(tmp_path):
+    roles = "hunter verify caller falsify labeller_a labeller_b adjudicator".split()
+    plan = {
+        k: dict(
+            provider="test",
+            model="fixture",
+            revision="2026-12-01",
+            prompt_sha256="a" * 64,
+        )
+        for k in roles
+    }
+    assert _gain["verify_study_roles"](plan, plan)["provider_attested"] is False
+    for key in plan["verify"]:
+        observed = copy.deepcopy(plan)
+        observed["verify"][key] = "f" * 64
+        with pytest.raises(ValueError):
+            _gain["verify_study_roles"](plan, observed)
+    plan["caller"]["revision"] = "latest"
+    with pytest.raises(ValueError):
+        _gain["verify_study_roles"](plan, plan)
+    path = tmp_path / "record.json"
+    path.write_bytes(b"{}")
+    digest = hashlib.sha256(b"{}").hexdigest()
+    assert _gain["_study_file"](tmp_path, path.name, digest) == {}
+    path.write_bytes(b"{} ")
+    for name in [path.name, "../record.json"]:
+        with pytest.raises(ValueError):
+            _gain["_study_file"](tmp_path, name, digest)
+
+
 def test_generated_scan_corpus_and_incomplete_measurement(tmp_path, monkeypatch):
     from factoryline import runtime_audit_performance as lab
 
@@ -3708,3 +3894,44 @@ def test_confirmation_concurrent_publication_has_one_writer(tmp_path):
         [json.loads(receipt.read_bytes())["receipt_sha256"], "E_CONFIRMATION_OUTPUT"]
     )
     assert not list(tmp_path.glob(".same.json.*.tmp"))
+
+
+def test_study_paired_threshold_uses_discordance_and_guard():
+    def rows(*cases):
+        return [dict(case=str(i), fix_hunk=True, true=True) for i in cases]
+
+    threshold = _gain["_paired_threshold"]
+    old = rows(0, 1, 2, 3, 4)
+    kept = rows(*range(10))
+    shifted = rows(*range(5, 15))
+    assert threshold(old, kept, True)["decision"] == "ADOPT_CLEAR"
+    assert threshold(old, shifted, True)["decision"] == "ADOPT"
+    assert threshold(old, kept, False)["decision"] == "REJECT"
+    assert threshold(old, old, True)["mcnemar_one_sided_p"] == 1
+
+
+def test_study_labels_reject_changed_consensus_and_missing_adjudication():
+    item = dict(id="line", label_id="masked", case="case", arms=["v4"], fix_hunk=True)
+
+    def vote(label):
+        return {"masked": dict(id="masked", label=label)}
+
+    labels = dict(
+        final={"masked": "TP"},
+        labeller_a=vote("TP"),
+        labeller_b=vote("TP"),
+        adjudicated={},
+    )
+
+    def read():
+        return _gain["_study_labels"]({"items": [item.copy()]}, labels, {"case"})
+
+    assert read()["line"]["true"]
+    labels["final"]["masked"] = "FP"
+    with pytest.raises(ValueError, match="Final adjudication"):
+        read()
+    labels["labeller_b"] = vote("FP")
+    with pytest.raises(ValueError, match="Adjudication coverage"):
+        read()
+    labels["adjudicated"] = vote("FP")
+    assert not read()["line"]["true"]
