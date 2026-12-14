@@ -1,6 +1,6 @@
 """Bounded, proof-gated repair-loop packets for exact failures and consequences.
 
-The module never attempts a repair.  It binds a human-reviewable failure,
+The manifest assessor never executes a repair.  It binds a human-reviewable failure,
 candidate, consequence assessment, and independent re-check inputs so an agent
 cannot silently convert repeated guesses into an approved outcome.
 """
@@ -673,4 +673,174 @@ def repair_loop_template() -> dict[str, Any]:
                 "reviewer": "replace-with-named-reviewer",
             },
         },
+    }
+
+
+def checked_expectations(root: Path, oracle: Path, pin: str) -> dict:
+    """Read only human-confirmed expected values sealed into the caller's pinned intent."""
+    verified = verify_oracle_contract(root, oracle)
+    contract = verified.get("contract", {})
+    if not verified["ok"] or not pin or contract["contract_sha256"] != pin:
+        raise ValueError(
+            "Repair requires the original verified Oracle contract digest."
+        )
+    source = next(
+        (
+            s
+            for s in contract["sources"]
+            if s["id"] == "expected-results" and s["origin"] == "human_confirmed"
+        ),
+        None,
+    )
+    if source is None:
+        raise ValueError(
+            "Bind a human-confirmed expected-results JSON source in the Oracle contract."
+        )
+    with _inside(root, source["path"], required=True).open("rb") as stream:
+        raw = stream.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES or hashlib.sha256(raw).hexdigest() != source["sha256"]:
+        raise ValueError("Expected results exceed the limit or changed after sealing.")
+    values = json.loads(raw)
+    if not isinstance(values, dict):
+        raise ValueError("Expected results must map test IDs to expected values.")
+    return {
+        "values": values,
+        "scope": contract["scope_paths"],
+        "source_sha256": source["sha256"],
+    }
+
+
+def _repair_assertion(source, name, function, expected):
+    """Strengthen one unambiguous direct call, without repeating it or learning from output."""
+    import ast
+
+    nodes = [
+        n
+        for n in ast.parse(source).body
+        if isinstance(n, ast.FunctionDef) and n.name == name
+    ]
+    if len(nodes) != 1:
+        raise ValueError("Repair requires one top-level Python test.")
+    calls = [
+        n
+        for n in ast.walk(nodes[0])
+        if isinstance(n, ast.Call) and getattr(n.func, "id", None) == function
+    ]
+    if len(calls) != 1:
+        raise ValueError(
+            "Repair requires exactly one direct call to the tested function."
+        )
+    call = calls[0]
+    stmt = next((n for n in nodes[0].body if getattr(n, "value", None) is call), None)
+    if not isinstance(stmt, (ast.Expr, ast.Assign)) or stmt.lineno != stmt.end_lineno:
+        raise ValueError(
+            "Use one direct, single-line call or assignment for automatic repair."
+        )
+    lines = source.splitlines(keepends=True)
+    line = lines[stmt.lineno - 1]
+    if line.strip() != ast.get_source_segment(source, stmt):
+        raise ValueError("Repair needs an isolated statement without trailing code.")
+    indent = line[: len(line) - len(line.lstrip())]
+    end = "\r\n" if line.endswith("\r\n") else "\n"
+    if isinstance(stmt, ast.Assign):
+        if len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name):
+            raise ValueError("Repair supports a single local result variable.")
+        expression = stmt.targets[0].id
+        keep = line.rstrip("\r\n") + end
+    else:
+        expression = ast.get_source_segment(source, call)
+        keep = ""
+    operator = "is" if type(expected) is bool else "=="
+    lines[stmt.lineno - 1] = (
+        f"{keep}{indent}assert {expression} {operator} {expected!r}{end}"
+    )
+    return "".join(lines)
+
+
+def assertion_candidate(root, copied, subject, intent):
+    """Materialize one test-only patch inside an expendable copy."""
+    import difflib
+
+    test = subject["test"]
+    filename, separator, name = test.partition("::")
+    module, _, function = subject["function"].rpartition(":")
+    binding = intent["values"].get(test, {})
+    if (
+        not separator
+        or binding.get("function") != subject["function"]
+        or type(binding.get("expected")) not in (bool, int, str)
+    ):
+        raise ValueError(
+            "Provide a sealed Boolean, integer or string expectation for this test and function."
+        )
+    if not all(
+        any(
+            s == "." or p == s or p.startswith(s.rstrip("/") + "/")
+            for s in intent["scope"]
+        )
+        for p in (module, filename)
+    ):
+        raise ValueError("The tested file or test is outside the approved scope.")
+    relative = _path(filename, "test")
+    path = _inside(copied, relative, required=True)
+    if (
+        path != copied / relative
+        or path.suffix != ".py"
+        or path.stat().st_size > MAX_BYTES
+    ):
+        raise ValueError("Repair needs a regular bounded Python test.")
+    original = path.read_bytes()
+    if original != _inside(root, relative, required=True).read_bytes():
+        raise ValueError("Test changed during repair capture.")
+    source = original.decode("utf8")
+    candidate = _repair_assertion(source, name, function, binding["expected"])
+    patch = "".join(
+        difflib.unified_diff(
+            source.splitlines(True),
+            candidate.splitlines(True),
+            fromfile="a/" + relative,
+            tofile="b/" + relative,
+        )
+    )
+    if not source.endswith("\n") or len(patch.encode()) > 65536:
+        raise ValueError("Use a newline-terminated test and a patch under 64 KiB.")
+    path.write_bytes(candidate.encode())
+    return {
+        "patch": patch,
+        "test_path": relative,
+        "before_sha256": hashlib.sha256(original).hexdigest(),
+        "after_sha256": _file_sha(path),
+        "patch_sha256": hashlib.sha256(patch.encode()).hexdigest(),
+    }
+
+
+def verify_assertion_candidate(original, rerun, candidate, copied):
+    """Acceptance is confined to the patch. The original workspace remains unverified."""
+    if (
+        original.get("demo") is not False
+        or original.get("marker") != "HOLLOW_TEST_DETECTED"
+    ):
+        raise ValueError("Repair requires an observed surviving mutation.")
+    if rerun.get("demo") is not False or rerun.get("marker") != "TEST_CAUGHT_BREAK":
+        raise ValueError("Candidate did not catch the break. No repair accepted.")
+    if (
+        original["subject"] != rerun["subject"]
+        or original["receipt_sha256"] == rerun["receipt_sha256"]
+    ):
+        raise ValueError(
+            "Re-proof changed test, interpreter or mutation. No repair accepted."
+        )
+    if (
+        _file_sha(_inside(copied, candidate["test_path"], required=True))
+        != candidate["after_sha256"]
+    ):
+        raise ValueError("Candidate bytes changed during re-proof.")
+    return {
+        **candidate,
+        "state": "ACCEPTED_CANDIDATE",
+        "before_proof": original["receipt_sha256"],
+        "after_proof": rerun["receipt_sha256"],
+        "attempts": 1,
+        "applied": False,
+        "merge": False,
     }

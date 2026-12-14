@@ -2416,3 +2416,88 @@ def test_repair_cli_errors_do_not_disclose_absolute_host_paths(
     assert posix_path not in output
     if as_json:
         assert json.loads(output)["code"] == "REPAIR_TEST_FAILURE"
+
+
+def test_one_repair_requires_same_break_and_unchanged_candidate(tmp_path):
+    from factoryline.repair_loop import assertion_candidate, verify_assertion_candidate
+
+    root, copy = tmp_path / "project", tmp_path / "copy"
+    test = "test_total.py::test_sum"
+    subject = dict(
+        test=test,
+        function="totals.py:sum_two",
+        interpreter="python",
+        mutation={"line": 5, "broken": "return None"},
+    )
+    intent = {
+        "scope": ["."],
+        "values": {test: {"function": subject["function"], "expected": 3}},
+    }
+    original = (
+        b"def test_sum():\n    result = sum_two(1, 2)\n    assert result is not False\n"
+    )
+    for folder in (root, copy):
+        folder.mkdir()
+        (folder / "test_total.py").write_bytes(original)
+    patch = assertion_candidate(root, copy, subject, intent)
+    assert "+    assert result == 3" in patch["patch"]
+    assert (root / "test_total.py").read_bytes() == original
+    before = dict(
+        subject=subject,
+        marker="HOLLOW_TEST_DETECTED",
+        receipt_sha256="a" * 64,
+        demo=False,
+    )
+    after = dict(
+        subject=subject, marker="TEST_CAUGHT_BREAK", receipt_sha256="b" * 64, demo=False
+    )
+    checked = verify_assertion_candidate(before, after, patch, copy)
+    assert checked["state"] == "ACCEPTED_CANDIDATE" and checked["attempts"] == 1
+    assert not checked["applied"] and not checked["merge"]
+    for change in (
+        dict(demo=True),
+        dict(marker="HOLLOW_TEST_DETECTED"),
+        dict(receipt_sha256="a" * 64),
+        dict(subject=dict(subject, mutation={"line": 6})),
+    ):
+        with pytest.raises(ValueError):
+            verify_assertion_candidate(before, {**after, **change}, patch, copy)
+    (copy / "test_total.py").write_bytes(original)
+    with pytest.raises(ValueError, match="bytes changed"):
+        verify_assertion_candidate(before, after, patch, copy)
+    with pytest.raises(ValueError, match="scope"):
+        assertion_candidate(root, copy, subject, dict(intent, scope=["other"]))
+    with pytest.raises(ValueError, match="expectation"):
+        assertion_candidate(root, copy, subject, dict(intent, values={}))
+
+
+def test_repair_spends_one_attempt_only_for_unambiguous_test():
+    from factoryline.repair_loop import _repair_assertion
+
+    source = "def test_total():\n    total(2)\n"
+    assert "assert total(2) == 3" in _repair_assertion(source, "test_total", "total", 3)
+    for invalid in (
+        source * 2,
+        source + "    total(4)\n",
+        source.replace("total(2)", "total(2); print(1)"),
+    ):
+        with pytest.raises(ValueError):
+            _repair_assertion(invalid, "test_total", "total", 3)
+
+
+def test_daily_check_keeps_unrelated_findings_after_a_test_repair():
+    from factoryline.cli_first_lap import _check_static_actions
+
+    row = dict(
+        static_state="FINDINGS", full_scan_state="INCOMPLETE", complete=True, audited=1
+    )
+    evidence = {
+        "static_security": {
+            "findings": [
+                {"code": "QUALITY_WEAK_TEST_ORACLE", "line": 6, "path": "test_a.py"}
+            ]
+        }
+    }
+    actions = _check_static_actions(row, evidence)
+    assert len(actions) == 1
+    assert "test_a.py" in actions[0] and ":6 QUALITY_WEAK_TEST_ORACLE" in actions[0]

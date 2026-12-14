@@ -12,6 +12,8 @@ from __future__ import annotations
 import argparse
 from base64 import urlsafe_b64decode
 from collections import Counter, defaultdict
+import csv
+import io
 import hashlib
 import json
 import math
@@ -3399,6 +3401,7 @@ def audit_paired_study(receipt_path, evidence, work, expected_sha256=None):
         _check_study(digest(raw) == expected_sha256, "Unexpected paired receipt digest")
     result = strict_json(raw)
     plan = _study_file(evidence, result["registration"], result["registration_sha256"])
+    roles = _study_registered_roles(plan, result)
     cohort = plan["cohort"]
     manifest = _study_file(evidence, cohort["file"], cohort["sha256"])
     cases = _study_index(manifest["cases"], "ghsa")
@@ -3437,6 +3440,7 @@ def audit_paired_study(receipt_path, evidence, work, expected_sha256=None):
         schema="factory.paired-study-audit.v1",
         receipt_sha256=digest(raw),
         registered=len(cases),
+        **({"role_pins": roles} if roles else {}),
         scope="Retrospective model labels. Survivors are grouped after falsification. No independent human calibration or measured savings.",
         v2=v2,
         v4=v4,
@@ -3476,6 +3480,18 @@ def verify_study_roles(plan, observed):
                 and pin[key] == observed[role][key],
                 "Changed role: " + role,
             )
+        _check_study(
+            all(
+                re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]*", pin[key])
+                for key in ("provider", "model")
+            )
+            and not re.search(
+                r"(?:^|[._:/-])(?:latest|current|default|auto|preview|nightly|stable)(?:$|[._:/-])",
+                pin["model"],
+                re.IGNORECASE,
+            ),
+            "Unpinned role model: " + role,
+        )
         revision = pin["revision"]
         if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", revision):
             _check_study(
@@ -3493,6 +3509,187 @@ def verify_study_roles(plan, observed):
     )
 
 
+def _study_registered_roles(plan, receipt):
+    if plan["schema"] == "factory.recall-heldout-plan.v1":
+        _check_study(
+            "registered_roles" not in plan and "observed_roles" not in receipt,
+            "Role evidence requires a v2 registration",
+        )
+        return None
+    _check_study(
+        plan["schema"] == "factory.recall-heldout-plan.v2",
+        "Unknown registration schema",
+    )
+    registered, observed = plan["registered_roles"], receipt["observed_roles"]
+    _check_study(
+        set(registered) == set(observed) == {"v2", "v4"}, "Missing arm role evidence"
+    )
+    return {
+        arm: verify_study_roles(registered[arm], observed[arm])
+        for arm in sorted(registered)
+    }
+
+
+_CALIBRATION_FIELDS = ("blind_id", "human_label", "reason", "reviewer", "reviewed_utc")
+_CALIBRATION_ATTESTATION = "factory.human-calibration-attestation.v1"
+_CALIBRATION_PAYLOAD = "application/vnd.factory.human-calibration-attestation.v1+json"
+
+
+def _calibration_packet(packet, seal_sha256):
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    seal = _recall_read(packet / "SHA256SUMS")
+    _check_study(digest(seal) == seal_sha256, "Calibration seal digest mismatch")
+    names = {"calibration-60.csv", "protocol.json", "public.ed25519", "README.txt"}
+    pins = {}
+    for line in seal.decode("ascii").splitlines():
+        pin, name = line.split("  ", 1)
+        _check_study(
+            name in names and name not in pins and _hash(pin),
+            "Invalid calibration seal",
+        )
+        pins[name] = pin
+    _check_study(pins.keys() == names, "Incomplete calibration seal")
+    content = {name: _recall_read(packet / name) for name in pins}
+    _check_study(
+        all(digest(content[name]) == pins[name] for name in pins),
+        "Calibration packet digest mismatch",
+    )
+    try:
+        Ed25519PublicKey.from_public_bytes(content["public.ed25519"]).verify(
+            _recall_read(packet / "SHA256SUMS.sig"), seal
+        )
+    except InvalidSignature as exc:
+        raise ValueError("Calibration packet signature mismatch") from exc
+    return content
+
+
+def _calibration_rows(raw):
+    reader = csv.reader(io.StringIO(raw.decode("utf-8"), newline=""), strict=True)
+    _check_study(
+        tuple(next(reader, ())) == _CALIBRATION_FIELDS, "Invalid calibration header"
+    )
+    rows = {}
+    for ident, *fields in reader:
+        _check_study(
+            re.fullmatch(r"[a-f0-9]{32}", ident)
+            and ident not in rows
+            and len(fields) == 4,
+            "Invalid calibration row",
+        )
+        rows[ident] = fields
+    _check_study(len(rows) == 60, "Calibration requires all 60 rows")
+    return rows
+
+
+def _calibration_reviewers(attestations, trust, expected, queue_key):
+    reviewers = set()
+    keys = {key["keyid"]: key["public_key"] for key in trust["keys"]}
+    _check_study(len(keys) == len(trust["keys"]), "Duplicate calibration trust key")
+    for envelope in attestations:
+        try:
+            statement = verify_signed_document_value(
+                envelope,
+                payload_type=_CALIBRATION_PAYLOAD,
+                schema=_CALIBRATION_ATTESTATION,
+                trust_root=trust,
+                required_key_role="human-calibration-reviewer",
+            )
+        except EnterpriseReceiptError as exc:
+            raise ValueError("Human reviewer signature rejected") from exc
+        signer = statement["signature"]
+        identity = signer["identity"]
+        key = keys[signer["keyid"]]
+        _check_study(
+            identity not in reviewers
+            and urlsafe_b64decode(key + "=" * (-len(key) % 4)) != queue_key
+            and statement["payload"] == {**expected, "reviewer": identity},
+            "Unbound human reviewer attestation",
+        )
+        reviewers.add(identity)
+    return reviewers
+
+
+def score_study_calibration(
+    packet, custodian, labels, attestations, trust, seal_sha256, trust_sha256
+):
+    """Score a complete attested human review of the sealed historical sample."""
+    from datetime import datetime
+
+    packet = _calibration_packet(packet, seal_sha256)
+    roster_raw = packet["calibration-60.csv"]
+    roster = _calibration_rows(roster_raw)
+    _check_study(
+        all(not any(row) for row in roster.values()), "Calibration roster must be blank"
+    )
+    commitment = strict_json(packet["protocol.json"])["separate_calibration"]
+    custody_raw = _recall_read(custodian)
+    mapping = strict_json(custody_raw)
+    _check_study(
+        digest(custody_raw) == commitment["custodian_commitment"]
+        and _hash(mapping["seed"])
+        and digest(bytes.fromhex(mapping["seed"])) == commitment["seed_commitment"]
+        and _hash(mapping["source_sha256"])
+        and mapping["source_sha256"] == commitment["source_sha256"]
+        and mapping["mapping"].keys() == roster.keys()
+        and all(
+            isinstance(value, str) and value for value in mapping["mapping"].values()
+        )
+        and len(set(mapping["mapping"].values())) == len(roster),
+        "Custodian map does not match calibration commitment",
+    )
+    labels_raw = _recall_read(labels)
+    responses = _calibration_rows(labels_raw)
+    _check_study(
+        responses.keys() == roster.keys(), "Calibration response roster mismatch"
+    )
+    reviewers, counts = set(), Counter()
+    for label, reason, reviewer, reviewed in responses.values():
+        _check_study(
+            label in {"TP", "FP", "UNCLEAR"}
+            and reason.strip()
+            and reviewer.strip()
+            and re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z", reviewed
+            ),
+            "Incomplete human review row",
+        )
+        datetime.fromisoformat(reviewed[:-1] + "+00:00")
+        counts[label] += 1
+        reviewers.add(reviewer)
+    claims = dict(
+        schema=_CALIBRATION_ATTESTATION,
+        purpose="independent-human-calibration",
+        queue_sha256=digest(roster_raw),
+        labels_sha256=digest(labels_raw),
+        custodian_sha256=digest(custody_raw),
+        origin="human",
+    )
+    trust_root, trust_digest = _benchmark_evidence(trust, trust_sha256)
+    proof, proof_digest = _benchmark_evidence(attestations)
+    _check_study(
+        reviewers
+        == _calibration_reviewers(
+            proof["reviewers"], trust_root, claims, packet["public.ed25519"]
+        ),
+        "Each human reviewer must attest the sealed response",
+    )
+    return dict(
+        schema="factory.human-calibration.v1",
+        queue_sha256=claims["queue_sha256"],
+        labels_sha256=claims["labels_sha256"],
+        custodian_sha256=claims["custodian_sha256"],
+        attestations_sha256=proof_digest,
+        trust_root_sha256=trust_digest,
+        seal_sha256=seal_sha256,
+        reviewed=len(roster),
+        counts={key: counts[key] for key in ("TP", "FP", "UNCLEAR")},
+        precision=counts["TP"] / len(roster),
+        wilson95=review_wilson(counts["TP"], len(roster)),
+    )
+
+
 def study_main(argv) -> int:
     """Reconcile a paired study or prepare a review order."""
 
@@ -3503,12 +3700,16 @@ def study_main(argv) -> int:
         ("order", ("first", "packets")),
         ("check-order", ("first", "packets", "schedule")),
         ("verify-roles", ("registered", "observed")),
+        ("calibrate", ("packet", "custodian", "labels", "attestations", "trust")),
     ):
         command = commands.add_parser(name)
         for field in files:
             command.add_argument(field, type=Path)
         if name == "audit":
             command.add_argument("--receipt-sha256")
+        if name == "calibrate":
+            command.add_argument("--seal-sha256", required=True)
+            command.add_argument("--trust-sha256", required=True)
         if name == "check-order":
             command.add_argument("--order-sha256", required=True)
     args = parser.parse_args(argv)
@@ -3523,6 +3724,16 @@ def study_main(argv) -> int:
             result = verify_study_order(
                 args.first, args.packets, args.schedule, args.order_sha256
             )
+        elif args.command == "calibrate":
+            result = score_study_calibration(
+                args.packet,
+                args.custodian,
+                args.labels,
+                args.attestations,
+                args.trust,
+                args.seal_sha256,
+                args.trust_sha256,
+            )
         else:
             result = verify_study_roles(
                 strict_json(args.registered.read_bytes()),
@@ -3534,6 +3745,8 @@ def study_main(argv) -> int:
         KeyError,
         OSError,
         AttributeError,
+        csv.Error,
+        ImportError,
     ) as exc:
         parser.error("Invalid or missing study evidence: " + type(exc).__name__)
     print(json.dumps(result, indent=2, sort_keys=True))

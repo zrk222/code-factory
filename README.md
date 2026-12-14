@@ -171,6 +171,31 @@ To set extension policy, commit `{".py":"block","*":"warn"}` in
 without prompting, but cannot suppress missing coverage or blocking results.
 No model or hosted review runs in this command.
 
+### Check a proposed repair or a fleet
+
+For a trusted Python checkout, use a sealed Oracle contract with a
+`human_confirmed` JSON source named `expected-results`. Map an exact test ID
+to its function and expected Boolean, integer or string, for example
+`{"test_a.py::test_plus":{"function":"a.py:plus","expected":3}}`. Keep the
+approved contract digest separately. Both paths must be within contract scope.
+
+```sh
+factory check --since origin/main --trust-tests --repair-oracle .factory/oracles/contracts/intent.json --intent-sha256 "$APPROVED_SHA" --json
+factory controls fleet --root . --manifest controls/fleet.json --check --workers 2 --budget 60
+```
+
+A surviving mutation gets one attempt on a disposable copy. Only an
+unambiguous direct call or assignment is eligible. `ACCEPTED_CANDIDATE`
+returns a reviewable test patch in `repair.patch` when the same test catches
+the same break. The original checkout stays blocked until you apply the patch
+and check it again. Temporary copies do not restrict the tests' permissions.
+
+Fleet mode reads the existing `factory.control-fleet.v1` manifest. Each
+repository needs `id`, `path` and `policy`. Optional `risk` orders work from
+`CRITICAL` to `LOW`, defaulting to `MEDIUM`. The dashboard shows staged
+checks and receipt digests under a shared budget. Add `--json` to save the
+report. Policy coverage is a separate command without `--check`.
+
 ## Built-in quick checks
 
 `factory scan . --strict` returns a nonzero exit code when the scan cannot

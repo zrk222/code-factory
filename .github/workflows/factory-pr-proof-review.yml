@@ -33,9 +33,10 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
-          # The boundary of base...head is the fork point (the common ancestor).
-          fork=$(git rev-list --boundary "$BASE_SHA...$HEAD_SHA" | awk '/^-/ && !seen {print substr($0, 2); seen = 1}')
-          echo "FORK_POINT=${fork:-$BASE_SHA}" >> "$GITHUB_ENV"
+          # Require a unique common ancestor. An absent or ambiguous boundary is unsafe.
+          fork=$(git rev-list --boundary "$BASE_SHA...$HEAD_SHA" | sed -n 's/^-//p')
+          [[ "$fork" =~ ^[0-9a-f]{40}$ ]]
+          echo "FORK_POINT=$fork" >> "$GITHUB_ENV"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -186,7 +187,7 @@ jobs:
         run: |
           set -euo pipefail
           head_sha='${{ github.event.pull_request.head.sha }}'
-          mapfile -t changed_paths < <(git diff --name-only "$FORK_POINT" "$head_sha")
+          mapfile -d '' -t changed_paths < <(git diff --no-renames --name-only -z "$FORK_POINT" "$head_sha" --)
           if (( ${#changed_paths[@]} == 0 )); then
             echo "pull request has no changed paths" >&2
             exit 1
@@ -246,13 +247,34 @@ jobs:
             printf '{"state":"UNAVAILABLE_ADVISORY","exit_code":%s,"scope":"optional advisory only; main proof review remains authoritative","authority":{"execution":false,"approval":false,"merge":false,"publication":false,"deployment":false,"signing":false,"policy_change":false}}\n' "$code" > "$report"
             echo "Optional review convergence did not produce a receipt (exit $code); preserving the failure detail in its artifact without changing the main proof check." >&2
           fi
-      - name: Add the exact walkthrough to the job summary
+      - name: Bind the advisory receipt and add the walkthrough to the job summary
         shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          cp github-proof-review.json "$RUNNER_TEMP/advisory.json"
-          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
-          import json
-          print(json.load(open("github-proof-review.json", encoding="utf-8"))["github_comment"])
+          set -euo pipefail
+          python -I - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+
+          base, head, fork = (os.environ[key] for key in ("BASE_SHA", "HEAD_SHA", "FORK_POINT"))
+          patch = subprocess.check_output([
+              "git", "diff", "--binary", "--full-index", "--no-renames",
+              "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=none",
+              "--submodule=short", fork, head, "--",
+          ])
+          if not patch:
+              raise SystemExit("No proof diff to bind")
+          advisory = Path("github-proof-review.json").read_bytes()
+          output = Path(os.environ["RUNNER_TEMP"])
+          (output / "advisory.json").write_bytes(advisory)
+          (output / "receipt-binding.json").write_text(json.dumps({
+              "base": base, "head": head, "fork": fork,
+              "diff_sha256": hashlib.sha256(patch).hexdigest(),
+              "advisory_sha256": hashlib.sha256(advisory).hexdigest(),
+          }), encoding="utf-8")
+          print(json.loads(advisory)["github_comment"])
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -262,12 +284,14 @@ jobs:
             repository-scope-review.json
             .factory/github-proof-review/
           if-no-files-found: error
-      - name: Hand data to the default-branch advisory publisher
+      - name: Upload the candidate receipt for independent verification
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: cf-advisory-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/advisory.json
+          name: cf-proof-candidate-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/advisory.json
+            ${{ runner.temp }}/receipt-binding.json
           if-no-files-found: error
           retention-days: 3
 
@@ -278,9 +302,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: cf-advisory-${{ github.run_attempt }}
+          name: cf-proof-candidate-${{ github.run_attempt }}
           path: ${{ runner.temp }}/review
       - name: Check receipt integrity and current revisions without running PR code
         env:
@@ -294,24 +323,67 @@ jobs:
           test "$PRODUCER" = success
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.state,.head.sha,.base.sha]' > "$RUNNER_TEMP/revisions.json"
           python -I - <<'PY'
-          import hashlib, json, os
+          import hashlib, json, os, re, subprocess
           from pathlib import Path
+
+          def git(*args):
+              return subprocess.check_output(["git", "--no-replace-objects", *args])
+
+          def receipt_file(path, limit):
+              if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= limit:
+                  raise SystemExit("Invalid or missing proof artifact")
+              return path.read_bytes()
+
           root = Path(os.environ["RUNNER_TEMP"])
-          path = root / "review" / "advisory.json"
-          if path.is_symlink() or not 0 < path.stat().st_size <= 8 * 1024 * 1024:
-              raise SystemExit("Invalid proof artifact")
-          data = json.loads(path.read_bytes())
-          expected = os.environ["EXPECTED_HEAD"]
+          head, base = (os.environ[key] for key in ("EXPECTED_HEAD", "EXPECTED_BASE"))
           revisions = json.loads((root / "revisions.json").read_bytes())
-          if revisions != ["open", expected, os.environ["EXPECTED_BASE"]]:
+          if revisions != ["open", head, base]:
               raise SystemExit("PR changed during evaluation. Re-run on the current revisions.")
+          if not all(re.fullmatch("[0-9a-f]{40}", revision) for revision in (head, base)):
+              raise SystemExit("Invalid proof revisions")
+          if git("rev-parse", "HEAD").strip().decode() != head:
+              raise SystemExit("Wrong checked-out proof revision")
+          forks = [line[1:] for line in git("rev-list", "--boundary", f"{base}...{head}").splitlines()
+                   if line.startswith(b"-")]
+          if len(forks) != 1:
+              raise SystemExit("Proof diff requires a unique fork point")
+          fork = forks[0].decode()
+          patch = git(
+              "diff", "--binary", "--full-index", "--no-renames",
+              "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=none",
+              "--submodule=short", fork, head, "--",
+          )
+          if not patch:
+              raise SystemExit("No current proof diff")
+          advisory = receipt_file(root / "review" / "advisory.json", 8 * 1024 * 1024)
+          binding = json.loads(receipt_file(root / "review" / "receipt-binding.json", 4096))
+          if binding != {
+              "base": base, "head": head, "fork": fork,
+              "diff_sha256": hashlib.sha256(patch).hexdigest(),
+              "advisory_sha256": hashlib.sha256(advisory).hexdigest(),
+          }:
+              raise SystemExit("Proof receipt binding mismatch")
+          data = json.loads(advisory)
           if data["schema"] not in {"factory.github_proof_review.v1", "factory.github_plan_proof_review.v1"}:
               raise SystemExit("Unknown receipt schema")
-          if data["head_sha"] != expected or data["check"]["head_sha"] != expected:
+          if data["head_sha"] != head or data["check"]["head_sha"] != head:
               raise SystemExit("Stale proof receipt")
+          paths = set(git("diff", "--no-renames", "--name-only", "-z", fork, head, "--").decode().split("\0"))
+          paths.discard("")
+          if data["schema"] == "factory.github_plan_proof_review.v1":
+              paths.discard(".factory/agent-plan.json")
+          if data["changed_paths"] != sorted(paths):
+              raise SystemExit("Proof receipt paths mismatch")
           core = {k: v for k, v in data.items() if k not in {"payload_sha256", "check", "github_comment", "artifacts"}}
           raw = json.dumps(core, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
           if hashlib.sha256(raw.encode()).hexdigest() != data["payload_sha256"]:
               raise SystemExit("Proof receipt digest mismatch")
           print("Current review receipt. This check verifies freshness only.")
           PY
+      - name: Hand verified data to the default-branch advisory publisher
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cf-advisory-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/review/advisory.json
+          if-no-files-found: error
+          retention-days: 3

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Try one sealed, test-only assertion repair in a disposable copy and recheck the same break. Review the resulting patch before applying it.
+- Schedule staged fleet checks under one budget. Verify the exact Git diff and receipt before publishing a PR review.
+- Require matching model-role pins for v2 study registrations and signed, complete human calibration before scoring a 60-item review.
+
 - Add `factory check` for staged changes and trusted, clean CI checkouts.
 - Publish and verify the Official MCP Registry descriptor through a dedicated workflow that can recover missing listings (#700).
 - Update FactoryLine editor packages to 1.5.1. VS Code and Open VSX add the one-time Sponsor link, and JetBrains adds Code Factory Live to the tool window (#703, #705).

@@ -329,6 +329,15 @@ def _check_options(sub: Any) -> None:
     )
     check.add_argument("--root", default=".")
     check.add_argument(
+        "--repair-oracle",
+        type=Path,
+        metavar="PATH",
+        help="try one test-only assertion in a disposable copy using sealed expected results",
+    )
+    check.add_argument(
+        "--intent-sha256", help="independently retained Oracle contract digest"
+    )
+    check.add_argument(
         "--python",
         type=Path,
         metavar="PATH",
@@ -627,22 +636,34 @@ def _check_scan(scan, staged):
     }
 
 
-def _check_scan_actions(row, scan, paths, policy):
-    if row["full_scan_state"] == "BLOCKED" or row["static_state"] == "BLOCKED":
-        locs = [
-            f"{f.get('path', '?')}:{f.get('line', '?')} {f.get('code', '')}"
+def _check_static_actions(row, scan):
+    if row["static_state"] == "NO_SOURCES":
+        return [
+            f"No Python sources. Offline patterns checked {row['pattern_files']} files. Review language coverage before proceeding."
+        ]
+    actions = []
+    if row["static_state"] == "FINDINGS" or "BLOCKED" in (
+        row["full_scan_state"],
+        row["static_state"],
+    ):
+        locations = [
+            f"{ascii(str(f.get('path', '?')))}:{f.get('line', '?')} {f.get('code', '')}"
             for f in _scan_findings(scan)[:5]
         ]
-        return ["Review blocking scan results before retrying. " + " ".join(locs)]
-    gaps = []
-    if row["static_state"] == "NO_SOURCES":
-        gaps.append(
-            f"No Python sources. Offline patterns checked {row['pattern_files']} files. Review language coverage before proceeding."
-        )
-    elif row["static_state"] != "CLEAN" or not row["complete"] or not row["audited"]:
-        gaps.append(
+        actions.append("Review scan results before retrying. " + " ".join(locations))
+    if (
+        row["static_state"] not in {"CLEAN", "FINDINGS", "BLOCKED"}
+        or not row["complete"]
+        or not row["audited"]
+    ):
+        actions.append(
             "Check static coverage, file limits and parse errors with factory scan."
         )
+    return actions
+
+
+def _check_scan_actions(row, scan, paths, policy):
+    gaps = _check_static_actions(row, scan)
     if row["omitted"]:
         gaps.append("Inspect excluded, deleted or nonregular staged paths.")
     if row["pattern_state"] != "OK" or (row["leads"] and policy != "observe"):
@@ -661,7 +682,77 @@ def _check_scan_actions(row, scan, paths, policy):
     return gaps
 
 
-def _check_proof(root, deadline, base, report, python):
+def _reprove_once(root, deadline, args, activation):
+    from tempfile import TemporaryDirectory
+    from .adoption import _first_proof_copy
+    from .repair_loop import (
+        assertion_candidate,
+        checked_expectations,
+        verify_assertion_candidate,
+    )
+
+    intent = checked_expectations(root, args.repair_oracle, args.intent_sha256)
+    subject = activation["subject"]
+    with TemporaryDirectory(prefix="cf-assertion-") as folder:
+        copied = Path(folder).resolve()
+        _first_proof_copy(root, copied)
+        _remaining(deadline)
+        patch = assertion_candidate(root, copied, subject, intent)
+        proof = _check_child(
+            copied,
+            deadline,
+            "first-proof",
+            "--test",
+            subject["test"],
+            "--python",
+            subject["interpreter"],
+        )
+        accepted = verify_assertion_candidate(
+            activation, proof["activation"], patch, copied
+        )
+    checked_expectations(root, args.repair_oracle, args.intent_sha256)
+    return {
+        **accepted,
+        "contract_sha256": args.intent_sha256,
+        "expected_results_sha256": intent["source_sha256"],
+    }
+
+
+def _validate_check_args(args, budget, cap):
+    if args.python and not args.trust_tests:
+        raise ValueError(
+            "Review the project before enabling --trust-tests with --python."
+        )
+    if args.python and not args.python.is_file():
+        raise ValueError(
+            "Use --python with the path to an existing project interpreter."
+        )
+    if args.since is not None and not args.since.strip():
+        raise ValueError("Provide a Git base for --since or use --staged.")
+    if not 1 <= budget <= cap:
+        raise ValueError(f"Choose a budget from 1 to {cap} seconds.")
+    if args.repair_oracle or args.intent_sha256 is not None:
+        if not all(
+            (
+                args.repair_oracle,
+                args.intent_sha256,
+                args.since,
+                args.trust_tests,
+                args.json,
+            )
+        ):
+            raise ValueError(
+                "Test repair needs --since BASE --trust-tests --repair-oracle PATH --intent-sha256 HASH --json."
+            )
+        from .repair_loop import checked_expectations
+
+        checked_expectations(
+            Path(args.root).resolve(), args.repair_oracle, args.intent_sha256
+        )
+
+
+def _check_proof(root, deadline, base, report, args):
+    python = args.python
     flags = ["--python", str(python.absolute())] if python else []
     proof = _check_child(root, deadline, "first-proof", "--since", base, *flags)
     activation = proof.get("activation") or {}
@@ -677,6 +768,12 @@ def _check_proof(root, deadline, base, report, python):
             "receipt_sha256": activation["receipt_sha256"],
         }
     )
+    if marker == "HOLLOW_TEST_DETECTED" and args.repair_oracle:
+        report["repair"] = _reprove_once(root, deadline, args, activation)
+        report["actions"].append(
+            "Candidate caught the same break. Review and apply the test patch, then check the updated worktree."
+        )
+        return True
     if marker == "HOLLOW_TEST_DETECTED":
         report["actions"].append(
             "Strengthen the assertion and rerun this check. The test survived the break."
@@ -717,7 +814,7 @@ def _daily_check(args, root, deadline, report):
     if blocked:
         row["state"] = "BLOCK"
     if args.trust_tests and not blocked:
-        blocked = _check_proof(root, deadline, snapshot["base"], report, args.python)
+        blocked = _check_proof(root, deadline, snapshot["base"], report, args)
     elif (args.since or args.agent) and not blocked:
         report["actions"].append(
             "First Proof skipped. Review project tests before enabling --trust-tests."
@@ -746,22 +843,12 @@ def _run_check(args):
         "release_approval": False,
     }
     try:
-        if args.python and not args.trust_tests:
-            raise ValueError(
-                "Review the project before enabling --trust-tests with --python."
-            )
-        if args.python and not args.python.is_file():
-            raise ValueError(
-                "Use --python with the path to an existing project interpreter."
-            )
-        if args.since is not None and not args.since.strip():
-            raise ValueError("Provide a Git base for --since or use --staged.")
-        if not 1 <= budget <= cap:
-            raise ValueError(f"Choose a budget from 1 to {cap} seconds.")
+        _validate_check_args(args, budget, cap)
         report["verdict"] = _daily_check(
             args, Path(args.root).resolve(), start + budget, report
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        report.pop("repair", None)
         report["verdict"] = "BLOCK"
         report["actions"].append(
             str(exc)

@@ -117,11 +117,13 @@ def test_pr_workflows_cancel_superseded_pr_runs_only(filename):
     )
 
 
-def test_receipt_freshness_runs_in_isolation_and_rejects_drift(tmp_path, monkeypatch):
-    import subprocess
-    import sys
-
-    import json
+@pytest.mark.parametrize(
+    "schema",
+    ["factory.github_proof_review.v1", "factory.github_plan_proof_review.v1"],
+)
+def test_receipt_freshness_runs_in_isolation_and_rejects_drift(
+    tmp_path, monkeypatch, schema
+):
     import yaml
     from factoryline import compat_sha
 
@@ -130,52 +132,166 @@ def test_receipt_freshness_runs_in_isolation_and_rejects_drift(tmp_path, monkeyp
     )
     job = workflow["jobs"]["receipt-freshness"]
     assert job["needs"] == "advisory-proof-review"
-    download, check = job["steps"]
+    checkout, download, check, publish = job["steps"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"] == {
+        "ref": "${{ github.event.pull_request.head.sha }}",
+        "fetch-depth": 0,
+        "persist-credentials": False,
+    }
     assert download["uses"].startswith("actions/download-artifact@")
-    assert download["with"]["name"] == "cf-advisory-${{ github.run_attempt }}"
+    assert download["with"]["name"] == "cf-proof-candidate-${{ github.run_attempt }}"
+    assert publish["uses"].startswith("actions/upload-artifact@")
+    assert publish["with"]["name"] == "cf-advisory-${{ github.run_attempt }}"
+    assert publish["with"]["path"] == "${{ runner.temp }}/review/advisory.json"
+    assert "if" not in publish
     assert 'test "$PRODUCER" = success' in check["run"]
     assert 'gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER"' in check["run"]
-    code = check["run"].split("<<'PY'\n")[1].rsplit("\nPY", 1)[0]
+    producer = next(
+        step["run"]
+        for step in workflow["jobs"]["advisory-proof-review"]["steps"]
+        if step.get("name", "").startswith("Bind the advisory receipt")
+    )
+
+    def inline_python(step):
+        return step.split("<<'PY'", 1)[1].split("\n", 1)[1].rsplit("\nPY", 1)[0]
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        return (
+            subprocess.check_output(
+                [
+                    "git",
+                    "-c",
+                    "user.name=Proof",
+                    "-c",
+                    "user.email=proof@example.com",
+                    *args,
+                ],
+                cwd=repo,
+            )
+            .decode()
+            .strip()
+        )
+
+    def commit(message):
+        git("add", "--all")
+        git("commit", "--quiet", "-m", message)
+        return git("rev-parse", "HEAD")
+
+    git("init", "--quiet")
+    changed_file = repo / "café.py"
+    changed_file.write_bytes(b"price = 1\n")
+    fork = commit("Fork point")
+    (repo / "base-only").touch()
+    base = commit("Advance base")
+    git("checkout", "--quiet", "--detach", fork)
+    changed_file.write_bytes(b"price = 2\n")
+    plan = ".factory/agent-plan.json"
+    (repo / plan).parent.mkdir()
+    (repo / plan).write_bytes(b"{}")
+    head = commit("Change price and plan")
+    paths = [changed_file.name]
+    if schema == "factory.github_proof_review.v1":
+        paths.insert(0, plan)
+
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
-    monkeypatch.setenv("EXPECTED_HEAD", HEAD_SHA)
-    monkeypatch.setenv("EXPECTED_BASE", "a" * 40)
+    for key, value in {
+        "EXPECTED_BASE": base,
+        "EXPECTED_HEAD": head,
+        "BASE_SHA": base,
+        "HEAD_SHA": head,
+        "FORK_POINT": fork,
+    }.items():
+        monkeypatch.setenv(key, value)
     folder = tmp_path / "review"
     folder.mkdir()
+    advisory_path = folder / "advisory.json"
+    binding_path = folder / "receipt-binding.json"
 
-    def verify(head=HEAD_SHA, base="a" * 40, **changes):
-        core = {"head_sha": HEAD_SHA, "changed_paths": ["café.py"], "schema": schema}
-        receipt = {
-            **core,
-            "payload_sha256": compat_sha(core),
-            "check": {"head_sha": HEAD_SHA},
-            **changes,
-        }
-        (folder / "advisory.json").write_text(json.dumps(receipt))
-        (tmp_path / "revisions.json").write_text(json.dumps(["open", head, base]))
+    def run(code):
         return subprocess.run(
             [sys.executable, "-I", "-"],
+            cwd=repo,
             input=code,
             text=True,
             capture_output=True,
             timeout=15,
         )
 
-    for schema in (
-        "factory.github_proof_review.v1",
-        "factory.github_plan_proof_review.v1",
+    def receipt(revision, changed_paths=paths, **changes):
+        core = {"head_sha": revision, "changed_paths": changed_paths, "schema": schema}
+        return {
+            **core,
+            "payload_sha256": compat_sha(core),
+            "check": {"head_sha": revision},
+            "github_comment": "Proof review",
+            **changes,
+        }
+
+    def verify(expected_head=head, expected_base=base):
+        (tmp_path / "revisions.json").write_text(
+            json.dumps(["open", expected_head, expected_base]), encoding="utf-8"
+        )
+        return run(inline_python(check["run"]))
+
+    def install(data, **binding_changes):
+        advisory = json.dumps(data).encode()
+        advisory_path.write_bytes(advisory)
+        binding_path.write_text(
+            json.dumps(
+                {
+                    **binding,
+                    "advisory_sha256": sha256(advisory).hexdigest(),
+                    **binding_changes,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    (repo / "github-proof-review.json").write_text(
+        json.dumps(receipt(head)), encoding="utf-8"
+    )
+    result = run(inline_python(producer))
+    assert result.returncode == 0, result.stderr
+    (tmp_path / "advisory.json").replace(advisory_path)
+    (tmp_path / "receipt-binding.json").replace(binding_path)
+    binding = json.loads(binding_path.read_bytes())
+
+    result = verify()
+    assert result.returncode == 0, result.stderr
+    assert "PR changed" in verify(expected_head="f" * 40).stderr
+    assert "PR changed" in verify(expected_base="f" * 40).stderr
+    advisory_path.unlink()
+    assert "missing proof artifact" in verify().stderr
+    install(receipt(head))
+    binding_path.unlink()
+    assert "missing proof artifact" in verify().stderr
+    install(receipt(head, github_comment="Changed after binding"))
+    advisory_path.write_bytes(advisory_path.read_bytes() + b" ")
+    assert "binding mismatch" in verify().stderr
+
+    for data, failure in (
+        (receipt(head, check={"head_sha": "f" * 40}), "Stale proof receipt"),
+        (receipt("f" * 40), "Stale proof receipt"),
+        (receipt(head, changed_paths=[]), "paths mismatch"),
+        (receipt(head, schema="unknown"), "Unknown receipt schema"),
+        (receipt(head, payload_sha256="f" * 64), "digest mismatch"),
     ):
+        install(data)
         result = verify()
-        assert result.returncode == 0, result.stderr
-        for mutation in (
-            {"head": "f" * 40},
-            {"base": "f" * 40},
-            {"check": {"head_sha": "f" * 40}},
-            {"head_sha": "f" * 40},
-            {"changed_paths": []},
-            {"schema": "unknown"},
-        ):
-            failure = verify(**mutation)
-            assert failure.returncode == 1 and "Traceback" not in failure.stderr
+        assert result.returncode == 1 and failure in result.stderr
+
+    # A different commit with the same changed path set invalidates the old patch hash.
+    (repo / "github-proof-review.json").unlink()
+    changed_file.write_bytes(b"price = 3\n")
+    current_head = commit("Change price again")
+    monkeypatch.setenv("EXPECTED_HEAD", current_head)
+    install(receipt(current_head), head=current_head)
+    result = verify(expected_head=current_head)
+    assert result.returncode == 1 and "binding mismatch" in result.stderr
 
 
 def test_proof_review_job_running_pr_code_has_a_timeout():

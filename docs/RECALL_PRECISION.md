@@ -234,6 +234,32 @@ The stricter two-labeller check yields 149/180 lines and 30/60 cases.
 Dropping the case flagged for identity leakage as a sensitivity check gives
 31/59 cases and 171/178 lines under final labels. Neither is human calibration.
 
+**Prospective validation.** Use `factory.recall-heldout-plan.v2` and freeze
+`registered_roles` for both `v2` and `v4` before sampling. Each arm names
+`hunter`, `verify`, `caller`, `falsify`, `labeller_a`, `labeller_b` and
+`adjudicator`. Each role pins `provider`, `model`, `revision` (date or commit
+digest) and `prompt_sha256`. The receipt's `observed_roles` must match.
+This checks recorded declarations. It cannot authenticate a model provider
+or retroactively pin historical v1 studies.
+
+**Human calibration.** Preserve the sealed blank queue and return a separate CSV
+with all 60 original IDs. Each row needs TP, FP or UNCLEAR, a reason, reviewer
+and UTC timestamp. A custodian verifies the mapping separately. Do not send the
+mapping or prior verdicts to reviewers. Pin both trust digests outside the packet.
+
+```sh
+python scripts/verify_precision_gain.py study calibrate "$PACKET_DIR" "$CUSTODIAN" "$LABELS" "$ATTESTATIONS" "$TRUST" --seal-sha256 "$SEAL_SHA" --trust-sha256 "$TRUST_SHA"
+```
+
+`ATTESTATIONS` contains a `reviewers` array of DSSE envelopes signed by
+trusted `human-calibration-reviewer` keys. Each payload has schema
+`factory.human-calibration-attestation.v1`, purpose `independent-human-calibration`,
+origin `human`, the signer's `reviewer` identity and `queue_sha256`,
+`labels_sha256` and `custodian_sha256` over the exact files. The media type is
+`application/vnd.factory.human-calibration-attestation.v1+json`. The seal key
+cannot act as a reviewer. Precision uses all 60 rows. A signed review still
+requires independent human work and does not guarantee any Wilson bound.
+
 To reproduce with the archived run files, run these commands from the repo root.
 The archive stays private. The order file contains packet IDs and digests only.
 Verify the result digest against an independently retained copy. The audit checks

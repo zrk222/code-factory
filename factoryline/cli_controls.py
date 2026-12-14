@@ -124,10 +124,21 @@ def add_parser(sub: Any) -> None:
     dossier.add_argument("--out-dir", default=".factory/controls/dossiers")
     dossier.add_argument("--json", action="store_true")
     fleet = controls_sub.add_parser(
-        "fleet", help="show cross-repository policy coverage"
+        "fleet", help="show policy coverage or scheduled local staged checks"
     )
     fleet.add_argument("--root", default=".")
     fleet.add_argument("--manifest", default="controls/fleet.json")
+    fleet.add_argument(
+        "--check", action="store_true", help="run local staged checks in risk order"
+    )
+    fleet.add_argument(
+        "--budget",
+        type=int,
+        help="shared staged check deadline in seconds (default: 30)",
+    )
+    fleet.add_argument(
+        "--workers", type=int, help="staged check concurrency cap (default: 4)"
+    )
     fleet.add_argument("--json", action="store_true")
     projection = controls_sub.add_parser(
         "projection", help="read the bounded Graph Ops controls projection"
@@ -274,6 +285,22 @@ def _controls_dossier(root: Path, args: Any, api: Any) -> tuple[dict[str, Any], 
 
 
 def _controls_fleet(root: Path, args: Any, api: Any) -> tuple[dict[str, Any], int]:
+    if args.check:
+        bounds = {
+            key: getattr(args, key)
+            for key in ("budget", "workers")
+            if getattr(args, key) is not None
+        }
+        result = api.fleet_check(root, args.manifest, **bounds)
+        complete = all(
+            item["verdict"] in {"PASS", "WARN", "NO_CHANGES"}
+            for item in result["repositories"]
+        )
+        return result, 0 if complete else 1
+    if args.budget is not None or args.workers is not None:
+        raise api.ControlsError(
+            "E_FLEET_BUDGET", "--budget and --workers require --check"
+        )
     result = api.fleet_coverage(root, args.manifest)
     complete = all(not item["missing_baseline"] for item in result["repositories"])
     return result, 0 if complete else 1
@@ -305,14 +332,30 @@ def _controls_summary(args: Any, result: dict[str, Any]) -> str:
     if args.controls_cmd == "dossier":
         return f"controls dossier: {result['directory']}"
     if args.controls_cmd == "fleet":
+        if args.check:
+            return _fleet_check_summary(result)
         return f"fleet coverage: {len(result['repositories'])} repositories"
     return f"controls projection: {result['evaluation_count']} evaluations"
+
+
+def _fleet_check_summary(result: dict[str, Any]) -> str:
+    rows = result["repositories"]
+    lines = [
+        f"Fleet staged checks ({len(rows)} repositories, {result['workers']} workers)"
+    ]
+    for row in rows:
+        evidence = (
+            row.get("receipt_sha256") or row.get("error_code") or row["change_sha256"]
+        )
+        lines.append(f"  {row['risk']:<8} {row['verdict']:<11} {row['id']}  {evidence}")
+    lines.append(f"Report SHA-256 {result['report_sha256']}")
+    return "\n".join(lines)
 
 
 def _emit_controls_result(args: Any, result: dict[str, Any], code: int) -> None:
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
-    elif code == 0:
+    elif code == 0 or result.get("schema") == "factory.control-fleet-check.v1":
         print(_controls_summary(args, result))
     else:
         print(

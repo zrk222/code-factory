@@ -23,6 +23,7 @@ from factoryline.continuous_controls import (
     continuous_controls_projection,
     create_exception,
     evaluate_controls,
+    fleet_check,
     fleet_coverage,
     load_policy_pack,
     render_controls_review,
@@ -791,6 +792,92 @@ def test_fleet_coverage(tmp_path: Path) -> None:
     result = fleet_coverage(tmp_path)
     assert result["repositories"][0]["missing_baseline"]
     assert result["repositories"][1]["missing_baseline"]
+
+
+def test_fleet_check_schedules_risk_and_rejects_unbound_receipts(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import compat_sha
+    from factoryline import assembly_process, cli_first_lap
+
+    projects = [
+        {"id": name, "path": name, "policy": "policy.json", "risk": risk}
+        for name, risk in (("low", "LOW"), ("high", "HIGH"), ("critical", "CRITICAL"))
+    ]
+    _write(
+        tmp_path / "controls/fleet.json",
+        {
+            "schema": "factory.control-fleet.v1",
+            "repositories": projects,
+        },
+    )
+    snapshot = {
+        "paths": ["local.py"],
+        "head": "a" * 40,
+        "base": "a" * 40,
+        "change_sha256": "b" * 64,
+    }
+    monkeypatch.setattr(cli_first_lap, "_check_snapshot", lambda *_: snapshot)
+    scheduled = []
+
+    def check_child(exe, argv, cwd, *, timeout, max_stream_bytes):
+        assert argv[0:2] == ["-I", "-c"]
+        assert argv[4:6] == ["check", "--root"]
+        assert argv[7:] == ["--staged", "--json"]
+        assert cwd != tmp_path and 0 < timeout <= 30 and max_stream_bytes > 0
+        name = Path(argv[6]).name
+        scheduled.append(name)
+        observed = dict(snapshot, head="c" * 40) if name == "high" else snapshot
+        receipt = {
+            "schema": "factory.check.v1",
+            "scope": "staged",
+            "snapshot": observed,
+            "release_approval": False,
+            "verdict": "PASS",
+        }
+        receipt["receipt_sha256"] = compat_sha(receipt) if name != "low" else "f" * 64
+        return {
+            "reason": None,
+            "cleanup_confirmed": True,
+            "exit_code": 0,
+            "stdout": json.dumps(receipt),
+        }
+
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", check_child)
+    args = ["controls", "fleet", "--root", str(tmp_path), "--check", "--workers", "1"]
+    assert main([*args, "--json"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert scheduled == ["critical", "high", "low"]
+    good, stale, tampered = result["repositories"]
+    assert good["verdict"] == "PASS" and len(good["receipt_sha256"]) == 64
+    assert stale["verdict"] == tampered["verdict"] == "INCOMPLETE"
+    assert stale["error_code"] == "E_FLEET_SNAPSHOT_MISMATCH"
+    assert "receipt_sha256" not in stale and "receipt_sha256" not in tampered
+    assert result.pop("report_sha256") == compat_sha(result)
+    assert main(args) == 1
+    terminal = capsys.readouterr().out
+    assert "Fleet staged checks (3 repositories, 1 workers)" in terminal
+    assert terminal.index("critical") < terminal.index("high") < terminal.index("low")
+
+
+@pytest.mark.parametrize("duplicate", ["id", "path", "risk"])
+def test_fleet_check_rejects_invalid_projects_before_scheduling(tmp_path, duplicate):
+    first = {"id": "one", "path": "one", "policy": "policy.json"}
+    second = {"id": "two", "path": "two", "policy": "policy.json"}
+    second[duplicate] = {"id": "ONE", "path": "two/../one", "risk": []}[duplicate]
+    _write(
+        tmp_path / "controls/fleet.json",
+        {
+            "schema": "factory.control-fleet.v1",
+            "repositories": [first, second],
+        },
+    )
+    with pytest.raises(ControlsError) as error:
+        fleet_check(tmp_path)
+    assert error.value.code == "E_INVALID_FLEET"
+    with pytest.raises(ControlsError) as error:
+        fleet_check(tmp_path, budget=0)
+    assert error.value.code == "E_FLEET_BUDGET"
 
 
 def _operator(tenant: str = "tenant-a", subject: str = "operator") -> Principal:

@@ -195,6 +195,150 @@ def test_study_counts_preserve_losses_and_unclear_lines():
     )
 
 
+def test_prospective_study_pins_require_observed_roles():
+    roles = (
+        "hunter",
+        "verify",
+        "caller",
+        "falsify",
+        "labeller_a",
+        "labeller_b",
+        "adjudicator",
+    )
+    pin = dict(
+        provider="test", model="fixture", revision="2026-12-14", prompt_sha256="a" * 64
+    )
+    registered = {arm: {role: dict(pin) for role in roles} for arm in ("v2", "v4")}
+    plan = dict(schema="factory.recall-heldout-plan.v2", registered_roles=registered)
+    observed = copy.deepcopy(registered)
+    verify = _gain["_study_registered_roles"]
+    assert set(verify(plan, {"observed_roles": observed})) == {"v2", "v4"}
+    assert verify({"schema": "factory.recall-heldout-plan.v1"}, {}) is None
+    with pytest.raises(KeyError):
+        verify(plan, {})
+    observed["v4"]["verify"]["revision"] = "2026-12-15"
+    with pytest.raises(ValueError, match="Changed role"):
+        verify(plan, {"observed_roles": observed})
+    registered["v4"]["verify"]["model"] = "fixture-latest"
+    with pytest.raises(ValueError, match="Unpinned role model"):
+        verify(plan, {"observed_roles": registered})
+
+
+def test_signed_human_calibration_requires_complete_bound_reviews(tmp_path):
+    from base64 import urlsafe_b64encode
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from factoryline.enterprise_receipts import TRUST_ROOT_SCHEMA, sign_payload
+
+    digest = _gain["digest"]
+    queue_key, review_key = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+    packet = tmp_path / "packet"
+    packet.mkdir()
+    ids = [f"{i:032x}" for i in range(60)]
+    header = (",".join(_gain["_CALIBRATION_FIELDS"]) + "\n").encode()
+    roster = header + "".join(f"{key},,,,\n" for key in ids).encode()
+    labels = (
+        header
+        + "".join(
+            f"{key},{'TP' if i < 57 else 'UNCLEAR'},reviewed,Ada,2026-12-14T12:00:00Z\n"
+            for i, key in enumerate(ids)
+        ).encode()
+    )
+    seed = "a" * 64
+    custody = json.dumps(
+        dict(
+            mapping={key: f"item-{i}" for i, key in enumerate(ids)},
+            seed=seed,
+            source_sha256="b" * 64,
+        )
+    ).encode()
+    protocol = dict(
+        separate_calibration=dict(
+            custodian_commitment=digest(custody),
+            seed_commitment=digest(bytes.fromhex(seed)),
+            source_sha256="b" * 64,
+        )
+    )
+    assets = {
+        "calibration-60.csv": roster,
+        "protocol.json": json.dumps(protocol).encode(),
+        "public.ed25519": queue_key.public_key().public_bytes_raw(),
+        "README.txt": b"fixture",
+    }
+    for name, payload in assets.items():
+        (packet / name).write_bytes(payload)
+    seal = "".join(
+        f"{digest(payload)}  {name}\n" for name, payload in assets.items()
+    ).encode()
+    (packet / "SHA256SUMS").write_bytes(seal)
+    (packet / "SHA256SUMS.sig").write_bytes(queue_key.sign(seal))
+    trust = dict(
+        schema=TRUST_ROOT_SCHEMA,
+        keys=[
+            dict(
+                keyid="ada",
+                identity="Ada",
+                issuer="fixture",
+                roles=["human-calibration-reviewer"],
+                public_key=urlsafe_b64encode(review_key.public_key().public_bytes_raw())
+                .decode()
+                .rstrip("="),
+            )
+        ],
+    )
+    claims = dict(
+        schema=_gain["_CALIBRATION_ATTESTATION"],
+        purpose="independent-human-calibration",
+        queue_sha256=digest(roster),
+        labels_sha256=digest(labels),
+        custodian_sha256=digest(custody),
+        origin="human",
+        reviewer="Ada",
+    )
+    signer = dict(
+        payload_type=_gain["_CALIBRATION_PAYLOAD"],
+        private_key_path=urlsafe_b64encode(review_key.private_bytes_raw()).rstrip(b"="),
+        keyid="ada",
+        identity="Ada",
+        issuer="fixture",
+    )
+
+    def write(name, raw):
+        path = tmp_path / name
+        path.write_bytes(raw)
+        return path
+
+    files = [
+        write("custodian.json", custody),
+        write("labels.csv", labels),
+        write(
+            "attestations.json",
+            json.dumps({"reviewers": [sign_payload(claims, **signer)]}).encode(),
+        ),
+        write("trust.json", json.dumps(trust).encode()),
+    ]
+    args = (packet, *files, digest(seal), digest(files[-1].read_bytes()))
+    score = _gain["score_study_calibration"]
+    report = score(*args)
+    assert report["precision"] == 0.95 and report["reviewed"] == 60
+    assert report["wilson95"] == _gain["review_wilson"](57, 60)
+    files[1].write_bytes(labels.splitlines(keepends=True)[0])
+    with pytest.raises(ValueError, match="all 60"):
+        score(*args)
+    files[1].write_bytes(labels)
+    files[2].write_bytes(
+        json.dumps(
+            {"reviewers": [sign_payload({**claims, "origin": "model"}, **signer)]}
+        ).encode()
+    )
+    with pytest.raises(ValueError, match="Unbound human"):
+        score(*args)
+    files[0].write_bytes(custody + b" ")
+    with pytest.raises(ValueError, match="Custodian map"):
+        score(*args)
+
+
 def test_study_role_pins_and_artifacts(tmp_path):
     roles = "hunter verify caller falsify labeller_a labeller_b adjudicator".split()
     plan = {

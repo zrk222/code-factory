@@ -11,6 +11,8 @@ from . import canonical_json_compat_bytes as _canonical
 
 import json
 import re
+import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -24,6 +26,7 @@ EVALUATION_SCHEMA = "factory.control-evaluation.v1"
 EXCEPTION_SCHEMA = "factory.control-exception.v1"
 DOSSIER_SCHEMA = "factory.control-dossier.v1"
 FLEET_SCHEMA = "factory.control-fleet.v1"
+FLEET_CHECK_SCHEMA = "factory.control-fleet-check.v1"
 CONTROL_PROVENANCE = {
     "human_confirmed",
     "trusted_source",
@@ -1116,11 +1119,7 @@ def write_controls_dossier(
     }
 
 
-def fleet_coverage(
-    root: Path | str, fleet_path: str = "controls/fleet.json"
-) -> dict[str, Any]:
-    """Report inherited policy coverage and missing baseline controls by repository."""
-    workspace = Path(root).resolve()
+def _fleet_manifest(workspace: Path, fleet_path: str) -> tuple[list, list]:
     raw = _load_json(_rooted(workspace, fleet_path))
     _require(
         raw.get("schema") == FLEET_SCHEMA,
@@ -1133,24 +1132,69 @@ def fleet_coverage(
         "E_INVALID_FLEET",
         "repositories must be a list of at most 500",
     )
-    baseline = set(raw.get("baseline_controls", []))
+    baseline = raw.get("baseline_controls", [])
+    _require(
+        isinstance(baseline, list) and all(isinstance(key, str) for key in baseline),
+        "E_INVALID_FLEET",
+        "baseline_controls must be a list of strings",
+    )
+    ids, paths, projects = set(), set(), []
+    for item in repos:
+        project, directory = _fleet_project(workspace, item)
+        key = project["id"].casefold()
+        _require(
+            key not in ids and directory not in paths,
+            "E_INVALID_FLEET",
+            "repository IDs and resolved paths must be unique",
+        )
+        ids.add(key)
+        paths.add(directory)
+        projects.append(project)
+    return sorted(set(baseline)), projects
+
+
+def _fleet_project(workspace: Path, item: Any) -> tuple[dict[str, str], Path]:
+    _require(isinstance(item, dict), "E_INVALID_FLEET", "repository must be an object")
+    _require(
+        all(
+            isinstance(item.get(key), str) and item[key].strip()
+            for key in ("id", "path", "policy")
+        ),
+        "E_INVALID_FLEET",
+        "each repository needs a string id, path, and policy",
+    )
+    risk = item.get("risk", "MEDIUM")
+    _require(
+        re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,127}", item["id"])
+        and isinstance(risk, str)
+        and risk in SEVERITIES,
+        "E_INVALID_FLEET",
+        "invalid repository id or risk (LOW, MEDIUM, HIGH, CRITICAL)",
+    )
+    directory = _rooted(workspace, item["path"])
+    policy = _rooted(directory, item["policy"])
+    return {
+        "id": item["id"],
+        "path": _rel(workspace, directory),
+        "policy": _rel(directory, policy),
+        "risk": risk,
+    }, directory
+
+
+def fleet_coverage(
+    root: Path | str, fleet_path: str = "controls/fleet.json"
+) -> dict[str, Any]:
+    """Report inherited policy coverage and missing baseline controls by repository."""
+    workspace = Path(root).resolve()
+    baseline, repos = _fleet_manifest(workspace, fleet_path)
     entries = []
     for item in repos:
-        _require(
-            isinstance(item, dict)
-            and item.get("id")
-            and item.get("path")
-            and item.get("policy"),
-            "E_INVALID_FLEET",
-            "each repository needs id, path, and policy",
-        )
-        repo_root = _rooted(workspace, str(item["path"]))
-        pack = load_policy_pack(repo_root, str(item["policy"]))
+        pack = load_policy_pack(workspace / item["path"], item["policy"])
         ids = {control["id"] for control in pack["controls"]}
         entries.append(
             {
                 "id": item["id"],
-                "path": _rel(workspace, repo_root),
+                "path": item["path"],
                 "policy": pack["path"],
                 "status": pack["status"],
                 "control_count": len(ids),
@@ -1159,15 +1203,130 @@ def fleet_coverage(
                     and pack["status"] == "ENFORCED"
                     for control in pack["controls"]
                 ),
-                "missing_baseline": sorted(baseline - ids),
+                "missing_baseline": sorted(set(baseline) - ids),
             }
         )
     return {
         "schema": FLEET_SCHEMA,
-        "baseline_controls": sorted(baseline),
+        "baseline_controls": baseline,
         "repositories": entries,
         "coverage_sha256": _sha(entries),
     }
+
+
+def _fleet_check_receipt(root: Path, deadline: float) -> dict[str, Any]:
+    from .assembly_process import run_cli_detailed
+    from .cli_first_lap import _remaining
+
+    package = Path(__file__).resolve().parents[1]
+    launch = "import sys;sys.path.insert(0,sys.argv.pop(1));from factoryline.cli_bootstrap import main;sys.exit(main())"
+    child = run_cli_detailed(
+        sys.executable,
+        [
+            "-I",
+            "-c",
+            launch,
+            str(package),
+            "check",
+            "--root",
+            str(root),
+            "--staged",
+            "--json",
+        ],
+        package,
+        timeout=_remaining(deadline),
+        max_stream_bytes=1024 * 1024,
+    )
+    _require(
+        not child["reason"] and child["cleanup_confirmed"],
+        "E_FLEET_CHECK_INCOMPLETE",
+        "staged check did not finish inside the process and output limits",
+    )
+    receipt = json.loads(child["stdout"])
+    _require(
+        isinstance(receipt, dict), "E_FLEET_RECEIPT", "invalid staged check receipt"
+    )
+    verdict = receipt.get("verdict")
+    _require(
+        receipt.get("schema") == "factory.check.v1"
+        and receipt.get("scope") == "staged"
+        and receipt.get("release_approval") is False
+        and verdict in ("PASS", "WARN", "BLOCK")
+        and child["exit_code"] == (2 if verdict == "BLOCK" else 0),
+        "E_FLEET_RECEIPT",
+        "unexpected staged check receipt or exit status",
+    )
+    return receipt
+
+
+def _fleet_check_project(workspace: Path, deadline: float, project: dict) -> dict:
+    from .cli_first_lap import _check_digest, _check_snapshot, _remaining
+
+    row = dict(project)
+    try:
+        directory = _rooted(workspace, project["path"])
+        snapshot = _check_snapshot(directory, deadline, None, False)
+        row.update(head=snapshot["head"], change_sha256=snapshot["change_sha256"])
+        if not snapshot["paths"]:
+            return dict(row, verdict="NO_CHANGES")
+        receipt = _fleet_check_receipt(directory, deadline)
+        _check_digest(receipt, "receipt_sha256")
+        _remaining(deadline)
+        return dict(row, **_fleet_receipt_row(receipt, snapshot))
+    except (ValueError, OSError, TypeError, KeyError) as exc:
+        return dict(
+            row,
+            verdict="INCOMPLETE",
+            error_code=getattr(exc, "code", "E_FLEET_CHECK_INCOMPLETE"),
+        )
+
+
+def _fleet_receipt_row(receipt: dict, snapshot: dict) -> dict:
+    _require(
+        receipt.get("snapshot") == snapshot,
+        "E_FLEET_SNAPSHOT_MISMATCH",
+        "staged check receipt does not match the scheduled snapshot",
+    )
+    return {"verdict": receipt["verdict"], "receipt_sha256": receipt["receipt_sha256"]}
+
+
+def fleet_check(
+    root: Path | str,
+    fleet_path: str = "controls/fleet.json",
+    *,
+    budget: int = 30,
+    workers: int = 4,
+) -> dict[str, Any]:
+    """Run bounded staged checks in descending declared risk order."""
+    from functools import partial
+    from .worker_budget import optimal_worker_count, ordered_work
+
+    _require(
+        type(budget) is int
+        and 1 <= budget <= 300
+        and type(workers) is int
+        and 1 <= workers <= 32,
+        "E_FLEET_BUDGET",
+        "choose a budget of 1–300 seconds and 1–32 workers",
+    )
+    deadline = time.monotonic() + budget
+    workspace = Path(root).resolve()
+    _, projects = _fleet_manifest(workspace, fleet_path)
+    projects.sort(key=lambda item: (-SEVERITIES[item["risk"]], item["id"]))
+    count = optimal_worker_count("cpu_bound", items=len(projects), cap=workers)
+    rows = list(
+        ordered_work(
+            partial(_fleet_check_project, workspace, deadline), projects, count
+        )
+    )
+    result = {
+        "schema": FLEET_CHECK_SCHEMA,
+        "budget_seconds": budget,
+        "workers": count,
+        "repositories": rows,
+        "release_approval": False,
+    }
+    return dict(result, report_sha256=_sha(result))
 
 
 def verify_control_evaluation(root: Path | str, path: str) -> dict[str, Any]:
