@@ -1,0 +1,244 @@
+{
+ "schema": "factory.heldout-recall-result.v1",
+ "date": "2026-12-13",
+ "status": "COMPLETE",
+ "registration": "docs/evidence/fresh-test-plan-q10-2024q4.json",
+ "registration_sha256": "07f0727abd1c48cc370c40dff3708d18eedd6853062e5976ab88d714a34e724c",
+ "cohort_sha256": "2cdbfdf1e4e84fc80c275bec3bf9003a5b807c89cbde3f2e6a6ca63dad0cd146",
+ "manifest_cases_sha256": "c43b6069822857b17ac372c8cb2b270878b2b2ae7ea383c1bb52ecab4d781fff",
+ "candidate_commit": "bba7b8dd207b085502ab1a2da701c76e2dcb1fdd",
+ "decision": "CONSISTENT",
+ "decision_basis": "M1 = 5/30 is neither >= 12/30 (IMPROVED) nor <= 2/30 (REGRESSED); comparator Q9 consensus 24/102 = 23.5% lies inside the M1 Wilson 95% interval.",
+ "M1": {
+  "hits": 5,
+  "of": 30,
+  "rate": 0.1667,
+  "wilson95": [
+   0.0734,
+   0.3356
+  ]
+ },
+ "M1_del": {
+  "hits": 3,
+  "of": 30,
+  "rate": 0.1,
+  "method": "curator script: dual-TP fix-hunk lines that are on a line the fix deleted (diff.patch old side)"
+ },
+ "M2": {
+  "hunter": {
+   "hits": 20,
+   "of": 30,
+   "rate": 0.6667,
+   "wilson95": [
+    0.4878,
+    0.8077
+   ],
+   "deleted_line": {
+    "hits": 15,
+    "of": 30,
+    "rate": 0.5
+   },
+   "chance": {
+    "hunk_expected": 8.4,
+    "hunk_above_chance": 11.6,
+    "deleted_expected": 1.7,
+    "deleted_above_chance": 13.3
+   }
+  },
+  "hunter_novel": {
+   "hits": 16,
+   "of": 30,
+   "rate": 0.5333,
+   "wilson95": [
+    0.3614,
+    0.6977
+   ],
+   "deleted_line": {
+    "hits": 10,
+    "of": 30,
+    "rate": 0.3333
+   },
+   "chance": {
+    "hunk_expected": 6.3,
+    "hunk_above_chance": 9.7,
+    "deleted_expected": 1.2,
+    "deleted_above_chance": 8.8
+   }
+  },
+  "union": {
+   "hits": 20,
+   "of": 30,
+   "rate": 0.6667,
+   "wilson95": [
+    0.4878,
+    0.8077
+   ],
+   "deleted_line": {
+    "hits": 15,
+    "of": 30,
+    "rate": 0.5
+   },
+   "chance": {
+    "hunk_expected": 11.9,
+    "hunk_above_chance": 8.1,
+    "deleted_expected": 3.4,
+    "deleted_above_chance": 11.6
+   }
+  }
+ },
+ "M3": {
+  "baseline": {
+   "hits": 0,
+   "of": 30,
+   "rate": 0,
+   "wilson95": [
+    0,
+    0.1135
+   ],
+   "deleted_line": {
+    "hits": 0,
+    "of": 30,
+    "rate": 0
+   },
+   "chance": {
+    "hunk_expected": 0,
+    "hunk_above_chance": 0,
+    "deleted_expected": 0,
+    "deleted_above_chance": 0
+   }
+  },
+  "sink_coverage": {
+   "hits": 10,
+   "of": 30,
+   "rate": 0.3333,
+   "wilson95": [
+    0.1923,
+    0.5122
+   ],
+   "deleted_line": {
+    "hits": 9,
+    "of": 30,
+    "rate": 0.3
+   },
+   "chance": {
+    "hunk_expected": 8,
+    "hunk_above_chance": 2,
+    "deleted_expected": 2.5,
+    "deleted_above_chance": 6.5
+   }
+  }
+ },
+ "funnel": {
+  "lead_cases": 20,
+  "verified_cases": 13,
+  "confirmed_cases": 5,
+  "lost": {
+   "verify_fp": 4,
+   "verify_unclear": 3,
+   "falsifier_fp": 0,
+   "falsifier_unclear": 8
+  }
+ },
+ "stages": {
+  "verify_pass1": {
+   "labels": {
+    "TP": 52,
+    "FP": 125,
+    "UNCLEAR": 63
+   },
+   "verified_cases": 12
+  },
+  "caller_pass": {
+   "packets": 63,
+   "verified_cases_after": 13,
+   "labels_after": {
+    "TP": 60,
+    "FP": 139,
+    "UNCLEAR": 41
+   }
+  },
+  "falsifier": {
+   "packets": 60,
+   "packets_with_callers": 45,
+   "TP": 25,
+   "FP": 2,
+   "UNCLEAR": 33,
+   "on_verified_fix_hunk_lines": {
+    "TP": 9,
+    "FP": 1,
+    "UNCLEAR": 13
+   }
+  }
+ },
+ "secondary_not_registered": {
+  "single_verifier_fix_hunk_recall": {
+   "hits": 13,
+   "of": 30,
+   "rate": 0.4333,
+   "wilson95": [
+    0.2738,
+    0.608
+   ]
+  }
+ },
+ "misses_by_class": {
+  "ecosystem": {
+   "Go": "2/7",
+   "Maven": "1/4",
+   "Packagist": "0/10",
+   "PyPI": "1/3",
+   "crates.io": "1/1",
+   "npm": "0/5"
+  },
+  "cwe_family": {
+   "path": "4/11",
+   "xss": "1/10",
+   "deser": "0/4",
+   "cmd/code": "0/2",
+   "code": "0/1",
+   "tls": "0/1",
+   "none": "0/1"
+  },
+  "fix_size_old_hunk_lines": {
+   "<=10": "0/4",
+   "11-50": "2/14",
+   ">50": "3/11",
+   "unfetched": "0/1"
+  },
+  "fix_files": {
+   "1": "2/15",
+   "2-3": "0/5",
+   ">3": "3/9",
+   "unfetched": "0/1"
+  }
+ },
+ "leak_audit": {
+  "runner_outputs": 30,
+  "ghsa_ids": 0,
+  "cve_ids": 0,
+  "cwe_ids": 0,
+  "fix_shas": 0,
+  "repository_names": 0,
+  "advisory_phrases": 0
+ },
+ "cases_without_evaluation_row": 0,
+ "unfetchable_cases": 1,
+ "deviations": [
+  "curator role held by the candidate author, as declared; every curator step is a deterministic command at the candidate commit",
+  "misses_by_class and M1_del computed by a curator script from diff.patch, not by a repository command"
+ ],
+ "artifacts_sha256": {
+  "baseline-score.json": "0c18160fc635d0d5df54488b246c88c9428b78355931f6cbd1fc8285d947b9c2",
+  "sink-score.json": "44cd1e53fd39c47285c263cb865eda708f13a0914fe467699464e00385a311da",
+  "hunt-index.json": "903b89a622198f5117a19aef324a35ea9cc6950d2d5b19919dd8018dc9d63772",
+  "hunter-findings.json": "e9f6cc93682ebeb2fafffef841c462ecb7be70628b130c32510d33185bfafe26",
+  "hunter-evaluation.json": "93368cba157af57eded7ba26aa07e1ead418e0a0a61a55c5f981cb457804dbd2",
+  "verify-packets.json": "6bf4ad25edd0948f938da2f88417cfde2c424b0ffb8744e56250cc341096341d",
+  "verify-verdicts.json": "21785236804a83b18644b6ce35d479cbc3eb5485ec2b5b18ffb97e7bea4fb3a8",
+  "caller-packets.json": "3c825b2c9a37e07c3740c15fc4bfd83322fbb935ac3396985f9c697c481af89d",
+  "caller-verdicts.json": "a055fc696740fdf04f4414edc4b38cdcfc1efdbaecb43e5e7bd7c214449c4a01",
+  "falsify-packets.json": "5e62178c1e55cb9423363f432ca5fe626f138b1d3e7bc7d5c892f8466f349f38",
+  "falsify-verdicts.json": "41a96db186df58fe9e02bd12fe68c907b90b4959f30b970e6bd7d573c6b69c7e",
+  "confirm-final.json": "3c0430799ad32468511c9d0f7ff7a4616c0fc771432ed72aa34dd78b03a8643e"
+ }
+}
