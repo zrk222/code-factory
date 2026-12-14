@@ -66,15 +66,15 @@ function huntFor(option, score) {
     const caseReader = containedReader(workdir);
     const diff = caseReader(join(row.root, 'diff.patch'), row.diff_sha256).toString('utf8');
     const read = containedReader(join(workdir, row.root, 'old'), new Map(row.old.map(item => [normalizeLeadPath(item.path), item.sha256])));
-    return { scope: 'source', diff, read, callers: loadCaseCallers(caseReader, row), extensions: SOURCE_EXTENSIONS, paths: row.old.map(item => item.path) };
+    return { scope: 'source', diff, read, ...loadCaseIndex(caseReader, row), extensions: SOURCE_EXTENSIONS, paths: row.old.map(item => item.path) };
   };
   return { index, sha256: option.digests['hunt-index'], ready, get };
 }
 
-function loadCaseCallers(caseReader, row) {
+function loadCaseIndex(caseReader, row) {
   const parsed = row.callers_sha256 ? JSON.parse(caseReader(join(row.root, 'callers.json'), row.callers_sha256)) : null;
   if (row.callers_sha256 && parsed?.schema !== 'factory.hunt-callers.v1') throw new HunterUsageError('bad caller index');
-  return parsed ? parsed.callers ?? {} : null;
+  return { callers: parsed ? parsed.callers ?? {} : null, callees: parsed?.callees ?? null };
 }
 
 // Cases with sources: harness-scored cases, plus any case the hunt index has ready sources for.
@@ -315,7 +315,7 @@ function armSummary(cases, total) {
 }
 
 // Confirmation packets carrying hunter_reason, file_header, enclosing_symbol, static_agreement & 1-hop callers.
-function runVerifyPackets({ option }, second = false) {
+function runVerifyPackets({ option, flag }, second = false) {
   const file = second ? loadConfirmed(option) : loadItems(option);
   const answers = second ? null : loadFindings(option, file);
   const { score, rows, hunt, workdir } = reviewScope(option);
@@ -323,7 +323,7 @@ function runVerifyPackets({ option }, second = false) {
   const prior = second ? reviewPackets(option) : null;
   if (second && (file.inputs.packets !== prior.digest || file.inputs.score !== option.digests.score || file.inputs['hunt-index'] !== hunt?.sha256))
     throw new HunterUsageError('caller review inputs changed');
-  const top = positiveInt(option, 'top', HUNTER_LIMITS.findings), familyOf = sinkFamilies(score);
+  const top = positiveInt(option, 'top', HUNTER_LIMITS.findings), familyOf = sinkFamilies(score), repoCallees = flag('repo-callees');
   const packets = new Map(), skipped = [];
   for (const [caseId, items] of Map.groupBy(second ? file.needs_caller_lines : file.items, item => item.case)) {
     try {
@@ -331,14 +331,14 @@ function runVerifyPackets({ option }, second = false) {
       const leads = second ? items.map(line => ({ ...line, rule: 'hunter.' + line.families.join('-'),
         reason: prior.byId.get(line.id)?.hunter_reason })) : hunterLeads(items, answers, top, { normalize: true, readLine: fileLineReader(sources.read) });
       for (const lead of leads) {
-        const packet = verifyPacket(caseId, lead, sources, caseFiles, sinkByPath, second ? WIDE_WINDOW : STAGES.elephant);
+        const packet = verifyPacket(caseId, lead, sources, caseFiles, sinkByPath, second ? WIDE_WINDOW : STAGES.elephant, repoCallees);
         addVerifyPacket(packets, second ? prior.bind('caller', packet) : packet);
       }
     } catch (error) { skipped.push(caseId + ': ' + error.message); }
   }
   const memory = second ? [] : routerMemory(option('memory'));
   writeOutput(option, { schema: 'factory.lead-router-packets.v1', stage: 'elephant', hunter: HUNTER_VERSION,
-    manifest_cases_sha256: score.manifest_cases_sha256, inputs: option.digests, ...(second ? { pass: 2 } : {}), ...(memory.length ? { memory } : {}),
+    manifest_cases_sha256: score.manifest_cases_sha256, inputs: option.digests, ...(second ? { pass: 2 } : {}), ...(repoCallees ? { repo_callees: true } : {}), ...(memory.length ? { memory } : {}),
     unreadable_cases: skipped, unreadable_lines: [], packets: [...packets.values()] });
   return { packets: packets.size, unreadable_cases: skipped.length };
 }
@@ -352,12 +352,12 @@ function addVerifyPacket(packets, packet) {
   if (!known.hunter_reason && packet.hunter_reason) known.hunter_reason = packet.hunter_reason;
 }
 
-function verifyPacket(caseId, lead, sources, caseFiles, sinkByPath, window = STAGES.elephant) {
+function verifyPacket(caseId, lead, sources, caseFiles, sinkByPath, window = STAGES.elephant, repoCallees = false) {
   const families = lead.rule.slice('hunter.'.length).split('-');
   const text = caseFiles.get(lead.path) ?? sources.read(lead.path).toString('utf8');
   const symbol = findEnclosingSymbol(text, lead.line);
   const callers = symbol ? leadCallers(sources, caseFiles, lead, symbol, window) : [];
-  const callees = findSiblingCallees(caseFiles, lead.path, text, lead.line);
+  const callees = findSiblingCallees(caseFiles, lead.path, text, lead.line, 3, repoCallees ? sources.callees : null);
   const fileHeader = lead.line > window.before + 1 ? extractHeaderLines(text, 25) : [];
   const staticAgreement = (sinkByPath.get(normalizeLeadPath(lead.path)) ?? []).some(e => families.includes(e.family) && Math.abs(e.line - lead.line) <= 2);
   return {
@@ -452,22 +452,22 @@ function reviewVerdicts(option) {
 }
 
 // With --score each survivor carries the caller pass's evidence (wide window, every caller); else the first-pass packet.
-function runFalsifyPackets({ option }) {
+function runFalsifyPackets({ option, flag }) {
   const { packets, verdicts } = reviewVerdicts(option);
-  const widen = option('score') ? widenedPackets(option, packets) : null;
+  const widen = option('score') ? widenedPackets(option, packets, flag('repo-callees')) : null;
   const survivors = packets.file.packets.filter(p => verdicts.get(p.id) === 'TP')
     .map(p => packets.bind('falsify', { ...(widen?.(p) ?? p), stage: 'falsify' }));
   writeOutput(option, { ...packets.file, stage: 'falsify', ...(widen ? { window: WIDE_WINDOW } : {}), packets: survivors });
   return { packets: survivors.length, source_packets: packets.byId.size, widened: Boolean(widen) };
 }
 
-function widenedPackets(option, packets) {
+function widenedPackets(option, packets, repoCallees = false) {
   const { score, hunt, workdir, rows, lines } = boundLines(option, packets), familyOf = sinkFamilies(score), cases = new Map();
   return packet => {
     const line = need(lines.get(packet.id), 'packet lines do not match hunter findings');
     if (!cases.has(line.case)) cases.set(line.case, caseEvidence(line.case, rows.get(line.case), workdir, hunt, familyOf));
     const lead = { path: packet.path, line: packet.line, rule: 'hunter.' + packet.rules.map(rule => rule.family).join('-'), reason: packet.hunter_reason };
-    const wide = verifyPacket(line.case, lead, ...cases.get(line.case), WIDE_WINDOW);
+    const wide = verifyPacket(line.case, lead, ...cases.get(line.case), WIDE_WINDOW, repoCallees);
     if (wide.id !== packet.id) throw new HunterUsageError('widened packet differs from its first-pass line');
     return { ...wide, rules: packet.rules, static_agreement: packet.static_agreement };
   };
@@ -492,6 +492,12 @@ function runConfirm({ option }) {
     ?? hunks.set(line.id, fixHunkHit(line, rows.get(line.case), familiesOf.get(line.case) ?? [], workdir, hunt)).get(line.id) });
   const tpLines = lines.filter(l => verdicts.get(l.id) === 'TP').map(withHunk), fPath = option('falsifier');
   const falsified = fPath ? reconcile('falsifier', 'falsify', tpLines.map(l => l.id)) : null;
+  // Double key (--second-falsifier, an independent vote on the same packets): a rejected line stays, disputed, unless both say FP.
+  const twice = option('second-falsifier');
+  if (twice && (!falsified || sha256(readFileSync(twice)) === option.digests.falsifier)) throw new HunterUsageError('--second-falsifier needs --falsifier and an independent vote');
+  const second = twice ? reconcile('second-falsifier', 'falsify', tpLines.map(l => l.id)) : null;
+  const overruled = second ? tpLines.map(l => l.id).filter(id => falsified.get(id) === 'FP' && second.get(id) !== 'FP') : [];
+  for (const id of overruled) falsified.set(id, 'UNCLEAR');
   // Reject-only falsifier: FP removes a verified line; UNCLEAR (usually an unseen caller) keeps it, flagged as disputed.
   const disputed = falsified ? tpLines.filter(l => falsified.get(l.id) === 'UNCLEAR') : [];
   const confirmed = falsified ? tpLines.filter(l => falsified.get(l.id) !== 'FP').map(l => (disputed.includes(l) ? { ...l, disputed: true } : l)) : tpLines;
@@ -502,7 +508,8 @@ function runConfirm({ option }) {
     unreadable_cases: [...new Set([...unreadable, ...packets.file.unreadable_cases])],
     registered: regCount, confirmed_fix_hunk_recall: rate(cases.size, regCount), inputs: option.digests,
     verified: lines.length, labels: Object.fromEntries(['TP', 'FP', 'UNCLEAR'].map(lbl => [lbl, lines.filter(l => verdicts.get(l.id) === lbl).length])),
-    ...(fPath ? { falsifier_rule: 'reject-only', falsifier_rejected: falsifierRejected, disputed: disputed.length } : {}),
+    ...(fPath ? { falsifier_rule: second ? 'reject-only, double-key' : 'reject-only', falsifier_rejected: falsifierRejected, disputed: disputed.length } : {}),
+    ...(second ? { second_falsifier_overruled: overruled.length } : {}),
     confirmed: confirmed.length, fix_hunk_lines: confirmed.filter(l => l.fix_hunk).length,
     needs_caller: needsCaller.length, advisories_with_confirmed_fix_hunk: [...cases].sort(),
     funnel: confirmFunnel(lines.map(withHunk), verdicts, falsified), lines: confirmed, needs_caller_lines: needsCaller };
@@ -609,26 +616,6 @@ function runPrecision({ option }) {
     confirmed: laneRate(key.items, labels, null), sink: laneRate(key.items, labels, 'sink'), hunter: laneRate(key.items, labels, 'hunter') };
   writeOutput(option, result);
   return result;
-}
-
-export const SUPPORTED_MODEL_PROVIDERS = ['claude-cli', 'anthropic', 'openai', 'openai-compatible'];
-
-export async function runModelProvider(prompt, { provider = 'openai-compatible', model, apiKey, baseUrl } = {}) {
-  if (!SUPPORTED_MODEL_PROVIDERS.includes(provider)) throw new HunterUsageError(`unsupported --provider ${provider}; choose ${SUPPORTED_MODEL_PROVIDERS.join('|')}`);
-  if (provider === 'claude-cli') return { provider, transport: 'prompt_packet', prompt };
-  if (provider === 'anthropic') {
-    const key = apiKey ?? process.env.ANTHROPIC_API_KEY;
-    if (!key) throw new HunterUsageError('ANTHROPIC_API_KEY is required for --provider anthropic');
-    const r = await fetch(baseUrl ?? 'https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }, body: JSON.stringify({ model: model ?? 'claude-sonnet-4-5', max_tokens: 4096, messages: [{ role: 'user', content: prompt }] }) });
-    if (!r.ok) throw new HunterUsageError(`Anthropic API HTTP ${r.status}`);
-    const d = await r.json(); return { provider, text: (d.content ?? []).map(c => c.text ?? '').join('') };
-  }
-  const url = `${(baseUrl ?? process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1').replace(/\/$/, '')}/chat/completions`;
-  const key = apiKey ?? process.env.OPENAI_API_KEY ?? (provider === 'openai-compatible' ? 'local' : '');
-  if (!key) throw new HunterUsageError('OPENAI_API_KEY is required for --provider openai');
-  const r = await fetch(url, { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify({ model: model ?? 'gpt-4o-mini', messages: [{ role: 'user', content: prompt }] }) });
-  if (!r.ok) throw new HunterUsageError(`OpenAI-compatible API HTTP ${r.status}`);
-  const d = await r.json(); return { provider, text: d.choices?.[0]?.message?.content ?? '' };
 }
 
 const COMMANDS = { packets: runPackets, merge: runMerge, evaluate: runEvaluate, 'verify-packets': runVerifyPackets,

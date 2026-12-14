@@ -4,9 +4,9 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chanceOfHit, definedSymbol, extractHeaderLines, extractStaticAnchors, FAMILY_TEXT, findEnclosingSymbol, findSiblingCallers, findSiblingCallees, HUNTER_FAMILIES, HUNTER_LIMITS, HUNTER_VERSION,
+import { calledNames, calleeSnippet, chanceOfHit, definedSymbol, extractHeaderLines, extractStaticAnchors, FAMILY_TEXT, findEnclosingSymbol, findSiblingCallers, findSiblingCallees, HUNTER_FAMILIES, HUNTER_LIMITS, HUNTER_VERSION,
   huntedFiles, hunterBatches, hunterId, hunterItem, hunterItemsForFile, hunterLeads, hunterRules, normalizeFindingFamilies, parseHunterAnswer } from './lead_hunter.mjs';
-import { HUNTER_USAGE, hunterMain, HunterUsageError, runModelProvider, SUPPORTED_MODEL_PROVIDERS } from './lead_hunter_cli.mjs';
+import { HUNTER_USAGE, hunterMain, HunterUsageError } from './lead_hunter_cli.mjs';
 import { packetId } from './lead_router.mjs';
 import { parseHunks, scopeExtensions, scoreCase } from './recall_harness.mjs';
 
@@ -476,14 +476,6 @@ test('both Q9 jobs run the original pin checks and harness at the receipted comm
   assert.equal(digest(readFileSync(`docs/evidence/${plan.post_cutoff_cohort.file}`)), plan.post_cutoff_cohort.sha256);
 });
 
-test('runModelProvider supports claude-cli and validates provider options', async () => {
-  assert.ok(SUPPORTED_MODEL_PROVIDERS.includes('openai-compatible'));
-  const cli = await runModelProvider('hello prompt', { provider: 'claude-cli' });
-  assert.equal(cli.transport, 'prompt_packet');
-  await assert.rejects(() => runModelProvider('x', { provider: 'bad-provider' }), HunterUsageError);
-  await assert.rejects(() => runModelProvider('x', { provider: 'anthropic', apiKey: '' }), HunterUsageError);
-});
-
 test('evaluate deduplicates static-anchor echoes in union_chance and reports hunter_novel + confirmed Wilson CI', () => {
   const work = mkdtempSync(join(tmpdir(), 'cf-hunter-dedup-'));
   try {
@@ -657,9 +649,54 @@ test('verify-packets extracts sibling callees and falsify-packets + confirm --fa
     const wideConfirm = hunterMain(['confirm', '--packets', join(out, 'p.json'), '--elephant', join(out, 'e1.json'),
       '--falsify-packets', join(out, 'pw.json'), '--falsifier', join(out, 'fw.json'), '--out', join(out, 'cw.json'), ...scope]);
     assert.deepEqual([wideConfirm.confirmed, wideConfirm.falsifier_rejected, wideConfirm.disputed], [2, 1, 0]);
+
+    // Double key: an independent second vote on the same packets; a rejected line is dropped only when both votes say FP.
+    const doubleKey = label => {
+      writeFileSync(join(out, 'f2.json'), JSON.stringify(wide.packets.map(p => ({ id: p.id, label: p.line === 6 ? label : 'TP', reason: 'second vote' }))));
+      return hunterMain(['confirm', '--packets', join(out, 'p.json'), '--elephant', join(out, 'e1.json'), '--falsify-packets', join(out, 'pw.json'),
+        '--falsifier', join(out, 'fw.json'), '--second-falsifier', join(out, 'f2.json'), '--out', join(out, 'cd.json'), ...scope]);
+    };
+    const firstOnly = ['confirm', '--packets', join(out, 'p.json'), '--elephant', join(out, 'e1.json'), '--falsify-packets', join(out, 'pw.json'), '--out', join(out, 'cd.json'), ...scope];
+    assert.throws(() => hunterMain([...firstOnly, '--second-falsifier', join(out, 'fw.json')]), /needs --falsifier/);
+    const dropped = doubleKey('FP');
+    assert.deepEqual([dropped.confirmed, dropped.falsifier_rejected, JSON.parse(readFileSync(join(out, 'cd.json'), 'utf8')).second_falsifier_overruled], [2, 1, 0]);
+    const kept = doubleKey('TP'), keptOut = JSON.parse(readFileSync(join(out, 'cd.json'), 'utf8'));
+    assert.deepEqual([kept.confirmed, kept.falsifier_rejected, kept.disputed], [3, 0, 1]);
+    assert.deepEqual([keptOut.falsifier_rule, keptOut.second_falsifier_overruled], ['reject-only, double-key', 1]);
+    assert.equal(keptOut.lines.find(l => l.line === 6).disputed, true);
+    assert.equal(doubleKey('UNCLEAR').confirmed, 3);
+    writeFileSync(join(out, 'fw-copy.json'), readFileSync(join(out, 'fw.json')));
+    assert.throws(() => hunterMain([...firstOnly, '--falsifier', join(out, 'fw.json'), '--second-falsifier', join(out, 'fw-copy.json')]), /an independent vote/);
+    writeFileSync(join(out, 'f2.json'), JSON.stringify(wide.packets.slice(1).map(p => ({ id: p.id, label: 'FP', reason: 'partial' }))));
+    assert.throws(() => hunterMain([...firstOnly, '--falsifier', join(out, 'fw.json'), '--second-falsifier', join(out, 'f2.json')]), /no second-falsifier verdict/);
+
     const wrongScope = scope.map(arg => (arg === join(out, 'f.json') ? join(out, 'a1.json') : arg));
     assert.throws(() => hunterMain(['falsify-packets', '--packets', join(out, 'p.json'), '--elephant', join(out, 'e1.json'),
       '--out', join(out, 'px.json'), ...wrongScope]));
+
+    // --repo-callees fills free callee slots from the hunt index's repository definitions; without it packets are unchanged.
+    const index = `${JSON.stringify({ schema: 'factory.hunt-callers.v1', callers: {}, callees: { read: { path: 'lib/io.py', line: 4, snippet: '    4 | def read(self):' } } })}\n`;
+    writeFileSync(join(work, 'hunt', 'cases', 'G', 'callers.json'), index);
+    const hunt = JSON.parse(readFileSync(itemsFile, 'utf8'));
+    hunt.cases[0].callers_sha256 = digest(index);
+    writeFileSync(itemsFile, JSON.stringify(hunt));
+    const out2 = join(work, 'h2');
+    hunterMain(['packets', '--score', join(work, 'sink.json'), '--workdir', work, '--out-dir', out2, ...huntArgs]);
+    const items2 = JSON.parse(readFileSync(join(out2, 'items.json'), 'utf8')).items;
+    writeFileSync(join(out2, 'a.json'), JSON.stringify(items2.map(item => ({ id: item.id,
+      findings: item.path === 'app.py' ? [{ line: 3, family: 'path', reason: 'join' }, { line: 9, family: 'path', reason: 'helper' }] : [] }))));
+    hunterMain(['merge', '--items', join(out2, 'items.json'), '--answers', join(out2, 'a.json'), '--out', join(out2, 'f.json')]);
+    const packetsWith = flags => {
+      hunterMain(['verify-packets', '--items', join(out2, 'items.json'), '--findings', join(out2, 'f.json'), '--workdir', work, '--score', join(work, 'sink.json'),
+        '--out', join(out2, 'pc.json'), ...huntArgs, ...flags]);
+      return JSON.parse(readFileSync(join(out2, 'pc.json'), 'utf8'));
+    };
+    const plainPackets = packetsWith([]), repoPackets = packetsWith(['--repo-callees']);
+    assert.equal(plainPackets.packets.find(p => p.line === 3).callees, undefined);
+    assert.deepEqual(repoPackets.packets.find(p => p.line === 3).callees, [{ path: 'lib/io.py', line: 4, snippet: '    4 | def read(self):', symbol: 'read' }]);
+    assert.deepEqual([plainPackets.repo_callees, repoPackets.repo_callees], [undefined, true]);
+    assert.equal(repoPackets.packets.find(p => p.line === 9).callees[0].path, 'util.py');
+
   } finally { rmSync(work, { recursive: true, force: true }); }
 });
 
@@ -702,6 +739,19 @@ test('findSiblingCallees preserves line identity and bound on a synthetic arithm
   // A callee's guard further down its body stays visible to the reviewers.
   const body = ['function load(p) {', ...Array(10).fill('  step();'), '  if (p.includes("..")) throw new Error("bad");', '}'].join('\n');
   assert.match(findSiblingCallees(new Map([['a.js', 'load(x);'], ['b.js', body]]), 'a.js', 'load(x);', 1)[0].snippet, /includes\("\.\."\)/);
+});
+
+test('calledNames keeps each distinct callee once and skips control flow and generic helpers', () => {
+  assert.deepEqual(calledNames('if (check(a)) return render(load(a), check(b)) + len(x) + go(y);'), ['check', 'render', 'load']);
+  assert.deepEqual(calledNames('const total = 1 + 2;'), []);
+});
+
+test('calleeSnippet numbers lines from the definition and caps their count and width', () => {
+  const lines = ['skip', 'function f() {', `  ${'x'.repeat(300)}`, ...Array(HUNTER_LIMITS.calleeLines).fill('  step();')];
+  const rows = calleeSnippet(lines, 1).split('\n');
+  assert.equal(rows.length, HUNTER_LIMITS.calleeLines);
+  assert.equal(rows[0], '    2 | function f() {');
+  assert.equal(rows[1].length, '    3 | '.length + 240);
 });
 
 test('static anchors cover more sink APIs and no family crowds out a rarer one', () => {
