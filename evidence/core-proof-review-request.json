@@ -397,7 +397,9 @@
         "tests/test_studio.py::test_live_reporting_switch_limits_private_reads",
         "tests/test_studio.py::test_live_pane_runs_current_svg_states_and_denies_studio_post",
         "tests/test_studio.py::test_live_brick_depth_tracks_active_operations",
-        "tests/test_studio.py::test_live_pause_reasons_and_check_retries_are_scoped"
+        "tests/test_studio.py::test_live_pause_reasons_and_check_retries_are_scoped",
+        "tests/test_studio.py::test_live_factory_commands_use_viewer_runtime",
+        "tests/test_studio.py::test_live_companion_keeps_existing_entry_point"
       ],
       "inputs": [
         "factoryline/live_activity.py",

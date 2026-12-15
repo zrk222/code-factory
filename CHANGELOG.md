@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep Live, FactoryLine and AppForge on the same build when different CLI versions are installed. Standalone bricks keep their existing entry points.
+
 - Follow existing RED-TEAM jobs from brick 7 or the Live reports switch. Live opens in light mode. Replay recent handoffs, see which approval is pending, and follow cross-brick returns after repairs. Monitoring starts no scan.
 - Require the current Assembly sequence and its approvals. Recheck watcher inputs and fleet manifests before returning results. Run incident and test repair proofs separately.
 

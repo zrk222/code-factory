@@ -4793,3 +4793,44 @@ def test_live_pause_reasons_and_check_retries_are_scoped(tmp_path):
         status="finished", exit_code=0
     )
     assert live_view_snapshot(tmp_path)["resolved_commands"] == 1
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["factory", "check", "--help"],
+        ["appforge", "--help"],
+        ["factory", "appforge", "--help"],
+    ],
+)
+def test_live_factory_commands_use_viewer_runtime(tmp_path, monkeypatch, argv):
+    import shutil
+    import subprocess
+    from factoryline import cli_studio
+
+    def no_fallback(name):
+        pytest.fail(f"Unexpected PATH lookup for {name}")
+
+    monkeypatch.setattr(shutil, "which", no_fallback)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    (tmp_path / "factoryline").mkdir()
+    (tmp_path / "factoryline/__init__.py").write_text(
+        "raise RuntimeError('wrong checkout')", encoding="utf8"
+    )
+    args = cli_studio._live_argv(argv[0], argv[1:])
+    assert args and args.count("appforge") == int("appforge" in argv)
+    result = subprocess.run(args, cwd=tmp_path, capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert (b"--run-bricks" if "check" in argv else b"appforge") in result.stdout
+
+
+def test_live_companion_keeps_existing_entry_point(monkeypatch):
+    import shutil
+    from factoryline import cli_studio
+
+    monkeypatch.setattr(shutil, "which", lambda name: "tools/" + name)
+    assert cli_studio._live_argv("specline", ["strict", "demo"]) == [
+        "tools/specline",
+        "strict",
+        "demo",
+    ]
