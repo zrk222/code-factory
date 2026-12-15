@@ -47,16 +47,25 @@ def _workspace(root: Path | str) -> Path:
 
 
 def _command(root: Path, client: str = "generic") -> list[str]:
-    command = ["factory", "mcp", "serve", "--root", str(root)]
+    program = "factory"
+    if client == "t3":
+        import os
+        import sysconfig
+
+        scripts = Path(sysconfig.get_path("scripts"))
+        exe = scripts / ("factory.exe" if os.name == "nt" else "factory")
+        if exe.is_absolute() and exe.is_file():
+            program = str(exe)
+    command = [program, "mcp", "serve", "--root", str(root)]
     return command + (["--profile", "devin"] if client == "devin" else [])
 
 
 def _json_config(root: Path, client: str = "generic") -> dict[str, object]:
-    return {
-        "mcpServers": {
-            "code-factory": {"command": "factory", "args": _command(root, client)[1:]}
-        }
-    }
+    exe, *args = _command(root, client)
+    entry = {"command": exe, "args": args}
+    if client == "t3":
+        entry = {"enabled": True, "transport": {"type": "stdio", **entry, "env": []}}
+    return {"mcpServers": {"code-factory": entry}}
 
 
 def _opencode_config(root: Path) -> dict[str, object]:
@@ -391,14 +400,16 @@ def _install_t3_config(
         else _t3_mapping(_t3_mapping(config, "projectSettingsOverrides"), project_id)
     )
     servers = _t3_mapping(scope, "mcpServers")
-    entry = {"command": "factory", "args": _command(workspace)[1:]}
+    entry = _json_config(workspace, "t3")["mcpServers"]["code-factory"]
+    legacy = {"command": "factory", "args": _command(workspace)[1:]}
+    migrated = {"enabled": True, "transport": {"type": "stdio", **legacy, "env": []}}
     current = servers.get("code-factory")
-    if current is not None and current != entry:
+    if current not in (None, entry, legacy, migrated):
         raise McpSetupError(
             "Existing Code Factory T3 entry differs. Review it in T3 Tools.",
             "MCP_SETUP_CONFLICT",
         )
-    if current is None:
+    if current != entry:
         servers["code-factory"] = entry
         with NamedTemporaryFile(
             dir=directory, prefix=".factory-mcp-", delete=False
@@ -421,11 +432,11 @@ def _install_t3_config(
     return {
         "schema": "factory.mcp.install.v1",
         "marker": "FACTORY_T3_MCP_INSTALLED",
-        "state": "already_current" if current is not None else "installed",
+        "state": "already_current" if current == entry else "installed",
         "client": "t3",
         "target": str(target),
         "project_id": project_id,
-        "connection": entry,
+        "connection": {key: entry["transport"][key] for key in ("command", "args")},
         "next_action": "Restart the T3 agent session and inspect Code Factory tools.",
     }
 

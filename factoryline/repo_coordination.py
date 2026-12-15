@@ -114,6 +114,18 @@ def _index_changes(raw):
     return sorted(names), sorted(rows)
 
 
+def _staged_snapshot(root, deadline, head):
+    """Reuse an already checked worktree HEAD when a mission brackets the read."""
+    raw = _check_git(root, deadline, *_INDEX_DIFF)
+    names, _ = _index_changes(raw)
+    return {
+        "head": head,
+        "base": head,
+        "change_sha256": hashlib.sha256(raw).hexdigest(),
+        "paths": names,
+    }
+
+
 def _check_snapshot(root, deadline, since, trust):
     from functools import partial
 
@@ -145,8 +157,7 @@ def _check_snapshot(root, deadline, since, trust):
                 "Proof needs a clean worktree matching the snapshot and a committed base."
             )
     if not since:
-        raw = git(*_INDEX_DIFF)
-        names, _ = _index_changes(raw)
+        return _staged_snapshot(root, deadline, head)
     else:
         raw = git(
             "diff",

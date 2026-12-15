@@ -1688,7 +1688,7 @@ def fleet_check(
     workspace = Path(root).resolve()
     _, projects, manifest_sha = _fleet_manifest(workspace, fleet_path)
     projects.sort(key=lambda item: (-SEVERITIES[item["risk"]], item["id"]))
-    count = optimal_worker_count("cpu_bound", items=len(projects), cap=workers)
+    count = optimal_worker_count("subprocess", items=len(projects), cap=workers)
     rows, totals = (
         _fleet_run_queue(
             workspace, fleet_path, state_key, deadline, projects, count, manifest_sha

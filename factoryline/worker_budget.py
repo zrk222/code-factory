@@ -78,7 +78,9 @@ def _memory_headroom_mib() -> int | None:
         # MEMORYSTATUSEX has two DWORDs followed by seven DWORDLONGs.
         state = (c.c_uint64 * 8)()
         state[0] = c.sizeof(state)
-        return state[2] >> 20 if c.windll.kernel32.GlobalMemoryStatusEx(state) else None
+        if not c.windll.kernel32.GlobalMemoryStatusEx(state):
+            return None
+        return min(state[2], state[4]) >> 20  # Physical and remaining commit.
     limits = []
     try:
         for row in Path("/proc/meminfo").read_text().splitlines():
@@ -142,12 +144,14 @@ def cpu_kernel_profile() -> dict[str, Any]:
         "FACTORY_CPU_QUOTA"
     )
     memory, busy = _pressure()
-    active = override or effective
-    if not override and busy is not None and busy >= 85:
-        active = max(1, min(effective, math.ceil(logical * (100 - busy) / 100)))
-    # Reserve 512 MiB for the host and estimate 384 MiB per heavy child.
-    heavy = max(1, (memory - 512) // 384) if memory is not None else 16
-    io_limit = 2 if memory is not None and memory < 1024 else 32
+    active = min(override or effective, effective)
+    if busy is not None and busy >= 85:
+        active = max(1, min(active, math.ceil(effective * (100 - busy) / 100)))
+    # Plan like an 8 GiB laptop. Leave 2 GiB for the OS and IDE before
+    # admitting concurrent children. Unknown headroom permits one heavy job.
+    budget = min(8192, memory) if memory is not None else 2048
+    heavy = max(1, (budget - 2048) // 768)
+    io_limit = max(2, min(16, (budget - 512) // 384))
     sub_workers = active if active <= 4 else max(4, active // 2)
     return {
         "logical_cpus": logical,
@@ -156,7 +160,8 @@ def cpu_kernel_profile() -> dict[str, Any]:
         "override": override,
         "available_mib": memory,
         "busy_percent": busy,
-        "cpu_bound": max(1, min(16, active)),
+        "worker_budget_mib": budget,
+        "cpu_bound": min(heavy, active),
         "subprocess": max(1, min(16, heavy, sub_workers)),
         "io_bound": max(2, min(io_limit, active * 2)),
         "process_pool": max(1, min(16, heavy, active)),
@@ -175,11 +180,9 @@ def optimal_worker_count(
         return max(0, items)
     if cap <= 1:
         return 1
-    base = _positive_env_int(env_var)
-    if base is None:
-        profile = cpu_kernel_profile()
-        base = int(profile.get(kind, profile["io_bound"]))
-    workers = max(1, min(cap, base))
+    profile = cpu_kernel_profile()
+    base = int(profile.get(kind, profile["io_bound"]))
+    workers = max(1, min(cap, base, _positive_env_int(env_var) or cap))
     if items is not None:
         return 0 if items <= 0 else min(workers, items)
     return workers
@@ -202,7 +205,9 @@ def ordered_work(fn, items, workers: int, *, batch_size: int = 1):
         return
     source = iter(items)
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="cf-work") as pool:
-        pending = deque(pool.submit(fn, item) for item in islice(source, workers * 2))
+        available, _ = _pressure()
+        window = workers * (2 if available is not None and available >= 4096 else 1)
+        pending = deque(pool.submit(fn, item) for item in islice(source, window))
         while pending:
             yield pending.popleft().result()
             for item in islice(source, 1):

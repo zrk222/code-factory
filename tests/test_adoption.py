@@ -4553,7 +4553,13 @@ def test_t3_daily_action_is_scoped_fresh_and_advisory(tmp_path, monkeypatch):
     )
     live.record_daily_check(tmp_path, report)
     op.record(status="finished", exit_code=2)
-    metrics = live.workspace_activity(tmp_path, checkpoint=cp)
+
+    def prohibit_duplicate(*args):
+        pytest.fail("T3 must reuse the already verified worktree HEAD")
+
+    with monkeypatch.context() as m:
+        m.setattr(repo_coordination, "_check_snapshot", prohibit_duplicate)
+        metrics = live.workspace_activity(tmp_path, checkpoint=cp, verified_head=head)
     check = metrics["daily_check"]
     assert check["advisory"] and check["state"] == "snapshot_match"
     assert "private" not in str(check).lower()

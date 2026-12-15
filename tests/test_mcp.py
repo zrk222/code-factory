@@ -2175,7 +2175,13 @@ def test_mcp_install_cli_writes_only_the_confirmed_copilot_agent(
     assert result["target"] == ".github/agents/factoryline-proof.agent.md"
 
 
-def test_t3_mcp_install_preserves_settings_and_pins_the_worktree(tmp_path):
+def test_t3_mcp_install_preserves_settings_and_pins_the_worktree(tmp_path, monkeypatch):
+    import os
+    import sysconfig
+
+    executable = tmp_path / ("factory.exe" if os.name == "nt" else "factory")
+    executable.touch()
+    monkeypatch.setattr(sysconfig, "get_path", lambda _: str(tmp_path))
     home = tmp_path / "t3"
     workspace = tmp_path / "repo"
     workspace.mkdir()
@@ -2200,8 +2206,32 @@ def test_t3_mcp_install_preserves_settings_and_pins_the_worktree(tmp_path):
     server = value["projectSettingsOverrides"]["project:pilot"]["mcpServers"][
         "code-factory"
     ]
-    assert server["args"] == ["mcp", "serve", "--root", str(workspace.resolve())]
+    preview = mcp_connection_config(workspace, "t3")
+    assert server == preview["config"]["mcpServers"]["code-factory"]
+    assert server["enabled"] is True
+    argv = ["mcp", "serve", "--root", str(workspace.resolve())]
+    assert server["transport"] == {
+        "type": "stdio",
+        "command": str(executable),
+        "args": argv,
+        "env": [],
+    }
+    assert preview["connection"] == payload["connection"]
     assert install(workspace)["state"] == "already_current"
+    servers = value["projectSettingsOverrides"]["project:pilot"]["mcpServers"]
+    for old in (
+        {"command": "factory", "args": argv},
+        {"enabled": True, "transport": {**server["transport"], "command": "factory"}},
+    ):
+        servers["code-factory"] = old
+        settings.write_text(json.dumps(value), encoding="utf8")
+        assert install(workspace)["state"] == "installed"
+        assert settings.read_bytes() == saved
+    servers["code-factory"] = {**server, "enabled": False}
+    settings.write_text(json.dumps(value), encoding="utf8")
+    with pytest.raises(McpSetupError, match="entry differs"):
+        install(workspace)
+    settings.write_bytes(saved)
     with pytest.raises(McpSetupError, match="entry differs"):
         install(tmp_path)
     assert settings.read_bytes() == saved

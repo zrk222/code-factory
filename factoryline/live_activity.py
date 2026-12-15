@@ -1598,9 +1598,9 @@ def _needs_review(row: dict) -> bool:
     return row["status"] != "finished" or row["exit_code"] != 0
 
 
-def _thread_check(root, row, checkpoint):
+def _thread_check(root, row, checkpoint, verified_head):
     """Only a snapshot match, never approval or evidence of a checkpoint proof."""
-    from .repo_coordination import _check_snapshot
+    from .repo_coordination import _check_snapshot, _staged_snapshot
 
     if (
         not row
@@ -1613,8 +1613,14 @@ def _thread_check(root, row, checkpoint):
     if not pin or pin["view_sha256"] != activity_identity(root)["workspace_sha256"]:
         return stale
     base = pin["base_commit"] if row["scope"] == "pr" else None
+    # The mission reader pins HEAD before and after this one index read.
+    deadline = time.monotonic() + 10
     try:
-        snapshot = _check_snapshot(root, time.monotonic() + 2, base, False)
+        snapshot = (
+            _staged_snapshot(root, deadline, verified_head)
+            if verified_head and not base
+            else _check_snapshot(root, deadline, base, False)
+        )
     except (OSError, ValueError):
         return stale
     if (
@@ -1629,7 +1635,7 @@ def _thread_check(root, row, checkpoint):
     }
 
 
-def workspace_activity(root: Path, *, checkpoint=None) -> dict:
+def workspace_activity(root: Path, *, checkpoint=None, verified_head=None) -> dict:
     """Advisory aggregates only. No workspace events become thread evidence."""
     from .worker_budget import cpu_kernel_profile
 
@@ -1637,7 +1643,7 @@ def workspace_activity(root: Path, *, checkpoint=None) -> dict:
         view = live_view_snapshot(root)
         assembly = view["assembly"] or {}
         savings, usage = view["token_savings"], view["token_usage"]
-        daily = _thread_check(root, view.get("daily_check"), checkpoint)
+        daily = _thread_check(root, view.get("daily_check"), checkpoint, verified_head)
         return {
             **({"daily_check": daily} if daily else {}),
             "running_bricks": len(view["active_by_brick"]),

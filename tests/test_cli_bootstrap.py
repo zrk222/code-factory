@@ -1734,6 +1734,10 @@ def test_cpu_kernel_profile_and_optimal_worker_count(monkeypatch):
     assert optimal_worker_count("io_bound", items=0) == 0
     assert optimal_worker_count("subprocess", items=2, cap=8) <= 2
 
+    from factoryline import worker_budget
+
+    monkeypatch.setattr(worker_budget, "_effective_cpu_count", lambda: (16, 8, True))
+    monkeypatch.setattr(worker_budget, "_pressure", lambda: (8192, 0))
     monkeypatch.setenv("FACTORY_WORKERS", "6")
     assert cpu_kernel_profile()["cpu_bound"] == 6
     assert optimal_worker_count("cpu_bound", cap=4) == 4
@@ -1772,6 +1776,42 @@ def test_adaptive_pool_preserves_order_with_bounded_submission(monkeypatch):
     assert list(budget.ordered_work(str, [1, 2], 1)) == ["1", "2"]
     assert list(budget.ordered_work(str, range(101), 3, batch_size=16)) == list(
         map(str, range(101))
+    )
+
+
+@pytest.mark.parametrize(
+    "memory,heavy,io",
+    [
+        (None, 1, 4),
+        (512, 1, 2),
+        (2048, 1, 4),
+        (3583, 1, 7),
+        (3584, 2, 8),
+        (8192, 8, 16),
+        (65536, 8, 16),
+    ],
+)
+def test_laptop_budget_caps_overrides_and_prefetch(monkeypatch, memory, heavy, io):
+    from factoryline import worker_budget as budget
+
+    monkeypatch.setattr(budget, "_effective_cpu_count", lambda: (32, 16, True))
+    monkeypatch.setattr(budget, "_pressure", lambda: (memory, 10))
+    monkeypatch.setenv("FACTORY_WORKERS", "64")
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "64")
+    for kind in ("process_pool", "subprocess", "cpu_bound"):
+        assert (
+            budget.optimal_worker_count(kind, env_var="FACTORY_SCAN_WORKERS") == heavy
+        )
+    assert budget.optimal_worker_count("io_bound", env_var="FACTORY_SCAN_WORKERS") == io
+    assert budget.cpu_kernel_profile()["worker_budget_mib"] <= 8192
+    seen = []
+    stream = budget.ordered_work(str, (seen.append(i) or i for i in range(30)), 2)
+    assert next(stream) == "0"
+    assert len(seen) == (4 if memory and memory >= 4096 else 2)
+    assert list(stream) == list(map(str, range(1, 30)))
+    monkeypatch.setattr(budget, "_pressure", lambda: (8192, 99))
+    assert (
+        budget.optimal_worker_count("subprocess", env_var="FACTORY_SCAN_WORKERS") == 1
     )
 
 
