@@ -649,6 +649,7 @@ def _python_package_data_check(root: Path) -> dict[str, Any]:
         "graph_ops.html",
         "studio_audit.js",
         "studio_live.html",
+        "studio_integrations.html",
         "appforge_gallery.html",
         "data/janitor/specs/janitor-rotation.yml",
         "data/janitor/goldens/janitor_rotation/cases.jsonl",

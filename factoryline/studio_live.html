@@ -127,6 +127,7 @@
       border-color: rgba(255, 123, 147, 0.42);
       background: linear-gradient(160deg, rgba(48, 22, 31, 0.85), rgba(18, 18, 28, 0.96));
     }
+    #prior-checks { position:relative;z-index:2;color:var(--warm);font-size:.78rem;text-transform:none;letter-spacing:0;margin-top:6px;min-height:30px }
     .stat-card.stat-tokens { overflow-wrap: anywhere; }
     .stat-card.stat-tokens .stat-value { font-size: 1.35rem; }
     .token-readout { color: var(--text); font-size: .8rem; font-variant-numeric: tabular-nums; }
@@ -757,6 +758,7 @@
         <div class="stat-label"><button type="button" class="stat-jump" data-show="open" aria-controls="operations" aria-describedby="attention-count">Need attention</button><span id="attention-badge" class="stat-badge"></span></div>
         <strong id="attention-count" class="stat-value open-count" role="status">—</strong>
         <span class="stat-sub" id="attention-summary">Checking for open issues</span>
+        <button class="stat-jump" id="prior-checks" type="button" data-show="attention" aria-controls="operations" hidden>Review unverified runs</button>
       </article>
       <article class="stat-card stat-resolved">
         <div class="stat-label"><button type="button" class="stat-jump" data-show="resolved" aria-controls="operations" aria-describedby="resolved-count">Resolved</button><span class="stat-badge" aria-hidden="true">✓</span></div>
@@ -1269,6 +1271,10 @@
     function paintFocus(data) {
       const focus = data.focus;
       const row = data.latest_by_brick[focus?.focus_brick];
+      if (row?.history_only && ['REVIEW_FAILURE','CHECK_RUN_STATE'].includes(focus.next_action)) {
+        focusStep.hidden = true;
+        return;
+      }
       const message = {
         ASK_HUMAN:"Review the human checkpoint before resuming",
         WAIT_FOR_RESULT:focus?.situation==="RETRYING" ? "Rechecking the repair. The issue stays open until it passes" : "In progress. Follow the active check",
@@ -1369,7 +1375,7 @@
       if (!selected) return;
       const issue=latest[selected];
       const remedy=pilotNode("brick-remedy");
-      remedy.hidden=!issue || issue.resolved || !needsReview(issue);
+      remedy.hidden=!issue || issue.history_only || issue.resolved || !needsReview(issue);
       if (!remedy.hidden) remedy.textContent=recoveryHint(issue,latestLive?.daily_check);
       paintRetry();
       const key = JSON.stringify([selected,rows,live,issues,latest[selected],active[selected]]);
@@ -1798,7 +1804,7 @@
     function matchesFilter(row) {
       if (activeFilter === "running" && row.status !== "running") return false;
       if (activeFilter === "complete" && !completedRow(row)) return false;
-      if (activeFilter === "open" && (!needsReview(row) || row.resolved)) return false;
+      if (activeFilter === "open" && (!needsReview(row) || row.resolved || row.history_only)) return false;
       if (activeFilter === "resolved" && !row.resolved) return false;
       if (activeFilter === "attention" && !needsReview(row)) return false;
       if (searchQuery) {
@@ -1861,7 +1867,7 @@
       }
       for (const row of display) {
         const item = commandLine((names[row.brick] || row.brick || "Assembly") + " · " + actionName(row), row);
-        if (open) {
+        if (open || (activeFilter === "attention" && row.history_only)) {
           const tip = document.createElement("span");
           tip.className = "tip";
           tip.textContent = recoveryHint(row,daily);
@@ -1910,7 +1916,8 @@
         const needsAttention = ["failed", "interrupted", "stale"].includes(result);
         const historyOnly = !newerStage && commandNeedsReview && latest.history_only;
         const state = working ? "running" : historyOnly ? "idle" : result === "ok" ? "complete" : needsAttention ? "error" : "idle";
-        if (needsAttention) attention++;
+        card.dataset.openError = String(needsAttention && !historyOnly);
+        if (needsAttention && !historyOnly) attention++;
         if (card.dataset.state === "running" && state === "complete") {
           flash(card, "done-flash");
           announce(names[brick] + " finished");
@@ -1927,7 +1934,7 @@
           : active ? "Running · " + active.action + " · " + elapsed(active.elapsed_ms)
           : brick === activeBrick ? "Running · " + current.stage
           : newerStage ? stageDuration(stageSummary(native.status), native.wall_ms)
-          : historyOnly ? "Review history"
+          : historyOnly ? (latest.status === "finished" ? "Review history" : "Idle")
           : latest ? (latest.recovered ? "Resolved" : outcome(latest)) + " · " + elapsed(latest.elapsed_ms) : reporting && !controls.hidden ? reportState() : "Idle";
       }
       const label = `${attention} ${attention === 1 ? "brick needs" : "bricks need"} attention`;
@@ -1937,8 +1944,14 @@
         attentionCount.setAttribute("aria-label", label);
       }
       attentionCard.dataset.alert = String(attention > 0);
-      attentionBadge.textContent = attention ? "Review" : "Clear";
-      attentionSummary.textContent = attention ? "Bricks with open issues" : "No open issues";
+      const earlier = (latestLive?.issue_history || []).filter(row => row.history_only && !row.resolved).length;
+      const prior = document.getElementById("prior-checks");
+      prior.hidden = !earlier;
+      const hint = earlier + " earlier " + (earlier === 1 ? "run" : "runs") + " unverified";
+      if (earlier && prior.textContent !== hint) prior.textContent = hint;
+      attentionBadge.textContent = attention ? "Review" : earlier ? "Current" : "Clear";
+      attentionSummary.textContent = attention ? "Bricks with open issues" :
+        earlier ? "No active issues · Issue history" : "No open issues";
     }
     function latestAssemblyStages(live) {
       const stages = new Map();
@@ -2267,6 +2280,7 @@
         : state==="EMPTY"?"Stage your next change":state==="READY"?"Ready for a fresh check":data.daily_check?.verdict==="PASS"?"Last local check passed":"Check your next change";
       pilotNode("pilot-title").textContent=label;
       const note={WAITING:"Watching the Git index.",PREPARING:"Preparing offline. No credit until you check.",
+        DEFERRED:"Background scan skipped to give your terminal check priority. Recheck to verify again.",
         READY:"Scan prepared. Recheck verifies the current bytes.",CHECKING:"Validating the index and scanner.",
         EMPTY:"No staged changes. Stage a file to check it.",CHECKED:"See the latest verdict below.",UNAVAILABLE:"No reusable scan. You can still run the staged check."};
       pilotNode("prepare-note").textContent=waiting?"Confirm the requested decision in your terminal.":
@@ -2450,8 +2464,9 @@
           reconnect.hidden = false;
           for (const card of cards) {
             if (card.dataset.running === "true") {
-              card.dataset.state = "idle";
-              card.querySelector(".brick-state").textContent = "Disconnected";
+              const failed = card.dataset.openError === "true";
+              card.dataset.state = failed ? "error" : "idle";
+              card.querySelector(".brick-state").textContent = failed ? "Needs attention" : "Idle";
             }
             card.dataset.running = "false";
             paintFile(card);

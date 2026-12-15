@@ -1115,7 +1115,11 @@ def _run_live_operation(
         try:
             operation.record(**state)
         except OSError:
-            pass
+            if state.get("status"):
+                print(
+                    "Live could not save the final status. Check the terminal result.",
+                    file=sys.stderr,
+                )
 
     try:
         child = subprocess.Popen(argv, cwd=root, env=_live_env(operation))
@@ -1294,8 +1298,8 @@ class LiveAssistant:
             self.mode = "UNAVAILABLE"
         self.pending = None
 
-    def status(self, *, now=None):
-        """Debounce bursts and prepare once for each observed index version."""
+    def status(self, *, now=None, foreground=False):
+        """Defer speculative work when a foreground scan already owns the index."""
         from time import monotonic
 
         now = monotonic() if now is None else now
@@ -1304,9 +1308,13 @@ class LiveAssistant:
             stamp = self._index_stamp()
             if self.pending is None and stamp != self.stamp:
                 self.mode, self.after, self.stamp = "WAITING", now + 0.65, stamp
-            if stamp and self.mode == "WAITING" and now >= self.after:
-                self.mode = "PREPARING"
-                self.pending = self.pool.submit(self._prepare)
+            if stamp and self.mode == "WAITING":
+                if foreground:
+                    # The terminal owns this attempt. Never infer or cache its outcome.
+                    self.mode = "DEFERRED"
+                elif now >= self.after:
+                    self.mode = "PREPARING"
+                    self.pending = self.pool.submit(self._prepare)
             return {"state": self.mode}
 
     def _prepare(self):

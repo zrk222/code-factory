@@ -602,12 +602,16 @@ def write_live_record(path: Path, payload: dict) -> None:
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
-        for delay in (0.003, 0.012, 0):
+        # A viewer can hold the destination open during a terminal update.
+        # A dropped heartbeat heals on the next tick. A dropped exit never does.
+        final = payload.get("status") in ("finished", "interrupted")
+        delays = (0.003, 0.012, 0.035, 0.075, 0.125, 0) if final else (0.003, 0.012, 0)
+        for delay in delays:
             try:
                 os.replace(name, path)
                 break
             except OSError as exc:
-                if not delay or getattr(exc, "winerror", None) != 32:
+                if not delay or getattr(exc, "winerror", None) not in (5, 32, 33):
                     raise
                 time.sleep(delay)
     except BaseException:
@@ -2071,7 +2075,7 @@ def _workspace_operations(root: Path):
 def _failure_focus(activity):
     active = activity["active_by_brick"]
     for brick, row in activity["latest_by_brick"].items():
-        if not _needs_review(row):
+        if row.get("history_only") or not _needs_review(row):
             continue
         if _matchable(row) and _retry_key(active.get(brick, {})) == _retry_key(row):
             return "RETRYING", brick, "WAIT_FOR_RESULT"
@@ -2117,7 +2121,7 @@ def _brick_line(brick, activity):
     if row := activity["active_by_brick"].get(brick):
         return "RUNNING", row["action"]
     row = activity["latest_by_brick"].get(brick)
-    if not row:
+    if not row or row.get("history_only"):
         return "IDLE", None
     if _needs_review(row):
         return ("INTERRUPTED" if row["status"] != "finished" else "ATTENTION"), row[
@@ -2271,16 +2275,21 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
 
 
 def _open_priority(row, previous):
-    """Keep superseded, unscoped history visible behind actionable failures."""
-    if row["resolved"] or previous is row:
+    """Keep lost contact and superseded unscoped records in history only."""
+    if row["resolved"]:
         return False
-    historical = not _matchable(row) or (
-        row.get("action") == "help" and row["status"] == "stale"
-    )
-    if historical and not _needs_review(previous):
+    if _lost_contact(row) or (previous is not row and not _matchable(row)):
         row["history_only"] = True
-    return not _needs_review(previous) or (
-        previous.get("history_only") and not historical
+        return False
+    return not _needs_review(previous) or bool(previous.get("history_only"))
+
+
+def _lost_contact(row):
+    """A stopped heartbeat alone proves neither success nor an error."""
+    return (
+        row["status"] in ("stale", "interrupted")
+        and row.get("exit_code") in (None, 0)
+        and row.get("verdict") not in ("INCOMPLETE", "BLOCK")
     )
 
 

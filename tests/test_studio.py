@@ -2235,6 +2235,215 @@ def test_http_surface_requires_session_token_and_enforces_body_limit(tmp_path: P
         thread.join(timeout=5)
 
 
+def test_tracker_studio_preview_switches_without_stale_receipts():
+    from factoryline.studio import _linear_integration_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    seen = []
+
+    def serve(route):
+        request = route.request
+        if request.method == "GET":
+            return route.fulfill(
+                content_type="text/html", body=_linear_integration_html("fixture-token")
+            )
+        assert request.headers["x-factory-studio-token"] == "fixture-token"
+        data = request.post_data_json
+        seen.append(data)
+        state = {
+            "status": "CONFIGURED" if data.get("provider") else "CONNECTED",
+            "import": "IMPORTED",
+            "preview": "PREVIEW",
+        }[data["action"]]
+        route.fulfill(
+            json={
+                "state": state,
+                "connection": "work",
+                "site": "https://demo.atlassian.net",
+                "issue": "APP-7",
+                "receipt": "proof.json" if state in ("PREVIEW", "IMPORTED") else "",
+                "command": "factory issues draft"
+                if state == "IMPORTED"
+                else "factory issues sync",
+                "track": 2,
+                "verify": 1,
+                "review": 0,
+                "head": "abc",
+            }
+        )
+
+    with api.sync_playwright() as engine:
+        browser = engine.chromium.launch()
+        page = browser.new_page()
+        page.route("http://studio.test/**", serve)
+        page.goto("http://studio.test/integrations")
+        api.expect(page.locator("#result")).to_contain_text("Connected")
+        for width, provider, fields in (
+            (1280, "linear", {"team": "a" * 36, "done": "b" * 36}),
+            (360, "jira", {"project": "app", "kind": "11", "transition": "21"}),
+        ):
+            page.set_viewport_size({"width": width, "height": 820})
+            if provider == "jira":
+                page.click('[data-provider="jira"]')
+                api.expect(page.locator("#jira-state")).to_contain_text(
+                    "demo.atlassian.net"
+                )
+                api.expect(page.locator("#review-step")).to_be_hidden()
+                api.expect(page.locator("#criteria")).to_have_value("")
+            page.fill("#ticket", "app-7")
+            page.fill("#criteria", " Deliver once\n\nKeep proof ")
+            page.click("#ticket-form button")
+            api.expect(page.locator("#review-command")).to_contain_text("issues draft")
+            assert (
+                seen[-1]["criteria"] == ["Deliver once", "Keep proof"]
+                and seen[-1]["issue"] == "APP-7"
+            )
+            for name, value in fields.items():
+                page.fill("#" + name, value)
+            api.expect(page.locator("#review-step")).to_be_hidden()
+            page.click("#preview-submit")
+            api.expect(page.locator("#outcome")).to_contain_text("2 to track")
+            assert seen[-1]["provider"] == provider and "apply" not in seen[-1]
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.fill("#project", "NEXT")
+        api.expect(page.locator("#review-step")).to_be_hidden()
+        api.expect(page.locator("#receipt")).to_have_text("")
+        browser.close()
+
+
+def test_tracker_studio_secure_preview_and_ticket_import(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+
+    from factoryline import integrations, studio
+
+    calls = []
+    monkeypatch.setenv("FACTORY_JIRA_EMAIL", "owner@example.invalid")
+    monkeypatch.setenv("FACTORY_JIRA_TOKEN", "test-private")
+    monkeypatch.setenv("FACTORY_JIRA_SITE", "https://demo.atlassian.net/")
+    monkeypatch.setattr(
+        integrations, "linear_connection_status", lambda alias: {"state": "CONNECTED"}
+    )
+    monkeypatch.setattr(
+        integrations, "use_linear_connection", lambda alias: nullcontext()
+    )
+
+    def fake_issue(provider, key, site):
+        calls.append((provider, key, site))
+        return {"key": key, "title": "test-private", "description": "untrusted-data"}
+
+    monkeypatch.setattr(integrations, "_issue_fetch", fake_issue)
+
+    def preview(root, **options):
+        assert root == tmp_path and options["apply"] is False and "test" not in options
+        calls.append(options)
+        return {
+            "actions": [
+                {"action": "PROPOSE_TRACK", "finding": "test-private"},
+                {"action": "PROPOSE_VERIFY_CLOSE"},
+            ],
+            "state": "PREVIEW",
+            "path": "receipt.json",
+            "review_required": 0,
+            "head": "a" * 40,
+            "proof_outcome": "GAP",
+        }
+
+    monkeypatch.setattr(integrations, "sync_proof_issues", preview)
+    server, token = studio.create_server(tmp_path)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def post(payload, auth=True, origin=None):
+        headers = {"Content-Type": "application/json"}
+        if auth:
+            headers["X-Factory-Studio-Token"] = token
+        if origin:
+            headers["Origin"] = origin
+        con = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        try:
+            con.request(
+                "POST",
+                "/api/integrations/issues",
+                body=json.dumps(payload),
+                headers=headers,
+            )
+            reply = con.getresponse()
+            body = reply.read().decode()
+            assert all(
+                private not in body
+                for private in (
+                    "owner@example.invalid",
+                    "test-private",
+                    "untrusted-data",
+                )
+            )
+            return reply.status, json.loads(body)
+        finally:
+            con.close()
+
+    try:
+        jira = {"provider": "jira", "action": "status"}
+        assert post(jira, False)[0] == 403
+        assert post(jira, origin="https://unknown.example")[0] == 403
+        assert post(jira)[1] == {
+            "state": "CONFIGURED",
+            "site": "https://demo.atlassian.net",
+        }
+        for invalid in (
+            dict(site="https://other.atlassian.net"),
+            dict(apply=True),
+            dict(action="apply"),
+            dict(provider=[]),
+            dict(token="unsafe"),
+        ):
+            assert post({**jira, **invalid})[0] == 400
+        assert calls == []
+        for base, fields in (
+            (jira, dict(project="PROJ", issue_type="21", completed_state="31")),
+            (
+                dict(provider="linear", connection="work"),
+                dict(team="a" * 36, completed_state="b" * 36),
+            ),
+        ):
+            request = {**base, "action": "import", "issue": "APP-1"}
+            before = len(calls)
+            for invalid in ("text", [" "], [[]], ["too many"] * 65):
+                assert post({**request, "criteria": invalid})[0] == 400
+            assert post({**request, "issue": "APP-1;other"})[0] == 400
+            assert len(calls) == before
+            code, row = post({**request, "criteria": ["Deliver once"]})
+            assert row["receipt"] in row["command"] and "issues draft" in row["command"]
+            assert "--apply" not in row["command"]
+            assert code == 201 and row["state"] == "IMPORTED"
+            local = json.loads((tmp_path / row["receipt"]).read_bytes())
+            assert local["criteria"] == ["Deliver once"]
+            assert (
+                local["content_trust"] == "UNTRUSTED_DATA"
+                and local["execution"] == "NOT_RUN"
+            )
+            assert calls[-1] == (
+                base["provider"],
+                "APP-1",
+                "" if base["provider"] == "linear" else "https://demo.atlassian.net",
+            )
+            code, row = post({**base, "action": "preview", **fields})
+            assert code == 201 and (row["track"], row["verify"]) == (1, 1)
+            assert (
+                row["command"].startswith("factory issues sync ")
+                and "--apply" not in row["command"]
+            )
+        with studio._TRACKER_WORK:
+            assert post(jira)[0] == 409
+        monkeypatch.setenv(
+            "FACTORY_JIRA_SITE", "https://demo.atlassian.net.example.net"
+        )
+        assert post(jira)[0] == 409
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
 def test_linear_studio_requires_local_session_and_reuses_saved_grant(
     tmp_path, monkeypatch
 ):
@@ -3911,6 +4120,22 @@ def _assert_live_productivity(page, expect):
     )
     page.locator('[data-brick="factory"]').click()
     expect(page.locator("#brick-retry")).to_be_hidden()
+    expect(page.locator("#attention-count")).to_have_text("0")
+    expect(page.locator("#attention-card")).to_have_attribute("data-alert", "false")
+    expect(page.locator("#attention-summary")).to_contain_text("Issue history")
+    expect(page.locator("#prior-checks")).to_contain_text("1 earlier run unverified")
+    page.locator("#prior-checks").click()
+    expect(page.locator("#operations")).to_contain_text("Original scope unavailable")
+    page.locator("#back-summary").click()
+    page.locator('[data-show="open"]').click()
+    expect(page.locator("#operations li")).to_have_count(0)
+    page.locator("#back-summary").click()
+    page.evaluate("""() => {
+      const gone={brick:"factory",action:"check",status:"stale",history_only:true};
+      paint({...baseFrame,active_by_brick:{},latest_by_brick:{factory:gone},issue_history:[gone]});
+    }""")
+    expect(page.locator('[data-brick="factory"] .brick-state')).to_have_text("Idle")
+    expect(page.locator("#attention-count")).to_have_text("0")
     page.evaluate("""() => {
       const failed={brick:"factory",action:"check",status:"finished",exit_code:2,retry_staged:true};
       paint({...baseFrame,active_by_brick:{},latest_by_brick:{factory:failed},
@@ -4297,6 +4522,10 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
 def test_live_file_limits_and_stale_history(tmp_path):
     from factoryline import live_activity as live
 
+    broken = tmp_path / ".factory/adoption/first-proof/first-proof-invalid"
+    broken.mkdir(parents=True)
+    (broken / "receipt.json").write_text('{"marker":"E2E_PROOF_PASS"}')
+    assert live.recent_project_proofs(tmp_path)["attempted"] == 0
     target = tmp_path / "demo.html"
     target.write_text("<main></main>")
     assert (
@@ -5331,6 +5560,24 @@ def test_live_record_retries_only_short_windows_sharing_conflicts(
     monkeypatch.setattr(live.os, "replace", locked)
     live.write_live_record(path, {"status": "finished"})
     assert len(calls) == 3 and live.live_record(path)["status"] == "finished"
+    waits = []
+
+    def slow_reader(name, target):
+        if len(waits) < 4:
+            error = PermissionError("destination in use")
+            error.winerror = 5
+            raise error
+        real_replace(name, target)
+
+    monkeypatch.setattr(live.time, "sleep", waits.append)
+    monkeypatch.setattr(live.os, "replace", slow_reader)
+    with pytest.raises(PermissionError):
+        live.write_live_record(path, {"status": "running"})
+    assert len(waits) == 2
+    waits.clear()
+    live.write_live_record(path, {"status": "interrupted"})
+    assert len(waits) == 4 and sum(waits) <= 0.25
+    assert live.live_record(path)["status"] == "interrupted"
     assert list(tmp_path.iterdir()) == [path]
 
 
@@ -5405,13 +5652,41 @@ def test_live_prior_scope_gaps_stay_in_history_without_masking_a_new_failure(tmp
     from factoryline import live_activity as live
 
     directory = live.live_directory(tmp_path, create=True)
+    for brick in ("factory", "prestige"):
+        old = {
+            "brick": brick,
+            "action": "command",
+            "status": "stale",
+            "heartbeat_at": "2026-01-01T00:00:01Z",
+        }
+        done = {
+            "brick": brick,
+            "action": "audit",
+            "status": "finished",
+            "exit_code": 0,
+            "started_at": "2026-01-01T01:00:00Z",
+        }
+        assert live._command_activity([done, old])["latest_by_brick"][brick] is done
+        assert old["history_only"] and not old["resolved"]
+        scoped = dict(old, target_sha256="c" * 64)
+        scoped.pop("history_only")
+        assert live._command_activity([done, scoped])["latest_by_brick"][brick] is done
+        assert scoped["history_only"] and not scoped["resolved"]
+        lost = dict(old, target_sha256="d" * 64)
+        lost.pop("history_only")
+        failed = dict(done, exit_code=1, heartbeat_at=old["heartbeat_at"])
+        current = live._command_activity([lost, failed])
+        assert current["latest_by_brick"][brick] is failed
+        assert lost["history_only"] and live._failure_focus(current)[0] == "ATTENTION"
     for action, code in (("check", 2), ("doctor", 0)):
         live.LiveOperation(directory, "factory", action, "codex").record(
             status="finished", exit_code=code
         )
     view = live.live_view_snapshot(tmp_path)
-    assert view["latest_by_brick"]["factory"]["history_only"] is True
-    assert view["focus"]["situation"] == "ATTENTION"
+    assert view["latest_by_brick"]["factory"]["action"] == "doctor"
+    assert view["issue_history"][0]["history_only"] is True
+    assert view["focus"]["situation"] == "IDLE"
+    assert not view["issue_history"][0]["resolved"]
     assert view["resolved_commands"] == 0
     live.LiveOperation(directory, "factory", "scan", "codex", target="repo").record(
         status="finished", exit_code=2
@@ -5423,6 +5698,18 @@ def test_live_prior_scope_gaps_stay_in_history_without_masking_a_new_failure(tmp
     assert view["latest_by_brick"]["factory"]["action"] == "scan"
     assert not view["latest_by_brick"]["factory"].get("history_only")
     assert len(view["issue_history"]) == 2
+    retry = live.LiveOperation(directory, "factory", "scan", "codex", target="repo")
+    live.write_live_record(
+        retry.path.with_suffix(".daily"),
+        {"verdict": "PASS", "receipt_sha256": "a" * 64, "observations": 0},
+    )
+    retry.record(status="finished", exit_code=0)
+    view = live.live_view_snapshot(tmp_path)
+    assert view["latest_by_brick"]["factory"].get("recovered")
+    assert view["resolved_commands"] == 1
+    assert [i["action"] for i in view["issue_history"] if i.get("history_only")] == [
+        "check"
+    ]
 
 
 def test_live_pause_reasons_and_check_retries_are_scoped(tmp_path):
@@ -5711,7 +5998,15 @@ def test_live_assist_single_flight_no_prepare_credit(tmp_path):
         assert live_view_snapshot(tmp_path)["daily_check"]["verdict"] == "PASS"
         index.write_bytes(b"changed")
         assert pilot.status()["state"] == "WAITING"
+        assert pilot.status(now=10**12, foreground=True)["state"] == "DEFERRED"
+        assert pilot.status(now=10**12)["state"] == "DEFERRED"
+        assert calls == ["prepare", "check"]
         assert len(live_view_snapshot(tmp_path)["operations"]) == 1
+        index.write_bytes(b"later edit")
+        assert pilot.status()["state"] == "WAITING"
+        pilot.status(now=10**12)
+        pilot.pending.result(timeout=4)
+        assert calls == ["prepare", "check", "prepare"]
 
 
 def test_live_assist_denies_arbitrary_actions(tmp_path):
@@ -5724,7 +6019,7 @@ def test_live_assist_denies_arbitrary_actions(tmp_path):
     actions = []
     assistant = SimpleNamespace(
         recheck=lambda: actions.append("staged") or True,
-        status=lambda: {"state": "WAITING"},
+        status=lambda **kwargs: {"state": "WAITING"},
     )
     handler = type(
         "Isolated",

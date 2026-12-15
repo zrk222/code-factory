@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections import Counter
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
@@ -215,6 +216,10 @@ def _print_issue_sync_error(reason, *, json_output):
         "ISSUE_SYNC_COMPLETED_STATE_INVALID": "Choose an available Jira transition into the Done category.",
         "ISSUE_SYNC_TRANSITION_DELIVERY_UNKNOWN": "A Jira transition is unconfirmed. Review the ticket history and current status before proceeding.",
         "ISSUE_SYNC_AUTH_MODE_INVALID": "Use a named OAuth connection for Linear or explicit expert token mode for GitHub or Jira.",
+        "ISSUE_SYNC_TARGET_INVALID": "Check the tracker options in factory issues sync --help, then run a preview.",
+        "ISSUE_SYNC_REQUIRES_CLEAN_WORKTREE": "Commit or set aside worktree changes, then run a fresh preview.",
+        "ISSUE_SYNC_CHECKOUT_CHANGED": "Inspect the receipt and tracker for any recorded actions, then preview from a stable checkout.",
+        "ISSUE_SYNC_COMMENT_DELIVERY_UNKNOWN": "A tracker comment is unconfirmed. Check the issue activity before retrying.",
     }
     if reason not in messages:
         reason = "ISSUE_SYNC_INCOMPLETE"
@@ -236,10 +241,32 @@ def _print_issue_sync_result(result, *, json_output):
     print(
         f"Issue sync {result['state']}. Gate: {result['proof_outcome']}. Receipt: {result['path']}."
     )
-    if result["review_required"]:
+    actions = result.get("actions")
+    counts = Counter(row["action"] for row in actions or ())
+    if actions is not None:
         print(
-            f"{result['review_required']} tracked issue(s) need review. Open the receipt for details."
+            f"Proposed tracking {counts['PROPOSE_TRACK']}, "
+            f"proposed closure checks {counts['PROPOSE_VERIFY_CLOSE']}, "
+            f"tracked {counts['TRACKED']}, verified closed {counts['VERIFIED_CLOSED']}, "
+            f"need review {result['review_required']}."
         )
+    elif result["review_required"]:
+        print(f"{result['review_required']} tracked issue(s) need review.")
+    if result["state"] == "INCOMPLETE":
+        next_action = "Resolve the incomplete local proof, then rerun without --apply."
+    elif result["review_required"]:
+        next_action = "Inspect the receipt and tracker, then rerun without --apply."
+    elif result["state"] == "APPLIED":
+        next_action = "Rerun without --apply to preview against fresh local proof."
+    elif counts:
+        next_action = (
+            "Review the receipt and obtain approval before rerunning with --apply."
+        )
+    elif actions is None:
+        next_action = "Inspect the receipt for proposed actions."
+    else:
+        next_action = "Rerun without --apply after the local proof changes."
+    print(f"Next: {next_action}")
 
 
 def _run_issue_evidence(args):
