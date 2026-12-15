@@ -105,7 +105,11 @@ def _local_client(values, host):
     brick = "appforge" if values[:1] == ["appforge"] else "factory"
     with app_scope(client_app(host)):
         return observe_client(
-            host, brick, _live_action(values), lambda: _run_command(values)
+            host,
+            brick,
+            _live_action(values),
+            lambda: _run_command(values),
+            arguments=values,
         )
 
 

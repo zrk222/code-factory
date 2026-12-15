@@ -1402,6 +1402,7 @@
         "tests/test_studio.py::test_live_frame_keeps_all_retained_issues_and_refreshes_cached_views",
         "tests/test_studio.py::test_live_incomplete_check_survives_rotation_until_a_receipted_pass",
         "tests/test_studio.py::test_live_record_retries_only_short_windows_sharing_conflicts",
+        "tests/test_studio.py::test_live_scan_requires_matching_scope_and_receipt_before_recovery",
         "tests/test_studio.py::test_hsf_compile_parity_checks_nested_decisions_without_execution",
         "tests/test_cli_bootstrap.py::test_daily_check_polymath_prioritizes_real_gaps_and_preserves_verdict"
       ],

@@ -578,7 +578,9 @@ def _check_child(root, deadline, command, *flags):
         max_stream_bytes=16 * 1024 * 1024,
     )
     if child["reason"] == "stage timed out" and child["cleanup_confirmed"]:
-        raise CheckDeadline(f"{command} ran out of time before a verdict.")
+        timeout = CheckDeadline(f"{command} ran out of time before a verdict.")
+        timeout.lane = command
+        raise timeout
     if child["reason"] or not child["cleanup_confirmed"]:
         raise ValueError(
             f"{command} did not finish cleanly. Check the deadline and process limits."
@@ -1926,7 +1928,11 @@ def _review_repair(report, priority):
         if gaps:
             return gaps[0]
         return "dependencies" if "dependencies" in blocked else "static"
-    if priority == "performance" and report.get("scope") == "staged":
+    if (
+        priority == "performance"
+        and report.get("scope") == "staged"
+        and report.get("timed_out_lane") == "scan"
+    ):
         return "staged_latency"
     if priority == "ux":
         return "prestige"
@@ -2051,6 +2057,8 @@ def _run_check(args):
             args, Path(args.root).resolve(), start + budget, report
         )
     except CheckDeadline as exc:
+        if lane := getattr(exc, "lane", None):
+            report["timed_out_lane"] = lane
         report["verdict"] = _out_of_time(args, report, budget, exc)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         report.pop("repair", None)
@@ -3512,6 +3520,12 @@ def _run_scan(args: Any) -> int:
         result, code, completed = _execute_scan_request(args, interactive)
     finally:
         settle_scan(admission, outcome="completed" if completed else "tool_error")
+    import os
+
+    if os.environ.get("FACTORY_LIVE_OPERATION") or os.environ.get("FACTORY_LIVE_HOST"):
+        from .live_activity import record_scan_result
+
+        record_scan_result(result)
     return _render_scan_result(
         result, args, code, elapsed=time.perf_counter() - started
     )

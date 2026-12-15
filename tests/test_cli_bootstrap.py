@@ -2925,6 +2925,10 @@ def test_daily_check_polymath_prioritizes_real_gaps_and_preserves_verdict():
     report.update(verdict="PASS", lanes=report["lanes"][:1])
     assert _review_check(report)["priority"] == "performance"
     report["scope"] = "staged"
+    assert "--watch" not in _review_check(report)["next_action"]
+    report["timed_out_lane"] = "first-proof"
+    assert "--watch" not in _review_check(report)["next_action"]
+    report["timed_out_lane"] = "scan"
     assert "--watch" in _review_summary(_review_check(report))["next_action"]
     report["security_controls"] = {"missing_required": ["dependencies"]}
     assert _review_check(report)["repair"] == "dependencies"

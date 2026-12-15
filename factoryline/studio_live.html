@@ -821,6 +821,7 @@
         </div>
         <p id="trail-guide" role="status" hidden></p>
         <button id="trail-step" type="button">View next objective →</button>
+        <input id="first-command" class="search" style="grid-column:1/-1;width:100%" readonly aria-label="First check command" hidden>
         <p id="trail-note">25 XP per distinct objective in recent evidence. Repeating a check adds no points. XP never approves a release.</p>
       </section>
       <section id="assembly" hidden aria-label="Current Assembly stage">
@@ -1150,6 +1151,7 @@
     function recovery(row, daily) {
       if (!row) return "Inspect the failed operation";
       const task = row.action === "verify-workers" ? "Check the signed manifest and authorization, then run factory adopt --verify-workers"
+        : row.action === "scan" && row.verdict==="INCOMPLETE" ? "Read the missing evidence and worker coverage in the scan output. Repeat the same scan after fixing the gaps."
         : row.action === "check" && daily?.review?.next_action ? daily.review.next_action
         : row.exit_code === 2 ? "Review the command inputs and missing evidence, then rerun the same check"
         : "Inspect the failure, repair it and rerun the same check";
@@ -1190,7 +1192,9 @@
     }
     function commandLine(name, row) {
       const tone = row.resolved ? "resolved" : needsReview(row) ? "failure" : "";
-      return line(name, (host[row.host] || "Local") + " · " + outcome(row) + " · " + elapsed(row.elapsed_ms), tone);
+      const note=Number.isInteger(row.observations) ? " · "+countFormat.format(row.observations)+" observations" : "";
+      const pin=row.receipt_sha256 ? " · "+row.receipt_sha256.slice(0,10) : "";
+      return line(name, (host[row.host] || "Local") + " · " + outcome(row) + " · " + elapsed(row.elapsed_ms)+note+pin, tone);
     }
     function makeConduitSvg() {
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -1537,7 +1541,24 @@
     }
     const celebrated = new Set();
     let lastLevel;
-    objective.addEventListener("click", () => {
+    const firstCommand = document.getElementById("first-command");
+    function starterCommand(label) {
+      const app = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(label || "") ? " --app "+label : "";
+      return "factory live --root ."+app+" -- factory check --staged";
+    }
+    objective.addEventListener("click", async () => {
+      if (objective.dataset.target==="first-command") {
+        const cmd = starterCommand(latestLive?.workflow_label);
+        firstCommand.value=cmd;
+        firstCommand.hidden=false;
+        firstCommand.focus();
+        firstCommand.select();
+        try {
+          await navigator.clipboard.writeText(cmd);
+          announce("Copied. Paste in this workspace after staging a change.");
+        } catch { announce("Command selected. Copy it into this workspace terminal."); }
+        return;
+      }
       if (objective.dataset.target === "focus-step") return focusStep.click();
       const target = document.getElementById(objective.dataset.target);
       if (!target) return;
@@ -1561,6 +1582,7 @@
         lastLevel=level;
       }
       objective.dataset.target = target;
+      if (target!=="first-command") firstCommand.hidden=true;
       if(objective.textContent !== next+" →") objective.textContent = next+" →";
     }
     function paintMilestones(daily,proofs,live,savings,focus) {
@@ -1580,7 +1602,8 @@
       if (buildBadge.textContent!==buildTitle) buildBadge.textContent=buildTitle;
       const goals = [["check",pass],["proof",caught],["repair",repaired||clean],["savings",saved]];
       const step = focus && focus.situation !== "IDLE" ? [waiting ? "Review checkpoint" : focus.next_action==="WAIT_FOR_RESULT" ? "Follow current work" : "Review the open issue","focus-step"]
-        : !pass ? ["Inspect the daily check",daily?"last-check":"operations-title"]
+        : !daily || daily.verdict==="NO_CHANGES" ? ["Copy first check command · 25 XP on pass","first-command"]
+        : !pass ? ["Inspect the daily check","last-check"]
         : !caught ? ["Find a test to challenge","proof-heading"]
         : !(repaired||clean) ? ["Review build progress",live?.available?"assembly":"operations-title"]
         : !saved ? ["Measure a matched pair","token-lab"] : ["Inspect your proof trail","operations-title"];
@@ -1607,7 +1630,7 @@
       const note=waiting?"Human checkpoint · Review before resuming":
         daily?.verdict==="BLOCK"?"Paused · Review the blocked check":
         clean?"Clean build · all "+total+" stages passed":repaired?"Regression caught on recheck":caught?"Latest proof caught the break":
-        pass?"Latest local check passed":"Earn milestones with a check or a proof";
+        pass?"Latest local check passed":step[1]==="first-command"?"Stage one change and paste the command in this workspace.":"Earn milestones with a check or a proof";
       const status=document.getElementById("reward-note");
       status.dataset.human=String(waiting);
       if(status.textContent!==note) status.textContent=note;

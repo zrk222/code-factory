@@ -749,6 +749,13 @@ def live_input_file(root, brick, args):
     return None
 
 
+def retry_target(root, brick, action, arguments):
+    """Keep scope and coverage options in the retry hash, never in displayed text."""
+    if brick != "factory" or action not in ("scan", "check"):
+        return None
+    return (str(root.resolve()), tuple(arg for arg in arguments if arg != "--json"))
+
+
 def _retry_key(row):
     return row.get("brick"), row.get("action"), row.get("target_sha256")
 
@@ -757,7 +764,7 @@ def _successful_retry(row):
     return (
         row.get("status") == "finished"
         and row.get("exit_code") == 0
-        and (row.get("action") != "check" or row.get("verdict") == "PASS")
+        and (row.get("action") not in ("check", "scan") or row.get("verdict") == "PASS")
     )
 
 
@@ -846,6 +853,11 @@ class LiveOperation:
         )
         if status != "running":
             self.state.pop("input_file", None)
+            if self.state["action"] == "scan":
+                view = _scan_summary(live_record(self.path.with_suffix(".daily")))
+                if not view and self.state.get("target_sha256") and exit_code == 0:
+                    view = {"verdict": "INCOMPLETE"}
+                self.state.update(view)
         write_live_record(self.path, self.state)
         if status != "running":
             self.path.with_suffix(".current").unlink(missing_ok=True)
@@ -859,7 +871,7 @@ def _refresh_direct(operation, done):
             return
 
 
-def observe_client(host, brick, action, run):
+def observe_client(host, brick, action, run, *, arguments=()):
     """Track a local adapter only after attachment. Never dispatch twice."""
     from threading import Event, Thread
 
@@ -872,7 +884,8 @@ def observe_client(host, brick, action, run):
     if directory is None:
         return run()
     try:
-        operation = LiveOperation(directory, brick, action, host)
+        target = retry_target(Path.cwd(), brick, action, arguments)
+        operation = LiveOperation(directory, brick, action, host, target=target)
         done = Event()
         worker = Thread(target=_refresh_direct, args=(operation, done), daemon=True)
         worker.start()
@@ -968,6 +981,21 @@ def _display_operation(filename, identity, window):
     return _operation_fields(row)
 
 
+def _scan_summary(row):
+    verdict = row.get("verdict")
+    if verdict not in ("PASS", "INCOMPLETE", "BLOCK"):
+        return {}
+    pin = row.get("receipt_sha256")
+    count = row.get("observations")
+    if not isinstance(pin, str) or not re.fullmatch("[a-f0-9]{64}", pin):
+        return {"verdict": "BLOCK" if verdict == "BLOCK" else "INCOMPLETE"}
+    return dict(
+        verdict=verdict,
+        receipt_sha256=pin,
+        observations=count if type(count) is int and 0 <= count < 2**31 else None,
+    )
+
+
 def _operation_fields(row):
     if (
         row.get("schema") != OPERATION_SCHEMA
@@ -995,6 +1023,7 @@ def _operation_fields(row):
             if action == "check" and row.get("verdict") in ("INCOMPLETE", "BLOCK")
             else {}
         ),
+        **(_scan_summary(row) if action == "scan" else {}),
         "brick": row["brick"],
         "action": action
         if isinstance(action, str) and action in OPERATIONS
@@ -1467,14 +1496,14 @@ REVIEW_ACTIONS = {
     "correctness": "Strengthen the changed behavior test and rerun First Proof.",
     "ux": "Resolve the missing or failed Prestige checks and recheck this mission.",
     "reliability": "Restore the missing mission evidence and retry the blocked stage.",
-    "performance": "Check the slowest lane and rerun the same scope with its required gates.",
+    "performance": "Check exceeded its budget. Inspect lane timings before retrying the same scope.",
     "inspect": "Review the check diagnostics in the terminal before retrying.",
     "continue": "Recheck after changes. This result covers only the measured scope.",
 }
 
 
 REPAIR_ACTIONS = {
-    "staged_latency": "For repeated scan-only checks, keep factory check --staged --watch --json open and send check on stdin. Rerun required proof separately.",
+    "staged_latency": "Run factory scan --staged to inspect the same index without the short deadline. For repeated scans, use factory check --staged --watch --json. Recheck required proof separately.",
     "specline": "Refresh the SpecLine intent and acceptance evidence before Assembly.",
     "forgeline": "Resolve the failed ForgeLine checks and rerun the mission tests.",
     "hsf": "Check the HSF decision goldens and harness against the current spec.",
@@ -1547,15 +1576,48 @@ def _daily_milestone(report):
     return "passed"
 
 
-def record_daily_check(root: Path, report: dict) -> None:
-    """Bind the display summary to this wrapper's operation, never to arbitrary paths."""
+def _result_path(root: Path, action: str) -> Path | None:
+    """Bind a readback to the running command. Nested scans never own a check."""
     operation = _DIRECT.get() or os.environ.get("FACTORY_LIVE_OPERATION", "")
     if not _OPERATION_FILE.fullmatch(operation):
-        return
+        return None
+    path = live_directory(root) / operation
+    record = live_record(path)
+    if record.get("action") == action and record.get("status") == "running":
+        return path.with_suffix(".daily")
+    return None
+
+
+def record_scan_result(result: dict) -> None:
+    """Project only a normalized verdict, receipt digest and counts from the CLI."""
     try:
-        directory = live_directory(root)
-        record = live_record(directory / operation)
-        if record.get("action") != "check" or record.get("status") != "running":
+        path = _result_path(Path.cwd(), "scan")
+        if path is None:
+            return
+        state = result.get("state")
+        pin = result.get("run_receipt_sha256")
+        valid = re.fullmatch("[0-9a-f]{64}", str(pin))
+        verdict = "BLOCK" if state == "BLOCKED" else "INCOMPLETE"
+        if valid and state == result.get("verdict") == "PASS":
+            verdict = "PASS"
+        findings = result.get("static_security", {}).get("findings", [])
+        write_live_record(
+            path,
+            dict(
+                verdict=verdict,
+                receipt_sha256=pin if valid else None,
+                observations=len(findings),
+            ),
+        )
+    except (OSError, ValueError, TypeError, AttributeError):
+        return
+
+
+def record_daily_check(root: Path, report: dict) -> None:
+    """Bind the display summary to this wrapper's operation, never to arbitrary paths."""
+    try:
+        path = _result_path(root, "check")
+        if path is None:
             return
         view = {
             key: report[key]
@@ -1568,7 +1630,7 @@ def record_daily_check(root: Path, report: dict) -> None:
         view["lanes"] = len(report["lanes"])
         view["milestone"] = _daily_milestone(report)
         view["review"] = _review_summary(report.get("review"))
-        write_live_record((directory / operation).with_suffix(".daily"), view)
+        write_live_record(path, view)
     except (OSError, ValueError, TypeError, KeyError):
         return
 

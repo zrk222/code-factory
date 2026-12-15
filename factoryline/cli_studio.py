@@ -1046,6 +1046,11 @@ def _live_action(arguments: list[str]) -> str:
         return "help"
     if "--version" in arguments:
         return "version"
+    if arguments[:1] == ["scan"] and {
+        "--output-contract",
+        "--pre-commit-config",
+    }.intersection(arguments):
+        return "help"
     if arguments[:1] == ["adopt"] and "--verify-workers" in arguments:
         return "verify-workers"
     if arguments[:1] == ["redteam"]:
@@ -1077,7 +1082,7 @@ def _run_live_operation(
 ) -> int:
     import subprocess
     import sys
-    from .live_activity import LiveOperation, live_input_file
+    from .live_activity import LiveOperation, live_input_file, retry_target
 
     brick, *arguments = command
     if brick == "factory" and arguments[:1] == ["appforge"]:
@@ -1097,7 +1102,9 @@ def _run_live_operation(
                 action,
                 host,
                 input_file=filename,
-                target=arguments[1] if filename else None,
+                target=arguments[1]
+                if filename
+                else retry_target(root, brick, action, arguments),
             )
         except OSError as error:
             print(f"Factory Live telemetry unavailable: {error}", file=sys.stderr)

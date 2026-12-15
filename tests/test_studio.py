@@ -3977,6 +3977,16 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
               paintTokenSavings({pairs:1,saved_tokens:'1',with_factory_tokens:'9',without_factory_tokens:'10'},null,host,local);
               check('1 saved · 10.0% less');
               const xp = document.getElementById('xp');
+              paintMilestones(null,null,null,null,{situation:'IDLE'});
+              const step=document.getElementById('trail-step');
+              if(step.dataset.target!=='first-command') throw Error('missing first check');
+              if(!starterCommand('cursor').includes('--app cursor -- factory check --staged')) throw Error('app scope');
+              if(starterCommand('bad;command').includes('bad')) throw Error('untrusted command');
+              step.click();
+              const first=document.getElementById('first-command');
+              if(first.hidden || !first.value.endsWith('factory check --staged')) throw Error('no copy fallback');
+              paintMilestones(null,null,null,null,{situation:'ATTENTION',next_action:'REVIEW_FAILURE'});
+              if(step.dataset.target!=='focus-step'|| !first.hidden) throw Error('issue displaced');
               for(let i=0;i<2;i++){
                 paintMilestones({verdict:'PASS',milestone:'repair'},{latest_caught:true,caught:1},null,{pairs:1,saved_tokens:'5'});
                 if(xp.textContent!=='100 / 100 XP') throw Error('distinct proof trail');
@@ -5107,6 +5117,46 @@ def test_live_record_retries_only_short_windows_sharing_conflicts(
     live.write_live_record(path, {"status": "finished"})
     assert len(calls) == 3 and live.live_record(path)["status"] == "finished"
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_live_scan_requires_matching_scope_and_receipt_before_recovery(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity as live
+    from factoryline.cli_studio import _live_action
+
+    monkeypatch.chdir(tmp_path)
+    directory = live.live_directory(tmp_path, create=True)
+    assert _live_action(["scan", "--output-contract"]) == "help"
+    assert _live_action(["scan", "--pre-commit-config"]) == "help"
+
+    def scan(args, state=None, pin="f" * 64):
+        target = live.retry_target(tmp_path, "factory", "scan", ["scan", *args])
+        op = live.LiveOperation(directory, "factory", "scan", "codex", target=target)
+        monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+        if state:
+            live.record_scan_result(
+                dict(
+                    state=state,
+                    verdict=state,
+                    run_receipt_sha256=pin,
+                    static_security={"findings": [{"message": "PRIVATE_TEXT"}]},
+                )
+            )
+        op.record(status="finished", exit_code=2 if state == "BLOCKED" else 0)
+        return live.live_view_snapshot(tmp_path)
+
+    staged = ["--staged"]
+    assert scan(staged, "BLOCKED")["focus"]["situation"] == "ATTENTION"
+    gap = scan(staged, "INCOMPLETE")
+    assert gap["resolved_commands"] == 0 and gap["operations"][0]["observations"] == 1
+    assert scan(staged)["resolved_commands"] == 0
+    assert scan(staged, "PASS", "bad-pin")["resolved_commands"] == 0
+    assert scan(["--root", "PRIVATE_PATH"], "PASS")["resolved_commands"] == 0
+    repaired = scan([*staged, "--json"], "PASS")
+    assert repaired["resolved_commands"] == 4
+    assert "PRIVATE" not in json.dumps(repaired)
+    assert repaired["focus"]["situation"] == "IDLE"
 
 
 def test_live_pause_reasons_and_check_retries_are_scoped(tmp_path):
