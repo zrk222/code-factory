@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add offline file-policy receipts to scans and daily checks. Mixed-language projects get local configuration checks and explicit reasons for limited, unreadable and skipped inputs. Live groups coverage limits without exposing private paths.
+- Live now distinguishes prior warnings from open failures. In Studio, tracker results stay beside the action that produced them.
+
 - Studio now lets users choose a Linear team and completed state by name or sign in to Jira Cloud through Atlassian CLI for read-only imports. Changing connections clears the previous ticket and preview.
 - Staged checks now report JSON, TOML, HTML and Markdown integrity alongside separate security coverage. Malformed staged input blocks the check and appears in SARIF.
 

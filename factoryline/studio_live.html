@@ -192,6 +192,10 @@
     #last-check[data-verdict="PASS"]{--check-color:var(--accent)}
     #check-title {color:var(--check-color,var(--text))}
     #check-meta {margin-top:5px;line-height:1.5}
+    #file-limits {margin-top:12px;border-top:1px solid var(--border);padding:6px 0}
+    #file-limits li {padding:5px 0;line-height:1.55;overflow-wrap:anywhere}
+    #limit-reasons,.run .coverage {padding:0;list-style:none}
+    .run .coverage li {margin:6px 0;overflow-wrap:anywhere;line-height:1.5}
     #review-next {font-size:1rem;line-height:1.55;margin:.8rem 0}
     #last-check summary {color:var(--muted);font-size:.88rem;font-weight:600;cursor:pointer;padding:6px 0}
     #work-signal {font-size:.88rem;font-weight:650;overflow-wrap:anywhere;color:var(--accent)}
@@ -974,6 +978,10 @@
       <p id="check-meta" class="details"></p>
       <p id="review-next"></p>
       <div id="review-lenses"></div>
+      <details id="file-limits" hidden><summary>File coverage</summary>
+        <ul id="limit-reasons"></ul>
+        <p class="details">Paths stay local. See the scan receipt under <code>file_policy.files</code> for the reason recorded against each path.</p>
+      </details>
       <details><summary>Receipt digest</summary><code id="review-pin"></code></details>
     </section>
     <div class="grid-2">
@@ -1294,6 +1302,24 @@
       title.tabIndex = -1;
       title.focus();
     });
+    function paintFileLimits(daily,changed) {
+      const box=document.getElementById("file-limits");
+      const rows=daily.file_limits || [];
+      box.hidden=!rows.length;
+      if(changed)box.open=false;
+      const total=rows.reduce((n,r)=>n+r.count,0);
+      box.querySelector("summary").textContent="Coverage limits · "+countFormat.format(total)+(total===1?" entry":" entries");
+      paintLimitReasons(document.getElementById("limit-reasons"),rows);
+    }
+    function paintLimitReasons(list,rows) {
+      list.replaceChildren(...rows.map(row=>{
+        const li=document.createElement("li");
+        const count=document.createElement("strong");
+        count.textContent=row.count+" × ";
+        li.append(count,row.reason);
+        return li;
+      }));
+    }
     function paintFocus(data) {
       const focus = data.focus;
       const row = data.latest_by_brick[focus?.focus_brick];
@@ -1397,6 +1423,13 @@
         details.dataset.pin=JSON.stringify([row.brick,row.action,row.started_at,...pins]);
         summary.textContent=pins[0][0]+" · "+pins[0][1].slice(0,10);
         details.append(summary);
+        if (row.file_limits?.length) {
+          const limits=document.createElement("ul");
+          limits.className="coverage";
+          summary.textContent+=" · Coverage limits";
+          paintLimitReasons(limits,row.file_limits);
+          details.append(limits);
+        }
         for (const [label,hash] of pins) {
           const code=document.createElement("code");
           code.textContent=hash;
@@ -2418,6 +2451,7 @@
         const pin=document.getElementById("review-pin");
         pin.textContent=daily.receipt_sha256 || "";
         pin.parentElement.hidden=!pin.textContent;
+        paintFileLimits(daily,check.dataset.pin!==pin.textContent);
         if(check.dataset.pin!==pin.textContent)pin.parentElement.open=false;
         check.dataset.pin=pin.textContent;
       }

@@ -4521,7 +4521,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
               clearTimeout(timer);
               paint({...latestLive, active_by_brick:{},latest_by_brick:{},issue_history:[],
                 focus:{situation:"GAPS",focus_brick:"factory",next_action:"INSPECT_LAST_CHECK"},
-                daily_check:{scope:"staged",verdict:"WARN",lanes:1,elapsed_ms:310}});
+                daily_check:{scope:"staged",verdict:"WARN",lanes:1,elapsed_ms:310,file_limits:[{count:2,reason:"Read permission denied."}]}});
             }""")
             expect(page.locator("#attention-count")).to_have_text("0")
             expect(page.locator("#focus-step")).to_be_hidden()
@@ -4530,7 +4530,28 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             expect(page.locator("#last-check")).to_be_focused()
             expect(page.locator("#check-title")).to_contain_text("Warning")
             expect(page.locator("#check-meta")).to_contain_text("1 check")
+            caption = page.locator("#file-limits summary")
+            expect(caption).to_have_text("Coverage limits · 2 entries")
+            caption.click()
+            expect(page.locator("#limit-reasons")).to_contain_text(
+                "2 × Read permission denied."
+            )
             expect(page.locator("#review-pin").locator("..")).to_be_hidden()
+            page.evaluate("""() => {
+              const row=commandLine("Scan",{brick:"factory",action:"scan",status:"finished",
+                verdict:"INCOMPLETE",exit_code:0,receipt_sha256:"d".repeat(64),
+                file_limits:[{count:1,reason:"Path disappeared before capture."}]});
+              row.id="scan-limit-test";
+              document.body.append(row);
+            }""")
+            page.click("#scan-limit-test summary")
+            expect(page.locator("#scan-limit-test .coverage")).to_have_text(
+                "1 × Path disappeared before capture."
+            )
+            page.locator("#scan-limit-test").evaluate("el=>el.remove()")
+            page.evaluate("""paintFileLimits({file_limits:[
+              {count:1,reason:"Path disappeared before capture."}]},true)""")
+            expect(caption).to_have_text("Coverage limits · 1 entry")
             snapshot["daily_check"] = None
             _assert_live_productivity(page, expect)
             _assert_live_summary_shortcuts(page, expect)
@@ -4695,7 +4716,22 @@ def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypat
     report = dict(
         task="fix",
         scope="pr",
-        lanes=[{"path": "PRIVATE_PATH"}],
+        lanes=[
+            {
+                "path": "PRIVATE_PATH",
+                "file_policy": {
+                    "files": [
+                        {
+                            "reason_code": "permission",
+                            "path": "PRIVATE_PATH",
+                            "reason": "PRIVATE_ERROR",
+                        },
+                        {"reason_code": "PRIVATE_REASON"},
+                        {"reason_code": "python_lane"},
+                    ]
+                },
+            }
+        ],
         actions=["PRIVATE_COMMAND"],
         receipt_sha256="a" * 64,
         verdict="BLOCK",
@@ -4706,6 +4742,9 @@ def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypat
     op.record(status="finished", exit_code=1)
     snapshot = live.live_view_snapshot(tmp_path)
     assert snapshot["daily_check"]["lanes"] == 1
+    assert snapshot["daily_check"]["file_limits"] == [
+        {"count": 1, "reason": "Read permission denied. Verify access before retrying."}
+    ]
     assert snapshot["operations"][0]["receipt_sha256"] == report["receipt_sha256"]
     assert "milestone" not in snapshot["daily_check"]
     report["lanes"] = [{"lane": "assembly", "build": {"status": "waiting_for_human"}}]
@@ -5674,6 +5713,14 @@ def test_live_scan_requires_matching_scope_and_receipt_before_recovery(
                     verdict=state,
                     run_receipt_sha256=pin,
                     static_security={"findings": [{"message": "PRIVATE_TEXT"}]},
+                    file_policy={
+                        "files": [
+                            {"path": "PRIVATE_PATH", "reason_code": "missing"},
+                            {"reason_code": "PRIVATE_TEXT"},
+                        ]
+                        if state == "INCOMPLETE"
+                        else [],
+                    },
                 )
             )
         op.record(status="finished", exit_code=2 if state == "BLOCKED" else 0)
@@ -5683,6 +5730,10 @@ def test_live_scan_requires_matching_scope_and_receipt_before_recovery(
     assert scan(staged, "BLOCKED")["focus"]["situation"] == "ATTENTION"
     gap = scan(staged, "INCOMPLETE")
     assert gap["resolved_commands"] == 0 and gap["operations"][0]["observations"] == 1
+    assert "PRIVATE" not in json.dumps(gap)
+    limits = gap["operations"][0]["file_limits"]
+    assert len(limits) == limits[0]["count"] == 1
+    assert "disappeared" in limits[0]["reason"]
     assert scan(staged)["resolved_commands"] == 0
     assert scan(staged, "PASS", "bad-pin")["resolved_commands"] == 0
     assert scan(["--root", "PRIVATE_PATH"], "PASS")["resolved_commands"] == 0

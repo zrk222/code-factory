@@ -137,22 +137,80 @@ _INVENTORY_IGNORED_DIRS = frozenset(
 )
 
 
-def _workspace_inventory(workspace: Path, *, limit: int = 10_000) -> dict[str, Any]:
+def _inventory_policy_entry(path, relative):
+    import stat
+    from .runtime_audit_common import _linked_entry
+
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        return {"path": relative, "reason_code": _inventory_failure(exc)}
+    if _linked_entry(info):
+        return {"path": relative, "reason_code": "linked"}
+    if not stat.S_ISREG(info.st_mode):
+        return {"path": relative, "reason_code": "nonregular"}
+    return {"path": relative, "bytes": info.st_size}
+
+
+def _inventory_failure(exc):
+    if isinstance(exc, PermissionError):
+        return "permission"
+    return "missing" if isinstance(exc, FileNotFoundError) else "read_error"
+
+
+def _inventory_dirs(base, workspace, dirs, policy):
+    from .runtime_audit_common import _linked_entry
+
+    selected = []
+    for name in sorted(dirs):
+        path = base / name
+        code = "excluded" if name in _INVENTORY_IGNORED_DIRS else None
+        if not code:
+            try:
+                if not _linked_entry(path.lstat()):
+                    selected.append(name)
+                    continue
+                code = "linked"
+            except OSError as exc:
+                code = _inventory_failure(exc)
+        if policy is not None and name not in {".factory", ".git"}:
+            policy.append(
+                {
+                    "path": path.relative_to(workspace).as_posix(),
+                    "reason_code": code,
+                    "directory": True,
+                }
+            )
+    return selected
+
+
+def _workspace_inventory(
+    workspace: Path, *, limit: int = 10_000, policy=None
+) -> dict[str, Any]:
     """Collect only relative file metadata for an immediate, safe assessment."""
     rows: list[dict[str, Any]] = []
     truncated = False
-    for directory, dirnames, filenames in os.walk(workspace, followlinks=False):
-        dirnames[:] = sorted(
-            name for name in dirnames if name not in _INVENTORY_IGNORED_DIRS
-        )
+
+    def inaccessible(exc):
+        if policy is not None:
+            rel = Path(exc.filename or workspace).relative_to(workspace).as_posix()
+            policy.append(
+                {"path": rel, "reason_code": _inventory_failure(exc), "directory": True}
+            )
+
+    for directory, dirnames, filenames in os.walk(
+        workspace, followlinks=False, onerror=inaccessible
+    ):
+        base = Path(directory)
+        dirnames[:] = _inventory_dirs(base, workspace, dirnames, policy)
         for name in sorted(filenames):
-            path = Path(directory) / name
-            try:
-                relative = path.relative_to(workspace).as_posix()
-                size = path.stat().st_size
-            except (OSError, ValueError):
-                continue
-            rows.append({"path": relative, "bytes": size})
+            path = base / name
+            entry = _inventory_policy_entry(
+                path, path.relative_to(workspace).as_posix()
+            )
+            if policy is not None:
+                policy.append(entry)
+            rows.append({"path": entry["path"], "bytes": entry.get("bytes", 0)})
             if len(rows) >= limit:
                 truncated = True
                 break
@@ -2584,8 +2642,9 @@ def run_repo_scan(
     workspace.mkdir(parents=True, exist_ok=True)
     from .ops_telemetry import _measure_phase
 
+    file_inputs = []
     with _measure_phase("source_inventory"):
-        inventory = _workspace_inventory(workspace)
+        inventory = _workspace_inventory(workspace, policy=file_inputs)
     oracle_options = _validated_oracle_options(
         oracle_options, int(inventory.get("file_types", {}).get("python", 0))
     )
@@ -2625,7 +2684,23 @@ def run_repo_scan(
         ],
         "next_actions": _repo_scan_next_actions(deep_audit, static_security),
     }
+    _bind_file_policy(workspace, result, file_inputs, max_files, source_partition)
     return _seal_repo_scan_result(result, security_error, source_partition)
+
+
+def _bind_file_policy(workspace, result, file_inputs, max_files, source_partition):
+    if source_partition:
+        return
+    from .security_sensors.fast_checks import check_file_policy
+
+    if result["assessment"]["files_truncated"]:
+        file_inputs.append({"path": ".", "reason_code": "truncated", "directory": True})
+    report = check_file_policy(
+        workspace, file_inputs, max_files, static=result["static_security"]
+    )
+    result["file_policy"] = report
+    if (report["gaps"] or report["leads"]) and result["state"] == "PASS":
+        result.update(state="INCOMPLETE", verdict="INCOMPLETE")
 
 
 def _seal_repo_scan_result(result, security_error, source_partition) -> dict[str, Any]:
