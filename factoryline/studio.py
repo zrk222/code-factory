@@ -2951,11 +2951,10 @@ class _StudioHandler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
         self.end_headers()
 
-    def _json(
-        self, status: int, value: dict[str, Any], *, conditional: bool = False
-    ) -> None:
-        body = json.dumps(value, sort_keys=True).encode("utf-8")
-        tag = f'"{hashlib.sha256(body).hexdigest()}"' if conditional else None
+    def _json(self, status: int, value: dict[str, Any]) -> None:
+        self._json_body(status, json.dumps(value, sort_keys=True).encode("utf-8"))
+
+    def _json_body(self, status: int, body: bytes, tag: str | None = None) -> None:
         unchanged = tag is not None and self.headers.get("If-None-Match") == tag
         self._headers(
             304 if unchanged else status,
@@ -3017,12 +3016,16 @@ class _StudioHandler(BaseHTTPRequestHandler):
         self._json(200, payload)
 
     def _serve_token_json(
-        self, operation: Callable[[Path], dict[str, Any]], *, conditional: bool = False
+        self, operation: Callable[[Path], dict[str, Any] | tuple[bytes, str]]
     ) -> None:
         if not self._has_valid_token():
             self._error(403, "TOKEN_REQUIRED", "valid Studio session token required")
             return
-        self._json(200, operation(self.studio_root), conditional=conditional)
+        value = operation(self.studio_root)
+        if isinstance(value, tuple):
+            self._json_body(200, *value)
+        else:
+            self._json(200, value)
 
     def _graph_ops_payload(self, root: Path) -> dict[str, Any]:
         payload = graph_ops_snapshot(root)
@@ -3296,7 +3299,8 @@ class _ActivityHandler(_StudioHandler):
         if pending is not None:
             return pending.result(timeout=2.5)
         try:
-            result = self._snapshot(root)
+            body = json.dumps(self._snapshot(root), sort_keys=True).encode("utf-8")
+            result = body, f'"{hashlib.sha256(body).hexdigest()}"'
         except BaseException as exc:
             frame.set_exception(exc)
             raise
@@ -3391,7 +3395,7 @@ class _ActivityHandler(_StudioHandler):
             self._serve_reporting()
         elif self.path == "/api/live":
             try:
-                self._serve_token_json(self._shared_snapshot, conditional=True)
+                self._serve_token_json(self._shared_snapshot)
             except TimeoutError:
                 self._error(503, "BUSY", "Activity refresh is busy. Retry shortly.")
         elif self.path == "/api/live/package":

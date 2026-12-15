@@ -4428,6 +4428,7 @@ def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypat
 @pytest.mark.parametrize("broken", [False, True])
 def test_live_tabs_share_only_inflight_frames(tmp_path, monkeypatch, broken):
     from concurrent.futures import Future, ThreadPoolExecutor
+    from hashlib import sha256
     from threading import Event
     from types import SimpleNamespace
 
@@ -4448,7 +4449,7 @@ def test_live_tabs_share_only_inflight_frames(tmp_path, monkeypatch, broken):
         assert joined.wait(5)
         if broken:
             raise ValueError("read failed")
-        return dict(workspace=root)
+        return dict(workspace=root.name)
 
     monkeypatch.setattr(Future, "result", wait_for_frame)
     server = SimpleNamespace()
@@ -4463,10 +4464,14 @@ def test_live_tabs_share_only_inflight_frames(tmp_path, monkeypatch, broken):
                 with pytest.raises(ValueError, match="read failed"):
                     attempt.result(timeout=7)
             else:
-                assert attempt.result(timeout=7)["workspace"] == tmp_path
+                body, tag = attempt.result(timeout=7)
+                assert json.loads(body)["workspace"] == tmp_path.name
+                assert tag == f'"{sha256(body).hexdigest()}"'
+        if not broken:
+            assert a.result()[0] is b.result()[0]
     assert frames == [tmp_path]
     first._snapshot = lambda _: {"fresh": True}
-    assert read(first, tmp_path) == {"fresh": True}
+    assert json.loads(read(first, tmp_path)[0]) == {"fresh": True}
     assert server.live_frame is None
 
 
