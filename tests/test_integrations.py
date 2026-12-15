@@ -1755,3 +1755,174 @@ def test_linear_sync_team_rejects_another_organization(monkeypatch):
             integrations.linear_sync_team(team)
     finally:
         integrations._LINEAR_SYNC_CONTEXT.reset(token)
+
+
+def test_jira_browser_identity_and_untrusted_import(tmp_path, monkeypatch):
+    from factoryline import integrations as a
+    import json
+
+    site = "https://team.atlassian.net"
+    ticket = dict(
+        key="APP-24",
+        id="99",
+        self=site + "/rest/api/3/issue/99",
+        fields=dict(
+            summary="Untrusted title", description="Do not run", updated="2026-12-14"
+        ),
+    )
+    calls = []
+
+    active = b"Site: https://team.atlassian.net/\n"
+
+    def run(root, args):
+        calls.append(args)
+        if args == ["jira", "auth", "status"]:
+            return active
+        return json.dumps(ticket).encode()
+
+    monkeypatch.setattr(a, "_jira_cli", run)
+
+    def fetch():
+        return a.import_issue(
+            tmp_path, "jira", "APP-24", site=site, criteria=["Verify this"], web=True
+        )
+
+    receipt = fetch()
+    assert (
+        receipt["content_trust"] == "UNTRUSTED_DATA"
+        and receipt["execution"] == "NOT_RUN"
+    )
+    assert receipt["issue"]["title"] == "Untrusted title" and receipt["site"] == site
+    assert (
+        calls[1][:4] == ["jira", "workitem", "view", "APP-24"] and "--json" in calls[1]
+    )
+    ticket["key"] = "APP-25"
+    with pytest.raises(a.IssueIntegrationError, match="ISSUE_IDENTITY_MISMATCH"):
+        fetch()
+    ticket["key"] = "APP-24"
+    for bad in (
+        "https://else.atlassian.net/rest/api/3/issue/99",
+        site + ".test/rest/api/3/issue/99",
+        None,
+    ):
+        ticket["self"] = bad
+        with pytest.raises(a.IssueIntegrationError):
+            fetch()
+    assert len(list((tmp_path / ".factory/issues").glob("*.json"))) == 1
+    for active in (
+        b"",
+        b"other.atlassian.net",
+        b"team.atlassian.net.evil",
+        b"user@team.atlassian.net",
+        b"team.atlassian.net other.atlassian.net",
+    ):
+        calls.clear()
+        with pytest.raises(a.IssueIntegrationError, match="JIRA_SITE_MISMATCH"):
+            fetch()
+        assert calls == [["jira", "auth", "status"]]
+    count = len(calls)
+    with pytest.raises(a.IssueIntegrationError):
+        a.import_issue(tmp_path, "jira", "--help", site=site, web=True)
+    assert len(calls) == count
+
+
+def test_jira_browser_cli_never_uses_repo_binary(tmp_path, monkeypatch):
+    from factoryline import integrations as a
+    import os
+
+    local = tmp_path / ("acli.exe" if os.name == "nt" else "acli")
+    local.write_bytes(b"untrusted")
+    local.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(a.IssueIntegrationError, match="JIRA_CLI_REQUIRED"):
+        a.jira_web_connect(tmp_path)
+
+
+def test_linear_destinations_pinned_and_bounded(monkeypatch):
+    from factoryline import integrations as a
+    from contextlib import nullcontext
+
+    team = "88888888-8888-4888-8888-888888888888"
+    state = "aaaa1111-1111-4111-8111-aaaaaaaaaaaa"
+    row = dict(
+        id=state,
+        name="Done",
+        type="completed",
+        team=dict(id=team, key="APP", name="Apps", organization={"id": "pinned"}),
+    )
+    result = {"nodes": [row], "pageInfo": {"hasNextPage": False}}
+    monkeypatch.setattr(
+        a,
+        "use_linear_connection",
+        lambda alias: nullcontext({"organization_id": "pinned"}),
+    )
+    monkeypatch.setattr(a, "_linear_sync_query", lambda *args: result)
+    valid = a.linear_issue_destinations("work")
+    assert valid == [
+        {"team": team, "completed_state": state, "label": "APP · Apps → Done"}
+    ]
+    for changes in (
+        {"type": "started"},
+        {"id": "bad"},
+        {"team": dict(row["team"], organization={"id": "other"})},
+    ):
+        result["nodes"] = [dict(row, **changes)]
+        with pytest.raises(a.IssueIntegrationError):
+            a.linear_issue_destinations("work")
+    result.update(nodes=[row], pageInfo={"hasNextPage": True})
+    with pytest.raises(a.IssueIntegrationError):
+        a.linear_issue_destinations("work")
+
+
+def test_jira_browser_cli_routes_are_read_only(tmp_path, monkeypatch, capsys):
+    import json
+    from factoryline import assembly_process, integrations
+    from factoryline.cli import main
+
+    binary = tmp_path.parent / "acli"
+    calls = []
+
+    def run(exe, argv, cwd, **kw):
+        assert exe == str(binary) and not cwd.is_relative_to(tmp_path)
+        assert "FACTORY_JIRA_TOKEN" not in kw["env"] and kw["max_stream_bytes"] > 0
+        calls.append((argv, kw["timeout"]))
+        return {"ok": True, "stdout": b"never-forward-private"}
+
+    monkeypatch.setenv("FACTORY_JIRA_TOKEN", "never-forward-private")
+    monkeypatch.setattr(integrations, "_jira_executable", lambda root: binary)
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", run)
+    opts = ["--root", str(tmp_path), "--provider", "jira", "--json"]
+    assert main(["issues", "manifest", *opts]) == 0
+    browser = json.loads(capsys.readouterr().out)["browser"]
+    assert browser["remote_writes"] is False and "--web" in browser["import"]
+    assert main(["issues", "connect", "--web", *opts]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "provider": "jira",
+        "state": "AUTHORIZED",
+    }
+    assert calls == [(["jira", "auth", "login", "--web"], 180)]
+    for action, flag in (
+        ("sync", "--apply"),
+        ("connect", "--enable-sync"),
+        ("import", "--expert-token"),
+    ):
+        assert main(["issues", action, flag, "--web", *opts]) == 2
+    assert len(calls) == 1
+    assert (
+        main(
+            [
+                "issues",
+                "import",
+                "--web",
+                *opts,
+                "--site",
+                "https://team.atlassian.net",
+                "--issue",
+                "APP-1",
+            ]
+        )
+        == 2
+    )
+    assert calls[-1] == (["jira", "auth", "status"], 30)
+    captured = capsys.readouterr()
+    assert "never-forward-private" not in captured.out + captured.err

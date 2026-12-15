@@ -871,6 +871,11 @@
         "tests/test_integrations.py::test_linear_sync_transport_oauth_opt_in",
         "tests/test_integrations.py::test_linear_sync_transport_rejects_partial_graphql",
         "tests/test_studio.py::test_linear_studio_requires_local_session_and_reuses_saved_grant",
+        "tests/test_integrations.py::test_jira_browser_identity_and_untrusted_import",
+        "tests/test_integrations.py::test_jira_browser_cli_never_uses_repo_binary",
+        "tests/test_integrations.py::test_jira_browser_cli_routes_are_read_only",
+        "tests/test_integrations.py::test_linear_destinations_pinned_and_bounded",
+        "tests/test_studio.py::test_tracker_studio_guided_user_sign_in",
         "tests/test_studio.py::test_tracker_studio_secure_preview_and_ticket_import",
         "tests/test_studio.py::test_tracker_studio_preview_switches_without_stale_receipts",
         "tests/test_studio.py::test_live_prior_scope_gaps_stay_in_history_without_masking_a_new_failure",
@@ -1439,6 +1444,8 @@
         "tests/test_studio.py::test_live_record_retries_only_short_windows_sharing_conflicts",
         "tests/test_studio.py::test_live_scan_requires_matching_scope_and_receipt_before_recovery",
         "tests/test_studio.py::test_hsf_compile_parity_checks_nested_decisions_without_execution",
+        "tests/test_cli_bootstrap.py::test_check_staged_text_skips_unavailable_parser_and_budgeted_paths",
+        "tests/test_cli_bootstrap.py::test_scan_staged_text_uses_index_bytes_and_preserves_coverage_gaps",
         "tests/test_cli_bootstrap.py::test_daily_check_polymath_prioritizes_real_gaps_and_preserves_verdict"
       ],
       "inputs": [

@@ -72,10 +72,35 @@ def _issue_arguments(args, names):
         raise ValueError("required issue action arguments missing")
 
 
+def _jira_web_operation(args):
+    from .integrations import jira_web_connect
+
+    if (
+        args.provider != "jira"
+        or args.action not in ("connect", "import")
+        or args.expert_token
+        or args.connection
+        or args.apply
+        or args.enable_sync
+    ):
+        raise ValueError("Choose only Jira browser mode")
+    if args.action == "import":
+        return _run_issue_evidence(args)
+    result = jira_web_connect(Path(args.root))
+    print(
+        json.dumps(result)
+        if args.json
+        else "Jira sign-in finished. Import a ticket to verify its site and key."
+    )
+    return 0
+
+
 def _run_issues(args):
     from .integrations import use_linear_connection
 
     try:
+        if getattr(args, "web", False):
+            return _jira_web_operation(args)
         if args.action in {"connect", "status", "disconnect"}:
             value = _linear_connection_operation(args)
         elif args.action == "sync":
@@ -98,7 +123,9 @@ def _run_issues(args):
                 return _run_issue_evidence(args)
     except (ValueError, OSError, KeyError, TypeError):
         print(
-            "Linear connection incomplete. Use issues connect --connection work, or select --expert-token for advanced environment credentials. Check OAuth app configuration and the OS credential vault.",
+            "Jira connection incomplete. Install Atlassian CLI on your PATH and run factory issues connect --provider jira --web. Use the managed connector for sync."
+            if args.provider == "jira"
+            else "Linear connection incomplete. Install the issues extra and use factory issues connect --connection work. Check OAuth and unlock the operating system vault.",
             file=sys.stderr,
         )
         return 2
@@ -114,7 +141,36 @@ def _print_issue_manifest(args):
     from importlib.resources import files
 
     if args.provider in {"github", "jira"}:
-        print(json.dumps(_rest_issue_manifest(args.provider), indent=2))
+        profile = _rest_issue_manifest(args.provider)
+        if args.provider == "jira":
+            profile["browser"] = {
+                "method": "Atlassian CLI browser OAuth",
+                "requires": "acli on the host PATH",
+                "connect": [
+                    "factory",
+                    "issues",
+                    "connect",
+                    "--provider",
+                    "jira",
+                    "--web",
+                ],
+                "import": [
+                    "factory",
+                    "issues",
+                    "import",
+                    "--provider",
+                    "jira",
+                    "--web",
+                    "--site",
+                    "{site}",
+                    "--issue",
+                    "{issue}",
+                    "--json",
+                ],
+                "approval": "Ask before opening sign-in. Import only the requested issue from the selected site.",
+                "remote_writes": False,
+            }
+        print(json.dumps(profile, indent=2))
         return 0
     print(
         files("factoryline")
@@ -281,6 +337,7 @@ def _run_issue_evidence(args):
                 args.issue,
                 site=args.site,
                 criteria=args.criterion,
+                web=getattr(args, "web", False),
             )
         elif args.action == "draft":
             _issue_arguments(args, ("imported", "contract", "observations"))

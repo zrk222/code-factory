@@ -1102,6 +1102,138 @@ def _issue_description(value):
     return _issue_text("\n".join(texts)) if texts else ""
 
 
+def _jira_executable(root):
+    """Find a host install without using the current directory or project tools."""
+    name = "acli.exe" if os.name == "nt" else "acli"
+    excluded = (Path(root).resolve(), Path.cwd().resolve())
+    for folder in os.get_exec_path():
+        if not Path(folder).is_absolute():
+            continue
+        path = (Path(folder) / name).resolve()
+        if any(path.is_relative_to(base) for base in excluded):
+            continue
+        if path.is_file() and os.access(path, os.X_OK):
+            return path
+    raise IssueIntegrationError("JIRA_CLI_REQUIRED")
+
+
+def _jira_cli(root, args):
+    """Launch only fixed Jira commands. Never relay CLI output to the web page."""
+    from tempfile import TemporaryDirectory
+    from .assembly_process import run_cli_detailed
+
+    binary = _jira_executable(root)
+    allowed = {
+        "HOME",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "SYSTEMROOT",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+        "DISPLAY",
+        "XAUTHORITY",
+        "XDG_CONFIG_HOME",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "XDG_RUNTIME_DIR",
+        "WAYLAND_DISPLAY",
+    }
+    env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
+    env["PATH"] = os.pathsep.join((str(binary.parent), os.defpath))
+    with TemporaryDirectory(prefix="factory-jira-") as work:
+        result = run_cli_detailed(
+            str(binary),
+            args,
+            Path(work),
+            timeout=180 if "--web" in args else 30,
+            max_stream_bytes=_ISSUE_LIMIT,
+            env=env,
+        )
+    if not result["ok"]:
+        raise IssueIntegrationError("JIRA_CLI_INCOMPLETE")
+    return result["stdout"]
+
+
+def jira_web_connect(root):
+    """Atlassian CLI handles sign-in and retains the user's credentials."""
+    _jira_cli(root, ["jira", "auth", "login", "--web"])
+    return {"state": "AUTHORIZED", "provider": "jira"}
+
+
+def _jira_web_fetch(root, issue, site):
+    _issue_target("jira", issue, site)
+    # Check the active site before disclosing even the ticket key.
+    status = _jira_cli(root, ["jira", "auth", "status"]).decode("utf-8", "replace")
+    sites = re.findall(
+        r"(?<![\w.@/-])(?:https://)?([a-z0-9][a-z0-9-]{0,61}\.atlassian\.net)/?(?=\s|$)",
+        status.lower(),
+    )
+    if set(sites) != {site.removeprefix("https://")}:
+        raise IssueIntegrationError("JIRA_SITE_MISMATCH")
+    raw = _jira_cli(
+        root,
+        [
+            "jira",
+            "workitem",
+            "view",
+            issue,
+            "--fields",
+            "summary,description,updated",
+            "--json",
+        ],
+    )
+    try:
+        value = _issue_object(json.loads(raw, object_pairs_hook=_issue_pairs))
+    except (ValueError, RecursionError):
+        raise IssueIntegrationError("JIRA_CLI_INCOMPLETE") from None
+    ident = _sync_positive_id(value.get("id"))
+    if value.get("self") not in {
+        f"{site}/rest/api/{version}/issue/{ident}" for version in ("2", "3")
+    }:
+        raise IssueIntegrationError("JIRA_SITE_MISMATCH")
+    return _jira_issue_fields(value, issue)
+
+
+def linear_issue_destinations(connection):
+    """Fetch the completed states the user can see in one pinned organization."""
+    query = (
+        'query CFDestinations { workflowStates(first:100,filter:{type:{eq:"completed"}}) {'
+        " pageInfo { hasNextPage } nodes { id name type team { id key name organization { id } } } } }"
+    )
+    with use_linear_connection(connection) as bound:
+        page = _issue_object(_linear_sync_query(query, {}, "workflowStates"))
+    nodes = page.get("nodes")
+    if (
+        not isinstance(nodes, list)
+        or len(nodes) > 100
+        or page.get("pageInfo") != {"hasNextPage": False}
+    ):
+        raise IssueIntegrationError("LINEAR_DESTINATIONS_INCOMPLETE")
+    rows = [_linear_destination(n, bound["organization_id"]) for n in nodes]
+    return sorted(rows, key=lambda r: (r["label"], r["completed_state"]))
+
+
+def _linear_destination(node, organization):
+    item = _issue_object(node)
+    team = _issue_object(item.get("team"))
+    if item.get("type") != "completed" or team.get("organization") != {
+        "id": organization
+    }:
+        raise IssueIntegrationError("LINEAR_SYNC_STATE_UNVERIFIED")
+    labels = [
+        _issue_text(v, 128)
+        for v in (team.get("key"), team.get("name"), item.get("name"))
+    ]
+    return {
+        "team": _linear_sync_uuid(team.get("id")),
+        "completed_state": _linear_sync_uuid(item.get("id")),
+        "label": f"{labels[0]} · {labels[1]} → {labels[2]}",
+    }
+
+
 def _issue_fetch(provider, issue, site):
     _issue_target(provider, issue, site)
     if provider == "linear":
@@ -1122,6 +1254,10 @@ def _issue_fetch(provider, issue, site):
     value = _issue_request(
         provider, issue, site, "GET", "?fields=summary,description,updated"
     )
+    return _jira_issue_fields(value, issue)
+
+
+def _jira_issue_fields(value, issue):
     if value.get("key") != issue or not isinstance(value.get("fields"), dict):
         raise IssueIntegrationError("ISSUE_IDENTITY_MISMATCH")
     fields = value["fields"]
@@ -1193,9 +1329,11 @@ def _issue_sealed(root, path, schema):
 
 
 def import_issue(
-    root: Path, provider: str, issue: str, *, site="", criteria=()
+    root: Path, provider: str, issue: str, *, site="", criteria=(), web=False
 ) -> dict:
     """Fetch one explicit issue; preserve untrusted text and operator requirements locally."""
+    if web and provider != "jira":
+        raise IssueIntegrationError("ISSUE_AUTH_MODE_INVALID")
     requirements = [_issue_text(item, 2048) for item in criteria]
     if len(requirements) > 64 or len(set(requirements)) != len(requirements):
         raise IssueIntegrationError("ISSUE_REQUIREMENTS_INVALID")
@@ -1205,7 +1343,9 @@ def import_issue(
             "schema": "factory.issue-import.v1",
             "provider": provider,
             "site": site,
-            "issue": _issue_fetch(provider, issue, site),
+            "issue": _jira_web_fetch(root, issue, site)
+            if web
+            else _issue_fetch(provider, issue, site),
             "criteria": requirements,
             "content_trust": "UNTRUSTED_DATA",
             "execution": "NOT_RUN",

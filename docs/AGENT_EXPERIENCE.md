@@ -69,11 +69,33 @@ Use the optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/m
 
 ## Connect tickets to local proof
 
-Open **Factory Studio → Integrations**. Choose Linear or Jira Cloud. Select a
-named Linear grant, or set `FACTORY_JIRA_SITE` to the exact HTTPS site on the
-Studio host alongside its private Jira email and token. Restart Studio after
-changing the environment. Checking Jira setup only checks local configuration.
-No token or email belongs in the browser.
+Open **Factory Studio → Integrations** and choose the tracker for this project.
+Each user signs in with their own account. Keep credentials out of Studio forms.
+
+- **Linear** — Start Studio with the `issues` extra, choose **Connect Linear**,
+  then approve the requested permissions. **Load teams and completed states**
+  lists destinations from that workspace. Select a team and its completed
+  state or enter the IDs manually if the list is incomplete.
+- **Jira Cloud** — Install [Atlassian CLI](https://developer.atlassian.com/cloud/acli/guides/how-to-get-started/)
+  on the host outside the project. Choose **Connect Jira**, finish sign-in
+  in the browser and paste the issue URL, for example
+  `https://your-team.atlassian.net/browse/APP-123`. The active site must
+  match before lookup. Import checks the returned site, ID and issue key.
+  Browser sign-in supports reading and local drafting only.
+- **Managed Jira sync** — On a managed host, the operator can configure
+  `FACTORY_JIRA_SITE` with the exact HTTPS site and supply private
+  `FACTORY_JIRA_EMAIL` and `FACTORY_JIRA_TOKEN` values. Restart Studio
+  after changing the environment. **Check local setup** checks configuration
+  only. Import a known ticket to verify access.
+
+The Jira browser path also works from the project terminal.
+
+```console
+factory issues connect --provider jira --web
+factory issues import --provider jira --web --site https://your-team.atlassian.net --issue APP-123 --json
+```
+
+### Review the evidence
 
 - **Import issue** fetches one ticket by key and saves its untrusted contents in
   a local receipt. Enter reviewed criteria, one per line, to get a local draft

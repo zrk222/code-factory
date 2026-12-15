@@ -2514,6 +2514,85 @@ def test_github_commands_default_to_preview_and_report_errors(
     assert "sign in required" in capsys.readouterr().err
 
 
+def test_scan_staged_text_uses_index_bytes_and_preserves_coverage_gaps(
+    tmp_path,
+    capsys,
+):
+    from factoryline import compat_sha
+    from factoryline.cli import main
+
+    _git(tmp_path, "init", "-q")
+    staged = {
+        "bad.json": b'{"number": NaN}',
+        "bad.toml": b"x = [",
+        "bad.html": b"<p>\0</p>",
+        "bad.md": b"\xff",
+        "good.json": b'{"number": 1}',
+        "good.toml": b"x = [1]",
+        "good.html": b"<p>Hello</p>",
+        "good.md": b"# Hi\n",
+        "skip.txt": b"unknown",
+        "huge.json": b" " * 2_000_001,
+        "merge.markdown": b"<<<<<<< HEAD\n",
+    }
+    for name, content in staged.items():
+        (tmp_path / name).write_bytes(content)
+    _git(tmp_path, "add", ".")
+    (tmp_path / "bad.json").write_bytes(staged["good.json"])
+    (tmp_path / "good.html").write_bytes(staged["bad.html"])
+    args = ["scan", "--staged", "--root", str(tmp_path), "--json"]
+    assert main(args) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report["state"] == report["verdict"] == "BLOCKED"
+    assert report["run_receipt_sha256"] == compat_sha(
+        {key: value for key, value in report.items() if key != "run_receipt_sha256"}
+    )
+    assert report["static_security"]["state"] == "NO_SOURCES"
+    assert report["staged_scope"]["excluded"] == ["huge.json"]
+    integrity = report["text_integrity"]
+    assert integrity["unsupported_extensions"] == [".txt"]
+    assert integrity["coverage"]["json"] == {"matched": 2, "checked": 2, "failed": 1}
+    assert {row["path"] for row in integrity["findings"]} == {
+        "bad.json",
+        "bad.toml",
+        "bad.html",
+        "bad.md",
+        "merge.markdown",
+    }
+    assert main([*args[:-1], "--sarif"]) == 2
+    sarif = json.loads(capsys.readouterr().out)["runs"][0]
+    assert (
+        sarif["properties"]["stagedTextIntegrity"]["coverage"] == integrity["coverage"]
+    )
+    assert (
+        len([r for r in sarif["results"] if r["ruleId"] == "STAGED_TEXT_INTEGRITY"])
+        == 5
+    )
+    assert main(["check", "--staged", "--root", str(tmp_path)]) == 2
+    summary = capsys.readouterr().out
+    assert "json 2/2 checked, 1 failed" in summary and "bad.json" in summary
+    _git(
+        tmp_path,
+        "rm",
+        "-fq",
+        *[name for name in staged if name.startswith(("bad", "merge"))],
+    )
+    assert main(args) == 0
+    clean = json.loads(capsys.readouterr().out)
+    assert clean["state"] == "INCOMPLETE"
+    assert not clean["text_integrity"]["findings"]
+    assert main([*args, "--max-files", "1", "--require-complete"]) == 2
+    limited = json.loads(capsys.readouterr().out)
+    assert limited["text_integrity"]["omitted_count"] == 3
+    (tmp_path / "calc.py").write_text("value = 42\n", encoding="utf-8")
+    _git(tmp_path, "add", "calc.py")
+    assert main([*args, "--require-complete"]) == 2
+    mixed = json.loads(capsys.readouterr().out)
+    assert (
+        mixed["state"] == "INCOMPLETE" and mixed["static_security"]["state"] == "CLEAN"
+    )
+
+
 def _daily_fixture(repo, monkeypatch):
     from factoryline import cli_first_lap as daily
 
@@ -4259,3 +4338,23 @@ def test_daily_check_worker_cannot_pass_even_with_green_wrapper(
     assert result["security_controls"]["states"]["workers"] == "review_required"
     assert result["review"]["repair"] == "worker_review"
     assert "independent review" in result["review"]["next_action"]
+
+
+def test_check_staged_text_skips_unavailable_parser_and_budgeted_paths(
+    tmp_path, monkeypatch
+):
+    from factoryline.security_sensors import fast_checks
+
+    monkeypatch.setattr(fast_checks, "_toml_parser", lambda: None)
+    # Only the in-budget file exists. Reading any of the others would fail.
+    (tmp_path / "app.json").write_bytes(b"{}")
+    result = fast_checks.check_staged_text(
+        tmp_path, ["config.toml", "app.json", "docs.md", "other.ts", "source.py"], 1
+    )
+    assert result["toml_parser_available"] is False
+    assert result["omitted_count"] == 2
+    assert result["unsupported_extensions"] == [".ts"]
+    assert result["coverage"]["toml"] == {"matched": 1, "checked": 0, "failed": 0}
+    assert result["coverage"]["json"]["checked"] == 1
+    assert result["coverage"]["markdown"]["checked"] == 0
+    assert result["findings"] == []

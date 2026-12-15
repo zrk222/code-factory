@@ -156,6 +156,9 @@ factory-proof:
 ```
 
 Run `factory check` for a local, offline scan of the staged Git bytes.
+Staged checks catch broken JSON and TOML syntax, invalid UTF-8, NUL bytes and
+merge markers. HTML and Markdown receive text checks only. Review the separate
+security coverage and any skipped files before relying on the result.
 With nothing staged, a plain check verifies the index twice and returns
 `NO_CHANGES` (exit 0). No proof is granted. An empty selection blocks (exit 2)
 with `--strict`, an explicit proof request, required security checks, or any

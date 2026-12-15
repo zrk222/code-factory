@@ -2792,7 +2792,14 @@ def _tracker_import(root, provider, target, issue, criteria):
         else nullcontext()
     )
     with grant:
-        saved = api.import_issue(root, provider, issue, site=site, criteria=criteria)
+        saved = api.import_issue(
+            root,
+            provider,
+            issue,
+            site=site,
+            criteria=criteria,
+            web=target.get("web", False),
+        )
     result = {"state": "IMPORTED", "receipt": saved["path"], "issue": issue}
     if criteria:
         result["command"] = (
@@ -2850,7 +2857,11 @@ def _tracker_preview(root, provider, target, payload):
 
 def _tracker_inputs(payload):
     fields = payload.copy()
-    criteria = fields.pop("criteria", []) if fields.get("action") == "import" else []
+    criteria = (
+        fields.pop("criteria", [])
+        if fields.get("action") in ("import", "web-import")
+        else []
+    )
     if (
         not isinstance(criteria, list)
         or len(criteria) > 64
@@ -2867,6 +2878,29 @@ def _tracker_inputs(payload):
     return fields, criteria
 
 
+def _tracker_read(root, provider, action, payload, criteria):
+    from . import integrations as api
+
+    if action == "destinations":
+        return {
+            "state": "DESTINATIONS",
+            "choices": api.linear_issue_destinations(payload["connection"]),
+        }
+    if action == "connect":
+        return api.jira_web_connect(root)
+    if action == "web-import":
+        site = "https://" + payload["tenant"] + ".atlassian.net"
+        return _tracker_import(
+            root, provider, {"site": site, "web": True}, payload["issue"], criteria
+        )
+    target = _studio_tracker_target(provider, payload)
+    if action == "status":
+        return {"state": "CONFIGURED", **target}
+    if action == "import":
+        return _tracker_import(root, provider, target, payload["issue"], criteria)
+    return _tracker_preview(root, provider, target, payload)
+
+
 def _studio_tracker_request(root, payload):
     payload, criteria = _tracker_inputs(payload)
     provider = payload.get("provider")
@@ -2874,12 +2908,17 @@ def _studio_tracker_request(root, payload):
     fields = {"action", "provider"}
     if provider == "linear":
         fields.add("connection")
-    if action == "import":
+    if action == "web-import":
+        fields.update({"issue", "tenant"})
+    elif action == "import":
         fields.add("issue")
     elif action == "preview":
         fields.add("completed_state")
         fields.update({"team"} if provider == "linear" else {"project", "issue_type"})
-    valid = provider in ("linear", "jira") and action in ("status", "preview", "import")
+    common = ("status", "preview", "import")
+    valid = (provider == "linear" and action in (*common, "destinations")) or (
+        provider == "jira" and action in (*common, "connect", "web-import")
+    )
     if not valid or set(payload) != fields:
         raise StudioRequestError(
             "TRACKER_REQUEST_INVALID", "Check the provider and required fields."
@@ -2891,12 +2930,7 @@ def _studio_tracker_request(root, payload):
             409,
         )
     try:
-        target = _studio_tracker_target(provider, payload)
-        if action == "status":
-            return {"state": "CONFIGURED", **target}
-        if action == "import":
-            return _tracker_import(root, provider, target, payload["issue"], criteria)
-        return _tracker_preview(root, provider, target, payload)
+        return _tracker_read(root, provider, action, payload, criteria)
     except StudioRequestError:
         raise
     except (ValueError, OSError, KeyError, TypeError) as exc:
@@ -2904,6 +2938,10 @@ def _studio_tracker_request(root, payload):
             "ISSUE_SYNC_REQUIRES_CLEAN_WORKTREE": "Commit or stash changes, then preview again.",
             "ISSUE_SYNC_CHECKOUT_CHANGED": "The branch changed. Run a fresh preview.",
             "LINEAR_SYNC_UUID_INVALID": "Enter the team and completed state UUIDs.",
+            "JIRA_CLI_REQUIRED": "Install Atlassian CLI outside this project, restart Studio and choose Connect Jira.",
+            "JIRA_CLI_INCOMPLETE": "Jira did not complete the request. Check the Atlassian CLI sign-in, site and ticket permissions.",
+            "JIRA_SITE_MISMATCH": "The returned ticket did not match the Jira site. Select the correct site in Atlassian CLI.",
+            "LINEAR_DESTINATIONS_INCOMPLETE": "The team list is incomplete. Enter the team and state IDs directly.",
             "ISSUE_IDENTIFIER_INVALID": "Use the issue key, for example APP-123.",
             "ISSUE_SYNC_REQUIRES_REPO_ROOT": "Start Studio at the Git repository root.",
         }.get(
