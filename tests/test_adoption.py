@@ -3807,7 +3807,9 @@ def test_since_checks_only_the_function_the_change_touched(tmp_path, monkeypatch
 
     assert main(["first-proof", "--since", "HEAD~1", "--python", sys.executable]) == 0
     assert (
-        main(["first-proof", "--since", "HEAD~1", "--python", sys.executable, "--strict"])
+        main(
+            ["first-proof", "--since", "HEAD~1", "--python", sys.executable, "--strict"]
+        )
         == 1
     )
     text = summary.read_text(encoding="utf-8")

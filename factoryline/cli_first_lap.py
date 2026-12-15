@@ -1997,7 +1997,11 @@ def _out_of_time(args, report, budget, exc):
     required = args.strict or args.agent or args.task or report.get("required_security")
     report["actions"].append(
         f"{exc} Nothing was judged within {budget}s."
-        + ("" if args.since else " Run the full check: factory check --since origin/main")
+        + (
+            ""
+            if args.since
+            else " Run the full check: factory check --since origin/main"
+        )
     )
     return "BLOCK" if required or report.get("policy") == "block" else "INCOMPLETE"
 

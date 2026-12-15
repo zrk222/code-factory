@@ -3562,8 +3562,10 @@ def _first_proof_changed_functions(root: Path, changed: dict[str, set[int]]) -> 
     names = []
     for rel, lines in sorted(changed.items()):
         parts = Path(rel).parts
-        if not rel.endswith(".py") or "tests" in parts or Path(rel).name.startswith(
-            "test_"
+        if (
+            not rel.endswith(".py")
+            or "tests" in parts
+            or Path(rel).name.startswith("test_")
         ):
             continue
         try:
