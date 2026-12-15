@@ -176,8 +176,11 @@ action pinned to a reviewed commit, with `mode: check` and
 installs the CLI, then scans offline without executing project tests.
 The default action still verifies LangGraph receipts.
 
-The staged budget is 10 seconds. A clean checkout with `--since BASE` gets
-300 seconds. Lower either limit with `--budget SECONDS`. Save `--json` output
+Staged checks share 10 seconds per changed path, capped at 300 seconds.
+A clean checkout with `--since BASE` gets 300 seconds. Set a fixed limit
+from 1 to 300 seconds with `--budget SECONDS`. For a large single file, retry
+the same command with `--budget 300`. Keep the other options unchanged.
+Save `--json` output
 outside the worktree to keep a receipt. A PASS covers the requested local
 checks only. The full scan can still be INCOMPLETE. Other languages beyond
 Python get a coverage warning even when their pattern checks ran.

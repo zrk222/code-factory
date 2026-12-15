@@ -354,7 +354,7 @@ def test_persisted_package_refuses_dirty_candidate(tmp_path, package_intent, sta
 def test_persisted_package_retries_delivery_from_completed_run(
     tmp_path, monkeypatch, package_intent
 ):
-    from factoryline.continuation import persist_release_intent
+    from factoryline.continuation import persist_release_intent, persisted_intent_view
 
     contract, package, directory = package_intent
     artifact = package.read_bytes()
@@ -387,6 +387,13 @@ def test_persisted_package_retries_delivery_from_completed_run(
     )
     result = persist_release_intent(tmp_path, "feature")
     assert result["status"] == "LOCAL_PACKAGE_READY" and result["run_id"] == run_id
+    checkpoint = directory / "completed-run.json"
+    original = checkpoint.read_bytes()
+    checkpoint.unlink()
+    assert persisted_intent_view(tmp_path, "feature") is None
+    assert persist_release_intent(tmp_path, "feature")["status"] == "BLOCKED"
+    checkpoint.write_bytes(original)
+    assert persist_release_intent(tmp_path, "feature") == result
 
 
 def _pause_custom_contract(tmp_path, monkeypatch):

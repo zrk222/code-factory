@@ -751,10 +751,23 @@ def live_input_file(root, brick, args):
 
 
 def retry_target(root, brick, action, arguments):
-    """Keep scope and coverage options in the retry hash, never in displayed text."""
+    """Keep coverage options in the retry hash. A longer timeout changes no checks."""
     if brick != "factory" or action not in ("scan", "check"):
         return None
-    return (str(root.resolve()), tuple(arg for arg in arguments if arg != "--json"))
+    args = list(arguments)
+    if action == "check":
+        for i, arg in enumerate(args):
+            if arg == "--budget" and i + 1 < len(args):
+                if (
+                    re.fullmatch(r"[0-9]{1,3}", args[i + 1])
+                    and 1 <= int(args[i + 1]) <= 300
+                ):
+                    del args[i : i + 2]
+                break
+            if re.fullmatch(r"--budget=(?:[1-9][0-9]?|[12][0-9]{2}|300)", arg):
+                del args[i]
+                break
+    return (str(root.resolve()), tuple(arg for arg in args if arg != "--json"))
 
 
 def _retry_key(row):
@@ -975,7 +988,7 @@ def _display_inputs(directory):
                 info.st_ino,
             )
             (operations if name.startswith("operation-") else failures).append(
-                (entry.path, identity)
+                (entry.path, identity, name.startswith("attention-"))
             )
     return nlargest(OPERATION_LIMIT * 2, operations) + nlargest(
         OPERATION_LIMIT, failures, key=lambda pair: pair[1]
@@ -1525,7 +1538,7 @@ REVIEW_ACTIONS = {
 
 
 REPAIR_ACTIONS = {
-    "staged_latency": "Run factory scan --staged to inspect the same index without the short deadline. For repeated scans, use factory check --staged --watch --json. Recheck required proof separately.",
+    "staged_latency": "Retry the same check with --budget 300. Keep all coverage flags. For repeated staged checks use factory check --staged --watch --json.",
     "specline": "Refresh the SpecLine intent and acceptance evidence before Assembly.",
     "forgeline": "Resolve the failed ForgeLine checks and rerun the mission tests.",
     "hsf": "Check the HSF decision goldens and harness against the current spec.",
@@ -2009,9 +2022,8 @@ def _project_operations(paths, now):
     window = int(time.monotonic() // 30)
 
     def project(pair):
-        name, identity = pair
+        name, identity, archived = pair
         row = _operation_view(name, identity, window, now)
-        archived = os.path.basename(name).startswith("attention-")
         if archived and row and (not _needs_review(row) or row["status"] != "finished"):
             row = None
         return name, row, archived
@@ -2187,6 +2199,11 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
     activity = _command_activity(operations)
     window = int(time.monotonic()) // 5
     workspace = root.resolve()
+    latest = activity["latest_by_brick"].get("factory")
+    if latest and latest["action"] == "check" and _needs_review(latest):
+        target = retry_target(workspace, "factory", "check", ["check", "--staged"])
+        if latest.get("target_sha256") == compat_sha(target):
+            latest["retry_staged"] = True
     assembly = _assembly_view(workspace)
     return {
         "focus": _focus(activity, assembly, check),
@@ -2248,9 +2265,23 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
             and not _needs_review(previous)
         ):
             previous["recovered"] = True
-        if not row["resolved"] and not _needs_review(previous):
+        if _open_priority(row, previous):
             latest_by_brick[brick] = row
     return {"latest_by_brick": latest_by_brick, "active_by_brick": active_by_brick}
+
+
+def _open_priority(row, previous):
+    """Keep superseded, unscoped history visible behind actionable failures."""
+    if row["resolved"] or previous is row:
+        return False
+    historical = not _matchable(row) or (
+        row.get("action") == "help" and row["status"] == "stale"
+    )
+    if historical and not _needs_review(previous):
+        row["history_only"] = True
+    return not _needs_review(previous) or (
+        previous.get("history_only") and not historical
+    )
 
 
 def _needs_review(row: dict) -> bool:

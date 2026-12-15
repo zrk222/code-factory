@@ -3261,6 +3261,9 @@ ACTIVITY_FRAME_ANCESTORS = (
 )
 
 
+_FRAME_LOCK = threading.Lock()
+
+
 class _ActivityHandler(_StudioHandler):
     frame_ancestors = ACTIVITY_FRAME_ANCESTORS
     image_sources = "'self' blob:"
@@ -3281,6 +3284,28 @@ class _ActivityHandler(_StudioHandler):
             tokens = int(limit) if re.fullmatch("[0-9]{1,12}", limit) else None
             data["resources"] = shared_resource_budget(active, model_tokens=tokens)
         return data
+
+    def _shared_snapshot(self, root):
+        """Join overlapping, authenticated reads on this server. Never reuse a past frame."""
+        from concurrent.futures import Future
+
+        with _FRAME_LOCK:
+            pending = getattr(self.server, "live_frame", None)
+            if pending is None:
+                self.server.live_frame = frame = Future()
+        if pending is not None:
+            return pending.result(timeout=2.5)
+        try:
+            result = self._snapshot(root)
+        except BaseException as exc:
+            frame.set_exception(exc)
+            raise
+        else:
+            frame.set_result(result)
+            return result
+        finally:
+            with _FRAME_LOCK:
+                self.server.live_frame = None
 
     def _serve_reporting(self):
         from .live_activity import reporting_snapshot
@@ -3365,7 +3390,10 @@ class _ActivityHandler(_StudioHandler):
         elif self.path in ("/api/live/reporting", "/api/live/reporting/summary"):
             self._serve_reporting()
         elif self.path == "/api/live":
-            self._serve_token_json(self._snapshot, conditional=True)
+            try:
+                self._serve_token_json(self._shared_snapshot, conditional=True)
+            except TimeoutError:
+                self._error(503, "BUSY", "Activity refresh is busy. Retry shortly.")
         elif self.path == "/api/live/package":
             self._serve_token_json(self._package_status)
         elif self.path == "/favicon.ico":

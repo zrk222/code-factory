@@ -478,7 +478,7 @@ def _check_options(sub: Any) -> None:
     check.add_argument(
         "--budget",
         type=int,
-        help="shorten the shared deadline in seconds (10 staged, 300 PR)",
+        help="set a shared 1-300s deadline (default 10s per staged path up to 300s, 300s PR)",
     )
     check.add_argument("--json", action="store_true")
 
@@ -1518,42 +1518,41 @@ def _watch_cat_file(root, deadline, mode, request):
     return result.stdout
 
 
-def _watch_verify_blobs(root, deadline, snapshot, expected):
+def _watch_verify_blobs(root, deadline, rows, expected):
     """Reject missing or altered objects before crediting an index cache hit."""
     from io import BytesIO
     from .cli_ops import _JANITOR_FILE_BYTES, _JANITOR_HISTORY_BYTES
 
-    raw = _check_git(root, deadline, *_INDEX_DIFF)
-    if hashlib.sha256(raw).hexdigest() != snapshot["change_sha256"]:
-        raise ValueError("Git snapshot changed during capture. Retry the check.")
-    _, rows = _index_changes(raw)
+    # Use the current snapshot's own index rows. A separate final snapshot
+    # still rejects edits during validation. Charge all paths, read each blob once.
     if sorted(expected) != [path for path, _ in rows]:
         raise ValueError("Incomplete staged blob inventory. Retry the check.")
-    request = "".join(f"{oid}\n" for _, oid in rows).encode("ascii")
+    sizes = dict.fromkeys(oid for _, oid in rows)
+    request = "".join(f"{oid}\n" for oid in sizes).encode("ascii")
     headers = _watch_cat_file(root, deadline, "--batch-check", request).splitlines()
-    sizes = []
-    for (_, oid), header in zip(rows, headers, strict=True):
+    for oid, header in zip(sizes, headers, strict=True):
         fields = header.split()
         if len(fields) != 3 or fields[:2] != [oid.encode("ascii"), b"blob"]:
             raise ValueError("A staged Git blob is missing. Retry the check.")
-        sizes.append(int(fields[2]))
-    if any(not 0 <= size <= _JANITOR_FILE_BYTES for size in sizes) or (
-        sum(sizes) > _JANITOR_HISTORY_BYTES
+        sizes[oid] = int(fields[2])
+    if any(not 0 <= size <= _JANITOR_FILE_BYTES for size in sizes.values()) or (
+        sum(sizes[oid] for _, oid in rows) > _JANITOR_HISTORY_BYTES
     ):
         raise ValueError(
             "Staged Git blobs exceeded the capture budget. Retry the check."
         )
     stream = BytesIO(_watch_cat_file(root, deadline, "--batch", request))
-    for (path, oid), size in zip(rows, sizes, strict=True):
+    hashes = {}
+    for oid, size in sizes.items():
         _remaining(deadline)
         if stream.readline() != f"{oid} blob {size}\n".encode("ascii"):
             raise ValueError("Staged Git blob metadata changed. Retry the check.")
         data = stream.read(size)
-        if (
-            stream.read(1) != b"\n"
-            or hashlib.sha256(data).hexdigest() != expected[path]
-        ):
-            raise ValueError("Staged Git blob bytes changed. Retry the check.")
+        if stream.read(1) != b"\n":
+            raise ValueError("Truncated Git blob. Retry the check.")
+        hashes[oid] = hashlib.sha256(data).hexdigest()
+    if stream.read(1) or any(hashes[oid] != expected[path] for path, oid in rows):
+        raise ValueError("Staged Git blob bytes changed. Retry the check.")
 
 
 def _daily_scan_lane(args, root, deadline, report, snapshot):
@@ -1832,7 +1831,8 @@ def _daily_inputs(args, root, deadline, report):
     pool = getattr(args, "_watch_pool", None)
     identity = pool.submit(_watch_identity, root, deadline) if pool else None
     try:
-        snapshot = _check_snapshot(root, deadline, args.since, args.trust_tests)
+        rows = [] if identity else None
+        snapshot = _check_snapshot(root, deadline, args.since, args.trust_tests, rows)
         report["snapshot"] = snapshot
         rules = _check_policy(root, deadline, snapshot)
         if identity:
@@ -1841,7 +1841,7 @@ def _daily_inputs(args, root, deadline, report):
             matched = cache.get("snapshot") == snapshot
             report["reused_scan"] = False
             if matched:
-                _watch_verify_blobs(root, deadline, snapshot, cache["blobs"])
+                _watch_verify_blobs(root, deadline, rows, cache["blobs"])
             scanner = identity.result(timeout=_remaining(deadline))
             report["scanner_sha256"] = scanner
             report["reused_scan"] = matched and cache["identity"] == scanner
@@ -1896,6 +1896,11 @@ def _empty_check(args, root, deadline, report, snapshot, rules):
 
 def _daily_check(args, root, deadline, report):
     snapshot, rules = _daily_inputs(args, root, deadline, report)
+    if args.budget is None and not args.since:
+        # Extend the original clock once. No new Git reads or second scan.
+        budget = min(300, 10 * max(1, len(snapshot["paths"])))
+        deadline += budget - report["budget_seconds"]
+        report["budget_seconds"] = budget
     report["required_security"] = sorted(
         set(_required_security(rules).get(report["scope"], []))
     )
@@ -2030,7 +2035,11 @@ def _review_evidence(report, name, lanes):
     if name == "performance":
         states.append(
             "attention"
-            if report["elapsed_ms"] > report["budget_seconds"] * 1000
+            if (
+                report.get("timed_out_lane")
+                and report.get("verdict") in ("BLOCK", "INCOMPLETE")
+            )
+            or report["elapsed_ms"] > report["budget_seconds"] * 1000
             else "checked"
         )
     return dict(
@@ -2175,7 +2184,7 @@ def _out_of_time(args, report, budget, exc):
         + (
             ""
             if args.since
-            else " Run the full check: factory check --since origin/main"
+            else " Retry the same check with --budget 300 or run a clean PR check with --since origin/main."
         )
     )
     return "BLOCK" if required else "INCOMPLETE"
@@ -2191,8 +2200,7 @@ def _evaluate_check(args):
     import time
 
     start = time.monotonic()
-    cap = 300 if args.since else 10
-    budget = args.budget if args.budget is not None else cap
+    budget = args.budget if args.budget is not None else (300 if args.since else 10)
     report = {
         "schema": "factory.check.v1",
         "scope": "pr" if args.since else "staged",
@@ -2203,7 +2211,7 @@ def _evaluate_check(args):
         "release_approval": False,
     }
     try:
-        _validate_check_args(args, budget, cap)
+        _validate_check_args(args, budget, 300)
         report["task"] = args.task
         report["verdict"] = _daily_check(
             args, Path(args.root).resolve(), start + budget, report
@@ -2211,7 +2219,7 @@ def _evaluate_check(args):
     except CheckDeadline as exc:
         if lane := getattr(exc, "lane", None):
             report["timed_out_lane"] = lane
-        report["verdict"] = _out_of_time(args, report, budget, exc)
+        report["verdict"] = _out_of_time(args, report, report["budget_seconds"], exc)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         report.pop("repair", None)
         report.pop("incident", None)

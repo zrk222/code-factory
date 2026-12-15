@@ -926,6 +926,7 @@
         <p class="details">Resume approved delivery with <code id="resume-intent">factory continue NAME --persist-intent</code>. The first run needs a release contract and a package path.</p>
         <p class="details">Start a trusted feature with <code>factory check --autopilot NAME --since origin/main --trust-tests</code>. Stop at each approval.</p>
       </div>
+      <p class="details" id="project-impact"></p>
       <details id="weekly">
         <summary>Last 7 days <span id="week-head">Waiting for your first check</span></summary>
         <div class="week-line">
@@ -954,6 +955,8 @@
           <button id="copy-brick-cmd" type="button" class="copy-cmd">Copy command</button>
         </div>
         <input id="copy-fallback" class="search" type="text" readonly aria-label="Command to copy" hidden>
+        <p id="brick-remedy" class="details" hidden></p>
+        <button type="button" class="chip" id="brick-retry" hidden>Recheck staged files</button>
         <ul id="brick-work" class="timeline"></ul>
       </section>
       <section id="handoffs" class="panel" hidden aria-labelledby="handoffs-title">
@@ -1241,6 +1244,7 @@
       idleTag = null;
       paused = !paused;
       if (paused) pilotCheck.disabled=true;
+      paintRetry();
       replay.disabled = paused;
       document.querySelector("main").dataset.paused = String(paused);
       pause.textContent = paused ? "Resume updates" : "Pause updates";
@@ -1291,7 +1295,7 @@
     function recoveryHint(row,daily) {
       if (row.status==="stale" || row.status==="interrupted") return "Check whether the process stopped before restarting it.";
       if (row.assembly) return "Inspect the failed Assembly stage and recheck it in the same mission.";
-      if (missingScope(row)) return "Original scope unavailable. Review this result in issue history. A new check verifies only its own scope.";
+      if (missingScope(row)) return (row.history_only ? "Earlier result. " : "") + "Original scope unavailable. A new check verifies only its own scope." + (row.receipt_sha256 && row.receipt_sha256===daily?.receipt_sha256 && daily?.review?.repair==="staged_latency" ? " The staged scan timed out. Retry with --budget 300." : "");
       return row.action === "verify-workers" ? "Check the signed manifest and authorization, then run factory adopt --verify-workers"
         : row.action === "scan" && row.verdict==="INCOMPLETE" ? "Read the missing evidence and worker coverage in the scan output. Repeat the same scan after fixing the gaps."
         : row.action === "check" && row.receipt_sha256 && row.receipt_sha256===daily?.receipt_sha256 && row.verdict===daily.verdict && daily.review?.next_action ? daily.review.next_action
@@ -1363,6 +1367,11 @@
     let lastDetail;
     function paintDetail(rows, live, issues = [], latest = {}, active = {}) {
       if (!selected) return;
+      const issue=latest[selected];
+      const remedy=pilotNode("brick-remedy");
+      remedy.hidden=!issue || issue.resolved || !needsReview(issue);
+      if (!remedy.hidden) remedy.textContent=recoveryHint(issue,latestLive?.daily_check);
+      paintRetry();
       const key = JSON.stringify([selected,rows,live,issues,latest[selected],active[selected]]);
       if (selected!=="redteam" && !detail.hidden && key===lastDetail) return;
       lastDetail=key;
@@ -1899,7 +1908,8 @@
           : latest?.status === "finished" ? commandNeedsReview ? "failed" : latest.verdict==="NO_CHANGES" ? "idle" : "ok"
           : latest?.status;
         const needsAttention = ["failed", "interrupted", "stale"].includes(result);
-        const state = working ? "running" : result === "ok" ? "complete" : needsAttention ? "error" : "idle";
+        const historyOnly = !newerStage && commandNeedsReview && latest.history_only;
+        const state = working ? "running" : historyOnly ? "idle" : result === "ok" ? "complete" : needsAttention ? "error" : "idle";
         if (needsAttention) attention++;
         if (card.dataset.state === "running" && state === "complete") {
           flash(card, "done-flash");
@@ -1917,6 +1927,7 @@
           : active ? "Running · " + active.action + " · " + elapsed(active.elapsed_ms)
           : brick === activeBrick ? "Running · " + current.stage
           : newerStage ? stageDuration(stageSummary(native.status), native.wall_ms)
+          : historyOnly ? "Review history"
           : latest ? (latest.recovered ? "Resolved" : outcome(latest)) + " · " + elapsed(latest.elapsed_ms) : reporting && !controls.hidden ? reportState() : "Idle";
       }
       const label = `${attention} ${attention === 1 ? "brick needs" : "bricks need"} attention`;
@@ -2132,6 +2143,16 @@
     const pilotNode = id => document.getElementById(id);
     const weekly = pilotNode("weekly"), pilotCheck = pilotNode("pilot-check");
     const pilotNext = pilotNode("pilot-next");
+    const retryCheck = pilotNode("brick-retry");
+    function paintRetry() {
+      const row=latestLive?.latest_by_brick?.factory;
+      retryCheck.hidden=selected!=="factory" || pilotCheck.hidden || !row?.retry_staged || !needsReview(row) || !!row.resolved;
+      retryCheck.disabled=pilotCheck.disabled || paused || !!failures;
+    }
+    retryCheck.addEventListener("click",()=>{
+      paintRetry();
+      if (!retryCheck.disabled && !retryCheck.hidden) pilotCheck.click();
+    });
     const modes = Array.from(document.querySelectorAll(".modes [data-mode]"));
     function setMode(mode) {
       if (!modes.some(b => b.dataset.mode === mode)) mode = "guided";
@@ -2143,8 +2164,8 @@
     setMode(new URLSearchParams(location.search).get("view"));
     for (const b of modes) b.addEventListener("click", () => {
       setMode(b.dataset.mode);
-      if (b.dataset.mode==="mission") {
-        const target=pilotNode("scoreboard");
+      {
+        const target=pilotNode({mission:"scoreboard",pro:"operations-title",guided:"pilot-title"}[b.dataset.mode]);
         target.style.scrollMarginTop = (document.querySelector("header.bar").offsetHeight + 16)+"px";
         target.scrollIntoView({block:"start"});
       }
@@ -2179,8 +2200,8 @@
       finally { packageCheck.disabled=false; }
     });
     let weeklyKey, lastWins;
-    function paintWeek(w, savings) {
-      const key = JSON.stringify([w,savings?.saved_tokens]);
+    function paintWeek(w, savings, proofs) {
+      const key = JSON.stringify([w,savings?.saved_tokens,savings?.pairs,proofs?.caught]);
       if (weeklyKey===key) return;
       weeklyKey=key;
       const count = w?.checks || 0;
@@ -2218,13 +2239,20 @@
       const delta=w?.saved_ms;
       pilotNode("week-cost").textContent=delta==null?"Measure equivalent runs to compare time."
         : (delta===0?"Same time":elapsed(Math.abs(delta))+(delta<0?" slower":" saved"))+" across "+w.pairs+(w.pairs===1?" matched run":" matched runs");
+      pilotNode("week-head").textContent+=" · "+(delta==null?"No matched timings":pilotNode("week-cost").textContent);
+      const matched=savings?.pairs>0 && /^-?\d+$/.test(String(savings.saved_tokens));
+      const tokens=matched ? BigInt(savings.saved_tokens) : 0n;
+      const proof=Number.isSafeInteger(proofs?.caught) ? countFormat.format(proofs.caught)+" test catches" : "No proof count";
+      pilotNode("project-impact").textContent="Project · "+proof+" · "+(matched
+        ? countFormat.format(tokens<0n?-tokens:tokens)+(tokens<0n?" extra tokens":" tokens saved")+" across "+savings.pairs+(savings.pairs===1?" pair":" pairs")
+        : "No matched token runs");
       const suggestions={correctness:"Challenge the changed behavior first.",security:"Start with the local scan.",reliability:"Check the required proof inputs.",performance:"Prepare the next staged check.",ux:"Inspect the design checks."};
       const priority=w?.repeat_priority;
       pilotNode("habit").textContent = suggestions[priority] && w.repeat_count>=2
         ? priority[0].toUpperCase()+priority.slice(1)+" needed attention "+w.repeat_count+" times. "+suggestions[priority] : "";
     }
     function paintCoach(data) {
-      paintWeek(data.weekly,data.token_savings);
+      paintWeek(data.weekly,data.token_savings,data.proof_outcomes);
       if (checkedMission!==missionKey(data)) packageProgress.hidden=true;
       const state = data.assistant?.state;
       const busy = state==="CHECKING" || state==="PREPARING";
@@ -2234,6 +2262,7 @@
       pilotCheck.hidden=!state;
       pilotCheck.disabled=state==="CHECKING" || state==="EMPTY" || waiting || paused || Boolean(data.active_by_brick?.factory && !data.active_by_brick.factory.preparing);
       pilotCheck.textContent=state==="CHECKING"?"Checking…":state==="PREPARING"?"Queue recheck":"Recheck staged";
+      paintRetry();
       const label=waiting?"Human checkpoint":running?"Follow work in progress":issue?"Review open issues"
         : state==="EMPTY"?"Stage your next change":state==="READY"?"Ready for a fresh check":data.daily_check?.verdict==="PASS"?"Last local check passed":"Check your next change";
       pilotNode("pilot-title").textContent=label;
@@ -2265,6 +2294,7 @@
     pilotCheck.addEventListener("click",async()=>{
       if (pilotCheck.disabled || pilotCheck.hidden || paused || failures) return;
       pilotCheck.disabled=true;
+      paintRetry();
       try {
         const reply=await fetch("/api/live/recheck",{method:"POST",headers:{"X-Factory-Studio-Token":token},signal:pollSignal()});
         if(!reply.ok && reply.status!==409) throw new Error();
@@ -2286,7 +2316,7 @@
       if (daily && (!daily.receipt_sha256 || check.dataset.pin !== daily.receipt_sha256)) {
         const emptyStage = daily.verdict === "NO_CHANGES";
         const next = emptyStage ? "Stage a change to check it. No proof was recorded." : daily.verdict === "BLOCK" ? "Fix the blocked checks and retry."
-          : daily.verdict === "WARN" ? "Review warnings in the terminal." : "Recheck after changes.";
+          : daily.verdict === "WARN" ? "Review warnings in the terminal." : daily.review?.repair==="staged_latency" ? "Scan timed out. Retry the same check with --budget 300." : "Recheck after changes.";
         document.getElementById("check-title").textContent = ["Last check", daily.scope, daily.task,
           emptyStage ? "No staged changes" : daily.verdict, emptyStage ? "" : daily.lanes + " checks", elapsed(daily.elapsed_ms)].filter(Boolean).join(" · ");
         const labels = {correctness:"Correctness",security:"Security",performance:"Check time",ux:"UX",reliability:"Reliability"};

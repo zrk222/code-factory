@@ -1828,6 +1828,72 @@ def test_pressure_sampling_never_sleeps_or_uses_stale_counters(monkeypatch):
     assert [budget._pressure()[1] for _ in range(5)] == [None, None, 95, 20, None]
 
 
+def test_low_memory_pool_bounds_competing_serial_callers(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event
+
+    from factoryline import worker_budget as budget
+
+    monkeypatch.setattr(budget, "_pressure", lambda: (800, 0))
+    filled = Barrier(3)
+    release = Event()
+    waiting = Event()
+    wait_for = budget._pool_slots.wait_for
+
+    def observe(predicate):
+        if not predicate():
+            waiting.set()
+        return wait_for(predicate)
+
+    def blocked(item):
+        filled.wait(timeout=5)
+        assert release.wait(timeout=5)
+        return item
+
+    monkeypatch.setattr(budget._pool_slots, "wait_for", observe)
+    with ThreadPoolExecutor(max_workers=3) as callers:
+        streams = [budget.ordered_work(blocked, [item], 1) for item in range(2)]
+        first, second = (callers.submit(next, stream) for stream in streams)
+        filled.wait(timeout=5)
+        third = callers.submit(next, budget.ordered_work(lambda _: 3, [None], 1))
+        try:
+            assert waiting.wait(timeout=5)
+            assert not third.done()
+        finally:
+            release.set()
+        assert [future.result(timeout=5) for future in (first, second, third)] == [
+            0,
+            1,
+            3,
+        ]
+        for stream in streams:
+            stream.close()
+    assert list(
+        budget.ordered_work(
+            lambda item: list(budget.ordered_work(str, [item], 2)), [1, 2], 2
+        )
+    ) == [["1"], ["2"]]
+
+
+def test_indexed_brick_shares_use_remainders_without_exceeding_budgets(monkeypatch):
+    from factoryline import worker_budget as budget
+
+    monkeypatch.delenv("FACTORY_CPU_QUOTA", raising=False)
+    monkeypatch.delenv("FACTORY_WORKERS", raising=False)
+    monkeypatch.setattr(budget, "_effective_cpu_count", lambda: (8, 8, False))
+    monkeypatch.setattr(budget, "_pressure", lambda: (3584, 0))
+    shares = [
+        budget.shared_resource_budget(3, model_tokens=5, brick_index=i)
+        for i in range(3)
+    ]
+    assert [share["cpu_workers_per_brick"] for share in shares] == [1, 1, 0]
+    assert [share["subprocess_workers_per_brick"] for share in shares] == [1, 1, 0]
+    assert [share["memory_mib_per_brick"] for share in shares] == [512, 512, 512]
+    assert [share["model_tokens_per_brick"] for share in shares] == [2, 2, 1]
+    with pytest.raises(ValueError, match="active brick"):
+        budget.shared_resource_budget(3, brick_index=3)
+
+
 def test_lightweight_worker_and_pr_import_boundaries():
     subprocess.run(
         [
@@ -2595,6 +2661,42 @@ def test_daily_check_proof_trust_and_coverage(tmp_path, monkeypatch, capsys):
     )
 
 
+def test_staged_budget_scales_with_snapshot_and_respects_explicit_limit(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline.cli_bootstrap import main
+
+    daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    capture = daily._check_child
+    remaining = []
+
+    def measure(root, deadline, *argv):
+        remaining.append(daily._remaining(deadline))
+        return capture(root, deadline, *argv)
+
+    monkeypatch.setattr(daily, "_check_child", measure)
+    for size, explicit, seconds in (
+        (1, None, 10),
+        (15, None, 150),
+        (15, 7, 7),
+        (15, 240, 240),
+        (31, None, 300),
+    ):
+        for index in range(size - 1):
+            (tmp_path / f"part{index}.py").write_text("a = 1\n")
+        git("add", "*.py")
+        flags = ["--budget", str(explicit)] if explicit else []
+        assert (
+            main(["check", "--root", str(tmp_path), "--staged", "--json", *flags]) == 0
+        )
+        record = json.loads(capsys.readouterr().out)
+        assert record["budget_seconds"] == seconds
+        assert len(record["snapshot"]["paths"]) == size
+        assert seconds - 5 < remaining[-1] <= seconds
+        assert record["verdict"] == "PASS"
+    assert _daily_verdict(tmp_path, capsys, "--budget", "301")["verdict"] == "BLOCK"
+
+
 def test_daily_check_refuses_timeout_and_dirty_pr(tmp_path, monkeypatch, capsys):
     daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
     assert _daily_verdict(tmp_path, capsys, "--budget", "0")["verdict"] == "BLOCK"
@@ -2896,6 +2998,41 @@ def test_daily_watch_revalidates_blobs_during_identity_check(tmp_path, monkeypat
         monkeypatch.setattr(daily, "_watch_identity", identity)
         check = request("check")
         assert check["reused_scan"] and check["verdict"] == "PASS"
+
+
+def test_daily_watch_reads_identical_blobs_once_but_verifies_every_path(
+    tmp_path, monkeypatch
+):
+    from factoryline import cli_ops, repo_coordination
+
+    daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    value = (tmp_path / "value.py").read_bytes()
+    (tmp_path / "copy.py").write_bytes(value)
+    git("add", "copy.py")
+    monkeypatch.setattr(daily, "_watch_identity", lambda *_: "scanner")
+    requests = []
+    original = daily._watch_cat_file
+    diffs = []
+    checked_git = repo_coordination._check_git
+
+    def cat(root, deadline, mode, request):
+        requests.append((mode, len(request.splitlines())))
+        return original(root, deadline, mode, request)
+
+    def count(root, deadline, *argv):
+        if argv == daily._INDEX_DIFF:
+            diffs.append(argv)
+        return checked_git(root, deadline, *argv)
+
+    with daily.staged_session(tmp_path) as run:
+        assert run("prepare")["state"] == "READY"
+        monkeypatch.setattr(daily, "_watch_cat_file", cat)
+        monkeypatch.setattr(repo_coordination, "_check_git", count)
+        assert run("check")["reused_scan"]
+        assert len(diffs) == 2
+        assert requests == [("--batch-check", 1), ("--batch", 1)]
+        monkeypatch.setattr(cli_ops, "_JANITOR_HISTORY_BYTES", len(value))
+        assert run("check")["verdict"] == "BLOCK"
 
 
 def test_daily_watch_rejects_missing_staged_blob(tmp_path, monkeypatch):

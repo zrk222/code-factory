@@ -597,10 +597,8 @@ def _persisted_result(feature: str, status: str, **evidence) -> dict:
     )
 
 
-def _package_receipt(root: Path, directory: Path, intent: dict, run_id: str) -> dict:
-    evidence_sha = _strict_package_evidence(root, intent, run_id)
-    completed = _intent_path(root, directory / "completed-run.json", missing=True)
-    checkpoint = _sealed(
+def _completed_checkpoint(intent: dict, run_id: str, evidence_sha: str) -> dict:
+    return _sealed(
         dict(
             schema=_COMPLETED_RUN,
             intent_sha256=intent["state_sha256"],
@@ -608,6 +606,12 @@ def _package_receipt(root: Path, directory: Path, intent: dict, run_id: str) -> 
             sequence_receipts_sha256=evidence_sha,
         )
     )
+
+
+def _package_receipt(root: Path, directory: Path, intent: dict, run_id: str) -> dict:
+    evidence_sha = _strict_package_evidence(root, intent, run_id)
+    completed = _intent_path(root, directory / "completed-run.json", missing=True)
+    checkpoint = _completed_checkpoint(intent, run_id, evidence_sha)
     if not completed.exists():
         write_atomic_json(completed, checkpoint, durable=True, exclusive=True)
     elif _read_intent_state(root, completed, _COMPLETED_RUN) != checkpoint:
@@ -816,6 +820,10 @@ def _current_package_result(
         and target.relative_to(root).as_posix() == result["package"]
         and result["package_sha256"] == pin["package_sha256"]
         and file_sha256(_intent_path(root, target)) == result["package_sha256"]
+        and _read_intent_state(root, directory / "completed-run.json", _COMPLETED_RUN)
+        == _completed_checkpoint(
+            pin, result["run_id"], result["sequence_receipts_sha256"]
+        )
         and _strict_package_evidence(root, pin, result["run_id"])
         == result["sequence_receipts_sha256"]
     )

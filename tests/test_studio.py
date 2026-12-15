@@ -3860,6 +3860,7 @@ def _assert_live_productivity(page, expect):
     }""")
     expect(page.locator("#week-head")).to_contain_text("3 in a row")
     expect(page.locator("#week-head")).to_contain_text("4 changes passed")
+    expect(page.locator("#week-head")).to_contain_text("slower across 2 matched runs")
     expect(page.locator("#prepare-note")).to_contain_text("Recheck")
     page.get_by_role("button", name="Mission control", exact=True).click()
     expect(page.locator("#weekly")).to_have_attribute("open", "")
@@ -3898,6 +3899,25 @@ def _assert_live_productivity(page, expect):
     page.locator('[data-show="open"]').click()
     expect(page.locator("#operations")).to_contain_text("Original scope unavailable")
     page.locator("#back-summary").click()
+    page.evaluate("""() => {
+      const past={brick:"factory",action:"check",status:"finished",exit_code:2,history_only:true};
+      paint({...baseFrame,active_by_brick:{},latest_by_brick:{factory:past},issue_history:[past]});
+    }""")
+    expect(page.locator('[data-brick="factory"] .brick-state')).to_contain_text(
+        "Review history"
+    )
+    expect(page.locator('[data-brick="factory"]')).to_have_attribute(
+        "data-state", "idle"
+    )
+    page.locator('[data-brick="factory"]').click()
+    expect(page.locator("#brick-retry")).to_be_hidden()
+    page.evaluate("""() => {
+      const failed={brick:"factory",action:"check",status:"finished",exit_code:2,retry_staged:true};
+      paint({...baseFrame,active_by_brick:{},latest_by_brick:{factory:failed},
+        assistant:{state:"READY"},issue_history:[failed],assembly:null});
+    }""")
+    expect(page.locator("#brick-retry")).to_be_visible()
+    expect(page.locator("#brick-retry")).to_be_enabled()
     page.evaluate("() => {paint(baseFrame);delete window.baseFrame;}")
     expect(page.locator("#pilot-check")).to_be_hidden()
     page.set_viewport_size({"width": 1280, "height": 900})
@@ -4403,6 +4423,51 @@ def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypat
     monkeypatch.setenv("FACTORY_LIVE_OPERATION", "../outside.json")
     live.record_daily_check(tmp_path, report)
     assert not (directory.parent / "outside.daily").exists()
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_live_tabs_share_only_inflight_frames(tmp_path, monkeypatch, broken):
+    from concurrent.futures import Future, ThreadPoolExecutor
+    from threading import Event
+    from types import SimpleNamespace
+
+    from factoryline.studio import _ActivityHandler
+
+    started, joined = Event(), Event()
+    frames = []
+    result = Future.result
+
+    def wait_for_frame(self, timeout=None):
+        if timeout == 2.5:
+            joined.set()
+        return result(self, timeout)
+
+    def capture(root):
+        frames.append(root)
+        started.set()
+        assert joined.wait(5)
+        if broken:
+            raise ValueError("read failed")
+        return dict(workspace=root)
+
+    monkeypatch.setattr(Future, "result", wait_for_frame)
+    server = SimpleNamespace()
+    first, other = [SimpleNamespace(server=server, _snapshot=capture) for _ in range(2)]
+    read = _ActivityHandler._shared_snapshot
+    with ThreadPoolExecutor(2) as pool:
+        a = pool.submit(read, first, tmp_path)
+        assert started.wait(5)
+        b = pool.submit(read, other, tmp_path)
+        for attempt in (a, b):
+            if broken:
+                with pytest.raises(ValueError, match="read failed"):
+                    attempt.result(timeout=7)
+            else:
+                assert attempt.result(timeout=7)["workspace"] == tmp_path
+    assert frames == [tmp_path]
+    first._snapshot = lambda _: {"fresh": True}
+    assert read(first, tmp_path) == {"fresh": True}
+    assert server.live_frame is None
 
 
 def test_live_frame_keeps_all_retained_issues_and_refreshes_cached_views(
@@ -5302,6 +5367,57 @@ def test_live_scan_requires_matching_scope_and_receipt_before_recovery(
     assert repaired["resolved_commands"] == 4
     assert "PRIVATE" not in json.dumps(repaired)
     assert repaired["focus"]["situation"] == "IDLE"
+
+
+def test_live_retry_extends_time_without_changing_coverage(tmp_path):
+    from factoryline import live_activity as live
+
+    def target(*extra):
+        return live.retry_target(
+            tmp_path, "factory", "check", ["check", "--staged", *extra]
+        )
+
+    assert target() == target("--budget", "300", "--json") == target("--budget=90")
+    for option in (
+        "--strict",
+        "--trust-tests",
+        "--budget=bad",
+        "--budget=0",
+        "--budget=301",
+    ):
+        assert target(option) != target()
+    assert target("--budget", "--strict") != target()
+    directory = live.live_directory(tmp_path, create=True)
+    for scope, auto in ((target("--budget=90"), True), (target("--strict"), False)):
+        live.LiveOperation(directory, "factory", "check", "codex", target=scope).record(
+            status="finished", exit_code=2
+        )
+        latest = live.live_view_snapshot(tmp_path)["latest_by_brick"]["factory"]
+        assert latest.get("retry_staged", False) is auto
+
+
+def test_live_prior_scope_gaps_stay_in_history_without_masking_a_new_failure(tmp_path):
+    from factoryline import live_activity as live
+
+    directory = live.live_directory(tmp_path, create=True)
+    for action, code in (("check", 2), ("doctor", 0)):
+        live.LiveOperation(directory, "factory", action, "codex").record(
+            status="finished", exit_code=code
+        )
+    view = live.live_view_snapshot(tmp_path)
+    assert view["latest_by_brick"]["factory"]["history_only"] is True
+    assert view["focus"]["situation"] == "ATTENTION"
+    assert view["resolved_commands"] == 0
+    live.LiveOperation(directory, "factory", "scan", "codex", target="repo").record(
+        status="finished", exit_code=2
+    )
+    live.LiveOperation(directory, "factory", "doctor", "codex").record(
+        status="finished", exit_code=0
+    )
+    view = live.live_view_snapshot(tmp_path)
+    assert view["latest_by_brick"]["factory"]["action"] == "scan"
+    assert not view["latest_by_brick"]["factory"].get("history_only")
+    assert len(view["issue_history"]) == 2
 
 
 def test_live_pause_reasons_and_check_retries_are_scoped(tmp_path):
