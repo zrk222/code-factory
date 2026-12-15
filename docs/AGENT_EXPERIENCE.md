@@ -67,6 +67,29 @@ Use the optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/m
 
 **Free basic audit and two free deep reports per agent key.** This powerful suite stays private to limit misuse. Authorized reviews only. [See access options](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge).
 
+## Connect tickets to local proof
+
+Open **Factory Studio → Integrations**. Choose Linear or Jira Cloud. Select a
+named Linear grant, or set `FACTORY_JIRA_SITE` to the exact HTTPS site on the
+Studio host alongside its private Jira email and token. Restart Studio after
+changing the environment. Checking Jira setup only checks local configuration.
+No token or email belongs in the browser.
+
+- **Import issue** fetches one ticket by key and saves its untrusted contents in
+  a local receipt. Enter reviewed criteria, one per line, to get a local draft
+  command. Supply the matching workflow contract and observations. A missing
+  mapping blocks the draft. Importing alone gives no authority to write.
+- **Preview sync** checks a clean Git branch and reports proposed tracking,
+  proposed closure checks and items for review. It uses the existing Python
+  static gate. The ticket import is separate from branch-wide issue tracking.
+- **Copy preview command** repeats the exact target in the terminal. Review
+  the local receipt before adding `--apply`. A fresh proof and matching remote
+  evidence are required to close a ticket. Preview never publishes a comment,
+  creates a ticket or closes one.
+
+Changing the target clears the displayed receipt. The CLI also supports a
+specific trusted test with First Proof, as described below.
+
 ## Connect your own Linear workspace
 
 The source candidate uses a public Code Factory OAuth application, so every CF

@@ -495,14 +495,25 @@ def _linear_sync_acknowledge(payload, issue_id):
 def linear_sync_validate_state(team_id: str, state_id: str) -> None:
     """Verify the destination is a completed state of a team in the OAuth workspace."""
     _linear_sync_uuid(state_id)
-    linear_sync_team(team_id)
+    _linear_sync_uuid(team_id)
     state = _linear_sync_query(
-        "query CFSyncState($id: String!) { workflowState(id: $id) { id type team { id } } }",
+        "query CFSyncState($id: String!) { workflowState(id: $id) { id type team { id organization { id } } } }",
         {"id": state_id},
         "workflowState",
     )
-    if state != {"id": state_id, "type": "completed", "team": {"id": team_id}}:
+    if not isinstance(state, dict) or (state.get("id"), state.get("type")) != (
+        state_id,
+        "completed",
+    ):
         raise IssueIntegrationError("LINEAR_SYNC_STATE_UNVERIFIED")
+    team = state.get("team")
+    if not isinstance(team, dict) or team.get("id") != team_id:
+        raise IssueIntegrationError("LINEAR_SYNC_STATE_UNVERIFIED")
+    if team != {
+        "id": team_id,
+        "organization": {"id": _LINEAR_SYNC_CONTEXT.get()[0]},
+    }:
+        raise IssueIntegrationError("LINEAR_SYNC_TEAM_UNVERIFIED")
 
 
 def linear_sync_transition(
@@ -1465,6 +1476,7 @@ class _CloudIssueTracker:
         self.project = project
         self.completed_state = completed_state
         self.issue_type = issue_type
+        self._actor = None
         if provider == "github":
             self._bind_github()
         else:
@@ -1487,7 +1499,7 @@ class _CloudIssueTracker:
         self.project = name
         self.target = _sync_positive_id(repository.get("id"))
         self.repo_node = _issue_text(repository.get("node_id"), 128)
-        self.actor = _sync_positive_id(_issue_object(self.request("/user")).get("id"))
+        self._actor = _sync_positive_id(_issue_object(self.request("/user")).get("id"))
         self.issue_prefix = f"/repos/{self.project}/issues"
 
     def _bind_jira(self):
@@ -1500,9 +1512,6 @@ class _CloudIssueTracker:
         if self.project not in {project.get("key"), self.target}:
             raise IssueIntegrationError("ISSUE_SYNC_PROJECT_UNVERIFIED")
         self.project = _issue_text(project.get("key"), 32)
-        self.actor = _issue_text(
-            _issue_object(self.request("/myself")).get("accountId"), 128
-        )
         self.issue_type = _sync_positive_id(self.issue_type)
         self.completed_state = _sync_positive_id(self.completed_state)
         self.issue_prefix = "/issue"
@@ -1510,6 +1519,14 @@ class _CloudIssueTracker:
     @property
     def scope(self):
         return _issue_digest([self.provider, self.api, self.target])
+
+    @property
+    def actor(self):
+        if self._actor is None:
+            self._actor = _issue_text(
+                _issue_object(self.request("/myself")).get("accountId"), 128
+            )
+        return self._actor
 
     def request(self, path, method="GET", payload=None, **options):
         auth = (

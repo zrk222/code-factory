@@ -761,6 +761,7 @@ class _TrackerFixture:
         self.actor = {"id": 7} if self.github else {"accountId": "fixture-actor"}
         self.other_actor = {"id": 89} if self.github else {"accountId": "other-actor"}
         self.settings = {"lost": False, "search": True, "transition": "done"}
+        self.settings["requests"] = []
         self.calls, self.comments = [], []
         self.remote = {}
 
@@ -770,6 +771,7 @@ class _TrackerFixture:
 
         method = uri.get_method()
         url = urlsplit(uri.full_url)
+        self.settings["requests"].append((method, url.path))
         payload = json.loads(uri.data) if uri.data else {}
         assert url.netloc == (
             "api.github.com" if self.github else "fixture.atlassian.net"
@@ -869,6 +871,8 @@ class _TrackerFixture:
         if path == "/rest/api/3/project/PROJ":
             return {"id": "20", "key": "PROJ"}
         if path == "/rest/api/3/myself":
+            if self.settings.get("missing_account"):
+                return {}
             return (
                 self.other_actor if self.settings.get("other_account") else self.actor
             )
@@ -948,6 +952,8 @@ class _TrackerFixture:
             raise IssueIntegrationError("FIXTURE_COMMENT_UNCONFIRMED")
         row = {"id": "10", "body": payload["body"], "author": self.actor}
         self.comments.append(row)
+        if "transition_after_comment" in self.settings:
+            self.settings["transition"] = self.settings["transition_after_comment"]
         return row
 
 
@@ -1001,6 +1007,47 @@ def test_cloud_tracker_sync_requires_proof_and_is_idempotent(rest_tracker_sync):
     assert result["actions"][0]["verification_receipt_sha256"] == "c" * 64
     sync()
     assert calls == ["create", "comment", "close"]
+
+
+@pytest.mark.parametrize("rest_tracker_sync", ["jira"], indirect=True)
+def test_jira_preview_skips_actor_but_apply_requires_identity(rest_tracker_sync):
+    from factoryline.integrations import IssueIntegrationError
+
+    _, sync, fix, _, calls, settings = rest_tracker_sync
+    requests = settings["requests"]
+    project = ("GET", "/rest/api/3/project/PROJ")
+    actor = ("GET", "/rest/api/3/myself")
+    settings["missing_account"] = True
+    assert sync(apply=False)["actions"][0]["action"] == "PROPOSE_TRACK"
+    assert requests == [project]
+    requests.clear()
+    with pytest.raises(IssueIntegrationError):
+        sync()
+    assert requests == [project, actor]
+    assert calls == []
+    settings["missing_account"] = False
+    sync()
+    fix()
+    requests.clear()
+    assert sync(apply=False)["actions"][0]["action"] == "PROPOSE_VERIFY_CLOSE"
+    assert requests == [project]
+    requests.clear()
+    assert sync()["actions"][0]["action"] == "VERIFIED_CLOSED"
+    assert requests.count(actor) == 1
+    assert requests.count(("GET", "/rest/api/3/issue/88/transitions")) == 2
+
+
+@pytest.mark.parametrize("rest_tracker_sync", ["jira"], indirect=True)
+def test_jira_close_rechecks_transition_after_verification_comment(rest_tracker_sync):
+    from factoryline.integrations import IssueIntegrationError
+
+    _, sync, fix, _, calls, settings = rest_tracker_sync
+    sync()
+    fix()
+    settings["transition_after_comment"] = "indeterminate"
+    with pytest.raises(IssueIntegrationError, match="COMPLETED_STATE_INVALID"):
+        sync()
+    assert calls == ["create", "comment"]
 
 
 def test_cloud_tracker_sync_reconciles_lost_creation(rest_tracker_sync):
@@ -1538,13 +1585,16 @@ def test_linear_sync_transport_lifecycle(linear_vault, monkeypatch):
     monkeypatch.setattr(module, "_linear_viewer", lambda token: ("viewer", "org"))
     team_row = {"id": team}
     mutations = []
+    queries = []
     nodes = []
     state = {"id": completed, "type": "completed", "team": team_row}
+    state_organization = {"id": "org"}
 
     def request(provider, issue_key, site, method, suffix="", payload=None, **kwargs):
         assert (provider, site, method) == ("linear", "", "POST")
         assert module._issue_credentials(provider) == "Bearer access"
         query, variables = payload["query"], payload["variables"]
+        queries.append(query.split("(", 1)[0])
         if "CFSyncTeam" in query:
             assert variables == {"id": team}
             return {"data": {"team": {**team_row, "organization": {"id": "org"}}}}
@@ -1555,7 +1605,15 @@ def test_linear_sync_transport_lifecycle(linear_vault, monkeypatch):
             }
         if "CFSyncState" in query:
             assert variables == {"id": completed}
-            return {"data": {"workflowState": state}}
+            assert "organization { id }" in query
+            return {
+                "data": {
+                    "workflowState": {
+                        **state,
+                        "team": {**team_row, "organization": state_organization},
+                    }
+                }
+            }
         mutations.append(variables)
         if "CFSyncCreate" in query:
             nodes.append(
@@ -1590,9 +1648,22 @@ def test_linear_sync_transport_lifecycle(linear_vault, monkeypatch):
         with pytest.raises(module.IssueIntegrationError, match="STATE_UNVERIFIED"):
             module.linear_sync_transition(issue, team, completed)
         state["type"] = "completed"
+        state_organization["id"] = "wrong-org"
+        queries.clear()
+        with pytest.raises(module.IssueIntegrationError, match="TEAM_UNVERIFIED"):
+            module.linear_sync_transition(issue, team, completed)
+        assert queries == ["query CFSyncState"]
+        state_organization["id"] = "org"
         with pytest.raises(module.IssueIntegrationError, match="DESCRIPTION_CHANGED"):
             module.linear_sync_transition(issue, team, completed, "Proof")
+        queries.clear()
         result = module.linear_sync_transition(issue, team, completed)
+        assert queries == [
+            "query CFSyncState",
+            "query CFSyncIssue",
+            "mutation CFSyncClose",
+            "query CFSyncIssue",
+        ]
         assert result["description"] == "Human edits"
         assert result["state_type"] == "completed"
         assert module.linear_sync_transition(issue, team, completed) == result

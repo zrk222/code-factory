@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Integrations · Factory Studio</title>
+<style>
+ :root { color-scheme:light dark; --page:#f2f6fb; --card:#fff; --ink:#112d45; --muted:#465d71; --rule:#b5c6d4; --accent:#08664f; --wash:#e5f5ee; --focus:#215cbe; font:16px/1.6 system-ui,sans-serif }
+@media(prefers-color-scheme:dark){:root{--page:#0f1923;--card:#172937;--ink:#f2f7ff;--muted:#bdcedf;--accent:#75dfbe;--wash:#173f3a;--rule:#57768b;--focus:#ffca68}}
+*{box-sizing:border-box} [hidden]{display:none!important}
+body{background:var(--page);color:var(--ink);margin:0;padding:clamp(1rem,4vw,3rem)}
+main{max-width:66rem;margin:auto}
+a{color:var(--accent)} h1,h2,h3{line-height:1.16;letter-spacing:-.025em;margin:.5em 0}h1{font-size:clamp(1.8rem,4vw,2.6rem)}
+h2{font-size:1.25rem;margin-top:0}p{margin:.6rem 0 1rem;max-width:65ch}
+.grid{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,5fr);align-items:start;gap:1.15rem}
+section{background:var(--card);border:1px solid var(--rule);border-radius:1rem;padding:clamp(1rem,2.5vw,2rem);box-shadow:0 5px 18px #18334809;min-width:0}
+label,.hint{display:block}label{font-weight:600}.hint,.muted{color:var(--muted);font-size:.93rem}
+input,button,textarea{font:inherit;min-height:44px}textarea{resize:vertical}input[type=text],textarea{display:block;width:100%;margin:.28rem 0 .85rem;padding:.58rem .65rem;background:var(--card);color:inherit;border:1px solid var(--rule);border-radius:.5rem}
+.actions,nav{display:flex;flex-wrap:wrap;gap:.55rem;align-items:center;margin:1rem 0}
+nav{justify-content:space-between}nav .actions{margin:0}
+button{min-height:44px;padding:.55rem .9rem;border:1px solid var(--rule);border-radius:.55rem;background:var(--card);color:inherit;cursor:pointer;font-weight:600}
+.primary,button[type=submit],button[aria-pressed=true]{background:var(--accent);color:var(--card);border-color:var(--accent)}
+button:disabled{opacity:.64;cursor:default}button:not(:disabled):hover{box-shadow:0 2px 6px #18334826;border-color:var(--accent)}
+:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+.step{color:var(--accent);font-size:.79rem;font-weight:700;letter-spacing:.085em;text-transform:uppercase}
+#result,#jira-state,#outcome{color:var(--accent);background:var(--wash);border-radius:.6rem;padding:.75rem;margin-bottom:0;overflow-wrap:anywhere}
+[role=status]:empty{display:none}code{overflow-wrap:anywhere}code,output{font-size:.91rem}output{display:block}
+#ticket-form{border-bottom:1px solid var(--rule);padding-bottom:.3rem;margin-bottom:1.25rem}
+@media(max-width:47rem){.grid{grid-template-columns:minmax(0,1fr)}button{flex-grow:1}nav .actions{width:100%}}
+@media(prefers-reduced-motion:no-preference){button{transition:background-color .16s,border-color .16s,box-shadow .16s}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<nav aria-label="Studio"><a href="/">← Factory Studio</a>
+<div class="actions" role="group" aria-label="Choose tracker">
+<button type="button" data-provider="linear" aria-pressed="true">Linear</button>
+<button type="button" data-provider="jira" aria-pressed="false">Jira Cloud</button></div></nav>
+<h1>Issue tracking</h1>
+<p>Start with a ticket. Verify the change. Send the proof back for review.</p>
+</header>
+<div class="grid">
+<section id="linear-panel" aria-labelledby="linear-title">
+<p class="step">01 · Linear</p>
+<h2 id="linear-title">Connect your workspace</h2>
+<p>Connect a Linear workspace so Code Factory can read issues and publish evidence comments with your approval. Linear opens in your browser for consent. Credentials stay in your operating system’s secure vault.</p>
+<form id="linear">
+<label for="alias">Connection name</label>
+<span id="alias-hint" class="hint">Use this name in Factory commands and agent setup.</span>
+<input id="alias" type="text" value="work" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9.\x5F\x2D]{0,63}" aria-describedby="alias-hint" autocomplete="off">
+<label><input id="sync" type="checkbox"> Request permission to create issues and update their status during approved syncs</label>
+<div class="actions">
+<button type="submit" id="connect">Connect Linear</button>
+<button type="button" id="status">Check connection</button>
+</div>
+<p id="result" role="status"></p>
+</form>
+</section>
+<section id="jira-panel" hidden aria-labelledby="jira-title">
+<p class="step">01 · Jira Cloud</p><h2 id="jira-title">Use the Studio host</h2>
+<p>The site and credentials stay on this computer. Studio reads the configured site and never asks for a token here.</p>
+<p class="muted">Set <code>FACTORY_JIRA_SITE</code> to your HTTPS site, such as <code>https://team.atlassian.net</code>. Supply <code>FACTORY_JIRA_EMAIL</code> and <code>FACTORY_JIRA_TOKEN</code> through your secret manager, then restart Studio.</p>
+<button id="jira-check" type="button">Check local setup</button>
+<p role="status" id="jira-state"></p>
+</section>
+<section aria-labelledby="work-title">
+<p class="step">02 · Ticket to proof</p><h2 id="work-title">Bring work into Code Factory</h2>
+<form id="ticket-form">
+<label for="ticket">Issue key</label><input type="text" id="ticket" placeholder="APP-123" maxlength="48" required autocomplete="off">
+<label for="criteria">Acceptance criteria <span class="muted">(optional)</span></label>
+<textarea id="criteria" rows="2" maxlength="8192" placeholder="One reviewed criterion per line" aria-describedby="criteria-hint"></textarea>
+<span class="hint" id="criteria-hint">Match each criterion to a workflow requirement to prepare an evidence draft.</span>
+<button type="submit">Import issue</button><p class="muted">Saves one local copy for review. Ticket text never runs as instructions.</p>
+</form>
+<p class="step">03 · Proof to tracker</p><h2>Preview issue changes</h2>
+<p class="muted">Check the clean branch for tracked gaps and fixes. Preview saves a local receipt. No issue will be changed.</p>
+<form id="preview">
+<div id="linear-fields">
+<label for="team">Team UUID</label><input type="text" id="team" maxlength="36" required autocomplete="off">
+<label for="done">Completed state UUID</label><input type="text" id="done" maxlength="36" required autocomplete="off">
+</div>
+<div id="jira-fields" hidden>
+<label for="project">Project key</label><input type="text" id="project" placeholder="APP" maxlength="31" disabled required autocomplete="off">
+<label for="kind">Issue type ID</label><input type="text" id="kind" inputmode="numeric" maxlength="19" disabled required>
+<label for="transition">Transition ID to Done</label><input type="text" id="transition" inputmode="numeric" maxlength="19" disabled required>
+</div>
+<button type="submit" id="preview-submit">Preview sync</button>
+</form>
+<p role="status" id="outcome"></p>
+<output id="receipt"></output>
+<div id="review-step" hidden>
+  <p class="muted" id="review-hint">Run this preview again in your project terminal. Add <code>--apply</code> only after reviewing the proposed changes.</p>
+  <code id="review-command"></code>
+  <div class="actions"><button type="button" id="copy-preview">Copy preview command</button></div>
+</div>
+<p class="muted">Review the receipt before approving changes in the CLI. Closing a tracked issue requires fresh proof.</p>
+</section>
+</div>
+</main>
+<script>
+const token = __FACTORY_STUDIO_TOKEN__;
+const form = document.getElementById('linear');
+const alias = document.getElementById('alias');
+const sync = document.getElementById('sync');
+const connect = document.getElementById('connect');
+const status = document.getElementById('status');
+const result = document.getElementById('result');
+let busy = false;
+let saved = false;
+function updateControls() {
+  for(const element of document.querySelectorAll('button, input, textarea')) element.disabled=busy || !!element.closest('[hidden]');
+  alias.disabled = sync.disabled = status.disabled = busy;
+  connect.disabled = busy || saved;
+}
+async function check(action) {
+  if (busy || !form.reportValidity()) return;
+  clearReceipt();
+  busy = true;
+  updateControls();
+  result.textContent = action === 'connect' ? 'Complete consent in the Linear browser window.' : 'Checking your local vault…';
+  try {
+    const response = await fetch('/api/integrations/linear', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Factory-Studio-Token': token},
+      body: JSON.stringify({action, connection: alias.value, enable_sync: action === 'connect' && sync.checked})
+    });
+    const value = await response.json();
+    if (!response.ok) {
+      result.textContent = value.message || 'Connection check failed. Try again.';
+      return;
+    }
+    saved = value.state === 'CONNECTED' || value.state === 'EXPIRED';
+    const permission = value.sync_enabled ? 'Status updates enabled for approved syncs.' : 'Read and comment access. To update issue status, use a new connection name and request sync permission.';
+    result.textContent =
+      value.state === 'CONNECTED' ? 'Connected as ' + value.connection + '. ' + permission :
+      value.state === 'EXPIRED' ? 'Saved grant for ' + value.connection + '. Factory refreshes the grant on use. ' + permission :
+      'No saved connection for ' + value.connection + '.';
+  } catch {
+    result.textContent = 'Studio did not return a result. Check the connection before retrying.';
+  } finally {
+    busy = false;
+    updateControls();
+  }
+}
+form.onsubmit = event => { event.preventDefault(); check('connect'); };
+status.onclick = () => check('status');
+alias.oninput = () => { saved = false; result.textContent = ''; updateControls(); };
+const byId=id=>document.getElementById(id);
+const switches=Array.from(document.querySelectorAll('[data-provider]'));
+const outcome=byId('outcome'), receipt=byId('receipt');
+let provider='linear';
+function clearReceipt(){
+  outcome.textContent=receipt.textContent=byId('review-command').textContent='';
+  byId('review-step').hidden=true;
+  byId('copy-preview').textContent='Copy preview command';
+}
+byId('copy-preview').onclick=async()=>{
+  const command=byId('review-command').textContent;
+  if(!command)return;
+  try{
+    await navigator.clipboard.writeText(command);
+    byId('copy-preview').textContent='Copied';
+  }catch{byId('copy-preview').textContent='Select the command above to copy';}
+};
+function changeProvider(name) {
+  if(busy) return;
+  provider=name;
+  clearReceipt();
+  byId("ticket").value=byId("criteria").value="";
+  for(const button of switches) {
+    const active=button.dataset.provider===name;
+    button.setAttribute('aria-pressed',String(active));
+    byId(button.dataset.provider+'-panel').hidden=!active;
+    const fields=byId(button.dataset.provider+'-fields');
+    fields.hidden=!active;
+    for(const input of fields.querySelectorAll('input')) input.disabled=!active;
+  }
+  updateControls();
+  if(name==='jira') tracker('status');
+  else check('status');
+}
+for(const b of switches) b.onclick=()=>changeProvider(b.dataset.provider);
+async function tracker(action) {
+  if(busy || (provider==='linear' && !alias.reportValidity()))return;
+  const text=id=>byId(id).value.trim();
+  const payload={provider,action};
+  if(provider==='linear') payload.connection=text('alias');
+  if(action==='import'){
+    payload.issue=text('ticket').toUpperCase();
+    payload.criteria=text('criteria').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  }
+  if(action==='preview')Object.assign(payload,provider==='linear'
+    ?{team:text('team').toLowerCase(),completed_state:text('done').toLowerCase()}
+    :{project:text('project').toUpperCase(),issue_type:text('kind'),completed_state:text('transition')});
+  const notice=action==='status'?byId('jira-state'):outcome;
+  clearReceipt();
+  notice.textContent=action==='import'?'Reading the issue…':action==='preview'?'Checking the branch and preparing a receipt…':'Checking the local setup…';
+  busy=true; updateControls();
+  try{
+    const response=await fetch('/api/integrations/issues',{method:'POST',
+      headers:{'X-Factory-Studio-Token':token,'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const value=await response.json();
+    if(!response.ok){notice.textContent=value.message || 'Check your tracker configuration.';return;}
+    if(value.state==='CONFIGURED')notice.textContent='Credentials configured for '+value.site+'. Import a ticket to verify access.';
+    else if(value.state==='IMPORTED')notice.textContent=value.issue+' imported. '+(value.command?'Check the criteria against your workflow.':'Add reviewed criteria and import again to prepare a draft.');
+    else if(value.state==='PREVIEW')notice.textContent=value.head+' · '+value.track+' to track · '+value.verify+' to recheck for closure · '+value.review+' need review. No changes sent.';
+    else notice.textContent='Incomplete proof. Resolve missing coverage before syncing.';
+    receipt.textContent=value.receipt || '';
+    if(['IMPORTED','PREVIEW'].includes(value.state) && value.command){
+      const draft=value.state==='IMPORTED';
+      byId('review-hint').textContent=draft
+        ? 'Use your contract and observations files to verify the mapping. The draft stays local.'
+        : 'Recheck this preview in the project terminal. Add --apply only after reviewing the proposed changes.';
+      byId('copy-preview').textContent=draft?'Copy draft command':'Copy preview command';
+      byId('review-command').textContent=value.command;
+      byId('review-step').hidden=false;
+    }
+  }catch{notice.textContent='Studio did not finish the request. Check your connection and try again.';}
+  finally{busy=false;updateControls();}
+}
+byId('ticket-form').onsubmit=e=>{e.preventDefault();tracker('import');};
+byId('preview').onsubmit=e=>{e.preventDefault();tracker('preview');};
+byId('jira-check').onclick=()=>tracker('status');
+document.querySelector('main').addEventListener('input',clearReceipt);
+check('status');
+</script>
+</body>
+</html>

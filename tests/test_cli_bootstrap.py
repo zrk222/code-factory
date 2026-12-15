@@ -1223,6 +1223,81 @@ def test_linear_connect_callback_rejects_bad_host_and_closes_listener(
     assert bound["server"].fileno() == -1
 
 
+@pytest.mark.parametrize(
+    ("provider", "state", "action", "expected", "next_step"),
+    [
+        (
+            "linear",
+            "PREVIEW",
+            "PROPOSE_TRACK",
+            "Proposed tracking 1",
+            "obtain approval",
+        ),
+        (
+            "jira",
+            "APPLIED",
+            "VERIFIED_CLOSED",
+            "verified closed 1",
+            "fresh local proof",
+        ),
+        (
+            "jira",
+            "REVIEW_REQUIRED",
+            "REMOTE_STATE_REVIEW_REQUIRED",
+            "need review 1",
+            "Inspect the receipt and tracker",
+        ),
+    ],
+)
+def test_issue_sync_human_lifecycle_preserves_json(
+    provider,
+    state,
+    action,
+    expected,
+    next_step,
+    monkeypatch,
+    capsys,
+):
+    from factoryline.cli_integrations import _run_issue_sync
+
+    result = {
+        "state": state,
+        "proof_outcome": "CHECK_PASSED",
+        "path": ".factory/issues/sync.json",
+        "actions": [{"action": action}],
+        "review_required": int(state == "REVIEW_REQUIRED"),
+    }
+    args = SimpleNamespace(
+        root=".",
+        connection="work" if provider == "linear" else None,
+        team=None,
+        completed_state=None,
+        provider=provider,
+        project=None,
+        site=None,
+        issue_type=None,
+        test=None,
+        python=None,
+        apply=state != "PREVIEW",
+        expert_token=provider == "jira",
+        json=False,
+    )
+
+    def sync(root, **kwargs):
+        assert kwargs["apply"] is args.apply
+        assert kwargs["provider"] == provider
+        return result
+
+    monkeypatch.setattr("factoryline.integrations.sync_proof_issues", sync)
+    expected_exit = 2 if state == "REVIEW_REQUIRED" else 0
+    assert _run_issue_sync(args) == expected_exit
+    output = capsys.readouterr().out
+    assert expected in output and next_step in output
+    args.json = True
+    assert _run_issue_sync(args) == expected_exit
+    assert json.loads(capsys.readouterr().out) == result
+
+
 def test_issues_rejects_linear_connection_for_jira(monkeypatch, capsys):
     from factoryline import cli_integrations as cli
 

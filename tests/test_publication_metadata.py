@@ -219,13 +219,19 @@ def test_python_wheel_data_is_explicit_and_does_not_depend_on_package_discovery(
         "studio_janitor.html",
         "studio_activity.html",
         "studio_live.html",
+        "studio_integrations.html",
         "appforge_gallery.html",
     }.issubset(options["package-data"]["factoryline"])
 
 
 def test_release_integrity_rejects_unlisted_studio_asset(tmp_path: Path) -> None:
     project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    for asset in ("studio_audit.js", "studio_live.html", "appforge_gallery.html"):
+    for asset in (
+        "studio_audit.js",
+        "studio_live.html",
+        "studio_integrations.html",
+        "appforge_gallery.html",
+    ):
         missing = project.replace(f', "{asset}"', "")
         (tmp_path / "pyproject.toml").write_text(missing, encoding="utf-8")
         result = _python_package_data_check(tmp_path)

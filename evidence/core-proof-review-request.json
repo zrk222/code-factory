@@ -870,7 +870,13 @@
         "tests/test_integrations.py::test_linear_sync_transport_lifecycle",
         "tests/test_integrations.py::test_linear_sync_transport_oauth_opt_in",
         "tests/test_integrations.py::test_linear_sync_transport_rejects_partial_graphql",
-        "tests/test_studio.py::test_linear_studio_requires_local_session_and_reuses_saved_grant"
+        "tests/test_studio.py::test_linear_studio_requires_local_session_and_reuses_saved_grant",
+        "tests/test_studio.py::test_tracker_studio_secure_preview_and_ticket_import",
+        "tests/test_studio.py::test_tracker_studio_preview_switches_without_stale_receipts",
+        "tests/test_studio.py::test_live_prior_scope_gaps_stay_in_history_without_masking_a_new_failure",
+        "tests/test_integrations.py::test_jira_preview_skips_actor_but_apply_requires_identity",
+        "tests/test_integrations.py::test_jira_close_rechecks_transition_after_verification_comment",
+        "tests/test_cli_bootstrap.py::test_issue_sync_human_lifecycle_preserves_json"
       ],
       "inputs": [
         "docs/AGENT_EXPERIENCE.md",
@@ -878,6 +884,7 @@
         "factoryline/cli_foundations.py",
         "factoryline/cli_integrations.py",
         "factoryline/data/linear-agent-profile.json",
+        "factoryline/studio_integrations.html",
         "factoryline/assembly_process.py",
         "factoryline/e2e_proof.py",
         "factoryline/integrations.py",

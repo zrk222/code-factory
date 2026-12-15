@@ -2746,113 +2746,173 @@ def _janitor_html(token: str) -> str:
 
 
 def _linear_integration_html(token: str) -> str:
-    return r"""<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Integrations · Factory Studio</title>
-<style>
-:root { color-scheme: dark; background: #101820; color: #e9f2f4; font: 1rem/1.6 system-ui, sans-serif; }
-body { margin: 0; padding: clamp(1rem,4vw,3rem); line-height: 1.6; }
-main { max-width: 37rem; margin: 0 auto; }
-a { color: #9ee9d9; }
-h1, h2 { line-height: 1.2; }
-section { background: #17252d; border: 1px solid #49606c; border-radius: .8rem; padding: 2rem; }
-section h2 { margin-top: 0; }
-label, .hint { display: block; }
-.hint { color: #bed0d7; }
-input, button { font: inherit; }
-input[type=text] { display: block; box-sizing: border-box; width: 100%; margin: .25rem 0 1rem; padding: .5rem .75rem; background: #101820; color: inherit; border: 1px solid #8ba3af; border-radius: .45rem; }
-.actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.25rem; }
-button { padding: .5rem .85rem; border: 1px solid #8ba3af; border-radius: .45rem; background: #17252d; color: inherit; cursor: pointer; }
-button[type=submit] { background: #9ee9d9; border-color: #9ee9d9; color: #102621; font-weight: 650; }
-button:not(:disabled):hover { border-color: #e9f2f4; box-shadow: 0 0 0 1px #e9f2f4; }
-button:disabled { opacity: .6; cursor: default; }
-:focus-visible { outline: 3px solid #f5c579; outline-offset: 3px; }
-#result { margin-bottom: 0; }
-@media (max-width: 30rem) {
-  section { padding: 1rem; }
-  .actions > button { width: 100%; }
-}
-@media (prefers-reduced-motion: no-preference) {
-  button { transition: border-color .15s ease, box-shadow .15s ease; }
-}
-</style>
-</head>
-<body>
-<main>
-<header>
-<nav aria-label="Studio"><a href="/">Factory Studio</a></nav>
-<h1>Integrations</h1>
-</header>
-<section aria-labelledby="linear-title">
-<h2 id="linear-title">Linear</h2>
-<p>Connect a Linear workspace so Code Factory can read issues and publish evidence comments with your approval. Linear opens in your browser for consent. Credentials stay in your operating system’s secure vault.</p>
-<form id="linear">
-<label for="alias">Connection name</label>
-<span id="alias-hint" class="hint">Use this name in Factory commands and agent setup.</span>
-<input id="alias" type="text" value="work" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9.\x5F\x2D]{0,63}" aria-describedby="alias-hint" autocomplete="off">
-<label><input id="sync" type="checkbox"> Request permission to create issues and update their status during approved syncs</label>
-<div class="actions">
-<button type="submit" id="connect">Connect Linear</button>
-<button type="button" id="status">Check connection</button>
-</div>
-<p id="result" role="status"></p>
-</form>
-</section>
-</main>
-<script>
-const token = __FACTORY_STUDIO_TOKEN__;
-const form = document.getElementById('linear');
-const alias = document.getElementById('alias');
-const sync = document.getElementById('sync');
-const connect = document.getElementById('connect');
-const status = document.getElementById('status');
-const result = document.getElementById('result');
-let busy = false;
-let saved = false;
-function updateControls() {
-  alias.disabled = sync.disabled = status.disabled = busy;
-  connect.disabled = busy || saved;
-}
-async function check(action) {
-  if (busy || !form.reportValidity()) return;
-  busy = true;
-  updateControls();
-  result.textContent = action === 'connect' ? 'Complete consent in the Linear browser window.' : 'Checking your local vault…';
-  try {
-    const response = await fetch('/api/integrations/linear', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json', 'X-Factory-Studio-Token': token},
-      body: JSON.stringify({action, connection: alias.value, enable_sync: action === 'connect' && sync.checked})
-    });
-    const value = await response.json();
-    if (!response.ok) {
-      result.textContent = value.message || 'Connection check failed. Try again.';
-      return;
+    source = (
+        Path(__file__).with_name("studio_integrations.html").read_text(encoding="utf-8")
+    )
+    return source.replace("__FACTORY_STUDIO_TOKEN__", json.dumps(token))
+
+
+_TRACKER_WORK = threading.Lock()
+
+
+def _studio_tracker_target(provider, payload):
+    """Use the operator's pinned site. The browser never supplies an origin or a secret."""
+    from . import integrations as api
+
+    if provider == "linear":
+        alias = api._linear_alias(payload["connection"])
+        state = api.linear_connection_status(alias)
+        if state.get("state") not in ("CONNECTED", "EXPIRED"):
+            raise StudioRequestError(
+                "CONNECTION_REQUIRED", "Connect Linear or check the saved name.", 409
+            )
+        return {"connection": alias}
+    site = os.environ.get("FACTORY_JIRA_SITE", "").strip().rstrip("/")
+    try:
+        api._issue_target("jira", "CF-1", site)
+        api._issue_credentials("jira")
+    except api.IssueIntegrationError as exc:
+        raise StudioRequestError(
+            "JIRA_SETUP_REQUIRED",
+            "Set FACTORY_JIRA_SITE, FACTORY_JIRA_EMAIL and FACTORY_JIRA_TOKEN on the Studio host and restart Studio.",
+            409,
+        ) from exc
+    return {"site": site}
+
+
+def _tracker_import(root, provider, target, issue, criteria):
+    from contextlib import nullcontext
+    from . import integrations as api
+
+    site = target.get("site", "")
+    api._issue_target(provider, issue, site)
+    grant = (
+        api.use_linear_connection(target["connection"])
+        if provider == "linear"
+        else nullcontext()
+    )
+    with grant:
+        saved = api.import_issue(root, provider, issue, site=site, criteria=criteria)
+    result = {"state": "IMPORTED", "receipt": saved["path"], "issue": issue}
+    if criteria:
+        result["command"] = (
+            f"factory issues draft --imported .factory/issues/import-{saved['sha256']}.json"
+            " --contract checks.json --observations observations.json --json"
+        )
+    return result
+
+
+def _tracker_preview(root, provider, target, payload):
+    from collections import Counter
+    from .integrations import sync_proof_issues
+
+    fields = ("team",) if provider == "linear" else ("project", "issue_type")
+    options = {key: payload[key] for key in (*fields, "completed_state")}
+    saved = sync_proof_issues(root, provider=provider, apply=False, **target, **options)
+    counts = Counter(row["action"] for row in saved["actions"])
+    # Only copy the validated, non-mutating preview. User input is never executed.
+    argv = (
+        ["--connection", target["connection"], "--team", options["team"]]
+        if provider == "linear"
+        else [
+            "--provider",
+            "jira",
+            "--expert-token",
+            "--site",
+            target["site"],
+            "--project",
+            options["project"],
+            "--issue-type",
+            options["issue_type"],
+        ]
+    )
+    return {
+        "command": " ".join(
+            [
+                "factory",
+                "issues",
+                "sync",
+                *argv,
+                "--completed-state",
+                options["completed_state"],
+                "--json",
+            ]
+        ),
+        "state": saved["state"],
+        "receipt": saved["path"],
+        "head": saved["head"][:12],
+        "track": counts["PROPOSE_TRACK"],
+        "verify": counts["PROPOSE_VERIFY_CLOSE"],
+        "review": saved["review_required"],
+        "gate": saved["proof_outcome"],
     }
-    saved = value.state === 'CONNECTED' || value.state === 'EXPIRED';
-    const permission = value.sync_enabled ? 'Status updates enabled for approved syncs.' : 'Read and comment access.';
-    result.textContent =
-      value.state === 'CONNECTED' ? 'Connected as ' + value.connection + '. ' + permission :
-      value.state === 'EXPIRED' ? 'Saved grant for ' + value.connection + '. Factory refreshes the grant on use. ' + permission :
-      'No saved connection for ' + value.connection + '.';
-  } catch {
-    result.textContent = 'Studio did not return a result. Check the connection before retrying.';
-  } finally {
-    busy = false;
-    updateControls();
-  }
-}
-form.onsubmit = event => { event.preventDefault(); check('connect'); };
-status.onclick = () => check('status');
-alias.oninput = () => { saved = false; result.textContent = ''; updateControls(); };
-check('status');
-</script>
-</body>
-</html>
-""".replace("__FACTORY_STUDIO_TOKEN__", json.dumps(token))
+
+
+def _tracker_inputs(payload):
+    fields = payload.copy()
+    criteria = fields.pop("criteria", []) if fields.get("action") == "import" else []
+    if (
+        not isinstance(criteria, list)
+        or len(criteria) > 64
+        or not all(isinstance(c, str) and 0 < len(c.strip()) <= 2048 for c in criteria)
+        or not all(
+            isinstance(v, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}", v)
+            for v in fields.values()
+        )
+    ):
+        raise StudioRequestError(
+            "TRACKER_REQUEST_INVALID",
+            "Check the fields and enter one criterion per line.",
+        )
+    return fields, criteria
+
+
+def _studio_tracker_request(root, payload):
+    payload, criteria = _tracker_inputs(payload)
+    provider = payload.get("provider")
+    action = payload.get("action")
+    fields = {"action", "provider"}
+    if provider == "linear":
+        fields.add("connection")
+    if action == "import":
+        fields.add("issue")
+    elif action == "preview":
+        fields.add("completed_state")
+        fields.update({"team"} if provider == "linear" else {"project", "issue_type"})
+    valid = provider in ("linear", "jira") and action in ("status", "preview", "import")
+    if not valid or set(payload) != fields:
+        raise StudioRequestError(
+            "TRACKER_REQUEST_INVALID", "Check the provider and required fields."
+        )
+    if not _TRACKER_WORK.acquire(blocking=False):
+        raise StudioRequestError(
+            "TRACKER_BUSY",
+            "A tracker request is already running. Wait for its receipt.",
+            409,
+        )
+    try:
+        target = _studio_tracker_target(provider, payload)
+        if action == "status":
+            return {"state": "CONFIGURED", **target}
+        if action == "import":
+            return _tracker_import(root, provider, target, payload["issue"], criteria)
+        return _tracker_preview(root, provider, target, payload)
+    except StudioRequestError:
+        raise
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        message = {
+            "ISSUE_SYNC_REQUIRES_CLEAN_WORKTREE": "Commit or stash changes, then preview again.",
+            "ISSUE_SYNC_CHECKOUT_CHANGED": "The branch changed. Run a fresh preview.",
+            "LINEAR_SYNC_UUID_INVALID": "Enter the team and completed state UUIDs.",
+            "ISSUE_IDENTIFIER_INVALID": "Use the issue key, for example APP-123.",
+            "ISSUE_SYNC_REQUIRES_REPO_ROOT": "Start Studio at the Git repository root.",
+        }.get(
+            str(exc).split(":")[0],
+            "Check the tracker permissions, project and identifiers, then retry.",
+        )
+        raise StudioRequestError("TRACKER_UNAVAILABLE", message, 422) from exc
+    finally:
+        _TRACKER_WORK.release()
 
 
 def _linear_connection_from_studio(payload: dict[str, Any]) -> dict[str, Any]:
@@ -3121,6 +3181,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
             "/api/studio-audit/prepare",
             "/api/studio-audit/pause",
             "/api/integrations/linear",
+            "/api/integrations/issues",
         }
 
     def _drain_rejected_body(self, content_length: int) -> None:
@@ -3165,6 +3226,8 @@ class _StudioHandler(BaseHTTPRequestHandler):
             raise StudioRequestError("NO_ACTIVE_ASSEMBLY", str(exc), 409) from exc
 
     def _dispatch_post_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.path == "/api/integrations/issues":
+            return _studio_tracker_request(self.studio_root, payload)
         if self.path == "/api/integrations/linear":
             return _linear_connection_from_studio(payload)
         if self.path == "/api/activity/stop":
@@ -3196,7 +3259,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
                 403, "TOKEN_REQUIRED", "valid Studio session token required"
             )
             return
-        if self.path == "/api/integrations/linear":
+        if self.path in {"/api/integrations/linear", "/api/integrations/issues"}:
             origins = self.headers.get_all("Origin")
             if not self._has_local_host() or (
                 origins and origins != [f"http://{self.headers['Host']}"]
@@ -3427,7 +3490,11 @@ class _AssistedActivityHandler(_ActivityHandler):
     frame_ancestors = "'none'"
 
     def _snapshot(self, root):
-        return {**super()._snapshot(root), "assistant": self.assistant.status()}
+        frame = super()._snapshot(root)
+        command = frame["active_by_brick"].get("factory", {})
+        busy = command.get("action") in ("scan", "check")
+        frame["assistant"] = self.assistant.status(foreground=busy)
+        return frame
 
     def do_POST(self) -> None:
         self.close_connection = True
