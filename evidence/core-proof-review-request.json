@@ -1419,6 +1419,8 @@
         "tests/test_mcp.py::test_cursor_install_preserves_servers_and_separates_worktrees",
         "tests/test_benchmark_lab.py::test_blind_overlap_compares_unique_cases_and_counts_all_tokens",
         "tests/test_benchmark_lab.py::test_study_observer_reconciles_registered_funnel",
+        "tests/test_benchmark_lab.py::test_study_case_trace_preserves_scope_and_no_credit",
+        "tests/test_benchmark_lab.py::test_study_read_handoff_is_exact_and_bounded",
         "tests/test_security_sensors_pack.py::test_scoreboard_paths_route_to_the_same_sensor_inventory",
         "tests/test_studio.py::test_live_frame_keeps_all_retained_issues_and_refreshes_cached_views",
         "tests/test_studio.py::test_live_incomplete_check_survives_rotation_until_a_receipted_pass",

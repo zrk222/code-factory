@@ -251,6 +251,39 @@ Aggregate consistency cannot verify individual labels or replace the
 private replay or human calibration. Use a fresh checkout if Windows
 converted the receipt's final newline. The digest above pins the Git bytes.
 
+The public output compares labelled case recall and line precision with
+a strict 80% threshold. It also reports the separate 95% precision goal.
+A threshold result is descriptive. It cannot change a registered decision.
+
+The private `study audit` output includes a read-only `observer` trace for
+every registered case. Use the receipt hash and `case_ref` to compare
+replays. Each reference is a deterministic pseudonym, so keep traces local.
+A missing evaluation has null outcomes. An observed case with zero matching
+lines has explicit zero counts. The trace binds both arms, second-pass
+survivor counts and label support without copying file paths or source.
+Unreconciled records stop the audit. Only the aggregate receipt can be
+checked without the private evidence.
+
+**Read evidence.** Historical runs without a recorded handoff report
+`hunter_reads.status=UNVERIFIED`. The private audit accepts
+`--read-evidence DISPATCH DISPATCH_SHA READS READS_SHA` with an independently
+pinned result. It never generates acknowledgements. The custodian freezes
+one opaque ticket per case bundle, independent of the final study outcomes.
+Keep the mapping and all retrospective traces away from blind reviewers.
+
+The dispatch uses `factory.blind-dispatch.v1`, role `hunter`, the ordered
+case digest in `cohort_sha256`, the registered packet runner digest in
+`runner_sha256`, and UTC epoch milliseconds `start_ms` and `deadline_ms`.
+Each entry in `items` has a unique random 64-hex `id`, an `input_sha256`
+and a private `case_ref` computed as SHA-256 of the compact UTF-8 JSON
+array of the cohort digest and registered ID. The separate
+`factory.blind-read-log.v1` binds `dispatch_sha256`, `runner_sha256` and
+`output_sha256` for the saved Hunter findings. Its `items` return the
+ticket `id`, `input_sha256` and `read_ms` in the half-open time window.
+Missing, repeated, extra or late returns fail the check. A match verifies
+record consistency only. Provider identity, comprehension and detection
+accuracy require separate evidence.
+
 ### Would an additional reviewer help?
 
 Q15 compared two verification policies on **one shared Hunter pass**. It cannot
