@@ -4206,8 +4206,15 @@ def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypat
     assert not (directory.parent / "outside.daily").exists()
 
 
-def test_live_retry_clears_current_failure_but_retains_failure_history(tmp_path):
-    """Keep an older failure visible across unrelated work and timeline rollover."""
+def test_live_retry_clears_current_failure_but_retains_failure_history(
+    tmp_path, monkeypatch
+):
+    """Keep a retry ordered even with a coarse Windows clock and timeline rollover."""
+    import time
+
+    tick = time.time_ns()
+    monkeypatch.setattr(time, "time_ns", lambda: tick)
+    monkeypatch.setattr(time, "monotonic_ns", lambda: tick)
     from factoryline.live_activity import (
         LiveOperation,
         live_directory,
@@ -4832,6 +4839,11 @@ def test_t3_actions_open_the_appforge_gallery():
         (Path(__file__).resolve().parents[1] / "t3.json").read_text(encoding="utf-8")
     )["scripts"]
     assert all(a["command"].startswith("factory live --root . ") for a in actions)
+    daily = [a["command"] for a in actions if a["name"].startswith("Daily check")]
+    assert daily == [
+        "factory live --root . -- factory check --root . --staged",
+        "factory live --root . -- factory check --root . --since origin/main",
+    ]
     gallery = next(a for a in actions if a["name"] == "Open AppForge designs")
     assert gallery["command"] == "factory live --root . --attach --page appforge"
 

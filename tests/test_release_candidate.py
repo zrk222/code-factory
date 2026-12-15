@@ -1103,6 +1103,7 @@ def test_monthly_cap_receipt_flag_rejects_wrong_tag(
             "0.52.10",
             "Publish 0.52.10 with the integrated fixes and a one-time cadence exception",
         ),
+        ("0.52.11", "Approve the v0.52.11 core-only exception"),
     ],
 )
 def test_core_cadence_exception_is_owner_source_and_run_bound(

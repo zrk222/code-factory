@@ -266,7 +266,12 @@ Fleet mode reads the existing `factory.control-fleet.v1` manifest. Each
 repository needs `id`, `path` and `policy`. Optional `risk` orders work from
 `CRITICAL` to `LOW`, defaulting to `MEDIUM`. The dashboard shows staged
 checks and receipt digests under a shared budget. Add `--json` to save the
-report. Policy coverage is a separate command without `--check`.
+report. A changed index or exhausted deadline prevents a clean result. Retry
+with a larger budget or resume with the same key. A busy queue, a modified
+checkpoint or a different key cannot authorize reuse. History retains the last
+20 summaries with fresh, reused, successful and failed counts. Check the
+report and receipt digests before acting. Policy coverage is a separate
+command without `--check`.
 
 ## Built-in quick checks
 

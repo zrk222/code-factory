@@ -7,6 +7,16 @@
       "icon": "play"
     },
     {
+      "name": "Daily check · staged",
+      "command": "factory live --root . -- factory check --root . --staged",
+      "icon": "lint"
+    },
+    {
+      "name": "Daily check · branch",
+      "command": "factory live --root . -- factory check --root . --since origin/main",
+      "icon": "test"
+    },
+    {
       "name": "First Proof on this branch",
       "command": "factory live --root . -- factory first-proof --root . --since origin/main",
       "icon": "test"

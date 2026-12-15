@@ -4493,6 +4493,101 @@ def test_t3_workspace_aggregates_exclude_other_thread_details(tmp_path, monkeypa
     assert live.workspace_activity(tmp_path) == {}
 
 
+def test_t3_daily_action_is_scoped_fresh_and_advisory(tmp_path, monkeypatch):
+    import subprocess
+    import time
+    from factoryline import live_activity as live, repo_coordination
+    from factoryline.adoption import _t3_mission_summary
+
+    def git(*args):
+        return (
+            subprocess.check_output(["git", "-C", str(tmp_path), *args])
+            .decode()
+            .strip()
+        )
+
+    git("init", "--template=")
+    git(
+        "-c",
+        "user.name=fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "base",
+    )
+    head = git("rev-parse", "HEAD")
+    cp = {"candidate_commit": head, "thread_id": "one"}
+    monkeypatch.setenv("T3CODE_THREAD_ID", "one")
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+    monkeypatch.setattr(live, "_DIRECT", type(live._DIRECT)("fixture", default=None))
+    path = tmp_path / "private_customer.py"
+    path.write_bytes(b"n = 1\n")
+    git("add", "--", path.name)
+    op = live.LiveOperation(
+        live.live_directory(tmp_path, create=True), "factory", "check", "terminal"
+    )
+    monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+    snapshot = repo_coordination._check_snapshot(
+        tmp_path, time.monotonic() + 10, None, False
+    )
+    lenses = {
+        k: {"state": "attention" if k == "security" else "unmeasured"}
+        for k in ("correctness", "security", "performance", "ux", "reliability")
+    }
+    report = dict(
+        scope="staged",
+        task=None,
+        verdict="BLOCK",
+        elapsed_ms=40,
+        lanes=[],
+        snapshot=snapshot,
+        receipt_sha256="b" * 64,
+        review=dict(
+            priority="security",
+            lenses=lenses,
+            repair="static",
+            next_action="PRIVATE_COMMAND",
+        ),
+    )
+    live.record_daily_check(tmp_path, report)
+    op.record(status="finished", exit_code=2)
+    metrics = live.workspace_activity(tmp_path, checkpoint=cp)
+    check = metrics["daily_check"]
+    assert check["advisory"] and check["state"] == "snapshot_match"
+    assert "private" not in str(check).lower()
+    summary = _t3_mission_summary(
+        None,
+        head,
+        {"status": "CAUGHT", "next_human_action": "Continue."},
+        None,
+        None,
+        metrics,
+    )
+    assert "Continue." not in summary and "Security" in summary and "BLOCK" in summary
+    assert "factory scan --static-only" in summary
+    assert "daily_check" not in live.workspace_activity(
+        tmp_path, checkpoint={**cp, "thread_id": "two"}
+    )
+    assert (
+        live.workspace_activity(
+            tmp_path, checkpoint={**cp, "candidate_commit": "f" * 40}
+        )["daily_check"]["state"]
+        == "recheck"
+    )
+    path.write_bytes(b"n = 2\n")
+    git("add", "--", path.name)
+    assert live.workspace_activity(tmp_path, checkpoint=cp)["daily_check"] == {
+        "state": "recheck",
+        "advisory": True,
+    }
+    monkeypatch.setenv("T3CODE_THREAD_ID", "two")
+    assert "daily_check" not in live.workspace_activity(
+        tmp_path, checkpoint={**cp, "thread_id": "two"}
+    )
+
+
 def test_t3_mission_summary_keeps_only_current_proof_for_the_operator():
     from factoryline.adoption import _t3_mission_summary
 

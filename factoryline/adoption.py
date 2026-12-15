@@ -4359,16 +4359,51 @@ def _t3_delivery_summary(delivery: dict) -> list[str]:
     return lines
 
 
+def _t3_check_summary(activity):
+    check = (activity or {}).get("daily_check")
+    if not check:
+        return []
+    if check["state"] != "snapshot_match":
+        return ["Daily check · recheck this revision in Project Actions"]
+    review = check["review"]
+    guidance = review.get("next_action")
+    if check.get("milestone") == "checkpoint":
+        guidance = "Waiting for human approval. Open Code Factory activity to review."
+    elif check.get("milestone") == "repair":
+        guidance = "Repair verified. Review the new proof before merging."
+    labels = [
+        name.upper() if name == "ux" else name.title()
+        for name, result in review.get("lenses", {}).items()
+        if result["state"] == "attention"
+    ]
+    return [
+        f"Daily check · {check['scope']} · {check['verdict']} · {check['elapsed_ms']} ms"
+        f" · receipt {check['receipt_sha256'][:12]}",
+        *(["Needs attention · " + ", ".join(labels)] if labels else []),
+        *([guidance] if guidance else []),
+    ]
+
+
 def _t3_workspace_summary(activity):
     if not activity:
         return []
     saved = activity["saved_tokens"]
     savings = f"{saved} saved tokens" if saved is not None else "savings unmeasured"
+    if saved is not None and int(saved) < 0:
+        savings = f"{-int(saved)} additional tokens"
+    measured = activity.get("measured_runs", 0)
     return [
         f"Workspace bricks · {activity['running_bricks']} running · "
         f"{activity['attention_bricks']} need attention",
         f"Resolved · commands {activity['resolved_commands']} · stages {activity['resolved_stages']}",
         f"Worker budget {activity['subprocess_budget']} · {savings}",
+        *(
+            [
+                f"Workspace usage · {activity['tokens_in']} in · {activity['tokens_out']} out · {measured} measured runs"
+            ]
+            if measured
+            else []
+        ),
     ]
 
 
@@ -4379,9 +4414,13 @@ def _t3_mission_summary(
     action = _t3_summary_text(feedback.get("next_human_action"))
     name = _t3_summary_text(feature) or "unbound"
     status = _t3_summary_text(feedback.get("status")) or "pending"
+    check = (activity or {}).get("daily_check", {})
+    if status == "CAUGHT" and check and check.get("verdict") != "PASS":
+        action = ""
     return "\n".join(
         [
             f"Mission {name} · checkpoint {commit[:8]}",
+            *_t3_check_summary(activity),
             f"First Proof · {status}",
             *([f"Next: {action}"] if action else []),
             *(_t3_decision_summary(decision) if decision else []),
@@ -4430,7 +4469,7 @@ def t3_current_mission(
     from .live_activity import workspace_activity
 
     delivery = _t3_mission_delivery(root, head, checkpoint["candidate_commit"])
-    activity = workspace_activity(root)
+    activity = workspace_activity(root, checkpoint=checkpoint)
     if _t3_worktree_head(root) != head:
         raise ValueError("Worktree HEAD changed while reading the mission")
     return {

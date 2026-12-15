@@ -2,6 +2,9 @@
 
 ## 0.52.11 (2026-12-14)
 
+- Run staged and branch checks in T3. The current mission shows the next action, a receipt fingerprint and measured usage. Changed inputs require a recheck.
+- Recheck fleet inputs and deadlines before returning results. Order same-tick retries in Live and preserve Windows First Proof diffs containing non-UTF-8 text.
+
 - **Check a change in one command.** Run `factory check --staged` for an offline verdict. Route maintenance work through reviewed missions and require sealed evidence for agent runs.
 - **See work as it happens.** Live shows real handoffs, fast command results and resolved retries. Configured local RED-TEAM reporting follows existing jobs without spending a free report.
 - **Use the paired v4 review prompts.** On 60 held-out Q15 cases, confirmed fix-hunk hits rose from 24 to 33. Model-judged precision fell from 124/124 to 172/180. These results cover review of changed files only.

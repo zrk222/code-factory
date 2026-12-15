@@ -18,6 +18,24 @@ project. Run `factory doctor --strict` there to check the active installation.
    worktree. Each brick shows its observed stage. **Open evidence** opens Graph
    Ops for receipts and gate state.
 
+### From the next change to the next decision
+
+Choose **Daily check · staged** for an offline check of the index or
+**Daily check · branch** for a clean branch against a trusted local
+`origin/main`. Neither action runs your tests, calls a model, or sends an
+agent message. For mutation evidence, run First Proof in a trusted worktree.
+
+**Open current mission** shows the verdict, elapsed time, receipt fingerprint
+and a suggested repair. The machine-readable `workspace_activity.daily_check`
+includes the five review dimensions. A paused Assembly asks for a human
+decision. A verified repair stays subject to review. Treat the result as
+advisory even when the Git snapshot matches. It cannot replace First Proof.
+
+The mission reader compares the thread, workspace, checkpoint commit and
+current Git inputs. If those inputs have moved, rerun the check. No previous
+verdict is carried over. Token counts are measured across the workspace.
+Savings appear only for paired runs with equivalent outcomes.
+
 ### Different apps in the same checkout
 
 Live uses a separate local viewer for each T3 thread when the host supplies
