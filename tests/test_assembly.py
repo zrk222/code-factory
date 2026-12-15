@@ -3045,6 +3045,30 @@ def test_live_host_meter_rejects_tainted_counters(tmp_path, value):
     assert live_view_snapshot(tmp_path)["host_usage"]["tokens_in"] is None
 
 
+def test_live_host_meter_only_rereads_changed_sessions(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+
+    for session in ("a", "b"):
+        live.record_host_usage(tmp_path, "codex", _codex_usage(session, 1, 2))
+    reads = []
+    original = live._host_record
+
+    def observe(path):
+        reads.append(path)
+        return original(path)
+
+    monkeypatch.setattr(live, "_host_record", observe)
+    for _ in range(2):
+        assert live.live_view_snapshot(tmp_path)["host_usage"]["tokens_in"] == "2"
+    assert len(reads) == 2
+    live.record_host_usage(tmp_path, "codex", _codex_usage("b", 122, 5))
+    reads.clear()
+    assert live.live_view_snapshot(tmp_path)["host_usage"]["tokens_in"] == "123"
+    assert len(reads) == 1
+    reads[0].unlink()
+    assert live.live_view_snapshot(tmp_path)["host_usage"]["tokens_in"] == "1"
+
+
 def test_live_host_meter_never_refreshes_old_or_invalid_reports(tmp_path):
     from factoryline.live_activity import record_host_usage, live_view_snapshot
 

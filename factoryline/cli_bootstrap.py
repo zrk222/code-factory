@@ -84,9 +84,16 @@ def main(argv=None) -> int:
     import os
 
     host = os.environ.get("FACTORY_LIVE_HOST")
-    if host in {"muse", "jetbrains", "junie", "claude", "codex"} and not os.environ.get(
-        "FACTORY_LIVE_OPERATION"
-    ):
+    if host in {
+        "muse",
+        "jetbrains",
+        "junie",
+        "claude",
+        "codex",
+        "opencode",
+        "deepseek",
+        "cursor",
+    } and not os.environ.get("FACTORY_LIVE_OPERATION"):
         return _local_client(values, host)
     return _run_command(values)
 

@@ -2060,6 +2060,31 @@ def test_shared_agent_context_discovers_detached_canonical_workers():
     assert refreshed["agent_usage_contract"] == taxonomy["agent_usage_contract"]
 
 
+def test_cursor_install_preserves_servers_and_separates_worktrees(tmp_path):
+    target = tmp_path / ".cursor/mcp.json"
+    target.parent.mkdir()
+    other = {"command": "retained"}
+    target.write_text(json.dumps({"mcpServers": {"other": other}}), encoding="utf-8")
+    with pytest.raises(McpSetupError, match="confirmation"):
+        install_project_mcp_config(tmp_path, "cursor", "yes")
+    args = (tmp_path, "cursor", "INSTALL Cursor MCP")
+    first = install_project_mcp_config(*args)
+    assert first["marker"] == "FACTORY_CURSOR_MCP_INSTALLED"
+    assert not any(first["authority"].values())
+    assert install_project_mcp_config(*args)["state"] == "already_current"
+    servers = json.loads(target.read_bytes())["mcpServers"]
+    assert servers["other"] == other
+    client = servers["code-factory"]
+    assert client["args"] == ["mcp", "serve", "--root", str(tmp_path.resolve())]
+    assert client["env"] == {"FACTORY_LIVE_APP": "cursor"}
+    client["args"][-1] = ".."
+    target.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+    before = target.read_bytes()
+    with pytest.raises(McpSetupError, match="no overwrite"):
+        install_project_mcp_config(*args)
+    assert target.read_bytes() == before
+
+
 def test_junie_project_install_is_confirmed_idempotent_and_never_overwrites_a_conflict(
     tmp_path: Path,
 ):

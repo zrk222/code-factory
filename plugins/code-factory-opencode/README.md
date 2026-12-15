@@ -6,6 +6,25 @@ to the active session triggers a bounded CF + ForgeLine scan when the session
 becomes idle. The summary names every lane, including missing, failed, stale,
 and unavailable checks.
 
+Start with `/cf-ready`. The `cf_readiness` tool checks the current worktree
+through `factory mcp status --readiness --json` after native permission.
+It reports worker setup, local repeat proofs and a next action. If the
+installed CLI lacks the command, the tool reports INCOMPLETE. A blocked
+worker check needs `factory adopt --verify-workers` on the trusted host.
+Independent review is still required after a scan. The next action reflects
+the active workflow. A human checkpoint takes priority over a failure or a
+running check. Readiness never starts a second scan. If you edit during
+an automatic audit, OpenCode cancels the outdated run and checks the latest
+edit on idle. Other idle sessions keep their place in the queue.
+
+### Live operations
+
+Use `/cf-live` to attach the local seven-brick view after native permission.
+Open its loopback link for drill-down, or run `factory live --terminal --host opencode`
+in the project terminal. The terminal refreshes until Ctrl+C. Piped output
+prints a single snapshot. Both views are scoped to this worktree. Use
+`factory live --host opencode -- forge qa --repo-wide` for standalone ForgeLine work.
+
 ## Install for a project
 
 Build this repository's plugin:
@@ -18,7 +37,7 @@ npm run build
 
 Copy `dist/index.js` to `<your-project>/.opencode/plugins/factoryline.js`.
 The GitHub **OpenCode native plugin** workflow also packages a versioned
-`code-factory-opencode-0.1.0.tgz` artifact. Unpack that artifact and copy its
+`code-factory-opencode-0.2.0.tgz` artifact. Unpack that artifact and copy its
 `package/dist/index.js` into the project plugin path. This is a native
 OpenCode project plugin; no OpenCode Marketplace listing is implied.
 OpenCode automatically loads project plugins from that folder. The built file

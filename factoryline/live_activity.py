@@ -80,7 +80,21 @@ def client_app(host: str) -> str:
         host = next((name for name, value in ids.items() if value), host)
     if value := ids.get(host):
         return host + "-" + sha256(value.encode()).hexdigest()[:12]
-    return host if host in {"muse", "jetbrains", "claude", "junie", "codex"} else ""
+    return (
+        host
+        if host
+        in {
+            "muse",
+            "jetbrains",
+            "claude",
+            "junie",
+            "codex",
+            "opencode",
+            "deepseek",
+            "cursor",
+        }
+        else ""
+    )
 
 
 def _scope() -> tuple[str, str]:
@@ -362,6 +376,10 @@ def _proof_outcome(directory: Path) -> tuple[datetime, str, bool, list[int]] | N
 
 @lru_cache(maxsize=16)
 def _live_proof_outcomes(root: Path, refresh_window: int) -> dict[str, Any]:
+    return recent_project_proofs(root)
+
+
+def recent_project_proofs(root: Path) -> dict[str, Any]:
     """Project recent linked outcomes, with no receipt names or free text."""
     try:
         path = root
@@ -474,6 +492,8 @@ HOSTS = (
     "jetbrains",
     "muse",
     "opencode",
+    "deepseek",
+    "cursor",
     "vscode",
     "terminal",
 )
@@ -495,6 +515,8 @@ BRIDGE_ACTIONS = frozenset(
 )
 OPERATIONS = {
     *BRIDGE_ACTIONS,
+    "adopt",
+    "verify-workers",
     "assemble",
     "check",
     "controls",
@@ -713,11 +735,46 @@ def live_input_file(root, brick, args):
     return None
 
 
+def _retry_key(row):
+    return row.get("brick"), row.get("action"), row.get("target_sha256")
+
+
+def _retire_operation(old, row):
+    """Carry the last unresolved exit per target past the rolling history limit."""
+    marker = old.with_name("attention-" + compat_sha(_retry_key(row)) + ".json")
+    if row.get("status") == "finished" and row.get("exit_code") in (1, 2):
+        existing = live_record(marker)
+        if str(existing.get("heartbeat_at", "")) < str(row.get("heartbeat_at", "")):
+            old.replace(marker)
+    elif (
+        row.get("status") == "finished"
+        and row.get("exit_code") == 0
+        and (
+            row.get("action") != "check"
+            or live_record(old.with_suffix(".daily")).get("verdict") == "PASS"
+        )
+    ):
+        prior = _parse_time(live_record(marker).get("heartbeat_at"))
+        start = _parse_time(row.get("started_at"))
+        if prior and start and start >= prior:
+            marker.unlink(missing_ok=True)
+    old.unlink(missing_ok=True)
+    old.with_suffix(".current").unlink(missing_ok=True)
+    old.with_suffix(".daily").unlink(missing_ok=True)
+
+
 class LiveOperation:
     """Measure an actual local subprocess without retaining arguments or output."""
 
     def __init__(
-        self, directory: Path, brick: str, action: str, host: str, *, input_file=None
+        self,
+        directory: Path,
+        brick: str,
+        action: str,
+        host: str,
+        *,
+        input_file=None,
+        target=None,
     ):
         import uuid
 
@@ -736,8 +793,10 @@ class LiveOperation:
         }
         if name := _display_file(input_file):
             self.state["input_file"] = name
+        if target:
+            self.state["target_sha256"] = compat_sha(target)
         self.record()
-        for old in _operation_paths(directory)[OPERATION_LIMIT:]:
+        for old in reversed(_operation_paths(directory)[OPERATION_LIMIT:]):
             previous = live_record(old)
             if previous.get("schema") != OPERATION_SCHEMA:
                 continue
@@ -747,9 +806,10 @@ class LiveOperation:
                 and time.time() - heartbeat.timestamp() > STALE_RETENTION_SECONDS
             )
             if expired or previous.get("status") in {"finished", "interrupted"}:
-                old.unlink(missing_ok=True)
-                old.with_suffix(".current").unlink(missing_ok=True)
-                old.with_suffix(".daily").unlink(missing_ok=True)
+                try:
+                    _retire_operation(old, previous)
+                except FileNotFoundError:
+                    pass  # Another writer already rotated this record.
 
     def record(self, *, status: str = "running", exit_code: int | None = None) -> None:
         """Refresh the heartbeat or record the final subprocess status."""
@@ -858,6 +918,11 @@ def _operation_view(path: Path, now: datetime) -> dict | None:
     elapsed, exit_code = row.get("elapsed_ms"), row.get("exit_code")
     filename = _current_file(path, row, status, now)
     return {
+        **(
+            {"target_sha256": pin}
+            if re.fullmatch("[a-f0-9]{64}", str(pin := row.get("target_sha256")))
+            else {}
+        ),
         **({"current_file": filename} if filename else {}),
         "brick": row["brick"],
         "action": action
@@ -1121,16 +1186,42 @@ def _update_host_record(path, incoming, outgoing):
     )
 
 
+@lru_cache(maxsize=4096)
+def _display_counter(path: Path, identity: tuple):
+    """Cache only parsed display counters. Writers always validate from disk."""
+    return _host_record(path)
+
+
+def _host_rows(store):
+    with os.scandir(store) as entries:
+        for entry in entries:
+            if not entry.name.lower().endswith(".json"):
+                continue
+            if not re.fullmatch(r"[a-f0-9]{64}\.json", entry.name):
+                raise ValueError("Invalid counter name")
+            info = entry.stat(follow_symlinks=False)
+            if entry.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+                raise ValueError("Linked counter")
+            identity = (
+                info.st_dev,
+                info.st_ino,
+                info.st_size,
+                info.st_mtime_ns,
+                info.st_ctime_ns,
+            )
+            yield _display_counter(Path(entry.path), identity)
+
+
 def _live_host_usage(root):
     """Keep host totals separate from Factory execution and paired savings."""
     empty = dict(sessions=0, tokens_in=None, tokens_out=None, updated_at=None)
     try:
         store = _local_directory(_local_directory(root / ".factory") / "live-usage")
         rows = []
-        for path in store.glob("*.json"):
-            if len(rows) >= 4096 or not re.fullmatch("[a-f0-9]{64}", path.stem):
-                raise ValueError("Invalid or oversized counter directory")
-            rows.append(_host_record(path))
+        for row in _host_rows(store):
+            if len(rows) >= 4096:
+                raise ValueError("Oversized counter directory")
+            rows.append(row)
     except FileNotFoundError:
         rows = []
     except (OSError, ValueError, TypeError):
@@ -1514,7 +1605,9 @@ def _read_reporting(root, read, endpoint, call_tool):
 def _workspace_operations(root: Path):
     """Load scoped actions and the last daily check in the same snapshot."""
     try:
-        paths = _operation_paths(live_directory(root))
+        directory = live_directory(root)
+        paths = _operation_paths(directory)
+        paths.extend(nlargest(OPERATION_LIMIT, directory.glob("attention-*.json")))
     except (OSError, ValueError):
         paths = []
     now = datetime.now(timezone.utc)
@@ -1522,9 +1615,15 @@ def _workspace_operations(root: Path):
     check = None
     for path in paths:
         if (row := _operation_view(path, now)) is not None:
+            if path.name.startswith("attention-") and row["exit_code"] not in (1, 2):
+                continue
             operations.append(row)
-            if row["action"] == "check" and check is None:
-                check = _daily_summary(path, row) or {}
+            if row["action"] == "check":
+                daily = _daily_summary(path, row) or {}
+                if check is None:
+                    check = daily
+                if daily:
+                    row["verdict"] = daily["verdict"]
     operations.sort(key=lambda row: row["status"] != "running")
     # Split the reporting lane for display only. It is never a launchable binary.
     for row in operations:
@@ -1534,13 +1633,140 @@ def _workspace_operations(root: Path):
     return operations, check
 
 
+def _failure_focus(activity):
+    active = activity["active_by_brick"]
+    for brick, row in activity["latest_by_brick"].items():
+        if not _needs_review(row):
+            continue
+        if _retry_key(active.get(brick, {})) == _retry_key(row):
+            return "RETRYING", brick, "WAIT_FOR_RESULT"
+        if row["status"] in ("stale", "interrupted"):
+            return "INTERRUPTED", brick, "CHECK_RUN_STATE"
+        return "ATTENTION", brick, "REVIEW_FAILURE"
+    return None
+
+
+def _priority(activity, assembly, check):
+    """Choose one local next step. Never infer a pass from a previous run."""
+    if (
+        assembly.get("status") == "waiting_for_human"
+        or check.get("milestone") == "checkpoint"
+    ):
+        return "CHECKPOINT", "factory", "ASK_HUMAN"
+    if failure := _failure_focus(activity):
+        return failure
+    if assembly.get("status") in ("stale", "failed"):
+        return "ATTENTION", "factory", "REVIEW_ASSEMBLY"
+    for brick, row in activity["active_by_brick"].items():
+        if row["action"] not in ("status", "help", "version", "adopt"):
+            return "RUNNING", brick, "WAIT_FOR_RESULT"
+    if assembly.get("status") == "active":
+        return "RUNNING", "factory", "WAIT_FOR_RESULT"
+    if check.get("verdict") in ("WARN", "INCOMPLETE", "BLOCK"):
+        return "GAPS", "factory", "INSPECT_LAST_CHECK"
+    return "IDLE", "factory", "CHECK_CHANGES"
+
+
+def _focus(activity, assembly, check):
+    state, brick, action = _priority(activity, assembly or {}, check or {})
+    return {"situation": state, "focus_brick": brick, "next_action": action}
+
+
+def workspace_focus(root: Path) -> dict:
+    """Use the same scoped observations as Live without loading analytics."""
+    operations, check = _workspace_operations(root)
+    return _focus(_command_activity(operations), _assembly_view(root), check)
+
+
+def _brick_line(brick, activity):
+    if row := activity["active_by_brick"].get(brick):
+        return "RUNNING", row["action"]
+    row = activity["latest_by_brick"].get(brick)
+    if not row:
+        return "IDLE", None
+    if _needs_review(row):
+        return ("INTERRUPTED" if row["status"] != "finished" else "ATTENTION"), row[
+            "action"
+        ]
+    return ("RESOLVED" if row.get("recovered") else "COMPLETE"), row["action"]
+
+
+def _panel_module(name):
+    key = str(name).lower()
+    aliases = {
+        "spec": "specline",
+        "forgeline": "forge",
+        "harness-factory": "hsf",
+        "prestige-design": "prestige",
+        "factoryline": "factory",
+        "red-team": "redteam",
+    }
+    key = aliases.get(key, key)
+    return key if key in (*BRICKS, "redteam") else None
+
+
+def _panel_assembly(bricks, assembly):
+    for step in assembly.get("recent_stages", []):
+        brick = _panel_module(step.get("module"))
+        if not brick or bricks[brick]["state"] in (
+            "RUNNING",
+            "ATTENTION",
+            "INTERRUPTED",
+        ):
+            continue
+        if step.get("status") == "failed":
+            state = "RESOLVED" if step.get("resolved") else "ATTENTION"
+            bricks[brick] = dict(state=state, action="assembly")
+        elif step.get("status") == "ok" and bricks[brick]["state"] == "IDLE":
+            bricks[brick] = dict(state="COMPLETE", action="assembly")
+    current = _panel_module((assembly.get("current_stage") or {}).get("module"))
+    if current and assembly.get("status") == "active":
+        bricks[current] = dict(state="RUNNING", action="assembly")
+    steps = assembly.get("recent_handoffs") or []
+    if steps:
+        pair = [
+            _panel_module(steps[-1].get(key)) for key in ("from_module", "to_module")
+        ]
+        if all(pair):
+            return pair
+    return []
+
+
+def operations_panel(root: Path, *, local=False) -> dict:
+    """One scoped observation for the terminal and MCP. Only a local terminal sees filenames."""
+    rows, check = _workspace_operations(root)
+    activity = _command_activity(rows)
+    assembly = _assembly_view(root) or {}
+    bricks = {}
+    for brick in (*BRICKS, "redteam"):
+        state, action = _brick_line(brick, activity)
+        bricks[brick] = dict(state=state, action=action)
+        if local and (active := activity["active_by_brick"].get(brick)):
+            bricks[brick]["file"] = active.get("current_file")
+    handoff = _panel_assembly(bricks, assembly)
+    return {
+        "schema": "factory.operations.v1",
+        "handoff": handoff,
+        **_focus(activity, assembly, check),
+        "bricks": bricks,
+        "open": sum(
+            row["state"] in ("ATTENTION", "INTERRUPTED") for row in bricks.values()
+        ),
+        "resolved": sum(bool(row.get("resolved")) for row in rows)
+        + assembly.get("resolved_stages", 0),
+        "release_approval": False,
+    }
+
+
 def live_view_snapshot(root: Path) -> dict[str, Any]:
     """Project bounded state. Command arguments, logs, and source stay local."""
     operations, check = _workspace_operations(root)
     activity = _command_activity(operations)
     window = int(time.monotonic()) // 5
     workspace = root.resolve()
+    assembly = _assembly_view(workspace)
     return {
+        "focus": _focus(activity, assembly, check),
         "workflow_label": _scope()[1],
         "operations": operations[:24],
         "daily_check": check or None,
@@ -1562,7 +1788,7 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
             row["status"] == "finished" and row["exit_code"] not in (None, 0)
             for row in operations
         ),
-        "assembly": _assembly_view(root),
+        "assembly": assembly,
         "token_savings": _live_token_savings(workspace, window),
         "token_usage": _live_run_usage(workspace, window),
         "host_usage": _live_host_usage(workspace),
@@ -1575,16 +1801,16 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
     """Keep the latest result per command type even after the timeline scrolls."""
     latest_by_brick: dict[str, dict] = {}
     active_by_brick: dict[str, dict] = {}
-    successes: dict[tuple[str, str], datetime] = {}
+    successes: dict[tuple, datetime] = {}
     for row in operations:  # Newest starts first, including concurrent retries.
-        brick, action = row["brick"], row["action"]
+        brick = row["brick"]
         if row["status"] == "running":
             active_by_brick.setdefault(brick, row)
             continue
-        identity = brick, action
+        identity = _retry_key(row)
         if not _needs_review(row):
             started = _parse_time(row["started_at"])
-            if started:
+            if started and row.get("verdict", "PASS") == "PASS":
                 successes.setdefault(identity, started)
             latest_by_brick.setdefault(brick, row)
             continue
@@ -1594,7 +1820,7 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
         previous = latest_by_brick.setdefault(brick, row)
         if (
             row["resolved"]
-            and previous["action"] == action
+            and _retry_key(previous) == identity
             and not _needs_review(previous)
         ):
             previous["recovered"] = True
@@ -1604,7 +1830,11 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
 
 
 def _needs_review(row: dict) -> bool:
-    return row["status"] != "finished" or row["exit_code"] != 0
+    return (
+        row["status"] != "finished"
+        or row["exit_code"] != 0
+        or row.get("verdict") in ("INCOMPLETE", "BLOCK")
+    )
 
 
 def _thread_check(root, row, checkpoint, verified_head):

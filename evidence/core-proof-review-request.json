@@ -1387,7 +1387,14 @@
         "tests/test_assembly_process.py::test_ci_shard_seed_87_is_limited_to_ubuntu_primary_coverage",
         "tests/test_assembly_process.py::test_ci_preserves_all_protected_status_identities",
         "tests/test_audit_rule_search.py::test_search_inventory_matches_the_six_lane_source_count",
-        "tests/test_audit_rule_search.py::test_search_inventory_includes_process_rejection_conditions"
+        "tests/test_audit_rule_search.py::test_search_inventory_includes_process_rejection_conditions",
+        "tests/test_deepseek_harness_plugin.py",
+        "tests/test_studio.py::test_live_terminal_bricks_track_native_stages_and_keep_agent_reads_private",
+        "tests/test_studio.py::test_live_failed_target_survives_rotation_until_proven",
+        "tests/test_studio.py::test_live_worker_verification_does_not_resolve_on_adoption_summary",
+        "tests/test_assembly.py::test_live_host_meter_only_rereads_changed_sessions",
+        "tests/test_langchain_plugin.py::test_muse_audit_mcp_handles_protocol_errors_without_hanging",
+        "tests/test_mcp.py::test_cursor_install_preserves_servers_and_separates_worktrees"
       ],
       "inputs": [
         ".pre-commit-hooks.yaml",
@@ -1446,7 +1453,25 @@
         "tests/test_github_proof_review.py",
         "tests/test_operations_control_plane.py",
         "tests/test_product_missions.py",
-        "tests/test_publication_metadata.py"
+        "tests/test_publication_metadata.py",
+        ".github/workflows/opencode-plugin.yml",
+        "editors/proof-client/index.cjs",
+        "editors/proof-client/index.d.ts",
+        "plugins/code-factory-deepseek-harness/code-factory.cordis.yml",
+        "plugins/code-factory-opencode/package-lock.json",
+        "plugins/code-factory-opencode/package.json",
+        "plugins/code-factory-opencode/src/index.ts",
+        "plugins/code-factory-opencode/test/plugin.test.mjs",
+        "plugins/code-factory-opencode/tsconfig.json",
+        "plugins/muse-code-factory-audit/commands/verify-work.md",
+        "plugins/muse-code-factory-audit/mcp/readiness.mjs",
+        "plugins/muse-code-factory-audit/mcp/server.mjs",
+        "plugins/muse-code-factory-audit/skills/cf-fl-build-audit/SKILL.md",
+        "plugins/muse-code-factory-audit/tests/mcp-server.test.mjs",
+        "scripts/install_muse_extensions.mjs",
+        "tests/test_deepseek_harness_plugin.py",
+        "docs/MCP.md",
+        "plugins/code-factory-cursor/rules/cf-live.mdc"
       ],
       "outputs": [
         ".factory/github-proof-review/daily-runtime-and-handoffs.xml"

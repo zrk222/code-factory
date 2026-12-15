@@ -4213,6 +4213,39 @@ def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypat
     assert not (directory.parent / "outside.daily").exists()
 
 
+def test_live_exit_zero_without_a_verdict_cannot_clear_a_block(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+
+    directory = live.live_directory(tmp_path, create=True)
+    for verdict, code in [
+        ("BLOCK", 2),
+        ("INCOMPLETE", 0),
+        ("NO_CHANGES", 0),
+        ("WARN", 0),
+        ("PASS", 0),
+    ]:
+        op = live.LiveOperation(directory, "factory", "check", "codex")
+        monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+        live.record_daily_check(
+            tmp_path,
+            dict(
+                task="fix",
+                scope="staged",
+                lanes=[],
+                actions=[],
+                receipt_sha256="a" * 64,
+                verdict=verdict,
+                elapsed_ms=5,
+            ),
+        )
+        op.record(status="finished", exit_code=code)
+        view = live.live_view_snapshot(tmp_path)
+        assert view["resolved_commands"] == (2 if verdict == "PASS" else 0)
+        assert view["focus"]["situation"] == (
+            "IDLE" if verdict == "PASS" else "ATTENTION"
+        )
+
+
 def test_live_retry_clears_current_failure_but_retains_failure_history(
     tmp_path, monkeypatch
 ):
@@ -4985,6 +5018,111 @@ def test_live_pause_reasons_and_check_retries_are_scoped(tmp_path):
         status="finished", exit_code=0
     )
     assert live_view_snapshot(tmp_path)["resolved_commands"] == 1
+
+
+def test_live_terminal_bricks_track_native_stages_and_keep_agent_reads_private(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli_studio, live_activity as live
+    from factoryline.mcp import _client_status
+
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.setattr(
+        cli_studio, "_attach_activity", lambda *_: "http://127.0.0.1:10001/activity"
+    )
+    with live.app_scope("deepseek"):
+        build = live.LiveActivity(tmp_path, "build", "private feature", 3)
+        build.start()
+        build.stage_started("specline", "gate-plan")
+        build.stage_finished("specline", "gate-plan", "ok")
+        build.stage_started("forgeline", "expand")
+        run = live.LiveOperation(
+            live.live_directory(tmp_path, create=True),
+            "prestige",
+            "audit",
+            "deepseek",
+            input_file="private.html",
+        )
+        packet = _client_status(tmp_path, {"activity": True})
+        assert packet["bricks"]["forge"]["state"] == "RUNNING"
+        assert packet["handoff"] == ["specline", "forge"]
+        assert "private" not in json.dumps(packet)
+        assert len(packet["bricks"]) == 7 and not packet["release_approval"]
+        assert (
+            cli_studio.run_live(
+                ["--host", "deepseek", "--terminal", "--root", str(tmp_path)]
+            )
+            == 0
+        )
+        text = capsys.readouterr().out
+        assert "Last handoff" in text and "RED-TEAM" in text and "private.html" in text
+        assert "http://127.0.0.1:10001/activity" in text
+        run.record(status="finished", exit_code=1)
+        assert live.operations_panel(tmp_path)["open"] == 1
+    with live.app_scope("opencode"):
+        assert live.operations_panel(tmp_path)["open"] == 0
+
+
+def test_live_worker_verification_does_not_resolve_on_adoption_summary(tmp_path):
+    from factoryline.cli_studio import _live_action
+    from factoryline.live_activity import (
+        LiveOperation,
+        live_directory,
+        live_view_snapshot,
+    )
+
+    directory = live_directory(tmp_path, create=True)
+
+    def finish(args, code):
+        LiveOperation(directory, "factory", _live_action(args), "codex").record(
+            status="finished", exit_code=code
+        )
+
+    verify = ["adopt", "--verify-workers"]
+    finish(verify, 2)
+    for _ in range(26):
+        finish(["adopt", "--json"], 0)
+    view = live_view_snapshot(tmp_path)
+    assert view["latest_by_brick"]["factory"]["action"] == "verify-workers"
+    assert not view["issue_history"][0]["resolved"]
+    assert view["focus"]["next_action"] == "REVIEW_FAILURE"
+    retry = LiveOperation(directory, "factory", _live_action(verify), "codex")
+    assert live_view_snapshot(tmp_path)["focus"]["situation"] == "RETRYING"
+    retry.record(status="finished", exit_code=0)
+    assert live_view_snapshot(tmp_path)["resolved_commands"] == 1
+    assert live_view_snapshot(tmp_path)["focus"]["situation"] == "IDLE"
+
+
+@pytest.mark.parametrize("exit_code", [1, 2])
+def test_live_failed_target_survives_rotation_until_proven(
+    tmp_path, monkeypatch, exit_code
+):
+    from factoryline import live_activity as live
+
+    monkeypatch.setattr(live, "OPERATION_LIMIT", 4)
+    directory = live.live_directory(tmp_path, create=True)
+
+    def finish(target, code):
+        live.LiveOperation(
+            directory, "prestige", "challenge", "codex", target=target
+        ).record(status="finished", exit_code=code)
+
+    finish("private/screen.html", exit_code)
+    for _ in range(8):
+        finish("elsewhere/screen.html", 0)
+    view = live.live_view_snapshot(tmp_path)
+    assert view["focus"] == {
+        "situation": "ATTENTION",
+        "focus_brick": "prestige",
+        "next_action": "REVIEW_FAILURE",
+    }
+    assert "private/screen" not in json.dumps(view)
+    finish("private/screen.html", 0)
+    assert live.live_view_snapshot(tmp_path)["resolved_commands"] == 1
+    for _ in range(8):
+        finish("elsewhere/screen.html", 0)
+    assert live.live_view_snapshot(tmp_path)["focus"]["situation"] == "IDLE"
 
 
 @pytest.mark.parametrize(

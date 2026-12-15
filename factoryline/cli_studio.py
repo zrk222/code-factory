@@ -1035,6 +1035,8 @@ def _live_action(arguments: list[str]) -> str:
         return "help"
     if "--version" in arguments:
         return "version"
+    if arguments[:1] == ["adopt"] and "--verify-workers" in arguments:
+        return "verify-workers"
     if arguments[:1] == ["redteam"]:
         action = "-".join(arguments[:2])
         return action if action in BRIDGE_ACTIONS else "command"
@@ -1077,12 +1079,14 @@ def _run_live_operation(
     operation = None
     if directory is not None:
         try:
+            filename = live_input_file(root, brick, arguments)
             operation = LiveOperation(
                 directory,
                 brick,
                 action,
                 host,
-                input_file=live_input_file(root, brick, arguments),
+                input_file=filename,
+                target=arguments[1] if filename else None,
             )
         except OSError as error:
             print(f"Factory Live telemetry unavailable: {error}", file=sys.stderr)
@@ -1142,6 +1146,11 @@ def _live_options(values: list[str]):
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
+        "--terminal",
+        action="store_true",
+        help="show live brick status and the local UI link, once when piped",
+    )
+    mode.add_argument(
         "--attach", action="store_true", help="start or reuse the local viewer"
     )
     mode.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
@@ -1151,6 +1160,8 @@ def _live_options(values: list[str]):
         help="record filtered cumulative host counters from stdin (JSON lines)",
     )
     options = parser.parse_args(values[:separator])
+    if options.terminal and separator < len(values):
+        parser.error("use --terminal for viewing, or -- COMMAND to run a brick")
     if separator < len(values) and not command:
         parser.error("supply a brick command after --")
 
@@ -1161,10 +1172,77 @@ def _live_options(values: list[str]):
     return options, command
 
 
+def _panel_lines(panel, frame, width):
+    names = (
+        "FactoryLine",
+        "SpecLine",
+        "ForgeLine",
+        "HSF",
+        "Prestige",
+        "AppForge",
+        "RED-TEAM",
+    )
+    yield f"CODE FACTORY   {panel['open']} open   {panel['resolved']} resolved"
+    for name, row in zip(names, panel["bricks"].values()):
+        mark = "|/-\\"[frame % 4] if row["state"] == "RUNNING" else " "
+        detail = " · ".join(filter(None, (row["action"], row.get("file"))))
+        yield f"{mark} {name:<12} {row['state']:<12} {detail}"[:width].rstrip()
+    if panel["handoff"]:
+        yield "Last handoff · " + " → ".join(panel["handoff"])
+    yield (
+        "Next · "
+        + panel["focus_brick"]
+        + " · "
+        + panel["next_action"].replace("_", " ").lower()
+    )
+
+
+def _terminal_view(root, directory):
+    import os
+    import shutil
+    import sys
+    import time
+    from .live_activity import operations_panel
+
+    interactive = sys.stdout.isatty() and os.environ.get("TERM") != "dumb"
+    url = _attach_activity(root, directory)
+    frame = 0
+    try:
+        if interactive:
+            print("\033[?1049h\033[?25l", end="")
+        while True:
+            panel = operations_panel(root, local=True)
+            width = max(30, shutil.get_terminal_size().columns - 1)
+            lines = list(_panel_lines(panel, frame, width))
+            if interactive:
+                if "NO_COLOR" not in os.environ:
+                    for index, row in enumerate(panel["bricks"].values(), start=1):
+                        color = {"ATTENTION": 31, "INTERRUPTED": 31, "IDLE": 33}.get(
+                            row["state"], 32
+                        )
+                        lines[index] = f"\033[{color}m{lines[index]}\033[0m"
+                lines.append("Ctrl+C closes this view. Checks keep running.")
+            print(
+                ("\033[H\033[J" if interactive else "") + "\n".join([*lines, url]),
+                flush=True,
+            )
+            if not interactive:
+                return 0
+            frame += 1
+            time.sleep(0.4 if panel["situation"] in ("RUNNING", "RETRYING") else 1)
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        if interactive:
+            print("\033[?25h\033[?1049l", end="", flush=True)
+
+
 def _live_target(root: Path, directory: Path, options, command: list[str]) -> int:
     """Start or attach to the viewer and preserve an authorized wrapped command."""
     import sys
 
+    if options.terminal:
+        return _terminal_view(root, directory)
     if command or options.attach:
         try:
             url = _attach_activity(root, directory)

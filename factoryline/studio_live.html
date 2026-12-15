@@ -158,6 +158,10 @@
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
       gap: 10px; margin-bottom: 14px;
     }
+    #focus-step { display:block; text-align:left; white-space:normal; margin:0 0 12px;
+      width:100%; padding:10px 14px; border-left:4px solid var(--accent); }
+    #focus-step[hidden] { display:none; }
+    #focus-step[data-attention="true"] { border-left-color:var(--danger); }
     .pipeline-header .live-flow-tag {
       font-size: .8rem; color: var(--muted); display: inline-flex; align-items: center; gap: 8px;
     }
@@ -687,6 +691,7 @@
         <span id="work-signal" role="status" hidden></span>
         <span class="live-flow-tag">Keys <span class="kbd">1</span>–<span class="kbd">7</span> inspect · <span class="kbd">Space</span> pause · <span class="kbd">/</span> filter</span>
       </div>
+      <button type="button" id="focus-step" hidden aria-controls="brick-detail">Inspect the next action</button>
       <div id="live-handoff-banner" class="handoff-banner" data-active="false" role="status">
         <span class="handoff-tag" id="handoff-badge">Handoff flow</span>
         <div id="handoff-banner-chain" class="handoff-chain">Waiting for an Assembly handoff</div>
@@ -988,7 +993,7 @@
     const countFormat = new Intl.NumberFormat();
     const elapsed = ms => Number.isFinite(ms) ? (ms >= 1000 ? (ms / 1000).toFixed(2) + " s" : Math.round(ms) + " ms") : "—";
     const host = { codex: "Codex", claude: "Claude Code", junie: "Junie", jetbrains: "JetBrains",
-      muse: "Muse", opencode: "OpenCode", vscode: "VS Code", terminal: "Terminal" };
+      muse: "Muse", deepseek: "DeepSeek", cursor: "Cursor", opencode: "OpenCode", vscode: "VS Code", terminal: "Terminal" };
     const stageBrick = { spec: "specline", specline: "specline", forge: "forge", forgeline: "forge",
       hsf: "hsf", "harness-factory": "hsf", prestige: "prestige", "prestige-design": "prestige",
       appforge: "appforge", factory: "factory", factoryline: "factory", redteam: "redteam", "red-team":"redteam" };
@@ -1083,7 +1088,43 @@
         poll();
       }
     });
+    const focusStep = document.getElementById("focus-step");
+    focusStep.addEventListener("click", () => {
+      selectBrick(focusStep.dataset.brick);
+      paintDetail(...lastPaint);
+      const title = document.getElementById("brick-detail-title");
+      title.tabIndex = -1;
+      title.focus();
+    });
+    function paintFocus(data) {
+      const focus = data.focus;
+      const row = data.latest_by_brick[focus?.focus_brick];
+      const message = {
+        ASK_HUMAN:"Review the human checkpoint before resuming",
+        WAIT_FOR_RESULT:focus?.situation==="RETRYING" ? "Rechecking the repair. The issue stays open until it passes" : "In progress. Follow the active check",
+        REVIEW_ASSEMBLY:"Inspect the last Assembly stage before resuming",
+        CHECK_RUN_STATE:"Heartbeat stopped. Check the process before restarting",
+        REVIEW_FAILURE:recovery(row, data.daily_check),
+        INSPECT_LAST_CHECK:"Review gaps in the last check before continuing"
+      }[focus?.next_action];
+      focusStep.hidden = !message;
+      if (!message) return;
+      focusStep.dataset.brick = focus.focus_brick;
+      focusStep.dataset.attention = String(focus.situation !== "RUNNING" && focus.situation !== "RETRYING");
+      const label = names[focus.focus_brick] + " · " + message + "  →";
+      if (focusStep.textContent !== label) focusStep.textContent = label;
+    }
+    function recovery(row, daily) {
+      if (!row) return "Inspect the failed operation";
+      const task = row.action === "verify-workers" ? "Check the signed manifest and authorization, then run factory adopt --verify-workers"
+        : row.action === "check" && daily?.review?.next_action ? daily.review.next_action
+        : row.exit_code === 2 ? "Review the command inputs and missing evidence, then rerun the same check"
+        : "Inspect the failure, repair it and rerun the same check";
+      const code = row.verdict || ("exit " + (row.exit_code ?? "unknown"));
+      return actionName(row) + " · " + code + " · " + task;
+    }
     function signal(state, label) {
+      if (state === "offline") focusStep.hidden = true;
       connection.dataset.state = state;
       if (connection.textContent !== label) connection.textContent = label;
     }
@@ -1098,6 +1139,7 @@
       };
     const actionName = row => row.brick === "redteam" ? bridgeNames[row.action] || "Reporting" : row.action;
     const outcome = row => row.resolved ? "Resolved"
+      : row.verdict && row.verdict !== "PASS" ? row.verdict.replace("_", " ")
       : row.status === "finished" && row.action === "redteam-submit" && row.exit_code === 0 ? "Submitted"
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 0 ? "Request returned"
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 3 ? "Job pending"
@@ -1134,7 +1176,7 @@
       svg.append(track, flow, head);
       return svg;
     }
-    function paintDetail(rows, live) {
+    function paintDetail(rows, live, issues = [], latest = {}, active = {}) {
       if (!selected) return;
       const entries = [];
       const current = currentStage(live);
@@ -1147,7 +1189,13 @@
         const tone = stg.resolved ? "resolved" : stg.status === "failed" ? "failure" : "";
         entries.push(line(stg.stage, "Assembly · " + stageDuration(outcome, stg.wall_ms), tone));
       }
-      for (const row of rows.filter(row => row.brick === selected)) {
+      const recent = rows.filter(row => row.brick === selected);
+      const seen = new Set();
+      for (const row of [active[selected], latest[selected], ...recent, ...issues]) {
+        if (!row || row.brick !== selected) continue;
+        const key = [row.action, row.started_at, row.host].join("|");
+        if (seen.has(key)) continue;
+        seen.add(key);
         entries.push(commandLine(actionName(row), row));
       }
       if (selected === "redteam") {
@@ -1505,11 +1553,11 @@
         const native = stages.find(stg => stg.status === "failed") || stages[0];
         const working = keyActive || Boolean(active || brick === activeBrick);
         if (working) card.classList.remove("result-flash", "done-flash", "receive");
-        const commandNeedsReview = latest && (latest.status !== "finished" || latest.exit_code !== 0);
+        const commandNeedsReview = latest && (latest.status !== "finished" || latest.exit_code !== 0 || ["INCOMPLETE","BLOCK"].includes(latest.verdict));
         const newerStage = native && (native.status === "failed" || (!commandNeedsReview
           && (!latest || Date.parse(native.finished_at) > Date.parse(latest.heartbeat_at))));
         const result = newerStage ? native.status
-          : latest?.status === "finished" ? latest.exit_code === 0 ? "ok" : "failed"
+          : latest?.status === "finished" ? commandNeedsReview ? "failed" : "ok"
           : latest?.status;
         const needsAttention = ["failed", "interrupted", "stale"].includes(result);
         const state = working ? "running" : result === "ok" ? "complete" : needsAttention ? "error" : "idle";
@@ -1773,9 +1821,10 @@
       const {operations: rows, assembly: live, token_savings: savings} = data;
       paintTokenSavings(savings, data.token_usage, data.host_usage, data.local_usage);
       paintMilestones(daily,data.proof_outcomes,live);
-      lastPaint = [rows, live, data.issue_history || rows];
+      paintFocus(data);
+      lastPaint = [rows, live, data.issue_history || rows, data.latest_by_brick, data.active_by_brick];
       const running = Object.values(data.active_by_brick);
-      const completed = rows.filter(row => row.status === "finished" && row.exit_code === 0).length;
+      const completed = rows.filter(row => row.status === "finished" && row.exit_code === 0 && (!row.verdict || row.verdict === "PASS")).length;
       const current = currentStage(live);
       const busy = new Set(running.map(row => row.brick));
       const owner = brickOf(current?.module);
@@ -1819,7 +1868,7 @@
           if (ringed) card.style.setProperty("--ring", String(Math.min(1, done / live.planned_stages)));
         }
       }
-      paintDetail(rows, live);
+      paintDetail(...lastPaint);
       paintHandoffs(live);
       paintOperations(rows);
     }

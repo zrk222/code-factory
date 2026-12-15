@@ -193,6 +193,11 @@ def add_integrations_parser(sub: Any) -> None:
         "status", help="show the local read-only MCP boundary"
     )
     mcp_status.add_argument("--root", default=".")
+    mcp_status.add_argument(
+        "--readiness",
+        action="store_true",
+        help="read bounded worker and project proof readiness",
+    )
     mcp_status.add_argument("--json", action="store_true")
     mcp_config = mcp_sub.add_parser(
         "config", help="render copy-only setup for a local stdio MCP client"
@@ -218,7 +223,7 @@ def add_integrations_parser(sub: Any) -> None:
     )
     mcp_install.add_argument("--root", default=".")
     mcp_install.add_argument(
-        "--client", choices=["junie", "copilot", "t3"], required=True
+        "--client", choices=["cursor", "junie", "copilot", "t3"], required=True
     )
     mcp_install.add_argument("--t3-home", type=Path, help="explicit T3 data directory")
     mcp_install.add_argument(

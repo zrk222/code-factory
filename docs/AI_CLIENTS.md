@@ -133,6 +133,23 @@ developer preview and may change this configuration contract.
 
 ## Cursor
 
+### Start a local review
+
+From the trusted worktree, run `factory mcp install --root . --client cursor --confirmation "INSTALL Cursor MCP"`.
+It preserves other MCP servers, rejects conflicting entries and binds the local
+server to this checkout. Approve it in Cursor. Keep machine-specific paths local.
+Copy the optional [Cursor rule](../plugins/code-factory-cursor/rules/cf-live.mdc)
+to `.cursor/rules/cf-live.mdc` for scoped guidance from edit to verified repair.
+
+Run `factory live --host cursor --terminal` for the operations panel. Follow the
+printed link for brick details. In another terminal, use
+`factory live --host cursor -- factory check --staged`. The Cursor MCP server
+reads the same workflow through `factory.status` with `{"activity":true}`.
+A checkpoint requires a person. A failed operation stays open until a matching
+retry succeeds. An old receipt cannot approve changed files.
+
+### Manual setup
+
 Cursor reads project MCP configuration from `.cursor/mcp.json`. Create that
 file at the root of the project you want Cursor to inspect:
 

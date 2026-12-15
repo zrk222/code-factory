@@ -1328,6 +1328,7 @@ def load_execution_manifest(
     *,
     candidate_root: Path | None = None,
     local_static: bool = False,
+    workspace_only: bool = False,
 ) -> dict:
     """Validate the operator-selected and explicitly scoped signed plan."""
     raw = _read(Path(path))
@@ -1357,6 +1358,11 @@ def load_execution_manifest(
     )
     for lane in lanes:
         if "runner_binding" in lane:
+            if workspace_only:
+                raise RuntimeAuditError(
+                    "E_OPERATOR_BUNDLE",
+                    "Operator must verify the external tool bundle locally",
+                )
             verify_local_tool_manifest(
                 lane["runner_binding"], candidate_root=candidate_root
             )

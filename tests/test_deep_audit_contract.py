@@ -6485,6 +6485,11 @@ def test_signed_local_static_scan_runs_without_docker_or_full_audit_credit(
     config.write_text(json.dumps(settings), encoding="utf-8")
     with pytest.raises(RuntimeAuditError, match="E_EXECUTION_SCOPE"):
         load_execution_manifest(manifest, pin, candidate_root=root)
+    readiness = adoption.project_readiness(root)
+    assert readiness["worker_state"] == "BLOCKED"
+    assert readiness["worker_stage"] == "manifest"
+    assert readiness["operator_check"] is True
+    assert readiness["coverage_verified"] is False
     assert (
         load_execution_manifest(manifest, pin, candidate_root=root, local_static=True)
         == plan

@@ -1339,7 +1339,9 @@ def _worker_inputs(workspace, config):
     )
 
 
-def inspect_worker_config(workspace: Path, config: str) -> dict:
+def inspect_worker_config(
+    workspace: Path, config: str, *, workspace_only=False
+) -> dict:
     """Check the signed plan offline. Do not launch tools or grant coverage."""
     from .deep_audit_contract import load_execution_manifest
     from .deep_audit_attestation import verify_execution_authorization
@@ -1358,6 +1360,7 @@ def inspect_worker_config(workspace: Path, config: str) -> dict:
             inputs["manifest_sha256"],
             candidate_root=workspace,
             local_static=local,
+            workspace_only=workspace_only,
         )
         stage = "authorization"
         verify_execution_authorization(plan, **inputs)
@@ -1373,6 +1376,37 @@ def inspect_worker_config(workspace: Path, config: str) -> dict:
         candidate_sha256=plan["candidate_sha256"],
         lanes=len(plan["lanes"]),
     )
+
+
+def project_readiness(workspace: Path) -> dict:
+    """One bounded project snapshot for read-only clients. No host tools or raw paths."""
+    from .live_activity import recent_project_proofs, workspace_focus
+
+    proofs = recent_project_proofs(workspace)
+    config = workspace / _WORKER_CONFIG
+    worker = {"state": "MISSING"}
+    if config.exists() or config.is_symlink():
+        worker = inspect_worker_config(workspace, _WORKER_CONFIG, workspace_only=True)
+    focus = workspace_focus(workspace)
+    if focus["situation"] == "IDLE" and worker["state"] == "BLOCKED":
+        focus.update(situation="WORKER_BLOCKED", next_action="VERIFY_WORKERS")
+    packet = {
+        "schema": "factory.project-readiness.v1",
+        "worker_state": worker["state"],
+        "worker_stage": worker.get("stage"),
+        "worker_scope": worker.get("scope"),
+        "operator_check": worker.get("code") == "E_OPERATOR_BUNDLE",
+        **focus,
+        "attempted": proofs["attempted"],
+        "caught": proofs["caught"],
+        "active_days": proofs["active_days"],
+        "repeat_proof": proofs["repeat_proof"],
+        "time_to_second_seconds": proofs["time_to_second_seconds"],
+        "coverage_verified": False,
+        "release_approval": False,
+        "independent_review_required": True,
+    }
+    return {**packet, "receipt_sha256": _sha(packet)}
 
 
 def _native_worker_lane(
