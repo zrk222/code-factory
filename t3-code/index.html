@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>T3 Code + Code Factory · One last spot</title>
+  <meta name="description" content="Follow a Sidecourt booking test through T3 Code and Code Factory. See the missed bug, the stronger assertion and the new result.">
+  <link rel="canonical" href="https://zrk222.github.io/code-factory/t3-code/">
+  <meta property="og:title" content="T3 Code + Code Factory · One last spot">
+  <meta property="og:description" content="An independent integration for stock T3 Code. See how a passing test can still miss a booking bug.">
+  <meta property="og:image" content="https://zrk222.github.io/code-factory/t3-code/poster.jpg">
+  <meta property="og:image:alt" content="T3 Code shows the imported Code Factory project actions for Sidecourt.">
+  <style>
+    :root { --ink:#133e32; --green:#00694c; --paper:#fcfcf7; --line:#c6d7ca; --muted:#465f57; }
+    * { box-sizing:border-box; }
+    body { margin:0; color:var(--ink); background:var(--paper); font-family:system-ui,sans-serif; font-size:1rem; line-height:1.65; }
+    header,main,footer { width:min(92%,1060px); margin:auto; }
+    header,.bar,footer,nav { display:flex; align-items:center; justify-content:space-between; gap:1rem; }
+    header { min-height:4.5rem; border-bottom:1px solid var(--line); }
+    a,summary { color:var(--green); font-weight:650; text-underline-offset:.22em; transition:color .2s ease,background-color .2s ease; }
+    a { display:inline-flex; min-height:44px; align-items:center; }
+    a:hover,summary:hover { color:var(--ink); text-decoration-thickness:2px; }
+    :focus-visible { outline:3px solid var(--green); outline-offset:4px; }
+    .brand { gap:.6rem; color:var(--ink); font-weight:800; text-decoration:none; letter-spacing:-.03em; }
+    .brand svg { width:1.85rem; height:1.85rem; }
+    .hero { padding:clamp(1.5rem,4vw,3.25rem) 0 2rem; }
+    .bar { margin-bottom:1.5rem; align-items:end; }
+    .meta { margin:0; color:var(--green); font:700 .82rem/1.6 ui-monospace,monospace; letter-spacing:.08em; text-transform:uppercase; }
+    h1,h2 { font-family:Georgia,serif; font-weight:400; letter-spacing:-.05em; line-height:1.1; margin:0; text-wrap:balance; }
+    h1 { font-size:clamp(2.6rem,5.5vw,4.2rem); }
+    h1 span { color:var(--green); }
+    .lead { font-size:clamp(1.1rem,2.1vw,1.38rem); max-width:32ch; margin:0 0 .4rem; }
+    figure { margin:0; }
+    video { display:block; width:100%; height:auto; aspect-ratio:16/9; background:#eef6eb; border:1px solid var(--line); border-radius:16px; box-shadow:0 16px 42px #123d3220; }
+    figcaption { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:1rem; margin-top:1.5rem; color:var(--muted); }
+    .button { min-height:48px; background:var(--green); color:white; border-radius:9px; padding:.65rem 1.15rem; text-decoration:none; }
+    .button:hover { background:var(--ink); color:white; }
+    .story { display:grid; grid-template-columns:1fr 1.5fr; gap:3rem; padding:clamp(2.5rem,7vw,8rem) 0; border-block:1px solid var(--line); }
+    h2 { font-size:clamp(2rem,4vw,3.1rem); }
+    .story p { margin:0 0 1rem; max-width:65ch; }
+    details h3 { color:var(--green); font-size:1rem; margin:1.25rem 0 .3rem; }
+    .notes { color:var(--muted); }
+    summary { min-height:44px; padding:.6rem 0; cursor:pointer; }
+    footer { padding:1.4rem 0 2.8rem; flex-wrap:wrap; }
+    @media (max-width:720px) {
+      .bar,.story { display:grid; grid-template-columns:1fr; gap:1rem; }
+      .lead { max-width:none; }
+      video { border-radius:10px; }
+      nav { flex-wrap:wrap; gap:.5rem; }
+      header { min-height:4rem; }
+    }
+    @media (prefers-reduced-motion:reduce) { * { transition:none; } }
+  </style>
+</head>
+<body>
+  <header>
+    <a class="brand" href="../playground/">
+      <svg aria-hidden="true" viewBox="0 0 32 32" fill="none"><rect width="32" height="32" rx="9" fill="#00694c"/><path d="M16 6 25 11 25 21 16 26 7 21 7 11ZM7 11 16 16 25 11M16 16V26" stroke="#edffbf" stroke-width="1.7" stroke-linejoin="round"/></svg>
+      Code Factory
+    </a>
+    <nav aria-label="Main"><a href="../playground/">Playground <span aria-hidden="true">&nbsp;↗</span></a></nav>
+  </header>
+  <main>
+    <section class="hero" aria-labelledby="title">
+      <div class="bar">
+        <div><p class="meta">Independent integration &nbsp; / &nbsp; 01:52</p><h1 id="title">T3 Code <span>+</span><br>Code Factory</h1></div>
+        <p class="lead" id="premise">Two players want the last spot in a tennis class. Can a passing test still miss a double booking?</p>
+      </div>
+      <figure>
+        <video controls playsinline preload="metadata" poster="poster.jpg" width="1920" height="1080" aria-label="One last spot, an independent T3 Code and Code Factory demonstration" aria-describedby="premise">
+          <source src="T3-Code-Factory.mp4" type="video/mp4">
+          <track kind="captions" src="T3-Code-Factory.vtt" srclang="en" label="English">
+          <a href="T3-Code-Factory.mp4">Open the film as an MP4</a>
+        </video>
+        <figcaption>
+          <span>English narration and captions &nbsp;·&nbsp; 1080p</span>
+          <a class="button" href="T3-Code-Factory.mp4" download>Download film · 7.9 MB</a>
+        </figcaption>
+      </figure>
+    </section>
+    <section class="story" aria-labelledby="story-title">
+      <h2 id="story-title">One last spot</h2>
+      <div>
+        <p>Follow Sidecourt’s booking rule from the selected worktree to a test that checks whether a full class refuses a booking.</p>
+        <p>Code Factory produced this independent walkthrough on <time datetime="2026-12-14">December 14, 2026</time>. The integration works with stock T3 Code after you import the project actions.</p>
+        <p><a href="https://github.com/zrk222/code-factory/blob/597629f09abaf3cfdcd969a6f6a69f8c8d647900/t3.json">View the project actions on GitHub</a></p>
+        <h3>Sources and method</h3>
+        <p class="notes">The film combines local T3 captures, edited Code Factory Live recordings and labeled illustrations. The offline check and repair examples use separate test projects. No paid agent turn was run.</p>
+        <p class="notes">Synthesized English narration by Deepgram Aura 2 Arcas.</p>
+        <details><summary>Read the transcript</summary>
+          <h3>00:00 · The last spot</h3>
+          <p>Two players. One spot left. Sidecourt’s tests are green. Would they catch a double booking?</p>
+          <h3>00:07 · Project actions</h3>
+          <p>Import Code Factory’s project actions into T3 Code. Run checks right where you work.</p>
+          <h3>00:12 · Shared tools</h3>
+          <p>Connect the shared, read-only MCP server. Managed skills guide your agent through the tools.</p>
+          <h3>00:18 · Current mission</h3>
+          <p>Open the current mission. T3 supplies the thread and worktree. Code Factory can focus First Proof on functions changed at that checkpoint.</p>
+          <h3>00:26 · Live handoffs</h3>
+          <p>In Code Factory Live, follow the arrows. SpecLine defines the rule. ForgeLine checks the build. HSF tests decisions.</p>
+          <h3>00:36 · Scope</h3>
+          <p>FactoryLine brings the evidence together. Prestige checks the interface. For mobile releases, AppForge tracks device evidence.</p>
+          <h3>00:44 · Daily check</h3>
+          <p>Check one staged file offline. Five lenses show what’s checked, what’s limited, and what’s still unknown.</p>
+          <h3>00:50 · Next action</h3>
+          <p>Instead of asking the agent to start over, give it the next action. Back in Sidecourt, challenge the booking rule.</p>
+          <h3>00:58 · First Proof</h3>
+          <p>First Proof reverses the rule in a copy. The test stays green. It only checks for a Boolean.</p>
+          <h3>01:04 · Human decision</h3>
+          <p>You choose the fix. Check both outcomes. Accept a booking with space. Refuse one when full.</p>
+          <h3>01:11 · Fresh evidence</h3>
+          <p>Run First Proof again. Same break. This time we catch it. The watcher can show the fresh receipt for the current checkpoint.</p>
+          <h3>01:18 · Repair controls</h3>
+          <p>In this separate example, the proposed repair still needs your review. Apply the approved change and recheck.</p>
+          <h3>01:25 · Rewind</h3>
+          <p>Rewind the thread. The watcher pauses. The old proof becomes history, so you won’t mistake it for current evidence.</p>
+          <h3>01:32 · Feedback</h3>
+          <p>Feedback is opt-in. Sending results to the agent can start a billable turn.</p>
+          <h3>01:36 · Usage</h3>
+          <p>Live shows reported token usage. Savings need a matching pair of runs. Without that comparison, savings stay unknown.</p>
+          <h3>01:44 · One workflow</h3>
+          <p>T3 keeps your context. Code Factory narrows the next step. Pick up there, without retracing your work.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+  <footer><a href="../playground/">Try First Proof in the playground</a><a href="T3-Code-Factory.vtt" download>Download English captions</a></footer>
+</body>
+</html>
