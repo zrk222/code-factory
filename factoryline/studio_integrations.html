@@ -23,7 +23,19 @@ button{min-height:44px;padding:.55rem .9rem;border:1px solid var(--rule);border-
 button:disabled{opacity:.64;cursor:default}button:not(:disabled):hover{box-shadow:0 2px 6px #18334826;border-color:var(--accent)}
 :focus-visible{outline:3px solid var(--focus);outline-offset:3px}
 .step{color:var(--accent);font-size:.79rem;font-weight:700;letter-spacing:.085em;text-transform:uppercase}
-#result,#jira-state,#outcome{color:var(--accent);background:var(--wash);border-radius:.6rem;padding:.75rem;margin-bottom:0;overflow-wrap:anywhere}
+[role=status]{--tone:var(--muted);color:var(--ink);border-left:3px solid var(--tone);background:var(--page);border-radius:.65rem;padding:.85rem 1rem;margin-bottom:0;overflow-wrap:anywhere}
+[role=status] strong{display:block;color:var(--tone);line-height:1.5;margin-bottom:.2rem}
+[data-tone=done]{--tone:var(--accent);background:var(--wash)}
+[data-tone=error]{--tone:#a62743}
+[data-tone=review]{--tone:#844600}
+@media(prefers-color-scheme:dark){[data-tone=error]{--tone:#ff93aa}[data-tone=review]{--tone:#ffd180}}
+#proof-info{background:var(--page);border-radius:.6rem;padding:.7rem 1rem}
+#proof-info code,#receipt{display:block;line-height:1.55;margin-top:.5rem;white-space:pre-wrap;overflow-wrap:anywhere;user-select:all;font-family:ui-monospace,monospace}
+#proof-info code:empty{display:none}
+#review-hint{margin-bottom:.65rem}
+#ticket-form button{margin-top:.7rem}
+#manual summary{width:fit-content}
+#manual:not([open]) summary{color:var(--muted);font-size:.92rem}
 [role=status]:empty{display:none}code{overflow-wrap:anywhere}code,output{font-size:.91rem}output{display:block}
 details{margin:.9rem 0}summary{cursor:pointer;color:var(--accent);font-weight:600}summary:focus-visible{outline:3px solid var(--focus)}
 .setup{border-left:3px solid var(--accent);padding-left:1rem}#receipt{overflow-wrap:anywhere}
@@ -86,7 +98,7 @@ details{margin:.9rem 0}summary{cursor:pointer;color:var(--accent);font-weight:60
 <div id="linear-fields">
 <button type="button" id="load-destinations">Load teams and completed states</button>
 <div id="choice" hidden><label for="destination">Team and completed state</label><select id="destination"></select></div>
-<details id="manual" open><summary>Enter IDs manually</summary>
+<details id="manual"><summary>Enter IDs manually</summary>
 <label for="team">Team UUID</label><input type="text" id="team" maxlength="36" required autocomplete="off">
 <label for="done">Completed state UUID</label><input type="text" id="done" maxlength="36" required autocomplete="off"></details>
 </div>
@@ -97,14 +109,19 @@ details{margin:.9rem 0}summary{cursor:pointer;color:var(--accent);font-weight:60
 </div>
 <button type="submit" id="preview-submit">Preview sync</button>
 </form></div>
-<p role="status" id="outcome"></p>
-<output id="receipt"></output>
+<div id="feedback">
+<p id="outcome" role="status" aria-atomic="true"></p>
 <div id="review-step" hidden>
-  <p class="muted" id="review-hint">Run this preview again in your project terminal. Add <code>--apply</code> only after reviewing the proposed changes.</p>
-  <code id="review-command"></code>
-  <div class="actions"><button type="button" id="copy-preview">Copy preview command</button></div>
+  <p class="muted" id="review-hint"></p>
+  <button type="button" id="copy-preview">Copy preview command</button>
 </div>
-<p class="muted">Review the receipt before approving changes in the CLI. Closing a tracked issue requires fresh proof.</p>
+<details id="proof-info" hidden>
+  <summary>Receipt and command</summary>
+  <output id="receipt" aria-live="off"></output>
+  <code id="review-command"></code>
+</details>
+</div>
+<p class="muted" id="approval-hint">Review changes in the CLI before approval. Closing a tracked issue requires fresh proof.</p>
 </section>
 </div>
 </main>
@@ -119,6 +136,12 @@ const result = document.getElementById('result');
 let busy = false;
 let saved = false;
 let managed = false;
+function showNotice(node, tone, title, body) {
+  const heading=document.createElement('strong');
+  heading.textContent=title;
+  node.dataset.tone=tone;
+  node.replaceChildren(heading,body);
+}
 function updateControls() {
   for(const element of document.querySelectorAll('button, input, textarea, select')) element.disabled=busy || !!element.closest('[hidden]');
   alias.disabled = sync.disabled = status.disabled = busy;
@@ -132,7 +155,7 @@ async function check(action) {
   clearReceipt();
   busy = true;
   updateControls();
-  result.textContent = action === 'connect' ? 'Complete consent in the Linear browser window.' : 'Checking your local vault…';
+  showNotice(result,'pending',action==='connect'?'Waiting for consent':'Checking connection',action==='connect'?'Finish sign-in in the Linear browser window.':'Reading the local vault…');
   try {
     const response = await fetch('/api/integrations/linear', {
       method: 'POST',
@@ -142,18 +165,17 @@ async function check(action) {
     const value = await response.json();
     if (!response.ok) {
       byId('vault-help').open=true;
-      result.textContent = value.message || 'Connection check failed. Try again.';
+      showNotice(result,'error','Connection unavailable',value.message || 'Check your vault and try again.');
       return;
     }
     byId('vault-help').open=false;
     saved = value.state === 'CONNECTED' || value.state === 'EXPIRED';
     const permission = value.sync_enabled ? 'Status updates enabled for approved syncs.' : 'Read and comment access. To update issue status, use a new connection name and request sync permission.';
-    result.textContent =
-      value.state === 'CONNECTED' ? 'Connected as ' + value.connection + '. ' + permission :
-      value.state === 'EXPIRED' ? 'Saved grant for ' + value.connection + '. Factory refreshes the grant on use. ' + permission :
-      'No saved connection for ' + value.connection + '.';
+    if(value.state==='CONNECTED')showNotice(result,'done','Connected as '+value.connection,permission);
+    else if(value.state==='EXPIRED')showNotice(result,'review','Refresh needed','Factory refreshes '+value.connection+' on use. '+permission);
+    else showNotice(result,'pending','No saved connection','Choose Connect Linear to sign in as '+value.connection+'.');
   } catch {
-    result.textContent = 'Studio did not return a result. Check the connection before retrying.';
+    showNotice(result,'error','No response','Check the connection before retrying.');
   } finally {
     busy = false;
     updateControls();
@@ -169,6 +191,8 @@ let provider='linear';
 function clearReceipt(){
   outcome.textContent=receipt.textContent=byId('review-command').textContent='';
   byId('review-step').hidden=true;
+  byId('proof-info').hidden=true;
+  byId('proof-info').open=false;
   byId('copy-preview').textContent='Copy preview command';
 }
 byId('copy-preview').onclick=async()=>{
@@ -182,7 +206,7 @@ byId('copy-preview').onclick=async()=>{
 function resetTargets(){
   byId('choice').hidden=true;
   byId('destination').replaceChildren();
-  byId('manual').open=true;
+  byId('manual').open=false;
   for(const id of ['team','done','project','kind','transition'])byId(id).value='';
 }
 function resetTicket(){
@@ -196,11 +220,11 @@ function jiraMode(enabled){
   const web=provider==='jira' && !managed;
   byId('ticket-label').textContent=web?'Jira issue URL':'Issue key';
   byId('ticket').placeholder=web?'https://team.atlassian.net/browse/APP-123':'APP-123';
-  byId('sync-section').hidden=web;
+  byId('sync-section').hidden=byId('approval-hint').hidden=web;
 }
 function populate(choices){
   resetTargets();
-  if(!choices.length)return 'No completed states found. Check the team permissions or enter IDs manually.';
+  if(!choices.length){byId('manual').open=true;return 'Check team permissions or enter IDs manually.';}
   const dest=byId('destination');
   dest.add(new Option('Select a destination',''));
   for(const row of choices)dest.add(new Option(row.label,row.team+' '+row.completed_state));
@@ -214,6 +238,7 @@ byId('destination').onchange=e=>{
   byId('manual').open=!done;
   clearReceipt();
 };
+byId('manual').addEventListener('invalid',()=>{byId('manual').open=true;},true);
 byId('linear-fields').addEventListener('input',e=>{
   if(e.target.tagName==='INPUT')byId('destination').value='';
 });
@@ -238,12 +263,14 @@ async function tracker(action) {
   if(busy || (provider==='linear' && !alias.reportValidity()))return;
   const text=id=>byId(id).value.trim();
   const payload={provider,action};
+  if(action==='import')byId('ticket-form').after(byId('feedback'));
+  if(action==='preview' || action==='destinations')byId('sync-section').after(byId('feedback'));
   if(provider==='linear') payload.connection=text('alias');
   if(action==='import'){
     payload.issue=text('ticket').toUpperCase();
     if(provider==='jira' && !managed){
       const match=/^https:\/\/([a-z0-9][a-z0-9-]{0,61})\.atlassian\.net\/browse\/([a-z][a-z0-9_]{0,30}-[1-9]\d{0,12})\/?$/i.exec(text('ticket'));
-      if(!match){clearReceipt();outcome.textContent='Paste the Jira Cloud issue URL without extra parameters.';return;}
+      if(!match){clearReceipt();showNotice(outcome,'error','Check the ticket URL','Paste the Jira Cloud issue URL without extra parameters.');return;}
       Object.assign(payload,{action:'web-import',tenant:match[1].toLowerCase(),issue:match[2].toUpperCase()});
     }
     payload.criteria=text('criteria').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
@@ -253,9 +280,8 @@ async function tracker(action) {
     :{project:text('project').toUpperCase(),issue_type:text('kind'),completed_state:text('transition')});
   const notice=['status','connect'].includes(action)?byId('jira-state'):outcome;
   clearReceipt();
-  notice.textContent=action==='import'?'Reading the issue…':action==='preview'?'Checking the branch and preparing a receipt…':'Checking the local setup…';
-  if(action==='connect')notice.textContent='Complete sign-in in the Atlassian window.';
-  if(action==='destinations'){resetTargets();notice.textContent='Loading verified team destinations…';}
+  if(action==='destinations')resetTargets();
+  showNotice(notice,'pending',({import:'Reading ticket',preview:'Preparing preview',connect:'Waiting for sign-in',destinations:'Loading teams'})[action] || 'Checking setup', action==='connect'?'Continue in the Atlassian window.':'Please wait…');
   busy=true; updateControls();
   try{
     const response=await fetch('/api/integrations/issues',{method:'POST',
@@ -263,20 +289,25 @@ async function tracker(action) {
     const value=await response.json();
     if(!response.ok){
       if(action==='status')jiraMode(false);
-      notice.textContent=value.code==='JIRA_SETUP_REQUIRED'?'Use Connect Jira, or paste a ticket URL if already signed in.':value.message || 'Check your tracker configuration.';
+      if(value.code==='JIRA_SETUP_REQUIRED')showNotice(notice,'pending','Sign in to import a ticket','Use Connect Jira, or paste a ticket URL if already signed in.');
+      else showNotice(notice,'error','Request incomplete',value.message || 'Check your tracker configuration.');
       return;
     }
     if(value.state==='CONFIGURED'){
       jiraMode(true);
-      notice.textContent='Managed site · '+value.site+'. Import a ticket to verify access.';
+      showNotice(notice,'pending','Managed site · '+value.site,'Import a ticket to verify access.');
     } else if(value.state==='AUTHORIZED'){
       jiraMode(false);
-      notice.textContent='Sign-in finished. Paste the Jira URL to verify the site and ticket.';
-    } else if(value.state==='DESTINATIONS')notice.textContent=populate(value.choices);
-    else if(value.state==='IMPORTED')notice.textContent=value.issue+' imported. '+(value.command?'Check the criteria against your workflow.':'Add reviewed criteria and import again to prepare a draft.');
-    else if(value.state==='PREVIEW')notice.textContent=value.head+' · '+value.track+' to track · '+value.verify+' to recheck for closure · '+value.review+' need review. No changes sent.';
-    else notice.textContent='Incomplete proof. Resolve missing coverage before syncing.';
+      showNotice(notice,'done','Sign-in finished','Paste the Jira URL to verify the site and ticket.');
+    } else if(value.state==='DESTINATIONS'){
+      const count=value.choices.length;
+      showNotice(notice,count?'done':'review',count?count+(count===1?' destination':' destinations'):'No completed states',populate(value.choices));
+    } else if(value.state==='IMPORTED')showNotice(notice,'done',value.issue+' imported',value.command?'Ready to prepare an evidence draft.':'Add reviewed criteria and import again to prepare a draft.');
+    else if(value.state==='PREVIEW')showNotice(notice,value.review?'review':'pending','Preview only · No changes sent',value.track+' to track · '+value.verify+' to recheck · '+value.review+(value.review===1?' needs review':' need review'));
+    else showNotice(notice,'review','Incomplete proof','Resolve missing coverage before syncing.');
     receipt.textContent=value.receipt || '';
+    byId('proof-info').hidden=!value.receipt;
+    byId('proof-info').querySelector('summary').textContent=value.command?'Receipt and command':'Receipt path';
     if(['IMPORTED','PREVIEW'].includes(value.state) && value.command){
       const draft=value.state==='IMPORTED';
       byId('review-hint').textContent=draft
@@ -286,7 +317,7 @@ async function tracker(action) {
       byId('review-command').textContent=value.command;
       byId('review-step').hidden=false;
     }
-  }catch{notice.textContent='Studio did not finish the request. Check your connection and try again.';}
+  }catch{showNotice(notice,'error','No response','Check your connection and try again.');}
   finally{busy=false;updateControls();}
 }
 byId('ticket-form').onsubmit=e=>{e.preventDefault();tracker('import');};

@@ -185,7 +185,15 @@
     #review-lenses span {padding:4px 8px;border-radius:8px;background:var(--surface);font-size:.8rem;border:1px solid var(--border)}
     #review-lenses [data-state="attention"] {color:var(--danger)}
     #review-lenses [data-state="checked"] {color:var(--accent)}
-    #review-pin {overflow-wrap:anywhere}
+    #review-pin {display:block;overflow-wrap:anywhere;user-select:all}
+    #last-check {border-inline-start:4px solid var(--check-color,var(--border-strong))}
+    #last-check[data-verdict="WARN"],#last-check[data-verdict="INCOMPLETE"]{--check-color:var(--warm)}
+    #last-check[data-verdict="BLOCK"]{--check-color:var(--danger)}
+    #last-check[data-verdict="PASS"]{--check-color:var(--accent)}
+    #check-title {color:var(--check-color,var(--text))}
+    #check-meta {margin-top:5px;line-height:1.5}
+    #review-next {font-size:1rem;line-height:1.55;margin:.8rem 0}
+    #last-check summary {color:var(--muted);font-size:.88rem;font-weight:600;cursor:pointer;padding:6px 0}
     #work-signal {font-size:.88rem;font-weight:650;overflow-wrap:anywhere;color:var(--accent)}
     #work-signal[data-error="true"] {color:var(--danger)}
     #work-signal:not([hidden]) + .live-flow-tag {display:none}
@@ -320,7 +328,8 @@
       padding: 2px 5px; background: rgba(7, 11, 16, 0.72);
     }
     .brick-description { color: var(--muted); font-size: .78rem; overflow-wrap: anywhere; flex: 1; }
-    #workflow-label { color: var(--accent); overflow-wrap: anywhere; font-size: .8em; }
+    #workflow-label:not(:empty) {display:inline-block;max-width:100%;margin-inline-start:.75rem;vertical-align:middle;padding:4px 10px;border-radius:8px;background:var(--panel-2);border:1px solid var(--border);color:var(--muted);font-size:.88rem;letter-spacing:0;line-height:1.5;font-weight:600;overflow-wrap:anywhere}
+    @media(max-width:520px){#workflow-label:not(:empty){display:block;width:fit-content;margin:.3rem 0 0}}
     .brick-description[data-file] {
       display: block; min-width: 0; max-width: 100%; overflow: hidden;
       text-overflow: ellipsis; white-space: nowrap; color: var(--status-ink);
@@ -414,12 +423,27 @@
       display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px;
       padding: 9px 0; border-bottom: 1px solid var(--border);
     }
-    .timeline .tip {width:100%;font-size:.9rem;overflow-wrap:anywhere;color:var(--text);line-height:1.5}
+    .timeline li.run {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 12px;align-items:center;padding:14px 0;overflow-wrap:anywhere}
+    .run strong {font-size:.98rem;line-height:1.5}
+    .run .run-state {font-size:.82rem;font-weight:700;color:var(--muted);border-radius:8px;padding:4px 9px;background:var(--panel-2);background:color-mix(in srgb,currentColor 8%,var(--panel))}
+    .run[data-tone="good"] .run-state {color:var(--accent)}
+    .run[data-tone="active"] .run-state {color:var(--cyan)}
+    .run[data-tone="review"] .run-state {color:var(--warm)}
+    .run[data-tone="error"] .run-state {color:var(--danger)}
+    .run .run-meta {line-height:1.5;font-size:.9rem}
+    .run details {grid-column:1/-1;min-width:0}
+    .run summary {width:fit-content;cursor:pointer;font-size:.85rem;color:var(--muted);padding:6px 0;font-weight:600}
+    .run summary:hover {color:var(--text)}
+    .run summary:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+    .run code {display:block;white-space:normal;overflow-wrap:anywhere;font-size:.82rem;background:var(--panel-2);padding:8px;border-radius:6px;user-select:all}
+    .timeline .tip,#brick-remedy:not([hidden]) {grid-column:1/-1;font-size:.94rem;overflow-wrap:anywhere;color:var(--text);line-height:1.5;padding:8px 10px;border-radius:7px;background:var(--panel-2)}
+    .tip::before,#brick-remedy::before {content:"Next  ";font-weight:750}
+    @media(max-width:480px){.timeline li.run{gap:6px}.run .run-meta {grid-column:1/-1}.run .run-state{max-width:8rem;text-align:center}}
     #operations-title {scroll-margin-top:96px}
     #issue-scope:not([hidden]) {display:block;font-weight:700;margin-bottom:4px}
     #operations-title:focus-visible {outline:2px solid var(--accent);outline-offset:4px}
     #operations li {overflow-wrap:anywhere}
-    #operations li:has(.tip) {padding-left:12px;border-left:3px solid var(--danger)}
+    #operations li.run[data-tone="error"]:has(.tip) {padding-left:12px;border-left:3px solid var(--danger)}
     .timeline li:last-child { border-bottom: 0; padding-bottom: 0; }
     .timeline span { color: var(--muted); font-variant-numeric: tabular-nums; font-size: .86rem; }
     .timeline .failure { color: var(--danger); font-weight: 600; }
@@ -523,10 +547,11 @@
     @media (max-width: 520px) {
       .subtitle, .pipeline-header .live-flow-tag { display: none; }
       .brand-mark { width: 32px; height: 32px; }
-      .summary { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 12px; }
+      .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
       .summary .stat-card { padding: 9px 8px 8px; border-radius: 12px; }
       .summary .stat-sub:not(#token-usage), .summary .stat-badge { display: none; }
-      .summary .stat-label { font-size: .62rem; letter-spacing: .04em; }
+      .summary .stat-label { font-size: .75rem; letter-spacing: .04em; }
+      .summary #prior-checks {min-height:24px;margin-top:0;font-size:.8rem}
       .summary .stat-value { font-size: 1.3rem; line-height: 1.5; }
       .summary .stat-tokens { grid-column: 1 / -1; }
       .pipeline-wrap { padding: 10px; }
@@ -946,8 +971,9 @@
 
     <section class="panel" id="last-check" hidden aria-label="Last local check">
       <h2 id="check-title"></h2>
-      <div id="review-lenses"></div>
+      <p id="check-meta" class="details"></p>
       <p id="review-next"></p>
+      <div id="review-lenses"></div>
       <details><summary>Receipt digest</summary><code id="review-pin"></code></details>
     </section>
     <div class="grid-2">
@@ -1271,7 +1297,8 @@
     function paintFocus(data) {
       const focus = data.focus;
       const row = data.latest_by_brick[focus?.focus_brick];
-      if (row?.history_only && ['REVIEW_FAILURE','CHECK_RUN_STATE'].includes(focus.next_action)) {
+      if ((focus?.next_action==="INSPECT_LAST_CHECK" && data.daily_check) ||
+          (row?.history_only && ['REVIEW_FAILURE','CHECK_RUN_STATE'].includes(focus.next_action))) {
         focusStep.hidden = true;
         return;
       }
@@ -1343,15 +1370,51 @@
       item.append(label, text);
       return item;
     }
+    function resultTone(row) {
+      if (row.resolved || row.recovered) return "good";
+      if (row.history_only || ["interrupted","stale"].includes(row.status)) return "history";
+      if (row.status==="running") return "active";
+      if (["WARN","INCOMPLETE","NO_CHANGES"].includes(row.verdict)) return "review";
+      if (row.assembly) return row.status==="failed"?"error":row.status==="ok"?"good":"history";
+      return needsReview(row) ? "error" : completedRow(row) ? "good" : "history";
+    }
     function commandLine(name, row) {
-      const tone = row.resolved ? "resolved" : needsReview(row) ? "failure" : "";
-      const note=Number.isInteger(row.observations) ? " · "+countFormat.format(row.observations)+" observations" : "";
-      const pin=row.receipt_sha256 ? " · "+row.receipt_sha256.slice(0,10) : "";
-      const origin = row.assembly ? "Assembly" : host[row.host] || "Local";
-      const file = row.current_file ? " · "+row.current_file : "";
-      const scope = row.attempts && row.target_sha256 ? " · scope "+row.target_sha256.slice(0,8) : "";
-      const attempts = row.attempts>1 ? " · "+row.attempts+(scope || row.assembly ? " attempts" : " unscoped attempts") : "";
-      return line(name, origin+file+" · "+stageDuration(outcome(row),row.elapsed_ms)+scope+note+pin+attempts, tone);
+      const item=line(name, row.recovered ? "Resolved" : outcome(row), "run-state");
+      item.className="run";
+      item.dataset.tone=resultTone(row);
+      const meta=document.createElement("span");
+      meta.className="run-meta";
+      const parts=[row.assembly ? "Assembly" : host[row.host] || "Local",row.current_file];
+      if (Number.isFinite(row.elapsed_ms)) parts.push(elapsed(row.elapsed_ms));
+      if (Number.isInteger(row.observations)) parts.push(countFormat.format(row.observations)+(row.observations===1?" observation":" observations"));
+      if (row.attempts>1) parts.push(row.attempts+(row.target_sha256 || row.assembly ? " attempts" : " unscoped attempts"));
+      if (row.attempts && row.target_sha256) parts.push("scope "+row.target_sha256.slice(0,8));
+      meta.textContent=parts.filter(Boolean).join(" · ");
+      item.append(meta);
+      const pins=[["Receipt",row.receipt_sha256],["Scope",row.target_sha256]].filter(([,v])=>/^[a-f0-9]{64}$/.test(v || ""));
+      if (pins.length) {
+        const details=document.createElement("details"), summary=document.createElement("summary");
+        details.dataset.pin=JSON.stringify([row.brick,row.action,row.started_at,...pins]);
+        summary.textContent=pins[0][0]+" · "+pins[0][1].slice(0,10);
+        details.append(summary);
+        for (const [label,hash] of pins) {
+          const code=document.createElement("code");
+          code.textContent=hash;
+          details.append(label+" SHA-256",code);
+        }
+        item.append(details);
+      }
+      return item;
+    }
+    function updateRuns(list, content) {
+      const opened=new Set(Array.from(list.querySelectorAll("details[open]"),d=>d.dataset.pin));
+      const focus=list.contains(document.activeElement) ? document.activeElement.closest("details")?.dataset.pin : null;
+      list.replaceChildren(content);
+      if (!opened.size && !focus) return;
+      for (const d of list.querySelectorAll("details")) {
+        d.open=opened.has(d.dataset.pin);
+        if (focus===d.dataset.pin) d.querySelector("summary").focus({preventScroll:true});
+      }
     }
     function makeConduitSvg() {
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -1384,13 +1447,11 @@
       const entries = [];
       const current = currentStage(live);
       if (current && brickOf(current.module) === selected) {
-        entries.push(line(current.stage, "Assembly · Running · " + elapsed(Date.now() - Date.parse(current.started_at))));
+        entries.push(commandLine(current.stage, {...stageEntry(current,true),elapsed_ms:Date.now()-Date.parse(current.started_at)}));
       }
       for (const stg of (live?.recent_stages || []).slice().reverse()) {
         if (brickOf(stg.module) !== selected) continue;
-        const outcome = stg.resolved ? "Resolved" : stageSummary(stg.status);
-        const tone = stg.resolved ? "resolved" : stg.status === "failed" ? "failure" : "";
-        entries.push(line(stg.stage, "Assembly · " + stageDuration(outcome, stg.wall_ms), tone));
+        entries.push(commandLine(stg.stage, stageEntry(stg)));
       }
       const recent = rows.filter(row => row.brick === selected);
       const seen = new Set();
@@ -1410,7 +1471,9 @@
       }
       if (!entries.length) entries.push(line("Idle", "Waiting for work in this workspace"));
       document.getElementById("brick-detail-title").textContent = names[selected] + " activity";
-      work.replaceChildren(...entries);
+      const fragment=document.createDocumentFragment();
+      fragment.append(...entries);
+      updateRuns(work, fragment);
       detail.hidden = false;
     }
     const routeMap = document.getElementById("route-map");
@@ -1764,7 +1827,8 @@
         : measured ? "Build · "+done+"/"+total+" passed" : "Build or repair";
       if (buildBadge.textContent!==buildTitle) buildBadge.textContent=buildTitle;
       const goals = [["check",pass],["proof",caught],["repair",repaired||clean],["savings",saved]];
-      const step = focus && focus.situation !== "IDLE" ? [waiting ? "Review checkpoint" : focus.next_action==="WAIT_FOR_RESULT" ? "Follow current work" : "Review the open issue","focus-step"]
+      const step = focus?.next_action==="INSPECT_LAST_CHECK" && daily ? [daily.verdict==="WARN"?"Review last warning":"Review last check","last-check"]
+        : focus && focus.situation !== "IDLE" ? [waiting ? "Review checkpoint" : focus.next_action==="WAIT_FOR_RESULT" ? "Follow current work" : "Review the open issue","focus-step"]
         : !daily || daily.verdict==="NO_CHANGES" ? ["Copy first check command · 25 XP on pass","first-command"]
         : !pass ? ["Inspect the daily check","last-check"]
         : !caught ? ["Find a test to challenge","proof-heading"]
@@ -1867,11 +1931,11 @@
       }
       for (const row of display) {
         const item = commandLine((names[row.brick] || row.brick || "Assembly") + " · " + actionName(row), row);
-        if (open || (activeFilter === "attention" && row.history_only)) {
+        if (open || (activeFilter === "attention" && row.history_only && !row.resolved)) {
           const tip = document.createElement("span");
           tip.className = "tip";
           tip.textContent = recoveryHint(row,daily);
-          item.append(tip);
+          item.insertBefore(tip,item.querySelector("details"));
         }
         const key = row.id || row.started_at || ((row.brick || "") + row.action);
         seen.add(key);
@@ -1879,7 +1943,7 @@
         list.append(item);
       }
       paintedOperations = seen;
-      operations.replaceChildren(list);
+      updateRuns(operations, list);
     }
     function paintFile(card, file) {
       const label = card.querySelector(".brick-description");
@@ -2115,9 +2179,11 @@
     }
 
     function paintWorkflow(label) {
-      const suffix = label ? " · " + label : "";
+      const display = label?.replace(/^(codex|claude|cursor|opencode|t3)-([0-9a-f]{12})$/i,(_,app,id)=>(host[app] || app)+" · "+id.slice(-5));
+      const suffix = display || "";
       const heading = document.getElementById("workflow-label");
-      if (heading.textContent === suffix) return;
+      if (heading.title === (label || "") && heading.textContent === suffix) return;
+      heading.title=label || "";
       heading.textContent = suffix;
       document.title = label ? label + " · Code Factory Live" : "Code Factory Live";
 
@@ -2284,6 +2350,7 @@
         READY:"Scan prepared. Recheck verifies the current bytes.",CHECKING:"Validating the index and scanner.",
         EMPTY:"No staged changes. Stage a file to check it.",CHECKED:"See the latest verdict below.",UNAVAILABLE:"No reusable scan. You can still run the staged check."};
       pilotNode("prepare-note").textContent=waiting?"Confirm the requested decision in your terminal.":
+        isActive && state==="EMPTY"?"See which bricks are running and how long each step takes.":
         note[state] || (issue?"Open the failed check for its recovery step.":"Read-only viewer · Run factory live --assist for local rechecks.");
       const unknown=issue && (data.issue_history || []).some(row=>!row.resolved && needsReview(row) && missingScope(row));
       pilotNode("pilot-help").textContent=unknown?"Some earlier checks lack their original scope. Review those results separately."
@@ -2331,8 +2398,14 @@
         const emptyStage = daily.verdict === "NO_CHANGES";
         const next = emptyStage ? "Stage a change to check it. No proof was recorded." : daily.verdict === "BLOCK" ? "Fix the blocked checks and retry."
           : daily.verdict === "WARN" ? "Review warnings in the terminal." : daily.review?.repair==="staged_latency" ? "Scan timed out. Retry the same check with --budget 300." : "Recheck after changes.";
-        document.getElementById("check-title").textContent = ["Last check", daily.scope, daily.task,
-          emptyStage ? "No staged changes" : daily.verdict, emptyStage ? "" : daily.lanes + " checks", elapsed(daily.elapsed_ms)].filter(Boolean).join(" · ");
+        check.dataset.verdict=daily.verdict;
+        const status={PASS:"Passed",WARN:"Warning",BLOCK:"Blocked",INCOMPLETE:"Incomplete",NO_CHANGES:"No staged changes"};
+        document.getElementById("check-title").textContent="Last check · "+(status[daily.verdict] || daily.verdict);
+        document.getElementById("check-meta").textContent=[
+          daily.scope==="pr"?"Pull request":daily.scope==="staged"?"Staged files":daily.scope,daily.task,
+          !emptyStage && Number.isInteger(daily.lanes) ? daily.lanes+(daily.lanes===1?" check":" checks") : "",
+          Number.isFinite(daily.elapsed_ms) ? elapsed(daily.elapsed_ms) : ""
+        ].filter(Boolean).join(" · ");
         const labels = {correctness:"Correctness",security:"Security",performance:"Check time",ux:"UX",reliability:"Reliability"};
         const chips = Object.entries(daily.review?.lenses || {}).map(([name, item]) => {
           const chip = document.createElement("span");
@@ -2342,8 +2415,11 @@
         });
         document.getElementById("review-lenses").replaceChildren(...chips);
         document.getElementById("review-next").textContent = emptyStage ? next : daily.review?.next_action || next;
-        document.getElementById("review-pin").textContent = daily.receipt_sha256;
-        check.dataset.pin = daily.receipt_sha256;
+        const pin=document.getElementById("review-pin");
+        pin.textContent=daily.receipt_sha256 || "";
+        pin.parentElement.hidden=!pin.textContent;
+        if(check.dataset.pin!==pin.textContent)pin.parentElement.open=false;
+        check.dataset.pin=pin.textContent;
       }
       paintProofOutcomes(data.proof_outcomes);
       paintWorkflow(data.workflow_label);
