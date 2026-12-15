@@ -166,6 +166,11 @@
     #replay-flow { font-size:.8rem; color:var(--cyan); padding:6px 12px; min-height:44px; background:var(--panel); border:1px solid var(--border-strong); border-radius:12px }
     #replay-flow[hidden] { display:none }
     #replay-flow:focus-visible { outline:2px solid var(--accent); outline-offset:3px }
+    #review-lenses {display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+    #review-lenses span {padding:4px 8px;border-radius:8px;background:var(--surface);font-size:.8rem;border:1px solid var(--border)}
+    #review-lenses [data-state="attention"] {color:var(--danger)}
+    #review-lenses [data-state="checked"] {color:var(--accent)}
+    #review-pin {overflow-wrap:anywhere}
     #work-signal {font-size:.88rem;font-weight:650;overflow-wrap:anywhere;color:var(--accent)}
     #work-signal[data-error="true"] {color:var(--danger)}
     #work-signal:not([hidden]) + .live-flow-tag {display:none}
@@ -757,7 +762,12 @@
       </section>
     </section>
 
-    <p class="panel" id="last-check" hidden></p>
+    <section class="panel" id="last-check" hidden aria-label="Last local check">
+      <h2 id="check-title"></h2>
+      <div id="review-lenses"></div>
+      <p id="review-next"></p>
+      <details><summary>Receipt digest</summary><code id="review-pin"></code></details>
+    </section>
     <div class="grid-2">
       <section id="brick-detail" class="panel" hidden aria-labelledby="brick-detail-title">
         <div class="panel-head">
@@ -1649,12 +1659,22 @@
       const daily = data.daily_check;
       const check = document.getElementById("last-check");
       check.hidden = !daily;
-      if (daily) {
+      if (daily && (!daily.receipt_sha256 || check.dataset.pin !== daily.receipt_sha256)) {
         const next = daily.verdict === "BLOCK" ? "Fix the blocked checks and retry."
           : daily.verdict === "WARN" ? "Review warnings in the terminal." : "Recheck after changes.";
-        check.textContent = ["Last check", daily.scope, daily.task, daily.verdict, daily.lanes + " checks",
-          elapsed(daily.elapsed_ms), next].filter(Boolean).join(" \u00b7 ");
-        check.title = "Local receipt " + daily.receipt_sha256;
+        document.getElementById("check-title").textContent = ["Last check", daily.scope, daily.task,
+          daily.verdict, daily.lanes + " checks", elapsed(daily.elapsed_ms)].filter(Boolean).join(" · ");
+        const labels = {correctness:"Correctness",security:"Security",performance:"Check time",ux:"UX",reliability:"Reliability"};
+        const chips = Object.entries(daily.review?.lenses || {}).map(([name, item]) => {
+          const chip = document.createElement("span");
+          chip.dataset.state = item.state;
+          chip.textContent = labels[name] + " · " + item.state;
+          return chip;
+        });
+        document.getElementById("review-lenses").replaceChildren(...chips);
+        document.getElementById("review-next").textContent = daily.review?.next_action || next;
+        document.getElementById("review-pin").textContent = daily.receipt_sha256;
+        check.dataset.pin = daily.receipt_sha256;
       }
       paintProofOutcomes(data.proof_outcomes);
       paintWorkflow(data.workflow_label);

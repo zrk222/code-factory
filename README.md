@@ -173,6 +173,8 @@ No model or hosted review runs in this command.
 
 ### Start with the change you have
 
+**One next action.** Each daily check includes a Polymath review of security, correctness, UX, reliability and check duration. It uses the receipt's existing evidence and costs no additional model calls. In JSON, each review points to lane indices. Check time uses the local elapsed time and budget. Missing evidence stays visible. The review cannot override a block or grant approval.
+
 Run `factory adopt` to see test hints, available tools and suggested next steps.
 It does not install software or execute project tests. For repeated staged
 checks, start `factory check --watch --json` and send one `check` per line

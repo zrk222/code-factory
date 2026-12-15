@@ -1631,10 +1631,11 @@ def _daily_coverage(args, root, deadline, report, snapshot):
     ):
         raise ValueError("Git snapshot changed during capture. Retry the check.")
     report["lanes"].append(row)
-    report["actions"].extend(_check_scan_actions(row, scan, paths, report["policy"]))
+    scan_actions = _check_scan_actions(row, scan, paths, report["policy"])
+    report["actions"].extend(scan_actions)
     if args.check_deps:
         _dependency_lane(scan, report)
-    row["state"] = "REVIEW" if report["actions"] else "PASS"
+    row["state"] = "REVIEW" if scan_actions else "PASS"
     blocked = "BLOCKED" in (row["full_scan_state"], row["static_state"])
     if blocked:
         row["state"] = "BLOCK"
@@ -1721,6 +1722,70 @@ def _daily_check(args, root, deadline, report):
     return "WARN" if report["actions"] else "PASS"
 
 
+def _review_lane(name, row):
+    """Separate limited scope from a failed check and never score unobserved work."""
+    if name == "correctness":
+        return "checked" if row.get("state") == "TEST_CAUGHT_BREAK" else "attention"
+    if name == "ux":
+        return "checked" if row["stages"]["prestige"] == "passed" else "attention"
+    if row.get("state") != "PASS":
+        return "attention"
+    if row["lane"] == "scan" and (
+        not row.get("complete") or row.get("full_scan_state") != "PASS"
+    ):
+        return "limited"
+    return "checked"
+
+
+def _review_evidence(report, name, lanes):
+    indices = [
+        i
+        for i, row in enumerate(report["lanes"])
+        if row.get("lane") in lanes
+        and (name != "ux" or "prestige" in row.get("stages", {}))
+    ]
+    states = [_review_lane(name, report["lanes"][i]) for i in indices]
+    if name == "performance":
+        states.append(
+            "attention"
+            if report["elapsed_ms"] > report["budget_seconds"] * 1000
+            else "checked"
+        )
+    return dict(
+        state=next(
+            (s for s in ("attention", "limited", "checked") if s in states),
+            "unmeasured",
+        ),
+        lane_indices=indices,
+    )
+
+
+def _review_check(report):
+    """Read existing lane results once per dimension without changing admission."""
+    from .live_activity import REVIEW_ACTIONS
+
+    lenses = {
+        name: _review_evidence(report, name, lanes)
+        for name, lanes in (
+            ("security", ("scan", "dependencies")),
+            ("correctness", ("first-proof",)),
+            ("ux", ("assembly",)),
+            ("reliability", ("agent_policy", "journey", "assembly", "appforge")),
+            ("performance", ()),
+        )
+    }
+    priority = next((k for k, v in lenses.items() if v["state"] == "attention"), None)
+    if not priority:
+        priority = "inspect" if report["verdict"] != "PASS" else "continue"
+    return dict(
+        schema="factory.polymath.v1",
+        lenses=lenses,
+        priority=priority,
+        next_action=REVIEW_ACTIONS[priority],
+        advisory=True,
+    )
+
+
 def _run_check(args):
     if args.watch:
         return _watch_checks(args)
@@ -1759,6 +1824,7 @@ def _run_check(args):
             )
         report["actions"].append(str(exc) if type(exc) is ValueError else message)
     report["elapsed_ms"] = round((time.monotonic() - start) * 1000)
+    report["review"] = _review_check(report)
     report["receipt_sha256"] = compat_sha(report)
     record_daily_check(Path(args.root).resolve(), report)
     if args.json:
@@ -1767,6 +1833,7 @@ def _run_check(args):
         print(
             f"{report['verdict']}  {report['scope']} check ({report['elapsed_ms']} ms). Local scope only."
         )
+        print("  Next: " + report["review"]["next_action"])
         for lane in report["lanes"]:
             print(f"  {lane['lane']}  {lane['state']}")
         savings = report.get("token_economy", {})

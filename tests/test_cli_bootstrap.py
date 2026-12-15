@@ -2636,6 +2636,47 @@ def test_daily_check_bounded_bricks_rejects_missing_or_late_results(
         daily._bounded_bricks(request, time.monotonic() + 10)
 
 
+def test_daily_check_polymath_prioritizes_real_gaps_and_preserves_verdict():
+    from factoryline.cli_first_lap import _review_check
+    from factoryline.live_activity import _review_summary
+    from factoryline import compat_sha
+
+    report = dict(
+        verdict="BLOCK",
+        elapsed_ms=10001,
+        budget_seconds=10,
+        lanes=[
+            dict(lane="scan", state="BLOCK"),
+            dict(lane="first-proof", state="HOLLOW_TEST_DETECTED"),
+            dict(lane="assembly", state="BLOCK", stages={"prestige": "failed"}),
+            dict(lane="agent_policy", state="BLOCK"),
+        ],
+    )
+    before = compat_sha(report)
+    review = _review_check(report)
+    assert compat_sha(report) == before and review["advisory"]
+    assert review["priority"] == "security"
+    assert {entry["state"] for entry in review["lenses"].values()} == {"attention"}
+    assert review["lenses"]["reliability"]["lane_indices"] == [2, 3]
+    report["lanes"][0]["state"] = "PASS"
+    assert _review_check(report)["priority"] == "correctness"
+    report["lanes"][1]["state"] = "TEST_CAUGHT_BREAK"
+    assert _review_check(report)["priority"] == "ux"
+    report["lanes"][2]["stages"]["prestige"] = "passed"
+    assert _review_check(report)["priority"] == "reliability"
+    report.update(verdict="PASS", lanes=report["lanes"][:1])
+    assert _review_check(report)["priority"] == "performance"
+    report["elapsed_ms"] = 10000
+    review = _review_check(report)
+    assert review["priority"] == "continue"
+    assert review["lenses"]["ux"]["state"] == "unmeasured"
+    assert review["lenses"]["security"]["state"] == "limited"
+    review["next_action"] = "PRIVATE_DATA"
+    assert "PRIVATE_DATA" not in str(_review_summary(review))
+    review["lenses"]["ux"]["state"] = "PRIVATE_DATA"
+    assert not _review_summary(review)
+
+
 def test_daily_check_adoption_and_language_receipt(tmp_path, capsys):
     from factoryline.cli_bootstrap import main
     from factoryline import cli_first_lap as daily, compat_sha

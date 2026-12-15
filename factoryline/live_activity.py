@@ -1101,6 +1101,38 @@ def _wired_reports(root: Path, refresh_window: int) -> bool:
         return False
 
 
+REVIEW_ACTIONS = {
+    "security": "Review scan and dependency evidence before retrying.",
+    "correctness": "Strengthen the changed behavior test and rerun First Proof.",
+    "ux": "Resolve the missing or failed Prestige checks and recheck this mission.",
+    "reliability": "Restore the missing mission evidence and retry the blocked stage.",
+    "performance": "Inspect check duration and move slow work to the PR check.",
+    "inspect": "Review the check diagnostics in the terminal before retrying.",
+    "continue": "Recheck after changes. This result covers only the measured scope.",
+}
+
+
+def _review_summary(review):
+    """Never relay user text, paths, model advice or source data to a Live client."""
+    if not isinstance(review, dict) or not isinstance(review.get("lenses"), dict):
+        return {}
+    priority = review.get("priority")
+    if not isinstance(priority, str) or priority not in REVIEW_ACTIONS:
+        return {}
+    labels = {}
+    for name in ("correctness", "security", "performance", "ux", "reliability"):
+        item = review["lenses"].get(name)
+        if not isinstance(item, dict) or item.get("state") not in (
+            "checked",
+            "attention",
+            "unmeasured",
+            "limited",
+        ):
+            return {}
+        labels[name] = {"state": item["state"]}
+    return dict(priority=priority, lenses=labels, next_action=REVIEW_ACTIONS[priority])
+
+
 def record_daily_check(root: Path, report: dict) -> None:
     """Bind the display summary to this wrapper's operation, never to arbitrary paths."""
     operation = _DIRECT.get() or os.environ.get("FACTORY_LIVE_OPERATION", "")
@@ -1116,6 +1148,7 @@ def record_daily_check(root: Path, report: dict) -> None:
             for key in ("scope", "task", "verdict", "elapsed_ms", "receipt_sha256")
         }
         view["lanes"] = len(report["lanes"])
+        view["review"] = _review_summary(report.get("review"))
         write_live_record((directory / operation).with_suffix(".daily"), view)
     except (OSError, ValueError, TypeError, KeyError):
         return
@@ -1148,10 +1181,12 @@ def _daily_summary(path: Path, row: dict) -> dict | None:
         return None
     if not re.fullmatch("[a-f0-9]{64}", str(data.get("receipt_sha256", ""))):
         return None
-    return {
+    view = {
         k: data.get(k)
         for k in ("scope", "task", "verdict", "elapsed_ms", "lanes", "receipt_sha256")
     }
+    view["review"] = _review_summary(data.get("review"))
+    return view
 
 
 def _monitor_jobs(payload):

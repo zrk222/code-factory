@@ -6,6 +6,7 @@
 - **See work as it happens.** Live shows real handoffs, fast command results and resolved retries. Configured local RED-TEAM reporting follows existing jobs without spending a free report.
 - **Use the paired v4 review prompts.** On 60 held-out Q15 cases, confirmed fix-hunk hits rose from 24 to 33. Model-judged precision fell from 124/124 to 172/180. These results cover review of changed files only.
 
+- Include one advisory next action in daily check receipts and Live, with five review dimensions and explicit limits on measured scope.
 - Archive two spent study inputs under their original Git hashes. The exclusion sets and the 9 MB evidence budget are unchanged.
 - Keep Live, FactoryLine and AppForge on the same build when different CLI versions are installed. Standalone bricks keep their existing entry points.
 
