@@ -1390,6 +1390,7 @@ def _daily_summary(path: Path, row: dict) -> dict | None:
         return None
     data = live_record(path.with_suffix(".daily"))
     if data.get("scope") not in ("pr", "staged") or data.get("verdict") not in (
+        "NO_CHANGES",
         "PASS",
         "WARN",
         "BLOCK",

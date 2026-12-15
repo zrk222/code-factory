@@ -128,6 +128,9 @@ def add_parser(sub: Any) -> None:
     )
     adopt.add_argument("--root", default=".")
     adopt.add_argument("--json", action="store_true")
+    adopt.add_argument(
+        "--details", action="store_true", help="show all suggested workflows"
+    )
     first_proof = sub.add_parser(
         "first-proof",
         help="see a test pass even after its example feature is broken",
@@ -396,8 +399,16 @@ def _check_options(sub: Any) -> None:
         "--typescript-manifest",
         help="reviewed JavaScript or TypeScript mutation on the changed paths",
     )
-    check.add_argument(
+    workers = check.add_mutually_exclusive_group()
+    workers.add_argument(
         "--worker-config", help="use local signed native workers on a clean PR revision"
+    )
+    workers.add_argument(
+        "--deep",
+        dest="worker_config",
+        action="store_const",
+        const=".factory/native-worker-config.json",
+        help="run signed workers from .factory/native-worker-config.json with --since BASE",
     )
     check.add_argument(
         "--task",
@@ -601,6 +612,22 @@ def _positive_count(value):
     return type(value) is int and value > 0
 
 
+def _worker_coverage(scan):
+    """Summarize only the current scan's verified per-language projection."""
+    rows = [
+        row
+        for row in (scan.get("deep_audit") or {}).get("lanes", [])
+        if row.get("measurement_id") == "non_python_security"
+    ]
+    if len(rows) != 1:
+        return []
+    languages = (rows[0].get("result") or {}).get("languages", [])
+    return [
+        dict(language=row["language"], sources=len(row["sources"]), state=row["state"])
+        for row in languages
+    ]
+
+
 def _worker_status(scan):
     lanes = (scan.get("deep_audit") or {}).get("lanes", [])
     workers = [
@@ -612,6 +639,7 @@ def _worker_status(scan):
     result = worker.get("result")
     if (
         worker.get("state") == "REVIEW_REQUIRED"
+        and worker.get("measurement_state", "REVIEW_REQUIRED") == "REVIEW_REQUIRED"
         and isinstance(result, dict)
         and result.get("analysis_complete") is True
     ):
@@ -648,6 +676,7 @@ def _check_scan(scan, staged):
             for k in ("excluded", "deleted_or_nonregular", "excluded_factory_paths")
         ),
         "pattern_state": fast.get("patterns", {}).get("state"),
+        "pattern_matches": fast.get("patterns", {}).get("files_matched"),
         "advisory_sha256": compat_sha(fast),
         "leads": len(fast.get("findings", [])),
         "receipt_sha256": scan["run_receipt_sha256"],
@@ -684,7 +713,7 @@ def _check_scan_actions(row, scan, paths, policy):
     gaps = _check_static_actions(row, scan)
     if row["omitted"]:
         gaps.append("Inspect excluded, deleted or nonregular staged paths.")
-    if row["pattern_state"] != "OK" or (row["leads"] and policy != "observe"):
+    if _pattern_status(row) == "incomplete" or (row["leads"] and policy != "observe"):
         gaps.append(
             "Inspect offline pattern coverage and advisory leads with factory scan."
         )
@@ -1619,6 +1648,7 @@ def _daily_coverage(args, root, deadline, report, snapshot):
     blocked = "BLOCKED" in (row["full_scan_state"], row["static_state"])
     if args.worker_config:
         row["workers"] = _worker_status(scan)
+        row["worker_coverage"] = _worker_coverage(scan)
         scan_actions.append(
             "Obtain independent review of the signed worker analysis."
             if row["workers"] == "review_required"
@@ -1671,6 +1701,29 @@ def _recheck_inputs(args, root, deadline, report, snapshot):
             pending.cancel()
 
 
+def _empty_check(args, root, deadline, report, snapshot):
+    """Only an ordinary empty hook is a no-op. Explicit proof requests still fail."""
+    if any(
+        (
+            args.since,
+            args.agent,
+            args.task,
+            args.trust_tests,
+            args.feature,
+            args.physical_matrix,
+            args.heal_receipt,
+            report["required_security"],
+        )
+    ):
+        raise ValueError(
+            "No changes selected. Stage a file or choose another --since base."
+        )
+    _recheck_inputs(args, root, deadline, report, snapshot)
+    _remaining(deadline)
+    report["actions"].append("Nothing staged. No checks ran.")
+    return "NO_CHANGES"
+
+
 def _daily_check(args, root, deadline, report):
     snapshot, rules = _daily_inputs(args, root, deadline, report)
     report["required_security"] = sorted(
@@ -1678,9 +1731,7 @@ def _daily_check(args, root, deadline, report):
     )
     paths = snapshot["paths"]
     if not paths:
-        raise ValueError(
-            "No changes selected. Stage a file or choose another --since base."
-        )
+        return _empty_check(args, root, deadline, report, snapshot)
     levels = {rules.get(Path(p).suffix.lower(), rules.get("*", "warn")) for p in paths}
     strict = args.strict or args.agent or bool(args.task) or "block" in levels
     report["policy"] = "block" if strict else "warn" if "warn" in levels else "observe"
@@ -1716,6 +1767,20 @@ def _daily_check(args, root, deadline, report):
     return "WARN" if report["actions"] else "PASS"
 
 
+def _pattern_status(scan):
+    count = scan.get("pattern_files")
+    matched = scan.get("pattern_matches", count if _positive_count(count) else None)
+    if (
+        scan.get("pattern_state") != "OK"
+        or type(count) is not int
+        or count < 0
+        or type(matched) is not int
+        or matched != count
+    ):
+        return "incomplete"
+    return "checked" if count else "no_matching_files"
+
+
 def _scan_controls(scan):
     omitted = scan.get("omitted")
     included = type(omitted) is int and omitted == 0
@@ -1725,14 +1790,10 @@ def _scan_controls(scan):
         and scan.get("static_state") == "CLEAN"
         and _positive_count(scan.get("audited"))
     )
-    patterns = (
-        included
-        and scan.get("pattern_state") == "OK"
-        and _positive_count(scan.get("pattern_files"))
-    )
+    pattern_state = _pattern_status(scan) if included else "incomplete"
     return dict(
         static="checked" if static else "attention",
-        patterns="checked" if patterns else "incomplete",
+        patterns=pattern_state,
         workers=scan.get("workers")
         if scan.get("workers") in ("incomplete", "review_required")
         else "not_run",
@@ -1896,6 +1957,9 @@ def _print_daily_check(report):
     print(
         f"{report['verdict']}  {report['scope']} check ({report['elapsed_ms']} ms). Local scope only."
     )
+    if report["verdict"] == "NO_CHANGES":
+        print("  " + report["actions"][0])
+        return
     print("  Next: " + report["review"]["next_action"])
     print(
         "  Security scope: "
@@ -1907,6 +1971,8 @@ def _print_daily_check(report):
         print("  Required evidence missing: " + ", ".join(missing))
     for lane in report["lanes"]:
         print(f"  {lane['lane']}  {lane['state']}")
+        for row in lane.get("worker_coverage", []):
+            print(f"    {row['language']}  {row['sources']} sources  {row['state']}")
     savings = report.get("token_economy", {})
     if savings.get("pairs"):
         print(
@@ -1956,6 +2022,8 @@ def _run_check(args):
     report["elapsed_ms"] = round((time.monotonic() - start) * 1000)
     _apply_security_requirements(report)
     report["review"] = _review_check(report)
+    if report["verdict"] == "NO_CHANGES":
+        report["review"]["next_action"] = report["actions"][0]
     report["receipt_sha256"] = compat_sha(report)
     record_daily_check(Path(args.root).resolve(), report)
     if args.json:
@@ -1963,6 +2031,42 @@ def _run_check(args):
     else:
         _print_daily_check(report)
     return 2 if report["verdict"] == "BLOCK" else 0
+
+
+def _project_outcomes(root):
+    """Use the same project-local receipts and matched pairs as Live."""
+    import time
+    from .live_activity import _live_proof_outcomes
+
+    projection = {}
+    _daily_economy(projection, root)
+    projection["first_proof"] = _live_proof_outcomes(root, int(time.time()) // 5)
+    return projection
+
+
+def _adopt_summary(packet):
+    print("Local project inventory. No tests or installers ran.")
+    print("  Start here: " + packet["next_action"])
+    if hints := packet["source_hints"]:
+        print(
+            "  File hints: " + ", ".join(f"{k} ({n})" for k, n in sorted(hints.items()))
+        )
+    if packet["unreadable_directories"]:
+        print("  Inventory incomplete. Check directory permissions.")
+    if any(k != "python" for k in packet["source_hints"]):
+        print("  " + packet["worker_hint"])
+    recent = packet["outcomes"]["first_proof"]
+    if recent["attempted"]:
+        print(
+            f"  Recent project proofs: {recent['caught']}/{recent['attempted']} caught the break."
+        )
+    else:
+        print("  No verified project proofs yet.")
+    economy = packet["outcomes"]["token_economy"]
+    if economy.get("pairs"):
+        print(
+            f"  Tokens saved: {economy['saved_tokens']} across {economy['pairs']} matched pairs."
+        )
 
 
 def _adopt(args):
@@ -1974,7 +2078,7 @@ def _adopt(args):
     if not root.is_dir():
         print("Select a project directory with --root.", file=sys.stderr)
         return 2
-    survey = first_proof_survey(root)
+    survey = first_proof_survey(root, include_sources=True)
     routes = list(_proof_routes(survey))
     steps = ["factory first-proof --discover", "factory check --staged"]
     if not (root / "harness/harness.yaml").is_file():
@@ -1989,10 +2093,22 @@ def _adopt(args):
             "factory check --agent --task TASK --feature NAME --since BASE --trust-tests",
         ]
     )
-    if not (root / ".factory/native-worker-config.json").exists() and routes:
+    configured = (root / ".factory/native-worker-config.json").is_file()
+    if not configured and (routes or survey["source_hints"]):
         steps.append("factory doctor --strict")
     packet = {
         "schema": "factory.adopt.v1",
+        "source_hints": survey["source_hints"],
+        "unreadable_directories": survey["unreadable_directories"],
+        "next_action": "factory check --staged"
+        if (root / ".git").exists()
+        else steps[0],
+        "worker_hint": (
+            "Worker configuration found, unverified. Review it before factory check --since BASE --deep."
+            if configured
+            else "No signed workers configured. Offline patterns cover PHP, JS/TS, Ruby and Go only."
+        ),
+        "outcomes": _project_outcomes(root),
         "agent_guidance": list(_HARNESS_GUIDANCE),
         "languages": routes,
         "steps": steps,
@@ -2003,9 +2119,12 @@ def _adopt(args):
     if args.json:
         print(json.dumps(packet, sort_keys=True))
     else:
-        print("Local project inventory. No tests or installers ran.")
-        _show_proof_routes(survey)
-        print("Review before running", *steps, *_HARNESS_GUIDANCE, sep="\n  ")
+        _adopt_summary(packet)
+        if args.details:
+            _show_proof_routes(survey)
+            print("Review before running", *steps, *_HARNESS_GUIDANCE, sep="\n  ")
+        else:
+            print("  More options: factory adopt --details")
     return 0
 
 

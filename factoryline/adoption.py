@@ -2753,7 +2753,7 @@ sys.exit(code if seen["loaded"] or code != 0 else 86)
 """
 
 
-def _first_proof_inventory(root: Path, test=None):
+def _first_proof_inventory(root: Path, test=None, *, sources=None):
     """Count test-name hints and retain only bounded Python inputs for this invocation."""
     files, counts, errors = [], Counter(), Counter()
     selected = test.split("::", 1)[0] if test else None
@@ -2766,6 +2766,12 @@ def _first_proof_inventory(root: Path, test=None):
             for d in dirs
             if d not in FIRST_PROOF_SKIP_DIRS and d not in {"target", ".build"}
         )
+        if sources is not None:
+            from .deep_audit_io import LANGUAGE_BY_SUFFIX
+
+            sources.update(
+                LANGUAGE_BY_SUFFIX.get(Path(n).suffix.lower()) for n in names
+            )
         for name in sorted(names):
             if name.endswith(".py") and (
                 name.startswith("test_") or name.endswith("_test.py")
@@ -3024,10 +3030,18 @@ def _first_proof_matches(nodeid: str, wanted: str) -> bool:
     )
 
 
-def first_proof_survey(root: Path) -> dict[str, Any]:
+def first_proof_survey(root: Path, *, include_sources: bool = False) -> dict[str, Any]:
     """Report bounded Python discovery and non-executing test filename hints."""
     root = Path(root).resolve()
-    files, survey = _first_proof_inventory(root)
+    sources = Counter() if include_sources else None
+    files, survey = _first_proof_inventory(root, sources=sources)
+    if sources is not None:
+        survey["source_hints"] = {
+            lang: count
+            for lang, count in sources.items()
+            if lang
+            not in (None, "configuration", "data", "dependency", "document-code")
+        }
     _survey_reasons(root, files, survey, {})
     return survey
 

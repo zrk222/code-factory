@@ -23,3 +23,12 @@
   types: [python]
   pass_filenames: false
   require_serial: true
+
+- id: code-factory-check
+  name: Code Factory daily staged check
+  description: Check staged changes offline. Use this hook in place of the staged scan hook.
+  entry: factory check --staged
+  language: system
+  pass_filenames: false
+  require_serial: true
+  stages: [pre-commit]

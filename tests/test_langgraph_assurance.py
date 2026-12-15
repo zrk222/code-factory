@@ -216,6 +216,138 @@ def test_github_action_is_opt_in_and_never_requests_merge_or_write_authority() -
     )
 
 
+@pytest.fixture
+def github_action_shell(tmp_path, monkeypatch):
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    bash = shutil.which("bash")
+    if os.name == "nt":
+        git = shutil.which("git")
+        candidate = Path(git).resolve().parents[1] / "usr/bin/bash.exe" if git else None
+        bash = str(candidate) if candidate and candidate.is_file() else None
+    if not bash:
+        pytest.skip("Bash is unavailable")
+    action = yaml.safe_load((root / "action.yml").read_text(encoding="utf-8"))
+    monkeypatch.setenv("CF_TEST_ROOT", root.as_posix())
+    monkeypatch.setenv("CF_TEST_PYTHON", Path(sys.executable).as_posix())
+    monkeypatch.setenv("CF_TEST_CALLS", (tmp_path / "calls").as_posix())
+    fake_python = """python() {
+      if [[ "$1 $2 $3" == "-I -m factoryline.cli" || "$*" == *"pip"* ]]; then
+        printf '%s\\0' "$@" >> "$CF_TEST_CALLS"
+        printf '%s' "${CF_TEST_RECEIPT:-}"
+        return "${CF_TEST_EXIT:-0}"
+      fi
+      "$CF_TEST_PYTHON" -I -c 'import os,sys;sys.path.insert(0,os.environ["CF_TEST_ROOT"]);exec(sys.stdin.read())' "${@:3}"
+    }
+    """
+
+    def run(step):
+        return subprocess.run(
+            [bash, "-s"],
+            input=fake_python + step["run"],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    return action, run
+
+
+def test_github_action_check_mode_validates_mode_sha_and_install_source(
+    tmp_path, monkeypatch, github_action_shell
+):
+    action, run = github_action_shell
+    install, legacy, daily = action["runs"]["steps"]
+    assert action["inputs"]["mode"]["default"] == "langgraph"
+    assert not action["inputs"]["reference"]["required"]
+    assert not action["inputs"]["resumed"]["required"]
+    assert legacy["if"] == "${{ inputs.mode == 'langgraph' }}"
+    assert daily["if"] == "${{ inputs.mode == 'check' }}"
+    workspace, package = tmp_path / "PR checkout", tmp_path / "pinned action"
+    workspace.mkdir()
+    package.mkdir()
+    monkeypatch.setenv("GITHUB_WORKSPACE", workspace.as_posix())
+    monkeypatch.setenv("GITHUB_ACTION_PATH", workspace.as_posix())
+    monkeypatch.setenv("FACTORY_MODE", "typo")
+    monkeypatch.setenv("FACTORY_SINCE", "a" * 40)
+    assert run(install).returncode == 2
+    monkeypatch.setenv("FACTORY_MODE", "check")
+    monkeypatch.setenv("FACTORY_SINCE", "--trust-tests")
+    assert run(install).returncode == 2
+    monkeypatch.setenv("FACTORY_SINCE", "a" * 40)
+    result = run(install)
+    assert result.returncode != 0
+    assert "trusted external action" in result.stderr
+    assert not (tmp_path / "calls").exists()
+    monkeypatch.setenv("GITHUB_ACTION_PATH", package.as_posix())
+    result = run(install)
+    assert result.returncode == 0, result.stderr
+    arguments = (tmp_path / "calls").read_bytes().decode().split("\0")[:-1]
+    assert arguments == ["-I", "-m", "pip", "--isolated", "install", package.as_posix()]
+
+
+@pytest.mark.parametrize(
+    ("verdict", "status", "valid", "expected"),
+    [
+        ("WARN", 0, True, "WARN"),
+        ("BLOCK", 2, True, "BLOCK"),
+        ("PASS", 0, False, "ERROR"),
+        ("PASS", 2, True, "ERROR"),
+    ],
+)
+def test_github_action_check_runs_once_and_preserves_verdict(
+    tmp_path, monkeypatch, github_action_shell, verdict, status, valid, expected
+):
+    from factoryline import compat_sha
+
+    action, run = github_action_shell
+    payload = {
+        "schema": "factory.check.v1",
+        "scope": "pr",
+        "verdict": verdict,
+        "actions": ["test-only payload stays out of summary"],
+    }
+    payload["receipt_sha256"] = compat_sha(payload) if valid else "f" * 64
+    root = "./folder with spaces"
+    base = "c" * 40
+    monkeypatch.setenv("FACTORY_ROOT", root)
+    monkeypatch.setenv("FACTORY_SINCE", base)
+    monkeypatch.setenv("CF_TEST_RECEIPT", json.dumps(payload))
+    monkeypatch.setenv("CF_TEST_EXIT", str(status))
+    monkeypatch.setenv("RUNNER_TEMP", tmp_path.as_posix())
+    monkeypatch.setenv("GITHUB_OUTPUT", (tmp_path / "output").as_posix())
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", (tmp_path / "summary").as_posix())
+    result = run(action["runs"]["steps"][2])
+    assert result.returncode == (2 if expected == "ERROR" else status), result.stderr
+    arguments = (tmp_path / "calls").read_bytes().decode().split("\0")[:-1]
+    assert arguments == [
+        "-I",
+        "-m",
+        "factoryline.cli",
+        "check",
+        f"--root={root}",
+        "--since",
+        base,
+        "--json",
+    ]
+    outputs = dict(
+        line.split("=", 1) for line in (tmp_path / "output").read_text().splitlines()
+    )
+    assert outputs["verdict"] == expected
+    assert "test-only payload" not in (tmp_path / "summary").read_text()
+    if expected != "ERROR":
+        assert json.loads(Path(outputs["receipt"]).read_bytes()) == payload
+    else:
+        assert outputs["receipt"] == ""
+
+
 def test_native_langgraph_stream_replay_and_frozen_evaluation(tmp_path: Path) -> None:
     pytest.importorskip("langgraph")
     from langgraph.checkpoint.memory import InMemorySaver

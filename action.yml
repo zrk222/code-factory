@@ -1,41 +1,78 @@
 name: Code Factory LangGraph Proof Gate
-description: Compare recorded reference and resumed LangGraph transitions without invoking a graph.
+description: Compare recorded LangGraph transitions or run an opt-in offline PR check.
 branding:
   icon: shield
   color: blue
 inputs:
+  mode:
+    description: Use langgraph for recorded replay parity or check for an offline PR check.
+    required: false
+    default: langgraph
   root:
-    description: Existing workspace root containing the recorded receipts.
+    description: Existing workspace root containing the receipts or the PR checkout.
     required: false
     default: .
   reference:
-    description: Workspace-relative sealed reference lineage JSON.
-    required: true
+    description: Workspace-relative sealed reference lineage JSON, required for LangGraph mode.
+    required: false
   resumed:
-    description: Workspace-relative sealed resumed lineage JSON.
-    required: true
+    description: Workspace-relative sealed resumed lineage JSON, required for LangGraph mode.
+    required: false
+  since:
+    description: Full base commit SHA already present in the checkout, required for check mode.
+    required: false
   out:
     description: Workspace-relative assurance receipt output JSON.
     required: false
     default: .factory/langgraph/assurance.json
 outputs:
   verdict:
-    description: VERIFIED when supplied transitions have parity; otherwise REVIEW_REQUIRED.
-    value: ${{ steps.proof.outputs.verdict }}
+    description: LangGraph parity verdict or daily check verdict.
+    value: ${{ steps.proof.outputs.verdict || steps.daily.outputs.verdict }}
   marker:
-    description: Deterministic LangGraph assurance result marker.
-    value: ${{ steps.proof.outputs.marker }}
+    description: LangGraph assurance or daily check result marker.
+    value: ${{ steps.proof.outputs.marker || steps.daily.outputs.marker }}
   receipt:
-    description: Workspace-relative written assurance receipt when input was valid.
-    value: ${{ steps.proof.outputs.receipt }}
+    description: LangGraph assurance receipt path or daily check JSON path on the runner.
+    value: ${{ steps.proof.outputs.receipt || steps.daily.outputs.receipt }}
 runs:
   using: composite
   steps:
     - name: Install Code Factory
       shell: bash
-      run: python -m pip install "$GITHUB_ACTION_PATH"
+      env:
+        FACTORY_MODE: ${{ inputs.mode }}
+        FACTORY_SINCE: ${{ inputs.since }}
+      run: |
+        set -euo pipefail
+        case "$FACTORY_MODE" in
+          langgraph)
+            python -m pip install "$GITHUB_ACTION_PATH"
+            ;;
+          check)
+            if [[ ! "$FACTORY_SINCE" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+              echo 'Check mode requires the full base commit SHA as since.' >&2
+              exit 2
+            fi
+            python -I - "$GITHUB_ACTION_PATH" "$GITHUB_WORKSPACE" <<'PY'
+        import sys
+        from pathlib import Path
+
+        action, workspace = (Path(value).resolve() for value in sys.argv[1:])
+        if action.is_relative_to(workspace):
+            sys.exit("Use check mode from a trusted external action pinned by commit SHA.")
+        PY
+            cd "$GITHUB_ACTION_PATH"
+            python -I -m pip --isolated install "$GITHUB_ACTION_PATH"
+            ;;
+          *)
+            echo 'Mode must be langgraph or check.' >&2
+            exit 2
+            ;;
+        esac
     - id: proof
       name: Verify recorded resume parity
+      if: ${{ inputs.mode == 'langgraph' }}
       shell: bash
       env:
         FACTORY_ROOT: ${{ inputs.root }}
@@ -95,3 +132,58 @@ runs:
           } >> "$GITHUB_STEP_SUMMARY"
         fi
         exit "$status"
+    - id: daily
+      name: Check the PR offline
+      if: ${{ inputs.mode == 'check' }}
+      shell: bash
+      env:
+        FACTORY_ROOT: ${{ inputs.root }}
+        FACTORY_SINCE: ${{ inputs.since }}
+      run: |
+        set -euo pipefail
+        receipt="$(python -I - "${RUNNER_TEMP:?}" <<'PY'
+        import sys
+        from pathlib import Path
+        from tempfile import mkdtemp
+
+        folder = Path(mkdtemp(prefix="factory-check-", dir=sys.argv[1]))
+        print((folder / "receipt.json").as_posix())
+        PY
+        )"
+        status=0
+        python -I -m factoryline.cli check --root="$FACTORY_ROOT" --since "$FACTORY_SINCE" --json > "$receipt" || status=$?
+        python -I - "$receipt" "$status" "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY" <<'PY'
+        import json
+        import sys
+        from pathlib import Path
+
+        from factoryline import compat_sha
+
+        receipt, status, output, summary = sys.argv[1:]
+        status = int(status)
+        try:
+            path = Path(receipt)
+            if path.stat().st_size > 4 * 1024 * 1024:
+                raise ValueError
+            payload = json.loads(path.read_bytes())
+            digest = payload.pop("receipt_sha256")
+            verdict = payload["verdict"]
+            if (
+                payload.get("schema") != "factory.check.v1"
+                or payload.get("scope") != "pr"
+                or verdict not in {"PASS", "WARN", "BLOCK"}
+                or status != (2 if verdict == "BLOCK" else 0)
+                or digest != compat_sha(payload)
+            ):
+                raise ValueError
+            marker = "FACTORY_CHECK_RECEIPT"
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            verdict, marker, receipt, digest, status = "ERROR", "FACTORY_CHECK_INVALID", "", "", 2
+        with open(output, "a", encoding="utf-8") as handle:
+            handle.write(f"verdict={verdict}\nmarker={marker}\nreceipt={receipt}\n")
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write(f"## Code Factory daily check\n\n- Verdict: `{verdict}`\n")
+            if digest:
+                handle.write(f"- Receipt SHA-256: `{digest}`\n")
+        sys.exit(status)
+        PY
