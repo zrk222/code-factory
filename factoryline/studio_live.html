@@ -1307,7 +1307,8 @@
       const rows=daily.file_limits || [];
       box.hidden=!rows.length;
       if(changed)box.open=false;
-      box.querySelector("summary").textContent="Coverage limits · "+rows.reduce((n,r)=>n+r.count,0)+" entries";
+      const total=rows.reduce((n,r)=>n+r.count,0);
+      box.querySelector("summary").textContent="Coverage limits · "+countFormat.format(total)+(total===1?" entry":" entries");
       paintLimitReasons(document.getElementById("limit-reasons"),rows);
     }
     function paintLimitReasons(list,rows) {

@@ -4530,7 +4530,9 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             expect(page.locator("#last-check")).to_be_focused()
             expect(page.locator("#check-title")).to_contain_text("Warning")
             expect(page.locator("#check-meta")).to_contain_text("1 check")
-            page.click("#file-limits summary")
+            caption = page.locator("#file-limits summary")
+            expect(caption).to_have_text("Coverage limits · 2 entries")
+            caption.click()
             expect(page.locator("#limit-reasons")).to_contain_text(
                 "2 × Read permission denied."
             )
@@ -4547,6 +4549,9 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 "1 × Path disappeared before capture."
             )
             page.locator("#scan-limit-test").evaluate("el=>el.remove()")
+            page.evaluate("""paintFileLimits({file_limits:[
+              {count:1,reason:"Path disappeared before capture."}]},true)""")
+            expect(caption).to_have_text("Coverage limits · 1 entry")
             snapshot["daily_check"] = None
             _assert_live_productivity(page, expect)
             _assert_live_summary_shortcuts(page, expect)
