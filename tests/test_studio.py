@@ -4521,7 +4521,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
               clearTimeout(timer);
               paint({...latestLive, active_by_brick:{},latest_by_brick:{},issue_history:[],
                 focus:{situation:"GAPS",focus_brick:"factory",next_action:"INSPECT_LAST_CHECK"},
-                daily_check:{scope:"staged",verdict:"WARN",lanes:1,elapsed_ms:310}});
+                daily_check:{scope:"staged",verdict:"WARN",lanes:1,elapsed_ms:310,file_limits:[{count:2,reason:"Read permission denied."}]}});
             }""")
             expect(page.locator("#attention-count")).to_have_text("0")
             expect(page.locator("#focus-step")).to_be_hidden()
@@ -4530,6 +4530,10 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             expect(page.locator("#last-check")).to_be_focused()
             expect(page.locator("#check-title")).to_contain_text("Warning")
             expect(page.locator("#check-meta")).to_contain_text("1 check")
+            page.click("#file-limits summary")
+            expect(page.locator("#limit-reasons")).to_contain_text(
+                "2 × Read permission denied."
+            )
             expect(page.locator("#review-pin").locator("..")).to_be_hidden()
             snapshot["daily_check"] = None
             _assert_live_productivity(page, expect)
@@ -4695,7 +4699,22 @@ def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypat
     report = dict(
         task="fix",
         scope="pr",
-        lanes=[{"path": "PRIVATE_PATH"}],
+        lanes=[
+            {
+                "path": "PRIVATE_PATH",
+                "file_policy": {
+                    "files": [
+                        {
+                            "reason_code": "permission",
+                            "path": "PRIVATE_PATH",
+                            "reason": "PRIVATE_ERROR",
+                        },
+                        {"reason_code": "PRIVATE_REASON"},
+                        {"reason_code": "python_lane"},
+                    ]
+                },
+            }
+        ],
         actions=["PRIVATE_COMMAND"],
         receipt_sha256="a" * 64,
         verdict="BLOCK",
@@ -4706,6 +4725,9 @@ def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypat
     op.record(status="finished", exit_code=1)
     snapshot = live.live_view_snapshot(tmp_path)
     assert snapshot["daily_check"]["lanes"] == 1
+    assert snapshot["daily_check"]["file_limits"] == [
+        {"count": 1, "reason": "Read permission denied. Verify access before retrying."}
+    ]
     assert snapshot["operations"][0]["receipt_sha256"] == report["receipt_sha256"]
     assert "milestone" not in snapshot["daily_check"]
     report["lanes"] = [{"lane": "assembly", "build": {"status": "waiting_for_human"}}]

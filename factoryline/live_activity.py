@@ -1662,6 +1662,33 @@ def record_scan_result(result: dict) -> None:
         return
 
 
+def _policy_gap_summary(view, counts):
+    """Allow only local reason codes and counts. Never relay filenames or raw errors."""
+    if not isinstance(counts, dict) or not counts:
+        return
+    from .security_sensors.fast_checks import _POLICY_REASONS
+
+    safe = {
+        code: n
+        for code in _POLICY_REASONS
+        if type(n := counts.get(code)) is int
+        and 0 < n <= 100_000
+        and code != "python_lane"
+    }
+    if safe:
+        view["policy_gaps"] = safe
+
+
+def _daily_policy_counts(lanes):
+    return Counter(
+        r.get("reason_code")
+        for lane in lanes
+        if isinstance(lane, dict)
+        for r in (lane.get("file_policy") or {}).get("files", [])
+        if isinstance(r, dict) and isinstance(r.get("reason_code"), str)
+    )
+
+
 def record_daily_check(
     root: Path, report: dict, *, operation: Path | None = None
 ) -> None:
@@ -1681,6 +1708,7 @@ def record_daily_check(
         view["lanes"] = len(report["lanes"])
         view["milestone"] = _daily_milestone(report)
         view["review"] = _review_summary(report.get("review"))
+        _policy_gap_summary(view, _daily_policy_counts(report["lanes"]))
         if weekly := _weekly_check_evidence(report, view):
             view["weekly"] = weekly
         write_live_record(path, view)
@@ -1726,6 +1754,13 @@ def _daily_summary(path: Path, row: dict) -> dict | None:
     elif data["verdict"] == "BLOCK" and data.get("milestone") == "checkpoint":
         view["milestone"] = "checkpoint"
     view["review"] = _review_summary(data.get("review"))
+    _policy_gap_summary(view, data.get("policy_gaps"))
+    if reasons := view.pop("policy_gaps", None):
+        from .security_sensors.fast_checks import _POLICY_REASONS
+
+        view["file_limits"] = [
+            {"count": n, "reason": _POLICY_REASONS[code]} for code, n in reasons.items()
+        ]
     if os.environ.get("T3CODE_THREAD_ID"):
         _copy_check_binding(view, data, row)
     return view

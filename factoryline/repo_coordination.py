@@ -102,7 +102,7 @@ _INDEX_DIFF = (
 )
 
 
-def _index_changes(raw):
+def _index_changes(raw, *, skipped=None):
     """One Git read for path, mode and blob identity, including unborn HEAD."""
     fields = raw.split(b"\0")
     names, rows = [], []
@@ -115,6 +115,13 @@ def _index_changes(raw):
         names.append(path.decode("utf8"))
         if mode in (b"100644", b"100755"):
             rows.append((names[-1], oid.decode("ascii")))
+        elif skipped is not None:
+            reason = {
+                b"000000": "deleted",
+                b"120000": "linked",
+                b"160000": "submodule",
+            }.get(mode, "nonregular")
+            skipped.append({"path": names[-1], "reason_code": reason})
     return sorted(names), sorted(rows)
 
 

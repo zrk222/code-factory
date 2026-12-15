@@ -19,6 +19,7 @@ from . import (
     ascii_compat_sha,
     canonical_ascii_json_compat_bytes,
     canonical_json_bytes as canonical_bytes,
+    read_bounded,
     sha256_hex as sha256_bytes,
     windows_reserved_segment,
 )
@@ -860,7 +861,7 @@ def _bounded_file(path: Path, *, root: Path | None = None) -> bytes:
         descriptor = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         with os.fdopen(descriptor, "rb") as stream:
             opened = os.fstat(stream.fileno())
-            raw = stream.read(MAX_ARTIFACT_BYTES + 1)
+            raw = read_bounded(stream, MAX_ARTIFACT_BYTES)
             after = os.fstat(stream.fileno())
         current = target.lstat()
     except OSError as exc:

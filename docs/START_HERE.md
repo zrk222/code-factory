@@ -31,6 +31,28 @@ analysis incomplete.
 Use your current tests and CI alongside the scan.
 
 First Proof and the static scan run locally without Docker or a model API key.
+**Offline file coverage.** `factory scan --static-only`, `factory scan --staged`
+and the default scan include a built-in file policy pass. Use `factory check`
+to see the same policy on the staged snapshot. No project code runs in this
+pass. It reads local configuration and flags explicit settings that deserve a
+review, such as disabled transport checks or a release debug flag.
+
+| Input | What runs locally |
+| --- | --- |
+| Python | The Python analyzer reports its own source bindings and parse failures. |
+| JSON, YAML, TOML, XML and Apple property lists | Structured settings checks, including nested objects, attributes and lists. |
+| JS/TS, Java, Kotlin, Go, Rust, Swift, C/C++, C#, PHP, Ruby, shell and other recognized source | Literal policy checks and simple same-scope constants. These checks do not resolve dynamic values or trace data flows across files. |
+| Other text, including extensionless files | Encoding and Unicode direction checks. The receipt identifies text-only coverage. |
+| Binary files, archives and unsupported encodings | Record the content digest when captured and explain the limit. Archives stay packed. |
+
+Inspect `file_policy.files` in scan JSON or `runs[0].properties.filePolicy`
+in SARIF. Each omission has a path, a reason code and a next action. The
+terminal groups repeated reasons. Live shows counts without exposing paths.
+Each policy pass reads at most 1 MiB per file and 32 MiB total. It respects
+`--max-files` within the workspace inventory. Excluded directories are
+reported at their boundary. A Python-only partition does not run this pass.
+
+Leads require review. They grant no native worker credit or approval.
 A full scan uses a signed workspace plan and reports incomplete coverage
 when a required worker is unavailable. The verified host-native OpenGrep
 worker covers the static pattern lane. The full six-family plan also

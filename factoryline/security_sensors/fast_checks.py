@@ -1,9 +1,8 @@
-"""Fast built-in checks for `factory scan`: pattern leads and dependency advisories.
+"""Local, bounded policy and integrity checks plus optional advisory sensors.
 
-Advisory only. Results are attached under `fast_checks` next to the scan
-envelope; they never change the scan state, verdict or exit code, and they are
-not covered by `run_receipt_sha256`. Any failure here becomes an ERROR entry
-instead of breaking the scan.
+The file policy and staged integrity ledger are covered by the scan receipt.
+Separate fast_checks pattern and dependency leads remain advisory and
+outside run_receipt_sha256.
 
 Network: the dependency check sends package ecosystem, name and version to
 api.osv.dev only when the lookup is explicitly requested and a manifest exists.
@@ -88,6 +87,7 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
     }
     findings = []
     unsupported = set()
+    omitted = []
     checked = 0
     for name in paths:
         suffix = Path(name).suffix.lower()
@@ -99,6 +99,10 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
         row = coverage[kind]
         row["matched"] += 1
         if checked >= limit or (kind == "toml" and toml is None):
+            reason = "budget" if checked >= limit else "missing_parser"
+            omitted.append(
+                {"path": name, "reason_code": reason, "reason": _POLICY_REASONS[reason]}
+            )
             continue
         checked += 1
         row["checked"] += 1
@@ -119,9 +123,8 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
         "coverage": coverage,
         "unsupported_extensions": sorted(unsupported),
         "findings": findings,
-        "omitted_count": sum(
-            row["matched"] - row["checked"] for row in coverage.values()
-        ),
+        "omitted": omitted,
+        "omitted_count": len(omitted),
         "toml_parser_available": toml is not None,
     }
 
@@ -287,3 +290,509 @@ def format_fast_checks(fc: dict, limit: int = 20) -> list[str]:
     if fc.get("findings"):
         lines.append("fast     : advisory only; does not change the exit code.")
     return lines
+
+
+# An offline configuration policy pass. No project modules, plugins or build scripts run.
+_POLICY_MAX = 1_048_576
+_POLICY_TOTAL = 32 * _POLICY_MAX
+_POLICY_RULES = {
+    "rejectunauthorized": False,
+    "verifyssl": False,
+    "sslverify": False,
+    "strictssl": False,
+    "curloptsslverifypeer": False,
+    "checkcertificaterevocationlist": False,
+    "insecureskipverify": True,
+    "dangeracceptinvalidcerts": True,
+    "skipsslverification": True,
+    "allowinsecureprotocol": True,
+    "isallowinsecureprotocol": True,
+    "nsallowsarbitraryloads": True,
+    "usescleartexttraffic": True,
+    "debuggable": True,
+}
+_POLICY_TEXT = {
+    "debuggable": "Review release debug settings. Confirm the production build disables debugging.",
+    "transport": "Review the transport policy. Confirm certificate checks and encrypted transport in the shipped build.",
+    "direction": "Review Unicode direction controls in the original file before approving it.",
+}
+_POLICY_CONTROL = re.compile("[\u202a-\u202e\u2066-\u2069]")
+_POLICY_TOKENS = re.compile(
+    r"""(?P<skip>//[^\n]*|/\*.*?(?:\*/|\Z)|\#[^\n]*|"""
+    r"""'(?:\\.|[^'\\])*(?:'|\Z)|"(?:\\.|[^"\\])*(?:"|\Z)|\x60(?:\\.|[^\x60\\])*(?:\x60|\Z))"""
+    r"""|(?P<brace>[{}])|(?<![a-z0-9_-])(?:(?P<decl>const|val|final)\s+)?"""
+    r"""(?P<key>[a-z_][a-z0-9_-]*)\s*(?:=>|=(?!=)|:|\()\s*(?P<value>[a-z_][a-z0-9_]*|0|1)\b(?=\s*[,;)}\]\n]|\s*\Z)""",
+    re.I | re.S,
+)
+_CODE_KINDS = frozenset(
+    "javascript typescript java kotlin go rust swift c cpp csharp ruby php shell powershell configuration dart scala objective-c".split()
+)
+_POLICY_KINDS = {
+    ".dart": "dart",
+    ".scala": "scala",
+    ".m": "objective-c",
+    ".mm": "objective-c",
+    ".env": "configuration",
+    ".conf": "configuration",
+    ".npmrc": "configuration",
+    ".properties": "configuration",
+}
+_ARCHIVES = (
+    b"PK\x03\x04",
+    b"PK\x05\x06",
+    b"\x1f\x8b",
+    b"7z\xbc\xaf\x27\x1c",
+    b"Rar!\x1a",
+)
+
+
+def _policy_option(key, value):
+    normalized = str(key).rsplit(":", 1)[-1].lower().replace("_", "").replace("-", "")
+    if normalized not in _POLICY_RULES:
+        return None
+    setting = {"true": True, "false": False, "1": True, "0": False}.get(
+        str(value).lower()
+    )
+    if setting is _POLICY_RULES[normalized]:
+        return "debuggable" if normalized == "debuggable" else "transport"
+    return None
+
+
+def _policy_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate setting")
+        result[key] = value
+    return result
+
+
+def _policy_mapping(data):
+    todo = [data]
+    seen = set()
+    while todo:
+        value = todo.pop()
+        if not isinstance(value, (dict, list)) or id(value) in seen:
+            continue
+        seen.add(id(value))
+        if isinstance(value, list):
+            todo.extend(value)
+            continue
+        for key, child in value.items():
+            if isinstance(child, (bool, int, str)) and (
+                rule := _policy_option(key, child)
+            ):
+                yield rule, None
+            todo.append(child)
+
+
+def _policy_yaml(text):
+    import yaml
+
+    try:
+        for root in yaml.compose_all(text, Loader=yaml.SafeLoader):
+            todo = [root]
+            seen = set()
+            while todo:
+                node = todo.pop()
+                if node is None or id(node) in seen:
+                    continue
+                seen.add(id(node))
+                if isinstance(node, yaml.SequenceNode):
+                    todo.extend(node.value)
+                elif isinstance(node, yaml.MappingNode):
+                    yield from _policy_yaml_items(node, todo, yaml)
+    except yaml.YAMLError:
+        raise ValueError("invalid YAML") from None
+
+
+def _policy_yaml_items(node, todo, yaml):
+    keys = set()
+    for key, value in node.value:
+        if not isinstance(key, yaml.ScalarNode) or key.value in keys:
+            raise ValueError("ambiguous YAML key")
+        keys.add(key.value)
+        if isinstance(value, yaml.ScalarNode) and (
+            rule := _policy_option(key.value, value.value)
+        ):
+            yield rule, key.start_mark.line + 1
+        todo.append(value)
+
+
+def _policy_xml(text):
+    from xml.parsers import expat
+
+    parser = expat.ParserCreate()
+    result = []
+
+    def reject(*args):
+        raise ValueError("unsupported XML declaration")
+
+    def element(name, attrs):
+        for key, value in attrs.items():
+            if rule := _policy_option(key, value):
+                result.append((rule, parser.CurrentLineNumber))
+
+    parser.StartDoctypeDeclHandler = reject
+    parser.StartElementHandler = element
+    try:
+        parser.Parse(text, True)
+    except expat.ExpatError:
+        raise ValueError("invalid XML") from None
+    return result
+
+
+def _policy_code(text):
+    """Review literal options and simple immutable aliases in the same brace scope."""
+    scopes = [{}]
+    last, line = 0, 1
+    for match in _POLICY_TOKENS.finditer(text):
+        if brace := match["brace"]:
+            if brace == "{":
+                if len(scopes) > 128:
+                    raise RecursionError
+                scopes.append({})
+            elif len(scopes) > 1:
+                scopes.pop()
+            continue
+        if not match["key"]:
+            continue
+        if rule := _policy_assignment(match, scopes[-1]):
+            line += text.count("\n", last, match.start())
+            last = match.start()
+            yield rule, line
+
+
+def _policy_assignment(match, symbols):
+    key, value = match["key"], match["value"]
+    if key in symbols:
+        symbols.pop(key)
+    if match["decl"] and value.lower() in {"true", "false", "0", "1"}:
+        if len(symbols) >= 1024:
+            raise ValueError("policy symbols")
+        symbols[key] = value
+    return _policy_option(key, symbols.get(value, value))
+
+
+def _policy_checks(text, language, suffix):
+    if suffix in {".json", ".ipynb"}:
+        return "json", _policy_mapping(
+            json.loads(
+                text,
+                object_pairs_hook=_policy_pairs,
+                parse_constant=_reject_json_constant,
+            )
+        )
+    if suffix == ".toml":
+        parser = _toml_parser()
+        if not parser:
+            return "missing_parser", ()
+        return "toml", _policy_mapping(parser.loads(text))
+    if suffix in {".yaml", ".yml"}:
+        return "yaml", _policy_yaml(text)
+    if suffix in {".xml", ".csproj", ".props", ".targets", ".svg"}:
+        return "xml", _policy_xml(text)
+    if language in _CODE_KINDS:
+        return "literal_policy", _policy_code(text)
+    return "text_integrity", ()
+
+
+_POLICY_REASONS = {
+    "ambiguous": "Duplicate or non-scalar map key. Use unique scalar keys.",
+    "complex": "Parser nesting limit reached. Simplify the nested input.",
+    "symbols": "More than 1,024 local constants in one scope. Review the file separately.",
+    "too_many": "Only the first 32 signals per file and 256 per scan are retained. Review remaining settings separately.",
+    "doctype": "XML declares a DTD. This offline reader does not resolve document types.",
+    "syntax": "The structured document could not be parsed. Check the named format and syntax.",
+    "archive": "Archive container. Scan a reviewed, unpacked workspace separately.",
+    "binary": "Binary content or NUL byte. Verify the artifact with a format-specific tool.",
+    "encoding": "Text cannot be decoded as UTF-8 or BOM-marked Unicode. Check the encoding.",
+    "text_integrity": "No matching structural policy. Only text integrity was checked.",
+    "missing_parser": "TOML parser unavailable. Install the project dependencies.",
+    "oversize": "File exceeds the 1 MiB local policy limit. Review it separately.",
+    "budget": "File count limit reached. Narrow the scan or raise --max-files within its supported range.",
+    "byte_budget": "32 MiB file-policy budget reached. Scan a smaller directory.",
+    "missing": "Path disappeared before capture. Retry on a stable snapshot.",
+    "permission": "Read permission denied. Verify access before retrying.",
+    "nonregular": "Not a regular file. Review its source separately.",
+    "linked": "Link or reparse point. Check the original within its trusted workspace.",
+    "changed": "Size or identity changed during capture. Retry on stable files.",
+    "read_error": "The operating system could not read the file. Check its availability.",
+    "deleted": "Deleted from the index. No staged bytes remain.",
+    "submodule": "Git submodule. Check the referenced repository separately.",
+    "reserved": "Generated .factory state is excluded from project inputs.",
+    "index_size": "Blob exceeds the Git index capture limit. Review the file separately.",
+    "excluded": "Directory excluded by workspace scope. Its contents were not inventoried.",
+    "python_lane": "Delegated to the separately reported Python lane.",
+    "python_limit": "The Python lane stopped before parsing because its file count limit was exceeded.",
+    "python_size": "The Python source exceeds its analyzer byte limit.",
+    "python_syntax": "The Python parser rejected this file. Correct the syntax before rechecking.",
+    "python_read": "The Python analyzer could not read this source. Check encoding and permissions.",
+    "python_scope": "The Python analyzer did not return a matching source binding. Check eligibility and scan errors.",
+    "truncated": "The inventory reached its path limit. Narrow the workspace.",
+}
+
+
+def _policy_gap(code):
+    return {
+        "handling": "unavailable",
+        "reason": _POLICY_REASONS[code],
+        "reason_code": code,
+    }
+
+
+def _policy_bytes(root, name, size):
+    from ..runtime_audit_common import _bounded_file, RuntimeAuditError
+
+    try:
+        path = root / name
+        if not path.is_relative_to(root) or ".." in Path(name).parts:
+            return _policy_gap("linked")
+        raw = _bounded_file(path, root=root)
+    except (OSError, RuntimeAuditError) as exc:
+        cause = exc.__cause__ or exc
+        if isinstance(cause, FileNotFoundError):
+            return _policy_gap("missing")
+        if isinstance(cause, PermissionError):
+            return _policy_gap("permission")
+        if getattr(exc, "code", "") == "E_CHALLENGE_PATH":
+            return _policy_gap("linked")
+        if "changed" in str(exc):
+            return _policy_gap("changed")
+        if "regular file" in str(exc):
+            return _policy_gap("nonregular")
+        return _policy_gap("read_error")
+    return raw if len(raw) == size else _policy_gap("changed")
+
+
+def _policy_plist(raw):
+    import plistlib
+    from xml.parsers.expat import ExpatError
+
+    try:
+        parsed = plistlib.loads(raw)
+    except (
+        plistlib.InvalidFileException,
+        TypeError,
+        IndexError,
+        OSError,
+        ExpatError,
+    ) as exc:
+        raise ValueError("invalid plist") from exc
+    return list(islice(_policy_mapping(parsed), 33))
+
+
+def _policy_format(raw, name, row):
+    from ..deep_audit_io import source_language
+    import codecs
+    import hashlib
+
+    row["sha256"] = hashlib.sha256(raw).hexdigest()
+    path = Path(name)
+    ext = path.suffix.lower() or path.name.lower()
+    language = _POLICY_KINDS.get(ext) or source_language(name, raw)
+    row["language"] = language
+    if ext == ".plist":
+        return "plist", _policy_plist(raw)
+    if raw.startswith(_ARCHIVES) or raw[257:262] == b"ustar":
+        return "archive", ()
+    for prefix, encoding in (
+        (codecs.BOM_UTF32_LE, "utf-32"),
+        (codecs.BOM_UTF32_BE, "utf-32"),
+        (codecs.BOM_UTF16_LE, "utf-16"),
+        (codecs.BOM_UTF16_BE, "utf-16"),
+    ):
+        if raw.startswith(prefix):
+            break
+    else:
+        if b"\0" in raw or raw.startswith(
+            (b"%PDF-", b"\xff\xd8\xff", b"\x89PNG", b"\x7fELF")
+        ):
+            return "binary", ()
+        encoding = "utf-8-sig"
+    text = raw.decode(encoding)
+    kind, pairs = _policy_checks(text, language, ext)
+    controls = _POLICY_CONTROL.search(text)
+    signals = (
+        [("direction", 1 + text.count("\n", 0, controls.start()))] if controls else []
+    )
+    signals.extend(islice(pairs, 33))
+    return kind, signals
+
+
+def _policy_parse_reason(exc):
+    if isinstance(exc, (RecursionError, OverflowError)):
+        return "complex"
+    return {
+        "policy symbols": "symbols",
+        "duplicate setting": "ambiguous",
+        "ambiguous YAML key": "ambiguous",
+        "unsupported XML declaration": "doctype",
+    }.get(str(exc), "syntax")
+
+
+def _policy_inspect(root, row, leads):
+    raw = _policy_bytes(root, row["path"], row["bytes"])
+    if isinstance(raw, dict):
+        row.update(raw)
+        return
+    try:
+        kind, signals = _policy_format(raw, row["path"], row)
+    except UnicodeError:
+        kind, signals = "encoding", ()
+    except (ValueError, RecursionError, OverflowError) as exc:
+        code = _policy_parse_reason(exc)
+        row.update(handling="invalid", reason_code=code, reason=_POLICY_REASONS[code])
+        if isinstance(getattr(exc, "lineno", None), int):
+            row["line"] = exc.lineno
+        return
+    row["handling"] = kind
+    if kind in _POLICY_REASONS:
+        row.update(reason_code=kind, reason=_POLICY_REASONS[kind])
+    available = min(32, 256 - len(leads))
+    if len(signals) > available:
+        row.update(reason_code="too_many", reason=_POLICY_REASONS["too_many"])
+    for rule, line in signals[:available]:
+        leads.append(
+            {
+                "path": row["path"],
+                "status": "lead",
+                "code": "POLICY_" + rule.upper(),
+                "message": _POLICY_TEXT[rule],
+                "sha256": row["sha256"],
+                **({"line": line} if line else {}),
+            }
+        )
+
+
+def _python_file_reasons(inputs, static):
+    audit = static.get("python_ast_security", static)
+    bindings = {
+        row.get("path"): row.get("sha256")
+        for row in audit.get("sources", [])
+        if isinstance(row, dict)
+    }
+    codes = {
+        "QUALITY_SYNTAX_ERROR": "python_syntax",
+        "SECURITY_SOURCE_TOO_LARGE": "python_size",
+        "SECURITY_SOURCE_UNREADABLE": "python_read",
+    }
+    errors = {
+        row["path"]: codes[row["code"]]
+        for row in audit.get("findings", [])
+        if row.get("code") in codes and row.get("path")
+    }
+    coverage = audit.get("audit_coverage", {})
+    stopped = coverage.get("files_attempted") == 0 and (
+        coverage.get("files_discovered") or 0
+    ) > (coverage.get("limit") or 0)
+    _apply_python_coverage(
+        inputs, bindings, errors, "python_limit" if stopped else "python_scope"
+    )
+
+
+def _apply_python_coverage(inputs, bindings, errors, fallback):
+    for entry in inputs:
+        path = entry["path"]
+        if not path.lower().endswith(".py") or entry.get("reason_code"):
+            continue
+        if digest := bindings.get(path):
+            entry["sha256"] = digest
+        entry["reason_code"] = errors.get(path) or (
+            "python_lane" if digest else fallback
+        )
+
+
+def _policy_skip(row, remaining, byte_limit):
+    if row.get("reason_code"):
+        return row["reason_code"]
+    if row["path"].lower().endswith(".py"):
+        return "python_lane"
+    if row["bytes"] > _POLICY_MAX:
+        return "oversize"
+    if remaining <= 0:
+        return "budget"
+    if row["bytes"] > byte_limit:
+        return "byte_budget"
+    return None
+
+
+def check_file_policy(
+    root: Path, inputs: list[dict], limit: int, *, static=None
+) -> dict:
+    """Describe precisely the captured file policy, never native-worker credit."""
+    if static is not None:
+        inputs = [dict(row) for row in inputs]
+        _python_file_reasons(inputs, static)
+    return _policy_rows(root, inputs, limit, _POLICY_TOTAL, [], [])
+
+
+def _policy_rows(root, inputs, remaining, byte_limit, files, leads):
+    for src in sorted(inputs, key=lambda r: r["path"]):
+        row = dict(src)
+        files.append(row)
+        if reason := _policy_skip(row, remaining, byte_limit):
+            row.update(
+                handling=reason, reason=_POLICY_REASONS[reason], reason_code=reason
+            )
+            continue
+        remaining -= 1
+        byte_limit -= row["bytes"]
+        _policy_inspect(root, row, leads)
+    return policy_receipt(sorted(files, key=lambda r: r["path"]), leads)
+
+
+def policy_receipt(files, leads):
+    """Bind the policy ledger including every omission. No authority is inherited."""
+    from collections import Counter
+    from .. import compat_sha
+
+    counts = dict(Counter(r["handling"] for r in files))
+    gaps = sum(
+        "reason" in r and r["handling"] not in {"excluded", "python_lane"}
+        for r in files
+    )
+    data = {
+        "schema": "factory.file-policy.v1",
+        "scope_exclusions": {
+            ".factory": _POLICY_REASONS["reserved"],
+            ".git": "Repository internals are outside working file scope.",
+        },
+        "limits": {
+            "bytes_per_file": _POLICY_MAX,
+            "total_bytes": _POLICY_TOTAL,
+            "leads_per_file": 32,
+            "total_leads": 256,
+        },
+        "total": len(files),
+        "files": files,
+        "counts": counts,
+        "gaps": gaps,
+        "leads": leads,
+        "independent_review": False,
+        "state": "INCOMPLETE" if gaps else "REVIEW" if leads else "OBSERVED",
+    }
+    return {**data, "digest": compat_sha(data)}
+
+
+def index_policy(root, policy, packets, omitted, limit):
+    """Account for Git entries that cannot be materialized into the snapshot."""
+    rows = [r for r in policy["files"] if not r.get("directory")]
+    known = {r["path"] for r in rows}
+    missing = [
+        {"path": entry["path"], "bytes": (root / entry["path"]).stat().st_size}
+        for entry in packets
+        if entry["path"] not in known
+    ]
+    if not omitted and not missing and len(rows) == len(policy["files"]):
+        return policy
+    consumed = [r for r in rows if "sha256" in r and r["handling"] != "python_lane"]
+    available = _POLICY_TOTAL - sum(r["bytes"] for r in consumed)
+    return _policy_rows(
+        root,
+        omitted + missing,
+        limit - len(consumed),
+        available,
+        rows,
+        list(policy["leads"]),
+    )

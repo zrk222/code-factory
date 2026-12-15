@@ -701,6 +701,7 @@ def _check_scan(scan, staged):
         "pattern_state": fast.get("patterns", {}).get("state"),
         "pattern_matches": fast.get("patterns", {}).get("files_matched"),
         "advisory_sha256": compat_sha(fast),
+        **({"file_policy": scan["file_policy"]} if "file_policy" in scan else {}),
         **(
             {"text_integrity": scan["text_integrity"]}
             if "text_integrity" in scan
@@ -739,6 +740,11 @@ def _check_static_actions(row, scan):
 
 def _check_scan_actions(row, scan, paths, policy):
     gaps = _check_static_actions(row, scan)
+    policy_report = row.get("file_policy", {})
+    if policy_report.get("leads") or policy_report.get("gaps"):
+        gaps.append(
+            "Review the file policy leads and coverage reasons. Keep independent checks for uncovered behavior."
+        )
     if row.get("text_integrity", {}).get("omitted_count"):
         gaps.append(
             "Review staged text omissions. Check the file budget and TOML parser availability."
@@ -2164,6 +2170,7 @@ def _print_daily_check(report):
     for lane in report["lanes"]:
         print(f"  {lane['lane']}  {lane['state']}")
         _print_text_integrity(lane.get("text_integrity"))
+        _print_file_policy(lane.get("file_policy"))
         for row in lane.get("worker_coverage", []):
             print(f"    {row['language']}  {row['sources']} sources  {row['state']}")
     savings = report.get("token_economy", {})
@@ -3444,7 +3451,11 @@ def _scan_staged(args: Any) -> dict:
     from . import compat_sha
     from .adoption import run_repo_scan
     from .cli_ops import _janitor_capture, _janitor_git
-    from .security_sensors.fast_checks import check_staged_text, run_fast_checks
+    from .security_sensors.fast_checks import (
+        check_staged_text,
+        run_fast_checks,
+        index_policy,
+    )
 
     if (
         args.worker_config
@@ -3465,7 +3476,8 @@ def _scan_staged(args: Any) -> dict:
         )
     workspace = Path(args.root).resolve()
     raw = _janitor_git(workspace, *_INDEX_DIFF)
-    changed, rows = _index_changes(raw)
+    skipped = []
+    changed, rows = _index_changes(raw, skipped=skipped)
     names = set(changed)
     selected = {name for name, _ in rows}
     generated = sorted(name for name in selected if name.startswith(".factory/"))
@@ -3475,6 +3487,11 @@ def _scan_staged(args: Any) -> dict:
         captured = Path(directory)
         packets, excluded = _janitor_capture(workspace, captured, rows)
         result = run_repo_scan(captured, deep=False, max_files=args.max_files)
+        skipped.extend({"path": name, "reason_code": "reserved"} for name in generated)
+        skipped.extend({"path": name, "reason_code": "index_size"} for name in excluded)
+        result["file_policy"] = index_policy(
+            captured, result["file_policy"], packets, skipped, args.max_files or 2000
+        )
         integrity = check_staged_text(
             captured, [packet["path"] for packet in packets], args.max_files or 2000
         )
@@ -3816,6 +3833,7 @@ def _print_repo_scan(
     print(f"verdict  : {result['verdict']}")
     _print_scan_elapsed(result, elapsed)
     _print_staged_scope(result)
+    _print_file_policy(result.get("file_policy"))
     assessment = result.get("assessment", {})
     print(
         f"inventory: {assessment.get('files_discovered', 0)} files ({assessment.get('inventory_sha256', 'unavailable')[:12]})"
@@ -3871,6 +3889,25 @@ def _print_repo_scan(
         print(f"error    : {error}", file=sys.stderr)
 
 
+def _print_file_policy(policy):
+    if not policy:
+        return
+    print(
+        f"File policy · {policy['total']} entries · {len(policy['leads'])} leads · {policy['gaps']} limited or skipped"
+    )
+    for lead in policy["leads"][:8]:
+        print(f"  Review {ascii(lead['path'])} · {lead['message']}")
+    if len(policy["leads"]) > 8:
+        print("  Use --json for the complete list of review leads.")
+    groups = {}
+    for row in policy["files"]:
+        if "reason_code" in row and row["handling"] != "python_lane":
+            groups.setdefault(row["reason"], []).append(ascii(row["path"]))
+    for reason, paths in groups.items():
+        extra = f" (+{len(paths) - 4} more in --json)" if len(paths) > 4 else ""
+        print(f"  {', '.join(paths[:4])}{extra} · {reason}")
+
+
 def _print_staged_scope(result: dict) -> None:
     if scope := result.get("staged_scope"):
         print(
@@ -3893,11 +3930,10 @@ def _print_text_integrity(integrity):
         print(f"integrity: {counts}. Syntax and text integrity only.")
     if integrity["unsupported_extensions"]:
         suffixes = ", ".join(map(ascii, integrity["unsupported_extensions"]))
-        print(f"uncovered: {suffixes}")
+        print(f"outside staged syntax checks: {suffixes}")
     if integrity["omitted_count"]:
-        print(
-            "next     : Review the staged text file budget and TOML parser availability."
-        )
+        for gap in integrity.get("omitted", []):
+            print(f"  {ascii(gap['path'])} · {gap['reason']}")
 
 
 def _print_scan_blocking_reason(security: dict, coverage: dict) -> None:
@@ -4148,8 +4184,15 @@ def _sarif_scan_properties(result: dict, code: int) -> dict:
     if integrity := result.get("text_integrity"):
         properties["stagedTextIntegrity"] = {
             key: integrity[key]
-            for key in ("coverage", "omitted_count", "unsupported_extensions")
+            for key in (
+                "coverage",
+                "omitted",
+                "omitted_count",
+                "unsupported_extensions",
+            )
         }
+    if "file_policy" in result:
+        properties["filePolicy"] = result["file_policy"]
     properties.update(_sarif_native_context(result))
     properties["contractSha256"] = scan_output_contract()["contract_sha256"]
     return properties
