@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sidecourt · A Code Factory film</title>
+  <meta name="description" content="Watch two players race for the last spot in a tennis class. See Code Factory put the booking rule to the test in 89 seconds.">
+  <link rel="canonical" href="https://zrk222.github.io/code-factory/sidecourt/">
+  <meta property="og:title" content="Sidecourt · A Code Factory film">
+  <meta property="og:description" content="Two players. One spot left. Can a passing test still miss a double booking?">
+  <meta property="og:image" content="https://zrk222.github.io/code-factory/sidecourt/poster.jpg">
+  <meta property="og:image:alt" content="Two phones showing the same last opening in a tennis class.">
+  <style>
+    :root { --ink:#133e32; --green:#00694c; --paper:#fcfcf7; --line:#c6d7ca; --muted:#465f57; }
+    * { box-sizing:border-box; }
+    body { margin:0; color:var(--ink); background:var(--paper); font: 1rem/1.65 system-ui,sans-serif; }
+    header,main,footer { width:min(92%,1060px); margin:auto; }
+    header,.bar,footer,nav { display:flex; align-items:center; justify-content:space-between; gap:1rem; }
+    header { min-height:4.5rem; border-bottom:1px solid var(--line); }
+    a,summary { color:var(--green); font-weight:650; text-underline-offset:.22em; transition:color .2s ease,background-color .2s ease; }
+    a { display:inline-flex; min-height:44px; align-items:center; }
+    a:hover,summary:hover { color:var(--ink); text-decoration-thickness:2px; }
+    :focus-visible { outline:3px solid var(--green); outline-offset:4px; }
+    .brand { gap:.6rem; color:var(--ink); font-weight:800; text-decoration:none; letter-spacing:-.03em; }
+    .brand svg { width:1.85rem; height:1.85rem; }
+    .hero { padding:clamp(1.5rem,4vw,3.25rem) 0 2rem; }
+    .bar { margin-bottom:1.5rem; align-items:end; }
+    .meta { margin:0; color:var(--green); font:700 .82rem/1.6 ui-monospace,monospace; letter-spacing:.08em; text-transform:uppercase; }
+    h1,h2 { font-family:Georgia,serif; font-weight:400; letter-spacing:-.05em; line-height:1.1; margin:0; text-wrap:balance; }
+    h1 { font-size:clamp(3.4rem,7vw,5.7rem); }
+    h1 span { color:var(--green); }
+    .lead { font-size:clamp(1.1rem,2.1vw,1.38rem); max-width:32ch; margin:0 0 .4rem; }
+    figure { margin:0; }
+    video { display:block; width:100%; height:auto; aspect-ratio:16/9; background:#eef6eb; border:1px solid var(--line); border-radius:16px; box-shadow:0 16px 42px #123d3220; }
+    figcaption { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:1rem; margin-top:1.5rem; color:var(--muted); }
+    .button { min-height:48px; background:var(--green); color:white; border-radius:9px; padding:.65rem 1.15rem; text-decoration:none; }
+    .button:hover { background:var(--ink); color:white; }
+    .story { display:grid; grid-template-columns:1fr 1.5fr; gap:3rem; padding:clamp(2.5rem,7vw,6rem) 0; border-block:1px solid var(--line); }
+    h2 { font-size:clamp(2rem,4vw,3.1rem); }
+    .story p { margin:0 0 1rem; }
+    .notes { color:var(--muted); }
+    summary { min-height:44px; padding:.6rem 0; cursor:pointer; }
+    footer { padding:1.4rem 0 2.8rem; flex-wrap:wrap; }
+    @media (max-width:720px) {
+      .bar,.story { display:grid; grid-template-columns:1fr; gap:1rem; }
+      .lead { max-width:none; }
+      video { border-radius:10px; }
+      nav { flex-wrap:wrap; gap:.5rem; }
+      header { min-height:4rem; }
+    }
+    @media (prefers-reduced-motion:reduce) { * { transition:none; } }
+  </style>
+</head>
+<body>
+  <header>
+    <a class="brand" href="../playground/">
+      <svg aria-hidden="true" viewBox="0 0 32 32" fill="none"><rect width="32" height="32" rx="9" fill="#00694c"/><path d="M16 6 25 11 25 21 16 26 7 21 7 11ZM7 11 16 16 25 11M16 16V26" stroke="#edffbf" stroke-width="1.7" stroke-linejoin="round"/></svg>
+      Code Factory
+    </a>
+    <nav aria-label="Main"><a href="../playground/">Playground <span aria-hidden="true">&nbsp;↗</span></a></nav>
+  </header>
+  <main>
+    <section class="hero" aria-labelledby="title">
+      <div class="bar">
+        <div><p class="meta">Short film &nbsp; / &nbsp; 01:29</p><h1 id="title">Sidecourt<span>.</span></h1></div>
+        <p class="lead" id="premise">Two players tap Reserve at the same time. Would your tests catch a double booking?</p>
+      </div>
+      <figure>
+        <video controls playsinline preload="metadata" poster="poster.jpg" width="1920" height="1080" aria-label="Sidecourt, a Code Factory film" aria-describedby="premise">
+          <source src="Sidecourt.mp4" type="video/mp4">
+          <track kind="captions" src="Sidecourt.vtt" srclang="en" label="English">
+          <a href="Sidecourt.mp4">Open the film as an MP4</a>
+        </video>
+        <figcaption>
+          <span>English narration and captions &nbsp;·&nbsp; 1080p</span>
+          <a class="button" href="Sidecourt.mp4" download>Download film · 9.4 MB</a>
+        </figcaption>
+      </figure>
+    </section>
+    <section class="story" aria-labelledby="story-title">
+      <h2 id="story-title">The last spot on Court 1</h2>
+      <div>
+        <p>A passing test says the booking service returned a yes or no. But did it give the right answer? Watch First Proof reverse the rule, then see how a stronger test catches the mistake.</p>
+        <p>In the local web app, two simultaneous requests produced one booking and one refusal. The film shows edited Code Factory Live sequences and animated excerpts from the source and Chromium captures.</p>
+        <p class="notes">AppForge and RED-TEAM are optional. This demo covers local testing only. It includes no physical device or production tests.</p>
+        <p class="notes">Synthesized narration by Deepgram Aura 2 Arcas.</p>
+        <details><summary>Read the transcript</summary>
+          <p>Two players. One spot left. What happens if they both tap Reserve at the same time? Let’s build Sidecourt from this product brief. Players book on a phone. Staff check them in at the desk.</p>
+          <p>Watch Code Factory Live. SpecLine turns that last spot into a testable rule, then checks for loopholes. HSF compiles the rule. Five examples tell us exactly when to accept a booking.</p>
+          <p>Now we build the booking service. We lock the database before counting seats, so two players can’t claim the same place. We wire up the buttons and the private roster. ForgeLine checks the code and flags functions that are getting too complicated.</p>
+          <p>Here’s the trap. This test passes. First Proof reverses the rule, and it still passes. We only checked the type. Let’s check the answer instead. An open class accepts you. A full class doesn’t. Now the test catches the break.</p>
+          <p>Prestige spotted tiny text. We fixed it, then challenged the page with three design defects. It caught all three.</p>
+          <p>Time to play. Jules gets the spot. Remy tries the same class. Full. Jules cancels. Remy books, and the front desk checks Remy in. Both screens update.</p>
+          <p>For a native release, AppForge tracks device evidence. Authorized teams can add a private security report.</p>
+          <p>Eighteen tests passed, including two simultaneous requests. One booking. One refusal. Code Factory ties the proof to the files we just built.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+  <footer><a href="../playground/">Try First Proof in the playground</a><a href="Sidecourt.vtt" download>Download English captions</a></footer>
+</body>
+</html>

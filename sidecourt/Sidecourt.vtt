@@ -1,0 +1,141 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:01.867
+Two players. One spot left.
+
+2
+00:00:01.867 --> 00:00:04.600
+What happens if they both tap Reserve at
+
+3
+00:00:04.600 --> 00:00:05.600
+the same time?
+
+4
+00:00:05.600 --> 00:00:08.429
+Let’s build Sidecourt from this product brief.
+
+5
+00:00:08.429 --> 00:00:09.934
+Players book on a phone.
+
+6
+00:00:09.934 --> 00:00:11.920
+Staff check them in at the desk.
+
+7
+00:00:11.920 --> 00:00:15.474
+Watch Code Factory Live. SpecLine turns that last spot
+
+8
+00:00:15.474 --> 00:00:18.640
+into a testable rule, then checks for loopholes.
+
+9
+00:00:18.640 --> 00:00:22.075
+HSF compiles the rule. Five examples tell us exactly
+
+10
+00:00:22.075 --> 00:00:23.760
+when to accept a booking.
+
+11
+00:00:23.760 --> 00:00:25.839
+Now we build the booking service.
+
+12
+00:00:25.839 --> 00:00:28.530
+We lock the database before counting seats,
+
+13
+00:00:28.530 --> 00:00:31.160
+so two players can’t claim the same place.
+
+14
+00:00:31.160 --> 00:00:33.854
+We wire up the buttons and the private roster.
+
+15
+00:00:33.854 --> 00:00:37.007
+ForgeLine checks the code and flags functions that are
+
+16
+00:00:37.007 --> 00:00:38.440
+getting too complicated.
+
+17
+00:00:38.440 --> 00:00:40.819
+Here’s the trap. This test passes.
+
+18
+00:00:40.819 --> 00:00:44.353
+First Proof reverses the rule, and it still passes.
+
+19
+00:00:44.353 --> 00:00:46.120
+We only checked the type.
+
+20
+00:00:46.120 --> 00:00:48.102
+Let’s check the answer instead.
+
+21
+00:00:48.102 --> 00:00:51.138
+An open class accepts you. A full class doesn’t.
+
+22
+00:00:51.138 --> 00:00:53.120
+Now the test catches the break.
+
+23
+00:00:53.120 --> 00:00:55.724
+Prestige spotted tiny text. We fixed it,
+
+24
+00:00:55.724 --> 00:00:59.026
+then challenged the page with three design defects.
+
+25
+00:00:59.026 --> 00:01:00.360
+It caught all three.
+
+26
+00:01:00.360 --> 00:01:03.242
+Time to play. Jules gets the spot.
+
+27
+00:01:03.242 --> 00:01:05.960
+Remy tries the same class. Full.
+
+28
+00:01:05.960 --> 00:01:10.098
+Jules cancels. Remy books, and the front desk checks
+
+29
+00:01:10.098 --> 00:01:12.440
+Remy in. Both screens update.
+
+30
+00:01:12.440 --> 00:01:15.915
+For a native release, AppForge tracks device evidence.
+
+31
+00:01:15.915 --> 00:01:19.200
+Authorized teams can add a private security report.
+
+32
+00:01:19.200 --> 00:01:22.482
+Eighteen tests passed, including two simultaneous
+
+33
+00:01:22.482 --> 00:01:24.845
+requests. One booking. One refusal.
+
+34
+00:01:24.845 --> 00:01:27.535
+Code Factory ties the proof to the files
+
+35
+00:01:27.535 --> 00:01:28.520
+we just built.
