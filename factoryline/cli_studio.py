@@ -1171,6 +1171,11 @@ def _live_options(values: list[str]):
     mode.add_argument(
         "--attach", action="store_true", help="start or reuse the local viewer"
     )
+    mode.add_argument(
+        "--assist",
+        action="store_true",
+        help="trusted local Git workspace only: prewarm offline staged scans and enable recheck in a standalone tab",
+    )
     mode.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
     mode.add_argument(
         "--usage-stdin",
@@ -1178,6 +1183,8 @@ def _live_options(values: list[str]):
         help="record filtered cumulative host counters from stdin (JSON lines)",
     )
     options = parser.parse_args(values[:separator])
+    if options.assist and (separator < len(values) or options.page != "activity"):
+        parser.error("use --assist alone with the local activity page")
     if options.terminal and separator < len(values):
         parser.error("use --terminal for viewing, or -- COMMAND to run a brick")
     if separator < len(values) and not command:
@@ -1255,10 +1262,139 @@ def _terminal_view(root, directory):
             print("\033[?25h\033[?1049l", end="", flush=True)
 
 
+class LiveAssistant:
+    """Serialize a single staged worker. Index metadata is a hint, never evidence."""
+
+    def __init__(self, root, directory, host, request, pool, index):
+        from threading import Lock
+        from .live_activity import live_app
+
+        self.root, self.directory, self.host = root, directory, host
+        self.request, self.pool, self.index = request, pool, index
+        self.app = live_app()
+        self.lock = Lock()
+        self.stamp = self.pending = None
+        self.mode = "WAITING"
+        self.after = 0.0
+
+    def _index_stamp(self):
+        try:
+            info = self.index.stat()
+            return info.st_mtime_ns, info.st_size, info.st_ino
+        except OSError:
+            return None
+
+    def _settle(self):
+        if self.pending is None or not self.pending.done():
+            return
+        try:
+            self.stamp, self.mode = self.pending.result()
+        except Exception:
+            # Never disclose child output. The user can run the CLI for diagnostics.
+            self.mode = "UNAVAILABLE"
+        self.pending = None
+
+    def status(self, *, now=None):
+        """Debounce bursts and prepare once for each observed index version."""
+        from time import monotonic
+
+        now = monotonic() if now is None else now
+        with self.lock:
+            self._settle()
+            stamp = self._index_stamp()
+            if self.pending is None and stamp != self.stamp:
+                self.mode, self.after, self.stamp = "WAITING", now + 0.65, stamp
+            if stamp and self.mode == "WAITING" and now >= self.after:
+                self.mode = "PREPARING"
+                self.pending = self.pool.submit(self._prepare)
+            return {"state": self.mode}
+
+    def _prepare(self):
+        from .live_activity import app_scope
+
+        with app_scope(self.app):
+            return self._index_stamp(), self.request("prepare")["state"]
+
+    def recheck(self):
+        """One click during preparation queues a check. More clicks are coalesced."""
+        with self.lock:
+            self._settle()
+            if self.mode == "CHECKING":
+                return False
+            self.stamp, self.mode = self._index_stamp(), "CHECKING"
+            self.pending = self.pool.submit(self._run)
+            return True
+
+    def _run(self):
+        from threading import Event, Thread
+        from .live_activity import (
+            LiveOperation,
+            _refresh_direct,
+            app_scope,
+            live_directory,
+            record_daily_check,
+            retry_target,
+        )
+
+        with app_scope(self.app):
+            if live_directory(self.root) != self.directory:
+                raise ValueError("Activity scope changed")
+            target = retry_target(self.root, "factory", "check", ["check", "--staged"])
+            op = LiveOperation(
+                self.directory, "factory", "check", self.host, target=target
+            )
+            done = Event()
+            heartbeat = Thread(target=_refresh_direct, args=(op, done), daemon=True)
+            heartbeat.start()
+            code = None
+            try:
+                checked_stamp = self._index_stamp()
+                report = self.request("check")
+                record_daily_check(self.root, report, operation=op.path)
+                code = 2 if report["verdict"] == "BLOCK" else 0
+                return checked_stamp, "CHECKED"
+            finally:
+                done.set()
+                heartbeat.join()
+                op.record(
+                    status="finished" if code is not None else "interrupted",
+                    exit_code=code,
+                )
+
+
+def _assisted_live(root, directory, options):
+    """Serve one foreground workspace with a fixed, offline staged action."""
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+    from time import monotonic
+    from .cli_bootstrap import apply_launch_default_mode
+    from .cli_first_lap import staged_session
+    from .repo_coordination import _check_git
+    from .studio import serve_activity
+
+    apply_launch_default_mode()
+    index = _check_git(root, monotonic() + 3, "rev-parse", "--git-path", "index")
+    with staged_session(root) as request, ThreadPoolExecutor(max_workers=1) as pool:
+        assistant = LiveAssistant(
+            root,
+            directory,
+            options.host,
+            request,
+            pool,
+            root / os.fsdecode(index.rstrip(b"\r\n")),
+        )
+        serve_activity(
+            root, directory, options.port, background=False, assistant=assistant
+        )
+    return 0
+
+
 def _live_target(root: Path, directory: Path, options, command: list[str]) -> int:
     """Start or attach to the viewer and preserve an authorized wrapped command."""
     import sys
 
+    if options.assist:
+        return _assisted_live(root, directory, options)
     if options.terminal:
         return _terminal_view(root, directory)
     if command or options.attach:
@@ -1319,7 +1455,12 @@ def run_live(values: list[str]) -> int:
     if options.usage_stdin:
         return _record_live_usage(options, command)
     with app_scope(options.app or client_app(options.host)):
-        if options.app and not command and not options.background:
+        if (
+            options.app
+            and not command
+            and not options.background
+            and not options.assist
+        ):
             options.attach = True
         return _run_live_scope(options, command)
 

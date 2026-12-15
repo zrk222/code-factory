@@ -230,6 +230,63 @@ checks, start `factory check --watch --json` and send one `check` per line
 on stdin, then `quit`. Reuse requires the same index changes, HEAD, Git
 configuration and scanner fingerprint. A blocked request clears the cache.
 
+### From a staged change to a local package
+
+Run `factory live --assist` in a trusted Git workspace. Open the printed
+loopback URL and keep the terminal running. This standalone view prepares
+a staged scan when the index changes. **Recheck staged** uses the same
+offline check and revalidates the inputs. Preparation alone awards no credit.
+A click during preparation queues one recheck. Standard Live and embedded IDE
+views remain read-only. Stop the standalone session with Ctrl+C.
+
+**Guided** explains the next action. **Pro** keeps the controls compact.
+**Mission control** shows resource shares, the current package check and
+the last seven UTC days. The streak counts distinct passing changes since
+the last non-pass. A boss win requires a verified repair after at least two
+failed checks of the same target. Weekly progress uses up to 128 local
+receipts per workflow. Savings compare project runs with equivalent outcomes.
+The CPU and memory shares and optional `FACTORY_MODEL_TOKEN_BUDGET` split
+are advisory. Worker pools reserve process-local slots and run nested work
+inline. They do not control other processes or charge a model account.
+
+For an editor using `check --watch --json`, send `prepare` on its own line
+to warm the staged scan. Then send `check` to request a decision.
+Only an unchanged, complete, passing staged scan can be reused. CF rechecks
+the policy, staged bytes, Git configuration and scanner identity. Preparing
+a change you never check uses extra work.
+
+```sh
+factory check --autopilot checkout --since origin/main --trust-tests
+factory continue checkout --persist-intent --release-contract .factory/release-contracts/checkout.json --package dist/checkout.zip
+factory continue checkout --persist-intent --summary-json
+```
+
+Autopilot runs a named feature mission with the existing Assembly gates.
+Only use it with reviewed project code. For delivery, first bind the release
+candidate, required stages and approvals in a release contract. Include a
+human-confirmed source named `release-package` in its Oracle contract. Its
+JSON must have exactly this shape. Replace the example values and use the
+same candidate object as the release contract.
+
+```json
+{
+  "schema": "factory.release-package.v1",
+  "candidate": {"source_version": "1.2.3", "source_commit": "<approved Git commit>"},
+  "package": {"path": "dist/checkout.zip", "sha256": "<approved artifact SHA-256>"}
+}
+```
+
+Store the manifest outside the commit it names. An authorized build can
+produce the expected bytes during Assembly. If the final digest is unknown,
+build and review the artifact before pinning it. CF cannot infer or approve
+a new digest. After a human checkpoint, repeat the last command. The same
+command retries an interrupted delivery against the completed run. Changed
+intent, tracked changes, stale evidence or mismatched bytes block delivery.
+`LOCAL_PACKAGE_READY` means CF verified the exact local artifact and wrote
+it under `.factory/continuation/checkout/deliverable/` alongside a package
+receipt in the parent folder. Platform signing, physical-device testing
+where required, deployment and store approval remain separate checks.
+
 For a named maintenance mission, start with a clean commit and a trusted
 ancestor. Map paths on the base revision with
 `{"missions":{"checkout":["src/shop/","tests/shop/"]}}` in `.factory/check.json`

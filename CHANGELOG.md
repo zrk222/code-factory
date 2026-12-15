@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Use `factory live --assist` in a trusted workspace to prepare the next staged scan and recheck it on demand. Standard Live remains read-only. Guided, Pro and Mission control views share the same receipts and preserve unresolved issues.
+- Watch a local seven-day proof history with streaks for distinct changes, verified repairs, repeated blockers and matched time savings. Limit competing worker pools and run nested jobs inline.
+- Use `factory check --autopilot NAME --since BASE --trust-tests` for a named feature. Use `factory continue NAME --persist-intent` to resume delivery from a pinned release contract, including after a human checkpoint or an interrupted local package copy. Release authority stays with the owner.
+
 - Install Cursor’s read-only MCP entry with explicit confirmation, preserve other servers and follow scoped proof activity through the terminal and Live.
 
 - Follow seven bricks, handoffs and recovery in `factory live --terminal`. Use `/cf-live` in OpenCode or ask DeepSeek Harness for the read-only activity view. A matched repair clears the alert while preserving recent failure history.

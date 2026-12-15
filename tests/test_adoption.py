@@ -4319,6 +4319,103 @@ def test_t3_reviewed_snapshot_binds_proof_to_the_changed_git_candidate(
     assert skipped["proof"] is None
 
 
+@pytest.mark.parametrize(
+    "memory,busy,tokens,expected",
+    [
+        (8192, 0, 101, (2, 2, 3072, 50)),
+        (1024, 95, 0, (0, 0, 0, 0)),
+        (0, 100, None, (0, 0, 0, None)),
+        (None, None, None, (0, 0, None, None)),
+    ],
+)
+def test_worker_budget_splits_shared_capacity(
+    monkeypatch, memory, busy, tokens, expected
+):
+    from factoryline import worker_budget
+
+    monkeypatch.delenv("FACTORY_WORKERS", raising=False)
+    monkeypatch.delenv("FACTORY_CPU_QUOTA", raising=False)
+    monkeypatch.setattr(worker_budget, "_effective_cpu_count", lambda: (8, 4, True))
+    monkeypatch.setattr(worker_budget, "_pressure", lambda: (memory, busy))
+    budget = worker_budget.shared_resource_budget(2, model_tokens=tokens)
+    cpu, subprocess, ram, model = expected
+    assert budget == {
+        "active_bricks": 2,
+        "cpu_workers_per_brick": cpu,
+        "subprocess_workers_per_brick": subprocess,
+        "memory_mib_per_brick": ram,
+        "model_tokens_per_brick": model,
+    }
+    assert worker_budget.optimal_worker_count("subprocess", items=0) == 0
+    assert worker_budget.optimal_worker_count("subprocess", items=8) == (
+        4 if memory == 8192 else 1
+    )
+
+
+def test_worker_budget_uses_valid_counter_pairs(monkeypatch):
+    from factoryline import worker_budget
+
+    times = iter([0, 1, 2, 3, 4])
+    counters = iter([(100, 50), (200, 50), None, (400, 200), (500, 300)])
+
+    def cpu_times():
+        sample = next(counters)
+        if sample is None:
+            raise OSError("sample unavailable")
+        return sample
+
+    monkeypatch.setattr(worker_budget, "monotonic", lambda: next(times))
+    monkeypatch.setattr(worker_budget, "_cpu_times", cpu_times)
+    monkeypatch.setattr(worker_budget, "_memory_headroom_mib", lambda: 0)
+    monkeypatch.setattr(worker_budget, "_previous", None)
+    monkeypatch.setattr(worker_budget, "_last_pressure", (None, None))
+    assert [worker_budget._pressure() for _ in range(5)] == [
+        (0, None),
+        (0, 100),
+        (0, None),
+        (0, None),
+        (0, 0),
+    ]
+
+
+def test_ordered_work_reuses_worker_for_nested_jobs_and_releases_reserved_slots(
+    monkeypatch,
+):
+    from contextlib import closing
+    from threading import get_ident
+
+    from factoryline import worker_budget
+
+    monkeypatch.setattr(
+        worker_budget,
+        "cpu_kernel_profile",
+        lambda: {
+            "io_bound": 2,
+            "available_mib": 1024,
+        },
+    )
+    caller = get_ident()
+
+    def work(item):
+        child_threads = list(
+            worker_budget.ordered_work(lambda _: get_ident(), [1, 2], 2)
+        )
+        assert child_threads == [get_ident()] * 2
+        return item, get_ident()
+
+    with closing(worker_budget.ordered_work(work, [1, 2, 3], 2)) as outstanding:
+        item, worker = next(outstanding)
+        assert item == 1 and worker != caller
+        assert (
+            list(worker_budget.ordered_work(lambda _: get_ident(), [1, 2], 2))
+            == [caller] * 2
+        )
+
+    result = list(worker_budget.ordered_work(work, [4, 5], 2))
+    assert [item for item, _ in result] == [4, 5]
+    assert all(worker != caller for _, worker in result)
+
+
 def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generation(
     tmp_path, capsys, monkeypatch
 ):

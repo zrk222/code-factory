@@ -3848,6 +3848,49 @@ def _assert_live_transfers(page, snapshot, cards, route, expect):
     expect(cards[0]).not_to_have_css("transform", "none")
 
 
+def _assert_live_productivity(page, expect):
+    """Progress requires evidence. Views can never hide an outstanding gate."""
+    page.evaluate("""() => {
+      clearTimeout(timer);
+      window.baseFrame = latestLive;
+      paint({...latestLive, weekly:{passes:4,checks:8,streak:3,best_ms:812,reused:2,
+        repairs:1,boss_wins:1,repeat_priority:"correctness",repeat_count:2,days:[1,0,0,1,1,0,1],
+        pairs:2,saved_ms:-1200}, assistant:{state:"READY"},resources:{active_bricks:2,
+        cpu_workers_per_brick:1,memory_mib_per_brick:768,model_tokens_per_brick:0}});
+    }""")
+    expect(page.locator("#week-head")).to_contain_text("3 in a row")
+    expect(page.locator("#week-head")).to_contain_text("4 changes passed")
+    expect(page.locator("#prepare-note")).to_contain_text("Recheck")
+    page.get_by_role("button", name="Mission control", exact=True).click()
+    expect(page.locator("#weekly")).to_have_attribute("open", "")
+    expect(page.locator("#personal-records")).to_contain_text("812 ms")
+    expect(page.locator("#week-cost")).to_contain_text("slower")
+    expect(page.locator("#habit")).to_contain_text("Correctness")
+    expect(page.locator("#week-chart i")).to_have_count(7)
+    expect(page.locator("#capacity")).to_contain_text("768 MiB")
+    expect(page.locator("#capacity")).to_contain_text("0 model tokens")
+    page.get_by_role("button", name="Guided", exact=True).click()
+    expect(page.locator("#pilot-help")).to_be_visible()
+    page.set_viewport_size({"width": 360, "height": 820})
+    assert page.evaluate("document.body.scrollWidth <= innerWidth")
+    page.get_by_role("button", name="Pro", exact=True).click()
+    page.evaluate("""() => {
+      paint({...baseFrame, assistant:{state:"CHECKING"}});
+    }""")
+    expect(page.locator("#pilot-check")).to_be_disabled()
+    page.evaluate(
+        """() => paint({...baseFrame, active_by_brick:{},assistant:{state:"PREPARING"}})"""
+    )
+    expect(page.locator("#pilot-check")).to_have_text("Queue recheck")
+    expect(page.locator("#pilot-check")).to_be_enabled()
+    expect(page.locator('[data-brick="factory"] .brick-state')).to_have_text(
+        "Preparing staged scan"
+    )
+    page.evaluate("() => {paint(baseFrame);delete window.baseFrame;}")
+    expect(page.locator("#pilot-check")).to_be_hidden()
+    page.set_viewport_size({"width": 1280, "height": 900})
+
+
 def _assert_live_summary_shortcuts(page, expect):
     """Counters lead to real evidence including simultaneous work and earlier retries."""
     page.evaluate("""() => {
@@ -4161,6 +4204,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 "Fix the blocked checks"
             )
             snapshot["daily_check"] = None
+            _assert_live_productivity(page, expect)
             _assert_live_summary_shortcuts(page, expect)
             _assert_live_working_cards(page, snapshot, cards, expect)
             reporting = page.locator('[data-brick="redteam"]')
@@ -5446,3 +5490,109 @@ def test_live_companion_keeps_existing_entry_point(monkeypatch):
         "strict",
         "demo",
     ]
+
+
+def test_live_assist_single_flight_no_prepare_credit(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from factoryline import compat_sha
+    from factoryline.cli_studio import LiveAssistant
+    from factoryline.live_activity import live_directory, live_view_snapshot
+
+    directory = live_directory(tmp_path, create=True)
+    ready, release = Event(), Event()
+    index = tmp_path / "index"
+    index.write_bytes(b"a")
+    calls = []
+
+    def request(verb):
+        calls.append(verb)
+        if verb == "prepare":
+            ready.set()
+            assert release.wait(4)
+            return {"state": "READY"}
+        result = dict(
+            schema="factory.check.v1",
+            verdict="PASS",
+            scope="staged",
+            task=None,
+            elapsed_ms=12,
+            lanes=[],
+            snapshot={"change_sha256": "a" * 64},
+            release_approval=False,
+        )
+        return dict(result, receipt_sha256=compat_sha(result))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pilot = LiveAssistant(tmp_path, directory, "terminal", request, pool, index)
+        pilot.status()
+        pilot.status(now=10**12)
+        assert ready.wait(3)
+        assert live_view_snapshot(tmp_path)["daily_check"] is None
+        assert pilot.recheck()
+        assert not pilot.recheck()
+        index.write_bytes(b"queued while the index changed")
+        release.set()
+        pilot.pending.result(timeout=4)
+        assert calls == ["prepare", "check"]
+        assert pilot.status()["state"] == "CHECKED"
+        assert live_view_snapshot(tmp_path)["daily_check"]["verdict"] == "PASS"
+        index.write_bytes(b"changed")
+        assert pilot.status()["state"] == "WAITING"
+        assert len(live_view_snapshot(tmp_path)["operations"]) == 1
+
+
+def test_live_assist_denies_arbitrary_actions(tmp_path):
+    import http.client
+    from threading import Thread
+    from http.server import ThreadingHTTPServer
+    from factoryline.studio import _AssistedActivityHandler
+    from types import SimpleNamespace
+
+    actions = []
+    assistant = SimpleNamespace(
+        recheck=lambda: actions.append("staged") or True,
+        status=lambda: {"state": "WAITING"},
+    )
+    handler = type(
+        "Isolated",
+        (_AssistedActivityHandler,),
+        dict(studio_root=tmp_path, studio_token="only-local", assistant=assistant),
+    )
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        conn = http.client.HTTPConnection(*server.server_address, timeout=4)
+        origin = "http://127.0.0.1:" + str(server.server_port)
+        headers = {
+            "Origin": origin,
+            "X-Factory-Studio-Token": "only-local",
+            "Sec-Fetch-Site": "same-origin",
+        }
+        path = "/api/live/recheck"
+        try:
+            for h, body, url in [
+                ({}, None, path),
+                ({"Origin": "null"}, None, path),
+                ({"X-Factory-Studio-Token": "wrong"}, None, path),
+                ({"Sec-Fetch-Site": "cross-site"}, None, path),
+                ({}, b"project --options", path),
+                ({}, None, path + "?command=run"),
+            ]:
+                actual = headers | h if (h or body or url != path) else {}
+                conn.request("POST", url, body=body, headers=actual)
+                response = conn.getresponse()
+                assert response.status in (403, 405)
+                response.read()
+            assert actions == []
+            conn.request("POST", path, headers=headers)
+            response = conn.getresponse()
+            assert response.status == 202 and actions == ["staged"]
+            assert "frame-ancestors 'none'" in response.getheader(
+                "Content-Security-Policy"
+            )
+            response.read()
+        finally:
+            conn.close()
+            server.shutdown()
+            thread.join(timeout=2)

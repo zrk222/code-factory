@@ -658,6 +658,62 @@
     @keyframes route-pulse {from{stroke-dashoffset:64;opacity:1}to{stroke-dashoffset:0;opacity:1}}
     [data-paused="true"] #route-map .pulse {animation-play-state:paused!important}
     @media(prefers-reduced-motion:reduce){#route-map .pulse{animation:none!important}}
+    .pilot {margin:14px 0;border:1px solid var(--border);border-radius:16px;background:var(--panel);box-shadow:0 4px 18px #3148820a;overflow:hidden}
+    .pilot-head,.pilot-actions,.week-line,.modes {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+    .pilot-head {justify-content:space-between;padding:10px 14px;gap:10px 20px}
+    .pilot-head strong {display:flex;align-items:center;gap:8px;font-size:.94rem}
+    .pilot-head svg {color:var(--accent)}
+    .modes {border-radius:12px;padding:3px;gap:3px;background:color-mix(in srgb,var(--muted) 10%,transparent)}
+    .modes button {min-height:36px;border:1px solid transparent;background:transparent;border-radius:9px;color:var(--muted);font-size:.84rem;font-weight:650;padding:5px 11px}
+    .modes [aria-pressed=true] {color:var(--text);background:var(--panel);border-color:var(--border);box-shadow:0 2px 5px #132f4c17}
+    .pilot-actions {border-top:1px solid var(--border);padding:12px 14px}
+    .pilot-copy {flex:1 1 230px;min-width:0;overflow-wrap:anywhere}
+    .pilot-copy p,.pilot .details {font-size:.86rem;margin-top:4px;color:var(--muted)}
+    #pilot-check {background:linear-gradient(#08785d,#03624d);border:1px solid #035842;box-shadow:0 3px 0 #003b2d;color:white;font-weight:700;padding:9px 16px;margin-bottom:3px}
+    #pilot-check:active {transform:translateY(2px);box-shadow:none}
+    #pilot-check:disabled {opacity:.76;cursor:wait}
+    .pilot :is(button,summary):focus-visible {outline:3px solid var(--accent);outline-offset:2px}
+    .pilot .extra {padding:10px 14px 12px;overflow-wrap:anywhere}
+    .pilot .extra button {margin-top:8px}
+    .pilot .extra code {word-break:break-word}
+    @media (min-width:940px) {
+      .pilot:not(#scoreboard) {display:grid;grid-template-columns:max-content 1fr;align-items:center}
+      .pilot-head {flex-direction:column;align-items:flex-start;gap:4px;padding:10px 14px}
+      .pilot-head strong {font-size:.78rem;letter-spacing:.05em;text-transform:uppercase}
+      .pilot-actions {border-top:0;border-left:1px solid var(--border);padding:8px 14px}
+      .pilot-actions .chip {max-width:230px}
+      .summary .stat-card {padding:11px 14px}
+      #meter-open {min-height:27px}
+    }
+    @media (max-width:590px) {
+      #token-savings {display:grid;grid-template-columns:1fr auto;gap:1px 6px}
+      #meter-open {grid-column:2;grid-row:1/4;align-self:center}
+      #token-savings .stat-value {font-size:.93rem}
+      .pilot-head strong {display:none}
+      .pilot-actions {padding:10px}
+    }
+    .pilot .extra code {color:var(--text);user-select:all}
+    .pilot [hidden] {display:none}
+    #weekly {border-top:1px solid var(--border);padding:0 14px;background:linear-gradient(90deg,color-mix(in srgb,var(--violet) 6%,transparent),transparent)}
+    #weekly summary {min-height:44px;padding:10px 0;cursor:pointer;font-weight:650;font-size:.89rem}
+    #week-head {color:var(--muted);font-weight:550;margin-inline-start:8px}
+    .week-line {align-items:stretch;gap:14px;margin:5px 0 14px}
+    #week-chart {display:flex;gap:6px;align-items:end;flex:1 1 134px;max-width:270px}
+    #week-chart span {flex:1;display:grid;gap:5px;text-align:center;font-size:.75rem;color:var(--muted)}
+    #week-chart i {height:var(--size);background:linear-gradient(0deg,#3665d6,#50b7c7);border-radius:5px 5px 2px 2px}
+    #week-chart i.empty {background:var(--border)}
+    .week-results {flex:4 1 245px;overflow-wrap:anywhere}
+    #weekly .details {padding-bottom:6px}
+    #week-prize {color:var(--accent);font-weight:700}
+    #weekly.win #week-prize {animation:crest-rise .65s ease-out}
+    @media(max-width:590px) {
+      .modes {width:100%;flex-wrap:nowrap}
+      .modes button {flex:auto;padding:5px 7px;min-height:40px}
+      .pilot-head {padding:9px 10px}
+      .pilot-actions>*:is(button) {flex-grow:1}
+      #week-head {display:block;margin:2px 0 0 15px}
+    }
+    @media(prefers-reduced-motion:reduce){#weekly.win #week-prize{animation:none}}
   </style>
 </head>
 <body>
@@ -715,6 +771,26 @@
         <span class="token-readout" id="token-usage">Waiting for counters</span>
         <button id="meter-open" type="button" aria-controls="token-lab">View meter</button>
       </article>
+    </section>
+
+    <section class="pilot" aria-label="Workspace coach">
+      <div class="pilot-head">
+        <strong><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m16 8-2.8 5.2L8 16l2.8-5.2Z" fill="currentColor"/></svg>Next move</strong>
+        <div role="group" aria-label="Workspace view" class="modes">
+          <button type="button" data-mode="guided" aria-pressed="true">Guided</button>
+          <button type="button" data-mode="pro" aria-pressed="false">Pro</button>
+          <button type="button" aria-controls="pilot-info weekly" data-mode="mission" aria-pressed="false">Mission control</button>
+        </div>
+      </div>
+      <div class="pilot-actions">
+        <div class="pilot-copy">
+          <strong id="pilot-title">Waiting for workspace activity</strong>
+          <p id="prepare-note"></p>
+          <p id="pilot-help">Stage one change, check it, then challenge the test that protects it.</p>
+        </div>
+        <button id="pilot-check" type="button" hidden>Recheck staged</button>
+        <button id="pilot-next" type="button" class="chip">Show next step</button>
+      </div>
     </section>
 
     <section class="pipeline-wrap" aria-label="Code Factory and its bricks">
@@ -840,6 +916,29 @@
         <p id="assembly-stage" class="details"></p>
         <progress id="assembly-progress" class="progress" aria-label="Assembly stages passed" hidden></progress>
       </section>
+    </section>
+
+    <section class="pilot" id="scoreboard" aria-label="Delivery and progress">
+      <div class="extra" id="pilot-info" hidden>
+        <p id="capacity" class="details"></p>
+        <button type="button" class="chip" id="package-verify">Check package evidence</button>
+        <p id="package-progress" class="details" role="status" hidden></p>
+        <p class="details">Resume approved delivery with <code id="resume-intent">factory continue NAME --persist-intent</code>. The first run needs a release contract and a package path.</p>
+        <p class="details">Start a trusted feature with <code>factory check --autopilot NAME --since origin/main --trust-tests</code>. Stop at each approval.</p>
+      </div>
+      <details id="weekly">
+        <summary>Last 7 days <span id="week-head">Waiting for your first check</span></summary>
+        <div class="week-line">
+          <div id="week-chart" role="img" aria-label="Passes by day"></div>
+          <div class="week-results">
+            <strong id="week-prize"></strong>
+            <p id="personal-records" class="details"></p>
+            <p id="week-cost" class="details"></p>
+            <p id="habit" class="details"></p>
+          </div>
+        </div>
+        <p class="details">UTC days · Up to 128 local check receipts. Distinct passing changes count once. Savings use matched project runs.</p>
+      </details>
     </section>
 
     <section class="panel" id="last-check" hidden aria-label="Last local check">
@@ -1141,6 +1240,7 @@
       if (replayTimer !== null) replay.click();
       idleTag = null;
       paused = !paused;
+      if (paused) pilotCheck.disabled=true;
       replay.disabled = paused;
       document.querySelector("main").dataset.paused = String(paused);
       pause.textContent = paused ? "Resume updates" : "Pause updates";
@@ -1640,7 +1740,8 @@
       const clean = measured && !waiting && live.status==="completed" && !live.current_stage &&
         done===total && live.failed_stages===0 && live.skipped_stages===0;
       const buildBadge = document.getElementById("award-repair");
-      const buildTitle = clean ? "Clean build · "+done+"/"+total : repaired ? "Repair verified"
+      const combo = clean && new Set((live.recent_stages||[]).filter(row=>row.status==="ok").map(row=>brickOf(row.module)).filter(Boolean)).size;
+      const buildTitle = clean ? "Clean build · "+done+"/"+total+(combo>1?" · "+combo+"-brick combo":"") : repaired ? "Repair verified"
         : measured ? "Build · "+done+"/"+total+" passed" : "Build or repair";
       if (buildBadge.textContent!==buildTitle) buildBadge.textContent=buildTitle;
       const goals = [["check",pass],["proof",caught],["repair",repaired||clean],["savings",saved]];
@@ -1805,6 +1906,7 @@
         paintFile(card, reporting ? active && actionName(active) : active?.current_file);
         const label = card.querySelector(".brick-state");
         label.textContent = keyActive ? keyJobs + " active on key"
+          : active?.preparing ? "Preparing staged scan"
           : reporting && active ? "Running · " + elapsed(active.elapsed_ms)
           : active ? "Running · " + active.action + " · " + elapsed(active.elapsed_ms)
           : brick === activeBrick ? "Running · " + current.stage
@@ -2019,7 +2121,152 @@
       };
       return "Paused. " + (prompts[live.paused_at] || "Review the pending Assembly step");
     }
+    const pilotNode = id => document.getElementById(id);
+    const weekly = pilotNode("weekly"), pilotCheck = pilotNode("pilot-check");
+    const pilotNext = pilotNode("pilot-next");
+    const modes = Array.from(document.querySelectorAll(".modes [data-mode]"));
+    function setMode(mode) {
+      if (!modes.some(b => b.dataset.mode === mode)) mode = "guided";
+      for (const b of modes) b.setAttribute("aria-pressed",String(b.dataset.mode === mode));
+      pilotNode("pilot-help").hidden = mode!=="guided";
+      pilotNode("pilot-info").hidden = mode!=="mission";
+      weekly.open = mode==="mission";
+    }
+    setMode(new URLSearchParams(location.search).get("view"));
+    for (const b of modes) b.addEventListener("click", () => {
+      setMode(b.dataset.mode);
+      if (b.dataset.mode==="mission") {
+        const target=pilotNode("scoreboard");
+        target.style.scrollMarginTop = (document.querySelector("header.bar").offsetHeight + 16)+"px";
+        target.scrollIntoView({block:"start"});
+      }
+      try {
+        const url = new URL(location.href);
+        url.searchParams.set("view",b.dataset.mode);
+        history.replaceState(null,"",url);
+      } catch { /* Standalone and embedded browsers have different URL policies. */ }
+    });
+    const packageCheck = pilotNode("package-verify"), packageProgress = pilotNode("package-progress");
+    let checkedMission;
+    packageCheck.addEventListener("click",async()=>{
+      const feature = latestLive?.assembly?.feature;
+      checkedMission=feature;
+      packageCheck.disabled=true;
+      packageProgress.hidden=false;
+      packageProgress.textContent="Verifying the current package and release evidence…";
+      try {
+        const response = await fetch("/api/live/package",{headers:{"X-Factory-Studio-Token":token},signal:AbortSignal.timeout?.(30000)});
+        if(!response.ok) throw new Error();
+        const result=await response.json();
+        if (result.feature && result.feature!==latestLive?.assembly?.feature) throw new Error();
+        const guidance={LOCAL_PACKAGE_READY:"Local package verified. The release owner still controls distribution.",
+          BLOCKED:"Delivery blocked. Repair the failed release gate, then resume.",
+          WAITING_FOR_HUMAN:"Waiting for approval. Resume the same intent after the human checkpoint.",
+          NO_MISSION:"No current Assembly. Start a named feature first."};
+        const pin=result.receipt ? " · Receipt "+result.receipt.slice(0,12) : "";
+        packageProgress.textContent=(guidance[result.status] || "No current package proof. Check the approved intent and release inputs.")+pin+" · Checked "+new Date().toLocaleTimeString();
+      } catch { packageProgress.textContent="Package evidence unavailable. Check the mission in the terminal."; }
+      finally { packageCheck.disabled=false; }
+    });
+    let weeklyKey, lastWins;
+    function paintWeek(w, savings) {
+      const key = JSON.stringify([w,savings?.saved_tokens]);
+      if (weeklyKey===key) return;
+      weeklyKey=key;
+      const count = w?.checks || 0;
+      const streak = w?.streak || 0;
+      const wins = w?.boss_wins || 0;
+      pilotNode("week-head").textContent = count
+        ? w.passes+(w.passes===1?" change passed":" changes passed")+" · "+streak+" in a row"
+        : "Your first checked change starts the week";
+      const days = w?.days || [0,0,0,0,0,0,0];
+      const chart = pilotNode("week-chart");
+      const labels = [], max = Math.max(...days,1);
+      chart.replaceChildren(...days.map((n,i) => {
+        const date = new Date(Date.now()-(6-i)*86400000);
+        const title = date.toLocaleDateString("en",{weekday:"short",timeZone:"UTC"})+" · "+n;
+        labels.push(title);
+        const cell = document.createElement("span"), bar = document.createElement("i");
+        cell.title=title;
+        bar.style.setProperty("--size",n?Math.round(42*n/max+5)+"px":"3px");
+        bar.classList.toggle("empty",!n);
+        cell.append(bar,title.slice(0,1));
+        return cell;
+      }));
+      chart.setAttribute("aria-label","Distinct passing changes by day. "+labels.join(", "));
+      pilotNode("week-prize").textContent = wins ? "Boss cleared · "+wins+(wins===1?" hard-won repair":" hard-won repairs")
+        : w?.repairs ? "Repair verified · "+w.repairs
+        : streak>=3 ? "On a roll · "+streak+" distinct changes passed in a row"
+        : "Build your streak with a different passing change";
+      if (lastWins!=null && wins>lastWins) {
+        flash(weekly,"win");
+        announce("Boss cleared. A verified fix after multiple failures.");
+      }
+      lastWins=wins;
+      pilotNode("personal-records").textContent = count+(count===1?" check":" checks")+" · "+(w?.reused||0)+(w?.reused===1?" scan reused":" scans reused")+" · "+
+        (w?.best_ms!=null?"Fastest pass "+elapsed(w.best_ms):"No passing time yet")+" · "+(w?.repairs||0)+(w?.repairs===1?" verified repair":" verified repairs");
+      const delta=w?.saved_ms;
+      pilotNode("week-cost").textContent=delta==null?"Measure equivalent runs to compare time."
+        : (delta===0?"Same time":elapsed(Math.abs(delta))+(delta<0?" slower":" saved"))+" across "+w.pairs+(w.pairs===1?" matched run":" matched runs");
+      const suggestions={correctness:"Challenge the changed behavior first.",security:"Start with the local scan.",reliability:"Check the required proof inputs.",performance:"Prepare the next staged check.",ux:"Inspect the design checks."};
+      const priority=w?.repeat_priority;
+      pilotNode("habit").textContent = suggestions[priority] && w.repeat_count>=2
+        ? priority[0].toUpperCase()+priority.slice(1)+" needed attention "+w.repeat_count+" times. "+suggestions[priority] : "";
+    }
+    function paintCoach(data) {
+      paintWeek(data.weekly,data.token_savings);
+      if(checkedMission!==data.assembly?.feature) packageProgress.hidden=true;
+      const state = data.assistant?.state;
+      const busy = state==="CHECKING" || state==="PREPARING";
+      const waiting=data.assembly?.status==="waiting_for_human";
+      const issue=Number(attentionCount.textContent)>0;
+      const running=isActive || busy;
+      pilotCheck.hidden=!state;
+      pilotCheck.disabled=state==="CHECKING" || waiting || paused || Boolean(data.active_by_brick?.factory && !data.active_by_brick.factory.preparing);
+      pilotCheck.textContent=state==="CHECKING"?"Checking…":state==="PREPARING"?"Queue recheck":"Recheck staged";
+      const label=waiting?"Human checkpoint":running?"Follow work in progress":issue?"Review open issues"
+        : state==="READY"?"Ready for a fresh check":data.daily_check?.verdict==="PASS"?"Last local check passed":"Check your next change";
+      pilotNode("pilot-title").textContent=label;
+      const note={WAITING:"Watching the Git index.",PREPARING:"Preparing offline. No credit until you check.",
+        READY:"Scan prepared. Recheck verifies the current bytes.",CHECKING:"Validating the index and scanner.",
+        CHECKED:"See the latest verdict below.",UNAVAILABLE:"No reusable scan. You can still run the staged check."};
+      pilotNode("prepare-note").textContent=waiting?"Confirm the requested decision in your terminal.":
+        note[state] || (issue?"Open the failed check for its recovery step.":"Read-only viewer · Run factory live --assist for local rechecks.");
+      pilotNode("pilot-help").textContent=issue?"Fix the reported cause. Only a passing retry of the same scope clears it."
+        : state?"Only staged files are checked here. Project tests need your approval in the terminal."
+        :"Stage one change, check it, then challenge the test that protects it.";
+      pilotNext.dataset.target=waiting?"objective":isActive?"running":issue?"open":"objective";
+      pilotNext.textContent=waiting?"Review checkpoint":isActive?"See activity":issue?"Open issues →":objective.textContent;
+      const feature = data.assembly?.feature;
+      const name = typeof feature==="string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(feature) ? feature : "NAME";
+      pilotNode("resume-intent").textContent="factory continue "+name+" --persist-intent";
+      const budget=data.resources;
+      pilotNode("capacity").textContent=!budget?"No active worker budget.": "Advisory share per active brick · "+
+        [budget.cpu_workers_per_brick+" CPU slots",budget.memory_mib_per_brick!=null?budget.memory_mib_per_brick+" MiB":null,
+        budget.model_tokens_per_brick!=null?budget.model_tokens_per_brick+" model tokens":null].filter(Boolean).join(" · ");
+    }
+    pilotNext.addEventListener("click",()=>{
+      const target=pilotNext.dataset.target;
+      if(target==="objective") objective.click();
+      else document.querySelector('[data-show="'+target+'"]')?.click();
+    });
+    pilotCheck.addEventListener("click",async()=>{
+      if (pilotCheck.disabled || pilotCheck.hidden || paused || failures) return;
+      pilotCheck.disabled=true;
+      try {
+        const reply=await fetch("/api/live/recheck",{method:"POST",headers:{"X-Factory-Studio-Token":token},signal:pollSignal()});
+        if(!reply.ok && reply.status!==409) throw new Error();
+        announce("Checking staged changes");
+      } catch { announce("Could not request the check. Inspect activity before retrying."); }
+      idleTag=null;
+      clearTimeout(timer);
+      poll();
+    });
     function paint(data) {
+      if (data.assistant?.state==="PREPARING" && !data.active_by_brick.factory) {
+        const factory={brick:"factory",action:"Prepare staged scan",status:"running",host:"terminal",preparing:true};
+        data={...data,active_by_brick:{...data.active_by_brick,factory}};
+      }
       latestLive = data;
       const daily = data.daily_check;
       const check = document.getElementById("last-check");
@@ -2103,6 +2350,7 @@
       paintDetail(...lastPaint);
       paintHandoffs(live);
       paintOperations(rows);
+      paintCoach(data);
     }
     let failures = 0;
     const reconnect = document.getElementById("reconnect");
@@ -2145,6 +2393,8 @@
           workSignal.hidden = true;
           seenCommands = undefined;
           signal("offline", "Disconnected");
+          pilotCheck.disabled=true;
+          pilotNode("prepare-note").textContent="Disconnected. Reconnect before rechecking.";
           if (!controls.hidden) {
             keyJobs = 0;
             reportRequest?.abort();

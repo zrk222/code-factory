@@ -3208,3 +3208,124 @@ def test_live_meter_first_unpaired_run_updates_in_same_refresh(tmp_path):
     usage = dict(quality="exact", model_calls=1, tokens_in=9, tokens_out=3)
     write_run_receipt(tmp_path, {"run_id": "one", "usage": usage})
     assert _live_run_usage(tmp_path, 1)["tokens_in"] == "9"
+
+
+def test_live_weekly_checks_count_distinct_receipts_and_survive_rotation(tmp_path):
+    import shutil
+    from factoryline import compat_sha, live_activity as live
+
+    directory = live.live_directory(tmp_path, create=True)
+
+    def run(
+        snapshot, verdict, elapsed, *, code=0, sealed=True, reused=False, repair=False
+    ):
+        operation = live.LiveOperation(
+            directory, "factory", "check", "codex", target="fixed"
+        )
+        report = dict(
+            schema="factory.check.v1",
+            scope="staged",
+            task="fix",
+            verdict=verdict,
+            elapsed_ms=elapsed,
+            snapshot={"change_sha256": snapshot * 64},
+            lanes=[],
+            reused_scan=reused,
+            actions=["PRIVATE"],
+            review=dict(
+                priority="correctness",
+                repair="static",
+                lenses=dict.fromkeys(
+                    ("correctness", "security", "performance", "ux", "reliability"),
+                    {"state": "attention"},
+                ),
+            ),
+        )
+        if repair:
+            report["regression"] = dict(
+                state="VERIFIED",
+                patch_sha256="a" * 64,
+                proof_sha256="b" * 64,
+                rehearsal_sha256="c" * 64,
+                contract_sha256="d" * 64,
+            )
+        report["receipt_sha256"] = compat_sha(report) if sealed else "a" * 64
+        live.record_daily_check(tmp_path, report, operation=operation.path)
+        operation.record(status="finished", exit_code=code)
+
+    run("1", "PASS", 100)
+    run("1", "PASS", 10, reused=True)
+    run("1", "PASS", 10, reused=True)  # Same canonical receipt.
+    run("3", "PASS", 2, sealed=False)
+    run("3", "PASS", 2, code=1)
+    run("2", "BLOCK", 50, code=2)
+    run("2", "INCOMPLETE", 50)
+    run("2", "PASS", 20, repair=True)
+    run("2", "PASS", 20, repair=True)
+
+    for path in directory.glob("operation-*"):
+        path.unlink()
+    checks = directory / "checks"
+    entry = live.live_record(next(checks.glob("*.json")))
+    entry["row"]["priority"] = {"unexpected": []}
+    entry["sha256"] = compat_sha(entry["row"])
+    live.write_live_record(
+        checks / "operation-99999999999999999999-ffffffffffffffffffffffffffffffff.json",
+        entry,
+    )
+    live._weekly_checks.cache_clear()
+    weekly = live.live_view_snapshot(tmp_path)["weekly"]
+    assert weekly == dict(
+        checks=5,
+        passes=2,
+        streak=1,
+        best_ms=10,
+        repairs=1,
+        boss_wins=1,
+        repeat_priority="correctness",
+        repeat_repair="static",
+        repeat_count=2,
+        saved_ms=None,
+        pairs=0,
+        days=[0, 0, 0, 0, 0, 0, 2],
+        reused=1,
+        retention=128,
+        retention_days=7,
+    )
+    assert all("PRIVATE" not in path.read_text() for path in checks.glob("*.json"))
+    assert live.live_view_snapshot(tmp_path / "other")["weekly"]["checks"] == 0
+    with live.app_scope("claude"):
+        assert live.live_view_snapshot(tmp_path)["weekly"]["checks"] == 0
+    shutil.rmtree(checks)
+    assert live.live_view_snapshot(tmp_path)["weekly"]["checks"] == 0
+
+
+def test_live_weekly_savings_measures_only_equivalent_pairs(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from factoryline import live_activity as live
+    from factoryline.savings import PAIR_SCHEMA
+
+    directory = tmp_path / ".factory" / "savings"
+    directory.mkdir(parents=True)
+    now = datetime.now(timezone.utc)
+
+    def pair(name, before, after, *, equivalent=True, age=0):
+        live.write_live_record(
+            directory / f"{name}.json",
+            dict(
+                schema=PAIR_SCHEMA,
+                pair_id=name,
+                created_at=(now - timedelta(days=age)).isoformat(),
+                equivalence=dict(asserted=equivalent, evidence_sha256="a" * 64),
+                baseline={"elapsed_ms": before},
+                factory={"elapsed_ms": after},
+            ),
+        )
+
+    pair("recent", 400, 100)
+    pair("slower", 400, 800)
+    pair("unpaired", 10000, 1, equivalent=False)
+    pair("old", 10000, 1, age=7)
+    pair("invalid", True, 1)
+    weekly = live.live_view_snapshot(tmp_path)["weekly"]
+    assert (weekly["pairs"], weekly["saved_ms"]) == (2, -100)

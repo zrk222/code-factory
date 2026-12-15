@@ -2402,6 +2402,17 @@ def _daily_fixture(repo, monkeypatch):
 
         raw = subprocess.check_output(["git", "-C", str(repo), *daily._INDEX_DIFF])
         report["staged_scope"]["change_sha256"] = hashlib.sha256(raw).hexdigest()
+        report["staged_scope"]["captured"] = [
+            {
+                "path": path,
+                "sha256": hashlib.sha256(
+                    subprocess.check_output(
+                        ["git", "-C", str(repo), "cat-file", "blob", oid]
+                    )
+                ).hexdigest(),
+            }
+            for path, oid in daily._index_changes(raw)[1]
+        ]
         return report
 
     capture()
@@ -2776,6 +2787,107 @@ def test_daily_check_watch_reuses_only_clean_identical_requests(
     for r in reports:
         assert r.pop("receipt_sha256") == compat_sha(r)
         assert r["verdict"] == "PASS"
+
+
+def test_daily_check_prepare_reuses_scan_without_issuing_proof(
+    tmp_path, monkeypatch, capsys
+):
+    import io
+
+    from factoryline import compat_sha, live_activity
+    from factoryline.cli_bootstrap import main
+
+    daily, _, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_watch_identity", lambda *_: "scanner")
+    records = []
+    monkeypatch.setattr(
+        live_activity, "record_daily_check", lambda *args: records.append(args)
+    )
+    monkeypatch.setattr(sys, "stdin", io.StringIO("prepare\ncheck\nquit\n"))
+    assert main(["check", "--root", str(tmp_path), "--watch", "--json"]) == 0
+    prepare, checked = map(json.loads, capsys.readouterr().out.splitlines())
+    assert prepare == {
+        "schema": "factory.check.prepare.v1",
+        "state": "READY",
+        "elapsed_ms": prepare["elapsed_ms"],
+        "actions": [],
+    }
+    assert checked["verdict"] == "PASS" and checked["reused_scan"] is True
+    assert len(records) == 1 and records[0][1] == checked
+    assert checked.pop("receipt_sha256") == compat_sha(checked)
+
+
+def test_daily_staged_session_invalidates_prepare_without_recording(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import live_activity
+
+    daily, git, scan = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_watch_identity", lambda *_: "scanner")
+    monkeypatch.setattr(
+        live_activity,
+        "record_daily_check",
+        lambda *_: pytest.fail("unrequested record"),
+    )
+    with daily.staged_session(tmp_path) as request:
+        assert request("prepare")["state"] == "READY"
+        with pytest.raises(ValueError, match="Send prepare"):
+            request("check --trust-tests")
+        assert request("check")["reused_scan"] is False
+
+        git("rm", "-q", "--cached", "value.py")
+        assert request("prepare")["state"] == "UNAVAILABLE"
+        git("add", "value.py")
+        assert request("check")["reused_scan"] is False
+
+        scan["static_security"]["state"] = "BLOCKED"
+        blocked = request("check")
+        assert blocked["verdict"] == "BLOCK" and blocked["reused_scan"] is False
+        scan["static_security"]["state"] = "CLEAN"
+        assert request("check")["reused_scan"] is False
+    assert capsys.readouterr() == ("", "")
+
+
+def test_daily_watch_rejects_missing_staged_blob(tmp_path, monkeypatch):
+    daily, _, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_watch_identity", lambda *_: "scanner")
+    oid = subprocess.check_output(
+        ["git", "-C", str(tmp_path), "rev-parse", ":value.py"], text=True
+    ).strip()
+    with daily.staged_session(tmp_path) as request:
+        assert request("prepare")["state"] == "READY"
+        blob = tmp_path / ".git" / "objects" / oid[:2] / oid[2:]
+        blob.chmod(0o600)
+        blob.unlink()
+        checked = request("check")
+        assert checked["verdict"] == "BLOCK" and checked["reused_scan"] is False
+        assert "staged Git blob is missing" in checked["actions"][0]
+
+
+def test_daily_check_autopilot_uses_explicit_feature_mission(
+    tmp_path, monkeypatch, capsys
+):
+    daily, _, _ = _daily_fixture(tmp_path, monkeypatch)
+    assert (
+        _daily_verdict(tmp_path, capsys, "--autopilot", "write")["verdict"] == "BLOCK"
+    )
+    assert (
+        _daily_verdict(
+            tmp_path, capsys, "--autopilot", "write", "--feature", "different"
+        )["verdict"]
+        == "BLOCK"
+    )
+
+    def check(args, root, deadline, report):
+        assert (args.task, args.feature, args.run_bricks) == ("feature", "write", True)
+        assert args.since == "BASE" and args.trust_tests is True
+        return "PASS"
+
+    monkeypatch.setattr(daily, "_daily_check", check)
+    report = _daily_verdict(
+        tmp_path, capsys, "--autopilot", "write", "--since", "BASE", "--trust-tests"
+    )
+    assert report["verdict"] == "PASS" and report["task"] == "feature"
 
 
 def test_daily_check_routes_required_bricks_and_pins(tmp_path, monkeypatch, capsys):

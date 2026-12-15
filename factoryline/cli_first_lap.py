@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -363,6 +364,11 @@ def _check_options(sub: Any) -> None:
         action="store_true",
         help="run Assembly for approved, trusted --task missions before checking evidence",
     )
+    check.add_argument(
+        "--autopilot",
+        metavar="FEATURE",
+        help="run a feature mission and its gates with --since BASE --trust-tests",
+    )
     check.add_argument("--root", default=".")
     check.add_argument(
         "--recheck-repair",
@@ -376,7 +382,7 @@ def _check_options(sub: Any) -> None:
     check.add_argument(
         "--watch",
         action="store_true",
-        help="reuse one staged worker via check/quit lines on stdin; requires --json",
+        help="reuse one staged worker via prepare/check/quit lines on stdin; requires --json",
     )
     check.add_argument(
         "--feature",
@@ -783,6 +789,16 @@ def _reprove_once(root, deadline, args, activation):
 
 
 def _validate_mission(args):
+    if args.autopilot is not None:
+        from .continuation import FEATURE_PATTERN
+
+        if not FEATURE_PATTERN.fullmatch(args.autopilot) or any(
+            (args.task, args.feature, args.run_bricks)
+        ):
+            raise ValueError(
+                "Use --autopilot FEATURE with a valid feature name, without --task, --feature or --run-bricks."
+            )
+        args.task, args.feature, args.run_bricks = "feature", args.autopilot, True
     if args.run_bricks and not args.task:
         raise ValueError(
             "Use --run-bricks only with a trusted --task, --since BASE and --trust-tests."
@@ -1448,6 +1464,7 @@ def _watch_package(folder, digest, deadline):
                 with open(item.path, "rb") as stream:
                     file_hash = hashlib.sha256()
                     while block := stream.read(131072):
+                        _remaining(deadline)
                         file_hash.update(block)
                     digest.update(file_hash.digest())
             else:
@@ -1474,6 +1491,73 @@ def _watch_identity(root, deadline):
     return hashlib.sha256(implementation.encode() + b"\0" + git_config).hexdigest()
 
 
+def _watch_cat_file(root, deadline, mode, request):
+    import os
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            [
+                "git",
+                "--no-replace-objects",
+                "-c",
+                "core.fsmonitor=false",
+                "cat-file",
+                mode,
+            ],
+            cwd=root,
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+            input=request,
+            capture_output=True,
+            timeout=_remaining(deadline),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise CheckDeadline("Git blob validation exceeded the check budget.") from exc
+    if result.returncode:
+        raise ValueError("Cannot revalidate staged Git blobs. Retry the check.")
+    return result.stdout
+
+
+def _watch_verify_blobs(root, deadline, snapshot, scan):
+    """Reject missing or altered objects before crediting an index cache hit."""
+    from io import BytesIO
+    from .cli_ops import _JANITOR_FILE_BYTES, _JANITOR_HISTORY_BYTES
+
+    raw = _check_git(root, deadline, *_INDEX_DIFF)
+    if hashlib.sha256(raw).hexdigest() != snapshot["change_sha256"]:
+        raise ValueError("Git snapshot changed during capture. Retry the check.")
+    _, rows = _index_changes(raw)
+    packets = scan["staged_scope"]["captured"]
+    expected = {packet["path"]: packet["sha256"] for packet in packets}
+    if sorted(expected) != [path for path, _ in rows]:
+        raise ValueError("Incomplete staged blob inventory. Retry the check.")
+    request = "".join(f"{oid}\n" for _, oid in rows).encode("ascii")
+    headers = _watch_cat_file(root, deadline, "--batch-check", request).splitlines()
+    sizes = []
+    for (_, oid), header in zip(rows, headers, strict=True):
+        fields = header.split()
+        if len(fields) != 3 or fields[:2] != [oid.encode("ascii"), b"blob"]:
+            raise ValueError("A staged Git blob is missing. Retry the check.")
+        sizes.append(int(fields[2]))
+    if any(not 0 <= size <= _JANITOR_FILE_BYTES for size in sizes) or (
+        sum(sizes) > _JANITOR_HISTORY_BYTES
+    ):
+        raise ValueError(
+            "Staged Git blobs exceeded the capture budget. Retry the check."
+        )
+    stream = BytesIO(_watch_cat_file(root, deadline, "--batch", request))
+    for (path, oid), size in zip(rows, sizes, strict=True):
+        _remaining(deadline)
+        if stream.readline() != f"{oid} blob {size}\n".encode("ascii"):
+            raise ValueError("Staged Git blob metadata changed. Retry the check.")
+        data = stream.read(size)
+        if (
+            stream.read(1) != b"\n"
+            or hashlib.sha256(data).hexdigest() != expected[path]
+        ):
+            raise ValueError("Staged Git blob bytes changed. Retry the check.")
+
+
 def _daily_scan_lane(args, root, deadline, report, snapshot):
     cache = getattr(args, "_warm", None)
     if cache is None:
@@ -1488,10 +1572,15 @@ def _daily_scan_lane(args, root, deadline, report, snapshot):
         cache.get("snapshot") == snapshot and cache.get("identity") == identity
     )
     if report["reused_scan"]:
+        _watch_verify_blobs(root, deadline, snapshot, cache["scan"])
         return cache["scan"]
     cache.clear()
     scan = _check_child(root, deadline, "scan", "--staged")
-    if scan["static_security"]["audit_coverage"]["complete"] is True:
+    scope = scan["staged_scope"]
+    if scan["static_security"]["audit_coverage"]["complete"] is True and not any(
+        scope.get(key)
+        for key in ("excluded", "deleted_or_nonregular", "excluded_factory_paths")
+    ):
         cache.update(snapshot=snapshot, scan=scan, identity=identity)
     return scan
 
@@ -1507,36 +1596,77 @@ def _watch_checks(args):
             args.incident,
             args.feature,
             args.physical_matrix,
+            args.autopilot is not None,
+            args.task,
+            args.run_bricks,
+            args.heal_receipt,
         )
     ):
         print(
-            "--watch needs --json and staged scans only. Send check or quit on stdin.",
+            "--watch needs --json and staged scans only. Send prepare, check or quit on stdin.",
             file=sys.stderr,
         )
         return 2
+    with _watch_session(args) as request:
+        return _watch_requests(args, request)
+
+
+@contextmanager
+def staged_session(root: Path):
+    """Open a workspace-local staged check session for fixed prepare/check requests."""
+    from argparse import ArgumentParser
+
+    parser = ArgumentParser()
+    _check_options(parser.add_subparsers())
+    args = parser.parse_args(["check", "--root", str(root.resolve()), "--json"])
+    with _watch_session(args) as request:
+        yield request
+
+
+@contextmanager
+def _watch_session(args):
     from concurrent.futures import ThreadPoolExecutor
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         args._watch_pool = pool
-        return _watch_requests(args)
+        args._warm = {}
+
+        def request(verb):
+            if verb not in ("prepare", "check"):
+                args._warm.clear()
+                raise ValueError("Send prepare, check or quit.")
+            report = _evaluate_check(args)
+            if report["verdict"] != "PASS":
+                args._warm.clear()
+                if "reused_scan" in report:
+                    report["reused_scan"] = False
+            if verb == "prepare":
+                return {
+                    "schema": "factory.check.prepare.v1",
+                    "state": "READY" if args._warm else "UNAVAILABLE",
+                    "elapsed_ms": report["elapsed_ms"],
+                    "actions": report["actions"],
+                }
+            return _seal_check(report)
+
+        yield request
 
 
-def _watch_requests(args):
-    args._warm = {}
-    args.watch = False
+def _watch_requests(args, request):
     last = 0
     while line := sys.stdin.readline(32):
-        if line.strip() == "quit":
+        command = line.rstrip("\r\n")
+        if command == "quit":
             break
-        if line.strip() != "check":
-            print(
-                json.dumps({"verdict": "BLOCK", "actions": ["Send check or quit."]}),
-                flush=True,
-            )
+        try:
+            report = request(command)
+        except ValueError as exc:
+            print(json.dumps({"verdict": "BLOCK", "actions": [str(exc)]}), flush=True)
             return 2
-        last = _run_check(args)
-        if last:
-            args._warm.clear()
+        if command == "prepare":
+            print(json.dumps(report), flush=True)
+        else:
+            last = _emit_check(args, report)
     return last
 
 
@@ -1687,11 +1817,7 @@ def _daily_inputs(args, root, deadline, report):
     try:
         snapshot = _check_snapshot(root, deadline, args.since, args.trust_tests)
         report["snapshot"] = snapshot
-        cache = getattr(args, "_warm", {})
-        if cache.get("snapshot") == snapshot and "rules" in cache:
-            rules = cache["rules"]
-        else:
-            rules = _check_policy(root, deadline, snapshot)
+        rules = _check_policy(root, deadline, snapshot)
         if identity:
             report["scanner_sha256"] = identity.result(timeout=_remaining(deadline))
         return snapshot, rules
@@ -1777,8 +1903,6 @@ def _daily_check(args, root, deadline, report):
         )
 
     _recheck_inputs(args, root, deadline, report, snapshot)
-    if getattr(args, "_warm", None):
-        args._warm["rules"] = rules
     _daily_economy(report, root)
     _remaining(deadline)
     if required_block or blocked or (report["actions"] and strict):
@@ -2035,9 +2159,11 @@ def _out_of_time(args, report, budget, exc):
 def _run_check(args):
     if args.watch:
         return _watch_checks(args)
+    return _emit_check(args, _seal_check(_evaluate_check(args)))
+
+
+def _evaluate_check(args):
     import time
-    from . import compat_sha
-    from .live_activity import record_daily_check
 
     start = time.monotonic()
     cap = 300 if args.since else 10
@@ -2053,6 +2179,7 @@ def _run_check(args):
     }
     try:
         _validate_check_args(args, budget, cap)
+        report["task"] = args.task
         report["verdict"] = _daily_check(
             args, Path(args.root).resolve(), start + budget, report
         )
@@ -2075,10 +2202,22 @@ def _run_check(args):
         report["actions"].append(str(exc) if type(exc) is ValueError else message)
     report["elapsed_ms"] = round((time.monotonic() - start) * 1000)
     _apply_security_requirements(report)
+    return report
+
+
+def _seal_check(report):
+    from . import compat_sha
+
     report["review"] = _review_check(report)
     if report["verdict"] == "NO_CHANGES":
         report["review"]["next_action"] = report["actions"][0]
     report["receipt_sha256"] = compat_sha(report)
+    return report
+
+
+def _emit_check(args, report):
+    from .live_activity import record_daily_check
+
     record_daily_check(Path(args.root).resolve(), report)
     if args.json:
         print(json.dumps(report, sort_keys=True), flush=True)

@@ -840,6 +840,14 @@ def _build_parser(
     s.add_argument("--dry-run", action="store_true")
     s.add_argument("--usage-json", help="exact measured usage JSON file")
     s.add_argument("--release-contract")
+    s.add_argument(
+        "--persist-intent",
+        action="store_true",
+        help="pin and resume local release packaging",
+    )
+    s.add_argument(
+        "--package", help="workspace-relative package bound by the release Oracle"
+    )
     continuation_output = s.add_mutually_exclusive_group()
     continuation_output.add_argument("--json", action="store_true")
     continuation_output.add_argument(
@@ -3122,9 +3130,9 @@ def _continuation_error(a, exc: Exception) -> int:
 
 
 def _continuation_exit_code(report: dict) -> int:
-    if report["status"] == "waiting_for_human":
+    if report["status"] in {"waiting_for_human", "WAITING_FOR_HUMAN"}:
         return 3
-    return 1 if report["status"] == "halted" else 0
+    return 1 if report["status"] in {"halted", "BLOCKED"} else 0
 
 
 def _dispatch_route_group_17(a, capture_command, p):
@@ -3137,7 +3145,13 @@ def _dispatch_route_group_17(a, capture_command, p):
             else None
         )
         report = _lazy_import("continuation", "continue_cli")(
-            a.root, a.feature, a.dry_run, usage, a.release_contract
+            a.root,
+            a.feature,
+            a.dry_run,
+            usage,
+            a.release_contract,
+            persist_intent=a.persist_intent,
+            package_path=a.package,
         )
     except (
         _lazy_import("continuation", "ContinuationError"),

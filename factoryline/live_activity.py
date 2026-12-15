@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from hashlib import sha256
 from datetime import datetime, timezone
+from collections import Counter
 import os
 import re
 import stat
@@ -859,6 +860,8 @@ class LiveOperation:
                     view = {"verdict": "INCOMPLETE"}
                 self.state.update(view)
         write_live_record(self.path, self.state)
+        if status == "finished" and self.state["action"] == "check":
+            _keep_weekly_check(self.path, self.state)
         if status != "running":
             self.path.with_suffix(".current").unlink(missing_ok=True)
 
@@ -1153,10 +1156,15 @@ def _assembly_view(root: Path) -> dict | None:
         return None
 
 
-@lru_cache(maxsize=16)
 def _live_token_savings(root: Path, refresh_window: int) -> dict[str, Any]:
+    return _live_savings(root, datetime.now(timezone.utc).date(), refresh_window)[0]
+
+
+@lru_cache(maxsize=16)
+def _live_savings(root, today, refresh_window):
     """Read bounded local pair receipts once per activity refresh window."""
     recorded = count = baseline = factory = 0
+    pairs = saved = 0
     try:
         directory = _local_directory(_local_directory(root / ".factory") / "savings")
         from .savings import MAX_PAIRS, PAIR_SCHEMA, equivalent_token_counts
@@ -1174,13 +1182,17 @@ def _live_token_savings(root: Path, refresh_window: int) -> dict[str, Any]:
             count += 1
             baseline += counts[0]
             factory += counts[1]
+        delta = _weekly_pair_delta(row, today)
+        if delta is not None:
+            pairs += 1
+            saved += delta
     return {
         "pairs": count,
         "recorded_pairs": recorded,
         "without_factory_tokens": str(baseline) if count else None,
         "with_factory_tokens": str(factory) if count else None,
         "saved_tokens": str(baseline - factory) if count else None,
-    }
+    }, dict(pairs=pairs, saved_ms=saved if pairs else None)
 
 
 def _live_run_usage(root: Path, refresh_window: int) -> dict[str, Any]:
@@ -1576,14 +1588,24 @@ def _daily_milestone(report):
     return "passed"
 
 
-def _result_path(root: Path, action: str) -> Path | None:
+def _result_path(root: Path, action: str, operation: Path | None = None) -> Path | None:
     """Bind a readback to the running command. Nested scans never own a check."""
-    operation = _DIRECT.get() or os.environ.get("FACTORY_LIVE_OPERATION", "")
-    if not _OPERATION_FILE.fullmatch(operation):
+    name = (
+        operation.name
+        if operation is not None
+        else _DIRECT.get() or os.environ.get("FACTORY_LIVE_OPERATION", "")
+    )
+    if not _OPERATION_FILE.fullmatch(name):
         return None
-    path = live_directory(root) / operation
+    path = live_directory(root) / name
+    if operation is not None and operation != path:
+        return None
     record = live_record(path)
-    if record.get("action") == action and record.get("status") == "running":
+    if (
+        record.get("schema") == OPERATION_SCHEMA
+        and record.get("action") == action
+        and record.get("status") == "running"
+    ):
         return path.with_suffix(".daily")
     return None
 
@@ -1613,10 +1635,12 @@ def record_scan_result(result: dict) -> None:
         return
 
 
-def record_daily_check(root: Path, report: dict) -> None:
+def record_daily_check(
+    root: Path, report: dict, *, operation: Path | None = None
+) -> None:
     """Bind the display summary to this wrapper's operation, never to arbitrary paths."""
     try:
-        path = _result_path(root, "check")
+        path = _result_path(root, "check", operation)
         if path is None:
             return
         view = {
@@ -1630,6 +1654,8 @@ def record_daily_check(root: Path, report: dict) -> None:
         view["lanes"] = len(report["lanes"])
         view["milestone"] = _daily_milestone(report)
         view["review"] = _review_summary(report.get("review"))
+        if weekly := _weekly_check_evidence(report, view):
+            view["weekly"] = weekly
         write_live_record(path, view)
     except (OSError, ValueError, TypeError, KeyError):
         return
@@ -1690,6 +1716,219 @@ def _copy_check_binding(view, data, row):
             return
     view["binding"] = {
         k: data[k] for k in ("base_commit", "view_sha256", "snapshot_sha256")
+    }
+
+
+def _weekly_check_evidence(report, view):
+    if report.get("schema") != "factory.check.v1":
+        return None
+    if view["receipt_sha256"] != compat_sha(
+        {key: value for key, value in report.items() if key != "receipt_sha256"}
+    ):
+        return None
+    snapshot = report.get("snapshot")
+    review = view["review"]
+    return dict(
+        snapshot=compat_sha(snapshot)
+        if isinstance(snapshot, dict)
+        and re.fullmatch("[a-f0-9]{64}", str(snapshot.get("change_sha256", "")))
+        else None,
+        proof=report["regression"]["contract_sha256"]
+        if view["milestone"] == "repair"
+        else None,
+        reused=report.get("reused_scan") is True,
+        priority=review.get("priority"),
+        repair=review.get("repair"),
+    )
+
+
+def _keep_weekly_check(path, operation):
+    """Retain a validated, normalized check independently of operation rotation."""
+    try:
+        data = live_record(path.with_suffix(".daily"))
+        evidence = data.get("weekly")
+        summary = (
+            _daily_summary(path, operation) if isinstance(evidence, dict) else None
+        )
+        if not summary or summary["verdict"] == "NO_CHANGES":
+            return
+        if operation.get("exit_code") != (2 if summary["verdict"] == "BLOCK" else 0):
+            return
+        if summary["verdict"] == "PASS" and not evidence.get("snapshot"):
+            return
+        directory = _local_directory(path.parent / "checks", create=True)
+        row = {
+            **evidence,
+            **{k: summary[k] for k in ("verdict", "elapsed_ms", "receipt_sha256")},
+            "finished_at": operation["heartbeat_at"],
+            "target": operation.get("target_sha256"),
+        }
+        write_live_record(directory / path.name, dict(row=row, sha256=compat_sha(row)))
+        for old in _weekly_paths(directory, OPERATION_LIMIT * 2)[OPERATION_LIMIT:]:
+            old.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        return
+
+
+def _weekly_paths(directory, limit):
+    with os.scandir(directory) as entries:
+        names = nlargest(
+            limit,
+            (entry.name for entry in entries if _OPERATION_FILE.fullmatch(entry.name)),
+        )
+    return [directory / name for name in names]
+
+
+def _weekly_day(stamp, today):
+    parsed = _parse_time(stamp)
+    try:
+        if parsed:
+            return 6 - (today - parsed.astimezone(timezone.utc).date()).days
+    except OverflowError:
+        pass
+    return -1
+
+
+def _weekly_digest(value):
+    return isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value) is not None
+
+
+def _valid_weekly_row(row):
+    verdict = row.get("verdict")
+    elapsed = row.get("elapsed_ms")
+    return (
+        verdict in ("PASS", "WARN", "INCOMPLETE", "BLOCK")
+        and type(elapsed) is int
+        and 0 <= elapsed <= 2**31
+        and _weekly_digest(row.get("receipt_sha256"))
+        and (verdict != "PASS" or _weekly_digest(row.get("snapshot")))
+        and all(
+            row.get(key) is None or _weekly_digest(row[key])
+            for key in ("proof", "target")
+        )
+        and row.get("priority") in (None, *REVIEW_ACTIONS)
+        and row.get("repair") in (None, *REPAIR_ACTIONS)
+        and type(row.get("reused")) is bool
+        and set(row)
+        <= {
+            "verdict",
+            "elapsed_ms",
+            "receipt_sha256",
+            "finished_at",
+            "target",
+            "snapshot",
+            "proof",
+            "reused",
+            "priority",
+            "repair",
+        }
+    )
+
+
+def _weekly_rows(directory, today):
+    rows = {}
+    for path in _weekly_paths(directory, OPERATION_LIMIT):
+        entry = live_record(path)
+        row = entry.get("row")
+        if not isinstance(row, dict) or not _valid_weekly_row(row):
+            continue
+        day = _weekly_day(row.get("finished_at"), today)
+        if 0 <= day <= 6 and entry.get("sha256") == compat_sha(row):
+            prior = rows.get(row["receipt_sha256"])
+            if prior is None or row["finished_at"] < prior[1]["finished_at"]:
+                rows[row["receipt_sha256"]] = (day, row)
+    return sorted(rows.values(), key=lambda item: item[1]["finished_at"])
+
+
+def _scored_pass(row, day, metrics, passing, streak, failures, proofs):
+    snapshot = row["snapshot"]
+    streak.add(snapshot)
+    if snapshot not in passing:
+        passing.add(snapshot)
+        metrics["days"][day] += 1
+    elapsed = row["elapsed_ms"]
+    metrics["best_ms"] = (
+        elapsed if metrics["best_ms"] is None else min(metrics["best_ms"], elapsed)
+    )
+    key = row.get("target")
+    proof = row.get("proof")
+    if proof and proof not in proofs:
+        proofs.add(proof)
+        metrics["repairs"] += 1
+        metrics["boss_wins"] += int(key is not None and failures[key] >= 2)
+    failures.pop(key, None)
+
+
+@lru_cache(maxsize=16)
+def _weekly_checks(directory, stamp, today):
+    metrics = dict(
+        checks=0,
+        passes=0,
+        streak=0,
+        best_ms=None,
+        repairs=0,
+        boss_wins=0,
+        repeat_priority=None,
+        repeat_repair=None,
+        repeat_count=0,
+        days=[0] * 7,
+        reused=0,
+        retention=OPERATION_LIMIT,
+        retention_days=7,
+    )
+    if stamp is None:
+        return metrics
+    passing, streak, proofs = set(), set(), set()
+    failures, priorities = Counter(), Counter()
+    for day, row in _weekly_rows(directory, today):
+        metrics["checks"] += 1
+        metrics["reused"] += int(row.get("reused") is True)
+        if row["verdict"] == "PASS":
+            _scored_pass(row, day, metrics, passing, streak, failures, proofs)
+            continue
+        streak.clear()
+        if target := row.get("target"):
+            failures[target] += 1
+        priority, repair = row.get("priority"), row.get("repair")
+        if priority in REVIEW_ACTIONS and priority != "continue":
+            priorities[priority, repair if repair in REPAIR_ACTIONS else None] += 1
+    if priorities and (winner := priorities.most_common(1)[0])[1] >= 2:
+        (
+            (metrics["repeat_priority"], metrics["repeat_repair"]),
+            metrics["repeat_count"],
+        ) = winner
+    metrics.update(passes=len(passing), streak=len(streak))
+    return metrics
+
+
+def _weekly_pair_delta(row, today):
+    if not 0 <= _weekly_day(row.get("created_at"), today) <= 6:
+        return None
+    equivalence = row.get("equivalence")
+    if not isinstance(equivalence, dict) or equivalence.get("asserted") is not True:
+        return None
+    if not re.fullmatch("[a-f0-9]{64}", str(equivalence.get("evidence_sha256", ""))):
+        return None
+    try:
+        before, after = (row[side]["elapsed_ms"] for side in ("baseline", "factory"))
+    except (TypeError, KeyError):
+        return None
+    if all(type(value) is int and value > 0 for value in (before, after)):
+        return before - after
+    return None
+
+
+def _weekly_view(root, window):
+    today = datetime.now(timezone.utc).date()
+    directory = stamp = None
+    try:
+        directory = _local_directory(live_directory(root) / "checks")
+        stamp = directory.stat().st_mtime_ns
+    except (OSError, ValueError):
+        pass
+    return {
+        **_weekly_checks(directory, stamp, today),
+        **_live_savings(root, today, window)[1],
     }
 
 
@@ -1944,6 +2183,7 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
         "workflow_label": _scope()[1],
         "operations": operations[:24],
         "daily_check": check or None,
+        "weekly": _weekly_view(workspace, window),
         "redteam": {
             "wired": _wired_reports(workspace, window),
             "latest": next(
