@@ -1299,6 +1299,12 @@ def test_repo_scan_is_zero_config_without_inventing_tenant_contract_advice(
     assert result["schema"] == "factory.repo-scan.v1"
     assert result["assessment"]["files_discovered"] == 1
     assert result["assessment"]["file_types"]["python"] == 1
+    static = run_repo_scan(tmp_path, deep=False)
+    assert static["deep_audit"] is None
+    assert static["file_policy"] == result["file_policy"]
+    assert [(r["path"], r["handling"]) for r in static["file_policy"]["files"]] == [
+        ("app.py", "python_lane")
+    ]
     assert result["state"] == "INCOMPLETE"
     assert result["verdict"] == "INCOMPLETE"
     assert result["static_security"]["state"] == "CLEAN"
