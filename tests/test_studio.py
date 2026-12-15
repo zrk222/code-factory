@@ -4535,6 +4535,18 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 "2 × Read permission denied."
             )
             expect(page.locator("#review-pin").locator("..")).to_be_hidden()
+            page.evaluate("""() => {
+              const row=commandLine("Scan",{brick:"factory",action:"scan",status:"finished",
+                verdict:"INCOMPLETE",exit_code:0,receipt_sha256:"d".repeat(64),
+                file_limits:[{count:1,reason:"Path disappeared before capture."}]});
+              row.id="scan-limit-test";
+              document.body.append(row);
+            }""")
+            page.click("#scan-limit-test summary")
+            expect(page.locator("#scan-limit-test .coverage")).to_have_text(
+                "1 × Path disappeared before capture."
+            )
+            page.locator("#scan-limit-test").evaluate("el=>el.remove()")
             snapshot["daily_check"] = None
             _assert_live_productivity(page, expect)
             _assert_live_summary_shortcuts(page, expect)
@@ -5696,6 +5708,14 @@ def test_live_scan_requires_matching_scope_and_receipt_before_recovery(
                     verdict=state,
                     run_receipt_sha256=pin,
                     static_security={"findings": [{"message": "PRIVATE_TEXT"}]},
+                    file_policy={
+                        "files": [
+                            {"path": "PRIVATE_PATH", "reason_code": "missing"},
+                            {"reason_code": "PRIVATE_TEXT"},
+                        ]
+                        if state == "INCOMPLETE"
+                        else [],
+                    },
                 )
             )
         op.record(status="finished", exit_code=2 if state == "BLOCKED" else 0)
@@ -5705,6 +5725,10 @@ def test_live_scan_requires_matching_scope_and_receipt_before_recovery(
     assert scan(staged, "BLOCKED")["focus"]["situation"] == "ATTENTION"
     gap = scan(staged, "INCOMPLETE")
     assert gap["resolved_commands"] == 0 and gap["operations"][0]["observations"] == 1
+    assert "PRIVATE" not in json.dumps(gap)
+    limits = gap["operations"][0]["file_limits"]
+    assert len(limits) == limits[0]["count"] == 1
+    assert "disappeared" in limits[0]["reason"]
     assert scan(staged)["resolved_commands"] == 0
     assert scan(staged, "PASS", "bad-pin")["resolved_commands"] == 0
     assert scan(["--root", "PRIVATE_PATH"], "PASS")["resolved_commands"] == 0

@@ -1016,11 +1016,13 @@ def _scan_summary(row):
     count = row.get("observations")
     if not isinstance(pin, str) or not re.fullmatch("[a-f0-9]{64}", pin):
         return {"verdict": "BLOCK" if verdict == "BLOCK" else "INCOMPLETE"}
-    return dict(
+    view = dict(
         verdict=verdict,
         receipt_sha256=pin,
         observations=count if type(count) is int and 0 <= count < 2**31 else None,
     )
+    _policy_gap_summary(view, row.get("policy_gaps"))
+    return view
 
 
 def _operation_fields(row):
@@ -1072,6 +1074,7 @@ def _operation_view(filename, identity, window, now):
     if not fields:
         return None
     row = fields.copy()
+    _expand_policy_gaps(row)
     if row["status"] == "running":
         stamp = _parse_time(row["heartbeat_at"])
         if stamp is None or (now - stamp).total_seconds() > STALE_AFTER_SECONDS:
@@ -1650,14 +1653,13 @@ def record_scan_result(result: dict) -> None:
         if valid and state == result.get("verdict") == "PASS":
             verdict = "PASS"
         findings = result.get("static_security", {}).get("findings", [])
-        write_live_record(
-            path,
-            dict(
-                verdict=verdict,
-                receipt_sha256=pin if valid else None,
-                observations=len(findings),
-            ),
+        view = dict(
+            verdict=verdict,
+            receipt_sha256=pin if valid else None,
+            observations=len(findings),
         )
+        _policy_gap_summary(view, _daily_policy_counts([result]))
+        write_live_record(path, view)
     except (OSError, ValueError, TypeError, AttributeError):
         return
 
@@ -1677,6 +1679,15 @@ def _policy_gap_summary(view, counts):
     }
     if safe:
         view["policy_gaps"] = safe
+
+
+def _expand_policy_gaps(view):
+    if reasons := view.pop("policy_gaps", None):
+        from .security_sensors.fast_checks import _POLICY_REASONS
+
+        view["file_limits"] = [
+            {"count": n, "reason": _POLICY_REASONS[code]} for code, n in reasons.items()
+        ]
 
 
 def _daily_policy_counts(lanes):
@@ -1755,12 +1766,7 @@ def _daily_summary(path: Path, row: dict) -> dict | None:
         view["milestone"] = "checkpoint"
     view["review"] = _review_summary(data.get("review"))
     _policy_gap_summary(view, data.get("policy_gaps"))
-    if reasons := view.pop("policy_gaps", None):
-        from .security_sensors.fast_checks import _POLICY_REASONS
-
-        view["file_limits"] = [
-            {"count": n, "reason": _POLICY_REASONS[code]} for code, n in reasons.items()
-        ]
+    _expand_policy_gaps(view)
     if os.environ.get("T3CODE_THREAD_ID"):
         _copy_check_binding(view, data, row)
     return view
