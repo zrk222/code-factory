@@ -109,8 +109,10 @@ Install it from the intended worktree:
 factory mcp install --client t3 --root . --confirmation "INSTALL T3 MCP"
 ```
 
-This updates T3's central Tools list with one read-only server. Restart the agent
-session to pick it up. For isolated or concurrent worktrees, use
+The installer writes a native stdio transport and pins the installed Factory
+executable when available. It upgrades a matching older Code Factory entry.
+A disabled or customized entry requires manual review. Restart the agent
+session and check its tools. A saved entry alone does not establish a connection. For isolated or concurrent worktrees, use
 `--t3-project-id <id>` and point each entry to the exact project worktree.
 Set `--t3-home <path>` when running a custom T3 environment. T3 v0.1.14
 injects configured servers into Codex, Claude Code, Grok Build, OpenCode and

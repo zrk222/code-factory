@@ -22,6 +22,7 @@
         "tests/test_studio.py::test_activity_view_requests_the_workspace_token",
         "tests/test_publication_metadata.py::test_readme_highlights_match_latest_released_changelog",
         "tests/test_mcp.py::test_devin_setup_and_native_plugin_are_copy_only_and_workspace_explicit",
+        "tests/test_mcp.py::test_t3_mcp_install_preserves_settings_and_pins_the_worktree",
         "tests/test_redteam_bridge.py::test_target_scope_precedes_transport",
         "tests/test_redteam_bridge.py::test_explicit_local_scope",
         "tests/test_redteam_bridge.py::test_report_exit_requires_a_structured_brief"
@@ -57,6 +58,7 @@
         "plugins/muse-code-factory-audit/.muse-plugin/plugin.json",
         "tests/test_analysis_evidence.py",
         "tests/test_graph_ops.py",
+        "factoryline/mcp_setup.py",
         "tests/test_mcp.py",
         "tests/test_publication_metadata.py",
         "tests/test_redteam_bridge.py",
@@ -561,6 +563,7 @@
         "tests/test_github_proof_review.py::test_core_proof_review_binds_brick_and_auditability_contracts",
         "tests/test_security_sensors_pack.py::test_text_output_lines",
         "tests/test_security_sensors_rules.py::test_findings_deduped_and_sorted_errors_first",
+        "tests/test_security_sensors_rules.py::test_scan_streams_each_file_once_and_preserves_cache",
         "tests/test_github_proof_review.py::test_cryptography_runtime_pins_cover_ci_and_entitlements",
         "tests/test_library_breach_gate.py::test_discover_skips_build_dirs_only_below_the_scanned_root"
       ],
@@ -602,6 +605,7 @@
         "tests/test_receipt_challenge.py",
         "tests/test_security_sensors_pack.py",
         "tests/test_security_sensors_rules.py",
+        "factoryline/security_sensors/core.py",
         "factoryline/security_sensors/library_breaches.py",
         "tests/test_library_breach_gate.py"
       ],
@@ -1347,6 +1351,7 @@
         "tests/test_cli_bootstrap.py::test_cpu_kernel_profile_and_optimal_worker_count",
         "tests/test_cli_bootstrap.py::test_adaptive_pool_preserves_order_with_bounded_submission",
         "tests/test_cli_bootstrap.py::test_pressure_sampling_never_sleeps_or_uses_stale_counters",
+        "tests/test_cli_bootstrap.py::test_laptop_budget_caps_overrides_and_prefetch",
         "tests/test_commercial_packaging.py::test_commercial_subject_alignment_respects_explicit_owner",
         "tests/test_context_efficiency.py::test_resealed_packet_budget_is_blocked_and_not_reused",
         "tests/test_context_efficiency.py::test_packet_detects_change_to_earlier_source_during_batch",

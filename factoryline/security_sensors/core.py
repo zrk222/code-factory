@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from concurrent.futures import ThreadPoolExecutor
+from itertools import chain, islice
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable, Iterator
@@ -293,15 +293,15 @@ def scan_file(path: Path, lang: str, root: Path | None = None) -> list[Finding]:
 
 
 def _scan_one_cached(
-    path: Path, root: Path, cache: dict
+    path: Path, root: Path, cache: dict | None
 ) -> tuple[str, str, list[Finding], bool]:
     rel = path.relative_to(root).as_posix()
     try:
         raw = path.read_bytes()
     except OSError:
         return rel, "", [], False
-    digest = hashlib.sha256(raw).hexdigest()
-    hit = cache.get(rel)
+    digest = hashlib.sha256(raw).hexdigest() if cache is not None else ""
+    hit = cache.get(rel) if cache is not None else None
     if hit and hit.get("sha256") == digest:
         return rel, digest, [Finding(**d) for d in hit["findings"]], True
     text = raw.decode("utf-8", errors="replace")
@@ -310,30 +310,27 @@ def _scan_one_cached(
 
 
 def _scan_files_python(
-    root: Path, file_list: list[Path], cache: dict
-) -> tuple[list[Finding], dict, int]:
-    if len(file_list) >= 32:
-        from ..worker_budget import optimal_worker_count
+    root: Path, files: Iterable[Path], cache: dict | None
+) -> tuple[list[Finding], dict, int, int]:
+    from ..worker_budget import optimal_worker_count, ordered_work
 
-        workers = max(
-            1,
-            optimal_worker_count(
-                "io_bound",
-                items=len(file_list),
-                env_var="FACTORY_SCAN_WORKERS",
-                cap=16,
-            ),
+    source = iter(files)
+    first = list(islice(source, 32))
+    workers = (
+        optimal_worker_count(
+            "io_bound", items=len(first), env_var="FACTORY_SCAN_WORKERS", cap=16
         )
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            scanned = list(
-                pool.map(lambda p: _scan_one_cached(p, root, cache), file_list)
-            )
-    else:
-        scanned = [_scan_one_cached(p, root, cache) for p in file_list]
+        if len(first) == 32
+        else 1
+    )
+    scanned = ordered_work(
+        lambda path: _scan_one_cached(path, root, cache), chain(first, source), workers
+    )
     findings: list[Finding] = []
+    count = 0
     cached_files: dict = {}
     cache_hits = 0
-    for rel, digest, found, is_hit in scanned:
+    for count, (rel, digest, found, is_hit) in enumerate(scanned, 1):
         if is_hit:
             cache_hits += 1
         if digest:
@@ -342,7 +339,7 @@ def _scan_files_python(
                 "findings": [asdict(f) for f in found],
             }
         findings.extend(found)
-    return findings, cached_files, cache_hits
+    return findings, cached_files, cache_hits, count
 
 
 def scan_tree(
@@ -366,11 +363,9 @@ def scan_tree(
         report = dict(_rs.scan_tree_py(str(root), sorted(exclude) if exclude else None))
         report["by_language"] = _by_language(report["findings"])
         return report
-    cache = _load_cache(cache_path)
-    file_list = (
-        list(files) if files is not None else list(iter_source_files(root, exclude))
-    )
-    findings, cached_files, cache_hits = _scan_files_python(root, file_list, cache)
+    cache = _load_cache(cache_path) if cache_path else None
+    source = files if files is not None else iter_source_files(root, exclude)
+    findings, cached_files, cache_hits, count = _scan_files_python(root, source, cache)
     if cache_path:
         _save_cache(
             cache_path, {"ruleset": _ruleset_fingerprint(), "files": cached_files}
@@ -379,7 +374,7 @@ def scan_tree(
     return {
         "schema": "factory.security-sensor-findings.v1",
         "root": str(root),
-        "files_scanned": len(file_list),
+        "files_scanned": count,
         "cache_hits": cache_hits,
         "finding_count": len(findings),
         "engine": "python",

@@ -122,3 +122,41 @@ def test_findings_deduped_and_sorted_errors_first(tmp_path):
     r = scan_tree(tmp_path)
     assert [f["level"] for f in r["findings"]] == ["error", "warning"]
     assert [f["uri"] for f in r["findings"]] == ["z.php", "a.php"]
+
+
+def test_scan_streams_each_file_once_and_preserves_cache(tmp_path, monkeypatch):
+    from factoryline import worker_budget as budget
+    from factoryline.security_sensors import core
+
+    monkeypatch.setattr(budget, "_pressure", lambda: (1800, 20))
+    monkeypatch.setattr(budget, "_effective_cpu_count", lambda: (8, 4, False))
+    paths = [tmp_path / f"example{i}.js" for i in range(150)]
+    for path in paths:
+        path.write_bytes(b"const marker = 7;")
+    calls = []
+    scan = core._scan_one_cached
+
+    def measured(path, root, cache):
+        calls.append(path)
+        return scan(path, root, cache)
+
+    def files():
+        for i, p in enumerate(paths):
+            if i >= 32:
+                assert len(calls) >= i - 2
+            yield p
+
+    monkeypatch.setattr(core, "_scan_one_cached", measured)
+    observed = scan_tree(tmp_path, files=files())
+    assert len(calls) == len(set(calls)) == observed["files_scanned"] == len(paths)
+    cache = tmp_path / "proof.json"
+    assert scan_tree(tmp_path, files=iter(paths), cache_path=cache) == observed
+    assert scan_tree(tmp_path, files=iter(paths), cache_path=cache)[
+        "cache_hits"
+    ] == len(paths)
+    paths[0].write_bytes(b"const marker = 8;")
+    assert (
+        scan_tree(tmp_path, files=iter(paths), cache_path=cache)["cache_hits"]
+        == len(paths) - 1
+    )
+    assert scan_tree(tmp_path, files=iter(()))["files_scanned"] == 0

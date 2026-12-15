@@ -220,6 +220,9 @@ def test_pre_pr_resource_waves_run_independent_replays_before_dependents(
     original = live._run_check
     # This test requires two runnable tasks even on a throttled CI host.
     monkeypatch.setattr("factoryline.worker_budget._pressure", lambda: (8192, 0))
+    monkeypatch.setattr(
+        "factoryline.worker_budget._effective_cpu_count", lambda: (2, 2, False)
+    )
     monkeypatch.setenv("FACTORY_WORKERS", "2")
     barrier = Barrier(2, timeout=10)
     lock = Lock()
@@ -472,6 +475,9 @@ def test_pre_pr_parallel_source_drift_stops_successor(tmp_path, monkeypatch):
     _add_pre_pr_gate(manifest, "unit-successor", dependencies=independent)
     original = live._run_check
     monkeypatch.setattr("factoryline.worker_budget._pressure", lambda: (8192, 0))
+    monkeypatch.setattr(
+        "factoryline.worker_budget._effective_cpu_count", lambda: (2, 2, False)
+    )
     monkeypatch.setenv("FACTORY_WORKERS", "2")
     barrier = Barrier(2, timeout=10)
 

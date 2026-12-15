@@ -4469,7 +4469,7 @@ def t3_current_mission(
     from .live_activity import workspace_activity
 
     delivery = _t3_mission_delivery(root, head, checkpoint["candidate_commit"])
-    activity = workspace_activity(root, checkpoint=checkpoint)
+    activity = workspace_activity(root, checkpoint=checkpoint, verified_head=head)
     if _t3_worktree_head(root) != head:
         raise ValueError("Worktree HEAD changed while reading the mission")
     return {

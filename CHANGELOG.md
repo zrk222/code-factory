@@ -2,6 +2,7 @@
 
 ## 0.52.11 (2026-12-14)
 
+- Scale CPU and scan workers to available memory with an 8 GiB planning ceiling. Stream sensor results and skip cache construction when caching is off. Explicit worker counts remain subject to memory and affinity limits.
 - Run staged and branch checks in T3. The current mission shows the next action, a receipt fingerprint and measured usage. Changed inputs require a recheck.
 - Recheck fleet inputs and deadlines before returning results. Order same-tick retries in Live and preserve Windows First Proof diffs containing non-UTF-8 text.
 
