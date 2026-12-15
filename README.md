@@ -12,6 +12,9 @@ through build, design and release review.
 
 [![First Proof demo. A broken checkout still passes a Boolean check. The free-shipping assertion catches the same break.](docs/assets/first-proof-live-demo.gif)](docs/OVERVIEW.md#run-the-demo-yourself)
 
+**[Watch Sidecourt go from PRD to working app in 88 seconds](https://zrk222.github.io/code-factory/sidecourt/)**
+Two players try to book the last spot. See the test that missed the bug and the fix that caught it.
+
 [Try it in your browser](https://zrk222.github.io/code-factory/playground/#first-proof) ·
 [Run the demo and inspect its proof](docs/OVERVIEW.md#run-the-demo-yourself) ·
 [Download Code Factory](https://github.com/zrk222/code-factory/releases/latest)

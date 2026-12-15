@@ -436,11 +436,26 @@
     #copy-fallback { width: 100%; margin-top: 8px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-    /* Empty token card collapses to one muted line */
-    .stat-tokens[data-empty="true"] { flex-direction: row; flex-wrap: wrap; align-items: baseline; column-gap: 12px; padding-block: 10px; }
-    .stat-tokens[data-empty="true"] .stat-value { font-size: .95rem; font-weight: 600; color: var(--muted); margin: 0; }
-    .stat-tokens[data-empty="true"] .stat-badge, .stat-tokens[data-empty="true"] #token-pairs { display: none; }
-    .stat-tokens[data-empty="true"] .stat-label { flex: none; }
+    #tokens-saved {font-size:1.1rem;line-height:1.5;overflow-wrap:anywhere}
+    .stat-tokens .stat-label {flex-wrap:wrap;gap:4px}
+    #meter-open {background:none;border:0;color:var(--accent);cursor:pointer;text-decoration:underline;text-underline-offset:3px;font-size:.86rem;padding:2px 0;text-align:left;align-self:flex-start}
+    #meter-open:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+    #meter-detail {overflow-wrap:anywhere}
+    .achievements {display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin:12px 0 0;font-size:.88rem;color:var(--muted)}
+    .achievements strong {color:var(--text)}
+    .award {padding:6px 11px;border:1px solid var(--border);border-radius:22px;font-weight:650;display:inline-flex;align-items:center;gap:7px}
+    .award::before {content:"";width:12px;height:12px;border:1.5px dashed currentColor;border-radius:50%}
+    .award[data-earned=true]::before {display:grid;place-content:center;color:#fff;background:#087657;border:0;width:18px;height:18px;font-size:16px}
+    .award[data-earned=true] {box-shadow:0 2px 0 #12845d42}
+    .achievements strong {font-weight:750}
+    #reward-note[data-human=true] {color:var(--warm);font-weight:700}
+    [data-theme=light] #reward-note[data-human=true] {color:#824812}
+    .award[data-earned=true] {color:var(--accent);background:rgba(28,183,128,.09);border-color:currentColor}
+    .award[data-earned=true]::before {content:"✓  "}
+    #reward-note {font-size:.84rem}
+    .award.earned {animation:earned .52s ease-out}
+    @keyframes earned {0%{transform:scale(.9)}50%{transform:scale(1.05);box-shadow:0 0 0 6px #25bb8c24}100%{transform:scale(1)}}
+    @media(prefers-reduced-motion:reduce){.award.earned{animation:none}}
 
     /* Motion polish (all disabled under reduced motion below) */
     @property --ring { syntax: "<number>"; inherits: false; initial-value: 0; }
@@ -657,11 +672,12 @@
         <span class="stat-sub">Earlier failures cleared by retries</span>
       </article>
       <article id="token-savings" class="stat-card stat-tokens token-savings" data-empty="true">
-        <div class="stat-label"><span>Token savings</span><span class="stat-badge">Usage</span></div>
-        <strong class="stat-value" id="tokens-saved">Not measured</strong>
+        <div class="stat-label"><span>Token meter</span><span id="meter-source" class="stat-badge">Local</span></div>
+        <strong class="stat-value" id="tokens-saved">Listening…</strong>
         <span class="stat-sub" id="token-pairs">Waiting for a measured pair</span>
         <span class="stat-sub" id="token-totals" hidden></span>
-        <span class="token-readout" id="token-usage">Assembly usage unknown</span>
+        <span class="token-readout" id="token-usage">Waiting for counters</span>
+        <button id="meter-open" type="button" aria-controls="token-lab">View meter</button>
       </article>
     </section>
 
@@ -764,9 +780,16 @@
           </button>
         </div>
       </div>
+      <div class="achievements" aria-label="Recent proof milestones" role="group">
+        <strong>Proof trail</strong>
+        <span class="award" role="img" id="award-check">Daily check</span>
+        <span class="award" role="img" id="award-proof">Catch a break</span>
+        <span class="award" role="img" id="award-repair">Verify a repair</span>
+        <span id="reward-note" role="status"></span>
+      </div>
       <section id="assembly" hidden aria-label="Current Assembly stage">
         <p id="assembly-stage" class="details"></p>
-        <progress id="assembly-progress" class="progress" aria-label="Assembly stages closed" hidden></progress>
+        <progress id="assembly-progress" class="progress" aria-label="Assembly stages passed" hidden></progress>
       </section>
     </section>
 
@@ -832,6 +855,9 @@
 
     <details id="token-lab" class="panel">
       <summary>Compare token usage</summary>
+      <p id="meter-detail"></p>
+      <p id="meter-help">Connect a counter stream to see host usage. Forward filtered cumulative token events only. Never send prompts or transcripts.</p>
+      <a href="https://github.com/zrk222/code-factory/blob/main/docs/AI_CLIENTS.md#compare-token-usage" target="_blank" rel="noopener noreferrer">Host connections and measurements</a>
       <p>Compare the same task with and without Code Factory. Counts stay in this tab. A preview never changes your measured savings.</p>
       <div class="pair-inputs">
         <label>Without CF · tokens<input class="search" id="base-count" inputmode="numeric" maxlength="18" autocomplete="off"></label>
@@ -1364,28 +1390,65 @@
         pairCopy.textContent = "Copy selected command";
       }
     });
-    function paintTokenSavings(savings, usage) {
-      const exact = usage?.measured > 0;
-      tokenUsage.textContent = exact
-        ? "Assembly · " + countFormat.format(BigInt(usage.tokens_in)) + " in / " + countFormat.format(BigInt(usage.tokens_out))
-          + " out · " + usage.measured + "/" + usage.runs + " runs"
-        : "Assembly usage unknown";
-      const measured = savings?.pairs > 0 && /^-?\d+$/.test(savings.saved_tokens);
-      const total = measured ? BigInt(savings.saved_tokens) : 0n;
-      const used = exact ? BigInt(usage.tokens_in) + BigInt(usage.tokens_out) : 0n;
-      tokenSavings.dataset.state = total > 0n ? "saved" : total < 0n ? "more" : "";
-      tokenValue.textContent = measured ? tokenDifference(BigInt(savings.without_factory_tokens), BigInt(savings.with_factory_tokens))
-        : exact ? countFormat.format(used) + " used" : "Not measured";
-      tokenPairs.textContent = savings?.recorded_pairs > 0
-        ? countFormat.format(savings.pairs) + " of " + countFormat.format(savings.recorded_pairs) + " pairs measured"
-        : "Compare the same task to measure savings";
-      tokenTotals.hidden = !measured;
-      tokenSavings.dataset.empty = String(!measured && !exact && !(savings?.recorded_pairs > 0));
-      if (measured) {
-        const withFactory = countFormat.format(BigInt(savings.with_factory_tokens));
-        const withoutFactory = countFormat.format(BigInt(savings.without_factory_tokens));
-        tokenTotals.textContent = "With CF " + withFactory + " · Without CF " + withoutFactory;
+    function paintTokenSavings(savings, usage, host, local) {
+      const paired = savings?.pairs > 0 && /^-?\d+$/.test(savings.saved_tokens);
+      const total = paired ? BigInt(savings.saved_tokens) : 0n;
+      const has = row => [row?.tokens_in,row?.tokens_out].every(x=>typeof x==="string" && /^\d+$/.test(x));
+      const count = n => countFormat.format(BigInt(n));
+      const split = row => count(row.tokens_in)+" in · "+count(row.tokens_out)+" out";
+      const sources = [
+        [host?.action==="stale"?"History":"Host",host,host?.sessions],
+        ["Assembly",usage,usage?.measured],["Stages",local,local?.measured]
+      ].filter(([,row,n])=>n>0 && has(row));
+      const [source,row] = sources.find(([name])=>name!=="History") || sources[0] || ["Offline",null];
+      const help = host?.action==="invalid" ? "Check damaged meter records" :
+        host?.action==="stale" ? "Host totals are historical" : "Waiting for host counters";
+      const zero = source==="Stages" && row.measured===row.model_free;
+      tokenSavings.dataset.state = total>0n?"saved":total<0n?"more":"";
+      tokenSavings.dataset.empty = String(!row && !paired);
+      document.getElementById("meter-source").textContent = paired?"Pairs":source;
+      const used = row ? count(BigInt(row.tokens_in)+BigInt(row.tokens_out))+" tokens" : "";
+      tokenValue.textContent = paired ? tokenDifference(BigInt(savings.without_factory_tokens),BigInt(savings.with_factory_tokens))
+        : row ? used : "Connect usage";
+      tokenPairs.textContent = paired ? savings.pairs+" measured pairs" : zero ? local.measured+" model-free stages" : row ? split(row) : "No comparison needed";
+      tokenTotals.hidden = !paired;
+      tokenTotals.textContent = paired ? "With CF "+count(savings.with_factory_tokens)+" · Without CF "+count(savings.without_factory_tokens) : "";
+      tokenUsage.textContent = paired && row ? source+" · "+used :
+        source==="Host" ? host.sessions+(host.sessions===1?" workspace session":" workspace sessions") :
+        source==="Assembly" ? usage.measured+"/"+usage.runs+" runs measured" :
+        source==="Stages" ? local.unknown+" unreported stages" : help;
+      document.getElementById("meter-open").textContent = row||paired ? "Details & savings" : "How to connect";
+      document.getElementById("meter-detail").textContent = sources.map(([name,data])=>name+" · "+split(data)).join("  /  ") +
+        (sources.length ? ". Sources can overlap. Totals stay separate." : help+".") +
+        (local?.unknown ? " Unreported stages: "+local.unknown+"." : "");
+      document.getElementById("meter-help").textContent = host?.action==="reported"
+        ? "Host counts can include work outside Code Factory. Only matched runs measure savings."
+        : help+". Forward filtered totals to factory live --root . --host codex --usage-stdin (or --host claude). Never send prompts or transcripts.";
+    }
+    document.getElementById("meter-open").addEventListener("click",()=>{
+      pairLab.open=true;
+      pairLab.querySelector("summary").focus();
+      pairLab.scrollIntoView({block:"center"});
+    });
+    function paintMilestones(daily,proofs,live) {
+      const waiting=live?.status==="waiting_for_human"||daily?.milestone==="checkpoint";
+      const pass=!waiting && daily?.verdict==="PASS" && ["passed","repair"].includes(daily.milestone);
+      const repaired=pass && daily.milestone==="repair";
+      const caught=proofs?.latest_caught===true && proofs?.caught>0;
+      for (const [name,earned] of [["check",pass],["proof",caught],["repair",repaired]]) {
+        const badge=document.getElementById("award-"+name);
+        const before=badge.dataset.earned;
+        badge.dataset.earned=String(!!earned);
+        badge.setAttribute("aria-label",badge.textContent+(earned?" achieved":" pending"));
+        if(before==="false" && earned) flash(badge,"earned");
       }
+      const note=waiting?"Human checkpoint · Review before resuming":
+        daily?.verdict==="BLOCK"?"Paused · Review the blocked check":
+        repaired?"Regression caught on recheck":caught?"Latest proof caught the break":
+        pass?"Latest local check passed":"Earn milestones with a check or a proof";
+      const status=document.getElementById("reward-note");
+      status.dataset.human=String(waiting);
+      if(status.textContent!==note) status.textContent=note;
     }
     function matchesFilter(row) {
       if (activeFilter === "running" && row.status !== "running") return false;
@@ -1645,7 +1708,7 @@
       if (heading.textContent === suffix) return;
       heading.textContent = suffix;
       document.title = label ? label + " · Code Factory Live" : "Code Factory Live";
-      tokenSavings.querySelector(".stat-label span").textContent = label ? "Workspace token savings" : "Token savings";
+
     }
     function paintProofOutcomes(proofs) {
       const attempts = proofs?.attempted ?? 0;
@@ -1708,7 +1771,8 @@
       paintBridge(data.redteam);
       if (!controls.hidden && Date.now() >= nextCheck) checkReports();
       const {operations: rows, assembly: live, token_savings: savings} = data;
-      paintTokenSavings(savings, data.token_usage);
+      paintTokenSavings(savings, data.token_usage, data.host_usage, data.local_usage);
+      paintMilestones(daily,data.proof_outcomes,live);
       lastPaint = [rows, live, data.issue_history || rows];
       const running = Object.values(data.active_by_brick);
       const completed = rows.filter(row => row.status === "finished" && row.exit_code === 0).length;
@@ -1746,7 +1810,7 @@
         progress.hidden = !(live.planned_stages > 0);
         if (!progress.hidden) {
           progress.max = live.planned_stages;
-          progress.value = done;
+          progress.value = Math.min(live.planned_stages, Number(live.completed_stages || 0));
         }
         const ringBrick = current && brickOf(current.module);
         for (const card of cards) {

@@ -1249,28 +1249,45 @@ def _mission_stage_valid(row):
     }
 
 
+def _mission_status(execution, stages):
+    """Only a recorded sequence with valid stages can reach a human checkpoint."""
+    run = execution.get("sequence_run_id")
+    if (
+        not isinstance(run, str)
+        or not run.strip()
+        or run != execution.get("run_id")
+        or execution.get("sequence_recorded") is not True
+        or any(
+            execution.get(k)
+            for k in ("halted_at", "dry_run", "sequence_error", "resume_refusal")
+        )
+        or not all(_mission_stage_valid(row) for row in stages)
+    ):
+        return "halted"
+    if execution.get("paused_at"):
+        return "waiting_for_human"
+    return "completed" if stages else "halted"
+
+
 def _prepare_mission(root, feature):
     """Build only from current intent, then require this exact recorded sequence."""
     from .assembly import assemble, _current_spec_gate
+    from .continuation import FEATURE_PATTERN
     from . import compat_sha
 
+    if not FEATURE_PATTERN.fullmatch(feature):
+        return {"state": "BLOCK", "status": "halted", "reason": "feature"}
     if not _current_spec_gate(root, feature):
-        return {"state": "BLOCK", "reason": "spec"}
+        return {"state": "BLOCK", "status": "halted", "reason": "spec"}
     execution = assemble(root, feature)
     stages = execution.get("stages", [])
-    run = execution.get("sequence_run_id")
-    complete = (
-        run
-        and run == execution.get("run_id")
-        and execution.get("sequence_recorded") is True
-        and not execution.get("paused_at")
-        and stages
-        and all(_mission_stage_valid(row) for row in stages)
-    )
+    status = _mission_status(execution, stages)
     return {
-        "state": "PASS" if complete else "BLOCK",
-        "run_id": run,
+        "state": "PASS" if status == "completed" else "BLOCK",
+        "status": status,
+        "run_id": execution.get("sequence_run_id"),
         "paused_at": execution.get("paused_at"),
+        "halted_at": execution.get("halted_at"),
         "execution_sha256": compat_sha(execution),
         "stages": [
             {
@@ -1283,22 +1300,35 @@ def _prepare_mission(root, feature):
     }
 
 
+def _mission_guidance(name, build):
+    """Use fixed local labels. Never relay executable instructions from a stage."""
+    if build.get("reason") == "feature":
+        return f"Choose a checkpoint-compatible name for {name} using up to 80 letters, digits, hyphens or underscores."
+    if build.get("reason") == "spec":
+        return f"Review and validate the current SpecLine intent for {name} before retrying."
+    if build["status"] == "halted":
+        return f"Assembly halted for {name}. Inspect the failed gate and sequence receipts before retrying."
+    from .continuation import _next_action
+
+    label = (
+        "Ask the architecture owner to review and decide whether to approve"
+        if build["paused_at"] == "architecture_approval"
+        else _next_action(build["paused_at"], name)["label"]
+    )
+    return (
+        f"Human review required for {name}. {label}. "
+        "After the checkpoint is resolved, rerun the same reviewed factory check "
+        "on a clean revision to recheck all gates."
+    )
+
+
 def _mission_lane(root, name, packet, ui, run):
     build = _prepare_mission(root, name) if run else None
     if build and build["state"] != "PASS":
         packet["lanes"].append(
             dict(lane="assembly", feature=name, state="BLOCK", build=build)
         )
-        hint = {
-            "architecture_contract": "Provide the reviewed SSAT architecture contract",
-            "architecture_approval": "Obtain human approval of the architecture",
-            "implementation_fill": "Complete the approved implementation",
-            "decision_goldens": "Add expected decision cases",
-        }.get(
-            build.get("paused_at"),
-            "Check the approved spec and incomplete Assembly stages",
-        )
-        packet["actions"].append(f"{hint} for {name}, then re-run the check.")
+        packet["actions"].append(_mission_guidance(name, build))
         return
     _mission_check(root, name, packet, ui, build["run_id"] if build else None)
     if build:
@@ -1806,7 +1836,10 @@ def _assembly_repair(row):
 
 def _review_repair(report, priority):
     """Select a fixed hint without relaying lane details to Live."""
-    blocked = {r["lane"]: r for r in report["lanes"] if r.get("state") != "PASS"}
+    # Later missions blocked behind a checkpoint have no diagnosis of their own.
+    blocked = {
+        r["lane"]: r for r in reversed(report["lanes"]) if r.get("state") != "PASS"
+    }
     if priority == "security":
         gaps = report.get("security_controls", {}).get("missing_required", [])
         workers = blocked.get("scan", {}).get("workers")

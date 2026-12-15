@@ -115,14 +115,13 @@ def _meter_block(payload: dict) -> Meter | None:
         raw = payload["receipt"].get("meter")
     if not isinstance(raw, dict):
         return None
-    try:
-        values = {
-            key: int(raw.get(key, 0))
-            for key in ("model_calls", "tokens_in", "tokens_out")
-        }
-    except (TypeError, ValueError):
+    values = {key: raw.get(key) for key in ("model_calls", "tokens_in", "tokens_out")}
+    if any(type(value) is not int or value < 0 for value in values.values()):
         return None
-    if any(value < 0 for value in values.values()):
+    if (
+        raw.get("token_quality", raw.get("usage_quality", raw.get("quality", "exact")))
+        != "exact"
+    ):
         return None
     return Meter(0, **values)
 
@@ -1210,9 +1209,10 @@ def _forge_architect_state(root: Path, feature: str) -> str | None:
     if not state_path.exists():
         return None
     try:
-        return json.loads(state_path.read_text(encoding="utf-8")).get("state")
-    except (OSError, ValueError):
-        return None
+        state = json.loads(state_path.read_text(encoding="utf-8")).get("state")
+        return state if isinstance(state, str) and state else "invalid"
+    except (OSError, ValueError, AttributeError):
+        return "invalid"
 
 
 def _assembly_forge_satisfied(
@@ -1242,6 +1242,34 @@ def _assembly_forge_satisfied(
     return True
 
 
+def _expand_for_approval(root, feature, stage, release_binding, report, activity):
+    """Record the exit and require Forge to persist its actual human gate."""
+    activity.stage_started(stage.module, "expand")
+    ok, out = _run_cli(
+        stage.cli, ["expand", feature], root, heartbeat=activity.heartbeat
+    )
+    ok = ok is True and _forge_architect_state(root, feature) == "expanded"
+    receipt_path = Receipt(
+        module=stage.module,
+        stage="expand",
+        feature=feature,
+        ok=ok,
+        inputs=dict(release_binding),
+        outputs={"log_tail": out[-2000:], "assembly_run_id": report["run_id"]},
+    ).write(root)
+    status = "ok" if ok else "failed"
+    report["stages"].append(
+        {
+            "module": stage.module,
+            "stage": "expand",
+            "status": status,
+            "receipt": receipt_path.relative_to(root).as_posix(),
+        }
+    )
+    activity.stage_finished(stage.module, "expand", status)
+    return ok
+
+
 def _assembly_forge_architect(
     root: Path,
     feature: str,
@@ -1257,6 +1285,11 @@ def _assembly_forge_architect(
     ssat = _ssat_contract(root, feature)
     ssat_arg = ssat.relative_to(root).as_posix()
     state = _forge_architect_state(root, feature)
+    if state == "invalid":
+        _assembly_stage_failure(
+            stage, report, activity, "forge state is malformed", "FORGE_STATE_INVALID"
+        )
+        return True
     if not ssat.exists():
         report["paused_at"] = "architecture_contract"
         report["next_command"] = (
@@ -1265,54 +1298,27 @@ def _assembly_forge_architect(
         activity.stage_finished(stage.module, stage.name, "skipped")
         return True
     if state in {None, "intent"}:
-        activity.stage_started(stage.module, "expand")
-        ok, out = _run_cli(
-            stage.cli, ["expand", feature], root, heartbeat=activity.heartbeat
-        )
-        receipt_path = Receipt(
-            module=stage.module,
-            stage="expand",
-            feature=feature,
-            ok=ok,
-            inputs=dict(release_binding),
-            outputs={"log_tail": out[-2000:], "assembly_run_id": report["run_id"]},
-        ).write(root)
-        report["stages"].append(
-            {
-                "module": stage.module,
-                "stage": "expand",
-                "status": "ok" if ok else "failed",
-                "receipt": receipt_path.relative_to(root).as_posix(),
-            }
-        )
-        activity.stage_finished(stage.module, "expand", "ok" if ok else "failed")
-        report["paused_at"] = "architecture_approval"
-        report["next_command"] = f"forge gate architected {feature} {ssat_arg} --root ."
-        report["next_argv"] = [
-            "forge",
-            "gate",
-            "architected",
-            feature,
-            ssat_arg,
-            "--root",
-            str(root),
-        ]
-        return True
-    if state == "expanded":
-        report["paused_at"] = "architecture_approval"
-        report["next_command"] = f"forge gate architected {feature} {ssat_arg} --root ."
-        report["next_argv"] = [
-            "forge",
-            "gate",
-            "architected",
-            feature,
-            ssat_arg,
-            "--root",
-            str(root),
-        ]
+        if not _expand_for_approval(
+            root, feature, stage, release_binding, report, activity
+        ):
+            report["halted_at"] = "forgeline:expand"
+            return True
+    elif state == "expanded":
         activity.stage_finished(stage.module, stage.name, "skipped")
-        return True
-    return False
+    else:
+        return False
+    report["paused_at"] = "architecture_approval"
+    report["next_command"] = f"forge gate architected {feature} {ssat_arg} --root ."
+    report["next_argv"] = [
+        "forge",
+        "gate",
+        "architected",
+        feature,
+        ssat_arg,
+        "--root",
+        str(root),
+    ]
+    return True
 
 
 def _assembly_forge_review(
@@ -1815,6 +1821,53 @@ def _cli_action_result(result: object) -> tuple[bool, dict]:
     }
 
 
+def _record_stage_evidence(
+    root, feature, stage, receipt, result, report, meterlog, run_id, wall_ms
+):
+    """Bind the same CLI evidence to the stage receipt and its separate usage observation."""
+    ok, action_result = _cli_action_result(result)
+    out = result.get("output", "") if isinstance(result, dict) else ""
+    if not isinstance(out, str):
+        out = ""
+    ok, stage_evidence = _native_stage_evidence(
+        root, feature, stage, receipt, result, ok, action_result, report, out
+    )
+    ok = _verify_stage_source_binding(root, receipt, out, action_result, ok=ok)
+    receipt.ok = ok
+    attribution_block, reported_meter, ship_result = _stage_output_evidence(
+        out, ship=stage.module == "forgeline" and stage.name == "ship"
+    )
+    receipt.outputs.update(_assembly_stage_outputs(root, feature, out, ship_result))
+    receipt.outputs.update(stage_evidence)
+    receipt.outputs["cli_action"].update(action_result)
+    receipt.attribution = attribution_block
+    module_meter = reported_meter if reported_meter is not None else Meter()
+    usage_reported = reported_meter is not None
+    stage_meter = Meter(
+        wall_ms=wall_ms,
+        model_calls=module_meter.model_calls,
+        tokens_in=module_meter.tokens_in,
+        tokens_out=module_meter.tokens_out,
+    )
+    meterlog.record(
+        StageTiming(
+            stage.module,
+            stage.name,
+            wall_ms,
+            module_meter.model_calls,
+            module_meter.tokens_in,
+            module_meter.tokens_out,
+            ok,
+            usage_reported=usage_reported,
+            token_quality="exact" if usage_reported else "unknown",
+            feature=feature,
+            run_id=run_id,
+        )
+    )
+    receipt.meter = stage_meter
+    return ok, attribution_block, stage_evidence
+
+
 def _execute_assembly_stage(
     root: Path,
     feature: str,
@@ -1885,66 +1938,29 @@ def _execute_assembly_stage(
                 "streams_closed": False,
                 "reason": f"runner exception: {type(exc).__name__}",
             }
-    ok, action_result = _cli_action_result(result)
-    out = result.get("output", "") if isinstance(result, dict) else ""
-    if not isinstance(out, str):
-        out = ""
-    ok, stage_evidence = _native_stage_evidence(
-        root, feature, stage, receipt, result, ok, action_result, report, out
+    ok, attribution_block, stage_evidence = _record_stage_evidence(
+        root, feature, stage, receipt, result, report, meterlog, run_id, sw.wall_ms
     )
-    ok = _verify_stage_source_binding(root, receipt, out, action_result, ok=ok)
-    receipt.ok = ok
-    attribution_block, reported_meter, ship_result = _stage_output_evidence(
-        out, ship=stage.module == "forgeline" and stage.name == "ship"
-    )
-    receipt.outputs.update(_assembly_stage_outputs(root, feature, out, ship_result))
-    receipt.outputs.update(stage_evidence)
-    receipt.outputs["cli_action"].update(action_result)
-    receipt.attribution = attribution_block
-    module_meter = reported_meter if reported_meter is not None else Meter()
-    usage_reported = reported_meter is not None
-    stage_meter = Meter(
-        wall_ms=sw.wall_ms,
-        model_calls=module_meter.model_calls,
-        tokens_in=module_meter.tokens_in,
-        tokens_out=module_meter.tokens_out,
-    )
-    meterlog.record(
-        StageTiming(
-            stage.module,
-            stage.name,
-            sw.wall_ms,
-            module_meter.model_calls,
-            module_meter.tokens_in,
-            module_meter.tokens_out,
-            ok,
-            usage_reported=usage_reported,
-            feature=feature,
-            run_id=run_id,
-        )
-    )
-    receipt.meter = stage_meter
     try:
         receipt_path = receipt.write(root)
     except (OSError, ValueError) as error:
         _sequence_error(report, stage.stage_id, error)
         return False
     ok = _assembly_outcome(root, feature, run_id, sequence, receipt_path, report) and ok
+    status = "ok" if ok else "failed"
     receipt_fields = _assembly_receipt_fields(root, receipt, receipt_path)
     report["stages"].append(
         {
             "module": stage.module,
             "stage": stage.name,
-            "status": "ok" if ok else "failed",
+            "status": status,
             "wall_ms": sw.wall_ms,
             "attribution": attribution_block,
             **stage_evidence,
             **receipt_fields,
         }
     )
-    activity.stage_finished(
-        stage.module, stage.name, "ok" if ok else "failed", wall_ms=sw.wall_ms
-    )
+    activity.stage_finished(stage.module, stage.name, status, wall_ms=sw.wall_ms)
     if not ok:
         report["halted_at"] = stage.stage_id
     return ok

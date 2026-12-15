@@ -1145,6 +1145,11 @@ def _live_options(values: list[str]):
         "--attach", action="store_true", help="start or reuse the local viewer"
     )
     mode.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
+    mode.add_argument(
+        "--usage-stdin",
+        action="store_true",
+        help="record filtered cumulative host counters from stdin (JSON lines)",
+    )
     options = parser.parse_args(values[:separator])
     if separator < len(values) and not command:
         parser.error("supply a brick command after --")
@@ -1182,12 +1187,41 @@ def _live_target(root: Path, directory: Path, options, command: list[str]) -> in
     return 0
 
 
+def _record_live_usage(options, command):
+    import sys
+    from .live_activity import record_host_usage
+
+    if command or options.host not in ("codex", "claude"):
+        print(
+            "--usage-stdin requires --host codex or claude and no command",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        root = options.root.resolve(strict=True)
+        raw = sys.stdin.buffer.readline(65537)
+        if not raw:
+            raise ValueError("Missing host counter")
+        while raw:
+            record_host_usage(root, options.host, raw)
+            raw = sys.stdin.buffer.readline(65537)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+        print(
+            "Factory Live: invalid, incomplete or out-of-order host usage.",
+            file=sys.stderr,
+        )
+        return 2
+    return 0
+
+
 def run_live(values: list[str]) -> int:
     """Launch the read-only pane or wrap a real brick invocation."""
 
     from .live_activity import app_scope, client_app
 
     options, command = _live_options(values)
+    if options.usage_stdin:
+        return _record_live_usage(options, command)
     with app_scope(options.app or client_app(options.host)):
         if options.app and not command and not options.background:
             options.attach = True

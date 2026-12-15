@@ -146,6 +146,11 @@ h1 { font-size: clamp(1.8rem,4.5vw,4.2rem); line-height:normal; margin:10px 0 18
 .preview-videos .section-head h2 { font-size:1.3rem; letter-spacing:-.025em; margin:0 0 8px; }
 .preview-videos .section-head p { font-size:.92rem; line-height:1.5; }
 .preview-videos figcaption { font-size:.85rem; line-height:1.5; padding:12px 14px; }
+.sidecourt { border-block:1px solid var(--line); margin:0 0 12px; }
+.sidecourt h2 { font-size:clamp(2rem,4vw,3.25rem); line-height:1.06; margin:12px 0; }
+.sidecourt p { margin:0 0 18px; color:var(--muted); }
+.sidecourt video { display:block; width:100%; aspect-ratio:16/9; background:var(--cream); }
+.sidecourt video:focus-visible { outline:3px solid var(--focus); outline-offset:4px; }
 .brick-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
 @media(max-width:50rem) {
  .shell { width:calc(100% - 28px); }
@@ -182,6 +187,7 @@ h1 { font-size: clamp(1.8rem,4.5vw,4.2rem); line-height:normal; margin:10px 0 18
     <header>
       <a class="brand" href="#main" aria-label="Code Factory home"><span class="mark">CF</span> Code Factory</a>
       <nav aria-label="Primary navigation">
+        <a href="#sidecourt">Watch Sidecourt</a>
         <a href="#story-video">Product tour</a>
         <a href="https://github.com/zrk222/code-factory" target="_blank" rel="noopener noreferrer">GitHub source</a>
         <a class="button" href="#bricks">Meet the bricks</a>
@@ -248,6 +254,18 @@ h1 { font-size: clamp(1.8rem,4.5vw,4.2rem); line-height:normal; margin:10px 0 18
             <p>For project code, run <code>factory scan --root . --static-only</code> locally.</p>
           </details>
           <p><a href="#start">Check your own project</a> or try <code>uvx --from factoryline-code-factory factory first-proof</code> locally.</p>
+        </section>
+        <section id="sidecourt" class="sidecourt story-layout" aria-labelledby="sidecourt-title">
+          <div>
+            <span class="eyebrow">Sidecourt · 88 seconds</span>
+            <h2 id="sidecourt-title">Two players. One spot left.</h2>
+            <p>Follow the booking rule from a written brief to a working app. See why the first test missed a broken rule, then watch two browsers compete for the last spot.</p>
+            <a href="https://zrk222.github.io/code-factory/sidecourt/" target="_blank" rel="noopener noreferrer">Open the captioned film in a new tab</a>
+          </div>
+          <video class="visual" controls playsinline preload="none" crossorigin="anonymous" poster="https://zrk222.github.io/code-factory/sidecourt/poster.jpg" aria-label="Sidecourt, from PRD to working app">
+            <source src="https://zrk222.github.io/code-factory/sidecourt/Sidecourt.mp4" type="video/mp4">
+            <track kind="captions" srclang="en" label="English" src="https://zrk222.github.io/code-factory/sidecourt/Sidecourt.vtt">
+          </video>
         </section>
         <section id="bricks" aria-labelledby="bricks-title">
           <div class="section-head">

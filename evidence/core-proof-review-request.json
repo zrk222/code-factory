@@ -116,7 +116,8 @@
         "tests/test_assembly.py::test_required_forge_stage_is_not_skipped_without_a_prior_passing_receipt",
         "tests/test_janitor.py::test_janitor_receipt_replacement_halts_ship_and_resume",
         "tests/test_appforge_mobile_evidence.py::test_release_contract_rejects_mobile_evidence_for_another_commit",
-        "tests/test_github_proof_review.py::test_core_proof_review_binds_brick_and_auditability_contracts"
+        "tests/test_github_proof_review.py::test_core_proof_review_binds_brick_and_auditability_contracts",
+        "tests/test_assembly.py::test_architecture_pause_requires_confirmed_expansion"
       ],
       "inputs": [
         ".github/workflows/ci.yml",
@@ -481,7 +482,8 @@
         "tests/test_review_audits.py::test_reported_command_canary_file_is_unchanged_and_scans_without_finding",
         "tests/test_review_audits.py::test_reported_canary_fixture_and_mutation_are_newline_portable",
         "tests/test_review_audits.py::test_reported_canary_test_mutations_keep_finding_after_admission",
-        "tests/test_review_audits.py::test_reported_canary_consumer_mutations_keep_finding_after_admission"
+        "tests/test_review_audits.py::test_reported_canary_consumer_mutations_keep_finding_after_admission",
+        "tests/test_cli_bootstrap.py::test_daily_checkpoint_stops_later_missions_and_preserves_first_failure"
       ],
       "inputs": [
         "factoryline/cli_wrap.py",
@@ -522,7 +524,11 @@
         "factoryline/review_audits.py",
         "tests/fixtures/command-canary.txt",
         "plugins/code-factory-session-recorder/scripts/record_hook.py",
-        "tests/test_review_audits.py"
+        "tests/test_review_audits.py",
+        "factoryline/assembly.py",
+        "factoryline/continuation.py",
+        "factoryline/verification.py",
+        "factoryline/live_activity.py"
       ],
       "outputs": [
         ".factory/github-proof-review/scan-and-first-proof-routing.xml"
@@ -1655,7 +1661,17 @@
         "tests/test_savings.py::test_savings_cli_compares_exact_usage_files_and_keeps_their_digests",
         "tests/test_publication_metadata.py::test_intellij_source_uses_supported_choice_dialog_api_with_safe_defaults",
         "tests/test_studio.py::test_observe_client_interruption_is_recorded_once",
-        "tests/test_studio.py::test_live_token_preview_command_and_connection_states"
+        "tests/test_studio.py::test_live_token_preview_command_and_connection_states",
+        "tests/test_assembly.py::test_live_host_meter_tracks_distinct_sessions_across_tabs",
+        "tests/test_assembly.py::test_live_host_meter_only_exposes_aggregate_counts",
+        "tests/test_assembly.py::test_live_host_meter_claude_sums_cumulative_models_once",
+        "tests/test_assembly.py::test_live_host_meter_rejects_tainted_counters",
+        "tests/test_assembly.py::test_live_host_meter_never_refreshes_old_or_invalid_reports",
+        "tests/test_assembly.py::test_live_stage_meter_distinguishes_explicit_zero_unknown_and_exact",
+        "tests/test_assembly.py::test_live_stage_meter_does_not_coerce_missing_or_estimated_counts",
+        "tests/test_assembly.py::test_live_host_meter_continuous_input_across_sessions",
+        "tests/test_assembly.py::test_live_host_meter_concurrent_writers_do_not_overcount",
+        "tests/test_assembly.py::test_live_meter_first_unpaired_run_updates_in_same_refresh"
       ],
       "inputs": [
         "CHANGELOG.md",
@@ -1689,7 +1705,8 @@
         "tests/test_deep_audit_contract.py",
         "tests/test_publication_metadata.py",
         "tests/test_savings.py",
-        "tests/test_studio.py"
+        "tests/test_studio.py",
+        "tests/test_assembly.py"
       ],
       "outputs": [
         ".factory/github-proof-review/coordinator-and-review-boundaries.xml"

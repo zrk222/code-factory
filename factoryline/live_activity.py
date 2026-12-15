@@ -4,8 +4,8 @@ Meter rows are intentionally appended only after a stage has finished.  That is
 right for immutable measurement, but it leaves an operator looking at a quiet
 dashboard while a long-running stage is actually in flight.  This module adds
 an atomic *ephemeral state projection* alongside that ledger.  It is not a
-receipt, does not report tokens or cost, and never turns missing observations
-into zero.
+receipt. Host and stage counters stay separate from paired savings.
+Missing observations remain unknown.
 """
 
 from __future__ import annotations
@@ -559,7 +559,7 @@ def live_record(path: Path) -> dict[str, Any]:
             return {}
         with path.open("rb") as stream:
             value = json.loads(stream.read(65537))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return value if isinstance(value, dict) else {}
 
@@ -986,17 +986,23 @@ def _live_token_savings(root: Path, refresh_window: int) -> dict[str, Any]:
     }
 
 
-@lru_cache(maxsize=16)
 def _live_run_usage(root: Path, refresh_window: int) -> dict[str, Any]:
-    """Aggregate bounded Assembly receipts independently of comparison pairs."""
+    """Invalidate immediately when an atomic run receipt arrives."""
+    try:
+        runs = _local_directory(_local_directory(root / ".factory") / "runs")
+        return _run_totals(runs, runs.stat().st_mtime_ns, refresh_window)
+    except (OSError, ValueError):
+        return dict(runs=0, measured=0, tokens_in=None, tokens_out=None)
+
+
+@lru_cache(maxsize=16)
+def _run_totals(runs, stamp, refresh_window):
     from .run_metrics import RUN_SCHEMA, _normalize_usage
     from .savings import _check_total
 
-    try:
-        runs = _local_directory(_local_directory(root / ".factory") / "runs")
-        paths = nlargest(OPERATION_LIMIT, runs.glob("*.json"))
-    except (OSError, ValueError):
-        paths = []
+    paths = nlargest(
+        OPERATION_LIMIT, runs.glob("*.json"), key=lambda p: p.lstat().st_mtime_ns
+    )
     recorded = measured = incoming = outgoing = 0
     for path in paths:
         row = live_record(path)
@@ -1019,6 +1025,166 @@ def _live_run_usage(root: Path, refresh_window: int) -> dict[str, Any]:
         "tokens_in": str(incoming) if measured else None,
         "tokens_out": str(outgoing) if measured else None,
     }
+
+
+def _host_counts(host, event):
+    """Accept cumulative counters, never message text or per-turn deltas."""
+    from .savings import _usage_count, _check_total
+
+    if host == "codex" and event["method"] == "thread/tokenUsage/updated":
+        params = event["params"]
+        total = params["tokenUsage"]["total"]
+        incoming = _usage_count(total, "inputTokens")
+        outgoing = _usage_count(total, "outputTokens")
+        _check_total({"total_tokens": total["totalTokens"]}, incoming + outgoing)
+        return params["threadId"], incoming, outgoing
+    if host == "claude" and event["type"] == "result":
+        models = event["modelUsage"]
+        if not isinstance(models, dict) or not models:
+            raise ValueError("Missing cumulative Claude counters")
+        inputs = ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
+        return (
+            event["session_id"],
+            sum(_usage_count(row, key) for row in models.values() for key in inputs),
+            sum(_usage_count(row, "outputTokens") for row in models.values()),
+        )
+    raise ValueError("Expected a cumulative host usage event")
+
+
+def _host_record(path):
+    from .savings import _usage_count
+
+    row = live_record(path)
+    when = _parse_time(row.get("updated_at"))
+    if (
+        not when
+        or row.get("session_sha256") != path.stem
+        or when > datetime.now(timezone.utc)
+    ):
+        raise ValueError("Invalid host counter")
+    return _usage_count(row, "tokens_in"), _usage_count(row, "tokens_out"), when
+
+
+def record_host_usage(root, host, raw):
+    """Upsert one host snapshot per workspace session, shared across Live tabs."""
+    from .enterprise_ops import _acquire_file_lock, _release_file_lock, _thread_lock_for
+
+    if len(raw) > 65536:
+        raise ValueError("Oversized counter")
+    session, incoming, outgoing = _host_counts(host, json.loads(raw))
+    if not isinstance(session, str) or not session.strip() or len(session) > 512:
+        raise ValueError("Missing host session")
+    key = sha256(f"{host}:{session}".encode()).hexdigest()
+    state = _local_directory(root / ".factory", create=True)
+    store = _local_directory(state / "live-usage", create=True)
+    path = store / f"{key}.json"
+    marker = store / ".lock"
+    if marker.is_symlink() or path.is_symlink():
+        raise ValueError("Linked counter")
+    with _thread_lock_for(marker), marker.open("a+b") as stream:
+        backend = _acquire_file_lock(stream)
+        try:
+            _update_host_record(path, incoming, outgoing)
+        finally:
+            _release_file_lock(stream, backend)
+
+
+def _update_host_record(path, incoming, outgoing):
+    if path.exists():
+        before_in, before_out, _ = _host_record(path)
+        if incoming < before_in or outgoing < before_out:
+            raise ValueError("Out-of-order host totals")
+        if (incoming, outgoing) == (before_in, before_out):
+            return
+    write_live_record(
+        path,
+        dict(
+            session_sha256=path.stem,
+            updated_at=_now(),
+            tokens_in=incoming,
+            tokens_out=outgoing,
+        ),
+    )
+
+
+def _live_host_usage(root):
+    """Keep host totals separate from Factory execution and paired savings."""
+    empty = dict(sessions=0, tokens_in=None, tokens_out=None, updated_at=None)
+    try:
+        store = _local_directory(_local_directory(root / ".factory") / "live-usage")
+        rows = []
+        for path in store.glob("*.json"):
+            if len(rows) >= 4096 or not re.fullmatch("[a-f0-9]{64}", path.stem):
+                raise ValueError("Invalid or oversized counter directory")
+            rows.append(_host_record(path))
+    except FileNotFoundError:
+        rows = []
+    except (OSError, ValueError, TypeError):
+        return dict(empty, action="invalid")
+    if not rows:
+        return dict(empty, action="connect")
+    latest = max(r[2] for r in rows)
+    age = (datetime.now(timezone.utc) - latest).total_seconds()
+    return dict(
+        sessions=len(rows),
+        tokens_in=str(sum(r[0] for r in rows)),
+        tokens_out=str(sum(r[1] for r in rows)),
+        updated_at=latest.isoformat(),
+        action="reported" if age <= 300 else "stale",
+    )
+
+
+def _recent_meter_lines(root):
+    """Read complete rows from the bounded tail of the append-only stage meter."""
+    try:
+        path = _local_directory(root / ".factory") / "meter.jsonl"
+        info = path.lstat()
+        if (
+            path.is_symlink()
+            or getattr(info, "st_file_attributes", 0) & 0x400
+            or not path.is_file()
+        ):
+            return []
+        offset = max(0, info.st_size - 262144)
+        with path.open("rb") as stream:
+            stream.seek(offset)
+            lines = stream.read(262144).split(b"\n")
+        return lines[int(bool(offset)) : -1][-OPERATION_LIMIT:]
+    except (OSError, ValueError):
+        return []
+
+
+def _live_local_usage(root):
+    """Show explicitly reported local counters even before a comparison exists."""
+    from .run_metrics import _validate_usage_counts
+
+    measured = model_free = unknown = incoming = outgoing = 0
+    for line in _recent_meter_lines(root):
+        try:
+            row = json.loads(line)
+            _validate_usage_counts(row)
+            if (
+                row.get("usage_reported") is not True
+                or row.get("token_quality") != "exact"
+            ):
+                unknown += 1
+                continue
+        except (ValueError, AttributeError, RecursionError):
+            unknown += 1
+            continue
+        measured += 1
+        model_free += int(
+            row["model_calls"] == row["tokens_in"] == row["tokens_out"] == 0
+        )
+        incoming += row["tokens_in"]
+        outgoing += row["tokens_out"]
+    return dict(
+        measured=measured,
+        model_free=model_free,
+        unknown=unknown,
+        tokens_in=str(incoming) if measured else None,
+        tokens_out=str(outgoing) if measured else None,
+    )
 
 
 def _brief_fields(data: dict) -> dict:
@@ -1159,6 +1325,32 @@ def _review_summary(review):
     )
 
 
+def _daily_milestone(report):
+    """Keep only a bounded result from the local check, never incident details."""
+    if report["verdict"] == "BLOCK":
+        if any(
+            row.get("lane") == "assembly"
+            and (row.get("build") or {}).get("status") == "waiting_for_human"
+            for row in report["lanes"]
+        ):
+            return "checkpoint"
+        return "blocked"
+    if report["verdict"] != "PASS":
+        return "review"
+    proof = report.get("regression") or {}
+    if proof.get("state") == "VERIFIED" and all(
+        re.fullmatch("[0-9a-f]{64}", str(proof.get(key)))
+        for key in (
+            "patch_sha256",
+            "proof_sha256",
+            "rehearsal_sha256",
+            "contract_sha256",
+        )
+    ):
+        return "repair"
+    return "passed"
+
+
 def record_daily_check(root: Path, report: dict) -> None:
     """Bind the display summary to this wrapper's operation, never to arbitrary paths."""
     operation = _DIRECT.get() or os.environ.get("FACTORY_LIVE_OPERATION", "")
@@ -1174,6 +1366,7 @@ def record_daily_check(root: Path, report: dict) -> None:
             for key in ("scope", "task", "verdict", "elapsed_ms", "receipt_sha256")
         }
         view["lanes"] = len(report["lanes"])
+        view["milestone"] = _daily_milestone(report)
         view["review"] = _review_summary(report.get("review"))
         write_live_record((directory / operation).with_suffix(".daily"), view)
     except (OSError, ValueError, TypeError, KeyError):
@@ -1211,6 +1404,10 @@ def _daily_summary(path: Path, row: dict) -> dict | None:
         k: data.get(k)
         for k in ("scope", "task", "verdict", "elapsed_ms", "lanes", "receipt_sha256")
     }
+    if data["verdict"] == "PASS" and row.get("exit_code") == 0:
+        view["milestone"] = "repair" if data.get("milestone") == "repair" else "passed"
+    elif data["verdict"] == "BLOCK" and data.get("milestone") == "checkpoint":
+        view["milestone"] = "checkpoint"
     view["review"] = _review_summary(data.get("review"))
     return view
 
@@ -1331,6 +1528,8 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
         "assembly": _assembly_view(root),
         "token_savings": _live_token_savings(workspace, window),
         "token_usage": _live_run_usage(workspace, window),
+        "host_usage": _live_host_usage(workspace),
+        "local_usage": _live_local_usage(workspace),
         "proof_outcomes": _live_proof_outcomes(workspace, window),
     }
 
@@ -1405,5 +1604,5 @@ def activity_identity(root: Path) -> dict:
         "workspace_sha256": identity,
         "reporting": "read-only.v1",
         "handoffs": "replay.v1",
-        "motion": "events.v4",
+        "motion": "events.v5",
     }

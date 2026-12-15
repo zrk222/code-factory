@@ -2942,6 +2942,8 @@ def test_daily_check_assembly_requires_intent_and_complete_stages(
     assert daily._prepare_mission(tmp_path, "checkout")["state"] == "BLOCK"
     assert not calls
     monkeypatch.setattr(assembly, "_current_spec_gate", lambda *_: True)
+    assert daily._prepare_mission(tmp_path, "checkout.v2")["reason"] == "feature"
+    assert not calls
     assert daily._prepare_mission(tmp_path, "checkout")["state"] == "BLOCK"
     assert calls == ["checkout"]
 
@@ -3224,6 +3226,10 @@ def test_daily_check_rejects_paused_and_mismatched_runs(tmp_path, monkeypatch):
     monkeypatch.setattr(assembly, "_current_spec_gate", lambda *_: True)
     for field, value in [
         ("paused_at", "implementation_fill"),
+        ("halted_at", "sequence:resume"),
+        ("sequence_error", {"code": "SEQUENCE_EVIDENCE_ERROR"}),
+        ("resume_refusal", "changed"),
+        ("dry_run", True),
         ("sequence_run_id", "old"),
         ("sequence_recorded", False),
     ]:
@@ -3261,6 +3267,62 @@ def test_daily_check_rejects_paused_and_mismatched_runs(tmp_path, monkeypatch):
     packet = {"actions": [], "lanes": []}
     daily._mission_lane(tmp_path, "sample", packet, False, True)
     assert packet["lanes"][0]["missing"] == ["current_sequence"] and packet["actions"]
+
+
+@pytest.mark.parametrize(
+    ("checkpoint", "stage", "expected", "action"),
+    [
+        ("decision_goldens", "ok", "waiting_for_human", "supply expected outcomes"),
+        ("architecture_approval", "ok", "waiting_for_human", "architecture owner"),
+        ("architecture_approval", "failed", "halted", "Inspect the failed gate"),
+    ],
+)
+def test_daily_checkpoint_stops_later_missions_and_preserves_first_failure(
+    tmp_path, monkeypatch, checkpoint, stage, expected, action
+):
+    from factoryline import assembly, cli_first_lap as daily, verification
+
+    calls = []
+
+    def assemble(root, name):
+        calls.append(name)
+        return dict(
+            run_id="first",
+            sequence_run_id="first",
+            sequence_recorded=True,
+            paused_at=checkpoint,
+            next_command="UNREVIEWED",
+            next_argv=["UNREVIEWED"],
+            stages=[dict(module="forgeline", stage="expand", status=stage)],
+        )
+
+    monkeypatch.setattr(assembly, "_current_spec_gate", lambda *_: True)
+    monkeypatch.setattr(assembly, "assemble", assemble)
+    monkeypatch.setattr(
+        verification,
+        "verify_feature",
+        lambda *_a, **_kw: pytest.fail("premature verification"),
+    )
+    packet = daily._brick_packet(
+        str(tmp_path), ["first", "later"], False, "a" * 40, None, None, run=True
+    )
+    assert calls == ["first"]
+    assert [row["state"] for row in packet["lanes"]] == ["BLOCK", "BLOCK"]
+    build = packet["lanes"][0]["build"]
+    assert build["status"] == expected and build["run_id"] == "first"
+    assert len(packet["actions"]) == 1 and action in packet["actions"][0]
+    assert ("rerun the same reviewed factory check" in packet["actions"][0]) == (
+        expected == "waiting_for_human"
+    )
+    assert "UNREVIEWED" not in json.dumps(packet)
+    if checkpoint == "decision_goldens":
+        assert daily._review_repair(packet, "reliability") == "hsf"
+    # The earlier run ID cannot substitute for current intent on a retry.
+    monkeypatch.setattr(assembly, "_current_spec_gate", lambda *_: False)
+    retry = daily._brick_packet(
+        str(tmp_path), ["first", "later"], False, "b" * 40, None, None, run=True
+    )
+    assert calls == ["first"] and retry["lanes"][0]["build"]["reason"] == "spec"
 
 
 def test_daily_check_incident_cannot_be_displaced_by_repair(

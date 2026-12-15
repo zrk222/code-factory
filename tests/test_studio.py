@@ -3929,6 +3929,27 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 "No completed local proof pairs."
             )
             expect(page.locator("#proof-time")).to_be_hidden()
+            expect(page.locator("#award-check")).to_have_attribute(
+                "data-earned", "false"
+            )
+            page.evaluate("""() => {
+              const host = {sessions:1, action:'reported', tokens_in:'9',tokens_out:'10'};
+              const local = {unknown:0,measured:1,model_free:1,tokens_in:'0',tokens_out:'0'};
+              const value = () => document.getElementById('tokens-saved').textContent;
+              const check = (v) => { if (value() !== v) throw Error(value()+' != '+v); };
+              paintTokenSavings(null,null,host,local); check('19 tokens');
+              paintTokenSavings(null,null,null,local); check('0 tokens');
+              paintTokenSavings(null,null,{action:'invalid'},null); check('Connect usage');
+              paintTokenSavings(null,null,{...host,action:'stale'},null);
+              if (document.getElementById('meter-source').textContent !== 'History') throw Error('stale host');
+              paintTokenSavings({pairs:1,saved_tokens:'1',with_factory_tokens:'9',without_factory_tokens:'10'},null,host,local);
+              check('1 saved · 10.0% less');
+              paintMilestones({verdict:'PASS',milestone:'repair'},null,null);
+              const repair = document.getElementById('award-repair');
+              if(repair.dataset.earned!=='true')throw Error('lost repair');
+              paintMilestones({verdict:'BLOCK',milestone:'checkpoint'},null,null);
+              if(repair.dataset.earned!=='false'|| !document.getElementById('reward-note').textContent.includes('Human checkpoint'))throw Error('false reward');
+            }""")
             snapshot["proof_outcomes"] = {
                 "attempted": 2,
                 "caught": 1,
@@ -4167,6 +4188,16 @@ def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypat
     op.record(status="finished", exit_code=1)
     snapshot = live.live_view_snapshot(tmp_path)
     assert snapshot["daily_check"]["lanes"] == 1
+    assert "milestone" not in snapshot["daily_check"]
+    report["lanes"] = [{"lane": "assembly", "build": {"status": "waiting_for_human"}}]
+    assert live._daily_milestone(report) == "checkpoint"
+    report.update(verdict="PASS", regression={"state": "VERIFIED"})
+    assert live._daily_milestone(report) == "passed"
+    for k in ("patch_sha256", "proof_sha256", "rehearsal_sha256", "contract_sha256"):
+        report["regression"][k] = "e" * 64
+    assert live._daily_milestone(report) == "repair"
+    report["verdict"] = "WARN"
+    assert live._daily_milestone(report) == "review"
     assert "PRIVATE" not in json.dumps(snapshot)
     op.path.with_suffix(".daily").write_text('{"task":"PRIVATE_PATH"}')
     assert not live.live_view_snapshot(tmp_path)["daily_check"]
@@ -4419,7 +4450,7 @@ def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
             assert body.count('<svg class="glyph"') == len(BRICKS) + 1
             assert "prefers-reduced-motion" in body
             assert 'id="resolved-count"' in body
-            assert 'id="tokens-saved">Not measured' in body
+            assert 'id="tokens-saved">Listening' in body
             assert "First Proof outcomes" in body
             for endpoint in ("/api/live/reporting", "/api/live/reporting/summary"):
                 connection.request("GET", endpoint)

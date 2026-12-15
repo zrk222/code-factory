@@ -334,6 +334,39 @@ The command's own root determines the code it processes.
   several apps share a project. The selected brick shows a sampled basename
   for supported commands. No command arguments or full file paths are shown.
 
+### Connect host counters to Live
+
+Live shows reported Assembly usage before any comparison. It also reads the
+latest 128 completed stage rows within the last 256 KiB of the local meter.
+Only an explicit exact report can show zero. A missing report stays unknown.
+
+For host usage, route **only cumulative token counters for the selected
+workspace** to one of these commands, one UTF-8 JSON object per line (64 KiB
+maximum). Keep the pipe open for updates. A host name alone supplies no counts.
+
+```sh
+factory live --root . --host codex --usage-stdin
+factory live --root . --host claude --usage-stdin
+```
+
+- For [Codex App Server](https://learn.chatgpt.com/docs/app-server#turn-events),
+  forward `thread/tokenUsage/updated` with `method`, `params.threadId` and
+  `params.tokenUsage.total` containing `inputTokens`, `outputTokens` and
+  `totalTokens`. Cached inputs and reasoning are already included.
+- For the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/cost-tracking),
+  project each `type: result` into `type`, `session_id` and `modelUsage` with
+  only `inputTokens`, `cacheReadInputTokens`, `cacheCreationInputTokens` and
+  `outputTokens` per model. Per-turn usage and context-window snapshots cannot
+  supply session totals. Never forward transcripts, costs or the full event stream.
+
+The local store under `.factory/live-usage/` keeps only a hashed session key,
+two counts and the time they advanced. Each host session contributes once
+across workspace tabs. Repeated snapshots do not refresh the clock. Reports
+older than five minutes show as stale. Invalid counters or more than 4,096
+local session records withhold the aggregate. A session may include other
+work. Never add host totals to Assembly or stage usage, or infer savings from
+a single run.
+
 ### Compare token usage
 
 Open **Compare token usage**. Enter exact totals to preview the difference,
