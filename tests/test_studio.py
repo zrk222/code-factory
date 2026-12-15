@@ -370,18 +370,25 @@ def test_activity_proof_outcomes_require_linked_receipts(tmp_path):
             tampered = Path(artifacts["paths"]["json"])
     observed = live_view_snapshot(tmp_path)["proof_outcomes"]
     assert observed["attempted"] == 2 and observed["caught"] == 1
+    assert observed["repeat_proof"] and observed["active_days"] == 2
+    assert observed["time_to_second_seconds"] == 86400
     assert observed["timed_commands"] == 4 and observed["median_command_ms"] >= 0
     assert observed["trend"] == [
         {"day": "2026-12-13", "attempted": 1, "caught": 0},
         {"day": "2026-12-14", "attempted": 1, "caught": 1},
     ]
     assert "private-fixture" not in json.dumps(observed)
+    from factoryline.cli_first_lap import _project_outcomes
+
+    assert _project_outcomes(tmp_path)["first_proof"] == observed
     tampered.write_text("{}", encoding="utf-8")
     from factoryline.live_activity import _live_proof_outcomes
 
     _live_proof_outcomes.cache_clear()
     observed = live_view_snapshot(tmp_path)["proof_outcomes"]
     assert observed["attempted"] == 1 and observed["caught"] == 0
+    assert not observed["repeat_proof"] and observed["active_days"] == 1
+    assert observed["time_to_second_seconds"] is None
     assert observed["latest_caught"] is False
 
 

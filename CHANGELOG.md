@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Check a signed worker plan with `factory adopt --verify-workers` before execution. A valid signature leaves coverage and independent review open.
+- See repeat proofs, active days and the gap between two recent proofs in `factory adopt`. The measurements stay local.
+- Isolate sandbox checkout and activation tests from the hosted database. Live Full Suite redemption remains unverified.
+
 ## 0.52.12 (2026-12-15)
 
 - **Keep empty commits moving.** A plain staged check returns `NO_CHANGES` without claiming proof. Strict checks and committed block rules still require changes. Generated lifecycle receipts stay out of Git without hiding your own files.

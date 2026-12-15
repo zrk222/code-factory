@@ -384,6 +384,13 @@ def _live_proof_outcomes(root: Path, refresh_window: int) -> dict[str, Any]:
         timings.extend(durations)
     return {
         "attempted": len(timeline),
+        "repeat_proof": len(timeline) >= 2,
+        "active_days": len(days),
+        "time_to_second_seconds": (
+            int((timeline[1][0] - timeline[0][0]).total_seconds())
+            if len(timeline) >= 2
+            else None
+        ),
         "caught": sum(row[2] for row in timeline),
         "trend": list(days.values())[-6:],
         "timed_commands": len(timings),

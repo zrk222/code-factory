@@ -2968,6 +2968,52 @@ def test_daily_check_adoption_and_language_receipt(tmp_path, capsys):
         daily._language_result(result, 0, ["--native-manifest"])
 
 
+@pytest.mark.parametrize(
+    "config", [None, "{}", '{"scope":"full","scope":"local-static"}']
+)
+def test_adopt_verify_workers_fails_closed_without_worker_execution(
+    tmp_path, capsys, config
+):
+    from factoryline.cli_bootstrap import main
+    from factoryline import compat_sha
+
+    if config is not None:
+        path = tmp_path / ".factory/native-worker-config.json"
+        path.parent.mkdir()
+        path.write_text(config)
+    assert main(["adopt", "--root", str(tmp_path), "--verify-workers", "--json"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    check = result["workers"]
+    assert check["state"] == "BLOCKED" and check["stage"] == "configuration"
+    assert not check["executed"] and not check["coverage_verified"]
+    assert not result["release_approval"] and not result["ran_tests"]
+    assert result["next_action"] == result["worker_hint"]
+    assert result.pop("receipt_sha256") == compat_sha(result)
+
+
+def test_adopt_skips_python_analysis_unless_details_need_it(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import adoption
+    from factoryline.cli_bootstrap import main
+
+    (tmp_path / "test_shop.py").write_text("def test_shop(): pass")
+    calls = []
+    original = adoption._survey_reasons
+
+    def track(*args):
+        calls.append(True)
+        return original(*args)
+
+    monkeypatch.setattr(adoption, "_survey_reasons", track)
+    for flags in ([], ["--json"], ["--details", "--json"]):
+        assert main(["adopt", "--root", str(tmp_path), *flags]) == 0
+        assert "python" in capsys.readouterr().out
+    assert calls == []
+    assert main(["adopt", "--root", str(tmp_path), "--details"]) == 0
+    assert calls == [True]
+
+
 def test_daily_check_adopt_without_tests_never_launches_workers(tmp_path, capsys):
     from factoryline.cli_bootstrap import main
 

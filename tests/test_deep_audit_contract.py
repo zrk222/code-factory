@@ -6506,6 +6506,34 @@ def test_signed_local_static_scan_runs_without_docker_or_full_audit_credit(
     monkeypatch.setattr(
         deep_audit, "_docker_base", lambda: pytest.fail("Docker reached")
     )
+    preview = adoption.inspect_worker_config(root, adoption._WORKER_CONFIG)
+    assert preview["state"] == "SIGNATURE_VERIFIED"
+    assert preview["scope"] == "local-static" and preview["lanes"] == 1
+    assert preview["independent_review_required"] is True
+    assert not preview["executed"] and not preview["coverage_verified"] and not calls
+    assert preview["candidate_sha256"] == plan["candidate_sha256"]
+    assert preview["manifest_sha256"] == pin
+    original = authorization.read_bytes()
+    authorization.write_text("{}", encoding="utf-8")
+    bad = adoption.inspect_worker_config(root, adoption._WORKER_CONFIG)
+    assert bad["state"] == "BLOCKED" and bad["stage"] == "authorization"
+    execution_sign(
+        authorization,
+        dict(
+            payload,
+            issued_at=(now - timedelta(minutes=10)).isoformat(),
+            expires_at=(now - timedelta(minutes=5)).isoformat(),
+        ),
+        material["coordinator"],
+    )
+    expired = adoption.inspect_worker_config(root, adoption._WORKER_CONFIG)
+    assert expired["state"] == "BLOCKED" and expired["code"] == "E_REVIEW_FRESHNESS"
+    authorization.write_bytes(original)
+    manifest.write_text("{}", encoding="utf-8")
+    bad = adoption.inspect_worker_config(root, adoption._WORKER_CONFIG)
+    assert bad["state"] == "BLOCKED" and bad["stage"] == "manifest"
+    manifest.write_text(json.dumps(plan), encoding="utf-8")
+    assert not calls
     worker = adoption._native_worker_lane(root, None, True)
     assert calls == [lane["id"]]
     result = worker["result"]

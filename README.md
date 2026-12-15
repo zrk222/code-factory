@@ -200,18 +200,31 @@ No model or hosted review runs in this command.
 
 **One next action.** Each daily check includes a Polymath review of security, correctness, UX, reliability and check duration. It uses the receipt's existing evidence and costs no additional model calls. In JSON, each review points to lane indices. Check time uses the local elapsed time and budget. Missing evidence stays visible. The review cannot override a block or grant approval.
 
-Run `factory adopt` to see a first step, language hints and recent project
-results. It reuses Live's last 24 local proof directories, counts distinct
-linked non-demo receipts and reports token differences only for matched pairs.
-Use `--details` for workflows or `--json` for the trend and median command time.
+Run `factory adopt` to see the next step, languages and repeat proof activity.
+Use `--details` for workflows or `--json` for active UTC days, seconds between
+the first two visible proofs and median command time. The window covers Live's
+24 most recent local proof directories. Only distinct, linked, non-demo receipts
+count. These are project runs. User retention is unknown. Token differences
+require matched pairs.
 
 `patterns=no_matching_files` means the offline rules found no eligible files.
 `dependencies=not_run` is the offline default. Opt into OSV with
 `--since BASE --check-deps`. On a clean, trusted revision, use
 `factory check --since BASE --deep` to request the signed configuration at
 `.factory/native-worker-config.json` or select `--worker-config PATH`.
-Configuration alone proves no coverage. Review the per-language source counts
-and gaps. Even a complete worker run blocks until independent review.
+Before execution, run `factory adopt --verify-workers` or pass a trusted
+workspace-relative config path after the flag. This checks the manifest,
+signed authorization, trust pin and scope offline. Exit 2 identifies the
+blocked step. Compare the trust root digest in `--json` with the operator's
+independent copy. No worker runs during this check. The scan revalidates
+the inputs and checks the current source snapshot. Review the per-language
+source counts and gaps. Even a complete worker run blocks until independent review.
+
+The operator supplies `manifest`, `authorization` and `trust_root` as
+workspace-relative file paths, plus `manifest_sha256` and `trust_root_sha256`.
+The optional `scope` defaults to `full`. A signed `local-static` plan covers
+only its declared static checks.
+
 It does not install software or execute project tests. For repeated staged
 checks, start `factory check --watch --json` and send one `check` per line
 on stdin, then `quit`. Reuse requires the same index changes, HEAD, Git

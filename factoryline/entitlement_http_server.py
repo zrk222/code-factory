@@ -101,6 +101,8 @@ class ServiceConfig:
     stripe_price_ids: frozenset[str] = frozenset()
     stripe_payment_link: str = ""
     hosted_prices: dict[str, str] = field(default_factory=dict)
+    # Only an isolated test harness can opt in. Hosted configuration is always live.
+    sandbox: bool = False
 
     @classmethod
     def from_env(cls) -> "ServiceConfig":
@@ -1050,7 +1052,7 @@ def _billing_bind_checkout(state, config, event):
     if not result["handled"]:
         return None
     links[sub] = link
-    _prepare_delivery(state, obj, event, sub)
+    _prepare_delivery(state, obj, event, sub, sandbox=config.sandbox)
     return sub
 
 
@@ -1150,12 +1152,12 @@ def _billing_issue_if_ready(state, config, sub):
     del state._data["pending"][sub]
 
 
-def _checkout_digest(session, email):
+def _checkout_digest(session, email, *, sandbox=False):
     """Bind the unlogged Stripe checkout reference to the seat address."""
     if not isinstance(session, str) or not isinstance(email, str):
         return None
     if not (
-        session.startswith("cs_live_")
+        session.startswith("cs_test_" if sandbox else "cs_live_")
         and 32 <= len(session) <= 256
         and 3 <= len(email) <= 320
         and "@" in email
@@ -1164,10 +1166,12 @@ def _checkout_digest(session, email):
     return hashlib.sha256(f"{session}\0{email.strip().casefold()}".encode()).hexdigest()
 
 
-def _prepare_delivery(state, obj, event, sub):
+def _prepare_delivery(state, obj, event, sub, *, sandbox=False):
     """A repeated delivery can never extend the window or reset a claim."""
     customer = _customer_id(obj.get("customer"))
-    digest = _checkout_digest(obj.get("id"), state.checkout_subject(customer, sub))
+    digest = _checkout_digest(
+        obj.get("id"), state.checkout_subject(customer, sub), sandbox=sandbox
+    )
     created = event.get("created")
     if not digest or not isinstance(created, int):
         return
@@ -1181,7 +1185,9 @@ def _billing_claim(db, config, payload):
     """Serialize redemption with both replays and concurrent cancellations."""
     from .enterprise_receipts import verify_entitlement_envelope
 
-    digest = _checkout_digest(payload.get("session"), payload.get("email"))
+    digest = _checkout_digest(
+        payload.get("session"), payload.get("email"), sandbox=config.sandbox
+    )
     if not digest:
         return 400, {"error": "invalid_request"}
     row = db.execute(
@@ -1268,7 +1274,7 @@ def _billing_activate(db, config, payload):
     }
 
 
-def _billing_handle_request(env, path, config):
+def _billing_payload(env, path, config):
     length = int(env.get("CONTENT_LENGTH") or 0)
     if not 0 < length <= MAX_BODY_BYTES:
         return 400, {"error": "invalid_length"}
@@ -1284,8 +1290,29 @@ def _billing_handle_request(env, path, config):
         return 400, {"error": "invalid_payload"}
     if path == "/claim" and env.get("HTTP_ORIGIN") != config.issuer:
         return 403, {"error": "invalid_origin"}
-    if path == "/stripe-webhook" and data.get("livemode") is not True:
+    expected_live = not config.sandbox
+    if path == "/stripe-webhook" and data.get("livemode") is not expected_live:
         return 400, {"error": "wrong_mode"}
+    return 200, data
+
+
+def _billing_transaction(db, path, config, data):
+    if path == "/activate":
+        return _billing_activate(db, config, data)
+    if path == "/claim":
+        return _billing_claim(db, config, data)
+    if path != "/stripe-webhook":
+        return 404, {"error": "not_found"}
+    return _billing_apply_event(db, config, data)
+
+
+def _billing_handle_request(env, path, config):
+    if config.sandbox:
+        # Rehearsals must supply their own disposable transaction, never DATABASE_URL.
+        return 403, {"error": "sandbox_requires_isolation"}
+    status, data = _billing_payload(env, path, config)
+    if status != 200:
+        return status, data
     import psycopg
     import certifi
 
@@ -1296,11 +1323,7 @@ def _billing_handle_request(env, path, config):
         sslrootcert=certifi.where(),
         prepare_threshold=None,
     ) as db:
-        if path == "/activate":
-            return _billing_activate(db, config, data)
-        if path == "/claim":
-            return _billing_claim(db, config, data)
-        return _billing_apply_event(db, config, data)
+        return _billing_transaction(db, path, config, data)
 
 
 def _billing_dispatch(env):

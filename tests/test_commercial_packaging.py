@@ -2856,6 +2856,51 @@ def test_hosted_billing_newer_unrelated_price_prevents_stale_issue(hosted_billin
     assert state.entitlement_for("cus_1") is None
 
 
+@pytest.mark.parametrize("sandbox", [False, True])
+def test_billing_sandbox_isolation(hosted_billing, sandbox, monkeypatch, tmp_path):
+    import dataclasses
+    from io import BytesIO
+    from factoryline import entitlement_http_server as billing
+
+    monkeypatch.setenv("STRIPE_SANDBOX", "true")
+    assert billing._billing_config_for(tmp_path).sandbox is False
+    state, live, _ = hosted_billing
+    config = dataclasses.replace(live, sandbox=sandbox)
+    if sandbox:
+        assert billing._billing_handle_request({}, "/activate", config) == (
+            403,
+            {"error": "sandbox_requires_isolation"},
+        )
+    session = ("cs_test_" if sandbox else "cs_live_") + "a" * 48
+    wrong = ("cs_live_" if sandbox else "cs_test_") + "a" * 48
+    checkout = _seat_events("month")[0]
+    checkout["data"]["object"]["id"] = session
+    for mode in (True, False, None, 0, 1, "false"):
+        raw = json.dumps(dict(checkout, livemode=mode)).encode()
+        ts = str(int(time.time()))
+        sig = hmac.new(
+            config.webhook_secret.encode(), ts.encode() + b"." + raw, hashlib.sha256
+        ).hexdigest()
+        env = {
+            "CONTENT_LENGTH": str(len(raw)),
+            "wsgi.input": BytesIO(raw),
+            "HTTP_STRIPE_SIGNATURE": f"t={ts},v1={sig}",
+        }
+        code, payload = billing._billing_payload(env, "/stripe-webhook", config)
+        if mode is (not sandbox):
+            assert code == 200 and billing._billing_reconcile(state, config, payload)
+        else:
+            assert (code, payload) == (400, {"error": "wrong_mode"})
+    subject = state.checkout_subject("cus_1", "sub_1")
+    assert state._data["delivery"]["digest"] == billing._checkout_digest(
+        session, subject, sandbox=sandbox
+    )
+    assert (
+        billing._billing_claim(None, config, {"session": wrong, "email": subject})[0]
+        == 400
+    )
+
+
 def _billing_request(db, data, path="/stripe-webhook", *, bad=False):
     from factoryline import entitlement_http_server as billing
     from contextlib import nullcontext
@@ -2999,6 +3044,161 @@ def _billing_exercise(db):
     )[1]["handled"]
     assert not _billing_request(db, active)[1]["handled"]
     assert activate()[0] == 409
+
+
+def test_sandbox_receiver_is_webhook_only(hosted_billing):
+    from dataclasses import replace
+    from io import BytesIO
+
+    _, config, _ = hosted_billing
+    with pytest.raises(ValueError, match="isolated"):
+        _sandbox_receiver(None, config, {})
+    checkout, statuses = {}, []
+    receive = _sandbox_receiver(None, replace(config, sandbox=True), checkout)
+    for path in ("/claim", "/activate", "/stripe-webhook"):
+        env = {
+            "PATH_INFO": path,
+            "REQUEST_METHOD": "POST",
+            "CONTENT_LENGTH": "2",
+            "wsgi.input": BytesIO(b"{}"),
+        }
+        assert receive(env, lambda status, _: statuses.append(status)) == [b""]
+    assert statuses == ["404 Not Found", "404 Not Found", "400 Bad Request"]
+    assert checkout == {}
+
+
+def _sandbox_receiver(db, config, checkout):
+    """Accept only signed sandbox events. Never expose claim or activation over HTTP."""
+    from factoryline import entitlement_http_server as billing
+
+    if config.sandbox is not True or not config.webhook_secret.startswith("whsec_"):
+        raise ValueError("An isolated sandbox and its listener secret are required")
+
+    def receive(env, start):
+        if env["REQUEST_METHOD"] != "POST" or env["PATH_INFO"] != "/stripe-webhook":
+            start("404 Not Found", [])
+            return [b""]
+        status, event = billing._billing_payload(env, "/stripe-webhook", config)
+        if status != 200:
+            start("400 Bad Request", [])
+            return [b""]
+        with db.transaction():
+            _, result = billing._billing_transaction(
+                db, "/stripe-webhook", config, event
+            )
+        if (
+            event["type"] == "checkout.session.completed"
+            and result["handled"]
+            and not checkout
+        ):
+            obj = event["data"]["object"]
+            details = obj.get("customer_details") or {}
+            checkout.update(
+                session=obj["id"], email=details.get("email") or obj["customer_email"]
+            )
+        start("200 OK", [("Cache-Control", "no-store")])
+        return [b"{}"]
+
+    return receive
+
+
+def _sandbox_delivery(db, config, checkout):
+    """Redeem the expected paid test checkout once and verify the pinned seat."""
+    from factoryline import entitlement_http_server as billing
+
+    def call(path, body):
+        return billing._billing_transaction(db, path, config, body)
+
+    with db.transaction():
+        status, key = call("/claim", checkout)
+        if status == 409:
+            return None
+        assert status == 200 and call("/claim", checkout)[0] == 409
+        status, result = call("/activate", key)
+        assert status == 200
+        seat = verify_entitlement_envelope(
+            result["envelope"], trust_root=config.effective_trust_root()
+        )
+        assert seat.subject == checkout["email"].strip().casefold() and seat.seats == 1
+        return key
+
+
+def verify_stripe_sandbox():
+    """Run against a disposable loopback PostgreSQL database and Stripe CLI."""
+    from dataclasses import replace
+    import tempfile
+    from wsgiref.simple_server import WSGIRequestHandler, make_server
+    import psycopg
+    from factoryline import entitlement_http_server as billing
+
+    class Quiet(WSGIRequestHandler):
+        timeout = 5
+
+        def log_message(self, *args):
+            pass
+
+    if not __debug__:
+        raise RuntimeError("Sandbox checks require assertions")
+    monthly = os.environ["CF_TEST_MONTHLY_LINK"]
+    prices = {
+        monthly: os.environ["CF_TEST_MONTHLY_PRICE"],
+        os.environ["CF_TEST_ANNUAL_LINK"]: os.environ["CF_TEST_ANNUAL_PRICE"],
+    }
+    assert len(prices) == len(set(prices.values())) == 2
+    checkout = {}
+    with (
+        tempfile.TemporaryDirectory() as tmp,
+        psycopg.connect(
+            host="127.0.0.1",
+            hostaddr="127.0.0.1",
+            port=int(os.environ["CF_TEST_PGPORT"]),
+            dbname="postgres",
+            user=os.environ["CF_TEST_PGUSER"],
+            password=os.environ["CF_TEST_PGPASSWORD"],
+            connect_timeout=5,
+            autocommit=True,
+        ) as db,
+    ):
+        db.execute("SET search_path TO pg_temp")
+        db.execute(
+            billing.BILLING_TABLE.replace(
+                "CREATE TABLE IF NOT EXISTS", "CREATE TEMP TABLE"
+            )
+        )
+        config = replace(
+            _service_config(Path(tmp))[0],
+            sandbox=True,
+            stripe_payment_link=monthly,
+            hosted_prices=prices,
+            stripe_price_ids=frozenset(prices.values()),
+            webhook_secret=os.environ["CF_TEST_WEBHOOK_SECRET"],
+        )
+        with make_server(
+            "127.0.0.1",
+            18765,
+            _sandbox_receiver(db, config, checkout),
+            handler_class=Quiet,
+        ) as server:
+            server.timeout = 1
+            deadline = time.monotonic() + 600
+            key = None
+            print(
+                "Waiting for sandbox checkout, paid invoice and subscription.",
+                flush=True,
+            )
+            while time.monotonic() < deadline:
+                server.handle_request()
+                if checkout and not key:
+                    key = _sandbox_delivery(db, config, checkout)
+                    if key:
+                        print(
+                            "One-time claim and signed activation passed. Cancel the test subscription.",
+                            flush=True,
+                        )
+                if key and billing._billing_activate(db, config, key)[0] == 409:
+                    print("Cancellation blocked reactivation. Sandbox only.")
+                    return
+    raise RuntimeError("Incomplete sandbox delivery or cancellation")
 
 
 def verify_postgres_billing():

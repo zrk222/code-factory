@@ -130,6 +130,13 @@ def add_parser(sub: Any) -> None:
     adopt.add_argument("--root", default=".")
     adopt.add_argument("--json", action="store_true")
     adopt.add_argument(
+        "--verify-workers",
+        nargs="?",
+        const=".factory/native-worker-config.json",
+        metavar="CONFIG",
+        help="check a signed worker plan and authorization offline without launching workers",
+    )
+    adopt.add_argument(
         "--details", action="store_true", help="show all suggested workflows"
     )
     first_proof = sub.add_parser(
@@ -2081,6 +2088,36 @@ def _project_outcomes(root):
     return projection
 
 
+def _adopt_workers(root, path):
+    from .adoption import _WORKER_CONFIG, inspect_worker_config
+
+    if path is None:
+        if not (root / _WORKER_CONFIG).is_file():
+            return dict(state="MISSING"), (
+                "No signed workers configured. Offline patterns cover PHP, JS/TS, Ruby and Go only. "
+                "Obtain a signed manifest, authorization and pinned trust root. Run factory adopt --verify-workers."
+            )
+        return dict(state="UNCHECKED"), (
+            "Worker configuration found, unverified. Run factory adopt --verify-workers before "
+            "factory check --since BASE --deep."
+        )
+    result = inspect_worker_config(root, path)
+    if result["state"] == "BLOCKED":
+        action = {
+            "configuration": (
+                "Check the workspace config, manifest, authorization, trust_root and both SHA-256 pins."
+            ),
+            "manifest": "Restore the pinned manifest, scope and tool bundle.",
+            "authorization": "Renew signed authorization and verify the operator trust root.",
+        }[result["stage"]]
+        return result, f"BLOCKED at {result['stage']} ({result['code']}). {action}"
+    return result, (
+        f"Signature verified for {result['scope']}. Worker lanes: {result['lanes']}. "
+        "No coverage established. Check the trust pin independently, run on a clean revision "
+        "and obtain independent review."
+    )
+
+
 def _adopt_summary(packet):
     print("Local project inventory. No tests or installers ran.")
     print("  Start here: " + packet["next_action"])
@@ -2090,13 +2127,25 @@ def _adopt_summary(packet):
         )
     if packet["unreadable_directories"]:
         print("  Inventory incomplete. Check directory permissions.")
-    if any(k != "python" for k in packet["source_hints"]):
+    if packet["worker_hint"] != packet["next_action"] and (
+        packet["workers"]["state"] != "MISSING"
+        or any(k != "python" for k in packet["source_hints"])
+    ):
         print("  " + packet["worker_hint"])
     recent = packet["outcomes"]["first_proof"]
     if recent["attempted"]:
         print(
             f"  Recent project proofs: {recent['caught']}/{recent['attempted']} caught the break."
         )
+        if recent["repeat_proof"]:
+            print(
+                f"  Repeat proof observed. Active days (UTC): {recent['active_days']}. "
+                f"Time between first two visible proofs: {recent['time_to_second_seconds']}s."
+            )
+        else:
+            print(
+                "  One recent proof. Recheck your next changed test with factory first-proof --mine."
+            )
     else:
         print("  No verified project proofs yet.")
     economy = packet["outcomes"]["token_economy"]
@@ -2115,7 +2164,9 @@ def _adopt(args):
     if not root.is_dir():
         print("Select a project directory with --root.", file=sys.stderr)
         return 2
-    survey = first_proof_survey(root, include_sources=True)
+    survey = first_proof_survey(
+        root, include_sources=True, inspect_tests=args.details and not args.json
+    )
     routes = list(_proof_routes(survey))
     steps = ["factory first-proof --discover", "factory check --staged"]
     if not (root / "harness/harness.yaml").is_file():
@@ -2130,9 +2181,9 @@ def _adopt(args):
             "factory check --agent --task TASK --feature NAME --since BASE --trust-tests",
         ]
     )
-    configured = (root / ".factory/native-worker-config.json").is_file()
-    if not configured and (routes or survey["source_hints"]):
-        steps.append("factory doctor --strict")
+    workers, hint = _adopt_workers(root, args.verify_workers)
+    if workers["state"] == "MISSING" and (routes or survey["source_hints"]):
+        steps.extend(["factory doctor --strict", "factory adopt --verify-workers"])
     packet = {
         "schema": "factory.adopt.v1",
         "source_hints": survey["source_hints"],
@@ -2140,11 +2191,8 @@ def _adopt(args):
         "next_action": "factory check --staged"
         if (root / ".git").exists()
         else steps[0],
-        "worker_hint": (
-            "Worker configuration found, unverified. Review it before factory check --since BASE --deep."
-            if configured
-            else "No signed workers configured. Offline patterns cover PHP, JS/TS, Ruby and Go only."
-        ),
+        "workers": workers,
+        "worker_hint": hint,
         "outcomes": _project_outcomes(root),
         "agent_guidance": list(_HARNESS_GUIDANCE),
         "languages": routes,
@@ -2152,6 +2200,8 @@ def _adopt(args):
         "ran_tests": False,
         "release_approval": False,
     }
+    if args.verify_workers is not None:
+        packet["next_action"] = hint
     packet["receipt_sha256"] = compat_sha(packet)
     if args.json:
         print(json.dumps(packet, sort_keys=True))
@@ -2162,7 +2212,7 @@ def _adopt(args):
             print("Review before running", *steps, *_HARNESS_GUIDANCE, sep="\n  ")
         else:
             print("  More options: factory adopt --details")
-    return 0
+    return 2 if workers["state"] == "BLOCKED" else 0
 
 
 def run(args: Any) -> int:
