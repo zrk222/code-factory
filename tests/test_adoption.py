@@ -3898,6 +3898,8 @@ def test_since_names_changed_functions_no_test_calls(tmp_path, monkeypatch, caps
 
     changed = {"shop/tax.py": {2}, "tests/test_pricing.py": {1}, "README.md": {1}}
     assert _first_proof_changed_functions(root, changed) == ["shop/tax.py:vat"]
+    named_by_a_test = {"shop/pricing.py": set(range(1, 100))}
+    assert _first_proof_changed_functions(root, named_by_a_test) == []
 
 
 def test_first_proof_path_python_prefers_one_with_pytest(tmp_path, monkeypatch):

@@ -3556,7 +3556,33 @@ def _select_first_proof_candidates(workspace, since, changed_lines, test):
 
 
 def _first_proof_changed_functions(root: Path, changed: dict[str, set[int]]) -> list:
-    """Name each changed non-test Python function; none of them has an eligible test."""
+    """Changed non-test Python functions whose name and module no pytest file mentions.
+
+    Private helpers are usually tested through their module's public callers, and a
+    function a test names but cannot mutate lacks an eligible proof, not a test.
+    """
+    names = _first_proof_changed_names(root, changed)
+    if not names:
+        return []
+    files, _ = _first_proof_inventory(Path(root))
+    mentioned = set()
+    for path in files:
+        try:
+            mentioned.update(_IDENTIFIER.findall(path.read_text(encoding="utf-8")))
+        except (OSError, UnicodeDecodeError):
+            return []
+    return [
+        name
+        for name in names
+        if name.rsplit(":", 1)[1] not in mentioned
+        and Path(name.rsplit(":", 1)[0]).stem not in mentioned
+    ][:20]
+
+
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _first_proof_changed_names(root: Path, changed: dict[str, set[int]]) -> list:
     import ast
 
     names = []
@@ -3578,7 +3604,7 @@ def _first_proof_changed_functions(root: Path, changed: dict[str, set[int]]) -> 
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             and any(node.lineno <= n <= (node.end_lineno or node.lineno) for n in lines)
         ]
-    return sorted(set(names))[:20]
+    return sorted(set(names))
 
 
 def _discovery_error(survey, test, since, changed_lines):

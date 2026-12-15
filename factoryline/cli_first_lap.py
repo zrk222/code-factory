@@ -2930,8 +2930,8 @@ def _first_proof_nothing_changed(
     message = f"No eligible pytest test covers a function changed since {since}."
     if uncovered:
         message = (
-            f"UNCOVERED  {len(uncovered)} function(s) changed since {since} have no"
-            " pytest test that calls them: " + ", ".join(uncovered)
+            f"UNCOVERED  {len(uncovered)} function(s) changed since {since}: no pytest"
+            " file names them or their module: " + ", ".join(uncovered)
         )
     if survey.get("other_language_test_files"):
         message += " Other languages were not tested. Run factory first-proof --discover to see the available routes."
@@ -2941,7 +2941,7 @@ def _first_proof_nothing_changed(
         json.dumps(
             {
                 "schema": "factory.first-proof.skipped.v1",
-                "status": "UNCOVERED" if uncovered else "NO_CHANGED_FUNCTION",
+                "status": "UNCOVERED" if uncovered else "NO_ELIGIBLE_TEST",
                 "uncovered": list(uncovered),
                 "message": message,
                 "discovery": survey,
