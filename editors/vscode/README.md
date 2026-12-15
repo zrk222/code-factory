@@ -3,8 +3,8 @@
 ## VS Code 1.5.1
 
 **See the code, the finding, and the evidence together.** FactoryLine 1.5.1
-pairs with Code Factory core 0.52.11. Install the CLI separately from the
-[signed offline app bundle](https://github.com/zrk222/code-factory/releases/tag/v0.52.11)
+pairs with Code Factory core 0.52.12. Install the CLI separately from the
+[signed offline app bundle](https://github.com/zrk222/code-factory/releases/tag/v0.52.12)
 or PyPI, then configure the native workers you need.
 
 Use **FactoryLine: Scan Current File** for supported single-file static checks,

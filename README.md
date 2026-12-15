@@ -156,14 +156,19 @@ factory-proof:
 ```
 
 Run `factory check` for a local, offline scan of the staged Git bytes.
-An empty index returns `NO_CHANGES` and exits 0 after a second snapshot.
-It grants no proof. Explicit proof requests and missing required evidence still block.
-On a fresh Git project, a self-ignoring `.factory/.gitignore` protects generated
-receipts from `git add -A`. Existing ignore rules and tracked files stay yours.
+With nothing staged, a plain check verifies the index twice and returns
+`NO_CHANGES` (exit 0). No proof is granted. An empty selection blocks (exit 2)
+with `--strict`, an explicit proof request, required security checks, or any
+committed `block` rule in `.factory/check.json`.
+In Git projects, scoped rules in `.factory/.gitignore` and
+`.factory/ops/.gitignore` keep generated receipts out of `git add -A`.
+Existing ignore files and tracked files stay yours.
 If an earlier receipt is already staged, unstage just that file.
 
 **Use the same check before a commit or on GitHub.** Select hook ID
-`code-factory-check` instead of running both staged hooks. For pull requests,
+`code-factory-check` instead of running both staged hooks. In a trusted project,
+add `args: [--trust-tests]` to run First Proof with the current interpreter,
+or add `--python` and the path to your project's interpreter. For pull requests,
 check out the full history with read-only permissions. Use the external
 action pinned to a reviewed commit, with `mode: check` and
 `since: ${{ github.event.pull_request.base.sha }}`. Its `verdict` and
@@ -319,12 +324,12 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.52.11**
+**Code Factory 0.52.12**
 
-- **Check a change in one command.** Run `factory check --staged` for an offline verdict. Route maintenance work through reviewed missions and require sealed evidence for agent runs.
-- **See work as it happens.** Live shows real handoffs, fast command results and resolved retries. Configured local RED-TEAM reporting follows existing jobs without spending a free report.
-- **Use the paired v4 review prompts.** On 60 held-out Q15 cases, confirmed fix-hunk hits rose from 24 to 33. Model-judged precision fell from 124/124 to 172/180. These results cover review of changed files only.
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.11)
+- **Keep empty commits moving.** A plain staged check returns `NO_CHANGES` without claiming proof. Strict checks and committed block rules still require changes. Generated lifecycle receipts stay out of Git without hiding your own files.
+- **Find gaps in changed Python code.** First Proof names uncovered functions when no eligible candidate is found and no pytest file mentions the function or its module. The strict hook exits 1 on a missed mutation or an uncovered change.
+- **Know when the clock ran out.** An ordinary staged check reports `INCOMPLETE` when its scan times out. Required checks still block. First Proof prefers a Python environment with pytest, and upgrade guidance points to the running interpreter.
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.12)
 
 ## Reference
 

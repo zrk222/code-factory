@@ -1504,6 +1504,7 @@ def test_import_coupling_oversized_guard_changelog_and_precommit_hooks(tmp_path)
         "code-factory-scan",
         "code-factory-janitor",
         "code-factory-first-proof",
+        "code-factory-check",
     }
 
     report = {}
