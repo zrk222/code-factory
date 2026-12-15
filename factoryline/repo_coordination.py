@@ -37,12 +37,16 @@ class RepoCoordinationError(CodedError):
     pass
 
 
+class CheckDeadline(ValueError):
+    """The time budget ran out before a verdict; nothing was judged."""
+
+
 def _remaining(deadline):
     import time
 
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        raise ValueError(
+        raise CheckDeadline(
             "Time budget exhausted. Narrow the change or run the PR check."
         )
     return remaining

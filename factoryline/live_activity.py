@@ -1393,6 +1393,7 @@ def _daily_summary(path: Path, row: dict) -> dict | None:
         "NO_CHANGES",
         "PASS",
         "WARN",
+        "INCOMPLETE",
         "BLOCK",
     ):
         return None

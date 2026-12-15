@@ -1270,7 +1270,7 @@ def _fleet_check_receipt(root: Path, deadline: float) -> dict[str, Any]:
         receipt.get("schema") == "factory.check.v1"
         and receipt.get("scope") == "staged"
         and receipt.get("release_approval") is False
-        and verdict in ("PASS", "WARN", "BLOCK")
+        and verdict in ("PASS", "WARN", "INCOMPLETE", "BLOCK")
         and child["exit_code"] == (2 if verdict == "BLOCK" else 0),
         "E_FLEET_RECEIPT",
         "unexpected staged check receipt or exit status",

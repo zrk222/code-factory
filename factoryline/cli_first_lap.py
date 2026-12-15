@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .repo_coordination import (
+    CheckDeadline,
     _INDEX_DIFF,
     _check_digest,
     _check_dirty as _check_dirty,
@@ -213,6 +214,11 @@ def add_parser(sub: Any) -> None:
         "--test",
         metavar="NODEID",
         help="re-check one test, e.g. tests/test_pricing.py::test_total (implies --mine)",
+    )
+    first_proof.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit 1 when a test misses the break or a changed function has no test (for hooks)",
     )
     first_proof.add_argument(
         "--print-hooks",
@@ -564,6 +570,8 @@ def _check_child(root, deadline, command, *flags):
         timeout=_remaining(deadline),
         max_stream_bytes=16 * 1024 * 1024,
     )
+    if child["reason"] == "stage timed out" and child["cleanup_confirmed"]:
+        raise CheckDeadline(f"{command} ran out of time before a verdict.")
     if child["reason"] or not child["cleanup_confirmed"]:
         raise ValueError(
             f"{command} did not finish cleanly. Check the deadline and process limits."
@@ -1982,6 +1990,18 @@ def _print_daily_check(report):
         print(f"  {action}")
 
 
+def _out_of_time(args, report, budget, exc):
+    """Running out of time judges nothing: INCOMPLETE, or BLOCK when evidence is required."""
+    for key in ("repair", "incident", "regression"):
+        report.pop(key, None)
+    required = args.strict or args.agent or args.task or report.get("required_security")
+    report["actions"].append(
+        f"{exc} Nothing was judged within {budget}s."
+        + ("" if args.since else " Run the full check: factory check --since origin/main")
+    )
+    return "BLOCK" if required or report.get("policy") == "block" else "INCOMPLETE"
+
+
 def _run_check(args):
     if args.watch:
         return _watch_checks(args)
@@ -2006,6 +2026,8 @@ def _run_check(args):
         report["verdict"] = _daily_check(
             args, Path(args.root).resolve(), start + budget, report
         )
+    except CheckDeadline as exc:
+        report["verdict"] = _out_of_time(args, report, budget, exc)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         report.pop("repair", None)
         report.pop("incident", None)
@@ -2824,7 +2846,8 @@ def _run_first_proof_on_repo(args: Any) -> int | None:
         _show_proof_routes(result.get("discovery", {}))
     _write_step_summary(_step_summary_lines(result["activation"], since))
     _write_first_proof_comment(args, result, since)
-    return 0
+    hollow = result["activation"].get("marker") == "HOLLOW_TEST_DETECTED"
+    return 1 if hollow and getattr(args, "strict", False) else 0
 
 
 def _write_first_proof_comment(
@@ -2866,7 +2889,8 @@ def _first_proof_repo_error(args: Any, exc: Exception) -> int | None:
     if code == "E_FIRST_PROOF_INCOMPLETE":
         _write_first_proof_comment(args, None, since, skipped_reason=str(exc))
     if code == "E_FIRST_PROOF_NO_CHANGED_CANDIDATE":
-        return _first_proof_nothing_changed(args, since, survey)
+        uncovered = getattr(exc, "uncovered", ())
+        return _first_proof_nothing_changed(args, since, survey, uncovered)
     if args.json:
         error = {
             "schema": "factory.first-proof.error.v1",
@@ -2879,7 +2903,7 @@ def _first_proof_repo_error(args: Any, exc: Exception) -> int | None:
         return 2
     print(f"Could not run a proof on your tests ({code}): {exc}")
     _show_proof_routes(survey)
-    if since or getattr(args, "test", None) or code == "E_FIRST_PROOF_INCOMPLETE":
+    if since or getattr(args, "test", None) or code in _NO_SAMPLE_CODES:
         return 2
     if survey.get("other_language_test_files"):
         return 2
@@ -2893,8 +2917,18 @@ def _first_proof_repo_error(args: Any, exc: Exception) -> int | None:
     return None
 
 
-def _first_proof_nothing_changed(args: Any, since: str | None, survey) -> int:
+_NO_SAMPLE_CODES = {"E_FIRST_PROOF_INCOMPLETE", "E_FIRST_PROOF_NOT_RUNNABLE"}
+
+
+def _first_proof_nothing_changed(
+    args: Any, since: str | None, survey, uncovered=()
+) -> int:
     message = f"No eligible pytest test covers a function changed since {since}."
+    if uncovered:
+        message = (
+            f"UNCOVERED  {len(uncovered)} function(s) changed since {since} have no"
+            " pytest test that calls them: " + ", ".join(uncovered)
+        )
     if survey.get("other_language_test_files"):
         message += " Other languages were not tested. Run factory first-proof --discover to see the available routes."
     if not args.json:
@@ -2903,6 +2937,8 @@ def _first_proof_nothing_changed(args: Any, since: str | None, survey) -> int:
         json.dumps(
             {
                 "schema": "factory.first-proof.skipped.v1",
+                "status": "UNCOVERED" if uncovered else "NO_CHANGED_FUNCTION",
+                "uncovered": list(uncovered),
                 "message": message,
                 "discovery": survey,
                 "routes": list(_proof_routes(survey)),
@@ -2916,9 +2952,11 @@ def _first_proof_nothing_changed(args: Any, since: str | None, survey) -> int:
         args,
         None,
         since,
-        skipped_reason=message if survey.get("other_language_test_files") else None,
+        skipped_reason=message
+        if uncovered or survey.get("other_language_test_files")
+        else None,
     )
-    return 0
+    return 1 if uncovered and getattr(args, "strict", False) else 0
 
 
 def _no_candidate_lines(root: Path, survey=None) -> list[str]:

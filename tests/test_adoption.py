@@ -3363,7 +3363,8 @@ def test_first_proof_uses_one_snapshot_and_only_executed_sites(tmp_path, monkeyp
     assert "return False" in chosen[2] and "return True" not in chosen[2]
 
 
-def test_cli_mine_failed_baseline_shows_sample_and_exits_2(tmp_path, capsys):
+def test_cli_mine_failed_baseline_exits_2_without_the_sample(tmp_path, capsys):
+    """A sample result after 'test my tests' would read as a verdict on your code."""
     broken_baseline = FIRST_PROOF_STRONG.replace("is True", "is False")
     root = _first_proof_repo(tmp_path / "repo", broken_baseline)
     assert (
@@ -3372,7 +3373,7 @@ def test_cli_mine_failed_baseline_shows_sample_and_exits_2(tmp_path, capsys):
     )
     out = capsys.readouterr().out
     assert "E_FIRST_PROOF_NOT_RUNNABLE" in out
-    assert "BUILT-IN SAMPLE, not your code" in out
+    assert "BUILT-IN SAMPLE" not in out
 
 
 def test_cli_mine_json_error_exits_2(tmp_path, capsys):
@@ -3805,6 +3806,10 @@ def test_since_checks_only_the_function_the_change_touched(tmp_path, monkeypatch
     from factoryline.cli import main
 
     assert main(["first-proof", "--since", "HEAD~1", "--python", sys.executable]) == 0
+    assert (
+        main(["first-proof", "--since", "HEAD~1", "--python", sys.executable, "--strict"])
+        == 1
+    )
     text = summary.read_text(encoding="utf-8")
     assert "### Test check on this change" in text
     assert "**Hollow test:** `tests/test_pricing.py::test_discount`" in text
@@ -3861,8 +3866,56 @@ def test_since_without_a_tested_change_passes_and_says_so(
         in capsys.readouterr().out
     )
     assert "No eligible pytest test" in summary.read_text(encoding="utf-8")
+    assert main(["first-proof", "--since", "HEAD~1", "--strict"]) == 0
+    assert "UNCOVERED" not in capsys.readouterr().out
     assert main(["first-proof", "--since", "no-such-ref"]) == 2
     assert "E_FIRST_PROOF_BASE_UNAVAILABLE" in capsys.readouterr().out
+
+
+def test_since_names_changed_functions_no_test_calls(tmp_path, monkeypatch, capsys):
+    """An untested change must read as a gap, not as a quiet pass."""
+    root = _since_repo(tmp_path)
+    (root / "shop" / "tax.py").write_text(
+        "def vat(total):\n    return total * 0.2\n", encoding="utf-8"
+    )
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "tax")
+    monkeypatch.chdir(root)
+    from factoryline.cli import main
+
+    assert main(["first-proof", "--since", "HEAD~1"]) == 0
+    out = capsys.readouterr().out
+    assert "UNCOVERED" in out and "shop/tax.py:vat" in out
+    assert main(["first-proof", "--since", "HEAD~1", "--strict"]) == 1
+    capsys.readouterr()
+    assert main(["first-proof", "--since", "HEAD~1", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["status"] == "UNCOVERED"
+    assert data["uncovered"] == ["shop/tax.py:vat"]
+    from factoryline.adoption import _first_proof_changed_functions
+
+    changed = {"shop/tax.py": {2}, "tests/test_pricing.py": {1}, "README.md": {1}}
+    assert _first_proof_changed_functions(root, changed) == ["shop/tax.py:vat"]
+
+
+def test_first_proof_path_python_prefers_one_with_pytest(tmp_path, monkeypatch):
+    """The first python on PATH may be another tool's environment without pytest."""
+    from factoryline import adoption
+
+    name = "python.exe" if adoption.os.name == "nt" else "python3"
+    folders = [tmp_path / "old-runtime", tmp_path / "project-python"]
+    for folder in folders:
+        folder.mkdir()
+        (folder / name).write_text("", encoding="utf-8")
+        (folder / name).chmod(0o755)
+    monkeypatch.setenv("PATH", adoption.os.pathsep.join(map(str, folders)))
+    monkeypatch.setattr(adoption, "_first_proof_own_python", lambda _p: False)
+    monkeypatch.setattr(
+        adoption, "_first_proof_has_pytest", lambda p: Path(p).parent == folders[1]
+    )
+    assert Path(adoption._first_proof_path_python()).parent == folders[1]
+    monkeypatch.setattr(adoption, "_first_proof_has_pytest", lambda _p: False)
+    assert Path(adoption._first_proof_path_python()).parent == folders[0]
 
 
 def test_first_proof_skips_its_own_interpreter_only_without_pytest(

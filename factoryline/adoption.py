@@ -3220,15 +3220,34 @@ def _first_proof_own_lacks_pytest() -> bool:
 
 
 def _first_proof_path_python() -> str | None:
-    """The first python3/python on PATH outside Code Factory's own environment."""
+    """The first PATH python with pytest outside our own environment, else the first one.
+
+    The first python on PATH can be another tool's runtime that lacks pytest.
+    """
     import shutil
 
+    found = []
     for folder in os.environ.get("PATH", "").split(os.pathsep):
         for name in ("python3", "python"):
-            found = shutil.which(name, path=folder) if folder else None
-            if found and not _first_proof_own_python(Path(found)):
-                return found
-    return None
+            path = shutil.which(name, path=folder) if folder else None
+            if path and path not in found and not _first_proof_own_python(Path(path)):
+                found.append(path)
+    usable = next((p for p in found[:6] if _first_proof_has_pytest(p)), None)
+    return usable or (found[0] if found else None)
+
+
+def _first_proof_has_pytest(python: str) -> bool:
+    import subprocess
+
+    try:
+        return (
+            subprocess.run(
+                [python, "-c", "import pytest"], capture_output=True, timeout=10
+            ).returncode
+            == 0
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def _first_proof_copy(
@@ -3531,7 +3550,33 @@ def _select_first_proof_candidates(workspace, since, changed_lines, test):
         return candidates, survey
     exc = _discovery_error(survey, test, since, changed_lines)
     exc.discovery = survey
+    if exc.code == "E_FIRST_PROOF_NO_CHANGED_CANDIDATE":
+        exc.uncovered = _first_proof_changed_functions(workspace, changed_lines or {})
     raise exc
+
+
+def _first_proof_changed_functions(root: Path, changed: dict[str, set[int]]) -> list:
+    """Name each changed non-test Python function; none of them has an eligible test."""
+    import ast
+
+    names = []
+    for rel, lines in sorted(changed.items()):
+        parts = Path(rel).parts
+        if not rel.endswith(".py") or "tests" in parts or Path(rel).name.startswith(
+            "test_"
+        ):
+            continue
+        try:
+            tree = ast.parse((Path(root) / rel).read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, ValueError):
+            continue
+        names += [
+            f"{rel}:{node.name}"
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and any(node.lineno <= n <= (node.end_lineno or node.lineno) for n in lines)
+        ]
+    return sorted(set(names))[:20]
 
 
 def _discovery_error(survey, test, since, changed_lines):

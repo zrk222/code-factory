@@ -21,8 +21,8 @@ _QUICK_HELP = """Code Factory - find the tests that would not notice your code b
 
 Start here:
   Check staged files factory check
-  Test my tests      factory first-proof --mine
-  Re-check one test  factory first-proof --test <file>::<test>
+  Test my change     factory first-proof --since HEAD
+  Try any one test   factory first-proof --mine
   Check a PR         factory first-proof --since origin/main
   Scan my code       factory scan --root .
   Get guidance       factory guide

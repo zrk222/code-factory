@@ -18,7 +18,7 @@
 - id: code-factory-first-proof
   name: Code Factory First Proof on changed tests
   description: Mutate functions changed since HEAD in temporary copies and check whether tests fail as expected.
-  entry: factory first-proof --since HEAD
+  entry: factory first-proof --since HEAD --strict
   language: system
   types: [python]
   pass_filenames: false

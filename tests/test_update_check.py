@@ -83,8 +83,28 @@ def test_render_tells_the_user_nothing_changed(tmp_path, monkeypatch):
 
     monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: FakeResponse())
     text = render(check_for_update(tmp_path, force=True))
-    assert "pip install --upgrade" in text
+    assert "--upgrade factoryline-code-factory==99.0.0" in text
     assert "Nothing was changed" in text
+
+
+def test_upgrade_command_targets_the_running_environment(tmp_path, monkeypatch):
+    """A bare pip may belong to another environment than the one running factory."""
+    import sys
+
+    from factoryline import update_check
+
+    monkeypatch.setattr(update_check, "_has_pip", lambda: True)
+    action = update_check._make_result("99.0.0", "now", cached=False)["action"]
+    assert action == (
+        f'"{sys.executable}" -m pip install --upgrade factoryline-code-factory==99.0.0'
+    )
+    monkeypatch.setattr(update_check, "_has_pip", lambda: False)
+    action = update_check._make_result("99.0.0", "now", cached=False)["action"]
+    assert update_check._upgrade_command("99.0.0") == action
+    assert action == (
+        f'uv pip install --python "{sys.executable}" '
+        "--upgrade factoryline-code-factory==99.0.0"
+    )
 
 
 def test_update_check_uses_project_cache_for_explicit_command_and_reuses_it(
