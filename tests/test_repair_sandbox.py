@@ -2416,3 +2416,215 @@ def test_repair_cli_errors_do_not_disclose_absolute_host_paths(
     assert posix_path not in output
     if as_json:
         assert json.loads(output)["code"] == "REPAIR_TEST_FAILURE"
+
+
+def test_one_repair_requires_same_break_and_unchanged_candidate(tmp_path):
+    import sys
+    from time import monotonic
+
+    from factoryline import compat_sha
+    from factoryline.repair_loop import assertion_candidate, verify_assertion_candidate
+
+    root, copy = tmp_path / "project", tmp_path / "copy"
+    test = "test_total.py::test_sum"
+    subject = dict(
+        test=test,
+        function="totals.py:sum_two",
+        interpreter=sys.executable,
+        mutation={"line": 2, "original": "return a + b", "broken": "return None"},
+    )
+    intent = {
+        "scope": ["."],
+        "values": {test: {"function": subject["function"], "expected": 3}},
+    }
+    original = b"from totals import sum_two\n\ndef test_sum():\n    result = sum_two(1, 2)\n    assert result is not False\n"
+    for folder in (root, copy):
+        folder.mkdir()
+        (folder / "test_total.py").write_bytes(original)
+        (folder / "totals.py").write_text(
+            "def sum_two(a, b):\n    return a + b\n", encoding="utf-8"
+        )
+    patch = assertion_candidate(root, copy, subject, intent)
+    assert "+    assert result == 3" in patch["patch"]
+    assert (root / "test_total.py").read_bytes() == original
+    core = dict(schema="factory.first-proof.v1", subject=subject, demo=False)
+    before = dict(core, marker="HOLLOW_TEST_DETECTED", proof_receipt_sha256="a" * 64)
+    after = dict(core, marker="TEST_CAUGHT_BREAK", proof_receipt_sha256="b" * 64)
+    before["receipt_sha256"] = compat_sha(before)
+    after["receipt_sha256"] = compat_sha(after)
+    deadline = monotonic() + 150
+    checked = verify_assertion_candidate(before, after, patch, copy, deadline=deadline)
+    assert (
+        checked["negative_control"]["exact_mutation"]["outcome"] == "assertion_failed"
+    )
+    assert checked["state"] == "ACCEPTED_CANDIDATE" and checked["attempts"] == 1
+    assert not checked["applied"] and not checked["merge"]
+    with pytest.raises(ValueError, match="patch"):
+        verify_assertion_candidate(
+            before, after, {**patch, "patch": "changed"}, copy, deadline=deadline
+        )
+    for change in (
+        dict(demo=True),
+        dict(marker="HOLLOW_TEST_DETECTED"),
+        dict(receipt_sha256="a" * 64),
+        dict(subject=dict(subject, mutation={"line": 6})),
+    ):
+        with pytest.raises(ValueError):
+            verify_assertion_candidate(
+                before, {**after, **change}, patch, copy, deadline=deadline
+            )
+    (copy / "totals.py").write_text("def sum_two(a, b): return 8\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="module bytes changed"):
+        verify_assertion_candidate(before, after, patch, copy, deadline=deadline)
+    (copy / "totals.py").write_bytes((root / "totals.py").read_bytes())
+    (copy / "test_total.py").write_bytes(original)
+    with pytest.raises(ValueError, match="bytes changed"):
+        verify_assertion_candidate(before, after, patch, copy, deadline=deadline)
+    with pytest.raises(ValueError, match="scope"):
+        assertion_candidate(root, copy, subject, dict(intent, scope=["other"]))
+    with pytest.raises(ValueError, match="expectation"):
+        assertion_candidate(root, copy, subject, dict(intent, values={}))
+
+
+def test_repair_spends_one_attempt_only_for_unambiguous_test():
+    from factoryline.repair_loop import _repair_assertion
+
+    source = "def test_total():\n    total(2)\n"
+    assert "assert total(2) == 3" in _repair_assertion(source, "test_total", "total", 3)
+    for invalid in (
+        source * 2,
+        source + "    total(4)\n",
+        source.replace("total(2)", "total(2); print(1)"),
+    ):
+        with pytest.raises(ValueError):
+            _repair_assertion(invalid, "test_total", "total", 3)
+
+
+def test_daily_check_keeps_unrelated_findings_after_a_test_repair():
+    from factoryline.cli_first_lap import _check_static_actions
+
+    row = dict(
+        static_state="FINDINGS", full_scan_state="INCOMPLETE", complete=True, audited=1
+    )
+    evidence = {
+        "static_security": {
+            "findings": [
+                {"code": "QUALITY_WEAK_TEST_ORACLE", "line": 6, "path": "test_a.py"}
+            ]
+        }
+    }
+    actions = _check_static_actions(row, evidence)
+    assert len(actions) == 1
+    assert "test_a.py" in actions[0] and ":6 QUALITY_WEAK_TEST_ORACLE" in actions[0]
+
+
+def test_checked_expectations_binds_human_source_and_pin(tmp_path, monkeypatch):
+    from factoryline import repair_loop as repair
+
+    expected = tmp_path / "expected.json"
+    expected.write_bytes(b'{"test.py::test_cost": {"expected": 0}}')
+    source = {
+        "id": "expected-results",
+        "path": expected.name,
+        "origin": "human_confirmed",
+        "sha256": hashlib.sha256(expected.read_bytes()).hexdigest(),
+    }
+    pin, oracle = "a" * 64, Path("oracle.json")
+    contract = {"contract_sha256": pin, "scope_paths": ["."], "sources": [source]}
+    monkeypatch.setattr(
+        repair, "verify_oracle_contract", lambda *_: {"ok": True, "contract": contract}
+    )
+    assert repair.checked_expectations(tmp_path, oracle, pin) == {
+        "values": {"test.py::test_cost": {"expected": 0}},
+        "scope": ["."],
+        "source_sha256": source["sha256"],
+    }
+    with pytest.raises(ValueError, match="original verified"):
+        repair.checked_expectations(tmp_path, oracle, "b" * 64)
+    source["origin"] = "generated"
+    with pytest.raises(ValueError, match="human-confirmed"):
+        repair.checked_expectations(tmp_path, oracle, pin)
+    source["origin"] = "human_confirmed"
+    expected.write_bytes(b"{}")
+    with pytest.raises(ValueError, match="changed after sealing"):
+        repair.checked_expectations(tmp_path, oracle, pin)
+
+
+def test_one_repair_preserves_assertion_and_binding(tmp_path):
+    import hashlib
+    import json
+    import pytest
+    from factoryline import repair_loop as repair, compat_sha
+
+    for expr in ("plus(1)", "isinstance(plus(1), int)"):
+        src = f"def test_count():\n    assert {expr}\n"
+        patched = repair._repair_assertion(src, "test_count", "plus", 3)
+        assert patched.count("plus(1)") == 1 and patched.count("assert ") == 2
+        assert "assert _factory_observed == 3" in patched
+    test = tmp_path / "test_count.py"
+    test.write_text(patched, encoding="utf8")
+    module = tmp_path / "counts.py"
+    module.write_text("def plus(value): return value + 2\n", encoding="utf-8")
+    subject = {
+        "test": "test_count.py::test_count",
+        "function": "counts.py:plus",
+        "mutation": "one",
+    }
+    proof = {
+        "schema": "factory.first-proof.v1",
+        "marker": "TEST_CAUGHT_BREAK",
+        "subject": subject,
+        "demo": False,
+        "proof_receipt_sha256": "c" * 64,
+    }
+    proof["receipt_sha256"] = compat_sha(proof)
+    control = {
+        "subject_sha256": repair._sha(subject),
+        "before_proof": "a" * 64,
+        "after_proof": "b" * 64,
+        "module_sha256": hashlib.sha256(module.read_bytes()).hexdigest(),
+        "test_sha256": hashlib.sha256(test.read_bytes()).hexdigest(),
+        "current": {"outcome": "passed"},
+        "exact_mutation": {"outcome": "assertion_failed"},
+    }
+    candidate = {
+        "state": "ACCEPTED_CANDIDATE",
+        "nodeid": subject["test"],
+        "test_path": test.name,
+        "module_path": module.name,
+        "module_sha256": control["module_sha256"],
+        "after_sha256": control["test_sha256"],
+        "subject_sha256": control["subject_sha256"],
+        "patch": "fixture patch",
+        "patch_sha256": hashlib.sha256(b"fixture patch").hexdigest(),
+        "contract_sha256": "b" * 64,
+        "before_proof": "a" * 64,
+        "after_proof": "b" * 64,
+        "negative_control": {**control, "receipt_sha256": repair._sha(control)},
+    }
+    receipt = {"schema": "factory.check.v1", "repair": candidate}
+    pin = compat_sha(receipt)
+    path = tmp_path / "prior.json"
+    path.write_text(json.dumps(dict(receipt, receipt_sha256=pin)), encoding="utf8")
+    assert repair.previous_repair(tmp_path, path, pin, "b" * 64) == candidate
+    assert repair.verified_regression(candidate, proof)["state"] == "VERIFIED"
+    with pytest.raises(ValueError, match="rehearsal"):
+        repair.verified_regression(
+            {**candidate, "negative_control": {**control, "receipt_sha256": "0" * 64}},
+            proof,
+        )
+    source = module.read_bytes()
+    module.write_text("def plus(value): return value + 3\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="module"):
+        repair.previous_repair(tmp_path, path, pin, "b" * 64)
+    module.write_bytes(source)
+    with pytest.raises(ValueError):
+        repair.previous_repair(tmp_path, path, "d" * 64, "b" * 64)
+    with pytest.raises(ValueError):
+        repair.previous_repair(tmp_path, path, pin, "d" * 64)
+    subject["mutation"] = "two"
+    with pytest.raises(ValueError):
+        repair.verified_regression(candidate, proof)
+    test.write_text(src, encoding="utf8")
+    with pytest.raises((ValueError, repair.RepairLoopError)):
+        repair.previous_repair(tmp_path, path, pin, "b" * 64)

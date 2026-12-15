@@ -276,6 +276,7 @@ def test_janitor_keygen_provisions_a_new_private_directory(
 
     from factoryline.cli_bootstrap import main
 
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
     monkeypatch.delenv("FACTORY_JANITOR_SIGNING_KEY", raising=False)
     assert main(["ops", "janitor", "guard", "--root", str(tmp_path)]) == 2
     assert "factory ops janitor keygen" in capsys.readouterr().err

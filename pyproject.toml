@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "factoryline-code-factory"
-version = "0.52.10"
+version = "0.52.11"
 description = "Local evidence for AI-built code with configured native security workers, SARIF review, signed claims and human-owned release decisions."
 authors = [
   { name = "Richard Katz" },
@@ -191,7 +191,11 @@ factoryline = ["**/__pycache__/*", "**/*.py[cod]"]
 "share/code-factory/recall" = ["scripts/recall_observer.mjs", "scripts/recall_harness.mjs", "scripts/recall_coverage.mjs", "scripts/recall_losses.mjs", "scripts/lead_hunter_cli.mjs", "scripts/lead_hunter.mjs", "scripts/hunt_sources.mjs", "scripts/lead_router_cli.mjs", "scripts/lead_router.mjs", "scripts/sink_coverage_cli.mjs", "scripts/sink_coverage.mjs"]
 "share/code-factory/deploy/deep-adapters/rules" = ["deploy/deep-adapters/rules/semgrep-sink-coverage.yml", "deploy/deep-adapters/rules/semgrep-pattern-limited.yml"]
 "share/code-factory/deploy/deep-adapters/profiles" = ["deploy/deep-adapters/profiles/semgrep-sink-coverage.json"]
-"share/code-factory/deploy/deep-adapters/hunter" = ["deploy/deep-adapters/hunter/hunter.md"]
+"share/code-factory/deploy/deep-adapters/hunter" = [
+  "deploy/deep-adapters/hunter/hunter.md",
+  "deploy/deep-adapters/hunter/confirm.md",
+  "deploy/deep-adapters/hunter/falsify.md",
+]
 "share/code-factory/skills/factory-specline" = ["skills/factory-specline/SKILL.md"]
 "share/code-factory/skills/factory-prestige" = ["skills/factory-prestige/SKILL.md"]
 "share/code-factory/t3" = ["t3.json", "scripts/t3_checkpoint_projection.mjs"]

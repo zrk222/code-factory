@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -847,6 +848,96 @@ def test_reviewed_native_status_requires_complete_sequence(
         tmp_path, paths
     )
     assert Path(result["receipt_path"]).is_file()
+
+
+@pytest.mark.parametrize(
+    ("language", "suffix", "case", "expected"),
+    [
+        ("c", ".c", "caught", "CAUGHT"),
+        ("cpp", ".cc", "caught", "CAUGHT"),
+        ("cpp", ".cxx", "quiet", "INCOMPLETE"),
+        ("c", ".c", "compile-error", "INCOMPLETE"),
+        ("c", ".c", "missing", "INCOMPLETE"),
+        ("c", ".c", "missed", "MISSED"),
+    ],
+)
+def test_c_family_first_proof_rebuilds_named_trial(
+    tmp_path, monkeypatch, language, suffix, case, expected
+):
+    from factoryline import e2e_proof, runtime_audit_process
+
+    source, test = "shipping" + suffix, "shipping_test" + suffix
+    (tmp_path / source).write_text(
+        "int free_shipping(int total) { return total >= 50; }"
+    )
+    (tmp_path / test).write_text("int boundary(void) { return 0; }")
+    manifest = dict(
+        schema="factory.native-mutant.v1",
+        language=language,
+        source_path=source,
+        test_path=test,
+        test_name="boundary",
+        original="total >= 50",
+        replacement="total > 50",
+    )
+    (tmp_path / "review.json").write_text(json.dumps(manifest))
+    monkeypatch.setattr(
+        "shutil.which", lambda name: None if case == "missing" else name
+    )
+    builds, executions = set(), set()
+
+    def bounded(
+        argv,
+        cwd,
+        timeout,
+        scratch,
+        *,
+        stdout_path=None,
+        windows_compiler_discovery=False,
+    ):
+        mutant = cwd.name == "mutant"
+        assert (b"total > 50" in (cwd / source).read_bytes()) == mutant
+        if argv[0] in {"clang", "clang++"}:
+            assert windows_compiler_discovery == (os.name == "nt")
+            builds.add(cwd.name)
+            assert argv[0] == ("clang" if language == "c" else "clang++")
+            assert f"./{source}" in argv and f"./{test}" in argv
+            assert "int status = boundary();" in Path(argv[-3]).read_text()
+            if not (mutant and case == "compile-error"):
+                Path(argv[-1]).write_bytes(cwd.name.encode())
+            exit_code = int(mutant and case == "compile-error")
+        else:
+            assert windows_compiler_discovery is False
+            executions.add(cwd.name)
+            assert Path(argv[0]).read_bytes() == cwd.name.encode()
+            exit_code = int(mutant and case != "missed")
+            output = (
+                ""
+                if mutant and case == "quiet"
+                else f"FACTORY_NATIVE_TEST boundary {exit_code}\n"
+            )
+            stdout_path.write_text(output)
+        return {
+            "exit_code": exit_code,
+            "timed_out": False,
+            "output_limit_exceeded": False,
+            "cleanup_confirmed": True,
+            "launch_error": False,
+        }
+
+    monkeypatch.setattr(runtime_audit_process, "run_bounded_command", bounded)
+    result = e2e_proof.run_native_first_proof(
+        tmp_path, Path("review.json"), snapshot_paths=(source, test)
+    )
+    assert result["status"] == expected
+    if case == "missing":
+        assert "clang unavailable" in result["reason"]
+        assert builds == executions == set()
+    else:
+        assert builds == {"baseline", "mutant", "recheck"}
+        assert executions == builds - ({"mutant"} if case == "compile-error" else set())
+        assert all(row["build"]["cleanup_confirmed"] for row in result["phases"])
+    assert b"total >= 50" in (tmp_path / source).read_bytes()
 
 
 def test_rust_proof_reports_untracked_lockfile(tmp_path, capsys):

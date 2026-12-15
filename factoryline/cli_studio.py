@@ -954,10 +954,37 @@ def _activity_url(root: Path, directory: Path) -> str | None:
     return None
 
 
+def _live_argv(brick: str, arguments: list[str]) -> list[str] | None:
+    """Keep built-in commands on Live's package. Resolve standalone bricks as before."""
+    import os
+    import shutil
+    import sys
+
+    if brick in {"factory", "appforge"}:
+        selector = ["appforge"] if brick == "appforge" else []
+        return [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            "import sys;sys.path.insert(0,sys.argv.pop(1));"
+            "from factoryline.cli_bootstrap import main;sys.exit(main())",
+            str(Path(__file__).resolve().parents[1]),
+            *selector,
+            *arguments,
+        ]
+    executable = Path(sys.executable).with_name(
+        brick + (".exe" if os.name == "nt" else "")
+    )
+    resolved = shutil.which(brick) or (
+        str(executable) if executable.is_file() else None
+    )
+    return [resolved, *arguments] if resolved else None
+
+
 def _attach_activity(root: Path, directory: Path) -> str:
     import os
     import subprocess
-    import sys
     import time
 
     lock = directory / "viewer.lock"
@@ -980,15 +1007,9 @@ def _attach_activity(root: Path, directory: Path) -> str:
             if not _activity_url(root, directory):
                 flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
                 subprocess.Popen(
-                    [
-                        sys.executable,
-                        "-m",
-                        "factoryline.cli_bootstrap",
-                        "live",
-                        "--root",
-                        str(root),
-                        "--background",
-                    ],
+                    _live_argv(
+                        "factory", ["live", "--root", str(root), "--background"]
+                    ),
                     cwd=Path(__file__).resolve().parent.parent,
                     env=_live_env(None),
                     stdin=subprocess.DEVNULL,
@@ -1041,8 +1062,6 @@ def _live_env(operation):
 def _run_live_operation(
     root: Path, directory: Path | None, command: list[str], host: str
 ) -> int:
-    import os
-    import shutil
     import subprocess
     import sys
     from .live_activity import LiveOperation, live_input_file
@@ -1050,21 +1069,11 @@ def _run_live_operation(
     brick, *arguments = command
     if brick == "factory" and arguments[:1] == ["appforge"]:
         brick, arguments = "appforge", arguments[1:]
-    program = "factory" if brick == "appforge" else brick
     action = _live_action(arguments)
-    executable = Path(sys.executable).with_name(
-        program + (".exe" if os.name == "nt" else "")
-    )
-    resolved = shutil.which(program) or (
-        str(executable) if executable.is_file() else None
-    )
-    if resolved is None:
-        print(f"Could not find {program} on PATH", file=sys.stderr)
+    argv = _live_argv(brick, arguments)
+    if argv is None:
+        print(f"Could not find {brick} on PATH", file=sys.stderr)
         return 127
-    argv = [resolved]
-    if brick == "appforge":
-        argv.append("appforge")
-    argv.extend(arguments)
     operation = None
     if directory is not None:
         try:
@@ -1136,6 +1145,11 @@ def _live_options(values: list[str]):
         "--attach", action="store_true", help="start or reuse the local viewer"
     )
     mode.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
+    mode.add_argument(
+        "--usage-stdin",
+        action="store_true",
+        help="record filtered cumulative host counters from stdin (JSON lines)",
+    )
     options = parser.parse_args(values[:separator])
     if separator < len(values) and not command:
         parser.error("supply a brick command after --")
@@ -1173,12 +1187,41 @@ def _live_target(root: Path, directory: Path, options, command: list[str]) -> in
     return 0
 
 
+def _record_live_usage(options, command):
+    import sys
+    from .live_activity import record_host_usage
+
+    if command or options.host not in ("codex", "claude"):
+        print(
+            "--usage-stdin requires --host codex or claude and no command",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        root = options.root.resolve(strict=True)
+        raw = sys.stdin.buffer.readline(65537)
+        if not raw:
+            raise ValueError("Missing host counter")
+        while raw:
+            record_host_usage(root, options.host, raw)
+            raw = sys.stdin.buffer.readline(65537)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+        print(
+            "Factory Live: invalid, incomplete or out-of-order host usage.",
+            file=sys.stderr,
+        )
+        return 2
+    return 0
+
+
 def run_live(values: list[str]) -> int:
     """Launch the read-only pane or wrap a real brick invocation."""
 
     from .live_activity import app_scope, client_app
 
     options, command = _live_options(values)
+    if options.usage_stdin:
+        return _record_live_usage(options, command)
     with app_scope(options.app or client_app(options.host)):
         if options.app and not command and not options.background:
             options.attach = True

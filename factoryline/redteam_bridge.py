@@ -385,7 +385,13 @@ def _mcp_post(
         headers["authorization"] = f"Bearer {key}"
     body = json.dumps(payload).encode("utf-8")
     request = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    with urllib.request.build_opener(_NoRedirect).open(request, timeout=timeout) as r:
+    # A loopback agent key must never follow the host's HTTP proxy.
+    handlers = (
+        [urllib.request.ProxyHandler({}), _NoRedirect]
+        if url == DEFAULT_URL
+        else [_NoRedirect]
+    )
+    with urllib.request.build_opener(*handlers).open(request, timeout=timeout) as r:
         raw = r.read(2_000_000).decode("utf-8", "replace")
         return raw, r.headers.get("content-type", "")
 

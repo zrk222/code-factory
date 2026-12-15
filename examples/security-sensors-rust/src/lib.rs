@@ -95,7 +95,7 @@ fn collect_files(root: &Path, skip: &HashMap<String, ()>, out: &mut Vec<(PathBuf
 
 #[pyfunction]
 #[pyo3(signature = (root, exclude=None))]
-fn scan_tree_py(py: Python<'_>, root: String, exclude: Option<Vec<String>>) -> PyResult<PyObject> {
+fn scan_tree_py(py: Python<'_>, root: String, exclude: Option<Vec<String>>) -> PyResult<Py<PyDict>> {
     let rpath = PathBuf::from(&root);
     if !rpath.is_dir() {
         return Err(PyValueError::new_err(format!("not a directory: {root}")));
@@ -110,7 +110,7 @@ fn scan_tree_py(py: Python<'_>, root: String, exclude: Option<Vec<String>>) -> P
     collect_files(&rpath, &skip, &mut files);
 
     let all_rules = rules();
-    let findings: &PyList = PyList::empty(py);
+    let findings = PyList::empty(py);
     let mut count = 0usize;
     for (path, lang) in &files {
         let text = match fs::read_to_string(path) { Ok(t) => t, Err(_) => continue };
@@ -145,11 +145,11 @@ fn scan_tree_py(py: Python<'_>, root: String, exclude: Option<Vec<String>>) -> P
     out.set_item("finding_count", count)?;
     out.set_item("findings", findings)?;
     out.set_item("engine", "sensors-rs")?;
-    Ok(out.into())
+    Ok(out.unbind())
 }
 
 #[pymodule]
-fn sensors_rs(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn sensors_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(scan_tree_py, m)?)?;
     m.add("ENGINE", "sensors-rs")?;
     Ok(())

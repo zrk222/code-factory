@@ -76,7 +76,11 @@ test identities emit
 
 [Request free access](mailto:rick@sudhi.app?subject=Code%20Factory%20RED-TEAM%20free%20access%20request) · [Request Pro access](mailto:rick@sudhi.app?subject=Code%20Factory%20RED-TEAM%20Pro%20access%20request). Both links open an email draft. If your editor blocks email links, contact the package maintainer at `rick@sudhi.app`. Never send keys, targets or reports.
 
-**In Code Factory Live**, wrapped commands show service checks, submissions and report retrieval. The latest structured brief shows its receipt time, reported tier and item count when available. A submitted job can still be pending. Live stores no raw brief or job identifier. The offer describes the plan, not a remaining balance.
+**In Code Factory Live**, use the switch on brick 7 or **Live reports** in the RED-TEAM panel. Both control the same read-only connection in this tab. Monitoring starts automatically for a workspace key wired to the default local service. Turning it off overrides that default in this tab. Without a key, local checks still work. They show existing jobs across the configured key. Monitoring never starts a scan. Choose **Read summary** for the available report tier and item count. Access requests open email separately.
+
+Animated arrows follow recorded Assembly handoffs, including returns to an earlier brick. When a run pauses or finishes, choose **Replay handoffs** to trace up to five recorded transfers. Transfers that finish between refreshes appear briefly as recent activity. Replay leaves commands, counts, and receipts untouched. A successful retry of the same operation moves the failure to Resolved. The last check shows its local verdict and receipt digest without recording command arguments. An approval pause stays open until the authorized reviewer acts. A successful retry resolves the matching failure and keeps it in history. Unrelated commands are never drawn as transfers. Live opens in light mode. Use the **Dark mode** switch in the header or open `?theme=dark`. The switch stays in this tab and keeps the live session running.
+
+Wrapped commands show service checks, submissions and report retrieval. The latest structured brief shows its receipt time, reported tier and item count when available. A submitted job can still be pending. Live stores no raw brief or job identifier. The offer describes the plan, not a remaining balance.
 
 For a successful transport, the report command exits 0 only for a completed, structured brief. Exit 3 means pending, 4 means the job failed or stopped and 5 means the report is incomplete. These responses leave the previous accepted brief visible with its own timestamp. A command status never grants release approval.
 
@@ -97,6 +101,15 @@ The optional `factory redteam` CLI connects to a separately operated private MCP
 First Proof uses mutation testing. It needs no RED-TEAM account. Full Suite
 seats and RED-TEAM Pro are separate. Only the private service can verify
 engagement scope, pass balances and access to paid reports.
+
+The switch starts off in each tab. **Read summary** returns the first completed job in service order. The service controls access and usage.
+
+If the switch cannot connect, check `factory redteam status` and
+`factory redteam doctor` in the same workspace. Live requires the local
+`.factory/mcp.json` entry and the default loopback service. It never uses
+a fallback key or an alternate server. Job IDs, findings and keys stay out
+of browser responses. Switching off stops polling. Work already running
+on the private service continues.
 
 | Command under "factory redteam" | Purpose |
 | --- | --- |

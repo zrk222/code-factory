@@ -124,10 +124,36 @@ def add_parser(sub: Any) -> None:
     dossier.add_argument("--out-dir", default=".factory/controls/dossiers")
     dossier.add_argument("--json", action="store_true")
     fleet = controls_sub.add_parser(
-        "fleet", help="show cross-repository policy coverage"
+        "fleet", help="show policy coverage or scheduled local staged checks"
     )
     fleet.add_argument("--root", default=".")
     fleet.add_argument("--manifest", default="controls/fleet.json")
+    fleet_mode = fleet.add_mutually_exclusive_group()
+    fleet_mode.add_argument(
+        "--check", action="store_true", help="run local staged checks in risk order"
+    )
+    fleet_mode.add_argument(
+        "--history",
+        action="store_true",
+        help="read authenticated fleet throughput history",
+    )
+    fleet.add_argument(
+        "--resume",
+        action="store_true",
+        help="checkpoint and resume authenticated staged checks",
+    )
+    fleet.add_argument(
+        "--state-key",
+        help="path outside the fleet workspace containing 32 random bytes",
+    )
+    fleet.add_argument(
+        "--budget",
+        type=int,
+        help="shared staged check deadline in seconds (default: 30)",
+    )
+    fleet.add_argument(
+        "--workers", type=int, help="staged check concurrency cap (default: 4)"
+    )
     fleet.add_argument("--json", action="store_true")
     projection = controls_sub.add_parser(
         "projection", help="read the bounded Graph Ops controls projection"
@@ -274,6 +300,40 @@ def _controls_dossier(root: Path, args: Any, api: Any) -> tuple[dict[str, Any], 
 
 
 def _controls_fleet(root: Path, args: Any, api: Any) -> tuple[dict[str, Any], int]:
+    if args.history:
+        if (
+            not args.state_key
+            or args.resume
+            or args.budget is not None
+            or args.workers is not None
+        ):
+            raise api.ControlsError(
+                "E_FLEET_STATE",
+                "use --history with --state-key and no execution options",
+            )
+        return api.fleet_history(root, args.manifest, args.state_key), 0
+    if args.resume != bool(args.state_key) or (args.resume and not args.check):
+        raise api.ControlsError(
+            "E_FLEET_STATE", "use --resume and --state-key together with --check"
+        )
+    if args.check:
+        bounds = {
+            key: getattr(args, key)
+            for key in ("budget", "workers")
+            if getattr(args, key) is not None
+        }
+        result = api.fleet_check(
+            root, args.manifest, state_key=args.state_key, **bounds
+        )
+        complete = all(
+            item["verdict"] in {"PASS", "WARN", "NO_CHANGES"}
+            for item in result["repositories"]
+        )
+        return result, 0 if complete else 1
+    if args.budget is not None or args.workers is not None:
+        raise api.ControlsError(
+            "E_FLEET_BUDGET", "--budget and --workers require --check"
+        )
     result = api.fleet_coverage(root, args.manifest)
     complete = all(not item["missing_baseline"] for item in result["repositories"])
     return result, 0 if complete else 1
@@ -305,14 +365,43 @@ def _controls_summary(args: Any, result: dict[str, Any]) -> str:
     if args.controls_cmd == "dossier":
         return f"controls dossier: {result['directory']}"
     if args.controls_cmd == "fleet":
+        if args.history:
+            return "\n".join(
+                [
+                    f"Fleet history ({result['checkpointed']} checkpointed)",
+                    *(_fleet_throughput(item) for item in result["history"]),
+                ]
+            )
+        if args.check:
+            return _fleet_check_summary(result)
         return f"fleet coverage: {len(result['repositories'])} repositories"
     return f"controls projection: {result['evaluation_count']} evaluations"
+
+
+def _fleet_check_summary(result: dict[str, Any]) -> str:
+    rows = result["repositories"]
+    lines = [
+        f"Fleet staged checks ({len(rows)} repositories, {result['workers']} workers)"
+    ]
+    for row in rows:
+        evidence = (
+            row.get("receipt_sha256") or row.get("error_code") or row["change_sha256"]
+        )
+        lines.append(f"  {row['risk']:<8} {row['verdict']:<11} {row['id']}  {evidence}")
+    lines.append(f"Report SHA-256 {result['report_sha256']}")
+    if "queue" in result:
+        lines.append(_fleet_throughput(result["queue"]))
+    return "\n".join(lines)
+
+
+def _fleet_throughput(row: dict[str, Any]) -> str:
+    return f"{row.get('finished_at', '').strip()} {row['fresh']} checked, {row['reused']} reused, {row['failed']} failed in {row['elapsed_ms']} ms".strip()
 
 
 def _emit_controls_result(args: Any, result: dict[str, Any], code: int) -> None:
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
-    elif code == 0:
+    elif code == 0 or result.get("schema") == "factory.control-fleet-check.v1":
         print(_controls_summary(args, result))
     else:
         print(
@@ -329,11 +418,12 @@ def _controls_error(exc: Exception) -> dict[str, Any]:
 
 
 def _run_controls(args: Any) -> int:
+    from . import CodedRuntimeError
     from . import continuous_controls as api
 
     try:
         result, code = _dispatch_controls(Path(args.root).resolve(), args, api)
-    except (api.ControlsError, OSError, json.JSONDecodeError, ValueError) as exc:
+    except (api.ControlsError, CodedRuntimeError, OSError, ValueError) as exc:
         result = _controls_error(exc)
         code = 1
     _emit_controls_result(args, result, code)

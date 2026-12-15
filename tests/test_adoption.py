@@ -3739,6 +3739,44 @@ def test_parse_diff_keeps_new_side_lines_only():
     assert _first_proof_parse_diff(diff) == {"a.py": {4, 5, 11}}
 
 
+def test_first_proof_runner_never_caches_same_size_mutants(tmp_path):
+    """Run two same-size edits with exactly the same timestamp through the real runner."""
+    import os
+    import sys
+    import subprocess
+    from factoryline.adoption import FIRST_PROOF_RUNNER
+
+    runner = tmp_path / "runner.py"
+    runner.write_text(FIRST_PROOF_RUNNER, encoding="utf8")
+    (tmp_path / "test_subject.py").write_text(
+        "from subject import ok\ndef test_value(): assert ok == 1\n", encoding="utf8"
+    )
+    target = tmp_path / "subject.py"
+    env = dict(os.environ, PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
+    env.pop("PYTHONDONTWRITEBYTECODE", None)
+    for value in (1, 0):
+        target.write_text(f"ok = {value}\n", encoding="utf8")
+        os.utime(target, (1710000000, 1710000000))
+        run = subprocess.run(
+            [
+                sys.executable,
+                str(runner),
+                str(tmp_path),
+                ".",
+                "test_subject.py::test_value",
+                "subject.py",
+                str(tmp_path / "marker.json"),
+                "pair",
+            ],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            timeout=30,
+        )
+        assert run.returncode == 1 - value, run.stdout
+        assert not list(tmp_path.glob("__pycache__/subject.*.pyc"))
+
+
 def test_since_checks_only_the_function_the_change_touched(tmp_path, monkeypatch):
     from factoryline.adoption import (
         first_proof_candidates_since,

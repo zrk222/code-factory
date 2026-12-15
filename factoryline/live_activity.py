@@ -4,8 +4,8 @@ Meter rows are intentionally appended only after a stage has finished.  That is
 right for immutable measurement, but it leaves an operator looking at a quiet
 dashboard while a long-running stage is actually in flight.  This module adds
 an atomic *ephemeral state projection* alongside that ledger.  It is not a
-receipt, does not report tokens or cost, and never turns missing observations
-into zero.
+receipt. Host and stage counters stay separate from paired savings.
+Missing observations remain unknown.
 """
 
 from __future__ import annotations
@@ -20,10 +20,11 @@ from functools import lru_cache
 from heapq import nlargest
 import json
 from pathlib import Path
+from statistics import median
 import tempfile
 import time
 from typing import Any
-from . import utc_iso as _now
+from . import compat_sha, utc_iso as _now
 
 
 ACTIVITY_SCHEMA = "factory.live-activity.v1"
@@ -310,6 +311,87 @@ def activity_snapshot(
     return {**_project_activity(value, stale_after_seconds), "redteam_brief": brief}
 
 
+_PROOF_OUTCOME_MARKERS = {
+    "TEST_CAUGHT_BREAK": "E2E_PROOF_PASS",
+    "HOLLOW_TEST_DETECTED": "HOLLOW_E2E_TEST",
+}
+
+
+def _proof_outcome(directory: Path) -> tuple[datetime, str, bool, list[int]] | None:
+    from .journey_proof import E2EProofError, validate_e2e_proof_receipt
+
+    try:
+        activation = live_record(_local_directory(directory) / "activation.json")
+        when = _parse_time(activation.get("observed_at"))
+        marker = _PROOF_OUTCOME_MARKERS.get(activation.get("marker"))
+        pin = activation.get("proof_receipt_sha256")
+        if (
+            activation.get("schema") != "factory.first-proof.v1"
+            or activation.get("demo") is not False
+            or not when
+            or not marker
+            or not isinstance(pin, str)
+            or not re.fullmatch(r"[a-f0-9]{64}", pin)
+            or activation.get("receipt_sha256")
+            != compat_sha(
+                {
+                    key: value
+                    for key, value in activation.items()
+                    if key != "receipt_sha256"
+                }
+            )
+        ):
+            return None
+        evidence = _local_directory(directory / "evidence")
+        proof = validate_e2e_proof_receipt(
+            live_record(evidence / f"e2e-proof-{pin[:12]}.json")
+        )
+        if proof["receipt_sha256"] != pin or proof["marker"] != marker:
+            return None
+        durations = [
+            row["duration_ms"]
+            for side in ("positive", "negative")
+            if (row := proof["commands"][side]).get("status") == "completed"
+            and type(row.get("duration_ms")) is int
+            and row["duration_ms"] >= 0
+        ]
+        return when.astimezone(timezone.utc), pin, marker == "E2E_PROOF_PASS", durations
+    except (OSError, ValueError, TypeError, KeyError, E2EProofError):
+        return None
+
+
+@lru_cache(maxsize=16)
+def _live_proof_outcomes(root: Path, refresh_window: int) -> dict[str, Any]:
+    """Project recent linked outcomes, with no receipt names or free text."""
+    try:
+        path = root
+        for part in (".factory", "adoption", "first-proof"):
+            path = _local_directory(path / part)
+        paths = nlargest(24, path.glob("first-proof-*"))
+    except (OSError, ValueError):
+        paths = []
+    outcomes = {}
+    for directory in paths:
+        if (pair := _proof_outcome(directory)) is not None:
+            outcomes.setdefault(pair[1], pair)
+    timeline = sorted(outcomes.values())
+    days, timings = {}, []
+    for when, _, caught, durations in timeline:
+        day = when.date().isoformat()
+        counts = days.setdefault(day, {"day": day, "caught": 0, "attempted": 0})
+        counts["attempted"] += 1
+        counts["caught"] += caught
+        timings.extend(durations)
+    return {
+        "attempted": len(timeline),
+        "caught": sum(row[2] for row in timeline),
+        "trend": list(days.values())[-6:],
+        "timed_commands": len(timings),
+        "median_command_ms": median(timings) if timings else None,
+        "latest_caught": timeline[-1][2] if timeline else None,
+    }
+
+
 def _project_activity(value: dict, stale_after_seconds: float) -> dict[str, Any]:
     result = dict(value)
     result["available"] = True
@@ -407,6 +489,9 @@ BRIDGE_ACTIONS = frozenset(
 OPERATIONS = {
     *BRIDGE_ACTIONS,
     "assemble",
+    "check",
+    "controls",
+    "render-audit",
     "build",
     "architecture",
     "efficiency",
@@ -474,7 +559,7 @@ def live_record(path: Path) -> dict[str, Any]:
             return {}
         with path.open("rb") as stream:
             value = json.loads(stream.read(65537))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return value if isinstance(value, dict) else {}
 
@@ -650,6 +735,7 @@ class LiveOperation:
             if expired or previous.get("status") in {"finished", "interrupted"}:
                 old.unlink(missing_ok=True)
                 old.with_suffix(".current").unlink(missing_ok=True)
+                old.with_suffix(".daily").unlink(missing_ok=True)
 
     def record(self, *, status: str = "running", exit_code: int | None = None) -> None:
         """Refresh the heartbeat or record the final subprocess status."""
@@ -820,7 +906,21 @@ def _assembly_view(root: Path) -> dict | None:
         current = _project_activity(state, STALE_AFTER_SECONDS)
         if "recent_handoffs" not in current:
             current["recent_handoffs"] = _legacy_handoffs(current)
+        pause = current.get("paused_at")
         return {
+            **(
+                {"paused_at": pause}
+                if current.get("status") == "waiting_for_human"
+                and pause
+                in (
+                    "architecture_contract",
+                    "architecture_approval",
+                    "implementation_fill",
+                    "decision_goldens",
+                    "nfr_conflict",
+                )
+                else {}
+            ),
             **_activity_labels(
                 current,
                 (
@@ -886,17 +986,23 @@ def _live_token_savings(root: Path, refresh_window: int) -> dict[str, Any]:
     }
 
 
-@lru_cache(maxsize=16)
 def _live_run_usage(root: Path, refresh_window: int) -> dict[str, Any]:
-    """Aggregate bounded Assembly receipts independently of comparison pairs."""
+    """Invalidate immediately when an atomic run receipt arrives."""
+    try:
+        runs = _local_directory(_local_directory(root / ".factory") / "runs")
+        return _run_totals(runs, runs.stat().st_mtime_ns, refresh_window)
+    except (OSError, ValueError):
+        return dict(runs=0, measured=0, tokens_in=None, tokens_out=None)
+
+
+@lru_cache(maxsize=16)
+def _run_totals(runs, stamp, refresh_window):
     from .run_metrics import RUN_SCHEMA, _normalize_usage
     from .savings import _check_total
 
-    try:
-        runs = _local_directory(_local_directory(root / ".factory") / "runs")
-        paths = nlargest(OPERATION_LIMIT, runs.glob("*.json"))
-    except (OSError, ValueError):
-        paths = []
+    paths = nlargest(
+        OPERATION_LIMIT, runs.glob("*.json"), key=lambda p: p.lstat().st_mtime_ns
+    )
     recorded = measured = incoming = outgoing = 0
     for path in paths:
         row = live_record(path)
@@ -919,6 +1025,166 @@ def _live_run_usage(root: Path, refresh_window: int) -> dict[str, Any]:
         "tokens_in": str(incoming) if measured else None,
         "tokens_out": str(outgoing) if measured else None,
     }
+
+
+def _host_counts(host, event):
+    """Accept cumulative counters, never message text or per-turn deltas."""
+    from .savings import _usage_count, _check_total
+
+    if host == "codex" and event["method"] == "thread/tokenUsage/updated":
+        params = event["params"]
+        total = params["tokenUsage"]["total"]
+        incoming = _usage_count(total, "inputTokens")
+        outgoing = _usage_count(total, "outputTokens")
+        _check_total({"total_tokens": total["totalTokens"]}, incoming + outgoing)
+        return params["threadId"], incoming, outgoing
+    if host == "claude" and event["type"] == "result":
+        models = event["modelUsage"]
+        if not isinstance(models, dict) or not models:
+            raise ValueError("Missing cumulative Claude counters")
+        inputs = ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
+        return (
+            event["session_id"],
+            sum(_usage_count(row, key) for row in models.values() for key in inputs),
+            sum(_usage_count(row, "outputTokens") for row in models.values()),
+        )
+    raise ValueError("Expected a cumulative host usage event")
+
+
+def _host_record(path):
+    from .savings import _usage_count
+
+    row = live_record(path)
+    when = _parse_time(row.get("updated_at"))
+    if (
+        not when
+        or row.get("session_sha256") != path.stem
+        or when > datetime.now(timezone.utc)
+    ):
+        raise ValueError("Invalid host counter")
+    return _usage_count(row, "tokens_in"), _usage_count(row, "tokens_out"), when
+
+
+def record_host_usage(root, host, raw):
+    """Upsert one host snapshot per workspace session, shared across Live tabs."""
+    from .enterprise_ops import _acquire_file_lock, _release_file_lock, _thread_lock_for
+
+    if len(raw) > 65536:
+        raise ValueError("Oversized counter")
+    session, incoming, outgoing = _host_counts(host, json.loads(raw))
+    if not isinstance(session, str) or not session.strip() or len(session) > 512:
+        raise ValueError("Missing host session")
+    key = sha256(f"{host}:{session}".encode()).hexdigest()
+    state = _local_directory(root / ".factory", create=True)
+    store = _local_directory(state / "live-usage", create=True)
+    path = store / f"{key}.json"
+    marker = store / ".lock"
+    if marker.is_symlink() or path.is_symlink():
+        raise ValueError("Linked counter")
+    with _thread_lock_for(marker), marker.open("a+b") as stream:
+        backend = _acquire_file_lock(stream)
+        try:
+            _update_host_record(path, incoming, outgoing)
+        finally:
+            _release_file_lock(stream, backend)
+
+
+def _update_host_record(path, incoming, outgoing):
+    if path.exists():
+        before_in, before_out, _ = _host_record(path)
+        if incoming < before_in or outgoing < before_out:
+            raise ValueError("Out-of-order host totals")
+        if (incoming, outgoing) == (before_in, before_out):
+            return
+    write_live_record(
+        path,
+        dict(
+            session_sha256=path.stem,
+            updated_at=_now(),
+            tokens_in=incoming,
+            tokens_out=outgoing,
+        ),
+    )
+
+
+def _live_host_usage(root):
+    """Keep host totals separate from Factory execution and paired savings."""
+    empty = dict(sessions=0, tokens_in=None, tokens_out=None, updated_at=None)
+    try:
+        store = _local_directory(_local_directory(root / ".factory") / "live-usage")
+        rows = []
+        for path in store.glob("*.json"):
+            if len(rows) >= 4096 or not re.fullmatch("[a-f0-9]{64}", path.stem):
+                raise ValueError("Invalid or oversized counter directory")
+            rows.append(_host_record(path))
+    except FileNotFoundError:
+        rows = []
+    except (OSError, ValueError, TypeError):
+        return dict(empty, action="invalid")
+    if not rows:
+        return dict(empty, action="connect")
+    latest = max(r[2] for r in rows)
+    age = (datetime.now(timezone.utc) - latest).total_seconds()
+    return dict(
+        sessions=len(rows),
+        tokens_in=str(sum(r[0] for r in rows)),
+        tokens_out=str(sum(r[1] for r in rows)),
+        updated_at=latest.isoformat(),
+        action="reported" if age <= 300 else "stale",
+    )
+
+
+def _recent_meter_lines(root):
+    """Read complete rows from the bounded tail of the append-only stage meter."""
+    try:
+        path = _local_directory(root / ".factory") / "meter.jsonl"
+        info = path.lstat()
+        if (
+            path.is_symlink()
+            or getattr(info, "st_file_attributes", 0) & 0x400
+            or not path.is_file()
+        ):
+            return []
+        offset = max(0, info.st_size - 262144)
+        with path.open("rb") as stream:
+            stream.seek(offset)
+            lines = stream.read(262144).split(b"\n")
+        return lines[int(bool(offset)) : -1][-OPERATION_LIMIT:]
+    except (OSError, ValueError):
+        return []
+
+
+def _live_local_usage(root):
+    """Show explicitly reported local counters even before a comparison exists."""
+    from .run_metrics import _validate_usage_counts
+
+    measured = model_free = unknown = incoming = outgoing = 0
+    for line in _recent_meter_lines(root):
+        try:
+            row = json.loads(line)
+            _validate_usage_counts(row)
+            if (
+                row.get("usage_reported") is not True
+                or row.get("token_quality") != "exact"
+            ):
+                unknown += 1
+                continue
+        except (ValueError, AttributeError, RecursionError):
+            unknown += 1
+            continue
+        measured += 1
+        model_free += int(
+            row["model_calls"] == row["tokens_in"] == row["tokens_out"] == 0
+        )
+        incoming += row["tokens_in"]
+        outgoing += row["tokens_out"]
+    return dict(
+        measured=measured,
+        model_free=model_free,
+        unknown=unknown,
+        tokens_in=str(incoming) if measured else None,
+        tokens_out=str(outgoing) if measured else None,
+    )
 
 
 def _brief_fields(data: dict) -> dict:
@@ -968,29 +1234,281 @@ def _bridge_report(root: Path) -> dict | None:
     return {"received_at": when, **fields}
 
 
-def live_view_snapshot(root: Path) -> dict[str, Any]:
-    """Project bounded state. Command arguments, logs, and source stay local."""
+def _monitor_key(root):
+    """Never fall back to a user-global key, configured proxy or arbitrary URL."""
+    from .redteam_bridge import DEFAULT_URL
+
+    record = live_record(_local_directory(root / ".factory") / "mcp.json")
+    entry = record.get("mcpServers", {}).get("red-team")
+    if not isinstance(entry, dict):
+        return None
+    if entry.get("url") != DEFAULT_URL:
+        raise ValueError("Non-default reporting endpoint")
+    auth = entry.get("headers", {}).get("authorization")
+    if not isinstance(auth, str) or not auth.startswith("Bearer "):
+        return None
+    key = auth[7:]
+    return (
+        key
+        if key.isascii()
+        and key.isprintable()
+        and 0 < len(key) <= 4096
+        and not any(c.isspace() for c in key)
+        else None
+    )
+
+
+@lru_cache(maxsize=16)
+def _wired_reports(root: Path, refresh_window: int) -> bool:
+    """Expose only the presence of an explicitly wired local reporting key."""
+    try:
+        return bool(_monitor_key(root))
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        return False
+
+
+REVIEW_ACTIONS = {
+    "security": "Review scan and dependency evidence before retrying.",
+    "correctness": "Strengthen the changed behavior test and rerun First Proof.",
+    "ux": "Resolve the missing or failed Prestige checks and recheck this mission.",
+    "reliability": "Restore the missing mission evidence and retry the blocked stage.",
+    "performance": "Inspect check duration and move slow work to the PR check.",
+    "inspect": "Review the check diagnostics in the terminal before retrying.",
+    "continue": "Recheck after changes. This result covers only the measured scope.",
+}
+
+
+REPAIR_ACTIONS = {
+    "specline": "Refresh the SpecLine intent and acceptance evidence before Assembly.",
+    "forgeline": "Resolve the failed ForgeLine checks and rerun the mission tests.",
+    "hsf": "Check the HSF decision goldens and harness against the current spec.",
+    "prestige": "Rerun the required Prestige screen and interaction checks for this mission.",
+    "appforge": "Supply the AppForge physical device matrix for the current commit.",
+    "janitor": "Verify the signed Janitor guard against the trusted base.",
+    "agent_policy": "Restore the reviewed agent policy and sealed harness before retrying.",
+    "workers": "Check the signed worker configuration and rerun with --worker-config PATH.",
+    "worker_review": "Obtain independent review of the signed worker analysis.",
+    "dependencies": "Resolve unpinned packages or missing advisory results and rerun with --check-deps.",
+    "static": "Review Python findings and omitted files in factory scan --static-only.",
+    "patterns": "Check omitted files and the offline pattern results in factory scan.",
+    "journey": "Verify the Journey repair receipt against the approved patch.",
+    "assembly": "Run factory verify FEATURE --strict-release on the current Assembly sequence.",
+}
+
+
+def _review_summary(review):
+    """Never relay user text, paths, model advice or source data to a Live client."""
+    if not isinstance(review, dict) or not isinstance(review.get("lenses"), dict):
+        return {}
+    priority = review.get("priority")
+    if not isinstance(priority, str) or priority not in REVIEW_ACTIONS:
+        return {}
+    labels = {}
+    for name in ("correctness", "security", "performance", "ux", "reliability"):
+        item = review["lenses"].get(name)
+        if not isinstance(item, dict) or item.get("state") not in (
+            "checked",
+            "attention",
+            "unmeasured",
+            "limited",
+        ):
+            return {}
+        labels[name] = {"state": item["state"]}
+    repair = review.get("repair")
+    if not isinstance(repair, str) or repair not in REPAIR_ACTIONS:
+        repair = None
+    return dict(
+        priority=priority,
+        lenses=labels,
+        repair=repair,
+        next_action=REPAIR_ACTIONS.get(repair, REVIEW_ACTIONS[priority]),
+    )
+
+
+def _daily_milestone(report):
+    """Keep only a bounded result from the local check, never incident details."""
+    if report["verdict"] == "BLOCK":
+        if any(
+            row.get("lane") == "assembly"
+            and (row.get("build") or {}).get("status") == "waiting_for_human"
+            for row in report["lanes"]
+        ):
+            return "checkpoint"
+        return "blocked"
+    if report["verdict"] != "PASS":
+        return "review"
+    proof = report.get("regression") or {}
+    if proof.get("state") == "VERIFIED" and all(
+        re.fullmatch("[0-9a-f]{64}", str(proof.get(key)))
+        for key in (
+            "patch_sha256",
+            "proof_sha256",
+            "rehearsal_sha256",
+            "contract_sha256",
+        )
+    ):
+        return "repair"
+    return "passed"
+
+
+def record_daily_check(root: Path, report: dict) -> None:
+    """Bind the display summary to this wrapper's operation, never to arbitrary paths."""
+    operation = _DIRECT.get() or os.environ.get("FACTORY_LIVE_OPERATION", "")
+    if not re.fullmatch(r"operation-\d{20}-[a-f0-9]{32}\.json", operation):
+        return
+    try:
+        directory = live_directory(root)
+        record = live_record(directory / operation)
+        if record.get("action") != "check" or record.get("status") != "running":
+            return
+        view = {
+            key: report[key]
+            for key in ("scope", "task", "verdict", "elapsed_ms", "receipt_sha256")
+        }
+        view["lanes"] = len(report["lanes"])
+        view["milestone"] = _daily_milestone(report)
+        view["review"] = _review_summary(report.get("review"))
+        write_live_record((directory / operation).with_suffix(".daily"), view)
+    except (OSError, ValueError, TypeError, KeyError):
+        return
+
+
+def _daily_summary(path: Path, row: dict) -> dict | None:
+    """Project bounded enums and counts only. This is history, never a current pass."""
+    if row["status"] != "finished":
+        return None
+    data = live_record(path.with_suffix(".daily"))
+    if data.get("scope") not in ("pr", "staged") or data.get("verdict") not in (
+        "PASS",
+        "WARN",
+        "BLOCK",
+    ):
+        return None
+    if data.get("task") not in (
+        None,
+        "feature",
+        "fix",
+        "refactor",
+        "debug",
+        "dependency",
+    ):
+        return None
+    if not all(
+        type(data.get(k)) is int and 0 <= data[k] <= 2**31
+        for k in ("lanes", "elapsed_ms")
+    ):
+        return None
+    if not re.fullmatch("[a-f0-9]{64}", str(data.get("receipt_sha256", ""))):
+        return None
+    view = {
+        k: data.get(k)
+        for k in ("scope", "task", "verdict", "elapsed_ms", "lanes", "receipt_sha256")
+    }
+    if data["verdict"] == "PASS" and row.get("exit_code") == 0:
+        view["milestone"] = "repair" if data.get("milestone") == "repair" else "passed"
+    elif data["verdict"] == "BLOCK" and data.get("milestone") == "checkpoint":
+        view["milestone"] = "checkpoint"
+    view["review"] = _review_summary(data.get("review"))
+    return view
+
+
+def _monitor_jobs(payload):
+    rows = payload.get("jobs")
+    if (
+        not isinstance(rows, list)
+        or len(rows) > 1000
+        or not all(isinstance(item, dict) for item in rows)
+    ):
+        raise ValueError("Bad job list")
+    active = {"PENDING", "QUEUED", "RUNNING", "IN_PROGRESS"}
+    done = [r for r in rows if r.get("status") == "DONE"]
+    return {
+        "state": "connected",
+        "active": sum(r.get("status") in active for r in rows),
+        "ready": len(done),
+        "failed": sum(r.get("status") in {"FAILED", "ERROR", "ABORTED"} for r in rows),
+    }, done
+
+
+def reporting_snapshot(root: Path, *, read: bool = False) -> dict:
+    """Summarize existing jobs on the wired local account. No target or tool arguments from a browser."""
+    from .redteam_bridge import DEFAULT_URL, call_tool
+    from urllib.error import HTTPError
+
+    try:
+        return _read_reporting(root, read, DEFAULT_URL, call_tool)
+    except FileNotFoundError:
+        return {"state": "unwired"}
+    except HTTPError as exc:
+        return {"state": "unauthorized" if exc.code in (401, 403) else "unavailable"}
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, RecursionError):
+        return {"state": "unavailable"}
+
+
+def _read_reporting(root, read, endpoint, call_tool):
+    key = _monitor_key(root)
+    if not key:
+        return {"state": "unwired"}
+    reply = call_tool(endpoint, "job_list", {}, key, 2.0)
+    if reply["is_error"]:
+        return {"state": "unavailable"}
+    view, done = _monitor_jobs(reply["data"])
+    if read and done:
+        job = done[0]["job_id"]
+        if not isinstance(job, str) or not job or len(job) > 160:
+            raise ValueError("Invalid report id")
+        result = call_tool(endpoint, "job_report", {"job_id": job}, key, 2.0)
+        payload = result["data"]
+        if (
+            result["is_error"]
+            or payload.get("job_id") != job
+            or payload.get("status", "DONE") != "DONE"
+            or not isinstance(payload.get("findings"), list)
+        ):
+            return {"state": "report_unavailable"}
+        view["summary"] = _brief_fields(
+            {"tier": payload.get("tier"), "items": len(payload["findings"])}
+        )
+        if str(payload.get("tier", "")).startswith("free-trial ("):
+            view["summary"]["tier"] = "free-trial"
+    return view
+
+
+def _workspace_operations(root: Path):
+    """Load scoped actions and the last daily check in the same snapshot."""
     try:
         paths = _operation_paths(live_directory(root))
     except (OSError, ValueError):
         paths = []
     now = datetime.now(timezone.utc)
-    operations = [
-        row for path in paths if (row := _operation_view(path, now)) is not None
-    ]
+    operations = []
+    check = None
+    for path in paths:
+        if (row := _operation_view(path, now)) is not None:
+            operations.append(row)
+            if row["action"] == "check" and check is None:
+                check = _daily_summary(path, row) or {}
     operations.sort(key=lambda row: row["status"] != "running")
     # Split the reporting lane for display only. It is never a launchable binary.
     for row in operations:
         if row["brick"] == "factory" and row["action"] in BRIDGE_ACTIONS:
             row["brick"] = "redteam"
             row.pop("current_file", None)
+    return operations, check
+
+
+def live_view_snapshot(root: Path) -> dict[str, Any]:
+    """Project bounded state. Command arguments, logs, and source stay local."""
+    operations, check = _workspace_operations(root)
     activity = _command_activity(operations)
     window = int(time.monotonic()) // 5
     workspace = root.resolve()
     return {
         "workflow_label": _scope()[1],
         "operations": operations[:24],
+        "daily_check": check or None,
         "redteam": {
+            "wired": _wired_reports(workspace, window),
             "latest": next(
                 (row for row in operations if row["brick"] == "redteam"), None
             ),
@@ -1010,6 +1528,9 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
         "assembly": _assembly_view(root),
         "token_savings": _live_token_savings(workspace, window),
         "token_usage": _live_run_usage(workspace, window),
+        "host_usage": _live_host_usage(workspace),
+        "local_usage": _live_local_usage(workspace),
+        "proof_outcomes": _live_proof_outcomes(workspace, window),
     }
 
 
@@ -1034,6 +1555,12 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
         ended = _parse_time(row["heartbeat_at"])
         row["resolved"] = bool(retry and ended and retry >= ended)
         previous = latest_by_brick.setdefault(brick, row)
+        if (
+            row["resolved"]
+            and previous["action"] == action
+            and not _needs_review(previous)
+        ):
+            previous["recovered"] = True
         if not row["resolved"] and not _needs_review(previous):
             latest_by_brick[brick] = row
     return {"latest_by_brick": latest_by_brick, "active_by_brick": active_by_brick}
@@ -1072,4 +1599,10 @@ def workspace_activity(root: Path) -> dict:
 def activity_identity(root: Path) -> dict:
     """Identify a local viewer by workspace hash without exposing its path."""
     identity = sha256((str(root.resolve()) + _scope()[0]).encode("utf-8")).hexdigest()
-    return {"schema": "factory.live-view.v1", "workspace_sha256": identity}
+    return {
+        "schema": "factory.live-view.v1",
+        "workspace_sha256": identity,
+        "reporting": "read-only.v1",
+        "handoffs": "replay.v1",
+        "motion": "events.v5",
+    }

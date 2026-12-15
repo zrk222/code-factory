@@ -15,6 +15,7 @@ from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 from .contract import write_atomic_json as _atomic_json
 
 import json
+import re
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
@@ -761,10 +762,15 @@ def _device_xml(raw: bytes) -> ElementTree.Element:
     return ElementTree.fromstring(xml)
 
 
-def _device_junit_outcome(path: Path, classname: str, name: str, assertion: str) -> str:
+def _device_junit_outcome(
+    path: Path, digest: str, classname: str, name: str, assertion: str
+) -> str:
     with path.open("rb") as handle:
         raw = handle.read(MAX_BYTES + 1)
-    _proof_require(len(raw) <= MAX_BYTES, "JUnit result exceeds 1 MiB")
+    _proof_require(
+        len(raw) <= MAX_BYTES and sha256(raw).hexdigest() == digest,
+        "JUnit result changed or exceeds 1 MiB",
+    )
     try:
         tree = _device_xml(raw)
     except (ElementTree.ParseError, UnicodeError) as error:
@@ -866,9 +872,11 @@ def _device_proof_oracles(
     return results
 
 
-def _device_proof_run_outcome(path: Path, test: dict[str, str], returncode: int) -> str:
+def _device_proof_run_outcome(
+    path: Path, digest: str, test: dict[str, str], returncode: int
+) -> str:
     outcome = _device_junit_outcome(
-        path, test["classname"], test["name"], test["assertion"]
+        path, digest, test["classname"], test["name"], test["assertion"]
     )
     if {"passed": returncode == 0, "named_assertion_failed": returncode != 0}.get(
         outcome, True
@@ -983,7 +991,7 @@ def _device_proof_records(
             type(returncode) is int and 0 <= returncode <= 65535,
             "runner returncode is invalid",
         )
-        outcome = _device_proof_run_outcome(report, test, returncode)
+        outcome = _device_proof_run_outcome(report, report_sha, test, returncode)
         native = (
             _android_observation(root, run, binary_sha, test["assertion"], outcome)
             if runner == "android-instrumentation"
@@ -1014,8 +1022,14 @@ def verify_device_first_proof(
 ) -> dict[str, Any]:
     """Verify imported device runs and produce a read-only sealed receipt."""
     root = Path(root).resolve()
-    evidence, source = _read(root, path, DEVICE_FIRST_PROOF_SCHEMA)
-    evidence_sha = _file_sha(source)
+    source = _local(root, path)
+    evidence, evidence_sha = _artifact_json(
+        source,
+        "APPFORGE_DEVICE_REALITY",
+        MAX_BYTES,
+        schema=DEVICE_FIRST_PROOF_SCHEMA,
+        include_digest=True,
+    )
     if expected_sha256 is not None:
         _proof_require(
             evidence_sha == _digest(expected_sha256, "expected_sha256"),
@@ -1024,7 +1038,16 @@ def verify_device_first_proof(
     approval_path, approval_sha = _proof_artifact(
         root, evidence.get("approval"), "approval", limit=MAX_BYTES
     )
-    approval, _ = _read(root, approval_path, DEVICE_FIRST_PROOF_APPROVAL_SCHEMA)
+    approval, parsed_approval_sha = _artifact_json(
+        approval_path,
+        "APPFORGE_DEVICE_REALITY",
+        MAX_BYTES,
+        schema=DEVICE_FIRST_PROOF_APPROVAL_SCHEMA,
+        include_digest=True,
+    )
+    _proof_require(
+        parsed_approval_sha == approval_sha, "approval changed during verification"
+    )
     candidate = _candidate(approval.get("candidate"), "approval.candidate")
     platform = _text(approval.get("platform"), "approval.platform")
     runner = _text(approval.get("runner"), "approval.runner")
@@ -1110,5 +1133,220 @@ def verify_device_first_proof(
         "oracles": oracles,
         "authority": {**AUTHORITY, "device_control": False, "capture_execution": False},
         "claim_boundary": "Imported results and local artifact bytes; device and build installation identities are supplied by the evidence producer.",
+    }
+    return {**core, "receipt_sha256": _sha(core)}
+
+
+PHYSICAL_RELEASE_MATRIX_SCHEMA = "factory.appforge.physical-release-matrix.v1"
+_PHYSICAL_JOURNEYS = frozenset({"upgrade", "offline", "accessibility", "rollback"})
+_PHYSICAL_RUNNERS = {"ios": "xcuitest", "android": "android-instrumentation"}
+
+
+def _matrix_require(condition: bool, detail: str) -> None:
+    if not condition:
+        raise RevenueForgeError("APPFORGE_PHYSICAL_RELEASE_MATRIX_BLOCKED", detail)
+
+
+def _physical_inventory(
+    root: Path, platform: str, value: object
+) -> tuple[str, set[str]]:
+    path, digest = _proof_artifact(
+        root, value, f"{platform} device inventory", limit=MAX_BYTES
+    )
+    with path.open("rb") as handle:
+        raw = handle.read(MAX_BYTES + 1)
+    _matrix_require(
+        len(raw) <= MAX_BYTES and sha256(raw).hexdigest() == digest,
+        f"{platform}: inventory changed",
+    )
+    if platform == "ios":
+        # xctrace list devices separates physical devices and simulators.
+        devices = (
+            raw.decode("utf-8-sig").partition("== Devices ==")[2].split("==", 1)[0]
+        )
+        ids = {
+            match.lower()
+            for match in re.findall(
+                r"\(([0-9a-f]{8}-[0-9a-f]{16}|[0-9a-f]{40})\)\s*$",
+                devices,
+                flags=re.I | re.M,
+            )
+        }
+    else:
+        devices = raw.decode("utf-8-sig").partition("List of devices attached")[2]
+        ids = {
+            line[0]
+            for line in map(str.split, devices.splitlines())
+            if len(line) > 2
+            and line[1] == "device"
+            and not line[0].startswith("emulator-")
+            and any(field.startswith("usb:") for field in line[2:])
+        }
+    _matrix_require(
+        bool(ids), f"{platform}: physical device inventory is missing or empty"
+    )
+    return digest, ids
+
+
+def _matrix_billing_policy(
+    rows: dict, candidate: dict[str, str], expected_sha256: str | None
+) -> dict[str, dict[str, str]]:
+    exemptions = {}
+    for platform, row in sorted(rows.items()):
+        _matrix_require(isinstance(row, dict), f"{platform}: platform row missing")
+        billing = row.get("billing")
+        _matrix_require(
+            type(billing) is bool, f"{platform}: declare billing applicability"
+        )
+        if billing:
+            continue
+        _matrix_require(
+            expected_sha256 is not None,
+            f"{platform}: billing proof is required without an externally pinned billing policy",
+        )
+        exemption = row.get("billing_exemption")
+        artifact = row.get("artifact")
+        _matrix_require(
+            isinstance(exemption, dict), f"{platform}: billing exemption missing"
+        )
+        _matrix_require(
+            isinstance(artifact, dict), f"{platform}: release artifact missing"
+        )
+        exemptions[platform] = {
+            "artifact_sha256": _digest(
+                artifact.get("sha256"), f"{platform}.artifact.sha256"
+            ),
+            "reviewed_by": _text(
+                exemption.get("reviewed_by"),
+                f"{platform}.billing_exemption.reviewed_by",
+            ),
+            "reason": _text(
+                exemption.get("reason"), f"{platform}.billing_exemption.reason"
+            ),
+        }
+    if expected_sha256 is not None:
+        _matrix_require(
+            _sha({"candidate": candidate, "exemptions": exemptions})
+            == _digest(expected_sha256, "billing_policy_sha256"),
+            "billing policy digest differs from its externally approved pin",
+        )
+    return exemptions
+
+
+def _matrix_platform(
+    root: Path,
+    platform: str,
+    row: dict,
+    candidate: dict[str, str],
+    billing_exemption: dict[str, str] | None,
+) -> dict[str, Any]:
+    required = (
+        {*_PHYSICAL_JOURNEYS, "billing"}
+        if billing_exemption is None
+        else _PHYSICAL_JOURNEYS
+    )
+    proofs = row.get("proofs")
+    _matrix_require(
+        isinstance(proofs, dict) and set(proofs) == required,
+        f"{platform}: provide exactly these journeys: {', '.join(sorted(required))}",
+    )
+    _, binary = _proof_artifact(
+        root,
+        row.get("artifact"),
+        f"{platform} release artifact",
+        limit=_MAX_BUILD_BYTES,
+    )
+    inventory, device_ids = _physical_inventory(root, platform, row.get("inventory"))
+    journeys = {}
+    for journey, ref in sorted(proofs.items()):
+        label = f"{platform}/{journey}"
+        path, digest = _proof_artifact(root, ref, label, limit=MAX_BYTES)
+        proof = verify_device_first_proof(root, path, expected_sha256=digest)
+        device_id = proof["device"]["id"]
+        _matrix_require(
+            proof["ok"]
+            and proof["candidate"] == candidate
+            and proof["platform"] == platform
+            and proof["runner"] == _PHYSICAL_RUNNERS[platform]
+            and proof["device"]["kind"] == "physical"
+            and (device_id.lower() if platform == "ios" else device_id) in device_ids
+            and proof["test"]["assertion"] == journey
+            and proof["runs"][0]["binary_sha256"]
+            == proof["runs"][-1]["binary_sha256"]
+            == binary
+            and (
+                journey != "accessibility" or "accessibility_tree" in proof["oracles"]
+            ),
+            f"{label}: CAUGHT proof, candidate, release artifact, native device, or journey does not match",
+        )
+        journeys[journey] = proof["receipt_sha256"]
+    return {
+        "artifact_sha256": binary,
+        "inventory_sha256": inventory,
+        "proofs": journeys,
+        **({"billing_exemption": billing_exemption} if billing_exemption else {}),
+    }
+
+
+def verify_physical_release_matrix(
+    root: Path, path: Path, *, billing_policy_sha256: str | None = None
+) -> dict[str, Any]:
+    """Replay hash-pinned physical iOS and Android qualification from local inputs."""
+    root = Path(root).resolve()
+    platforms: dict[str, Any] = {}
+    candidate: dict[str, str] = {}
+    matrix_sha256 = None
+    finding = None
+    try:
+        source = _local(root, path)
+        matrix, matrix_sha256 = _artifact_json(
+            source,
+            "APPFORGE_DEVICE_REALITY",
+            MAX_BYTES,
+            schema=PHYSICAL_RELEASE_MATRIX_SCHEMA,
+            include_digest=True,
+        )
+        candidate = _candidate(matrix.get("candidate"), "matrix.candidate")
+        _matrix_require(
+            bool(
+                re.fullmatch(
+                    r"[0-9a-f]{40}(?:[0-9a-f]{24})?", candidate["source_commit"]
+                )
+            ),
+            "candidate needs a full source commit",
+        )
+        rows = matrix.get("platforms")
+        _matrix_require(
+            isinstance(rows, dict) and set(rows) == set(_PHYSICAL_RUNNERS),
+            "matrix requires both iOS and Android rows",
+        )
+        exemptions = _matrix_billing_policy(rows, candidate, billing_policy_sha256)
+        for platform in sorted(_PHYSICAL_RUNNERS):
+            platforms[platform] = _matrix_platform(
+                root, platform, rows[platform], candidate, exemptions.get(platform)
+            )
+        _matrix_require(
+            platforms["ios"]["artifact_sha256"]
+            != platforms["android"]["artifact_sha256"],
+            "iOS and Android must bind distinct release artifacts",
+        )
+    except (RevenueForgeError, OSError, ValueError) as exc:
+        finding = {
+            "code": getattr(exc, "code", "APPFORGE_PHYSICAL_RELEASE_MATRIX_INVALID"),
+            "detail": str(exc),
+        }
+    core = {
+        "schema": "factory.appforge.physical-release-matrix-receipt.v1",
+        "marker": "APPFORGE_PHYSICAL_RELEASE_MATRIX_BLOCKED"
+        if finding
+        else "APPFORGE_PHYSICAL_RELEASE_MATRIX_READY",
+        "ok": finding is None,
+        "matrix_sha256": matrix_sha256,
+        "billing_policy_sha256": billing_policy_sha256,
+        "candidate": candidate,
+        "platforms": platforms,
+        "findings": [finding] if finding else [],
+        "authority": {**AUTHORITY, "device_control": False, "capture_execution": False},
+        "claim_boundary": "Replay of imported native runs and device inventory. The producer supplies device identity and test observations.",
     }
     return {**core, "receipt_sha256": _sha(core)}

@@ -73,9 +73,9 @@ def test_stage_output_evidence_uses_first_valid_meter_and_last_ship():
 
     output = (
         'log {broken\n{"meter":{"tokens_in":-1}}\n'
-        '{"receipt":{"meter":{"tokens_in":7}}}\n'
+        '{"receipt":{"meter":{"model_calls":1,"tokens_in":7,"tokens_out":1}}}\n'
         '{"shipped":false,"intent_traceable":false}\n'
-        '{"meter":{"tokens_in":99}}\n'
+        '{"meter":{"model_calls":2,"tokens_in":99,"tokens_out":0}}\n'
         '{"shipped":true,"intent_traceable":false}\n'
         '{"shipped":true,"intent_traceable":"unverified"}'
     )
@@ -2400,9 +2400,61 @@ def test_pause_hints_name_the_ssat_forge_reads(tmp_path, monkeypatch, state):
         (forge / "state.json").write_text(
             json.dumps({"state": state, "history": []}), encoding="utf-8"
         )
-    monkeypatch.setattr("factoryline.assembly.run_cli", lambda *_a, **_k: (True, ""))
+
+    def expand(*args, **kwargs):
+        forge = tmp_path / ".forge" / "f"
+        forge.mkdir(parents=True, exist_ok=True)
+        (forge / "state.json").write_text('{"state":"expanded"}', encoding="utf-8")
+        return True, ""
+
+    monkeypatch.setattr("factoryline.assembly.run_cli", expand)
     report = assemble(tmp_path, "f", chain=_FORGE_CHAIN[:2])
     assert "specs/f.ssat.yaml --root ." in report["next_command"]
+
+
+@pytest.mark.parametrize(
+    "exit_ok,persisted,waiting",
+    [
+        (False, None, False),
+        (False, "expanded", False),
+        (True, None, False),
+        (True, "blocked", False),
+        (True, "expanded", True),
+    ],
+)
+def test_architecture_pause_requires_confirmed_expansion(
+    tmp_path, monkeypatch, exit_ok, persisted, waiting
+):
+    _installed(monkeypatch)
+    specs = tmp_path / "specs"
+    specs.mkdir()
+    (specs / "f.md").write_text("# f\n", encoding="utf8")
+    (specs / "f.ssat.yaml").write_text("name: f\n", encoding="utf8")
+
+    def expand(_cli, args, root, **kwargs):
+        assert args == ["expand", "f"]
+        if persisted:
+            path = root / ".forge/f/state.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"state": persisted}), encoding="utf8")
+        return exit_ok, "result"
+
+    monkeypatch.setattr("factoryline.assembly.run_cli", expand)
+    report = assemble(tmp_path, "f", chain=_FORGE_CHAIN[:1])
+    row = report["stages"][-1]
+    assert row["stage"] == "expand"
+    assert json.loads((tmp_path / row["receipt"]).read_bytes())["ok"] is waiting
+    if waiting:
+        assert (report["paused_at"], report["next_argv"][:3]) == (
+            "architecture_approval",
+            ["forge", "gate", "architected"],
+        )
+    else:
+        assert (report["halted_at"], report.get("paused_at")) == (
+            "forgeline:expand",
+            None,
+        )
+        assert {"next_argv", "next_command"}.isdisjoint(report)
 
 
 _TABLE_SPEC = """# Spec: f
@@ -2879,3 +2931,256 @@ def test_mobile_ship_plan_points_a_mobile_target_at_appforge(tmp_path):
     )
     (tmp_path / "target_manifest.json").write_text(json.dumps({"target_kind": "web"}))
     assert "before_ship" not in dry_run_first_run(tmp_path, "x", [])
+
+
+def _codex_usage(session, incoming, outgoing):
+    return json.dumps(
+        {
+            "method": "thread/tokenUsage/updated",
+            "params": {
+                "threadId": session,
+                "tokenUsage": {
+                    "total": {
+                        "inputTokens": incoming,
+                        "outputTokens": outgoing,
+                        "totalTokens": incoming + outgoing,
+                        "cachedInputTokens": 3,
+                        "reasoningOutputTokens": 1,
+                    }
+                },
+            },
+        }
+    ).encode()
+
+
+def test_live_host_meter_tracks_distinct_sessions_across_tabs(tmp_path):
+    from factoryline import live_activity as live
+
+    assert live.live_view_snapshot(tmp_path)["host_usage"]["action"] == "connect"
+    session = "sensitive-session-id"
+    event = _codex_usage(session, 50, 5)
+    with live.app_scope("first"):
+        live.record_host_usage(tmp_path, "codex", event)
+        first = live.live_view_snapshot(tmp_path)["host_usage"]
+        assert first["sessions"] == 1 and first["tokens_in"] == "50"
+    with live.app_scope("second"):
+        live.record_host_usage(tmp_path, "codex", event)
+        assert live.live_view_snapshot(tmp_path)["host_usage"] == first
+        live.record_host_usage(tmp_path, "codex", _codex_usage(session, 100, 15))
+        with pytest.raises(ValueError, match="order"):
+            live.record_host_usage(tmp_path, "codex", event)
+        live.record_host_usage(tmp_path, "codex", _codex_usage("other", 20, 7))
+    totals = live.live_view_snapshot(tmp_path)["host_usage"]
+    assert (totals["sessions"], totals["tokens_in"], totals["tokens_out"]) == (
+        2,
+        "120",
+        "22",
+    )
+
+
+def test_live_host_meter_only_exposes_aggregate_counts(tmp_path):
+    from factoryline import live_activity as live
+
+    session = "sensitive-session-id"
+    live.record_host_usage(tmp_path, "codex", _codex_usage(session, 50, 5))
+    snapshot = live.live_view_snapshot(tmp_path)
+    usage = snapshot["host_usage"]
+    assert usage["action"] == "reported" and usage["updated_at"]
+    assert snapshot["token_savings"]["saved_tokens"] is None
+    assert snapshot["token_usage"]["tokens_in"] is None
+    assert session not in json.dumps(snapshot)
+    for path in (tmp_path / ".factory/live-usage").glob("*.json"):
+        assert session not in path.read_text()
+    other = tmp_path / "other"
+    other.mkdir()
+    assert live.live_view_snapshot(other)["host_usage"]["action"] == "connect"
+
+
+def test_live_host_meter_claude_sums_cumulative_models_once(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline.cli_studio import run_live
+    from factoryline.live_activity import live_view_snapshot
+    import io
+    import sys
+
+    counts = dict(
+        inputTokens=50,
+        outputTokens=4,
+        cacheReadInputTokens=6,
+        cacheCreationInputTokens=2,
+    )
+    row = dict(
+        type="result", session_id="private", modelUsage={"one": counts, "two": counts}
+    )
+    command = ["--root", str(tmp_path), "--host", "claude", "--usage-stdin"]
+    for _ in range(2):
+        monkeypatch.setattr(
+            sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(row).encode()))
+        )
+        assert run_live(command) == 0
+    usage = live_view_snapshot(tmp_path)["host_usage"]
+    assert (usage["sessions"], usage["tokens_in"], usage["tokens_out"]) == (
+        1,
+        "116",
+        "8",
+    )
+    del row["modelUsage"]
+    monkeypatch.setattr(
+        sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(row).encode()))
+    )
+    assert run_live(command) == 2
+    assert "private" not in capsys.readouterr().err
+    assert live_view_snapshot(tmp_path)["host_usage"] == usage
+
+
+@pytest.mark.parametrize("value", [True, -1, 1.5, "12", None])
+def test_live_host_meter_rejects_tainted_counters(tmp_path, value):
+    from factoryline.live_activity import record_host_usage, live_view_snapshot
+
+    event = json.loads(_codex_usage("id", 12, 1))
+    event["params"]["tokenUsage"]["total"]["inputTokens"] = value
+    with pytest.raises(ValueError):
+        record_host_usage(tmp_path, "codex", json.dumps(event).encode())
+    assert live_view_snapshot(tmp_path)["host_usage"]["tokens_in"] is None
+
+
+def test_live_host_meter_never_refreshes_old_or_invalid_reports(tmp_path):
+    from factoryline.live_activity import record_host_usage, live_view_snapshot
+
+    event = _codex_usage("id", 20, 5)
+    record_host_usage(tmp_path, "codex", event)
+    saved = next((tmp_path / ".factory/live-usage").glob("*.json"))
+    row = json.loads(saved.read_bytes())
+    row["updated_at"] = "2020-01-01T00:00:00Z"
+    saved.write_text(json.dumps(row))
+    record_host_usage(tmp_path, "codex", event)
+    assert live_view_snapshot(tmp_path)["host_usage"]["action"] == "stale"
+    saved.write_text("{}")
+    invalid = live_view_snapshot(tmp_path)["host_usage"]
+    assert invalid["action"] == "invalid" and invalid["tokens_in"] is None
+
+
+def test_live_stage_meter_distinguishes_explicit_zero_unknown_and_exact(tmp_path):
+    from factoryline.live_activity import live_view_snapshot
+    from factoryline.meter import MeterLog, StageTiming
+
+    log = MeterLog(tmp_path)
+
+    def observe():
+        return live_view_snapshot(tmp_path)["local_usage"]
+
+    log.record(StageTiming("hsf", "compile", 1, 0, 0, 0, True))
+    assert observe()["tokens_in"] is None
+    log.record(
+        StageTiming(
+            "hsf",
+            "compile",
+            1,
+            0,
+            0,
+            0,
+            True,
+            usage_reported=True,
+            token_quality="exact",
+        )
+    )
+    assert observe()["tokens_in"] == "0" and observe()["model_free"] == 1
+    log.record(
+        StageTiming(
+            "forge",
+            "check",
+            1,
+            1,
+            55,
+            4,
+            True,
+            usage_reported=True,
+            token_quality="exact",
+        )
+    )
+    log.record(
+        StageTiming(
+            "forge",
+            "check",
+            1,
+            1,
+            80,
+            20,
+            True,
+            usage_reported=True,
+            token_quality="estimated",
+        )
+    )
+    with log.path.open("ab") as stream:
+        stream.write(b'{}\n{"partial":')
+    assert observe() == dict(
+        measured=2, model_free=1, unknown=3, tokens_in="55", tokens_out="4"
+    )
+
+
+def test_live_stage_meter_does_not_coerce_missing_or_estimated_counts():
+    from factoryline.assembly import _meter_block
+
+    exact = dict(model_calls=1, tokens_in=12, tokens_out=4)
+    assert _meter_block({"meter": exact}).tokens_in == 12
+    for invalid in (
+        {},
+        {"tokens_in": 7},
+        dict(exact, tokens_in=False),
+        dict(exact, token_quality="estimated"),
+    ):
+        assert _meter_block({"meter": invalid}) is None
+
+
+def test_live_host_meter_continuous_input_across_sessions(tmp_path, monkeypatch):
+    import io
+    import sys
+    from factoryline.cli_studio import run_live
+    from factoryline.live_activity import live_view_snapshot
+
+    stream = b"\n".join(
+        (
+            _codex_usage("thread", 20, 5),
+            _codex_usage("other", 30, 6),
+            _codex_usage("thread", 40, 10),
+        )
+    )
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stream)))
+    assert run_live(["--root", str(tmp_path), "--host", "codex", "--usage-stdin"]) == 0
+    usage = live_view_snapshot(tmp_path)["host_usage"]
+    assert (usage["sessions"], usage["tokens_in"], usage["tokens_out"]) == (
+        2,
+        "70",
+        "16",
+    )
+
+
+def test_live_host_meter_concurrent_writers_do_not_overcount(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from factoryline.live_activity import record_host_usage, live_view_snapshot
+
+    def record(i):
+        try:
+            record_host_usage(tmp_path, "codex", _codex_usage("same", i, i))
+        except ValueError as exc:
+            assert "out-of-order" in str(exc).lower()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(record, [7, 5, 8, 10, 9, 10]))
+    usage = live_view_snapshot(tmp_path)["host_usage"]
+    assert (usage["sessions"], usage["tokens_in"], usage["tokens_out"]) == (
+        1,
+        "10",
+        "10",
+    )
+
+
+def test_live_meter_first_unpaired_run_updates_in_same_refresh(tmp_path):
+    from factoryline.live_activity import _live_run_usage
+    from factoryline.run_metrics import write_run_receipt
+
+    assert _live_run_usage(tmp_path, 1)["tokens_in"] is None
+    usage = dict(quality="exact", model_calls=1, tokens_in=9, tokens_out=3)
+    write_run_receipt(tmp_path, {"run_id": "one", "usage": usage})
+    assert _live_run_usage(tmp_path, 1)["tokens_in"] == "9"

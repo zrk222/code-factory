@@ -27,24 +27,33 @@ validators in a workspace-contained manifest:
 The manifest must exist **before** the admission is sealed, because admission
 binds the current workspace fingerprint.
 
+Use `factory wrap --help` to review the command and harness onboarding steps.
+Supplying the run arguments without `--execute` and an approved validator digest
+returns `INCOMPLETE` with exit code 2 before launching a process. Review the
+agent argv, validator manifest, and validator executables independently in the
+trusted host. Record the SHA-256 of the exact manifest bytes you approved.
+
 ```powershell
+$approvedSha256 = (Get-FileHash -LiteralPath .factory/session-validators.json -Algorithm SHA256).Hash.ToLowerInvariant()
 factory wrap --root . `
   --admission .factory/admissions/rate-limit.admission.json `
   --validators .factory/session-validators.json `
+  --execute --validators-sha256 $approvedSha256 `
   --run-id rate-limit-run-01 -- `
   claude -p "add rate limiting"
 ```
 
 The wrapper:
 
-1. fails closed unless the packet is `READY` immediately before launch;
+1. checks the `READY` packet and approved validator manifest bytes before launch;
 2. applies the admitted wall-time cap;
 3. snapshots up to 10,000 workspace files outside VCS, dependency, and cache state;
 4. runs the agent command without a shell;
 5. records created, modified, and deleted paths with before/after SHA-256;
 6. classifies scope escape, crash, timeout, or validator failure;
 7. runs every declared validator without a shell;
-8. writes hash-bound result, verification, session, and Agent License receipts.
+8. writes hash-bound result, verification, session, and Agent License receipts;
+9. verifies the recorded session and its bound result and validation receipts before reporting success.
 
 The receipt never retains the agent prompt, command arguments, raw stdout,
 raw stderr, credentials, or environment values. It stores command and output

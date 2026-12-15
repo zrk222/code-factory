@@ -12,6 +12,9 @@ through build, design and release review.
 
 [![First Proof demo. A broken checkout still passes a Boolean check. The free-shipping assertion catches the same break.](docs/assets/first-proof-live-demo.gif)](docs/OVERVIEW.md#run-the-demo-yourself)
 
+**[Watch Sidecourt go from PRD to working app in 88 seconds](https://zrk222.github.io/code-factory/sidecourt/)**
+Two players try to book the last spot. See the test that missed the bug and the fix that caught it.
+
 [Try it in your browser](https://zrk222.github.io/code-factory/playground/#first-proof) ·
 [Run the demo and inspect its proof](docs/OVERVIEW.md#run-the-demo-yourself) ·
 [Download Code Factory](https://github.com/zrk222/code-factory/releases/latest)
@@ -38,9 +41,10 @@ it, and FactoryLine verifies the evidence. [Run the five-brick example](docs/OVE
 By default, Code Factory keeps your source and release decisions local.
 Opt-in model review sends selected code context to the configured provider.
 
-**Working in multiple languages?** Run `factory first-proof --discover` to see
-test file hints, local tools and the next command for each language. Discovery
-never runs project tests. Review each manifest before executing its commands.
+**Working in multiple languages?** First Proof supports Python, JavaScript and
+TypeScript, Kotlin, Rust, and Swift. Run `factory first-proof --discover` to list
+test file hints, local tools and the next command. Discovery never runs project
+tests. Review each manifest before executing its commands.
 
 Run a reviewed JavaScript or TypeScript proof with the [JavaScript example](examples/first-proof-js)
 or the [TypeScript example](examples/first-proof-ts). Node 22 and the factory extra
@@ -64,6 +68,20 @@ In [T3 Code](docs/T3_CODE.md), run First Proof and follow live brick activity be
 `factory --help` shows the common paths, and `factory guide` helps you choose
 the next step. The [quick guide](docs/START_HERE.md) explains scan results and
 CI options.
+
+## Install
+
+With [uv](https://docs.astral.sh/uv/) installed, put the core CLI on your PATH:
+
+```sh
+uv tool install factoryline-code-factory
+```
+
+For the optional SpecLine, ForgeLine, HSF and Prestige bricks, use
+`uv tool install --python 3.11 'factoryline-code-factory[factory]'`. AppForge is
+included in the core. For offline installation, download and verify the [offline
+application bundle](docs/RELEASE_CHANNELS.md#install-all-six-bricks-offline)
+before copying it to the offline machine.
 
 ## The five bricks
 
@@ -117,6 +135,139 @@ The optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/main/
 
 **Free basic audit and two free deep reports per agent key.** RED-TEAM Pro is a separate paid service available now. A Full Suite seat does not include Pro. This powerful suite stays private to limit misuse. Authorized reviews only. [Request free access](mailto:rick@sudhi.app?subject=Code%20Factory%20RED-TEAM%20free%20access%20request).
 
+## GitLab CI
+
+With a build that includes `factory check`, add this job to
+`.gitlab-ci.yml` for protected-branch pushes. Install your project's test
+dependencies in the job before the check. Use `--trust-tests` only on a clean
+checkout whose code and test commands you trust, since it permits project tests
+to execute. Strict mode fails when requested coverage is incomplete.
+
+```yaml
+factory-proof:
+  image: python:3.11
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BEFORE_SHA != "0000000000000000000000000000000000000000"'
+  script:
+    - python -m pip install factoryline-code-factory
+    - factory check --since "$CI_COMMIT_BEFORE_SHA" --strict --trust-tests --json
+```
+
+Run `factory check` for a local, offline scan of the staged Git bytes.
+The staged budget is 10 seconds. A clean checkout with `--since BASE` gets
+300 seconds. Lower either limit with `--budget SECONDS`. Save `--json` output
+outside the worktree to keep a receipt. A PASS covers the requested local
+checks only. The full scan can still be INCOMPLETE. Other languages beyond
+Python get a coverage warning even when their pattern checks ran.
+
+`WARN` exits 0 with next steps. `BLOCK` exits 2 for blocking scan results,
+a surviving mutation, timeout, or stale evidence. `--strict` also blocks on
+warnings. `--agent` requires a caught mutation. Only `--trust-tests` enables
+test execution. Those tests can access your network and environment.
+If Code Factory cannot find pytest, install your test dependencies in the
+project environment and pass `--trust-tests --python .venv/bin/python`
+(Windows: `--trust-tests --python .venv\Scripts\python.exe`).
+To set extension policy, commit `{".py":"block","*":"warn"}` in
+`.factory/check.json` on the trusted base. `observe` records advisory leads
+without prompting, but cannot suppress missing coverage or blocking results.
+No model or hosted review runs in this command.
+
+### Start with the change you have
+
+**One next action.** Each daily check includes a Polymath review of security, correctness, UX, reliability and check duration. It uses the receipt's existing evidence and costs no additional model calls. In JSON, each review points to lane indices. Check time uses the local elapsed time and budget. Missing evidence stays visible. The review cannot override a block or grant approval.
+
+Run `factory adopt` to see test hints, available tools and suggested next steps.
+It does not install software or execute project tests. For repeated staged
+checks, start `factory check --watch --json` and send one `check` per line
+on stdin, then `quit`. Reuse requires the same index changes, HEAD, Git
+configuration and scanner fingerprint. A blocked request clears the cache.
+
+For a named maintenance mission, start with a clean commit and a trusted
+ancestor. Map paths on the base revision with
+`{"missions":{"checkout":["src/shop/","tests/shop/"]}}` in `.factory/check.json`
+or add a feature explicitly. For example, after preparing the mission evidence
+and setting up a local signing key with `factory ops janitor keygen`, run
+
+```sh
+factory check --since origin/main --task feature --feature checkout --trust-tests --json
+```
+
+By default the check reads strict SpecLine and ForgeLine evidence before
+project tests. On a trusted checkout, add `--run-bricks` to the named task
+to execute Assembly before verification. This can run project code and
+write artifacts. The Janitor guard and current SpecLine gate must pass
+before Assembly runs. A skipped required stage, missing approval or mismatched run blocks the task. A changed snapshot
+requires a new check. An agent PR check (`--agent --since BASE`) needs a
+mapped mission or explicit `--feature NAME`.
+It checks applicable decision and UI proofs and a signed Janitor guard.
+Missing evidence blocks the mission. The check never approves a merge. A `dependency` mission requires
+`--check-deps`, which sends package names and versions to OSV. `fix`, `debug`
+and `refactor` require a pinned incident, test repair or Journey proof. For
+Journey use `--heal-receipt PATH --heal-sha256 HASH` with an independently
+retained file digest. The approved patch must match
+`git diff --binary --no-ext-diff --no-textconv --no-renames BASE HEAD --`.
+
+Add `--native-manifest PATH` or `--typescript-manifest PATH` to a trusted PR
+check to prove a reviewed mutation in a changed source file. C and C++ trials
+build the source, named test and generated driver with Clang. The test
+returns 0 for success and 1 for a failed assertion. A build error is
+incomplete. `--worker-config PATH` requests configured signed native scanning.
+A mutation result cannot fill a missing language scan.
+
+Set `required_security` in the trusted base's `.factory/check.json`, for example
+`{"required_security":{"staged":["static","patterns"],"pr":["static","dependencies"]}}`.
+Staged checks support `static` and `patterns`. PR checks also support
+`dependencies`, `workers` and `agent_policy`. The policy never enables network
+access or runs workers by itself. Missing requirements block the check and
+appear in `security_controls.missing_required`. Completed worker analysis
+still requires independent review and cannot satisfy a pass on its own.
+The terminal and Live show one suggested repair for the affected check.
+
+Mobile changes require a current iOS and Android matrix at
+`.factory/appforge/physical-release-matrix.json` or `--physical-matrix PATH`.
+A billing exemption also needs a separate approved `--billing-policy-sha256`
+bound to the candidate, exempt artifact, reviewer and reason.
+
+### Check a proposed repair or a fleet
+
+For a trusted Python checkout, use a sealed Oracle contract with a
+`human_confirmed` JSON source named `expected-results`. Map an exact test ID
+to its function and expected Boolean, integer or string, for example
+`{"test_a.py::test_plus":{"function":"a.py:plus","expected":3}}`. Keep the
+approved contract digest separately. Both paths must be within contract scope.
+
+```sh
+factory check --since origin/main --trust-tests --repair-oracle .factory/oracles/contracts/intent.json --intent-sha256 "$APPROVED_SHA" --json
+factory controls fleet --root . --manifest controls/fleet.json --check --workers 2 --budget 60
+```
+
+A surviving mutation gets one attempt on a disposable copy. Only an
+unambiguous direct call, assignment, truth assertion or type assertion is eligible. `ACCEPTED_CANDIDATE`
+returns a reviewable test patch in `repair.patch` when the same test catches
+the same break. The original checkout stays blocked until you apply the patch
+and check it again. Repeat the Oracle command with
+`--recheck-repair PRIOR.json --prior-sha256 DIGEST` using the original
+`receipt_sha256`. Regenerate older candidates that lack the module hash
+and isolated assertion replay. The test, module and mutation must still match. For a production regression, use
+`--incident PATH --incident-sha256 HASH` with a sanitized, approved incident
+instead. The selected test must pass now and fail by assertion when CF
+restores the deployment's affected module. This replays one module in the
+current test environment. Temporary copies do not restrict test permissions.
+
+For durable fleet checks add `--resume --state-key PATH` with an independent
+32-byte key outside the workspaces. Read authenticated results with
+`factory controls fleet --root . --manifest controls/fleet.json --history --state-key PATH`.
+Live shows measured proof outcomes and timing. Token comparisons require
+paired runs with equivalent results.
+
+Fleet mode reads the existing `factory.control-fleet.v1` manifest. Each
+repository needs `id`, `path` and `policy`. Optional `risk` orders work from
+`CRITICAL` to `LOW`, defaulting to `MEDIUM`. The dashboard shows staged
+checks and receipt digests under a shared budget. Add `--json` to save the
+report. Policy coverage is a separate command without `--check`.
+
 ## Built-in quick checks
 
 `factory scan . --strict` returns a nonzero exit code when the scan cannot
@@ -135,12 +286,12 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.52.10**
+**Code Factory 0.52.11**
 
-- **Build a mobile starter.** Use `factory appforge build` to create an Android debug APK or an Expo project for iOS and Android.
-- **Check what Muse returned.** Run `factory muse prove` to compare signed responses with independently pinned expectations. Missing or conflicting evidence stops the gate.
-- **Follow RED-TEAM reports.** Press **7** in Code Factory Live to see the reporting operation, elapsed time and result alongside the six assembly bricks.
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.10)
+- **Check a change in one command.** Run `factory check --staged` for an offline verdict. Route maintenance work through reviewed missions and require sealed evidence for agent runs.
+- **See work as it happens.** Live shows real handoffs, fast command results and resolved retries. Configured local RED-TEAM reporting follows existing jobs without spending a free report.
+- **Use the paired v4 review prompts.** On 60 held-out Q15 cases, confirmed fix-hunk hits rose from 24 to 33. Model-judged precision fell from 124/124 to 172/180. These results cover review of changed files only.
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.11)
 
 ## Reference
 

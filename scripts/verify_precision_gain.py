@@ -12,6 +12,8 @@ from __future__ import annotations
 import argparse
 from base64 import urlsafe_b64decode
 from collections import Counter, defaultdict
+import csv
+import io
 import hashlib
 import json
 import math
@@ -1083,16 +1085,7 @@ def _benchmark_evidence(path, expected_sha256=None, *, max_bytes=MAX_EVIDENCE_BY
     return strict_json(raw, max_bytes=max_bytes), checksum
 
 
-def _authenticate_provenance(path, trust_path, trust_sha256, *, execution, reviews):
-    """Authenticate typed statements from distinct trusted benchmark signers."""
-    if path is None:
-        if trust_path is not None or trust_sha256 is not None:
-            raise ValueError("trust options require --provenance")
-        return {"state": "UNATTESTED", "review_independence": "UNESTABLISHED"}
-    if trust_path is None or not _hash(trust_sha256):
-        raise ValueError("provenance requires a trust root and a pinned SHA-256")
-    bundle, bundle_sha = _benchmark_evidence(path)
-    trust, verified_pin = _benchmark_evidence(trust_path, trust_sha256)
+def _benchmark_signer_keys(bundle, trust, reviews):
     if (
         bundle.get("schema") != PROVENANCE_SCHEMA
         or not isinstance(bundle.get("reviewers"), list)
@@ -1105,6 +1098,20 @@ def _authenticate_provenance(path, trust_path, trust_sha256, *, execution, revie
     keys = {key["keyid"]: key["public_key"] for key in trust["keys"]}
     if len(keys) != len(trust["keys"]):
         raise ValueError("benchmark trust root repeats a key ID")
+    return keys
+
+
+def _authenticate_provenance(path, trust_path, trust_sha256, *, execution, reviews):
+    """Authenticate typed statements from distinct trusted benchmark signers."""
+    if path is None:
+        if trust_path is not None or trust_sha256 is not None:
+            raise ValueError("trust options require --provenance")
+        return {"state": "UNATTESTED", "review_independence": "UNESTABLISHED"}
+    if trust_path is None or not _hash(trust_sha256):
+        raise ValueError("provenance requires a trust root and a pinned SHA-256")
+    bundle, bundle_sha = _benchmark_evidence(path)
+    trust, verified_pin = _benchmark_evidence(trust_path, trust_sha256)
+    keys = _benchmark_signer_keys(bundle, trust, reviews)
     statements = [
         (bundle["execution"], *execution, "benchmark-execution", None),
         *(
@@ -1180,6 +1187,38 @@ def _finding_key(finding):
     return path, line, column, end_line, end_column, rule
 
 
+def _successful_sarif_results(run):
+    if not isinstance(run, dict):
+        raise ValueError("invalid SARIF run")
+    invocations = run.get("invocations")
+    if (
+        not isinstance(invocations, list)
+        or not invocations
+        or not all(
+            isinstance(call, dict) and call.get("executionSuccessful") is True
+            for call in invocations
+        )
+    ):
+        raise ValueError("linked recall capture has no successful execution evidence")
+    results = run.get("results", [])
+    if not isinstance(results, list):
+        raise ValueError("invalid SARIF result list")
+    return results
+
+
+def _sarif_location(location):
+    if not isinstance(location, dict):
+        raise ValueError("invalid SARIF location")
+    physical = location.get("physicalLocation", {})
+    if not isinstance(physical, dict):
+        raise ValueError("invalid SARIF physical location")
+    artifact = physical.get("artifactLocation", {})
+    region = physical.get("region", {})
+    if not isinstance(artifact, dict) or not isinstance(region, dict):
+        raise ValueError("invalid SARIF finding location")
+    return artifact, region
+
+
 def _emitted_findings(root, capture):
     if not _hash(capture.get("sha256")):
         raise ValueError("linked SARIF capture requires a SHA-256")
@@ -1191,38 +1230,13 @@ def _emitted_findings(root, capture):
         raise ValueError("linked recall requires a SARIF 2.1.0 capture with runs")
     findings = Counter()
     for run in runs:
-        if not isinstance(run, dict):
-            raise ValueError("invalid SARIF run")
-        invocations = run.get("invocations")
-        if (
-            not isinstance(invocations, list)
-            or not invocations
-            or not all(
-                isinstance(call, dict) and call.get("executionSuccessful") is True
-                for call in invocations
-            )
-        ):
-            raise ValueError(
-                "linked recall capture has no successful execution evidence"
-            )
-        results = run.get("results", [])
-        if not isinstance(results, list):
-            raise ValueError("invalid SARIF result list")
-        for result in results:
+        for result in _successful_sarif_results(run):
             if not isinstance(result, dict) or not isinstance(
                 result.get("locations", []), list
             ):
                 raise ValueError("invalid SARIF result")
             for location in result.get("locations", []):
-                if not isinstance(location, dict):
-                    raise ValueError("invalid SARIF location")
-                physical = location.get("physicalLocation", {})
-                if not isinstance(physical, dict):
-                    raise ValueError("invalid SARIF physical location")
-                artifact = physical.get("artifactLocation", {})
-                region = physical.get("region", {})
-                if not isinstance(artifact, dict) or not isinstance(region, dict):
-                    raise ValueError("invalid SARIF finding location")
+                artifact, region = _sarif_location(location)
                 if "uri" in artifact and "startLine" in region:
                     key = _finding_key(
                         {
@@ -2905,8 +2919,1217 @@ def review_main(argv: list[str]) -> int:
     return 0
 
 
+def _check_study(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def _study_index(rows, key="id"):
+    index = {row[key]: row for row in rows}
+    _check_study(
+        isinstance(rows, list)
+        and len(index) == len(rows)
+        and all(isinstance(x, str) and x for x in index),
+        "Missing or duplicate identifier",
+    )
+    return index
+
+
+def _study_json(value, *, sort=False):
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=sort,
+        allow_nan=False,
+    ).encode()
+
+
+def _study_file(folder, name, expected):
+    path = folder / name
+    _check_study(
+        path.name == name and path.suffix == ".json" and not path.is_symlink(),
+        "Invalid artifact path",
+    )
+    data = path.read_bytes()
+    _check_study(digest(data) == expected, f"Digest mismatch for {name}")
+    return json.loads(data)
+
+
+def _validate_queue_inputs(first, batch):
+    _check_study(
+        isinstance(first["hunter"], str)
+        and first["hunter"].strip()
+        and first["hunter"] == batch["hunter"]
+        and first["consensus"] is False
+        and first["unreadable_cases"] == batch["unreadable_cases"] == []
+        and batch["unreadable_lines"] == []
+        and _hash(batch["manifest_cases_sha256"]),
+        "Incomplete or incompatible first pass",
+    )
+    for field in ("packets", "score", "hunt-index"):
+        value = first["inputs"].get(field)
+        _check_study(
+            value == batch["inputs"].get(field)
+            and (_hash(value) or (field == "hunt-index" and value is None)),
+            "Different parent inputs",
+        )
+    count = first["needs_caller"]
+    _check_study(
+        type(count) is int
+        and type(first["labels"]["UNCLEAR"]) is int
+        and count == first["labels"]["UNCLEAR"] == len(first["needs_caller_lines"]),
+        "Incomplete second review population",
+    )
+
+
+def _caller_order(first, batch, first_digest):
+    """Round-robin over case membership only. Neither labels nor fix locations affect scheduling."""
+    _check_study(
+        first["schema"] == "factory.lead-hunter-confirmed.v2"
+        and batch["schema"] == "factory.lead-router-packets.v1"
+        and batch["pass"] == 2
+        and batch["stage"] == "elephant"
+        and batch["inputs"]["confirmed"] == first_digest,
+        "Unbound caller batch",
+    )
+    source = first["inputs"]["packets"]
+    _validate_queue_inputs(first, batch)
+    pending = _study_index(first["needs_caller_lines"])
+    packets = _study_index(batch["packets"])
+    _check_study(
+        _study_index(batch["packets"], "parent_id").keys() == pending.keys(),
+        "Caller coverage mismatch",
+    )
+    groups = {}
+    for ident, packet in packets.items():
+        parent = packet["parent_id"]
+        body = {k: v for k, v in packet.items() if k not in {"parent_id", "id"}}
+        _check_study(
+            digest(_study_json(["caller", source, parent, body])) == ident,
+            "Packet changed",
+        )
+        row = pending[parent]
+        _check_study(
+            body["stage"] == "elephant"
+            and body["path"] == row["path"]
+            and body["line"] == row["line"],
+            "Mismatched review location",
+        )
+        group = row["case"]
+        _check_study(isinstance(group, str) and group.strip(), "Missing group")
+        groups.setdefault(group, []).append(ident)
+    waves = {}
+    for queue in groups.values():
+        for i, ident in enumerate(queue):
+            waves.setdefault(i, []).append(ident)
+    return [ident for wave in waves.values() for ident in wave]
+
+
+def study_review_order(first_path, packet_path):
+    """Produce a private-data-free schedule. The original full packet set is still required."""
+    first, first_hash = _benchmark_evidence(
+        first_path, max_bytes=MAX_SCORE_RECEIPT_BYTES
+    )
+    batch, batch_hash = _benchmark_evidence(
+        packet_path, max_bytes=MAX_SCORE_RECEIPT_BYTES
+    )
+    order = _caller_order(first, batch, first_hash)
+    return dict(
+        schema="factory.review-order.v1",
+        first_sha256=first_hash,
+        packets_sha256=batch_hash,
+        required=len(order),
+        order=order,
+    )
+
+
+def verify_study_order(first, packets, saved, expected_sha256):
+    """Refuse stale or partial queues before dispatch. Trust the independently saved digest."""
+    _check_study(_hash(expected_sha256), "Invalid pinned schedule digest")
+    schedule, checksum = _benchmark_evidence(saved, expected_sha256)
+    expected = study_review_order(first, packets)
+    _check_study(
+        _study_json(schedule, sort=True) == _study_json(expected, sort=True),
+        "Schedule differs from the bound queue",
+    )
+    return {
+        "schema": "factory.review-order-check.v1",
+        "required": expected["required"],
+        "order_sha256": checksum,
+    }
+
+
+def _study_cases(rows, field="true"):
+    return {x["case"] for x in rows if x["fix_hunk"] and (not field or x[field])}
+
+
+def _study_counts(rows):
+    return dict(
+        lines=len(rows),
+        true_lines=sum(x["true"] for x in rows),
+        agreed_true_lines=sum(x["agreed"] for x in rows),
+        unclear=sum(x["label"] == "UNCLEAR" for x in rows),
+        confirmed_cases=len(_study_cases(rows, None)),
+        labelled_cases=len(_study_cases(rows)),
+        agreed_cases=len(_study_cases(rows, "agreed")),
+    )
+
+
+def _study_paired(before, after):
+    a, b = _study_cases(before), _study_cases(after)
+    return dict(gained=len(b - a), lost=len(a - b), retained=len(a & b))
+
+
+def _study_targets(stats, n):
+    """Optimistic lower bound with existing labels retained, 70% cases and 95% lines."""
+    target = (7 * n + 9) // 10
+    cases = max(0, target - stats["labelled_cases"])
+    tp, total = stats["true_lines"], stats["lines"]
+    extra = max(cases, 19 * total - 20 * tp)
+    return dict(
+        target_cases=target,
+        additional_distinct_cases=cases,
+        minimum_additional_true_lines=extra,
+        max_other_lines_at_minimum=20 * (tp + extra) // 19 - total - extra,
+    )
+
+
+def _study_labels(key, labels, cases):
+    rows = _study_index(key["items"])
+    ids = _study_index(key["items"], "label_id")
+    for field in ("final", "labeller_a", "labeller_b"):
+        _check_study(ids.keys() == labels[field].keys(), "Label coverage mismatch")
+    disputed = {
+        i
+        for i in ids
+        if labels["labeller_a"][i]["label"] != labels["labeller_b"][i]["label"]
+        or labels["labeller_a"][i]["label"] == "UNCLEAR"
+    }
+    _check_study(
+        labels["adjudicated"].keys() == disputed, "Adjudication coverage mismatch"
+    )
+    for ident, row in ids.items():
+        a, b = labels["labeller_a"][ident], labels["labeller_b"][ident]
+        final = labels["final"][ident]
+        ruling = labels["adjudicated"].get(ident, a)
+        _check_study(
+            ruling["id"] == ident and final == ruling["label"],
+            "Final adjudication mismatch",
+        )
+        _check_study(
+            a["id"] == b["id"] == ident
+            and {final, a["label"], b["label"]} <= {"TP", "FP", "UNCLEAR"},
+            "Unbound label",
+        )
+        _check_study(
+            row["case"] in cases
+            and type(row["fix_hunk"]) is bool
+            and set(row["arms"]) in ({"v2"}, {"v4"}, {"v2", "v4"}),
+            "Unbound line",
+        )
+        row.update(
+            label=final, true=final == "TP", agreed=a["label"] == b["label"] == "TP"
+        )
+    return rows
+
+
+def _hit_probability(total, positives, draws):
+    """At least one positive under uniform sampling without replacement."""
+    if not positives or not draws:
+        return 0.0
+    if draws > total - positives:
+        return 1.0
+    # Count placements of successes or draws, whichever set is smaller.
+    a, b = sorted((positives, draws))
+    combinations = math.comb(total, a)
+    return (combinations - math.comb(total - b, a)) / combinations
+
+
+def _order_control(pending, rows, budget):
+    """Expected case counts, holding final answers fixed. No outcome enters scheduling."""
+    sizes = Counter(row["case"] for row in pending.values())
+    baseline = _study_cases([row for row in rows if row["id"] not in pending])
+    gains = Counter(
+        row["case"]
+        for row in rows
+        if row["id"] in pending
+        and row["fix_hunk"]
+        and row["true"]
+        and row["case"] not in baseline
+    )
+    # In a partially filled wave, each eligible case has the same chance of one extra draw.
+    remaining, depth = budget, 0
+    active = len(sizes)
+    by_size = Counter(sizes.values())
+    while active and remaining >= active:
+        remaining -= active
+        depth += 1
+        active -= by_size[depth]
+    fraction = remaining / active if active else 0.0
+    random_hits = fair_hits = float(len(baseline))
+    for name, count in gains.items():
+        n = sizes[name]
+        random_hits += _hit_probability(len(pending), count, budget)
+        fair_hits += (1 - fraction) * _hit_probability(
+            n, count, depth
+        ) + fraction * _hit_probability(n, count, depth + 1)
+    touched = sum(
+        freq * _hit_probability(len(pending), n, budget) for n, freq in by_size.items()
+    )
+    return dict(
+        uniform_cases_reviewed=round(touched, 6),
+        uniform_labelled_cases=round(random_hits, 6),
+        balanced_cases_reviewed=min(budget, len(sizes)),
+        balanced_labelled_cases=round(fair_hits, 6),
+    )
+
+
+def _study_curve(first, batch, votes, rows, first_hash):
+    order = _caller_order(first, batch, first_hash)
+    packets = _study_index(batch["packets"])
+    _check_study(_study_index(votes).keys() == packets.keys(), "Missing second review")
+    pending = _study_index(first["needs_caller_lines"])
+
+    def score(sequence, limit):
+        selected = {packets[k]["parent_id"] for k in sequence[:limit]}
+        kept = [x for x in rows if x["id"] not in pending or x["id"] in selected]
+        return dict(
+            cases_reviewed=len({pending[k]["case"] for k in selected}),
+            **_study_counts(kept),
+        )
+
+    cuts = sorted({(len(order) * i + 3) // 4 for i in range(5)})
+    return [
+        dict(
+            budget=n,
+            original=score(list(packets), n),
+            round_robin=score(order, n),
+            shuffled_expectation=_order_control(pending, rows, n),
+        )
+        for n in cuts
+    ]
+
+
+def _study_arm(arm, load, result, labels):
+    receipt, first, batch = (
+        load(prefix + arm)
+        for prefix in ("confirm-", "confirm-pass1-", "caller-packets-")
+    )
+    hashes = result["artifacts_sha256"]
+    for field, name in [
+        ("caller-packets", "caller-packets-"),
+        ("second-elephant", "caller-verdicts-"),
+    ]:
+        _check_study(
+            receipt["inputs"][field] == hashes[name + arm + ".json"],
+            "Arm lineage mismatch",
+        )
+    _check_study(
+        batch["manifest_cases_sha256"] == result["manifest_cases_sha256"],
+        "Caller cohort mismatch",
+    )
+    actual = _study_index(receipt["lines"])
+    rows = [x for x in labels.values() if arm in x["arms"]]
+    _check_study(len(actual) == len(rows), "Arm size mismatch")
+    origins = _study_index(first["lines"] + first["needs_caller_lines"])
+    for row in rows:
+        ident = row["id"]
+        _check_study(
+            all(
+                actual[ident][k] == row[k] == origins[ident][k]
+                for k in ("case", "path", "line", "fix_hunk")
+            ),
+            "Line identity mismatch",
+        )
+    stats = _study_counts(rows)
+    primary = result["primary"]
+    precision = primary["PREC"][arm + "_all"]
+    _check_study(
+        (stats["lines"], stats["true_lines"], stats["agreed_true_lines"])
+        == (precision["of"], precision["tp"], precision["both_labellers_tp"]),
+        "Published precision differs",
+    )
+    for name, field in [
+        ("M1_", "confirmed_cases"),
+        ("labelled_recall_", "labelled_cases"),
+    ]:
+        rate = primary[name + arm]
+        _check_study(
+            (stats[field], primary["denominator"]) == (rate["hits"], rate["of"]),
+            "Published counts differ",
+        )
+    first_ids = _study_index(first["lines"])
+    kept = [x for x in rows if x["id"] in first_ids]
+    curve = _study_curve(
+        first,
+        batch,
+        load("caller-verdicts-" + arm),
+        rows,
+        hashes["confirm-pass1-" + arm + ".json"],
+    )
+    return rows, dict(
+        stats=stats,
+        first_pass_survivors=_study_counts(kept),
+        second_pass_survivors=_study_counts(
+            [x for x in rows if x["id"] not in first_ids]
+        ),
+        incremental=_study_paired(kept, rows),
+        review_curve=curve,
+        disputed=_study_counts([x for x in rows if actual[x["id"]].get("disputed")]),
+    )
+
+
+def _study_ecosystems(load, cases, rows, case_hash, missing):
+    leads = load("hunter-evaluation")
+    seen = _study_index(leads["cases"], "case")
+    _check_study(
+        leads["manifest_cases_sha256"] == case_hash and seen.keys() <= cases.keys(),
+        "Hunter cohort mismatch",
+    )
+    _check_study(
+        len(cases) - len(seen) == missing and 0 <= missing <= 6,
+        "Missing cases or void study",
+    )
+    groups = []
+    for name in sorted({x["ecosystem"] for x in cases.values()}):
+        ids = {i for i, x in cases.items() if x["ecosystem"] == name}
+        groups.append(
+            dict(
+                ecosystem=name,
+                registered=len(ids),
+                hunter_hits=sum(seen[i]["hunter"]["hit"] for i in ids if i in seen),
+                **_study_counts([x for x in rows if x["case"] in ids]),
+            )
+        )
+    return groups
+
+
+def _paired_threshold(before, after, guard):
+    old, new = _study_cases(before, None), _study_cases(after, None)
+    gained, lost = sorted(new - old), sorted(old - new)
+    n = len(gained) + len(lost)
+    p = sum(math.comb(n, i) for i in range(len(lost) + 1)) / (1 << n)
+    net = len(gained) - len(lost)
+    decision = "REJECT"
+    if guard and net > 0:
+        decision = "ADOPT_CLEAR" if net >= 5 and p <= 0.05 else "ADOPT"
+    return dict(
+        P1=net,
+        v4_only_cases=gained,
+        v2_only_cases=lost,
+        mcnemar_one_sided_p=round(p, 6),
+        guard_passes=guard,
+        decision=decision,
+        target_met=4 * len(new) >= 5 * len(old)
+        and 4 * len(_study_cases(after)) >= 5 * len(_study_cases(before)),
+    )
+
+
+def _study_guard(before, after, reported):
+    groups = {
+        "v2_all": before,
+        "v4_all": after,
+        "v4_only": [x for x in after if "v2" not in x["arms"]],
+        "v2_only": [x for x in before if "v4" not in x["arms"]],
+        "both": [x for x in after if "v2" in x["arms"]],
+    }
+    for name, group in groups.items():
+        counts = reported[name]
+        _check_study(
+            (counts["tp"], counts["of"], counts["both_labellers_tp"])
+            == (
+                sum(x["true"] for x in group),
+                len(group),
+                sum(x["agreed"] for x in group),
+            ),
+            "Precision group mismatch",
+        )
+    only = reported["v4_only"]
+    old, new = reported["v2_all"], reported["v4_all"]
+    _check_study(old["of"] and new["of"], "Undefined paired precision")
+    return (
+        4 * only["tp"] >= 3 * only["of"]
+        and 20 * (new["tp"] * old["of"] - old["tp"] * new["of"])
+        >= -new["of"] * old["of"]
+    )
+
+
+def _study_decision(result, old, rows, flagged):
+    leak = result["leak_audit"]
+    _check_study(
+        flagged
+        == set(leak["cases_named_in_outputs"]) | set(leak["input_identity_cases"])
+        and not result["primary"]["excluded"],
+        "Exclusion mismatch",
+    )
+    outcomes = []
+    for section, skip in (("primary", set()), ("without_flagged_cases", flagged)):
+        record = result[section]
+        before = [x for x in old if x["case"] not in skip]
+        after = [x for x in rows if x["case"] not in skip]
+        for arm, items in (("v2", before), ("v4", after)):
+            for metric, field in (("M1_", None), ("labelled_recall_", "true")):
+                value = record[metric + arm]
+                _check_study(
+                    (value["hits"], value["of"])
+                    == (len(_study_cases(items, field)), record["denominator"]),
+                    "Paired case count mismatch",
+                )
+        expected = _paired_threshold(
+            before, after, _study_guard(before, after, record["PREC"])
+        )
+        _check_study(
+            all(record[k] == v for k, v in expected.items()), "Paired decision mismatch"
+        )
+        outcomes.append(expected["decision"])
+    verdict = outcomes[0] if outcomes[0] == outcomes[1] else "INCONCLUSIVE"
+    _check_study(
+        result["decision"] == verdict
+        and result["target"]["met"] == result["primary"]["target_met"]
+        and result["target"]["met_without_flagged_cases"]
+        == result["without_flagged_cases"]["target_met"],
+        "Study decision mismatch",
+    )
+    return verdict
+
+
+def audit_paired_study(receipt_path, evidence, work, expected_sha256=None):
+    """Reconcile an archived paired study without loading code or modifying its scores."""
+    raw = receipt_path.read_bytes()
+    if expected_sha256 is not None:
+        _check_study(digest(raw) == expected_sha256, "Unexpected paired receipt digest")
+    result = strict_json(raw)
+    plan = _study_file(evidence, result["registration"], result["registration_sha256"])
+    roles = _study_registered_roles(plan, result)
+    cohort = plan["cohort"]
+    manifest = _study_file(evidence, cohort["file"], cohort["sha256"])
+    cases = _study_index(manifest["cases"], "ghsa")
+    case_hash = digest(_study_json(manifest["cases"], sort=True))
+    _check_study(
+        cohort["sha256"] == result["cohort_sha256"]
+        and result["primary"]["denominator"] == len(cases)
+        and cohort["cases_sha256"]
+        == manifest["cases_sha256"]
+        == result["manifest_cases_sha256"]
+        == case_hash,
+        "Cohort mismatch",
+    )
+
+    def load(name):
+        return _study_file(
+            work, name + ".json", result["artifacts_sha256"][name + ".json"]
+        )
+
+    labels = _study_labels(load("label-key"), load("labels-final"), cases)
+    old, v2 = _study_arm("v2", load, result, labels)
+    rows, v4 = _study_arm("v4", load, result, labels)
+    sensitivity = result["without_flagged_cases"]
+    flagged = set(sensitivity["excluded"])
+    unflagged = _study_counts([x for x in rows if x["case"] not in flagged])
+    _check_study(
+        flagged <= cases.keys()
+        and len(flagged) == len(sensitivity["excluded"])
+        and sensitivity["denominator"] == len(cases) - len(flagged)
+        and unflagged["labelled_cases"] == sensitivity["labelled_recall_v4"]["hits"]
+        and unflagged["true_lines"] == sensitivity["PREC"]["v4_all"]["tp"]
+        and unflagged["lines"] == sensitivity["PREC"]["v4_all"]["of"],
+        "Sensitivity mismatch",
+    )
+    return dict(
+        schema="factory.paired-study-audit.v1",
+        receipt_sha256=digest(raw),
+        registered=len(cases),
+        **({"role_pins": roles} if roles else {}),
+        scope="Retrospective model labels. Survivors are grouped after falsification. No independent human calibration or measured savings.",
+        v2=v2,
+        v4=v4,
+        paired_labelled=_study_paired(old, rows),
+        v4_only=_study_counts([x for x in rows if "v2" not in x["arms"]]),
+        sensitivity=dict(registered=len(cases) - len(flagged), **unflagged),
+        targets_if_no_losses=_study_targets(v4["stats"], len(cases)),
+        paired_decision=_study_decision(result, old, rows, flagged),
+        ecosystems=_study_ecosystems(
+            load, cases, rows, case_hash, result["cases_without_evaluation_row"]
+        ),
+    )
+
+
+_ROLE_FIELDS = {"provider", "model", "revision", "prompt_sha256"}
+_RUNNER_FIELDS = _ROLE_FIELDS | {
+    "cutoff",
+    "runner_id",
+    "decoding",
+    "budget",
+    "runner_sha256",
+}
+_LIMIT_FIELDS = {
+    "max_input_tokens",
+    "max_output_tokens",
+    "total_tokens",
+    "max_seconds",
+    "max_attempts",
+}
+
+
+def _check_runner(pin):
+    from datetime import date
+
+    _check_study(set(pin) == _RUNNER_FIELDS, "Incomplete runner identity")
+    if pin["provider"] == "openai":
+        _check_study(
+            pin["model"].endswith("-" + pin["revision"]),
+            "Model ID differs from pinned snapshot",
+        )
+    _check_study(
+        _hash(pin["runner_sha256"])
+        and isinstance(pin["runner_id"], str)
+        and re.fullmatch(r"[a-z0-9][a-z0-9._-]{1,95}", pin["runner_id"]),
+        "Invalid runner",
+    )
+    _check_study(
+        date.fromisoformat(pin["cutoff"]).isoformat() == pin["cutoff"], "Invalid cutoff"
+    )
+    limits = pin["budget"]
+    _check_study(
+        set(limits) == _LIMIT_FIELDS
+        and all(type(n) is int and n > 0 for n in limits.values())
+        and limits["max_attempts"] == 1
+        and limits["total_tokens"]
+        >= limits["max_input_tokens"] + limits["max_output_tokens"],
+        "Invalid runner budget",
+    )
+    params = pin["decoding"]
+    _check_study(
+        isinstance(params, dict)
+        and params.get("effort") in ("low", "medium", "high")
+        and set(params) == {"effort", "tools", "sampling"}
+        and params["tools"] is False
+        and params["sampling"] == "provider-default",
+        "Invalid decoding",
+    )
+
+
+def _same_runner_fields(registered, observed):
+    rich = any(set(pin) != _ROLE_FIELDS for pin in registered.values())
+    for name, pin in registered.items():
+        if rich:
+            _check_runner(pin)
+        _check_study(
+            _study_json(pin, sort=True) == _study_json(observed[name], sort=True),
+            "Changed role: " + name,
+        )
+
+
+def verify_study_roles(plan, observed):
+    """Compare registered and reported metadata. No provider identity is inferred."""
+    from datetime import date
+
+    roles = [
+        "hunter",
+        "verify",
+        "caller",
+        "falsify",
+        "labeller_a",
+        "labeller_b",
+        "adjudicator",
+    ]
+    _check_study(
+        set(plan) == set(observed) == set(roles), "Missing or undeclared model role"
+    )
+    _same_runner_fields(plan, observed)
+    for role in roles:
+        pin = plan[role]
+        for key in ("provider", "model", "revision", "prompt_sha256"):
+            _check_study(
+                isinstance(pin[key], str)
+                and pin[key].strip()
+                and pin[key] == observed[role][key],
+                "Changed role: " + role,
+            )
+        _check_study(
+            all(
+                re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]*", pin[key])
+                for key in ("provider", "model")
+            )
+            and not re.search(
+                r"(?:^|[._:/-])(?:latest|current|default|auto|preview|nightly|stable)(?:$|[._:/-])",
+                pin["model"],
+                re.IGNORECASE,
+            ),
+            "Unpinned role model: " + role,
+        )
+        revision = pin["revision"]
+        if (
+            pin["provider"] == "anthropic"
+            and revision == pin["model"] == "claude-opus-4-8"
+        ):
+            _check_study(
+                set(pin) == _RUNNER_FIELDS, "Pinned provider ID needs runner metadata"
+            )
+        elif not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", revision):
+            _check_study(
+                re.fullmatch(r"\d{4}(-?)\d{2}\1\d{2}", revision),
+                "Unpinned role: " + role,
+            )
+            date.fromisoformat(
+                revision
+                if len(revision) == 10
+                else f"{revision[:4]}-{revision[4:6]}-{revision[6:]}"
+            )
+        _check_study(_hash(pin["prompt_sha256"]), "Invalid prompt digest")
+    return dict(
+        schema="factory.role-comparison.v1", matched=roles, provider_attested=False
+    )
+
+
+def _runner_prompt(protocol, arm, role):
+    if role in ("verify", "caller", "falsify"):
+        key = "falsify" if role == "falsify" else "confirm"
+        return protocol["arm_pins"][arm][key]["sha256"]
+    key = "labeller" if role.startswith("labeller_") else role
+    return protocol["candidate"]["sha256"][f"deploy/deep-adapters/hunter/{key}.md"]
+
+
+def _runner_pair(protocol, runners):
+    from datetime import date
+
+    first_day = date.fromisoformat(protocol["eligible_from_utc"][:10])
+    seen = set()
+    for role, pin in runners["v2"].items():
+        other = runners["v4"][role]
+        varying = {"runner_id", "prompt_sha256"}
+        _check_study(
+            all(pin[k] == other[k] for k in _RUNNER_FIELDS - varying),
+            "Unequal arm settings",
+        )
+        if role == "hunter":
+            _check_study(
+                pin == other
+                and pin["prompt_sha256"] == protocol["shared_prompt"]["hunter"],
+                "Hunter must be shared",
+            )
+        for arm, row in (("v2", pin), ("v4", other)):
+            _check_study(
+                date.fromisoformat(row["cutoff"]) < first_day, "Overlapping cutoff"
+            )
+            _check_study(
+                row["prompt_sha256"] == _runner_prompt(protocol, arm, role),
+                "Wrong role prompt",
+            )
+            if role == "hunter" and arm == "v4":
+                continue
+            _check_study(row["runner_id"] not in seen, "Reused blinded runner")
+            seen.add(row["runner_id"])
+    return len(seen)
+
+
+def verify_runner_manifest(
+    manifest_path, protocol_path, manifest_sha256, protocol_sha256
+):
+    """Check a pre-sampling declaration. Never count it as a provider observation."""
+
+    def read(path):
+        with path.open("rb") as stream:
+            data = stream.read(1048577)
+        _check_study(len(data) <= 1048576, "Oversized preflight metadata")
+        return data
+
+    raw = read(manifest_path)
+    policy = read(protocol_path)
+    _check_study(
+        hashlib.sha256(raw).hexdigest() == manifest_sha256
+        and hashlib.sha256(policy).hexdigest() == protocol_sha256,
+        "External pin mismatch",
+    )
+    data, protocol = strict_json(raw), strict_json(policy)
+    _check_study(
+        data["schema"] == "factory.study-runners.v1"
+        and data["protocol_sha256"] == protocol_sha256
+        and data["candidate_commit"] == protocol["candidate"]["commit"],
+        "Foreign protocol",
+    )
+    runners = data["registered_roles"]
+    _check_study(set(runners) == {"v2", "v4"}, "Both paired arms required")
+    for entries in runners.values():
+        verify_study_roles(entries, entries)
+        for row in entries.values():
+            _check_runner(row)
+            _check_study(
+                row["runner_sha256"]
+                == protocol["candidate"]["sha256"]["scripts/lead_hunter_cli.mjs"],
+                "Changed packet runner",
+            )
+    count = _runner_pair(protocol, runners)
+    if "study_total_token_cap" in data:
+        total = sum(
+            pin["budget"]["total_tokens"]
+            for arm, entries in runners.items()
+            for name, pin in entries.items()
+            if arm == "v2" or name != "hunter"
+        )
+        _check_study(
+            type(data["study_total_token_cap"]) is int
+            and total == data["study_total_token_cap"],
+            "Unbalanced token cap",
+        )
+    return dict(
+        schema="factory.runner-preflight.v1",
+        manifest_sha256=manifest_sha256,
+        protocol_sha256=protocol_sha256,
+        distinct_runners=count,
+        metadata_verified=True,
+        provider_attested=False,
+        sampling_authorized=False,
+    )
+
+
+def _study_registered_roles(plan, receipt):
+    if plan["schema"] == "factory.recall-heldout-plan.v1":
+        _check_study(
+            "registered_roles" not in plan and "observed_roles" not in receipt,
+            "Role evidence requires a v2 registration",
+        )
+        return None
+    _check_study(
+        plan["schema"] == "factory.recall-heldout-plan.v2",
+        "Unknown registration schema",
+    )
+    registered, observed = plan["registered_roles"], receipt["observed_roles"]
+    _check_study(
+        set(registered) == set(observed) == {"v2", "v4"}, "Missing arm role evidence"
+    )
+    return {
+        arm: verify_study_roles(registered[arm], observed[arm])
+        for arm in sorted(registered)
+    }
+
+
+_CALIBRATION_FIELDS = ("blind_id", "human_label", "reason", "reviewer", "reviewed_utc")
+_CALIBRATION_ATTESTATION = "factory.human-calibration-attestation.v1"
+_CALIBRATION_PAYLOAD = "application/vnd.factory.human-calibration-attestation.v1+json"
+
+
+def _calibration_packet(packet, seal_sha256):
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    seal = _recall_read(packet / "SHA256SUMS")
+    _check_study(digest(seal) == seal_sha256, "Calibration seal digest mismatch")
+    names = {"calibration-60.csv", "protocol.json", "public.ed25519", "README.txt"}
+    pins = {}
+    for line in seal.decode("ascii").splitlines():
+        pin, name = line.split("  ", 1)
+        _check_study(
+            name in names and name not in pins and _hash(pin),
+            "Invalid calibration seal",
+        )
+        pins[name] = pin
+    _check_study(pins.keys() == names, "Incomplete calibration seal")
+    content = {name: _recall_read(packet / name) for name in pins}
+    _check_study(
+        all(digest(content[name]) == pins[name] for name in pins),
+        "Calibration packet digest mismatch",
+    )
+    try:
+        Ed25519PublicKey.from_public_bytes(content["public.ed25519"]).verify(
+            _recall_read(packet / "SHA256SUMS.sig"), seal
+        )
+    except InvalidSignature as exc:
+        raise ValueError("Calibration packet signature mismatch") from exc
+    return content
+
+
+def _calibration_rows(raw):
+    reader = csv.reader(io.StringIO(raw.decode("utf-8"), newline=""), strict=True)
+    _check_study(
+        tuple(next(reader, ())) == _CALIBRATION_FIELDS, "Invalid calibration header"
+    )
+    rows = {}
+    for ident, *fields in reader:
+        _check_study(
+            re.fullmatch(r"[a-f0-9]{32}", ident)
+            and ident not in rows
+            and len(fields) == 4,
+            "Invalid calibration row",
+        )
+        rows[ident] = fields
+    _check_study(len(rows) == 60, "Calibration requires all 60 rows")
+    return rows
+
+
+def _calibration_reviewers(attestations, trust, expected, queue_key):
+    reviewers = set()
+    keys = {key["keyid"]: key["public_key"] for key in trust["keys"]}
+    _check_study(len(keys) == len(trust["keys"]), "Duplicate calibration trust key")
+    for envelope in attestations:
+        try:
+            statement = verify_signed_document_value(
+                envelope,
+                payload_type=_CALIBRATION_PAYLOAD,
+                schema=_CALIBRATION_ATTESTATION,
+                trust_root=trust,
+                required_key_role="human-calibration-reviewer",
+            )
+        except EnterpriseReceiptError as exc:
+            raise ValueError("Human reviewer signature rejected") from exc
+        signer = statement["signature"]
+        identity = signer["identity"]
+        key = keys[signer["keyid"]]
+        _check_study(
+            identity not in reviewers
+            and urlsafe_b64decode(key + "=" * (-len(key) % 4)) != queue_key
+            and statement["payload"] == {**expected, "reviewer": identity},
+            "Unbound human reviewer attestation",
+        )
+        reviewers.add(identity)
+    return reviewers
+
+
+def _calibration_custody(packet, custodian, roster):
+    """Check the custodian commitment and one-to-one roster before scoring."""
+    commitment = strict_json(packet["protocol.json"])["separate_calibration"]
+    custody_raw = _recall_read(custodian)
+    mapping = strict_json(custody_raw)
+    _check_study(
+        digest(custody_raw) == commitment["custodian_commitment"]
+        and _hash(mapping["seed"])
+        and digest(bytes.fromhex(mapping["seed"])) == commitment["seed_commitment"]
+        and _hash(mapping["source_sha256"])
+        and mapping["source_sha256"] == commitment["source_sha256"]
+        and mapping["mapping"].keys() == roster.keys()
+        and all(
+            isinstance(value, str) and value for value in mapping["mapping"].values()
+        )
+        and len(set(mapping["mapping"].values())) == len(roster),
+        "Custodian map does not match calibration commitment",
+    )
+    return custody_raw
+
+
+def score_study_calibration(
+    packet, custodian, labels, attestations, trust, seal_sha256, trust_sha256
+):
+    """Score a complete attested human review of the sealed historical sample."""
+    from datetime import datetime
+
+    packet = _calibration_packet(packet, seal_sha256)
+    roster_raw = packet["calibration-60.csv"]
+    roster = _calibration_rows(roster_raw)
+    _check_study(
+        all(not any(row) for row in roster.values()), "Calibration roster must be blank"
+    )
+    custody_raw = _calibration_custody(packet, custodian, roster)
+    labels_raw = _recall_read(labels)
+    responses = _calibration_rows(labels_raw)
+    _check_study(
+        responses.keys() == roster.keys(), "Calibration response roster mismatch"
+    )
+    reviewers, counts = set(), Counter()
+    for label, reason, reviewer, reviewed in responses.values():
+        _check_study(
+            label in {"TP", "FP", "UNCLEAR"}
+            and reason.strip()
+            and reviewer.strip()
+            and re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z", reviewed
+            ),
+            "Incomplete human review row",
+        )
+        datetime.fromisoformat(reviewed[:-1] + "+00:00")
+        counts[label] += 1
+        reviewers.add(reviewer)
+    claims = dict(
+        schema=_CALIBRATION_ATTESTATION,
+        purpose="independent-human-calibration",
+        queue_sha256=digest(roster_raw),
+        labels_sha256=digest(labels_raw),
+        custodian_sha256=digest(custody_raw),
+        origin="human",
+    )
+    trust_root, trust_digest = _benchmark_evidence(trust, trust_sha256)
+    proof, proof_digest = _benchmark_evidence(attestations)
+    _check_study(
+        reviewers
+        == _calibration_reviewers(
+            proof["reviewers"], trust_root, claims, packet["public.ed25519"]
+        ),
+        "Each human reviewer must attest the sealed response",
+    )
+    return dict(
+        schema="factory.human-calibration.v1",
+        queue_sha256=claims["queue_sha256"],
+        labels_sha256=claims["labels_sha256"],
+        custodian_sha256=claims["custodian_sha256"],
+        attestations_sha256=proof_digest,
+        trust_root_sha256=trust_digest,
+        seal_sha256=seal_sha256,
+        reviewed=len(roster),
+        counts={key: counts[key] for key in ("TP", "FP", "UNCLEAR")},
+        precision=counts["TP"] / len(roster),
+        wilson95=review_wilson(counts["TP"], len(roster)),
+    )
+
+
+def _opaque_selection_ids(values):
+    _check_study(
+        isinstance(values, list)
+        and all(
+            isinstance(value, str) and re.fullmatch(r"[a-f0-9]{32}", value)
+            for value in values
+        )
+        and len(values) == len(set(values)),
+        "Invalid or repeated opaque ID",
+    )
+    return set(values)
+
+
+def _selection_rosters(packet, key):
+    packets = _study_index(packet["repositories"], "repo_id")
+    answers = _study_index(key["repositories"], "repo_id")
+    _opaque_selection_ids(list(packets))
+    _check_study(
+        set(packet) == set(key) == {"schema", "repositories"}
+        and packet["schema"] == "factory.selection-packets.v1"
+        and key["schema"] == "factory.selection-answer-key.v1"
+        and packets
+        and packets.keys() == answers.keys(),
+        "Selection roster and answer key differ",
+    )
+    options, positives = {}, {}
+    for repo, row in packets.items():
+        _check_study(
+            set(row) == {"repo_id", "options"}
+            and set(answers[repo]) == {"repo_id", "positives"},
+            "Unexpected opaque roster metadata",
+        )
+        options[repo] = _opaque_selection_ids(row["options"])
+        positives[repo] = _opaque_selection_ids(answers[repo]["positives"])
+        _check_study(
+            options[repo] and positives[repo] <= options[repo],
+            "Answer outside frozen scope",
+        )
+    _check_study(any(positives.values()), "Answer key has no positives")
+    return options, positives
+
+
+def _selection_arm(rows, options, positives, budget):
+    outputs = _study_index(rows, "repo_id")
+    _check_study(outputs.keys() <= options.keys(), "Output outside frozen roster")
+    counts = Counter()
+    counts["missing"] = len(options) - len(outputs)
+    for repo, row in outputs.items():
+        _check_study(
+            set(row) == {"repo_id", "status", "selected", "reported"}
+            and row["status"] in {"completed", "error"},
+            "Invalid selection output row",
+        )
+        selected = _opaque_selection_ids(row["selected"])
+        reported = _opaque_selection_ids(row["reported"])
+        _check_study(
+            reported <= selected <= options[repo]
+            and len(selected) <= budget
+            and (row["status"] == "completed" or not selected),
+            "Output violates selection scope or budget",
+        )
+        selected_hits, reported_hits = (
+            selected & positives[repo],
+            reported & positives[repo],
+        )
+        counts.update(
+            {
+                row["status"]: 1,
+                "selected_units": len(selected),
+                "selected_true_units": len(selected_hits),
+                "reported_units": len(reported),
+                "reported_true_units": len(reported_hits),
+                "repositories_selected": bool(selected_hits),
+                "repositories_hit": bool(reported_hits),
+                "completed_without_reports": row["status"] == "completed"
+                and not reported,
+            }
+        )
+    n, gold = len(options), sum(map(len, positives.values()))
+    reported = counts["reported_units"]
+    return dict(
+        registered_repositories=n,
+        completed=counts["completed"],
+        errors=counts["error"],
+        missing=counts["missing"],
+        completed_without_reports=counts["completed_without_reports"],
+        selection=dict(
+            units=counts["selected_units"],
+            true_units=counts["selected_true_units"],
+            answer_units=gold,
+            recall=counts["selected_true_units"] / gold,
+            repositories_with_answer=counts["repositories_selected"],
+            repository_rate=counts["repositories_selected"] / n,
+        ),
+        downstream=dict(
+            reports=reported,
+            true_reports=counts["reported_true_units"],
+            answer_units=gold,
+            recall=counts["reported_true_units"] / gold,
+            precision=counts["reported_true_units"] / reported if reported else None,
+            repositories_with_hit=counts["repositories_hit"],
+            repository_rate=counts["repositories_hit"] / n,
+        ),
+    )
+
+
+def score_frozen_selections(
+    plan_path, packets_path, outputs_path, key_path, plan_sha256, outputs_sha256
+):
+    """Score sealed opaque selections without a runner, repository access or label inference."""
+    _check_study(
+        _hash(plan_sha256) and _hash(outputs_sha256),
+        "External evidence digests required",
+    )
+    plan, plan_digest = _benchmark_evidence(plan_path, plan_sha256)
+    arms = {"baseline", "candidate"}
+    budget = plan["max_selected_per_repository"]
+    _check_study(
+        set(plan)
+        == {
+            "schema",
+            "packets_sha256",
+            "answer_key_sha256",
+            "max_selected_per_repository",
+            "registered_roles",
+        }
+        and plan["schema"] == "factory.frozen-selection-plan.v1"
+        and type(budget) is int
+        and budget > 0
+        and set(plan["registered_roles"]) == arms,
+        "Invalid frozen selection registration",
+    )
+    packet, packet_digest = _benchmark_evidence(packets_path, plan["packets_sha256"])
+    result, result_digest = _benchmark_evidence(outputs_path, outputs_sha256)
+    _check_study(
+        set(result)
+        == {"schema", "registration_sha256", "packets_sha256", "observed_roles", "arms"}
+        and result["schema"] == "factory.frozen-selection-outputs.v1"
+        and result["registration_sha256"] == plan_digest
+        and result["packets_sha256"] == packet_digest
+        and set(result["arms"]) == set(result["observed_roles"]) == arms,
+        "Selection outputs have different registration or scope",
+    )
+    roles = {
+        arm: verify_study_roles(
+            plan["registered_roles"][arm], result["observed_roles"][arm]
+        )
+        for arm in sorted(arms)
+    }
+    key, key_digest = _benchmark_evidence(key_path, plan["answer_key_sha256"])
+    options, positives = _selection_rosters(packet, key)
+    return dict(
+        schema="factory.frozen-selection-score.v1",
+        registration_sha256=plan_digest,
+        packets_sha256=packet_digest,
+        outputs_sha256=result_digest,
+        answer_key_sha256=key_digest,
+        role_pins=roles,
+        arms={
+            arm: _selection_arm(result["arms"][arm], options, positives, budget)
+            for arm in roles
+        },
+        human_label_attribution="not_established_by_opaque_answer_key",
+    )
+
+
+def _study_parser():
+    """Declare the read-only study commands."""
+
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, files in (
+        ("audit", ("result", "evidence", "work")),
+        ("order", ("first", "packets")),
+        ("check-order", ("first", "packets", "schedule")),
+        ("verify-roles", ("registered", "observed")),
+        ("verify-runners", ("manifest", "protocol")),
+        ("calibrate", ("packet", "custodian", "labels", "attestations", "trust")),
+        ("score-selections", ("plan", "packets", "outputs", "answer_key")),
+    ):
+        command = commands.add_parser(name)
+        for field in files:
+            command.add_argument(field, type=Path)
+        if name == "audit":
+            command.add_argument("--receipt-sha256")
+        if name == "verify-runners":
+            command.add_argument("--manifest-sha256", required=True)
+            command.add_argument("--protocol-sha256", required=True)
+        if name == "score-selections":
+            command.add_argument("--plan-sha256", required=True)
+            command.add_argument("--outputs-sha256", required=True)
+        if name == "calibrate":
+            command.add_argument("--seal-sha256", required=True)
+            command.add_argument("--trust-sha256", required=True)
+        if name == "check-order":
+            command.add_argument("--order-sha256", required=True)
+    return parser
+
+
+def study_main(argv) -> int:
+    """Reconcile a paired study or prepare a review order."""
+    parser = _study_parser()
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "audit":
+            result = audit_paired_study(
+                args.result, args.evidence, args.work, args.receipt_sha256
+            )
+        elif args.command == "order":
+            result = study_review_order(args.first, args.packets)
+        elif args.command == "check-order":
+            result = verify_study_order(
+                args.first, args.packets, args.schedule, args.order_sha256
+            )
+        elif args.command == "score-selections":
+            result = score_frozen_selections(
+                args.plan,
+                args.packets,
+                args.outputs,
+                args.answer_key,
+                args.plan_sha256,
+                args.outputs_sha256,
+            )
+        elif args.command == "verify-runners":
+            result = verify_runner_manifest(
+                args.manifest, args.protocol, args.manifest_sha256, args.protocol_sha256
+            )
+        elif args.command == "calibrate":
+            result = score_study_calibration(
+                args.packet,
+                args.custodian,
+                args.labels,
+                args.attestations,
+                args.trust,
+                args.seal_sha256,
+                args.trust_sha256,
+            )
+        else:
+            result = verify_study_roles(
+                strict_json(args.registered.read_bytes()),
+                strict_json(args.observed.read_bytes()),
+            )
+    except (
+        ValueError,
+        TypeError,
+        KeyError,
+        OSError,
+        AttributeError,
+        csv.Error,
+        ImportError,
+    ) as exc:
+        parser.error("Invalid or missing study evidence: " + type(exc).__name__)
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
 if __name__ == "__main__":
     commands = {
+        "study": study_main,
         "advisory-recall": recall_main,
         "review": review_main,
         "prepare-linked-captures": prepare_captures_main,

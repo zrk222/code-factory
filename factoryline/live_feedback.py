@@ -10,10 +10,14 @@ from __future__ import annotations
 
 from hashlib import sha256
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
+import subprocess
+from time import monotonic
 from typing import Any
 
+from .deep_audit_io import strict_json
+from .repo_coordination import git_environment_without_overrides
 from .runtime_audit_common import canonical_bytes, exact_keys, reject_secret_material
 from .senior_assurance import (
     SeniorAssuranceError,
@@ -21,7 +25,7 @@ from .senior_assurance import (
     run_replay,
     validate_capture_outputs,
 )
-from . import PrefixedCodedError
+from . import PrefixedCodedError, compat_sha
 
 
 SCHEMA = "factory.live-feedback.v1"
@@ -443,3 +447,504 @@ def load_live_json(path: Path) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise LiveFeedbackError("E_LIVE_JSON", "JSON must be an object")
     return value
+
+
+_INCIDENT_SCHEMA = "factory.incident-regression.v1"
+_INCIDENT_FIELDS = {
+    "schema",
+    "incident_id",
+    "deployment_revision",
+    "affected_file",
+    "test_nodeid",
+    "changed_function",
+    "acceptance",
+}
+_REVISION = re.compile(r"[a-f0-9]{40}(?:[a-f0-9]{24})?")
+_INCIDENT_FILE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*[.]py")
+_TEST_NODE = re.compile(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*(?:\[[A-Za-z0-9_.-]+\])?")
+
+
+def _read_incident_record(path: Path, expected: str) -> dict[str, str]:
+    try:
+        with Path(path).open("rb") as stream:
+            raw = stream.read(4097)
+    except OSError as exc:
+        raise LiveFeedbackError(
+            "E_INCIDENT_RECORD", "Cannot read incident record"
+        ) from exc
+    if len(raw) > 4096 or sha256(raw).hexdigest() != expected:
+        raise LiveFeedbackError(
+            "E_INCIDENT_RECORD", "Incident record digest or size differs"
+        )
+    record = strict_json(raw, max_bytes=4096)
+    if (
+        record.keys() != _INCIDENT_FIELDS
+        or record["schema"] != _INCIDENT_SCHEMA
+        or any(not isinstance(value, str) for value in record.values())
+    ):
+        raise LiveFeedbackError("E_INCIDENT_RECORD", "Invalid scrubbed incident fields")
+    return record
+
+
+def _invalid_incident_target(record: dict[str, str]) -> bool:
+    test_path, _, node = record["test_nodeid"].partition("::")
+    affected = record["affected_file"]
+    return (
+        any(
+            not _INCIDENT_FILE.fullmatch(name)
+            or any(part in {".", ".."} for part in name.split("/"))
+            for name in (affected, test_path)
+        )
+        or affected == test_path
+        or len(record["test_nodeid"]) > 256
+        or not _TEST_NODE.fullmatch(node)
+        or not re.fullmatch(
+            r"[A-Za-z_]\w*(?:[.][A-Za-z_]\w*)*", record["changed_function"]
+        )
+        or len(record["changed_function"]) > 128
+    )
+
+
+def load_incident_regression(path: Path, expected_sha256: str) -> dict[str, Any]:
+    """Load an externally pinned, scrubbed incident regression record."""
+    expected = _digest(expected_sha256, "incident record")
+    record = _read_incident_record(path, expected)
+    acceptance = record["acceptance"]
+    if (
+        not re.fullmatch(r"[A-Z0-9][A-Z0-9_.-]{0,63}", record["incident_id"])
+        or not _REVISION.fullmatch(record["deployment_revision"])
+        or _invalid_incident_target(record)
+        or not re.fullmatch(r"[A-Za-z][A-Za-z0-9 ,()._'-]{4,179}", acceptance)
+        or re.search(r"(?<!\d)(?:\d{1,3}[.]){3}\d{1,3}(?!\d)", acceptance)
+    ):
+        raise LiveFeedbackError(
+            "E_INCIDENT_RECORD", "Incident must specify a scrubbed regression"
+        )
+    return {**record, "record_sha256": expected}
+
+
+def _incident_git(root: Path, deadline: float, *args: str) -> bytes:
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise LiveFeedbackError(
+            "E_INCIDENT_SNAPSHOT", "Incident proof deadline exhausted"
+        )
+    env = git_environment_without_overrides()
+    env.update(GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0")
+    try:
+        result = subprocess.run(
+            ["git", "--no-replace-objects", "-c", "core.fsmonitor=false", *args],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            timeout=remaining,
+            check=True,
+        )
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise LiveFeedbackError(
+            "E_INCIDENT_SNAPSHOT", "Cannot verify committed incident evidence"
+        ) from exc
+    return result.stdout
+
+
+def _incident_content(root: Path, deadline: float, revision: str, path: str) -> bytes:
+    entry = _incident_git(root, deadline, "ls-tree", "-z", revision, "--", path)
+    match = re.fullmatch(
+        rb"100(?:644|755) blob ([0-9a-f]{40}(?:[0-9a-f]{24})?)\t([^\0]+)\0", entry
+    )
+    if not match or match[2] != path.encode():
+        raise LiveFeedbackError(
+            "E_INCIDENT_SNAPSHOT", "Incident path is not a regular committed file"
+        )
+    return match[1]
+
+
+def _incident_dirty(root: Path, deadline: float) -> bool:
+    generated = (
+        b"?? .factory/ops/lifecycle/",
+        b"?? .factory/adoption/events/",
+        b"?? .factory/adoption/first-proof/",
+    )
+    rows = _incident_git(
+        root, deadline, "status", "--porcelain=v1", "-z", "--untracked-files=all"
+    ).split(b"\0")
+    return any(
+        row
+        and not row.startswith(generated)
+        and row != b"?? .factory/cache/security-sensors.v1.json"
+        for row in rows
+    )
+
+
+def _incident_activation(incident: dict, activation: dict) -> tuple[str, str]:
+    receipt = _digest(activation.get("receipt_sha256"), "First Proof activation")
+    inner = _digest(activation.get("proof_receipt_sha256"), "First Proof receipt")
+    subject = activation.get("subject")
+    expected_function = f"{incident['affected_file']}:{incident['changed_function']}"
+    interpreter = subject.get("interpreter") if isinstance(subject, dict) else None
+    if (
+        activation.get("schema") != "factory.first-proof.v1"
+        or activation.get("demo") is not False
+        or activation.get("marker") != "TEST_CAUGHT_BREAK"
+        or not isinstance(interpreter, str)
+        or not Path(interpreter).is_absolute()
+        or subject.get("test") != incident["test_nodeid"]
+        or subject.get("function") != expected_function
+        or compat_sha(
+            {key: value for key, value in activation.items() if key != "receipt_sha256"}
+        )
+        != receipt
+    ):
+        raise LiveFeedbackError(
+            "E_INCIDENT_PROOF",
+            "First Proof did not verify this exact incident regression",
+        )
+    return receipt, inner
+
+
+_INCIDENT_RUNNER = """
+import json
+import os
+from pathlib import Path
+import sys
+
+import pytest
+
+node, affected, function, marker = sys.argv[1:]
+target = Path(affected).resolve()
+test = Path(node.partition("::")[0]).resolve()
+sys.path[:0] = [str(Path.cwd()), str(Path.cwd() / "src")]
+phases = {}
+called = False
+collected = []
+
+def profile(frame, event, arg):
+    global called
+    if event == "call" and frame.f_code.co_name == function:
+        called |= Path(frame.f_code.co_filename).resolve() == target
+
+class Evidence:
+    def pytest_collection_finish(self, session):
+        collected.extend(item.nodeid for item in session.items)
+
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_call(self, item):
+        previous = sys.getprofile()
+        sys.setprofile(profile)
+        try:
+            yield
+        finally:
+            sys.setprofile(previous)
+
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_makereport(self, item, call):
+        outcome = yield
+        report = outcome.get_result()
+        state = report.outcome
+        if (call.when == "call" and report.failed and call.excinfo
+                and isinstance(call.excinfo.value, AssertionError)
+                and any(Path(str(row.path)).resolve() == test for row in call.excinfo.traceback)):
+            state = "assertion_failed"
+        if item.nodeid == node and not getattr(report, "wasxfail", False):
+            phases[call.when] = state
+
+code = int(pytest.main([node, "-q", "-p", "no:cacheprovider"], plugins=[Evidence()]))
+Path(marker).write_text(json.dumps({
+    "exact": collected == [node], "affected_function_called": called, "phases": phases,
+}), encoding="utf-8")
+sys.exit(code)
+"""
+_INCIDENT_COPY_LIMIT = 300 * 1024 * 1024
+_INCIDENT_BLOB_LIMIT = 2_000_000
+
+
+def _incident_blob(root: Path, deadline: float, oid: bytes) -> bytes:
+    name = oid.decode("ascii")
+    size = int(_incident_git(root, deadline, "cat-file", "-s", name))
+    if size > _INCIDENT_BLOB_LIMIT:
+        raise LiveFeedbackError(
+            "E_INCIDENT_REPLAY", "Incident replay input exceeds proof budget"
+        )
+    return _incident_git(root, deadline, "cat-file", "blob", name)
+
+
+def _incident_extract(archive: Path, target: Path, deadline: float) -> None:
+    import shutil
+    import tarfile
+
+    if archive.stat().st_size > _INCIDENT_COPY_LIMIT:
+        raise LiveFeedbackError(
+            "E_INCIDENT_REPLAY", "Incident snapshot exceeds proof budget"
+        )
+    target.mkdir()
+    seen: set[str] = set()
+    with tarfile.open(archive, mode="r:") as material:
+        for item in material:
+            if monotonic() >= deadline:
+                raise LiveFeedbackError(
+                    "E_INCIDENT_REPLAY", "Incident replay deadline exhausted"
+                )
+            name = PurePosixPath(item.name)
+            parts = name.parts
+            if (
+                not parts
+                or name.is_absolute()
+                or ".." in parts
+                or any(
+                    ":" in part
+                    or "\\" in part
+                    or part.lower() == ".git"
+                    or part.rstrip(" .") != part
+                    or PureWindowsPath(part).is_reserved()
+                    for part in parts
+                )
+                or name.as_posix().casefold() in seen
+                or not (item.isdir() or item.isreg())
+            ):
+                raise LiveFeedbackError(
+                    "E_INCIDENT_REPLAY", "Unsafe incident snapshot entry"
+                )
+            seen.add(name.as_posix().casefold())
+            destination = target.joinpath(*parts)
+            if item.isdir():
+                destination.mkdir(parents=True, exist_ok=True)
+            else:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with (
+                    material.extractfile(item) as source,
+                    destination.open("xb") as output,
+                ):
+                    shutil.copyfileobj(source, output)
+                destination.chmod(item.mode & 0o777)
+
+
+def _incident_run_copy(
+    interpreter: str,
+    runner: Path,
+    workspace: Path,
+    marker: Path,
+    incident: dict,
+    deadline: float,
+    *,
+    expected_error: bool,
+) -> dict[str, Any]:
+    from .assembly_process import proof_child_environment, run_cli_detailed
+
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise LiveFeedbackError(
+            "E_INCIDENT_REPLAY", "Incident replay deadline exhausted"
+        )
+    env = {
+        key: value
+        for key, value in proof_child_environment().items()
+        if key.upper() not in {"PYTEST_ADDOPTS", "PYTEST_PLUGINS"}
+    }
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    run = run_cli_detailed(
+        interpreter,
+        [
+            "-E",
+            "-B",
+            str(runner),
+            incident["test_nodeid"],
+            incident["affected_file"],
+            incident["changed_function"].rsplit(".", 1)[-1],
+            str(marker),
+        ],
+        workspace,
+        timeout=remaining,
+        env=env,
+        max_stream_bytes=65_536,
+    )
+    try:
+        with marker.open("rb") as stream:
+            marker_bytes = stream.read(1025)
+        observed = strict_json(marker_bytes, max_bytes=1024)
+    except (OSError, ValueError) as exc:
+        raise LiveFeedbackError(
+            "E_INCIDENT_REPLAY", "Incident replay produced no valid test outcome"
+        ) from exc
+    call = "assertion_failed" if expected_error else "passed"
+    if (
+        monotonic() >= deadline
+        or run["cleanup_confirmed"] is not True
+        or run["reason"]
+        or run["exit_code"] != int(expected_error)
+        or observed
+        != {
+            "exact": True,
+            "affected_function_called": True,
+            "phases": {"setup": "passed", "call": call, "teardown": "passed"},
+        }
+    ):
+        message = (
+            "Previous deployment module did not fail by assertion"
+            if expected_error
+            else "Current regression did not pass"
+        )
+        raise LiveFeedbackError("E_INCIDENT_REPLAY", message)
+    return {
+        "outcome": call,
+        "observation_sha256": sha256(marker_bytes).hexdigest(),
+        "stdout_sha256": sha256(run["stdout"]).hexdigest(),
+        "stderr_sha256": sha256(run["stderr"]).hexdigest(),
+    }
+
+
+def _incident_replay(
+    root: Path,
+    deadline: float,
+    head: str,
+    incident: dict,
+    interpreter: str,
+    current_oid: bytes,
+    deployed_oid: bytes,
+    test_oid: bytes,
+    activation_sha256: str,
+) -> dict[str, Any]:
+    from tempfile import TemporaryDirectory
+    import tarfile
+
+    affected = incident["affected_file"]
+    test = incident["test_nodeid"].partition("::")[0]
+    current, deployed, test_source = (
+        _incident_blob(root, deadline, oid)
+        for oid in (current_oid, deployed_oid, test_oid)
+    )
+    try:
+        with TemporaryDirectory(prefix="factory-incident-") as directory:
+            scratch = Path(directory)
+            archive = scratch / "snapshot.tar"
+            runner = scratch / "runner.py"
+            runner.write_text(_INCIDENT_RUNNER, encoding="utf-8")
+            _incident_git(
+                root, deadline, "archive", "--format=tar", f"--output={archive}", head
+            )
+            results = {}
+            for side, module in (("current", current), ("deployment_module", deployed)):
+                isolated = scratch / side
+                _incident_extract(archive, isolated, deadline)
+                for name, raw in ((affected, module), (test, test_source)):
+                    path = isolated / name
+                    if not path.is_file():
+                        raise LiveFeedbackError(
+                            "E_INCIDENT_REPLAY",
+                            "Incident input is missing from committed archive",
+                        )
+                    path.write_bytes(raw)
+                results[side] = {
+                    "module_sha256": sha256(module).hexdigest(),
+                    **_incident_run_copy(
+                        interpreter,
+                        runner,
+                        isolated,
+                        scratch / f"{side}.json",
+                        incident,
+                        deadline,
+                        expected_error=side == "deployment_module",
+                    ),
+                }
+    except (OSError, tarfile.TarError) as exc:
+        raise LiveFeedbackError(
+            "E_INCIDENT_REPLAY", "Cannot materialize isolated incident replay"
+        ) from exc
+    core = {
+        "scope": "current committed snapshot with only the affected module substituted in the negative control",
+        "incident_record_sha256": incident["record_sha256"],
+        "deployment_revision": incident["deployment_revision"],
+        "snapshot_revision": head,
+        "first_proof_activation_sha256": activation_sha256,
+        "subject_sha256": _sha(
+            {
+                "test": incident["test_nodeid"],
+                "function": f"{affected}:{incident['changed_function']}",
+                "interpreter": interpreter,
+            }
+        ),
+        "test_sha256": sha256(test_source).hexdigest(),
+        **results,
+    }
+    return {**core, "replay_sha256": _sha(core)}
+
+
+def _incident_revisions(incident: dict, snapshot: dict) -> tuple[str, str, str]:
+    deployment, head, base = (
+        incident["deployment_revision"],
+        snapshot.get("head"),
+        snapshot.get("base"),
+    )
+    paths = snapshot.get("paths")
+    affected = incident["affected_file"]
+    if (
+        any(
+            not isinstance(rev, str) or not _REVISION.fullmatch(rev)
+            for rev in (deployment, head, base)
+        )
+        or not isinstance(paths, list)
+        or affected not in paths
+        or deployment == head
+    ):
+        raise LiveFeedbackError(
+            "E_INCIDENT_SNAPSHOT",
+            "Incident file must be selected in a committed snapshot",
+        )
+    return deployment, head, base
+
+
+def verify_incident_regression(
+    root: Path,
+    incident: dict[str, Any],
+    activation: dict[str, Any],
+    *,
+    snapshot: dict[str, Any],
+    deadline: float,
+) -> dict[str, Any]:
+    """Bind an exact First Proof result to an unchanged clean snapshot and incident."""
+    record = _digest(incident.get("record_sha256"), "incident record")
+    receipt, inner = _incident_activation(incident, activation)
+    deployment, head, base = _incident_revisions(incident, snapshot)
+    affected = incident["affected_file"]
+    test_path = incident["test_nodeid"].partition("::")[0]
+    _incident_git(root, deadline, "merge-base", "--is-ancestor", deployment, head)
+    if base != deployment:
+        _incident_git(root, deadline, "merge-base", "--is-ancestor", base, head)
+    current = _incident_content(root, deadline, head, affected)
+    deployed = _incident_content(root, deadline, deployment, affected)
+    baseline = (
+        deployed
+        if base == deployment
+        else _incident_content(root, deadline, base, affected)
+    )
+    if current in {deployed, baseline}:
+        raise LiveFeedbackError(
+            "E_INCIDENT_SNAPSHOT", "Incident file contents have not changed"
+        )
+    test_oid = _incident_content(root, deadline, head, test_path)
+    if _incident_git(
+        root, deadline, "rev-parse", "--verify", "HEAD"
+    ).decode().strip() != head or _incident_dirty(root, deadline):
+        raise LiveFeedbackError(
+            "E_INCIDENT_SNAPSHOT", "Incident proof snapshot changed"
+        )
+    replay = _incident_replay(
+        root,
+        deadline,
+        head,
+        incident,
+        activation["subject"]["interpreter"],
+        current,
+        deployed,
+        test_oid,
+        receipt,
+    )
+    return {
+        "state": "VERIFIED",
+        "negative_control": replay,
+        "incident_id": incident["incident_id"],
+        "record_sha256": record,
+        "first_proof_activation_sha256": receipt,
+        "first_proof_receipt_sha256": inner,
+        "deployment_revision": deployment,
+        "snapshot_revision": head,
+    }

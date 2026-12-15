@@ -224,6 +224,103 @@ re-asked once, as registered. v4 was written on earlier cohorts; Q15 is its only
 held-out test, from a single run of one model family. Following the registered
 decision, v4 is now the shipped verifier and falsifier.
 
+### Q15 review order experiment · retrospective
+
+A second review touched 155 items across 38 cases in v4. Of 180 lines retained
+after falsification, 167 came from the first pass and 13 from the second.
+The second pass added one distinct labelled fix case, taking the count from
+30 to 31. Removing it would also lose 11 true lines under the study labels.
+
+A replay with a fixed order gives each case one review before a second review
+of any case. It uses only the existing packet order and case membership.
+At 39 items the original order reached 9 cases and round-robin reached 38.
+Counting retained first-pass lines plus survivors from those 39 items gives
+30/60 versus 31/60 labelled cases and 161/167 versus 166/173 true lines.
+All 155 items remain required. With the full queue, both orders give 31/60
+and 172/180. This reuses existing answers. It establishes neither a gain in
+final recall nor savings in tokens or time.
+
+**How much did the order matter?** Only one additional case gained labelled
+credit. Two of its four queued items supplied that credit. The table holds
+all answers fixed and calculates the probability of reaching at least one
+of those items. A uniform shuffle samples packets without replacement.
+Balanced ordering randomizes the case order and the order within each case,
+then takes one packet per active case per round.
+
+| Second-pass reviews | Uniform shuffle | Balanced order |
+| ---: | ---: | ---: |
+| 39 | 44.1% | 51.4% |
+| 78 | 75.5% | 98.2% |
+| 117 | 94.1% | 100% |
+| 155 | 100% | 100% |
+
+These are exact order calculations rounded to one decimal place. They
+describe this one case. The v2 comparison goes the other way at 42 reviews
+(83.4% uniform, 77.6% balanced). Use the midpoint for a progress check
+and finish every review. Compare policies prospectively before changing
+the default. The audit reports expected labelled case counts, including
+the first-pass survivors, alongside the two observed replay orders.
+
+The stricter two-labeller check yields 149/180 lines and 30/60 cases.
+Dropping the case flagged for identity leakage as a sensitivity check gives
+31/59 cases and 171/178 lines under final labels. Neither is human calibration.
+
+**Prospective validation.** Use `factory.recall-heldout-plan.v2` and freeze
+`registered_roles` for both `v2` and `v4` before sampling. Each arm names
+`hunter`, `verify`, `caller`, `falsify`, `labeller_a`, `labeller_b` and
+`adjudicator`. Each role pins `provider`, `model`, `revision` (date or commit
+digest) and `prompt_sha256`. The receipt's `observed_roles` must match.
+This checks recorded declarations. It cannot authenticate a model provider
+or retroactively pin historical v1 studies.
+
+**Human calibration.** Preserve the sealed blank queue and return a separate CSV
+with all 60 original IDs. Each row needs TP, FP or UNCLEAR, a reason, reviewer
+and UTC timestamp. A custodian verifies the mapping separately. Do not send the
+mapping or prior verdicts to reviewers. Pin both trust digests outside the packet.
+
+```sh
+python scripts/verify_precision_gain.py study calibrate "$PACKET_DIR" "$CUSTODIAN" "$LABELS" "$ATTESTATIONS" "$TRUST" --seal-sha256 "$SEAL_SHA" --trust-sha256 "$TRUST_SHA"
+```
+
+`ATTESTATIONS` contains a `reviewers` array of DSSE envelopes signed by
+trusted `human-calibration-reviewer` keys. Each payload has schema
+`factory.human-calibration-attestation.v1`, purpose `independent-human-calibration`,
+origin `human`, the signer's `reviewer` identity and `queue_sha256`,
+`labels_sha256` and `custodian_sha256` over the exact files. The media type is
+`application/vnd.factory.human-calibration-attestation.v1+json`. The seal key
+cannot act as a reviewer. Precision uses all 60 rows. A signed review still
+requires independent human work and does not guarantee any Wilson bound.
+
+To reproduce with the archived run files, run these commands from the repo root.
+The archive stays private. The order file contains packet IDs and digests only.
+Verify the result digest against an independently retained copy. The audit checks
+label consensus, adjudication coverage, paired wins and losses, the exact one-sided
+test, the precision guards, missing rows and the decision with flagged cases removed.
+It cannot establish reviewer independence, human correctness or pre-run chronology.
+
+```sh
+python scripts/verify_precision_gain.py study audit docs/evidence/heldout-recall-result-q15-2023q23.json docs/evidence "$WORK" --receipt-sha256 4b43f5ad42b9bc25866098378b9e1d2155abfebab119a4c0c02090f81446b318
+python scripts/verify_precision_gain.py study order "$WORK/confirm-pass1-v4.json" "$WORK/caller-packets-v4.json" > order.json
+```
+
+Before any second-pass calls, record the SHA-256 of the saved order bytes in
+the run record. Supply that previously saved digest when checking or resuming
+the queue. Generating and checking the order require no labels or second-pass
+answers. The check rejects changed inputs, missing reviews in the schedule,
+unreadable records and reordered packets. It grants no execution authority.
+
+```sh
+python scripts/verify_precision_gain.py study check-order "$WORK/confirm-pass1-v4.json" "$WORK/caller-packets-v4.json" order.json --order-sha256 "$PINNED_ORDER_SHA256"
+```
+
+For a future study, save a role map before review and compare the run record
+with `python scripts/verify_precision_gain.py study verify-roles registered.json observed.json`.
+Both JSON maps use hunter, verify, caller, falsify, labeller_a, labeller_b and
+adjudicator as keys. Each entry contains provider, model, revision (snapshot
+date or 40/64-character lowercase hex digest) and prompt_sha256. This checks
+the declarations only. Keep the provider records and original registration
+hash independently. Never retroactively pin an earlier study.
+
 ### Reproducing Q9 and registering the next run
 
 Both Q9 workflow jobs use the original [source commit](https://github.com/zrk222/code-factory/commit/a68440f5f53d7d58ff96132d3775fe2eef23937e).
@@ -590,6 +687,9 @@ count and SHA-256 of the oversized historical reports moved out of the
 current tree. All original bytes and relative replay references are in the
 [pinned evidence tree](https://github.com/zrk222/code-factory/tree/61b078c4fac057a160f904439fd9d616f7f955f7/docs/evidence).
 Restore the whole tree into a separate directory to follow those references.
+The November 2026 adjudications retain their original filenames and hashes.
+Their archived inputs include the [judge assignment](https://github.com/zrk222/code-factory/blob/61b078c4fac057a160f904439fd9d616f7f955f7/docs/evidence/judge-packet-exposed-20261125.json)
+and the [context supplement](https://github.com/zrk222/code-factory/blob/61b078c4fac057a160f904439fd9d616f7f955f7/docs/evidence/precision-exposed-67456bde/context.json).
 
 ```text
 git -c core.autocrlf=false -c core.eol=lf archive --format=zip --output=recall-evidence.zip 61b078c4fac057a160f904439fd9d616f7f955f7 docs/evidence
@@ -716,3 +816,35 @@ top-level package modules when function-local imports are included. The
 same inventory contains 756 distinct internal function-local import edges
 and 24 modules above 5,000 lines. The size target remains at most 20 modules
 above 5,000 lines.
+
+### Separate file selection from localization
+
+Freeze the opaque case roster and role versions before evaluation. Store the
+plan digest independently. Seal the selector outputs before revealing the
+answer key. Run the comparison with those two externally retained digests.
+
+```sh
+python scripts/verify_precision_gain.py study score-selections PLAN PACKETS OUTPUTS ANSWER_KEY --plan-sha256 REGISTERED_DIGEST --outputs-sha256 PRE_UNBLINDING_OUTPUT_DIGEST
+```
+
+Report selection coverage over the registered roster, including failures
+and omissions. Selection does not establish localization, consensus precision
+or human calibration. A historical comparison on disclosed cases cannot
+supply a new blind estimate.
+
+### Check a frozen runner declaration
+
+Before sampling, the registrar freezes both arms against an externally pinned
+protocol. Keep the two SHA-256 values outside the files being checked.
+
+```sh
+python scripts/verify_precision_gain.py study verify-runners runner-manifest.json protocol.json --manifest-sha256 "$RUNNERS_SHA" --protocol-sha256 "$PROTOCOL_SHA"
+```
+
+The check compares the shared Hunter and both sets of six blinded roles.
+Each slot binds its packet runner, prompt, provider, model revision, cutoff,
+decoding and per-request and total token limits. For an observed run, compare
+the registered and observed role objects using `study verify-roles` for each
+arm. Do not use the declaration as an observation. Treat provider attestation,
+spending authority, independent registration, cohort eligibility and human
+calibration as separate evidence. A changed runner requires a new registration.

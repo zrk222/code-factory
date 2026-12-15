@@ -41,10 +41,11 @@ covering recall scoring, paired CodeQL evidence and retention.
 
 ## Watch the workflow
 
+- **[Sidecourt, 88 seconds](https://zrk222.github.io/code-factory/sidecourt/)**. Follow a booking rule from the product brief through a repaired test to a working app in two browsers. English captions included.
 - **WMM build story, 57 seconds.** How Code Factory helped assemble a real product. Screens use example data; this is not a customer case or certification.
 - **Proof-layer how-to, 1:45.** Approved inputs, proof-plan execution and receipt inspection using PR 354 source. Command templates and reformatted local fixture results, not a screen recording or live Devin session.
 
-Both videos are embedded in the preview.
+All three videos are embedded in the preview.
 
 ## From requirement to review
 

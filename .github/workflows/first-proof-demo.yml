@@ -25,15 +25,16 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install First Proof
-        run: python -m pip install . 'pytest>=8'
+        run: python -m pip install . 'pytest==9.0.2'
       - name: Build the demo repository
         run: bash examples/first-proof-demo/setup.sh "$RUNNER_TEMP/fp-demo"
       - name: Run First Proof and show the PR comment it would post
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/fp-demo"
-          factory first-proof --root . --since HEAD~1 --json \
+          factory first-proof --root . --since HEAD~1 --python "$(command -v python)" --json \
             --comment-out "$RUNNER_TEMP/comment.md" > "$RUNNER_TEMP/result.json"
           cat "$RUNNER_TEMP/comment.md" >> "$GITHUB_STEP_SUMMARY"
+          head -n 3 "$RUNNER_TEMP/comment.md"
           grep -q '1 of 2 deliberate breaks slipped past your tests' "$RUNNER_TEMP/comment.md"
           grep -q 'Share on X' "$RUNNER_TEMP/comment.md"

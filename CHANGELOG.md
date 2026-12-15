@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.52.11 (2026-12-14)
+
+- **Check a change in one command.** Run `factory check --staged` for an offline verdict. Route maintenance work through reviewed missions and require sealed evidence for agent runs.
+- **See work as it happens.** Live shows real handoffs, fast command results and resolved retries. Configured local RED-TEAM reporting follows existing jobs without spending a free report.
+- **Use the paired v4 review prompts.** On 60 held-out Q15 cases, confirmed fix-hunk hits rose from 24 to 33. Model-judged precision fell from 124/124 to 172/180. These results cover review of changed files only.
+
+- Include one advisory next action in daily check receipts and Live, with five review dimensions and explicit limits on measured scope.
+- Archive two spent study inputs under their original Git hashes. The exclusion sets and the 9 MB evidence budget are unchanged.
+- Keep Live, FactoryLine and AppForge on the same build when different CLI versions are installed. Standalone bricks keep their existing entry points.
+
+- Follow existing RED-TEAM jobs from brick 7 or the Live reports switch. Live opens in light mode. Replay recent handoffs, see which approval is pending, and follow cross-brick returns after repairs. Monitoring starts no scan.
+- Require the current Assembly sequence and its approvals. Recheck watcher inputs and fleet manifests before returning results. Run incident and test repair proofs separately.
+
+- Run approved Assembly stages with `factory check --task … --run-bricks`. Agent PR checks require a named or mapped mission. Detect nested mobile projects and explain missing evidence.
+- Require assertion-only rehearsal and matching module bytes for test repairs. Regenerate old proposals before rechecking them.
+- Validate frozen paired study runners, including role isolation, model cutoffs, decoding and token limits. This metadata check cannot authorize sampling.
+
+- Discover local test routes with `factory adopt`. Reuse identical staged scans in `factory check --watch --json` and verify named maintenance missions against their trusted base.
+- Rebuild C and C++ First Proof trials with Clang. Require a named assertion failure between two passing builds.
+- Require explicit execution and an approved validator digest for `factory wrap`. See [the migration example](docs/EVIDENCE_SUPPLY_LINE.md).
+- Recheck applied test repairs, replay sanitized production regressions, require physical mobile evidence and resume authenticated fleet runs. Live displays measured proof outcomes.
+- Score file selection separately from downstream recall using frozen opaque inputs. Missing and failed cases stay in the denominator.
+
+- Try one sealed, test-only assertion repair in a disposable copy and recheck the same break. Review the resulting patch before applying it.
+- Schedule staged fleet checks under one budget. Verify the exact Git diff and receipt before publishing a PR review.
+- Require matching model-role pins for v2 study registrations and signed, complete human calibration before scoring a 60-item review.
+
+- Add `factory check` for staged changes and trusted, clean CI checkouts.
+- Publish and verify the Official MCP Registry descriptor through a dedicated workflow that can recover missing listings (#700).
+- Update FactoryLine editor packages to 1.5.1. VS Code and Open VSX add the one-time Sponsor link, and JetBrains adds Code Factory Live to the tool window (#703, #705).
+- Update the optional review adapter with more repository context and a second-review option for disputed evidence (#708, #714, #715).
+
 ## 0.52.10 (2026-12-13)
 
 - **Build a mobile starter.** Use `factory appforge build` to create an Android debug APK or an Expo project for iOS and Android.

@@ -116,7 +116,8 @@
         "tests/test_assembly.py::test_required_forge_stage_is_not_skipped_without_a_prior_passing_receipt",
         "tests/test_janitor.py::test_janitor_receipt_replacement_halts_ship_and_resume",
         "tests/test_appforge_mobile_evidence.py::test_release_contract_rejects_mobile_evidence_for_another_commit",
-        "tests/test_github_proof_review.py::test_core_proof_review_binds_brick_and_auditability_contracts"
+        "tests/test_github_proof_review.py::test_core_proof_review_binds_brick_and_auditability_contracts",
+        "tests/test_assembly.py::test_architecture_pause_requires_confirmed_expansion"
       ],
       "inputs": [
         ".github/workflows/ci.yml",
@@ -314,6 +315,7 @@
         "tests/test_redteam_bridge.py::test_generated_first_run_workflow_is_valid_and_pinned",
         "tests/test_redteam_bridge.py::test_untrusted_text_cannot_break_the_comment_markup",
         "tests/test_redteam_bridge.py::test_publish_updates_the_existing_bot_comment_and_reads_its_state",
+        "tests/test_github_proof_review.py::test_receipt_freshness_runs_in_isolation_and_rejects_drift",
         "tests/test_github_proof_review.py::test_advisory_publisher_rechecks_identity_and_limits_writes",
         "tests/test_github_proof_review.py::test_opt_in_workflow_is_advisory_scoped_and_never_uses_a_privileged_pr_trigger"
       ],
@@ -385,15 +387,25 @@
         "pytest",
         "-q",
         "--junitxml=.factory/github-proof-review/live-gallery-delivery.xml",
+        "tests/test_studio.py::test_activity_proof_outcomes_require_linked_receipts",
         "tests/test_studio.py::test_live_viewer_can_be_embedded_by_ide_panes_but_studio_cannot",
         "tests/test_studio.py::test_appforge_gallery_projects_screens_catalogue_and_verified_media",
         "tests/test_studio.py::test_appforge_gallery_routes_are_token_gated_and_embeddable",
         "tests/test_studio.py::test_t3_actions_open_the_appforge_gallery",
         "tests/test_publication_metadata.py::test_python_wheel_data_is_explicit_and_does_not_depend_on_package_discovery",
         "tests/test_publication_metadata.py::test_release_integrity_rejects_unlisted_studio_asset",
-        "tests/test_studio.py::test_appforge_gallery_media_rejects_matching_hash_for_non_image"
+        "tests/test_studio.py::test_appforge_gallery_media_rejects_matching_hash_for_non_image",
+        "tests/test_studio.py::test_live_reporting_switch_limits_private_reads",
+        "tests/test_studio.py::test_live_pane_runs_current_svg_states_and_denies_studio_post",
+        "tests/test_studio.py::test_live_brick_depth_tracks_active_operations",
+        "tests/test_studio.py::test_live_pause_reasons_and_check_retries_are_scoped",
+        "tests/test_studio.py::test_live_factory_commands_use_viewer_runtime",
+        "tests/test_studio.py::test_live_daily_receipt_is_operation_scoped_and_redacted",
+        "tests/test_studio.py::test_live_retry_clears_current_failure_but_retains_failure_history",
+        "tests/test_studio.py::test_live_companion_keeps_existing_entry_point"
       ],
       "inputs": [
+        "factoryline/live_activity.py",
         "docs/T3_CODE.md",
         "evidence/core-proof-review-request.json",
         "factoryline/appforge_design.py",
@@ -405,7 +417,10 @@
         "pyproject.toml",
         "t3.json",
         "tests/test_publication_metadata.py",
-        "tests/test_studio.py"
+        "tests/test_studio.py",
+        "factoryline/redteam_bridge.py",
+        "docs/EXTERNAL_RUNTIME_EVIDENCE.md",
+        "CHANGELOG.md"
       ],
       "outputs": [
         ".factory/github-proof-review/live-gallery-delivery.xml"
@@ -421,19 +436,63 @@
         "pytest",
         "-q",
         "--junitxml=.factory/github-proof-review/scan-and-first-proof-routing.xml",
+        "tests/test_cli_bootstrap.py::test_daily_check_watch_reuses_only_clean_identical_requests",
+        "tests/test_cli_bootstrap.py::test_daily_check_routes_required_bricks_and_pins",
+        "tests/test_cli_bootstrap.py::test_daily_check_bounded_bricks_rejects_missing_or_late_results",
+        "tests/test_cli_bootstrap.py::test_daily_check_adoption_and_language_receipt",
+        "tests/test_cli_bootstrap.py::test_daily_check_task_requires_current_bricks_and_guard",
+        "tests/test_cli_bootstrap.py::test_daily_check_coverage_and_watcher_inputs",
+        "tests/test_cli_bootstrap.py::test_daily_check_rejects_divergent_policy_and_stale_healing",
+        "tests/test_repair_sandbox.py::test_one_repair_preserves_assertion_and_binding",
+        "tests/test_continuation.py::test_incident_regression_requires_exact_committed_proof",
+        "tests/test_evidence_supply_line.py::test_cli_draft_and_wrap_are_exposed",
+        "tests/test_continuity.py::test_fleet_checkpoint_resume_history_and_authentication",
+        "tests/test_continuity.py::test_fleet_checkpoint_survives_interrupted_run",
+        "tests/test_continuity.py::test_fleet_runtime_uses_remaining_budget_in_isolated_child",
+        "tests/test_continuity.py::test_fleet_input_follows_staged_capture_factory_exclusions",
         "tests/test_adoption.py::test_attach_stable_finding_ids_uses_coordinates_only_to_order_identical_spans",
         "tests/test_first_lap.py::test_pytest_sessionfinish_only_runs_proof_for_an_opted_in_session",
         "tests/test_adoption.py::test_static_partitions_cover_disjoint_sources_without_a_full_verdict",
         "tests/test_adoption.py::test_sqlite_parameter_bindings_respect_position_and_scope",
         "tests/test_adoption.py::test_scan_recognizes_typed_sqlite_sinks",
+        "tests/test_continuity.py::test_fleet_check_schedules_risk_and_rejects_unbound_receipts",
+        "tests/test_repair_sandbox.py::test_one_repair_requires_same_break_and_unchanged_candidate",
+        "tests/test_repair_sandbox.py::test_daily_check_keeps_unrelated_findings_after_a_test_repair",
+        "tests/test_cli_bootstrap.py::test_daily_check_index_policy_and_stale_snapshot",
+        "tests/test_cli_bootstrap.py::test_daily_check_proof_trust_and_coverage",
+        "tests/test_cli_bootstrap.py::test_daily_check_index_conflicts_and_language_policy",
         "tests/test_adoption.py::test_staged_scan_binds_git_bytes_without_scanning_worktree_edits",
         "tests/test_adoption.py::test_mixed_parent_keeps_python_coverage_and_fail_closed_controls",
         "tests/test_adoption.py::test_first_proof_since_includes_worktree_edits_before_commit",
         "tests/test_publication_metadata.py::test_github_demo_pages_link_the_same_playable_image_and_verified_proof_card",
         "tests/test_audit_rule_search.py::test_counterexample_rejects_vague_requirement_before_planning",
-        "tests/test_redteam_bridge.py::test_v2_surface_contract_is_complete"
+        "tests/test_redteam_bridge.py::test_v2_surface_contract_is_complete",
+        "tests/test_cli_bootstrap.py::test_daily_check_assembly_requires_intent_and_complete_stages",
+        "tests/test_cli_bootstrap.py::test_daily_check_assembly_reverifies_after_build",
+        "tests/test_cli_bootstrap.py::test_daily_check_agent_requires_a_mapped_intent",
+        "tests/test_cli_bootstrap.py::test_daily_check_oracle_alone_cannot_verify_a_repair",
+        "tests/test_cli_bootstrap.py::test_daily_check_rejects_assembly_drift_before_scan",
+        "tests/test_continuity.py::test_fleet_manifest_drift_blocks_results",
+        "tests/test_cli_bootstrap.py::test_daily_check_rejects_paused_and_mismatched_runs",
+        "tests/test_cli_bootstrap.py::test_daily_check_incident_cannot_be_displaced_by_repair",
+        "tests/test_cli_bootstrap.py::test_daily_check_watch_rejects_runtime_drift_on_hit",
+        "tests/test_adoption.py::test_first_proof_runner_never_caches_same_size_mutants",
+        "tests/test_cli_bootstrap.py::test_daily_check_security_requirements_do_not_turn_absence_into_a_pass",
+        "tests/test_cli_bootstrap.py::test_daily_check_polymath_prioritizes_real_gaps_and_preserves_verdict",
+        "tests/test_review_audits.py::test_reported_command_canary_file_is_unchanged_and_scans_without_finding",
+        "tests/test_review_audits.py::test_reported_canary_fixture_and_mutation_are_newline_portable",
+        "tests/test_review_audits.py::test_reported_canary_test_mutations_keep_finding_after_admission",
+        "tests/test_review_audits.py::test_reported_canary_consumer_mutations_keep_finding_after_admission",
+        "tests/test_cli_bootstrap.py::test_daily_checkpoint_stops_later_missions_and_preserves_first_failure"
       ],
       "inputs": [
+        "factoryline/cli_wrap.py",
+        "factoryline/session_recorder.py",
+        "factoryline/live_feedback.py",
+        "docs/EVIDENCE_SUPPLY_LINE.md",
+        "plugins/code-factory-session-recorder/README.md",
+        "tests/test_continuation.py",
+        "tests/test_evidence_supply_line.py",
         ".github/workflows/factory-pr-proof-review.yml",
         "README.md",
         "docs/GITHUB_DISCOVERY.md",
@@ -447,13 +506,29 @@
         "evidence/core-proof-review-request.json",
         "factoryline/adoption.py",
         "factoryline/audit_action_refs.py",
+        "factoryline/cli.py",
+        "factoryline/cli_bootstrap.py",
+        "factoryline/cli_controls.py",
+        "factoryline/continuous_controls.py",
+        "factoryline/repair_loop.py",
+        "tests/test_repair_sandbox.py",
+        "tests/test_continuity.py",
         "factoryline/cli_first_lap.py",
+        "tests/test_cli_bootstrap.py",
         "factoryline/redteam_bridge.py",
         "tests/test_adoption.py",
         "tests/test_audit_rule_search.py",
         "tests/test_first_lap.py",
         "tests/test_publication_metadata.py",
-        "tests/test_redteam_bridge.py"
+        "tests/test_redteam_bridge.py",
+        "factoryline/review_audits.py",
+        "tests/fixtures/command-canary.txt",
+        "plugins/code-factory-session-recorder/scripts/record_hook.py",
+        "tests/test_review_audits.py",
+        "factoryline/assembly.py",
+        "factoryline/continuation.py",
+        "factoryline/verification.py",
+        "factoryline/live_activity.py"
       ],
       "outputs": [
         ".factory/github-proof-review/scan-and-first-proof-routing.xml"
@@ -703,6 +778,7 @@
         "pytest",
         "-q",
         "--junitxml=.factory/github-proof-review/native-first-proof-runtime-and-hsf.xml",
+        "tests/test_e2e_proof.py::test_c_family_first_proof_rebuilds_named_trial",
         "tests/test_studio.py::test_hsf_decision_rows_follow_the_compiler_workflow_trace_name",
         "tests/test_studio.py::test_studio_route_contract_golden_preserves_public_and_token_bound_surfaces",
         "tests/test_studio.py::test_decision_in_force_preserves_uncovered_rows_and_rejects_drift",
@@ -851,6 +927,8 @@
         "pytest",
         "-q",
         "--junitxml=.factory/github-proof-review/mobile-agent-assurance.xml",
+        "tests/test_appforge_device_reality.py::test_physical_release_matrix_replays_both_platforms_read_only",
+        "tests/test_appforge_device_reality.py::test_physical_release_matrix_fails_closed",
         "tests/test_appforge_design.py::test_status_brief_lines_and_receipt_candidate_filter",
         "tests/test_appforge_device_reality.py::test_device_first_proof_reads_named_test_outcomes",
         "tests/test_appforge_evidence_kit.py::test_evidence_kit_binds_templates_to_one_candidate_and_user_design_input",
@@ -862,9 +940,13 @@
         "tests/test_github_proof_review.py::test_github_proof_review_cli_is_machine_readable_and_local_only",
         "tests/test_specforge_promotion.py::test_specforge_promotion_fails_closed_on_intent_drift_and_missing_selected_gates",
         "tests/test_studio.py::test_decision_in_force_preserves_uncovered_rows_and_rejects_drift",
-        "tests/test_cli_bootstrap.py::test_deep_audit_registrar_preserves_runtime_parallelism_bounds"
+        "tests/test_cli_bootstrap.py::test_deep_audit_registrar_preserves_runtime_parallelism_bounds",
+        "tests/test_appforge_device_reality.py::test_daily_appforge_routes_nested_mobile_paths",
+        "tests/test_appforge_device_reality.py::test_daily_appforge_gate_uses_fixed_guidance_without_exposing_payload",
+        "tests/test_appforge_device_reality.py::test_daily_appforge_implicit_matrix_checks_target_head"
       ],
       "inputs": [
+        "factoryline/ops_telemetry.py",
         ".github/workflows/factory-pr-proof-review.yml",
         "docs/APPFORGE_DEVICE_REALITY.md",
         "docs/APPFORGE_EVIDENCE_KIT.md",
@@ -935,7 +1017,10 @@
         "tests/test_studio.py::test_live_pane_runs_current_svg_states_and_denies_studio_post",
         "tests/test_studio.py::test_hsf_oracle_replay_is_checkpoint_bound_and_fails_closed",
         "tests/test_studio.py::test_hsf_shadow_proposal_proves_declared_change_without_applying",
-        "tests/test_studio.py::test_delivery_evidence_is_explicit_and_token_gated"
+        "tests/test_studio.py::test_delivery_evidence_is_explicit_and_token_gated",
+        "tests/test_cli_bootstrap.py::test_agent_wrap_needs_pinned_harness_before_launch",
+        "tests/test_cli_bootstrap.py::test_daily_check_agent_blocks_unsealed_before_assembly",
+        "tests/test_cli_bootstrap.py::test_agent_wrap_and_daily_share_real_hsf_seals"
       ],
       "inputs": [
         ".github/workflows/factory-pr-proof-review.yml",
@@ -971,7 +1056,14 @@
         "tests/test_appforge_mobile_evidence.py",
         "tests/test_appforge_submission_assurance.py",
         "tests/test_savings.py",
-        "tests/test_studio.py"
+        "tests/test_studio.py",
+        "factoryline/cli_wrap.py",
+        "factoryline/session_recorder.py",
+        "factoryline/agent_contract.py",
+        "factoryline/cli_first_lap.py",
+        "tests/test_agent_contract.py",
+        "tests/test_evidence_supply_line.py",
+        "tests/test_cli_bootstrap.py"
       ],
       "outputs": [
         ".factory/github-proof-review/ci-evidence-continuity.xml"
@@ -1058,7 +1150,8 @@
         "tests/test_mcp_registry_distribution.py::test_registry_readback_requires_active_exact_launch",
         "tests/test_mcp_registry_distribution.py::test_pypi_ownership_and_wheel_gate",
         "tests/test_mcp_registry_distribution.py::test_pypi_long_description_source_and_registry_guide_carry_the_exact_marker",
-        "tests/test_publication_metadata.py::test_offline_app_is_bound_to_the_validated_release_wheel"
+        "tests/test_publication_metadata.py::test_offline_app_is_bound_to_the_validated_release_wheel",
+        "tests/test_publication_metadata.py::test_native_and_video_dependency_locks_match_patched_declarations"
       ],
       "inputs": [
         ".github/CODEOWNERS",
@@ -1111,7 +1204,19 @@
         "tests/test_publication_metadata.py",
         "tests/test_release_candidate.py",
         "tests/test_release_integrity.py",
-        "tests/test_supply_chain.py"
+        "docs/evidence/archived-recall-evidence.json",
+        "docs/evidence/precision-exposed-67456bde/README.md",
+        "tests/test_supply_chain.py",
+        "examples/security-sensors-rust/Cargo.lock",
+        "examples/security-sensors-rust/Cargo.toml",
+        "examples/security-sensors-rust/src/lib.rs",
+        "videos/code-factory-proof-of-survival/remotion/package.json",
+        "videos/code-factory-proof-of-survival/remotion/package-lock.json"
+      ],
+      "absent_inputs": [
+        "cq631.log",
+        "docs/evidence/judge-packet-exposed-20261125.json",
+        "docs/evidence/precision-exposed-67456bde/context.json"
       ],
       "outputs": [
         ".factory/github-proof-review/core-release-and-q9-results.xml"
@@ -1246,6 +1351,7 @@
         "tests/test_publication_metadata.py::test_q9_model_addendum_preserves_workload_and_qualification",
         "tests/test_publication_metadata.py::test_q9_offline_aggregate_is_derived_from_committed_receipts",
         "tests/test_publication_metadata.py::test_q9_chance_control_is_bound_to_registered_lead_counts",
+        "tests/test_benchmark_lab.py::test_study_review_order",
         "tests/test_benchmark_lab.py::test_generated_scan_corpus_and_incomplete_measurement",
         "tests/test_change_review.py::test_pre_pr_resource_waves_run_independent_replays_before_dependents",
         "tests/test_change_review.py::test_pre_pr_parallel_source_drift_stops_successor",
@@ -1293,6 +1399,8 @@
         "factoryline/runtime_audit_performance.py",
         "factoryline/worker_budget.py",
         "scripts/audit_condition_inventory.py",
+        ".github/workflows/audit-benchmark.yml",
+        "scripts/verify_precision_gain.py",
         "scripts/scan_benchmark.mjs",
         "scripts/scan_benchmark.test.mjs",
         "scripts/t3_checkpoint_projection.mjs",
@@ -1402,6 +1510,9 @@
         "pytest",
         "-q",
         "--junitxml=.factory/github-proof-review/intake-and-evaluation-boundaries.xml",
+        "tests/test_benchmark_lab.py::test_frozen_selection_evaluation_binds_roster_key_and_outputs",
+        "tests/test_benchmark_lab.py::test_prospective_study_pins_require_observed_roles",
+        "tests/test_benchmark_lab.py::test_signed_human_calibration_requires_complete_bound_reviews",
         "tests/test_benchmark_lab.py::test_aggregate_metrics_do_not_load_benchmark_or_deep_audit",
         "tests/test_benchmark_lab.py::test_shared_metrics_preserve_denominators_and_legacy_api",
         "tests/test_benchmark_lab.py::test_shared_receipt_path_policy",
@@ -1421,9 +1532,12 @@
         "tests/test_commercial_packaging.py::test_tampered_stored_copy_is_dropped",
         "tests/test_deep_audit.py::test_worker_images_ship_entrypoint_import_closure_and_detect_omissions",
         "tests/test_enterprise_receipts.py::test_require_commercial_issuer_binds_nested_content_not_key_order",
-        "tests/test_product_missions.py::test_analyze_product_source_keeps_one_snapshot_for_strict_and_preview_intake"
+        "tests/test_product_missions.py::test_analyze_product_source_keeps_one_snapshot_for_strict_and_preview_intake",
+        "tests/test_benchmark_lab.py::test_study_runner_manifest_freezes_full_policy"
       ],
       "inputs": [
+        "scripts/verify_precision_gain.py",
+        "docs/RECALL_PRECISION.md",
         ".github/workflows/publish.yml",
         "CHANGELOG.md",
         "deploy/deep-adapters/Dockerfile",
@@ -1547,7 +1661,17 @@
         "tests/test_savings.py::test_savings_cli_compares_exact_usage_files_and_keeps_their_digests",
         "tests/test_publication_metadata.py::test_intellij_source_uses_supported_choice_dialog_api_with_safe_defaults",
         "tests/test_studio.py::test_observe_client_interruption_is_recorded_once",
-        "tests/test_studio.py::test_live_token_preview_command_and_connection_states"
+        "tests/test_studio.py::test_live_token_preview_command_and_connection_states",
+        "tests/test_assembly.py::test_live_host_meter_tracks_distinct_sessions_across_tabs",
+        "tests/test_assembly.py::test_live_host_meter_only_exposes_aggregate_counts",
+        "tests/test_assembly.py::test_live_host_meter_claude_sums_cumulative_models_once",
+        "tests/test_assembly.py::test_live_host_meter_rejects_tainted_counters",
+        "tests/test_assembly.py::test_live_host_meter_never_refreshes_old_or_invalid_reports",
+        "tests/test_assembly.py::test_live_stage_meter_distinguishes_explicit_zero_unknown_and_exact",
+        "tests/test_assembly.py::test_live_stage_meter_does_not_coerce_missing_or_estimated_counts",
+        "tests/test_assembly.py::test_live_host_meter_continuous_input_across_sessions",
+        "tests/test_assembly.py::test_live_host_meter_concurrent_writers_do_not_overcount",
+        "tests/test_assembly.py::test_live_meter_first_unpaired_run_updates_in_same_refresh"
       ],
       "inputs": [
         "CHANGELOG.md",
@@ -1581,7 +1705,8 @@
         "tests/test_deep_audit_contract.py",
         "tests/test_publication_metadata.py",
         "tests/test_savings.py",
-        "tests/test_studio.py"
+        "tests/test_studio.py",
+        "tests/test_assembly.py"
       ],
       "outputs": [
         ".factory/github-proof-review/coordinator-and-review-boundaries.xml"

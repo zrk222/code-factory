@@ -452,7 +452,11 @@ _STAGE_INPUT_DEFAULTS = {
         "--storefront-story",
     ): ".factory/appforge/storefront-story.json",
 }
-_APPFORGE_COMMANDS = frozenset(APPFORGE_SHORT_NAMES.values())
+_APPFORGE_NAMES = {
+    **APPFORGE_SHORT_NAMES,
+    "physical-release-matrix": "appforge-physical-release-matrix",
+}
+_APPFORGE_COMMANDS = frozenset(_APPFORGE_NAMES.values())
 
 
 def _add_appforge_evidence_commands(sub: Any) -> None:
@@ -492,6 +496,29 @@ def _add_appforge_evidence_commands(sub: Any) -> None:
     device.add_argument("--expected-sha256")
     device.add_argument("--root", default=".")
     device.add_argument("--json", action="store_true")
+    matrix = sub.add_parser(
+        "appforge-physical-release-matrix",
+        help="replay release-critical journeys on both physical mobile platforms",
+        description=(
+            "Verify factory.appforge.physical-release-matrix.v1: provide one candidate "
+            "and platforms.ios and platforms.android. Each platform needs artifact and "
+            "inventory path/sha256 references, billing applicability, and proofs keyed "
+            "by upgrade, offline, accessibility, rollback, and billing when applicable. "
+            "For billing=false supply billing_exemption with reviewed_by and reason, "
+            "and an external --billing-policy-sha256 pin. "
+            "Inventory comes from xctrace list devices or adb devices -l (USB). "
+            "Each proof is a pinned device-first-proof manifest whose approved assertion "
+            "matches its journey key."
+        ),
+    )
+    matrix.add_argument("--matrix", required=True)
+    matrix.add_argument(
+        "--billing-policy-sha256",
+        help="external SHA-256 of canonical JSON with candidate and exemptions keyed by "
+        "platform; exemption rows contain artifact_sha256, reviewed_by, and reason",
+    )
+    matrix.add_argument("--root", default=".")
+    matrix.add_argument("--json", action="store_true")
 
 
 def _default_stage_inputs(revenue_sub: Any) -> None:
@@ -510,10 +537,14 @@ def _add_appforge_group(sub: Any, revenue_sub: Any) -> None:
     )
     group = appforge.add_subparsers(required=True, dest="appforge_cmd")
     helps = {action.dest: action.help for action in revenue_sub._choices_actions}
-    for short, long in APPFORGE_SHORT_NAMES.items():
+    for short, long in _APPFORGE_NAMES.items():
         source = revenue_sub.choices[long]
         child = group.add_parser(
-            short, parents=[source], add_help=False, help=helps.get(long) or long
+            short,
+            parents=[source],
+            add_help=False,
+            help=helps.get(long) or long,
+            description=source.description,
         )
         child.set_defaults(revenue_cmd=long)
 
@@ -867,6 +898,14 @@ def _command_appforge_device_first_proof(args: Any, root: Path) -> dict:
     )
 
 
+def _command_appforge_physical_release_matrix(args: Any, root: Path) -> dict:
+    from .appforge_device_reality import verify_physical_release_matrix
+
+    return verify_physical_release_matrix(
+        root, Path(args.matrix), billing_policy_sha256=args.billing_policy_sha256
+    )
+
+
 def _command_evidence_kit(args: Any, root: Path) -> dict:
     from .appforge_evidence_kit import create_evidence_kit
 
@@ -1090,6 +1129,7 @@ _COMMANDS = {
     "appforge-dossier": _command_appforge_dossier,
     "appforge-outcomes": _command_appforge_outcomes,
     "appforge-device-first-proof": _command_appforge_device_first_proof,
+    "appforge-physical-release-matrix": _command_appforge_physical_release_matrix,
     "evidence-kit": _command_evidence_kit,
     "appforge-build": _command_appforge_build,
     "appforge-init": _command_appforge_init,

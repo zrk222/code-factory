@@ -39,6 +39,467 @@ _gain = runpy.run_path(
 )
 
 
+def test_paired_study_rejects_changed_receipt_before_opening_evidence(tmp_path, capsys):
+    receipt = tmp_path / "paired.json"
+    receipt.write_bytes(b"{}")
+    expected = hashlib.sha256(receipt.read_bytes()).hexdigest()
+    receipt.write_bytes(b"invalid JSON")
+    absent = tmp_path / "missing"
+    with pytest.raises(ValueError, match="Unexpected paired receipt digest"):
+        _gain["audit_paired_study"](receipt, absent, absent, expected)
+    with pytest.raises(SystemExit) as failed:
+        _gain["study_main"](
+            [
+                "audit",
+                str(receipt),
+                str(absent),
+                str(absent),
+                "--receipt-sha256",
+                expected,
+            ]
+        )
+    assert failed.value.code == 2
+    assert "Invalid or missing study evidence" in capsys.readouterr().err
+    assert not absent.exists()
+
+
+def test_study_review_order(tmp_path):
+    digest = "a" * 64
+    first = {
+        "schema": "factory.lead-hunter-confirmed.v2",
+        "inputs": {"packets": digest, "score": digest},
+        "hunter": "v5",
+        "consensus": False,
+        "unreadable_cases": [],
+        "needs_caller": 6,
+        "labels": {"UNCLEAR": 6},
+        "needs_caller_lines": [
+            {
+                "id": str(i),
+                "case": name,
+                "path": "private",
+                "line": 5,
+                "fix_hunk": i % 2 == 0,
+            }
+            for i, name in enumerate("aaabcc")
+        ],
+    }
+    body = dict(stage="elephant", path="private", line=5)
+    packets = [
+        {
+            **body,
+            "parent_id": str(i),
+            "id": _gain["digest"](
+                _gain["_study_json"](["caller", digest, str(i), body])
+            ),
+        }
+        for i in range(6)
+    ]
+    a, b = tmp_path / "first.json", tmp_path / "packets.json"
+    a.write_bytes(_gain["_study_json"](first))
+    batch = {
+        "schema": "factory.lead-router-packets.v1",
+        "stage": "elephant",
+        "pass": 2,
+        "hunter": "v5",
+        "unreadable_cases": [],
+        "unreadable_lines": [],
+        "manifest_cases_sha256": digest,
+        "inputs": {
+            "confirmed": _gain["digest"](a.read_bytes()),
+            "packets": digest,
+            "score": digest,
+        },
+        "packets": packets,
+    }
+    b.write_bytes(_gain["_study_json"](batch))
+    result = _gain["study_review_order"](a, b)
+    assert result["order"] == [packets[i]["id"] for i in [0, 3, 4, 1, 5, 2]]
+    assert "private" not in str(result)
+    saved = tmp_path / "schedule.json"
+    saved.write_bytes(_gain["_study_json"](result))
+    pin = _gain["digest"](saved.read_bytes())
+    verify = _gain["verify_study_order"]
+    assert verify(a, b, saved, pin)["required"] == 6
+    saved.write_bytes(_gain["_study_json"]({**result, "order": result["order"][::-1]}))
+    for bad_pin in [pin, _gain["digest"](saved.read_bytes())]:
+        with pytest.raises(ValueError):
+            verify(a, b, saved, bad_pin)
+    for changes in (
+        {"unreadable_lines": ["omitted"]},
+        {"unreadable_cases": None},
+        {"hunter": "v3"},
+        {"inputs": {**batch["inputs"], "score": "c" * 64}},
+    ):
+        with pytest.raises(ValueError):
+            _gain["_caller_order"](
+                first, {**batch, **changes}, batch["inputs"]["confirmed"]
+            )
+    for row in first["needs_caller_lines"]:
+        row["fix_hunk"] = not row["fix_hunk"]
+    a.write_bytes(_gain["_study_json"](first))
+    with pytest.raises(ValueError):
+        _gain["study_review_order"](a, b)
+    batch["inputs"]["confirmed"] = _gain["digest"](a.read_bytes())
+    assert (
+        _gain["_caller_order"](first, batch, batch["inputs"]["confirmed"])
+        == result["order"]
+    )
+    for changes in ({"extra": 1}, {"parent_id": "1"}, {"id": packets[1]["id"]}):
+        changed = copy.deepcopy(batch)
+        changed["packets"][0].update(changes)
+        with pytest.raises(ValueError):
+            _gain["_caller_order"](first, changed, batch["inputs"]["confirmed"])
+    packets.pop()
+    with pytest.raises(ValueError):
+        _gain["_caller_order"](first, batch, batch["inputs"]["confirmed"])
+
+
+def test_order_control_matches_exhaustive_permutations():
+    from itertools import permutations, product, zip_longest
+
+    pending = {i: {"case": name} for i, name in enumerate("aaabbc")}
+    rows = [
+        dict(id=i, case=x["case"], true=i in (1, 3, 5), fix_hunk=True)
+        for i, x in pending.items()
+    ]
+    rows += [dict(id=6, case="c", true=True, fix_hunk=True)]
+    groups = [[0, 1, 2], [3, 4], [5]]
+    uniform = list(permutations(pending))
+    balanced = [
+        [i for wave in zip_longest(*order) for i in wave if i is not None]
+        for internal in product(*(permutations(g) for g in groups))
+        for order in permutations(internal)
+    ]
+    for n in range(7):
+        expected = _gain["_order_control"](pending, rows, n)
+        for mode, orders in [("uniform", uniform), ("balanced", balanced)]:
+            distinct = [
+                len({pending[i]["case"] for i in order[:n]}) for order in orders
+            ]
+            hits = [1 + int(1 in order[:n]) + int(3 in order[:n]) for order in orders]
+            assert expected[mode + "_cases_reviewed"] == round(
+                statistics.mean(distinct), 6
+            )
+            assert expected[mode + "_labelled_cases"] == round(statistics.mean(hits), 6)
+    assert _gain["_order_control"]({}, rows, 0)["balanced_cases_reviewed"] == 0
+
+
+def test_study_counts_preserve_losses_and_unclear_lines():
+    def line(case, label="TP", hit=True):
+        return dict(
+            case=case, label=label, true=label == "TP", agreed=False, fix_hunk=hit
+        )
+
+    before = [line("a"), line("a"), line("b")]
+    after = [line("a"), line("b", "UNCLEAR"), line("c"), line("d", hit=False)]
+    assert _gain["_study_paired"](before, after) == dict(gained=1, lost=1, retained=1)
+    assert _gain["_study_counts"](after) == dict(
+        lines=4,
+        true_lines=3,
+        unclear=1,
+        agreed_true_lines=0,
+        confirmed_cases=3,
+        labelled_cases=2,
+        agreed_cases=0,
+    )
+    assert _gain["_study_targets"](
+        dict(lines=180, true_lines=172, labelled_cases=31), 60
+    ) == dict(
+        target_cases=42,
+        additional_distinct_cases=11,
+        minimum_additional_true_lines=11,
+        max_other_lines_at_minimum=1,
+    )
+    assert (
+        _gain["_study_targets"](dict(lines=100, true_lines=90, labelled_cases=43), 61)[
+            "minimum_additional_true_lines"
+        ]
+        == 100
+    )
+
+
+def test_frozen_selection_evaluation_binds_roster_key_and_outputs(tmp_path):
+    digest = _gain["digest"]
+    repos = [f"{index:032x}" for index in range(4)]
+    positive, other = "a" * 32, "b" * 32
+    packet = {
+        "schema": "factory.selection-packets.v1",
+        "repositories": [
+            {"repo_id": repo, "options": [positive, other]} for repo in repos
+        ],
+    }
+    key = {
+        "schema": "factory.selection-answer-key.v1",
+        "repositories": [{"repo_id": repo, "positives": [positive]} for repo in repos],
+    }
+
+    def save(name, value):
+        path = tmp_path / name
+        raw = json.dumps(value).encode()
+        path.write_bytes(raw)
+        return path, digest(raw)
+
+    packet_path, packet_sha = save("packet.json", packet)
+    key_path, key_sha = save("key.json", key)
+    pin = dict(
+        provider="fixture",
+        model="fixture",
+        revision="2026-12-14",
+        prompt_sha256="f" * 64,
+    )
+    roles = {
+        role: pin
+        for role in (
+            "hunter",
+            "verify",
+            "caller",
+            "falsify",
+            "labeller_a",
+            "labeller_b",
+            "adjudicator",
+        )
+    }
+    model_roles = {"baseline": roles, "candidate": roles}
+    plan = dict(
+        schema="factory.frozen-selection-plan.v1",
+        packets_sha256=packet_sha,
+        answer_key_sha256=key_sha,
+        max_selected_per_repository=1,
+        registered_roles=model_roles,
+    )
+    plan_path, plan_sha = save("plan.json", plan)
+    output = dict(
+        schema="factory.frozen-selection-outputs.v1",
+        registration_sha256=plan_sha,
+        packets_sha256=packet_sha,
+        observed_roles=copy.deepcopy(model_roles),
+        arms={
+            "baseline": [],
+            "candidate": [
+                dict(
+                    repo_id=repos[0],
+                    status="completed",
+                    selected=[positive],
+                    reported=[positive],
+                ),
+                dict(
+                    repo_id=repos[1],
+                    status="completed",
+                    selected=[positive],
+                    reported=[],
+                ),
+                dict(repo_id=repos[2], status="error", selected=[], reported=[]),
+            ],
+        },
+    )
+    output_path, output_sha = save("output.json", output)
+    score = _gain["score_frozen_selections"]
+    args = (plan_path, packet_path, output_path, key_path, plan_sha)
+    report = score(*args, output_sha)["arms"]
+    candidate = report["candidate"]
+    assert candidate["registered_repositories"] == 4
+    assert (candidate["completed"], candidate["errors"], candidate["missing"]) == (
+        2,
+        1,
+        1,
+    )
+    assert candidate["completed_without_reports"] == 1
+    assert candidate["selection"]["recall"] == 0.5
+    assert candidate["downstream"]["recall"] == 0.25
+    assert candidate["downstream"]["precision"] == 1.0
+    assert report["baseline"]["downstream"]["precision"] is None
+    with pytest.raises(ValueError, match="digest mismatch"):
+        score(plan_path, packet_path, output_path, key_path, "f" * 64, output_sha)
+    with pytest.raises(ValueError, match="digest mismatch"):
+        score(*args, "f" * 64)
+    key["repositories"][0]["positives"] = [other]
+    save("key.json", key)
+    with pytest.raises(ValueError, match="digest mismatch"):
+        score(*args, output_sha)
+    output["observed_roles"]["candidate"]["verify"]["revision"] = "2026-12-15"
+    _, changed_sha = save("output.json", output)
+    with pytest.raises(ValueError, match="Changed role"):
+        score(*args, changed_sha)
+    packet["repositories"][0]["answer_hint"] = positive
+    with pytest.raises(ValueError, match="Unexpected opaque roster metadata"):
+        _gain["_selection_rosters"](packet, key)
+
+
+def test_prospective_study_pins_require_observed_roles():
+    roles = (
+        "hunter",
+        "verify",
+        "caller",
+        "falsify",
+        "labeller_a",
+        "labeller_b",
+        "adjudicator",
+    )
+    pin = dict(
+        provider="test", model="fixture", revision="2026-12-14", prompt_sha256="a" * 64
+    )
+    registered = {arm: {role: dict(pin) for role in roles} for arm in ("v2", "v4")}
+    plan = dict(schema="factory.recall-heldout-plan.v2", registered_roles=registered)
+    observed = copy.deepcopy(registered)
+    verify = _gain["_study_registered_roles"]
+    assert set(verify(plan, {"observed_roles": observed})) == {"v2", "v4"}
+    assert verify({"schema": "factory.recall-heldout-plan.v1"}, {}) is None
+    with pytest.raises(KeyError):
+        verify(plan, {})
+    observed["v4"]["verify"]["revision"] = "2026-12-15"
+    with pytest.raises(ValueError, match="Changed role"):
+        verify(plan, {"observed_roles": observed})
+    registered["v4"]["verify"]["model"] = "fixture-latest"
+    with pytest.raises(ValueError, match="Unpinned role model"):
+        verify(plan, {"observed_roles": registered})
+
+
+def test_signed_human_calibration_requires_complete_bound_reviews(tmp_path):
+    from base64 import urlsafe_b64encode
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from factoryline.enterprise_receipts import TRUST_ROOT_SCHEMA, sign_payload
+
+    digest = _gain["digest"]
+    queue_key, review_key = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+    packet = tmp_path / "packet"
+    packet.mkdir()
+    ids = [f"{i:032x}" for i in range(60)]
+    header = (",".join(_gain["_CALIBRATION_FIELDS"]) + "\n").encode()
+    roster = header + "".join(f"{key},,,,\n" for key in ids).encode()
+    labels = (
+        header
+        + "".join(
+            f"{key},{'TP' if i < 57 else 'UNCLEAR'},reviewed,Ada,2026-12-14T12:00:00Z\n"
+            for i, key in enumerate(ids)
+        ).encode()
+    )
+    seed = "a" * 64
+    custody = json.dumps(
+        dict(
+            mapping={key: f"item-{i}" for i, key in enumerate(ids)},
+            seed=seed,
+            source_sha256="b" * 64,
+        )
+    ).encode()
+    protocol = dict(
+        separate_calibration=dict(
+            custodian_commitment=digest(custody),
+            seed_commitment=digest(bytes.fromhex(seed)),
+            source_sha256="b" * 64,
+        )
+    )
+    assets = {
+        "calibration-60.csv": roster,
+        "protocol.json": json.dumps(protocol).encode(),
+        "public.ed25519": queue_key.public_key().public_bytes_raw(),
+        "README.txt": b"fixture",
+    }
+    for name, payload in assets.items():
+        (packet / name).write_bytes(payload)
+    seal = "".join(
+        f"{digest(payload)}  {name}\n" for name, payload in assets.items()
+    ).encode()
+    (packet / "SHA256SUMS").write_bytes(seal)
+    (packet / "SHA256SUMS.sig").write_bytes(queue_key.sign(seal))
+    trust = dict(
+        schema=TRUST_ROOT_SCHEMA,
+        keys=[
+            dict(
+                keyid="ada",
+                identity="Ada",
+                issuer="fixture",
+                roles=["human-calibration-reviewer"],
+                public_key=urlsafe_b64encode(review_key.public_key().public_bytes_raw())
+                .decode()
+                .rstrip("="),
+            )
+        ],
+    )
+    claims = dict(
+        schema=_gain["_CALIBRATION_ATTESTATION"],
+        purpose="independent-human-calibration",
+        queue_sha256=digest(roster),
+        labels_sha256=digest(labels),
+        custodian_sha256=digest(custody),
+        origin="human",
+        reviewer="Ada",
+    )
+    signer = dict(
+        payload_type=_gain["_CALIBRATION_PAYLOAD"],
+        private_key_path=urlsafe_b64encode(review_key.private_bytes_raw()).rstrip(b"="),
+        keyid="ada",
+        identity="Ada",
+        issuer="fixture",
+    )
+
+    def write(name, raw):
+        path = tmp_path / name
+        path.write_bytes(raw)
+        return path
+
+    files = [
+        write("custodian.json", custody),
+        write("labels.csv", labels),
+        write(
+            "attestations.json",
+            json.dumps({"reviewers": [sign_payload(claims, **signer)]}).encode(),
+        ),
+        write("trust.json", json.dumps(trust).encode()),
+    ]
+    args = (packet, *files, digest(seal), digest(files[-1].read_bytes()))
+    score = _gain["score_study_calibration"]
+    report = score(*args)
+    assert report["precision"] == 0.95 and report["reviewed"] == 60
+    assert report["wilson95"] == _gain["review_wilson"](57, 60)
+    files[1].write_bytes(labels.splitlines(keepends=True)[0])
+    with pytest.raises(ValueError, match="all 60"):
+        score(*args)
+    files[1].write_bytes(labels)
+    files[2].write_bytes(
+        json.dumps(
+            {"reviewers": [sign_payload({**claims, "origin": "model"}, **signer)]}
+        ).encode()
+    )
+    with pytest.raises(ValueError, match="Unbound human"):
+        score(*args)
+    files[0].write_bytes(custody + b" ")
+    with pytest.raises(ValueError, match="Custodian map"):
+        score(*args)
+
+
+def test_study_role_pins_and_artifacts(tmp_path):
+    roles = "hunter verify caller falsify labeller_a labeller_b adjudicator".split()
+    plan = {
+        k: dict(
+            provider="test",
+            model="fixture",
+            revision="2026-12-01",
+            prompt_sha256="a" * 64,
+        )
+        for k in roles
+    }
+    assert _gain["verify_study_roles"](plan, plan)["provider_attested"] is False
+    for key in plan["verify"]:
+        observed = copy.deepcopy(plan)
+        observed["verify"][key] = "f" * 64
+        with pytest.raises(ValueError):
+            _gain["verify_study_roles"](plan, observed)
+    plan["caller"]["revision"] = "latest"
+    with pytest.raises(ValueError):
+        _gain["verify_study_roles"](plan, plan)
+    path = tmp_path / "record.json"
+    path.write_bytes(b"{}")
+    digest = hashlib.sha256(b"{}").hexdigest()
+    assert _gain["_study_file"](tmp_path, path.name, digest) == {}
+    path.write_bytes(b"{} ")
+    for name in [path.name, "../record.json"]:
+        with pytest.raises(ValueError):
+            _gain["_study_file"](tmp_path, name, digest)
+
+
 def test_generated_scan_corpus_and_incomplete_measurement(tmp_path, monkeypatch):
     from factoryline import runtime_audit_performance as lab
 
@@ -3708,3 +4169,137 @@ def test_confirmation_concurrent_publication_has_one_writer(tmp_path):
         [json.loads(receipt.read_bytes())["receipt_sha256"], "E_CONFIRMATION_OUTPUT"]
     )
     assert not list(tmp_path.glob(".same.json.*.tmp"))
+
+
+def test_study_paired_threshold_uses_discordance_and_guard():
+    def rows(*cases):
+        return [dict(case=str(i), fix_hunk=True, true=True) for i in cases]
+
+    threshold = _gain["_paired_threshold"]
+    old = rows(0, 1, 2, 3, 4)
+    kept = rows(*range(10))
+    shifted = rows(*range(5, 15))
+    assert threshold(old, kept, True)["decision"] == "ADOPT_CLEAR"
+    assert threshold(old, shifted, True)["decision"] == "ADOPT"
+    assert threshold(old, kept, False)["decision"] == "REJECT"
+    assert threshold(old, old, True)["mcnemar_one_sided_p"] == 1
+
+
+def test_study_labels_reject_changed_consensus_and_missing_adjudication():
+    item = dict(id="line", label_id="masked", case="case", arms=["v4"], fix_hunk=True)
+
+    def vote(label):
+        return {"masked": dict(id="masked", label=label)}
+
+    labels = dict(
+        final={"masked": "TP"},
+        labeller_a=vote("TP"),
+        labeller_b=vote("TP"),
+        adjudicated={},
+    )
+
+    def read():
+        return _gain["_study_labels"]({"items": [item.copy()]}, labels, {"case"})
+
+    assert read()["line"]["true"]
+    labels["final"]["masked"] = "FP"
+    with pytest.raises(ValueError, match="Final adjudication"):
+        read()
+    labels["labeller_b"] = vote("FP")
+    with pytest.raises(ValueError, match="Adjudication coverage"):
+        read()
+    labels["adjudicated"] = vote("FP")
+    assert not read()["line"]["true"]
+
+
+def test_study_runner_manifest_freezes_full_policy(tmp_path):
+    protocol_path, manifest_path = tmp_path / "protocol.json", tmp_path / "runners.json"
+
+    def digest(raw):
+        return hashlib.sha256(raw).hexdigest()
+
+    packet = "f" * 64
+    prompts = {"scripts/lead_hunter_cli.mjs": packet}
+    for name in ("labeller", "hunter", "adjudicator"):
+        prompts[f"deploy/deep-adapters/hunter/{name}.md"] = "a" * 64
+    arms = {"v2": "2" * 64, "v4": "4" * 64}
+    plan = dict(
+        candidate=dict(commit="c" * 40, sha256=prompts),
+        eligible_from_utc="2026-12-15T00:00:00Z",
+        arm_pins={
+            k: {r: dict(sha256=h) for r in ("confirm", "falsify")}
+            for k, h in arms.items()
+        },
+        shared_prompt={"hunter": "a" * 64},
+    )
+    protocol_path.write_text(json.dumps(plan), encoding="utf8")
+    pin = digest(protocol_path.read_bytes())
+    registered = {}
+    for arm in arms:
+        registered[arm] = {}
+        for (
+            role
+        ) in "hunter verify caller falsify labeller_a labeller_b adjudicator".split():
+            registered[arm][role] = dict(
+                provider="openai",
+                model="fixture-2026-03-05",
+                revision="2026-03-05",
+                prompt_sha256=arms[arm]
+                if role in ("verify", "caller", "falsify")
+                else "a" * 64,
+                cutoff="2025-08-31",
+                runner_id=role if role == "hunter" else arm + "-" + role,
+                runner_sha256=packet,
+                decoding=dict(
+                    effort="medium", tools=False, sampling="provider-default"
+                ),
+                budget=dict(
+                    max_attempts=1,
+                    max_seconds=5,
+                    max_input_tokens=3,
+                    max_output_tokens=2,
+                    total_tokens=5,
+                ),
+            )
+
+    def check(settings, expected=None):
+        manifest_path.write_text(
+            json.dumps(
+                dict(
+                    schema="factory.study-runners.v1",
+                    protocol_sha256=pin,
+                    candidate_commit="c" * 40,
+                    registered_roles=settings,
+                )
+            ),
+            encoding="utf8",
+        )
+        return _gain["verify_runner_manifest"](
+            manifest_path,
+            protocol_path,
+            expected or digest(manifest_path.read_bytes()),
+            pin,
+        )
+
+    ok = check(registered)
+    assert (
+        ok["distinct_runners"] == 13
+        and not ok["provider_attested"]
+        and not ok["sampling_authorized"]
+    )
+    with pytest.raises(ValueError):
+        check(registered, "0" * 64)
+    for key, bad in (
+        ("runner_id", "v2-verify"),
+        ("cutoff", "2026-12-15"),
+        ("runner_sha256", "0" * 64),
+        ("prompt_sha256", "2" * 64),
+        ("budget", dict(registered["v4"]["verify"]["budget"], max_attempts=True)),
+        ("decoding", dict(registered["v4"]["verify"]["decoding"], effort="low")),
+    ):
+        changed = copy.deepcopy(registered)
+        changed["v4"]["verify"][key] = bad
+        with pytest.raises(ValueError):
+            check(changed)
+        with pytest.raises(ValueError):
+            _gain["verify_study_roles"](registered["v4"], changed["v4"])
