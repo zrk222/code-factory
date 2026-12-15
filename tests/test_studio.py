@@ -370,18 +370,25 @@ def test_activity_proof_outcomes_require_linked_receipts(tmp_path):
             tampered = Path(artifacts["paths"]["json"])
     observed = live_view_snapshot(tmp_path)["proof_outcomes"]
     assert observed["attempted"] == 2 and observed["caught"] == 1
+    assert observed["repeat_proof"] and observed["active_days"] == 2
+    assert observed["time_to_second_seconds"] == 86400
     assert observed["timed_commands"] == 4 and observed["median_command_ms"] >= 0
     assert observed["trend"] == [
         {"day": "2026-12-13", "attempted": 1, "caught": 0},
         {"day": "2026-12-14", "attempted": 1, "caught": 1},
     ]
     assert "private-fixture" not in json.dumps(observed)
+    from factoryline.cli_first_lap import _project_outcomes
+
+    assert _project_outcomes(tmp_path)["first_proof"] == observed
     tampered.write_text("{}", encoding="utf-8")
     from factoryline.live_activity import _live_proof_outcomes
 
     _live_proof_outcomes.cache_clear()
     observed = live_view_snapshot(tmp_path)["proof_outcomes"]
     assert observed["attempted"] == 1 and observed["caught"] == 0
+    assert not observed["repeat_proof"] and observed["active_days"] == 1
+    assert observed["time_to_second_seconds"] is None
     assert observed["latest_caught"] is False
 
 
@@ -3071,6 +3078,19 @@ def test_journey_wrapper_handles_repair_sandbox_errors_as_validation(
     assert "private approval detail" not in str(caught.value)
 
 
+def test_hsf_compile_parity_checks_nested_decisions_without_execution():
+    from factoryline.studio_evidence import _compile_parity
+    from hashlib import sha256
+
+    data = b"raise RuntimeError('must never execute')"
+    result = _compile_parity(data)
+    assert result["matched"] and result["artifact_sha256"] == sha256(data).hexdigest()
+    with pytest.raises(ValueError, match="differs"):
+        _compile_parity(b"def decide(): return __debug__")
+    with pytest.raises(ValueError, match="both modes"):
+        _compile_parity(b"def broken(")
+
+
 def test_decision_in_force_preserves_uncovered_rows_and_rejects_drift(tmp_path, capsys):
     import shutil
 
@@ -3097,6 +3117,18 @@ def test_decision_in_force_preserves_uncovered_rows_and_rejects_drift(tmp_path, 
         verdict = verify_hsf_decision(tmp_path, tmp_path / row["receipt"])
         assert verdict["state"] == "active"
         assert verdict["receipt_sha256"] == row["receipt_sha256"]
+        assert verdict["compile_parity"]["matched"] is True
+        receipt = tmp_path / row["receipt"]
+        original = receipt.read_bytes()
+        altered = json.loads(original)
+        assert altered["compile_parity"] == verdict["compile_parity"]
+        altered["compile_parity"]["artifact_sha256"] = "0" * 64
+        receipt.write_text(json.dumps(altered), encoding="utf8")
+        from factoryline.studio_evidence import StudioRequestError
+
+        with pytest.raises(StudioRequestError, match="decision evidence differs"):
+            verify_hsf_decision(tmp_path, receipt)
+        receipt.write_bytes(original)
 
     cases = demo / "goldens" / "entitlement" / "cases.jsonl"
     rows = cases.read_bytes().splitlines(keepends=True)
@@ -3816,6 +3848,151 @@ def _assert_live_transfers(page, snapshot, cards, route, expect):
     expect(cards[0]).not_to_have_css("transform", "none")
 
 
+def _assert_live_productivity(page, expect):
+    """Progress requires evidence. Views can never hide an outstanding gate."""
+    page.evaluate("""() => {
+      clearTimeout(timer);
+      window.baseFrame = latestLive;
+      paint({...latestLive, weekly:{passes:4,checks:8,streak:3,best_ms:812,reused:2,
+        repairs:1,boss_wins:1,repeat_priority:"correctness",repeat_count:2,days:[1,0,0,1,1,0,1],
+        pairs:2,saved_ms:-1200}, assistant:{state:"READY"},resources:{active_bricks:2,
+        cpu_workers_per_brick:1,memory_mib_per_brick:768,model_tokens_per_brick:0}});
+    }""")
+    expect(page.locator("#week-head")).to_contain_text("3 in a row")
+    expect(page.locator("#week-head")).to_contain_text("4 changes passed")
+    expect(page.locator("#week-head")).to_contain_text("slower across 2 matched runs")
+    expect(page.locator("#prepare-note")).to_contain_text("Recheck")
+    page.get_by_role("button", name="Mission control", exact=True).click()
+    expect(page.locator("#weekly")).to_have_attribute("open", "")
+    expect(page.locator("#personal-records")).to_contain_text("812 ms")
+    expect(page.locator("#week-cost")).to_contain_text("slower")
+    expect(page.locator("#habit")).to_contain_text("Correctness")
+    expect(page.locator("#week-chart i")).to_have_count(7)
+    expect(page.locator("#capacity")).to_contain_text("768 MiB")
+    expect(page.locator("#capacity")).to_contain_text("0 model tokens")
+    page.get_by_role("button", name="Guided", exact=True).click()
+    expect(page.locator("#pilot-help")).to_be_visible()
+    page.set_viewport_size({"width": 360, "height": 820})
+    assert page.evaluate("document.body.scrollWidth <= innerWidth")
+    page.get_by_role("button", name="Pro", exact=True).click()
+    page.evaluate("""() => {
+      paint({...baseFrame, assistant:{state:"CHECKING"}});
+    }""")
+    expect(page.locator("#pilot-check")).to_be_disabled()
+    page.evaluate(
+        """() => paint({...baseFrame, active_by_brick:{},assistant:{state:"PREPARING"}})"""
+    )
+    expect(page.locator("#pilot-check")).to_have_text("Queue recheck")
+    expect(page.locator("#pilot-check")).to_be_enabled()
+    expect(page.locator('[data-brick="factory"] .brick-state')).to_have_text(
+        "Preparing staged scan"
+    )
+    page.evaluate("""() => {
+      const missing={brick:"factory",action:"check",status:"finished",exit_code:2};
+      paint({...baseFrame,active_by_brick:{},latest_by_brick:{factory:missing},issue_history:[missing],
+        daily_check:{verdict:"NO_CHANGES",scope:"staged",lanes:0,elapsed_ms:5,receipt_sha256:"c".repeat(64)},
+        assistant:{state:"EMPTY"}});
+    }""")
+    expect(page.locator("#prepare-note")).to_contain_text("No staged changes")
+    expect(page.locator("#pilot-check")).to_be_disabled()
+    expect(page.locator("#check-title")).to_contain_text("No staged changes")
+    page.locator('[data-show="open"]').click()
+    expect(page.locator("#operations")).to_contain_text("Original scope unavailable")
+    page.locator("#back-summary").click()
+    page.evaluate("""() => {
+      const past={brick:"factory",action:"check",status:"finished",exit_code:2,history_only:true};
+      paint({...baseFrame,active_by_brick:{},latest_by_brick:{factory:past},issue_history:[past]});
+    }""")
+    expect(page.locator('[data-brick="factory"] .brick-state')).to_contain_text(
+        "Review history"
+    )
+    expect(page.locator('[data-brick="factory"]')).to_have_attribute(
+        "data-state", "idle"
+    )
+    page.locator('[data-brick="factory"]').click()
+    expect(page.locator("#brick-retry")).to_be_hidden()
+    page.evaluate("""() => {
+      const failed={brick:"factory",action:"check",status:"finished",exit_code:2,retry_staged:true};
+      paint({...baseFrame,active_by_brick:{},latest_by_brick:{factory:failed},
+        assistant:{state:"READY"},issue_history:[failed],assembly:null});
+    }""")
+    expect(page.locator("#brick-retry")).to_be_visible()
+    expect(page.locator("#brick-retry")).to_be_enabled()
+    page.evaluate("() => {paint(baseFrame);delete window.baseFrame;}")
+    expect(page.locator("#pilot-check")).to_be_hidden()
+    page.set_viewport_size({"width": 1280, "height": 900})
+
+
+def _assert_live_summary_shortcuts(page, expect):
+    """Counters lead to real evidence including simultaneous work and earlier retries."""
+    page.evaluate("""() => {
+      const failed={brick:"factory",action:"check",host:"codex",status:"finished",
+        verdict:"BLOCK",exit_code:2,receipt_sha256:"a".repeat(64),target_sha256:"c".repeat(64)};
+      const prior={...failed,started_at:"2026-01-01T00:00:00Z"};
+      const other={...failed,target_sha256:"d".repeat(64),receipt_sha256:"e".repeat(64)};
+      const active={brick:"forge",host:"codex",action:"verify",status:"running",current_file:"screen.ts"};
+      const stage={module:"hsf",stage:"Compile decisions",status:"failed"};
+      const live={available:true,status:"active",current_stage:{module:"specline",stage:"Confirm intent"},
+        recent_stages:[{...stage,stage:"Prior proof",resolved:true}, stage],resolved_stages:1};
+      const daily={verdict:"PASS",scope:"pr",receipt_sha256:"b".repeat(64),review:{next_action:"UNRELATED"}};
+      const complete={brick:"factory",action:"doctor",host:"codex",status:"finished",exit_code:0};
+      const history=[failed,prior,other,{...failed,brick:"prestige",resolved:true}];
+      window.trailFixture={...latestLive,operations:[complete],latest_by_brick:{factory:failed},
+        active_by_brick:{forge:active},issue_history:history,assembly:live,daily_check:daily,resolved_commands:1};
+      clearTimeout(timer);
+      paint(window.trailFixture);
+    }""")
+    history = page.locator("#operations")
+    jump = page.locator('[data-show="open"]')
+    page.locator("#op-search").fill("old search")
+    jump.focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#operations-title")).to_be_focused()
+    expect(page.locator("#op-search")).to_have_value("")
+    expect(page.locator("#attention-count")).to_have_text("2")
+    expect(history.locator("li")).to_have_count(3)
+    expect(history).to_contain_text("2 attempts")
+    expect(history).to_contain_text("scope cccccccc")
+    expect(history).to_contain_text("scope dddddddd")
+    expect(history).to_contain_text("Compile decisions")
+    expect(history).not_to_contain_text("UNRELATED")
+    expect(page.locator("#focus-step")).not_to_contain_text("UNRELATED")
+    page.keyboard.press("Escape")
+    expect(jump).to_be_focused()
+    page.locator('[data-show="running"]').click()
+    expect(history).to_contain_text("Confirm intent")
+    expect(history).to_contain_text("screen.ts")
+    page.locator('[data-show="resolved"]').click()
+    expect(history).to_contain_text("Prior proof")
+    expect(history).to_contain_text("Prestige")
+    expect(history.locator("li")).to_have_count(2)
+    page.locator('[data-show="complete"]').click()
+    expect(history).to_contain_text("doctor")
+    expect(history.locator("li")).to_have_count(1)
+    page.locator('[data-filter="attention"]').click()
+    expect(history.locator("li")).to_have_count(6)
+    page.set_viewport_size({"width": 360, "height": 820})
+    page.locator('[data-show="open"]').click()
+    assert page.evaluate("document.body.scrollWidth <= innerWidth")
+    expect(page.locator("#issue-scope")).to_have_text("2 bricks · 3 open issues")
+    top, bottom = page.evaluate("""() => [document.getElementById('operations-title')
+        .getBoundingClientRect().top, document.querySelector('header.bar').getBoundingClientRect().bottom]""")
+    assert top >= bottom
+    page.evaluate("""() => {
+      const data=window.trailFixture;
+      data.daily_check.receipt_sha256="a".repeat(64);
+      data.daily_check.verdict="BLOCK";
+      data.daily_check.review.next_action="Review exact receipt";
+      paint(data);
+    }""")
+    expect(history.locator("li").filter(has_text="Review exact receipt")).to_have_count(
+        1
+    )
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.locator('[data-filter="all"]').click()
+    page.evaluate("delete window.trailFixture; clearTimeout(timer); poll()")
+
+
 def _assert_live_brick_outcomes(page, snapshot, cards, expect):
     from factoryline.live_activity import BRICKS
 
@@ -3944,6 +4121,45 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
               if (document.getElementById('meter-source').textContent !== 'History') throw Error('stale host');
               paintTokenSavings({pairs:1,saved_tokens:'1',with_factory_tokens:'9',without_factory_tokens:'10'},null,host,local);
               check('1 saved · 10.0% less');
+              const xp = document.getElementById('xp');
+              paintMilestones(null,null,null,null,{situation:'IDLE'});
+              const step=document.getElementById('trail-step');
+              if(step.dataset.target!=='first-command') throw Error('missing first check');
+              if(!starterCommand('cursor').includes('--app cursor -- factory check --staged')) throw Error('app scope');
+              if(starterCommand('bad;command').includes('bad')) throw Error('untrusted command');
+              step.click();
+              const first=document.getElementById('first-command');
+              if(first.hidden || !first.value.endsWith('factory check --staged')) throw Error('no copy fallback');
+              paintMilestones(null,null,null,null,{situation:'ATTENTION',next_action:'REVIEW_FAILURE'});
+              if(step.dataset.target!=='focus-step'|| !first.hidden) throw Error('issue displaced');
+              for(let i=0;i<2;i++){
+                paintMilestones({verdict:'PASS',milestone:'repair'},{latest_caught:true,caught:1},null,{pairs:1,saved_tokens:'5'});
+                if(xp.textContent!=='100 / 100 XP') throw Error('distinct proof trail');
+              }
+              const goal = document.getElementById('award-savings');
+              goal.click();
+              const guide = document.getElementById('trail-guide');
+              if(guide.hidden || !guide.textContent.includes('5 fewer tokens')) throw Error('missing measured savings');
+              paintMilestones({verdict:'INCOMPLETE'},null,null);
+              if(guide.textContent.includes('5 fewer tokens')) throw Error('stale savings');
+              const build = {status:'completed',planned_stages:3,completed_stages:3,skipped_stages:0,failed_stages:0};
+              paintMilestones(null,null,build);
+              if(xp.textContent!=='25 / 100 XP') throw Error('missing clean build');
+              for(const change of [{failed_stages:1},{skipped_stages:1},{status:'active'},{completed_stages:2},{status:'waiting_for_human'}]){
+                paintMilestones(null,null,{...build,...change});
+                if(xp.textContent!=='0 / 100 XP') throw Error('unearned build');
+              }
+              goal.click();
+              if(!guide.hidden) throw Error('guide did not collapse');
+              if(xp.textContent!=='0 / 100 XP') throw Error('rewarded incomplete');
+              const gap={status:'finished',exit_code:0,verdict:'INCOMPLETE'};
+              activeFilter='open';
+              if(!matchesFilter(gap)||matchesFilter({...gap,resolved:true})) throw Error('open issues');
+              activeFilter='resolved';
+              if(matchesFilter(gap)||!matchesFilter({...gap,resolved:true})) throw Error('resolved filter');
+              activeFilter='complete';
+              if(matchesFilter(gap)) throw Error('mistook zero exit for proof');
+              activeFilter='all';
               paintMilestones({verdict:'PASS',milestone:'repair'},null,null);
               const repair = document.getElementById('award-repair');
               if(repair.dataset.earned!=='true')throw Error('lost repair');
@@ -4020,6 +4236,8 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 "Fix the blocked checks"
             )
             snapshot["daily_check"] = None
+            _assert_live_productivity(page, expect)
+            _assert_live_summary_shortcuts(page, expect)
             _assert_live_working_cards(page, snapshot, cards, expect)
             reporting = page.locator('[data-brick="redteam"]')
             job = {
@@ -4188,6 +4406,7 @@ def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypat
     op.record(status="finished", exit_code=1)
     snapshot = live.live_view_snapshot(tmp_path)
     assert snapshot["daily_check"]["lanes"] == 1
+    assert snapshot["operations"][0]["receipt_sha256"] == report["receipt_sha256"]
     assert "milestone" not in snapshot["daily_check"]
     report["lanes"] = [{"lane": "assembly", "build": {"status": "waiting_for_human"}}]
     assert live._daily_milestone(report) == "checkpoint"
@@ -4204,6 +4423,143 @@ def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypat
     monkeypatch.setenv("FACTORY_LIVE_OPERATION", "../outside.json")
     live.record_daily_check(tmp_path, report)
     assert not (directory.parent / "outside.daily").exists()
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_live_tabs_share_only_inflight_frames(tmp_path, monkeypatch, broken):
+    from concurrent.futures import Future, ThreadPoolExecutor
+    from hashlib import sha256
+    from threading import Event
+    from types import SimpleNamespace
+
+    from factoryline.studio import _ActivityHandler
+
+    started, joined = Event(), Event()
+    frames = []
+    result = Future.result
+
+    def wait_for_frame(self, timeout=None):
+        if timeout == 2.5:
+            joined.set()
+        return result(self, timeout)
+
+    def capture(root):
+        frames.append(root)
+        started.set()
+        assert joined.wait(5)
+        if broken:
+            raise ValueError("read failed")
+        return dict(workspace=root.name)
+
+    monkeypatch.setattr(Future, "result", wait_for_frame)
+    server = SimpleNamespace()
+    first, other = [SimpleNamespace(server=server, _snapshot=capture) for _ in range(2)]
+    read = _ActivityHandler._shared_snapshot
+    with ThreadPoolExecutor(2) as pool:
+        a = pool.submit(read, first, tmp_path)
+        assert started.wait(5)
+        b = pool.submit(read, other, tmp_path)
+        for attempt in (a, b):
+            if broken:
+                with pytest.raises(ValueError, match="read failed"):
+                    attempt.result(timeout=7)
+            else:
+                body, tag = attempt.result(timeout=7)
+                assert json.loads(body)["workspace"] == tmp_path.name
+                assert tag == f'"{sha256(body).hexdigest()}"'
+        if not broken:
+            assert a.result()[0] is b.result()[0]
+    assert frames == [tmp_path]
+    first._snapshot = lambda _: {"fresh": True}
+    assert json.loads(read(first, tmp_path)[0]) == {"fresh": True}
+    assert server.live_frame is None
+
+
+def test_live_frame_keeps_all_retained_issues_and_refreshes_cached_views(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity as live
+
+    directory = live.live_directory(tmp_path, create=True)
+    for i in range(26):
+        op = live.LiveOperation(directory, "hsf", "compile", "codex", target=str(i))
+        op.record(status="finished", exit_code=2)
+    snapshot = live.live_view_snapshot(tmp_path)
+    assert len(snapshot["operations"]) == 24
+    assert len(snapshot["issue_history"]) == 26
+    snapshot["operations"][0]["exit_code"] = 77
+    assert live.live_view_snapshot(tmp_path)["operations"][0]["exit_code"] == 2
+    op.record(status="finished", exit_code=0)
+    assert len(live.live_view_snapshot(tmp_path)["issue_history"]) == 25
+
+    monkeypatch.setattr(live, "OPERATION_LIMIT", 2)
+    marker = directory / "attention-test.json"
+    live.write_live_record(marker, {**op.state, "exit_code": 1})
+    burst = live.live_view_snapshot(tmp_path)
+    assert any(row["exit_code"] == 1 for row in burst["issue_history"])
+
+
+def test_live_incomplete_check_survives_rotation_until_a_receipted_pass(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity as live
+
+    monkeypatch.setattr(live, "OPERATION_LIMIT", 2)
+    directory = live.live_directory(tmp_path, create=True)
+    for verdict in ("INCOMPLETE", None, "PASS"):
+        op = live.LiveOperation(directory, "factory", "check", "codex", target="staged")
+        if verdict:
+            live.write_live_record(
+                op.path.with_suffix(".daily"),
+                dict(
+                    verdict=verdict,
+                    scope="staged",
+                    receipt_sha256="a" * 64,
+                    elapsed_ms=4,
+                    lanes=1,
+                ),
+            )
+        op.record(status="finished", exit_code=0)
+        for _ in range(3):
+            live.LiveOperation(directory, "forge", "qa", "codex").record(
+                status="finished", exit_code=0
+            )
+        view = live.live_view_snapshot(tmp_path)
+        issues = [row["verdict"] for row in view["issue_history"]]
+        assert issues == ([] if verdict == "PASS" else ["INCOMPLETE"])
+
+
+def test_live_exit_zero_without_a_verdict_cannot_clear_a_block(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+
+    directory = live.live_directory(tmp_path, create=True)
+    for verdict, code in [
+        ("BLOCK", 2),
+        ("INCOMPLETE", 0),
+        ("NO_CHANGES", 0),
+        ("WARN", 0),
+        ("PASS", 0),
+    ]:
+        op = live.LiveOperation(directory, "factory", "check", "codex", target="staged")
+        monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+        live.record_daily_check(
+            tmp_path,
+            dict(
+                task="fix",
+                scope="staged",
+                lanes=[],
+                actions=[],
+                receipt_sha256="a" * 64,
+                verdict=verdict,
+                elapsed_ms=5,
+            ),
+        )
+        op.record(status="finished", exit_code=code)
+        view = live.live_view_snapshot(tmp_path)
+        assert view["resolved_commands"] == (2 if verdict == "PASS" else 0)
+        assert view["focus"]["situation"] == (
+            "IDLE" if verdict == "PASS" else "ATTENTION"
+        )
 
 
 def test_live_retry_clears_current_failure_but_retains_failure_history(
@@ -4425,7 +4781,7 @@ def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
     from factoryline.savings import record_savings_pair
 
     directory = live_directory(tmp_path, create=True)
-    LiveOperation(directory, "forge", "challenge", "claude")
+    operation = LiveOperation(directory, "forge", "challenge", "claude")
     evidence = tmp_path / "comparison.txt"
     evidence.write_text("fixture", encoding="utf-8")
     record_savings_pair(
@@ -4497,6 +4853,23 @@ def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
             assert response.status == 200
             payload = json.loads(response.read())
             assert payload["operations"][0]["status"] == "running"
+            tag = response.getheader("ETag")
+            assert tag and response.getheader("Cache-Control") == "no-store"
+            headers = {"If-None-Match": tag}
+            connection.request("GET", "/api/live", headers=headers)
+            response = connection.getresponse()
+            assert response.status == 403 and response.getheader("ETag") is None
+            response.read()
+            headers["X-Factory-Studio-Token"] = "local-proof"
+            operation.record(status="finished", exit_code=2)
+            connection.request("GET", "/api/live", headers=headers)
+            response = connection.getresponse()
+            assert response.status == 200 and response.getheader("ETag") != tag
+            assert json.loads(response.read())["operations"][0]["exit_code"] == 2
+            headers["If-None-Match"] = response.getheader("ETag")
+            connection.request("GET", "/api/live", headers=headers)
+            response = connection.getresponse()
+            assert response.status == 304 and response.read() == b""
             assert payload["proof_outcomes"]["attempted"] == 0
             assert payload["token_savings"] == {
                 "pairs": 1,
@@ -4938,6 +5311,120 @@ def test_live_reporting_switch_limits_private_reads(tmp_path, monkeypatch):
     assert reporting_snapshot(tmp_path, read=True) == {"state": "unavailable"}
 
 
+def test_live_record_retries_only_short_windows_sharing_conflicts(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity as live
+
+    path = tmp_path / "progress.json"
+    real_replace = live.os.replace
+    calls = []
+
+    def locked(name, target):
+        calls.append(name)
+        if len(calls) < 3:
+            error = PermissionError("sharing conflict")
+            error.winerror = 32
+            raise error
+        real_replace(name, target)
+
+    monkeypatch.setattr(live.os, "replace", locked)
+    live.write_live_record(path, {"status": "finished"})
+    assert len(calls) == 3 and live.live_record(path)["status"] == "finished"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_live_scan_requires_matching_scope_and_receipt_before_recovery(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity as live
+    from factoryline.cli_studio import _live_action
+
+    monkeypatch.chdir(tmp_path)
+    directory = live.live_directory(tmp_path, create=True)
+    assert _live_action(["scan", "--output-contract"]) == "help"
+    assert _live_action(["scan", "--pre-commit-config"]) == "help"
+
+    def scan(args, state=None, pin="f" * 64):
+        target = live.retry_target(tmp_path, "factory", "scan", ["scan", *args])
+        op = live.LiveOperation(directory, "factory", "scan", "codex", target=target)
+        monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+        if state:
+            live.record_scan_result(
+                dict(
+                    state=state,
+                    verdict=state,
+                    run_receipt_sha256=pin,
+                    static_security={"findings": [{"message": "PRIVATE_TEXT"}]},
+                )
+            )
+        op.record(status="finished", exit_code=2 if state == "BLOCKED" else 0)
+        return live.live_view_snapshot(tmp_path)
+
+    staged = ["--staged"]
+    assert scan(staged, "BLOCKED")["focus"]["situation"] == "ATTENTION"
+    gap = scan(staged, "INCOMPLETE")
+    assert gap["resolved_commands"] == 0 and gap["operations"][0]["observations"] == 1
+    assert scan(staged)["resolved_commands"] == 0
+    assert scan(staged, "PASS", "bad-pin")["resolved_commands"] == 0
+    assert scan(["--root", "PRIVATE_PATH"], "PASS")["resolved_commands"] == 0
+    repaired = scan([*staged, "--json"], "PASS")
+    assert repaired["resolved_commands"] == 4
+    assert "PRIVATE" not in json.dumps(repaired)
+    assert repaired["focus"]["situation"] == "IDLE"
+
+
+def test_live_retry_extends_time_without_changing_coverage(tmp_path):
+    from factoryline import live_activity as live
+
+    def target(*extra):
+        return live.retry_target(
+            tmp_path, "factory", "check", ["check", "--staged", *extra]
+        )
+
+    assert target() == target("--budget", "300", "--json") == target("--budget=90")
+    for option in (
+        "--strict",
+        "--trust-tests",
+        "--budget=bad",
+        "--budget=0",
+        "--budget=301",
+    ):
+        assert target(option) != target()
+    assert target("--budget", "--strict") != target()
+    directory = live.live_directory(tmp_path, create=True)
+    for scope, auto in ((target("--budget=90"), True), (target("--strict"), False)):
+        live.LiveOperation(directory, "factory", "check", "codex", target=scope).record(
+            status="finished", exit_code=2
+        )
+        latest = live.live_view_snapshot(tmp_path)["latest_by_brick"]["factory"]
+        assert latest.get("retry_staged", False) is auto
+
+
+def test_live_prior_scope_gaps_stay_in_history_without_masking_a_new_failure(tmp_path):
+    from factoryline import live_activity as live
+
+    directory = live.live_directory(tmp_path, create=True)
+    for action, code in (("check", 2), ("doctor", 0)):
+        live.LiveOperation(directory, "factory", action, "codex").record(
+            status="finished", exit_code=code
+        )
+    view = live.live_view_snapshot(tmp_path)
+    assert view["latest_by_brick"]["factory"]["history_only"] is True
+    assert view["focus"]["situation"] == "ATTENTION"
+    assert view["resolved_commands"] == 0
+    live.LiveOperation(directory, "factory", "scan", "codex", target="repo").record(
+        status="finished", exit_code=2
+    )
+    live.LiveOperation(directory, "factory", "doctor", "codex").record(
+        status="finished", exit_code=0
+    )
+    view = live.live_view_snapshot(tmp_path)
+    assert view["latest_by_brick"]["factory"]["action"] == "scan"
+    assert not view["latest_by_brick"]["factory"].get("history_only")
+    assert len(view["issue_history"]) == 2
+
+
 def test_live_pause_reasons_and_check_retries_are_scoped(tmp_path):
     from factoryline.cli_studio import _live_action
     from factoryline.live_activity import (
@@ -4968,16 +5455,139 @@ def test_live_pause_reasons_and_check_retries_are_scoped(tmp_path):
         (["controls", "fleet"], 0),
         (["check", "--help"], 0),
     ]:
-        LiveOperation(path, "factory", _live_action(args), "codex").record(
+        LiveOperation(path, "factory", _live_action(args), "codex", target=args).record(
             status="finished", exit_code=code
         )
     view = live_view_snapshot(tmp_path)
     assert view["latest_by_brick"]["factory"]["action"] == "check"
     assert view["resolved_commands"] == 0
-    LiveOperation(path, "factory", _live_action(["check", "--staged"]), "codex").record(
-        status="finished", exit_code=0
+    from factoryline.live_activity import write_live_record
+
+    retry = LiveOperation(
+        path,
+        "factory",
+        _live_action(["check", "--staged"]),
+        "codex",
+        target=["check", "--staged"],
+    )
+    retry.record(status="finished", exit_code=0)
+    assert live_view_snapshot(tmp_path)["resolved_commands"] == 0
+    write_live_record(
+        retry.path.with_suffix(".daily"),
+        dict(
+            scope="staged",
+            verdict="PASS",
+            receipt_sha256="b" * 64,
+            elapsed_ms=1,
+            lanes=1,
+        ),
     )
     assert live_view_snapshot(tmp_path)["resolved_commands"] == 1
+
+
+def test_live_terminal_bricks_track_native_stages_and_keep_agent_reads_private(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli_studio, live_activity as live
+    from factoryline.mcp import _client_status
+
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.setattr(
+        cli_studio, "_attach_activity", lambda *_: "http://127.0.0.1:10001/activity"
+    )
+    with live.app_scope("deepseek"):
+        build = live.LiveActivity(tmp_path, "build", "private feature", 3)
+        build.start()
+        build.stage_started("specline", "gate-plan")
+        build.stage_finished("specline", "gate-plan", "ok")
+        build.stage_started("forgeline", "expand")
+        run = live.LiveOperation(
+            live.live_directory(tmp_path, create=True),
+            "prestige",
+            "audit",
+            "deepseek",
+            input_file="private.html",
+        )
+        packet = _client_status(tmp_path, {"activity": True})
+        assert packet["bricks"]["forge"]["state"] == "RUNNING"
+        assert packet["handoff"] == ["specline", "forge"]
+        assert "private" not in json.dumps(packet)
+        assert len(packet["bricks"]) == 7 and not packet["release_approval"]
+        assert (
+            cli_studio.run_live(
+                ["--host", "deepseek", "--terminal", "--root", str(tmp_path)]
+            )
+            == 0
+        )
+        text = capsys.readouterr().out
+        assert "Last handoff" in text and "RED-TEAM" in text and "private.html" in text
+        assert "http://127.0.0.1:10001/activity" in text
+        run.record(status="finished", exit_code=1)
+        assert live.operations_panel(tmp_path)["open"] == 1
+    with live.app_scope("opencode"):
+        assert live.operations_panel(tmp_path)["open"] == 0
+
+
+def test_live_worker_verification_does_not_resolve_on_adoption_summary(tmp_path):
+    from factoryline.cli_studio import _live_action
+    from factoryline.live_activity import (
+        LiveOperation,
+        live_directory,
+        live_view_snapshot,
+    )
+
+    directory = live_directory(tmp_path, create=True)
+
+    def finish(args, code):
+        LiveOperation(directory, "factory", _live_action(args), "codex").record(
+            status="finished", exit_code=code
+        )
+
+    verify = ["adopt", "--verify-workers"]
+    finish(verify, 2)
+    for _ in range(26):
+        finish(["adopt", "--json"], 0)
+    view = live_view_snapshot(tmp_path)
+    assert view["latest_by_brick"]["factory"]["action"] == "verify-workers"
+    assert not view["issue_history"][0]["resolved"]
+    assert view["focus"]["next_action"] == "REVIEW_FAILURE"
+    retry = LiveOperation(directory, "factory", _live_action(verify), "codex")
+    assert live_view_snapshot(tmp_path)["focus"]["situation"] == "RETRYING"
+    retry.record(status="finished", exit_code=0)
+    assert live_view_snapshot(tmp_path)["resolved_commands"] == 1
+    assert live_view_snapshot(tmp_path)["focus"]["situation"] == "IDLE"
+
+
+@pytest.mark.parametrize("exit_code", [1, 2])
+def test_live_failed_target_survives_rotation_until_proven(
+    tmp_path, monkeypatch, exit_code
+):
+    from factoryline import live_activity as live
+
+    monkeypatch.setattr(live, "OPERATION_LIMIT", 4)
+    directory = live.live_directory(tmp_path, create=True)
+
+    def finish(target, code):
+        live.LiveOperation(
+            directory, "prestige", "challenge", "codex", target=target
+        ).record(status="finished", exit_code=code)
+
+    finish("private/screen.html", exit_code)
+    for _ in range(8):
+        finish("elsewhere/screen.html", 0)
+    view = live.live_view_snapshot(tmp_path)
+    assert view["focus"] == {
+        "situation": "ATTENTION",
+        "focus_brick": "prestige",
+        "next_action": "REVIEW_FAILURE",
+    }
+    assert "private/screen" not in json.dumps(view)
+    finish("private/screen.html", 0)
+    assert live.live_view_snapshot(tmp_path)["resolved_commands"] == 1
+    for _ in range(8):
+        finish("elsewhere/screen.html", 0)
+    assert live.live_view_snapshot(tmp_path)["focus"]["situation"] == "IDLE"
 
 
 @pytest.mark.parametrize(
@@ -5019,3 +5629,142 @@ def test_live_companion_keeps_existing_entry_point(monkeypatch):
         "strict",
         "demo",
     ]
+
+
+@pytest.mark.parametrize("action", ["check", "scan"])
+def test_live_unscoped_failure_cannot_borrow_a_success(tmp_path, monkeypatch, action):
+    from factoryline import live_activity as live
+
+    monkeypatch.setattr(live, "OPERATION_LIMIT", 2)
+    directory = live.live_directory(tmp_path, create=True)
+    live.LiveOperation(directory, "factory", action, "codex").record(
+        status="finished", exit_code=2
+    )
+    for scope in (None, "staged"):
+        op = live.LiveOperation(directory, "factory", action, "codex", target=scope)
+        assert live.workspace_focus(tmp_path)["situation"] != "RETRYING"
+        live.write_live_record(
+            op.path.with_suffix(".daily"),
+            dict(
+                scope="staged",
+                verdict="PASS",
+                receipt_sha256="c" * 64,
+                elapsed_ms=3,
+                lanes=1,
+            ),
+        )
+        op.record(status="finished", exit_code=0)
+        assert live.live_view_snapshot(tmp_path)["resolved_commands"] == 0
+    for _ in range(3):
+        live.LiveOperation(directory, "forge", "qa", "codex").record(
+            status="finished", exit_code=0
+        )
+    view = live.live_view_snapshot(tmp_path)
+    assert view["focus"]["situation"] == "ATTENTION"
+    assert len(view["issue_history"]) == 1
+
+
+def test_live_assist_single_flight_no_prepare_credit(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from factoryline import compat_sha
+    from factoryline.cli_studio import LiveAssistant
+    from factoryline.live_activity import live_directory, live_view_snapshot
+
+    directory = live_directory(tmp_path, create=True)
+    ready, release = Event(), Event()
+    index = tmp_path / "index"
+    index.write_bytes(b"a")
+    calls = []
+
+    def request(verb):
+        calls.append(verb)
+        if verb == "prepare":
+            ready.set()
+            assert release.wait(4)
+            return {"state": "READY"}
+        result = dict(
+            schema="factory.check.v1",
+            verdict="PASS",
+            scope="staged",
+            task=None,
+            elapsed_ms=12,
+            lanes=[],
+            snapshot={"change_sha256": "a" * 64},
+            release_approval=False,
+        )
+        return dict(result, receipt_sha256=compat_sha(result))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pilot = LiveAssistant(tmp_path, directory, "terminal", request, pool, index)
+        pilot.status()
+        pilot.status(now=10**12)
+        assert ready.wait(3)
+        assert live_view_snapshot(tmp_path)["daily_check"] is None
+        assert pilot.recheck()
+        assert not pilot.recheck()
+        index.write_bytes(b"queued while the index changed")
+        release.set()
+        pilot.pending.result(timeout=4)
+        assert calls == ["prepare", "check"]
+        assert pilot.status()["state"] == "CHECKED"
+        assert live_view_snapshot(tmp_path)["daily_check"]["verdict"] == "PASS"
+        index.write_bytes(b"changed")
+        assert pilot.status()["state"] == "WAITING"
+        assert len(live_view_snapshot(tmp_path)["operations"]) == 1
+
+
+def test_live_assist_denies_arbitrary_actions(tmp_path):
+    import http.client
+    from threading import Thread
+    from http.server import ThreadingHTTPServer
+    from factoryline.studio import _AssistedActivityHandler
+    from types import SimpleNamespace
+
+    actions = []
+    assistant = SimpleNamespace(
+        recheck=lambda: actions.append("staged") or True,
+        status=lambda: {"state": "WAITING"},
+    )
+    handler = type(
+        "Isolated",
+        (_AssistedActivityHandler,),
+        dict(studio_root=tmp_path, studio_token="only-local", assistant=assistant),
+    )
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        conn = http.client.HTTPConnection(*server.server_address, timeout=4)
+        origin = "http://127.0.0.1:" + str(server.server_port)
+        headers = {
+            "Origin": origin,
+            "X-Factory-Studio-Token": "only-local",
+            "Sec-Fetch-Site": "same-origin",
+        }
+        path = "/api/live/recheck"
+        try:
+            for h, body, url in [
+                ({}, None, path),
+                ({"Origin": "null"}, None, path),
+                ({"X-Factory-Studio-Token": "wrong"}, None, path),
+                ({"Sec-Fetch-Site": "cross-site"}, None, path),
+                ({}, b"project --options", path),
+                ({}, None, path + "?command=run"),
+            ]:
+                actual = headers | h if (h or body or url != path) else {}
+                conn.request("POST", url, body=body, headers=actual)
+                response = conn.getresponse()
+                assert response.status in (403, 405)
+                response.read()
+            assert actions == []
+            conn.request("POST", path, headers=headers)
+            response = conn.getresponse()
+            assert response.status == 202 and actions == ["staged"]
+            assert "frame-ancestors 'none'" in response.getheader(
+                "Content-Security-Policy"
+            )
+            response.read()
+        finally:
+            conn.close()
+            server.shutdown()
+            thread.join(timeout=2)

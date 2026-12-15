@@ -84,9 +84,16 @@ def main(argv=None) -> int:
     import os
 
     host = os.environ.get("FACTORY_LIVE_HOST")
-    if host in {"muse", "jetbrains", "junie", "claude", "codex"} and not os.environ.get(
-        "FACTORY_LIVE_OPERATION"
-    ):
+    if host in {
+        "muse",
+        "jetbrains",
+        "junie",
+        "claude",
+        "codex",
+        "opencode",
+        "deepseek",
+        "cursor",
+    } and not os.environ.get("FACTORY_LIVE_OPERATION"):
         return _local_client(values, host)
     return _run_command(values)
 
@@ -98,7 +105,11 @@ def _local_client(values, host):
     brick = "appforge" if values[:1] == ["appforge"] else "factory"
     with app_scope(client_app(host)):
         return observe_client(
-            host, brick, _live_action(values), lambda: _run_command(values)
+            host,
+            brick,
+            _live_action(values),
+            lambda: _run_command(values),
+            arguments=values,
         )
 
 

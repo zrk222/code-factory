@@ -227,6 +227,13 @@ credits, or turn on BYOK on the user's behalf.
 
 ### Cursor and OpenCode
 
+Use `factory.status` with `{"activity":true}` to read the current brick states,
+last handoff and next action. Use `{"readiness":true}` separately for a bounded
+summary of local worker checks and proof activity. Both reads omit filenames
+and grant no authority. Cursor can install a worktree-specific entry with
+`factory mcp install --client cursor --confirmation "INSTALL Cursor MCP"`.
+OpenCode provides `/cf-live` and `/cf-ready` in its native plugin.
+
 Cursor and OpenCode can use the same local proof-context server. OpenCode
 also has a [native FactoryLine plugin](../plugins/code-factory-opencode/README.md)
 with CF and ForgeLine audit tools, session evidence, and post-edit scans.

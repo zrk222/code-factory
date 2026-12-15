@@ -111,6 +111,12 @@
       background: var(--stat-accent, var(--accent));
       box-shadow: 0 0 14px var(--stat-accent, var(--accent));
     }
+    .stat-jump {background:transparent;border:0;min-height:0;padding:0;letter-spacing:inherit;text-transform:inherit;text-align:left;color:inherit}
+    .stat-jump::after {content:"";position:absolute;inset:0;border-radius:inherit;z-index:1}
+    .stat-jump:hover {background:transparent}
+    .stat-card:has(.stat-jump:is(:hover,:focus-visible)) {border-color:var(--stat-accent)}
+    .stat-jump:focus-visible::after {box-shadow:inset 0 0 0 3px var(--stat-accent)}
+    .stat-jump::before {content:"↗";float:right;margin-left:5px;color:var(--stat-accent)}
     .stat-card.stat-running { --stat-accent: var(--accent); }
     .stat-card.stat-complete { --stat-accent: var(--cyan); }
     .stat-card.stat-resolved { --stat-accent: var(--accent); }
@@ -158,6 +164,10 @@
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
       gap: 10px; margin-bottom: 14px;
     }
+    #focus-step { display:block; text-align:left; white-space:normal; margin:0 0 12px;
+      width:100%; padding:10px 14px; border-left:4px solid var(--accent); }
+    #focus-step[hidden] { display:none; }
+    #focus-step[data-attention="true"] { border-left-color:var(--danger); }
     .pipeline-header .live-flow-tag {
       font-size: .8rem; color: var(--muted); display: inline-flex; align-items: center; gap: 8px;
     }
@@ -403,6 +413,12 @@
       display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px;
       padding: 9px 0; border-bottom: 1px solid var(--border);
     }
+    .timeline .tip {width:100%;font-size:.9rem;overflow-wrap:anywhere;color:var(--text);line-height:1.5}
+    #operations-title {scroll-margin-top:96px}
+    #issue-scope:not([hidden]) {display:block;font-weight:700;margin-bottom:4px}
+    #operations-title:focus-visible {outline:2px solid var(--accent);outline-offset:4px}
+    #operations li {overflow-wrap:anywhere}
+    #operations li:has(.tip) {padding-left:12px;border-left:3px solid var(--danger)}
     .timeline li:last-child { border-bottom: 0; padding-bottom: 0; }
     .timeline span { color: var(--muted); font-variant-numeric: tabular-nums; font-size: .86rem; }
     .timeline .failure { color: var(--danger); font-weight: 600; }
@@ -443,6 +459,26 @@
     #meter-detail {overflow-wrap:anywhere}
     .achievements {display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin:12px 0 0;font-size:.88rem;color:var(--muted)}
     .achievements strong {color:var(--text)}
+    .trail {position:relative;display:grid;grid-template-columns:auto 1fr auto;gap:8px 13px;
+      align-items:center;margin-top:14px;padding:13px 15px;border-radius:14px;border:1px solid var(--border);
+      background:linear-gradient(110deg,color-mix(in srgb,var(--violet) 7%,var(--panel)),var(--panel))}
+    .trail .crest {width:42px;grid-row:1/3;color:var(--violet);filter:drop-shadow(0 3px 3px #584ca52e)}
+    .trail small {font-size:.78rem;color:var(--muted);font-weight:550}
+    .trail strong {line-height:1.5}
+    .trail .award[aria-expanded=true] {border-color:var(--violet);box-shadow:0 0 0 2px color-mix(in srgb,var(--violet) 25%,transparent)}
+    #trail-guide {grid-column:1/-1;margin:0;padding:8px 12px;border-left:3px solid var(--violet);background:var(--panel);border-radius:4px;font-size:.9rem}
+    .trail #xp {font-variant-numeric:tabular-nums;font-weight:800;color:var(--violet)}
+    .trail-track {grid-column:2/-1;display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+    .trail-track i {display:block;height:7px;background:var(--border);border-radius:4px}
+    .trail-track i.won {background:linear-gradient(90deg,var(--violet),var(--cyan))}
+    .trail .achievements {grid-column:1/-1;margin:2px 0 0}
+    #trail-step {grid-column:1/-1;justify-self:start;font-size:.88rem;text-align:left;white-space:normal;max-width:100%}
+    #trail-step:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
+    #trail-note {grid-column:1/-1;margin:0;font-size:.8rem;color:var(--muted)}
+    .trail.win .crest {animation:crest-rise .7s ease-out}
+    @keyframes crest-rise {50%{transform:translateY(-5px) rotate(-12deg) scale(1.1)}}
+    @media(prefers-reduced-motion:reduce){.trail.win .crest{animation:none}}
+    @media(max-width:530px){.trail{padding:10px;gap:8px}.trail .crest{width:30px}.trail .award{font-size:.76rem;padding:4px 7px}.trail small{display:block}}
     .award {padding:6px 11px;border:1px solid var(--border);border-radius:22px;font-weight:650;display:inline-flex;align-items:center;gap:7px}
     .award::before {content:"";width:12px;height:12px;border:1.5px dashed currentColor;border-radius:50%}
     .award[data-earned=true]::before {display:grid;place-content:center;color:#fff;background:#087657;border:0;width:18px;height:18px;font-size:16px}
@@ -622,6 +658,62 @@
     @keyframes route-pulse {from{stroke-dashoffset:64;opacity:1}to{stroke-dashoffset:0;opacity:1}}
     [data-paused="true"] #route-map .pulse {animation-play-state:paused!important}
     @media(prefers-reduced-motion:reduce){#route-map .pulse{animation:none!important}}
+    .pilot {margin:14px 0;border:1px solid var(--border);border-radius:16px;background:var(--panel);box-shadow:0 4px 18px #3148820a;overflow:hidden}
+    .pilot-head,.pilot-actions,.week-line,.modes {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+    .pilot-head {justify-content:space-between;padding:10px 14px;gap:10px 20px}
+    .pilot-head strong {display:flex;align-items:center;gap:8px;font-size:.94rem}
+    .pilot-head svg {color:var(--accent)}
+    .modes {border-radius:12px;padding:3px;gap:3px;background:color-mix(in srgb,var(--muted) 10%,transparent)}
+    .modes button {min-height:36px;border:1px solid transparent;background:transparent;border-radius:9px;color:var(--muted);font-size:.84rem;font-weight:650;padding:5px 11px}
+    .modes [aria-pressed=true] {color:var(--text);background:var(--panel);border-color:var(--border);box-shadow:0 2px 5px #132f4c17}
+    .pilot-actions {border-top:1px solid var(--border);padding:12px 14px}
+    .pilot-copy {flex:1 1 230px;min-width:0;overflow-wrap:anywhere}
+    .pilot-copy p,.pilot .details {font-size:.86rem;margin-top:4px;color:var(--muted)}
+    #pilot-check {background:linear-gradient(#08785d,#03624d);border:1px solid #035842;box-shadow:0 3px 0 #003b2d;color:white;font-weight:700;padding:9px 16px;margin-bottom:3px}
+    #pilot-check:active {transform:translateY(2px);box-shadow:none}
+    #pilot-check:disabled {opacity:.76;cursor:wait}
+    .pilot :is(button,summary):focus-visible {outline:3px solid var(--accent);outline-offset:2px}
+    .pilot .extra {padding:10px 14px 12px;overflow-wrap:anywhere}
+    .pilot .extra button {margin-top:8px}
+    .pilot .extra code {word-break:break-word}
+    @media (min-width:940px) {
+      .pilot:not(#scoreboard) {display:grid;grid-template-columns:max-content 1fr;align-items:center}
+      .pilot-head {flex-direction:column;align-items:flex-start;gap:4px;padding:10px 14px}
+      .pilot-head strong {font-size:.78rem;letter-spacing:.05em;text-transform:uppercase}
+      .pilot-actions {border-top:0;border-left:1px solid var(--border);padding:8px 14px}
+      .pilot-actions .chip {max-width:230px}
+      .summary .stat-card {padding:11px 14px}
+      #meter-open {min-height:27px}
+    }
+    @media (max-width:590px) {
+      #token-savings {display:grid;grid-template-columns:1fr auto;gap:1px 6px}
+      #meter-open {grid-column:2;grid-row:1/4;align-self:center}
+      #token-savings .stat-value {font-size:.93rem}
+      .pilot-head strong {display:none}
+      .pilot-actions {padding:10px}
+    }
+    .pilot .extra code {color:var(--text);user-select:all}
+    .pilot [hidden] {display:none}
+    #weekly {border-top:1px solid var(--border);padding:0 14px;background:linear-gradient(90deg,color-mix(in srgb,var(--violet) 6%,transparent),transparent)}
+    #weekly summary {min-height:44px;padding:10px 0;cursor:pointer;font-weight:650;font-size:.89rem}
+    #week-head {color:var(--muted);font-weight:550;margin-inline-start:8px}
+    .week-line {align-items:stretch;gap:14px;margin:5px 0 14px}
+    #week-chart {display:flex;gap:6px;align-items:end;flex:1 1 134px;max-width:270px}
+    #week-chart span {flex:1;display:grid;gap:5px;text-align:center;font-size:.75rem;color:var(--muted)}
+    #week-chart i {height:var(--size);background:linear-gradient(0deg,#3665d6,#50b7c7);border-radius:5px 5px 2px 2px}
+    #week-chart i.empty {background:var(--border)}
+    .week-results {flex:4 1 245px;overflow-wrap:anywhere}
+    #weekly .details {padding-bottom:6px}
+    #week-prize {color:var(--accent);font-weight:700}
+    #weekly.win #week-prize {animation:crest-rise .65s ease-out}
+    @media(max-width:590px) {
+      .modes {width:100%;flex-wrap:nowrap}
+      .modes button {flex:auto;padding:5px 7px;min-height:40px}
+      .pilot-head {padding:9px 10px}
+      .pilot-actions>*:is(button) {flex-grow:1}
+      #week-head {display:block;margin:2px 0 0 15px}
+    }
+    @media(prefers-reduced-motion:reduce){#weekly.win #week-prize{animation:none}}
   </style>
 </head>
 <body>
@@ -652,22 +744,22 @@
 
     <section id="summary" class="summary" aria-label="Local activity statistics">
       <article class="stat-card stat-running">
-        <div class="stat-label"><span>Running now</span><span class="stat-badge">Live</span></div>
+        <div class="stat-label"><button type="button" class="stat-jump" data-show="running" aria-controls="operations" aria-describedby="running-count">Running now</button><span class="stat-badge">Live</span></div>
         <strong id="running-count" class="stat-value running-count">—</strong>
         <span class="stat-sub">Bricks executing right now</span>
       </article>
       <article class="stat-card stat-complete">
-        <div class="stat-label"><span>Completed</span><span class="stat-badge">Exit 0</span></div>
+        <div class="stat-label"><button type="button" class="stat-jump" data-show="complete" aria-controls="operations" aria-describedby="complete-count">Completed</button><span class="stat-badge">Recent</span></div>
         <strong id="complete-count" class="stat-value">—</strong>
         <span class="stat-sub">Recent successful commands</span>
       </article>
       <article id="attention-card" class="stat-card stat-attention">
-        <div class="stat-label"><span>Need attention</span><span id="attention-badge" class="stat-badge"></span></div>
+        <div class="stat-label"><button type="button" class="stat-jump" data-show="open" aria-controls="operations" aria-describedby="attention-count">Need attention</button><span id="attention-badge" class="stat-badge"></span></div>
         <strong id="attention-count" class="stat-value open-count" role="status">—</strong>
         <span class="stat-sub" id="attention-summary">Checking for open issues</span>
       </article>
       <article class="stat-card stat-resolved">
-        <div class="stat-label"><span>Resolved</span><span class="stat-badge" aria-hidden="true">✓</span></div>
+        <div class="stat-label"><button type="button" class="stat-jump" data-show="resolved" aria-controls="operations" aria-describedby="resolved-count">Resolved</button><span class="stat-badge" aria-hidden="true">✓</span></div>
         <strong id="resolved-count" class="stat-value" role="status" aria-atomic="true">—</strong>
         <span class="stat-sub">Earlier failures cleared by retries</span>
       </article>
@@ -681,12 +773,33 @@
       </article>
     </section>
 
+    <section class="pilot" aria-label="Workspace coach">
+      <div class="pilot-head">
+        <strong><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m16 8-2.8 5.2L8 16l2.8-5.2Z" fill="currentColor"/></svg>Next move</strong>
+        <div role="group" aria-label="Workspace view" class="modes">
+          <button type="button" data-mode="guided" aria-pressed="true">Guided</button>
+          <button type="button" data-mode="pro" aria-pressed="false">Pro</button>
+          <button type="button" aria-controls="pilot-info weekly" data-mode="mission" aria-pressed="false">Mission control</button>
+        </div>
+      </div>
+      <div class="pilot-actions">
+        <div class="pilot-copy">
+          <strong id="pilot-title">Waiting for workspace activity</strong>
+          <p id="prepare-note"></p>
+          <p id="pilot-help">Stage one change, check it, then challenge the test that protects it.</p>
+        </div>
+        <button id="pilot-check" type="button" hidden>Recheck staged</button>
+        <button id="pilot-next" type="button" class="chip">Show next step</button>
+      </div>
+    </section>
+
     <section class="pipeline-wrap" aria-label="Code Factory and its bricks">
       <div class="pipeline-header">
         <h2>Assembly pipeline</h2>
         <span id="work-signal" role="status" hidden></span>
         <span class="live-flow-tag">Keys <span class="kbd">1</span>–<span class="kbd">7</span> inspect · <span class="kbd">Space</span> pause · <span class="kbd">/</span> filter</span>
       </div>
+      <button type="button" id="focus-step" hidden aria-controls="brick-detail">Inspect the next action</button>
       <div id="live-handoff-banner" class="handoff-banner" data-active="false" role="status">
         <span class="handoff-tag" id="handoff-badge">Handoff flow</span>
         <div id="handoff-banner-chain" class="handoff-chain">Waiting for an Assembly handoff</div>
@@ -780,17 +893,53 @@
           </button>
         </div>
       </div>
-      <div class="achievements" aria-label="Recent proof milestones" role="group">
-        <strong>Proof trail</strong>
-        <span class="award" role="img" id="award-check">Daily check</span>
-        <span class="award" role="img" id="award-proof">Catch a break</span>
-        <span class="award" role="img" id="award-repair">Verify a repair</span>
+      <section class="trail" id="proof-trail" aria-label="Proof trail">
+        <svg class="crest" viewBox="0 0 48 52" aria-hidden="true"><path d="M24 2 45 10v14q0 15-21 26Q3 39 3 24V10Z" fill="currentColor"/>
+          <path d="M24 6v39Q7 36 7 24V13Z" fill="white" fill-opacity=".2"/>
+          <path d="m24 11 4.5 9 10 1.4-7.3 7 1.7 10L24 33.5l-8.9 4.9 1.7-10-7.3-7 10-1.4Z" fill="#fff"/></svg>
+        <strong>Proof trail <small id="rank">Start a mission</small></strong>
+        <span id="xp" aria-live="polite">0 / 100 XP</span>
+        <div class="trail-track" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+        <div class="achievements" aria-label="Recent proof milestones" role="group">
+        <button type="button" class="award" aria-controls="trail-guide" aria-expanded="false" id="award-check">Daily check</button>
+        <button type="button" class="award" aria-controls="trail-guide" aria-expanded="false" id="award-proof">Catch a break</button>
+        <button type="button" class="award" aria-controls="trail-guide" aria-expanded="false" id="award-repair">Build or repair</button>
+        <button type="button" class="award" aria-controls="trail-guide" aria-expanded="false" id="award-savings">Measure savings</button>
         <span id="reward-note" role="status"></span>
-      </div>
+        </div>
+        <p id="trail-guide" role="status" hidden></p>
+        <button id="trail-step" type="button">View next objective →</button>
+        <input id="first-command" class="search" style="grid-column:1/-1;width:100%" readonly aria-label="First check command" hidden>
+        <p id="trail-note">25 XP per distinct objective in recent evidence. Repeating a check adds no points. XP never approves a release.</p>
+      </section>
       <section id="assembly" hidden aria-label="Current Assembly stage">
         <p id="assembly-stage" class="details"></p>
         <progress id="assembly-progress" class="progress" aria-label="Assembly stages passed" hidden></progress>
       </section>
+    </section>
+
+    <section class="pilot" id="scoreboard" aria-label="Delivery and progress">
+      <div class="extra" id="pilot-info" hidden>
+        <p id="capacity" class="details"></p>
+        <button type="button" class="chip" id="package-verify">Check package evidence</button>
+        <p id="package-progress" class="details" role="status" hidden></p>
+        <p class="details">Resume approved delivery with <code id="resume-intent">factory continue NAME --persist-intent</code>. The first run needs a release contract and a package path.</p>
+        <p class="details">Start a trusted feature with <code>factory check --autopilot NAME --since origin/main --trust-tests</code>. Stop at each approval.</p>
+      </div>
+      <p class="details" id="project-impact"></p>
+      <details id="weekly">
+        <summary>Last 7 days <span id="week-head">Waiting for your first check</span></summary>
+        <div class="week-line">
+          <div id="week-chart" role="img" aria-label="Passes by day"></div>
+          <div class="week-results">
+            <strong id="week-prize"></strong>
+            <p id="personal-records" class="details"></p>
+            <p id="week-cost" class="details"></p>
+            <p id="habit" class="details"></p>
+          </div>
+        </div>
+        <p class="details">UTC days · Up to 128 local check receipts. Distinct passing changes count once. Savings use matched project runs.</p>
+      </details>
     </section>
 
     <section class="panel" id="last-check" hidden aria-label="Last local check">
@@ -806,6 +955,8 @@
           <button id="copy-brick-cmd" type="button" class="copy-cmd">Copy command</button>
         </div>
         <input id="copy-fallback" class="search" type="text" readonly aria-label="Command to copy" hidden>
+        <p id="brick-remedy" class="details" hidden></p>
+        <button type="button" class="chip" id="brick-retry" hidden>Recheck staged files</button>
         <ul id="brick-work" class="timeline"></ul>
       </section>
       <section id="handoffs" class="panel" hidden aria-labelledby="handoffs-title">
@@ -878,16 +1029,20 @@
 
     <section class="panel panel-full" aria-labelledby="operations-title">
       <div class="panel-head">
-        <h2 id="operations-title">Recent commands</h2>
+        <h2 id="operations-title" tabindex="-1">Recent commands</h2>
+        <button type="button" class="chip" id="back-summary" hidden>↑ Summary</button>
         <div class="filters" role="group" aria-label="Filter recent commands">
           <button type="button" class="chip" data-filter="all" aria-pressed="true">All</button>
           <button type="button" class="chip" data-filter="running" aria-pressed="false">Running</button>
-          <button type="button" class="chip" data-filter="attention" aria-pressed="false">Past issues</button>
+          <button type="button" class="chip" data-filter="open" aria-pressed="false">Open issues</button>
+          <button type="button" class="chip" data-filter="resolved" aria-pressed="false">Resolved</button>
+          <button type="button" class="chip" data-filter="attention" aria-pressed="false">Issue history</button>
           <button type="button" class="chip" data-filter="complete" aria-pressed="false">Complete</button>
-          <input id="op-search" class="search" type="search" placeholder="Filter commands (/)" aria-label="Filter commands">
+          <input id="op-search" class="search" type="search" placeholder="Brick, file or receipt (/)" aria-label="Filter commands">
         </div>
       </div>
       <div class="details">
+        <span id="issue-scope" hidden></span>
         <span id="failure-history">Historical command failures · —</span>
         <span id="stage-failure-history" hidden></span>
       </div>
@@ -933,20 +1088,12 @@
     }
     function setCount(element, value, label = String(value)) {
       if (element.textContent === label) return;
-      const from = Number(String(element.textContent).replace(/[^0-9-]/g, ""));
-      element.classList.remove("bump");
-      if (reducedMotion.matches || !Number.isFinite(from) || element.textContent === "—" || Math.abs(value - from) > 500) {
-        element.textContent = label;
-      } else {
-        const start = performance.now();
-        const step = now => {
-          const t = Math.min(1, (now - start) / 450);
-          element.textContent = t < 1 ? countFormat.format(Math.round(from + (value - from) * (1 - (1 - t) ** 3))) : label;
-          if (t < 1) requestAnimationFrame(step);
-        };
-        requestAnimationFrame(step);
-        void element.offsetWidth;
+      // Keep the numeric value current even when snapshots arrive mid-animation.
+      const changed = element.textContent !== "—";
+      element.textContent = label;
+      if (changed && !reducedMotion.matches && !element.classList.contains("bump")) {
         element.classList.add("bump");
+        element.addEventListener("animationend", () => element.classList.remove("bump"), {once:true});
       }
     }
     function flash(element, name) {
@@ -988,7 +1135,7 @@
     const countFormat = new Intl.NumberFormat();
     const elapsed = ms => Number.isFinite(ms) ? (ms >= 1000 ? (ms / 1000).toFixed(2) + " s" : Math.round(ms) + " ms") : "—";
     const host = { codex: "Codex", claude: "Claude Code", junie: "Junie", jetbrains: "JetBrains",
-      muse: "Muse", opencode: "OpenCode", vscode: "VS Code", terminal: "Terminal" };
+      muse: "Muse", deepseek: "DeepSeek", cursor: "Cursor", opencode: "OpenCode", vscode: "VS Code", terminal: "Terminal" };
     const stageBrick = { spec: "specline", specline: "specline", forge: "forge", forgeline: "forge",
       hsf: "hsf", "harness-factory": "hsf", prestige: "prestige", "prestige-design": "prestige",
       appforge: "appforge", factory: "factory", factoryline: "factory", redteam: "redteam", "red-team":"redteam" };
@@ -1000,6 +1147,7 @@
     let activeFilter = "all";
     let searchQuery = "";
     let isActive = false;
+    let idleTag = null;
     let shownHandoffs = new Set();
     let paintedOperations = null;
 
@@ -1033,9 +1181,33 @@
         }
       });
     }
+    const timelineTitle = document.getElementById("operations-title");
+    const backSummary = document.getElementById("back-summary");
+    let sourceTile;
+    for (const tile of document.querySelectorAll(".stat-jump")) {
+      tile.addEventListener("click", () => {
+        sourceTile = tile;
+        backSummary.hidden = false;
+        searchInput.value = searchQuery = "";
+        filterChips.find(chip => chip.dataset.filter === tile.dataset.show).click();
+        timelineTitle.focus({preventScroll:true});
+        timelineTitle.style.scrollMarginTop = (document.querySelector("header.bar").offsetHeight + 16) + "px";
+        timelineTitle.scrollIntoView({block:"start"});
+      });
+    }
+    backSummary.addEventListener("click", () => {
+      sourceTile?.focus({preventScroll:true});
+      sourceTile?.closest(".stat-card").scrollIntoView({block:"center"});
+      sourceTile = null;
+      backSummary.hidden = true;
+    });
+    timelineTitle.addEventListener("keydown", event => {
+      if (event.key === "Escape" && sourceTile) backSummary.click();
+    });
     for (const chip of filterChips) {
       chip.addEventListener("click", () => {
         activeFilter = chip.dataset.filter;
+        timelineTitle.textContent = ({all:"Recent commands",complete:"Completed commands",open:"Open issues",running:"Running now",resolved:"Resolved issues",attention:"Issue history"})[activeFilter];
         for (const other of filterChips) other.setAttribute("aria-pressed", String(other === chip));
         if (lastPaint) paintOperations(lastPaint[0]);
       });
@@ -1069,7 +1241,10 @@
     const pause = document.getElementById("pause");
     pause.addEventListener("click", () => {
       if (replayTimer !== null) replay.click();
+      idleTag = null;
       paused = !paused;
+      if (paused) pilotCheck.disabled=true;
+      paintRetry();
       replay.disabled = paused;
       document.querySelector("main").dataset.paused = String(paused);
       pause.textContent = paused ? "Resume updates" : "Pause updates";
@@ -1083,7 +1258,53 @@
         poll();
       }
     });
+    const focusStep = document.getElementById("focus-step");
+    focusStep.addEventListener("click", () => {
+      selectBrick(focusStep.dataset.brick);
+      paintDetail(...lastPaint);
+      const title = document.getElementById("brick-detail-title");
+      title.tabIndex = -1;
+      title.focus();
+    });
+    function paintFocus(data) {
+      const focus = data.focus;
+      const row = data.latest_by_brick[focus?.focus_brick];
+      const message = {
+        ASK_HUMAN:"Review the human checkpoint before resuming",
+        WAIT_FOR_RESULT:focus?.situation==="RETRYING" ? "Rechecking the repair. The issue stays open until it passes" : "In progress. Follow the active check",
+        REVIEW_ASSEMBLY:"Inspect the last Assembly stage before resuming",
+        CHECK_RUN_STATE:"Heartbeat stopped. Check the process before restarting",
+        REVIEW_FAILURE:recovery(row, data.daily_check),
+        INSPECT_LAST_CHECK:"Review gaps in the last check before continuing"
+      }[focus?.next_action];
+      focusStep.hidden = !message;
+      if (!message) return;
+      focusStep.dataset.brick = focus.focus_brick;
+      focusStep.dataset.attention = String(focus.situation !== "RUNNING" && focus.situation !== "RETRYING");
+      const label = names[focus.focus_brick] + " · " + message + "  →";
+      if (focusStep.textContent !== label) focusStep.textContent = label;
+    }
+    function recovery(row, daily) {
+      if (!row) return "Inspect the failed operation";
+      const task = recoveryHint(row,daily);
+      const code = row.verdict || ("exit " + (row.exit_code ?? "unknown"));
+      return actionName(row) + " · " + code + " · " + task;
+    }
+    const missingScope = row => row.brick==="factory" && ["scan","check"].includes(row.action)
+      && !row.assembly && !/^[a-f0-9]{64}$/.test(row.target_sha256 || "");
+    function recoveryHint(row,daily) {
+      if (row.status==="stale" || row.status==="interrupted") return "Check whether the process stopped before restarting it.";
+      if (row.assembly) return "Inspect the failed Assembly stage and recheck it in the same mission.";
+      if (missingScope(row)) return (row.history_only ? "Earlier result. " : "") + "Original scope unavailable. A new check verifies only its own scope." + (row.receipt_sha256 && row.receipt_sha256===daily?.receipt_sha256 && daily?.review?.repair==="staged_latency" ? " The staged scan timed out. Retry with --budget 300." : "");
+      return row.action === "verify-workers" ? "Check the signed manifest and authorization, then run factory adopt --verify-workers"
+        : row.action === "scan" && row.verdict==="INCOMPLETE" ? "Read the missing evidence and worker coverage in the scan output. Repeat the same scan after fixing the gaps."
+        : row.action === "check" && row.receipt_sha256 && row.receipt_sha256===daily?.receipt_sha256 && row.verdict===daily.verdict && daily.review?.next_action ? daily.review.next_action
+        : row.action === "check" && row.verdict==="INCOMPLETE" ? "Check which step ran out of time or lacks evidence. Repeat the same check."
+        : row.exit_code === 2 ? "Review the command inputs and missing evidence, then rerun the same check"
+        : "Inspect the failure, repair it and rerun the same check";
+    }
     function signal(state, label) {
+      if (state === "offline") focusStep.hidden = true;
       connection.dataset.state = state;
       if (connection.textContent !== label) connection.textContent = label;
     }
@@ -1098,6 +1319,9 @@
       };
     const actionName = row => row.brick === "redteam" ? bridgeNames[row.action] || "Reporting" : row.action;
     const outcome = row => row.resolved ? "Resolved"
+      : row.assembly && row.status !== "running" ? stageSummary(row.status)
+      : row.verdict === "NO_CHANGES" ? "No staged changes"
+      : row.verdict && row.verdict !== "PASS" ? row.verdict.replace("_", " ")
       : row.status === "finished" && row.action === "redteam-submit" && row.exit_code === 0 ? "Submitted"
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 0 ? "Request returned"
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 3 ? "Job pending"
@@ -1114,8 +1338,14 @@
       return item;
     }
     function commandLine(name, row) {
-      const tone = row.resolved ? "resolved" : row.status === "finished" && row.exit_code !== 0 ? "failure" : "";
-      return line(name, (host[row.host] || "Local") + " · " + outcome(row) + " · " + elapsed(row.elapsed_ms), tone);
+      const tone = row.resolved ? "resolved" : needsReview(row) ? "failure" : "";
+      const note=Number.isInteger(row.observations) ? " · "+countFormat.format(row.observations)+" observations" : "";
+      const pin=row.receipt_sha256 ? " · "+row.receipt_sha256.slice(0,10) : "";
+      const origin = row.assembly ? "Assembly" : host[row.host] || "Local";
+      const file = row.current_file ? " · "+row.current_file : "";
+      const scope = row.attempts && row.target_sha256 ? " · scope "+row.target_sha256.slice(0,8) : "";
+      const attempts = row.attempts>1 ? " · "+row.attempts+(scope || row.assembly ? " attempts" : " unscoped attempts") : "";
+      return line(name, origin+file+" · "+stageDuration(outcome(row),row.elapsed_ms)+scope+note+pin+attempts, tone);
     }
     function makeConduitSvg() {
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -1134,8 +1364,17 @@
       svg.append(track, flow, head);
       return svg;
     }
-    function paintDetail(rows, live) {
+    let lastDetail;
+    function paintDetail(rows, live, issues = [], latest = {}, active = {}) {
       if (!selected) return;
+      const issue=latest[selected];
+      const remedy=pilotNode("brick-remedy");
+      remedy.hidden=!issue || issue.resolved || !needsReview(issue);
+      if (!remedy.hidden) remedy.textContent=recoveryHint(issue,latestLive?.daily_check);
+      paintRetry();
+      const key = JSON.stringify([selected,rows,live,issues,latest[selected],active[selected]]);
+      if (selected!=="redteam" && !detail.hidden && key===lastDetail) return;
+      lastDetail=key;
       const entries = [];
       const current = currentStage(live);
       if (current && brickOf(current.module) === selected) {
@@ -1147,7 +1386,13 @@
         const tone = stg.resolved ? "resolved" : stg.status === "failed" ? "failure" : "";
         entries.push(line(stg.stage, "Assembly · " + stageDuration(outcome, stg.wall_ms), tone));
       }
-      for (const row of rows.filter(row => row.brick === selected)) {
+      const recent = rows.filter(row => row.brick === selected);
+      const seen = new Set();
+      for (const row of [active[selected], latest[selected], ...recent, ...issues]) {
+        if (!row || row.brick !== selected) continue;
+        const key = [row.action, row.started_at, row.host, row.target_sha256, row.exit_code].join("|");
+        if (seen.has(key)) continue;
+        seen.add(key);
         entries.push(commandLine(actionName(row), row));
       }
       if (selected === "redteam") {
@@ -1430,47 +1675,198 @@
       pairLab.querySelector("summary").focus();
       pairLab.scrollIntoView({block:"center"});
     });
-    function paintMilestones(daily,proofs,live) {
+    const trail = document.getElementById("proof-trail");
+    const objective = document.getElementById("trail-step");
+    const guide = document.getElementById("trail-guide");
+    let goalCopy, chosen;
+    function showGoal() {
+      guide.hidden = !chosen;
+      if (!chosen || !goalCopy) return;
+      const badge = document.getElementById("award-"+chosen);
+      const text = (badge.dataset.earned==="true" ? "Earned · 25 XP. " : "Next step · ") + goalCopy[chosen];
+      if (guide.textContent !== text) guide.textContent = text;
+    }
+    for (const button of trail.querySelectorAll(".award")) {
+      button.addEventListener("click", () => {
+        const key = button.id.slice(6);
+        chosen = chosen === key ? null : key;
+        for (const entry of trail.querySelectorAll(".award"))
+          entry.setAttribute("aria-expanded", String(entry === button && !!chosen));
+        showGoal();
+      });
+    }
+    const celebrated = new Set();
+    let lastLevel;
+    const firstCommand = document.getElementById("first-command");
+    function starterCommand(label) {
+      const app = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(label || "") ? " --app "+label : "";
+      return "factory live --root ."+app+" -- factory check --staged";
+    }
+    objective.addEventListener("click", async () => {
+      if (objective.dataset.target==="first-command") {
+        const cmd = starterCommand(latestLive?.workflow_label);
+        firstCommand.value=cmd;
+        firstCommand.hidden=false;
+        firstCommand.focus();
+        firstCommand.select();
+        try {
+          await navigator.clipboard.writeText(cmd);
+          announce("Copied. Paste in this workspace after staging a change.");
+        } catch { announce("Command selected. Copy it into this workspace terminal."); }
+        return;
+      }
+      if (objective.dataset.target === "focus-step") return focusStep.click();
+      const target = document.getElementById(objective.dataset.target);
+      if (!target) return;
+      if (target.tagName === "DETAILS") target.open=true;
+      target.tabIndex=-1;
+      target.focus();
+      target.scrollIntoView({block:"center"});
+    });
+    function paintTrail(level, next, target, waiting) {
+      const rank = ["Explorer", "Builder", "Verifier", "Guardian", "Proof master"][level];
+      const xp = document.getElementById("xp");
+      if (level !== lastLevel) {
+        xp.textContent = (level*25)+" / 100 XP";
+        document.getElementById("rank").textContent = "· "+rank;
+        trail.querySelectorAll(".trail-track i").forEach((part,i) => part.classList.toggle("won",i<level));
+        if (!waiting && lastLevel !== undefined && level > lastLevel && !celebrated.has(level)) {
+          flash(trail,"win");
+          announce("Proof trail · "+rank+" · "+level*25+" XP");
+        }
+        celebrated.add(level);
+        lastLevel=level;
+      }
+      objective.dataset.target = target;
+      if (target!=="first-command") firstCommand.hidden=true;
+      if(objective.textContent !== next+" →") objective.textContent = next+" →";
+    }
+    function paintMilestones(daily,proofs,live,savings,focus) {
       const waiting=live?.status==="waiting_for_human"||daily?.milestone==="checkpoint";
       const pass=!waiting && daily?.verdict==="PASS" && ["passed","repair"].includes(daily.milestone);
       const repaired=pass && daily.milestone==="repair";
       const caught=proofs?.latest_caught===true && proofs?.caught>0;
-      for (const [name,earned] of [["check",pass],["proof",caught],["repair",repaired]]) {
+      const saved = savings?.pairs>0 && /^\d+$/.test(String(savings.saved_tokens)) && BigInt(savings.saved_tokens)>0n;
+      const total = live?.planned_stages;
+      const done = live?.completed_stages;
+      const measured = Number.isInteger(total) && total>0 && Number.isInteger(done) && done>=0 && done<=total;
+      const clean = measured && !waiting && live.status==="completed" && !live.current_stage &&
+        done===total && live.failed_stages===0 && live.skipped_stages===0;
+      const buildBadge = document.getElementById("award-repair");
+      const combo = clean && new Set((live.recent_stages||[]).filter(row=>row.status==="ok").map(row=>brickOf(row.module)).filter(Boolean)).size;
+      const buildTitle = clean ? "Clean build · "+done+"/"+total+(combo>1?" · "+combo+"-brick combo":"") : repaired ? "Repair verified"
+        : measured ? "Build · "+done+"/"+total+" passed" : "Build or repair";
+      if (buildBadge.textContent!==buildTitle) buildBadge.textContent=buildTitle;
+      const goals = [["check",pass],["proof",caught],["repair",repaired||clean],["savings",saved]];
+      const step = focus && focus.situation !== "IDLE" ? [waiting ? "Review checkpoint" : focus.next_action==="WAIT_FOR_RESULT" ? "Follow current work" : "Review the open issue","focus-step"]
+        : !daily || daily.verdict==="NO_CHANGES" ? ["Copy first check command · 25 XP on pass","first-command"]
+        : !pass ? ["Inspect the daily check","last-check"]
+        : !caught ? ["Find a test to challenge","proof-heading"]
+        : !(repaired||clean) ? ["Review build progress",live?.available?"assembly":"operations-title"]
+        : !saved ? ["Measure a matched pair","token-lab"] : ["Inspect your proof trail","operations-title"];
+      paintTrail(goals.filter(([,earned])=>earned).length,step[0],step[1],waiting);
+      for (const [name,earned] of goals) {
         const badge=document.getElementById("award-"+name);
         const before=badge.dataset.earned;
         badge.dataset.earned=String(!!earned);
         badge.setAttribute("aria-label",badge.textContent+(earned?" achieved":" pending"));
         if(before==="false" && earned) flash(badge,"earned");
       }
+      goalCopy = {
+        check: pass ? "The last local check passed in "+elapsed(daily.elapsed_ms)+". Review its scope below."
+          : waiting ? "Review the human checkpoint before continuing." : daily?.review?.next_action || "Stage a change and run factory check --staged. Look for PASS.",
+        proof: caught ? "Your latest test caught the change. "+proofs.caught+" recorded catches."
+          : "Run factory first-proof --mine on a trusted project. Check that the test fails on the deliberate break.",
+        repair: clean ? "All "+total+" planned stages passed with no failures or skips."
+          : repaired ? "Your check passed after the repair. Review the receipt below."
+          : "Pass all planned build stages or verify a repair on the same target. A clean build earns the same credit.",
+        savings: saved ? countFormat.format(BigInt(savings.saved_tokens))+" fewer tokens across "+savings.pairs+" matched comparisons."
+          : "Compare equivalent work with and without Code Factory. Only positive measured savings earn credit."
+      };
+      showGoal();
       const note=waiting?"Human checkpoint · Review before resuming":
         daily?.verdict==="BLOCK"?"Paused · Review the blocked check":
-        repaired?"Regression caught on recheck":caught?"Latest proof caught the break":
-        pass?"Latest local check passed":"Earn milestones with a check or a proof";
+        clean?"Clean build · all "+total+" stages passed":repaired?"Regression caught on recheck":caught?"Latest proof caught the break":
+        pass?"Latest local check passed":step[1]==="first-command"?"Stage one change and paste the command in this workspace.":"Earn milestones with a check or a proof";
       const status=document.getElementById("reward-note");
       status.dataset.human=String(waiting);
       if(status.textContent!==note) status.textContent=note;
     }
+    const completedRow = row => row.status==="finished" && row.exit_code===0 && (!row.verdict || row.verdict==="PASS");
+    const needsReview = row => row.status!=="running" && (row.status!=="finished" || row.exit_code!==0 || ["INCOMPLETE","BLOCK"].includes(row.verdict));
+    let lastTimeline;
     function matchesFilter(row) {
       if (activeFilter === "running" && row.status !== "running") return false;
-      if (activeFilter === "complete" && !(row.status === "finished" && row.exit_code === 0)) return false;
-      if (activeFilter === "attention" && (row.status === "running" || (row.status === "finished" && row.exit_code === 0))) return false;
+      if (activeFilter === "complete" && !completedRow(row)) return false;
+      if (activeFilter === "open" && (!needsReview(row) || row.resolved)) return false;
+      if (activeFilter === "resolved" && !row.resolved) return false;
+      if (activeFilter === "attention" && !needsReview(row)) return false;
       if (searchQuery) {
-        const hay = ((names[row.brick] || row.brick) + " " + row.action + " " + outcome(row)).toLowerCase();
+        const hay = [names[row.brick], row.action, row.current_file, row.host, row.receipt_sha256, row.target_sha256, outcome(row)].join(" ").toLowerCase();
         if (!hay.includes(searchQuery)) return false;
       }
       return true;
     }
+    function stageEntry(row,running=false) {
+      return {assembly:true, brick:brickOf(row.module), action:row.stage,
+        status:running?"running":row.status, resolved:row.resolved,
+        started_at:row.started_at || row.finished_at, elapsed_ms:row.wall_ms};
+    }
+    function timelineRows(rows) {
+      const [,live,issues,,active]=lastPaint;
+      if (activeFilter==="running") {
+        const result=Object.values(active);
+        const stage=currentStage(live);
+        if (stage && brickOf(stage.module)) result.push(stageEntry(stage,true));
+        if (keyJobs && !active.redteam) result.push({brick:"redteam",status:"running",action:"redteam-jobs"});
+        return result;
+      }
+      if (!["attention","open","resolved"].includes(activeFilter)) return rows;
+      const failures = (live?.recent_stages || []).filter(s => s.status==="failed").reverse().map(s => stageEntry(s));
+      return issues.concat(failures);
+    }
+    function groupAttempts(rows) {
+      const groups = new Map();
+      for (const row of rows) {
+        const key = JSON.stringify([row.brick,row.action,row.host,row.target_sha256,row.status,row.exit_code,row.verdict,row.assembly]);
+        const first = groups.get(key);
+        if (first) first.attempts++;
+        else groups.set(key,{...row,attempts:1});
+      }
+      return [...groups.values()];
+    }
     function paintOperations(rows) {
-      if (activeFilter === "attention") rows = lastPaint[2];
-      const filtered = rows.filter(matchesFilter);
+      const filtered = timelineRows(rows).filter(matchesFilter);
+      const open = activeFilter === "open";
+      const daily = open && latestLive?.daily_check;
+      const key = JSON.stringify([activeFilter,searchQuery,rows.length,filtered,daily?.receipt_sha256]);
+      if (key === lastTimeline) return;
+      lastTimeline = key;
       empty.hidden = filtered.length > 0;
       if (!filtered.length) {
-        empty.textContent = rows.length ? "No commands match the current filter." : "Waiting for the first local command.";
+        empty.textContent = searchQuery ? "No matches. Clear the search or try a brick, file or receipt."
+          : ({open:"No open issues in retained activity.",resolved:"No verified repairs in retained activity.",running:"Nothing running right now.",complete:"No recent commands have completed.",attention:"No issues in retained activity."})[activeFilter] || "Waiting for the first local command.";
       }
       const list = document.createDocumentFragment();
       const seen = new Set();
-      for (const row of filtered) {
-        const item = commandLine((names[row.brick] || row.brick) + " · " + actionName(row), row);
+      const display = open ? groupAttempts(filtered) : filtered;
+      const scope = document.getElementById("issue-scope");
+      scope.hidden = !open || !display.length;
+      if (!scope.hidden) {
+        const count = new Set(display.map(row => row.brick)).size;
+        scope.textContent = count + (count === 1 ? " brick" : " bricks") + " · " + display.length
+          + (display.length === 1 ? " open issue" : " open issues");
+        const unknown = display.filter(missingScope).length;
+        if (unknown) scope.textContent += " ("+unknown+" without original scope)";
+      }
+      for (const row of display) {
+        const item = commandLine((names[row.brick] || row.brick || "Assembly") + " · " + actionName(row), row);
+        if (open) {
+          const tip = document.createElement("span");
+          tip.className = "tip";
+          tip.textContent = recoveryHint(row,daily);
+          item.append(tip);
+        }
         const key = row.id || row.started_at || ((row.brick || "") + row.action);
         seen.add(key);
         if (paintedOperations && !paintedOperations.has(key)) item.classList.add("enter");
@@ -1505,14 +1901,15 @@
         const native = stages.find(stg => stg.status === "failed") || stages[0];
         const working = keyActive || Boolean(active || brick === activeBrick);
         if (working) card.classList.remove("result-flash", "done-flash", "receive");
-        const commandNeedsReview = latest && (latest.status !== "finished" || latest.exit_code !== 0);
+        const commandNeedsReview = latest && needsReview(latest) && !latest.resolved;
         const newerStage = native && (native.status === "failed" || (!commandNeedsReview
           && (!latest || Date.parse(native.finished_at) > Date.parse(latest.heartbeat_at))));
         const result = newerStage ? native.status
-          : latest?.status === "finished" ? latest.exit_code === 0 ? "ok" : "failed"
+          : latest?.status === "finished" ? commandNeedsReview ? "failed" : latest.verdict==="NO_CHANGES" ? "idle" : "ok"
           : latest?.status;
         const needsAttention = ["failed", "interrupted", "stale"].includes(result);
-        const state = working ? "running" : result === "ok" ? "complete" : needsAttention ? "error" : "idle";
+        const historyOnly = !newerStage && commandNeedsReview && latest.history_only;
+        const state = working ? "running" : historyOnly ? "idle" : result === "ok" ? "complete" : needsAttention ? "error" : "idle";
         if (needsAttention) attention++;
         if (card.dataset.state === "running" && state === "complete") {
           flash(card, "done-flash");
@@ -1525,10 +1922,12 @@
         paintFile(card, reporting ? active && actionName(active) : active?.current_file);
         const label = card.querySelector(".brick-state");
         label.textContent = keyActive ? keyJobs + " active on key"
+          : active?.preparing ? "Preparing staged scan"
           : reporting && active ? "Running · " + elapsed(active.elapsed_ms)
           : active ? "Running · " + active.action + " · " + elapsed(active.elapsed_ms)
           : brick === activeBrick ? "Running · " + current.stage
           : newerStage ? stageDuration(stageSummary(native.status), native.wall_ms)
+          : historyOnly ? "Review history"
           : latest ? (latest.recovered ? "Resolved" : outcome(latest)) + " · " + elapsed(latest.elapsed_ms) : reporting && !controls.hidden ? reportState() : "Idle";
       }
       const label = `${attention} ${attention === 1 ? "brick needs" : "bricks need"} attention`;
@@ -1731,6 +2130,8 @@
       if (live.status === "stale") return "Updates stopped. Check the running process.";
       if (live.status !== "waiting_for_human") return stageSummary(live.status);
       const prompts = {
+        author_spec: "Complete the feature spec and plan",
+        scrutiny_floor: "Get an independent review of the latest changes",
         architecture_contract: "Supply the reviewed architecture contract",
         architecture_approval: "Review and approve the ForgeLine architecture",
         implementation_fill: "Complete the approved implementation",
@@ -1739,16 +2140,185 @@
       };
       return "Paused. " + (prompts[live.paused_at] || "Review the pending Assembly step");
     }
+    const pilotNode = id => document.getElementById(id);
+    const weekly = pilotNode("weekly"), pilotCheck = pilotNode("pilot-check");
+    const pilotNext = pilotNode("pilot-next");
+    const retryCheck = pilotNode("brick-retry");
+    function paintRetry() {
+      const row=latestLive?.latest_by_brick?.factory;
+      retryCheck.hidden=selected!=="factory" || pilotCheck.hidden || !row?.retry_staged || !needsReview(row) || !!row.resolved;
+      retryCheck.disabled=pilotCheck.disabled || paused || !!failures;
+    }
+    retryCheck.addEventListener("click",()=>{
+      paintRetry();
+      if (!retryCheck.disabled && !retryCheck.hidden) pilotCheck.click();
+    });
+    const modes = Array.from(document.querySelectorAll(".modes [data-mode]"));
+    function setMode(mode) {
+      if (!modes.some(b => b.dataset.mode === mode)) mode = "guided";
+      for (const b of modes) b.setAttribute("aria-pressed",String(b.dataset.mode === mode));
+      pilotNode("pilot-help").hidden = mode!=="guided";
+      pilotNode("pilot-info").hidden = mode!=="mission";
+      weekly.open = mode==="mission";
+    }
+    setMode(new URLSearchParams(location.search).get("view"));
+    for (const b of modes) b.addEventListener("click", () => {
+      setMode(b.dataset.mode);
+      {
+        const target=pilotNode({mission:"scoreboard",pro:"operations-title",guided:"pilot-title"}[b.dataset.mode]);
+        target.style.scrollMarginTop = (document.querySelector("header.bar").offsetHeight + 16)+"px";
+        target.scrollIntoView({block:"start"});
+      }
+      try {
+        const url = new URL(location.href);
+        url.searchParams.set("view",b.dataset.mode);
+        history.replaceState(null,"",url);
+      } catch { /* Standalone and embedded browsers have different URL policies. */ }
+    });
+    const packageCheck = pilotNode("package-verify"), packageProgress = pilotNode("package-progress");
+    const missionKey = data => JSON.stringify([data?.assembly?.feature,data?.assembly?.run_sha256,data?.assembly?.status,data?.assembly?.paused_at]);
+    let checkedMission;
+    packageCheck.addEventListener("click",async()=>{
+      checkedMission=missionKey(latestLive);
+      packageCheck.disabled=true;
+      packageProgress.hidden=false;
+      packageProgress.textContent="Verifying the current package and release evidence…";
+      try {
+        const response = await fetch("/api/live/package",{headers:{"X-Factory-Studio-Token":token},signal:AbortSignal.timeout?.(30000)});
+        if(!response.ok) throw new Error();
+        const result=await response.json();
+        if (checkedMission!==missionKey(latestLive) || (result.feature && (result.feature!==latestLive?.assembly?.feature
+          || result.run_sha256!==latestLive?.assembly?.run_sha256))) throw new Error();
+        const guidance={LOCAL_PACKAGE_READY:"Local package verified. The release owner still controls distribution.",
+          BLOCKED:"Delivery blocked. Repair the failed release gate, then resume.",
+          WAITING_FOR_HUMAN:result.checkpoint ? assemblyStatus({status:"waiting_for_human",paused_at:result.checkpoint})+". Resume the same intent."
+            : "Waiting for approval. Resume the same intent after the human checkpoint.",
+          NO_MISSION:"No current Assembly. Start a named feature first."};
+        const pin=result.receipt ? " · Receipt "+result.receipt.slice(0,12) : "";
+        packageProgress.textContent=(guidance[result.status] || "No current package proof. Check the approved intent and release inputs.")+pin+" · Checked "+new Date().toLocaleTimeString();
+      } catch { packageProgress.textContent="Package evidence unavailable. Check the mission in the terminal."; }
+      finally { packageCheck.disabled=false; }
+    });
+    let weeklyKey, lastWins;
+    function paintWeek(w, savings, proofs) {
+      const key = JSON.stringify([w,savings?.saved_tokens,savings?.pairs,proofs?.caught]);
+      if (weeklyKey===key) return;
+      weeklyKey=key;
+      const count = w?.checks || 0;
+      const streak = w?.streak || 0;
+      const wins = w?.boss_wins || 0;
+      pilotNode("week-head").textContent = count
+        ? w.passes+(w.passes===1?" change passed":" changes passed")+" · "+streak+" in a row"
+        : "Your first checked change starts the week";
+      const days = w?.days || [0,0,0,0,0,0,0];
+      const chart = pilotNode("week-chart");
+      const labels = [], max = Math.max(...days,1);
+      chart.replaceChildren(...days.map((n,i) => {
+        const date = new Date(Date.now()-(6-i)*86400000);
+        const title = date.toLocaleDateString("en",{weekday:"short",timeZone:"UTC"})+" · "+n;
+        labels.push(title);
+        const cell = document.createElement("span"), bar = document.createElement("i");
+        cell.title=title;
+        bar.style.setProperty("--size",n?Math.round(42*n/max+5)+"px":"3px");
+        bar.classList.toggle("empty",!n);
+        cell.append(bar,title.slice(0,1));
+        return cell;
+      }));
+      chart.setAttribute("aria-label","Distinct passing changes by day. "+labels.join(", "));
+      pilotNode("week-prize").textContent = wins ? "Boss cleared · "+wins+(wins===1?" hard-won repair":" hard-won repairs")
+        : w?.repairs ? "Repair verified · "+w.repairs
+        : streak>=3 ? "On a roll · "+streak+" distinct changes passed in a row"
+        : "Build your streak with a different passing change";
+      if (lastWins!=null && wins>lastWins) {
+        flash(weekly,"win");
+        announce("Boss cleared. A verified fix after multiple failures.");
+      }
+      lastWins=wins;
+      pilotNode("personal-records").textContent = count+(count===1?" check":" checks")+" · "+(w?.reused||0)+(w?.reused===1?" scan reused":" scans reused")+" · "+
+        (w?.best_ms!=null?"Fastest pass "+elapsed(w.best_ms):"No passing time yet")+" · "+(w?.repairs||0)+(w?.repairs===1?" verified repair":" verified repairs");
+      const delta=w?.saved_ms;
+      pilotNode("week-cost").textContent=delta==null?"Measure equivalent runs to compare time."
+        : (delta===0?"Same time":elapsed(Math.abs(delta))+(delta<0?" slower":" saved"))+" across "+w.pairs+(w.pairs===1?" matched run":" matched runs");
+      pilotNode("week-head").textContent+=" · "+(delta==null?"No matched timings":pilotNode("week-cost").textContent);
+      const matched=savings?.pairs>0 && /^-?\d+$/.test(String(savings.saved_tokens));
+      const tokens=matched ? BigInt(savings.saved_tokens) : 0n;
+      const proof=Number.isSafeInteger(proofs?.caught) ? countFormat.format(proofs.caught)+" test catches" : "No proof count";
+      pilotNode("project-impact").textContent="Project · "+proof+" · "+(matched
+        ? countFormat.format(tokens<0n?-tokens:tokens)+(tokens<0n?" extra tokens":" tokens saved")+" across "+savings.pairs+(savings.pairs===1?" pair":" pairs")
+        : "No matched token runs");
+      const suggestions={correctness:"Challenge the changed behavior first.",security:"Start with the local scan.",reliability:"Check the required proof inputs.",performance:"Prepare the next staged check.",ux:"Inspect the design checks."};
+      const priority=w?.repeat_priority;
+      pilotNode("habit").textContent = suggestions[priority] && w.repeat_count>=2
+        ? priority[0].toUpperCase()+priority.slice(1)+" needed attention "+w.repeat_count+" times. "+suggestions[priority] : "";
+    }
+    function paintCoach(data) {
+      paintWeek(data.weekly,data.token_savings,data.proof_outcomes);
+      if (checkedMission!==missionKey(data)) packageProgress.hidden=true;
+      const state = data.assistant?.state;
+      const busy = state==="CHECKING" || state==="PREPARING";
+      const waiting=data.assembly?.status==="waiting_for_human";
+      const issue=Number(attentionCount.textContent)>0;
+      const running=isActive || busy;
+      pilotCheck.hidden=!state;
+      pilotCheck.disabled=state==="CHECKING" || state==="EMPTY" || waiting || paused || Boolean(data.active_by_brick?.factory && !data.active_by_brick.factory.preparing);
+      pilotCheck.textContent=state==="CHECKING"?"Checking…":state==="PREPARING"?"Queue recheck":"Recheck staged";
+      paintRetry();
+      const label=waiting?"Human checkpoint":running?"Follow work in progress":issue?"Review open issues"
+        : state==="EMPTY"?"Stage your next change":state==="READY"?"Ready for a fresh check":data.daily_check?.verdict==="PASS"?"Last local check passed":"Check your next change";
+      pilotNode("pilot-title").textContent=label;
+      const note={WAITING:"Watching the Git index.",PREPARING:"Preparing offline. No credit until you check.",
+        READY:"Scan prepared. Recheck verifies the current bytes.",CHECKING:"Validating the index and scanner.",
+        EMPTY:"No staged changes. Stage a file to check it.",CHECKED:"See the latest verdict below.",UNAVAILABLE:"No reusable scan. You can still run the staged check."};
+      pilotNode("prepare-note").textContent=waiting?"Confirm the requested decision in your terminal.":
+        note[state] || (issue?"Open the failed check for its recovery step.":"Read-only viewer · Run factory live --assist for local rechecks.");
+      const unknown=issue && (data.issue_history || []).some(row=>!row.resolved && needsReview(row) && missingScope(row));
+      pilotNode("pilot-help").textContent=unknown?"Some earlier checks lack their original scope. Review those results separately."
+        : issue?"Fix the reported cause. Only a passing retry of the same scope clears it."
+        : state?"Only staged files are checked here. Project tests need your approval in the terminal."
+        :"Stage one change, check it, then challenge the test that protects it.";
+      pilotNext.dataset.target=waiting?"objective":isActive?"running":issue?"open":"objective";
+      pilotNext.textContent=waiting?"Review checkpoint":isActive?"See activity":issue?"Open issues →":objective.textContent;
+      const feature = data.assembly?.feature;
+      const name = typeof feature==="string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(feature) ? feature : "NAME";
+      pilotNode("resume-intent").textContent="factory continue "+name+" --persist-intent";
+      const budget=data.resources;
+      pilotNode("capacity").textContent=!budget?"No active worker budget.": "Advisory share per active brick · "+
+        [budget.cpu_workers_per_brick+" CPU slots",budget.memory_mib_per_brick!=null?budget.memory_mib_per_brick+" MiB":null,
+        budget.model_tokens_per_brick!=null?budget.model_tokens_per_brick+" model tokens":null].filter(Boolean).join(" · ");
+    }
+    pilotNext.addEventListener("click",()=>{
+      const target=pilotNext.dataset.target;
+      if(target==="objective") objective.click();
+      else document.querySelector('[data-show="'+target+'"]')?.click();
+    });
+    pilotCheck.addEventListener("click",async()=>{
+      if (pilotCheck.disabled || pilotCheck.hidden || paused || failures) return;
+      pilotCheck.disabled=true;
+      paintRetry();
+      try {
+        const reply=await fetch("/api/live/recheck",{method:"POST",headers:{"X-Factory-Studio-Token":token},signal:pollSignal()});
+        if(!reply.ok && reply.status!==409) throw new Error();
+        announce("Checking staged changes");
+      } catch { announce("Could not request the check. Inspect activity before retrying."); }
+      idleTag=null;
+      clearTimeout(timer);
+      poll();
+    });
     function paint(data) {
+      if (data.assistant?.state==="PREPARING" && !data.active_by_brick.factory) {
+        const factory={brick:"factory",action:"Prepare staged scan",status:"running",host:"terminal",preparing:true};
+        data={...data,active_by_brick:{...data.active_by_brick,factory}};
+      }
       latestLive = data;
       const daily = data.daily_check;
       const check = document.getElementById("last-check");
       check.hidden = !daily;
       if (daily && (!daily.receipt_sha256 || check.dataset.pin !== daily.receipt_sha256)) {
-        const next = daily.verdict === "BLOCK" ? "Fix the blocked checks and retry."
-          : daily.verdict === "WARN" ? "Review warnings in the terminal." : "Recheck after changes.";
+        const emptyStage = daily.verdict === "NO_CHANGES";
+        const next = emptyStage ? "Stage a change to check it. No proof was recorded." : daily.verdict === "BLOCK" ? "Fix the blocked checks and retry."
+          : daily.verdict === "WARN" ? "Review warnings in the terminal." : daily.review?.repair==="staged_latency" ? "Scan timed out. Retry the same check with --budget 300." : "Recheck after changes.";
         document.getElementById("check-title").textContent = ["Last check", daily.scope, daily.task,
-          daily.verdict, daily.lanes + " checks", elapsed(daily.elapsed_ms)].filter(Boolean).join(" · ");
+          emptyStage ? "No staged changes" : daily.verdict, emptyStage ? "" : daily.lanes + " checks", elapsed(daily.elapsed_ms)].filter(Boolean).join(" · ");
         const labels = {correctness:"Correctness",security:"Security",performance:"Check time",ux:"UX",reliability:"Reliability"};
         const chips = Object.entries(daily.review?.lenses || {}).map(([name, item]) => {
           const chip = document.createElement("span");
@@ -1757,7 +2327,7 @@
           return chip;
         });
         document.getElementById("review-lenses").replaceChildren(...chips);
-        document.getElementById("review-next").textContent = daily.review?.next_action || next;
+        document.getElementById("review-next").textContent = emptyStage ? next : daily.review?.next_action || next;
         document.getElementById("review-pin").textContent = daily.receipt_sha256;
         check.dataset.pin = daily.receipt_sha256;
       }
@@ -1772,10 +2342,11 @@
       if (!controls.hidden && Date.now() >= nextCheck) checkReports();
       const {operations: rows, assembly: live, token_savings: savings} = data;
       paintTokenSavings(savings, data.token_usage, data.host_usage, data.local_usage);
-      paintMilestones(daily,data.proof_outcomes,live);
-      lastPaint = [rows, live, data.issue_history || rows];
+      paintMilestones(daily,data.proof_outcomes,live,savings,data.focus);
+      paintFocus(data);
+      lastPaint = [rows, live, data.issue_history || rows, data.latest_by_brick, data.active_by_brick];
       const running = Object.values(data.active_by_brick);
-      const completed = rows.filter(row => row.status === "finished" && row.exit_code === 0).length;
+      const completed = rows.filter(completedRow).length;
       const current = currentStage(live);
       const busy = new Set(running.map(row => row.brick));
       const owner = brickOf(current?.module);
@@ -1819,9 +2390,10 @@
           if (ringed) card.style.setProperty("--ring", String(Math.min(1, done / live.planned_stages)));
         }
       }
-      paintDetail(rows, live);
+      paintDetail(...lastPaint);
       paintHandoffs(live);
       paintOperations(rows);
+      paintCoach(data);
     }
     let failures = 0;
     const reconnect = document.getElementById("reconnect");
@@ -1841,19 +2413,31 @@
       if (inFlight || paused || document.hidden) return;
       inFlight = true;
       try {
-        const response = await fetch("/api/live", {headers: {"X-Factory-Studio-Token": token}, signal: pollSignal()});
+        const headers = {"X-Factory-Studio-Token": token};
+        if (idleTag && !isActive) headers["If-None-Match"] = idleTag;
+        const response = await fetch("/api/live", {headers, signal: pollSignal()});
+        if (response.status === 304 && headers["If-None-Match"]) {
+          if (!controls.hidden && Date.now() >= nextCheck) checkReports();
+          return;
+        }
         if (!response.ok) throw new Error("Activity unavailable");
         const data = await response.json();
         failures = 0;
-        if (!paused && !document.hidden) paint(data);
+        if (!paused && !document.hidden) {
+          paint(data);
+          idleTag = isActive ? null : response.headers.get("ETag");
+        }
         reconnect.hidden = true;
       } catch {
+        idleTag = null;
         if (!paused && !document.hidden) {
           isActive = false;
           failures++;
           workSignal.hidden = true;
           seenCommands = undefined;
           signal("offline", "Disconnected");
+          pilotCheck.disabled=true;
+          pilotNode("prepare-note").textContent="Disconnected. Reconnect before rechecking.";
           if (!controls.hidden) {
             keyJobs = 0;
             reportRequest?.abort();
@@ -1889,6 +2473,7 @@
       if (paused || document.hidden) fetch("/api/live/health", {signal: pollSignal()}).catch(() => {});
     }, 60000);
     document.addEventListener("visibilitychange", () => {
+      idleTag = null;
       clearTimeout(timer);
       if (document.hidden) {
         if (replayTimer !== null) replay.click();

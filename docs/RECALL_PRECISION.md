@@ -208,7 +208,12 @@ labelled every confirmed line without its arm or case
 | Confirmed fix-hunk recall | 24/60 (40.0%, 28.6–52.6%) | 33/60 (55.0%, 42.5–66.9%) |
 | Labelled fix-hunk recall | 24/60 (40.0%) | 31/60 (51.7%, 39.3–63.8%) |
 | Labelled precision | 124/124 (100%, 97.0–100%) | 172/180 (95.6%, 91.5–97.7%) |
-| F1 | 0.571 | 0.698 |
+| Composite using confirmed case recall and labelled line precision | 0.571 | 0.698 |
+| Composite using labelled case recall and labelled line precision | 0.571 | 0.671 |
+
+Both composites are harmonic means across **different units**. Neither is
+a conventional single-population F1 score. The intervals for line precision
+treat lines as independent and do not account for clustering within cases.
 
 The registered decision is **ADOPT_CLEAR**. v4 confirmed a fix-hunk line in 9
 cases where v2 did not, and v2 in none where v4 did not (one-sided McNemar
@@ -223,6 +228,114 @@ those cases with v2 and 12 with v4. One labeller answer was missing and was
 re-asked once, as registered. v4 was written on earlier cohorts; Q15 is its only
 held-out test, from a single run of one model family. Following the registered
 decision, v4 is now the shipped verifier and falsifier.
+
+### Reconcile the public Q15 counts
+
+```sh
+python scripts/verify_precision_gain.py study funnel docs/evidence/heldout-recall-result-q15-2023q23.json docs/evidence --receipt-sha256 6c085d778b4b177c44e15f593988f54df561ebf498580c07bf819e3890009fad
+```
+
+The observer checks the published receipt, registration and cohort hashes,
+then reconciles the stage counts. It has no scoring authority. The baseline
+reached 6 cases, the sink lane 25, and Hunter 45. Their union covered 51 of
+60 at the lead stage. The two verification arms shared the Hunter pass.
+Of its 45 cases, v4 lost 12 before confirmation and another two after
+labelling. The nine additional confirmed cases are relative to v2 on the
+same inputs. Neither the static lanes nor the observer can add confirmed
+credit here.
+
+The two arms retained 124 and 180 lines, with 122 in common, for 182
+unique labels. Both labellers independently marked 149 of the 180 v4
+lines TP before adjudication (82.8%). They used the same model family.
+Aggregate consistency cannot verify individual labels or replace the
+private replay or human calibration. Use a fresh checkout if Windows
+converted the receipt's final newline. The digest above pins the Git bytes.
+
+The public output compares labelled case recall and line precision with
+a strict 80% threshold. It also reports the separate 95% precision goal.
+A threshold result is descriptive. It cannot change a registered decision.
+
+The private `study audit` output includes a read-only `observer` trace for
+every registered case. Use the receipt hash and `case_ref` to compare
+replays. Each reference is a deterministic pseudonym, so keep traces local.
+A missing evaluation has null outcomes. An observed case with zero matching
+lines has explicit zero counts. The trace binds both arms, second-pass
+survivor counts and label support without copying file paths or source.
+Unreconciled records stop the audit. Only the aggregate receipt can be
+checked without the private evidence.
+
+**Read evidence.** Historical runs without a recorded handoff report
+`hunter_reads.status=UNVERIFIED`. The private audit accepts
+`--read-evidence DISPATCH DISPATCH_SHA READS READS_SHA` with an independently
+pinned result. It never generates acknowledgements. The custodian freezes
+one opaque ticket per case bundle, independent of the final study outcomes.
+Keep the mapping and all retrospective traces away from blind reviewers.
+
+The dispatch uses `factory.blind-dispatch.v1`, role `hunter`, the ordered
+case digest in `cohort_sha256`, the registered packet runner digest in
+`runner_sha256`, and UTC epoch milliseconds `start_ms` and `deadline_ms`.
+Each entry in `items` has a unique random 64-hex `id`, an `input_sha256`
+and a private `case_ref` computed as SHA-256 of the compact UTF-8 JSON
+array of the cohort digest and registered ID. The separate
+`factory.blind-read-log.v1` binds `dispatch_sha256`, `runner_sha256` and
+`output_sha256` for the saved Hunter findings. Its `items` return the
+ticket `id`, `input_sha256` and `read_ms` in the half-open time window.
+Missing, repeated, extra or late returns fail the check. A match verifies
+record consistency only. Provider identity, comprehension and detection
+accuracy require separate evidence.
+
+### Would an additional reviewer help?
+
+Q15 compared two verification policies on **one shared Hunter pass**. It cannot
+estimate the benefit of independent Hunters. A different question is whether
+a second or third set of saved predictions adds enough unique correct cases
+to justify extra review and compute. Compare already blinded, labelled
+outputs offline with this command.
+
+```sh
+python scripts/verify_precision_gain.py study overlap blind.json --packet-sha256 "$PIN"
+```
+
+Use a separately supplied digest. A minimal packet with opaque IDs looks like this.
+
+```json
+{
+  "schema": "factory.blind-overlap.v1",
+  "cases": ["c1", "c2"],
+  "arms": [
+    {"id": "A", "cases": ["c1", "c2"], "items": ["x"], "tokens": 20},
+    {"id": "B", "cases": ["c1", "c2"], "items": ["x", "y"], "tokens": 30}
+  ],
+  "labels": [
+    {"id": "x", "case": "c1", "hit": true, "label": "TP"},
+    {"id": "y", "case": "c2", "hit": true, "label": "UNCLEAR"}
+  ]
+}
+```
+
+The first arm is the reference. Assign the same item ID to the same observation
+in every arm before labelling. Include all registered cases, even empty ones.
+Record total tokens including retries per arm. Each union counts shared items
+once, sums reported tokens, and credits a case once only for a TP on a matching
+line. The paired counts show gained, lost, retained and missed cases
+relative to the first arm. The same-volume precision floor rounds the
+permitted error count down to a whole number. FP and UNCLEAR count against precision. No predictions means precision
+is undefined. Reported combinations are descriptive. They carry no scoring
+authority, proof of independent labels, timing measurement or cost advantage.
+
+**Proposed prospective test, not a registration.** Halving the two error rates
+from 31/60 labelled cases and 172/180 true lines would require at least 46/60
+cases and at most four non-TPs at 180 lines. With different volumes compare
+rates. Freeze a single primary comparison, model revisions, scope, exclusions,
+item mapping and equal total budgets before sampling. Count parallel overhead
+and record total cost and p95 wall time. Use an independent pilot to size the
+study for paired differences. Blind reviewers to arm and outcome. Resample
+repositories as paired clusters, preserving all cases and labels. Require the
+one-sided 95% upper bounds on both candidate/reference error ratios to clear
+0.5, with no cost or latency regression. Treat missing labels, zero reference
+errors or inadequate independent clusters as inconclusive. Keep exploratory
+combinations separate from the primary test. An observer can reconcile coverage
+and receipt gaps but cannot award credit.
 
 ### Q15 review order experiment · retrospective
 
@@ -299,7 +412,7 @@ test, the precision guards, missing rows and the decision with flagged cases rem
 It cannot establish reviewer independence, human correctness or pre-run chronology.
 
 ```sh
-python scripts/verify_precision_gain.py study audit docs/evidence/heldout-recall-result-q15-2023q23.json docs/evidence "$WORK" --receipt-sha256 4b43f5ad42b9bc25866098378b9e1d2155abfebab119a4c0c02090f81446b318
+python scripts/verify_precision_gain.py study audit docs/evidence/heldout-recall-result-q15-2023q23.json docs/evidence "$WORK" --receipt-sha256 6c085d778b4b177c44e15f593988f54df561ebf498580c07bf819e3890009fad
 python scripts/verify_precision_gain.py study order "$WORK/confirm-pass1-v4.json" "$WORK/caller-packets-v4.json" > order.json
 ```
 

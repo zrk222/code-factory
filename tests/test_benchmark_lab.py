@@ -63,6 +63,284 @@ def test_paired_study_rejects_changed_receipt_before_opening_evidence(tmp_path, 
     assert not absent.exists()
 
 
+def test_study_read_handoff_is_exact_and_bounded(tmp_path):
+    def pin(x):
+        return hashlib.sha256(x.encode()).hexdigest()
+
+    def freeze(name, data):
+        path = tmp_path / name
+        path.write_bytes(_gain["_study_json"](data, sort=True))
+        return str(path), hashlib.sha256(path.read_bytes()).hexdigest()
+
+    ids = ["case-1", "case-2"]
+    cohort, runner, out = pin("scope"), pin("runner"), pin("output")
+    roster = [
+        dict(
+            id=pin(i),
+            case_ref=_gain["_case_ticket"](cohort, i),
+            input_sha256=pin(i + " bytes"),
+        )
+        for i in ids
+    ]
+    dispatch = dict(
+        schema="factory.blind-dispatch.v1",
+        cohort_sha256=cohort,
+        runner_sha256=runner,
+        role="hunter",
+        start_ms=100,
+        deadline_ms=200,
+        items=roster,
+    )
+    path, sha = freeze("dispatch.json", dispatch)
+    log = dict(
+        schema="factory.blind-read-log.v1",
+        dispatch_sha256=sha,
+        output_sha256=out,
+        runner_sha256=runner,
+        items=[
+            dict(id=r["id"], input_sha256=r["input_sha256"], read_ms=199)
+            for r in reversed(roster)
+        ],
+    )
+    verify = _gain["_verify_study_reads"]
+
+    def audit(value):
+        return verify((path, sha, *freeze("log.json", value)), ids, cohort, runner, out)
+
+    assert audit(log)["acknowledgements"] == 2
+    name = "caller-verdicts-v4.json"
+    _, artifact_hash = freeze(name, log["items"])
+    assert _gain["_study_file"](tmp_path, name, artifact_hash) == log["items"]
+    garbled = b'[{"vote":1,"vote":2}]'
+    (tmp_path / name).write_bytes(garbled)
+    with pytest.raises(ValueError):
+        _gain["_study_file"](tmp_path, name, hashlib.sha256(garbled).hexdigest())
+    for key, val in (
+        ("runner_sha256", pin("another")),
+        ("dispatch_sha256", pin("other")),
+        ("output_sha256", pin("old")),
+        ("items", log["items"][:1]),
+        ("items", log["items"] * 2),
+        ("results", []),
+    ):
+        with pytest.raises(ValueError):
+            audit({**log, key: val})
+    for key, val in (
+        ("read_ms", True),
+        ("read_ms", 99),
+        ("read_ms", 200),
+        ("read_ms", 201),
+        ("input_sha256", pin("other")),
+        ("verdict", "TP"),
+    ):
+        tamper = copy.deepcopy(log)
+        tamper["items"][0][key] = val
+        with pytest.raises(ValueError):
+            audit(tamper)
+    f, h = freeze("valid.json", log)
+    for bad in [(path, pin("wrong"), f, h), (path, sha, f, pin("wrong"))]:
+        with pytest.raises(ValueError, match="digest"):
+            verify(bad, ids, cohort, runner, out)
+
+
+def test_study_case_trace_preserves_scope_and_no_credit():
+    seen = {
+        "first-private": dict(
+            hunter={"hit": True}, baseline={"hit": False}, sink={"hit": True}
+        )
+    }
+    cases = {"first-private": {}, "missing-private": {}}
+    origin = dict(
+        case="first-private",
+        true=True,
+        agreed=False,
+        fix_hunk=True,
+        first_pass=False,
+        path="private-path",
+        id="private-line",
+        label="TP",
+    )
+    receipt = dict(
+        M2=dict(hunter={"hits": 1}, union={"hits": 1}),
+        M3=dict(baseline={"hits": 0}, sink_coverage={"hits": 1}),
+    )
+
+    def trace():
+        return _gain["_study_traces"](cases, seen, [], [origin], receipt, "a" * 64)
+
+    one = trace()
+    assert one == trace() and one["scoring_authority"] is False
+    rows = one["cases"]
+    assert len(rows) == len(
+        {r["case_ref"] for r in rows}
+    ) == 2 and "private" not in json.dumps(rows)
+    reviewed = next(r for r in rows if r["evaluation"] == "OBSERVED")
+    assert (
+        reviewed["v4"]["labelled_cases"] == 1
+        and reviewed["v4"]["second_pass_lines"] == 1
+    )
+    assert reviewed["v2"]["confirmed_cases"] == 0
+    assert next(r for r in rows if r["evaluation"] == "MISSING")["v4"] is None
+    assert (
+        one["trace_sha256"]
+        == hashlib.sha256(_gain["_study_json"](rows, sort=True)).hexdigest()
+    )
+    for value in (1, None, False):
+        seen["first-private"]["hunter"]["hit"] = value
+        with pytest.raises(ValueError):
+            trace()
+    seen["first-private"]["hunter"]["hit"] = True
+    origin["case"] = "missing-private"
+    with pytest.raises(ValueError):
+        trace()
+    origin["case"] = "first-private"
+    receipt["M2"]["union"]["hits"] = 2
+    with pytest.raises(ValueError):
+        trace()
+
+
+def test_study_observer_reconciles_registered_funnel(tmp_path, capsys):
+    root = Path(__file__).resolve().parents[1]
+    evidence = root / "docs/evidence"
+    receipt = evidence / "heldout-recall-result-q15-2023q23.json"
+    pin = "6c085d778b4b177c44e15f593988f54df561ebf498580c07bf819e3890009fad"
+    argv = ["funnel", str(receipt), str(evidence), "--receipt-sha256", pin]
+    assert _gain["study_main"](argv) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert (
+        summary["qualification"] == "aggregate_only"
+        and not summary["scoring_authority"]
+    )
+    assert summary["registered"] == 60 and summary["unique_lines"] == 182
+    assert summary["lead_cases"] == dict(
+        baseline=6, sink_coverage=25, hunter=45, union=51
+    )
+    assert summary["paired_confirmed"] == dict(both=24, gained=9, lost=0, neither=27)
+    assert summary["v4"]["labelled_cases"] == 31
+    assert summary["v4"]["joint_tp_lines"] == 149
+    assert summary["v4"]["unclear"] == 1
+    goals = summary["v4"]["goals"]
+    assert goals["minimum_cases_over_80_percent"] == 49
+    assert goals["additional_cases_without_losses"] == 18
+    assert (
+        not goals["case_rate_over_80_percent"]
+        and goals["line_precision_at_least_95_percent"]
+    )
+    check = _gain["_study_goals"]
+    assert not check(96, 120, 80, 100)["line_precision_over_80_percent"]
+    assert check(96, 120, 0, 0)["line_precision_at_least_95_percent"] is None
+    assert check(97, 120, 95, 100)["case_rate_over_80_percent"]
+    assert summary["v4"]["precision"] == pytest.approx(172 / 180)
+    assert summary["v4"]["labelled_case_rate"] == pytest.approx(31 / 60)
+    assert summary["v4"]["unconfirmed_lead_cases"] == 12
+    assert summary["v2"]["unconfirmed_lead_cases"] == 21
+    assert summary["v4"]["confirmed_cases"] == 33
+    assert _gain["_half_error_targets"](1, 3, 2, 3)["precision_floor"] == 1
+    with pytest.raises(ValueError, match="digest"):
+        _gain["study_funnel"](receipt, evidence, "0" * 64)
+
+    raw = json.loads(receipt.read_bytes())
+    for path, value in (
+        ("primary.PREC.v4_all.labels", {"TP": 172, "FP": 6, "UNCLEAR": 2}),
+        ("primary.PREC.v4_all.rate", 1.0),
+        ("primary.PREC.v2_only.rate", True),
+        ("primary.denominator", 60.0),
+        ("stages.v4.caller.TP", 14),
+        ("stages.v4.falsify.UNCLEAR", None),
+        ("stages.v2.verify.FP", -1),
+        ("stages.labelling.lines", 183),
+        ("primary.PREC.both.tp", 121),
+        ("primary.PREC.v4_only.labels.UNCLEAR", True),
+        ("funnel.v4.lost.verify_fp", 6),
+        ("primary.labelled_recall_v4.of", 58),
+        ("primary.v2_only_cases", [raw["primary"]["v4_only_cases"][0]]),
+        ("cases_without_evaluation_row", 1),
+        ("M2.union.hits", 44),
+        ("M3.baseline.of", 59),
+    ):
+        sample = copy.deepcopy(raw)
+        keys = path.split(".")
+        target = sample
+        for key in keys[:-1]:
+            target = target[key]
+        target[keys[-1]] = value
+        bad = tmp_path / "altered.json"
+        bad.write_text(json.dumps(sample), encoding="utf8")
+        with pytest.raises(ValueError):
+            _gain["study_funnel"](
+                bad, evidence, hashlib.sha256(bad.read_bytes()).hexdigest()
+            )
+
+
+def test_blind_overlap_compares_unique_cases_and_counts_all_tokens(tmp_path, capsys):
+    packet = dict(
+        schema="factory.blind-overlap.v1",
+        cases=["one", "two", "three"],
+        arms=[
+            dict(id=name, cases=["one", "two", "three"], items=ids, tokens=10)
+            for name, ids in (
+                ("A", ["shared", "wrong"]),
+                ("B", ["shared", "extra"]),
+                ("C", ["unclear"]),
+            )
+        ],
+        labels=[
+            dict(id=item, case=case, label=label, hit=True)
+            for item, case, label in (
+                ("shared", "one", "TP"),
+                ("extra", "two", "TP"),
+                ("wrong", "three", "FP"),
+                ("unclear", "three", "UNCLEAR"),
+            )
+        ],
+    )
+    path = tmp_path / "blind.json"
+    path.write_text(json.dumps(packet), encoding="utf8")
+    pin = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert _gain["study_main"](["overlap", str(path), "--packet-sha256", pin]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert (
+        len(result["comparisons"]) == 7
+        and result["qualification"] == "descriptive_only"
+    )
+    union = result["comparisons"][-1]
+    assert union["duplicate_lines"] == 1 and union["tokens"] == 30
+    assert union["paired_vs_reference"] == dict(gained=1, lost=0, retained=1, neither=1)
+    assert result["comparisons"][2]["paired_vs_reference"]["lost"] == 1
+    assert union["labelled_cases"] == 2 and union["precision"] == 0.5
+    assert union["unclear"] == 1 and union["recall"] == pytest.approx(2 / 3)
+    assert _gain["_half_error_targets"](31, 60, 172, 180) == dict(
+        minimum_hits=46,
+        maximum_non_tp_at_same_volume=4,
+        precision_floor=pytest.approx(176 / 180),
+    )
+    packet["arms"].pop()
+    packet["labels"].pop()
+    packet["arms"][0]["items"] = []
+    packet["labels"].pop()
+    path.write_text(json.dumps(packet), encoding="utf8")
+    compare = _gain["compare_study_overlap"]
+    with pytest.raises(ValueError, match="digest mismatch"):
+        compare(path, pin)
+    assert (
+        compare(path, hashlib.sha256(path.read_bytes()).hexdigest())["comparisons"][0][
+            "precision"
+        ]
+        is None
+    )
+    for key, value in (
+        ("cases", ["one"]),
+        ("tokens", True),
+        ("items", ["extra", "extra"]),
+        ("items", ["absent"]),
+    ):
+        bad = json.loads(json.dumps(packet))
+        bad["arms"][0][key] = value
+        path.write_text(json.dumps(bad), encoding="utf8")
+        with pytest.raises(ValueError):
+            compare(path, hashlib.sha256(path.read_bytes()).hexdigest())
+
+
 def test_study_review_order(tmp_path):
     digest = "a" * 64
     first = {

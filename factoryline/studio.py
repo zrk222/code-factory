@@ -2924,10 +2924,19 @@ class _StudioHandler(BaseHTTPRequestHandler):
     frame_ancestors = "'none'"
     image_sources = "'self'"
 
-    def _headers(self, status: int, content_type: str, content_length: int = 0) -> None:
+    def _headers(
+        self,
+        status: int,
+        content_type: str,
+        content_length: int = 0,
+        *,
+        etag: str | None = None,
+    ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(content_length))
+        if etag is not None:
+            self.send_header("ETag", etag)
         self.send_header("Cache-Control", "no-store")
         self.send_header(
             "Content-Security-Policy",
@@ -2943,9 +2952,18 @@ class _StudioHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _json(self, status: int, value: dict[str, Any]) -> None:
-        body = json.dumps(value, sort_keys=True).encode("utf-8")
-        self._headers(status, "application/json; charset=utf-8", len(body))
-        self.wfile.write(body)
+        self._json_body(status, json.dumps(value, sort_keys=True).encode("utf-8"))
+
+    def _json_body(self, status: int, body: bytes, tag: str | None = None) -> None:
+        unchanged = tag is not None and self.headers.get("If-None-Match") == tag
+        self._headers(
+            304 if unchanged else status,
+            "application/json; charset=utf-8",
+            len(body),
+            etag=tag,
+        )
+        if not unchanged:
+            self.wfile.write(body)
 
     def _error(self, status: int, code: str, message: str) -> None:
         self._json(
@@ -2997,11 +3015,17 @@ class _StudioHandler(BaseHTTPRequestHandler):
         payload["listener"] = {**payload["listener"], "port": self.server.server_port}
         self._json(200, payload)
 
-    def _serve_token_json(self, operation: Callable[[Path], dict[str, Any]]) -> None:
+    def _serve_token_json(
+        self, operation: Callable[[Path], dict[str, Any] | tuple[bytes, str]]
+    ) -> None:
         if not self._has_valid_token():
             self._error(403, "TOKEN_REQUIRED", "valid Studio session token required")
             return
-        self._json(200, operation(self.studio_root))
+        value = operation(self.studio_root)
+        if isinstance(value, tuple):
+            self._json_body(200, *value)
+        else:
+            self._json(200, value)
 
     def _graph_ops_payload(self, root: Path) -> dict[str, Any]:
         payload = graph_ops_snapshot(root)
@@ -3240,9 +3264,52 @@ ACTIVITY_FRAME_ANCESTORS = (
 )
 
 
+_FRAME_LOCK = threading.Lock()
+
+
 class _ActivityHandler(_StudioHandler):
     frame_ancestors = ACTIVITY_FRAME_ANCESTORS
     image_sources = "'self' blob:"
+
+    def handle(self):
+        from .live_activity import app_scope
+
+        with app_scope(getattr(self.server, "workflow_scope", None)):
+            super().handle()
+
+    def _snapshot(self, root):
+        from .worker_budget import shared_resource_budget
+
+        data = live_view_snapshot(root)
+        active = len(data["active_by_brick"])
+        if active:
+            limit = os.environ.get("FACTORY_MODEL_TOKEN_BUDGET", "")
+            tokens = int(limit) if re.fullmatch("[0-9]{1,12}", limit) else None
+            data["resources"] = shared_resource_budget(active, model_tokens=tokens)
+        return data
+
+    def _shared_snapshot(self, root):
+        """Join overlapping, authenticated reads on this server. Never reuse a past frame."""
+        from concurrent.futures import Future
+
+        with _FRAME_LOCK:
+            pending = getattr(self.server, "live_frame", None)
+            if pending is None:
+                self.server.live_frame = frame = Future()
+        if pending is not None:
+            return pending.result(timeout=2.5)
+        try:
+            body = json.dumps(self._snapshot(root), sort_keys=True).encode("utf-8")
+            result = body, f'"{hashlib.sha256(body).hexdigest()}"'
+        except BaseException as exc:
+            frame.set_exception(exc)
+            raise
+        else:
+            frame.set_result(result)
+            return result
+        finally:
+            with _FRAME_LOCK:
+                self.server.live_frame = None
 
     def _serve_reporting(self):
         from .live_activity import reporting_snapshot
@@ -3258,6 +3325,42 @@ class _ActivityHandler(_StudioHandler):
             200,
             reporting_snapshot(self.studio_root, read=self.path.endswith("/summary")),
         )
+
+    def _package_status(self, root):
+        """Check only the selected Assembly on explicit request, never on a poll."""
+        from .continuation import persisted_intent_view
+        from .live_activity import _assembly_view
+
+        from . import compat_sha
+
+        assembly = _assembly_view(root) or {}
+        feature = assembly.get("feature")
+        if not isinstance(feature, str) or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", feature
+        ):
+            return {"status": "NO_MISSION"}
+        view = persisted_intent_view(root, feature)
+        if (
+            not view
+            or not view.get("run_id")
+            or compat_sha(view["run_id"]) != assembly.get("run_sha256")
+            or (
+                view["status"] == "LOCAL_PACKAGE_READY"
+                and assembly.get("status") != "completed"
+            )
+            or (
+                view["status"] == "WAITING_FOR_HUMAN"
+                and assembly.get("status") != "waiting_for_human"
+            )
+        ):
+            return {"status": "UNVERIFIED"}
+        return {
+            "status": view["status"],
+            "feature": feature,
+            "receipt": view["state_sha256"],
+            "run_sha256": assembly["run_sha256"],
+            **({"checkpoint": view["checkpoint"]} if "checkpoint" in view else {}),
+        }
 
     def _serve_appforge_media(self, capture_id: str) -> None:
         from .appforge_design import appforge_gallery_media
@@ -3280,8 +3383,7 @@ class _ActivityHandler(_StudioHandler):
     def do_GET(self) -> None:
         from .live_activity import activity_identity
 
-        port = self.server.server_port
-        if self.headers.get("Host") not in {f"127.0.0.1:{port}", f"localhost:{port}"}:
+        if not self._has_local_host():
             self._error(403, "ORIGIN_REJECTED", "Use the local activity URL")
             return
         self.server.last_view = monotonic()
@@ -3292,8 +3394,19 @@ class _ActivityHandler(_StudioHandler):
         elif self.path in ("/api/live/reporting", "/api/live/reporting/summary"):
             self._serve_reporting()
         elif self.path == "/api/live":
-            self._serve_token_json(live_view_snapshot)
-        elif self.path.partition("?")[0] == "/appforge":
+            try:
+                self._serve_token_json(self._shared_snapshot)
+            except TimeoutError:
+                self._error(503, "BUSY", "Activity refresh is busy. Retry shortly.")
+        elif self.path == "/api/live/package":
+            self._serve_token_json(self._package_status)
+        elif self.path == "/favicon.ico":
+            self._serve_favicon()
+        else:
+            self._activity_gallery()
+
+    def _activity_gallery(self):
+        if self.path.partition("?")[0] == "/appforge":
             self._serve_html(_appforge_gallery_html)
         elif self.path == "/api/appforge/gallery":
             from .appforge_design import appforge_gallery_snapshot
@@ -3301,8 +3414,6 @@ class _ActivityHandler(_StudioHandler):
             self._serve_token_json(appforge_gallery_snapshot)
         elif self.path.startswith("/api/appforge/media/"):
             self._serve_appforge_media(self.path.removeprefix("/api/appforge/media/"))
-        elif self.path == "/favicon.ico":
-            self._serve_favicon()
         else:
             self._error(404, "NOT_FOUND", "Activity route not found")
 
@@ -3310,16 +3421,52 @@ class _ActivityHandler(_StudioHandler):
         self._error(405, "READ_ONLY", "The activity viewer cannot run commands")
 
 
-def serve_activity(root: Path, directory: Path, port: int, *, background: bool) -> None:
-    """Serve read-only activity on loopback, expiring idle background viewers."""
-    from .live_activity import write_live_record
+class _AssistedActivityHandler(_ActivityHandler):
+    """An explicitly started standalone viewer can request one fixed local check."""
 
+    frame_ancestors = "'none'"
+
+    def _snapshot(self, root):
+        return {**super()._snapshot(root), "assistant": self.assistant.status()}
+
+    def do_POST(self) -> None:
+        self.close_connection = True
+        if self.path != "/api/live/recheck":
+            return super().do_POST()
+        if not (
+            self._has_local_host()
+            and self.headers.get_all("Origin") == ["http://" + self.headers["Host"]]
+            and self.headers.get_all("Sec-Fetch-Site") == ["same-origin"]
+            and self.headers.get_all("Content-Length") == ["0"]
+            and "Transfer-Encoding" not in self.headers
+            and self._has_valid_token()
+        ):
+            self._error(403, "REFUSED", "Use the local assisted tab.")
+            return
+        accepted = self.assistant.recheck()
+        self._json(202 if accepted else 409, {"accepted": accepted})
+
+
+def serve_activity(
+    root: Path, directory: Path, port: int, *, background: bool, assistant=None
+) -> None:
+    """Serve local activity. Only foreground assisted sessions permit staged checks."""
+    from .live_activity import live_app, write_live_record
+
+    if background and assistant is not None:
+        raise ValueError("Assisted checking requires a foreground session")
+    base = _AssistedActivityHandler if assistant is not None else _ActivityHandler
     handler = type(
         "LocalActivity",
-        (_ActivityHandler,),
-        {"studio_root": root, "studio_token": secrets.token_urlsafe(32)},
+        (base,),
+        {
+            "studio_root": root,
+            "studio_token": secrets.token_urlsafe(32),
+            "assistant": assistant,
+        },
     )
     with ThreadingHTTPServer((LOOPBACK_HOST, port), handler) as server:
+        server.workflow_scope = live_app()
         server.daemon_threads = True
         server.last_view = monotonic()
         print(f"http://{LOOPBACK_HOST}:{server.server_port}/activity", flush=True)

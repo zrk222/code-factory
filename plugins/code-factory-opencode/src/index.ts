@@ -1,12 +1,14 @@
 import { type Plugin, tool } from "@opencode-ai/plugin";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
+import { readinessArgs, readinessReport } from "../../muse-code-factory-audit/mcp/readiness.mjs";
 import {
   LANES,
   type Lane,
   type Result,
   audit,
   findings,
+  runCommand,
   summary,
 } from "@factoryline/proof-client";
 
@@ -16,6 +18,8 @@ type State = {
   observations: Map<string, Observation>;
   running: Set<string>;
   pending: Set<string>;
+  idle: Set<string>;
+  automatic?: { sessionID: string; controller: AbortController };
   fingerprints: Map<string, string>;
   notifications: Map<string, string>;
   revision: number;
@@ -37,6 +41,7 @@ function makeState(root: string): State {
     observations: new Map(),
     running: new Set(),
     pending: new Set(),
+    idle: new Set(),
     fingerprints: new Map(),
     notifications: new Map(),
     revision: 0,
@@ -61,10 +66,12 @@ function commandFor(options: Options, name: string, fallback: string): string {
 
 function invalidate(state: State): void {
   state.revision += 1;
+  state.automatic?.controller.abort();
 }
 
 function isSourceFile(file: string): boolean {
   const normalized = file.replace(/\\/g, "/");
+  if (/(?:^|\/)\.(?:factory|forge)\/(?:[^/]+\.(?:json|toml|yaml|yml)|operator\/.*)$/.test(normalized)) return true;
   return !/(?:^|\/)(?:\.factory|\.forge|\.git|node_modules|dist|build|\.opencode)(?:\/|$)/.test(
     normalized,
   );
@@ -90,6 +97,7 @@ async function runLane(
   timeoutMs?: number,
 ): Promise<Result> {
   return audit(state.root, lane, {
+    liveHost: "opencode",
     factory: commandFor(options, "factoryCommand", "factory"),
     forge: commandFor(options, "forgeCommand", "forge"),
     ...(signal ? { signal } : {}),
@@ -102,9 +110,10 @@ async function runAutomaticAudit(
   sessionID: string,
   options: Options,
 ): Promise<void> {
-  if (state.busy) return;
-
+  const controller = new AbortController();
+  state.automatic = { sessionID, controller };
   state.busy = true;
+  trimObservations(state);
   state.running.add(sessionID);
   const observation: Observation = {
     results: [],
@@ -114,13 +123,15 @@ async function runAutomaticAudit(
 
   try {
     for (const lane of Object.keys(LANES) as Lane[]) {
+      if (controller.signal.aborted) break;
       observation.results.push(
-        await runLane(state, lane, options, undefined, 60_000),
+        await runLane(state, lane, options, controller.signal, 60_000),
       );
     }
   } catch {
     // Missing lanes stay visible as missing evidence in the summary.
   } finally {
+    delete state.automatic;
     state.busy = false;
     state.running.delete(sessionID);
   }
@@ -179,6 +190,14 @@ function findingForSession(
 
 function setupConfig(config: any): void {
   config.command ??= {};
+  config.command["cf-live"] ??= {
+    description: "Show the live seven-brick operations panel in this worktree",
+    template: "Call cf_live and show the local activity link. Report the next action. Do not start another audit.",
+  };
+  config.command["cf-ready"] ??= {
+    description: "Check worker setup and recent proofs before starting work",
+    template: "Call cf_readiness. State the worker status, repeated proof activity, and one next action. Never infer coverage or approval.",
+  };
   config.command["cf-audit"] ??= {
     description:
       "Run CF and ForgeLine, inspect gaps, and include both results in your summary",
@@ -187,10 +206,52 @@ function setupConfig(config: any): void {
   };
 }
 
+function liveTool(state: State, options: Options) {
+  return tool({
+    description: "Attach Code Factory Live to this workspace. No checks, repairs or external services.",
+    args: {},
+    async execute(_args, context) {
+      const root = await realpath(context.worktree || context.directory);
+      if (root !== state.root) throw new Error("Session workspace differs from this plugin's workspace.");
+      await context.ask({ permission: "cf_live", patterns: ["attach"], always: ["attach"],
+        metadata: { workspace: root } });
+      const run = await runCommand(commandFor(options, "factoryCommand", "factory"),
+        ["live", "--host", "opencode", "--root", root, "--attach"],
+        { root, signal: context.abort, liveHost: "opencode", timeoutMs: 12000, maxBytes: 4096 });
+      const url = run.stdout.trim();
+      const match = url.match(/^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/activity$/);
+      if (run.state !== "OBSERVED" || !match || Number(match[1]) > 65535)
+        return "INCOMPLETE. Check that factory live is installed and reachable.";
+      return `Code Factory Live · ${url}\nTerminal: factory live --terminal --host opencode`;
+    },
+  });
+}
+
+function readinessTool(state: State, options: Options) {
+  return tool({
+    description: "Read current worker readiness, repeat proof activity and next action without starting scans.",
+    args: {},
+    async execute(_args, context) {
+      const root = await realpath(context.worktree || context.directory);
+      if (root !== state.root) throw new Error("Session workspace differs from this plugin's workspace.");
+      await context.ask({
+        permission: "cf_audit", patterns: ["readiness"], always: ["readiness"],
+        metadata: { workspace: root, scope: "readiness" },
+      });
+      const revision = state.revision;
+      const run = await runCommand(commandFor(options, "factoryCommand", "factory"),
+        [...readinessArgs, root], { root, liveHost: "opencode", signal: context.abort, timeoutMs: 10000, maxBytes: 16384 });
+      if (revision !== state.revision) return JSON.stringify({ status: "STALE", release_approval: false });
+      return JSON.stringify(readinessReport(run.state === "OBSERVED" ? run.exitCode : null, run.stdout));
+    },
+  });
+}
+
 function auditTool(
   state: State,
   options: Options,
   textFor: ReturnType<typeof makeText>,
+  drain: () => void,
 ) {
   return tool({
     description:
@@ -201,7 +262,7 @@ function auditTool(
         .default("all"),
     },
     async execute({ scope }, context) {
-      return executeAudit(state, options, textFor, scope, context);
+      return executeAudit(state, options, textFor, scope, context).finally(drain);
     },
   });
 }
@@ -245,6 +306,10 @@ async function executeAudit(
         await runLane(state, lane, options, context.abort),
       );
     }
+    if (scope === "all" && !context.abort.aborted && observation.revision === state.revision) {
+      state.pending.delete(context.sessionID);
+      state.idle.delete(context.sessionID);
+    }
     return textFor(context.sessionID);
   } finally {
     state.busy = false;
@@ -263,6 +328,8 @@ function showToast(client: any, message: string) {
 }
 
 function deleteSession(state: State, sessionID: string): void {
+  if (state.automatic?.sessionID === sessionID) state.automatic.controller.abort();
+  state.idle.delete(sessionID);
   state.observations.delete(sessionID);
   state.notifications.delete(sessionID);
   state.pending.delete(sessionID);
@@ -277,28 +344,25 @@ async function onIdle(
   client: any,
   textFor: ReturnType<typeof makeText>,
 ): Promise<void> {
-  if (startAutomaticAudit(state, sessionID, autoAudit, options, client)) return;
+  if (autoAudit && state.pending.has(sessionID)) {
+    state.idle.add(sessionID);
+    drainIdle(state, options, client);
+    return;
+  }
   await notifyEvidence(state, sessionID, options, client, textFor);
 }
 
-function startAutomaticAudit(
-  state: State,
-  sessionID: string,
-  autoAudit: boolean,
-  options: Options,
-  client: any,
-): boolean {
-  if (!autoAudit || !state.pending.has(sessionID) || state.busy) return false;
-
+function drainIdle(state: State, options: Options, client: any): void {
+  if (state.busy) return;
+  const sessionID = state.idle.values().next().value;
+  if (!sessionID) return;
+  state.idle.delete(sessionID);
   state.pending.delete(sessionID);
   void runAutomaticAudit(state, sessionID, options).then(() => {
-    if (options.notifications === false) return;
-    return showToast(
-      client,
-      "CF and ForgeLine audit observations are ready. Use cf_evidence to inspect results and limits.",
-    ).catch(() => undefined);
+    drainIdle(state, options, client);
+    if (options.notifications === false || !state.observations.has(sessionID)) return;
+    return notifyEvidence(state, sessionID, options, client, makeText(state));
   });
-  return true;
 }
 
 async function notifyEvidence(
@@ -330,6 +394,7 @@ function diffEvent(state: State, properties: any): void {
   if (state.fingerprints.get(sessionID) === digest) return;
 
   state.fingerprints.set(sessionID, digest);
+  state.idle.delete(sessionID);
   invalidate(state);
   state.pending.add(sessionID);
 }
@@ -384,7 +449,7 @@ function markPendingEdit(state: State, input: any): void {
     return;
   }
   invalidate(state);
-  state.pending.add(input.sessionID);
+  state.idle.delete(input.sessionID);
 }
 
 function makeHooks(
@@ -396,11 +461,18 @@ function makeHooks(
   return {
     config: async (config: any) => setupConfig(config),
     tool: {
-      cf_audit: auditTool(state, options, textFor),
+      cf_live: liveTool(state, options),
+      cf_readiness: readinessTool(state, options),
+      cf_audit: auditTool(state, options, textFor, () => drainIdle(state, options, client)),
       cf_evidence: evidenceTool(textFor),
       cf_findings: findingTool(state),
     },
     "tool.execute.before": async (input: any) => markPendingEdit(state, input),
+    "tool.execute.after": async (input: any) => {
+      if (["edit", "write", "apply_patch", "multiedit"].includes(input.tool)) {
+        state.pending.add(input.sessionID);
+      }
+    },
     event: (arg: any) =>
       onEvent(
         state,

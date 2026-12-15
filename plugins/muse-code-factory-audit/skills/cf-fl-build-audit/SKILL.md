@@ -31,6 +31,10 @@ For changed Markdown, reStructuredText, AsciiDoc, text, YAML, or JSON PRD/spec d
 
 The automatic status calls never generate a design, execute tests, contact a provider, write source, approve, publish, deploy, merge, sign, or release. Their local receipts are evidence for review, not approval. These hooks are bounded triage: they do not claim full-code-depth penetration coverage. Use the deep-audit scope and coverage contract for complete multi-language, interprocedural, runtime, dependency, and adversarial testing; unsupported or unaccounted code must remain `INCOMPLETE`. For the actionable coverage queue and candidate-bound evaluation command, see `docs/DEEP_AUDIT_DECISIONS.md`.
 
+Use `cf_readiness` before a requested audit. Pass the absolute workspace path.
+Surface local proof counts and worker gaps. An INCOMPLETE response requires a
+compatible local CLI. Preserve separate signed review and release decisions.
+
 ## Unified native audit operation
 
 Use `factory scan --root PATH --deep --json` for the local audit overview.

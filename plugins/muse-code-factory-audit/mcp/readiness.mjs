@@ -1,0 +1,50 @@
+// Shared with the bundled OpenCode plugin. Never forward arbitrary CLI text to an agent.
+import { createHash } from 'node:crypto';
+
+export const readinessArgs = ['mcp', 'status', '--readiness', '--json', '--root'];
+const actions = new Map([
+  ['IDLE', ['CHECK_CHANGES']],
+  ['RUNNING', ['WAIT_FOR_RESULT']],
+  ['RETRYING', ['WAIT_FOR_RESULT']],
+  ['INTERRUPTED', ['CHECK_RUN_STATE']],
+  ['ATTENTION', ['REVIEW_FAILURE', 'REVIEW_ASSEMBLY']],
+  ['GAPS', ['INSPECT_LAST_CHECK']],
+  ['WORKER_BLOCKED', ['VERIFY_WORKERS']],
+  ['CHECKPOINT', ['ASK_HUMAN']],
+]);
+const fields = 'active_days attempted caught coverage_verified focus_brick independent_review_required next_action operator_check release_approval repeat_proof schema situation time_to_second_seconds worker_scope worker_stage worker_state';
+
+function validCounts(data) {
+  const { attempted, caught, active_days: days, time_to_second_seconds: elapsed } = data;
+  return [attempted, caught, days].every(n => Number.isSafeInteger(n) && n >= 0) &&
+    attempted <= 24 && caught <= attempted && days <= attempted && !!days === !!attempted &&
+    data.repeat_proof === (attempted >= 2) &&
+    (data.repeat_proof ? Number.isSafeInteger(elapsed) && elapsed >= 0 : elapsed === null);
+}
+
+function validBoundary(data) {
+  return data.schema === 'factory.project-readiness.v1' && data.coverage_verified === false &&
+    data.release_approval === false && data.independent_review_required === true &&
+    ['factory','specline','forge','hsf','prestige','appforge','redteam'].includes(data.focus_brick) &&
+    actions.get(data.situation)?.includes(data.next_action) &&
+    ['MISSING','BLOCKED','SIGNATURE_VERIFIED'].includes(data.worker_state) &&
+    (data.situation !== 'WORKER_BLOCKED' || data.worker_state === 'BLOCKED') &&
+    (data.situation !== 'IDLE' || data.worker_state !== 'BLOCKED') &&
+    typeof data.operator_check === 'boolean' && (!data.operator_check || data.worker_stage === 'manifest') &&
+    (data.worker_state === 'SIGNATURE_VERIFIED' ? data.worker_scope === 'full' : data.worker_scope === null) &&
+    (data.worker_state === 'BLOCKED' ? ['configuration', 'manifest', 'authorization'].includes(data.worker_stage) : data.worker_stage === null);
+}
+
+export function readinessReport(exitCode, stdout) {
+  try {
+    if (exitCode !== 0 || typeof stdout !== 'string' || stdout.length > 8192) throw new Error();
+    const { receipt_sha256: pin, ...data } = JSON.parse(stdout);
+    const keys = Object.keys(data).sort();
+    if (keys.join(' ') !== fields || !validCounts(data) || !validBoundary(data)) throw new Error();
+    if (createHash('sha256').update(JSON.stringify(data, keys)).digest('hex') !== pin) throw new Error();
+    return { ...data, receipt_sha256: pin };
+  } catch {
+    return { status: 'INCOMPLETE', release_approval: false,
+      reason: 'Check the installed Code Factory version and run factory mcp status --readiness --json locally.' };
+  }
+}

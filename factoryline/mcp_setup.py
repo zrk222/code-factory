@@ -63,6 +63,8 @@ def _command(root: Path, client: str = "generic") -> list[str]:
 def _json_config(root: Path, client: str = "generic") -> dict[str, object]:
     exe, *args = _command(root, client)
     entry = {"command": exe, "args": args}
+    if client == "cursor":
+        entry["env"] = {"FACTORY_LIVE_APP": "cursor"}
     if client == "t3":
         entry = {"enabled": True, "transport": {"type": "stdio", **entry, "env": []}}
     return {"mcpServers": {"code-factory": entry}}
@@ -225,9 +227,9 @@ def _evidence_profile_result(method: str, params: object, result: dict) -> dict:
 
 def _validated_install_client(client: str) -> str:
     normalized = client.strip().lower() if isinstance(client, str) else ""
-    if normalized not in {"junie", "copilot", "t3"}:
+    if normalized not in {"cursor", "junie", "copilot", "t3"}:
         raise McpSetupError(
-            "installation supports Junie, Copilot and T3", "MCP_CLIENT_REJECTED"
+            "installation supports Cursor, Junie, Copilot and T3", "MCP_CLIENT_REJECTED"
         )
     return normalized
 
@@ -275,14 +277,14 @@ def _install_copilot_agent(workspace: Path) -> dict[str, object]:
     }
 
 
-def _read_junie_config(target: Path) -> dict[str, object]:
+def _read_project_config(target: Path) -> dict[str, object]:
     current: dict[str, object] = {}
     if target.exists():
         try:
             loaded = json.loads(target.read_text(encoding="utf-8-sig"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise McpSetupError(
-                "existing Junie MCP config is not valid UTF-8 JSON",
+                "existing project MCP config is not valid UTF-8 JSON",
                 "MCP_SETUP_CONFLICT",
             ) from exc
         if (
@@ -291,19 +293,19 @@ def _read_junie_config(target: Path) -> dict[str, object]:
             or not isinstance(loaded.get("mcpServers", {}), dict)
         ):
             raise McpSetupError(
-                "existing Junie MCP config has an unsupported shape; copy the rendered entry manually",
+                "existing project MCP config has an unsupported shape; copy the rendered entry manually",
                 "MCP_SETUP_CONFLICT",
             )
         current = loaded
     return current
 
 
-def _merged_junie_config(
+def _merged_project_config(
     current: dict[str, object], expected: dict[str, object]
 ) -> bytes:
     servers = dict(current.get("mcpServers", {}))
     existing = servers.get("code-factory")
-    if existing is not None and existing != expected:
+    if "code-factory" in servers and existing != expected:
         raise McpSetupError(
             "existing code-factory MCP entry differs; no overwrite was performed",
             "MCP_SETUP_CONFLICT",
@@ -316,24 +318,30 @@ def _merged_junie_config(
     )
 
 
-def _write_junie_config(target: Path, encoded: bytes) -> str:
+def _write_project_config(target: Path, encoded: bytes) -> str:
+    from tempfile import NamedTemporaryFile
+
     if not target.exists() or target.read_bytes() != encoded:
         target.parent.mkdir(parents=True, exist_ok=True)
-        temporary = target.with_name(f".{target.name}.tmp")
-        temporary.write_bytes(encoded)
-        temporary.replace(target)
+        with NamedTemporaryFile(dir=target.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(encoded)
+        try:
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
         return "installed"
     return "already_current"
 
 
-def _junie_installation_receipt(
-    workspace: Path, target: Path, encoded: bytes, state: str
+def _project_installation_receipt(
+    workspace: Path, target: Path, encoded: bytes, state: str, client: str
 ) -> dict[str, object]:
     return {
         "schema": "factory.mcp.install.v1",
-        "marker": "FACTORY_JUNIE_MCP_INSTALLED",
+        "marker": f"FACTORY_{client.upper()}_MCP_INSTALLED",
         "state": state,
-        "client": "junie",
+        "client": client,
         "target": target.relative_to(workspace).as_posix(),
         "file_sha256": sha256(encoded).hexdigest(),
         "connection": {"command": "factory", "args": _command(workspace)[1:]},
@@ -343,17 +351,30 @@ def _junie_installation_receipt(
             "network": False,
             "approval": False,
         },
-        "next_action": "Enable custom MCP servers in JetBrains AI Assistant, confirm code-factory is active, then ask Junie for factory.junie_taxonomy before requesting a scoped factory.agent_proof_mission.",
+        "next_action": "Approve code-factory in Cursor, inspect factory.status with activity=true and open factory live --host cursor --terminal."
+        if client == "cursor"
+        else "Enable custom MCP servers in JetBrains AI Assistant, confirm code-factory is active, then ask Junie for factory.junie_taxonomy before requesting a scoped factory.agent_proof_mission.",
     }
 
 
-def _install_junie_config(workspace: Path) -> dict[str, object]:
-    target = workspace / ".junie/mcp/mcp.json"
-    expected = _json_config(workspace)["mcpServers"]["code-factory"]
-    current = _read_junie_config(target)
-    encoded = _merged_junie_config(current, expected)
-    state = _write_junie_config(target, encoded)
-    return _junie_installation_receipt(workspace, target, encoded, state)
+def _install_local_config(workspace: Path, client: str) -> dict[str, object]:
+    target = workspace / (
+        ".cursor/mcp.json" if client == "cursor" else ".junie/mcp/mcp.json"
+    )
+    for path in (target, *target.parents):
+        if path == workspace:
+            break
+        if path.is_symlink() or (
+            path.exists() and getattr(path.lstat(), "st_file_attributes", 0) & 0x400
+        ):
+            raise McpSetupError(
+                "refusing linked project configuration", "MCP_SETUP_CONFLICT"
+            )
+    expected = _json_config(workspace, client)["mcpServers"]["code-factory"]
+    current = _read_project_config(target)
+    encoded = _merged_project_config(current, expected)
+    state = _write_project_config(target, encoded)
+    return _project_installation_receipt(workspace, target, encoded, state, client)
 
 
 def _t3_mapping(parent: dict, key: str) -> dict:
@@ -461,4 +482,4 @@ def install_project_mcp_config(
         )
     if normalized == "copilot":
         return _install_copilot_agent(workspace)
-    return _install_junie_config(workspace)
+    return _install_local_config(workspace, normalized)

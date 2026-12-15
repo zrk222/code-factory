@@ -1828,6 +1828,72 @@ def test_pressure_sampling_never_sleeps_or_uses_stale_counters(monkeypatch):
     assert [budget._pressure()[1] for _ in range(5)] == [None, None, 95, 20, None]
 
 
+def test_low_memory_pool_bounds_competing_serial_callers(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event
+
+    from factoryline import worker_budget as budget
+
+    monkeypatch.setattr(budget, "_pressure", lambda: (800, 0))
+    filled = Barrier(3)
+    release = Event()
+    waiting = Event()
+    wait_for = budget._pool_slots.wait_for
+
+    def observe(predicate):
+        if not predicate():
+            waiting.set()
+        return wait_for(predicate)
+
+    def blocked(item):
+        filled.wait(timeout=5)
+        assert release.wait(timeout=5)
+        return item
+
+    monkeypatch.setattr(budget._pool_slots, "wait_for", observe)
+    with ThreadPoolExecutor(max_workers=3) as callers:
+        streams = [budget.ordered_work(blocked, [item], 1) for item in range(2)]
+        first, second = (callers.submit(next, stream) for stream in streams)
+        filled.wait(timeout=5)
+        third = callers.submit(next, budget.ordered_work(lambda _: 3, [None], 1))
+        try:
+            assert waiting.wait(timeout=5)
+            assert not third.done()
+        finally:
+            release.set()
+        assert [future.result(timeout=5) for future in (first, second, third)] == [
+            0,
+            1,
+            3,
+        ]
+        for stream in streams:
+            stream.close()
+    assert list(
+        budget.ordered_work(
+            lambda item: list(budget.ordered_work(str, [item], 2)), [1, 2], 2
+        )
+    ) == [["1"], ["2"]]
+
+
+def test_indexed_brick_shares_use_remainders_without_exceeding_budgets(monkeypatch):
+    from factoryline import worker_budget as budget
+
+    monkeypatch.delenv("FACTORY_CPU_QUOTA", raising=False)
+    monkeypatch.delenv("FACTORY_WORKERS", raising=False)
+    monkeypatch.setattr(budget, "_effective_cpu_count", lambda: (8, 8, False))
+    monkeypatch.setattr(budget, "_pressure", lambda: (3584, 0))
+    shares = [
+        budget.shared_resource_budget(3, model_tokens=5, brick_index=i)
+        for i in range(3)
+    ]
+    assert [share["cpu_workers_per_brick"] for share in shares] == [1, 1, 0]
+    assert [share["subprocess_workers_per_brick"] for share in shares] == [1, 1, 0]
+    assert [share["memory_mib_per_brick"] for share in shares] == [512, 512, 512]
+    assert [share["model_tokens_per_brick"] for share in shares] == [2, 2, 1]
+    with pytest.raises(ValueError, match="active brick"):
+        budget.shared_resource_budget(3, brick_index=3)
+
+
 def test_lightweight_worker_and_pr_import_boundaries():
     subprocess.run(
         [
@@ -2402,6 +2468,17 @@ def _daily_fixture(repo, monkeypatch):
 
         raw = subprocess.check_output(["git", "-C", str(repo), *daily._INDEX_DIFF])
         report["staged_scope"]["change_sha256"] = hashlib.sha256(raw).hexdigest()
+        report["staged_scope"]["captured"] = [
+            {
+                "path": path,
+                "sha256": hashlib.sha256(
+                    subprocess.check_output(
+                        ["git", "-C", str(repo), "cat-file", "blob", oid]
+                    )
+                ).hexdigest(),
+            }
+            for path, oid in daily._index_changes(raw)[1]
+        ]
         return report
 
     capture()
@@ -2582,6 +2659,42 @@ def test_daily_check_proof_trust_and_coverage(tmp_path, monkeypatch, capsys):
         "clean worktree"
         in _daily_verdict(tmp_path, capsys, "--trust-tests")["actions"][0]
     )
+
+
+def test_staged_budget_scales_with_snapshot_and_respects_explicit_limit(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline.cli_bootstrap import main
+
+    daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    capture = daily._check_child
+    remaining = []
+
+    def measure(root, deadline, *argv):
+        remaining.append(daily._remaining(deadline))
+        return capture(root, deadline, *argv)
+
+    monkeypatch.setattr(daily, "_check_child", measure)
+    for size, explicit, seconds in (
+        (1, None, 10),
+        (15, None, 150),
+        (15, 7, 7),
+        (15, 240, 240),
+        (31, None, 300),
+    ):
+        for index in range(size - 1):
+            (tmp_path / f"part{index}.py").write_text("a = 1\n")
+        git("add", "*.py")
+        flags = ["--budget", str(explicit)] if explicit else []
+        assert (
+            main(["check", "--root", str(tmp_path), "--staged", "--json", *flags]) == 0
+        )
+        record = json.loads(capsys.readouterr().out)
+        assert record["budget_seconds"] == seconds
+        assert len(record["snapshot"]["paths"]) == size
+        assert seconds - 5 < remaining[-1] <= seconds
+        assert record["verdict"] == "PASS"
+    assert _daily_verdict(tmp_path, capsys, "--budget", "301")["verdict"] == "BLOCK"
 
 
 def test_daily_check_refuses_timeout_and_dirty_pr(tmp_path, monkeypatch, capsys):
@@ -2778,6 +2891,192 @@ def test_daily_check_watch_reuses_only_clean_identical_requests(
         assert r["verdict"] == "PASS"
 
 
+def test_daily_check_prepare_reuses_scan_without_issuing_proof(
+    tmp_path, monkeypatch, capsys
+):
+    import io
+
+    from factoryline import compat_sha, live_activity
+    from factoryline.cli_bootstrap import main
+
+    daily, _, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_watch_identity", lambda *_: "scanner")
+    records = []
+    monkeypatch.setattr(
+        live_activity, "record_daily_check", lambda *args: records.append(args)
+    )
+    monkeypatch.setattr(sys, "stdin", io.StringIO("prepare\ncheck\nquit\n"))
+    assert main(["check", "--root", str(tmp_path), "--watch", "--json"]) == 0
+    prepare, checked = map(json.loads, capsys.readouterr().out.splitlines())
+    assert prepare == {
+        "schema": "factory.check.prepare.v1",
+        "state": "READY",
+        "elapsed_ms": prepare["elapsed_ms"],
+        "actions": [],
+    }
+    assert checked["verdict"] == "PASS" and checked["reused_scan"] is True
+    assert len(records) == 1 and records[0][1] == checked
+    assert checked.pop("receipt_sha256") == compat_sha(checked)
+
+
+def test_daily_staged_session_invalidates_prepare_without_recording(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import live_activity
+
+    daily, git, scan = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_watch_identity", lambda *_: "scanner")
+    monkeypatch.setattr(
+        live_activity,
+        "record_daily_check",
+        lambda *_: pytest.fail("unrequested record"),
+    )
+    with daily.staged_session(tmp_path) as request:
+        assert request("prepare")["state"] == "READY"
+        with pytest.raises(ValueError, match="Send prepare"):
+            request("check --trust-tests")
+        assert request("check")["reused_scan"] is False
+
+        git("rm", "-q", "--cached", "value.py")
+        empty = request("prepare")
+        assert empty["state"] == "UNAVAILABLE" and empty["no_changes"] is True
+        git("add", "value.py")
+        assert request("check")["reused_scan"] is False
+
+        scan["static_security"]["state"] = "BLOCKED"
+        blocked = request("check")
+        assert blocked["verdict"] == "BLOCK" and blocked["reused_scan"] is False
+        scan["static_security"]["state"] = "CLEAN"
+        assert request("check")["reused_scan"] is False
+        with monkeypatch.context() as patch:
+
+            def abort(_):
+                raise RuntimeError("receipt interrupted")
+
+            patch.setattr(daily, "_seal_check", abort)
+            with pytest.raises(RuntimeError, match="receipt interrupted"):
+                request("check")
+        assert request("check")["reused_scan"] is False
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("case", ["duplicate", "malformed"])
+def test_daily_prepare_requires_complete_blob_inventory(tmp_path, monkeypatch, case):
+    daily, _, scan = _daily_fixture(tmp_path, monkeypatch)
+    if case == "duplicate":
+        scan["staged_scope"]["captured"] *= 2
+    else:
+        scan["staged_scope"]["captured"][0]["sha256"] = "wrong"
+    monkeypatch.setattr(daily, "_watch_identity", lambda *_: "scanner")
+    monkeypatch.setattr(daily, "_check_child", lambda *_: scan)
+    with daily.staged_session(tmp_path) as request:
+        result = request("prepare")
+        assert result["state"] == "UNAVAILABLE"
+        assert "no_changes" not in result
+        assert request("check")["reused_scan"] is False
+
+
+def test_daily_watch_revalidates_blobs_during_identity_check(tmp_path, monkeypatch):
+    from threading import Event
+
+    daily, _, _ = _daily_fixture(tmp_path, monkeypatch)
+    verified = Event()
+    verify = daily._watch_verify_blobs
+
+    def validate(*args):
+        verify(*args)
+        verified.set()
+
+    def identity(*args):
+        assert verified.wait(5), "a cache hit waited for identity before validating Git"
+        return "scanner"
+
+    monkeypatch.setattr(daily, "_watch_identity", lambda *_: "scanner")
+    with daily.staged_session(tmp_path) as request:
+        assert request("prepare")["state"] == "READY"
+        monkeypatch.setattr(daily, "_watch_verify_blobs", validate)
+        monkeypatch.setattr(daily, "_watch_identity", identity)
+        check = request("check")
+        assert check["reused_scan"] and check["verdict"] == "PASS"
+
+
+def test_daily_watch_reads_identical_blobs_once_but_verifies_every_path(
+    tmp_path, monkeypatch
+):
+    from factoryline import cli_ops, repo_coordination
+
+    daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    value = (tmp_path / "value.py").read_bytes()
+    (tmp_path / "copy.py").write_bytes(value)
+    git("add", "copy.py")
+    monkeypatch.setattr(daily, "_watch_identity", lambda *_: "scanner")
+    requests = []
+    original = daily._watch_cat_file
+    diffs = []
+    checked_git = repo_coordination._check_git
+
+    def cat(root, deadline, mode, request):
+        requests.append((mode, len(request.splitlines())))
+        return original(root, deadline, mode, request)
+
+    def count(root, deadline, *argv):
+        if argv == daily._INDEX_DIFF:
+            diffs.append(argv)
+        return checked_git(root, deadline, *argv)
+
+    with daily.staged_session(tmp_path) as run:
+        assert run("prepare")["state"] == "READY"
+        monkeypatch.setattr(daily, "_watch_cat_file", cat)
+        monkeypatch.setattr(repo_coordination, "_check_git", count)
+        assert run("check")["reused_scan"]
+        assert len(diffs) == 2
+        assert requests == [("--batch-check", 1), ("--batch", 1)]
+        monkeypatch.setattr(cli_ops, "_JANITOR_HISTORY_BYTES", len(value))
+        assert run("check")["verdict"] == "BLOCK"
+
+
+def test_daily_watch_rejects_missing_staged_blob(tmp_path, monkeypatch):
+    daily, _, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_watch_identity", lambda *_: "scanner")
+    oid = subprocess.check_output(
+        ["git", "-C", str(tmp_path), "rev-parse", ":value.py"], text=True
+    ).strip()
+    with daily.staged_session(tmp_path) as request:
+        assert request("prepare")["state"] == "READY"
+        blob = tmp_path / ".git" / "objects" / oid[:2] / oid[2:]
+        blob.chmod(0o600)
+        blob.unlink()
+        checked = request("check")
+        assert checked["verdict"] == "BLOCK" and checked["reused_scan"] is False
+        assert "staged Git blob is missing" in checked["actions"][0]
+
+
+def test_daily_check_autopilot_uses_explicit_feature_mission(
+    tmp_path, monkeypatch, capsys
+):
+    daily, _, _ = _daily_fixture(tmp_path, monkeypatch)
+    assert (
+        _daily_verdict(tmp_path, capsys, "--autopilot", "write")["verdict"] == "BLOCK"
+    )
+    assert (
+        _daily_verdict(
+            tmp_path, capsys, "--autopilot", "write", "--feature", "different"
+        )["verdict"]
+        == "BLOCK"
+    )
+
+    def check(args, root, deadline, report):
+        assert (args.task, args.feature, args.run_bricks) == ("feature", "write", True)
+        assert args.since == "BASE" and args.trust_tests is True
+        return "PASS"
+
+    monkeypatch.setattr(daily, "_daily_check", check)
+    report = _daily_verdict(
+        tmp_path, capsys, "--autopilot", "write", "--since", "BASE", "--trust-tests"
+    )
+    assert report["verdict"] == "PASS" and report["task"] == "feature"
+
+
 def test_daily_check_routes_required_bricks_and_pins(tmp_path, monkeypatch, capsys):
     daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
     assert daily._daily_routes(
@@ -2924,6 +3223,15 @@ def test_daily_check_polymath_prioritizes_real_gaps_and_preserves_verdict():
     assert _review_check(report)["priority"] == "reliability"
     report.update(verdict="PASS", lanes=report["lanes"][:1])
     assert _review_check(report)["priority"] == "performance"
+    report["scope"] = "staged"
+    assert "--watch" not in _review_check(report)["next_action"]
+    report["timed_out_lane"] = "first-proof"
+    assert "--watch" not in _review_check(report)["next_action"]
+    report["timed_out_lane"] = "scan"
+    assert "--watch" in _review_summary(_review_check(report))["next_action"]
+    report["security_controls"] = {"missing_required": ["dependencies"]}
+    assert _review_check(report)["repair"] == "dependencies"
+    del report["security_controls"]
     report["elapsed_ms"] = 10000
     review = _review_check(report)
     assert review["priority"] == "continue"
@@ -2966,6 +3274,52 @@ def test_daily_check_adoption_and_language_receipt(tmp_path, capsys):
     result["status"] = "CAUGHT"
     with pytest.raises(ValueError, match="digest"):
         daily._language_result(result, 0, ["--native-manifest"])
+
+
+@pytest.mark.parametrize(
+    "config", [None, "{}", '{"scope":"full","scope":"local-static"}']
+)
+def test_adopt_verify_workers_fails_closed_without_worker_execution(
+    tmp_path, capsys, config
+):
+    from factoryline.cli_bootstrap import main
+    from factoryline import compat_sha
+
+    if config is not None:
+        path = tmp_path / ".factory/native-worker-config.json"
+        path.parent.mkdir()
+        path.write_text(config)
+    assert main(["adopt", "--root", str(tmp_path), "--verify-workers", "--json"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    check = result["workers"]
+    assert check["state"] == "BLOCKED" and check["stage"] == "configuration"
+    assert not check["executed"] and not check["coverage_verified"]
+    assert not result["release_approval"] and not result["ran_tests"]
+    assert result["next_action"] == result["worker_hint"]
+    assert result.pop("receipt_sha256") == compat_sha(result)
+
+
+def test_adopt_skips_python_analysis_unless_details_need_it(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import adoption
+    from factoryline.cli_bootstrap import main
+
+    (tmp_path / "test_shop.py").write_text("def test_shop(): pass")
+    calls = []
+    original = adoption._survey_reasons
+
+    def track(*args):
+        calls.append(True)
+        return original(*args)
+
+    monkeypatch.setattr(adoption, "_survey_reasons", track)
+    for flags in ([], ["--json"], ["--details", "--json"]):
+        assert main(["adopt", "--root", str(tmp_path), *flags]) == 0
+        assert "python" in capsys.readouterr().out
+    assert calls == []
+    assert main(["adopt", "--root", str(tmp_path), "--details"]) == 0
+    assert calls == [True]
 
 
 def test_daily_check_adopt_without_tests_never_launches_workers(tmp_path, capsys):

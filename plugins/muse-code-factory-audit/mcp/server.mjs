@@ -5,16 +5,20 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildAudit, gitState, receiptMac } from '../hooks/audit.mjs';
+import { Worker, isMainThread, parentPort } from 'node:worker_threads';
+import { spawnSync } from 'node:child_process';
+import { readinessArgs, readinessReport } from './readiness.mjs';
 
 const STATE_DIR = path.join(process.env.MUSE_PLUGIN_DATA_DIR || os.tmpdir(), 'cf-build-audit', 'receipts');
 const MAX_RECEIPT_BYTES = 8 * 1024 * 1024;
 const MAX_FINDINGS_PAGE = 50;
 const MAX_MESSAGE_BYTES = 32_768;
-const names = ['cf_audit_run', 'cf_audit_status', 'cf_audit_findings', 'cf_audit_coverage', 'cf_pr_review_brief'];
+const names = ['cf_audit_run', 'cf_audit_status', 'cf_audit_findings', 'cf_audit_coverage', 'cf_pr_review_brief', 'cf_readiness'];
 const tools = names.map((name) => ({
   name,
-  description: `${name}: bounded Code Factory and ForgeLine workspace review from a current Git-bound receipt. No source edits, release approval, or full-depth certification.`,
+  description: name === 'cf_readiness'
+    ? 'Check worker readiness, local repeat proofs and next action. No scan, test, install, or approval.'
+    : `${name}: bounded Code Factory and ForgeLine workspace review from a current Git-bound receipt. No source edits, release approval, or full-depth certification.`,
   inputSchema: { type: 'object', additionalProperties: false, required: ['workspace'], properties: {
     workspace: { type: 'string', minLength: 1, maxLength: 1000, description: 'Absolute local Git workspace path.' },
     ...(name === 'cf_audit_findings' ? {
@@ -105,6 +109,12 @@ function handleToolCall(message) {
   if (!validToolArguments(params.name, args)) return error(message.id, -32602, 'Invalid workspace or pagination');
   let root;
   try { root = realpathSync(args.workspace); } catch { return result(message.id, toolResult({ status: 'unavailable', reason: 'Workspace cannot be resolved.' })); }
+  if (params.name === 'cf_readiness') {
+    const run = spawnSync(process.platform === 'win32' ? 'factory.exe' : 'factory', [...readinessArgs, root], {
+      shell: false, windowsHide: true, timeout: 10000, maxBuffer: 16384, encoding: 'utf8',
+    });
+    return result(message.id, toolResult(readinessReport(run.status, run.stdout)));
+  }
   if (params.name === 'cf_audit_run') {
     const emitted = [];
     const audit = buildAudit({ hook_event_name: 'PostToolUse', session_id: `mcp-${randomUUID()}`, turn_id: randomUUID(), cwd: root, tool_input: {} }, { trigger: 'on_demand', emit: (value) => emitted.push(value) });
@@ -129,7 +139,7 @@ function handle(message) {
   if (!message || message.jsonrpc !== '2.0' || typeof message.method !== 'string') return error(message?.id, -32600, 'Invalid Request');
   if (message.method.startsWith('notifications/')) return null;
   const simpleMethods = {
-    initialize: () => result(message.id, { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'muse-code-factory-audit', version: '0.2.0' } }),
+    initialize: () => result(message.id, { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'muse-code-factory-audit', version: '0.3.0' } }),
     ping: () => result(message.id, {}),
     'tools/list': () => result(message.id, { tools }),
   };
@@ -154,12 +164,43 @@ function handleMessage(message) {
   return responses.length ? responses : null;
 }
 
+// Keep ping and discovery responsive while one local worker serializes disk reads
+// and audits. Each request still validates the workspace and its own receipt.
+const { buildAudit, gitState, receiptMac } = isMainThread ? {} : await import('../hooks/audit.mjs');
+let worker;
+const waiting = [];
+function send(reply) {
+  if (reply) process.stdout.write(`${JSON.stringify(reply)}\n`);
+}
+function failPending() {
+  worker = undefined;
+  for (const id of waiting.splice(0)) send(error(id, -32603, 'Audit worker unavailable.'));
+}
+function enqueue(message) {
+  if (waiting.length >= 8) return send(error(message.id, -32000, 'Local audit queue full.'));
+  if (!worker) {
+    worker = new Worker(new URL(import.meta.url), { execArgv: [] });
+    worker.on('message', (reply) => {
+      waiting.shift();
+      send(reply);
+      if (!waiting.length) worker.unref();
+    });
+    worker.on('error', () => {}); // exit settles all pending requests without replay
+    worker.once('exit', failPending);
+  }
+  worker.ref();
+  waiting.push(message.id);
+  worker.postMessage(message);
+}
+
 function dispatchLine(line) {
   let message;
   try { message = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(line)); }
   catch { process.stdout.write(`${JSON.stringify(error(null, -32700, 'Parse error'))}\n`); return; }
-  const reply = handleMessage(message);
-  if (reply) process.stdout.write(`${JSON.stringify(reply)}\n`);
+  if (message?.method === 'tools/call' ||
+      (Array.isArray(message) && message.some(item => item?.method === 'tools/call'))) {
+    try { enqueue(message); } catch { send(error(message?.id, -32603, 'Audit unavailable.')); }
+  } else send(handleMessage(message));
 }
 
 let pending = Buffer.alloc(0);
@@ -168,7 +209,8 @@ function dispatchOversizedLine() {
   process.stdout.write(`${JSON.stringify(error(null, -32600, 'Message too large'))}\n`);
 }
 
-process.stdin.on('data', (chunk) => {
+if (!isMainThread) parentPort.on('message', message => parentPort.postMessage(handleMessage(message)));
+else process.stdin.on('data', (chunk) => {
   let offset = 0;
   while (offset < chunk.length) {
     const newline = chunk.indexOf(0x0a, offset);
@@ -192,7 +234,7 @@ process.stdin.on('data', (chunk) => {
   }
 });
 
-process.stdin.on('end', () => {
+if (isMainThread) process.stdin.on('end', () => {
   if (discardingOversizedLine) dispatchOversizedLine();
   else if (pending.length) dispatchLine(pending);
 });

@@ -1305,14 +1305,118 @@ def _python_audit_lanes(
     return lanes
 
 
+_WORKER_CONFIG = ".factory/native-worker-config.json"
+
+
+def _worker_inputs(workspace, config):
+    """Resolve the same bounded files for read-only inspection and execution."""
+    from .deep_audit_io import LIMIT, local_file, strict_json
+    from .runtime_audit_common import require_digest
+
+    with local_file(workspace, config).open("rb") as stream:
+        settings = strict_json(stream.read(LIMIT + 1))
+    scope = settings.pop("scope", "full")
+    required = {
+        "manifest",
+        "manifest_sha256",
+        "authorization",
+        "trust_root",
+        "trust_root_sha256",
+    }
+    if set(settings) != required or scope not in ("full", "local-static"):
+        raise ValueError(
+            "Worker configuration fields or scope do not match the execution contract"
+        )
+    return dict(
+        manifest=local_file(workspace, settings["manifest"]),
+        manifest_sha256=require_digest(settings["manifest_sha256"], "manifest_sha256"),
+        authorization=local_file(workspace, settings["authorization"]),
+        trust_root=local_file(workspace, settings["trust_root"]),
+        trust_root_sha256=require_digest(
+            settings["trust_root_sha256"], "trust_root_sha256"
+        ),
+        **({"local_static": True} if scope == "local-static" else {}),
+    )
+
+
+def inspect_worker_config(
+    workspace: Path, config: str, *, workspace_only=False
+) -> dict:
+    """Check the signed plan offline. Do not launch tools or grant coverage."""
+    from .deep_audit_contract import load_execution_manifest
+    from .deep_audit_attestation import verify_execution_authorization
+    from .runtime_audit_common import RuntimeAuditError
+
+    report = dict(
+        executed=False, coverage_verified=False, independent_review_required=True
+    )
+    stage = "configuration"
+    try:
+        inputs = _worker_inputs(workspace, config)
+        stage = "manifest"
+        local = inputs.pop("local_static", False)
+        plan = load_execution_manifest(
+            inputs.pop("manifest"),
+            inputs["manifest_sha256"],
+            candidate_root=workspace,
+            local_static=local,
+            workspace_only=workspace_only,
+        )
+        stage = "authorization"
+        verify_execution_authorization(plan, **inputs)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
+        code = error.code if isinstance(error, RuntimeAuditError) else "INVALID"
+        return dict(report, state="BLOCKED", stage=stage, code=code)
+    return dict(
+        report,
+        state="SIGNATURE_VERIFIED",
+        scope="local-static" if local else "full",
+        manifest_sha256=inputs["manifest_sha256"],
+        trust_root_sha256=inputs["trust_root_sha256"],
+        candidate_sha256=plan["candidate_sha256"],
+        lanes=len(plan["lanes"]),
+    )
+
+
+def project_readiness(workspace: Path) -> dict:
+    """One bounded project snapshot for read-only clients. No host tools or raw paths."""
+    from .live_activity import recent_project_proofs, workspace_focus
+
+    proofs = recent_project_proofs(workspace)
+    config = workspace / _WORKER_CONFIG
+    worker = {"state": "MISSING"}
+    if config.exists() or config.is_symlink():
+        worker = inspect_worker_config(workspace, _WORKER_CONFIG, workspace_only=True)
+    focus = workspace_focus(workspace)
+    if focus["situation"] == "IDLE" and worker["state"] == "BLOCKED":
+        focus.update(situation="WORKER_BLOCKED", next_action="VERIFY_WORKERS")
+    packet = {
+        "schema": "factory.project-readiness.v1",
+        "worker_state": worker["state"],
+        "worker_stage": worker.get("stage"),
+        "worker_scope": worker.get("scope"),
+        "operator_check": worker.get("code") == "E_OPERATOR_BUNDLE",
+        **focus,
+        "attempted": proofs["attempted"],
+        "caught": proofs["caught"],
+        "active_days": proofs["active_days"],
+        "repeat_proof": proofs["repeat_proof"],
+        "time_to_second_seconds": proofs["time_to_second_seconds"],
+        "coverage_verified": False,
+        "release_approval": False,
+        "independent_review_required": True,
+    }
+    return {**packet, "receipt_sha256": _sha(packet)}
+
+
 def _native_worker_lane(
     workspace: Path, config: str | None, applicable: bool
 ) -> dict[str, Any]:
     """Execute authorized native worker plans discovered in the workspace."""
     action = "Configure .factory/native-worker-config.json with a signed execution manifest, authorization and pinned trust root."
-    default_config = workspace / ".factory/native-worker-config.json"
+    default_config = workspace / _WORKER_CONFIG
     if config is None and (default_config.exists() or default_config.is_symlink()):
-        config = ".factory/native-worker-config.json"
+        config = _WORKER_CONFIG
     if config is None:
         return _lane(
             "native_worker_execution",
@@ -1322,38 +1426,11 @@ def _native_worker_lane(
             next_action=action,
         )
     from .deep_audit import scan_deep_audit
-    from .deep_audit_io import LIMIT, local_file, strict_json
-    from .runtime_audit_common import require_digest
 
     def execute() -> dict:
-        path = local_file(workspace, config)
-        with path.open("rb") as stream:
-            raw = stream.read(LIMIT + 1)
-        if len(raw) > LIMIT:
-            raise ValueError("Worker configuration exceeds byte budget")
-        settings = strict_json(raw)
-        required = {
-            "manifest",
-            "manifest_sha256",
-            "authorization",
-            "trust_root",
-            "trust_root_sha256",
-        }
-        scope = settings.pop("scope", "full")
-        if set(settings) != required or scope not in ("full", "local-static"):
-            raise ValueError(
-                "Worker configuration fields or scope do not match the execution contract"
-            )
+        inputs = _worker_inputs(workspace, config)
         return scan_deep_audit(
-            workspace,
-            local_file(workspace, settings["manifest"]),
-            require_digest(settings["manifest_sha256"], "manifest_sha256"),
-            authorization=local_file(workspace, settings["authorization"]),
-            trust_root=local_file(workspace, settings["trust_root"]),
-            trust_root_sha256=require_digest(
-                settings["trust_root_sha256"], "trust_root_sha256"
-            ),
-            **({"local_static": True} if scope == "local-static" else {}),
+            workspace, inputs.pop("manifest"), inputs.pop("manifest_sha256"), **inputs
         )
 
     result, error = _safe(execute, error_action=action)
@@ -3030,7 +3107,9 @@ def _first_proof_matches(nodeid: str, wanted: str) -> bool:
     )
 
 
-def first_proof_survey(root: Path, *, include_sources: bool = False) -> dict[str, Any]:
+def first_proof_survey(
+    root: Path, *, include_sources: bool = False, inspect_tests: bool = True
+) -> dict[str, Any]:
     """Report bounded Python discovery and non-executing test filename hints."""
     root = Path(root).resolve()
     sources = Counter() if include_sources else None
@@ -3042,7 +3121,8 @@ def first_proof_survey(root: Path, *, include_sources: bool = False) -> dict[str
             if lang
             not in (None, "configuration", "data", "dependency", "document-code")
         }
-    _survey_reasons(root, files, survey, {})
+    if inspect_tests:
+        _survey_reasons(root, files, survey, {})
     return survey
 
 

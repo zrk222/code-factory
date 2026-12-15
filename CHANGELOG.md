@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- Reconcile the public Q15 review counts with `study funnel`. Blinded overlap reports now show case gains and losses against the reference and use whole-line precision targets.
+
+- Live now distinguishes an empty index from an unavailable scan and keeps earlier failures with unknown scope open for review. Package retries reuse only a strictly verified run with matching stage receipts, and paused missions name the human checkpoint.
+
+- Use `factory live --assist` in a trusted workspace to prepare the next staged scan and recheck it on demand. Standard Live remains read-only. Guided, Pro and Mission control views share the same receipts and preserve unresolved issues.
+- Watch a local seven-day proof history with streaks for distinct changes, verified repairs, repeated blockers and matched time savings. Limit competing worker pools and run nested jobs inline.
+- Use `factory check --autopilot NAME --since BASE --trust-tests` for a named feature. Use `factory continue NAME --persist-intent` to resume delivery from a pinned release contract, including after a human checkpoint or an interrupted local package copy. Release authority stays with the owner.
+
+- Install Cursor’s read-only MCP entry with explicit confirmation, preserve other servers and follow scoped proof activity through the terminal and Live.
+
+- Follow seven bricks, handoffs and recovery in `factory live --terminal`. Use `/cf-live` in OpenCode or ask DeepSeek Harness for the read-only activity view. A matched repair clears the alert while preserving recent failure history.
+
+- Check worker readiness and recent proof activity from DeepSeek Harness, Meta Muse and OpenCode. Evidence stays local. OpenCode now picks up idle sessions waiting behind another audit.
+- Live keeps the failed command visible beyond the recent activity window and reuses unchanged token counters across refreshes.
+
+- Check a signed worker plan with `factory adopt --verify-workers` before execution. A valid signature leaves coverage and independent review open.
+- See repeat proofs, active days and the gap between two recent proofs in `factory adopt`. The measurements stay local.
+- Isolate sandbox checkout and activation tests from the hosted database. Live Full Suite redemption remains unverified.
+
 ## 0.52.12 (2026-12-15)
 
 - **Keep empty commits moving.** A plain staged check returns `NO_CHANGES` without claiming proof. Strict checks and committed block rules still require changes. Generated lifecycle receipts stay out of Git without hiding your own files.

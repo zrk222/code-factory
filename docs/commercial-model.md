@@ -202,6 +202,27 @@ distributing the checkout link. Protect database access. It holds buyer addresse
 licence key hashes. A new claim for the same customer replaces the previous key. Cancellation stops future redemption. An offline
 envelope already delivered remains valid until its signed expiry.
 
+### Rehearsing one subscription in a Stripe sandbox
+
+Use a dedicated Stripe sandbox and disposable loopback PostgreSQL server.
+The rehearsal creates a temporary table and a fresh signing key. It accepts
+only signed sandbox events on the loopback webhook. The hosted endpoint
+continues to reject test events. Keep secrets out of shell history and logs.
+
+1. Authenticate the Stripe CLI to the sandbox. Check its identity. Start
+   `stripe listen --events checkout.session.completed,invoice.paid,customer.subscription.created,customer.subscription.updated,customer.subscription.deleted --forward-to http://127.0.0.1:18765/stripe-webhook`.
+2. In a separate process, supply the signing secret from that listener as
+   `CF_TEST_WEBHOOK_SECRET`. Supply `CF_TEST_PGPORT`, `CF_TEST_PGUSER`,
+   `CF_TEST_PGPASSWORD` and the sandbox identifiers `CF_TEST_MONTHLY_LINK`,
+   `CF_TEST_MONTHLY_PRICE`, `CF_TEST_ANNUAL_LINK`, `CF_TEST_ANNUAL_PRICE`.
+3. Run `python -c "import runpy; runpy.run_path('tests/test_commercial_packaging.py')['verify_stripe_sandbox']()"`.
+   Complete one test checkout. The receiver checks single-use delivery and
+   verifies a signed seat locally. Cancel that test subscription at the prompt
+   and confirm reactivation fails. Repeat for the other period.
+4. Stop the listener, remove test credentials and dispose of the database.
+   Keep pending any step without a matching observation. This check does
+   not cover hosted redirects, real charges, renewal or live redemption.
+
 ### Collecting a hosted license
 
 Set the subscription Payment Link's after-payment redirect to

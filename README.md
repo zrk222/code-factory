@@ -176,8 +176,11 @@ action pinned to a reviewed commit, with `mode: check` and
 installs the CLI, then scans offline without executing project tests.
 The default action still verifies LangGraph receipts.
 
-The staged budget is 10 seconds. A clean checkout with `--since BASE` gets
-300 seconds. Lower either limit with `--budget SECONDS`. Save `--json` output
+Staged checks share 10 seconds per changed path, capped at 300 seconds.
+A clean checkout with `--since BASE` gets 300 seconds. Set a fixed limit
+from 1 to 300 seconds with `--budget SECONDS`. For a large single file, retry
+the same command with `--budget 300`. Keep the other options unchanged.
+Save `--json` output
 outside the worktree to keep a receipt. A PASS covers the requested local
 checks only. The full scan can still be INCOMPLETE. Other languages beyond
 Python get a coverage warning even when their pattern checks ran.
@@ -200,22 +203,94 @@ No model or hosted review runs in this command.
 
 **One next action.** Each daily check includes a Polymath review of security, correctness, UX, reliability and check duration. It uses the receipt's existing evidence and costs no additional model calls. In JSON, each review points to lane indices. Check time uses the local elapsed time and budget. Missing evidence stays visible. The review cannot override a block or grant approval.
 
-Run `factory adopt` to see a first step, language hints and recent project
-results. It reuses Live's last 24 local proof directories, counts distinct
-linked non-demo receipts and reports token differences only for matched pairs.
-Use `--details` for workflows or `--json` for the trend and median command time.
+Run `factory adopt` to see the next step, languages and repeat proof activity.
+Use `--details` for workflows or `--json` for active UTC days, seconds between
+the first two visible proofs and median command time. The window covers Live's
+24 most recent local proof directories. Only distinct, linked, non-demo receipts
+count. These are project runs. User retention is unknown. Token differences
+require matched pairs.
 
 `patterns=no_matching_files` means the offline rules found no eligible files.
 `dependencies=not_run` is the offline default. Opt into OSV with
 `--since BASE --check-deps`. On a clean, trusted revision, use
 `factory check --since BASE --deep` to request the signed configuration at
 `.factory/native-worker-config.json` or select `--worker-config PATH`.
-Configuration alone proves no coverage. Review the per-language source counts
-and gaps. Even a complete worker run blocks until independent review.
+Before execution, run `factory adopt --verify-workers` or pass a trusted
+workspace-relative config path after the flag. This checks the manifest,
+signed authorization, trust pin and scope offline. Exit 2 identifies the
+blocked step. Compare the trust root digest in `--json` with the operator's
+independent copy. No worker runs during this check. The scan revalidates
+the inputs and checks the current source snapshot. Review the per-language
+source counts and gaps. Even a complete worker run blocks until independent review.
+
+The operator supplies `manifest`, `authorization` and `trust_root` as
+workspace-relative file paths, plus `manifest_sha256` and `trust_root_sha256`.
+The optional `scope` defaults to `full`. A signed `local-static` plan covers
+only its declared static checks.
+
 It does not install software or execute project tests. For repeated staged
 checks, start `factory check --watch --json` and send one `check` per line
 on stdin, then `quit`. Reuse requires the same index changes, HEAD, Git
 configuration and scanner fingerprint. A blocked request clears the cache.
+
+### From a staged change to a local package
+
+Run `factory live --assist` in a trusted Git workspace. Open the printed
+loopback URL and keep the terminal running. This standalone view prepares
+a staged scan when the index changes. An empty index disables **Recheck staged**
+and earns no credit. The button uses the same
+offline check and revalidates the inputs. Preparation alone awards no credit.
+A click during preparation queues one recheck. Standard Live and embedded IDE
+views remain read-only. Stop the standalone session with Ctrl+C.
+
+**Guided** explains the next action. **Pro** keeps the controls compact.
+**Mission control** shows resource shares, the current package check and
+the last seven UTC days. The streak counts distinct passing changes since
+the last non-pass. A boss win requires a verified repair after at least two
+failed checks of the same target. Weekly progress uses up to 128 local
+receipts per workflow. Savings compare project runs with equivalent outcomes.
+The CPU and memory shares and optional `FACTORY_MODEL_TOKEN_BUDGET` split
+are advisory. Worker pools reserve process-local slots and run nested work
+inline. They do not control other processes or charge a model account.
+
+For an editor using `check --watch --json`, send `prepare` on its own line
+to warm the staged scan. Then send `check` to request a decision.
+Only an unchanged, complete, passing staged scan can be reused. CF rechecks
+the policy, staged bytes, Git configuration and scanner identity. Preparing
+a change you never check uses extra work.
+
+```sh
+factory check --autopilot checkout --since origin/main --trust-tests
+factory continue checkout --persist-intent --release-contract .factory/release-contracts/checkout.json --package dist/checkout.zip
+factory continue checkout --persist-intent --summary-json
+```
+
+Autopilot runs a named feature mission with the existing Assembly gates.
+Only use it with reviewed project code. For delivery, first bind the release
+candidate, required stages and approvals in a release contract. Include a
+human-confirmed source named `release-package` in its Oracle contract. Its
+JSON must have exactly this shape. Replace the example values and use the
+same candidate object as the release contract.
+
+```json
+{
+  "schema": "factory.release-package.v1",
+  "candidate": {"source_version": "1.2.3", "source_commit": "<approved Git commit>"},
+  "package": {"path": "dist/checkout.zip", "sha256": "<approved artifact SHA-256>"}
+}
+```
+
+Store the manifest outside the commit it names. An authorized build can
+produce the expected bytes during Assembly. If the final digest is unknown,
+build and review the artifact before pinning it. CF cannot infer or approve
+a new digest. After a human checkpoint, repeat the last command. The same
+command retries an interrupted delivery against the verified run. Live checks
+the current run before showing its package receipt, even if the feature name repeats. Changed
+intent, tracked changes, stale evidence or mismatched bytes block delivery.
+`LOCAL_PACKAGE_READY` means CF verified the exact local artifact and wrote
+it under `.factory/continuation/checkout/deliverable/` alongside a package
+receipt in the parent folder. Platform signing, physical-device testing
+where required, deployment and store approval remain separate checks.
 
 For a named maintenance mission, start with a clean commit and a trusted
 ancestor. Map paths on the base revision with

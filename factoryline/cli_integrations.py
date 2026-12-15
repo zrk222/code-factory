@@ -300,6 +300,19 @@ def _linear_connection_operation(args):
 
 
 def _run_mcp(args: Any) -> int:
+    if args.mcp_cmd == "status" and args.readiness:
+        from .adoption import project_readiness
+
+        root = Path(args.root).resolve()
+        if not root.is_dir():
+            print(
+                "mcp failed: workspace root must be an existing directory",
+                file=sys.stderr,
+            )
+            return 2
+        print(json.dumps(project_readiness(root), sort_keys=True))
+        return 0
+
     from .mcp import McpError
     from .mcp_setup import McpSetupError
 

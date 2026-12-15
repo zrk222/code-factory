@@ -266,8 +266,15 @@ def _tool_definitions() -> list[dict[str, object]]:
         },
         {
             "name": "factory.status",
-            "description": "Return the local Code Factory MCP boundary, version, workspace root, and tool inventory. Read only.",
-            "inputSchema": no_args,
+            "description": "Read local MCP status. Set readiness=true for worker checks and repeat proofs, or activity=true for all seven bricks and the next action. Never executes tests or workers.",
+            "inputSchema": {
+                **no_args,
+                "properties": {
+                    "readiness": {"type": "boolean"},
+                    "activity": {"type": "boolean"},
+                },
+                "maxProperties": 1,
+            },
         },
         {
             "name": "factory.first_lap_status",
@@ -1257,6 +1264,27 @@ def _tool_definitions() -> list[dict[str, object]]:
         },
     ]
     return [{"annotations": _READ_ONLY_ANNOTATIONS, **tool} for tool in tools]
+
+
+def _client_status(root: Path, arguments: object) -> dict:
+    if (
+        not isinstance(arguments, dict)
+        or len(arguments) > 1
+        or set(arguments) - {"readiness", "activity"}
+        or not all(type(v) is bool for v in arguments.values())
+    ):
+        raise McpError(
+            "factory.status accepts one optional readiness or activity boolean"
+        )
+    if arguments.get("activity"):
+        from .live_activity import operations_panel
+
+        return operations_panel(root)
+    if arguments.get("readiness"):
+        from .adoption import project_readiness
+
+        return project_readiness(root)
+    return mcp_status(root)
 
 
 def mcp_status(root: Path | str) -> dict[str, object]:
@@ -3318,9 +3346,7 @@ def _tool_call_dispatch_1(
 
         return _content(verify_claim(root, arguments))
     if name == "factory.status":
-        if arguments != {}:
-            raise McpError("factory.status accepts no arguments")
-        return _content(mcp_status(root))
+        return _content(_client_status(root, arguments))
     if name == "factory.graph_ops":
         return _content(_graph_ops(root, arguments))
     if name == "factory.journey_status":

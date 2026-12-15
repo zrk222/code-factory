@@ -14,8 +14,10 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from hashlib import sha256
 from datetime import datetime, timezone
+from collections import Counter
 import os
 import re
+import stat
 from functools import lru_cache
 from heapq import nlargest
 import json
@@ -80,7 +82,21 @@ def client_app(host: str) -> str:
         host = next((name for name, value in ids.items() if value), host)
     if value := ids.get(host):
         return host + "-" + sha256(value.encode()).hexdigest()[:12]
-    return host if host in {"muse", "jetbrains", "claude", "junie", "codex"} else ""
+    return (
+        host
+        if host
+        in {
+            "muse",
+            "jetbrains",
+            "claude",
+            "junie",
+            "codex",
+            "opencode",
+            "deepseek",
+            "cursor",
+        }
+        else ""
+    )
 
 
 def _scope() -> tuple[str, str]:
@@ -362,6 +378,10 @@ def _proof_outcome(directory: Path) -> tuple[datetime, str, bool, list[int]] | N
 
 @lru_cache(maxsize=16)
 def _live_proof_outcomes(root: Path, refresh_window: int) -> dict[str, Any]:
+    return recent_project_proofs(root)
+
+
+def recent_project_proofs(root: Path) -> dict[str, Any]:
     """Project recent linked outcomes, with no receipt names or free text."""
     try:
         path = root
@@ -384,6 +404,13 @@ def _live_proof_outcomes(root: Path, refresh_window: int) -> dict[str, Any]:
         timings.extend(durations)
     return {
         "attempted": len(timeline),
+        "repeat_proof": len(timeline) >= 2,
+        "active_days": len(days),
+        "time_to_second_seconds": (
+            int((timeline[1][0] - timeline[0][0]).total_seconds())
+            if len(timeline) >= 2
+            else None
+        ),
         "caught": sum(row[2] for row in timeline),
         "trend": list(days.values())[-6:],
         "timed_commands": len(timings),
@@ -467,6 +494,8 @@ HOSTS = (
     "jetbrains",
     "muse",
     "opencode",
+    "deepseek",
+    "cursor",
     "vscode",
     "terminal",
 )
@@ -488,6 +517,8 @@ BRIDGE_ACTIONS = frozenset(
 )
 OPERATIONS = {
     *BRIDGE_ACTIONS,
+    "adopt",
+    "verify-workers",
     "assemble",
     "check",
     "controls",
@@ -536,9 +567,9 @@ def _local_directory(path: Path, *, create: bool = False) -> Path:
     if create:
         path.mkdir(exist_ok=True)
     info = path.lstat()
-    if path.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
         raise ValueError("Live activity directory must not be linked")
-    if not path.is_dir():
+    if not stat.S_ISDIR(info.st_mode):
         raise ValueError("Live activity requires a workspace directory")
     return path
 
@@ -553,9 +584,9 @@ def live_record(path: Path) -> dict[str, Any]:
     """Read a bounded local telemetry record and ignore missing or invalid data."""
     try:
         info = path.lstat()
-        if path.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
             return {}
-        if not path.is_file() or info.st_size > 65536:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
             return {}
         with path.open("rb") as stream:
             value = json.loads(stream.read(65537))
@@ -566,15 +597,22 @@ def live_record(path: Path) -> dict[str, Any]:
 
 def write_live_record(path: Path, payload: dict) -> None:
     """Replace a telemetry record atomically so readers never see partial JSON."""
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=path.parent, delete=False
-    ) as stream:
-        json.dump(payload, stream, separators=(",", ":"))
-        temporary = Path(stream.name)
+    data = json.dumps(payload, separators=(",", ":")).encode()
+    fd, name = tempfile.mkstemp(dir=path.parent)
     try:
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        for delay in (0.003, 0.012, 0):
+            try:
+                os.replace(name, path)
+                break
+            except OSError as exc:
+                if not delay or getattr(exc, "winerror", None) != 32:
+                    raise
+                time.sleep(delay)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
 
 
 _OPERATION_FILE = re.compile(
@@ -583,7 +621,13 @@ _OPERATION_FILE = re.compile(
 
 
 def _operation_paths(directory: Path) -> list[Path]:
-    return nlargest(OPERATION_LIMIT * 2, directory.glob("operation-*.json"))
+    with os.scandir(directory) as entries:
+        names = (
+            e.name
+            for e in entries
+            if e.name.startswith("operation-") and e.name.endswith(".json")
+        )
+        return [directory / name for name in nlargest(OPERATION_LIMIT * 2, names)]
 
 
 def _display_file(value: object) -> str | None:
@@ -706,11 +750,80 @@ def live_input_file(root, brick, args):
     return None
 
 
+def retry_target(root, brick, action, arguments):
+    """Keep coverage options in the retry hash. A longer timeout changes no checks."""
+    if brick != "factory" or action not in ("scan", "check"):
+        return None
+    args = list(arguments)
+    if action == "check":
+        for i, arg in enumerate(args):
+            if arg == "--budget" and i + 1 < len(args):
+                if (
+                    re.fullmatch(r"[0-9]{1,3}", args[i + 1])
+                    and 1 <= int(args[i + 1]) <= 300
+                ):
+                    del args[i : i + 2]
+                break
+            if re.fullmatch(r"--budget=(?:[1-9][0-9]?|[12][0-9]{2}|300)", arg):
+                del args[i]
+                break
+    return (str(root.resolve()), tuple(arg for arg in args if arg != "--json"))
+
+
+def _retry_key(row):
+    return row.get("brick"), row.get("action"), row.get("target_sha256")
+
+
+def _matchable(row):
+    return row.get("action") not in ("check", "scan") or _weekly_digest(
+        row.get("target_sha256")
+    )
+
+
+def _successful_retry(row):
+    return (
+        row.get("status") == "finished"
+        and row.get("exit_code") == 0
+        and _matchable(row)
+        and (row.get("action") not in ("check", "scan") or row.get("verdict") == "PASS")
+    )
+
+
+def _retire_operation(old, row):
+    """Carry the last unresolved exit per target past the rolling history limit."""
+    marker = old.with_name("attention-" + compat_sha(_retry_key(row)) + ".json")
+    if row.get("action") == "check":
+        summary = _daily_summary(old, row)
+        row["verdict"] = summary.get("verdict") if summary else None
+    if row.get("status") == "finished" and _needs_review(row):
+        existing = live_record(marker)
+        if str(existing.get("heartbeat_at", "")) < str(row.get("heartbeat_at", "")):
+            if row.get("verdict") in ("INCOMPLETE", "BLOCK"):
+                write_live_record(marker, row)
+            else:
+                old.replace(marker)
+    elif _successful_retry(row):
+        prior = _parse_time(live_record(marker).get("heartbeat_at"))
+        start = _parse_time(row.get("started_at"))
+        if prior and start and start >= prior:
+            marker.unlink(missing_ok=True)
+    old.unlink(missing_ok=True)
+    old.with_suffix(".current").unlink(missing_ok=True)
+    old.with_suffix(".daily").unlink(missing_ok=True)
+
+
 class LiveOperation:
     """Measure an actual local subprocess without retaining arguments or output."""
 
     def __init__(
-        self, directory: Path, brick: str, action: str, host: str, *, input_file=None
+        self,
+        directory: Path,
+        brick: str,
+        action: str,
+        host: str,
+        *,
+        input_file=None,
+        target=None,
     ):
         import uuid
 
@@ -729,8 +842,10 @@ class LiveOperation:
         }
         if name := _display_file(input_file):
             self.state["input_file"] = name
+        if target:
+            self.state["target_sha256"] = compat_sha(target)
         self.record()
-        for old in _operation_paths(directory)[OPERATION_LIMIT:]:
+        for old in reversed(_operation_paths(directory)[OPERATION_LIMIT:]):
             previous = live_record(old)
             if previous.get("schema") != OPERATION_SCHEMA:
                 continue
@@ -740,9 +855,14 @@ class LiveOperation:
                 and time.time() - heartbeat.timestamp() > STALE_RETENTION_SECONDS
             )
             if expired or previous.get("status") in {"finished", "interrupted"}:
-                old.unlink(missing_ok=True)
-                old.with_suffix(".current").unlink(missing_ok=True)
-                old.with_suffix(".daily").unlink(missing_ok=True)
+                try:
+                    _retire_operation(old, previous)
+                except FileNotFoundError:
+                    pass  # Another writer already rotated this record.
+                except OSError as exc:
+                    if getattr(exc, "winerror", None) != 32:
+                        raise
+                    # A Windows reader temporarily owns this record. Retry at next rotation.
 
     def record(self, *, status: str = "running", exit_code: int | None = None) -> None:
         """Refresh the heartbeat or record the final subprocess status."""
@@ -754,7 +874,14 @@ class LiveOperation:
         )
         if status != "running":
             self.state.pop("input_file", None)
+            if self.state["action"] == "scan":
+                view = _scan_summary(live_record(self.path.with_suffix(".daily")))
+                if not view and self.state.get("target_sha256") and exit_code == 0:
+                    view = {"verdict": "INCOMPLETE"}
+                self.state.update(view)
         write_live_record(self.path, self.state)
+        if status == "finished" and self.state["action"] == "check":
+            _keep_weekly_check(self.path, self.state)
         if status != "running":
             self.path.with_suffix(".current").unlink(missing_ok=True)
 
@@ -767,7 +894,7 @@ def _refresh_direct(operation, done):
             return
 
 
-def observe_client(host, brick, action, run):
+def observe_client(host, brick, action, run, *, arguments=()):
     """Track a local adapter only after attachment. Never dispatch twice."""
     from threading import Event, Thread
 
@@ -780,7 +907,8 @@ def observe_client(host, brick, action, run):
     if directory is None:
         return run()
     try:
-        operation = LiveOperation(directory, brick, action, host)
+        target = retry_target(Path.cwd(), brick, action, arguments)
+        operation = LiveOperation(directory, brick, action, host, target=target)
         done = Event()
         worker = Thread(target=_refresh_direct, args=(operation, done), daemon=True)
         worker.start()
@@ -833,10 +961,70 @@ def _legacy_handoffs(activity: dict) -> list[dict]:
     ]
 
 
-def _operation_view(path: Path, now: datetime) -> dict | None:
-    """Allowlist metadata from one local command observation."""
-    row = live_record(path)
-    if row.get("schema") != OPERATION_SCHEMA or row.get("brick") not in BRICKS:
+def _display_inputs(directory):
+    """Bound the two inventories independently, newest retained failures first."""
+    operations, failures = [], []
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            name = entry.name
+            if not name.startswith(("operation-", "attention-")) or not name.endswith(
+                ".json"
+            ):
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & 0x400
+            ):
+                continue
+            identity = (
+                info.st_mtime_ns,
+                info.st_ctime_ns,
+                info.st_size,
+                info.st_dev,
+                info.st_ino,
+            )
+            (operations if name.startswith("operation-") else failures).append(
+                (entry.path, identity, name.startswith("attention-"))
+            )
+    return nlargest(OPERATION_LIMIT * 2, operations) + nlargest(
+        OPERATION_LIMIT, failures, key=lambda pair: pair[1]
+    )
+
+
+@lru_cache(maxsize=512)
+def _display_operation(filename, identity, window):
+    """Cache only allowlisted display fields. Never cache an unreadable record."""
+    row = live_record(Path(filename))
+    if not row:
+        raise ValueError("Missing or unreadable operation")
+    return _operation_fields(row)
+
+
+def _scan_summary(row):
+    verdict = row.get("verdict")
+    if verdict not in ("PASS", "INCOMPLETE", "BLOCK"):
+        return {}
+    pin = row.get("receipt_sha256")
+    count = row.get("observations")
+    if not isinstance(pin, str) or not re.fullmatch("[a-f0-9]{64}", pin):
+        return {"verdict": "BLOCK" if verdict == "BLOCK" else "INCOMPLETE"}
+    return dict(
+        verdict=verdict,
+        receipt_sha256=pin,
+        observations=count if type(count) is int and 0 <= count < 2**31 else None,
+    )
+
+
+def _operation_fields(row):
+    if (
+        row.get("schema") != OPERATION_SCHEMA
+        or not isinstance(row.get("brick"), str)
+        or row["brick"] not in BRICKS
+    ):
         return None
     action = row.get("action")
     host = row.get("host")
@@ -844,25 +1032,50 @@ def _operation_view(path: Path, now: datetime) -> dict | None:
     status = row.get("status")
     if status not in ("running", "finished", "interrupted"):
         return None
-    if status == "running" and (
-        heartbeat is None or (now - heartbeat).total_seconds() > STALE_AFTER_SECONDS
-    ):
-        status = "stale"
     elapsed, exit_code = row.get("elapsed_ms"), row.get("exit_code")
-    filename = _current_file(path, row, status, now)
+    filename = _display_file(row.get("input_file")) if status == "running" else None
     return {
+        **(
+            {"target_sha256": pin}
+            if re.fullmatch("[a-f0-9]{64}", str(pin := row.get("target_sha256")))
+            else {}
+        ),
         **({"current_file": filename} if filename else {}),
+        **(
+            {"verdict": row["verdict"]}
+            if action == "check" and row.get("verdict") in ("INCOMPLETE", "BLOCK")
+            else {}
+        ),
+        **(_scan_summary(row) if action == "scan" else {}),
         "brick": row["brick"],
         "action": action
         if isinstance(action, str) and action in OPERATIONS
         else "command",
-        "host": host if host in HOSTS else "terminal",
+        "host": host if isinstance(host, str) and host in HOSTS else "terminal",
         "status": status,
         "started_at": _live_timestamp(row.get("started_at")),
         "heartbeat_at": heartbeat.isoformat() if heartbeat else None,
         "elapsed_ms": elapsed if type(elapsed) is int else None,
         "exit_code": exit_code if type(exit_code) is int else None,
     }
+
+
+def _operation_view(filename, identity, window, now):
+    try:
+        fields = _display_operation(filename, identity, window)
+    except ValueError:
+        return None
+    if not fields:
+        return None
+    row = fields.copy()
+    if row["status"] == "running":
+        stamp = _parse_time(row["heartbeat_at"])
+        if stamp is None or (now - stamp).total_seconds() > STALE_AFTER_SECONDS:
+            row["status"] = "stale"
+            row.pop("current_file", None)
+        elif current := _current_file(Path(filename), row, "running", now):
+            row["current_file"] = current
+    return row
 
 
 def _live_timestamp(value: object) -> str | None:
@@ -920,6 +1133,8 @@ def _assembly_view(root: Path) -> dict | None:
                 if current.get("status") == "waiting_for_human"
                 and pause
                 in (
+                    "author_spec",
+                    "scrutiny_floor",
                     "architecture_contract",
                     "architecture_approval",
                     "implementation_fill",
@@ -940,6 +1155,7 @@ def _assembly_view(root: Path) -> dict | None:
                 ),
             ),
             "available": True,
+            "run_sha256": compat_sha(current.get("run_id")),
             "current_stage": _activity_labels(
                 current.get("current_stage"), ("module", "stage", "started_at")
             )
@@ -963,14 +1179,19 @@ def _assembly_view(root: Path) -> dict | None:
         return None
 
 
-@lru_cache(maxsize=16)
 def _live_token_savings(root: Path, refresh_window: int) -> dict[str, Any]:
-    """Read bounded local pair receipts once per activity refresh window."""
-    from .savings import MAX_PAIRS, PAIR_SCHEMA, equivalent_token_counts
+    return _live_savings(root, datetime.now(timezone.utc).date(), refresh_window)[0]
 
+
+@lru_cache(maxsize=16)
+def _live_savings(root, today, refresh_window):
+    """Read bounded local pair receipts once per activity refresh window."""
     recorded = count = baseline = factory = 0
+    pairs = saved = 0
     try:
         directory = _local_directory(_local_directory(root / ".factory") / "savings")
+        from .savings import MAX_PAIRS, PAIR_SCHEMA, equivalent_token_counts
+
         paths = sorted(directory.glob("*.json"))[:MAX_PAIRS]
     except (OSError, ValueError):
         paths = []
@@ -984,13 +1205,17 @@ def _live_token_savings(root: Path, refresh_window: int) -> dict[str, Any]:
             count += 1
             baseline += counts[0]
             factory += counts[1]
+        delta = _weekly_pair_delta(row, today)
+        if delta is not None:
+            pairs += 1
+            saved += delta
     return {
         "pairs": count,
         "recorded_pairs": recorded,
         "without_factory_tokens": str(baseline) if count else None,
         "with_factory_tokens": str(factory) if count else None,
         "saved_tokens": str(baseline - factory) if count else None,
-    }
+    }, dict(pairs=pairs, saved_ms=saved if pairs else None)
 
 
 def _live_run_usage(root: Path, refresh_window: int) -> dict[str, Any]:
@@ -1114,16 +1339,42 @@ def _update_host_record(path, incoming, outgoing):
     )
 
 
+@lru_cache(maxsize=4096)
+def _display_counter(path: Path, identity: tuple):
+    """Cache only parsed display counters. Writers always validate from disk."""
+    return _host_record(path)
+
+
+def _host_rows(store):
+    with os.scandir(store) as entries:
+        for entry in entries:
+            if not entry.name.lower().endswith(".json"):
+                continue
+            if not re.fullmatch(r"[a-f0-9]{64}\.json", entry.name):
+                raise ValueError("Invalid counter name")
+            info = entry.stat(follow_symlinks=False)
+            if entry.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+                raise ValueError("Linked counter")
+            identity = (
+                info.st_dev,
+                info.st_ino,
+                info.st_size,
+                info.st_mtime_ns,
+                info.st_ctime_ns,
+            )
+            yield _display_counter(Path(entry.path), identity)
+
+
 def _live_host_usage(root):
     """Keep host totals separate from Factory execution and paired savings."""
     empty = dict(sessions=0, tokens_in=None, tokens_out=None, updated_at=None)
     try:
         store = _local_directory(_local_directory(root / ".factory") / "live-usage")
         rows = []
-        for path in store.glob("*.json"):
-            if len(rows) >= 4096 or not re.fullmatch("[a-f0-9]{64}", path.stem):
-                raise ValueError("Invalid or oversized counter directory")
-            rows.append(_host_record(path))
+        for row in _host_rows(store):
+            if len(rows) >= 4096:
+                raise ValueError("Oversized counter directory")
+            rows.append(row)
     except FileNotFoundError:
         rows = []
     except (OSError, ValueError, TypeError):
@@ -1163,10 +1414,11 @@ def _recent_meter_lines(root):
 
 def _live_local_usage(root):
     """Show explicitly reported local counters even before a comparison exists."""
-    from .run_metrics import _validate_usage_counts
-
     measured = model_free = unknown = incoming = outgoing = 0
-    for line in _recent_meter_lines(root):
+    lines = _recent_meter_lines(root)
+    if lines:
+        from .run_metrics import _validate_usage_counts
+    for line in lines:
         try:
             row = json.loads(line)
             _validate_usage_counts(row)
@@ -1243,12 +1495,12 @@ def _bridge_report(root: Path) -> dict | None:
 
 def _monitor_key(root):
     """Never fall back to a user-global key, configured proxy or arbitrary URL."""
-    from .redteam_bridge import DEFAULT_URL
-
     record = live_record(_local_directory(root / ".factory") / "mcp.json")
     entry = record.get("mcpServers", {}).get("red-team")
     if not isinstance(entry, dict):
         return None
+    from .redteam_bridge import DEFAULT_URL
+
     if entry.get("url") != DEFAULT_URL:
         raise ValueError("Non-default reporting endpoint")
     auth = entry.get("headers", {}).get("authorization")
@@ -1279,13 +1531,14 @@ REVIEW_ACTIONS = {
     "correctness": "Strengthen the changed behavior test and rerun First Proof.",
     "ux": "Resolve the missing or failed Prestige checks and recheck this mission.",
     "reliability": "Restore the missing mission evidence and retry the blocked stage.",
-    "performance": "Inspect check duration and move slow work to the PR check.",
+    "performance": "Check exceeded its budget. Inspect lane timings before retrying the same scope.",
     "inspect": "Review the check diagnostics in the terminal before retrying.",
     "continue": "Recheck after changes. This result covers only the measured scope.",
 }
 
 
 REPAIR_ACTIONS = {
+    "staged_latency": "Retry the same check with --budget 300. Keep all coverage flags. For repeated staged checks use factory check --staged --watch --json.",
     "specline": "Refresh the SpecLine intent and acceptance evidence before Assembly.",
     "forgeline": "Resolve the failed ForgeLine checks and rerun the mission tests.",
     "hsf": "Check the HSF decision goldens and harness against the current spec.",
@@ -1358,15 +1611,60 @@ def _daily_milestone(report):
     return "passed"
 
 
-def record_daily_check(root: Path, report: dict) -> None:
-    """Bind the display summary to this wrapper's operation, never to arbitrary paths."""
-    operation = _DIRECT.get() or os.environ.get("FACTORY_LIVE_OPERATION", "")
-    if not _OPERATION_FILE.fullmatch(operation):
-        return
+def _result_path(root: Path, action: str, operation: Path | None = None) -> Path | None:
+    """Bind a readback to the running command. Nested scans never own a check."""
+    name = (
+        operation.name
+        if operation is not None
+        else _DIRECT.get() or os.environ.get("FACTORY_LIVE_OPERATION", "")
+    )
+    if not _OPERATION_FILE.fullmatch(name):
+        return None
+    path = live_directory(root) / name
+    if operation is not None and operation != path:
+        return None
+    record = live_record(path)
+    if (
+        record.get("schema") == OPERATION_SCHEMA
+        and record.get("action") == action
+        and record.get("status") == "running"
+    ):
+        return path.with_suffix(".daily")
+    return None
+
+
+def record_scan_result(result: dict) -> None:
+    """Project only a normalized verdict, receipt digest and counts from the CLI."""
     try:
-        directory = live_directory(root)
-        record = live_record(directory / operation)
-        if record.get("action") != "check" or record.get("status") != "running":
+        path = _result_path(Path.cwd(), "scan")
+        if path is None:
+            return
+        state = result.get("state")
+        pin = result.get("run_receipt_sha256")
+        valid = re.fullmatch("[0-9a-f]{64}", str(pin))
+        verdict = "BLOCK" if state == "BLOCKED" else "INCOMPLETE"
+        if valid and state == result.get("verdict") == "PASS":
+            verdict = "PASS"
+        findings = result.get("static_security", {}).get("findings", [])
+        write_live_record(
+            path,
+            dict(
+                verdict=verdict,
+                receipt_sha256=pin if valid else None,
+                observations=len(findings),
+            ),
+        )
+    except (OSError, ValueError, TypeError, AttributeError):
+        return
+
+
+def record_daily_check(
+    root: Path, report: dict, *, operation: Path | None = None
+) -> None:
+    """Bind the display summary to this wrapper's operation, never to arbitrary paths."""
+    try:
+        path = _result_path(root, "check", operation)
+        if path is None:
             return
         view = {
             key: report[key]
@@ -1379,7 +1677,9 @@ def record_daily_check(root: Path, report: dict) -> None:
         view["lanes"] = len(report["lanes"])
         view["milestone"] = _daily_milestone(report)
         view["review"] = _review_summary(report.get("review"))
-        write_live_record((directory / operation).with_suffix(".daily"), view)
+        if weekly := _weekly_check_evidence(report, view):
+            view["weekly"] = weekly
+        write_live_record(path, view)
     except (OSError, ValueError, TypeError, KeyError):
         return
 
@@ -1439,6 +1739,219 @@ def _copy_check_binding(view, data, row):
             return
     view["binding"] = {
         k: data[k] for k in ("base_commit", "view_sha256", "snapshot_sha256")
+    }
+
+
+def _weekly_check_evidence(report, view):
+    if report.get("schema") != "factory.check.v1":
+        return None
+    if view["receipt_sha256"] != compat_sha(
+        {key: value for key, value in report.items() if key != "receipt_sha256"}
+    ):
+        return None
+    snapshot = report.get("snapshot")
+    review = view["review"]
+    return dict(
+        snapshot=compat_sha(snapshot)
+        if isinstance(snapshot, dict)
+        and re.fullmatch("[a-f0-9]{64}", str(snapshot.get("change_sha256", "")))
+        else None,
+        proof=report["regression"]["contract_sha256"]
+        if view["milestone"] == "repair"
+        else None,
+        reused=report.get("reused_scan") is True,
+        priority=review.get("priority"),
+        repair=review.get("repair"),
+    )
+
+
+def _keep_weekly_check(path, operation):
+    """Retain a validated, normalized check independently of operation rotation."""
+    try:
+        data = live_record(path.with_suffix(".daily"))
+        evidence = data.get("weekly")
+        summary = (
+            _daily_summary(path, operation) if isinstance(evidence, dict) else None
+        )
+        if not summary or summary["verdict"] == "NO_CHANGES":
+            return
+        if operation.get("exit_code") != (2 if summary["verdict"] == "BLOCK" else 0):
+            return
+        if summary["verdict"] == "PASS" and not evidence.get("snapshot"):
+            return
+        directory = _local_directory(path.parent / "checks", create=True)
+        row = {
+            **evidence,
+            **{k: summary[k] for k in ("verdict", "elapsed_ms", "receipt_sha256")},
+            "finished_at": operation["heartbeat_at"],
+            "target": operation.get("target_sha256"),
+        }
+        write_live_record(directory / path.name, dict(row=row, sha256=compat_sha(row)))
+        for old in _weekly_paths(directory, OPERATION_LIMIT * 2)[OPERATION_LIMIT:]:
+            old.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        return
+
+
+def _weekly_paths(directory, limit):
+    with os.scandir(directory) as entries:
+        names = nlargest(
+            limit,
+            (entry.name for entry in entries if _OPERATION_FILE.fullmatch(entry.name)),
+        )
+    return [directory / name for name in names]
+
+
+def _weekly_day(stamp, today):
+    parsed = _parse_time(stamp)
+    try:
+        if parsed:
+            return 6 - (today - parsed.astimezone(timezone.utc).date()).days
+    except OverflowError:
+        pass
+    return -1
+
+
+def _weekly_digest(value):
+    return isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value) is not None
+
+
+def _valid_weekly_row(row):
+    verdict = row.get("verdict")
+    elapsed = row.get("elapsed_ms")
+    return (
+        verdict in ("PASS", "WARN", "INCOMPLETE", "BLOCK")
+        and type(elapsed) is int
+        and 0 <= elapsed <= 2**31
+        and _weekly_digest(row.get("receipt_sha256"))
+        and (verdict != "PASS" or _weekly_digest(row.get("snapshot")))
+        and all(
+            row.get(key) is None or _weekly_digest(row[key])
+            for key in ("proof", "target")
+        )
+        and row.get("priority") in (None, *REVIEW_ACTIONS)
+        and row.get("repair") in (None, *REPAIR_ACTIONS)
+        and type(row.get("reused")) is bool
+        and set(row)
+        <= {
+            "verdict",
+            "elapsed_ms",
+            "receipt_sha256",
+            "finished_at",
+            "target",
+            "snapshot",
+            "proof",
+            "reused",
+            "priority",
+            "repair",
+        }
+    )
+
+
+def _weekly_rows(directory, today):
+    rows = {}
+    for path in _weekly_paths(directory, OPERATION_LIMIT):
+        entry = live_record(path)
+        row = entry.get("row")
+        if not isinstance(row, dict) or not _valid_weekly_row(row):
+            continue
+        day = _weekly_day(row.get("finished_at"), today)
+        if 0 <= day <= 6 and entry.get("sha256") == compat_sha(row):
+            prior = rows.get(row["receipt_sha256"])
+            if prior is None or row["finished_at"] < prior[1]["finished_at"]:
+                rows[row["receipt_sha256"]] = (day, row)
+    return sorted(rows.values(), key=lambda item: item[1]["finished_at"])
+
+
+def _scored_pass(row, day, metrics, passing, streak, failures, proofs):
+    snapshot = row["snapshot"]
+    streak.add(snapshot)
+    if snapshot not in passing:
+        passing.add(snapshot)
+        metrics["days"][day] += 1
+    elapsed = row["elapsed_ms"]
+    metrics["best_ms"] = (
+        elapsed if metrics["best_ms"] is None else min(metrics["best_ms"], elapsed)
+    )
+    key = row.get("target")
+    proof = row.get("proof")
+    if proof and proof not in proofs:
+        proofs.add(proof)
+        metrics["repairs"] += 1
+        metrics["boss_wins"] += int(key is not None and failures[key] >= 2)
+    failures.pop(key, None)
+
+
+@lru_cache(maxsize=16)
+def _weekly_checks(directory, stamp, today):
+    metrics = dict(
+        checks=0,
+        passes=0,
+        streak=0,
+        best_ms=None,
+        repairs=0,
+        boss_wins=0,
+        repeat_priority=None,
+        repeat_repair=None,
+        repeat_count=0,
+        days=[0] * 7,
+        reused=0,
+        retention=OPERATION_LIMIT,
+        retention_days=7,
+    )
+    if stamp is None:
+        return metrics
+    passing, streak, proofs = set(), set(), set()
+    failures, priorities = Counter(), Counter()
+    for day, row in _weekly_rows(directory, today):
+        metrics["checks"] += 1
+        metrics["reused"] += int(row.get("reused") is True)
+        if row["verdict"] == "PASS":
+            _scored_pass(row, day, metrics, passing, streak, failures, proofs)
+            continue
+        streak.clear()
+        if target := row.get("target"):
+            failures[target] += 1
+        priority, repair = row.get("priority"), row.get("repair")
+        if priority in REVIEW_ACTIONS and priority != "continue":
+            priorities[priority, repair if repair in REPAIR_ACTIONS else None] += 1
+    if priorities and (winner := priorities.most_common(1)[0])[1] >= 2:
+        (
+            (metrics["repeat_priority"], metrics["repeat_repair"]),
+            metrics["repeat_count"],
+        ) = winner
+    metrics.update(passes=len(passing), streak=len(streak))
+    return metrics
+
+
+def _weekly_pair_delta(row, today):
+    if not 0 <= _weekly_day(row.get("created_at"), today) <= 6:
+        return None
+    equivalence = row.get("equivalence")
+    if not isinstance(equivalence, dict) or equivalence.get("asserted") is not True:
+        return None
+    if not re.fullmatch("[a-f0-9]{64}", str(equivalence.get("evidence_sha256", ""))):
+        return None
+    try:
+        before, after = (row[side]["elapsed_ms"] for side in ("baseline", "factory"))
+    except (TypeError, KeyError):
+        return None
+    if all(type(value) is int and value > 0 for value in (before, after)):
+        return before - after
+    return None
+
+
+def _weekly_view(root, window):
+    today = datetime.now(timezone.utc).date()
+    directory = stamp = None
+    try:
+        directory = _local_directory(live_directory(root) / "checks")
+        stamp = directory.stat().st_mtime_ns
+    except (OSError, ValueError):
+        pass
+    return {
+        **_weekly_checks(directory, stamp, today),
+        **_live_savings(root, today, window)[1],
     }
 
 
@@ -1504,20 +2017,48 @@ def _read_reporting(root, read, endpoint, call_tool):
     return view
 
 
+def _project_operations(paths, now):
+    """Keep warm frames serial and overlap reads only on a cold inventory."""
+    window = int(time.monotonic() // 30)
+
+    def project(pair):
+        name, identity, archived = pair
+        row = _operation_view(name, identity, window, now)
+        if archived and row and (not _needs_review(row) or row["status"] != "finished"):
+            row = None
+        return name, row, archived
+
+    before = _display_operation.cache_info().misses
+    yield from map(project, paths[:8])
+    if len(paths) < 24 or _display_operation.cache_info().misses - before < 6:
+        yield from map(project, paths[8:])
+        return
+    from .worker_budget import optimal_worker_count, ordered_work
+
+    yield from ordered_work(project, paths[8:], optimal_worker_count(cap=6))
+
+
 def _workspace_operations(root: Path):
     """Load scoped actions and the last daily check in the same snapshot."""
     try:
-        paths = _operation_paths(live_directory(root))
+        directory = live_directory(root)
+        paths = _display_inputs(directory)
     except (OSError, ValueError):
         paths = []
     now = datetime.now(timezone.utc)
     operations = []
     check = None
-    for path in paths:
-        if (row := _operation_view(path, now)) is not None:
-            operations.append(row)
-            if row["action"] == "check" and check is None:
-                check = _daily_summary(path, row) or {}
+    for name, row, archived in _project_operations(paths, now):
+        if row is None:
+            continue
+        if not archived and row["action"] == "check":
+            daily = _daily_summary(Path(name), row) or {}
+            if check is None:
+                check = daily
+            if daily:
+                row["verdict"] = daily["verdict"]
+                row["receipt_sha256"] = daily["receipt_sha256"]
+        operations.append(row)
     operations.sort(key=lambda row: row["status"] != "running")
     # Split the reporting lane for display only. It is never a launchable binary.
     for row in operations:
@@ -1527,16 +2068,149 @@ def _workspace_operations(root: Path):
     return operations, check
 
 
+def _failure_focus(activity):
+    active = activity["active_by_brick"]
+    for brick, row in activity["latest_by_brick"].items():
+        if not _needs_review(row):
+            continue
+        if _matchable(row) and _retry_key(active.get(brick, {})) == _retry_key(row):
+            return "RETRYING", brick, "WAIT_FOR_RESULT"
+        if row["status"] in ("stale", "interrupted"):
+            return "INTERRUPTED", brick, "CHECK_RUN_STATE"
+        return "ATTENTION", brick, "REVIEW_FAILURE"
+    return None
+
+
+def _priority(activity, assembly, check):
+    """Choose one local next step. Never infer a pass from a previous run."""
+    if (
+        assembly.get("status") == "waiting_for_human"
+        or check.get("milestone") == "checkpoint"
+    ):
+        return "CHECKPOINT", "factory", "ASK_HUMAN"
+    if failure := _failure_focus(activity):
+        return failure
+    if assembly.get("status") in ("stale", "failed"):
+        return "ATTENTION", "factory", "REVIEW_ASSEMBLY"
+    for brick, row in activity["active_by_brick"].items():
+        if row["action"] not in ("status", "help", "version", "adopt"):
+            return "RUNNING", brick, "WAIT_FOR_RESULT"
+    if assembly.get("status") == "active":
+        return "RUNNING", "factory", "WAIT_FOR_RESULT"
+    if check.get("verdict") in ("WARN", "INCOMPLETE", "BLOCK"):
+        return "GAPS", "factory", "INSPECT_LAST_CHECK"
+    return "IDLE", "factory", "CHECK_CHANGES"
+
+
+def _focus(activity, assembly, check):
+    state, brick, action = _priority(activity, assembly or {}, check or {})
+    return {"situation": state, "focus_brick": brick, "next_action": action}
+
+
+def workspace_focus(root: Path) -> dict:
+    """Use the same scoped observations as Live without loading analytics."""
+    operations, check = _workspace_operations(root)
+    return _focus(_command_activity(operations), _assembly_view(root), check)
+
+
+def _brick_line(brick, activity):
+    if row := activity["active_by_brick"].get(brick):
+        return "RUNNING", row["action"]
+    row = activity["latest_by_brick"].get(brick)
+    if not row:
+        return "IDLE", None
+    if _needs_review(row):
+        return ("INTERRUPTED" if row["status"] != "finished" else "ATTENTION"), row[
+            "action"
+        ]
+    return ("RESOLVED" if row.get("recovered") else "COMPLETE"), row["action"]
+
+
+def _panel_module(name):
+    key = str(name).lower()
+    aliases = {
+        "spec": "specline",
+        "forgeline": "forge",
+        "harness-factory": "hsf",
+        "prestige-design": "prestige",
+        "factoryline": "factory",
+        "red-team": "redteam",
+    }
+    key = aliases.get(key, key)
+    return key if key in (*BRICKS, "redteam") else None
+
+
+def _panel_assembly(bricks, assembly):
+    for step in assembly.get("recent_stages", []):
+        brick = _panel_module(step.get("module"))
+        if not brick or bricks[brick]["state"] in (
+            "RUNNING",
+            "ATTENTION",
+            "INTERRUPTED",
+        ):
+            continue
+        if step.get("status") == "failed":
+            state = "RESOLVED" if step.get("resolved") else "ATTENTION"
+            bricks[brick] = dict(state=state, action="assembly")
+        elif step.get("status") == "ok" and bricks[brick]["state"] == "IDLE":
+            bricks[brick] = dict(state="COMPLETE", action="assembly")
+    current = _panel_module((assembly.get("current_stage") or {}).get("module"))
+    if current and assembly.get("status") == "active":
+        bricks[current] = dict(state="RUNNING", action="assembly")
+    steps = assembly.get("recent_handoffs") or []
+    if steps:
+        pair = [
+            _panel_module(steps[-1].get(key)) for key in ("from_module", "to_module")
+        ]
+        if all(pair):
+            return pair
+    return []
+
+
+def operations_panel(root: Path, *, local=False) -> dict:
+    """One scoped observation for the terminal and MCP. Only a local terminal sees filenames."""
+    rows, check = _workspace_operations(root)
+    activity = _command_activity(rows)
+    assembly = _assembly_view(root) or {}
+    bricks = {}
+    for brick in (*BRICKS, "redteam"):
+        state, action = _brick_line(brick, activity)
+        bricks[brick] = dict(state=state, action=action)
+        if local and (active := activity["active_by_brick"].get(brick)):
+            bricks[brick]["file"] = active.get("current_file")
+    handoff = _panel_assembly(bricks, assembly)
+    return {
+        "schema": "factory.operations.v1",
+        "handoff": handoff,
+        **_focus(activity, assembly, check),
+        "bricks": bricks,
+        "open": sum(
+            row["state"] in ("ATTENTION", "INTERRUPTED") for row in bricks.values()
+        ),
+        "resolved": sum(bool(row.get("resolved")) for row in rows)
+        + assembly.get("resolved_stages", 0),
+        "release_approval": False,
+    }
+
+
 def live_view_snapshot(root: Path) -> dict[str, Any]:
     """Project bounded state. Command arguments, logs, and source stay local."""
     operations, check = _workspace_operations(root)
     activity = _command_activity(operations)
     window = int(time.monotonic()) // 5
     workspace = root.resolve()
+    latest = activity["latest_by_brick"].get("factory")
+    if latest and latest["action"] == "check" and _needs_review(latest):
+        target = retry_target(workspace, "factory", "check", ["check", "--staged"])
+        if latest.get("target_sha256") == compat_sha(target):
+            latest["retry_staged"] = True
+    assembly = _assembly_view(workspace)
     return {
+        "focus": _focus(activity, assembly, check),
         "workflow_label": _scope()[1],
         "operations": operations[:24],
         "daily_check": check or None,
+        "weekly": _weekly_view(workspace, window),
         "redteam": {
             "wired": _wired_reports(workspace, window),
             "latest": next(
@@ -1548,14 +2222,14 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
             row
             for row in operations
             if row["status"] != "running" and _needs_review(row)
-        ][:24],
+        ],
         **activity,
         "resolved_commands": sum(row.get("resolved", False) for row in operations),
         "failed_commands": sum(
             row["status"] == "finished" and row["exit_code"] not in (None, 0)
             for row in operations
         ),
-        "assembly": _assembly_view(root),
+        "assembly": assembly,
         "token_savings": _live_token_savings(workspace, window),
         "token_usage": _live_run_usage(workspace, window),
         "host_usage": _live_host_usage(workspace),
@@ -1568,16 +2242,16 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
     """Keep the latest result per command type even after the timeline scrolls."""
     latest_by_brick: dict[str, dict] = {}
     active_by_brick: dict[str, dict] = {}
-    successes: dict[tuple[str, str], datetime] = {}
+    successes: dict[tuple, datetime] = {}
     for row in operations:  # Newest starts first, including concurrent retries.
-        brick, action = row["brick"], row["action"]
+        brick = row["brick"]
         if row["status"] == "running":
             active_by_brick.setdefault(brick, row)
             continue
-        identity = brick, action
+        identity = _retry_key(row)
         if not _needs_review(row):
             started = _parse_time(row["started_at"])
-            if started:
+            if started and _successful_retry(row):
                 successes.setdefault(identity, started)
             latest_by_brick.setdefault(brick, row)
             continue
@@ -1587,17 +2261,35 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
         previous = latest_by_brick.setdefault(brick, row)
         if (
             row["resolved"]
-            and previous["action"] == action
+            and _retry_key(previous) == identity
             and not _needs_review(previous)
         ):
             previous["recovered"] = True
-        if not row["resolved"] and not _needs_review(previous):
+        if _open_priority(row, previous):
             latest_by_brick[brick] = row
     return {"latest_by_brick": latest_by_brick, "active_by_brick": active_by_brick}
 
 
+def _open_priority(row, previous):
+    """Keep superseded, unscoped history visible behind actionable failures."""
+    if row["resolved"] or previous is row:
+        return False
+    historical = not _matchable(row) or (
+        row.get("action") == "help" and row["status"] == "stale"
+    )
+    if historical and not _needs_review(previous):
+        row["history_only"] = True
+    return not _needs_review(previous) or (
+        previous.get("history_only") and not historical
+    )
+
+
 def _needs_review(row: dict) -> bool:
-    return row["status"] != "finished" or row["exit_code"] != 0
+    return (
+        row["status"] != "finished"
+        or row["exit_code"] != 0
+        or row.get("verdict") in ("INCOMPLETE", "BLOCK")
+    )
 
 
 def _thread_check(root, row, checkpoint, verified_head):

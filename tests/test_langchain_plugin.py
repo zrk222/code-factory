@@ -1020,6 +1020,7 @@ def test_muse_audit_mcp_supports_json_rpc_batches() -> None:
         "cf_audit_findings",
         "cf_audit_coverage",
         "cf_pr_review_brief",
+        "cf_readiness",
     ]
     assert replies[1] == {
         "jsonrpc": "2.0",
@@ -1092,13 +1093,14 @@ def test_muse_audit_mcp_handles_protocol_errors_without_hanging() -> None:
 
     assert len(replies) == 5
     assert replies[0]["result"]["protocolVersion"] == "2025-03-26"
-    assert replies[0]["result"]["serverInfo"]["version"] == "0.2.0"
+    assert replies[0]["result"]["serverInfo"]["version"] == "0.3.0"
     assert [item["name"] for item in replies[1]["result"]["tools"]] == [
         "cf_audit_run",
         "cf_audit_status",
         "cf_audit_findings",
         "cf_audit_coverage",
         "cf_pr_review_brief",
+        "cf_readiness",
     ]
     assert replies[2] == {
         "jsonrpc": "2.0",

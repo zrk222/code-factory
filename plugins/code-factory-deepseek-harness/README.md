@@ -6,6 +6,20 @@ read-only proof layer** as native Harness tools. It is built around the official
 
 ## What it adds
 
+Start by calling `factory.status` with `{"readiness": true}` through
+the overlay. The compact report includes worker status, recent proof counts,
+repeat activity and one next action. Follow the human checkpoint first.
+When a repair is running, wait for the result. When a check fails, open the
+affected brick in Live, repair the cause and rerun the same target. Compare
+the receipt in the same activity scope with
+`factory mcp status --readiness --json` from that workspace.
+If the installed server does not advertise the readiness argument, update it
+before relying on this feature. A missing response means INCOMPLETE.
+
+For a blocked plan, run `factory adopt --verify-workers` locally on a
+trusted checkout. The agent cannot open external tool bundles, grant
+coverage or approve release. Use Graph Ops to inspect the evidence next.
+
 When the overlay is active, DeepSeek Harness discovers the local Code Factory
 MCP server and makes its tools available under a `mcp__code_factory__...`
 namespace. The exact final function names are normalized by Harness from the
@@ -49,6 +63,16 @@ vendor-quality claim.
    Use the Code Factory Graph Ops facts and explain the smallest next proof.
    Do not execute or authorize anything.
    ```
+
+## Live operations
+
+In the Harness terminal, run `factory live --terminal --host deepseek`.
+The seven-brick view refreshes until Ctrl+C. Its loopback link opens the
+full activity pane. A pipe receives a single snapshot. Run work through
+`factory live --host deepseek -- factory check --staged` in the same project.
+The overlay uses that activity scope. Ask Harness to call `factory.status`
+with `{"activity":true}` for a fresh snapshot without file names. This read
+cannot start a job, change source, clear a failure or approve the next gate.
 
 ## Verify the boundary
 

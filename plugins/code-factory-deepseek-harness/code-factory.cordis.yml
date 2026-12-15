@@ -8,6 +8,8 @@
         transport: stdio
         command: factory
         args: [mcp, serve, --root, .]
+        env:
+          FACTORY_LIVE_APP: deepseek
         cwd: !!js process.cwd()
         failOnStartupError: true
         toolCallTimeoutMs: 60000

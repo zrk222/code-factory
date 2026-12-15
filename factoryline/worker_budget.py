@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import math
 import os
+from collections import deque
 from pathlib import Path
-from threading import Lock
+from threading import Condition, Lock, local
 from time import monotonic
 from typing import Any
 
@@ -66,8 +67,13 @@ def _effective_cpu_count() -> tuple[int, int, bool]:
 
 
 _sample_lock = Lock()
-_previous: tuple[float, int, int] | None = None
+_previous: tuple[float, tuple[int, int] | None] | None = None
 _last_pressure: tuple[int | None, int | None] = (None, None)
+_pool_slots = Condition()
+_waiting_workers: deque[object] = deque()
+_running_workers = 0
+_reserved_threads = 0
+_pool_worker = local()
 
 
 def _memory_headroom_mib() -> int | None:
@@ -124,15 +130,17 @@ def _pressure() -> tuple[int | None, int | None]:
             return _last_pressure
         busy = None
         try:
-            total, idle = _cpu_times()
-            if _previous and now - _previous[0] <= 30:
-                span = total - _previous[1]
-                free = idle - _previous[2]
-                if 0 <= free <= span and span:
-                    busy = round(100 * (span - free) / span)
+            counters = _cpu_times()
         except (OSError, ValueError, IndexError):
-            total = idle = 0
-        _previous = now, total, idle
+            counters = None
+        if _previous and _previous[1] and counters and now - _previous[0] <= 30:
+            previous_total, previous_idle = _previous[1]
+            total, idle = counters
+            span = total - previous_total
+            free = idle - previous_idle
+            if 0 <= free <= span and span:
+                busy = round(100 * (span - free) / span)
+        _previous = now, counters
         _last_pressure = _memory_headroom_mib(), busy
         return _last_pressure
 
@@ -188,27 +196,110 @@ def optimal_worker_count(
     return workers
 
 
+def shared_resource_budget(
+    active_bricks: int,
+    *,
+    model_tokens: int | None = None,
+    brick_index: int | None = None,
+) -> dict[str, int | None]:
+    """Advise an equal share, including the remainder for an indexed brick."""
+    profile = cpu_kernel_profile()
+    bricks = max(0, active_bricks)
+    divisor = max(1, bricks)
+    if brick_index is not None and not 0 <= brick_index < bricks:
+        raise ValueError("brick_index must identify an active brick")
+
+    def share(total: int | None) -> int | None:
+        if total is None:
+            return None
+        base, extra = divmod(total, divisor)
+        return base + int(brick_index is not None and brick_index < extra)
+
+    return {
+        "active_bricks": bricks,
+        "cpu_workers_per_brick": share(profile["cpu_bound"]),
+        "subprocess_workers_per_brick": share(profile["subprocess"]),
+        "memory_mib_per_brick": share(
+            max(0, profile["worker_budget_mib"] - 2048)
+            if profile["available_mib"] is not None
+            else None
+        ),
+        "model_tokens_per_brick": share(
+            None if model_tokens is None else max(0, model_tokens)
+        ),
+    }
+
+
 def ordered_work(fn, items, workers: int, *, batch_size: int = 1):
     """Bound outstanding work and preserve input order, including exceptions."""
-    if workers <= 1:
+    if getattr(_pool_worker, "active", False):
         yield from map(fn, items)
         return
-    from collections import deque
-    from concurrent.futures import ThreadPoolExecutor
     from itertools import islice
 
-    if batch_size > 1:
+    if workers > 1 and batch_size > 1:
         source = iter(items)
         groups = iter(lambda: tuple(islice(source, batch_size)), ())
         for batch in ordered_work(lambda group: list(map(fn, group)), groups, workers):
             yield from batch
         return
+    yield from _ordered_pool(fn, items, workers)
+
+
+def _run_worker(fn, item, limit):
+    global _running_workers
+    ticket = object()
+    with _pool_slots:
+        _waiting_workers.append(ticket)
+        try:
+            _pool_slots.wait_for(
+                lambda: _waiting_workers[0] is ticket and _running_workers < limit
+            )
+            _running_workers += 1
+        finally:
+            _waiting_workers.remove(ticket)
+            _pool_slots.notify_all()
+    _pool_worker.active = True
+    try:
+        return fn(item)
+    finally:
+        _pool_worker.active = False
+        with _pool_slots:
+            _running_workers -= 1
+            _pool_slots.notify_all()
+
+
+def _ordered_pool(fn, items, workers: int):
+    """Reserve threads for the iterator lifetime, execution slots only while busy."""
+    global _reserved_threads
+    profile = cpu_kernel_profile()
+    limit = profile["io_bound"]
+    with _pool_slots:
+        workers = min(workers, limit - _reserved_threads)
+        if workers > 1:
+            _reserved_threads += workers
+    if workers <= 1:
+        for item in items:
+            yield _run_worker(fn, item, limit)
+        return
+    try:
+        yield from _worker_results(fn, items, workers, limit, profile["available_mib"])
+    finally:
+        with _pool_slots:
+            _reserved_threads -= workers
+
+
+def _worker_results(fn, items, workers, limit, available):
+    from concurrent.futures import ThreadPoolExecutor
+    from itertools import islice
+
     source = iter(items)
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="cf-work") as pool:
-        available, _ = _pressure()
         window = workers * (2 if available is not None and available >= 4096 else 1)
-        pending = deque(pool.submit(fn, item) for item in islice(source, window))
+        pending = deque(
+            pool.submit(_run_worker, fn, item, limit) for item in islice(source, window)
+        )
         while pending:
             yield pending.popleft().result()
             for item in islice(source, 1):
-                pending.append(pool.submit(fn, item))
+                pending.append(pool.submit(_run_worker, fn, item, limit))

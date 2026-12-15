@@ -33,6 +33,7 @@ const hookSource = path.join(repoRoot, 'plugins', 'muse-code-factory-audit', 'ho
 const hookLauncherSource = path.join(repoRoot, 'plugins', 'muse-code-factory-audit', 'hooks', 'standalone.mjs');
 const mcpSource = path.join(repoRoot, 'plugins', 'muse-expertise-agent-workflows', 'mcp', 'server.mjs');
 const auditMcpSource = path.join(repoRoot, 'plugins', 'muse-code-factory-audit', 'mcp', 'server.mjs');
+const readinessSource = path.join(path.dirname(auditMcpSource), 'readiness.mjs');
 const hookDirectory = path.join(installRoot, 'hooks');
 const hookTarget = path.join(hookDirectory, 'standalone.mjs');
 const mcpTarget = path.join(installRoot, 'expertise', 'server.mjs');
@@ -47,7 +48,7 @@ const skills = [
     source: path.join(repoRoot, 'plugins', 'muse-expertise-agent-workflows', 'skills', 'expertise-agent-workflows', 'SKILL.md'),
   },
 ];
-for (const source of [hookSource, hookLauncherSource, mcpSource, auditMcpSource, ...skills.map((item) => item.source)]) {
+for (const source of [hookSource, hookLauncherSource, mcpSource, auditMcpSource, readinessSource, ...skills.map((item) => item.source)]) {
   if (!existsSync(source)) throw new Error(`Required Muse extension file is missing: ${source}`);
 }
 
@@ -184,7 +185,7 @@ const plan = {
     'expertise_earnie_vendor_value_review',
     'expertise_cluso_account_impact_review',
     'expertise_surely_portfolio_watch',
-    'cf_audit_run', 'cf_audit_status', 'cf_audit_findings', 'cf_audit_coverage', 'cf_pr_review_brief',
+    'cf_audit_run', 'cf_audit_status', 'cf_audit_findings', 'cf_audit_coverage', 'cf_pr_review_brief', 'cf_readiness',
   ],
 };
 
@@ -195,6 +196,7 @@ if (!dryRun) {
   copyFileSync(hookSource, path.join(hookDirectory, 'audit.mjs'));
   copyFileSync(hookLauncherSource, hookTarget);
   copyFileSync(mcpSource, mcpTarget);
+  copyFileSync(readinessSource, path.join(path.dirname(auditMcpTarget), 'readiness.mjs'));
   copyFileSync(auditMcpSource, auditMcpTarget);
   for (const skill of skills) {
     const directory = path.join(museHome, 'skills', skill.id);

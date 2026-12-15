@@ -5,8 +5,42 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
+import { readinessReport } from '../mcp/readiness.mjs';
 
 const server = fileURLToPath(new URL('../mcp/server.mjs', import.meta.url));
+
+test('ping bypasses queued tool work and closed input drains replies', () => {
+  const input = [
+    { jsonrpc:'2.0', id:1, method:'tools/call', params:{name:'cf_readiness', arguments:{workspace:'relative'}} },
+    { jsonrpc:'2.0', id:2, method:'ping' },
+  ].map(x => JSON.stringify(x)).join('\n') + '\n';
+  const child = spawnSync(process.execPath,[server],{input,encoding:'utf8',timeout:5000});
+  assert.equal(child.status,0,child.stderr);
+  const [ping,failed] = child.stdout.trim().split('\n').map(x => JSON.parse(x));
+  assert.deepEqual(ping,{jsonrpc:'2.0',id:2,result:{}});
+  assert.equal(failed.id,1);
+  assert.equal(failed.error.code,-32602);
+});
+
+test('readiness rejects changed bytes, extra fields, invented authority and contradictory actions', () => {
+  const data = {schema:'factory.project-readiness.v1', situation:'IDLE', focus_brick:'factory',
+    worker_state:'MISSING', worker_stage:null, worker_scope:null, operator_check:false,
+    attempted:0, caught:0, active_days:0, repeat_proof:false, time_to_second_seconds:null,
+    release_approval:false, coverage_verified:false, independent_review_required:true, next_action:'CHECK_CHANGES'};
+  function encode(change = {}) {
+    const value = {...data,...change};
+    const receipt_sha256 = createHash('sha256').update(JSON.stringify(value,Object.keys(value).sort())).digest('hex');
+    return JSON.stringify({...value,receipt_sha256});
+  }
+  const valid = encode();
+  assert.equal(readinessReport(0,valid).next_action,'CHECK_CHANGES');
+  for (const text of [valid.replace('factory"', 'forge"'), encode({secret:'private'}), encode({release_approval:true}),
+    encode({next_action:'ASK_HUMAN'}), encode({caught:1}), ' '.repeat(8193), '{']) {
+    assert.equal(readinessReport(0,text).status,'INCOMPLETE');
+  }
+  assert.equal(readinessReport(2,valid).status,'INCOMPLETE');
+});
 
 test('MCP method dispatch rejects prototype property names as unknown methods', () => {
   const requests = ['constructor', '__proto__', 'toString'].map((method, index) =>
