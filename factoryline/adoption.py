@@ -25,6 +25,15 @@ import sys
 import tokenize
 from typing import Any, Callable
 from .e2e_proof import (
+    FIRST_PROOF_MAX_COPY_BYTES,
+    FIRST_PROOF_MAX_FUNCTION_LINES as FIRST_PROOF_MAX_FUNCTION_LINES,
+    FIRST_PROOF_MAX_SITES as FIRST_PROOF_MAX_SITES,
+    FIRST_PROOF_SKIP_DIRS,
+    _first_proof_copy as _copy_proof_tree,
+    _first_proof_function,
+    _first_proof_parse,
+    first_proof_apply_site as first_proof_apply_site,
+    first_proof_mutation_sites as first_proof_mutation_sites,
     E2EProofError,
     validate_e2e_proof_receipt,
     verify_e2e_proof,
@@ -2685,35 +2694,9 @@ def run_first_proof(
 # test that runs the changed line and still passes does not check what that line
 # does. The caller's files are never modified; both copies are deleted afterwards.
 
-FIRST_PROOF_SKIP_DIRS = frozenset(
-    {
-        ".git",
-        ".hg",
-        ".svn",
-        ".venv",
-        "venv",
-        "env",
-        ".env",
-        "node_modules",
-        ".factory",
-        "__pycache__",
-        ".tox",
-        ".nox",
-        ".mypy_cache",
-        ".pytest_cache",
-        ".ruff_cache",
-        "build",
-        "dist",
-        "site-packages",
-        ".eggs",
-    }
-)
 FIRST_PROOF_MAX_TEST_FILES = 400
 FIRST_PROOF_MAX_CANDIDATES = 40
 FIRST_PROOF_MAX_TRIES = 5
-FIRST_PROOF_MAX_SITES = 24
-FIRST_PROOF_MAX_COPY_BYTES = 300 * 1024 * 1024
-FIRST_PROOF_MAX_FUNCTION_LINES = 120
 FIRST_PROOF_RUN_TIMEOUT_SECONDS = 60
 FIRST_PROOF_SEARCH_BUDGET_SECONDS = 30
 FIRST_PROOF_NOT_LOADED_EXIT = 86
@@ -2726,6 +2709,8 @@ os.chdir(copy)
 for extra in (os.path.join(copy, "src"), copy):
     if os.path.isdir(extra):
         sys.path.insert(0, extra)
+# Same-size mutants may share a filesystem timestamp. Never cache a trial.
+sys.dont_write_bytecode = True
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 try:
     import pytest
@@ -2766,70 +2751,6 @@ with open(marker, "w", encoding="utf-8") as handle:
     json.dump({"loaded": seen["loaded"] or bool(lines), "exit": code, "lines": sorted(lines)}, handle)
 sys.exit(code if seen["loaded"] or code != 0 else 86)
 """
-
-
-def _first_proof_flip_ops() -> dict[type, type]:
-    pairs = [
-        (ast.Gt, ast.LtE),
-        (ast.Lt, ast.GtE),
-        (ast.Eq, ast.NotEq),
-        (ast.In, ast.NotIn),
-        (ast.Is, ast.IsNot),
-    ]
-    flips: dict[type, type] = {}
-    for left, right in pairs:
-        flips[left], flips[right] = right, left
-    return flips
-
-
-def _first_proof_site_kind(node: Any, flips: dict[type, type]) -> int | None:
-    """0 = comparison, 1 = and/or, 2 = non-None return; None when not mutable."""
-    if isinstance(node, ast.Compare) and type(node.ops[0]) in flips:
-        return 0
-    if isinstance(node, ast.BoolOp):
-        return 1
-    if isinstance(node, ast.Return) and node.value is not None:
-        if not (isinstance(node.value, ast.Constant) and node.value.value is None):
-            return 2
-    return None
-
-
-def first_proof_mutation_sites(func: Any) -> list[dict[str, Any]]:
-    """Mutable sites in one function: walk index, kind and absolute line number."""
-    flips = _first_proof_flip_ops()
-    sites = []
-    for index, node in enumerate(ast.walk(func)):
-        kind = _first_proof_site_kind(node, flips)
-        if kind is not None:
-            sites.append({"index": index, "kind": kind, "line": node.lineno})
-    sites.sort(key=lambda site: (site["kind"], site["line"], site["index"]))
-    return sites[:FIRST_PROOF_MAX_SITES]
-
-
-def first_proof_apply_site(
-    source: str, func: Any, site: dict[str, Any]
-) -> tuple[str, str, str]:
-    """Return (original, broken, new module source) for one mutation site."""
-    clone = copy.deepcopy(func)
-    node = list(ast.walk(clone))[site["index"]]
-    before = ast.unparse(node)
-    if site["kind"] == 0:
-        flips = _first_proof_flip_ops()
-        node.ops = [flips[type(node.ops[0])]()] + node.ops[1:]
-    elif site["kind"] == 1:
-        node.op = ast.Or() if isinstance(node.op, ast.And) else ast.And()
-    else:
-        node.value = ast.Constant(value=None)
-    after = ast.unparse(node)
-    lines = source.splitlines(keepends=True)
-    start = min([func.lineno] + [d.lineno for d in func.decorator_list]) - 1
-    end = func.end_lineno or func.lineno
-    indent = " " * func.col_offset
-    body = "".join(
-        indent + line + "\n" if line else "\n"
-        for line in ast.unparse(clone).splitlines()
-    )
-    return before, after, "".join(lines[:start]) + body + "".join(lines[end:])
 
 
 def _first_proof_inventory(root: Path, test=None):
@@ -2966,42 +2887,6 @@ def _first_proof_tests(tree: Any) -> list[tuple[str, Any]]:
                 if isinstance(item, ast.FunctionDef) and item.name.startswith("test")
             )
     return tests
-
-
-def _first_proof_parse(path: Path, cache: dict[Path, Any]) -> Any:
-    if path not in cache:
-        try:
-            if path.is_symlink():
-                cache[path] = None
-                return None
-            text = path.read_text(encoding="utf-8")
-            cache[path] = (text, ast.parse(text))
-        except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
-            cache[path] = None
-    return cache[path]
-
-
-def _first_proof_function(
-    module: Path, func_name: str, cache: dict[Path, Any]
-) -> tuple[ast.FunctionDef, list[dict[str, Any]]] | None:
-    """Find a small top-level function and enumerate its mutation sites."""
-    parsed = _first_proof_parse(module, cache)
-    tree = parsed[1] if parsed else None
-    func = next(
-        (
-            n
-            for n in (tree.body if tree else [])
-            if isinstance(n, ast.FunctionDef) and n.name == func_name
-        ),
-        None,
-    )
-    if func is None:
-        return None
-    span = (func.end_lineno or func.lineno) - func.lineno
-    if span > FIRST_PROOF_MAX_FUNCTION_LINES:
-        return None
-    sites = first_proof_mutation_sites(func)
-    return (func, sites) if sites else None
 
 
 def _first_proof_test_candidates(
@@ -3331,63 +3216,16 @@ def _first_proof_path_python() -> str | None:
     return None
 
 
-def _first_proof_copy_one(
-    src_file: Path, dst_file: Path, total: int, *, hardlink: bool
-) -> int:
-    import shutil
-
-    if src_file.is_symlink():
-        if dst_file.exists() or dst_file.is_symlink():
-            dst_file.unlink()
-        os.symlink(os.readlink(src_file), dst_file)
-        return total
-    try:
-        st = src_file.stat()
-    except OSError:
-        return total
-    total += st.st_size
-    if total > FIRST_PROOF_MAX_COPY_BYTES:
-        raise AdoptionError(
-            "E_FIRST_PROOF_REPO_TOO_LARGE",
-            "repository is too large to copy for a first proof",
-        )
-    if hardlink:
-        try:
-            dst_file.unlink(missing_ok=True)
-            os.link(src_file, dst_file)
-            return total
-        except OSError:
-            pass
-    shutil.copy2(src_file, dst_file)
-    return total
-
-
 def _first_proof_copy(
     root: Path, dest: Path, *, hardlink: bool = False, exclude: Path | None = None
 ) -> None:
-    """Copy ``root`` to ``dest``, never descending into ``exclude`` (the run's
-    out dir, which may sit inside the repository) or ``dest`` itself."""
-    total = 0
-    dest.mkdir(parents=True, exist_ok=True)
-    root = root.resolve()
-    skip = {
-        os.path.normcase(str(p.resolve())) for p in (dest, exclude) if p is not None
-    }
-    for current, dirs, files in os.walk(root, topdown=True):
-        dirs[:] = [
-            d
-            for d in dirs
-            if d not in FIRST_PROOF_SKIP_DIRS
-            and os.path.normcase(os.path.join(current, d)) not in skip
-        ]
-        rel = os.path.relpath(current, root)
-        target_dir = dest if rel == "." else dest / rel
-        target_dir.mkdir(parents=True, exist_ok=True)
-        for name in files:
-            if not name.endswith(".pyc"):
-                total = _first_proof_copy_one(
-                    Path(current) / name, target_dir / name, total, hardlink=hardlink
-                )
+    _copy_proof_tree(
+        root,
+        dest,
+        hardlink=hardlink,
+        exclude=exclude,
+        max_bytes=FIRST_PROOF_MAX_COPY_BYTES,
+    )
 
 
 def _first_proof_marker(path: Path) -> dict[str, Any] | None:

@@ -3865,7 +3865,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 page.add_init_script(
                     "window.ResizeObserver = undefined; AbortSignal.timeout = undefined"
                 )
-            url = f"http://studio.test/?theme={theme}"
+            url = "http://studio.test/" + ("?theme=dark" if theme == "dark" else "")
             page.route(
                 url, lambda route: route.fulfill(content_type="text/html", body=html)
             )
@@ -3883,6 +3883,16 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             page.route("http://studio.test/api/live/reporting", monitor)
             page.route("http://studio.test/api/live/reporting/summary", monitor)
             page.goto(url)
+            toggle = page.get_by_role("switch", name="Dark mode")
+            expect(page.locator("html")).to_have_attribute("data-theme", theme)
+            toggle.focus()
+            page.keyboard.press("Space")
+            expect(page.locator("html")).to_have_attribute(
+                "data-theme", "dark" if theme == "light" else "light"
+            )
+            expect(page.locator("#pause")).to_have_text("Pause updates")
+            toggle.click()
+            expect(page.locator("html")).to_have_attribute("data-theme", theme)
             switch = page.get_by_role("switch", name="RED-TEAM reporting")
             secondary = page.get_by_role("switch", name="Live reports")
             expect(page.locator(".brick-slot #report-switch")).to_be_visible()

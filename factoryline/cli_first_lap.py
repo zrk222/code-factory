@@ -9,6 +9,15 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .repo_coordination import (
+    _INDEX_DIFF,
+    _check_digest,
+    _check_dirty as _check_dirty,
+    _check_git as _check_git,
+    _check_snapshot,
+    _index_changes,
+    _remaining,
+)
 from .protocol import (
     _sarif_rule as _sarif_rule,
     _sarif_message as _sarif_message,
@@ -444,138 +453,31 @@ def _check_options(sub: Any) -> None:
     check.add_argument("--json", action="store_true")
 
 
-def _remaining(deadline):
-    import time
+_SECURITY_CONTROLS = {
+    "static": "Resolve source coverage and static findings.",
+    "patterns": "Check the offline pattern scan and excluded paths.",
+    "dependencies": "Use --since BASE --check-deps and resolve unknown or affected packages.",
+    "workers": "Use --since BASE --worker-config PATH with signed workers.",
+    "agent_policy": "Run the reviewed mission with --agent and its sealed harness.",
+}
 
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise ValueError(
-            "Time budget exhausted. Narrow the change or run the PR check."
+
+def _required_security(rules):
+    """Apply a separate list for each scope, from the trusted Git base only."""
+    policy = rules.get("required_security", {})
+    if not isinstance(policy, dict) or set(policy) - {"pr", "staged"}:
+        raise ValueError("required_security must map staged or pr to a control list.")
+    for scope, names in policy.items():
+        allowed = (
+            {"static", "patterns"} if scope == "staged" else _SECURITY_CONTROLS.keys()
         )
-    return remaining
-
-
-def _check_git(root, deadline, *args):
-    import subprocess
-
-    try:
-        result = subprocess.run(
-            ["git", "--no-replace-objects", "-c", "core.fsmonitor=false", *args],
-            cwd=root,
-            capture_output=True,
-            timeout=_remaining(deadline),
-            check=True,
-        )
-    except subprocess.SubprocessError as exc:
-        raise ValueError(
-            "Check the Git root, base revision and remaining time budget."
-        ) from exc
-    return result.stdout
-
-
-def _check_dirty(git, since):
-    # Never exempt tracked edits, even under CF-owned output directories.
-    tracked = (
-        ["diff", "--no-ext-diff", "--no-textconv", "HEAD"] if since else ["diff-files"]
-    )
-    if git(*tracked, "--name-only", "-z"):
-        return True
-    return git(
-        "ls-files",
-        "--others",
-        "--exclude-standard",
-        "-z",
-        "--",
-        ".",
-        ":(exclude).factory/ops/lifecycle/**",
-        ":(exclude).factory/janitor/receipts/*.json",
-        ":(exclude).factory/adoption/events/**",
-        ":(exclude).factory/adoption/first-proof/**",
-        ":(exclude).factory/cache/security-sensors.v1.json",
-    )
-
-
-_INDEX_DIFF = (
-    "diff",
-    "--cached",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--no-renames",
-    "--raw",
-    "--no-abbrev",
-    "-z",
-)
-
-
-def _index_changes(raw):
-    """One Git read for path, mode and blob identity, including unborn HEAD."""
-    fields = raw.split(b"\0")
-    names, rows = [], []
-    for meta, path in zip(fields[:-1:2], fields[1::2], strict=True):
-        _, mode, _, oid, status = meta.split()
-        if status == b"U":
+        if not isinstance(names, list) or not all(
+            isinstance(k, str) and k in allowed for k in names
+        ):
             raise ValueError(
-                "Resolve Git index conflicts before scanning staged changes"
+                f"Invalid {scope} security control. Choose from {', '.join(sorted(allowed))}."
             )
-        names.append(path.decode("utf8"))
-        if mode in (b"100644", b"100755"):
-            rows.append((names[-1], oid.decode("ascii")))
-    return sorted(names), sorted(rows)
-
-
-def _check_snapshot(root, deadline, since, trust):
-    from functools import partial
-
-    git = partial(_check_git, root, deadline)
-    prefix, _, head_bytes = git(
-        "rev-parse", "--show-prefix", "--revs-only", "HEAD"
-    ).partition(b"\n")
-    if prefix.strip():
-        raise ValueError("Use --root with the Git repository root.")
-    head = head_bytes.decode().strip()
-    base = (
-        git("rev-parse", "--verify", "--end-of-options", since + "^{commit}")
-        .decode()
-        .strip()
-        if since
-        else head
-    )
-    if since:
-        try:
-            git("merge-base", "--is-ancestor", base, head)
-        except ValueError as exc:
-            raise ValueError(
-                "Use a trusted ancestor of HEAD as --since BASE. Check the Git history and time budget."
-            ) from exc
-    if since or trust:
-        dirty = _check_dirty(git, since)
-        if dirty or not head:
-            raise ValueError(
-                "Proof needs a clean worktree matching the snapshot and a committed base."
-            )
-    if not since:
-        raw = git(*_INDEX_DIFF)
-        names, _ = _index_changes(raw)
-    else:
-        raw = git(
-            "diff",
-            "--raw",
-            "--no-abbrev",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "-z",
-            base,
-            head,
-            "--",
-        )
-        names, _ = _index_changes(raw)
-    return {
-        "head": head,
-        "base": base,
-        "change_sha256": hashlib.sha256(raw).hexdigest(),
-        "paths": names,
-    }
+    return policy
 
 
 def _check_policy(root, deadline, snapshot):
@@ -586,13 +488,14 @@ def _check_policy(root, deadline, snapshot):
         return {}
     rules = json.loads(_check_git(root, deadline, "show", f"{base}:{path}"))
     if not isinstance(rules, dict) or not all(
-        key == "missions"
+        key in ("missions", "required_security")
         or (re.fullmatch(r"\.[a-z0-9]+|\*", key) and v in ("observe", "warn", "block"))
         for key, v in rules.items()
     ):
         raise ValueError(
             "Use extension keys and observe, warn or block in .factory/check.json."
         )
+    _required_security(rules)
     return rules
 
 
@@ -688,15 +591,32 @@ def _check_child(root, deadline, command, *flags):
     return result
 
 
-def _check_digest(payload, field):
-    from . import compat_sha
+def _evidence_count(value):
+    if type(value) is not int or value < 0:
+        raise ValueError("Invalid security coverage count. Rerun factory scan.")
+    return value
 
-    if payload.get(field) != compat_sha(
-        {k: v for k, v in payload.items() if k != field}
+
+def _positive_count(value):
+    return type(value) is int and value > 0
+
+
+def _worker_status(scan):
+    lanes = (scan.get("deep_audit") or {}).get("lanes", [])
+    workers = [
+        row for row in lanes if row.get("measurement_id") == "native_worker_execution"
+    ]
+    if len(workers) != 1:
+        return "incomplete"
+    worker = workers[0]
+    result = worker.get("result")
+    if (
+        worker.get("state") == "REVIEW_REQUIRED"
+        and isinstance(result, dict)
+        and result.get("analysis_complete") is True
     ):
-        raise ValueError(
-            "Lane receipt digest mismatch. Rerun the check on unchanged files."
-        )
+        return "review_required"
+    return "incomplete"
 
 
 def _check_scan(scan, staged):
@@ -718,9 +638,11 @@ def _check_scan(scan, staged):
         "lane": "scan",
         "full_scan_state": scan["state"],
         "static_state": security["state"],
-        "audited": coverage.get("files_audited", 0),
+        "audited": _evidence_count(coverage.get("files_audited", 0)),
         "complete": coverage.get("complete") is True,
-        "pattern_files": fast.get("patterns", {}).get("files_scanned", 0),
+        "pattern_files": _evidence_count(
+            fast.get("patterns", {}).get("files_scanned", 0)
+        ),
         "omitted": sum(
             len(scope.get(k, []))
             for k in ("excluded", "deleted_or_nonregular", "excluded_factory_paths")
@@ -1074,21 +996,46 @@ def _daily_routes(paths, rules, feature):
     return sorted(names)
 
 
-def _mission_check(root, feature, report, ui, run_id=None):
-    """Reuse the strict verifier, including SpecLine, ForgeLine and conditional bricks."""
-    from .verification import verify_feature
-    from .contract import decision_source
-    from . import compat_sha
+def _verified_modules(rows):
+    """Keep one verifier summary per brick and fail closed on contradictory stages."""
+    modules, seen, invalid = {}, set(), set()
+    for row in rows:
+        name = row["module"]
+        if name in seen:
+            invalid.add(name)
+        seen.add(name)
+        if row["required"]:
+            modules[name] = row
+            if not _module_passed(row):
+                invalid.add(name)
+    return modules, invalid
 
-    selected = {"sequence_run_id": run_id} if run_id else {}
-    result = verify_feature(root, feature, strict_release=True, **selected)
+
+def _module_passed(row):
+    if row["status"] != "passed" or row.get("missing"):
+        return False
+    required = row["required"]
+    if not isinstance(required, list) or not all(
+        isinstance(s, str) and s for s in required
+    ):
+        return False
+    stages = row.get("stages", [])
+    passing = {s["stage"] for s in stages if s.get("status") == "ok"}
+    return set(required) <= passing and all(
+        s["status"] == "ok" for s in stages if s["stage"] in required
+    )
+
+
+def _mission_modules(root, feature, ui, run_id, result):
+    from .contract import decision_source
+
     required = {"specline", "forgeline"}
     if decision_source(root, feature) == "decision_table":
         required.add("hsf")
     if ui:
         required.add("prestige")
-    modules = {row["module"]: row for row in result["modules"] if row["required"]}
-    missing = required - modules.keys()
+    modules, invalid = _verified_modules(result["modules"])
+    missing = (required - modules.keys()) | invalid
     if (root / "harness/harness.yaml").is_file() and "harness-check" not in modules.get(
         "hsf", {}
     ).get("required", []):
@@ -1097,7 +1044,18 @@ def _mission_check(root, feature, report, ui, run_id=None):
         result["sequence"]["run_id"] != run_id or result["sequence"]["ok"] is not True
     ):
         missing.add("current_sequence")
-    ok = result["release_ready"] is True and not missing
+    return modules, missing
+
+
+def _mission_check(root, feature, report, ui, run_id=None):
+    """Reuse the strict verifier, including SpecLine, ForgeLine and conditional bricks."""
+    from .verification import verify_feature
+    from . import compat_sha
+
+    selected = {"sequence_run_id": run_id} if run_id else {}
+    result = verify_feature(root, feature, strict_release=True, **selected)
+    modules, missing = _mission_modules(root, feature, ui, run_id, result)
+    ok = result["release_ready"] is True and not missing and not result["blockers"]
     report["lanes"].append(
         dict(
             lane="assembly",
@@ -1522,11 +1480,14 @@ def _daily_economy(report, root):
 
 
 def _dependency_lane(scan, report):
-    deps = scan["fast_checks"]["dependencies"]
+    deps = scan["fast_checks"].get("dependencies") or {}
     ok = (
-        deps["state"] == "OK"
-        and deps["checked_count"] > 0
-        and deps["unknown_count"] == deps["unpinned_count"] == deps["breach_count"] == 0
+        deps.get("state") == "OK"
+        and _positive_count(deps.get("checked_count"))
+        and all(
+            type(deps.get(key)) is int and deps[key] == 0
+            for key in ("unknown_count", "unpinned_count", "breach_count")
+        )
     )
     report["lanes"].append(
         {
@@ -1619,26 +1580,26 @@ def _daily_coverage(args, root, deadline, report, snapshot):
     paths = snapshot["paths"]
     scan = _daily_scan_lane(args, root, deadline, report, snapshot)
     row = _check_scan(scan, not args.since)
-    if args.worker_config and (
-        scan["state"] != "PASS" or not scan.get("deep_audit", {}).get("lanes")
-    ):
-        raise ValueError(
-            "Native coverage incomplete. Run factory scan --deep with the same signed worker configuration."
-        )
     if (
         not args.since
         and scan["staged_scope"]["change_sha256"] != snapshot["change_sha256"]
     ):
         raise ValueError("Git snapshot changed during capture. Retry the check.")
-    report["lanes"].append(row)
     scan_actions = _check_scan_actions(row, scan, paths, report["policy"])
+    blocked = "BLOCKED" in (row["full_scan_state"], row["static_state"])
+    if args.worker_config:
+        row["workers"] = _worker_status(scan)
+        scan_actions.append(
+            "Obtain independent review of the signed worker analysis."
+            if row["workers"] == "review_required"
+            else _SECURITY_CONTROLS["workers"]
+        )
+        blocked = True
+    row["state"] = "BLOCK" if blocked else "REVIEW" if scan_actions else "PASS"
+    report["lanes"].append(row)
     report["actions"].extend(scan_actions)
     if args.check_deps:
         _dependency_lane(scan, report)
-    row["state"] = "REVIEW" if scan_actions else "PASS"
-    blocked = "BLOCKED" in (row["full_scan_state"], row["static_state"])
-    if blocked:
-        row["state"] = "BLOCK"
     return blocked
 
 
@@ -1682,6 +1643,9 @@ def _recheck_inputs(args, root, deadline, report, snapshot):
 
 def _daily_check(args, root, deadline, report):
     snapshot, rules = _daily_inputs(args, root, deadline, report)
+    report["required_security"] = sorted(
+        set(_required_security(rules).get(report["scope"], []))
+    )
     paths = snapshot["paths"]
     if not paths:
         raise ValueError(
@@ -1722,6 +1686,65 @@ def _daily_check(args, root, deadline, report):
     return "WARN" if report["actions"] else "PASS"
 
 
+def _scan_controls(scan):
+    omitted = scan.get("omitted")
+    included = type(omitted) is int and omitted == 0
+    static = (
+        included
+        and scan.get("complete") is True
+        and scan.get("static_state") == "CLEAN"
+        and _positive_count(scan.get("audited"))
+    )
+    patterns = (
+        included
+        and scan.get("pattern_state") == "OK"
+        and _positive_count(scan.get("pattern_files"))
+    )
+    return dict(
+        static="checked" if static else "attention",
+        patterns="checked" if patterns else "incomplete",
+        workers=scan.get("workers")
+        if scan.get("workers") in ("incomplete", "review_required")
+        else "not_run",
+    )
+
+
+def _security_inventory(report):
+    """Project scope from the same receipt. No second scan or automatic network calls."""
+    lanes = {row.get("lane"): row for row in report["lanes"]}
+    scan = lanes.get("scan", {})
+    states = {key: "not_run" for key in _SECURITY_CONTROLS}
+    if scan:
+        states.update(_scan_controls(scan))
+    if "dependencies" in lanes:
+        deps = lanes["dependencies"]
+        verified = (
+            deps.get("state") == "PASS"
+            and _positive_count(deps.get("checked"))
+            and type(deps.get("advisories")) is int
+            and deps["advisories"] == 0
+        )
+        states["dependencies"] = "checked" if verified else "attention"
+    if "agent_policy" in lanes:
+        states["agent_policy"] = (
+            "checked" if lanes["agent_policy"].get("state") == "PASS" else "attention"
+        )
+    return states
+
+
+def _apply_security_requirements(report):
+    states = _security_inventory(report)
+    gaps = [k for k in report.get("required_security", []) if states[k] != "checked"]
+    report["security_controls"] = dict(states=states, missing_required=gaps)
+    if gaps:
+        report["verdict"] = "BLOCK"
+        report["actions"].extend(
+            f"{k}: {_SECURITY_CONTROLS[k]}"
+            for k in gaps
+            if states[k] != "review_required"
+        )
+
+
 def _review_lane(name, row):
     """Separate limited scope from a failed check and never score unobserved work."""
     if name == "correctness":
@@ -1731,7 +1754,7 @@ def _review_lane(name, row):
     if row.get("state") != "PASS":
         return "attention"
     if row["lane"] == "scan" and (
-        not row.get("complete") or row.get("full_scan_state") != "PASS"
+        row.get("complete") is not True or row.get("full_scan_state") != "PASS"
     ):
         return "limited"
     return "checked"
@@ -1760,9 +1783,51 @@ def _review_evidence(report, name, lanes):
     )
 
 
+def _assembly_repair(row):
+    build = row.get("build", {})
+    if build.get("reason") == "spec":
+        return "specline"
+    if build.get("paused_at") == "decision_goldens":
+        return "hsf"
+    gaps = {name.partition(":")[0] for name in row.get("missing", [])}
+    gaps.update(
+        name for name, status in row.get("stages", {}).items() if status != "passed"
+    )
+    gaps.update(
+        stage.get("module")
+        for stage in build.get("stages", [])
+        if stage.get("status") not in ("ok", "skipped")
+    )
+    return next(
+        (name for name in ("specline", "forgeline", "hsf", "prestige") if name in gaps),
+        "assembly",
+    )
+
+
+def _review_repair(report, priority):
+    """Select a fixed hint without relaying lane details to Live."""
+    blocked = {r["lane"]: r for r in report["lanes"] if r.get("state") != "PASS"}
+    if priority == "security":
+        gaps = report.get("security_controls", {}).get("missing_required", [])
+        workers = blocked.get("scan", {}).get("workers")
+        if workers:
+            return "worker_review" if workers == "review_required" else "workers"
+        if gaps:
+            return gaps[0]
+        return "dependencies" if "dependencies" in blocked else "static"
+    if priority == "ux":
+        return "prestige"
+    if priority == "reliability":
+        for key in ("agent_policy", "janitor", "journey", "appforge"):
+            if key in blocked:
+                return key
+        return _assembly_repair(blocked.get("assembly", {}))
+    return None
+
+
 def _review_check(report):
     """Read existing lane results once per dimension without changing admission."""
-    from .live_activity import REVIEW_ACTIONS
+    from .live_activity import REVIEW_ACTIONS, REPAIR_ACTIONS
 
     lenses = {
         name: _review_evidence(report, name, lanes)
@@ -1770,20 +1835,52 @@ def _review_check(report):
             ("security", ("scan", "dependencies")),
             ("correctness", ("first-proof",)),
             ("ux", ("assembly",)),
-            ("reliability", ("agent_policy", "journey", "assembly", "appforge")),
+            (
+                "reliability",
+                ("agent_policy", "janitor", "journey", "assembly", "appforge"),
+            ),
             ("performance", ()),
         )
     }
     priority = next((k for k, v in lenses.items() if v["state"] == "attention"), None)
+    if report.get("security_controls", {}).get("missing_required"):
+        priority = "security"
+        lenses["security"]["state"] = "attention"
     if not priority:
         priority = "inspect" if report["verdict"] != "PASS" else "continue"
+    repair = _review_repair(report, priority)
     return dict(
         schema="factory.polymath.v1",
         lenses=lenses,
         priority=priority,
-        next_action=REVIEW_ACTIONS[priority],
+        repair=repair,
+        next_action=REPAIR_ACTIONS.get(repair, REVIEW_ACTIONS[priority]),
         advisory=True,
     )
+
+
+def _print_daily_check(report):
+    print(
+        f"{report['verdict']}  {report['scope']} check ({report['elapsed_ms']} ms). Local scope only."
+    )
+    print("  Next: " + report["review"]["next_action"])
+    print(
+        "  Security scope: "
+        + ", ".join(
+            f"{k}={v}" for k, v in report["security_controls"]["states"].items()
+        )
+    )
+    if missing := report["security_controls"]["missing_required"]:
+        print("  Required evidence missing: " + ", ".join(missing))
+    for lane in report["lanes"]:
+        print(f"  {lane['lane']}  {lane['state']}")
+    savings = report.get("token_economy", {})
+    if savings.get("pairs"):
+        print(
+            f"  Workspace tokens saved: {savings['saved_tokens']} across {savings['pairs']} matched pairs."
+        )
+    for action in report["actions"]:
+        print(f"  {action}")
 
 
 def _run_check(args):
@@ -1824,25 +1921,14 @@ def _run_check(args):
             )
         report["actions"].append(str(exc) if type(exc) is ValueError else message)
     report["elapsed_ms"] = round((time.monotonic() - start) * 1000)
+    _apply_security_requirements(report)
     report["review"] = _review_check(report)
     report["receipt_sha256"] = compat_sha(report)
     record_daily_check(Path(args.root).resolve(), report)
     if args.json:
         print(json.dumps(report, sort_keys=True), flush=True)
     else:
-        print(
-            f"{report['verdict']}  {report['scope']} check ({report['elapsed_ms']} ms). Local scope only."
-        )
-        print("  Next: " + report["review"]["next_action"])
-        for lane in report["lanes"]:
-            print(f"  {lane['lane']}  {lane['state']}")
-        savings = report.get("token_economy", {})
-        if savings.get("pairs"):
-            print(
-                f"  Workspace tokens saved: {savings['saved_tokens']} across {savings['pairs']} matched pairs."
-            )
-        for action in report["actions"]:
-            print(f"  {action}")
+        _print_daily_check(report)
     return 2 if report["verdict"] == "BLOCK" else 0
 
 

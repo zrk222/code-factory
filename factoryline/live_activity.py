@@ -1112,6 +1112,24 @@ REVIEW_ACTIONS = {
 }
 
 
+REPAIR_ACTIONS = {
+    "specline": "Refresh the SpecLine intent and acceptance evidence before Assembly.",
+    "forgeline": "Resolve the failed ForgeLine checks and rerun the mission tests.",
+    "hsf": "Check the HSF decision goldens and harness against the current spec.",
+    "prestige": "Rerun the required Prestige screen and interaction checks for this mission.",
+    "appforge": "Supply the AppForge physical device matrix for the current commit.",
+    "janitor": "Verify the signed Janitor guard against the trusted base.",
+    "agent_policy": "Restore the reviewed agent policy and sealed harness before retrying.",
+    "workers": "Check the signed worker configuration and rerun with --worker-config PATH.",
+    "worker_review": "Obtain independent review of the signed worker analysis.",
+    "dependencies": "Resolve unpinned packages or missing advisory results and rerun with --check-deps.",
+    "static": "Review Python findings and omitted files in factory scan --static-only.",
+    "patterns": "Check omitted files and the offline pattern results in factory scan.",
+    "journey": "Verify the Journey repair receipt against the approved patch.",
+    "assembly": "Run factory verify FEATURE --strict-release on the current Assembly sequence.",
+}
+
+
 def _review_summary(review):
     """Never relay user text, paths, model advice or source data to a Live client."""
     if not isinstance(review, dict) or not isinstance(review.get("lenses"), dict):
@@ -1130,7 +1148,15 @@ def _review_summary(review):
         ):
             return {}
         labels[name] = {"state": item["state"]}
-    return dict(priority=priority, lenses=labels, next_action=REVIEW_ACTIONS[priority])
+    repair = review.get("repair")
+    if not isinstance(repair, str) or repair not in REPAIR_ACTIONS:
+        repair = None
+    return dict(
+        priority=priority,
+        lenses=labels,
+        repair=repair,
+        next_action=REPAIR_ACTIONS.get(repair, REVIEW_ACTIONS[priority]),
+    )
 
 
 def record_daily_check(root: Path, report: dict) -> None:
@@ -1379,5 +1405,5 @@ def activity_identity(root: Path) -> dict:
         "workspace_sha256": identity,
         "reporting": "read-only.v1",
         "handoffs": "replay.v1",
-        "motion": "events.v3",
+        "motion": "events.v4",
     }

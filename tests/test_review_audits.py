@@ -12005,12 +12005,16 @@ def test_canary_sabotage_and_credential_values_keep_secret_findings(tmp_path, so
     )
 
 
+# Preserve the exact pre-wrap canary (92952d24) as the live test evolves.
+_CANARY_SOURCE = Path(__file__).parent / "fixtures" / "command-canary.txt"
+
+
 def test_reported_command_canary_file_is_unchanged_and_scans_without_finding(
     tmp_path,
 ):
     import hashlib
 
-    original = Path(__file__).with_name("test_evidence_supply_line.py").read_bytes()
+    original = _CANARY_SOURCE.read_bytes()
     assert hashlib.sha256(
         _canary_lf_text(original.decode("utf-8")).encode("utf-8")
     ).hexdigest() == (
@@ -12031,10 +12035,7 @@ def test_reported_command_canary_file_is_unchanged_and_scans_without_finding(
 
 def _write_reported_command_canary(tmp_path, original=None, recorder=None):
     """Copy the unchanged triggering test and its local recorder dependency."""
-    source = (
-        original
-        or Path(__file__).with_name("test_evidence_supply_line.py").read_bytes()
-    )
+    source = original or _CANARY_SOURCE.read_bytes()
     destination = tmp_path / "tests" / "test_evidence_supply_line.py"
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_bytes(source)
@@ -12078,7 +12079,7 @@ def _canary_lf_text(value):
 
 @pytest.fixture(scope="module")
 def clean_readback_control(tmp_path_factory):
-    original = Path(__file__).with_name("test_evidence_supply_line.py").read_bytes()
+    original = _CANARY_SOURCE.read_bytes()
     recorder = (
         Path(__file__).parents[1]
         / "plugins"
@@ -12146,7 +12147,7 @@ def test_changed_readback_environment_or_escaping_source_path_keeps_finding(
 
 
 def test_missing_or_malicious_local_recorder_keeps_original_finding(tmp_path):
-    original = Path(__file__).with_name("test_evidence_supply_line.py").read_bytes()
+    original = _CANARY_SOURCE.read_bytes()
     test_path = tmp_path / "tests" / "test_evidence_supply_line.py"
     test_path.parent.mkdir(parents=True)
     test_path.write_bytes(original)
@@ -12368,7 +12369,7 @@ def test_reported_canary_fixture_and_mutation_are_newline_portable(tmp_path, new
     """Keep raw fixture bytes while checking equivalent LF/CRLF source forms."""
     import ast
 
-    original = Path(__file__).with_name("test_evidence_supply_line.py").read_bytes()
+    original = _CANARY_SOURCE.read_bytes()
     recorder = (
         Path(__file__).parents[1]
         / "plugins"

@@ -1225,7 +1225,7 @@ def fleet_coverage(
 
 def _fleet_isolated_child(launch, deadline, *args, max_stream_bytes):
     from .assembly_process import run_cli_detailed
-    from .cli_first_lap import _remaining
+    from .repo_coordination import _remaining
 
     package = Path(__file__).resolve().parents[1]
     return run_cli_detailed(
@@ -1279,7 +1279,7 @@ def _fleet_check_receipt(root: Path, deadline: float) -> dict[str, Any]:
 
 
 def _fleet_check_project(workspace, deadline, project, checkpoint=None):
-    from .cli_first_lap import _check_digest, _check_snapshot, _remaining
+    from .repo_coordination import _check_digest, _check_snapshot, _remaining
 
     row = dict(project)
     identity = None
@@ -1329,7 +1329,12 @@ def _fleet_check_project(workspace, deadline, project, checkpoint=None):
 
 
 def _fleet_input_digest(directory, project, snapshot, deadline):
-    from .cli_first_lap import _INDEX_DIFF, _check_git, _check_snapshot, _index_changes
+    from .repo_coordination import (
+        _INDEX_DIFF,
+        _check_git,
+        _check_snapshot,
+        _index_changes,
+    )
 
     raw = _check_git(directory, deadline, *_INDEX_DIFF)
     _require(
@@ -1405,7 +1410,7 @@ def _fleet_blob_hashes(directory, rows, deadline):
 
 def _fleet_git_batch(directory, deadline, mode, oids):
     from subprocess import run, SubprocessError
-    from .cli_first_lap import _remaining
+    from .repo_coordination import _remaining
 
     try:
         return run(
@@ -1537,7 +1542,7 @@ def fleet_history(root, fleet_path, state_key):
 
 
 def _fleet_queue_runtime(workspace, fleet_path, deadline, manifest_sha=None):
-    from .cli_first_lap import _remaining
+    from .repo_coordination import _remaining
 
     _require(
         not any(

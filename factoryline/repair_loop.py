@@ -985,7 +985,7 @@ def assertion_candidate(root, copied, subject, intent):
 
 
 def _repair_mutant(path, function, mutation):
-    from .adoption import _first_proof_function, first_proof_apply_site
+    from .e2e_proof import _first_proof_function, first_proof_apply_site
 
     cache = {}
     target = _first_proof_function(path, function, cache)
@@ -1017,7 +1017,7 @@ def _repair_candidate_files(workspace, candidate):
 
 
 def _repair_control(copied, subject, candidate, deadline, before, after):
-    from .adoption import _first_proof_copy
+    from .e2e_proof import _first_proof_copy
     from .live_feedback import _INCIDENT_RUNNER, _incident_run_copy
     from time import monotonic
 

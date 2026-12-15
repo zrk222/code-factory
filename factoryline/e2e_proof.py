@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from . import canonical_json_compat_bytes as _canonical
 
+import ast
+import copy
 from base64 import b64decode
 import json
 import os
@@ -37,7 +39,7 @@ from .repo_coordination import (
     run_workspace_git,
     workspace_path_without_links,
 )
-from .run_metrics import record_adoption_event
+from .run_metrics import AdoptionError, record_adoption_event
 
 
 E2E_PROOF_MANIFEST_SCHEMA = "factory.e2e_proof_manifest.v1"
@@ -1901,3 +1903,200 @@ def run_native_first_proof(
             root, "first_proof_completed", evidence_sha256=receipt["receipt_sha256"]
         )
     return {**receipt, "receipt_path": str(path)}
+
+
+# Shared First Proof mutation and sandbox primitives for capture and repair replay.
+FIRST_PROOF_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        ".venv",
+        "venv",
+        "env",
+        ".env",
+        "node_modules",
+        ".factory",
+        "__pycache__",
+        ".tox",
+        ".nox",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        "build",
+        "dist",
+        "site-packages",
+        ".eggs",
+    }
+)
+FIRST_PROOF_MAX_SITES = 24
+FIRST_PROOF_MAX_COPY_BYTES = 300 * 1024 * 1024
+FIRST_PROOF_MAX_FUNCTION_LINES = 120
+
+
+def _first_proof_flip_ops() -> dict[type, type]:
+    pairs = [
+        (ast.Gt, ast.LtE),
+        (ast.Lt, ast.GtE),
+        (ast.Eq, ast.NotEq),
+        (ast.In, ast.NotIn),
+        (ast.Is, ast.IsNot),
+    ]
+    flips: dict[type, type] = {}
+    for left, right in pairs:
+        flips[left], flips[right] = right, left
+    return flips
+
+
+def _first_proof_site_kind(node: Any, flips: dict[type, type]) -> int | None:
+    """0 = comparison, 1 = and/or, 2 = non-None return; None when not mutable."""
+    if isinstance(node, ast.Compare) and type(node.ops[0]) in flips:
+        return 0
+    if isinstance(node, ast.BoolOp):
+        return 1
+    if isinstance(node, ast.Return) and node.value is not None:
+        if not (isinstance(node.value, ast.Constant) and node.value.value is None):
+            return 2
+    return None
+
+
+def first_proof_mutation_sites(func: Any) -> list[dict[str, Any]]:
+    """Mutable sites in one function: walk index, kind and absolute line number."""
+    flips = _first_proof_flip_ops()
+    sites = []
+    for index, node in enumerate(ast.walk(func)):
+        kind = _first_proof_site_kind(node, flips)
+        if kind is not None:
+            sites.append({"index": index, "kind": kind, "line": node.lineno})
+    sites.sort(key=lambda site: (site["kind"], site["line"], site["index"]))
+    return sites[:FIRST_PROOF_MAX_SITES]
+
+
+def first_proof_apply_site(
+    source: str, func: Any, site: dict[str, Any]
+) -> tuple[str, str, str]:
+    """Return (original, broken, new module source) for one mutation site."""
+    clone = copy.deepcopy(func)
+    node = list(ast.walk(clone))[site["index"]]
+    before = ast.unparse(node)
+    if site["kind"] == 0:
+        flips = _first_proof_flip_ops()
+        node.ops = [flips[type(node.ops[0])]()] + node.ops[1:]
+    elif site["kind"] == 1:
+        node.op = ast.Or() if isinstance(node.op, ast.And) else ast.And()
+    else:
+        node.value = ast.Constant(value=None)
+    after = ast.unparse(node)
+    lines = source.splitlines(keepends=True)
+    start = min([func.lineno] + [d.lineno for d in func.decorator_list]) - 1
+    end = func.end_lineno or func.lineno
+    indent = " " * func.col_offset
+    body = "".join(
+        indent + line + "\n" if line else "\n"
+        for line in ast.unparse(clone).splitlines()
+    )
+    return before, after, "".join(lines[:start]) + body + "".join(lines[end:])
+
+
+def _first_proof_parse(path: Path, cache: dict[Path, Any]) -> Any:
+    if path not in cache:
+        try:
+            if path.is_symlink():
+                cache[path] = None
+                return None
+            text = path.read_text(encoding="utf-8")
+            cache[path] = (text, ast.parse(text))
+        except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
+            cache[path] = None
+    return cache[path]
+
+
+def _first_proof_function(
+    module: Path, func_name: str, cache: dict[Path, Any]
+) -> tuple[ast.FunctionDef, list[dict[str, Any]]] | None:
+    """Find a small top-level function and enumerate its mutation sites."""
+    parsed = _first_proof_parse(module, cache)
+    tree = parsed[1] if parsed else None
+    func = next(
+        (
+            n
+            for n in (tree.body if tree else [])
+            if isinstance(n, ast.FunctionDef) and n.name == func_name
+        ),
+        None,
+    )
+    if func is None:
+        return None
+    span = (func.end_lineno or func.lineno) - func.lineno
+    if span > FIRST_PROOF_MAX_FUNCTION_LINES:
+        return None
+    sites = first_proof_mutation_sites(func)
+    return (func, sites) if sites else None
+
+
+def _first_proof_copy_one(
+    src_file: Path, dst_file: Path, total: int, *, hardlink: bool, max_bytes: int
+) -> int:
+    import shutil
+
+    if src_file.is_symlink():
+        if dst_file.exists() or dst_file.is_symlink():
+            dst_file.unlink()
+        os.symlink(os.readlink(src_file), dst_file)
+        return total
+    try:
+        st = src_file.stat()
+    except OSError:
+        return total
+    total += st.st_size
+    if total > max_bytes:
+        raise AdoptionError(
+            "E_FIRST_PROOF_REPO_TOO_LARGE",
+            "repository is too large to copy for a first proof",
+        )
+    if hardlink:
+        try:
+            dst_file.unlink(missing_ok=True)
+            os.link(src_file, dst_file)
+            return total
+        except OSError:
+            pass
+    shutil.copy2(src_file, dst_file)
+    return total
+
+
+def _first_proof_copy(
+    root: Path,
+    dest: Path,
+    *,
+    hardlink: bool = False,
+    exclude: Path | None = None,
+    max_bytes: int = FIRST_PROOF_MAX_COPY_BYTES,
+) -> None:
+    """Copy ``root`` to ``dest``, never descending into ``exclude`` (the run's
+    out dir, which may sit inside the repository) or ``dest`` itself."""
+    total = 0
+    dest.mkdir(parents=True, exist_ok=True)
+    root = root.resolve()
+    skip = {
+        os.path.normcase(str(p.resolve())) for p in (dest, exclude) if p is not None
+    }
+    for current, dirs, files in os.walk(root, topdown=True):
+        dirs[:] = [
+            d
+            for d in dirs
+            if d not in FIRST_PROOF_SKIP_DIRS
+            and os.path.normcase(os.path.join(current, d)) not in skip
+        ]
+        rel = os.path.relpath(current, root)
+        target_dir = dest if rel == "." else dest / rel
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for name in files:
+            if not name.endswith(".pyc"):
+                total = _first_proof_copy_one(
+                    Path(current) / name,
+                    target_dir / name,
+                    total,
+                    hardlink=hardlink,
+                    max_bytes=max_bytes,
+                )

@@ -437,6 +437,35 @@ def test_publish_workflow_uses_trusted_publishing_without_stored_credentials():
         assert forbidden not in workflow
 
 
+def test_native_and_video_dependency_locks_match_patched_declarations():
+    from packaging.version import Version
+
+    rust = ROOT / "examples/security-sensors-rust"
+    manifest = tomllib.loads((rust / "Cargo.toml").read_text(encoding="utf-8"))
+    locked = tomllib.loads((rust / "Cargo.lock").read_text(encoding="utf-8"))
+    pyo3 = manifest["dependencies"]["pyo3"]["version"]
+    assert Version(pyo3) >= Version("0.29.3")
+    assert [p["version"] for p in locked["package"] if p["name"] == "pyo3"] == [pyo3]
+
+    video = ROOT / "videos/code-factory-proof-of-survival/remotion"
+    declared = json.loads((video / "package.json").read_bytes())["dependencies"]
+    packages = json.loads((video / "package-lock.json").read_bytes())["packages"]
+    assert packages[""]["dependencies"] == declared
+    for name in ("remotion", "@remotion/cli", "@remotion/renderer"):
+        assert (
+            packages[f"node_modules/{name}"]["version"]
+            == declared[name]
+            == declared["remotion"]
+        )
+    ws = packages["node_modules/ws"]["version"]
+    assert packages["node_modules/@remotion/renderer"]["dependencies"]["ws"] == ws
+    assert all(
+        Version(row["version"]) >= Version("8.23.0")
+        for path, row in packages.items()
+        if path.endswith("/node_modules/ws") or path == "node_modules/ws"
+    )
+
+
 def test_vscode_supply_chain_is_patched_and_audited_before_tests():
     package = json.loads(
         (ROOT / "editors" / "vscode" / "package.json").read_text(encoding="utf-8")

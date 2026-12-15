@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,149 @@ AUTHORITY = {
 
 class RepoCoordinationError(CodedError):
     pass
+
+
+def _remaining(deadline):
+    import time
+
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ValueError(
+            "Time budget exhausted. Narrow the change or run the PR check."
+        )
+    return remaining
+
+
+def _check_git(root, deadline, *args):
+    try:
+        result = subprocess.run(
+            ["git", "--no-replace-objects", "-c", "core.fsmonitor=false", *args],
+            cwd=root,
+            capture_output=True,
+            timeout=_remaining(deadline),
+            check=True,
+        )
+    except subprocess.SubprocessError as exc:
+        raise ValueError(
+            "Check the Git root, base revision and remaining time budget."
+        ) from exc
+    return result.stdout
+
+
+def _check_dirty(git, since):
+    # Never exempt tracked edits, even under CF-owned output directories.
+    tracked = (
+        ["diff", "--no-ext-diff", "--no-textconv", "HEAD"] if since else ["diff-files"]
+    )
+    if git(*tracked, "--name-only", "-z"):
+        return True
+    return git(
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+        ".",
+        ":(exclude).factory/ops/lifecycle/**",
+        ":(exclude).factory/janitor/receipts/*.json",
+        ":(exclude).factory/adoption/events/**",
+        ":(exclude).factory/adoption/first-proof/**",
+        ":(exclude).factory/cache/security-sensors.v1.json",
+    )
+
+
+_INDEX_DIFF = (
+    "diff",
+    "--cached",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--raw",
+    "--no-abbrev",
+    "-z",
+)
+
+
+def _index_changes(raw):
+    """One Git read for path, mode and blob identity, including unborn HEAD."""
+    fields = raw.split(b"\0")
+    names, rows = [], []
+    for meta, path in zip(fields[:-1:2], fields[1::2], strict=True):
+        _, mode, _, oid, status = meta.split()
+        if status == b"U":
+            raise ValueError(
+                "Resolve Git index conflicts before scanning staged changes"
+            )
+        names.append(path.decode("utf8"))
+        if mode in (b"100644", b"100755"):
+            rows.append((names[-1], oid.decode("ascii")))
+    return sorted(names), sorted(rows)
+
+
+def _check_snapshot(root, deadline, since, trust):
+    from functools import partial
+
+    git = partial(_check_git, root, deadline)
+    prefix, _, head_bytes = git(
+        "rev-parse", "--show-prefix", "--revs-only", "HEAD"
+    ).partition(b"\n")
+    if prefix.strip():
+        raise ValueError("Use --root with the Git repository root.")
+    head = head_bytes.decode().strip()
+    base = (
+        git("rev-parse", "--verify", "--end-of-options", since + "^{commit}")
+        .decode()
+        .strip()
+        if since
+        else head
+    )
+    if since:
+        try:
+            git("merge-base", "--is-ancestor", base, head)
+        except ValueError as exc:
+            raise ValueError(
+                "Use a trusted ancestor of HEAD as --since BASE. Check the Git history and time budget."
+            ) from exc
+    if since or trust:
+        dirty = _check_dirty(git, since)
+        if dirty or not head:
+            raise ValueError(
+                "Proof needs a clean worktree matching the snapshot and a committed base."
+            )
+    if not since:
+        raw = git(*_INDEX_DIFF)
+        names, _ = _index_changes(raw)
+    else:
+        raw = git(
+            "diff",
+            "--raw",
+            "--no-abbrev",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "-z",
+            base,
+            head,
+            "--",
+        )
+        names, _ = _index_changes(raw)
+    return {
+        "head": head,
+        "base": base,
+        "change_sha256": hashlib.sha256(raw).hexdigest(),
+        "paths": names,
+    }
+
+
+def _check_digest(payload, field):
+    from . import compat_sha
+
+    if payload.get(field) != compat_sha(
+        {k: v for k, v in payload.items() if k != field}
+    ):
+        raise ValueError(
+            "Lane receipt digest mismatch. Rerun the check on unchanged files."
+        )
 
 
 def run_workspace_git(root: Path, *arguments: str, **options: Any) -> bytes:

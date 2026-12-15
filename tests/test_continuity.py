@@ -798,7 +798,7 @@ def test_fleet_check_schedules_risk_and_rejects_unbound_receipts(
     tmp_path, monkeypatch, capsys
 ):
     from factoryline import compat_sha
-    from factoryline import assembly_process, cli_first_lap
+    from factoryline import assembly_process, repo_coordination
 
     projects = [
         {"id": name, "path": name, "policy": "policy.json", "risk": risk}
@@ -817,7 +817,7 @@ def test_fleet_check_schedules_risk_and_rejects_unbound_receipts(
         "base": "a" * 40,
         "change_sha256": "b" * 64,
     }
-    monkeypatch.setattr(cli_first_lap, "_check_snapshot", lambda *_: snapshot)
+    monkeypatch.setattr(repo_coordination, "_check_snapshot", lambda *_: snapshot)
     scheduled = []
 
     def check_child(exe, argv, cwd, *, timeout, max_stream_bytes):
@@ -884,7 +884,7 @@ def test_fleet_checkpoint_resume_history_and_authentication(
     tmp_path, monkeypatch, capsys
 ):
     from factoryline import continuous_controls as api
-    from factoryline import cli_first_lap
+    from factoryline import repo_coordination
 
     root = tmp_path / "workspace"
     key = tmp_path / "key"
@@ -907,7 +907,7 @@ def test_fleet_checkpoint_resume_history_and_authentication(
             raise ValueError("temporarily unavailable")
         return {"paths": [], "head": "c" * 40, "change_sha256": "d" * 64}
 
-    monkeypatch.setattr(cli_first_lap, "_check_snapshot", snapshot)
+    monkeypatch.setattr(repo_coordination, "_check_snapshot", snapshot)
     args = ["controls", "fleet", "--root", str(root), "--state-key", str(key)]
 
     def invoke(*modes, status=0):
@@ -942,7 +942,7 @@ def test_fleet_checkpoint_survives_interrupted_run(tmp_path, monkeypatch):
     import time
 
     from factoryline import continuous_controls as api
-    from factoryline import cli_first_lap
+    from factoryline import repo_coordination
 
     root = tmp_path / "fleet"
     key = tmp_path / "key"
@@ -961,7 +961,7 @@ def test_fleet_checkpoint_survives_interrupted_run(tmp_path, monkeypatch):
         api, "_fleet_input_digest", lambda _, project, *_rest: project["id"]
     )
     monkeypatch.setattr(
-        cli_first_lap,
+        repo_coordination,
         "_check_snapshot",
         lambda *_: {"paths": [], "head": "", "change_sha256": "a" * 64},
     )
@@ -1026,7 +1026,7 @@ def test_fleet_runtime_uses_remaining_budget_in_isolated_child(tmp_path, monkeyp
 
 
 def test_fleet_input_follows_staged_capture_factory_exclusions(tmp_path, monkeypatch):
-    from factoryline import cli_first_lap, continuous_controls as api
+    from factoryline import repo_coordination, continuous_controls as api
 
     oid = "a" * 40
     raw = f":000000 100644 {'0' * 40} {oid} A\0.factory/state.json\0:000000 100644 {'0' * 40} {oid} A\0sample.py\0".encode()
@@ -1036,11 +1036,11 @@ def test_fleet_input_follows_staged_capture_factory_exclusions(tmp_path, monkeyp
         "change_sha256": hashlib.sha256(raw).hexdigest(),
     }
     monkeypatch.setattr(
-        cli_first_lap,
+        repo_coordination,
         "_check_git",
         lambda _, __, *args: raw if args[0] == "diff" else b"config",
     )
-    monkeypatch.setattr(cli_first_lap, "_check_snapshot", lambda *_: snapshot)
+    monkeypatch.setattr(repo_coordination, "_check_snapshot", lambda *_: snapshot)
 
     def capture(directory, rows, deadline):
         assert rows == [("sample.py", oid)]

@@ -40,6 +40,10 @@
     }
     h2 { font-size: 1.02rem; letter-spacing: -.015em; font-weight: 700; }
     .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
+    #theme-toggle {display:inline-flex;align-items:center;gap:7px;min-height:44px}
+    #theme-toggle:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
+    #theme-toggle[aria-checked="true"] .report-track {background:#087f5b}
+    #theme-toggle[aria-checked="true"] .report-track::after {transform:translateX(16px)}
     .brand { display: flex; align-items: center; gap: 12px; }
     .brand-mark {
       width: 40px; height: 40px; border-radius: 12px; flex: none;
@@ -623,6 +627,10 @@
         <span id="connection" class="pill" data-state="idle" role="status">Connecting</span>
         <a class="star" href="/appforge">AppForge designs</a>
         <button id="reconnect" type="button" hidden>Reconnect</button>
+        <button id="theme-toggle" type="button" role="switch" aria-label="Dark mode" aria-checked="false">
+          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg>
+          Dark mode <span class="report-track" aria-hidden="true"></span>
+        </button>
         <button id="pause" type="button">Pause updates</button>
       </div>
     </header>
@@ -874,7 +882,21 @@
     "use strict";
     const token = __FACTORY_TOKEN__;
     const requestedTheme = new URLSearchParams(location.search).get("theme");
-    if (requestedTheme === "dark") document.documentElement.dataset.theme = "dark";
+    const themeToggle = document.getElementById("theme-toggle");
+    function applyTheme(dark) {
+      document.documentElement.dataset.theme = dark ? "dark" : "light";
+      themeToggle.setAttribute("aria-checked", String(dark));
+    }
+    applyTheme(requestedTheme === "dark");
+    themeToggle.addEventListener("click", () => {
+      const dark = themeToggle.getAttribute("aria-checked") !== "true";
+      applyTheme(dark);
+      try {
+        const url = new URL(location.href);
+        url.searchParams.set("theme", dark ? "dark" : "light");
+        history.replaceState(null, "", url);
+      } catch { /* Sandboxed IDEs may disallow history writes. */ }
+    });
     const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
     const announcer = document.getElementById("announcer");
     const announce = text => { if (announcer.textContent !== text) announcer.textContent = text; };

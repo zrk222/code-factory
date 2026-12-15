@@ -474,7 +474,14 @@
         "tests/test_continuity.py::test_fleet_manifest_drift_blocks_results",
         "tests/test_cli_bootstrap.py::test_daily_check_rejects_paused_and_mismatched_runs",
         "tests/test_cli_bootstrap.py::test_daily_check_incident_cannot_be_displaced_by_repair",
-        "tests/test_cli_bootstrap.py::test_daily_check_watch_rejects_runtime_drift_on_hit"
+        "tests/test_cli_bootstrap.py::test_daily_check_watch_rejects_runtime_drift_on_hit",
+        "tests/test_adoption.py::test_first_proof_runner_never_caches_same_size_mutants",
+        "tests/test_cli_bootstrap.py::test_daily_check_security_requirements_do_not_turn_absence_into_a_pass",
+        "tests/test_cli_bootstrap.py::test_daily_check_polymath_prioritizes_real_gaps_and_preserves_verdict",
+        "tests/test_review_audits.py::test_reported_command_canary_file_is_unchanged_and_scans_without_finding",
+        "tests/test_review_audits.py::test_reported_canary_fixture_and_mutation_are_newline_portable",
+        "tests/test_review_audits.py::test_reported_canary_test_mutations_keep_finding_after_admission",
+        "tests/test_review_audits.py::test_reported_canary_consumer_mutations_keep_finding_after_admission"
       ],
       "inputs": [
         "factoryline/cli_wrap.py",
@@ -511,7 +518,11 @@
         "tests/test_audit_rule_search.py",
         "tests/test_first_lap.py",
         "tests/test_publication_metadata.py",
-        "tests/test_redteam_bridge.py"
+        "tests/test_redteam_bridge.py",
+        "factoryline/review_audits.py",
+        "tests/fixtures/command-canary.txt",
+        "plugins/code-factory-session-recorder/scripts/record_hook.py",
+        "tests/test_review_audits.py"
       ],
       "outputs": [
         ".factory/github-proof-review/scan-and-first-proof-routing.xml"
@@ -1000,7 +1011,10 @@
         "tests/test_studio.py::test_live_pane_runs_current_svg_states_and_denies_studio_post",
         "tests/test_studio.py::test_hsf_oracle_replay_is_checkpoint_bound_and_fails_closed",
         "tests/test_studio.py::test_hsf_shadow_proposal_proves_declared_change_without_applying",
-        "tests/test_studio.py::test_delivery_evidence_is_explicit_and_token_gated"
+        "tests/test_studio.py::test_delivery_evidence_is_explicit_and_token_gated",
+        "tests/test_cli_bootstrap.py::test_agent_wrap_needs_pinned_harness_before_launch",
+        "tests/test_cli_bootstrap.py::test_daily_check_agent_blocks_unsealed_before_assembly",
+        "tests/test_cli_bootstrap.py::test_agent_wrap_and_daily_share_real_hsf_seals"
       ],
       "inputs": [
         ".github/workflows/factory-pr-proof-review.yml",
@@ -1036,7 +1050,14 @@
         "tests/test_appforge_mobile_evidence.py",
         "tests/test_appforge_submission_assurance.py",
         "tests/test_savings.py",
-        "tests/test_studio.py"
+        "tests/test_studio.py",
+        "factoryline/cli_wrap.py",
+        "factoryline/session_recorder.py",
+        "factoryline/agent_contract.py",
+        "factoryline/cli_first_lap.py",
+        "tests/test_agent_contract.py",
+        "tests/test_evidence_supply_line.py",
+        "tests/test_cli_bootstrap.py"
       ],
       "outputs": [
         ".factory/github-proof-review/ci-evidence-continuity.xml"
@@ -1123,7 +1144,8 @@
         "tests/test_mcp_registry_distribution.py::test_registry_readback_requires_active_exact_launch",
         "tests/test_mcp_registry_distribution.py::test_pypi_ownership_and_wheel_gate",
         "tests/test_mcp_registry_distribution.py::test_pypi_long_description_source_and_registry_guide_carry_the_exact_marker",
-        "tests/test_publication_metadata.py::test_offline_app_is_bound_to_the_validated_release_wheel"
+        "tests/test_publication_metadata.py::test_offline_app_is_bound_to_the_validated_release_wheel",
+        "tests/test_publication_metadata.py::test_native_and_video_dependency_locks_match_patched_declarations"
       ],
       "inputs": [
         ".github/CODEOWNERS",
@@ -1178,7 +1200,12 @@
         "tests/test_release_integrity.py",
         "docs/evidence/archived-recall-evidence.json",
         "docs/evidence/precision-exposed-67456bde/README.md",
-        "tests/test_supply_chain.py"
+        "tests/test_supply_chain.py",
+        "examples/security-sensors-rust/Cargo.lock",
+        "examples/security-sensors-rust/Cargo.toml",
+        "examples/security-sensors-rust/src/lib.rs",
+        "videos/code-factory-proof-of-survival/remotion/package.json",
+        "videos/code-factory-proof-of-survival/remotion/package-lock.json"
       ],
       "absent_inputs": [
         "cq631.log",

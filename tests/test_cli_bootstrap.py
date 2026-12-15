@@ -2636,6 +2636,68 @@ def test_daily_check_bounded_bricks_rejects_missing_or_late_results(
         daily._bounded_bricks(request, time.monotonic() + 10)
 
 
+def test_daily_check_security_requirements_do_not_turn_absence_into_a_pass():
+    from factoryline.cli_first_lap import (
+        _required_security,
+        _apply_security_requirements,
+        _review_check,
+    )
+
+    rules = _required_security(
+        {
+            "required_security": {
+                "pr": ["static", "dependencies", "workers", "patterns", "agent_policy"]
+            }
+        }
+    )
+    scan = dict(
+        lane="scan",
+        state="PASS",
+        complete=True,
+        audited=1,
+        static_state="CLEAN",
+        pattern_state="OK",
+        pattern_files=0,
+        omitted=0,
+    )
+    report = dict(
+        verdict="PASS",
+        required_security=rules["pr"],
+        lanes=[scan],
+        actions=[],
+        elapsed_ms=20,
+        budget_seconds=10,
+    )
+    _apply_security_requirements(report)
+    assert report["verdict"] == "BLOCK"
+    assert report["security_controls"]["missing_required"] == [
+        "dependencies",
+        "workers",
+        "patterns",
+        "agent_policy",
+    ]
+    assert len(report["actions"]) == 4
+    assert _review_check(report)["priority"] == "security"
+    scan.update(pattern_files=1, worker_lanes=1)
+    report["lanes"].extend(
+        [
+            dict(lane="dependencies", state="PASS", checked=1, advisories=0),
+            dict(lane="agent_policy", state="PASS"),
+        ]
+    )
+    report.update(verdict="PASS", actions=[])
+    _apply_security_requirements(report)
+    assert report["security_controls"]["missing_required"] == ["workers"]
+    assert report["verdict"] == "BLOCK"
+    report["required_security"].remove("workers")
+    report.update(verdict="PASS", actions=[])
+    _apply_security_requirements(report)
+    assert not report["actions"] and report["verdict"] == "PASS"
+    scan["omitted"] = 1
+    _apply_security_requirements(report)
+    assert report["security_controls"]["missing_required"] == ["static", "patterns"]
+
+
 def test_daily_check_polymath_prioritizes_real_gaps_and_preserves_verdict():
     from factoryline.cli_first_lap import _review_check
     from factoryline.live_activity import _review_summary
@@ -2935,7 +2997,12 @@ def test_daily_check_assembly_reverifies_after_build(tmp_path, monkeypatch):
         return {
             "sequence": {"run_id": sequence_run_id, "ok": True},
             "modules": [
-                {"module": name, "required": ["stage"], "status": "ok"}
+                dict(
+                    module=name,
+                    required=["stage"],
+                    status="passed",
+                    stages=[dict(stage="stage", status="ok")],
+                )
                 for name in ("specline", "forgeline")
             ],
             "blockers": [],
@@ -3181,7 +3248,12 @@ def test_daily_check_rejects_paused_and_mismatched_runs(tmp_path, monkeypatch):
             release_ready=True,
             blockers=[],
             modules=[
-                dict(module=m, required=["stage"], status="ok")
+                dict(
+                    module=m,
+                    required=["stage"],
+                    status="passed",
+                    stages=[dict(stage="stage", status="ok")],
+                )
                 for m in ("specline", "forgeline")
             ],
         ),
@@ -3233,3 +3305,251 @@ def test_daily_check_watch_rejects_runtime_drift_on_hit(tmp_path, monkeypatch, c
     assert [r["verdict"] for r in checks] == ["PASS", "BLOCK", "PASS"]
     assert "configuration changed" in checks[1]["actions"][0]
     assert checks[2]["reused_scan"] is False
+
+
+@pytest.mark.parametrize("bad", [True, False, -1, 1.5, 0.0, "1", None])
+def test_daily_check_rejects_invalid_security_counts(bad):
+    from factoryline import cli_first_lap as daily
+
+    deps = dict(
+        state="OK", checked_count=1, unknown_count=0, unpinned_count=0, breach_count=0
+    )
+    for key in ("checked_count", "unknown_count", "unpinned_count", "breach_count"):
+        with pytest.raises(ValueError, match="OSV"):
+            daily._dependency_lane(
+                {"fast_checks": {"dependencies": {**deps, key: bad}}}, {"lanes": []}
+            )
+    with pytest.raises(ValueError, match="count"):
+        daily._evidence_count(bad)
+    scan = dict(
+        omitted=0,
+        complete=True,
+        audited=1,
+        static_state="CLEAN",
+        pattern_state="OK",
+        pattern_files=1,
+    )
+    for key, control in (
+        ("audited", "static"),
+        ("pattern_files", "patterns"),
+        ("omitted", "static"),
+    ):
+        assert daily._scan_controls({**scan, key: bad})[control] != "checked"
+
+
+@pytest.mark.parametrize(
+    "state, complete, expected",
+    [
+        ("PASS", True, "incomplete"),
+        ("REVIEW_REQUIRED", 1, "incomplete"),
+        ("INCOMPLETE", True, "incomplete"),
+        ("REVIEW_REQUIRED", True, "review_required"),
+    ],
+)
+def test_daily_check_native_worker_requires_independent_review(
+    state, complete, expected
+):
+    from factoryline import cli_first_lap as daily
+
+    native = dict(
+        measurement_id="native_worker_execution",
+        state=state,
+        result=dict(analysis_complete=complete),
+    )
+    lanes = [
+        dict(measurement_id="other", state="PASS", result=dict(analysis_complete=True))
+    ]
+    scan = {"deep_audit": {"lanes": lanes}}
+    assert daily._worker_status(scan) == "incomplete"
+    lanes.append(native)
+    assert daily._worker_status(scan) == expected
+    assert daily._scan_controls(dict(workers=expected))["workers"] != "checked"
+    lanes.append(native)
+    assert daily._worker_status(scan) == "incomplete"
+
+
+def test_daily_check_security_policy_ignores_candidate_override(
+    tmp_path, monkeypatch, capsys
+):
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    policy = tmp_path / ".factory/check.json"
+    policy.parent.mkdir()
+    policy.write_text(
+        json.dumps(
+            {"required_security": {"staged": ["patterns"], "pr": ["dependencies"]}}
+        ),
+        encoding="utf8",
+    )
+
+    def commit(label):
+        git("add", "-f", ".factory/check.json")
+        git(
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            label,
+        )
+
+    commit("base")
+    policy.write_text("{}", encoding="utf8")
+    git("add", "-f", ".factory/check.json")
+    staged = _daily_verdict(tmp_path, capsys)
+    assert staged["security_controls"]["missing_required"] == ["patterns"]
+    assert staged["verdict"] == "BLOCK"
+    commit("override")
+    result = _daily_verdict(tmp_path, capsys, "--since", "HEAD~1")
+    assert result["security_controls"]["missing_required"] == ["dependencies"]
+    assert result["verdict"] == "BLOCK"
+
+
+def test_daily_check_dependency_failure_has_printable_scan_row(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline.cli_bootstrap import main
+
+    daily, _, scan = _daily_fixture(tmp_path, monkeypatch)
+    snapshot = dict(
+        head="a" * 40, base="b" * 40, paths=["value.py"], change_sha256="0" * 64
+    )
+    monkeypatch.setattr(
+        daily,
+        "_check_snapshot",
+        lambda *_: snapshot,
+    )
+    monkeypatch.setattr(
+        daily,
+        "_check_policy",
+        lambda *_: {"required_security": {"pr": ["dependencies"]}},
+    )
+    scan["fast_checks"]["dependencies"] = {"state": "OK", "checked_count": True}
+    assert (
+        main(["check", "--root", str(tmp_path), "--since", "HEAD~1", "--check-deps"])
+        == 2
+    )
+    out = capsys.readouterr().out
+    assert "scan  PASS" in out and "dependencies  BLOCK" in out
+    assert "Required evidence missing: dependencies" in out
+
+
+@pytest.mark.parametrize(
+    "mutation", ["duplicate", "ok", "failed", "missing", "stage_failed", "blocker"]
+)
+def test_daily_check_inconsistent_release_summary_blocks(
+    tmp_path, monkeypatch, mutation
+):
+    from factoryline import cli_first_lap as daily, verification
+
+    modules = [
+        dict(
+            module=m,
+            required=["stage"],
+            status="passed",
+            stages=[dict(stage="stage", status="ok")],
+        )
+        for m in ("specline", "forgeline")
+    ]
+    result = dict(release_ready=True, modules=modules, blockers=[])
+    if mutation == "duplicate":
+        modules.append(dict(modules[0]))
+    elif mutation == "missing":
+        modules[0]["missing"] = ["stage"]
+    elif mutation == "stage_failed":
+        modules[0]["stages"][0]["status"] = "failed"
+    elif mutation == "blocker":
+        result["blockers"].append({"code": "STALE"})
+    else:
+        modules[0]["status"] = mutation
+    monkeypatch.setattr(verification, "verify_feature", lambda *a, **kw: result)
+    packet = dict(lanes=[], actions=[])
+    assert daily._mission_check(tmp_path, "sample", packet, False)
+    assert packet["lanes"][0]["state"] == "BLOCK" and packet["actions"]
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "specline",
+        "forgeline",
+        "hsf",
+        "prestige",
+        "appforge",
+        "janitor",
+        "agent_policy",
+        "static",
+        "workers",
+        "worker_review",
+        "dependencies",
+        "assembly",
+    ],
+)
+def test_daily_check_repair_hint_safe_live_round_trip(key):
+    from factoryline.cli_first_lap import _review_check
+    from factoryline.live_activity import REPAIR_ACTIONS, _review_summary
+
+    row = dict(lane=key, state="BLOCK")
+    if key in ("specline", "forgeline", "hsf", "prestige"):
+        row.update(lane="assembly", stages={key: "failed"})
+    if key in ("static", "workers", "worker_review"):
+        row.update(
+            lane="scan",
+            workers={"workers": "incomplete", "worker_review": "review_required"}.get(
+                key
+            ),
+        )
+    report = dict(lanes=[row], verdict="BLOCK", elapsed_ms=20, budget_seconds=10)
+    review = _review_check(report)
+    assert review["repair"] == key and review["next_action"] == REPAIR_ACTIONS[key]
+    review["next_action"] = "PRIVATE_PATH"
+    summary = _review_summary(_review_summary(review))
+    assert summary["next_action"] == REPAIR_ACTIONS[key]
+    review["repair"] = "PRIVATE_PATH"
+    assert "PRIVATE_PATH" not in str(_review_summary(review))
+
+
+def test_daily_check_security_policy_rejects_unknown_scopes_and_controls():
+    from factoryline.cli_first_lap import _required_security
+
+    for bad in (
+        {"staged": ["workers"]},
+        {"pr": ["typo"]},
+        {"pr": "static"},
+        {"all": []},
+        None,
+    ):
+        with pytest.raises(ValueError):
+            _required_security({"required_security": bad})
+
+
+def test_daily_check_worker_cannot_pass_even_with_green_wrapper(
+    tmp_path, monkeypatch, capsys
+):
+    daily, _, scan = _daily_fixture(tmp_path, monkeypatch)
+    scan.update(
+        state="PASS",
+        deep_audit={
+            "lanes": [
+                dict(
+                    measurement_id="native_worker_execution",
+                    state="REVIEW_REQUIRED",
+                    result=dict(analysis_complete=True),
+                )
+            ]
+        },
+    )
+    snapshot = dict(
+        head="a" * 40, base="b" * 40, paths=["value.py"], change_sha256="0" * 64
+    )
+    monkeypatch.setattr(daily, "_check_snapshot", lambda *_: snapshot)
+    monkeypatch.setattr(
+        daily, "_check_policy", lambda *_: {"required_security": {"pr": ["workers"]}}
+    )
+    result = _daily_verdict(
+        tmp_path, capsys, "--since", "HEAD~1", "--worker-config", "signed.json"
+    )
+    assert result["verdict"] == "BLOCK"
+    assert result["security_controls"]["states"]["workers"] == "review_required"
+    assert result["review"]["repair"] == "worker_review"
+    assert "independent review" in result["review"]["next_action"]

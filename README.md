@@ -213,6 +213,15 @@ returns 0 for success and 1 for a failed assertion. A build error is
 incomplete. `--worker-config PATH` requests configured signed native scanning.
 A mutation result cannot fill a missing language scan.
 
+Set `required_security` in the trusted base's `.factory/check.json`, for example
+`{"required_security":{"staged":["static","patterns"],"pr":["static","dependencies"]}}`.
+Staged checks support `static` and `patterns`. PR checks also support
+`dependencies`, `workers` and `agent_policy`. The policy never enables network
+access or runs workers by itself. Missing requirements block the check and
+appear in `security_controls.missing_required`. Completed worker analysis
+still requires independent review and cannot satisfy a pass on its own.
+The terminal and Live show one suggested repair for the affected check.
+
 Mobile changes require a current iOS and Android matrix at
 `.factory/appforge/physical-release-matrix.json` or `--physical-matrix PATH`.
 A billing exemption also needs a separate approved `--billing-policy-sha256`
