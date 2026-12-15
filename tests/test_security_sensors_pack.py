@@ -36,6 +36,18 @@ def test_pack_manifest_house_schema():
         assert marker in text, marker
 
 
+def test_scoreboard_paths_route_to_the_same_sensor_inventory(tmp_path):
+    from factoryline.redteam_bridge import SENSOR_EXTENSIONS
+    from factoryline.security_sensors.core import EXT_LANG, _by_language, scan_tree
+
+    assert SENSOR_EXTENSIONS <= set(EXT_LANG)
+    paths = [tmp_path / name for name in ("entry.cjs", "helper.CJS")]
+    for path in paths:
+        path.write_text("module.exports = 42;", encoding="utf8")
+    assert scan_tree(tmp_path, files=paths)["files_scanned"] == 2
+    assert _by_language([{"uri": path.name} for path in paths])["ts_js"] == 2
+
+
 def test_security_sensors_pack_verifies_the_release_signature():
     receipt = validate_pack(PACK_ROOT)
     assert receipt["valid"], receipt["errors"]

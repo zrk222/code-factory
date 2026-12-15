@@ -3081,6 +3081,108 @@ def _study_paired(before, after):
     return dict(gained=len(b - a), lost=len(a - b), retained=len(a & b))
 
 
+def _half_error_targets(hits, cases, true, lines):
+    """Integer design targets only. A changed denominator needs a fresh comparison."""
+    return dict(
+        minimum_hits=cases - (cases - hits) // 2,
+        maximum_non_tp_at_same_volume=(lines - true) // 2,
+        precision_floor=(lines + true) / (2 * lines) if lines else None,
+    )
+
+
+def _overlap_sets(rows, cases):
+    """Use one blinded label per opaque item across all arms."""
+    index = _study_index(rows)
+    for row in index.values():
+        _check_study(
+            set(row) == {"id", "case", "label", "hit"}
+            and row["case"] in cases
+            and row["label"] in ("TP", "FP", "UNCLEAR")
+            and type(row["hit"]) is bool,
+            "Invalid blinded label",
+        )
+    return (
+        {i for i, row in index.items() if row["label"] == "TP"},
+        {i for i, row in index.items() if row["label"] == "UNCLEAR"},
+        {
+            i: row["case"]
+            for i, row in index.items()
+            if row["hit"] and row["label"] == "TP"
+        },
+    )
+
+
+def _overlap_arm(arm, cases):
+    _check_study(
+        set(arm) == {"id", "cases", "tokens", "items"}
+        and type(arm["tokens"]) is int
+        and arm["tokens"] >= 0,
+        "Invalid arm",
+    )
+    for key in ("cases", "items"):
+        ids = arm[key]
+        _check_study(
+            isinstance(ids, list)
+            and all(isinstance(i, str) and i for i in ids)
+            and len(ids) == len(set(ids)),
+            "Invalid or duplicate IDs",
+        )
+    _check_study(set(arm["cases"]) == cases, "Unequal case scope")
+    return set(arm["items"])
+
+
+def compare_study_overlap(path, expected):
+    """Measure two or three saved, already labelled arms. Never launch or rank reviews."""
+    from itertools import combinations
+
+    packet, pin = _benchmark_evidence(path, expected)
+    arms = _study_index(packet["arms"])
+    cases = set(packet["cases"])
+    _check_study(
+        packet["schema"] == "factory.blind-overlap.v1"
+        and isinstance(packet["cases"], list)
+        and len(cases) == len(packet["cases"]) > 0
+        and 2 <= len(arms) <= 3,
+        "Invalid comparison scope",
+    )
+    items = {k: _overlap_arm(v, cases) for k, v in arms.items()}
+    true, unclear, credit = _overlap_sets(packet["labels"], cases)
+    _check_study(
+        set.union(*items.values()) == {r["id"] for r in packet["labels"]},
+        "Label coverage mismatch",
+    )
+    result = []
+    for size in range(1, len(arms) + 1):
+        for group in combinations(arms, size):
+            union = set.union(*(items[k] for k in group))
+            correct = len(union & true)
+            hits = len({credit[i] for i in union & credit.keys()})
+            result.append(
+                dict(
+                    arms=group,
+                    labelled_cases=hits,
+                    registered=len(cases),
+                    true_lines=correct,
+                    unique_lines=len(union),
+                    unclear=len(union & unclear),
+                    duplicate_lines=sum(len(items[k]) for k in group) - len(union),
+                    tokens=sum(arms[k]["tokens"] for k in group),
+                    precision=correct / len(union) if union else None,
+                    recall=hits / len(cases),
+                )
+            )
+    base = result[0]
+    return dict(
+        schema="factory.blind-overlap-summary.v1",
+        input_sha256=pin,
+        comparisons=result,
+        qualification="descriptive_only",
+        target=_half_error_targets(
+            base["labelled_cases"], len(cases), base["true_lines"], base["unique_lines"]
+        ),
+    )
+
+
 def _study_targets(stats, n):
     """Optimistic lower bound with existing labels retained, 70% cases and 95% lines."""
     target = (7 * n + 9) // 10
@@ -3448,6 +3550,12 @@ def audit_paired_study(receipt_path, evidence, work, expected_sha256=None):
         v4_only=_study_counts([x for x in rows if "v2" not in x["arms"]]),
         sensitivity=dict(registered=len(cases) - len(flagged), **unflagged),
         targets_if_no_losses=_study_targets(v4["stats"], len(cases)),
+        half_error_design=_half_error_targets(
+            v4["stats"]["labelled_cases"],
+            len(cases),
+            v4["stats"]["true_lines"],
+            v4["stats"]["lines"],
+        ),
         paired_decision=_study_decision(result, old, rows, flagged),
         ecosystems=_study_ecosystems(
             load, cases, rows, case_hash, result["cases_without_evaluation_row"]
@@ -4044,6 +4152,7 @@ def _study_parser():
     commands = parser.add_subparsers(dest="command", required=True)
     for name, files in (
         ("audit", ("result", "evidence", "work")),
+        ("overlap", ("packet",)),
         ("order", ("first", "packets")),
         ("check-order", ("first", "packets", "schedule")),
         ("verify-roles", ("registered", "observed")),
@@ -4056,6 +4165,8 @@ def _study_parser():
             command.add_argument(field, type=Path)
         if name == "audit":
             command.add_argument("--receipt-sha256")
+        if name == "overlap":
+            command.add_argument("--packet-sha256", required=True)
         if name == "verify-runners":
             command.add_argument("--manifest-sha256", required=True)
             command.add_argument("--protocol-sha256", required=True)
@@ -4079,6 +4190,8 @@ def study_main(argv) -> int:
             result = audit_paired_study(
                 args.result, args.evidence, args.work, args.receipt_sha256
             )
+        elif args.command == "overlap":
+            result = compare_study_overlap(args.packet, args.packet_sha256)
         elif args.command == "order":
             result = study_review_order(args.first, args.packets)
         elif args.command == "check-order":

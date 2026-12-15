@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .studio_evidence import (
     _ORACLE_INPUTS,
+    _compile_parity,
     _decision_coverage,
     _decision_oracle,
     _decision_proof,
@@ -267,6 +268,7 @@ def _compile_decision(root: Path, source: Path, executable: str, compiler: str) 
         native_data, artifact_data = receipt.read_bytes(), artifact.read_bytes()
         native = json.loads(native_data)
         checked = _decision_proof(native, workflow, source_hash, artifact_data)
+        parity = _compile_parity(artifact_data)
         if native.get("goldens_sha256") != goldens_hash:
             raise ValueError(
                 f"HSF compile receipt does not bind the goldens: {relative}"
@@ -316,6 +318,7 @@ def _compile_decision(root: Path, source: Path, executable: str, compiler: str) 
         "schema": "factory.hsf-decision-proof.v2",
         "workflow": workflow,
         "compiler": compiler,
+        "compile_parity": parity,
         "decision_rows": len(rows),
         "uncovered_rows": uncovered,
         "compiled_at": native["compiled_at"],
@@ -359,9 +362,17 @@ def _run_decisions(root: Path, base: str | None, selected: str | None = None) ->
             if sources
             else ""
         )
-        records = [
-            _compile_decision(root, source, executable, compiler) for source in sources
-        ]
+        from .worker_budget import optimal_worker_count, ordered_work
+
+        # Each table has an isolated build root and a source-qualified receipt.
+        workers = optimal_worker_count("subprocess", items=len(sources), cap=2)
+        records = list(
+            ordered_work(
+                lambda source: _compile_decision(root, source, executable, compiler),
+                sources,
+                workers,
+            )
+        )
     except (
         ImportError,
         OSError,

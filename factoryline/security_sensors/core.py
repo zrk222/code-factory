@@ -208,6 +208,7 @@ EXT_LANG = {
     ".js": "ts_js",
     ".jsx": "ts_js",
     ".mjs": "ts_js",
+    ".cjs": "ts_js",
     ".rb": "ruby",
     ".erb": "ruby",
     ".go": "go",
@@ -429,20 +430,12 @@ def _save_cache(cache_path: Path, data: dict) -> None:
 
 
 def _by_language(findings) -> dict:
-    groups = {
-        "php": {".php", ".inc"},
-        "ts_js": {".ts", ".tsx", ".js", ".jsx", ".mjs"},
-        "ruby": {".rb", ".erb"},
-        "go": {".go"},
-    }
-    return {
-        lang: sum(
-            1
-            for f in findings
-            if Path(f["uri"] if isinstance(f, dict) else f.uri).suffix in exts
-        )
-        for lang, exts in groups.items()
-    }
+    counts = dict.fromkeys(EXT_LANG.values(), 0)
+    for item in findings:
+        path = item["uri"] if isinstance(item, dict) else item.uri
+        if lang := EXT_LANG.get(Path(path).suffix.lower()):
+            counts[lang] += 1
+    return counts
 
 
 def _finding_dict(f: Finding, root: Path) -> dict:

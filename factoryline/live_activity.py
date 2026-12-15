@@ -16,6 +16,7 @@ from hashlib import sha256
 from datetime import datetime, timezone
 import os
 import re
+import stat
 from functools import lru_cache
 from heapq import nlargest
 import json
@@ -565,9 +566,9 @@ def _local_directory(path: Path, *, create: bool = False) -> Path:
     if create:
         path.mkdir(exist_ok=True)
     info = path.lstat()
-    if path.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
         raise ValueError("Live activity directory must not be linked")
-    if not path.is_dir():
+    if not stat.S_ISDIR(info.st_mode):
         raise ValueError("Live activity requires a workspace directory")
     return path
 
@@ -582,9 +583,9 @@ def live_record(path: Path) -> dict[str, Any]:
     """Read a bounded local telemetry record and ignore missing or invalid data."""
     try:
         info = path.lstat()
-        if path.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
             return {}
-        if not path.is_file() or info.st_size > 65536:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
             return {}
         with path.open("rb") as stream:
             value = json.loads(stream.read(65537))
@@ -595,15 +596,22 @@ def live_record(path: Path) -> dict[str, Any]:
 
 def write_live_record(path: Path, payload: dict) -> None:
     """Replace a telemetry record atomically so readers never see partial JSON."""
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=path.parent, delete=False
-    ) as stream:
-        json.dump(payload, stream, separators=(",", ":"))
-        temporary = Path(stream.name)
+    data = json.dumps(payload, separators=(",", ":")).encode()
+    fd, name = tempfile.mkstemp(dir=path.parent)
     try:
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        for delay in (0.003, 0.012, 0):
+            try:
+                os.replace(name, path)
+                break
+            except OSError as exc:
+                if not delay or getattr(exc, "winerror", None) != 32:
+                    raise
+                time.sleep(delay)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
 
 
 _OPERATION_FILE = re.compile(
@@ -612,7 +620,13 @@ _OPERATION_FILE = re.compile(
 
 
 def _operation_paths(directory: Path) -> list[Path]:
-    return nlargest(OPERATION_LIMIT * 2, directory.glob("operation-*.json"))
+    with os.scandir(directory) as entries:
+        names = (
+            e.name
+            for e in entries
+            if e.name.startswith("operation-") and e.name.endswith(".json")
+        )
+        return [directory / name for name in nlargest(OPERATION_LIMIT * 2, names)]
 
 
 def _display_file(value: object) -> str | None:
@@ -739,21 +753,28 @@ def _retry_key(row):
     return row.get("brick"), row.get("action"), row.get("target_sha256")
 
 
+def _successful_retry(row):
+    return (
+        row.get("status") == "finished"
+        and row.get("exit_code") == 0
+        and (row.get("action") != "check" or row.get("verdict") == "PASS")
+    )
+
+
 def _retire_operation(old, row):
     """Carry the last unresolved exit per target past the rolling history limit."""
     marker = old.with_name("attention-" + compat_sha(_retry_key(row)) + ".json")
-    if row.get("status") == "finished" and row.get("exit_code") in (1, 2):
+    if row.get("action") == "check":
+        summary = _daily_summary(old, row)
+        row["verdict"] = summary.get("verdict") if summary else None
+    if row.get("status") == "finished" and _needs_review(row):
         existing = live_record(marker)
         if str(existing.get("heartbeat_at", "")) < str(row.get("heartbeat_at", "")):
-            old.replace(marker)
-    elif (
-        row.get("status") == "finished"
-        and row.get("exit_code") == 0
-        and (
-            row.get("action") != "check"
-            or live_record(old.with_suffix(".daily")).get("verdict") == "PASS"
-        )
-    ):
+            if row.get("verdict") in ("INCOMPLETE", "BLOCK"):
+                write_live_record(marker, row)
+            else:
+                old.replace(marker)
+    elif _successful_retry(row):
         prior = _parse_time(live_record(marker).get("heartbeat_at"))
         start = _parse_time(row.get("started_at"))
         if prior and start and start >= prior:
@@ -810,6 +831,10 @@ class LiveOperation:
                     _retire_operation(old, previous)
                 except FileNotFoundError:
                     pass  # Another writer already rotated this record.
+                except OSError as exc:
+                    if getattr(exc, "winerror", None) != 32:
+                        raise
+                    # A Windows reader temporarily owns this record. Retry at next rotation.
 
     def record(self, *, status: str = "running", exit_code: int | None = None) -> None:
         """Refresh the heartbeat or record the final subprocess status."""
@@ -900,10 +925,55 @@ def _legacy_handoffs(activity: dict) -> list[dict]:
     ]
 
 
-def _operation_view(path: Path, now: datetime) -> dict | None:
-    """Allowlist metadata from one local command observation."""
-    row = live_record(path)
-    if row.get("schema") != OPERATION_SCHEMA or row.get("brick") not in BRICKS:
+def _display_inputs(directory):
+    """Bound the two inventories independently, newest retained failures first."""
+    operations, failures = [], []
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            name = entry.name
+            if not name.startswith(("operation-", "attention-")) or not name.endswith(
+                ".json"
+            ):
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & 0x400
+            ):
+                continue
+            identity = (
+                info.st_mtime_ns,
+                info.st_ctime_ns,
+                info.st_size,
+                info.st_dev,
+                info.st_ino,
+            )
+            (operations if name.startswith("operation-") else failures).append(
+                (entry.path, identity)
+            )
+    return nlargest(OPERATION_LIMIT * 2, operations) + nlargest(
+        OPERATION_LIMIT, failures, key=lambda pair: pair[1]
+    )
+
+
+@lru_cache(maxsize=512)
+def _display_operation(filename, identity, window):
+    """Cache only allowlisted display fields. Never cache an unreadable record."""
+    row = live_record(Path(filename))
+    if not row:
+        raise ValueError("Missing or unreadable operation")
+    return _operation_fields(row)
+
+
+def _operation_fields(row):
+    if (
+        row.get("schema") != OPERATION_SCHEMA
+        or not isinstance(row.get("brick"), str)
+        or row["brick"] not in BRICKS
+    ):
         return None
     action = row.get("action")
     host = row.get("host")
@@ -911,12 +981,8 @@ def _operation_view(path: Path, now: datetime) -> dict | None:
     status = row.get("status")
     if status not in ("running", "finished", "interrupted"):
         return None
-    if status == "running" and (
-        heartbeat is None or (now - heartbeat).total_seconds() > STALE_AFTER_SECONDS
-    ):
-        status = "stale"
     elapsed, exit_code = row.get("elapsed_ms"), row.get("exit_code")
-    filename = _current_file(path, row, status, now)
+    filename = _display_file(row.get("input_file")) if status == "running" else None
     return {
         **(
             {"target_sha256": pin}
@@ -924,17 +990,40 @@ def _operation_view(path: Path, now: datetime) -> dict | None:
             else {}
         ),
         **({"current_file": filename} if filename else {}),
+        **(
+            {"verdict": row["verdict"]}
+            if action == "check" and row.get("verdict") in ("INCOMPLETE", "BLOCK")
+            else {}
+        ),
         "brick": row["brick"],
         "action": action
         if isinstance(action, str) and action in OPERATIONS
         else "command",
-        "host": host if host in HOSTS else "terminal",
+        "host": host if isinstance(host, str) and host in HOSTS else "terminal",
         "status": status,
         "started_at": _live_timestamp(row.get("started_at")),
         "heartbeat_at": heartbeat.isoformat() if heartbeat else None,
         "elapsed_ms": elapsed if type(elapsed) is int else None,
         "exit_code": exit_code if type(exit_code) is int else None,
     }
+
+
+def _operation_view(filename, identity, window, now):
+    try:
+        fields = _display_operation(filename, identity, window)
+    except ValueError:
+        return None
+    if not fields:
+        return None
+    row = fields.copy()
+    if row["status"] == "running":
+        stamp = _parse_time(row["heartbeat_at"])
+        if stamp is None or (now - stamp).total_seconds() > STALE_AFTER_SECONDS:
+            row["status"] = "stale"
+            row.pop("current_file", None)
+        elif current := _current_file(Path(filename), row, "running", now):
+            row["current_file"] = current
+    return row
 
 
 def _live_timestamp(value: object) -> str | None:
@@ -1038,11 +1127,11 @@ def _assembly_view(root: Path) -> dict | None:
 @lru_cache(maxsize=16)
 def _live_token_savings(root: Path, refresh_window: int) -> dict[str, Any]:
     """Read bounded local pair receipts once per activity refresh window."""
-    from .savings import MAX_PAIRS, PAIR_SCHEMA, equivalent_token_counts
-
     recorded = count = baseline = factory = 0
     try:
         directory = _local_directory(_local_directory(root / ".factory") / "savings")
+        from .savings import MAX_PAIRS, PAIR_SCHEMA, equivalent_token_counts
+
         paths = sorted(directory.glob("*.json"))[:MAX_PAIRS]
     except (OSError, ValueError):
         paths = []
@@ -1261,10 +1350,11 @@ def _recent_meter_lines(root):
 
 def _live_local_usage(root):
     """Show explicitly reported local counters even before a comparison exists."""
-    from .run_metrics import _validate_usage_counts
-
     measured = model_free = unknown = incoming = outgoing = 0
-    for line in _recent_meter_lines(root):
+    lines = _recent_meter_lines(root)
+    if lines:
+        from .run_metrics import _validate_usage_counts
+    for line in lines:
         try:
             row = json.loads(line)
             _validate_usage_counts(row)
@@ -1341,12 +1431,12 @@ def _bridge_report(root: Path) -> dict | None:
 
 def _monitor_key(root):
     """Never fall back to a user-global key, configured proxy or arbitrary URL."""
-    from .redteam_bridge import DEFAULT_URL
-
     record = live_record(_local_directory(root / ".factory") / "mcp.json")
     entry = record.get("mcpServers", {}).get("red-team")
     if not isinstance(entry, dict):
         return None
+    from .redteam_bridge import DEFAULT_URL
+
     if entry.get("url") != DEFAULT_URL:
         raise ValueError("Non-default reporting endpoint")
     auth = entry.get("headers", {}).get("authorization")
@@ -1377,13 +1467,14 @@ REVIEW_ACTIONS = {
     "correctness": "Strengthen the changed behavior test and rerun First Proof.",
     "ux": "Resolve the missing or failed Prestige checks and recheck this mission.",
     "reliability": "Restore the missing mission evidence and retry the blocked stage.",
-    "performance": "Inspect check duration and move slow work to the PR check.",
+    "performance": "Check the slowest lane and rerun the same scope with its required gates.",
     "inspect": "Review the check diagnostics in the terminal before retrying.",
     "continue": "Recheck after changes. This result covers only the measured scope.",
 }
 
 
 REPAIR_ACTIONS = {
+    "staged_latency": "For repeated scan-only checks, keep factory check --staged --watch --json open and send check on stdin. Rerun required proof separately.",
     "specline": "Refresh the SpecLine intent and acceptance evidence before Assembly.",
     "forgeline": "Resolve the failed ForgeLine checks and rerun the mission tests.",
     "hsf": "Check the HSF decision goldens and harness against the current spec.",
@@ -1602,28 +1693,48 @@ def _read_reporting(root, read, endpoint, call_tool):
     return view
 
 
+def _project_operations(paths, now):
+    """Keep warm frames serial and overlap reads only on a cold inventory."""
+    window = int(time.monotonic() // 30)
+
+    def project(pair):
+        name, identity = pair
+        row = _operation_view(name, identity, window, now)
+        archived = os.path.basename(name).startswith("attention-")
+        if archived and row and (not _needs_review(row) or row["status"] != "finished"):
+            row = None
+        return name, row, archived
+
+    before = _display_operation.cache_info().misses
+    yield from map(project, paths[:8])
+    if len(paths) < 24 or _display_operation.cache_info().misses - before < 6:
+        yield from map(project, paths[8:])
+        return
+    from .worker_budget import optimal_worker_count, ordered_work
+
+    yield from ordered_work(project, paths[8:], optimal_worker_count(cap=6))
+
+
 def _workspace_operations(root: Path):
     """Load scoped actions and the last daily check in the same snapshot."""
     try:
         directory = live_directory(root)
-        paths = _operation_paths(directory)
-        paths.extend(nlargest(OPERATION_LIMIT, directory.glob("attention-*.json")))
+        paths = _display_inputs(directory)
     except (OSError, ValueError):
         paths = []
     now = datetime.now(timezone.utc)
     operations = []
     check = None
-    for path in paths:
-        if (row := _operation_view(path, now)) is not None:
-            if path.name.startswith("attention-") and row["exit_code"] not in (1, 2):
-                continue
-            operations.append(row)
-            if row["action"] == "check":
-                daily = _daily_summary(path, row) or {}
-                if check is None:
-                    check = daily
-                if daily:
-                    row["verdict"] = daily["verdict"]
+    for name, row, archived in _project_operations(paths, now):
+        if row is None:
+            continue
+        if not archived and row["action"] == "check":
+            daily = _daily_summary(Path(name), row) or {}
+            if check is None:
+                check = daily
+            if daily:
+                row["verdict"] = daily["verdict"]
+        operations.append(row)
     operations.sort(key=lambda row: row["status"] != "running")
     # Split the reporting lane for display only. It is never a launchable binary.
     for row in operations:
@@ -1781,7 +1892,7 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
             row
             for row in operations
             if row["status"] != "running" and _needs_review(row)
-        ][:24],
+        ],
         **activity,
         "resolved_commands": sum(row.get("resolved", False) for row in operations),
         "failed_commands": sum(
@@ -1810,7 +1921,7 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
         identity = _retry_key(row)
         if not _needs_review(row):
             started = _parse_time(row["started_at"])
-            if started and row.get("verdict", "PASS") == "PASS":
+            if started and _successful_retry(row):
                 successes.setdefault(identity, started)
             latest_by_brick.setdefault(brick, row)
             continue

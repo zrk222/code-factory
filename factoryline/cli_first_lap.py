@@ -1926,6 +1926,8 @@ def _review_repair(report, priority):
         if gaps:
             return gaps[0]
         return "dependencies" if "dependencies" in blocked else "static"
+    if priority == "performance" and report.get("scope") == "staged":
+        return "staged_latency"
     if priority == "ux":
         return "prestige"
     if priority == "reliability":

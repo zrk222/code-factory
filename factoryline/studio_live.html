@@ -447,6 +447,26 @@
     #meter-detail {overflow-wrap:anywhere}
     .achievements {display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin:12px 0 0;font-size:.88rem;color:var(--muted)}
     .achievements strong {color:var(--text)}
+    .trail {position:relative;display:grid;grid-template-columns:auto 1fr auto;gap:8px 13px;
+      align-items:center;margin-top:14px;padding:13px 15px;border-radius:14px;border:1px solid var(--border);
+      background:linear-gradient(110deg,color-mix(in srgb,var(--violet) 7%,var(--panel)),var(--panel))}
+    .trail .crest {width:42px;grid-row:1/3;color:var(--violet);filter:drop-shadow(0 3px 3px #584ca52e)}
+    .trail small {font-size:.78rem;color:var(--muted);font-weight:550}
+    .trail strong {line-height:1.5}
+    .trail .award[aria-expanded=true] {border-color:var(--violet);box-shadow:0 0 0 2px color-mix(in srgb,var(--violet) 25%,transparent)}
+    #trail-guide {grid-column:1/-1;margin:0;padding:8px 12px;border-left:3px solid var(--violet);background:var(--panel);border-radius:4px;font-size:.9rem}
+    .trail #xp {font-variant-numeric:tabular-nums;font-weight:800;color:var(--violet)}
+    .trail-track {grid-column:2/-1;display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+    .trail-track i {display:block;height:7px;background:var(--border);border-radius:4px}
+    .trail-track i.won {background:linear-gradient(90deg,var(--violet),var(--cyan))}
+    .trail .achievements {grid-column:1/-1;margin:2px 0 0}
+    #trail-step {grid-column:1/-1;justify-self:start;font-size:.88rem;text-align:left;white-space:normal;max-width:100%}
+    #trail-step:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
+    #trail-note {grid-column:1/-1;margin:0;font-size:.8rem;color:var(--muted)}
+    .trail.win .crest {animation:crest-rise .7s ease-out}
+    @keyframes crest-rise {50%{transform:translateY(-5px) rotate(-12deg) scale(1.1)}}
+    @media(prefers-reduced-motion:reduce){.trail.win .crest{animation:none}}
+    @media(max-width:530px){.trail{padding:10px;gap:8px}.trail .crest{width:30px}.trail .award{font-size:.76rem;padding:4px 7px}.trail small{display:block}}
     .award {padding:6px 11px;border:1px solid var(--border);border-radius:22px;font-weight:650;display:inline-flex;align-items:center;gap:7px}
     .award::before {content:"";width:12px;height:12px;border:1.5px dashed currentColor;border-radius:50%}
     .award[data-earned=true]::before {display:grid;place-content:center;color:#fff;background:#087657;border:0;width:18px;height:18px;font-size:16px}
@@ -785,13 +805,24 @@
           </button>
         </div>
       </div>
-      <div class="achievements" aria-label="Recent proof milestones" role="group">
-        <strong>Proof trail</strong>
-        <span class="award" role="img" id="award-check">Daily check</span>
-        <span class="award" role="img" id="award-proof">Catch a break</span>
-        <span class="award" role="img" id="award-repair">Verify a repair</span>
+      <section class="trail" id="proof-trail" aria-label="Proof trail">
+        <svg class="crest" viewBox="0 0 48 52" aria-hidden="true"><path d="M24 2 45 10v14q0 15-21 26Q3 39 3 24V10Z" fill="currentColor"/>
+          <path d="M24 6v39Q7 36 7 24V13Z" fill="white" fill-opacity=".2"/>
+          <path d="m24 11 4.5 9 10 1.4-7.3 7 1.7 10L24 33.5l-8.9 4.9 1.7-10-7.3-7 10-1.4Z" fill="#fff"/></svg>
+        <strong>Proof trail <small id="rank">Start a mission</small></strong>
+        <span id="xp" aria-live="polite">0 / 100 XP</span>
+        <div class="trail-track" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+        <div class="achievements" aria-label="Recent proof milestones" role="group">
+        <button type="button" class="award" aria-controls="trail-guide" aria-expanded="false" id="award-check">Daily check</button>
+        <button type="button" class="award" aria-controls="trail-guide" aria-expanded="false" id="award-proof">Catch a break</button>
+        <button type="button" class="award" aria-controls="trail-guide" aria-expanded="false" id="award-repair">Build or repair</button>
+        <button type="button" class="award" aria-controls="trail-guide" aria-expanded="false" id="award-savings">Measure savings</button>
         <span id="reward-note" role="status"></span>
-      </div>
+        </div>
+        <p id="trail-guide" role="status" hidden></p>
+        <button id="trail-step" type="button">View next objective →</button>
+        <p id="trail-note">25 XP per distinct objective in recent evidence. Repeating a check adds no points. XP never approves a release.</p>
+      </section>
       <section id="assembly" hidden aria-label="Current Assembly stage">
         <p id="assembly-stage" class="details"></p>
         <progress id="assembly-progress" class="progress" aria-label="Assembly stages passed" hidden></progress>
@@ -887,7 +918,9 @@
         <div class="filters" role="group" aria-label="Filter recent commands">
           <button type="button" class="chip" data-filter="all" aria-pressed="true">All</button>
           <button type="button" class="chip" data-filter="running" aria-pressed="false">Running</button>
-          <button type="button" class="chip" data-filter="attention" aria-pressed="false">Past issues</button>
+          <button type="button" class="chip" data-filter="open" aria-pressed="false">Open issues</button>
+          <button type="button" class="chip" data-filter="resolved" aria-pressed="false">Resolved</button>
+          <button type="button" class="chip" data-filter="attention" aria-pressed="false">Issue history</button>
           <button type="button" class="chip" data-filter="complete" aria-pressed="false">Complete</button>
           <input id="op-search" class="search" type="search" placeholder="Filter commands (/)" aria-label="Filter commands">
         </div>
@@ -1156,7 +1189,7 @@
       return item;
     }
     function commandLine(name, row) {
-      const tone = row.resolved ? "resolved" : row.status === "finished" && row.exit_code !== 0 ? "failure" : "";
+      const tone = row.resolved ? "resolved" : needsReview(row) ? "failure" : "";
       return line(name, (host[row.host] || "Local") + " · " + outcome(row) + " · " + elapsed(row.elapsed_ms), tone);
     }
     function makeConduitSvg() {
@@ -1176,8 +1209,12 @@
       svg.append(track, flow, head);
       return svg;
     }
+    let lastDetail;
     function paintDetail(rows, live, issues = [], latest = {}, active = {}) {
       if (!selected) return;
+      const key = JSON.stringify([selected,rows,live,issues,latest[selected],active[selected]]);
+      if (selected!=="redteam" && !detail.hidden && key===lastDetail) return;
+      lastDetail=key;
       const entries = [];
       const current = currentStage(live);
       if (current && brickOf(current.module) === selected) {
@@ -1193,7 +1230,7 @@
       const seen = new Set();
       for (const row of [active[selected], latest[selected], ...recent, ...issues]) {
         if (!row || row.brick !== selected) continue;
-        const key = [row.action, row.started_at, row.host].join("|");
+        const key = [row.action, row.started_at, row.host, row.target_sha256, row.exit_code].join("|");
         if (seen.has(key)) continue;
         seen.add(key);
         entries.push(commandLine(actionName(row), row));
@@ -1478,30 +1515,112 @@
       pairLab.querySelector("summary").focus();
       pairLab.scrollIntoView({block:"center"});
     });
-    function paintMilestones(daily,proofs,live) {
+    const trail = document.getElementById("proof-trail");
+    const objective = document.getElementById("trail-step");
+    const guide = document.getElementById("trail-guide");
+    let goalCopy, chosen;
+    function showGoal() {
+      guide.hidden = !chosen;
+      if (!chosen || !goalCopy) return;
+      const badge = document.getElementById("award-"+chosen);
+      const text = (badge.dataset.earned==="true" ? "Earned · 25 XP. " : "Next step · ") + goalCopy[chosen];
+      if (guide.textContent !== text) guide.textContent = text;
+    }
+    for (const button of trail.querySelectorAll(".award")) {
+      button.addEventListener("click", () => {
+        const key = button.id.slice(6);
+        chosen = chosen === key ? null : key;
+        for (const entry of trail.querySelectorAll(".award"))
+          entry.setAttribute("aria-expanded", String(entry === button && !!chosen));
+        showGoal();
+      });
+    }
+    const celebrated = new Set();
+    let lastLevel;
+    objective.addEventListener("click", () => {
+      if (objective.dataset.target === "focus-step") return focusStep.click();
+      const target = document.getElementById(objective.dataset.target);
+      if (!target) return;
+      if (target.tagName === "DETAILS") target.open=true;
+      target.tabIndex=-1;
+      target.focus();
+      target.scrollIntoView({block:"center"});
+    });
+    function paintTrail(level, next, target, waiting) {
+      const rank = ["Explorer", "Builder", "Verifier", "Guardian", "Proof master"][level];
+      const xp = document.getElementById("xp");
+      if (level !== lastLevel) {
+        xp.textContent = (level*25)+" / 100 XP";
+        document.getElementById("rank").textContent = "· "+rank;
+        trail.querySelectorAll(".trail-track i").forEach((part,i) => part.classList.toggle("won",i<level));
+        if (!waiting && lastLevel !== undefined && level > lastLevel && !celebrated.has(level)) {
+          flash(trail,"win");
+          announce("Proof trail · "+rank+" · "+level*25+" XP");
+        }
+        celebrated.add(level);
+        lastLevel=level;
+      }
+      objective.dataset.target = target;
+      if(objective.textContent !== next+" →") objective.textContent = next+" →";
+    }
+    function paintMilestones(daily,proofs,live,savings,focus) {
       const waiting=live?.status==="waiting_for_human"||daily?.milestone==="checkpoint";
       const pass=!waiting && daily?.verdict==="PASS" && ["passed","repair"].includes(daily.milestone);
       const repaired=pass && daily.milestone==="repair";
       const caught=proofs?.latest_caught===true && proofs?.caught>0;
-      for (const [name,earned] of [["check",pass],["proof",caught],["repair",repaired]]) {
+      const saved = savings?.pairs>0 && /^\d+$/.test(String(savings.saved_tokens)) && BigInt(savings.saved_tokens)>0n;
+      const total = live?.planned_stages;
+      const done = live?.completed_stages;
+      const measured = Number.isInteger(total) && total>0 && Number.isInteger(done) && done>=0 && done<=total;
+      const clean = measured && !waiting && live.status==="completed" && !live.current_stage &&
+        done===total && live.failed_stages===0 && live.skipped_stages===0;
+      const buildBadge = document.getElementById("award-repair");
+      const buildTitle = clean ? "Clean build · "+done+"/"+total : repaired ? "Repair verified"
+        : measured ? "Build · "+done+"/"+total+" passed" : "Build or repair";
+      if (buildBadge.textContent!==buildTitle) buildBadge.textContent=buildTitle;
+      const goals = [["check",pass],["proof",caught],["repair",repaired||clean],["savings",saved]];
+      const step = focus && focus.situation !== "IDLE" ? [waiting ? "Review checkpoint" : focus.next_action==="WAIT_FOR_RESULT" ? "Follow current work" : "Review the open issue","focus-step"]
+        : !pass ? ["Inspect the daily check",daily?"last-check":"operations-title"]
+        : !caught ? ["Find a test to challenge","proof-heading"]
+        : !(repaired||clean) ? ["Review build progress",live?.available?"assembly":"operations-title"]
+        : !saved ? ["Measure a matched pair","token-lab"] : ["Inspect your proof trail","operations-title"];
+      paintTrail(goals.filter(([,earned])=>earned).length,step[0],step[1],waiting);
+      for (const [name,earned] of goals) {
         const badge=document.getElementById("award-"+name);
         const before=badge.dataset.earned;
         badge.dataset.earned=String(!!earned);
         badge.setAttribute("aria-label",badge.textContent+(earned?" achieved":" pending"));
         if(before==="false" && earned) flash(badge,"earned");
       }
+      goalCopy = {
+        check: pass ? "The last local check passed in "+elapsed(daily.elapsed_ms)+". Review its scope below."
+          : waiting ? "Review the human checkpoint before continuing." : daily?.review?.next_action || "Stage a change and run factory check --staged. Look for PASS.",
+        proof: caught ? "Your latest test caught the change. "+proofs.caught+" recorded catches."
+          : "Run factory first-proof --mine on a trusted project. Check that the test fails on the deliberate break.",
+        repair: clean ? "All "+total+" planned stages passed with no failures or skips."
+          : repaired ? "Your check passed after the repair. Review the receipt below."
+          : "Pass all planned build stages or verify a repair on the same target. A clean build earns the same credit.",
+        savings: saved ? countFormat.format(BigInt(savings.saved_tokens))+" fewer tokens across "+savings.pairs+" matched comparisons."
+          : "Compare equivalent work with and without Code Factory. Only positive measured savings earn credit."
+      };
+      showGoal();
       const note=waiting?"Human checkpoint · Review before resuming":
         daily?.verdict==="BLOCK"?"Paused · Review the blocked check":
-        repaired?"Regression caught on recheck":caught?"Latest proof caught the break":
+        clean?"Clean build · all "+total+" stages passed":repaired?"Regression caught on recheck":caught?"Latest proof caught the break":
         pass?"Latest local check passed":"Earn milestones with a check or a proof";
       const status=document.getElementById("reward-note");
       status.dataset.human=String(waiting);
       if(status.textContent!==note) status.textContent=note;
     }
+    const completedRow = row => row.status==="finished" && row.exit_code===0 && (!row.verdict || row.verdict==="PASS");
+    const needsReview = row => row.status!=="running" && (row.status!=="finished" || row.exit_code!==0 || ["INCOMPLETE","BLOCK"].includes(row.verdict));
+    let lastTimeline;
     function matchesFilter(row) {
       if (activeFilter === "running" && row.status !== "running") return false;
-      if (activeFilter === "complete" && !(row.status === "finished" && row.exit_code === 0)) return false;
-      if (activeFilter === "attention" && (row.status === "running" || (row.status === "finished" && row.exit_code === 0))) return false;
+      if (activeFilter === "complete" && !completedRow(row)) return false;
+      if (activeFilter === "open" && (!needsReview(row) || row.resolved)) return false;
+      if (activeFilter === "resolved" && !row.resolved) return false;
+      if (activeFilter === "attention" && !needsReview(row)) return false;
       if (searchQuery) {
         const hay = ((names[row.brick] || row.brick) + " " + row.action + " " + outcome(row)).toLowerCase();
         if (!hay.includes(searchQuery)) return false;
@@ -1509,8 +1628,11 @@
       return true;
     }
     function paintOperations(rows) {
-      if (activeFilter === "attention") rows = lastPaint[2];
+      if (["attention","open","resolved"].includes(activeFilter)) rows = lastPaint[2];
       const filtered = rows.filter(matchesFilter);
+      const key = JSON.stringify([activeFilter,searchQuery,rows.length,filtered]);
+      if (key === lastTimeline) return;
+      lastTimeline = key;
       empty.hidden = filtered.length > 0;
       if (!filtered.length) {
         empty.textContent = rows.length ? "No commands match the current filter." : "Waiting for the first local command.";
@@ -1820,11 +1942,11 @@
       if (!controls.hidden && Date.now() >= nextCheck) checkReports();
       const {operations: rows, assembly: live, token_savings: savings} = data;
       paintTokenSavings(savings, data.token_usage, data.host_usage, data.local_usage);
-      paintMilestones(daily,data.proof_outcomes,live);
+      paintMilestones(daily,data.proof_outcomes,live,savings,data.focus);
       paintFocus(data);
       lastPaint = [rows, live, data.issue_history || rows, data.latest_by_brick, data.active_by_brick];
       const running = Object.values(data.active_by_brick);
-      const completed = rows.filter(row => row.status === "finished" && row.exit_code === 0 && (!row.verdict || row.verdict === "PASS")).length;
+      const completed = rows.filter(completedRow).length;
       const current = currentStage(live);
       const busy = new Set(running.map(row => row.brick));
       const owner = brickOf(current?.module);

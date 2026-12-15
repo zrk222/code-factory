@@ -63,6 +63,73 @@ def test_paired_study_rejects_changed_receipt_before_opening_evidence(tmp_path, 
     assert not absent.exists()
 
 
+def test_blind_overlap_compares_unique_cases_and_counts_all_tokens(tmp_path, capsys):
+    packet = dict(
+        schema="factory.blind-overlap.v1",
+        cases=["one", "two", "three"],
+        arms=[
+            dict(id=name, cases=["one", "two", "three"], items=ids, tokens=10)
+            for name, ids in (
+                ("A", ["shared", "wrong"]),
+                ("B", ["shared", "extra"]),
+                ("C", ["unclear"]),
+            )
+        ],
+        labels=[
+            dict(id=item, case=case, label=label, hit=True)
+            for item, case, label in (
+                ("shared", "one", "TP"),
+                ("extra", "two", "TP"),
+                ("wrong", "three", "FP"),
+                ("unclear", "three", "UNCLEAR"),
+            )
+        ],
+    )
+    path = tmp_path / "blind.json"
+    path.write_text(json.dumps(packet), encoding="utf8")
+    pin = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert _gain["study_main"](["overlap", str(path), "--packet-sha256", pin]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert (
+        len(result["comparisons"]) == 7
+        and result["qualification"] == "descriptive_only"
+    )
+    union = result["comparisons"][-1]
+    assert union["duplicate_lines"] == 1 and union["tokens"] == 30
+    assert union["labelled_cases"] == 2 and union["precision"] == 0.5
+    assert union["unclear"] == 1 and union["recall"] == pytest.approx(2 / 3)
+    assert _gain["_half_error_targets"](31, 60, 172, 180) == dict(
+        minimum_hits=46,
+        maximum_non_tp_at_same_volume=4,
+        precision_floor=pytest.approx(176 / 180),
+    )
+    packet["arms"].pop()
+    packet["labels"].pop()
+    packet["arms"][0]["items"] = []
+    packet["labels"].pop()
+    path.write_text(json.dumps(packet), encoding="utf8")
+    compare = _gain["compare_study_overlap"]
+    with pytest.raises(ValueError, match="digest mismatch"):
+        compare(path, pin)
+    assert (
+        compare(path, hashlib.sha256(path.read_bytes()).hexdigest())["comparisons"][0][
+            "precision"
+        ]
+        is None
+    )
+    for key, value in (
+        ("cases", ["one"]),
+        ("tokens", True),
+        ("items", ["extra", "extra"]),
+        ("items", ["absent"]),
+    ):
+        bad = json.loads(json.dumps(packet))
+        bad["arms"][0][key] = value
+        path.write_text(json.dumps(bad), encoding="utf8")
+        with pytest.raises(ValueError):
+            compare(path, hashlib.sha256(path.read_bytes()).hexdigest())
+
+
 def test_study_review_order(tmp_path):
     digest = "a" * 64
     first = {

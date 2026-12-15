@@ -1388,13 +1388,22 @@
         "tests/test_assembly_process.py::test_ci_preserves_all_protected_status_identities",
         "tests/test_audit_rule_search.py::test_search_inventory_matches_the_six_lane_source_count",
         "tests/test_audit_rule_search.py::test_search_inventory_includes_process_rejection_conditions",
-        "tests/test_deepseek_harness_plugin.py",
+        "tests/test_deepseek_harness_plugin.py::test_deepseek_harness_overlay_is_opt_in_local_mcp_only",
+        "tests/test_deepseek_harness_plugin.py::test_deepseek_harness_docs_keep_identity_and_execution_boundaries_explicit",
+        "tests/test_deepseek_harness_plugin.py::test_deepseek_readiness_is_local_bounded_and_fresh",
         "tests/test_studio.py::test_live_terminal_bricks_track_native_stages_and_keep_agent_reads_private",
         "tests/test_studio.py::test_live_failed_target_survives_rotation_until_proven",
         "tests/test_studio.py::test_live_worker_verification_does_not_resolve_on_adoption_summary",
         "tests/test_assembly.py::test_live_host_meter_only_rereads_changed_sessions",
         "tests/test_langchain_plugin.py::test_muse_audit_mcp_handles_protocol_errors_without_hanging",
-        "tests/test_mcp.py::test_cursor_install_preserves_servers_and_separates_worktrees"
+        "tests/test_mcp.py::test_cursor_install_preserves_servers_and_separates_worktrees",
+        "tests/test_benchmark_lab.py::test_blind_overlap_compares_unique_cases_and_counts_all_tokens",
+        "tests/test_security_sensors_pack.py::test_scoreboard_paths_route_to_the_same_sensor_inventory",
+        "tests/test_studio.py::test_live_frame_keeps_all_retained_issues_and_refreshes_cached_views",
+        "tests/test_studio.py::test_live_incomplete_check_survives_rotation_until_a_receipted_pass",
+        "tests/test_studio.py::test_live_record_retries_only_short_windows_sharing_conflicts",
+        "tests/test_studio.py::test_hsf_compile_parity_checks_nested_decisions_without_execution",
+        "tests/test_cli_bootstrap.py::test_daily_check_polymath_prioritizes_real_gaps_and_preserves_verdict"
       ],
       "inputs": [
         ".pre-commit-hooks.yaml",
@@ -1471,7 +1480,8 @@
         "scripts/install_muse_extensions.mjs",
         "tests/test_deepseek_harness_plugin.py",
         "docs/MCP.md",
-        "plugins/code-factory-cursor/rules/cf-live.mdc"
+        "plugins/code-factory-cursor/rules/cf-live.mdc",
+        "examples/decision-tables/README.md"
       ],
       "outputs": [
         ".factory/github-proof-review/daily-runtime-and-handoffs.xml"

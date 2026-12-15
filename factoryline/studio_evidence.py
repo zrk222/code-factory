@@ -187,6 +187,29 @@ def _workflow_id(text: str) -> str | None:
     return value
 
 
+def _compile_parity(artifact: bytes) -> dict:
+    """Compare the normal and optimized AST compilation without executing either."""
+    import ast
+
+    name = "<hsf-decision>"
+    try:
+        normal = compile(artifact, name, "exec", dont_inherit=True, optimize=0)
+        syntax = compile(
+            artifact, name, "exec", ast.PyCF_ONLY_AST, dont_inherit=True, optimize=0
+        )
+        optimized = compile(syntax, name, "exec", dont_inherit=True, optimize=1)
+    except (SyntaxError, ValueError, RecursionError, OverflowError) as exc:
+        raise ValueError("HSF artifact did not compile in both modes") from exc
+    if normal != optimized:
+        raise ValueError("HSF decision differs under optimized compilation")
+    return {
+        "schema": "factory.hsf-compile-parity.v1",
+        "artifact_sha256": _guided_digest(artifact),
+        "modes": ["source-O0", "ast-O1"],
+        "matched": True,
+    }
+
+
 def _decision_proof(
     native: dict, workflow: str, source_hash: str, artifact: bytes
 ) -> int:
@@ -307,12 +330,14 @@ def _decision_status(record, bound, coverage, prove, declared_rows):
     checks = prove(
         native, record["workflow"], record["source"]["sha256"], bound["artifact"]
     )
+    parity = _compile_parity(bound["artifact"])
     rows = declared_rows(record["workflow"], bound["source"])
     challenge = json.loads(bound["challenge"])
     uncovered = coverage(challenge, record["workflow"], rows)
     expected = {key: record[key]["sha256"] for key in ("source", "goldens", "artifact")}
     if (
         checks != record["golden_cases"]
+        or record.get("compile_parity", parity) != parity
         or native.get("goldens_sha256") != record["goldens"]["sha256"]
         or len(rows) != record["decision_rows"]
         or uncovered != record["uncovered_rows"]
@@ -324,6 +349,7 @@ def _decision_status(record, bound, coverage, prove, declared_rows):
     return {
         "state": "blocked" if uncovered else "active",
         "compiler": record["compiler"],
+        "compile_parity": parity,
         "decision_rows": len(rows),
         "uncovered_rows": uncovered,
     }

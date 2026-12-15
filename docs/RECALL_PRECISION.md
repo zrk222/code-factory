@@ -224,6 +224,57 @@ re-asked once, as registered. v4 was written on earlier cohorts; Q15 is its only
 held-out test, from a single run of one model family. Following the registered
 decision, v4 is now the shipped verifier and falsifier.
 
+### Would an additional reviewer help?
+
+Q15 compared two verification policies on **one shared Hunter pass**. It cannot
+estimate the benefit of independent Hunters. A different question is whether
+a second or third set of saved predictions adds enough unique correct cases
+to justify extra review and compute. Compare already blinded, labelled
+outputs offline with this command.
+
+```sh
+python scripts/verify_precision_gain.py study overlap blind.json --packet-sha256 "$PIN"
+```
+
+Use a separately supplied digest. A minimal packet with opaque IDs looks like this.
+
+```json
+{
+  "schema": "factory.blind-overlap.v1",
+  "cases": ["c1", "c2"],
+  "arms": [
+    {"id": "A", "cases": ["c1", "c2"], "items": ["x"], "tokens": 20},
+    {"id": "B", "cases": ["c1", "c2"], "items": ["x", "y"], "tokens": 30}
+  ],
+  "labels": [
+    {"id": "x", "case": "c1", "hit": true, "label": "TP"},
+    {"id": "y", "case": "c2", "hit": true, "label": "UNCLEAR"}
+  ]
+}
+```
+
+The first arm is the reference. Assign the same item ID to the same observation
+in every arm before labelling. Include all registered cases, even empty ones.
+Record total tokens including retries per arm. Each union counts shared items
+once, sums reported tokens, and credits a case once only for a TP on a matching
+line. FP and UNCLEAR count against precision. No predictions means precision
+is undefined. Reported combinations are descriptive. They carry no scoring
+authority, proof of independent labels, timing measurement or cost advantage.
+
+**Proposed prospective test, not a registration.** Halving the two error rates
+from 31/60 labelled cases and 172/180 true lines would require at least 46/60
+cases and at most four non-TPs at 180 lines. With different volumes compare
+rates. Freeze a single primary comparison, model revisions, scope, exclusions,
+item mapping and equal total budgets before sampling. Count parallel overhead
+and record total cost and p95 wall time. Use an independent pilot to size the
+study for paired differences. Blind reviewers to arm and outcome. Resample
+repositories as paired clusters, preserving all cases and labels. Require the
+one-sided 95% upper bounds on both candidate/reference error ratios to clear
+0.5, with no cost or latency regression. Treat missing labels, zero reference
+errors or inadequate independent clusters as inconclusive. Keep exploratory
+combinations separate from the primary test. An observer can reconcile coverage
+and receipt gaps but cannot award credit.
+
 ### Q15 review order experiment · retrospective
 
 A second review touched 155 items across 38 cases in v4. Of 180 lines retained

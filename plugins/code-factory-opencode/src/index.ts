@@ -219,7 +219,7 @@ function liveTool(state: State, options: Options) {
         ["live", "--host", "opencode", "--root", root, "--attach"],
         { root, signal: context.abort, liveHost: "opencode", timeoutMs: 12000, maxBytes: 4096 });
       const url = run.stdout.trim();
-      const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/activity$/.exec(url);
+      const match = url.match(/^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/activity$/);
       if (run.state !== "OBSERVED" || !match || Number(match[1]) > 65535)
         return "INCOMPLETE. Check that factory live is installed and reachable.";
       return `Code Factory Live · ${url}\nTerminal: factory live --terminal --host opencode`;
