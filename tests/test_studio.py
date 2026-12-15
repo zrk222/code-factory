@@ -3654,6 +3654,8 @@ assert.equal(pairCLI.textContent,'');
 
 @pytest.mark.parametrize("theme", ["dark", "light"])
 def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
+    import re
+
     from factoryline.live_activity import BRICKS, live_view_snapshot
 
     playwright_api = pytest.importorskip("playwright.sync_api")
@@ -3751,6 +3753,54 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             )
 
             cards = [page.locator(f'[data-brick="{brick}"]') for brick in BRICKS]
+            preview = page.locator("#preview-flow")
+            route = page.locator("#route-map")
+            expect(preview).to_be_enabled()
+            page.set_viewport_size({"width": 375, "height": 800})
+            preview.click()
+            expect(page.locator("#handoff-badge")).to_contain_text("Demo")
+            expect(page.locator("[data-preview]")).to_have_count(1)
+            expect(route.locator(".pulse")).to_have_css("animation-name", "route-pulse")
+            expect(route).to_have_attribute("data-live", "false")
+            expect(page.locator("#running-count")).to_have_text("0")
+            expect(page.locator('[data-running="true"]')).to_have_count(0)
+            page.evaluate("clearTimeout(timer); poll()")
+            expect(route).to_have_attribute("data-to", "hsf")
+            assert len(reports) == 2
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.emulate_media(reduced_motion="reduce")
+            expect(route.locator(".pulse")).to_have_css("animation-name", "none")
+            expect(page.locator("[data-preview]")).to_have_css("animation-name", "none")
+            page.emulate_media(reduced_motion="no-preference")
+            page.set_viewport_size({"width": 1280, "height": 900})
+            preview.click()
+            expect(route).to_be_hidden()
+            expect(page.locator("[data-preview]")).to_have_count(0)
+            preview.click()
+            snapshot["operations"] = [
+                dict(
+                    brick="factory",
+                    host="codex",
+                    action="doctor",
+                    status="finished",
+                    started_at="2026-12-14T10:00:00Z",
+                    exit_code=0,
+                    elapsed_ms=90,
+                )
+            ]
+            page.evaluate("clearTimeout(timer); poll()")
+            expect(route).to_be_hidden()
+            expect(page.locator("#work-signal")).to_contain_text("doctor")
+            expect(page.locator("#work-signal")).to_contain_text("Complete")
+            expect(page.locator("#running-count")).to_have_text("0")
+            expect(cards[0]).to_have_class(re.compile("result-flash"))
+            snapshot["operations"] = []
+            preview.click()
+            page.locator("#pause").click()
+            expect(route).to_be_hidden()
+            expect(preview).to_be_disabled()
+            page.locator("#pause").click()
+            expect(preview).to_be_enabled()
             cards[0].hover()
             for card in cards:
                 expect(card).to_have_css("transform", "none")
@@ -3769,7 +3819,16 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 for brick in BRICKS
             }
             page.evaluate("clearTimeout(timer); poll()")
+            expect(preview).to_be_disabled()
+            expect(page.locator("#work-signal")).to_contain_text("verify")
             for brick, card in zip(BRICKS, cards):
+                expect(card).to_have_css("animation-name", "working-glow")
+                assert (
+                    card.evaluate(
+                        "el => getComputedStyle(el, '::before').animationName"
+                    )
+                    == "work-sweep"
+                )
                 expect(card).to_have_attribute("data-running", "true")
                 expect(card).not_to_have_css("transform", "none")
                 assert (
@@ -3821,7 +3880,6 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             page.keyboard.press("Shift+Tab")
             expect(cards[0]).to_be_focused()
             expect(cards[0]).to_have_css("outline-style", "solid")
-            import re
 
             route = page.locator("#route-map")
             expect(route).to_be_hidden()

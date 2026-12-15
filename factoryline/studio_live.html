@@ -163,9 +163,15 @@
       background: rgba(10, 17, 25, 0.78); border: 1px solid rgba(94, 242, 190, 0.22);
       font-size: .88rem;
     }
-    #replay-flow { font-size:.8rem; color:var(--cyan); padding:6px 12px; min-height:44px; background:var(--panel); border:1px solid var(--border-strong); border-radius:12px }
+    #replay-flow, #preview-flow { font-size:.8rem; color:var(--cyan); padding:6px 12px; min-height:44px; background:var(--panel); border:1px solid var(--border-strong); border-radius:12px }
     #replay-flow[hidden] { display:none }
-    #replay-flow:focus-visible { outline:2px solid var(--accent); outline-offset:3px }
+    #replay-flow:focus-visible, #preview-flow:focus-visible { outline:2px solid var(--accent); outline-offset:3px }
+    #preview-flow {cursor:pointer;font-weight:700}
+    #preview-flow:disabled {cursor:default;opacity:.55}
+    #preview-flow[aria-pressed="true"] {color:var(--panel);background:var(--cyan)}
+    #work-signal {font-size:.88rem;font-weight:650;overflow-wrap:anywhere;color:var(--accent)}
+    #work-signal[data-error="true"] {color:var(--danger)}
+    #work-signal:not([hidden]) + .live-flow-tag {display:none}
     #assembly { margin-top:14px; padding:8px 12px; background:var(--surface); border-radius:8px }
     #assembly .details { margin:0; overflow-wrap:anywhere }
     #assembly[data-waiting="true"] { border-left:3px solid var(--warm); background:color-mix(in srgb,var(--warm) 7%,var(--panel)) }
@@ -267,18 +273,27 @@
     .brick[data-state="error"] {
       --status-ink: #ff8ea2; --status-edge: rgba(255, 123, 147, 0.62); --status-surface: #331922;
     }
-    .brick[data-running="true"] {
+    .brick:is([data-running="true"],[data-preview]) {
       transform: perspective(650px) translateY(-3px) rotateX(10deg) rotateY(-6deg);
       background: linear-gradient(155deg, color-mix(in srgb, var(--brick-tint) 12%, var(--status-surface)), var(--status-surface));
-      animation: working-glow 1.5s ease-in-out infinite;
+      animation: working-glow 1.2s ease-in-out infinite;
     }
-    .brick[data-running="true"]::before {
+    .brick:is([data-running="true"],[data-preview])::before {
       content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
       color: color-mix(in srgb, var(--brick-tint) 32%, var(--panel));
+      background:linear-gradient(108deg,transparent 38%,#18dc8e55 50%,transparent 62%) 140% 0 / 300% 100%;
+      animation:work-sweep 1.45s linear infinite;
       box-shadow: 1px 1px, 2px 2px, 3px 3px, 4px 4px, 5px 5px, 6px 6px;
     }
+    @keyframes work-sweep { to { background-position:-40% 0 } }
+    .brick.result-flash {animation:result-flash 1.8s ease-out}
+    @keyframes result-flash {0%,35% {box-shadow:0 0 0 3px var(--result),0 5px 22px var(--result)}}
+    [data-paused="true"] .brick::before {animation-play-state:paused}
+    @media (prefers-reduced-motion:reduce) {
+      .brick.result-flash,.brick::before {animation:none!important}
+    }
     @keyframes working-glow {
-      50% { border-color: #7ef8cb; box-shadow: 0 0 0 2px rgba(94, 242, 190, 0.35), 0 6px 22px rgba(94, 242, 190, 0.25); }
+      50% { border-color:#0ab978;box-shadow:0 0 0 3px #10ce89aa,0 6px 24px #0bd58366; }
     }
     .brick-head { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
     .brick-title { overflow-wrap: anywhere; display: block; font-size: .98rem; font-weight: 700; color: var(--text); }
@@ -308,14 +323,14 @@
     }
     .ink { stroke: var(--status-ink); }
     .glyph .motion { transform-box: fill-box; transform-origin: center; }
-    [data-running="true"][data-brick="redteam"] .motion { animation: sweep-report 1.6s ease-in-out infinite; }
+    :is([data-running="true"],[data-preview])[data-brick="redteam"] .motion { animation: sweep-report 1.6s ease-in-out infinite; }
     @keyframes sweep-report { 50% { transform: translateY(19px); } }
-    [data-running="true"][data-brick="factory"] .motion { animation: pulse 1.5s ease-in-out infinite; }
-    [data-running="true"][data-brick="specline"] .motion { stroke-dasharray: 22; animation: write 1.7s ease-in-out infinite; }
-    [data-running="true"][data-brick="forge"] .motion { animation: strike 1.2s ease-in-out infinite; }
-    [data-running="true"][data-brick="hsf"] .motion { animation: route 1.7s ease-in-out infinite; }
-    [data-running="true"][data-brick="prestige"] .motion { animation: inspect 1.8s ease-in-out infinite; }
-    [data-running="true"][data-brick="appforge"] .motion { animation: assemble 1.5s ease-in-out infinite; }
+    :is([data-running="true"],[data-preview])[data-brick="factory"] .motion { animation: pulse 1.5s ease-in-out infinite; }
+    :is([data-running="true"],[data-preview])[data-brick="specline"] .motion { stroke-dasharray: 22; animation: write 1.7s ease-in-out infinite; }
+    :is([data-running="true"],[data-preview])[data-brick="forge"] .motion { animation: strike 1.2s ease-in-out infinite; }
+    :is([data-running="true"],[data-preview])[data-brick="hsf"] .motion { animation: route 1.7s ease-in-out infinite; }
+    :is([data-running="true"],[data-preview])[data-brick="prestige"] .motion { animation: inspect 1.8s ease-in-out infinite; }
+    :is([data-running="true"],[data-preview])[data-brick="appforge"] .motion { animation: assemble 1.5s ease-in-out infinite; }
     @keyframes pulse { 50% { transform: scale(1.22); opacity: .63; } }
     @keyframes write { from { stroke-dashoffset: 22; } 65%, to { stroke-dashoffset: 0; } }
     @keyframes strike { 30% { transform: translateY(-6px) rotate(-14deg); } 60% { transform: translateY(4px); } }
@@ -325,8 +340,8 @@
     [data-paused="true"] .brick, [data-paused="true"] .glyph .motion, [data-paused="true"] .conduit-flow, [data-paused="true"] .pill::before { animation-play-state: paused !important; }
     @media (prefers-reduced-motion: reduce) {
       button, .brick { transition: none; }
-      .brick[data-running="true"], .handoff-arrow, .conduit-flow, .brick-link[data-hot="true"] path, .pill::before { animation: none !important; }
-      [data-running="true"] .glyph .motion { animation: none !important; }
+      .brick:is([data-running="true"],[data-preview]), .handoff-arrow, .conduit-flow, .brick-link[data-hot="true"] path, .pill::before { animation: none !important; }
+      :is([data-running="true"],[data-preview]) .glyph .motion { animation: none !important; }
     }
 
     .progress { width: min(100%, 420px); height: 10px; display: block; margin-top: 10px; accent-color: var(--accent); }
@@ -558,20 +573,30 @@
       --status-edge:color-mix(in srgb,var(--brick-tint) 36%,#bfcedd);
       --status-surface:color-mix(in srgb,var(--brick-tint) 12%,white);
     }
-    [data-theme="light"] .brick[data-running="true"] {background:linear-gradient(155deg,#f0fff8,#b8f6d9)}
+    [data-theme="light"] .brick:is([data-running="true"],[data-preview]) {background:linear-gradient(155deg,#f0fff8,#b8f6d9)}
     [data-theme="light"] .brick[data-state="idle"] .brick-state {background:#fff4d6;border-color:#ecc97a;color:#805008}
     [data-theme="light"] .brick-state {background:#fffc;border-color:var(--status-edge)}
     [data-theme="light"] .brick-link {color:#607d92}
     [data-theme="light"] .brief a.primary {box-shadow:0 3px 8px #0a614322}
     .lane {position:relative;isolation:isolate}
     .lane[data-route] {padding-top:30px;row-gap:34px}
+    @media (min-width:580px) and (max-width:900px) and (max-height:900px) {
+      .lane {grid-template-columns:repeat(3,minmax(0,1fr))}
+      .pipeline-header .live-flow-tag,.brick-head .kbd {display:none}
+      .brick:not([data-brick="redteam"]) {padding:9px;display:grid;grid-template-columns:34px minmax(0,1fr);align-items:center;gap:4px}
+      .brick .glyph {height:32px;margin:0}
+      .brick-title {font-size:.89rem}
+      .brick:not([data-brick="redteam"]) :is(.brick-description,.brick-state) {grid-column:1/-1;margin:0;justify-self:start}
+      .brick-description {font-size:.75rem}
+    }
     #route-map {position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:4;color:var(--cyan)}
     #route-map[data-repaired="true"] {color:var(--accent)}
     .wire,.pulse {fill:none;stroke:currentColor;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}
-    .wire {opacity:.38}
-    .pulse {stroke-dasharray:3 13;stroke-width:3.5}
+    .wire {opacity:.68}
+    .pulse {stroke-dasharray:5 11;stroke-width:5;filter:drop-shadow(0 0 3px currentColor)}
     #route-map[data-live="true"] .pulse {animation:route-pulse 1.35s linear infinite}
     #route-map[data-live="false"] .pulse {opacity:0}
+    #route-map[data-demo] .pulse {animation:route-pulse 1.35s linear infinite;opacity:1}
     #route-map[data-live="false"].arrived .pulse {animation:route-pulse 1.1s ease-out}
     #live-handoff-banner[data-active="false"] .conduit-flow,.handoffs .conduit-flow {animation:none}
     @keyframes route-pulse {from{stroke-dashoffset:64;opacity:1}to{stroke-dashoffset:0;opacity:1}}
@@ -634,11 +659,13 @@
     <section class="pipeline-wrap" aria-label="Code Factory and its bricks">
       <div class="pipeline-header">
         <h2>Assembly pipeline</h2>
+        <span id="work-signal" role="status" hidden></span>
         <span class="live-flow-tag">Keys <span class="kbd">1</span>–<span class="kbd">7</span> inspect · <span class="kbd">Space</span> pause · <span class="kbd">/</span> filter</span>
       </div>
       <div id="live-handoff-banner" class="handoff-banner" data-active="false" role="status">
         <span class="handoff-tag" id="handoff-badge">Handoff flow</span>
         <div id="handoff-banner-chain" class="handoff-chain">Waiting for an Assembly handoff</div>
+        <button id="preview-flow" type="button" aria-controls="handoff-banner-chain route-map" aria-pressed="false" disabled>Play demo</button>
         <button id="replay-flow" type="button" hidden aria-controls="handoff-banner-chain route-map">Replay handoffs</button>
       </div>
       <div class="lane">
@@ -988,12 +1015,15 @@
     const pause = document.getElementById("pause");
     pause.addEventListener("click", () => {
       if (replayTimer !== null) replay.click();
+      if (previewTimer !== null) stopPreview();
       paused = !paused;
+      preview.disabled = paused || !latestLive || isActive || latestLive.assembly?.status === "active" || !!failures;
       replay.disabled = paused;
       document.querySelector("main").dataset.paused = String(paused);
       pause.textContent = paused ? "Resume updates" : "Pause updates";
       if (paused) {
         clearTimeout(timer);
+        seenCommands = undefined;
         signal("paused", "Paused");
       } else {
         signal("idle", "Connecting");
@@ -1119,7 +1149,7 @@
         Object.assign(routeMap.dataset, {from, to, live:String(active), repaired:String(repaired)});
         if (adjacent && active) slots.get(from).querySelector(".brick-link")?.setAttribute("data-hot","true");
         traceRoute();
-        if (step || (fresh && !active)) flash(routeMap, "arrived");
+        if ((step && !routeMap.hasAttribute("data-demo")) || (fresh && !active)) flash(routeMap, "arrived");
         handoffBadge.textContent = step || (repaired ? "Resolved" : active ? "Live handoff" : "Last handoff");
         const nodes = [from,to].map((brick,i) => {
           const node = document.createElement("span");
@@ -1136,6 +1166,69 @@
         handoffBannerChain.textContent = "Waiting for an Assembly handoff";
       }
     }
+    const preview = document.getElementById("preview-flow");
+    const workSignal = document.getElementById("work-signal");
+    let previewTimer = null, seenCommands, clearSignal;
+    function stopPreview() {
+      clearInterval(previewTimer);
+      previewTimer = null;
+      delete routeMap.dataset.demo;
+      for (const card of cards) delete card.dataset.preview;
+      preview.setAttribute("aria-pressed", "false");
+      preview.textContent = "Play demo";
+      handoffKey = null;
+      paintHandoffs(latestLive?.assembly);
+    }
+    preview.onclick = () => {
+      if (previewTimer !== null) return stopPreview();
+      clearTimeout(clearSignal);
+      workSignal.hidden = true;
+      stopReplay();
+      replay.hidden = true;
+      preview.textContent = "Stop demo";
+      preview.setAttribute("aria-pressed", "true");
+      routeMap.dataset.demo = "";
+      const flow = [["specline","Intent"], ["forge","Build"], ["hsf","Rules"], ["prestige","Design"],
+        ["appforge","Package"], ["factory","Verify"], ["redteam","Report"]];
+      let index = 0;
+      const advance = () => {
+        const [from_module, from_stage] = flow[index];
+        index = (index + 1) % flow.length;
+        const [to_module, to_stage] = flow[index];
+        for (const card of cards) card.toggleAttribute("data-preview", card.dataset.brick === to_module);
+        showTransfer({from_module, from_stage, to_module, to_stage}, false, false, "Demo");
+      };
+      advance();
+      previewTimer = setInterval(advance, 2100);
+    };
+    function paintWork(rows, running, live) {
+      const completed = rows.filter(row => row.status === "finished" && row.started_at);
+      const recent = seenCommands && completed.filter(row => !seenCommands.has(row.started_at));
+      // Keep a bounded history even when concurrent operations displace older rows.
+      seenCommands = new Set([...(seenCommands || []), ...completed.map(row => row.started_at)].slice(-96));
+      preview.disabled = isActive || live?.status === "active";
+      if (previewTimer !== null && (preview.disabled || recent?.length)) stopPreview();
+      const row = running[0] || recent?.[0];
+      if (!row) {
+        if (workSignal.dataset.running === "true") workSignal.hidden = true;
+        return;
+      }
+      clearTimeout(clearSignal);
+      const failed = !running.length && row.exit_code !== 0;
+      const message = [host[row.host] || "Local", names[row.brick], actionName(row),
+        running.length ? "Running" : outcome(row)].join(" → ");
+      if (workSignal.textContent !== message) workSignal.textContent = message;
+      workSignal.dataset.error = String(failed);
+      workSignal.dataset.running = String(!!running.length);
+      workSignal.hidden = false;
+      if (!running.length) clearSignal = setTimeout(() => {workSignal.hidden = true}, 5500);
+      for (const item of recent || []) {
+        const card = slots.get(item.brick)?.querySelector(".brick");
+        if (!card || card.dataset.running === "true") continue;
+        card.style.setProperty("--result", item.exit_code === 0 ? "#15bc80" : "#ed4967");
+        flash(card, "result-flash");
+      }
+    }
     function paintHandoffs(live) {
       const transfers = (live?.recent_handoffs || []).filter(t => {
         const from = brickOf(t.from_module), to = brickOf(t.to_module);
@@ -1150,6 +1243,7 @@
       const repaired = last && wasRepaired(last);
       const key = JSON.stringify([transfers, active, repaired, live?.status]);
       if (key === handoffKey) return;
+      if (previewTimer !== null) return stopPreview();
       handoffKey = key;
       stopReplay();
       showTransfer(last, active, repaired);
@@ -1317,6 +1411,7 @@
         const stages = nativeStages.filter(stg => brickOf(stg.module) === brick);
         const native = stages.find(stg => stg.status === "failed") || stages[0];
         const working = keyActive || Boolean(active || brick === activeBrick);
+        if (working) card.classList.remove("result-flash", "done-flash", "receive");
         const commandNeedsReview = latest && (latest.status !== "finished" || latest.exit_code !== 0);
         const newerStage = native && (native.status === "failed" || (!commandNeedsReview
           && (!latest || Date.parse(native.finished_at) > Date.parse(latest.heartbeat_at))));
@@ -1580,6 +1675,7 @@
       if (!selected && firstWork) selectBrick(firstWork);
       signal(isActive ? "active" : "idle", isActive ? "Connected" : "Idle");
       paintBricks(data.latest_by_brick, data.active_by_brick, live, current);
+      paintWork(rows, running, live);
       assembly.hidden = !live?.available;
       assembly.dataset.waiting = String(live?.status === "waiting_for_human");
       if (!assembly.hidden) {
@@ -1625,6 +1721,9 @@
         if (!paused) {
           isActive = false;
           failures++;
+          if (previewTimer !== null) stopPreview();
+          preview.disabled = workSignal.hidden = true;
+          seenCommands = undefined;
           signal("offline", "Disconnected");
           if (!controls.hidden) {
             keyJobs = 0;
@@ -1652,7 +1751,7 @@
         }
       } finally {
         inFlight = false;
-        const retry = failures ? Math.min(15000, 1800 * 2 ** (failures - 1)) : isActive ? 350 : 1800;
+        const retry = failures ? Math.min(15000, 1800 * 2 ** (failures - 1)) : isActive ? 350 : 750;
         if (!paused && !document.hidden) timer = setTimeout(poll, retry);
       }
     }
@@ -1661,6 +1760,10 @@
     }, 60000);
     document.addEventListener("visibilitychange", () => {
       clearTimeout(timer);
+      if (document.hidden) {
+        if (previewTimer !== null) stopPreview();
+        seenCommands = undefined;
+      }
       if (!document.hidden) poll();
     });
     poll();
