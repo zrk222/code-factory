@@ -2559,6 +2559,43 @@ def test_daily_check_refuses_timeout_and_dirty_pr(tmp_path, monkeypatch, capsys)
     )
 
 
+def test_daily_check_out_of_time_is_incomplete_unless_strict(
+    tmp_path, monkeypatch, capsys
+):
+    """A slow machine must not turn 'nothing was judged' into a blocked commit."""
+    from factoryline import assembly_process
+    from factoryline.cli_bootstrap import _QUICK_HELP
+
+    daily, _git, _ = _daily_fixture(tmp_path, monkeypatch)
+    with pytest.raises(daily.CheckDeadline):
+        daily._remaining(0)
+
+    def late(*_):
+        raise daily.CheckDeadline("scan ran out of time")
+
+    monkeypatch.setattr(daily, "_check_child", late)
+    result = _daily_verdict(tmp_path, capsys)
+    assert result["verdict"] == "INCOMPLETE"
+    assert "Nothing was judged" in result["actions"][0]
+    assert "--since origin/main" in result["actions"][0]
+    assert _daily_verdict(tmp_path, capsys, "--strict")["verdict"] == "BLOCK"
+    flags = dict(strict=False, agent=False, task=None, since=None)
+    late_report = {"actions": [], "policy": "block"}
+    blocked = daily._out_of_time(
+        argparse.Namespace(**flags), late_report, 10, daily.CheckDeadline("late.")
+    )
+    assert blocked == "BLOCK"
+    monkeypatch.undo()
+    monkeypatch.setattr(
+        assembly_process,
+        "run_cli_detailed",
+        lambda *_a, **_k: {"reason": "stage timed out", "cleanup_confirmed": True},
+    )
+    with pytest.raises(daily.CheckDeadline, match="ran out of time"):
+        daily._check_child(tmp_path, 10**12, "scan", "--staged")
+    assert "Test my change     factory first-proof --since HEAD" in _QUICK_HELP
+
+
 def test_daily_check_detects_changed_lane_bytes():
     from factoryline import cli_first_lap as daily, compat_sha
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `factory check --staged` reports INCOMPLETE, not BLOCK, when its time budget runs out before a verdict. `--strict`, agent and task checks, a `block` policy and required security controls still block.
+- `factory first-proof --since` names changed functions when no pytest file mentions them or their module (UNCOVERED) and gains `--strict`, which exits 1 on MISSED or UNCOVERED. The `code-factory-first-proof` hook uses it.
+- First Proof prefers a PATH interpreter that has pytest. `--mine` with no runnable interpreter now fails instead of showing the built-in sample.
+- The upgrade notice names the interpreter running Code Factory. The start screen lists `factory first-proof --since HEAD`.
+
 ## 0.52.11 (2026-12-14)
 
 - Run the offline daily check through the `code-factory-check` hook or GitHub Action `mode: check`. Empty hooks report NO_CHANGES. New Git workspaces keep local receipts out of staging.

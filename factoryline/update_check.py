@@ -101,6 +101,21 @@ def _valid_version(value: object) -> bool:
     )
 
 
+def _has_pip() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("pip") is not None
+
+
+def _upgrade_command(latest: str) -> str:
+    """Name the interpreter running factory; a bare pip may upgrade another environment."""
+    import sys
+
+    if _has_pip():
+        return f'"{sys.executable}" -m pip install --upgrade {PACKAGE}=={latest}'
+    return f'uv pip install --python "{sys.executable}" --upgrade {PACKAGE}=={latest}'
+
+
 def _make_result(latest: str | None, checked_at: str, *, cached: bool) -> dict:
     result: dict = {
         "package": PACKAGE,
@@ -124,7 +139,7 @@ def _make_result(latest: str | None, checked_at: str, *, cached: bool) -> dict:
     latest_order = latest_v + (0,) * (width - len(latest_v))
     if latest_order > installed_order:
         result["status"] = "update_available"
-        result["action"] = f"pip install --upgrade {PACKAGE}=={latest}"
+        result["action"] = _upgrade_command(latest)
     elif latest_order < installed_order:
         result["status"] = "ahead_of_index"
         result["note"] = (
