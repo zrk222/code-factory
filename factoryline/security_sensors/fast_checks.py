@@ -63,6 +63,7 @@ def _sensor_section(root: Path) -> tuple[dict, list[dict]]:
     ]
     return {
         "state": "OK",
+        "files_matched": len(files),
         "files_scanned": report["files_scanned"],
         "cache_hits": report.get("cache_hits", 0),
         "finding_count": len(rows),

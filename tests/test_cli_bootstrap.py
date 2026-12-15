@@ -2391,7 +2391,10 @@ def _daily_fixture(repo, monkeypatch):
             "state": "CLEAN",
             "audit_coverage": {"files_audited": 1, "complete": True},
         },
-        "fast_checks": {"patterns": {"state": "OK"}, "findings": []},
+        "fast_checks": {
+            "patterns": {"state": "OK", "files_matched": 0},
+            "findings": [],
+        },
     }
 
     def capture(*_):
@@ -2418,6 +2421,45 @@ def _daily_verdict(repo, capsys, *flags):
     if result["verdict"] != "PASS":
         assert result["actions"]
     return result
+
+
+def test_daily_check_empty_index_and_generated_receipts(tmp_path, monkeypatch, capsys):
+    import time
+
+    daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    git("rm", "-q", "--cached", "value.py")
+    monkeypatch.setattr(
+        daily, "_check_child", lambda *_: pytest.fail("empty hook ran a lane")
+    )
+    empty = _daily_verdict(tmp_path, capsys)
+    assert empty["verdict"] == "NO_CHANGES" and empty["lanes"] == []
+    assert set(empty["security_controls"]["states"].values()) == {"not_run"}
+    assert _daily_verdict(tmp_path, capsys, "--agent")["verdict"] == "BLOCK"
+    git("add", "-A")
+    index = daily._check_snapshot(tmp_path, time.monotonic() + 10, None, False)
+    assert index["paths"] == ["value.py"]
+    assert list((tmp_path / ".factory/ops/lifecycle").glob("*.json"))
+    policy = tmp_path / ".factory/.gitignore"
+    policy.write_text("my-policy\n", encoding="utf8")
+    from factoryline.ops_telemetry import record_lifecycle
+
+    record_lifecycle(
+        tmp_path,
+        ["check"],
+        started_monotonic=time.monotonic(),
+        exit_code=0,
+        status="completed",
+    )
+    assert policy.read_text(encoding="utf8") == "my-policy\n"
+
+
+def test_daily_check_empty_index_rechecks_for_changes(tmp_path, monkeypatch, capsys):
+    daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    git("rm", "-q", "--cached", "value.py")
+    monkeypatch.setattr(daily, "_check_policy", lambda *_: git("add", "value.py") or {})
+    result = _daily_verdict(tmp_path, capsys)
+    assert result["verdict"] == "BLOCK"
+    assert "snapshot changed" in result["actions"][0]
 
 
 def test_daily_check_index_policy_and_stale_snapshot(tmp_path, monkeypatch, capsys):
@@ -2452,7 +2494,7 @@ def test_daily_check_proof_trust_and_coverage(tmp_path, monkeypatch, capsys):
         "-qm",
         "start",
     )
-    assert _daily_verdict(tmp_path, capsys)["verdict"] == "BLOCK"
+    assert _daily_verdict(tmp_path, capsys)["verdict"] == "NO_CHANGES"
     (tmp_path / "value.py").write_text("value = 2\n", encoding="utf8")
     git("add", "value.py")
     marker = {"demo": False, "marker": "TEST_CAUGHT_BREAK", "receipt_sha256": "b" * 64}
@@ -2544,6 +2586,8 @@ def test_daily_check_index_conflicts_and_language_policy():
         audited=1,
         omitted=0,
         pattern_state="OK",
+        pattern_files=1,
+        pattern_matches=1,
         leads=1,
     )
     assert not daily._check_scan_actions(row, {}, ["value.py"], "observe")
@@ -2561,7 +2605,7 @@ def test_daily_check_explains_non_python_only_index(tmp_path, monkeypatch, capsy
     report["static_security"].update(
         state="NO_SOURCES", audit_coverage={"measurement_state": "not_applicable"}
     )
-    report["fast_checks"]["patterns"]["files_scanned"] = 1
+    report["fast_checks"]["patterns"].update(files_scanned=1, files_matched=1)
     result = _daily_verdict(tmp_path, capsys, "--strict")
     assert result["verdict"] == "BLOCK"
     assert "No Python sources" in result["actions"][0]
@@ -2718,6 +2762,16 @@ def test_daily_check_security_requirements_do_not_turn_absence_into_a_pass():
     ]
     assert len(report["actions"]) == 4
     assert _review_check(report)["priority"] == "security"
+    from factoryline.cli_first_lap import _scan_controls
+
+    assert _scan_controls(scan)["patterns"] == "incomplete"
+    assert (
+        _scan_controls(dict(scan, pattern_matches=0))["patterns"] == "no_matching_files"
+    )
+    assert (
+        _scan_controls(dict(scan, pattern_matches=2, pattern_files=1))["patterns"]
+        == "incomplete"
+    )
     scan.update(pattern_files=1, worker_lanes=1)
     report["lanes"].extend(
         [
@@ -2789,6 +2843,10 @@ def test_daily_check_adoption_and_language_receipt(tmp_path, capsys):
     assert main(["adopt", "--root", str(tmp_path), "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["ran_tests"] is False and result["languages"][0]["language"] == "C++"
+    assert result["source_hints"] == {"cpp": 1}
+    assert result["outcomes"]["first_proof"]["attempted"] == 0
+    assert result["outcomes"]["token_economy"]["saved_tokens"] is None
+    assert "No signed workers" in result["worker_hint"]
     assert "hsf harness seed --from all --feature NAME --dry-run" in result["steps"]
     assert "factory first-proof --print-hooks" in result["steps"]
     assert "factory-journey" in " ".join(result["agent_guidance"])
@@ -2806,6 +2864,21 @@ def test_daily_check_adoption_and_language_receipt(tmp_path, capsys):
     result["status"] = "CAUGHT"
     with pytest.raises(ValueError, match="digest"):
         daily._language_result(result, 0, ["--native-manifest"])
+
+
+def test_daily_check_adopt_without_tests_never_launches_workers(tmp_path, capsys):
+    from factoryline.cli_bootstrap import main
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "service.rs").write_text("fn main() {}", encoding="utf8")
+    (tmp_path / ".factory").mkdir(exist_ok=True)
+    (tmp_path / ".factory/native-worker-config.json").write_text("{}", encoding="utf8")
+    assert main(["adopt", "--root", str(tmp_path)]) == 0
+    text = capsys.readouterr().out
+    assert "factory check --staged" in text and "rust (1)" in text
+    assert "unverified" in text and "--deep" in text and "agent contract" not in text
+    assert main(["check", "--root", str(tmp_path), "--deep"]) == 2
+    assert "--since BASE" in capsys.readouterr().out
 
 
 def test_daily_check_task_requires_current_bricks_and_guard(

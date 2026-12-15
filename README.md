@@ -156,6 +156,21 @@ factory-proof:
 ```
 
 Run `factory check` for a local, offline scan of the staged Git bytes.
+An empty index returns `NO_CHANGES` and exits 0 after a second snapshot.
+It grants no proof. Explicit proof requests and missing required evidence still block.
+On a fresh Git project, a self-ignoring `.factory/.gitignore` protects generated
+receipts from `git add -A`. Existing ignore rules and tracked files stay yours.
+If an earlier receipt is already staged, unstage just that file.
+
+**Use the same check before a commit or on GitHub.** Select hook ID
+`code-factory-check` instead of running both staged hooks. For pull requests,
+check out the full history with read-only permissions. Use the external
+action pinned to a reviewed commit, with `mode: check` and
+`since: ${{ github.event.pull_request.base.sha }}`. Its `verdict` and
+`receipt` outputs give the result and runner-local JSON path. This mode
+installs the CLI, then scans offline without executing project tests.
+The default action still verifies LangGraph receipts.
+
 The staged budget is 10 seconds. A clean checkout with `--since BASE` gets
 300 seconds. Lower either limit with `--budget SECONDS`. Save `--json` output
 outside the worktree to keep a receipt. A PASS covers the requested local
@@ -166,8 +181,10 @@ Python get a coverage warning even when their pattern checks ran.
 a surviving mutation, timeout, or stale evidence. `--strict` also blocks on
 warnings. `--agent` requires a caught mutation. Only `--trust-tests` enables
 test execution. Those tests can access your network and environment.
-If Code Factory cannot find pytest, install your test dependencies in the
-project environment and pass `--trust-tests --python .venv/bin/python`
+Start with `factory check --since origin/main --trust-tests` in a trusted
+project. First Proof looks for Python in the active environment, project
+virtual environment and PATH. If pytest is missing, install the project test
+dependencies and select an interpreter with `--trust-tests --python .venv/bin/python`
 (Windows: `--trust-tests --python .venv\Scripts\python.exe`).
 To set extension policy, commit `{".py":"block","*":"warn"}` in
 `.factory/check.json` on the trusted base. `observe` records advisory leads
@@ -178,7 +195,18 @@ No model or hosted review runs in this command.
 
 **One next action.** Each daily check includes a Polymath review of security, correctness, UX, reliability and check duration. It uses the receipt's existing evidence and costs no additional model calls. In JSON, each review points to lane indices. Check time uses the local elapsed time and budget. Missing evidence stays visible. The review cannot override a block or grant approval.
 
-Run `factory adopt` to see test hints, available tools and suggested next steps.
+Run `factory adopt` to see a first step, language hints and recent project
+results. It reuses Live's last 24 local proof directories, counts distinct
+linked non-demo receipts and reports token differences only for matched pairs.
+Use `--details` for workflows or `--json` for the trend and median command time.
+
+`patterns=no_matching_files` means the offline rules found no eligible files.
+`dependencies=not_run` is the offline default. Opt into OSV with
+`--since BASE --check-deps`. On a clean, trusted revision, use
+`factory check --since BASE --deep` to request the signed configuration at
+`.factory/native-worker-config.json` or select `--worker-config PATH`.
+Configuration alone proves no coverage. Review the per-language source counts
+and gaps. Even a complete worker run blocks until independent review.
 It does not install software or execute project tests. For repeated staged
 checks, start `factory check --watch --json` and send one `check` per line
 on stdin, then `quit`. Reuse requires the same index changes, HEAD, Git

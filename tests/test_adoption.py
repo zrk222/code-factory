@@ -2723,6 +2723,12 @@ def test_native_worker_executes_existing_engine_without_granting_approval(
     )
     assert static["state"] == "REVIEW_REQUIRED"
     assert static["result"]["languages"][0]["language"] == "rust"
+    from factoryline.cli_first_lap import _worker_status, _worker_coverage
+
+    assert _worker_status(result) == "review_required"
+    assert _worker_coverage(result) == [
+        {"language": "rust", "sources": 1, "state": "REVIEW_REQUIRED"}
+    ]
     domains = result["deep_audit"]["native_domains"]["domains"]
     assert len(domains) == 6
     assert all(row["state"] == "REVIEW_REQUIRED" for row in domains)

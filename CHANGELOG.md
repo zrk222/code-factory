@@ -2,6 +2,9 @@
 
 ## 0.52.11 (2026-12-14)
 
+- Run the offline daily check through the `code-factory-check` hook or GitHub Action `mode: check`. Empty hooks report NO_CHANGES. New Git workspaces keep local receipts out of staging.
+- See recent project proofs and measured token pairs with `factory adopt`. Request signed non-Python worker evidence by language with `factory check --since BASE --deep`. Independent review is still required.
+
 - Scale CPU and scan workers to available memory with an 8 GiB planning ceiling. Stream sensor results and skip cache construction when caching is off. Explicit worker counts remain subject to memory and affinity limits.
 - Run staged and branch checks in T3. The current mission shows the next action, a receipt fingerprint and measured usage. Changed inputs require a recheck.
 - Recheck fleet inputs and deadlines before returning results. Order same-tick retries in Live and preserve Windows First Proof diffs containing non-UTF-8 text.

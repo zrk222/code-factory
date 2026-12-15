@@ -371,6 +371,36 @@ def _write_provenance_cache(cache: Path, value: dict[str, Any]) -> None:
         pass
 
 
+_LOCAL_STATE = (
+    "/.gitignore\n"
+    "/ops/lifecycle/" + "[0-9a-f]" * 32 + ".json\n"
+    "/ops/lifecycle/.*.json.*.tmp\n"
+    "/cache/security-sensors.v1.json\n"
+    "/adoption/events/*.json\n"
+    "/adoption/first-proof/first-proof-*/\n"
+    "/live*/operation-*.json\n"
+    "/live*/operation-*.daily\n"
+).encode("ascii")
+
+
+def _lifecycle_directory(root: Path) -> Path:
+    """Never follow links or replace a project-owned ignore policy."""
+    folder = root
+    for name in LIFECYCLE_DIR.parts:
+        folder = folder / name
+        folder.mkdir(exist_ok=True)
+        info = folder.lstat()
+        if folder.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise ValueError("Linked telemetry directory")
+    if (root / ".git").exists():
+        try:
+            with (root / ".factory/.gitignore").open("xb") as stream:
+                stream.write(_LOCAL_STATE)
+        except FileExistsError:
+            pass
+    return folder
+
+
 def record_lifecycle(
     root: Path,
     argv: list[str],
@@ -424,7 +454,7 @@ def record_lifecycle(
         )
         payload["phase_telemetry"] = phase_telemetry.snapshot()
     payload["receipt_sha256"] = _digest(payload)
-    destination = workspace / LIFECYCLE_DIR / f"{payload['run_id']}.json"
+    destination = _lifecycle_directory(workspace) / f"{payload['run_id']}.json"
     _atomic_json(destination, payload)
     return destination
 

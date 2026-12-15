@@ -196,6 +196,44 @@ def test_janitor_bootstrap_blame_signs_exact_payload_and_binds_git(
     )
 
 
+def test_daily_pre_commit_hook_is_opt_in_and_empty_index_passes(tmp_path, capsys):
+    import shlex
+
+    import yaml
+
+    from factoryline.cli_bootstrap import main
+
+    manifest = Path(__file__).resolve().parents[1] / ".pre-commit-hooks.yaml"
+    hooks = {
+        hook["id"]: hook
+        for hook in yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    }
+    assert hooks["code-factory-scan"]["entry"] == "factory scan --staged --sarif"
+    hook = hooks["code-factory-check"]
+    assert hook["language"] == "system"
+    assert hook["stages"] == ["pre-commit"]
+    assert hook["pass_filenames"] is False and hook["require_serial"] is True
+    assert not hook.get("always_run", False)
+    executable, *args = shlex.split(hook["entry"])
+    assert [executable, *args] == ["factory", "check", "--staged"]
+
+    _janitor._run_git(tmp_path, "init")
+    _janitor._run_git(
+        tmp_path,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "fixture",
+    )
+    assert main([*args, "--root", str(tmp_path), "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["verdict"] == "NO_CHANGES" and result["snapshot"]["paths"] == []
+
+
 def test_janitor_pre_commit_hook_handles_fresh_and_initialized_homes(
     tmp_path, monkeypatch, capsys
 ):
