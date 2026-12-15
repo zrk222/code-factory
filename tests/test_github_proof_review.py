@@ -91,8 +91,7 @@ def test_proof_review_workflow_diffs_from_the_fork_point_not_the_base_tip():
     job = yaml.safe_load(text)["jobs"]["advisory-proof-review"]
     assert "head.repo.full_name == github.repository" in job["if"]
     runs = "\n".join(step.get("run", "") for step in job["steps"])
-    # rev-list --boundary, since the no-merge guard rejects the merge-base word.
-    assert 'git rev-list --boundary "$BASE_SHA...$HEAD_SHA"' in runs
+    assert 'git --no-replace-objects rev-parse "$BASE_SHA...$HEAD_SHA"' in runs
     # Two-dot diffs against the moving base tip attribute main's changes to the PR.
     assert 'os.environ["BASE_SHA"]' not in runs
     assert 'diff --name-only "$BASE_SHA"' not in runs
@@ -114,6 +113,18 @@ def test_pr_workflows_cancel_superseded_pr_runs_only(filename):
     # Pushes to main and releases must finish; only superseded PR runs cancel.
     assert concurrency["cancel-in-progress"] == (
         "${{ github.event_name == 'pull_request' }}"
+    )
+
+
+def _run_review_script(repo, step):
+    code = step.split("<<'PY'", 1)[1].split("\n", 1)[1].rsplit("\nPY", 1)[0]
+    return subprocess.run(
+        [sys.executable, "-I", "-"],
+        cwd=repo,
+        input=code,
+        text=True,
+        capture_output=True,
+        timeout=15,
     )
 
 
@@ -153,9 +164,6 @@ def test_receipt_freshness_runs_in_isolation_and_rejects_drift(
         if step.get("name", "").startswith("Bind the advisory receipt")
     )
 
-    def inline_python(step):
-        return step.split("<<'PY'", 1)[1].split("\n", 1)[1].rsplit("\nPY", 1)[0]
-
     repo = tmp_path / "repo"
     repo.mkdir()
 
@@ -182,6 +190,8 @@ def test_receipt_freshness_runs_in_isolation_and_rejects_drift(
         return git("rev-parse", "HEAD")
 
     git("init", "--quiet")
+    git("commit", "--quiet", "--allow-empty", "-m", "Older ancestor")
+    older = git("rev-parse", "HEAD")
     changed_file = repo / "café.py"
     changed_file.write_bytes(b"price = 1\n")
     fork = commit("Fork point")
@@ -192,7 +202,19 @@ def test_receipt_freshness_runs_in_isolation_and_rejects_drift(
     plan = ".factory/agent-plan.json"
     (repo / plan).parent.mkdir()
     (repo / plan).write_bytes(b"{}")
-    head = commit("Change price and plan")
+    # A second parent reaches behind the fork. Both appear at the walk boundary,
+    # but only the newer one is a best common ancestor.
+    git("add", "--all")
+    tree = git("write-tree")
+    head = git(
+        "commit-tree", tree, "-p", fork, "-p", older, "-m", "Change price and plan"
+    )
+    git("checkout", "--quiet", "--detach", head)
+    assert git("merge-base", "--all", base, head) == fork
+    assert set(git("rev-list", "--boundary", f"{base}...{head}").splitlines()) >= {
+        f"-{fork}",
+        f"-{older}",
+    }
     paths = [changed_file.name]
     if schema == "factory.github_proof_review.v1":
         paths.insert(0, plan)
@@ -211,16 +233,6 @@ def test_receipt_freshness_runs_in_isolation_and_rejects_drift(
     advisory_path = folder / "advisory.json"
     binding_path = folder / "receipt-binding.json"
 
-    def run(code):
-        return subprocess.run(
-            [sys.executable, "-I", "-"],
-            cwd=repo,
-            input=code,
-            text=True,
-            capture_output=True,
-            timeout=15,
-        )
-
     def receipt(revision, changed_paths=paths, **changes):
         core = {"head_sha": revision, "changed_paths": changed_paths, "schema": schema}
         return {
@@ -235,7 +247,7 @@ def test_receipt_freshness_runs_in_isolation_and_rejects_drift(
         (tmp_path / "revisions.json").write_text(
             json.dumps(["open", expected_head, expected_base]), encoding="utf-8"
         )
-        return run(inline_python(check["run"]))
+        return _run_review_script(repo, check["run"])
 
     def install(data, **binding_changes):
         advisory = json.dumps(data).encode()
@@ -254,7 +266,7 @@ def test_receipt_freshness_runs_in_isolation_and_rejects_drift(
     (repo / "github-proof-review.json").write_text(
         json.dumps(receipt(head)), encoding="utf-8"
     )
-    result = run(inline_python(producer))
+    result = _run_review_script(repo, producer)
     assert result.returncode == 0, result.stderr
     (tmp_path / "advisory.json").replace(advisory_path)
     (tmp_path / "receipt-binding.json").replace(binding_path)
@@ -292,6 +304,15 @@ def test_receipt_freshness_runs_in_isolation_and_rejects_drift(
     install(receipt(current_head), head=current_head)
     result = verify(expected_head=current_head)
     assert result.returncode == 1 and "binding mismatch" in result.stderr
+
+    # Independent joins with the same two parents really do have two best bases.
+    left = git("commit-tree", tree, "-p", base, "-p", head, "-m", "Left")
+    right = git("commit-tree", tree, "-p", head, "-p", base, "-m", "Right")
+    git("checkout", "--quiet", "--detach", right)
+    monkeypatch.setenv("EXPECTED_BASE", left)
+    monkeypatch.setenv("EXPECTED_HEAD", right)
+    result = verify(expected_head=right, expected_base=left)
+    assert result.returncode == 1 and "unique fork point" in result.stderr
 
 
 def test_proof_review_job_running_pr_code_has_a_timeout():

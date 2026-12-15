@@ -1106,6 +1106,11 @@ def test_wheel_resources_are_specific_and_generated_bytecode_is_excluded():
         "deploy/deep-adapters/rules/semgrep-pattern-limited.yml",
         "deploy/deep-adapters/rules/semgrep-sink-coverage.yml",
     }
+    assert set(data_files["share/code-factory/deploy/deep-adapters/hunter"]) == {
+        "deploy/deep-adapters/hunter/hunter.md",
+        "deploy/deep-adapters/hunter/confirm.md",
+        "deploy/deep-adapters/hunter/falsify.md",
+    }
     shipped = {Path(path).name for path in observer_files}
     for path in observer_files:
         imports = re.findall(

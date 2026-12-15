@@ -186,6 +186,15 @@ def _bound_e2e_receipt(root: Path, value: object, label: str) -> dict[str, str]:
     return bound
 
 
+def _in_repair_scope(relative, allowed_paths):
+    return any(
+        scope == "."
+        or relative == scope
+        or relative.startswith(scope.rstrip("/") + "/")
+        for scope in allowed_paths
+    )
+
+
 def _candidate_patch(
     root: Path, value: object, allowed_paths: list[str]
 ) -> dict[str, Any]:
@@ -212,12 +221,7 @@ def _candidate_patch(
                 "E_REPAIR_LOOP_CANDIDATE", "repair.candidate must not rename files"
             )
         relative = _path(before, "repair.candidate diff path")
-        if not any(
-            scope == "."
-            or relative == scope
-            or relative.startswith(scope.rstrip("/") + "/")
-            for scope in allowed_paths
-        ):
+        if not _in_repair_scope(relative, allowed_paths):
             raise RepairLoopError(
                 "E_REPAIR_LOOP_SCOPE",
                 f"repair.candidate changes undeclared path: {relative}",
@@ -780,8 +784,7 @@ def _repair_rehearsal(candidate):
     return control["receipt_sha256"]
 
 
-def previous_repair(root, path, expected, intent_pin):
-    """Recover a pinned proposal only after its exact test bytes have been applied."""
+def _pinned_repair(path, expected, intent_pin):
     from . import compat_sha
 
     with path.open("rb") as stream:
@@ -804,6 +807,12 @@ def previous_repair(root, path, expected, intent_pin):
         raise ValueError(
             "Repair or approved intent differs from the original proposal."
         )
+    return candidate
+
+
+def previous_repair(root, path, expected, intent_pin):
+    """Recover a pinned proposal only after its exact test bytes have been applied."""
+    candidate = _pinned_repair(path, expected, intent_pin)
     test = candidate["test_path"]
     if (
         _repair_file_digest(root, _path(test, "applied test"))
@@ -830,6 +839,7 @@ def previous_repair(root, path, expected, intent_pin):
 
 
 def verified_regression(candidate, activation):
+    """Bind a fresh caught mutation to the rehearsed repair and its original subject."""
     proof = _repair_activation(activation, "TEST_CAUGHT_BREAK")
     subject = activation["subject"]
     if (
@@ -908,10 +918,7 @@ def _repair_assertion(source, name, function, expected):
     return "".join(lines)
 
 
-def assertion_candidate(root, copied, subject, intent):
-    """Materialize one test-only patch inside an expendable copy."""
-    import difflib
-
+def _repair_target(subject, intent):
     test = subject["test"]
     filename, separator, name = test.partition("::")
     module, _, function = subject["function"].rpartition(":")
@@ -924,16 +931,22 @@ def assertion_candidate(root, copied, subject, intent):
         raise ValueError(
             "Provide a sealed Boolean, integer or string expectation for this test and function."
         )
-    if not all(
-        any(
-            s == "." or p == s or p.startswith(s.rstrip("/") + "/")
-            for s in intent["scope"]
-        )
-        for p in (module, filename)
-    ):
+    if not all(_in_repair_scope(p, intent["scope"]) for p in (module, filename)):
         raise ValueError("The tested file or test is outside the approved scope.")
-    relative = _path(filename, "test")
-    module = _path(module, "tested module")
+    return (
+        _path(filename, "test"),
+        name,
+        _path(module, "tested module"),
+        function,
+        binding["expected"],
+    )
+
+
+def assertion_candidate(root, copied, subject, intent):
+    """Materialize one test-only patch inside an expendable copy."""
+    import difflib
+
+    relative, name, module, function, expected = _repair_target(subject, intent)
     module_digest = _repair_file_digest(root, module)
     if _repair_file_digest(copied, module) != module_digest:
         raise ValueError("Tested module changed during repair capture.")
@@ -948,7 +961,7 @@ def assertion_candidate(root, copied, subject, intent):
     if hashlib.sha256(original).hexdigest() != _repair_file_digest(root, relative):
         raise ValueError("Test changed during repair capture.")
     source = original.decode("utf8")
-    candidate = _repair_assertion(source, name, function, binding["expected"])
+    candidate = _repair_assertion(source, name, function, expected)
     patch = "".join(
         difflib.unified_diff(
             source.splitlines(True),

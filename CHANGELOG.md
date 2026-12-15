@@ -1,9 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.52.11 (2026-12-14)
 
-- Code Factory Live highlights quick commands between updates, animates working bricks and transfers, and offers a local handoff demo while idle. Real work takes priority.
+- **Check a change in one command.** Run `factory check --staged` for an offline verdict. Route maintenance work through reviewed missions and require sealed evidence for agent runs.
+- **See work as it happens.** Live shows real handoffs, fast command results and resolved retries. Configured local RED-TEAM reporting follows existing jobs without spending a free report.
+- **Use the paired v4 review prompts.** On 60 held-out Q15 cases, confirmed fix-hunk hits rose from 24 to 33. Model-judged precision fell from 124/124 to 172/180. These results cover review of changed files only.
 
+- Archive two spent study inputs under their original Git hashes. The exclusion sets and the 9 MB evidence budget are unchanged.
 - Keep Live, FactoryLine and AppForge on the same build when different CLI versions are installed. Standalone bricks keep their existing entry points.
 
 - Follow existing RED-TEAM jobs from brick 7 or the Live reports switch. Live opens in light mode. Replay recent handoffs, see which approval is pending, and follow cross-brick returns after repairs. Monitoring starts no scan.

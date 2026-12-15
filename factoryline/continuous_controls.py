@@ -1523,6 +1523,7 @@ def _fleet_queue_save(path, key, state):
 
 
 def fleet_history(root, fleet_path, state_key):
+    """Read the authenticated fleet history and count retained checkpoints."""
     path, key, queue_id = _fleet_queue_paths(
         Path(root).resolve(), fleet_path, state_key
     )

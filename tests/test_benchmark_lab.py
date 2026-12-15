@@ -39,6 +39,30 @@ _gain = runpy.run_path(
 )
 
 
+def test_paired_study_rejects_changed_receipt_before_opening_evidence(tmp_path, capsys):
+    receipt = tmp_path / "paired.json"
+    receipt.write_bytes(b"{}")
+    expected = hashlib.sha256(receipt.read_bytes()).hexdigest()
+    receipt.write_bytes(b"invalid JSON")
+    absent = tmp_path / "missing"
+    with pytest.raises(ValueError, match="Unexpected paired receipt digest"):
+        _gain["audit_paired_study"](receipt, absent, absent, expected)
+    with pytest.raises(SystemExit) as failed:
+        _gain["study_main"](
+            [
+                "audit",
+                str(receipt),
+                str(absent),
+                str(absent),
+                "--receipt-sha256",
+                expected,
+            ]
+        )
+    assert failed.value.code == 2
+    assert "Invalid or missing study evidence" in capsys.readouterr().err
+    assert not absent.exists()
+
+
 def test_study_review_order(tmp_path):
     digest = "a" * 64
     first = {

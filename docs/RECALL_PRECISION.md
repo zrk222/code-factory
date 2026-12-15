@@ -687,6 +687,9 @@ count and SHA-256 of the oversized historical reports moved out of the
 current tree. All original bytes and relative replay references are in the
 [pinned evidence tree](https://github.com/zrk222/code-factory/tree/61b078c4fac057a160f904439fd9d616f7f955f7/docs/evidence).
 Restore the whole tree into a separate directory to follow those references.
+The November 2026 adjudications retain their original filenames and hashes.
+Their archived inputs include the [judge assignment](https://github.com/zrk222/code-factory/blob/61b078c4fac057a160f904439fd9d616f7f955f7/docs/evidence/judge-packet-exposed-20261125.json)
+and the [context supplement](https://github.com/zrk222/code-factory/blob/61b078c4fac057a160f904439fd9d616f7f955f7/docs/evidence/precision-exposed-67456bde/context.json).
 
 ```text
 git -c core.autocrlf=false -c core.eol=lf archive --format=zip --output=recall-evidence.zip 61b078c4fac057a160f904439fd9d616f7f955f7 docs/evidence

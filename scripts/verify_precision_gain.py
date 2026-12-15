@@ -3786,18 +3786,8 @@ def _calibration_reviewers(attestations, trust, expected, queue_key):
     return reviewers
 
 
-def score_study_calibration(
-    packet, custodian, labels, attestations, trust, seal_sha256, trust_sha256
-):
-    """Score a complete attested human review of the sealed historical sample."""
-    from datetime import datetime
-
-    packet = _calibration_packet(packet, seal_sha256)
-    roster_raw = packet["calibration-60.csv"]
-    roster = _calibration_rows(roster_raw)
-    _check_study(
-        all(not any(row) for row in roster.values()), "Calibration roster must be blank"
-    )
+def _calibration_custody(packet, custodian, roster):
+    """Check the custodian commitment and one-to-one roster before scoring."""
     commitment = strict_json(packet["protocol.json"])["separate_calibration"]
     custody_raw = _recall_read(custodian)
     mapping = strict_json(custody_raw)
@@ -3814,6 +3804,22 @@ def score_study_calibration(
         and len(set(mapping["mapping"].values())) == len(roster),
         "Custodian map does not match calibration commitment",
     )
+    return custody_raw
+
+
+def score_study_calibration(
+    packet, custodian, labels, attestations, trust, seal_sha256, trust_sha256
+):
+    """Score a complete attested human review of the sealed historical sample."""
+    from datetime import datetime
+
+    packet = _calibration_packet(packet, seal_sha256)
+    roster_raw = packet["calibration-60.csv"]
+    roster = _calibration_rows(roster_raw)
+    _check_study(
+        all(not any(row) for row in roster.values()), "Calibration roster must be blank"
+    )
+    custody_raw = _calibration_custody(packet, custodian, roster)
     labels_raw = _recall_read(labels)
     responses = _calibration_rows(labels_raw)
     _check_study(

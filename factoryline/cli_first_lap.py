@@ -434,7 +434,7 @@ def _check_options(sub: Any) -> None:
     check.add_argument(
         "--agent",
         action="store_true",
-        help="require complete coverage and a caught mutation",
+        help="require a sealed HSF harness, agent contract, complete coverage and a caught mutation",
     )
     check.add_argument(
         "--budget",
@@ -1089,6 +1089,10 @@ def _mission_check(root, feature, report, ui, run_id=None):
         required.add("prestige")
     modules = {row["module"]: row for row in result["modules"] if row["required"]}
     missing = required - modules.keys()
+    if (root / "harness/harness.yaml").is_file() and "harness-check" not in modules.get(
+        "hsf", {}
+    ).get("required", []):
+        missing.add("hsf:harness-check")
     if run_id and (
         result["sequence"]["run_id"] != run_id or result["sequence"]["ok"] is not True
     ):
@@ -1162,7 +1166,9 @@ def _daily_bricks(args, root, deadline, report, missions):
         args.billing_policy_sha256,
         report["snapshot"]["base"] if (args.task or args.agent) else None,
     ]
-    if getattr(args, "run_bricks", False):
+    if args.agent:
+        request.extend([args.run_bricks, True])
+    elif getattr(args, "run_bricks", False):
         request.append(True)
     packet = _bounded_bricks(request, deadline)
     report["lanes"].extend(packet["lanes"])
@@ -1193,6 +1199,8 @@ def _bounded_bricks(request, deadline):
         )
     packet = json.loads(child["stdout"])
     expected = [("assembly", x) for x in request[1]]
+    if len(request) > 8 and request[8]:
+        expected.insert(0, ("agent_policy", None))
     if len(request) > 6 and request[6]:
         expected.append(("janitor", None))
     if request[4]:
@@ -1339,10 +1347,23 @@ def _mission_lane(root, name, packet, ui, run):
         packet["lanes"][-1]["build"] = build
 
 
-def _brick_packet(root, missions, ui, head, mobile, pin, guard_base=None, run=False):
+def _brick_packet(
+    root, missions, ui, head, mobile, pin, guard_base=None, run=False, agent=False
+):
     root = Path(root)
     packet = {"lanes": [], "actions": []}
     guard = {"lanes": [], "actions": []}
+    if agent:
+        from .cli_wrap import agent_policy
+        from .agent_contract import SessionRecorderError
+
+        try:
+            packet["lanes"].append(
+                dict(lane="agent_policy", state="PASS", **agent_policy(root))
+            )
+        except SessionRecorderError as exc:
+            packet["lanes"].append(dict(lane="agent_policy", state="BLOCK"))
+            packet["actions"].append(str(exc))
     if guard_base:
         _mission_guard(root, head, guard_base, guard)
     for name in missions:
@@ -1679,6 +1700,10 @@ def _daily_check(args, root, deadline, report):
     if args.since and required_block:
         return "BLOCK"
     blocked = _daily_coverage(args, root, deadline, report, snapshot)
+    if args.agent and not args.since:
+        raise ValueError(
+            "Verify the agent policy on a clean revision with --since BASE --trust-tests."
+        )
     if args.trust_tests and not blocked:
         blocked = _check_proof(root, deadline, snapshot["base"], report, args)
     elif (args.since or args.agent) and not blocked:
@@ -1701,6 +1726,7 @@ def _run_check(args):
         return _watch_checks(args)
     import time
     from . import compat_sha
+    from .live_activity import record_daily_check
 
     start = time.monotonic()
     cap = 300 if args.since else 10
@@ -1734,6 +1760,7 @@ def _run_check(args):
         report["actions"].append(str(exc) if type(exc) is ValueError else message)
     report["elapsed_ms"] = round((time.monotonic() - start) * 1000)
     report["receipt_sha256"] = compat_sha(report)
+    record_daily_check(Path(args.root).resolve(), report)
     if args.json:
         print(json.dumps(report, sort_keys=True), flush=True)
     else:
@@ -1754,6 +1781,7 @@ def _run_check(args):
 
 def _adopt(args):
     from .adoption import first_proof_survey
+    from .cli_wrap import _HARNESS_GUIDANCE
     from . import compat_sha
 
     root = Path(args.root).resolve()
@@ -1763,12 +1791,23 @@ def _adopt(args):
     survey = first_proof_survey(root)
     routes = list(_proof_routes(survey))
     steps = ["factory first-proof --discover", "factory check --staged"]
-    if not (root / "harness/harness.yaml").exists():
-        steps.append("hsf harness seed --from all")
+    if not (root / "harness/harness.yaml").is_file():
+        steps.append("hsf harness init NAME")
+    steps.extend(
+        [
+            "hsf harness seed --from all --feature NAME --dry-run",
+            "factory agent contract .factory/agent-contract.json",
+            "factory first-proof --print-hooks",
+            "hsf harness status",
+            "factory wrap --help",
+            "factory check --agent --task TASK --feature NAME --since BASE --trust-tests",
+        ]
+    )
     if not (root / ".factory/native-worker-config.json").exists() and routes:
         steps.append("factory doctor --strict")
     packet = {
         "schema": "factory.adopt.v1",
+        "agent_guidance": list(_HARNESS_GUIDANCE),
         "languages": routes,
         "steps": steps,
         "ran_tests": False,
@@ -1780,12 +1819,7 @@ def _adopt(args):
     else:
         print("Local project inventory. No tests or installers ran.")
         _show_proof_routes(survey)
-        print(
-            "Next steps",
-            *steps,
-            sep="\
-  ",
-        )
+        print("Review before running", *steps, *_HARNESS_GUIDANCE, sep="\n  ")
     return 0
 
 

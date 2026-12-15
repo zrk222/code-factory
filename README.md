@@ -272,12 +272,12 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.52.10**
+**Code Factory 0.52.11**
 
-- **Build a mobile starter.** Use `factory appforge build` to create an Android debug APK or an Expo project for iOS and Android.
-- **Check what Muse returned.** Run `factory muse prove` to compare signed responses with independently pinned expectations. Missing or conflicting evidence stops the gate.
-- **Follow RED-TEAM reports.** Press **7** in Code Factory Live to see the reporting operation, elapsed time and result alongside the six assembly bricks.
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.10)
+- **Check a change in one command.** Run `factory check --staged` for an offline verdict. Route maintenance work through reviewed missions and require sealed evidence for agent runs.
+- **See work as it happens.** Live shows real handoffs, fast command results and resolved retries. Configured local RED-TEAM reporting follows existing jobs without spending a free report.
+- **Use the paired v4 review prompts.** On 60 held-out Q15 cases, confirmed fix-hunk hits rose from 24 to 33. Model-judged precision fell from 124/124 to 172/180. These results cover review of changed files only.
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.11)
 
 ## Reference
 

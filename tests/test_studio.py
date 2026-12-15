@@ -3652,6 +3652,159 @@ assert.equal(pairCLI.textContent,'');
     subprocess.run([node, str(script)], check=True, timeout=30)
 
 
+def _assert_live_working_cards(page, snapshot, cards, expect):
+    from factoryline.live_activity import BRICKS
+
+    cards[0].hover()
+    for card in cards:
+        expect(card).to_have_css("transform", "none")
+        assert (
+            card.evaluate("card => getComputedStyle(card, '::before').content")
+            == "none"
+        )
+
+    snapshot["active_by_brick"] = {
+        brick: {
+            "brick": brick,
+            "action": "verify",
+            "elapsed_ms": 20,
+            "current_file": f"src/{brick}.py",
+        }
+        for brick in BRICKS
+    }
+    page.evaluate("clearTimeout(timer); poll()")
+    expect(page.locator("#work-signal")).to_contain_text("verify")
+    for brick, card in zip(BRICKS, cards):
+        expect(card).to_have_css("animation-name", "working-glow")
+        assert (
+            card.evaluate("el => getComputedStyle(el, '::before').animationName")
+            == "work-sweep"
+        )
+        expect(card).to_have_attribute("data-running", "true")
+        expect(card).not_to_have_css("transform", "none")
+        assert (
+            card.evaluate("card => getComputedStyle(card, '::before').boxShadow")
+            != "none"
+        )
+        expect(card.locator(".brick-description")).to_have_text(f"src/{brick}.py")
+
+
+def _assert_live_transfers(page, snapshot, cards, route, expect):
+    import re
+
+    for source, target in [
+        ("specline", "forgeline"),
+        ("prestige", "specline"),
+        ("hsf", "appforge"),
+    ]:
+        ts = "2026-12-14T11:00:00Z"
+        assembly = dict(
+            status="active",
+            available=False,
+            current_stage=dict(module=target, stage="check", started_at=ts),
+            recent_handoffs=[
+                dict(
+                    from_module=source,
+                    from_stage="proof",
+                    to_module=target,
+                    to_stage="check",
+                    started_at=ts,
+                )
+            ],
+            recent_stages=[
+                dict(
+                    module=source,
+                    stage="proof",
+                    status="failed",
+                    resolved=True,
+                    finished_at="2026-12-14T10:59:00Z",
+                ),
+                dict(
+                    module=source,
+                    stage="proof",
+                    status="ok",
+                    finished_at="2026-12-14T10:59:59Z",
+                ),
+            ],
+        )
+        snapshot["assembly"] = assembly
+        page.evaluate("clearTimeout(timer); poll()")
+        expect(route).to_have_attribute("data-from", source)
+        expect(route).to_have_attribute(
+            "data-to", "forge" if target == "forgeline" else target
+        )
+        expect(route).to_have_attribute("data-repaired", "true")
+        expect(route.locator(".pulse")).to_have_css("animation-name", "route-pulse")
+        expect(page.locator("#handoff-badge")).to_have_text("Resolved")
+    page.set_viewport_size({"width": 375, "height": 800})
+    expect(route.locator(".wire")).to_have_attribute(
+        "d", re.compile(r".* H[-0-9.]+ V[-0-9.]+ H.*")
+    )
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.emulate_media(reduced_motion="reduce")
+    expect(route.locator(".pulse")).to_have_css("animation-name", "none")
+    replay = page.locator("#replay-flow")
+    expect(replay).to_be_hidden()
+    assembly.update(
+        available=True,
+        status="waiting_for_human",
+        paused_at="architecture_approval",
+        current_stage=None,
+    )
+    assembly["recent_handoffs"].insert(
+        0,
+        dict(
+            from_module="specline",
+            from_stage="gate-plan",
+            to_module="forgeline",
+            to_stage="expand",
+            started_at="2026-12-14T10:55:00Z",
+        ),
+    )
+    page.evaluate("clearTimeout(timer); poll()")
+    expect(page.locator("#assembly-stage")).to_contain_text(
+        "approve the ForgeLine architecture"
+    )
+    replay.click()
+    expect(page.locator("#handoff-badge")).to_have_text("Replay 1 of 2")
+    expect(route).to_have_attribute("data-from", "specline")
+    expect(route).to_have_attribute("data-to", "forge")
+    expect(route).to_have_attribute("data-live", "false")
+    expect(route.locator(".pulse")).to_have_css("animation-name", "none")
+    expect(page.locator("#running-count")).to_have_text("6")
+    page.locator("#pause").click()
+    expect(route).to_have_attribute("data-from", "hsf")
+    expect(replay).to_be_disabled()
+    page.locator("#pause").click()
+    expect(replay).to_be_enabled()
+    replay.click()
+    page.set_viewport_size({"width": 1280, "height": 900})
+    snapshot["assembly"] = None
+    page.evaluate("clearTimeout(timer); poll()")
+    expect(route).to_be_hidden()
+    expect(replay).to_be_hidden()
+    expect(page.locator("#handoff-badge")).to_have_text("Handoffs")
+    expect(cards[0]).to_have_css("animation-name", "none")
+    expect(cards[0]).not_to_have_css("transform", "none")
+
+
+def _assert_live_brick_outcomes(page, snapshot, cards, expect):
+    from factoryline.live_activity import BRICKS
+
+    for index, exit_code in enumerate((0, 1)):
+        brick = BRICKS[index]
+        snapshot["latest_by_brick"][brick] = {
+            **snapshot["active_by_brick"].pop(brick),
+            "status": "finished",
+            "exit_code": exit_code,
+        }
+    page.evaluate("clearTimeout(timer); poll()")
+    for card, state in zip(cards[:2], ("complete", "error")):
+        expect(card).to_have_attribute("data-state", state)
+        expect(card).to_have_css("transform", "none")
+        expect(card.locator(".brick-description[data-file]")).to_have_count(0)
+
+
 @pytest.mark.parametrize("theme", ["dark", "light"])
 def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
     import re
@@ -3705,12 +3858,14 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             expect(page.locator("#bridge-status")).to_have_text("Reporting off")
             expect(switch).to_have_attribute("aria-checked", "false")
             assert not reports
-            switch.click()
+            snapshot["redteam"]["wired"] = True
+            page.evaluate("clearTimeout(timer); poll()")
             expect(page.locator("#report-health")).to_contain_text("1 active")
             expect(page.locator('[data-brick="redteam"]')).to_contain_text(
                 "active on key"
             )
             expect(secondary).to_have_attribute("aria-checked", "true")
+            expect(page.locator("#running-count")).to_have_text("1")
             expect(page.locator("#bridge-status")).to_have_text("1 active on key")
             expect(page.locator("#bridge-request")).to_be_hidden()
             assert len(reports) == 1
@@ -3753,30 +3908,10 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             )
 
             cards = [page.locator(f'[data-brick="{brick}"]') for brick in BRICKS]
-            preview = page.locator("#preview-flow")
+            expect(page.locator("#preview-flow")).to_have_count(0)
             route = page.locator("#route-map")
-            expect(preview).to_be_enabled()
-            page.set_viewport_size({"width": 375, "height": 800})
-            preview.click()
-            expect(page.locator("#handoff-badge")).to_contain_text("Demo")
-            expect(page.locator("[data-preview]")).to_have_count(1)
-            expect(route.locator(".pulse")).to_have_css("animation-name", "route-pulse")
-            expect(route).to_have_attribute("data-live", "false")
-            expect(page.locator("#running-count")).to_have_text("0")
-            expect(page.locator('[data-running="true"]')).to_have_count(0)
-            page.evaluate("clearTimeout(timer); poll()")
-            expect(route).to_have_attribute("data-to", "hsf")
-            assert len(reports) == 2
-            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            page.emulate_media(reduced_motion="reduce")
-            expect(route.locator(".pulse")).to_have_css("animation-name", "none")
-            expect(page.locator("[data-preview]")).to_have_css("animation-name", "none")
-            page.emulate_media(reduced_motion="no-preference")
-            page.set_viewport_size({"width": 1280, "height": 900})
-            preview.click()
             expect(route).to_be_hidden()
-            expect(page.locator("[data-preview]")).to_have_count(0)
-            preview.click()
+            assert len(reports) == 2
             snapshot["operations"] = [
                 dict(
                     brick="factory",
@@ -3789,58 +3924,39 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 )
             ]
             page.evaluate("clearTimeout(timer); poll()")
-            expect(route).to_be_hidden()
+            expect(route).to_have_attribute("data-from", "factory")
+            expect(route).to_have_attribute("data-to", "host")
+            expect(route).to_have_attribute("data-live", "false")
             expect(page.locator("#work-signal")).to_contain_text("doctor")
             expect(page.locator("#work-signal")).to_contain_text("Complete")
             expect(page.locator("#running-count")).to_have_text("0")
             expect(cards[0]).to_have_class(re.compile("result-flash"))
-            snapshot["operations"] = []
-            preview.click()
-            page.locator("#pause").click()
-            expect(route).to_be_hidden()
-            expect(preview).to_be_disabled()
-            page.locator("#pause").click()
-            expect(preview).to_be_enabled()
-            cards[0].hover()
-            for card in cards:
-                expect(card).to_have_css("transform", "none")
-                assert (
-                    card.evaluate("card => getComputedStyle(card, '::before').content")
-                    == "none"
-                )
-
-            snapshot["active_by_brick"] = {
-                brick: {
-                    "brick": brick,
-                    "action": "verify",
-                    "elapsed_ms": 20,
-                    "current_file": f"src/{brick}.py",
-                }
-                for brick in BRICKS
-            }
+            active = dict(
+                brick="forge",
+                host="codex",
+                started_at="2026-12-14T10:00:02Z",
+                action="verify",
+                elapsed_ms=200,
+                status="running",
+            )
+            snapshot["active_by_brick"] = {"forge": active}
+            snapshot["operations"] = [active]
             page.evaluate("clearTimeout(timer); poll()")
-            expect(preview).to_be_disabled()
-            expect(page.locator("#work-signal")).to_contain_text("verify")
-            for brick, card in zip(BRICKS, cards):
-                expect(card).to_have_css("animation-name", "working-glow")
-                assert (
-                    card.evaluate(
-                        "el => getComputedStyle(el, '::before').animationName"
-                    )
-                    == "work-sweep"
-                )
-                expect(card).to_have_attribute("data-running", "true")
-                expect(card).not_to_have_css("transform", "none")
-                assert (
-                    card.evaluate(
-                        "card => getComputedStyle(card, '::before').boxShadow"
-                    )
-                    != "none"
-                )
-                expect(card.locator(".brick-description")).to_have_text(
-                    f"src/{brick}.py"
-                )
-
+            expect(route).to_have_attribute("data-from", "host")
+            expect(route).to_have_attribute("data-to", "forge")
+            expect(route.locator(".pulse")).to_have_css("animation-name", "route-pulse")
+            expect(page.locator("#handoff-banner-chain")).to_contain_text("Codex")
+            snapshot["active_by_brick"] = {}
+            snapshot["operations"] = []
+            snapshot["daily_check"] = dict(
+                scope="pr", task="fix", verdict="BLOCK", lanes=2, elapsed_ms=20
+            )
+            page.evaluate("clearTimeout(timer); poll()")
+            expect(page.locator("#last-check")).to_contain_text(
+                "Fix the blocked checks"
+            )
+            snapshot["daily_check"] = None
+            _assert_live_working_cards(page, snapshot, cards, expect)
             reporting = page.locator('[data-brick="redteam"]')
             job = {
                 "brick": "redteam",
@@ -3883,116 +3999,8 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
 
             route = page.locator("#route-map")
             expect(route).to_be_hidden()
-            for source, target in [
-                ("specline", "forgeline"),
-                ("prestige", "specline"),
-                ("hsf", "appforge"),
-            ]:
-                ts = "2026-12-14T11:00:00Z"
-                assembly = dict(
-                    status="active",
-                    available=False,
-                    current_stage=dict(module=target, stage="check", started_at=ts),
-                    recent_handoffs=[
-                        dict(
-                            from_module=source,
-                            from_stage="proof",
-                            to_module=target,
-                            to_stage="check",
-                            started_at=ts,
-                        )
-                    ],
-                    recent_stages=[
-                        dict(
-                            module=source,
-                            stage="proof",
-                            status="failed",
-                            resolved=True,
-                            finished_at="2026-12-14T10:59:00Z",
-                        ),
-                        dict(
-                            module=source,
-                            stage="proof",
-                            status="ok",
-                            finished_at="2026-12-14T10:59:59Z",
-                        ),
-                    ],
-                )
-                snapshot["assembly"] = assembly
-                page.evaluate("clearTimeout(timer); poll()")
-                expect(route).to_have_attribute("data-from", source)
-                expect(route).to_have_attribute(
-                    "data-to", "forge" if target == "forgeline" else target
-                )
-                expect(route).to_have_attribute("data-repaired", "true")
-                expect(route.locator(".pulse")).to_have_css(
-                    "animation-name", "route-pulse"
-                )
-                expect(page.locator("#handoff-badge")).to_have_text("Resolved")
-            page.set_viewport_size({"width": 375, "height": 800})
-            expect(route.locator(".wire")).to_have_attribute(
-                "d", re.compile(r".* H[-0-9.]+ V[-0-9.]+ H.*")
-            )
-            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            page.emulate_media(reduced_motion="reduce")
-            expect(route.locator(".pulse")).to_have_css("animation-name", "none")
-            replay = page.locator("#replay-flow")
-            expect(replay).to_be_hidden()
-            assembly.update(
-                available=True,
-                status="waiting_for_human",
-                paused_at="architecture_approval",
-                current_stage=None,
-            )
-            assembly["recent_handoffs"].insert(
-                0,
-                dict(
-                    from_module="specline",
-                    from_stage="gate-plan",
-                    to_module="forgeline",
-                    to_stage="expand",
-                    started_at="2026-12-14T10:55:00Z",
-                ),
-            )
-            page.evaluate("clearTimeout(timer); poll()")
-            expect(page.locator("#assembly-stage")).to_contain_text(
-                "approve the ForgeLine architecture"
-            )
-            replay.click()
-            expect(page.locator("#handoff-badge")).to_have_text("Replay 1 of 2")
-            expect(route).to_have_attribute("data-from", "specline")
-            expect(route).to_have_attribute("data-to", "forge")
-            expect(route).to_have_attribute("data-live", "false")
-            expect(route.locator(".pulse")).to_have_css("animation-name", "none")
-            expect(page.locator("#running-count")).to_have_text("6")
-            page.locator("#pause").click()
-            expect(route).to_have_attribute("data-from", "hsf")
-            expect(replay).to_be_disabled()
-            page.locator("#pause").click()
-            expect(replay).to_be_enabled()
-            replay.click()
-            page.set_viewport_size({"width": 1280, "height": 900})
-            snapshot["assembly"] = None
-            page.evaluate("clearTimeout(timer); poll()")
-            expect(route).to_be_hidden()
-            expect(replay).to_be_hidden()
-            expect(page.locator("#handoff-badge")).to_have_text("Handoffs")
-            expect(cards[0]).to_have_css("animation-name", "none")
-            expect(cards[0]).not_to_have_css("transform", "none")
-
-            for index, exit_code in enumerate((0, 1)):
-                brick = BRICKS[index]
-                snapshot["latest_by_brick"][brick] = {
-                    **snapshot["active_by_brick"].pop(brick),
-                    "status": "finished",
-                    "exit_code": exit_code,
-                }
-            page.evaluate("clearTimeout(timer); poll()")
-            for card, state in zip(cards[:2], ("complete", "error")):
-                expect(card).to_have_attribute("data-state", state)
-                expect(card).to_have_css("transform", "none")
-                expect(card.locator(".brick-description[data-file]")).to_have_count(0)
-
+            _assert_live_transfers(page, snapshot, cards, route, expect)
+            _assert_live_brick_outcomes(page, snapshot, cards, expect)
             offline = True
             page.evaluate("clearTimeout(timer); poll()")
             expect(page.locator("#connection")).to_have_attribute(
@@ -4096,6 +4104,34 @@ def test_live_activity_projects_concurrent_bricks_and_assembly(tmp_path):
     assert all("argv" not in row and "output" not in row for row in finished.values())
 
 
+def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+
+    directory = live.live_directory(tmp_path, create=True)
+    op = live.LiveOperation(directory, "factory", "check", "codex")
+    monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+    report = dict(
+        task="fix",
+        scope="pr",
+        lanes=[{"path": "PRIVATE_PATH"}],
+        actions=["PRIVATE_COMMAND"],
+        receipt_sha256="a" * 64,
+        verdict="BLOCK",
+        elapsed_ms=99,
+    )
+    live.record_daily_check(tmp_path, report)
+    assert not live.live_view_snapshot(tmp_path)["daily_check"]
+    op.record(status="finished", exit_code=1)
+    snapshot = live.live_view_snapshot(tmp_path)
+    assert snapshot["daily_check"]["lanes"] == 1
+    assert "PRIVATE" not in json.dumps(snapshot)
+    op.path.with_suffix(".daily").write_text('{"task":"PRIVATE_PATH"}')
+    assert not live.live_view_snapshot(tmp_path)["daily_check"]
+    monkeypatch.setenv("FACTORY_LIVE_OPERATION", "../outside.json")
+    live.record_daily_check(tmp_path, report)
+    assert not (directory.parent / "outside.daily").exists()
+
+
 def test_live_retry_clears_current_failure_but_retains_failure_history(tmp_path):
     """Keep an older failure visible across unrelated work and timeline rollover."""
     from factoryline.live_activity import (
@@ -4121,6 +4157,7 @@ def test_live_retry_clears_current_failure_but_retains_failure_history(tmp_path)
     retry.record(status="finished", exit_code=0)
     recovered = live_view_snapshot(tmp_path)
     assert recovered["latest_by_brick"]["forge"]["exit_code"] == 0
+    assert recovered["latest_by_brick"]["forge"]["recovered"] is True
     assert "forge" not in recovered["active_by_brick"]
     assert recovered["failed_commands"] == 1
     assert recovered["resolved_commands"] == 1
@@ -4795,9 +4832,13 @@ def test_live_reporting_switch_limits_private_reads(tmp_path, monkeypatch):
             encoding="utf8",
         )
 
+    from factoryline.live_activity import _wired_reports
+
     wire("https://example.invalid")
+    assert not _wired_reports(tmp_path, 1)
     assert reporting_snapshot(tmp_path)["state"] == "unavailable" and not calls
     wire(bridge.DEFAULT_URL)
+    assert _wired_reports(tmp_path, 2) and not calls
     summary = reporting_snapshot(tmp_path)
     assert summary == {"state": "connected", "ready": 1, "active": 1, "failed": 1}
     assert calls == [("job_list", {})]

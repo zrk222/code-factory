@@ -399,6 +399,8 @@
         "tests/test_studio.py::test_live_brick_depth_tracks_active_operations",
         "tests/test_studio.py::test_live_pause_reasons_and_check_retries_are_scoped",
         "tests/test_studio.py::test_live_factory_commands_use_viewer_runtime",
+        "tests/test_studio.py::test_live_daily_receipt_is_operation_scoped_and_redacted",
+        "tests/test_studio.py::test_live_retry_clears_current_failure_but_retains_failure_history",
         "tests/test_studio.py::test_live_companion_keeps_existing_entry_point"
       ],
       "inputs": [
@@ -1174,7 +1176,14 @@
         "tests/test_publication_metadata.py",
         "tests/test_release_candidate.py",
         "tests/test_release_integrity.py",
+        "docs/evidence/archived-recall-evidence.json",
+        "docs/evidence/precision-exposed-67456bde/README.md",
         "tests/test_supply_chain.py"
+      ],
+      "absent_inputs": [
+        "cq631.log",
+        "docs/evidence/judge-packet-exposed-20261125.json",
+        "docs/evidence/precision-exposed-67456bde/context.json"
       ],
       "outputs": [
         ".factory/github-proof-review/core-release-and-q9-results.xml"

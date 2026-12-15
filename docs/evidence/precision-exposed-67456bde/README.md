@@ -1,7 +1,7 @@
 # Exposed precision review, candidate 67456bde
 
 - **Packet:** `packet.json`, sha 354929bd. 208 blinded candidate alerts with no prior verdict, seed 20261126, cap 40 per rule.
-  - Context supplement: `context.json`, 70a93a92.
+  - [Archived context supplement](https://github.com/zrk222/code-factory/blob/61b078c4fac057a160f904439fd9d616f7f955f7/docs/evidence/precision-exposed-67456bde/context.json) (`context.json`, 70a93a92).
   - Answer key: `key.json`, published after adjudication.
 - **Reviewers:**
   - Arm 1: four fresh Claude Opus 5.5 agents at high effort. Labels in `labels-claude-exposed-67456bde.json`.

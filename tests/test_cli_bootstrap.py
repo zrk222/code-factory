@@ -2434,6 +2434,9 @@ def test_daily_check_proof_trust_and_coverage(tmp_path, monkeypatch, capsys):
     )
     assert _daily_verdict(tmp_path, capsys, "--since", "")["verdict"] == "BLOCK"
     assert calls == ["scan"]
+    staged = _daily_verdict(tmp_path, capsys, "--agent", "--trust-tests")
+    assert staged["verdict"] == "BLOCK" and calls == ["scan", "scan"]
+    assert "--since BASE" in staged["actions"][-1]
     assert (
         _daily_verdict(tmp_path, capsys, "--trust-tests", "--python", sys.executable)[
             "verdict"
@@ -2643,6 +2646,9 @@ def test_daily_check_adoption_and_language_receipt(tmp_path, capsys):
     assert main(["adopt", "--root", str(tmp_path), "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["ran_tests"] is False and result["languages"][0]["language"] == "C++"
+    assert "hsf harness seed --from all --feature NAME --dry-run" in result["steps"]
+    assert "factory first-proof --print-hooks" in result["steps"]
+    assert "factory-journey" in " ".join(result["agent_guidance"])
     assert result.pop("receipt_sha256") == compat_sha(result)
     assert all(
         x.relative_to(tmp_path).as_posix().startswith(".factory/ops/lifecycle/")
@@ -2921,6 +2927,142 @@ def test_daily_check_agent_requires_a_mapped_intent(tmp_path, monkeypatch, capsy
         tmp_path, capsys, "--since", "HEAD~1", "--agent", "--trust-tests"
     )
     assert result["verdict"] == "BLOCK" and "--feature" in result["actions"][0]
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex.exe", "cursor", "cursor-agent"])
+def test_agent_wrap_needs_pinned_harness_before_launch(
+    tmp_path, monkeypatch, capsys, agent
+):
+    from hashlib import sha256
+    from factoryline import cli_bootstrap, session_recorder
+    from test_evidence_supply_line import _validators
+
+    validators = _validators(tmp_path)
+    monkeypatch.setattr(
+        session_recorder,
+        "run_observed_session",
+        lambda *a, **kw: pytest.fail("launched"),
+    )
+    args = [
+        "wrap",
+        "--root",
+        str(tmp_path),
+        "--admission",
+        "pending.json",
+        "--validators",
+        str(validators),
+        "--run-id",
+        "test",
+        "--json",
+        "--execute",
+        "--validators-sha256",
+    ]
+    assert cli_bootstrap.main([*args, "0" * 64, "--", agent]) == 2
+    assert (
+        json.loads(capsys.readouterr().err)["code"] == "SESSION_VALIDATOR_PIN_MISMATCH"
+    )
+    pin = sha256(validators.read_bytes()).hexdigest()
+    assert cli_bootstrap.main([*args, pin, "--", agent]) == 2
+    assert json.loads(capsys.readouterr().err)["code"] == "SESSION_HARNESS_REQUIRED"
+
+
+def test_daily_check_agent_blocks_unsealed_before_assembly(tmp_path, monkeypatch):
+    from factoryline import cli_first_lap as daily
+
+    monkeypatch.setattr(
+        daily, "_prepare_mission", lambda *_: pytest.fail("unsealed build")
+    )
+    packet = daily._brick_packet(
+        str(tmp_path), ["task"], False, "a" * 40, None, None, run=True, agent=True
+    )
+    assert packet["lanes"] == [
+        {"lane": "agent_policy", "state": "BLOCK"},
+        {"lane": "assembly", "feature": "task", "state": "BLOCK"},
+    ]
+    assert packet["actions"]
+
+
+def test_agent_wrap_and_daily_share_real_hsf_seals(tmp_path, monkeypatch, capsys):
+    from hashlib import sha256
+    import yaml
+    from factoryline import (
+        cli_bootstrap,
+        cli_first_lap as daily,
+        cli_wrap,
+        session_recorder,
+    )
+    from test_agent_contract import _contract
+    from test_evidence_supply_line import _validators
+
+    scaffold = pytest.importorskip("hsf.harness.scaffold")
+    from hsf.harness.spec import load_harness
+
+    scaffold.init_harness("test", tmp_path, cf_mode="off")
+    (tmp_path / ".factory").mkdir(exist_ok=True)
+    contract = tmp_path / ".factory/agent-contract.json"
+    contract.write_text(json.dumps(_contract()), encoding="utf8")
+    with pytest.raises(ValueError, match="factory-proofs"):
+        cli_wrap.agent_policy(tmp_path)
+    config = tmp_path / "harness/harness.yaml"
+    data = yaml.safe_load(config.read_text(encoding="utf8"))
+    data["cache"] = "factory-proofs"
+    data["repair"]["verify_with"] = "factory-journey"
+    config.write_text(yaml.safe_dump(data), encoding="utf8")
+    scaffold.seal_protected(tmp_path, load_harness(tmp_path))
+    packet = daily._brick_packet(
+        str(tmp_path), [], False, "a" * 40, None, None, agent=True
+    )
+    assert packet["lanes"][0] == {
+        "lane": "agent_policy",
+        "state": "PASS",
+        **cli_wrap.agent_policy(tmp_path),
+    }
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    extra = tests / "test_extra.py"
+    extra.touch()
+    with pytest.raises(ValueError, match="hsf harness status"):
+        cli_wrap.agent_policy(tmp_path)
+    extra.unlink()
+    path = _validators(tmp_path)
+    manifest = json.loads(path.read_text())
+    manifest["validators"][0]["argv"] = ["hsf", "harness", "check"]
+    path.write_text(json.dumps(manifest), encoding="utf8")
+    args = [
+        "wrap",
+        "--root",
+        str(tmp_path),
+        "--admission",
+        "test.json",
+        "--validators",
+        str(path),
+        "--run-id",
+        "test",
+        "--json",
+        "--execute",
+        "--validators-sha256",
+        sha256(path.read_bytes()).hexdigest(),
+        "--",
+        "codex",
+    ]
+
+    def change_policy(*a, **kw):
+        altered = _contract()
+        altered["model"]["max_latency_ms"] = 4000
+        contract.write_text(json.dumps(altered), encoding="utf8")
+        return {
+            "path": "session.json",
+            "session": {"passed": True, "session_sha256": "x"},
+        }
+
+    monkeypatch.setattr(session_recorder, "run_observed_session", change_policy)
+    monkeypatch.setattr(
+        session_recorder,
+        "verify_session_receipt",
+        lambda *_: {"ok": True, "session_sha256": "x"},
+    )
+    assert cli_bootstrap.main(args) == 2
+    assert json.loads(capsys.readouterr().err)["code"] == "SESSION_POLICY_CHANGED"
 
 
 @pytest.mark.parametrize("task", ["fix", "debug", "refactor"])

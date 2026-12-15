@@ -33,8 +33,9 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
-          # Require a unique common ancestor. An absent or ambiguous boundary is unsafe.
-          fork=$(git rev-list --boundary "$BASE_SHA...$HEAD_SHA" | sed -n 's/^-//p')
+          # The excluded revisions in A...B are the best common ancestors.
+          # A history walk can also report older ancestors at its boundary.
+          fork=$(git --no-replace-objects rev-parse "$BASE_SHA...$HEAD_SHA" | sed -n 's/^\^//p')
           [[ "$fork" =~ ^[0-9a-f]{40}$ ]]
           echo "FORK_POINT=$fork" >> "$GITHUB_ENV"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -343,9 +344,9 @@ jobs:
               raise SystemExit("Invalid proof revisions")
           if git("rev-parse", "HEAD").strip().decode() != head:
               raise SystemExit("Wrong checked-out proof revision")
-          forks = [line[1:] for line in git("rev-list", "--boundary", f"{base}...{head}").splitlines()
-                   if line.startswith(b"-")]
-          if len(forks) != 1:
+          forks = [line[1:] for line in git("rev-parse", f"{base}...{head}").splitlines()
+                   if line.startswith(b"^")]
+          if len(forks) != 1 or not re.fullmatch(b"[0-9a-f]{40}", forks[0]):
               raise SystemExit("Proof diff requires a unique fork point")
           fork = forks[0].decode()
           patch = git(

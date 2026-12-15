@@ -836,6 +836,60 @@ def test_daily_appforge_gate_uses_fixed_guidance_without_exposing_payload(
         assert packet["actions"] == []
 
 
+def _mutate_billing_policy(matrix, android, ios, mutation):
+    if mutation == "unspecified-billing":
+        del android["billing"]
+    elif mutation == "missing-exemption":
+        del android["billing_exemption"]
+    elif mutation == "same-candidate-drift":
+        matrix["candidate"]["source_commit"] = "b" * 40
+    elif mutation == "exemption-drift":
+        android["billing_exemption"]["reviewed_by"] = "Different reviewer"
+    else:
+        assert mutation == "exempt-artifact-drift"
+        android["artifact"] = ios["artifact"]
+
+
+def _mutate_physical_proof(tmp_path, android, ios, mutation):
+    if mutation == "other-artifact":
+        ios["artifact"] = android["artifact"]
+    elif mutation == "changed-artifact":
+        (tmp_path / android["artifact"]["path"]).write_bytes(b"new release package")
+    elif mutation in {"emulator-inventory", "ios-simulator"}:
+        row = android if mutation == "emulator-inventory" else ios
+        inventory = tmp_path / row["inventory"]["path"]
+        inventory.write_text(
+            "List of devices attached\nemulator-5554 device product:sdk\n"
+            if row is android
+            else "== Devices ==\n== Simulators ==\nSimulator (15) (00008020-0011223344556677)",
+            encoding="utf-8",
+        )
+        row["inventory"] = _ref(tmp_path, inventory)
+    elif mutation == "wrong-journey":
+        android["proofs"]["offline"] = android["proofs"]["upgrade"]
+    else:
+        assert mutation in {"virtual-run", "reported-pass"}
+        path = tmp_path / ios["proofs"]["offline"]["path"]
+        evidence = json.loads(path.read_bytes())
+        if mutation == "virtual-run":
+            evidence["device_kind"] = "virtual"
+            for run in evidence["runs"]:
+                run["device_kind"] = "virtual"
+        else:
+            run = evidence["runs"][1]
+            report = tmp_path / run["report"]["path"]
+            report.write_text(
+                report.read_text(encoding="utf-8").replace(
+                    '<failure message="APPFORGE_ASSERTION:offline"/>', ""
+                ),
+                encoding="utf-8",
+            )
+            run["report"] = _ref(tmp_path, report)
+            run["returncode"] = 0
+        _write(path, evidence)
+        ios["proofs"]["offline"] = _ref(tmp_path, path)
+
+
 @pytest.mark.parametrize(
     ("mutation", "message"),
     [
@@ -866,54 +920,18 @@ def test_physical_release_matrix_fails_closed(
         del matrix["platforms"]["android"]
     elif mutation == "missing-journey":
         del android["proofs"]["rollback"]
-    elif mutation == "unspecified-billing":
-        del android["billing"]
-    elif mutation == "missing-exemption":
-        del android["billing_exemption"]
-    elif mutation == "same-candidate-drift":
-        matrix["candidate"]["source_commit"] = "b" * 40
-    elif mutation == "exemption-drift":
-        android["billing_exemption"]["reviewed_by"] = "Different reviewer"
-    elif mutation == "exempt-artifact-drift":
-        android["artifact"] = ios["artifact"]
+    elif mutation in {
+        "unspecified-billing",
+        "missing-exemption",
+        "same-candidate-drift",
+        "exemption-drift",
+        "exempt-artifact-drift",
+    }:
+        _mutate_billing_policy(matrix, android, ios, mutation)
     elif mutation == "missing-policy-pin":
         billing_policy_sha256 = None
-    elif mutation == "other-artifact":
-        ios["artifact"] = android["artifact"]
-    elif mutation == "changed-artifact":
-        (tmp_path / android["artifact"]["path"]).write_bytes(b"new release package")
-    elif mutation in {"emulator-inventory", "ios-simulator"}:
-        row = android if mutation == "emulator-inventory" else ios
-        inventory = tmp_path / row["inventory"]["path"]
-        inventory.write_text(
-            "List of devices attached\nemulator-5554 device product:sdk\n"
-            if row is android
-            else "== Devices ==\n== Simulators ==\nSimulator (15) (00008020-0011223344556677)",
-            encoding="utf-8",
-        )
-        row["inventory"] = _ref(tmp_path, inventory)
-    elif mutation == "wrong-journey":
-        android["proofs"]["offline"] = android["proofs"]["upgrade"]
     else:
-        path = tmp_path / ios["proofs"]["offline"]["path"]
-        evidence = json.loads(path.read_bytes())
-        if mutation == "virtual-run":
-            evidence["device_kind"] = "virtual"
-            for run in evidence["runs"]:
-                run["device_kind"] = "virtual"
-        else:
-            run = evidence["runs"][1]
-            report = tmp_path / run["report"]["path"]
-            report.write_text(
-                report.read_text(encoding="utf-8").replace(
-                    '<failure message="APPFORGE_ASSERTION:offline"/>', ""
-                ),
-                encoding="utf-8",
-            )
-            run["report"] = _ref(tmp_path, report)
-            run["returncode"] = 0
-        _write(path, evidence)
-        ios["proofs"]["offline"] = _ref(tmp_path, path)
+        _mutate_physical_proof(tmp_path, android, ios, mutation)
     _write(physical_matrix, matrix)
     receipt = verify_physical_release_matrix(
         tmp_path, physical_matrix, billing_policy_sha256=billing_policy_sha256

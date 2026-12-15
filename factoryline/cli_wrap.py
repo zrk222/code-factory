@@ -11,10 +11,91 @@ from typing import Any
 
 
 _HARNESS_GUIDANCE = (
-    "Seed reviewed plans with hsf harness seed, then run hsf harness check.",
+    "Initialize with hsf harness init NAME, then use hsf harness seed --from all --feature NAME for reviewed plans.",
+    "Set cache: factory-proofs and repair.verify_with: factory-journey in harness/harness.yaml.",
+    "Validate factory agent contract .factory/agent-contract.json and review factory first-proof --print-hooks.",
+    "Include hsf harness check in the pinned validators for factory wrap.",
     "Use hsf harness heal for reviewed failures, record a pass with hsf harness pass, and reserve hsf harness seal for owner-approved changes.",
     "Keep the admitted run, validator pin, and verified session receipt together. Ingest a reviewed HSF heal receipt separately with factory proofs ingest-harness.",
 )
+
+
+def _policy_file(root, name):
+    from .agent_contract import session_relative
+
+    path, _ = session_relative(root, root / name, name)
+    if path != root / name or not path.is_file():
+        raise ValueError
+    return path
+
+
+def agent_policy(root: Path) -> dict[str, str]:
+    """Bind the reviewed agent contract and current HSF seals without executing gates."""
+    from hashlib import sha256
+    from .agent_contract import (
+        SessionRecorderError,
+        validate_agent_contract,
+    )
+
+    try:
+        from hsf.harness.ledger import Ledger
+        from hsf.harness.scaffold import ledger_paths, protected_drift
+        from hsf.harness.spec import load_harness
+        from yaml import YAMLError
+    except ImportError as exc:
+        raise SessionRecorderError(
+            "SESSION_HSF_MISSING", "Run factory doctor --strict to check HSF."
+        ) from exc
+    try:
+        contract = validate_agent_contract(
+            _policy_file(root, ".factory/agent-contract.json")
+        )
+        harness = _policy_file(root, "harness/harness.yaml")
+        lock = _policy_file(root, "harness/protected.lock.json")
+        spec = load_harness(root)
+        ledger, seal = (_policy_file(root, name) for name in ledger_paths(spec))
+        if not Ledger(ledger).verify() or protected_drift(root, spec):
+            raise ValueError
+        if not any(g.required for g in spec.gates) or not spec.protected:
+            raise ValueError
+        if (
+            spec.cache != "factory-proofs"
+            or spec.repair.verify_with != "factory-journey"
+        ):
+            raise ValueError
+        return {
+            "contract_sha256": contract["contract_digest"],
+            "harness_sha256": sha256(harness.read_bytes()).hexdigest(),
+            "protected_sha256": sha256(lock.read_bytes()).hexdigest(),
+            "ledger_sha256": sha256(seal.read_bytes()).hexdigest(),
+        }
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, YAMLError) as exc:
+        raise SessionRecorderError(
+            "SESSION_POLICY_INCOMPLETE",
+            "Check factory agent contract .factory/agent-contract.json, hsf harness status, factory-proofs cache and factory-journey repair verification.",
+        ) from exc
+
+
+def _session_policy(workspace, args, command):
+    from .session_recorder import SessionRecorderError, _validators
+
+    if not command or Path(command[0]).stem.casefold() not in {
+        "claude",
+        "codex",
+        "cursor",
+        "cursor-agent",
+        "agent",
+    }:
+        return None
+    _, validators, _, _ = _validators(
+        workspace, workspace / args.validators, args.validators_sha256
+    )
+    if not any(v["argv"] == ["hsf", "harness", "check"] for v in validators):
+        raise SessionRecorderError(
+            "SESSION_HARNESS_REQUIRED",
+            "Review and pin a validator running hsf harness check.",
+        )
+    return agent_policy(workspace)
 
 
 def add_parser(sub: Any) -> None:
@@ -51,45 +132,60 @@ def add_parser(sub: Any) -> None:
     )
 
 
-def run(args: Any) -> int:
-    """Execute an admitted observed session and print its receipt."""
+def _observed_session(args):
     from .session_recorder import (
         SessionRecorderError,
         run_observed_session,
         verify_session_receipt,
     )
-    from .agent_license import AgentLicenseError
 
     workspace = Path(args.root).resolve()
     command = list(args.command)
     if command and command[0] == "--":
         command = command[1:]
-    try:
-        if not args.execute or not re.fullmatch(
-            r"[0-9a-f]{64}", args.validators_sha256 or ""
-        ):
-            raise SessionRecorderError(
-                "SESSION_APPROVAL_REQUIRED",
-                "Review the agent argv and validator manifest independently, then supply --execute and --validators-sha256 with the approved digest.",
-            )
-        payload = run_observed_session(
-            workspace,
-            workspace / args.admission,
-            workspace / args.validators,
-            command,
-            args.run_id,
-            validators_sha256=args.validators_sha256,
+    if not args.execute or not re.fullmatch(
+        r"[0-9a-f]{64}", args.validators_sha256 or ""
+    ):
+        raise SessionRecorderError(
+            "SESSION_APPROVAL_REQUIRED",
+            "Review the agent argv and validator manifest independently, then supply --execute and --validators-sha256 with the approved digest.",
         )
-        proof = verify_session_receipt(workspace, Path(payload["path"]))
-        if (
-            not proof.get("ok")
-            or proof.get("session_sha256") != payload["session"]["session_sha256"]
-        ):
+    policy = _session_policy(workspace, args, command)
+    payload = run_observed_session(
+        workspace,
+        workspace / args.admission,
+        workspace / args.validators,
+        command,
+        args.run_id,
+        validators_sha256=args.validators_sha256,
+    )
+    proof = verify_session_receipt(workspace, Path(payload["path"]))
+    if (
+        not proof.get("ok")
+        or proof.get("session_sha256") != payload["session"]["session_sha256"]
+    ):
+        raise SessionRecorderError(
+            "SESSION_PROOF_INCOMPLETE",
+            "the recorded session or its bound evidence failed verification",
+        )
+    if policy:
+        if policy != agent_policy(workspace):
             raise SessionRecorderError(
-                "SESSION_PROOF_INCOMPLETE",
-                "the recorded session or its bound evidence failed verification",
+                "SESSION_POLICY_CHANGED",
+                "Review the changed agent contract or HSF seals.",
             )
-        payload["proof_verification"] = proof
+        payload["agent_policy"] = policy
+    payload["proof_verification"] = proof
+    return payload
+
+
+def run(args: Any) -> int:
+    """Execute an admitted observed session and print its receipt."""
+    from .session_recorder import SessionRecorderError
+    from .agent_license import AgentLicenseError
+
+    try:
+        payload = _observed_session(args)
     except (SessionRecorderError, AgentLicenseError) as exc:
         code = getattr(exc, "code", "SESSION_FAILED")
         error = {

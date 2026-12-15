@@ -2518,6 +2518,38 @@ def test_daily_check_keeps_unrelated_findings_after_a_test_repair():
     assert "test_a.py" in actions[0] and ":6 QUALITY_WEAK_TEST_ORACLE" in actions[0]
 
 
+def test_checked_expectations_binds_human_source_and_pin(tmp_path, monkeypatch):
+    from factoryline import repair_loop as repair
+
+    expected = tmp_path / "expected.json"
+    expected.write_bytes(b'{"test.py::test_cost": {"expected": 0}}')
+    source = {
+        "id": "expected-results",
+        "path": expected.name,
+        "origin": "human_confirmed",
+        "sha256": hashlib.sha256(expected.read_bytes()).hexdigest(),
+    }
+    pin, oracle = "a" * 64, Path("oracle.json")
+    contract = {"contract_sha256": pin, "scope_paths": ["."], "sources": [source]}
+    monkeypatch.setattr(
+        repair, "verify_oracle_contract", lambda *_: {"ok": True, "contract": contract}
+    )
+    assert repair.checked_expectations(tmp_path, oracle, pin) == {
+        "values": {"test.py::test_cost": {"expected": 0}},
+        "scope": ["."],
+        "source_sha256": source["sha256"],
+    }
+    with pytest.raises(ValueError, match="original verified"):
+        repair.checked_expectations(tmp_path, oracle, "b" * 64)
+    source["origin"] = "generated"
+    with pytest.raises(ValueError, match="human-confirmed"):
+        repair.checked_expectations(tmp_path, oracle, pin)
+    source["origin"] = "human_confirmed"
+    expected.write_bytes(b"{}")
+    with pytest.raises(ValueError, match="changed after sealing"):
+        repair.checked_expectations(tmp_path, oracle, pin)
+
+
 def test_one_repair_preserves_assertion_and_binding(tmp_path):
     import hashlib
     import json

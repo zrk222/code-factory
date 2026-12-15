@@ -1,8 +1,8 @@
 {
   "schema": "factory.recall-archive.v1",
   "scope": "Original bulk historical reports at the archive revision documented in RECALL_PRECISION.md. Exposure identities preserve future freeze exclusions.",
-  "file_count": 28,
-  "total_bytes": 253765201,
+  "file_count": 30,
+  "total_bytes": 255573871,
   "entries": [
     {
       "path": "docs/evidence/heldout-recall-results-20261125-sepoct-baseline-816bbef3.json",
@@ -13,6 +13,11 @@
       "path": "docs/evidence/heldout-recall-results-20261125-sepoct-candidate-07ebe50.json",
       "bytes": 1093803,
       "sha256": "772a4e3d985187a4655ef0143d8a5ef5cff96a6ee46047a49540b18b408c177d"
+    },
+    {
+      "path": "docs/evidence/judge-packet-exposed-20261125.json",
+      "bytes": 985955,
+      "sha256": "e2e55701dcdf9d0e3d03df6a7a63b7bb252e39d516328058f08a85402692b3e3"
     },
     {
       "path": "docs/evidence/label-context-exposed-20261125.json",
@@ -28,6 +33,11 @@
       "path": "docs/evidence/precision-exposed-67456bde/context-v2-test/v2-test-packet.json",
       "bytes": 3853079,
       "sha256": "c992055f8dd3e683284930601c133cfc89ebdef8268630c6520c1958704e2652"
+    },
+    {
+      "path": "docs/evidence/precision-exposed-67456bde/context.json",
+      "bytes": 822715,
+      "sha256": "70a93a926ce9f8d076c720459f1f69ddc055e8c45c881b25b559754262e30913"
     },
     {
       "path": "docs/evidence/qualification-3b5b28ff/qualification.json",

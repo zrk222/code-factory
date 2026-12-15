@@ -661,6 +661,37 @@ def _stream_facts(facts: dict, streams: dict[str, tuple[str, int]]) -> None:
         facts[f"{name}_bytes"] = size
 
 
+def _add_windows_compiler_paths(environment: dict[str, str]) -> None:
+    for key in (
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+        "ALLUSERSPROFILE",
+    ):
+        directory = Path(os.environ.get(key, ""))
+        if directory.is_absolute() and directory.is_dir():
+            environment[key] = str(directory)
+
+
+def _command_environment(
+    scratch, swift_sdk, argv, windows_compiler_discovery, go_cache, native_environment
+):
+    environment = _environment(scratch, swift_sdk=swift_sdk)
+    if (
+        windows_compiler_discovery
+        and os.name == "nt"
+        and argv
+        and Path(argv[0]).stem.lower() in {"clang", "clang++"}
+    ):
+        _add_windows_compiler_paths(environment)
+    if go_cache is not None:
+        environment["GOCACHE"] = str(go_cache)
+        environment["LOCALAPPDATA"] = environment["HOME"]
+    if native_environment is not None:
+        environment.update(native_environment)
+    return environment
+
+
 def run_bounded_command(
     argv: list[str],
     cwd: Path,
@@ -705,27 +736,14 @@ def run_bounded_command(
             "E_NATIVE_BUDGET", "native preflight exhausted deadline"
         )
     try:
-        environment = _environment(scratch, swift_sdk=swift_sdk)
-        if (
-            windows_compiler_discovery
-            and os.name == "nt"
-            and argv
-            and Path(argv[0]).stem.lower() in {"clang", "clang++"}
-        ):
-            for key in (
-                "ProgramFiles",
-                "ProgramFiles(x86)",
-                "ProgramData",
-                "ALLUSERSPROFILE",
-            ):
-                directory = Path(os.environ.get(key, ""))
-                if directory.is_absolute() and directory.is_dir():
-                    environment[key] = str(directory)
-        if go_cache is not None:
-            environment["GOCACHE"] = str(go_cache)
-            environment["LOCALAPPDATA"] = environment["HOME"]
-        if native_environment is not None:
-            environment.update(native_environment)
+        environment = _command_environment(
+            scratch,
+            swift_sdk,
+            argv,
+            windows_compiler_discovery,
+            go_cache,
+            native_environment,
+        )
         child = _launch_with_input(argv, cwd, environment, scratch, stdin_data)
     except OSError:
         _close_capture_files(capture, stderr_capture)

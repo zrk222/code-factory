@@ -464,9 +464,7 @@ _INCIDENT_FILE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*[.]py")
 _TEST_NODE = re.compile(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*(?:\[[A-Za-z0-9_.-]+\])?")
 
 
-def load_incident_regression(path: Path, expected_sha256: str) -> dict[str, Any]:
-    """Load an externally pinned, scrubbed incident regression record."""
-    expected = _digest(expected_sha256, "incident record")
+def _read_incident_record(path: Path, expected: str) -> dict[str, str]:
     try:
         with Path(path).open("rb") as stream:
             raw = stream.read(4097)
@@ -485,13 +483,14 @@ def load_incident_regression(path: Path, expected_sha256: str) -> dict[str, Any]
         or any(not isinstance(value, str) for value in record.values())
     ):
         raise LiveFeedbackError("E_INCIDENT_RECORD", "Invalid scrubbed incident fields")
+    return record
+
+
+def _invalid_incident_target(record: dict[str, str]) -> bool:
     test_path, _, node = record["test_nodeid"].partition("::")
     affected = record["affected_file"]
-    acceptance = record["acceptance"]
-    if (
-        not re.fullmatch(r"[A-Z0-9][A-Z0-9_.-]{0,63}", record["incident_id"])
-        or not _REVISION.fullmatch(record["deployment_revision"])
-        or any(
+    return (
+        any(
             not _INCIDENT_FILE.fullmatch(name)
             or any(part in {".", ".."} for part in name.split("/"))
             for name in (affected, test_path)
@@ -503,6 +502,18 @@ def load_incident_regression(path: Path, expected_sha256: str) -> dict[str, Any]
             r"[A-Za-z_]\w*(?:[.][A-Za-z_]\w*)*", record["changed_function"]
         )
         or len(record["changed_function"]) > 128
+    )
+
+
+def load_incident_regression(path: Path, expected_sha256: str) -> dict[str, Any]:
+    """Load an externally pinned, scrubbed incident regression record."""
+    expected = _digest(expected_sha256, "incident record")
+    record = _read_incident_record(path, expected)
+    acceptance = record["acceptance"]
+    if (
+        not re.fullmatch(r"[A-Z0-9][A-Z0-9_.-]{0,63}", record["incident_id"])
+        or not _REVISION.fullmatch(record["deployment_revision"])
+        or _invalid_incident_target(record)
         or not re.fullmatch(r"[A-Za-z][A-Za-z0-9 ,()._'-]{4,179}", acceptance)
         or re.search(r"(?<!\d)(?:\d{1,3}[.]){3}\d{1,3}(?!\d)", acceptance)
     ):
@@ -857,17 +868,7 @@ def _incident_replay(
     return {**core, "replay_sha256": _sha(core)}
 
 
-def verify_incident_regression(
-    root: Path,
-    incident: dict[str, Any],
-    activation: dict[str, Any],
-    *,
-    snapshot: dict[str, Any],
-    deadline: float,
-) -> dict[str, Any]:
-    """Bind an exact First Proof result to an unchanged clean snapshot and incident."""
-    record = _digest(incident.get("record_sha256"), "incident record")
-    receipt, inner = _incident_activation(incident, activation)
+def _incident_revisions(incident: dict, snapshot: dict) -> tuple[str, str, str]:
     deployment, head, base = (
         incident["deployment_revision"],
         snapshot.get("head"),
@@ -875,7 +876,6 @@ def verify_incident_regression(
     )
     paths = snapshot.get("paths")
     affected = incident["affected_file"]
-    test_path = incident["test_nodeid"].partition("::")[0]
     if (
         any(
             not isinstance(rev, str) or not _REVISION.fullmatch(rev)
@@ -889,6 +889,23 @@ def verify_incident_regression(
             "E_INCIDENT_SNAPSHOT",
             "Incident file must be selected in a committed snapshot",
         )
+    return deployment, head, base
+
+
+def verify_incident_regression(
+    root: Path,
+    incident: dict[str, Any],
+    activation: dict[str, Any],
+    *,
+    snapshot: dict[str, Any],
+    deadline: float,
+) -> dict[str, Any]:
+    """Bind an exact First Proof result to an unchanged clean snapshot and incident."""
+    record = _digest(incident.get("record_sha256"), "incident record")
+    receipt, inner = _incident_activation(incident, activation)
+    deployment, head, base = _incident_revisions(incident, snapshot)
+    affected = incident["affected_file"]
+    test_path = incident["test_nodeid"].partition("::")[0]
     _incident_git(root, deadline, "merge-base", "--is-ancestor", deployment, head)
     if base != deployment:
         _incident_git(root, deadline, "merge-base", "--is-ancestor", base, head)

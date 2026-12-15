@@ -735,6 +735,7 @@ class LiveOperation:
             if expired or previous.get("status") in {"finished", "interrupted"}:
                 old.unlink(missing_ok=True)
                 old.with_suffix(".current").unlink(missing_ok=True)
+                old.with_suffix(".daily").unlink(missing_ok=True)
 
     def record(self, *, status: str = "running", exit_code: int | None = None) -> None:
         """Refresh the heartbeat or record the final subprocess status."""
@@ -1091,6 +1092,68 @@ def _monitor_key(root):
     )
 
 
+@lru_cache(maxsize=16)
+def _wired_reports(root: Path, refresh_window: int) -> bool:
+    """Expose only the presence of an explicitly wired local reporting key."""
+    try:
+        return bool(_monitor_key(root))
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        return False
+
+
+def record_daily_check(root: Path, report: dict) -> None:
+    """Bind the display summary to this wrapper's operation, never to arbitrary paths."""
+    operation = _DIRECT.get() or os.environ.get("FACTORY_LIVE_OPERATION", "")
+    if not re.fullmatch(r"operation-\d{20}-[a-f0-9]{32}\.json", operation):
+        return
+    try:
+        directory = live_directory(root)
+        record = live_record(directory / operation)
+        if record.get("action") != "check" or record.get("status") != "running":
+            return
+        view = {
+            key: report[key]
+            for key in ("scope", "task", "verdict", "elapsed_ms", "receipt_sha256")
+        }
+        view["lanes"] = len(report["lanes"])
+        write_live_record((directory / operation).with_suffix(".daily"), view)
+    except (OSError, ValueError, TypeError, KeyError):
+        return
+
+
+def _daily_summary(path: Path, row: dict) -> dict | None:
+    """Project bounded enums and counts only. This is history, never a current pass."""
+    if row["status"] != "finished":
+        return None
+    data = live_record(path.with_suffix(".daily"))
+    if data.get("scope") not in ("pr", "staged") or data.get("verdict") not in (
+        "PASS",
+        "WARN",
+        "BLOCK",
+    ):
+        return None
+    if data.get("task") not in (
+        None,
+        "feature",
+        "fix",
+        "refactor",
+        "debug",
+        "dependency",
+    ):
+        return None
+    if not all(
+        type(data.get(k)) is int and 0 <= data[k] <= 2**31
+        for k in ("lanes", "elapsed_ms")
+    ):
+        return None
+    if not re.fullmatch("[a-f0-9]{64}", str(data.get("receipt_sha256", ""))):
+        return None
+    return {
+        k: data.get(k)
+        for k in ("scope", "task", "verdict", "elapsed_ms", "lanes", "receipt_sha256")
+    }
+
+
 def _monitor_jobs(payload):
     rows = payload.get("jobs")
     if (
@@ -1153,29 +1216,41 @@ def _read_reporting(root, read, endpoint, call_tool):
     return view
 
 
-def live_view_snapshot(root: Path) -> dict[str, Any]:
-    """Project bounded state. Command arguments, logs, and source stay local."""
+def _workspace_operations(root: Path):
+    """Load scoped actions and the last daily check in the same snapshot."""
     try:
         paths = _operation_paths(live_directory(root))
     except (OSError, ValueError):
         paths = []
     now = datetime.now(timezone.utc)
-    operations = [
-        row for path in paths if (row := _operation_view(path, now)) is not None
-    ]
+    operations = []
+    check = None
+    for path in paths:
+        if (row := _operation_view(path, now)) is not None:
+            operations.append(row)
+            if row["action"] == "check" and check is None:
+                check = _daily_summary(path, row) or {}
     operations.sort(key=lambda row: row["status"] != "running")
     # Split the reporting lane for display only. It is never a launchable binary.
     for row in operations:
         if row["brick"] == "factory" and row["action"] in BRIDGE_ACTIONS:
             row["brick"] = "redteam"
             row.pop("current_file", None)
+    return operations, check
+
+
+def live_view_snapshot(root: Path) -> dict[str, Any]:
+    """Project bounded state. Command arguments, logs, and source stay local."""
+    operations, check = _workspace_operations(root)
     activity = _command_activity(operations)
     window = int(time.monotonic()) // 5
     workspace = root.resolve()
     return {
         "workflow_label": _scope()[1],
         "operations": operations[:24],
+        "daily_check": check or None,
         "redteam": {
+            "wired": _wired_reports(workspace, window),
             "latest": next(
                 (row for row in operations if row["brick"] == "redteam"), None
             ),
@@ -1220,6 +1295,12 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
         ended = _parse_time(row["heartbeat_at"])
         row["resolved"] = bool(retry and ended and retry >= ended)
         previous = latest_by_brick.setdefault(brick, row)
+        if (
+            row["resolved"]
+            and previous["action"] == action
+            and not _needs_review(previous)
+        ):
+            previous["recovered"] = True
         if not row["resolved"] and not _needs_review(previous):
             latest_by_brick[brick] = row
     return {"latest_by_brick": latest_by_brick, "active_by_brick": active_by_brick}
@@ -1263,5 +1344,5 @@ def activity_identity(root: Path) -> dict:
         "workspace_sha256": identity,
         "reporting": "read-only.v1",
         "handoffs": "replay.v1",
-        "motion": "preview.v1",
+        "motion": "events.v2",
     }
