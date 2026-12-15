@@ -208,7 +208,12 @@ labelled every confirmed line without its arm or case
 | Confirmed fix-hunk recall | 24/60 (40.0%, 28.6–52.6%) | 33/60 (55.0%, 42.5–66.9%) |
 | Labelled fix-hunk recall | 24/60 (40.0%) | 31/60 (51.7%, 39.3–63.8%) |
 | Labelled precision | 124/124 (100%, 97.0–100%) | 172/180 (95.6%, 91.5–97.7%) |
-| F1 | 0.571 | 0.698 |
+| Composite using confirmed case recall and labelled line precision | 0.571 | 0.698 |
+| Composite using labelled case recall and labelled line precision | 0.571 | 0.671 |
+
+Both composites are harmonic means across **different units**. Neither is
+a conventional single-population F1 score. The intervals for line precision
+treat lines as independent and do not account for clustering within cases.
 
 The registered decision is **ADOPT_CLEAR**. v4 confirmed a fix-hunk line in 9
 cases where v2 did not, and v2 in none where v4 did not (one-sided McNemar
@@ -223,6 +228,28 @@ those cases with v2 and 12 with v4. One labeller answer was missing and was
 re-asked once, as registered. v4 was written on earlier cohorts; Q15 is its only
 held-out test, from a single run of one model family. Following the registered
 decision, v4 is now the shipped verifier and falsifier.
+
+### Reconcile the public Q15 counts
+
+```sh
+python scripts/verify_precision_gain.py study funnel docs/evidence/heldout-recall-result-q15-2023q23.json docs/evidence --receipt-sha256 6c085d778b4b177c44e15f593988f54df561ebf498580c07bf819e3890009fad
+```
+
+The observer checks the published receipt, registration and cohort hashes,
+then reconciles the stage counts. It has no scoring authority. The baseline
+reached 6 cases, the sink lane 25, and Hunter 45. Their union covered 51 of
+60 at the lead stage. The two verification arms shared the Hunter pass.
+Of its 45 cases, v4 lost 12 before confirmation and another two after
+labelling. The nine additional confirmed cases are relative to v2 on the
+same inputs. Neither the static lanes nor the observer can add confirmed
+credit here.
+
+The two arms retained 124 and 180 lines, with 122 in common, for 182
+unique labels. Both labellers independently marked 149 of the 180 v4
+lines TP before adjudication (82.8%). They used the same model family.
+Aggregate consistency cannot verify individual labels or replace the
+private replay or human calibration. Use a fresh checkout if Windows
+converted the receipt's final newline. The digest above pins the Git bytes.
 
 ### Would an additional reviewer help?
 
@@ -257,7 +284,9 @@ The first arm is the reference. Assign the same item ID to the same observation
 in every arm before labelling. Include all registered cases, even empty ones.
 Record total tokens including retries per arm. Each union counts shared items
 once, sums reported tokens, and credits a case once only for a TP on a matching
-line. FP and UNCLEAR count against precision. No predictions means precision
+line. The paired counts show gained, lost, retained and missed cases
+relative to the first arm. The same-volume precision floor rounds the
+permitted error count down to a whole number. FP and UNCLEAR count against precision. No predictions means precision
 is undefined. Reported combinations are descriptive. They carry no scoring
 authority, proof of independent labels, timing measurement or cost advantage.
 
@@ -350,7 +379,7 @@ test, the precision guards, missing rows and the decision with flagged cases rem
 It cannot establish reviewer independence, human correctness or pre-run chronology.
 
 ```sh
-python scripts/verify_precision_gain.py study audit docs/evidence/heldout-recall-result-q15-2023q23.json docs/evidence "$WORK" --receipt-sha256 4b43f5ad42b9bc25866098378b9e1d2155abfebab119a4c0c02090f81446b318
+python scripts/verify_precision_gain.py study audit docs/evidence/heldout-recall-result-q15-2023q23.json docs/evidence "$WORK" --receipt-sha256 6c085d778b4b177c44e15f593988f54df561ebf498580c07bf819e3890009fad
 python scripts/verify_precision_gain.py study order "$WORK/confirm-pass1-v4.json" "$WORK/caller-packets-v4.json" > order.json
 ```
 

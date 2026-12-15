@@ -3083,10 +3083,11 @@ def _study_paired(before, after):
 
 def _half_error_targets(hits, cases, true, lines):
     """Integer design targets only. A changed denominator needs a fresh comparison."""
+    errors = (lines - true) // 2
     return dict(
         minimum_hits=cases - (cases - hits) // 2,
-        maximum_non_tp_at_same_volume=(lines - true) // 2,
-        precision_floor=(lines + true) / (2 * lines) if lines else None,
+        maximum_non_tp_at_same_volume=errors,
+        precision_floor=(lines - errors) / lines if lines else None,
     )
 
 
@@ -3151,15 +3152,23 @@ def compare_study_overlap(path, expected):
         set.union(*items.values()) == {r["id"] for r in packet["labels"]},
         "Label coverage mismatch",
     )
+    reference = {credit[i] for i in items[next(iter(arms))] & credit.keys()}
     result = []
     for size in range(1, len(arms) + 1):
         for group in combinations(arms, size):
             union = set.union(*(items[k] for k in group))
             correct = len(union & true)
-            hits = len({credit[i] for i in union & credit.keys()})
+            credited = {credit[i] for i in union & credit.keys()}
+            hits = len(credited)
             result.append(
                 dict(
                     arms=group,
+                    paired_vs_reference=dict(
+                        gained=len(credited - reference),
+                        lost=len(reference - credited),
+                        retained=len(credited & reference),
+                        neither=len(cases - credited - reference),
+                    ),
                     labelled_cases=hits,
                     registered=len(cases),
                     true_lines=correct,
@@ -3496,9 +3505,9 @@ def _study_decision(result, old, rows, flagged):
     return verdict
 
 
-def audit_paired_study(receipt_path, evidence, work, expected_sha256=None):
-    """Reconcile an archived paired study without loading code or modifying its scores."""
-    raw = receipt_path.read_bytes()
+def _paired_inputs(receipt_path, evidence, expected_sha256):
+    """Bind aggregate and full audits to the same registration and case universe."""
+    raw = _recall_read(receipt_path)
     if expected_sha256 is not None:
         _check_study(digest(raw) == expected_sha256, "Unexpected paired receipt digest")
     result = strict_json(raw)
@@ -3516,6 +3525,194 @@ def audit_paired_study(receipt_path, evidence, work, expected_sha256=None):
         == result["manifest_cases_sha256"]
         == case_hash,
         "Cohort mismatch",
+    )
+
+    return result, cases, roles, case_hash, digest(raw)
+
+
+def _observed(n):
+    _check_study(type(n) is int and n >= 0, "Missing or invalid count")
+    return n
+
+
+def _observations(row, fields):
+    return [_observed(row[key]) for key in fields.split()]
+
+
+def _stage_total(row):
+    _check_study(set(row) == {"TP", "FP", "UNCLEAR"}, "Incomplete verdict bins")
+    return sum(_observations(row, "TP FP UNCLEAR"))
+
+
+def _reconcile_packets(stages, arm, lines):
+    """Packets and surviving lines have distinct denominators from case credit."""
+    run = stages[arm]
+    first, second, final = run["verify"], run["caller"], run["falsify"]
+    callers, reviewed = _observations(run, "caller_packets falsify_packets")
+    _check_study(
+        _stage_total(first) == _observed(stages["verify_packets"])
+        and _stage_total(second) == callers == first["UNCLEAR"]
+        and _stage_total(final) == reviewed == first["TP"] + second["TP"]
+        and final["TP"] + final["UNCLEAR"] == lines,
+        "Review packet accounting mismatch",
+    )
+
+
+def _line_counts(row):
+    lines, true, joint = _observations(row, "of tp both_labellers_tp")
+    labels = row["labels"]
+    _check_study(
+        set(labels) <= {"TP", "FP", "UNCLEAR"}
+        and sum(map(_observed, labels.values())) == lines
+        and labels.get("TP", 0) == true
+        and joint <= true,
+        "Line labels mismatch",
+    )
+    return lines, true, joint
+
+
+def _reconcile_lines(result):
+    groups = result["primary"]["PREC"]
+    counts = {
+        k: _line_counts(groups[k])
+        for k in ("both", "v2_only", "v4_only", "v2_all", "v4_all")
+    }
+    for name in ("v2", "v4"):
+        _check_study(
+            counts[name + "_all"]
+            == tuple(
+                a + b
+                for a, b in zip(counts["both"], counts[name + "_only"], strict=True)
+            ),
+            "Shared line mismatch",
+        )
+    labels = result["stages"]["labelling"]
+    votes = labels["labeller_agreement"]
+    bins = ("TP", "FP", "UNCLEAR")
+    total = sum(counts[k][0] for k in ("both", "v2_only", "v4_only"))
+    _check_study(
+        set(votes) <= {a + "/" + b for a in bins for b in bins}
+        and sum(map(_observed, votes.values())) == _observed(labels["lines"]) == total
+        and votes.get("TP/TP", 0)
+        == sum(counts[k][2] for k in ("both", "v2_only", "v4_only"))
+        and total - votes.get("TP/TP", 0) - votes.get("FP/FP", 0)
+        == _observed(labels["adjudicated"]),
+        "Unique label accounting mismatch",
+    )
+    return total, counts
+
+
+def _registered_hits(row, n):
+    hits, of = _observations(row, "hits of")
+    _check_study(
+        hits <= of == n and row["rate"] == round(hits / n, 4),
+        "Case denominator or rate mismatch",
+    )
+    return hits
+
+
+def _funnel_arm(result, name, n, leads, counts):
+    primary = result["primary"]
+    flow = result["funnel"][name]
+    start, checked, confirmed = _observations(
+        flow, "lead_cases verified_cases confirmed_cases"
+    )
+    rejected, unclear, removed = _observations(
+        flow["lost"], "verify_fp verify_unclear falsifier_fp"
+    )
+    labelled = _registered_hits(primary["labelled_recall_" + name], n)
+    lines, tp, joint = counts[name + "_all"]
+    _reconcile_packets(result["stages"], name, lines)
+    _check_study(
+        start == leads == checked + rejected + unclear
+        and checked == confirmed + removed
+        and labelled <= confirmed == _registered_hits(primary["M1_" + name], n)
+        and confirmed <= lines
+        and labelled <= tp,
+        "Case funnel mismatch",
+    )
+    return dict(
+        confirmed_cases=confirmed,
+        unconfirmed_lead_cases=start - confirmed,
+        labelled_cases=labelled,
+        labelled_case_rate=labelled / n,
+        case_wilson95=wilson_exact(labelled, n),
+        lines=lines,
+        true_lines=tp,
+        joint_tp_lines=joint,
+        precision=tp / lines if lines else None,
+        line_wilson95=wilson_exact(tp, lines),
+    )
+
+
+def _paired_confirmed(primary, cases, before, after):
+    gained, lost = primary["v4_only_cases"], primary["v2_only_cases"]
+    ids = gained + lost
+    both = before - len(lost)
+    neither = len(cases) - both - len(ids)
+    _check_study(
+        isinstance(gained, list)
+        and isinstance(lost, list)
+        and set(ids) <= cases.keys()
+        and len(set(ids)) == len(ids)
+        and min(both, neither) >= 0
+        and after == both + len(gained)
+        and primary["P1"] == len(gained) - len(lost),
+        "Paired transitions mismatch",
+    )
+    return dict(both=both, gained=len(gained), lost=len(lost), neither=neither)
+
+
+def study_funnel(receipt_path, evidence, expected_sha256):
+    """Reconcile published aggregates without awarding credit or reading private answers."""
+    _check_study(bool(expected_sha256), "Missing receipt digest")
+    result, cases, _, _, pin = _paired_inputs(receipt_path, evidence, expected_sha256)
+    n = len(cases)
+    _check_study(
+        n
+        and result["schema"] == "factory.recall-heldout-result.v1"
+        and result["primary"]["excluded"] == []
+        and _observed(result["cases_without_evaluation_row"]) == 0,
+        "Incomplete primary cohort",
+    )
+    leads = {
+        k: _registered_hits(result[section][k], n)
+        for section, names in (
+            ("M3", ("baseline", "sink_coverage")),
+            ("M2", ("hunter", "union")),
+        )
+        for k in names
+    }
+    union = leads["union"]
+    _check_study(
+        max(leads.values()) == union and union <= sum(leads.values()) - union,
+        "Impossible union",
+    )
+    total, counts = _reconcile_lines(result)
+    arms = {k: _funnel_arm(result, k, n, leads["hunter"], counts) for k in ("v2", "v4")}
+    paired = _paired_confirmed(
+        result["primary"],
+        cases,
+        arms["v2"]["confirmed_cases"],
+        arms["v4"]["confirmed_cases"],
+    )
+    return dict(
+        schema="factory.study-funnel.v1",
+        receipt_sha256=pin,
+        qualification="aggregate_only",
+        scoring_authority=False,
+        registered=n,
+        lead_cases=leads,
+        unique_lines=total,
+        paired_confirmed=paired,
+        **arms,
+    )
+
+
+def audit_paired_study(receipt_path, evidence, work, expected_sha256=None):
+    """Reconcile an archived paired study without loading code or modifying its scores."""
+    result, cases, roles, case_hash, pin = _paired_inputs(
+        receipt_path, evidence, expected_sha256
     )
 
     def load(name):
@@ -3540,7 +3737,7 @@ def audit_paired_study(receipt_path, evidence, work, expected_sha256=None):
     )
     return dict(
         schema="factory.paired-study-audit.v1",
-        receipt_sha256=digest(raw),
+        receipt_sha256=pin,
         registered=len(cases),
         **({"role_pins": roles} if roles else {}),
         scope="Retrospective model labels. Survivors are grouped after falsification. No independent human calibration or measured savings.",
@@ -4152,6 +4349,7 @@ def _study_parser():
     commands = parser.add_subparsers(dest="command", required=True)
     for name, files in (
         ("audit", ("result", "evidence", "work")),
+        ("funnel", ("result", "evidence")),
         ("overlap", ("packet",)),
         ("order", ("first", "packets")),
         ("check-order", ("first", "packets", "schedule")),
@@ -4163,8 +4361,8 @@ def _study_parser():
         command = commands.add_parser(name)
         for field in files:
             command.add_argument(field, type=Path)
-        if name == "audit":
-            command.add_argument("--receipt-sha256")
+        if name in ("audit", "funnel"):
+            command.add_argument("--receipt-sha256", required=name == "funnel")
         if name == "overlap":
             command.add_argument("--packet-sha256", required=True)
         if name == "verify-runners":
@@ -4190,6 +4388,8 @@ def study_main(argv) -> int:
             result = audit_paired_study(
                 args.result, args.evidence, args.work, args.receipt_sha256
             )
+        elif args.command == "funnel":
+            result = study_funnel(args.result, args.evidence, args.receipt_sha256)
         elif args.command == "overlap":
             result = compare_study_overlap(args.packet, args.packet_sha256)
         elif args.command == "order":

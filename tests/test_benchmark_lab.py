@@ -63,6 +63,63 @@ def test_paired_study_rejects_changed_receipt_before_opening_evidence(tmp_path, 
     assert not absent.exists()
 
 
+def test_study_observer_reconciles_registered_funnel(tmp_path, capsys):
+    root = Path(__file__).resolve().parents[1]
+    evidence = root / "docs/evidence"
+    receipt = evidence / "heldout-recall-result-q15-2023q23.json"
+    pin = "6c085d778b4b177c44e15f593988f54df561ebf498580c07bf819e3890009fad"
+    argv = ["funnel", str(receipt), str(evidence), "--receipt-sha256", pin]
+    assert _gain["study_main"](argv) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert (
+        summary["qualification"] == "aggregate_only"
+        and not summary["scoring_authority"]
+    )
+    assert summary["registered"] == 60 and summary["unique_lines"] == 182
+    assert summary["lead_cases"] == dict(
+        baseline=6, sink_coverage=25, hunter=45, union=51
+    )
+    assert summary["paired_confirmed"] == dict(both=24, gained=9, lost=0, neither=27)
+    assert summary["v4"]["labelled_cases"] == 31
+    assert summary["v4"]["joint_tp_lines"] == 149
+    assert summary["v4"]["precision"] == pytest.approx(172 / 180)
+    assert summary["v4"]["labelled_case_rate"] == pytest.approx(31 / 60)
+    assert summary["v4"]["unconfirmed_lead_cases"] == 12
+    assert summary["v2"]["unconfirmed_lead_cases"] == 21
+    assert summary["v4"]["confirmed_cases"] == 33
+    assert _gain["_half_error_targets"](1, 3, 2, 3)["precision_floor"] == 1
+    with pytest.raises(ValueError, match="digest"):
+        _gain["study_funnel"](receipt, evidence, "0" * 64)
+
+    raw = json.loads(receipt.read_bytes())
+    for path, value in (
+        ("stages.v4.caller.TP", 14),
+        ("stages.v4.falsify.UNCLEAR", None),
+        ("stages.v2.verify.FP", -1),
+        ("stages.labelling.lines", 183),
+        ("primary.PREC.both.tp", 121),
+        ("primary.PREC.v4_only.labels.UNCLEAR", True),
+        ("funnel.v4.lost.verify_fp", 6),
+        ("primary.labelled_recall_v4.of", 58),
+        ("primary.v2_only_cases", [raw["primary"]["v4_only_cases"][0]]),
+        ("cases_without_evaluation_row", 1),
+        ("M2.union.hits", 44),
+        ("M3.baseline.of", 59),
+    ):
+        sample = copy.deepcopy(raw)
+        keys = path.split(".")
+        target = sample
+        for key in keys[:-1]:
+            target = target[key]
+        target[keys[-1]] = value
+        bad = tmp_path / "altered.json"
+        bad.write_text(json.dumps(sample), encoding="utf8")
+        with pytest.raises(ValueError):
+            _gain["study_funnel"](
+                bad, evidence, hashlib.sha256(bad.read_bytes()).hexdigest()
+            )
+
+
 def test_blind_overlap_compares_unique_cases_and_counts_all_tokens(tmp_path, capsys):
     packet = dict(
         schema="factory.blind-overlap.v1",
@@ -96,6 +153,8 @@ def test_blind_overlap_compares_unique_cases_and_counts_all_tokens(tmp_path, cap
     )
     union = result["comparisons"][-1]
     assert union["duplicate_lines"] == 1 and union["tokens"] == 30
+    assert union["paired_vs_reference"] == dict(gained=1, lost=0, retained=1, neither=1)
+    assert result["comparisons"][2]["paired_vs_reference"]["lost"] == 1
     assert union["labelled_cases"] == 2 and union["precision"] == 0.5
     assert union["unclear"] == 1 and union["recall"] == pytest.approx(2 / 3)
     assert _gain["_half_error_targets"](31, 60, 172, 180) == dict(

@@ -1286,9 +1286,12 @@
       const code = row.verdict || ("exit " + (row.exit_code ?? "unknown"));
       return actionName(row) + " · " + code + " · " + task;
     }
+    const missingScope = row => row.brick==="factory" && ["scan","check"].includes(row.action)
+      && !row.assembly && !/^[a-f0-9]{64}$/.test(row.target_sha256 || "");
     function recoveryHint(row,daily) {
       if (row.status==="stale" || row.status==="interrupted") return "Check whether the process stopped before restarting it.";
       if (row.assembly) return "Inspect the failed Assembly stage and recheck it in the same mission.";
+      if (missingScope(row)) return "Original scope unavailable. Review this result in issue history. A new check verifies only its own scope.";
       return row.action === "verify-workers" ? "Check the signed manifest and authorization, then run factory adopt --verify-workers"
         : row.action === "scan" && row.verdict==="INCOMPLETE" ? "Read the missing evidence and worker coverage in the scan output. Repeat the same scan after fixing the gaps."
         : row.action === "check" && row.receipt_sha256 && row.receipt_sha256===daily?.receipt_sha256 && row.verdict===daily.verdict && daily.review?.next_action ? daily.review.next_action
@@ -1313,6 +1316,7 @@
     const actionName = row => row.brick === "redteam" ? bridgeNames[row.action] || "Reporting" : row.action;
     const outcome = row => row.resolved ? "Resolved"
       : row.assembly && row.status !== "running" ? stageSummary(row.status)
+      : row.verdict === "NO_CHANGES" ? "No staged changes"
       : row.verdict && row.verdict !== "PASS" ? row.verdict.replace("_", " ")
       : row.status === "finished" && row.action === "redteam-submit" && row.exit_code === 0 ? "Submitted"
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 0 ? "Request returned"
@@ -1843,6 +1847,8 @@
         const count = new Set(display.map(row => row.brick)).size;
         scope.textContent = count + (count === 1 ? " brick" : " bricks") + " · " + display.length
           + (display.length === 1 ? " open issue" : " open issues");
+        const unknown = display.filter(missingScope).length;
+        if (unknown) scope.textContent += " ("+unknown+" without original scope)";
       }
       for (const row of display) {
         const item = commandLine((names[row.brick] || row.brick || "Assembly") + " · " + actionName(row), row);
@@ -1890,7 +1896,7 @@
         const newerStage = native && (native.status === "failed" || (!commandNeedsReview
           && (!latest || Date.parse(native.finished_at) > Date.parse(latest.heartbeat_at))));
         const result = newerStage ? native.status
-          : latest?.status === "finished" ? commandNeedsReview ? "failed" : "ok"
+          : latest?.status === "finished" ? commandNeedsReview ? "failed" : latest.verdict==="NO_CHANGES" ? "idle" : "ok"
           : latest?.status;
         const needsAttention = ["failed", "interrupted", "stale"].includes(result);
         const state = working ? "running" : result === "ok" ? "complete" : needsAttention ? "error" : "idle";
@@ -2113,6 +2119,8 @@
       if (live.status === "stale") return "Updates stopped. Check the running process.";
       if (live.status !== "waiting_for_human") return stageSummary(live.status);
       const prompts = {
+        author_spec: "Complete the feature spec and plan",
+        scrutiny_floor: "Get an independent review of the latest changes",
         architecture_contract: "Supply the reviewed architecture contract",
         architecture_approval: "Review and approve the ForgeLine architecture",
         implementation_fill: "Complete the approved implementation",
@@ -2147,10 +2155,10 @@
       } catch { /* Standalone and embedded browsers have different URL policies. */ }
     });
     const packageCheck = pilotNode("package-verify"), packageProgress = pilotNode("package-progress");
+    const missionKey = data => JSON.stringify([data?.assembly?.feature,data?.assembly?.run_sha256,data?.assembly?.status,data?.assembly?.paused_at]);
     let checkedMission;
     packageCheck.addEventListener("click",async()=>{
-      const feature = latestLive?.assembly?.feature;
-      checkedMission=feature;
+      checkedMission=missionKey(latestLive);
       packageCheck.disabled=true;
       packageProgress.hidden=false;
       packageProgress.textContent="Verifying the current package and release evidence…";
@@ -2158,10 +2166,12 @@
         const response = await fetch("/api/live/package",{headers:{"X-Factory-Studio-Token":token},signal:AbortSignal.timeout?.(30000)});
         if(!response.ok) throw new Error();
         const result=await response.json();
-        if (result.feature && result.feature!==latestLive?.assembly?.feature) throw new Error();
+        if (checkedMission!==missionKey(latestLive) || (result.feature && (result.feature!==latestLive?.assembly?.feature
+          || result.run_sha256!==latestLive?.assembly?.run_sha256))) throw new Error();
         const guidance={LOCAL_PACKAGE_READY:"Local package verified. The release owner still controls distribution.",
           BLOCKED:"Delivery blocked. Repair the failed release gate, then resume.",
-          WAITING_FOR_HUMAN:"Waiting for approval. Resume the same intent after the human checkpoint.",
+          WAITING_FOR_HUMAN:result.checkpoint ? assemblyStatus({status:"waiting_for_human",paused_at:result.checkpoint})+". Resume the same intent."
+            : "Waiting for approval. Resume the same intent after the human checkpoint.",
           NO_MISSION:"No current Assembly. Start a named feature first."};
         const pin=result.receipt ? " · Receipt "+result.receipt.slice(0,12) : "";
         packageProgress.textContent=(guidance[result.status] || "No current package proof. Check the approved intent and release inputs.")+pin+" · Checked "+new Date().toLocaleTimeString();
@@ -2215,24 +2225,26 @@
     }
     function paintCoach(data) {
       paintWeek(data.weekly,data.token_savings);
-      if(checkedMission!==data.assembly?.feature) packageProgress.hidden=true;
+      if (checkedMission!==missionKey(data)) packageProgress.hidden=true;
       const state = data.assistant?.state;
       const busy = state==="CHECKING" || state==="PREPARING";
       const waiting=data.assembly?.status==="waiting_for_human";
       const issue=Number(attentionCount.textContent)>0;
       const running=isActive || busy;
       pilotCheck.hidden=!state;
-      pilotCheck.disabled=state==="CHECKING" || waiting || paused || Boolean(data.active_by_brick?.factory && !data.active_by_brick.factory.preparing);
+      pilotCheck.disabled=state==="CHECKING" || state==="EMPTY" || waiting || paused || Boolean(data.active_by_brick?.factory && !data.active_by_brick.factory.preparing);
       pilotCheck.textContent=state==="CHECKING"?"Checking…":state==="PREPARING"?"Queue recheck":"Recheck staged";
       const label=waiting?"Human checkpoint":running?"Follow work in progress":issue?"Review open issues"
-        : state==="READY"?"Ready for a fresh check":data.daily_check?.verdict==="PASS"?"Last local check passed":"Check your next change";
+        : state==="EMPTY"?"Stage your next change":state==="READY"?"Ready for a fresh check":data.daily_check?.verdict==="PASS"?"Last local check passed":"Check your next change";
       pilotNode("pilot-title").textContent=label;
       const note={WAITING:"Watching the Git index.",PREPARING:"Preparing offline. No credit until you check.",
         READY:"Scan prepared. Recheck verifies the current bytes.",CHECKING:"Validating the index and scanner.",
-        CHECKED:"See the latest verdict below.",UNAVAILABLE:"No reusable scan. You can still run the staged check."};
+        EMPTY:"No staged changes. Stage a file to check it.",CHECKED:"See the latest verdict below.",UNAVAILABLE:"No reusable scan. You can still run the staged check."};
       pilotNode("prepare-note").textContent=waiting?"Confirm the requested decision in your terminal.":
         note[state] || (issue?"Open the failed check for its recovery step.":"Read-only viewer · Run factory live --assist for local rechecks.");
-      pilotNode("pilot-help").textContent=issue?"Fix the reported cause. Only a passing retry of the same scope clears it."
+      const unknown=issue && (data.issue_history || []).some(row=>!row.resolved && needsReview(row) && missingScope(row));
+      pilotNode("pilot-help").textContent=unknown?"Some earlier checks lack their original scope. Review those results separately."
+        : issue?"Fix the reported cause. Only a passing retry of the same scope clears it."
         : state?"Only staged files are checked here. Project tests need your approval in the terminal."
         :"Stage one change, check it, then challenge the test that protects it.";
       pilotNext.dataset.target=waiting?"objective":isActive?"running":issue?"open":"objective";
@@ -2272,10 +2284,11 @@
       const check = document.getElementById("last-check");
       check.hidden = !daily;
       if (daily && (!daily.receipt_sha256 || check.dataset.pin !== daily.receipt_sha256)) {
-        const next = daily.verdict === "BLOCK" ? "Fix the blocked checks and retry."
+        const emptyStage = daily.verdict === "NO_CHANGES";
+        const next = emptyStage ? "Stage a change to check it. No proof was recorded." : daily.verdict === "BLOCK" ? "Fix the blocked checks and retry."
           : daily.verdict === "WARN" ? "Review warnings in the terminal." : "Recheck after changes.";
         document.getElementById("check-title").textContent = ["Last check", daily.scope, daily.task,
-          daily.verdict, daily.lanes + " checks", elapsed(daily.elapsed_ms)].filter(Boolean).join(" · ");
+          emptyStage ? "No staged changes" : daily.verdict, emptyStage ? "" : daily.lanes + " checks", elapsed(daily.elapsed_ms)].filter(Boolean).join(" · ");
         const labels = {correctness:"Correctness",security:"Security",performance:"Check time",ux:"UX",reliability:"Reliability"};
         const chips = Object.entries(daily.review?.lenses || {}).map(([name, item]) => {
           const chip = document.createElement("span");
@@ -2284,7 +2297,7 @@
           return chip;
         });
         document.getElementById("review-lenses").replaceChildren(...chips);
-        document.getElementById("review-next").textContent = daily.review?.next_action || next;
+        document.getElementById("review-next").textContent = emptyStage ? next : daily.review?.next_action || next;
         document.getElementById("review-pin").textContent = daily.receipt_sha256;
         check.dataset.pin = daily.receipt_sha256;
       }

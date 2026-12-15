@@ -189,7 +189,11 @@ def test_persisted_package_waits_and_resumes_exact_verified_intent(
         status = phase.pop(0)
         if status == "completed":
             package.write_bytes(artifact_bytes)
-        return {"status": status, "run_id": run_id}
+        return {
+            "status": status,
+            "run_id": run_id,
+            "paused_at": "architecture_approval",
+        }
 
     def strict_release(root, feature, **args):
         assert args == {
@@ -217,8 +221,30 @@ def test_persisted_package_waits_and_resumes_exact_verified_intent(
         main([*argv, "--release-contract", str(contract), "--package", str(package)])
         == 3
     )
-    assert json.loads(capsys.readouterr().out)["status"] == "WAITING_FOR_HUMAN"
+    waiting = json.loads(capsys.readouterr().out)
+    assert waiting["status"] == "WAITING_FOR_HUMAN"
+    assert waiting["checkpoint"] == "architecture_approval"
+    assert waiting["resume_argv"] == [
+        "factory",
+        "continue",
+        "feature",
+        "--persist-intent",
+    ]
+    assert (
+        persisted_intent_view(tmp_path, "feature")["checkpoint"]
+        == "architecture_approval"
+    )
     assert persisted_intent_view(tmp_path, "feature")["run_id"] == run_id
+    from factoryline.live_activity import LiveActivity
+    from factoryline.studio import _ActivityHandler
+
+    active = LiveActivity(tmp_path, run_id, "feature", 1)
+    active.start()
+    active.finish("waiting_for_human", paused_at="architecture_approval")
+    status = _ActivityHandler._package_status(None, tmp_path)
+    assert status["checkpoint"] == "architecture_approval"
+    assert status["status"] == "WAITING_FOR_HUMAN"
+    assert "resume_argv" not in status and "package" not in status
     assert not (directory / "deliverable").exists()
 
     assert main(argv) == 0
@@ -257,6 +283,8 @@ def test_persisted_package_blocks_incomplete_release_and_changed_inputs(
     result = persist_release_intent(tmp_path, "feature", contract, package)
     assert result["status"] == "BLOCKED"
     assert "strict release" in result["detail"]
+    assert "SEQUENCE_UNVERIFIABLE" in result["detail"]
+    assert not (directory / "completed-run.json").exists()
     assert (directory / "intent.json").is_file()
     assert not (directory / "deliverable").exists()
 
@@ -344,6 +372,15 @@ def test_persisted_package_retries_delivery_from_completed_run(
     assert (directory / "completed-run.json").exists()
     assert not (directory / "deliverable").exists()
     package.write_bytes(artifact)
+    with monkeypatch.context() as drift:
+        drift.setattr(
+            "factoryline.continuation._strict_package_evidence", lambda *args: "d" * 64
+        )
+        changed = persist_release_intent(tmp_path, "feature")
+        assert (
+            changed["status"] == "BLOCKED" and "sequence changed" in changed["detail"]
+        )
+        assert not (directory / "deliverable").exists()
     monkeypatch.setattr(
         "factoryline.continuation.continue_assembly",
         lambda *args, **kwargs: pytest.fail("retry must reuse completed Assembly run"),
@@ -1970,3 +2007,94 @@ def test_incident_regression_requires_exact_committed_proof(tmp_path, old_behavi
     source.write_text("uncommitted drift\n", encoding="utf-8")
     with pytest.raises(ValueError, match="snapshot changed"):
         verify(activation)
+
+
+def test_persisted_package_uses_real_strict_sequence_receipts(
+    tmp_path, monkeypatch, capsys, package_intent
+):
+    from test_assembly import STAGES, _bound_ship_fixture
+
+    from factoryline import verification
+    from factoryline.cli import main
+    from factoryline.contract import Receipt
+    from factoryline.release_contract import _sha
+
+    contract, package, _ = package_intent
+    feature = "feature"
+    run_id = "a" * 32
+    policy = json.loads(contract.read_text(encoding="utf-8"))
+    policy.pop("policy_digest")
+    policy["required_stages"] = STAGES
+    policy["policy_digest"] = _sha(policy)
+    contract.write_text(json.dumps(policy), encoding="utf-8")
+
+    ticks = iter(f"2026-11-23T08:00:{tick:02d}+00:00" for tick in range(60))
+    monkeypatch.setattr(verification, "_now", lambda: next(ticks))
+    manifest = verification.declare_sequence(tmp_path, feature, run_id, STAGES)
+    ship_outputs = _bound_ship_fixture(tmp_path, feature, monkeypatch)
+    for position, stage_id in enumerate(STAGES, 1):
+        verification.record_intent(tmp_path, feature, run_id, position)
+        module, stage = stage_id.split(":")
+        receipt_path = Receipt(
+            module,
+            stage,
+            feature,
+            True,
+            inputs={
+                **verification.sequence_binding(manifest, position),
+                "oracle_contract_sha256": policy["oracle_contract_sha256"],
+                "release_contract_policy_digest": policy["policy_digest"],
+            },
+            outputs=ship_outputs if stage_id == "forgeline:ship" else {},
+            ts=verification._now(),
+        ).write(tmp_path)
+        verification.record_outcome(tmp_path, feature, run_id, position, receipt_path)
+
+    completed_runs = iter([{"status": "completed", "run_id": run_id}])
+    monkeypatch.setattr(
+        "factoryline.continuation.continue_assembly",
+        lambda *args, **kwargs: next(completed_runs),
+    )
+    argv = [
+        "continue",
+        feature,
+        "--root",
+        str(tmp_path),
+        "--persist-intent",
+        "--summary-json",
+    ]
+    assert (
+        main([*argv, "--release-contract", str(contract), "--package", str(package)])
+        == 0
+    )
+    ready = json.loads(capsys.readouterr().out)
+    assert ready["status"] == "LOCAL_PACKAGE_READY"
+    assert ready["run_id"] == run_id
+    delivered = tmp_path / ready["package"]
+    assert delivered.read_bytes() == package.read_bytes()
+
+    assert main(argv) == 0
+    assert json.loads(capsys.readouterr().out) == ready
+    assert delivered.read_bytes() == package.read_bytes()
+
+    from factoryline.live_activity import LiveActivity
+    from factoryline.studio import _ActivityHandler
+
+    activity = LiveActivity(tmp_path, run_id, feature, len(STAGES))
+    activity.start()
+    assert _ActivityHandler._package_status(None, tmp_path) == {"status": "UNVERIFIED"}
+    activity.finish("completed")
+    status = _ActivityHandler._package_status(None, tmp_path)
+    assert (
+        status["status"] == "LOCAL_PACKAGE_READY"
+        and status["receipt"] == ready["state_sha256"]
+    )
+    other = LiveActivity(tmp_path, "b" * 32, feature, len(STAGES))
+    other.start()
+    other.finish("completed")
+    assert _ActivityHandler._package_status(None, tmp_path) == {"status": "UNVERIFIED"}
+
+    receipt_path.write_text("{}", encoding="utf-8")
+    assert main(argv) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "BLOCKED"
+    assert delivered.read_bytes() == package.read_bytes()

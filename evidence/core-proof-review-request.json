@@ -1364,6 +1364,10 @@
         "tests/test_continuation.py::test_persisted_package_rejects_missing_oracle_before_assembly",
         "tests/test_continuation.py::test_persisted_package_refuses_dirty_candidate",
         "tests/test_continuation.py::test_persisted_package_retries_delivery_from_completed_run",
+        "tests/test_continuation.py::test_persisted_package_uses_real_strict_sequence_receipts",
+        "tests/test_studio.py::test_live_unscoped_failure_cannot_borrow_a_success",
+        "tests/test_cli_bootstrap.py::test_daily_prepare_requires_complete_blob_inventory",
+        "tests/test_cli_bootstrap.py::test_daily_watch_revalidates_blobs_during_identity_check",
         "tests/test_cli_bootstrap.py::test_daily_check_empty_index_and_generated_receipts",
         "tests/test_cli_bootstrap.py::test_daily_check_empty_index_rechecks_for_changes",
         "tests/test_cli_bootstrap.py::test_daily_check_adopt_without_tests_never_launches_workers",
@@ -1414,6 +1418,7 @@
         "tests/test_langchain_plugin.py::test_muse_audit_mcp_handles_protocol_errors_without_hanging",
         "tests/test_mcp.py::test_cursor_install_preserves_servers_and_separates_worktrees",
         "tests/test_benchmark_lab.py::test_blind_overlap_compares_unique_cases_and_counts_all_tokens",
+        "tests/test_benchmark_lab.py::test_study_observer_reconciles_registered_funnel",
         "tests/test_security_sensors_pack.py::test_scoreboard_paths_route_to_the_same_sensor_inventory",
         "tests/test_studio.py::test_live_frame_keeps_all_retained_issues_and_refreshes_cached_views",
         "tests/test_studio.py::test_live_incomplete_check_survives_rotation_until_a_receipted_pass",
@@ -1423,6 +1428,7 @@
         "tests/test_cli_bootstrap.py::test_daily_check_polymath_prioritizes_real_gaps_and_preserves_verdict"
       ],
       "inputs": [
+        ".gitattributes",
         ".pre-commit-hooks.yaml",
         "action.yml",
         "factoryline/deep_audit_io.py",

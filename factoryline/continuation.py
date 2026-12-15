@@ -196,16 +196,26 @@ def continuation_summary(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _print_package_report(report):
+    print(f"{report['feature']}: {report['status']}")
+    if report.get("checkpoint"):
+        print(_next_action(report["checkpoint"], report["feature"])["label"])
+    if report.get("detail"):
+        print(" ".join(report["detail"].split()))
+    print(report["next_action"])
+    if report.get("resume_argv"):
+        print(" ".join(report["resume_argv"]))
+    if report.get("package"):
+        print(report["package"])
+
+
 def print_continuation_report(args, report: dict[str, Any]) -> None:
     """Render one presentation of the authoritative continuation outcome."""
     if report.get("schema") == _PERSISTED_RESULT:
         if args.summary_json or args.json:
             print(json.dumps(report, separators=(",", ":")))
         else:
-            print(f"{report['feature']}: {report['status']}")
-            print(report["next_action"])
-            if report.get("package"):
-                print(report["package"])
+            _print_package_report(report)
         return
     if args.summary_json:
         print(json.dumps(continuation_summary(report), separators=(",", ":")))
@@ -502,6 +512,18 @@ def _bound_intent(root: Path, feature: str, directory: Path, contract, package) 
     return current
 
 
+def _blocker_codes(blockers):
+    return sorted(
+        {
+            row["code"]
+            for row in blockers
+            if isinstance(row, dict)
+            and isinstance(row.get("code"), str)
+            and re.fullmatch("[A-Z0-9_]{1,80}", row["code"])
+        }
+    )
+
+
 def _strict_package_evidence(root: Path, intent: dict, run_id: str) -> str:
     from .verification import verify_feature
 
@@ -516,7 +538,13 @@ def _strict_package_evidence(root: Path, intent: dict, run_id: str) -> str:
     )
     sequence = evidence.get("sequence", {})
     if evidence.get("release_ready") is not True or sequence.get("ok") is not True:
-        raise ValueError("strict release verification is incomplete for the pinned run")
+        codes = _blocker_codes(
+            sequence.get("blockers") or evidence.get("blockers") or []
+        )
+        reason = ", ".join(codes[:3]) or "check the selected run and its stage receipts"
+        raise ValueError(
+            f"strict release verification is incomplete for the pinned run ({reason})"
+        )
     policy = evidence["release_contract"]
     if (policy.get("policy_digest"), policy.get("oracle_contract_sha256")) != (
         intent["policy_digest"],
@@ -571,6 +599,19 @@ def _persisted_result(feature: str, status: str, **evidence) -> dict:
 
 def _package_receipt(root: Path, directory: Path, intent: dict, run_id: str) -> dict:
     evidence_sha = _strict_package_evidence(root, intent, run_id)
+    completed = _intent_path(root, directory / "completed-run.json", missing=True)
+    checkpoint = _sealed(
+        dict(
+            schema=_COMPLETED_RUN,
+            intent_sha256=intent["state_sha256"],
+            run_id=run_id,
+            sequence_receipts_sha256=evidence_sha,
+        )
+    )
+    if not completed.exists():
+        write_atomic_json(completed, checkpoint, durable=True, exclusive=True)
+    elif _read_intent_state(root, completed, _COMPLETED_RUN) != checkpoint:
+        raise ValueError("the verified stage sequence changed during delivery")
     source = _intent_path(root, intent["package_source"])
     target = directory / "deliverable" / source.name
     _copy_release_package(root, source, target, intent["package_sha256"])
@@ -641,6 +682,38 @@ def _persist_release_intent_locked(
     return result
 
 
+_PACKAGE_CHECKPOINTS = (
+    "author_spec",
+    "architecture_contract",
+    "architecture_approval",
+    "implementation_fill",
+    "decision_goldens",
+    "scrutiny_floor",
+    "nfr_conflict",
+)
+
+
+def _package_stop(feature, report, evidence):
+    """Only provide locally derived guidance. Never replay an embedded command."""
+    waiting = report["status"] == "waiting_for_human"
+    checkpoint = report.get("paused_at")
+    if waiting and checkpoint in _PACKAGE_CHECKPOINTS:
+        evidence["checkpoint"] = checkpoint
+    stage = report.get("halted_at")
+    if (
+        not waiting
+        and isinstance(stage, str)
+        and re.fullmatch("[A-Za-z0-9_-]+:[A-Za-z0-9_-]{1,64}", stage)
+    ):
+        evidence["detail"] = f"Inspect the failed {stage} stage."
+    return _persisted_result(
+        feature,
+        _WAITING if waiting else _BLOCKED,
+        resume_argv=["factory", "continue", feature, "--persist-intent"],
+        **evidence,
+    )
+
+
 def _resume_package(root: Path, directory: Path, intent: dict, evidence: dict) -> dict:
     receipt_path = _intent_path(root, directory / "package-receipt.json", missing=True)
     if receipt_path.exists():
@@ -661,23 +734,9 @@ def _resume_package(root: Path, directory: Path, intent: dict, evidence: dict) -
         root, feature, release_contract_path=root / intent["contract"]
     )
     evidence["run_id"] = report["run_id"]
-    if report["status"] == "waiting_for_human":
-        return _persisted_result(feature, _WAITING, **evidence)
     if report["status"] != "completed":
-        return _persisted_result(feature, _BLOCKED, **evidence)
+        return _package_stop(feature, report, evidence)
     _bound_intent(root, feature, directory, None, None)
-    write_atomic_json(
-        completed,
-        _sealed(
-            {
-                "schema": _COMPLETED_RUN,
-                "intent_sha256": intent["state_sha256"],
-                "run_id": report["run_id"],
-            }
-        ),
-        durable=True,
-        exclusive=True,
-    )
     return _package_receipt(root, directory, intent, report["run_id"])
 
 
@@ -729,7 +788,13 @@ def _current_intent_view(root: Path, feature: str) -> dict | None:
         "sequence_receipts_sha256",
         "state_sha256",
     )
-    return {key: result[key] for key in fields if key in result}
+    view = {key: result[key] for key in fields if key in result}
+    if (
+        result["status"] == _WAITING
+        and result.get("checkpoint") in _PACKAGE_CHECKPOINTS
+    ):
+        view["checkpoint"] = result["checkpoint"]
+    return view
 
 
 def _current_package_result(
@@ -741,6 +806,9 @@ def _current_package_result(
     target = directory / "deliverable" / Path(pin["package_source"]).name
     return (
         receipt == result
+        and result.get("feature") == pin["feature"]
+        and result.get("status") == _READY
+        and result.get("next_action") == _PACKAGE_ACTIONS[_READY]
         and _intent_path(root, pin["package_source"]).is_file()
         and result["intent_sha256"] == pin["state_sha256"]
         and result["oracle_sha256"] == pin["oracle_sha256"]

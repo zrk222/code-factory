@@ -3302,18 +3302,35 @@ class _ActivityHandler(_StudioHandler):
         from .continuation import persisted_intent_view
         from .live_activity import _assembly_view
 
-        feature = (_assembly_view(root) or {}).get("feature")
+        from . import compat_sha
+
+        assembly = _assembly_view(root) or {}
+        feature = assembly.get("feature")
         if not isinstance(feature, str) or not re.fullmatch(
             r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", feature
         ):
             return {"status": "NO_MISSION"}
         view = persisted_intent_view(root, feature)
-        if not view:
+        if (
+            not view
+            or not view.get("run_id")
+            or compat_sha(view["run_id"]) != assembly.get("run_sha256")
+            or (
+                view["status"] == "LOCAL_PACKAGE_READY"
+                and assembly.get("status") != "completed"
+            )
+            or (
+                view["status"] == "WAITING_FOR_HUMAN"
+                and assembly.get("status") != "waiting_for_human"
+            )
+        ):
             return {"status": "UNVERIFIED"}
         return {
             "status": view["status"],
             "feature": feature,
             "receipt": view["state_sha256"],
+            "run_sha256": assembly["run_sha256"],
+            **({"checkpoint": view["checkpoint"]} if "checkpoint" in view else {}),
         }
 
     def _serve_appforge_media(self, capture_id: str) -> None:

@@ -1313,7 +1313,9 @@ class LiveAssistant:
         from .live_activity import app_scope
 
         with app_scope(self.app):
-            return self._index_stamp(), self.request("prepare")["state"]
+            stamp = self._index_stamp()
+            result = self.request("prepare")
+            return stamp, ("EMPTY" if result.get("no_changes") else result["state"])
 
     def recheck(self):
         """One click during preparation queues a check. More clicks are coalesced."""
@@ -1352,7 +1354,9 @@ class LiveAssistant:
                 report = self.request("check")
                 record_daily_check(self.root, report, operation=op.path)
                 code = 2 if report["verdict"] == "BLOCK" else 0
-                return checked_stamp, "CHECKED"
+                return checked_stamp, (
+                    "EMPTY" if report["verdict"] == "NO_CHANGES" else "CHECKED"
+                )
             finally:
                 done.set()
                 heartbeat.join()

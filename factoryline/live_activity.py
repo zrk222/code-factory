@@ -761,10 +761,17 @@ def _retry_key(row):
     return row.get("brick"), row.get("action"), row.get("target_sha256")
 
 
+def _matchable(row):
+    return row.get("action") not in ("check", "scan") or _weekly_digest(
+        row.get("target_sha256")
+    )
+
+
 def _successful_retry(row):
     return (
         row.get("status") == "finished"
         and row.get("exit_code") == 0
+        and _matchable(row)
         and (row.get("action") not in ("check", "scan") or row.get("verdict") == "PASS")
     )
 
@@ -1113,6 +1120,8 @@ def _assembly_view(root: Path) -> dict | None:
                 if current.get("status") == "waiting_for_human"
                 and pause
                 in (
+                    "author_spec",
+                    "scrutiny_floor",
                     "architecture_contract",
                     "architecture_approval",
                     "implementation_fill",
@@ -1133,6 +1142,7 @@ def _assembly_view(root: Path) -> dict | None:
                 ),
             ),
             "available": True,
+            "run_sha256": compat_sha(current.get("run_id")),
             "current_stage": _activity_labels(
                 current.get("current_stage"), ("module", "stage", "started_at")
             )
@@ -2051,7 +2061,7 @@ def _failure_focus(activity):
     for brick, row in activity["latest_by_brick"].items():
         if not _needs_review(row):
             continue
-        if _retry_key(active.get(brick, {})) == _retry_key(row):
+        if _matchable(row) and _retry_key(active.get(brick, {})) == _retry_key(row):
             return "RETRYING", brick, "WAIT_FOR_RESULT"
         if row["status"] in ("stale", "interrupted"):
             return "INTERRUPTED", brick, "CHECK_RUN_STATE"

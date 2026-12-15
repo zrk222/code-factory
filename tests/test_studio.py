@@ -3886,6 +3886,18 @@ def _assert_live_productivity(page, expect):
     expect(page.locator('[data-brick="factory"] .brick-state')).to_have_text(
         "Preparing staged scan"
     )
+    page.evaluate("""() => {
+      const missing={brick:"factory",action:"check",status:"finished",exit_code:2};
+      paint({...baseFrame,active_by_brick:{},latest_by_brick:{factory:missing},issue_history:[missing],
+        daily_check:{verdict:"NO_CHANGES",scope:"staged",lanes:0,elapsed_ms:5,receipt_sha256:"c".repeat(64)},
+        assistant:{state:"EMPTY"}});
+    }""")
+    expect(page.locator("#prepare-note")).to_contain_text("No staged changes")
+    expect(page.locator("#pilot-check")).to_be_disabled()
+    expect(page.locator("#check-title")).to_contain_text("No staged changes")
+    page.locator('[data-show="open"]').click()
+    expect(page.locator("#operations")).to_contain_text("Original scope unavailable")
+    page.locator("#back-summary").click()
     page.evaluate("() => {paint(baseFrame);delete window.baseFrame;}")
     expect(page.locator("#pilot-check")).to_be_hidden()
     page.set_viewport_size({"width": 1280, "height": 900})
@@ -4425,7 +4437,7 @@ def test_live_incomplete_check_survives_rotation_until_a_receipted_pass(
     monkeypatch.setattr(live, "OPERATION_LIMIT", 2)
     directory = live.live_directory(tmp_path, create=True)
     for verdict in ("INCOMPLETE", None, "PASS"):
-        op = live.LiveOperation(directory, "factory", "check", "codex")
+        op = live.LiveOperation(directory, "factory", "check", "codex", target="staged")
         if verdict:
             live.write_live_record(
                 op.path.with_suffix(".daily"),
@@ -4458,7 +4470,7 @@ def test_live_exit_zero_without_a_verdict_cannot_clear_a_block(tmp_path, monkeyp
         ("WARN", 0),
         ("PASS", 0),
     ]:
-        op = live.LiveOperation(directory, "factory", "check", "codex")
+        op = live.LiveOperation(directory, "factory", "check", "codex", target="staged")
         monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
         live.record_daily_check(
             tmp_path,
@@ -5322,7 +5334,7 @@ def test_live_pause_reasons_and_check_retries_are_scoped(tmp_path):
         (["controls", "fleet"], 0),
         (["check", "--help"], 0),
     ]:
-        LiveOperation(path, "factory", _live_action(args), "codex").record(
+        LiveOperation(path, "factory", _live_action(args), "codex", target=args).record(
             status="finished", exit_code=code
         )
     view = live_view_snapshot(tmp_path)
@@ -5330,7 +5342,13 @@ def test_live_pause_reasons_and_check_retries_are_scoped(tmp_path):
     assert view["resolved_commands"] == 0
     from factoryline.live_activity import write_live_record
 
-    retry = LiveOperation(path, "factory", _live_action(["check", "--staged"]), "codex")
+    retry = LiveOperation(
+        path,
+        "factory",
+        _live_action(["check", "--staged"]),
+        "codex",
+        target=["check", "--staged"],
+    )
     retry.record(status="finished", exit_code=0)
     assert live_view_snapshot(tmp_path)["resolved_commands"] == 0
     write_live_record(
@@ -5490,6 +5508,39 @@ def test_live_companion_keeps_existing_entry_point(monkeypatch):
         "strict",
         "demo",
     ]
+
+
+@pytest.mark.parametrize("action", ["check", "scan"])
+def test_live_unscoped_failure_cannot_borrow_a_success(tmp_path, monkeypatch, action):
+    from factoryline import live_activity as live
+
+    monkeypatch.setattr(live, "OPERATION_LIMIT", 2)
+    directory = live.live_directory(tmp_path, create=True)
+    live.LiveOperation(directory, "factory", action, "codex").record(
+        status="finished", exit_code=2
+    )
+    for scope in (None, "staged"):
+        op = live.LiveOperation(directory, "factory", action, "codex", target=scope)
+        assert live.workspace_focus(tmp_path)["situation"] != "RETRYING"
+        live.write_live_record(
+            op.path.with_suffix(".daily"),
+            dict(
+                scope="staged",
+                verdict="PASS",
+                receipt_sha256="c" * 64,
+                elapsed_ms=3,
+                lanes=1,
+            ),
+        )
+        op.record(status="finished", exit_code=0)
+        assert live.live_view_snapshot(tmp_path)["resolved_commands"] == 0
+    for _ in range(3):
+        live.LiveOperation(directory, "forge", "qa", "codex").record(
+            status="finished", exit_code=0
+        )
+    view = live.live_view_snapshot(tmp_path)
+    assert view["focus"]["situation"] == "ATTENTION"
+    assert len(view["issue_history"]) == 1
 
 
 def test_live_assist_single_flight_no_prepare_credit(tmp_path):

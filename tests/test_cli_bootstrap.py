@@ -2836,7 +2836,8 @@ def test_daily_staged_session_invalidates_prepare_without_recording(
         assert request("check")["reused_scan"] is False
 
         git("rm", "-q", "--cached", "value.py")
-        assert request("prepare")["state"] == "UNAVAILABLE"
+        empty = request("prepare")
+        assert empty["state"] == "UNAVAILABLE" and empty["no_changes"] is True
         git("add", "value.py")
         assert request("check")["reused_scan"] is False
 
@@ -2845,7 +2846,56 @@ def test_daily_staged_session_invalidates_prepare_without_recording(
         assert blocked["verdict"] == "BLOCK" and blocked["reused_scan"] is False
         scan["static_security"]["state"] = "CLEAN"
         assert request("check")["reused_scan"] is False
+        with monkeypatch.context() as patch:
+
+            def abort(_):
+                raise RuntimeError("receipt interrupted")
+
+            patch.setattr(daily, "_seal_check", abort)
+            with pytest.raises(RuntimeError, match="receipt interrupted"):
+                request("check")
+        assert request("check")["reused_scan"] is False
     assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("case", ["duplicate", "malformed"])
+def test_daily_prepare_requires_complete_blob_inventory(tmp_path, monkeypatch, case):
+    daily, _, scan = _daily_fixture(tmp_path, monkeypatch)
+    if case == "duplicate":
+        scan["staged_scope"]["captured"] *= 2
+    else:
+        scan["staged_scope"]["captured"][0]["sha256"] = "wrong"
+    monkeypatch.setattr(daily, "_watch_identity", lambda *_: "scanner")
+    monkeypatch.setattr(daily, "_check_child", lambda *_: scan)
+    with daily.staged_session(tmp_path) as request:
+        result = request("prepare")
+        assert result["state"] == "UNAVAILABLE"
+        assert "no_changes" not in result
+        assert request("check")["reused_scan"] is False
+
+
+def test_daily_watch_revalidates_blobs_during_identity_check(tmp_path, monkeypatch):
+    from threading import Event
+
+    daily, _, _ = _daily_fixture(tmp_path, monkeypatch)
+    verified = Event()
+    verify = daily._watch_verify_blobs
+
+    def validate(*args):
+        verify(*args)
+        verified.set()
+
+    def identity(*args):
+        assert verified.wait(5), "a cache hit waited for identity before validating Git"
+        return "scanner"
+
+    monkeypatch.setattr(daily, "_watch_identity", lambda *_: "scanner")
+    with daily.staged_session(tmp_path) as request:
+        assert request("prepare")["state"] == "READY"
+        monkeypatch.setattr(daily, "_watch_verify_blobs", validate)
+        monkeypatch.setattr(daily, "_watch_identity", identity)
+        check = request("check")
+        assert check["reused_scan"] and check["verdict"] == "PASS"
 
 
 def test_daily_watch_rejects_missing_staged_blob(tmp_path, monkeypatch):

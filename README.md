@@ -234,7 +234,8 @@ configuration and scanner fingerprint. A blocked request clears the cache.
 
 Run `factory live --assist` in a trusted Git workspace. Open the printed
 loopback URL and keep the terminal running. This standalone view prepares
-a staged scan when the index changes. **Recheck staged** uses the same
+a staged scan when the index changes. An empty index disables **Recheck staged**
+and earns no credit. The button uses the same
 offline check and revalidates the inputs. Preparation alone awards no credit.
 A click during preparation queues one recheck. Standard Live and embedded IDE
 views remain read-only. Stop the standalone session with Ctrl+C.
@@ -280,7 +281,8 @@ Store the manifest outside the commit it names. An authorized build can
 produce the expected bytes during Assembly. If the final digest is unknown,
 build and review the artifact before pinning it. CF cannot infer or approve
 a new digest. After a human checkpoint, repeat the last command. The same
-command retries an interrupted delivery against the completed run. Changed
+command retries an interrupted delivery against the verified run. Live checks
+the current run before showing its package receipt, even if the feature name repeats. Changed
 intent, tracked changes, stale evidence or mismatched bytes block delivery.
 `LOCAL_PACKAGE_READY` means CF verified the exact local artifact and wrote
 it under `.factory/continuation/checkout/deliverable/` alongside a package

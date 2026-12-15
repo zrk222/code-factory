@@ -1518,7 +1518,7 @@ def _watch_cat_file(root, deadline, mode, request):
     return result.stdout
 
 
-def _watch_verify_blobs(root, deadline, snapshot, scan):
+def _watch_verify_blobs(root, deadline, snapshot, expected):
     """Reject missing or altered objects before crediting an index cache hit."""
     from io import BytesIO
     from .cli_ops import _JANITOR_FILE_BYTES, _JANITOR_HISTORY_BYTES
@@ -1527,8 +1527,6 @@ def _watch_verify_blobs(root, deadline, snapshot, scan):
     if hashlib.sha256(raw).hexdigest() != snapshot["change_sha256"]:
         raise ValueError("Git snapshot changed during capture. Retry the check.")
     _, rows = _index_changes(raw)
-    packets = scan["staged_scope"]["captured"]
-    expected = {packet["path"]: packet["sha256"] for packet in packets}
     if sorted(expected) != [path for path, _ in rows]:
         raise ValueError("Incomplete staged blob inventory. Retry the check.")
     request = "".join(f"{oid}\n" for _, oid in rows).encode("ascii")
@@ -1568,11 +1566,7 @@ def _daily_scan_lane(args, root, deadline, report, snapshot):
             flags.append("--check-deps")
         return _check_child(root, deadline, "scan", *flags)
     identity = report["scanner_sha256"]
-    report["reused_scan"] = (
-        cache.get("snapshot") == snapshot and cache.get("identity") == identity
-    )
     if report["reused_scan"]:
-        _watch_verify_blobs(root, deadline, snapshot, cache["scan"])
         return cache["scan"]
     cache.clear()
     scan = _check_child(root, deadline, "scan", "--staged")
@@ -1581,7 +1575,21 @@ def _daily_scan_lane(args, root, deadline, report, snapshot):
         scope.get(key)
         for key in ("excluded", "deleted_or_nonregular", "excluded_factory_paths")
     ):
-        cache.update(snapshot=snapshot, scan=scan, identity=identity)
+        from . import is_sha256_hex
+
+        packets = scope["captured"]
+        blobs = {
+            packet["path"]: packet["sha256"]
+            for packet in packets
+            if is_sha256_hex(packet.get("sha256"))
+        }
+        if len(blobs) == len(packets) and sorted(blobs) == snapshot["paths"]:
+            cache.update(
+                snapshot={**snapshot, "paths": snapshot["paths"].copy()},
+                scan=scan,
+                identity=identity,
+                blobs=blobs,
+            )
     return scan
 
 
@@ -1635,19 +1643,28 @@ def _watch_session(args):
             if verb not in ("prepare", "check"):
                 args._warm.clear()
                 raise ValueError("Send prepare, check or quit.")
-            report = _evaluate_check(args)
-            if report["verdict"] != "PASS":
+            try:
+                report = _evaluate_check(args)
+                if report["verdict"] != "PASS":
+                    args._warm.clear()
+                    if "reused_scan" in report:
+                        report["reused_scan"] = False
+                if verb == "prepare":
+                    return {
+                        "schema": "factory.check.prepare.v1",
+                        "state": "READY" if args._warm else "UNAVAILABLE",
+                        "elapsed_ms": report["elapsed_ms"],
+                        "actions": report["actions"],
+                        **(
+                            {"no_changes": True}
+                            if report["verdict"] == "NO_CHANGES"
+                            else {}
+                        ),
+                    }
+                return _seal_check(report)
+            except BaseException:
                 args._warm.clear()
-                if "reused_scan" in report:
-                    report["reused_scan"] = False
-            if verb == "prepare":
-                return {
-                    "schema": "factory.check.prepare.v1",
-                    "state": "READY" if args._warm else "UNAVAILABLE",
-                    "elapsed_ms": report["elapsed_ms"],
-                    "actions": report["actions"],
-                }
-            return _seal_check(report)
+                raise
 
         yield request
 
@@ -1819,7 +1836,15 @@ def _daily_inputs(args, root, deadline, report):
         report["snapshot"] = snapshot
         rules = _check_policy(root, deadline, snapshot)
         if identity:
-            report["scanner_sha256"] = identity.result(timeout=_remaining(deadline))
+            # Validate the index while the same worker still hashes the scanner.
+            cache = args._warm
+            matched = cache.get("snapshot") == snapshot
+            report["reused_scan"] = False
+            if matched:
+                _watch_verify_blobs(root, deadline, snapshot, cache["blobs"])
+            scanner = identity.result(timeout=_remaining(deadline))
+            report["scanner_sha256"] = scanner
+            report["reused_scan"] = matched and cache["identity"] == scanner
         return snapshot, rules
     finally:
         if identity:
