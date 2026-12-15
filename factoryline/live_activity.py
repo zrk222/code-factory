@@ -1344,5 +1344,5 @@ def activity_identity(root: Path) -> dict:
         "workspace_sha256": identity,
         "reporting": "read-only.v1",
         "handoffs": "replay.v1",
-        "motion": "events.v2",
+        "motion": "events.v3",
     }

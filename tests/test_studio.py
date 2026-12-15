@@ -3689,6 +3689,29 @@ def _assert_live_working_cards(page, snapshot, cards, expect):
         expect(card.locator(".brick-description")).to_have_text(f"src/{brick}.py")
 
 
+def _assert_arrow_moves(route):
+    """Check actual SVG dash movement and direction, not only CSS class names."""
+    pulse = route.locator(".pulse")
+    assert pulse.evaluate("""async path => {
+        const start = Number.parseFloat(getComputedStyle(path).strokeDashoffset);
+        for (let n = 0; n < 60; n++) {
+          await new Promise(requestAnimationFrame);
+          const delta = (start - parseFloat(getComputedStyle(path).strokeDashoffset) + 64) % 64;
+          if (delta > 0.2 && delta < 32) return true;
+        }
+        return false;
+    }""")
+    assert route.evaluate("""svg => {
+        const path = svg.querySelector(".wire");
+        const end = path.getPointAtLength(path.getTotalLength());
+        const to = svg.dataset.to;
+        const box = svg.getBoundingClientRect();
+        const target = document.querySelector('[data-brick="' + to + '"]').parentElement.getBoundingClientRect();
+        return Math.abs(end.x + box.left - target.left - target.width / 2) < 2 &&
+          Math.abs(end.y + box.top - target.top + 6) < 2;
+    }""")
+
+
 def _assert_live_transfers(page, snapshot, cards, route, expect):
     import re
 
@@ -3736,11 +3759,16 @@ def _assert_live_transfers(page, snapshot, cards, route, expect):
         expect(route).to_have_attribute("data-repaired", "true")
         expect(route.locator(".pulse")).to_have_css("animation-name", "route-pulse")
         expect(page.locator("#handoff-badge")).to_have_text("Resolved")
+        _assert_arrow_moves(route)
     page.set_viewport_size({"width": 375, "height": 800})
     expect(route.locator(".wire")).to_have_attribute(
         "d", re.compile(r".* H[-0-9.]+ V[-0-9.]+ H.*")
     )
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    _assert_arrow_moves(route)
+    page.locator("#pause").click()
+    expect(route.locator(".pulse")).to_have_css("animation-play-state", "paused")
+    page.locator("#pause").click()
     page.emulate_media(reduced_motion="reduce")
     expect(route.locator(".pulse")).to_have_css("animation-name", "none")
     replay = page.locator("#replay-flow")
@@ -3833,6 +3861,10 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             pytest.skip("Brick depth verification requires Chromium")
         with playwright.chromium.launch(executable_path=executable) as browser:
             page = browser.new_page(viewport={"width": 1280, "height": 900})
+            if theme == "dark":
+                page.add_init_script(
+                    "window.ResizeObserver = undefined; AbortSignal.timeout = undefined"
+                )
             url = f"http://studio.test/?theme={theme}"
             page.route(
                 url, lambda route: route.fulfill(content_type="text/html", body=html)
@@ -3946,6 +3978,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             expect(route).to_have_attribute("data-to", "forge")
             expect(route.locator(".pulse")).to_have_css("animation-name", "route-pulse")
             expect(page.locator("#handoff-banner-chain")).to_contain_text("Codex")
+            _assert_arrow_moves(route)
             snapshot["active_by_brick"] = {}
             snapshot["operations"] = []
             snapshot["daily_check"] = dict(

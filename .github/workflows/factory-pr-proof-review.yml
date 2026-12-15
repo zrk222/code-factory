@@ -138,6 +138,8 @@ jobs:
                   "ci-evidence-continuity": "code-factory-3-compile",
                   "prd-intent-contract": "code-factory-1-spec",
               }
+              if "live-gallery-delivery" in selected:
+                  packages.append("playwright==1.57.0")
               selected_companions = {companion_for_gate[name] for name in selected if name in companion_for_gate}
               if selected_companions or "evidence-boundaries" in selected:
                   extras = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]
@@ -158,6 +160,10 @@ jobs:
                   "install",
                   *packages,
               ], check=True)
+              if "live-gallery-delivery" in selected:
+                  subprocess.run([
+                      sys.executable, "-m", "playwright", "install", "chromium",
+                  ], check=True)
           for gate in gates:
               name = gate["name"]
               if not re.fullmatch(r"[a-z][a-z0-9-]+", name):
