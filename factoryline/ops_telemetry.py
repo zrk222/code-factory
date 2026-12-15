@@ -10,7 +10,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
+import tempfile
 import time
 import uuid
 from collections import OrderedDict
@@ -371,16 +373,41 @@ def _write_provenance_cache(cache: Path, value: dict[str, Any]) -> None:
         pass
 
 
+_LIFECYCLE_PATTERNS = (
+    "/lifecycle/" + "[0-9a-f]" * 32 + ".json\n/lifecycle/.*.json.*.tmp\n"
+)
 _LOCAL_STATE = (
     "/.gitignore\n"
-    "/ops/lifecycle/" + "[0-9a-f]" * 32 + ".json\n"
-    "/ops/lifecycle/.*.json.*.tmp\n"
-    "/cache/security-sensors.v1.json\n"
+    + _LIFECYCLE_PATTERNS.replace("/lifecycle/", "/ops/lifecycle/")
+    + "/cache/security-sensors.v1.json\n"
     "/adoption/events/*.json\n"
     "/adoption/first-proof/first-proof-*/\n"
     "/live*/operation-*.json\n"
     "/live*/operation-*.daily\n"
 ).encode("ascii")
+_LOCAL_POLICIES = {
+    ".factory/.gitignore": _LOCAL_STATE,
+    ".factory/ops/.gitignore": ("/.gitignore\n" + _LIFECYCLE_PATTERNS).encode("ascii"),
+}
+
+
+def _install_ignore(marker: Path, contents: bytes) -> None:
+    """Publish complete bytes without replacing a file or opening a link target."""
+    if os.path.lexists(marker):
+        return
+    fd, path = tempfile.mkstemp(dir=marker.parent, prefix=".ignore-", suffix=".tmp")
+    pending = Path(path)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(contents)
+        if os.name == "nt":
+            pending.rename(marker)
+        else:
+            os.link(pending, marker)
+    except FileExistsError:
+        pass
+    finally:
+        pending.unlink(missing_ok=True)
 
 
 def _lifecycle_directory(root: Path) -> Path:
@@ -393,11 +420,8 @@ def _lifecycle_directory(root: Path) -> Path:
         if folder.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
             raise ValueError("Linked telemetry directory")
     if (root / ".git").exists():
-        try:
-            with (root / ".factory/.gitignore").open("xb") as stream:
-                stream.write(_LOCAL_STATE)
-        except FileExistsError:
-            pass
+        for name, contents in _LOCAL_POLICIES.items():
+            _install_ignore(root / name, contents)
     return folder
 
 

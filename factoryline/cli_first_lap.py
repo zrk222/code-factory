@@ -1709,11 +1709,13 @@ def _recheck_inputs(args, root, deadline, report, snapshot):
             pending.cancel()
 
 
-def _empty_check(args, root, deadline, report, snapshot):
+def _empty_check(args, root, deadline, report, snapshot, rules):
     """Only an ordinary empty hook is a no-op. Explicit proof requests still fail."""
     if any(
         (
             args.since,
+            args.strict,
+            "block" in rules.values(),
             args.agent,
             args.task,
             args.trust_tests,
@@ -1739,7 +1741,7 @@ def _daily_check(args, root, deadline, report):
     )
     paths = snapshot["paths"]
     if not paths:
-        return _empty_check(args, root, deadline, report, snapshot)
+        return _empty_check(args, root, deadline, report, snapshot, rules)
     levels = {rules.get(Path(p).suffix.lower(), rules.get("*", "warn")) for p in paths}
     strict = args.strict or args.agent or bool(args.task) or "block" in levels
     report["policy"] = "block" if strict else "warn" if "warn" in levels else "observe"
@@ -1991,19 +1993,28 @@ def _print_daily_check(report):
 
 
 def _out_of_time(args, report, budget, exc):
-    """Running out of time judges nothing: INCOMPLETE, or BLOCK when evidence is required."""
+    """A timeout cannot clear a block or bypass an unread policy."""
     for key in ("repair", "incident", "regression"):
         report.pop(key, None)
+    lanes = report.get("lanes", [])
+    if report.get("policy") not in ("observe", "warn") or any(
+        lane["state"] in ("BLOCK", "HOLLOW_TEST_DETECTED") for lane in lanes
+    ):
+        report["actions"].append(
+            f"{exc} Check blocked. Retry with time to verify all required evidence."
+        )
+        return "BLOCK"
     required = args.strict or args.agent or args.task or report.get("required_security")
+    progress = "Check incomplete" if lanes else "Nothing was judged"
     report["actions"].append(
-        f"{exc} Nothing was judged within {budget}s."
+        f"{exc} {progress} within {budget}s."
         + (
             ""
             if args.since
             else " Run the full check: factory check --since origin/main"
         )
     )
-    return "BLOCK" if required or report.get("policy") == "block" else "INCOMPLETE"
+    return "BLOCK" if required else "INCOMPLETE"
 
 
 def _run_check(args):

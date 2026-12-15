@@ -427,12 +427,15 @@ def _inventory_candidate_file(
 
 
 def _local_state_policy(root: Path, name: str) -> bool:
-    if name != ".factory/.gitignore":
+    if not name.endswith("/.gitignore"):
         return False
-    from .ops_telemetry import _LOCAL_STATE
+    from .ops_telemetry import _LOCAL_POLICIES
 
+    expected = _LOCAL_POLICIES.get(name)
+    if expected is None:
+        return False
     with local_file(root, name).open("rb") as stream:
-        return stream.read(len(_LOCAL_STATE) + 1) == _LOCAL_STATE
+        return stream.read(len(expected) + 1) == expected
 
 
 def _ignored_names(root: Path) -> list[str]:

@@ -2434,7 +2434,10 @@ def test_daily_check_empty_index_and_generated_receipts(tmp_path, monkeypatch, c
     empty = _daily_verdict(tmp_path, capsys)
     assert empty["verdict"] == "NO_CHANGES" and empty["lanes"] == []
     assert set(empty["security_controls"]["states"].values()) == {"not_run"}
-    assert _daily_verdict(tmp_path, capsys, "--agent")["verdict"] == "BLOCK"
+    for flag in ("--strict", "--agent"):
+        blocked = _daily_verdict(tmp_path, capsys, flag)
+        assert blocked["verdict"] == "BLOCK" and not blocked["lanes"]
+        assert "No changes selected" in blocked["actions"][-1]
     git("add", "-A")
     index = daily._check_snapshot(tmp_path, time.monotonic() + 10, None, False)
     assert index["paths"] == ["value.py"]
@@ -2451,6 +2454,47 @@ def test_daily_check_empty_index_and_generated_receipts(tmp_path, monkeypatch, c
         status="completed",
     )
     assert policy.read_text(encoding="utf8") == "my-policy\n"
+
+
+def test_daily_check_keeps_receipts_private_with_existing_policy(tmp_path, monkeypatch):
+    from factoryline.ops_telemetry import _lifecycle_directory
+    from factoryline.deep_audit_io import _local_state_policy
+
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    policy = tmp_path / ".factory/.gitignore"
+    policy.parent.mkdir()
+    policy.write_text("/.gitignore\n", encoding="ascii")
+    folder = _lifecycle_directory(tmp_path)
+    (folder / ("a" * 32 + ".json")).write_text("{}", encoding="ascii")
+    (folder.parent / "keep.json").write_text("{}", encoding="ascii")
+    git("add", "-A")
+    staged = subprocess.check_output(
+        ["git", "-C", str(tmp_path), "diff", "--cached", "--name-only"], text=True
+    )
+    assert staged.splitlines() == [".factory/ops/keep.json", "value.py"]
+    assert policy.read_text(encoding="ascii") == "/.gitignore\n"
+    name = ".factory/ops/.gitignore"
+    assert _local_state_policy(tmp_path, name)
+    (tmp_path / name).write_bytes(b"custom\n")
+    _lifecycle_directory(tmp_path)
+    assert (tmp_path / name).read_bytes() == b"custom\n"
+    assert not _local_state_policy(tmp_path, name)
+
+
+def test_daily_check_never_writes_through_ignore_links(tmp_path, monkeypatch):
+    from factoryline.ops_telemetry import _lifecycle_directory
+
+    _daily_fixture(tmp_path, monkeypatch)
+    ops = tmp_path / ".factory/ops"
+    ops.mkdir(parents=True)
+    outside = tmp_path / "outside.txt"
+    for directory in (ops, ops.parent):
+        try:
+            (directory / ".gitignore").symlink_to(outside)
+        except OSError:
+            pytest.skip("symlinks unavailable")
+    _lifecycle_directory(tmp_path)
+    assert not outside.exists()
 
 
 def test_daily_check_empty_index_rechecks_for_changes(tmp_path, monkeypatch, capsys):
@@ -2494,7 +2538,9 @@ def test_daily_check_proof_trust_and_coverage(tmp_path, monkeypatch, capsys):
         "-qm",
         "start",
     )
-    assert _daily_verdict(tmp_path, capsys)["verdict"] == "NO_CHANGES"
+    blocked = _daily_verdict(tmp_path, capsys)
+    assert blocked["verdict"] == "BLOCK" and not blocked["lanes"]
+    assert "No changes selected" in blocked["actions"][-1]
     (tmp_path / "value.py").write_text("value = 2\n", encoding="utf8")
     git("add", "value.py")
     marker = {"demo": False, "marker": "TEST_CAUGHT_BREAK", "receipt_sha256": "b" * 64}
@@ -2594,6 +2640,25 @@ def test_daily_check_out_of_time_is_incomplete_unless_strict(
     with pytest.raises(daily.CheckDeadline, match="ran out of time"):
         daily._check_child(tmp_path, 10**12, "scan", "--staged")
     assert "Test my change     factory first-proof --since HEAD" in _QUICK_HELP
+
+
+def test_daily_check_timeout_preserves_blocks_and_unknown_policy(
+    tmp_path, monkeypatch, capsys
+):
+    daily, _, scan = _daily_fixture(tmp_path, monkeypatch)
+
+    def late(*args):
+        raise daily.CheckDeadline("budget exhausted")
+
+    scan["state"] = "BLOCKED"
+    monkeypatch.setattr(daily, "_recheck_inputs", late)
+    blocked = _daily_verdict(tmp_path, capsys)
+    assert blocked["lanes"][0]["state"] == "BLOCK"
+    assert blocked["verdict"] == "BLOCK"
+    assert "Nothing was judged" not in blocked["actions"][-1]
+
+    monkeypatch.setattr(daily, "_check_policy", late)
+    assert _daily_verdict(tmp_path, capsys)["verdict"] == "BLOCK"
 
 
 def test_daily_check_detects_changed_lane_bytes():

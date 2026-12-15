@@ -1,11 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.52.12 (2026-12-15)
 
-- `factory check --staged` reports INCOMPLETE, not BLOCK, when its time budget runs out before a verdict. `--strict`, agent and task checks, a `block` policy and required security controls still block.
-- `factory first-proof --since` names changed functions when no pytest file mentions them or their module (UNCOVERED) and gains `--strict`, which exits 1 on MISSED or UNCOVERED. The `code-factory-first-proof` hook uses it.
-- First Proof prefers a PATH interpreter that has pytest. `--mine` with no runnable interpreter now fails instead of showing the built-in sample.
-- The upgrade notice names the interpreter running Code Factory. The start screen lists `factory first-proof --since HEAD`.
+- **Keep empty commits moving.** A plain staged check returns `NO_CHANGES` without claiming proof. Strict checks and committed block rules still require changes. Generated lifecycle receipts stay out of Git without hiding your own files.
+- **Find gaps in changed Python code.** First Proof names uncovered functions when no eligible candidate is found and no pytest file mentions the function or its module. The strict hook exits 1 on a missed mutation or an uncovered change.
+- **Know when the clock ran out.** An ordinary staged check reports `INCOMPLETE` when its scan times out. Required checks still block. First Proof prefers a Python environment with pytest, and upgrade guidance points to the running interpreter.
+
+- The daily check rechecks Git state before accepting a no-op. Existing ignore files and linked targets are preserved. Only exact generated ignore policies are excluded from deep audit inventory.
+- The strict First Proof hook uses `factory first-proof --since HEAD --strict`. `--mine` reports a missing test environment instead of substituting the sample.
+- A timeout on an advisory check leaves a local receipt without release authority. See [#720](https://github.com/zrk222/code-factory/pull/720).
 
 ## 0.52.11 (2026-12-14)
 
