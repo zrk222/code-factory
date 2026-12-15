@@ -335,6 +335,11 @@ def _add_issues_parser(sub):
         help="explicit advanced use of private environment credentials instead of a connection",
     )
     parser.add_argument("--provider", choices=["linear", "jira", "github"])
+    parser.add_argument(
+        "--web",
+        action="store_true",
+        help="Jira browser sign-in via installed Atlassian CLI, for connect and read-only import",
+    )
     parser.add_argument("--issue", help="project issue key, for example APP-123")
     parser.add_argument("--site", default="", help="HTTPS Jira Cloud site (Jira only)")
     parser.add_argument(

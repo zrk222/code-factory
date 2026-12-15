@@ -58,7 +58,7 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
     scan.add_argument(
         "--max-files",
         type=int,
-        help="Python source budget, 1..2000 (default: 2000); over-budget inventories are blocked without truncation",
+        help="Python source budget and separate staged text budget, 1..2000 (default: 2000)",
     )
     scan.add_argument(
         "--partition",
@@ -701,16 +701,17 @@ def _check_scan(scan, staged):
         "pattern_state": fast.get("patterns", {}).get("state"),
         "pattern_matches": fast.get("patterns", {}).get("files_matched"),
         "advisory_sha256": compat_sha(fast),
+        **(
+            {"text_integrity": scan["text_integrity"]}
+            if "text_integrity" in scan
+            else {}
+        ),
         "leads": len(fast.get("findings", [])),
         "receipt_sha256": scan["run_receipt_sha256"],
     }
 
 
 def _check_static_actions(row, scan):
-    if row["static_state"] == "NO_SOURCES":
-        return [
-            f"No Python sources. Offline patterns checked {row['pattern_files']} files. Review language coverage before proceeding."
-        ]
     actions = []
     if row["static_state"] == "FINDINGS" or "BLOCKED" in (
         row["full_scan_state"],
@@ -721,7 +722,11 @@ def _check_static_actions(row, scan):
             for f in _scan_findings(scan)[:5]
         ]
         actions.append("Review scan results before retrying. " + " ".join(locations))
-    if (
+    if row["static_state"] == "NO_SOURCES":
+        actions.append(
+            f"No Python sources. Offline patterns checked {row['pattern_files']} files. Review language coverage before proceeding."
+        )
+    elif (
         row["static_state"] not in {"CLEAN", "FINDINGS", "BLOCKED"}
         or not row["complete"]
         or not row["audited"]
@@ -734,6 +739,10 @@ def _check_static_actions(row, scan):
 
 def _check_scan_actions(row, scan, paths, policy):
     gaps = _check_static_actions(row, scan)
+    if row.get("text_integrity", {}).get("omitted_count"):
+        gaps.append(
+            "Review staged text omissions. Check the file budget and TOML parser availability."
+        )
     if row["omitted"]:
         gaps.append("Inspect excluded, deleted or nonregular staged paths.")
     if _pattern_status(row) == "incomplete" or (row["leads"] and policy != "observe"):
@@ -2154,6 +2163,7 @@ def _print_daily_check(report):
         print("  Required evidence missing: " + ", ".join(missing))
     for lane in report["lanes"]:
         print(f"  {lane['lane']}  {lane['state']}")
+        _print_text_integrity(lane.get("text_integrity"))
         for row in lane.get("worker_coverage", []):
             print(f"    {row['language']}  {row['sources']} sources  {row['state']}")
     savings = report.get("token_economy", {})
@@ -3434,7 +3444,7 @@ def _scan_staged(args: Any) -> dict:
     from . import compat_sha
     from .adoption import run_repo_scan
     from .cli_ops import _janitor_capture, _janitor_git
-    from .security_sensors.fast_checks import run_fast_checks
+    from .security_sensors.fast_checks import check_staged_text, run_fast_checks
 
     if (
         args.worker_config
@@ -3465,8 +3475,12 @@ def _scan_staged(args: Any) -> dict:
         captured = Path(directory)
         packets, excluded = _janitor_capture(workspace, captured, rows)
         result = run_repo_scan(captured, deep=False, max_files=args.max_files)
+        integrity = check_staged_text(
+            captured, [packet["path"] for packet in packets], args.max_files or 2000
+        )
         if not (args.no_fast_checks or args.sarif):
             result["fast_checks"] = run_fast_checks(captured, deps=False)
+    result["text_integrity"] = integrity
     result["staged_scope"] = {
         "kind": "git_index",
         "change_sha256": hashlib.sha256(raw).hexdigest(),
@@ -3479,6 +3493,12 @@ def _scan_staged(args: Any) -> dict:
         0,
         "Only changed, regular, bounded Git index blobs were available to this offline scan.",
     )
+    if integrity["findings"]:
+        result.update(state="BLOCKED", verdict="BLOCKED")
+    elif result["state"] == "PASS" and (
+        integrity["omitted_count"] or integrity["unsupported_extensions"] or excluded
+    ):
+        result.update(state="INCOMPLETE", verdict="INCOMPLETE")
     result.pop("scan_sha256", None)
     result.pop("run_receipt_sha256", None)
     result["scan_sha256"] = compat_sha(result)
@@ -3795,12 +3815,7 @@ def _print_repo_scan(
     print(f"state    : {result['state']}")
     print(f"verdict  : {result['verdict']}")
     _print_scan_elapsed(result, elapsed)
-    if scope := result.get("staged_scope"):
-        print(
-            f"Git index: {len(scope['captured'])} captured, {len(scope['excluded'])} excluded by size, "
-            f"{len(scope.get('excluded_factory_paths', []))} reserved .factory paths skipped, "
-            f"{len(scope['deleted_or_nonregular'])} deleted or nonregular; offline source checks."
-        )
+    _print_staged_scope(result)
     assessment = result.get("assessment", {})
     print(
         f"inventory: {assessment.get('files_discovered', 0)} files ({assessment.get('inventory_sha256', 'unavailable')[:12]})"
@@ -3856,6 +3871,35 @@ def _print_repo_scan(
         print(f"error    : {error}", file=sys.stderr)
 
 
+def _print_staged_scope(result: dict) -> None:
+    if scope := result.get("staged_scope"):
+        print(
+            f"Git index: {len(scope['captured'])} captured, {len(scope['excluded'])} excluded by size, "
+            f"{len(scope.get('excluded_factory_paths', []))} reserved .factory paths skipped, "
+            f"{len(scope['deleted_or_nonregular'])} deleted or nonregular; offline source checks."
+        )
+    _print_text_integrity(result.get("text_integrity"))
+
+
+def _print_text_integrity(integrity):
+    if not integrity:
+        return
+    counts = ", ".join(
+        f"{kind} {row['checked']}/{row['matched']} checked, {row['failed']} failed"
+        for kind, row in integrity["coverage"].items()
+        if row["matched"]
+    )
+    if counts:
+        print(f"integrity: {counts}. Syntax and text integrity only.")
+    if integrity["unsupported_extensions"]:
+        suffixes = ", ".join(map(ascii, integrity["unsupported_extensions"]))
+        print(f"uncovered: {suffixes}")
+    if integrity["omitted_count"]:
+        print(
+            "next     : Review the staged text file budget and TOML parser availability."
+        )
+
+
 def _print_scan_blocking_reason(security: dict, coverage: dict) -> None:
     discovered = coverage.get("files_discovered", 0)
     limit = coverage.get("limit") or discovered
@@ -3895,6 +3939,7 @@ def _print_scan_blocking_reason(security: dict, coverage: dict) -> None:
 
 def _scan_findings(result: dict) -> list:
     findings = list(result.get("static_security", {}).get("findings", []))
+    findings.extend(result.get("text_integrity", {}).get("findings", []))
     deep = result.get("deep_audit") or {}
     findings.extend(deep.get("native_domains", {}).get("findings", []))
     for lane in deep.get("lanes", []):
@@ -4100,6 +4145,11 @@ def _sarif_scan_properties(result: dict, code: int) -> dict:
         properties["scanSha256"] = scan_hash
     if partition := result.get("source_partition"):
         properties["sourcePartition"] = partition
+    if integrity := result.get("text_integrity"):
+        properties["stagedTextIntegrity"] = {
+            key: integrity[key]
+            for key in ("coverage", "omitted_count", "unsupported_extensions")
+        }
     properties.update(_sarif_native_context(result))
     properties["contractSha256"] = scan_output_contract()["contract_sha256"]
     return properties

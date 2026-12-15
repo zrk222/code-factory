@@ -2273,6 +2273,8 @@ def test_tracker_studio_preview_switches_without_stale_receipts():
         )
 
     with api.sync_playwright() as engine:
+        if not Path(engine.chromium.executable_path).is_file():
+            pytest.skip("Chromium unavailable")
         browser = engine.chromium.launch()
         page = browser.new_page()
         page.route("http://studio.test/**", serve)
@@ -2434,6 +2436,38 @@ def test_tracker_studio_secure_preview_and_ticket_import(tmp_path, monkeypatch):
             )
         with studio._TRACKER_WORK:
             assert post(jira)[0] == 409
+        web = dict(provider="jira", action="web-import", tenant="team", issue="APP-12")
+        browser_calls = []
+
+        def browser_issue(root, issue, site):
+            browser_calls.append((issue, site))
+            return {
+                "key": issue,
+                "title": "untrusted-data",
+                "description": "test-private",
+            }
+
+        monkeypatch.setattr(integrations, "_jira_web_fetch", browser_issue)
+        monkeypatch.setattr(
+            integrations, "jira_web_connect", lambda root: {"state": "AUTHORIZED"}
+        )
+        assert post(dict(jira, action="connect"), False)[0] == 403
+        assert post(dict(jira, action="connect"))[1]["state"] == "AUTHORIZED"
+        assert post(dict(web, token="test-private"))[0] == 400
+        assert post(dict(web, apply="true"))[0] == 400
+        assert post(dict(web, tenant="bad.host"))[0] == 422
+        assert post(dict(web, issue="bad"))[0] == 422
+        assert not browser_calls
+        assert post(web)[1]["state"] == "IMPORTED"
+        assert browser_calls == [("APP-12", "https://team.atlassian.net")]
+        destinations = {
+            "provider": "linear",
+            "connection": "work",
+            "action": "destinations",
+        }
+        monkeypatch.setattr(integrations, "linear_issue_destinations", lambda alias: [])
+        assert post(dict(destinations, team="x"))[0] == 400
+        assert post(destinations)[1] == {"state": "DESTINATIONS", "choices": []}
         monkeypatch.setenv(
             "FACTORY_JIRA_SITE", "https://demo.atlassian.net.example.net"
         )
@@ -6063,3 +6097,93 @@ def test_live_assist_denies_arbitrary_actions(tmp_path):
             conn.close()
             server.shutdown()
             thread.join(timeout=2)
+
+
+def test_tracker_studio_guided_user_sign_in():
+    from factoryline.studio import _linear_integration_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    seen = []
+    team, state = "a" * 36, "b" * 36
+
+    def serve(route):
+        request = route.request
+        if request.method == "GET":
+            return route.fulfill(
+                content_type="text/html", body=_linear_integration_html("fixture")
+            )
+        assert request.headers["x-factory-studio-token"] == "fixture"
+        data = request.post_data_json
+        seen.append(data)
+        if data.get("provider") == "jira" and data["action"] == "status":
+            return route.fulfill(status=409, json={"code": "JIRA_SETUP_REQUIRED"})
+        route.fulfill(
+            json={
+                "status": {"state": "CONNECTED", "connection": "work"},
+                "destinations": {
+                    "state": "DESTINATIONS",
+                    "choices": [
+                        {
+                            "team": team,
+                            "completed_state": state,
+                            "label": "<img src=x> → Shipped",
+                        }
+                    ],
+                },
+                "preview": {
+                    "state": "PREVIEW",
+                    "track": 1,
+                    "head": "abc",
+                    "receipt": "proposed.json",
+                },
+                "connect": {"state": "AUTHORIZED"},
+                "web-import": {
+                    "state": "IMPORTED",
+                    "issue": "APP-7",
+                    "receipt": "ticket.json",
+                },
+            }[data["action"]]
+        )
+
+    with api.sync_playwright() as engine:
+        if not Path(engine.chromium.executable_path).is_file():
+            pytest.skip("Chromium unavailable")
+        browser = engine.chromium.launch()
+        page = browser.new_page(viewport={"width": 360, "height": 820})
+        page.route("http://studio.test/**", serve)
+        page.goto("http://studio.test/integrations")
+        page.click("#load-destinations")
+        page.select_option("#destination", index=1)
+        assert not page.locator("#choice img").count()
+        page.click("#preview-submit")
+        api.expect(page.locator("#receipt")).to_have_text("proposed.json")
+        assert seen[-1]["team"] == team and seen[-1]["completed_state"] == state
+        page.fill("#ticket", "APP-11")
+        page.fill("#alias", "other")
+        api.expect(page.locator("#ticket")).to_have_value("")
+        api.expect(page.locator("#team")).to_have_value("")
+        api.expect(page.locator("#load-destinations")).to_be_disabled()
+        page.click('[data-provider="jira"]')
+        api.expect(page.locator("#jira-state")).to_contain_text("Use Connect Jira")
+        page.click("#jira-connect")
+        api.expect(page.locator("#jira-state")).to_contain_text("Sign-in finished")
+        api.expect(page.locator("#sync-section")).to_be_hidden()
+        page.fill("#ticket", "https://team.atlassian.net.evil/browse/APP-7")
+        page.click("#ticket-form button")
+        api.expect(page.locator("#outcome")).to_contain_text("Paste the Jira Cloud")
+        assert seen[-1] == {"provider": "jira", "action": "connect"}
+        page.fill("#ticket", "https://team.atlassian.net/browse/app-7")
+        page.click("#ticket-form button")
+        api.expect(page.locator("#receipt")).to_have_text("ticket.json")
+        assert seen[-1] == {
+            "provider": "jira",
+            "action": "web-import",
+            "tenant": "team",
+            "issue": "APP-7",
+            "criteria": [],
+        }
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.click('[data-provider="linear"]')
+        api.expect(page.locator("#receipt")).to_have_text("")
+        api.expect(page.locator("#ticket")).to_have_value("")
+        browser.close()

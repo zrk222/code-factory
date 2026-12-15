@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Studio now lets users choose a Linear team and completed state by name or sign in to Jira Cloud through Atlassian CLI for read-only imports. Changing connections clears the previous ticket and preview.
+- Staged checks now report JSON, TOML, HTML and Markdown integrity alongside separate security coverage. Malformed staged input blocks the check and appears in SARIF.
+
 - Reconcile the public Q15 review counts with `study funnel`. Blinded overlap reports now show case gains and losses against the reference and use whole-line precision targets.
 
 - Live now distinguishes an empty index from an unavailable scan and keeps earlier failures with unknown scope open for review. Package retries reuse only a strictly verified run with matching stage receipts, and paused missions name the human checkpoint.

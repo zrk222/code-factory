@@ -14,6 +14,8 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from itertools import islice
 from pathlib import Path
+import json
+import re
 from typing import Any
 
 from . import library_breaches as lb
@@ -27,6 +29,101 @@ LIMITS = [
     "Pattern checks read one line at a time (PHP, JS/TS, Ruby, Go). They do not follow data between lines, and their precision has not been measured. Treat them as leads.",
     "The dependency check finds known advisories for exactly pinned versions. Unpinned requirements are listed, not judged. It does not check your own code.",
 ]
+
+_TEXT_KINDS = {
+    ".json": "json",
+    ".toml": "toml",
+    ".html": "html",
+    ".htm": "html",
+    ".md": "markdown",
+    ".markdown": "markdown",
+}
+_CONFLICT = re.compile(r"(?m)^(?:<{7}|>{7}|\|{7})(?:[ \t]|\r?$)")
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError("Nonstandard JSON constant")
+
+
+def _staged_text_problem(raw: bytes, kind: str, toml) -> tuple[int, str] | None:
+    try:
+        text = raw.decode("utf-8-sig" if kind != "toml" else "utf-8")
+    except UnicodeDecodeError as exc:
+        return raw.count(b"\n", 0, exc.start) + 1, "Save as valid UTF-8."
+    if "\0" in text:
+        return text.count("\n", 0, text.index("\0")) + 1, "Remove the NUL byte."
+    if marker := _CONFLICT.search(text):
+        return text.count(
+            "\n", 0, marker.start()
+        ) + 1, "Resolve the merge conflict markers."
+    try:
+        if kind == "json":
+            json.loads(text, parse_constant=_reject_json_constant)
+        elif kind == "toml":
+            toml.loads(text)
+    except (ValueError, RecursionError) as exc:
+        return getattr(
+            exc, "lineno", None
+        ) or 1, f"Fix {kind.upper()} syntax or parser limits."
+    return None
+
+
+def _toml_parser():
+    try:
+        import tomllib as toml
+    except ImportError:  # Python 3.10
+        try:
+            import tomli as toml
+        except ImportError:
+            return None
+    return toml
+
+
+def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
+    """Check captured files offline. HTML and Markdown get text integrity only."""
+    toml = _toml_parser()
+    coverage = {
+        kind: dict(matched=0, checked=0, failed=0)
+        for kind in dict.fromkeys(_TEXT_KINDS.values())
+    }
+    findings = []
+    unsupported = set()
+    checked = 0
+    for name in paths:
+        suffix = Path(name).suffix.lower()
+        kind = _TEXT_KINDS.get(suffix)
+        if not kind:
+            if suffix != ".py":
+                unsupported.add(suffix or "(no extension)")
+            continue
+        row = coverage[kind]
+        row["matched"] += 1
+        if checked >= limit or (kind == "toml" and toml is None):
+            continue
+        checked += 1
+        row["checked"] += 1
+        if problem := _staged_text_problem((root / name).read_bytes(), kind, toml):
+            line, guidance = problem
+            row["failed"] += 1
+            findings.append(
+                {
+                    "category": kind,
+                    "severity": "error",
+                    "code": "STAGED_TEXT_INTEGRITY",
+                    "path": name,
+                    "line": line,
+                    "message": guidance + " Restage the correction.",
+                }
+            )
+    return {
+        "coverage": coverage,
+        "unsupported_extensions": sorted(unsupported),
+        "findings": findings,
+        "omitted_count": sum(
+            row["matched"] - row["checked"] for row in coverage.values()
+        ),
+        "toml_parser_available": toml is not None,
+    }
 
 
 def _sensor_cache_path(root: Path) -> Path | None:
