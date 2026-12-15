@@ -2924,10 +2924,19 @@ class _StudioHandler(BaseHTTPRequestHandler):
     frame_ancestors = "'none'"
     image_sources = "'self'"
 
-    def _headers(self, status: int, content_type: str, content_length: int = 0) -> None:
+    def _headers(
+        self,
+        status: int,
+        content_type: str,
+        content_length: int = 0,
+        *,
+        etag: str | None = None,
+    ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(content_length))
+        if etag is not None:
+            self.send_header("ETag", etag)
         self.send_header("Cache-Control", "no-store")
         self.send_header(
             "Content-Security-Policy",
@@ -2942,10 +2951,20 @@ class _StudioHandler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
         self.end_headers()
 
-    def _json(self, status: int, value: dict[str, Any]) -> None:
+    def _json(
+        self, status: int, value: dict[str, Any], *, conditional: bool = False
+    ) -> None:
         body = json.dumps(value, sort_keys=True).encode("utf-8")
-        self._headers(status, "application/json; charset=utf-8", len(body))
-        self.wfile.write(body)
+        tag = f'"{hashlib.sha256(body).hexdigest()}"' if conditional else None
+        unchanged = tag is not None and self.headers.get("If-None-Match") == tag
+        self._headers(
+            304 if unchanged else status,
+            "application/json; charset=utf-8",
+            len(body),
+            etag=tag,
+        )
+        if not unchanged:
+            self.wfile.write(body)
 
     def _error(self, status: int, code: str, message: str) -> None:
         self._json(
@@ -2997,11 +3016,13 @@ class _StudioHandler(BaseHTTPRequestHandler):
         payload["listener"] = {**payload["listener"], "port": self.server.server_port}
         self._json(200, payload)
 
-    def _serve_token_json(self, operation: Callable[[Path], dict[str, Any]]) -> None:
+    def _serve_token_json(
+        self, operation: Callable[[Path], dict[str, Any]], *, conditional: bool = False
+    ) -> None:
         if not self._has_valid_token():
             self._error(403, "TOKEN_REQUIRED", "valid Studio session token required")
             return
-        self._json(200, operation(self.studio_root))
+        self._json(200, operation(self.studio_root), conditional=conditional)
 
     def _graph_ops_payload(self, root: Path) -> dict[str, Any]:
         payload = graph_ops_snapshot(root)
@@ -3292,7 +3313,7 @@ class _ActivityHandler(_StudioHandler):
         elif self.path in ("/api/live/reporting", "/api/live/reporting/summary"):
             self._serve_reporting()
         elif self.path == "/api/live":
-            self._serve_token_json(live_view_snapshot)
+            self._serve_token_json(live_view_snapshot, conditional=True)
         elif self.path.partition("?")[0] == "/appforge":
             self._serve_html(_appforge_gallery_html)
         elif self.path == "/api/appforge/gallery":

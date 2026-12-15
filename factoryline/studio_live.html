@@ -111,6 +111,12 @@
       background: var(--stat-accent, var(--accent));
       box-shadow: 0 0 14px var(--stat-accent, var(--accent));
     }
+    .stat-jump {background:transparent;border:0;min-height:0;padding:0;letter-spacing:inherit;text-transform:inherit;text-align:left;color:inherit}
+    .stat-jump::after {content:"";position:absolute;inset:0;border-radius:inherit;z-index:1}
+    .stat-jump:hover {background:transparent}
+    .stat-card:has(.stat-jump:is(:hover,:focus-visible)) {border-color:var(--stat-accent)}
+    .stat-jump:focus-visible::after {box-shadow:inset 0 0 0 3px var(--stat-accent)}
+    .stat-jump::before {content:"↗";float:right;margin-left:5px;color:var(--stat-accent)}
     .stat-card.stat-running { --stat-accent: var(--accent); }
     .stat-card.stat-complete { --stat-accent: var(--cyan); }
     .stat-card.stat-resolved { --stat-accent: var(--accent); }
@@ -407,6 +413,12 @@
       display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px;
       padding: 9px 0; border-bottom: 1px solid var(--border);
     }
+    .timeline .tip {width:100%;font-size:.9rem;overflow-wrap:anywhere;color:var(--text);line-height:1.5}
+    #operations-title {scroll-margin-top:96px}
+    #issue-scope:not([hidden]) {display:block;font-weight:700;margin-bottom:4px}
+    #operations-title:focus-visible {outline:2px solid var(--accent);outline-offset:4px}
+    #operations li {overflow-wrap:anywhere}
+    #operations li:has(.tip) {padding-left:12px;border-left:3px solid var(--danger)}
     .timeline li:last-child { border-bottom: 0; padding-bottom: 0; }
     .timeline span { color: var(--muted); font-variant-numeric: tabular-nums; font-size: .86rem; }
     .timeline .failure { color: var(--danger); font-weight: 600; }
@@ -676,22 +688,22 @@
 
     <section id="summary" class="summary" aria-label="Local activity statistics">
       <article class="stat-card stat-running">
-        <div class="stat-label"><span>Running now</span><span class="stat-badge">Live</span></div>
+        <div class="stat-label"><button type="button" class="stat-jump" data-show="running" aria-controls="operations" aria-describedby="running-count">Running now</button><span class="stat-badge">Live</span></div>
         <strong id="running-count" class="stat-value running-count">—</strong>
         <span class="stat-sub">Bricks executing right now</span>
       </article>
       <article class="stat-card stat-complete">
-        <div class="stat-label"><span>Completed</span><span class="stat-badge">Exit 0</span></div>
+        <div class="stat-label"><button type="button" class="stat-jump" data-show="complete" aria-controls="operations" aria-describedby="complete-count">Completed</button><span class="stat-badge">Recent</span></div>
         <strong id="complete-count" class="stat-value">—</strong>
         <span class="stat-sub">Recent successful commands</span>
       </article>
       <article id="attention-card" class="stat-card stat-attention">
-        <div class="stat-label"><span>Need attention</span><span id="attention-badge" class="stat-badge"></span></div>
+        <div class="stat-label"><button type="button" class="stat-jump" data-show="open" aria-controls="operations" aria-describedby="attention-count">Need attention</button><span id="attention-badge" class="stat-badge"></span></div>
         <strong id="attention-count" class="stat-value open-count" role="status">—</strong>
         <span class="stat-sub" id="attention-summary">Checking for open issues</span>
       </article>
       <article class="stat-card stat-resolved">
-        <div class="stat-label"><span>Resolved</span><span class="stat-badge" aria-hidden="true">✓</span></div>
+        <div class="stat-label"><button type="button" class="stat-jump" data-show="resolved" aria-controls="operations" aria-describedby="resolved-count">Resolved</button><span class="stat-badge" aria-hidden="true">✓</span></div>
         <strong id="resolved-count" class="stat-value" role="status" aria-atomic="true">—</strong>
         <span class="stat-sub">Earlier failures cleared by retries</span>
       </article>
@@ -915,7 +927,8 @@
 
     <section class="panel panel-full" aria-labelledby="operations-title">
       <div class="panel-head">
-        <h2 id="operations-title">Recent commands</h2>
+        <h2 id="operations-title" tabindex="-1">Recent commands</h2>
+        <button type="button" class="chip" id="back-summary" hidden>↑ Summary</button>
         <div class="filters" role="group" aria-label="Filter recent commands">
           <button type="button" class="chip" data-filter="all" aria-pressed="true">All</button>
           <button type="button" class="chip" data-filter="running" aria-pressed="false">Running</button>
@@ -923,10 +936,11 @@
           <button type="button" class="chip" data-filter="resolved" aria-pressed="false">Resolved</button>
           <button type="button" class="chip" data-filter="attention" aria-pressed="false">Issue history</button>
           <button type="button" class="chip" data-filter="complete" aria-pressed="false">Complete</button>
-          <input id="op-search" class="search" type="search" placeholder="Filter commands (/)" aria-label="Filter commands">
+          <input id="op-search" class="search" type="search" placeholder="Brick, file or receipt (/)" aria-label="Filter commands">
         </div>
       </div>
       <div class="details">
+        <span id="issue-scope" hidden></span>
         <span id="failure-history">Historical command failures · —</span>
         <span id="stage-failure-history" hidden></span>
       </div>
@@ -972,20 +986,12 @@
     }
     function setCount(element, value, label = String(value)) {
       if (element.textContent === label) return;
-      const from = Number(String(element.textContent).replace(/[^0-9-]/g, ""));
-      element.classList.remove("bump");
-      if (reducedMotion.matches || !Number.isFinite(from) || element.textContent === "—" || Math.abs(value - from) > 500) {
-        element.textContent = label;
-      } else {
-        const start = performance.now();
-        const step = now => {
-          const t = Math.min(1, (now - start) / 450);
-          element.textContent = t < 1 ? countFormat.format(Math.round(from + (value - from) * (1 - (1 - t) ** 3))) : label;
-          if (t < 1) requestAnimationFrame(step);
-        };
-        requestAnimationFrame(step);
-        void element.offsetWidth;
+      // Keep the numeric value current even when snapshots arrive mid-animation.
+      const changed = element.textContent !== "—";
+      element.textContent = label;
+      if (changed && !reducedMotion.matches && !element.classList.contains("bump")) {
         element.classList.add("bump");
+        element.addEventListener("animationend", () => element.classList.remove("bump"), {once:true});
       }
     }
     function flash(element, name) {
@@ -1039,6 +1045,7 @@
     let activeFilter = "all";
     let searchQuery = "";
     let isActive = false;
+    let idleTag = null;
     let shownHandoffs = new Set();
     let paintedOperations = null;
 
@@ -1072,9 +1079,33 @@
         }
       });
     }
+    const timelineTitle = document.getElementById("operations-title");
+    const backSummary = document.getElementById("back-summary");
+    let sourceTile;
+    for (const tile of document.querySelectorAll(".stat-jump")) {
+      tile.addEventListener("click", () => {
+        sourceTile = tile;
+        backSummary.hidden = false;
+        searchInput.value = searchQuery = "";
+        filterChips.find(chip => chip.dataset.filter === tile.dataset.show).click();
+        timelineTitle.focus({preventScroll:true});
+        timelineTitle.style.scrollMarginTop = (document.querySelector("header.bar").offsetHeight + 16) + "px";
+        timelineTitle.scrollIntoView({block:"start"});
+      });
+    }
+    backSummary.addEventListener("click", () => {
+      sourceTile?.focus({preventScroll:true});
+      sourceTile?.closest(".stat-card").scrollIntoView({block:"center"});
+      sourceTile = null;
+      backSummary.hidden = true;
+    });
+    timelineTitle.addEventListener("keydown", event => {
+      if (event.key === "Escape" && sourceTile) backSummary.click();
+    });
     for (const chip of filterChips) {
       chip.addEventListener("click", () => {
         activeFilter = chip.dataset.filter;
+        timelineTitle.textContent = ({all:"Recent commands",complete:"Completed commands",open:"Open issues",running:"Running now",resolved:"Resolved issues",attention:"Issue history"})[activeFilter];
         for (const other of filterChips) other.setAttribute("aria-pressed", String(other === chip));
         if (lastPaint) paintOperations(lastPaint[0]);
       });
@@ -1108,6 +1139,7 @@
     const pause = document.getElementById("pause");
     pause.addEventListener("click", () => {
       if (replayTimer !== null) replay.click();
+      idleTag = null;
       paused = !paused;
       replay.disabled = paused;
       document.querySelector("main").dataset.paused = String(paused);
@@ -1150,13 +1182,19 @@
     }
     function recovery(row, daily) {
       if (!row) return "Inspect the failed operation";
-      const task = row.action === "verify-workers" ? "Check the signed manifest and authorization, then run factory adopt --verify-workers"
-        : row.action === "scan" && row.verdict==="INCOMPLETE" ? "Read the missing evidence and worker coverage in the scan output. Repeat the same scan after fixing the gaps."
-        : row.action === "check" && daily?.review?.next_action ? daily.review.next_action
-        : row.exit_code === 2 ? "Review the command inputs and missing evidence, then rerun the same check"
-        : "Inspect the failure, repair it and rerun the same check";
+      const task = recoveryHint(row,daily);
       const code = row.verdict || ("exit " + (row.exit_code ?? "unknown"));
       return actionName(row) + " · " + code + " · " + task;
+    }
+    function recoveryHint(row,daily) {
+      if (row.status==="stale" || row.status==="interrupted") return "Check whether the process stopped before restarting it.";
+      if (row.assembly) return "Inspect the failed Assembly stage and recheck it in the same mission.";
+      return row.action === "verify-workers" ? "Check the signed manifest and authorization, then run factory adopt --verify-workers"
+        : row.action === "scan" && row.verdict==="INCOMPLETE" ? "Read the missing evidence and worker coverage in the scan output. Repeat the same scan after fixing the gaps."
+        : row.action === "check" && row.receipt_sha256 && row.receipt_sha256===daily?.receipt_sha256 && row.verdict===daily.verdict && daily.review?.next_action ? daily.review.next_action
+        : row.action === "check" && row.verdict==="INCOMPLETE" ? "Check which step ran out of time or lacks evidence. Repeat the same check."
+        : row.exit_code === 2 ? "Review the command inputs and missing evidence, then rerun the same check"
+        : "Inspect the failure, repair it and rerun the same check";
     }
     function signal(state, label) {
       if (state === "offline") focusStep.hidden = true;
@@ -1174,6 +1212,7 @@
       };
     const actionName = row => row.brick === "redteam" ? bridgeNames[row.action] || "Reporting" : row.action;
     const outcome = row => row.resolved ? "Resolved"
+      : row.assembly && row.status !== "running" ? stageSummary(row.status)
       : row.verdict && row.verdict !== "PASS" ? row.verdict.replace("_", " ")
       : row.status === "finished" && row.action === "redteam-submit" && row.exit_code === 0 ? "Submitted"
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 0 ? "Request returned"
@@ -1194,7 +1233,11 @@
       const tone = row.resolved ? "resolved" : needsReview(row) ? "failure" : "";
       const note=Number.isInteger(row.observations) ? " · "+countFormat.format(row.observations)+" observations" : "";
       const pin=row.receipt_sha256 ? " · "+row.receipt_sha256.slice(0,10) : "";
-      return line(name, (host[row.host] || "Local") + " · " + outcome(row) + " · " + elapsed(row.elapsed_ms)+note+pin, tone);
+      const origin = row.assembly ? "Assembly" : host[row.host] || "Local";
+      const file = row.current_file ? " · "+row.current_file : "";
+      const scope = row.attempts && row.target_sha256 ? " · scope "+row.target_sha256.slice(0,8) : "";
+      const attempts = row.attempts>1 ? " · "+row.attempts+(scope || row.assembly ? " attempts" : " unscoped attempts") : "";
+      return line(name, origin+file+" · "+stageDuration(outcome(row),row.elapsed_ms)+scope+note+pin+attempts, tone);
     }
     function makeConduitSvg() {
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -1645,25 +1688,69 @@
       if (activeFilter === "resolved" && !row.resolved) return false;
       if (activeFilter === "attention" && !needsReview(row)) return false;
       if (searchQuery) {
-        const hay = ((names[row.brick] || row.brick) + " " + row.action + " " + outcome(row)).toLowerCase();
+        const hay = [names[row.brick], row.action, row.current_file, row.host, row.receipt_sha256, row.target_sha256, outcome(row)].join(" ").toLowerCase();
         if (!hay.includes(searchQuery)) return false;
       }
       return true;
     }
+    function stageEntry(row,running=false) {
+      return {assembly:true, brick:brickOf(row.module), action:row.stage,
+        status:running?"running":row.status, resolved:row.resolved,
+        started_at:row.started_at || row.finished_at, elapsed_ms:row.wall_ms};
+    }
+    function timelineRows(rows) {
+      const [,live,issues,,active]=lastPaint;
+      if (activeFilter==="running") {
+        const result=Object.values(active);
+        const stage=currentStage(live);
+        if (stage && brickOf(stage.module)) result.push(stageEntry(stage,true));
+        if (keyJobs && !active.redteam) result.push({brick:"redteam",status:"running",action:"redteam-jobs"});
+        return result;
+      }
+      if (!["attention","open","resolved"].includes(activeFilter)) return rows;
+      const failures = (live?.recent_stages || []).filter(s => s.status==="failed").reverse().map(s => stageEntry(s));
+      return issues.concat(failures);
+    }
+    function groupAttempts(rows) {
+      const groups = new Map();
+      for (const row of rows) {
+        const key = JSON.stringify([row.brick,row.action,row.host,row.target_sha256,row.status,row.exit_code,row.verdict,row.assembly]);
+        const first = groups.get(key);
+        if (first) first.attempts++;
+        else groups.set(key,{...row,attempts:1});
+      }
+      return [...groups.values()];
+    }
     function paintOperations(rows) {
-      if (["attention","open","resolved"].includes(activeFilter)) rows = lastPaint[2];
-      const filtered = rows.filter(matchesFilter);
-      const key = JSON.stringify([activeFilter,searchQuery,rows.length,filtered]);
+      const filtered = timelineRows(rows).filter(matchesFilter);
+      const open = activeFilter === "open";
+      const daily = open && latestLive?.daily_check;
+      const key = JSON.stringify([activeFilter,searchQuery,rows.length,filtered,daily?.receipt_sha256]);
       if (key === lastTimeline) return;
       lastTimeline = key;
       empty.hidden = filtered.length > 0;
       if (!filtered.length) {
-        empty.textContent = rows.length ? "No commands match the current filter." : "Waiting for the first local command.";
+        empty.textContent = searchQuery ? "No matches. Clear the search or try a brick, file or receipt."
+          : ({open:"No open issues in retained activity.",resolved:"No verified repairs in retained activity.",running:"Nothing running right now.",complete:"No recent commands have completed.",attention:"No issues in retained activity."})[activeFilter] || "Waiting for the first local command.";
       }
       const list = document.createDocumentFragment();
       const seen = new Set();
-      for (const row of filtered) {
-        const item = commandLine((names[row.brick] || row.brick) + " · " + actionName(row), row);
+      const display = open ? groupAttempts(filtered) : filtered;
+      const scope = document.getElementById("issue-scope");
+      scope.hidden = !open || !display.length;
+      if (!scope.hidden) {
+        const count = new Set(display.map(row => row.brick)).size;
+        scope.textContent = count + (count === 1 ? " brick" : " bricks") + " · " + display.length
+          + (display.length === 1 ? " open issue" : " open issues");
+      }
+      for (const row of display) {
+        const item = commandLine((names[row.brick] || row.brick || "Assembly") + " · " + actionName(row), row);
+        if (open) {
+          const tip = document.createElement("span");
+          tip.className = "tip";
+          tip.textContent = recoveryHint(row,daily);
+          item.append(tip);
+        }
         const key = row.id || row.started_at || ((row.brick || "") + row.action);
         seen.add(key);
         if (paintedOperations && !paintedOperations.has(key)) item.classList.add("enter");
@@ -1698,7 +1785,7 @@
         const native = stages.find(stg => stg.status === "failed") || stages[0];
         const working = keyActive || Boolean(active || brick === activeBrick);
         if (working) card.classList.remove("result-flash", "done-flash", "receive");
-        const commandNeedsReview = latest && (latest.status !== "finished" || latest.exit_code !== 0 || ["INCOMPLETE","BLOCK"].includes(latest.verdict));
+        const commandNeedsReview = latest && needsReview(latest) && !latest.resolved;
         const newerStage = native && (native.status === "failed" || (!commandNeedsReview
           && (!latest || Date.parse(native.finished_at) > Date.parse(latest.heartbeat_at))));
         const result = newerStage ? native.status
@@ -2035,13 +2122,23 @@
       if (inFlight || paused || document.hidden) return;
       inFlight = true;
       try {
-        const response = await fetch("/api/live", {headers: {"X-Factory-Studio-Token": token}, signal: pollSignal()});
+        const headers = {"X-Factory-Studio-Token": token};
+        if (idleTag && !isActive) headers["If-None-Match"] = idleTag;
+        const response = await fetch("/api/live", {headers, signal: pollSignal()});
+        if (response.status === 304 && headers["If-None-Match"]) {
+          if (!controls.hidden && Date.now() >= nextCheck) checkReports();
+          return;
+        }
         if (!response.ok) throw new Error("Activity unavailable");
         const data = await response.json();
         failures = 0;
-        if (!paused && !document.hidden) paint(data);
+        if (!paused && !document.hidden) {
+          paint(data);
+          idleTag = isActive ? null : response.headers.get("ETag");
+        }
         reconnect.hidden = true;
       } catch {
+        idleTag = null;
         if (!paused && !document.hidden) {
           isActive = false;
           failures++;
@@ -2083,6 +2180,7 @@
       if (paused || document.hidden) fetch("/api/live/health", {signal: pollSignal()}).catch(() => {});
     }, 60000);
     document.addEventListener("visibilitychange", () => {
+      idleTag = null;
       clearTimeout(timer);
       if (document.hidden) {
         if (replayTimer !== null) replay.click();

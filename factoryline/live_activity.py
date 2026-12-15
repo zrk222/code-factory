@@ -1796,6 +1796,7 @@ def _workspace_operations(root: Path):
                 check = daily
             if daily:
                 row["verdict"] = daily["verdict"]
+                row["receipt_sha256"] = daily["receipt_sha256"]
         operations.append(row)
     operations.sort(key=lambda row: row["status"] != "running")
     # Split the reporting lane for display only. It is never a launchable binary.

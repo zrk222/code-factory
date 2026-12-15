@@ -3848,6 +3848,76 @@ def _assert_live_transfers(page, snapshot, cards, route, expect):
     expect(cards[0]).not_to_have_css("transform", "none")
 
 
+def _assert_live_summary_shortcuts(page, expect):
+    """Counters lead to real evidence including simultaneous work and earlier retries."""
+    page.evaluate("""() => {
+      const failed={brick:"factory",action:"check",host:"codex",status:"finished",
+        verdict:"BLOCK",exit_code:2,receipt_sha256:"a".repeat(64),target_sha256:"c".repeat(64)};
+      const prior={...failed,started_at:"2026-01-01T00:00:00Z"};
+      const other={...failed,target_sha256:"d".repeat(64),receipt_sha256:"e".repeat(64)};
+      const active={brick:"forge",host:"codex",action:"verify",status:"running",current_file:"screen.ts"};
+      const stage={module:"hsf",stage:"Compile decisions",status:"failed"};
+      const live={available:true,status:"active",current_stage:{module:"specline",stage:"Confirm intent"},
+        recent_stages:[{...stage,stage:"Prior proof",resolved:true}, stage],resolved_stages:1};
+      const daily={verdict:"PASS",scope:"pr",receipt_sha256:"b".repeat(64),review:{next_action:"UNRELATED"}};
+      const complete={brick:"factory",action:"doctor",host:"codex",status:"finished",exit_code:0};
+      const history=[failed,prior,other,{...failed,brick:"prestige",resolved:true}];
+      window.trailFixture={...latestLive,operations:[complete],latest_by_brick:{factory:failed},
+        active_by_brick:{forge:active},issue_history:history,assembly:live,daily_check:daily,resolved_commands:1};
+      clearTimeout(timer);
+      paint(window.trailFixture);
+    }""")
+    history = page.locator("#operations")
+    jump = page.locator('[data-show="open"]')
+    page.locator("#op-search").fill("old search")
+    jump.focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#operations-title")).to_be_focused()
+    expect(page.locator("#op-search")).to_have_value("")
+    expect(page.locator("#attention-count")).to_have_text("2")
+    expect(history.locator("li")).to_have_count(3)
+    expect(history).to_contain_text("2 attempts")
+    expect(history).to_contain_text("scope cccccccc")
+    expect(history).to_contain_text("scope dddddddd")
+    expect(history).to_contain_text("Compile decisions")
+    expect(history).not_to_contain_text("UNRELATED")
+    expect(page.locator("#focus-step")).not_to_contain_text("UNRELATED")
+    page.keyboard.press("Escape")
+    expect(jump).to_be_focused()
+    page.locator('[data-show="running"]').click()
+    expect(history).to_contain_text("Confirm intent")
+    expect(history).to_contain_text("screen.ts")
+    page.locator('[data-show="resolved"]').click()
+    expect(history).to_contain_text("Prior proof")
+    expect(history).to_contain_text("Prestige")
+    expect(history.locator("li")).to_have_count(2)
+    page.locator('[data-show="complete"]').click()
+    expect(history).to_contain_text("doctor")
+    expect(history.locator("li")).to_have_count(1)
+    page.locator('[data-filter="attention"]').click()
+    expect(history.locator("li")).to_have_count(6)
+    page.set_viewport_size({"width": 360, "height": 820})
+    page.locator('[data-show="open"]').click()
+    assert page.evaluate("document.body.scrollWidth <= innerWidth")
+    expect(page.locator("#issue-scope")).to_have_text("2 bricks · 3 open issues")
+    top, bottom = page.evaluate("""() => [document.getElementById('operations-title')
+        .getBoundingClientRect().top, document.querySelector('header.bar').getBoundingClientRect().bottom]""")
+    assert top >= bottom
+    page.evaluate("""() => {
+      const data=window.trailFixture;
+      data.daily_check.receipt_sha256="a".repeat(64);
+      data.daily_check.verdict="BLOCK";
+      data.daily_check.review.next_action="Review exact receipt";
+      paint(data);
+    }""")
+    expect(history.locator("li").filter(has_text="Review exact receipt")).to_have_count(
+        1
+    )
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.locator('[data-filter="all"]').click()
+    page.evaluate("delete window.trailFixture; clearTimeout(timer); poll()")
+
+
 def _assert_live_brick_outcomes(page, snapshot, cards, expect):
     from factoryline.live_activity import BRICKS
 
@@ -4091,6 +4161,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 "Fix the blocked checks"
             )
             snapshot["daily_check"] = None
+            _assert_live_summary_shortcuts(page, expect)
             _assert_live_working_cards(page, snapshot, cards, expect)
             reporting = page.locator('[data-brick="redteam"]')
             job = {
@@ -4259,6 +4330,7 @@ def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypat
     op.record(status="finished", exit_code=1)
     snapshot = live.live_view_snapshot(tmp_path)
     assert snapshot["daily_check"]["lanes"] == 1
+    assert snapshot["operations"][0]["receipt_sha256"] == report["receipt_sha256"]
     assert "milestone" not in snapshot["daily_check"]
     report["lanes"] = [{"lane": "assembly", "build": {"status": "waiting_for_human"}}]
     assert live._daily_milestone(report) == "checkpoint"
@@ -4583,7 +4655,7 @@ def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
     from factoryline.savings import record_savings_pair
 
     directory = live_directory(tmp_path, create=True)
-    LiveOperation(directory, "forge", "challenge", "claude")
+    operation = LiveOperation(directory, "forge", "challenge", "claude")
     evidence = tmp_path / "comparison.txt"
     evidence.write_text("fixture", encoding="utf-8")
     record_savings_pair(
@@ -4655,6 +4727,23 @@ def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
             assert response.status == 200
             payload = json.loads(response.read())
             assert payload["operations"][0]["status"] == "running"
+            tag = response.getheader("ETag")
+            assert tag and response.getheader("Cache-Control") == "no-store"
+            headers = {"If-None-Match": tag}
+            connection.request("GET", "/api/live", headers=headers)
+            response = connection.getresponse()
+            assert response.status == 403 and response.getheader("ETag") is None
+            response.read()
+            headers["X-Factory-Studio-Token"] = "local-proof"
+            operation.record(status="finished", exit_code=2)
+            connection.request("GET", "/api/live", headers=headers)
+            response = connection.getresponse()
+            assert response.status == 200 and response.getheader("ETag") != tag
+            assert json.loads(response.read())["operations"][0]["exit_code"] == 2
+            headers["If-None-Match"] = response.getheader("ETag")
+            connection.request("GET", "/api/live", headers=headers)
+            response = connection.getresponse()
+            assert response.status == 304 and response.read() == b""
             assert payload["proof_outcomes"]["attempted"] == 0
             assert payload["token_savings"] == {
                 "pairs": 1,
