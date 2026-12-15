@@ -4080,9 +4080,11 @@ def test_first_proof_since_includes_worktree_edits_before_commit(tmp_path):
         )
 
     git("init", "--template=")
-    path = tmp_path / "calculation.py"
+    path = tmp_path / "calcul\u00e9.py"
     path.write_bytes(b"def double(value):\n    return value * 2\n")
-    git("add", "--", "calculation.py")
+    notes = tmp_path / "notes.txt"
+    notes.write_bytes(b"original\n")
+    git("add", "--", path.name, notes.name)
     git(
         "-c",
         "user.name=fixture",
@@ -4093,7 +4095,12 @@ def test_first_proof_since_includes_worktree_edits_before_commit(tmp_path):
         "baseline",
     )
     path.write_bytes(b"def double(value):\n    return value * 3\n")
-    assert first_proof_changed_lines(tmp_path, "HEAD") == {"calculation.py": {2}}
+    # An unrelated non-UTF-8 hunk must never discard the Python change on Windows.
+    notes.write_bytes(b"legacy text \x81\n")
+    assert first_proof_changed_lines(tmp_path, "HEAD") == {
+        path.name: {2},
+        notes.name: {1},
+    }
 
 
 def test_require_strict_t3_spec_rejects_missing_and_stale_gates(tmp_path):

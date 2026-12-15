@@ -774,24 +774,31 @@ def test_graph_dossier_and_projection(tmp_path: Path) -> None:
 
 
 def test_fleet_coverage(tmp_path: Path) -> None:
-    for name in ("one", "two"):
-        repo = tmp_path / "repos" / name
-        _write(
-            repo / "controls" / "policy.json",
-            _pack(controls=[_control("CTRL-001" if name == "one" else "CTRL-002")]),
-        )
+    for name, pack in (
+        ("one", _pack(controls=[_control("CTRL-001")])),
+        ("two", _pack(controls=[_control("CTRL-002", provenance="agent_proposed")])),
+        ("three", _pack(kind="agent_proposed")),
+    ):
+        _write(tmp_path / "repos" / name / "controls" / "policy.json", pack)
     fleet = {
         "schema": "factory.control-fleet.v1",
         "baseline_controls": ["CTRL-001", "CTRL-002"],
         "repositories": [
             {"id": "one", "path": "repos/one", "policy": "controls/policy.json"},
             {"id": "two", "path": "repos/two", "policy": "controls/policy.json"},
+            {"id": "three", "path": "repos/three", "policy": "controls/policy.json"},
         ],
     }
     _write(tmp_path / "controls" / "fleet.json", fleet)
-    result = fleet_coverage(tmp_path)
-    assert result["repositories"][0]["missing_baseline"]
-    assert result["repositories"][1]["missing_baseline"]
+    rows = fleet_coverage(tmp_path)["repositories"]
+    assert {
+        row["id"]: (row["status"], row["enforced_count"], row["missing_baseline"])
+        for row in rows
+    } == {
+        "one": ("ENFORCED", 1, ["CTRL-002"]),
+        "two": ("ENFORCED", 0, ["CTRL-001"]),
+        "three": ("ADVISORY", 0, ["CTRL-002"]),
+    }
 
 
 def test_fleet_check_schedules_risk_and_rejects_unbound_receipts(

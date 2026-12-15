@@ -3077,9 +3077,10 @@ def first_proof_changed_lines(root: Path, since: str) -> dict[str, set[int]]:
 
     def git(*args: str):
         return subprocess.run(
-            ["git", "-C", str(root), *args],
+            ["git", "-C", str(root), "-c", "core.quotePath=false", *args],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
             check=False,
         )
 
