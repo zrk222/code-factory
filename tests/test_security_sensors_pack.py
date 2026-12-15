@@ -490,3 +490,218 @@ def test_file_policy_explicit_controls_and_scope(tmp_path, suffix):
     assert report["leads"][0]["line"] == (
         5 if suffix in {"js", "ts", "kt", "dart"} else 4
     )
+
+
+def test_financial_review_is_local_exact_and_redacted(tmp_path, capsys):
+    text = (
+        "transaction_id,currency,account,gross,fee,net,card_number\n"
+        "example-ref-909,USD,a,0.30,0.10,0.20,****1234\n"
+        "example-ref-909,CAD,a,10,0,10,[REDACTED]\n"
+        "example-ref-909,USD,b,-2.0,0,-2,\n"
+        'example-ref-909,USD,a,130000.123456,0.01,130000.113455,"example-only-value"\n'
+        ",USD,a,not-money,1,0,\n"
+    )
+    (tmp_path / "ledger.csv").write_text(text, encoding="utf8")
+    args = ["scan", "--root", str(tmp_path), "--static-only", "--no-fast-checks"]
+    for flag in ("--json", "--sarif", ""):
+        assert main(args + ([flag] if flag else [])) == 0
+        raw = capsys.readouterr()
+        for marker in ("example-ref-909", "130000", "example-only-value", "not-money"):
+            assert marker not in raw.out + raw.err
+        if not flag:
+            assert "line 5" in raw.out and "Gross minus fee" in raw.out
+            continue
+        report = json.loads(raw.out)
+        policy = (
+            report["file_policy"]
+            if flag == "--json"
+            else report["runs"][0]["properties"]["filePolicy"]
+        )
+        assert (
+            policy["state"] == "REVIEW" and policy["files"][0]["records_checked"] == 5
+        )
+        assert [(lead["code"], lead["line"]) for lead in policy["leads"]] == [
+            ("POLICY_SENSITIVE_FIELD", 5),
+            ("POLICY_DUPLICATE_TRANSACTION", 5),
+            ("POLICY_AMOUNT_MISMATCH", 5),
+            ("POLICY_MISSING_TRANSACTION", 6),
+            ("POLICY_INVALID_AMOUNT", 6),
+        ]
+        assert all(item["status"] == "lead" for item in policy["leads"])
+
+
+def test_financial_ledgers_isolate_currencies_and_summarize_limits(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    sample = {
+        "journal.tsv": "journal_id\tcurrency\tdebit\tcredit\nA\tUSD\t10\t\nA\tUSD\t\t10\nB\tUSD\t4\t\nB\tCAD\t\t4\nC\tCAD\t\t\n",
+        "orders.json": '{"records":[{"transactionId":"exampleA","gross":0.3,"net":0.2,"fee":0.1},{"transactionId":"exampleA","bankAccountNumber":"only-test"}],"customer":{"tax_id":"demo-nonsecret"},"debuggable":true}',
+        "overflow.csv": "ssn\n" + "sample-only\n" * 40,
+        "malformed.csv": "ssn,amount\nshort\n",
+        "double.csv": "ssn,SSN\none,two\n",
+        "empty.tsv": "amount\tiban\n",
+        "bad.json": '{"password": "test-secret", "password": "another"}',
+        "valid.csv": 'transactionId,fee,gross,net,account_number\n"a,b",0.01,0.11,0.1,********\n',
+    }
+    for name, value in sample.items():
+        (tmp_path / name).write_bytes(value.encode())
+    rows = [{"path": k, "bytes": len(v.encode())} for k, v in sample.items()]
+    policy = check_file_policy(tmp_path, rows, 20)
+    assert policy["state"] == "INCOMPLETE"
+    assert {
+        f["path"]: f.get("reason_code") for f in policy["files"] if "reason_code" in f
+    } == {
+        "overflow.csv": "too_many",
+        "malformed.csv": "table_shape",
+        "double.csv": "ambiguous",
+        "empty.tsv": "empty_table",
+        "bad.json": "ambiguous",
+    }
+    assert (
+        len([item for item in policy["leads"] if item["path"] == "overflow.csv"]) == 32
+    )
+    assert sorted(
+        item["code"] for item in policy["leads"] if item["path"] != "overflow.csv"
+    ) == sorted(
+        [
+            "POLICY_JOURNAL_ENTRY",
+            "POLICY_UNBALANCED_JOURNAL",
+            "POLICY_UNBALANCED_JOURNAL",
+            "POLICY_DEBUGGABLE",
+            "POLICY_DUPLICATE_TRANSACTION",
+            "POLICY_SENSITIVE_FIELD",
+            "POLICY_SENSITIVE_FIELD",
+        ]
+    )
+    for marker in (
+        "exampleA",
+        "only-test",
+        "demo-nonsecret",
+        "sample-only",
+        "test-secret",
+    ):
+        assert marker not in json.dumps(policy)
+    assert policy == check_file_policy(tmp_path, rows[::-1], 20)
+
+
+def test_financial_report_keeps_safe_leads_on_truncated_invalid_rows(tmp_path, capsys):
+    fixtures = {
+        "invalid.tsv": "password\tfee\nxxx1234\t11\n"
+        + "test-only-marker\t4\n" * 38
+        + "hidden-field-text\n",
+        "invalid.csv": "one,two\nrow-only\n",
+        "bad.json": '{"bank_account":"sensitive-do-not-print",}',
+        "nested.json": '[{"transaction_id":101,"gross":[],"fee":0,"net":4},{"transaction_id":"101","journalId":"j","debit":-4,"credit":0},{"api_key":"###1234","social_security_number":"****2345"},{"transaction_id":102,"amount":0.0000001}]',
+        "masked.tsv": "password\tbank_account\n[redacted]\t****1234\n",
+    }
+    for name, value in fixtures.items():
+        (tmp_path / name).write_bytes(value.encode())
+    for flags in ([], ["--json"], ["--sarif"]):
+        assert (
+            main(
+                [
+                    "scan",
+                    "--root",
+                    str(tmp_path),
+                    "--static-only",
+                    "--no-fast-checks",
+                    *flags,
+                ]
+            )
+            == 0
+        )
+        visible = capsys.readouterr()
+        assert not any(
+            secret in visible.out + visible.err
+            for secret in (
+                "xxx1234",
+                "test-only-marker",
+                "hidden-field-text",
+                "sensitive-do-not-print",
+                "###1234",
+            )
+        )
+        if not flags:
+            assert "Data review" in visible.out and "invalid.tsv" in visible.out
+            continue
+        data = json.loads(visible.out)
+        policy = (
+            data["file_policy"]
+            if "--json" in flags
+            else data["runs"][0]["properties"]["filePolicy"]
+        )
+        files = {r["path"]: r for r in policy["files"]}
+        assert files["bad.json"]["reason_code"] == "syntax"
+        assert files["invalid.csv"]["reason_code"] == "table_shape"
+        assert (
+            files["invalid.tsv"]["truncated"]
+            and files["invalid.tsv"]["reason_code"] == "table_shape"
+        )
+        assert files["invalid.tsv"]["line"] == 41
+        assert not any(r["path"] == "masked.tsv" for r in policy["leads"])
+        assert {r["code"] for r in policy["leads"] if r["path"] == "nested.json"} == {
+            "POLICY_PARTIAL_RECORD",
+            "POLICY_JOURNAL_ENTRY",
+            "POLICY_SENSITIVE_FIELD",
+            "POLICY_INVALID_AMOUNT",
+        }
+
+
+def test_data_review_uses_index_bytes_without_exposing_values(tmp_path, capsys):
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    path = tmp_path / "staged.csv"
+    path.write_bytes(
+        b"transaction_id,amount,tax_id\n100,40,fictional-tax-reference\n100,40,\n"
+    )
+    subprocess.run(["git", "-C", str(tmp_path), "add", "staged.csv"], check=True)
+    path.write_text("transaction_id,amount,tax_id\n101,50,\n", encoding="utf8")
+    main(["scan", "--staged", "--root", str(tmp_path), "--json"])
+    captured = capsys.readouterr()
+    assert "fictional-tax-reference" not in captured.out + captured.err
+    policy = json.loads(captured.out)["file_policy"]
+    assert {item["code"] for item in policy["leads"]} == {
+        "POLICY_SENSITIVE_FIELD",
+        "POLICY_DUPLICATE_TRANSACTION",
+    }
+    assert policy["files"][0]["records_checked"] == 2
+
+
+def test_audit_data_reads_only_named_exports_and_fails_closed(tmp_path, capsys):
+    from factoryline import compat_sha
+
+    (tmp_path / "billing.csv").write_text(
+        "transactionId,amount,cvv\nabc,0.12,synthetic-marker\n", encoding="utf8"
+    )
+    (tmp_path / "other.json").write_text(
+        '{"account":"foreign-marker","currency":"CAD"}', encoding="utf8"
+    )
+    args = ["audit", "data", "--root", str(tmp_path)]
+    assert main([*args, "--file", "billing.csv", "--json"]) == 0
+    raw = capsys.readouterr().out
+    assert "synthetic-marker" not in raw and "other.json" not in raw
+    result = json.loads(raw)
+    assert (
+        result["state"] == "REVIEW"
+        and result["total"] == 1
+        and result["leads"][0]["status"] == "lead"
+    )
+    assert result.pop("digest") == compat_sha(result)
+    assert main([*args, "--file", "billing.csv"]) == 0
+    assert "records checked locally" in capsys.readouterr().out
+    for paths in (
+        [],
+        ["--file", "../other.json"],
+        ["--file", "demo.xlsx"],
+        ["--file", "other.json", "--live"],
+    ):
+        assert main([*args, *paths]) == 2
+        assert "E_DATA_INPUT" in capsys.readouterr().err
+    assert main([*args, "--file", "other.json", "--file", "missing.csv", "--json"]) == 2
+    incomplete = json.loads(capsys.readouterr().out)
+    assert incomplete["state"] == "INCOMPLETE"
+    assert {item["reason_code"] for item in incomplete["files"]} == {
+        "missing",
+        "no_records",
+    }

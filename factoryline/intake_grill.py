@@ -23,6 +23,7 @@ from typing import Any
 from .prd_grill import (
     IntentQualityError,
     ProductMissionError,
+    _question,
     analyze_product_source,
     require_clear,
 )
@@ -403,7 +404,9 @@ def _markdown(receipt: dict[str, Any]) -> str:
             [
                 f"### {question['id']}",
                 "",
+                *([question["title"]] if "title" in question else []),
                 question["prompt"],
+                *([question["recommendation"]] if "recommendation" in question else []),
                 "",
                 f"**Depends on:** {', '.join(question['depends_on']) if question['depends_on'] else 'nothing'}",
                 "",
@@ -479,6 +482,26 @@ def _sealed_receipt(
     return {**core, hash_field: digest, timestamp_field: _now()}, False
 
 
+def _intake_returns(analysis):
+    return [
+        _question(gap["code"], gap)
+        for gap in analysis["gaps"]
+        if gap.get("return_to")
+        or (gap["code"] == "ACCEPTANCE_MISSING" and analysis["requirements"])
+    ]
+
+
+def _require_current_intent(workspace, intake):
+    path, _, raw = _read_prd(workspace, intake["source"]["path"])
+    if _sha_bytes(raw) != intake["source"]["sha256"]:
+        raise ProductMissionError(
+            "INTAKE_SOURCE_DRIFT", "PRD changed. Run intake grill again."
+        )
+    analysis, _ = analyze_product_source(raw.decode("utf-8"), source_name=path.name)
+    if questions := _intake_returns(analysis):
+        raise ProductMissionError("INTAKE_GRILL_REQUIRED", questions[0]["title"])
+
+
 def grill_intake(
     prd_path: Path,
     root: Path,
@@ -495,10 +518,12 @@ def grill_intake(
     project_id = _project_id(analysis["project"])
     source_sha = _sha_bytes(source)
     shortlist = _frameworks(prose)
+    returned = _intake_returns(analysis)
+    owners = {item["id"] for item in returned}
     core = {
         "schema": INTAKE_GRILL_SCHEMA,
         "project": project_id,
-        "status": "needs_confirmation",
+        "status": "needs_input" if returned else "needs_confirmation",
         "source": {
             "path": relative,
             "name": path.name,
@@ -506,7 +531,10 @@ def grill_intake(
             "bytes": len(source),
         },
         "framework_shortlist": shortlist,
-        "questions": _question_tree(shortlist),
+        "questions": [
+            *returned,
+            *(q for q in _question_tree(shortlist) if q["id"] not in owners),
+        ],
         "observed_product_gaps": analysis["gaps"],
         "markers": [
             "INTAKE_SOURCE_BOUND",
@@ -615,6 +643,7 @@ def confirm_intake(
     intake_file, intake_relative, intake = _load_receipt(
         workspace, intake_path, "intake", INTAKE_GRILL_SCHEMA
     )
+    _require_current_intent(workspace, intake)
     allowed = {
         item["id"]
         for item in intake.get("framework_shortlist", [])
@@ -747,6 +776,8 @@ def _confirmation_binding_errors(
         return [exc.code]
     if not verified["valid"]:
         return list(verified["errors"])
+    if intake_receipt.get("status") != "needs_confirmation":
+        return ["unresolved intent questions"]
     if intake_receipt.get("intake_sha256") != intake.get("intake_sha256"):
         return ["intake hash mismatch"]
     choices = {

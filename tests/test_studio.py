@@ -707,12 +707,17 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
   fail = false;
   await refresh();
   assert.equal(inputs(grid).length, 1, 'same projection must render after recovery');
+  process.stdout.write(JSON.stringify(inputs(grid).map(item => item.checked)));
 })().catch(error => {console.error(error); process.exitCode = 1;});
 """,
         encoding="utf-8",
     )
     asset = Path(__file__).parents[1] / "factoryline" / "studio_audit.js"
-    subprocess.run([node, str(script), str(asset)], check=True, timeout=10)
+    recovered = subprocess.run(
+        [node, str(script), str(asset)], check=True, timeout=10, capture_output=True
+    )
+    # Also prove the async refresh reached recovery before Node exited.
+    assert json.loads(recovered.stdout) == [False]
 
 
 def test_studio_audit_active_pause_state_and_package_asset_boundaries(
@@ -1780,10 +1785,15 @@ def test_studio_guided_acceptance_answer_reaches_confirmed_compile(tmp_path: Pat
         },
     )
     assert [item["id"] for item in draft["questions"]] == ["Q-ACCEPTANCE"]
-    scenario = """Scenario: Review a signal
+    scenario = """Scenario: [REQ-LOGIN, REQ-DASH] Review a signal
   Given an authenticated operator has prioritized signals
   When the operator opens the dashboard
-  Then the highest-priority signal and its reason are visible"""
+  Then the highest-priority signal and its reason are visible
+
+Scenario: [REQ-EXPORT] Export the report
+  Given one selected signal
+  When the operator exports
+  Then a local file contains the selected signal"""
     answered = product_grill_from_studio(
         tmp_path,
         {
@@ -1800,8 +1810,8 @@ def test_studio_guided_acceptance_answer_reaches_confirmed_compile(tmp_path: Pat
     saved_prd = (tmp_path / Path(answered_session["source_path"])).read_text(
         encoding="utf-8"
     )
-    assert "Scenario: Review a signal" in saved_prd
-    assert "- Scenario: Review a signal" not in saved_prd
+    assert "Scenario: [REQ-LOGIN, REQ-DASH] Review a signal" in saved_prd
+    assert "- Scenario: [REQ-LOGIN, REQ-DASH] Review a signal" not in saved_prd
     confirmed = product_grill_from_studio(
         tmp_path,
         {
@@ -5743,6 +5753,68 @@ def test_live_scan_requires_matching_scope_and_receipt_before_recovery(
     assert repaired["focus"]["situation"] == "IDLE"
 
 
+def test_static_repair_only_retires_matching_complete_source_checks(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity as live
+    from factoryline.adoption import run_repo_scan
+
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "project"
+    root.mkdir()
+    code = root / "demo.py"
+    code.write_text("def ready(:", encoding="utf8")
+    directory = live.live_directory(tmp_path, create=True)
+
+    def run(report, static_only=True):
+        args = (
+            ["scan", "--static-only", "--root", "project"]
+            if static_only
+            else ["scan", "--deep"]
+        )
+        target = live.retry_target(tmp_path, "factory", "scan", args)
+        op = live.LiveOperation(directory, "factory", "scan", "codex", target=target)
+        monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+        live.record_scan_result(report, static_only=static_only)
+        op.record(status="finished", exit_code=2 if report["state"] == "BLOCKED" else 0)
+        return live.live_view_snapshot(tmp_path)
+
+    broken = run_repo_scan(root, deep=False, bind_static_scope=True)
+    assert run(broken)["focus"]["situation"] == "ATTENTION"
+    code.write_text("def ready(): return True\n", encoding="utf8")
+    clean = run_repo_scan(root, deep=False, bind_static_scope=True)
+    assert clean["verdict"] == "INCOMPLETE"
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "demo.py").write_bytes(code.read_bytes())
+    assert not run(run_repo_scan(other, deep=False, bind_static_scope=True))[
+        "resolved_commands"
+    ]
+    assert run(dict(clean, run_receipt_sha256="0" * 64))["resolved_commands"] == 0
+    assert not live._static_scope_clean(dict(clean, fast_checks={"findings": [{}]}))
+    (root / "binary.dat").write_bytes(bytes(2))
+    assert (
+        run(run_repo_scan(root, deep=False, bind_static_scope=True))[
+            "resolved_commands"
+        ]
+        == 0
+    )
+    (root / "binary.dat").unlink()
+    assert not run(clean, False)["resolved_commands"]
+    repaired = run(run_repo_scan(root, deep=False, bind_static_scope=True))
+    row = repaired["operations"][0]
+    assert row["verdict"] == "STATIC_CLEAN" and row["full_scan_verdict"] == "INCOMPLETE"
+    history = repaired["issue_history"]
+    assert repaired["resolved_commands"] == 4
+    assert all(
+        item["resolved"]
+        for item in history
+        if item["target_sha256"] == row["target_sha256"]
+    )
+    assert repaired["focus"]["situation"] == "ATTENTION"  # separate deep scope
+    assert clean["verdict"] == "INCOMPLETE"
+
+
 def test_live_retry_extends_time_without_changing_coverage(tmp_path):
     from factoryline import live_activity as live
 
@@ -6279,3 +6351,322 @@ def test_tracker_studio_guided_user_sign_in():
         api.expect(page.locator("#receipt")).to_have_text("")
         api.expect(page.locator("#ticket")).to_have_value("")
         browser.close()
+
+
+def _intake_round(root, draft, action="answer", **fields):
+    from factoryline.studio import product_grill_from_studio
+
+    return product_grill_from_studio(
+        root,
+        dict(
+            action=f"product-grill-{action}",
+            session_path=draft["session"]["path"],
+            session_sha256=draft["session"]["session_sha256"],
+            **fields,
+        ),
+    )
+
+
+def test_studio_specline_return_link_answer_confirmation_and_resume(tmp_path):
+    from test_product_missions import PRD
+    from factoryline.studio import product_grill_from_studio
+
+    original = PRD.split("Scenario: [REQ-EXPORT]", 1)[0].replace(
+        "[REQ-LOGIN, REQ-DASH] ", ""
+    )
+    draft = product_grill_from_studio(
+        tmp_path,
+        dict(action="product-grill-start", name="export", prompt=original, mode="deep"),
+    )
+    link = draft["questions"][0]
+    assert link["gap_code"] == "SPEC_LINK"
+    assert link["options"] == ["REQ-LOGIN", "REQ-DASH", "REQ-EXPORT"]
+    with pytest.raises(StudioRequestError, match="ANSWER_INVALID"):
+        _intake_round(
+            tmp_path,
+            draft,
+            answers=[dict(question_id=link["id"], answer="REQ-UNKNOWN")],
+        )
+    linked = _intake_round(
+        tmp_path,
+        draft,
+        answers=[dict(question_id=link["id"], answer="REQ-LOGIN, REQ-DASH")],
+    )
+    (question,) = linked["questions"]
+    assert question["target"] == "REQ-EXPORT"
+    assert question["return_to"] == "intake_grill"
+    assert _intake_round(tmp_path, linked, "resume")["questions"] == [question]
+    with pytest.raises(StudioRequestError, match="PRD_UNRESOLVED"):
+        _intake_round(tmp_path, linked, "confirm", confirmed=True)
+    with pytest.raises(StudioRequestError, match="QUESTION_ID_INVALID"):
+        _intake_round(
+            tmp_path,
+            linked,
+            answers=[dict(question_id=link["id"], answer="REQ-EXPORT")],
+        )
+    for bad in (
+        "do it",
+        "Then ready\nGiven A\nWhen B",
+        "Given A\nWhen B\nThen C\n## Scope",
+    ):
+        with pytest.raises(StudioRequestError, match="ANSWER_INVALID"):
+            _intake_round(
+                tmp_path, linked, answers=[dict(question_id=question["id"], answer=bad)]
+            )
+    revised = _intake_round(
+        tmp_path,
+        linked,
+        answers=[
+            dict(
+                question_id=question["id"],
+                answer="Given a selected signal\nWhen the operator exports\nThen the local report includes the signal ID",
+            )
+        ],
+    )
+    assert revised["source_sha256"] != linked["source_sha256"]
+    assert revised["status"] == "ready_for_confirmation"
+    assert not revised["implementation_authorized"]
+    assert _intake_round(tmp_path, draft, "resume")["source_text"] == original
+    confirmed = _intake_round(tmp_path, revised, "confirm", confirmed=True)[
+        "confirmation"
+    ]
+    payload = product_grill_from_studio(
+        tmp_path,
+        dict(
+            action="product-guided-compile",
+            confirmation_path=confirmed["path"],
+            confirmation_sha256=confirmed["sha256"],
+        ),
+    )
+    assert payload["guided_source_sha256"] == revised["source_sha256"]
+    assert payload["mission"]["approval_state"] == "required_before_execution"
+    assert len(payload["mission"]["task_packet"]["acceptance_examples"]) == 1
+
+
+def test_specline_strict_returns_vague_intent_to_grill(tmp_path):
+    pytest.importorskip("specline.strict_lint")
+    from test_product_missions import PRD
+    from factoryline.studio import product_grill_from_studio
+
+    request = PRD.replace(
+        "must export an audit report", "must quickly export an audit report"
+    )
+    draft = product_grill_from_studio(
+        tmp_path,
+        dict(
+            action="product-grill-start", name="latency", prompt=request, mode="quick"
+        ),
+    )
+    (question,) = draft["questions"]
+    assert (
+        question["gap_code"] == "SPEC_INTENT" and "S_VAGUE_TERM" in question["prompt"]
+    )
+    assert not (tmp_path / "specs").exists()
+    revised = _intake_round(
+        tmp_path,
+        draft,
+        answers=[
+            dict(
+                question_id=question["id"],
+                answer="The system shall emit the audit report in 2 seconds.",
+            )
+        ],
+    )
+    assert revised["status"] == "ready_for_confirmation"
+    assert revised["source_text"].count("REQ-EXPORT:") == 1
+    assert "quickly" not in revised["source_text"]
+    assert not revised["implementation_authorized"]
+
+
+def test_shared_scenario_strict_rejection_holds_both_owners_and_preserves_other_steps(
+    tmp_path,
+):
+    pytest.importorskip("specline.strict_lint")
+    from test_product_missions import PRD
+    from factoryline.studio import product_grill_from_studio
+    from factoryline.product_missions import _pending_intent, analyze_product_text
+
+    request = PRD.replace(
+        "highest-priority signal is visible", 'label "undeclared mode" is visible'
+    )
+    draft = product_grill_from_studio(
+        tmp_path,
+        dict(action="product-grill-start", name="cases", prompt=request, mode="deep"),
+    )
+    (question,) = draft["questions"]
+    assert question["gap_code"] == "SPEC_SCENARIO" and question["target"] == "AC-001"
+    assert _pending_intent(analyze_product_text(request, "product.md")) == {
+        "REQ-LOGIN",
+        "REQ-DASH",
+    }
+    answered = _intake_round(
+        tmp_path,
+        draft,
+        answers=[
+            dict(
+                question_id=question["id"],
+                answer="Given an operator\nWhen the dashboard opens\nThen prioritized signals appear",
+            )
+        ],
+    )
+    assert "undeclared mode" not in answered["source_text"]
+    assert "Then the local report contains" in answered["source_text"]
+    assert answered["status"] == "ready_for_confirmation"
+
+
+def test_studio_grill_plans_only_a_confirmed_independent_slice(tmp_path):
+    from test_product_missions import PRD
+    from factoryline.studio import product_grill_from_studio
+
+    prompt = PRD.replace("[REQ-LOGIN, REQ-DASH]", "[REQ-DASH]")
+    draft = product_grill_from_studio(
+        tmp_path,
+        dict(action="product-grill-start", name="report", prompt=prompt, mode="deep"),
+    )
+    ready = draft["ready_slice"]
+    assert ready["requirements"] == ["REQ-EXPORT"]
+    assert ready["pending"] == ["REQ-DASH", "REQ-LOGIN"]
+    with pytest.raises(StudioRequestError, match="CONFIRMATION_REQUIRED"):
+        _intake_round(
+            tmp_path, draft, "plan-slice", slice_id=ready["id"], confirmed=False
+        )
+    with pytest.raises(StudioRequestError, match="SLICE_UNAVAILABLE"):
+        _intake_round(tmp_path, draft, "plan-slice", slice_id="wrong", confirmed=True)
+    plan = _intake_round(
+        tmp_path, draft, "plan-slice", slice_id=ready["id"], confirmed=True
+    )
+    assert plan["mission"]["slice_id"] == ready["id"]
+    assert (
+        plan["graph"]["bindings"]["planning_session_sha256"]
+        == draft["session"]["session_sha256"]
+    )
+    assert not plan["implementation_authorized"]
+    assert plan["mission"]["approval_state"] == "required_before_execution"
+    assert _intake_round(tmp_path, draft, "resume")["questions"] == draft["questions"]
+    with pytest.raises(StudioRequestError, match="PRD_UNRESOLVED"):
+        _intake_round(tmp_path, draft, "confirm", confirmed=True)
+
+
+def test_static_scan_cli_publishes_only_explicit_scope(tmp_path, monkeypatch, capsys):
+    from factoryline import live_activity as live
+    from factoryline.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "sample"
+    root.mkdir()
+    (root / "app.py").write_text("def ready(): return True\n", encoding="utf8")
+    directory = live.live_directory(tmp_path, create=True)
+    for strict in (False, True):
+        args = [
+            "scan",
+            "--root",
+            "sample",
+            "--static-only",
+            "--no-fast-checks",
+            "--json",
+        ]
+        if strict:
+            args.append("--require-complete")
+        target = live.retry_target(tmp_path, "factory", "scan", args)
+        op = live.LiveOperation(directory, "factory", "scan", "codex", target=target)
+        monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+        code = main(args)
+        result = json.loads(capsys.readouterr().out)
+        assert code == (2 if strict else 0)
+        assert result["verdict"] == "INCOMPLETE"
+        op.record(status="finished", exit_code=code)
+        view = live.live_view_snapshot(tmp_path)["operations"][0]
+        assert view["verdict"] == ("INCOMPLETE" if strict else "STATIC_CLEAN")
+
+
+def test_prestige_missing_file_retries_stay_bound_across_creation(tmp_path):
+    from factoryline import live_activity as live
+
+    directory = live.live_directory(tmp_path, create=True)
+
+    def finish(args, code):
+        target = live.retry_target(tmp_path, "prestige", args[0], args)
+        live.LiveOperation(
+            directory, "prestige", args[0], "codex", target=target
+        ).record(status="finished", exit_code=code)
+        return live.live_view_snapshot(tmp_path)
+
+    strict = ["critique", "screen.html", "--strict"]
+    failed = finish(strict, 1)
+    assert failed["issue_history"][0]["target_sha256"]
+    (tmp_path / "screen.html").write_text("<main>Ready</main>", encoding="utf8")
+    assert (
+        finish(["critique", "different.html", "--strict"], 0)["focus"]["situation"]
+        == "ATTENTION"
+    )
+    assert finish(strict[:-1], 0)["resolved_commands"] == 0
+    fixed = finish(strict, 0)
+    assert fixed["resolved_commands"] == 1 and fixed["focus"]["situation"] == "IDLE"
+    assert "screen.html" not in json.dumps(fixed)
+    live.LiveOperation(directory, "prestige", "challenge", "codex").record(
+        status="finished", exit_code=1
+    )
+    assert finish(strict, 0)["focus"]["situation"] == "ATTENTION"
+    history = finish(["challenge", "screen.html"], 0)
+    assert history["issue_history"][0]["history_only"]
+    assert not history["issue_history"][0]["resolved"]
+    assert history["resolved_commands"] == 1 and history["focus"]["situation"] == "IDLE"
+
+    def data(file):
+        return live.retry_target(
+            tmp_path, "factory", "audit", ["audit", "data", "--file", file]
+        )
+
+    assert data("a.csv") and data("a.csv") != data("b.csv")
+
+
+def test_live_completed_review_supersedes_only_exact_staged_scan_timeout(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity as live
+
+    directory = live.live_directory(tmp_path, create=True)
+
+    def finish(verdict, lanes, repair=None, scope="staged"):
+        op = live.LiveOperation(directory, "factory", "check", "codex", target=scope)
+        review = dict(
+            priority="performance",
+            repair=repair,
+            lenses={
+                k: {"state": "checked"}
+                for k in ("correctness", "security", "performance", "ux", "reliability")
+            },
+        )
+        live.write_live_record(
+            op.path.with_suffix(".daily"),
+            dict(
+                verdict=verdict,
+                receipt_sha256="a" * 64,
+                elapsed_ms=30,
+                lanes=lanes,
+                scope="staged",
+                review=review,
+            ),
+        )
+        op.record(status="finished", exit_code=2 if verdict == "BLOCK" else 0)
+        return live.live_view_snapshot(tmp_path)
+
+    finish("INCOMPLETE", 0, "staged_latency")
+    assert finish("WARN", 1, scope="other")["focus"]["situation"] == "ATTENTION"
+    assert finish("WARN", 0)["focus"]["situation"] == "ATTENTION"
+    view = finish("WARN", 1)
+    assert view["focus"]["situation"] == "GAPS"
+    assert view["resolved_commands"] == 0
+    assert view["issue_history"][0]["history_only"]
+    assert view["daily_check"]["verdict"] == "WARN"
+    finish("BLOCK", 1)
+    finish("INCOMPLETE", 0, "staged_latency")
+    assert finish("WARN", 1)["focus"]["situation"] == "ATTENTION"
+    monkeypatch.setattr(live, "OPERATION_LIMIT", 2)
+    for _ in range(5):
+        live.LiveOperation(directory, "forge", "qa", "codex").record(
+            status="finished", exit_code=0
+        )
+    history = live.live_view_snapshot(tmp_path)
+    assert history["focus"]["situation"] == "ATTENTION"
+    assert any(r["verdict"] == "BLOCK" for r in history["issue_history"])

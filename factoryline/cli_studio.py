@@ -1102,9 +1102,8 @@ def _run_live_operation(
                 action,
                 host,
                 input_file=filename,
-                target=arguments[1]
-                if filename
-                else retry_target(root, brick, action, arguments),
+                target=retry_target(root, brick, action, arguments)
+                or (arguments[1] if filename else None),
             )
         except OSError as error:
             print(f"Factory Live telemetry unavailable: {error}", file=sys.stderr)

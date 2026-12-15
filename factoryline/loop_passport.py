@@ -15,6 +15,7 @@ import sqlite3
 import uuid
 from . import utc_iso as _now
 from . import file_sha256 as _sha256_path
+from . import read_bounded
 
 
 LOOP_MANIFEST_SCHEMA = "factory.loop.manifest.v1"
@@ -371,11 +372,12 @@ def _runtime_payload(passport_path: Path) -> tuple[dict[str, Any], dict[str, int
         raise ValueError(
             "Loop Passport is invalid: " + "; ".join(verification["errors"])
         )
-    passport = json.loads(
-        passport_path.read_text(encoding="utf-8"), parse_float=Decimal
-    )
+    raw_passport = _contract_bytes(passport_path)
+    if hashlib.sha256(raw_passport).hexdigest() != verification["file_sha256"]:
+        raise ValueError("Loop Passport changed after verification")
+    passport = json.loads(raw_passport.decode("utf-8"), parse_float=Decimal)
     manifest_path = Path(str(passport.get("manifest_path", "")))
-    manifest_bytes = manifest_path.read_bytes()
+    manifest_bytes = _contract_bytes(manifest_path)
     if hashlib.sha256(manifest_bytes).hexdigest() != passport.get("manifest_sha256"):
         raise ValueError("loop manifest changed after passport verification")
     manifest = json.loads(manifest_bytes.decode("utf-8-sig"), parse_float=Decimal)
@@ -1018,9 +1020,30 @@ def init_loop(
     }
 
 
+def _contract_bytes(path):
+    if not path.is_file():
+        raise ValueError("contract must be a regular file")
+    with path.open("rb") as stream:
+        raw = read_bounded(stream, 1_048_576)
+    if len(raw) > 1_048_576:
+        raise ValueError("contract exceeds 1 MiB")
+    return raw
+
+
+def _contract_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate field in loop contract")
+    return fields
+
+
 def load_manifest(path: Path) -> dict[str, Any]:
     """Load a loop manifest object or raise a precise validation error."""
-    payload = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    return _parse_manifest(_contract_bytes(Path(path)))
+
+
+def _parse_manifest(raw):
+    payload = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_contract_fields)
     if not isinstance(payload, dict):
         raise ValueError("loop manifest must be a JSON object")
     return payload
@@ -1028,8 +1051,16 @@ def load_manifest(path: Path) -> dict[str, Any]:
 
 def validate_manifest(path: Path) -> dict[str, Any]:
     """Validate loop topology, budgets, capabilities, approvals, and secret hygiene."""
-    path = Path(path)
-    manifest = load_manifest(path)
+    return _validated_snapshot(Path(path))[1]
+
+
+def _validated_snapshot(path):
+    raw = _contract_bytes(path)
+    manifest = _parse_manifest(raw)
+    return manifest, _validate_snapshot(path, raw, manifest)
+
+
+def _validate_snapshot(path, raw, manifest):
     errors: list[str] = []
     if manifest.get("schema") != LOOP_MANIFEST_SCHEMA:
         _error(errors, "schema", f"must equal {LOOP_MANIFEST_SCHEMA}")
@@ -1058,7 +1089,7 @@ def validate_manifest(path: Path) -> dict[str, Any]:
         "schema": LOOP_VALIDATION_SCHEMA,
         "loop_id": manifest.get("id"),
         "manifest_path": str(path.resolve()),
-        "manifest_sha256": _sha256_path(path),
+        "manifest_sha256": hashlib.sha256(raw).hexdigest(),
         "valid": not errors,
         "errors": errors,
         "scope_limits": [
@@ -1089,12 +1120,8 @@ def _loop_mermaid(passport: dict[str, Any]) -> str:
     )
 
 
-def build_loop_passport(root: Path, manifest_path: Path) -> dict[str, Any]:
-    """Build a hash-bound loop passport only after its manifest validates cleanly."""
-    root = Path(root)
-    validation = validate_manifest(manifest_path)
-    manifest = load_manifest(manifest_path)
-    core = {
+def _passport_core(manifest, validation):
+    return {
         "schema": LOOP_PASSPORT_SCHEMA,
         "loop_id": manifest.get("id"),
         "owner": manifest.get("owner"),
@@ -1115,10 +1142,19 @@ def build_loop_passport(root: Path, manifest_path: Path) -> dict[str, Any]:
             "Does not prove actual connector authorization, runtime sandboxing, credential injection, external tool execution, or provider billing.",
         ],
     }
+
+
+def build_loop_passport(root: Path, manifest_path: Path) -> dict[str, Any]:
+    """Seal only claims derived from a single captured manifest."""
+    root = Path(root)
+    manifest, validation = _validated_snapshot(Path(manifest_path))
+    core = _passport_core(manifest, validation)
     passport = {**core, "passport_sha256": hashlib.sha256(_canonical(core)).hexdigest()}
     out_dir = root / ".factory" / "loop-passports"
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = str(manifest.get("id", "loop"))
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", stem):
+        stem = "invalid-" + validation["manifest_sha256"][:16]
     json_path = out_dir / f"{stem}.loop-passport.json"
     mermaid_path = out_dir / f"{stem}.loop-passport.mmd"
     json_path.write_text(
@@ -1134,64 +1170,63 @@ def build_loop_passport(root: Path, manifest_path: Path) -> dict[str, Any]:
     }
 
 
-def _read_passport_payload(path: Path) -> tuple[dict[str, Any] | None, str | None]:
+def _passport_manifest_errors(payload):
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return None, "loop passport JSON is malformed"
-    if not isinstance(payload, dict):
-        return None, "loop passport must be a JSON object"
-    return payload, None
-
-
-def _passport_manifest_errors(payload: dict[str, Any]) -> list[str]:
-    errors: list[str] = []
-    manifest_path = Path(str(payload.get("manifest_path", "")))
-    if not manifest_path.exists():
-        errors.append(f"missing loop manifest: {manifest_path}")
-    elif _sha256_path(manifest_path) != payload.get("manifest_sha256"):
-        errors.append("loop manifest hash mismatch")
-    else:
-        validation = validate_manifest(manifest_path)
-        if not validation["valid"]:
-            errors.append("loop manifest no longer satisfies the contract")
-        manifest = load_manifest(manifest_path)
-        if payload.get("loop_id") != manifest.get("id"):
-            errors.append("loop passport loop_id does not match its manifest")
-        if payload.get("budgets") != manifest.get("budgets"):
-            errors.append("loop passport budgets do not match its manifest")
-    return errors
+        path = Path(payload["manifest_path"])
+        manifest, validation = _validated_snapshot(path)
+    except (KeyError, TypeError, ValueError, OSError, RecursionError):
+        return ["missing loop manifest or unreadable manifest"]
+    if validation["manifest_sha256"] != payload.get("manifest_sha256"):
+        return ["loop manifest hash mismatch"]
+    if not validation["valid"]:
+        return ["loop manifest no longer satisfies the contract"]
+    expected = _passport_core(manifest, validation)
+    return [
+        f"loop passport {field} does not match its manifest"
+        for field in sorted(set(payload).union(expected))
+        if field not in expected
+        or field not in payload
+        or _canonical(payload[field]) != _canonical(expected[field])
+    ]
 
 
 def verify_loop_passport(path: Path) -> dict[str, Any]:
     """Verify a loop passport schema and manifest hash without trusting its claims."""
     path = Path(path)
-    payload, parse_error = _read_passport_payload(path)
-    if payload is None:
-        return {
-            "valid": False,
-            "errors": [parse_error],
-            "loop_id": None,
-            "passport_sha256": None,
+    try:
+        raw = _contract_bytes(path)
+        payload = json.loads(raw.decode("utf-8"), object_pairs_hook=_contract_fields)
+        if not isinstance(payload, dict):
+            raise ValueError("loop passport must be a JSON object")
+        core = {
+            k: v for k, v in payload.items() if k not in {"passport_sha256", "paths"}
         }
+        digest = hashlib.sha256(_canonical(core)).hexdigest()
+    except (ValueError, OSError, RecursionError):
+        return dict(
+            valid=False,
+            errors=["unreadable loop passport"],
+            loop_id=None,
+            passport_sha256=None,
+        )
     errors: list[str] = []
     if payload.get("schema") != LOOP_PASSPORT_SCHEMA:
         errors.append("unsupported loop passport schema")
-    core = {
-        key: value
-        for key, value in payload.items()
-        if key not in {"passport_sha256", "paths"}
-    }
-    if hashlib.sha256(_canonical(core)).hexdigest() != payload.get("passport_sha256"):
+    if digest != payload.get("passport_sha256"):
         errors.append("loop passport hash mismatch")
-    errors.extend(_passport_manifest_errors(payload))
+    errors.extend(_passport_manifest_errors(core))
     if payload.get("verdict") != "VERIFIED":
         errors.append("loop passport verdict is blocked")
     return {
         "valid": not errors,
         "errors": errors,
         "loop_id": payload.get("loop_id"),
+        "file_sha256": hashlib.sha256(raw).hexdigest(),
         "passport_sha256": payload.get("passport_sha256"),
+        "manifest_sha256": payload.get("manifest_sha256"),
+        "manifest_path": payload.get("manifest_path"),
+        "owner": payload.get("owner"),
+        "budgets": payload.get("budgets"),
     }
 
 
@@ -1215,8 +1250,7 @@ def evaluate_budget(
     root: Path, manifest_path: Path, usage_path: Path
 ) -> dict[str, Any]:
     """Compare measured loop usage with declared limits and report every overrun."""
-    validation = validate_manifest(manifest_path)
-    manifest = load_manifest(manifest_path)
+    manifest, validation = _validated_snapshot(Path(manifest_path))
     usage = json.loads(Path(usage_path).read_text(encoding="utf-8-sig"))
     if not isinstance(usage, dict):
         raise ValueError("usage must be a JSON object")

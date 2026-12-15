@@ -314,3 +314,42 @@ def test_intake_rejects_vague_intent_and_non_observable_acceptance_before_writin
             "A bounded reason.",
         )
     assert not (tmp_path / ".factory" / "intake-confirmations").exists()
+
+
+def test_intake_returns_specline_link_gaps_before_human_confirmation(tmp_path):
+    source = _prd(tmp_path)
+    body = PRD.replace(
+        "## Acceptance",
+        "- REQ-2: The system shall display a receipt summary.\n\n## Acceptance",
+    )
+    source.write_text(body, encoding="utf8")
+    receipt = grill_intake(source, tmp_path)
+    assert receipt["status"] == "needs_input"
+    assert receipt["questions"][0]["gap_code"] == "SPEC_LINK"
+    assert "Which requirements does AC-001 verify?" in Path(
+        receipt["markdown"]
+    ).read_text(encoding="utf8")
+
+    def signoff(review):
+        return confirm_intake(
+            tmp_path,
+            Path(review["path"]),
+            "python-service",
+            "A reviewer can create a local receipt from a request.",
+            "A Given/When/Then CLI scenario produces a hash-bound receipt under .factory.",
+            "local_only",
+            "reviewer",
+            "This applies to local delivery only.",
+        )
+
+    with pytest.raises(ProductMissionError, match="INTAKE_GRILL_REQUIRED"):
+        signoff(receipt)
+    source.write_text(
+        body.replace("Scenario: record", "Scenario: [REQ-1, REQ-2] record"),
+        encoding="utf8",
+    )
+    with pytest.raises(ProductMissionError, match="INTAKE_SOURCE_DRIFT"):
+        signoff(receipt)
+    resolved = grill_intake(source, tmp_path)
+    assert resolved["status"] == "needs_confirmation"
+    assert signoff(resolved)["status"] == "confirmed"
