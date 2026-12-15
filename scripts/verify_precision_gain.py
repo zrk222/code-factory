@@ -3535,20 +3535,20 @@ def _observed(n):
     return n
 
 
-def _observations(row, fields):
+def _funnel_counts(row, fields):
     return [_observed(row[key]) for key in fields.split()]
 
 
 def _stage_total(row):
     _check_study(set(row) == {"TP", "FP", "UNCLEAR"}, "Incomplete verdict bins")
-    return sum(_observations(row, "TP FP UNCLEAR"))
+    return sum(_funnel_counts(row, "TP FP UNCLEAR"))
 
 
 def _reconcile_packets(stages, arm, lines):
     """Packets and surviving lines have distinct denominators from case credit."""
     run = stages[arm]
     first, second, final = run["verify"], run["caller"], run["falsify"]
-    callers, reviewed = _observations(run, "caller_packets falsify_packets")
+    callers, reviewed = _funnel_counts(run, "caller_packets falsify_packets")
     _check_study(
         _stage_total(first) == _observed(stages["verify_packets"])
         and _stage_total(second) == callers == first["UNCLEAR"]
@@ -3559,7 +3559,7 @@ def _reconcile_packets(stages, arm, lines):
 
 
 def _line_counts(row):
-    lines, true, joint = _observations(row, "of tp both_labellers_tp")
+    lines, true, joint = _funnel_counts(row, "of tp both_labellers_tp")
     labels = row["labels"]
     _check_study(
         set(labels) <= {"TP", "FP", "UNCLEAR"}
@@ -3603,7 +3603,7 @@ def _reconcile_lines(result):
 
 
 def _registered_hits(row, n):
-    hits, of = _observations(row, "hits of")
+    hits, of = _funnel_counts(row, "hits of")
     _check_study(
         hits <= of == n and row["rate"] == round(hits / n, 4),
         "Case denominator or rate mismatch",
@@ -3614,10 +3614,10 @@ def _registered_hits(row, n):
 def _funnel_arm(result, name, n, leads, counts):
     primary = result["primary"]
     flow = result["funnel"][name]
-    start, checked, confirmed = _observations(
+    start, checked, confirmed = _funnel_counts(
         flow, "lead_cases verified_cases confirmed_cases"
     )
-    rejected, unclear, removed = _observations(
+    rejected, unclear, removed = _funnel_counts(
         flow["lost"], "verify_fp verify_unclear falsifier_fp"
     )
     labelled = _registered_hits(primary["labelled_recall_" + name], n)
