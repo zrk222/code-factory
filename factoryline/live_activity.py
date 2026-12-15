@@ -577,6 +577,11 @@ def write_live_record(path: Path, payload: dict) -> None:
         temporary.unlink(missing_ok=True)
 
 
+_OPERATION_FILE = re.compile(
+    r"operation-[0-9]{20}-(?:[0-9a-f]{16}-)?[0-9a-f]{32}\.json"
+)
+
+
 def _operation_paths(directory: Path) -> list[Path]:
     return nlargest(OPERATION_LIMIT * 2, directory.glob("operation-*.json"))
 
@@ -633,7 +638,7 @@ def _file_channel(operation: str, pid: int) -> dict | None:
     """Each wrapped process, including forked workers, owns its sampling thread."""
     from threading import Thread
 
-    if not re.fullmatch(r"operation-[0-9]{20}-[0-9a-f]{32}\.json", operation):
+    if not _OPERATION_FILE.fullmatch(operation):
         return None
     try:
         record = live_directory(Path.cwd()) / operation
@@ -709,7 +714,9 @@ class LiveOperation:
     ):
         import uuid
 
-        path = f"operation-{time.time_ns():020d}-{uuid.uuid4().hex}.json"
+        # Windows can start a repair and unrelated work in the same wall-clock tick.
+        order = f"{time.time_ns():020d}-{time.perf_counter_ns():016x}"
+        path = f"operation-{order}-{uuid.uuid4().hex}.json"
         self.path = directory / path
         self.started = time.monotonic()
         self.state = {
@@ -1354,7 +1361,7 @@ def _daily_milestone(report):
 def record_daily_check(root: Path, report: dict) -> None:
     """Bind the display summary to this wrapper's operation, never to arbitrary paths."""
     operation = _DIRECT.get() or os.environ.get("FACTORY_LIVE_OPERATION", "")
-    if not re.fullmatch(r"operation-\d{20}-[a-f0-9]{32}\.json", operation):
+    if not _OPERATION_FILE.fullmatch(operation):
         return
     try:
         directory = live_directory(root)
@@ -1365,6 +1372,10 @@ def record_daily_check(root: Path, report: dict) -> None:
             key: report[key]
             for key in ("scope", "task", "verdict", "elapsed_ms", "receipt_sha256")
         }
+        if os.environ.get("T3CODE_THREAD_ID") and (snapshot := report.get("snapshot")):
+            view["snapshot_sha256"] = compat_sha(snapshot)
+            view["base_commit"] = snapshot["base"]
+            view["view_sha256"] = activity_identity(root)["workspace_sha256"]
         view["lanes"] = len(report["lanes"])
         view["milestone"] = _daily_milestone(report)
         view["review"] = _review_summary(report.get("review"))
@@ -1409,7 +1420,24 @@ def _daily_summary(path: Path, row: dict) -> dict | None:
     elif data["verdict"] == "BLOCK" and data.get("milestone") == "checkpoint":
         view["milestone"] = "checkpoint"
     view["review"] = _review_summary(data.get("review"))
+    if os.environ.get("T3CODE_THREAD_ID"):
+        _copy_check_binding(view, data, row)
     return view
+
+
+def _copy_check_binding(view, data, row):
+    if row.get("exit_code") != (2 if view["verdict"] == "BLOCK" else 0):
+        return
+    for key, pattern in (
+        ("base_commit", r"[a-f0-9]{40}(?:[a-f0-9]{24})?"),
+        ("view_sha256", r"[a-f0-9]{64}"),
+        ("snapshot_sha256", r"[a-f0-9]{64}"),
+    ):
+        if not isinstance(data.get(key), str) or not re.fullmatch(pattern, data[key]):
+            return
+    view["binding"] = {
+        k: data[k] for k in ("base_commit", "view_sha256", "snapshot_sha256")
+    }
 
 
 def _monitor_jobs(payload):
@@ -1570,7 +1598,38 @@ def _needs_review(row: dict) -> bool:
     return row["status"] != "finished" or row["exit_code"] != 0
 
 
-def workspace_activity(root: Path) -> dict:
+def _thread_check(root, row, checkpoint):
+    """Only a snapshot match, never approval or evidence of a checkpoint proof."""
+    from .repo_coordination import _check_snapshot
+
+    if (
+        not row
+        or not checkpoint
+        or os.environ.get("T3CODE_THREAD_ID") != checkpoint["thread_id"]
+    ):
+        return None
+    pin = row.get("binding")
+    stale = {"state": "recheck", "advisory": True}
+    if not pin or pin["view_sha256"] != activity_identity(root)["workspace_sha256"]:
+        return stale
+    base = pin["base_commit"] if row["scope"] == "pr" else None
+    try:
+        snapshot = _check_snapshot(root, time.monotonic() + 2, base, False)
+    except (OSError, ValueError):
+        return stale
+    if (
+        snapshot["head"] != checkpoint["candidate_commit"]
+        or compat_sha(snapshot) != pin["snapshot_sha256"]
+    ):
+        return stale
+    return {
+        "state": "snapshot_match",
+        "advisory": True,
+        **{k: v for k, v in row.items() if k != "binding"},
+    }
+
+
+def workspace_activity(root: Path, *, checkpoint=None) -> dict:
     """Advisory aggregates only. No workspace events become thread evidence."""
     from .worker_budget import cpu_kernel_profile
 
@@ -1578,7 +1637,9 @@ def workspace_activity(root: Path) -> dict:
         view = live_view_snapshot(root)
         assembly = view["assembly"] or {}
         savings, usage = view["token_savings"], view["token_usage"]
+        daily = _thread_check(root, view.get("daily_check"), checkpoint)
         return {
+            **({"daily_check": daily} if daily else {}),
             "running_bricks": len(view["active_by_brick"]),
             "attention_bricks": sum(
                 _needs_review(row) for row in view["latest_by_brick"].values()

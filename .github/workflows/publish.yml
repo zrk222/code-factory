@@ -266,6 +266,7 @@ jobs:
               "v0.52.8": "core-only",
               "v0.52.9": "core-only",
               "v0.52.10": "core-only",
+              "v0.52.11": "core-only",
           }
           mode = historical_modes.get(exception)
           if exception:
@@ -739,6 +740,7 @@ jobs:
               "0.52.8": "expedite 0.52.8 to get the fixed constraint published",
               "0.52.9": "Publish Code Factory 0.52.9 with a one-time cadence exception",
               "0.52.10": "Publish 0.52.10 with the integrated fixes and a one-time cadence exception",
+              "0.52.11": "Approve the v0.52.11 core-only exception",
           }
           if version in core_requests and os.environ["CORE_ONLY"] != "true":
               raise SystemExit("The approved cadence exception requires core-only mode")

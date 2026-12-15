@@ -1313,6 +1313,12 @@ def _fleet_check_project(workspace, deadline, project, checkpoint=None):
                 "fleet inputs changed during the check",
             )
             row["input_sha256"] = identity
+        else:
+            _require(
+                _check_snapshot(directory, deadline, None, False) == snapshot,
+                "E_FLEET_INPUT_DRIFT",
+                "Staged inputs changed. Rerun the fleet check.",
+            )
         _remaining(deadline)
         return row
     except (ValueError, OSError, TypeError, KeyError) as exc:
@@ -1586,6 +1592,14 @@ def _check_fleet_manifest(workspace, fleet_path, expected):
     )
 
 
+def _fleet_time_left(deadline):
+    _require(
+        time.monotonic() < deadline,
+        "E_FLEET_DEADLINE",
+        "Fleet deadline reached. Retry with a larger budget or resume saved checkpoints.",
+    )
+
+
 def _fleet_run_queue(
     workspace, fleet_path, state_key, deadline, projects, count, manifest_sha
 ):
@@ -1600,6 +1614,7 @@ def _fleet_run_queue(
             _fleet_queue_rows(workspace, deadline, projects, count, state, path, key)
         )
         _check_fleet_manifest(workspace, fleet_path, manifest_sha)
+        _fleet_time_left(deadline)
         totals = _fleet_queue_totals(rows, started)
         state["history"] = [*state["history"], {"finished_at": _iso(_now()), **totals}][
             -20:
@@ -1700,7 +1715,9 @@ def fleet_check(
     }
     if totals is not None:
         result["queue"] = totals
-    return dict(result, report_sha256=_sha(result))
+    result["report_sha256"] = _sha(result)
+    _fleet_time_left(deadline)
+    return result
 
 
 def verify_control_evaluation(root: Path | str, path: str) -> dict[str, Any]:

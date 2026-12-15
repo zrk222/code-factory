@@ -309,6 +309,13 @@
         "candidate_tag": "v0.52.10",
         "environment": "pypi",
         "owner_request": "Publish 0.52.10 with the integrated fixes and a one-time cadence exception"
+      },
+      {
+        "version": "0.52.11",
+        "channel": "core",
+        "candidate_tag": "v0.52.11",
+        "environment": "pypi",
+        "owner_request": "Approve the v0.52.11 core-only exception"
       }
     ]
   },

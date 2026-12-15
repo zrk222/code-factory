@@ -774,24 +774,31 @@ def test_graph_dossier_and_projection(tmp_path: Path) -> None:
 
 
 def test_fleet_coverage(tmp_path: Path) -> None:
-    for name in ("one", "two"):
-        repo = tmp_path / "repos" / name
-        _write(
-            repo / "controls" / "policy.json",
-            _pack(controls=[_control("CTRL-001" if name == "one" else "CTRL-002")]),
-        )
+    for name, pack in (
+        ("one", _pack(controls=[_control("CTRL-001")])),
+        ("two", _pack(controls=[_control("CTRL-002", provenance="agent_proposed")])),
+        ("three", _pack(kind="agent_proposed")),
+    ):
+        _write(tmp_path / "repos" / name / "controls" / "policy.json", pack)
     fleet = {
         "schema": "factory.control-fleet.v1",
         "baseline_controls": ["CTRL-001", "CTRL-002"],
         "repositories": [
             {"id": "one", "path": "repos/one", "policy": "controls/policy.json"},
             {"id": "two", "path": "repos/two", "policy": "controls/policy.json"},
+            {"id": "three", "path": "repos/three", "policy": "controls/policy.json"},
         ],
     }
     _write(tmp_path / "controls" / "fleet.json", fleet)
-    result = fleet_coverage(tmp_path)
-    assert result["repositories"][0]["missing_baseline"]
-    assert result["repositories"][1]["missing_baseline"]
+    rows = fleet_coverage(tmp_path)["repositories"]
+    assert {
+        row["id"]: (row["status"], row["enforced_count"], row["missing_baseline"])
+        for row in rows
+    } == {
+        "one": ("ENFORCED", 1, ["CTRL-002"]),
+        "two": ("ENFORCED", 0, ["CTRL-001"]),
+        "three": ("ADVISORY", 0, ["CTRL-002"]),
+    }
 
 
 def test_fleet_check_schedules_risk_and_rejects_unbound_receipts(
@@ -2717,6 +2724,59 @@ def test_rollout_evidence_randomization_requires_sticky_unique_assignments():
     rows[0]["arm"] = "control" if rows[0]["arm"] == "treatment" else "treatment"
     with pytest.raises(OperationsError):
         _rollout_assignment(body)
+
+
+def test_fleet_empty_index_must_still_be_empty(tmp_path, monkeypatch):
+    import time
+
+    from factoryline import continuous_controls as api, repo_coordination
+
+    empty = {"head": "a" * 40, "paths": [], "change_sha256": "b" * 64}
+    snapshots = iter([empty, dict(empty, paths=["late.py"], change_sha256="c" * 64)])
+    monkeypatch.setattr(
+        repo_coordination, "_check_snapshot", lambda *_: next(snapshots)
+    )
+    row = api._fleet_check_project(tmp_path, time.monotonic() + 30, {"path": "."})
+    assert row["verdict"] == "INCOMPLETE"
+    assert row["error_code"] == "E_FLEET_INPUT_DRIFT"
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_fleet_finalization_cannot_outlive_budget(tmp_path, monkeypatch, resume):
+    from types import SimpleNamespace
+
+    from factoryline import continuous_controls as api
+
+    root = tmp_path / "project"
+    key = tmp_path / "state.key"
+    key.write_bytes(bytes(range(32)))
+    _write(
+        root / "controls/fleet.json",
+        {
+            "schema": api.FLEET_SCHEMA,
+            "repositories": [{"id": "app", "path": ".", "policy": "policy.json"}],
+        },
+    )
+    clock = [0]
+    monkeypatch.setattr(api, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(api, "_fleet_queue_runtime", lambda *_: "a" * 64)
+    monkeypatch.setattr(
+        api, "_fleet_check_project", lambda *_: {"id": "app", "verdict": "NO_CHANGES"}
+    )
+    action = "_fleet_queue_save" if resume else "_check_fleet_manifest"
+    original = getattr(api, action)
+
+    def expire(*args):
+        original(*args)
+        if not resume or args[-1]["history"]:
+            clock[0] = 30
+
+    monkeypatch.setattr(api, action, expire)
+    with pytest.raises(ControlsError) as err:
+        api.fleet_check(root, budget=30, state_key=str(key) if resume else None)
+    assert err.value.code == "E_FLEET_DEADLINE"
+    if resume:
+        assert api.fleet_history(root, "controls/fleet.json", key)["checkpointed"] == 1
 
 
 @pytest.mark.parametrize("resume", [False, True])

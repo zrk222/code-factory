@@ -84,7 +84,12 @@ def test_publish_reuses_only_matching_signed_python_profile(
         ("v0.52.10", "other-user", "v0.52.10", "true", False),
         ("v0.52.10", "zrk222", "", "true", False),
         ("v0.52.11", "zrk222", "v0.52.10", "true", False),
-        ("v0.52.11", "zrk222", "v0.52.11", "true", False),
+        ("v0.52.11", "zrk222", "v0.52.11", "true", True),
+        ("v0.52.11", "zrk222", "v0.52.11", "false", False),
+        ("v0.52.11", "other-user", "v0.52.11", "true", False),
+        ("v0.52.11", "zrk222", "", "true", False),
+        ("v0.52.12", "zrk222", "v0.52.11", "true", False),
+        ("v0.52.12", "zrk222", "v0.52.12", "true", False),
         ("v0.52.3", "zrk222", "v0.52.3", "true", False),
         ("v0.52.4", "zrk222", "v0.52.4", "true", False),
     ],
@@ -249,7 +254,17 @@ def test_publish_0496_guard_keeps_cooldown_cap_and_exact_owner(
 
 @pytest.mark.parametrize(
     "version",
-    ["0.49.6", "0.50.0", "0.50.1", "0.52.5", "0.52.6", "0.52.8", "0.52.9", "0.52.10"],
+    [
+        "0.49.6",
+        "0.50.0",
+        "0.50.1",
+        "0.52.5",
+        "0.52.6",
+        "0.52.8",
+        "0.52.9",
+        "0.52.10",
+        "0.52.11",
+    ],
 )
 def test_publish_core_exception_record_binds_request_and_candidate_sha(
     tmp_path, monkeypatch, version
@@ -295,13 +310,14 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
         monkeypatch.setenv("CORE_ONLY", "false")
         with pytest.raises(SystemExit, match="core-only"):
             exec(compile(code, str(WORKFLOW), "exec"), {})
-    elif version in {"0.52.5", "0.52.6", "0.52.8", "0.52.9", "0.52.10"}:
+    elif version in {"0.52.5", "0.52.6", "0.52.8", "0.52.9", "0.52.10", "0.52.11"}:
         expected_requests = {
             "0.52.5": "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES",
             "0.52.6": "publish the new release 0.52.6 with all upgrades and polish included with optimized held-out recall/precision",
             "0.52.8": "expedite 0.52.8 to get the fixed constraint published",
             "0.52.9": "Publish Code Factory 0.52.9 with a one-time cadence exception",
             "0.52.10": "Publish 0.52.10 with the integrated fixes and a one-time cadence exception",
+            "0.52.11": "Approve the v0.52.11 core-only exception",
         }
         assert record["request"] == expected_requests[version]
         assert record["scope"] == [f"core {version}"]
