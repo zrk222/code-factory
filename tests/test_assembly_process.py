@@ -874,6 +874,14 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
         "--cov=factoryline --cov-branch --cov-report="
     )
     assert "primary-test-shards" in jobs["test"]["needs"]
+    for platform, count in (("ubuntu", 4), ("windows", 8)):
+        strategy = jobs[platform + "-shards"]["strategy"]
+        matrix = strategy["matrix"]
+        assert len(matrix["python"]) * len(matrix["shard"]) == count
+        assert strategy["fail-fast"] is False
+        assert strategy["max-parallel"] == (
+            "${{ github.event_name == 'push' && %d || %d }}" % (count // 2, count)
+        )
     assert macos["name"] == "test (macos-latest, 3.12)"
     assert macos["runs-on"] == "ubuntu-slim"
     assert set(macos["needs"]) == {"registered-recall-scope", "macos-shards"}

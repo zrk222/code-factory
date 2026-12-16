@@ -810,7 +810,7 @@ def _check_scan(scan, staged):
         raise ValueError("Unexpected scan state. Check the analysis environment.")
     if staged and scope.get("kind") != "git_index":
         raise ValueError("Missing Git index evidence. Re-run factory scan --staged.")
-    return {
+    row = {
         "lane": "scan",
         "full_scan_state": scan["state"],
         "static_state": security["state"],
@@ -835,6 +835,16 @@ def _check_scan(scan, staged):
         "leads": len(fast.get("findings", [])),
         "receipt_sha256": scan["run_receipt_sha256"],
     }
+    database = security.get("database_context") or {}
+    if (
+        scan["state"] != "BLOCKED"
+        and security["state"] == database.get("status") == "INCOMPLETE"
+        and database.get("gaps") == ["database_dialect_confirmation_required"]
+        and row["complete"]
+        and row["audited"]
+    ):
+        row["database_dialect_required"] = True
+    return row
 
 
 def _check_static_actions(row, scan):
@@ -848,7 +858,11 @@ def _check_static_actions(row, scan):
             for f in _scan_findings(scan)[:5]
         ]
         actions.append("Review scan results before retrying. " + " ".join(locations))
-    if row["static_state"] == "NO_SOURCES":
+    if row.get("database_dialect_required"):
+        from .live_activity import REPAIR_ACTIONS
+
+        actions.append(REPAIR_ACTIONS["database_dialect"])
+    elif row["static_state"] == "NO_SOURCES":
         actions.append(
             f"No Python sources. Offline patterns checked {row['pattern_files']} files. Review language coverage before proceeding."
         )
@@ -1936,6 +1950,7 @@ def _daily_coverage(args, root, deadline, report, snapshot):
     if args.run_bricks and snapshot != _check_snapshot(
         root, deadline, args.since, args.trust_tests
     ):
+        report["snapshot_changed"] = True
         raise ValueError(
             "Git snapshot changed during Assembly. Review changes before running tests."
         )
@@ -1946,6 +1961,7 @@ def _daily_coverage(args, root, deadline, report, snapshot):
         not args.since
         and scan["staged_scope"]["change_sha256"] != snapshot["change_sha256"]
     ):
+        report["snapshot_changed"] = True
         raise ValueError("Git snapshot changed during capture. Retry the check.")
     scan_actions = _check_scan_actions(row, scan, paths, report["policy"])
     blocked = "BLOCKED" in (row["full_scan_state"], row["static_state"])
@@ -1998,6 +2014,7 @@ def _recheck_inputs(args, root, deadline, report, snapshot):
     pending = pool.submit(_watch_identity, root, deadline) if pool else None
     try:
         if snapshot != _check_snapshot(root, deadline, args.since, args.trust_tests):
+            report["snapshot_changed"] = True
             raise ValueError("Git snapshot changed. Re-run on the current revision.")
         if pending and report["scanner_sha256"] != pending.result(
             timeout=_remaining(deadline)
@@ -2219,6 +2236,8 @@ def _assembly_repair(row):
 
 
 def _static_repair(scan):
+    if scan.get("database_dialect_required"):
+        return "database_dialect"
     if scan.get("worker_coverage") and scan.get("static_state") in (
         "CLEAN",
         "NO_SOURCES",
@@ -2290,7 +2309,11 @@ def _review_check(report):
         lenses["security"]["state"] = "attention"
     if not priority:
         priority = "inspect" if report["verdict"] != "PASS" else "continue"
-    repair = _review_repair(report, priority)
+    repair = (
+        "snapshot_changed"
+        if report.get("snapshot_changed")
+        else _review_repair(report, priority)
+    )
     return dict(
         schema="factory.polymath.v1",
         lenses=lenses,

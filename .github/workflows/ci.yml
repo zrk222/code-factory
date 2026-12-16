@@ -711,6 +711,8 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      # Keep runner capacity for the next PR while main repeats the full matrix.
+      max-parallel: ${{ github.event_name == 'push' && 2 || 4 }}
       matrix:
         python: ["3.10", "3.12"]
         shard: [1, 2]
@@ -781,6 +783,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      max-parallel: ${{ github.event_name == 'push' && 4 || 8 }}
       matrix:
         python: ["3.11", "3.12"]
         shard: [1, 2, 3, 4]

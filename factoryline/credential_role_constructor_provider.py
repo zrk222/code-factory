@@ -2204,6 +2204,15 @@ def _view(imports, classes):
     return (copy.deepcopy(imports), {key: id(value) for key, value in classes.items()})
 
 
+def _receiver_calls(tree):
+    """Index candidates in walk order without binding a receiver or accepting a use."""
+    calls = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            calls.setdefault(node.func.attr, []).append(node)
+    return calls
+
+
 class ClassChainMemo:
     source_model = source_model
 
@@ -2222,6 +2231,14 @@ class ClassChainMemo:
         self._analysis_batch = None
         self.getter_role_checks = {}
         self.source_models = {}
+
+    def receiver_calls(self, path, tree, collect, epoch):
+        """Share an ordered method-call index only within the verified source model."""
+        return self.source_model(
+            ("receiver-calls", path, id(tree)),
+            lambda: collect(tree),
+            helper_epoch=epoch,
+        )
 
     def getter_role(self, node, path, audit, derive):
         """Memoize candidate-independent consumer checks within this derivation."""

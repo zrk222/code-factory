@@ -1756,6 +1756,7 @@ REVIEW_ACTIONS = {
 
 
 REPAIR_ACTIONS = {
+    "snapshot_changed": "Git changed during the check. Review the new diff and rerun the same check before committing.",
     "staged_latency": "Retry the same check with --budget 300. Keep all coverage flags. For repeated staged checks use factory check --staged --watch --json.",
     "specline": "Refresh the SpecLine intent and acceptance evidence before Assembly.",
     "forgeline": "Resolve the failed ForgeLine checks and rerun the mission tests.",
@@ -1769,6 +1770,7 @@ REPAIR_ACTIONS = {
     "polyglot": "Verify the signed language plan with factory adopt --verify-workers. On a clean revision, run factory check --since BASE --deep.",
     "dependencies": "Resolve unpinned packages or missing advisory results and rerun with --check-deps.",
     "static": "Review Python findings and omitted files in factory scan --static-only.",
+    "database_dialect": "Database reference detected. Check for actual database use. Confirm the dialect (postgres or sqlite) in factory.database.json within the scanned snapshot. For unchanged config, run factory scan --static-only.",
     "file_policy": "Inspect the file policy leads and coverage gaps in the receipt. Recheck affected files.",
     "mixed_scope": "Review text integrity and run the matching checks for non-Python files. Python analysis alone cannot cover them.",
     "patterns": "Check omitted files and the offline pattern results in factory scan.",
@@ -2005,7 +2007,7 @@ def record_daily_check(
         _policy_gap_summary(view, _daily_policy_counts(report["lanes"]))
         if weekly := _weekly_check_evidence(report, view):
             view["weekly"] = weekly
-            if weekly["snapshot"]:
+            if weekly["snapshot"] and not report.get("snapshot_changed"):
                 view["dependency_check"] = next(
                     (
                         lane.get("state")
@@ -2139,11 +2141,8 @@ def _scope_verdict(root, check, snapshot):
     return "match" if pin["snapshot_sha256"] == compat_sha(snapshot) else "changed"
 
 
-def _branch_label(root, deadline):
+def _branch_label(raw):
     """Arbitrary branch names may contain customer identifiers."""
-    from .repo_coordination import _check_git
-
-    raw = _check_git(root, deadline, "rev-parse", "--abbrev-ref", "HEAD").strip()
     if raw in (b"main", b"master", b"develop", b"HEAD"):
         return "detached" if raw == b"HEAD" else raw.decode()
     return "branch " + sha256(raw).hexdigest()[:7]
@@ -2169,10 +2168,12 @@ def live_review_context(root: Path) -> dict:
     deadline = time.monotonic() + 1.6
     try:
         snapshot = _check_snapshot(root, deadline, base, False)
-        branch = _branch_label(root, deadline)
-        head = (
-            _check_git(root, deadline, "rev-parse", "--verify", "HEAD").decode().strip()
-        )
+        # Re-read HEAD after the diff. Get its display label in the same Git process.
+        raw_head, ref = _check_git(
+            root, deadline, "rev-parse", "HEAD", "--abbrev-ref", "HEAD"
+        ).splitlines()
+        head = raw_head.decode("ascii")
+        branch = _branch_label(ref)
         if snapshot["head"] != head or not re.fullmatch(
             "[a-f0-9]{40}(?:[a-f0-9]{24})?", head
         ):
