@@ -60,6 +60,8 @@ PUT  /v1/admin/tenants/{tenant_id}/secrets/{purpose}
 POST /v1/admin/tenants/{tenant_id}/installation-state
 POST /v1/github/installations/callback
 GET  /v1/admin/tenants/{tenant_id}/overview
+GET  /v1/admin/tenants/{tenant_id}/operations
+PUT  /v1/admin/tenants/{tenant_id}/operations
 GET  /console
 ```
 
@@ -76,6 +78,55 @@ The onboarding order is intentional:
 6. GitHub returns the plaintext state and positive installation id to the
    callback. The state is consumed once and the installation cannot move to a
    different tenant.
+
+## Approval policy and delivery health
+
+Use the operations endpoint with your existing tenant OIDC token. A viewer
+can read the policy and measurements. A tenant admin or bootstrap platform
+admin can replace policy for an active tenant. Read the current revision
+first. Revision zero means the original approval rules still apply.
+For a first policy, send this complete JSON body with PUT.
+
+```json
+{
+  "expected_revision": 0,
+  "pause_approvals": false,
+  "require_approver_role": true,
+  "max_approval_age_minutes": 60,
+  "support_evidence": {}
+}
+```
+
+The age limit is 1 to 43,200 minutes from receipt of a PR delivery. A
+paused policy blocks new approvals. Rejections and already queued deliveries
+can still proceed. Requiring an explicit approver prevents an admin with
+only the admin role from approving. The requester cannot approve their
+own change. A stale revision or approval returns HTTP 409. Read the policy
+again and review the change before retrying. A storage failure returns 503.
+
+The policy applies when the database commits the approval and queues the
+check in the same transaction. Decisions record the SHA-256 of the canonical
+policy including tenant and revision. Pre-migration decisions retain a null
+digest. The administrative audit records the actor and policy digest.
+Initialize the store and upgrade all decision writers before the first PUT.
+Drain old writers before rollback. An older binary cannot enforce a new policy.
+Use a database role without superuser or row-security bypass privileges.
+
+Poll GET from the team's monitoring system. `delivery_slo` measures the time
+from queuing a check to publication. Its internal objective is 99% within
+300 seconds. The 24-hour window ends five minutes ago to give each row its
+entire deadline. The start is exclusive and the end inclusive. Unpublished
+eligible rows count as misses. Overdue open work or an exhausted retry budget
+causes `BREACH` even outside the window. The two counts may overlap. Route a
+breach to the incident owner. An empty window returns `INCOMPLETE` unless a
+backlog already warrants escalation. This measures check delivery only.
+
+Supply SHA-256 references by [activation evidence name](SUPPORT_SLA_POLICY.json)
+in `support_evidence`. An empty object explicitly clears those references on
+the new revision. Store private records in your own evidence system. Responses
+list missing categories and counts. Even a full set still needs independent
+review under the [support policy](SUPPORT_SLA.md). No API operation activates
+a commercial SLA or grants merge permission.
 
 ## Dynamic identity and secrets
 

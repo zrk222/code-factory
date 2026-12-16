@@ -199,8 +199,12 @@ def _api_call(app, method, path, *, body=b"", headers=None):
 
 
 def test_postgres_schema_forces_tenant_rls_and_transactional_outbox_contract():
-    assert SCHEMA_SQL.count("FORCE ROW LEVEL SECURITY") == 3
-    assert SCHEMA_SQL.count("current_setting('factory.tenant_id', true)") == 6
+    assert SCHEMA_SQL.count("FORCE ROW LEVEL SECURITY") == 4
+    assert SCHEMA_SQL.count("current_setting('factory.tenant_id', true)") == 8
+    assert (
+        "ALTER TABLE factory_delivery_policies FORCE ROW LEVEL SECURITY" in SCHEMA_SQL
+    )
+    assert "ADD COLUMN IF NOT EXISTS policy_sha256 TEXT" in SCHEMA_SQL
     assert "approval_id UUID NOT NULL UNIQUE" in SCHEMA_SQL
     assert "attempts BETWEEN 0 AND 25" in SCHEMA_SQL
 

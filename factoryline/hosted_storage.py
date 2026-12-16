@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 import json
+import re
 import uuid
 from typing import Any, Callable, Iterator
 
@@ -14,6 +15,111 @@ from .pr_assurance import PRAssuranceError, PullRequestEvent, github_check_reque
 
 POSTGRES_SCHEMA = "factory.hosted-pr-assurance.postgres.v1"
 MAX_OUTBOX_ATTEMPTS = 25
+SUPPORT_EVIDENCE = frozenset(
+    {
+        "named_support_owner",
+        "monitored_escalation_channel",
+        "production_telemetry",
+        "dependency_failure_mapping",
+        "tested_restore_drill",
+        "approved_legal_security_privacy_terms",
+        "signed_order_form",
+    }
+)
+
+
+def validate_operations_policy(body: dict) -> None:
+    """Require the complete policy on each edit, including explicit evidence clearing."""
+    fields = {
+        "expected_revision",
+        "pause_approvals",
+        "require_approver_role",
+        "max_approval_age_minutes",
+        "support_evidence",
+    }
+    if set(body) != fields:
+        raise PRAssuranceError(
+            "E_POLICY_INVALID", "supply all and only the documented policy fields"
+        )
+    for key, low, high in (
+        ("expected_revision", 0, 2**63 - 2),
+        ("max_approval_age_minutes", 1, 43200),
+    ):
+        if type(body[key]) is not int or not low <= body[key] <= high:
+            raise PRAssuranceError("E_POLICY_INVALID", f"invalid {key}")
+    if any(
+        type(body[k]) is not bool for k in ("pause_approvals", "require_approver_role")
+    ):
+        raise PRAssuranceError("E_POLICY_INVALID", "approval settings must be booleans")
+    _validate_support(body["support_evidence"])
+
+
+def _validate_support(refs):
+    if not isinstance(refs, dict) or not refs.keys() <= SUPPORT_EVIDENCE:
+        raise PRAssuranceError("E_POLICY_INVALID", "unsupported evidence reference")
+    for pin in refs.values():
+        if not isinstance(pin, str) or not re.fullmatch("[0-9a-f]{64}", pin):
+            raise PRAssuranceError(
+                "E_POLICY_INVALID", "evidence must use SHA-256 digests"
+            )
+
+
+def delivery_policy(cursor, tenant_id, *, edit=False):
+    """Serialize even the first policy insert against concurrent approval decisions."""
+    cursor.execute(
+        "SELECT pg_advisory_xact_lock(hashtext(%s))"
+        if edit
+        else "SELECT pg_advisory_xact_lock_shared(hashtext(%s))",
+        (tenant_id,),
+    )
+    cursor.execute(
+        """SELECT revision, policy_json, policy_sha256 FROM factory_delivery_policies
+           WHERE tenant_id=%s ORDER BY revision DESC LIMIT 1""",
+        (tenant_id,),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    revision, policy, pin = row
+    if (
+        policy.get("tenant_id") != tenant_id
+        or policy.get("revision") != revision
+        or sha256(canonical_json(policy)) != pin
+    ):
+        raise PRAssuranceError(
+            "E_DATABASE_POLICY", "stored policy does not match its digest"
+        )
+    fields = {
+        key: value
+        for key, value in policy.items()
+        if key not in ("revision", "tenant_id")
+    }
+    try:
+        validate_operations_policy({**fields, "expected_revision": revision - 1})
+    except PRAssuranceError as exc:
+        raise PRAssuranceError("E_DATABASE_POLICY", "stored policy is invalid") from exc
+    return {**policy, "policy_sha256": pin}
+
+
+def _enforce_policy(cursor, principal, policy, created_at, decision):
+    if not policy or decision != "approved":
+        return
+    if policy["pause_approvals"]:
+        raise PRAssuranceError(
+            "E_APPROVAL_PAUSED", "tenant policy pauses new approvals"
+        )
+    if policy["require_approver_role"] and "approver" not in principal.roles:
+        raise PRAssuranceError(
+            "E_ACTION_DENIED", "tenant policy requires the approver role"
+        )
+    cursor.execute(
+        "SELECT clock_timestamp() - %s BETWEEN interval '0 seconds' AND make_interval(mins => %s)",
+        (created_at, policy["max_approval_age_minutes"]),
+    )
+    if cursor.fetchone()[0] is not True:
+        raise PRAssuranceError(
+            "E_APPROVAL_EXPIRED", "request is stale, submit fresh evidence"
+        )
 
 
 def _validate_decision(principal: Principal, decision: str, reason: str) -> None:
@@ -114,6 +220,20 @@ CREATE TABLE IF NOT EXISTS factory_oidc_uses (
     used_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (issuer, jti)
 );
+ALTER TABLE factory_pr_deliveries ADD COLUMN IF NOT EXISTS policy_sha256 TEXT;
+CREATE TABLE IF NOT EXISTS factory_delivery_policies (
+    tenant_id TEXT NOT NULL,
+    revision BIGINT NOT NULL CHECK (revision > 0),
+    policy_json JSONB NOT NULL,
+    policy_sha256 TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, revision)
+);
+ALTER TABLE factory_delivery_policies ENABLE ROW LEVEL SECURITY;
+ALTER TABLE factory_delivery_policies FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS factory_policy_tenant ON factory_delivery_policies;
+CREATE POLICY factory_policy_tenant ON factory_delivery_policies
+  USING (tenant_id = current_setting('factory.tenant_id', true))
+  WITH CHECK (tenant_id = current_setting('factory.tenant_id', true));
 CREATE TABLE IF NOT EXISTS factory_check_outbox (
     outbox_id UUID PRIMARY KEY,
     tenant_id TEXT NOT NULL,
@@ -128,6 +248,9 @@ CREATE TABLE IF NOT EXISTS factory_check_outbox (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     published_at TIMESTAMPTZ
 );
+CREATE INDEX IF NOT EXISTS factory_outbox_window ON factory_check_outbox (tenant_id, created_at);
+CREATE INDEX IF NOT EXISTS factory_outbox_backlog ON factory_check_outbox (tenant_id, created_at)
+  WHERE state <> 'published';
 ALTER TABLE factory_pr_deliveries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE factory_pr_deliveries FORCE ROW LEVEL SECURITY;
 ALTER TABLE factory_oidc_uses ENABLE ROW LEVEL SECURITY;
@@ -194,6 +317,8 @@ class PostgresAssuranceStore:
         with self.connect(self.dsn) as db:
             with db.cursor() as cursor:
                 if tenant_id is not None:
+                    # A policy read following a lock wait must see the writer's commit.
+                    cursor.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
                     cursor.execute(
                         "SELECT set_config('factory.tenant_id', %s, true)", (tenant_id,)
                     )
@@ -371,14 +496,17 @@ class PostgresAssuranceStore:
         _validate_decision(principal, decision, reason)
         try:
             with self._transaction(principal.tenant_id) as (_db, cursor):
+                policy = delivery_policy(cursor, principal.tenant_id)
+                policy_pin = policy["policy_sha256"] if policy else None
                 cursor.execute(
                     """SELECT installation_id, repository, pull_request, head_sha, actor, action,
-                              payload_sha256, evidence_sha256, requester, approval_status, delivery_id
+                              payload_sha256, evidence_sha256, requester, approval_status, delivery_id, created_at
                        FROM factory_pr_deliveries WHERE tenant_id = %s AND approval_id = %s FOR UPDATE""",
                     (principal.tenant_id, approval_id),
                 )
                 row = cursor.fetchone()
                 _require_pending(row, principal)
+                _enforce_policy(cursor, principal, policy, row[11], decision)
                 (
                     installation_id,
                     repository,
@@ -391,6 +519,7 @@ class PostgresAssuranceStore:
                     _requester,
                     _approval_status,
                     delivery_id,
+                    _created_at,
                 ) = row
                 cursor.execute(
                     "INSERT INTO factory_oidc_uses (tenant_id,issuer,jti,subject,approval_id) VALUES (%s,%s,%s,%s,%s)",
@@ -414,11 +543,12 @@ class PostgresAssuranceStore:
                 )
                 cursor.execute(
                     """UPDATE factory_pr_deliveries SET approval_status=%s,approver=%s,
-                       decision_reason=%s,decided_at=now() WHERE tenant_id=%s AND approval_id=%s""",
+                       decision_reason=%s,decided_at=clock_timestamp(),policy_sha256=%s WHERE tenant_id=%s AND approval_id=%s""",
                     (
                         decision,
                         principal.subject,
                         reason.strip(),
+                        policy_pin,
                         principal.tenant_id,
                         approval_id,
                     ),
@@ -449,6 +579,7 @@ class PostgresAssuranceStore:
             "outbox_id": outbox_id,
             "status": decision,
             "publication": "pending",
+            "policy_sha256": policy_pin,
         }
 
     def claim_outbox(self, tenant_id: str, *, limit: int = 20) -> list[OutboxRecord]:
@@ -528,9 +659,18 @@ class PostgresAssuranceStore:
         safe_error = str(error_code)[:1000]
         with self._transaction(record.tenant_id) as (_db, cursor):
             cursor.execute(
-                "UPDATE factory_check_outbox SET state=%s,last_error=%s WHERE tenant_id=%s AND outbox_id=%s",
-                (state, safe_error, record.tenant_id, record.outbox_id),
+                """UPDATE factory_check_outbox SET state=%s,last_error=%s
+                   WHERE tenant_id=%s AND outbox_id=%s AND state='pending' AND attempts=%s""",
+                (
+                    state,
+                    safe_error,
+                    record.tenant_id,
+                    record.outbox_id,
+                    record.attempts,
+                ),
             )
+            if cursor.rowcount != 1:
+                return {"marker": "OUTBOX_STALE_ATTEMPT", "outbox_id": record.outbox_id}
         return {
             "marker": marker,
             "markers": ["OUTBOX_FAILURE_RETAINED"],

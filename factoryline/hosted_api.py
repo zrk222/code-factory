@@ -97,7 +97,11 @@ def _finish(start_response: Callable, status: str, value: Any) -> list[bytes]:
     body = _json_bytes(value)
     start_response(
         status,
-        [("Content-Type", "application/json"), ("Content-Length", str(len(body)))],
+        [
+            ("Content-Type", "application/json"),
+            ("Content-Length", str(len(body))),
+            ("Cache-Control", "no-store"),
+        ],
     )
     return [body]
 
@@ -1073,6 +1077,15 @@ class HostedPRAssuranceService:
             str(body.get("state", "")), installation_id
         )
 
+    def operations(self, token: str, tenant_id: str, update: dict | None) -> dict:
+        """Read operational evidence or replace the tenant's enforced approval policy."""
+        if self.control is None:
+            raise PRAssuranceError(
+                "E_CONTROL_UNAVAILABLE", "hosted control plane is unavailable"
+            )
+        principal, _, _ = self.authenticate(token)
+        return self.control.operations(principal, tenant_id, update=update)
+
     def overview(self, token: str, tenant_id: str) -> dict[str, Any]:
         """Return one redacted tenant overview through verified read authority."""
         if self.control is None:
@@ -1310,6 +1323,7 @@ class HostedPRAssuranceAPI:
             return None
         tenant_id = path[3]
         for handler in (
+            self._tenant_operations_route,
             self._tenant_identity_route,
             self._tenant_roles_route,
             self._tenant_secret_route,
@@ -1320,6 +1334,18 @@ class HostedPRAssuranceAPI:
             if response is not None:
                 return response
         return None
+
+    def _tenant_operations_route(
+        self, method, path, environ, start_response, tenant_id
+    ):
+        if method not in {"GET", "PUT"} or path[4:] != ["operations"]:
+            return None
+        result = self.service.operations(
+            _bearer(environ),
+            tenant_id,
+            _json_body(environ) if method == "PUT" else None,
+        )
+        return _finish(start_response, "200 OK", result)
 
     def _tenant_identity_route(
         self,
@@ -1447,6 +1473,9 @@ def _status_for(code: str) -> str:
     if code in {"E_ACTION_DENIED", "E_TENANT_BOUNDARY", "E_SELF_APPROVAL"}:
         return "403 Forbidden"
     if code in {
+        "E_POLICY_CONFLICT",
+        "E_APPROVAL_EXPIRED",
+        "E_APPROVAL_PAUSED",
         "E_WEBHOOK_REPLAY",
         "E_ALREADY_DECIDED",
         "E_OIDC_REPLAY",

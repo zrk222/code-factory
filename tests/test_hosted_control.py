@@ -35,6 +35,76 @@ from factoryline.hosted_identity import HttpxTransport
 from factoryline.pr_assurance import PRAssuranceError
 
 
+def test_operations_thresholds_and_support_evidence():
+    from factoryline.hosted_control import _policy_summary, _service_level
+    from factoryline.hosted_storage import SUPPORT_EVIDENCE, validate_operations_policy
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    for eligible, timely, late, exhausted, expected in (
+        (0, 0, 0, 0, "INCOMPLETE"),
+        (100, 99, 0, 0, "MET"),
+        (99, 98, 0, 0, "BREACH"),
+        (0, 0, 1, 0, "BREACH"),
+        (10, 10, 0, 1, "BREACH"),
+    ):
+        assert (
+            _service_level(now, eligible, timely, late, exhausted)["state"] == expected
+        )
+    policy = json.loads(
+        (
+            Path(__file__).resolve().parents[1] / "docs/SUPPORT_SLA_POLICY.json"
+        ).read_bytes()
+    )
+    assert set(policy["activation_evidence"]) == SUPPORT_EVIDENCE
+    refs = {slot: "a" * 64 for slot in SUPPORT_EVIDENCE}
+    valid = dict(
+        expected_revision=0,
+        pause_approvals=False,
+        require_approver_role=True,
+        max_approval_age_minutes=15,
+        support_evidence=refs,
+    )
+    validate_operations_policy(valid)
+    result = _policy_summary(valid)
+    assert result["support"] == dict(
+        status="REVIEW_REQUIRED", missing=[], references=7, sla_effective=False
+    )
+    assert "a" * 64 not in json.dumps(result)
+    for extra in (
+        dict(expected_revision=True),
+        dict(pause_approvals="false"),
+        dict(max_approval_age_minutes=0),
+        dict(max_approval_age_minutes=43201),
+        dict(support_evidence={"unknown": "a" * 64}),
+        dict(support_evidence={"tested_restore_drill": "bad"}),
+        dict(tenant_id="other"),
+        dict(sla_effective=True),
+    ):
+        with pytest.raises(PRAssuranceError) as invalid:
+            validate_operations_policy({**valid, **extra})
+        assert invalid.value.code == "E_POLICY_INVALID"
+
+
+def test_operations_routes_require_verified_tenant_authority(monkeypatch):
+    service = _service(PostgresControlStore(None), [])
+    app = create_hosted_app(service)
+    route = "/v1/admin/tenants/acme/operations"
+    viewer = Principal("reader", "acme", ("viewer",))
+    monkeypatch.setattr(service, "authenticate", lambda token: (viewer, {}, None))
+    assert _api_call(app, "GET", route.replace("acme", "other"))[0] == "403 Forbidden"
+    assert _api_call(app, "PUT", route, value={})[0] == "403 Forbidden"
+    assert _api_call(app, "GET", route, token="")[0] == "401 Unauthorized"
+    assert _api_call(app, "GET", route)[0] == "503 Service Unavailable"
+
+    def read(principal, tenant_id, *, update):
+        assert principal == viewer and tenant_id == "acme" and update is None
+        return {"tenant_id": tenant_id}
+
+    monkeypatch.setattr(service.control, "operations", read)
+    assert _api_call(app, "GET", route) == ("200 OK", {"tenant_id": "acme"})
+
+
 def test_console_is_responsive_read_only_and_handles_all_runtime_states():
     source = (
         Path(__file__).resolve().parents[1] / "factoryline" / "hosted_console.html"
