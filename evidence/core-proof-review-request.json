@@ -493,7 +493,9 @@
         "tests/test_review_audits.py::test_reported_canary_consumer_mutations_keep_finding_after_admission",
         "tests/test_cli_bootstrap.py::test_daily_checkpoint_stops_later_missions_and_preserves_first_failure",
         "tests/test_adoption.py::test_command_and_flag_typos_suggest_the_closest_match",
-        "tests/test_adoption.py::test_friendly_parse_error_and_factory_parser_name_the_closest_match"
+        "tests/test_adoption.py::test_friendly_parse_error_and_factory_parser_name_the_closest_match",
+        "tests/test_e2e_proof.py::test_native_git_environment_ignores_active_git_overrides",
+        "tests/test_e2e_proof.py::test_rust_proof_reports_untracked_lockfile"
       ],
       "inputs": [
         "factoryline/cli_wrap.py",

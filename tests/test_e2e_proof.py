@@ -87,6 +87,9 @@ def test_native_git_environment_ignores_active_git_overrides(tmp_path, monkeypat
             root, "init", "--template=", env=git_environment_without_overrides()
         )
 
+    # On Windows restoring an empty inherited GIT_CONFIG_VALUE_n via putenv
+    # deletes it, leaving GIT_CONFIG_COUNT invalid for subsequent Git calls.
+    monkeypatch.setattr(os, "environ", os.environ.copy())
     monkeypatch.setenv("GIT_DIR", str(alternate / ".git"))
     monkeypatch.setenv("GIT_WORK_TREE", str(alternate))
     monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
