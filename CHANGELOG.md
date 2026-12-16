@@ -2,11 +2,14 @@
 
 ## Unreleased
 
+- Verify a shared First Proof card with Python alone. Reviewers can also check a pinned CI receipt or export and verify an ordered history of one contract's observations offline.
+- Reject duplicate or contradictory HSF gates, inflated test totals and false zero-cost claims. Calibration now requires a pinned reviewer trust root and distinct reviewer identities and keys.
+
 - Open Live beside trusted local editor work or in a compact terminal companion with `factory live --popup`. Track measured stage progress, inspect receipt limits and earn milestone XP automatically. Use `FACTORY_LIVE_AUTO=off` to opt out.
 - Keep excluded sources in the worker inventory, recheck shared proof bytes at plan completion, and preserve usage uncertainty when stage totals disagree.
 
 - Show Polyglot coverage by language in scans, daily checks and Live. Verify signed static declarations separately from observed file counts and independent review.
-- Cap the largest Python import cycle at 45 modules, down from 111. Architecture checks count imports inside functions and block a 46th module in the cycle.
+- Cap the largest Python import cycle at 40 modules, down from 111. Architecture checks count imports inside functions and block a 41st module in the cycle.
 - Scale worker pools to available CPU and memory. Long queues reduce prefetch under pressure and recover in order. macOS now reads native CPU and memory counters. When both CPU limits are set, the lower one wins.
 
 - Review local CSV, TSV and JSON exports with `factory audit data --file ledger.csv`. Scans and staged checks share the same value-free leads for sensitive fields, duplicate transactions, amount differences and journal imbalances.

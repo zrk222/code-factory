@@ -3392,6 +3392,27 @@ def test_hsf_compile_parity_checks_nested_decisions_without_execution():
         _compile_parity(b"def broken(")
 
 
+def test_hsf_row_challenge_rejects_a_pass_with_a_surviving_mutation():
+    from factoryline.studio_evidence import _decision_coverage
+
+    row = "pricing.yaml#decide.rules[0]"
+    challenge = {
+        "schema": "factory.challenge.v1",
+        "brick": "hsf",
+        "feature": "pricing",
+        "stage": "decision_counterfactual",
+        "mutants_total": 2,
+        "mutants_killed": 1,
+        "mutations": [
+            {"trace": row, "killed": False},
+            {"trace": "runtime.injection", "killed": True},
+        ],
+    }
+    assert _decision_coverage({**challenge, "passed": False}, "pricing", [row]) == [row]
+    with pytest.raises(ValueError, match="Invalid HSF decision row challenge"):
+        _decision_coverage({**challenge, "passed": True}, "pricing", [row])
+
+
 def test_decision_in_force_preserves_uncovered_rows_and_rejects_drift(tmp_path, capsys):
     import shutil
 
@@ -3430,6 +3451,37 @@ def test_decision_in_force_preserves_uncovered_rows_and_rejects_drift(tmp_path, 
         with pytest.raises(StudioRequestError, match="decision evidence differs"):
             verify_hsf_decision(tmp_path, receipt)
         receipt.write_bytes(original)
+
+    from factoryline import sha256_hex
+
+    receipt = tmp_path / active[0]["receipt"]
+    original = receipt.read_bytes()
+    proof = json.loads(original)
+    native_path = tmp_path / proof["native_receipt"]["path"]
+    native_bytes = native_path.read_bytes()
+    native = json.loads(native_bytes)
+    failing_gate = {**native["gates"][0], "passed": False}
+    native["gates"].insert(0, failing_gate)
+    altered_bytes = json.dumps(native).encode("utf-8")
+    native_path.write_bytes(altered_bytes)
+    proof["native_receipt"]["sha256"] = sha256_hex(altered_bytes)
+    receipt.write_text(json.dumps(proof), encoding="utf-8")
+    with pytest.raises(ValueError, match="verified zero-model decision table"):
+        verify_hsf_decision(tmp_path, receipt)
+
+    native["gates"].pop(0)
+    accuracy = native["gates"][-1]["evidence"]
+    accuracy["n"] += 1
+    accuracy["correct"] += 1
+    proof["golden_cases"] += 1
+    altered_bytes = json.dumps(native).encode("utf-8")
+    native_path.write_bytes(altered_bytes)
+    proof["native_receipt"]["sha256"] = sha256_hex(altered_bytes)
+    receipt.write_text(json.dumps(proof), encoding="utf-8")
+    with pytest.raises(StudioRequestError, match="decision evidence differs"):
+        verify_hsf_decision(tmp_path, receipt)
+    native_path.write_bytes(native_bytes)
+    receipt.write_bytes(original)
 
     cases = demo / "goldens" / "entitlement" / "cases.jsonl"
     rows = cases.read_bytes().splitlines(keepends=True)
