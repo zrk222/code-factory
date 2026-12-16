@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 from collections import deque
 from pathlib import Path
 from threading import Condition, Lock, local
@@ -76,6 +77,27 @@ _reserved_threads = 0
 _pool_worker = local()
 
 
+def _darwin_stats(flavor: int) -> tuple[int, ...]:
+    """Read Mach HOST_VM_INFO (2) or HOST_CPU_LOAD_INFO (3) without a subprocess."""
+    import ctypes as c
+
+    try:
+        lib = c.CDLL("/usr/lib/libSystem.B.dylib")
+        task = c.c_uint.in_dll(lib, "mach_task_self_")
+        values = (c.c_uint * 16)()
+        count = c.c_uint(len(values))
+        host = lib.mach_host_self()
+        try:
+            status = lib.host_statistics(host, flavor, values, c.byref(count))
+        finally:
+            lib.mach_port_deallocate(task, host)
+    except (AttributeError, ValueError) as exc:
+        raise OSError("Mach counters unavailable") from exc
+    if status or count.value < 4:
+        raise OSError("Invalid Mach counters")
+    return tuple(values[:4])
+
+
 def _memory_headroom_mib() -> int | None:
     """Available physical memory, bounded by the remaining cgroup v2 allowance."""
     if os.name == "nt":
@@ -87,6 +109,12 @@ def _memory_headroom_mib() -> int | None:
         if not c.windll.kernel32.GlobalMemoryStatusEx(state):
             return None
         return min(state[2], state[4]) >> 20  # Physical and remaining commit.
+    if sys.platform == "darwin":
+        try:
+            free, _, inactive, _ = _darwin_stats(2)
+            return (free + inactive) * os.sysconf("SC_PAGE_SIZE") >> 20
+        except (OSError, ValueError):
+            return None
     limits = []
     try:
         for row in Path("/proc/meminfo").read_text().splitlines():
@@ -117,6 +145,9 @@ def _cpu_times() -> tuple[int, int]:
         ):
             raise OSError("CPU counters unavailable")
         return kernel.value + user.value, idle.value
+    if sys.platform == "darwin":
+        counts = _darwin_stats(3)
+        return sum(counts), counts[2]
     with Path("/proc/stat").open() as source:
         ticks = [int(n) for n in source.readline().split()[1:9]]
     return sum(ticks), ticks[3]
@@ -148,17 +179,22 @@ def _pressure() -> tuple[int | None, int | None]:
 def cpu_kernel_profile() -> dict[str, Any]:
     """Return bounded host CPU topology and worker-pool budgets per workload class."""
     logical, effective, constrained = _effective_cpu_count()
-    override = _positive_env_int("FACTORY_WORKERS") or _positive_env_int(
-        "FACTORY_CPU_QUOTA"
+    limits = (
+        _positive_env_int("FACTORY_WORKERS"),
+        _positive_env_int("FACTORY_CPU_QUOTA"),
     )
+    override = min(filter(None, limits), default=None)
     memory, busy = _pressure()
     active = min(override or effective, effective)
-    if busy is not None and busy >= 85:
-        active = max(1, min(active, math.ceil(effective * (100 - busy) / 100)))
-    # Plan like an 8 GiB laptop. Leave 2 GiB for the OS and IDE before
-    # admitting concurrent children. Unknown headroom permits one heavy job.
-    budget = min(8192, memory) if memory is not None else 2048
-    heavy = max(1, (budget - 2048) // 768)
+    if busy is not None:
+        # Allow light contention, then taper before the high-pressure cutoff.
+        idle_share = (100 - busy) / (100 if busy >= 85 else 75)
+        active = max(1, min(active, math.ceil(effective * idle_share)))
+    # Plan from free headroom, not installed RAM. Leave at least 2 GiB or
+    # one quarter free. Sixteen heavy slots need no more than 16 GiB total.
+    budget = min(16384, memory) if memory is not None else 2048
+    reserve = max(2048, budget // 4)
+    heavy = max(1, (budget - reserve) // 768)
     io_limit = max(2, min(16, (budget - 512) // 384))
     sub_workers = active if active <= 4 else max(4, active // 2)
     return {
@@ -169,6 +205,7 @@ def cpu_kernel_profile() -> dict[str, Any]:
         "available_mib": memory,
         "busy_percent": busy,
         "worker_budget_mib": budget,
+        "reserved_mib": reserve,
         "cpu_bound": min(heavy, active),
         "subprocess": max(1, min(16, heavy, sub_workers)),
         "io_bound": max(2, min(io_limit, active * 2)),
@@ -220,7 +257,7 @@ def shared_resource_budget(
         "cpu_workers_per_brick": share(profile["cpu_bound"]),
         "subprocess_workers_per_brick": share(profile["subprocess"]),
         "memory_mib_per_brick": share(
-            max(0, profile["worker_budget_mib"] - 2048)
+            max(0, profile["worker_budget_mib"] - profile["reserved_mib"])
             if profile["available_mib"] is not None
             else None
         ),
@@ -295,11 +332,20 @@ def _worker_results(fn, items, workers, limit, available):
 
     source = iter(items)
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="cf-work") as pool:
-        window = workers * (2 if available is not None and available >= 4096 else 1)
-        pending = deque(
-            pool.submit(_run_worker, fn, item, limit) for item in islice(source, window)
-        )
-        while pending:
-            yield pending.popleft().result()
-            for item in islice(source, 1):
+        pending = deque()
+        refresh = monotonic() + 0.25
+        while True:
+            if monotonic() >= refresh:
+                profile = cpu_kernel_profile()
+                limit, available = profile["io_bound"], profile["available_mib"]
+                refresh = monotonic() + 0.25
+            # Drain queued work in order when capacity drops. Never expand
+            # beyond this iterator's original reservation on recovery.
+            window = min(workers, limit) * (
+                2 if available is not None and available >= 4096 else 1
+            )
+            for item in islice(source, max(0, window - len(pending))):
                 pending.append(pool.submit(_run_worker, fn, item, limit))
+            if not pending:
+                break
+            yield pending.popleft().result()

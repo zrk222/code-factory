@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Scale worker pools to available CPU and memory. Long queues reduce prefetch under pressure and recover in order. macOS now reads native CPU and memory counters. When both CPU limits are set, the lower one wins.
+
 - Review local CSV, TSV and JSON exports with `factory audit data --file ledger.csv`. Scans and staged checks share the same value-free leads for sensitive fields, duplicate transactions, amount differences and journal imbalances.
 - Return unclear requirements and unassigned scenarios to Intake Grill. Studio can plan independent work while affected requirements wait for answers. Loop Passports recheck manifest claims, and missions reject stale PRDs or changed inputs.
 - Live resolves a repaired static-only scan for its exact scope while keeping deep verification pending.

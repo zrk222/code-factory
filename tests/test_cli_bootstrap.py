@@ -1822,6 +1822,71 @@ def test_cpu_kernel_profile_and_optimal_worker_count(monkeypatch):
     )
 
 
+def test_mac_worker_counters_count_reclaimable_pages_and_idle_ticks(monkeypatch):
+    from types import SimpleNamespace
+
+    from factoryline import worker_budget as budget
+
+    if sys.platform == "darwin":
+        assert budget._memory_headroom_mib() is not None
+        total, idle = budget._cpu_times()
+        assert total >= idle >= 0
+    monkeypatch.setattr(budget, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(
+        budget, "os", SimpleNamespace(name="posix", sysconf=lambda _: 16384)
+    )
+    samples = {2: (128, 64, 256, 128), 3: (40, 20, 30, 10)}
+    monkeypatch.setattr(budget, "_darwin_stats", samples.__getitem__)
+    assert budget._memory_headroom_mib() == 6
+    assert budget._cpu_times() == (100, 30)
+
+    def unavailable(_):
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(budget, "_darwin_stats", unavailable)
+    assert budget._memory_headroom_mib() is None
+
+
+def test_device_budget_uses_tightest_limit_and_recovers(monkeypatch):
+    from factoryline import worker_budget as budget
+
+    monkeypatch.setattr(budget, "_effective_cpu_count", lambda: (32, 8, True))
+    monkeypatch.setenv("FACTORY_CPU_QUOTA", "3")
+    monkeypatch.setenv("FACTORY_WORKERS", "16")
+    monkeypatch.setattr(budget, "_pressure", lambda: (16384, 0))
+    assert budget.cpu_kernel_profile()["process_pool"] == 3
+    monkeypatch.delenv("FACTORY_CPU_QUOTA")
+    for busy, expected in [(0, 8), (75, 3), (96, 1), (0, 8)]:
+        monkeypatch.setattr(budget, "_pressure", lambda load=busy: (16384, load))
+        assert budget.cpu_kernel_profile()["process_pool"] == expected
+
+
+def test_running_pool_shrinks_and_recovers_without_skipping_items(monkeypatch):
+    from factoryline import worker_budget as budget
+
+    now = [0.0]
+    capacity = {"io_bound": 4, "available_mib": 8192}
+    monkeypatch.setattr(budget, "monotonic", lambda: now[0])
+    monkeypatch.setattr(budget, "cpu_kernel_profile", lambda: capacity.copy())
+    submitted = []
+
+    def source():
+        for i in range(30):
+            submitted.append(i)
+            yield i
+
+    rows = budget.ordered_work(str, source(), 4)
+    assert next(rows) == "0" and len(submitted) == 8
+    capacity.update(io_bound=2, available_mib=768)
+    now[0] += 1
+    assert [next(rows) for _ in range(7)] == list(map(str, range(1, 8)))
+    assert len(submitted) == 9
+    capacity.update(io_bound=4, available_mib=8192)
+    now[0] += 1
+    assert next(rows) == "8" and len(submitted) == 16
+    assert list(rows) == list(map(str, range(9, 30)))
+
+
 def test_adaptive_pool_preserves_order_with_bounded_submission(monkeypatch):
     from factoryline import worker_budget as budget
 
@@ -1863,7 +1928,9 @@ def test_adaptive_pool_preserves_order_with_bounded_submission(monkeypatch):
         (3583, 1, 7),
         (3584, 2, 8),
         (8192, 8, 16),
-        (65536, 8, 16),
+        (12288, 12, 16),
+        (16384, 16, 16),
+        (65536, 16, 16),
     ],
 )
 def test_laptop_budget_caps_overrides_and_prefetch(monkeypatch, memory, heavy, io):
@@ -1873,12 +1940,22 @@ def test_laptop_budget_caps_overrides_and_prefetch(monkeypatch, memory, heavy, i
     monkeypatch.setattr(budget, "_pressure", lambda: (memory, 10))
     monkeypatch.setenv("FACTORY_WORKERS", "64")
     monkeypatch.setenv("FACTORY_SCAN_WORKERS", "64")
-    for kind in ("process_pool", "subprocess", "cpu_bound"):
+    for kind in ("process_pool", "cpu_bound"):
         assert (
             budget.optimal_worker_count(kind, env_var="FACTORY_SCAN_WORKERS") == heavy
         )
+    assert budget.optimal_worker_count("subprocess") == min(8, heavy)
     assert budget.optimal_worker_count("io_bound", env_var="FACTORY_SCAN_WORKERS") == io
-    assert budget.cpu_kernel_profile()["worker_budget_mib"] <= 8192
+    profile = budget.cpu_kernel_profile()
+    assert profile["worker_budget_mib"] == min(
+        16384, memory if memory is not None else 2048
+    )
+    assert profile["reserved_mib"] == max(2048, profile["worker_budget_mib"] // 4)
+    shares = budget.shared_resource_budget(2)
+    if memory is not None:
+        assert 2 * shares["memory_mib_per_brick"] <= max(
+            0, memory - profile["reserved_mib"]
+        )
     seen = []
     stream = budget.ordered_work(str, (seen.append(i) or i for i in range(30)), 2)
     assert next(stream) == "0"
