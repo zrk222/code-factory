@@ -710,7 +710,9 @@
         "tests/test_deep_audit.py::test_scores_and_order_match_the_javascript_triage_golden",
         "tests/test_credential_protocol_documents.py::test_local_witness_requires_external_check_only_after_local_eligibility",
         "tests/test_credential_protocol_documents.py::test_no_factory_creation_does_not_search_for_provider",
-        "tests/test_sqlite_schema_constraints_and_triggers.py::test_call_binding_indexes_aliases_without_collapsing_ambiguity"
+        "tests/test_sqlite_schema_constraints_and_triggers.py::test_call_binding_indexes_aliases_without_collapsing_ambiguity",
+        "tests/test_credential_constructor_cache.py::test_provider_resolution_shares_only_equivalent_branches",
+        "tests/test_credential_constructor_cache.py::test_provider_digest_is_owned_immutable_and_batch_local"
       ],
       "inputs": [
         ".github/workflows/architecture-health.yml",

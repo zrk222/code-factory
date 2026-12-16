@@ -4150,3 +4150,77 @@ def test_tier_hash_shared_encoding_preserves_invalid_input_error():
 
     with pytest.raises(TypeError):
         _tier_sha256({"unsupported": object()})
+
+
+def test_provider_digest_is_owned_immutable_and_batch_local(tmp_path, monkeypatch):
+    from factoryline import import_context as context
+
+    index, paths = _snapshot(
+        tmp_path, {"client.py": "name = 1\n", "other.py": "value = 2\n"}
+    )
+    owner = index.snapshots[paths["client.py"]]
+    data = index.source_bytes[paths["other.py"]]
+    expected = hashlib.sha256(data).hexdigest()
+    original = hashlib.sha256
+    hashed = []
+
+    def observed(raw=b"", *args, **kwargs):
+        if raw is data:
+            hashed.append(1)
+        return original(raw, *args, **kwargs)
+
+    monkeypatch.setattr(hashlib, "sha256", observed)
+    memo = ClassChainMemo(index, {}, {}, audit)
+    with memo.analysis_batch() as batch:
+        epoch = context._FINGERPRINT_EPOCH.get()
+        with pytest.raises(TypeError):
+            epoch.provider_digests[data] = "0" * 64
+        baseline = len(hashed)
+        assert context._provider_source_digest(owner, data) == expected
+        assert context._provider_source_digest(owner, data) == expected
+        assert len(hashed) == baseline
+        assert context._provider_source_digest(ast.parse("pass"), data) == expected
+        assert len(hashed) == baseline + 1
+        changed = data + b"# changed"
+        assert (
+            context._provider_source_digest(owner, changed)
+            == original(changed).hexdigest()
+        )
+    assert batch.accepted and epoch.provider_digests is None
+    calls = len(hashed)
+    assert context._provider_source_digest(owner, data) == expected
+    assert len(hashed) == calls + 1
+
+
+def test_provider_resolution_shares_only_equivalent_branches(monkeypatch):
+    def expr(value):
+        return ast.parse(value, mode="eval").body
+
+    seen = []
+    resolve = audit._resolved_ast_name
+
+    def record(node, aliases):
+        seen.append(node.id)
+        return resolve(node, aliases)
+
+    monkeypatch.setattr(audit, "_resolved_ast_name", record)
+    paths = finite_capture._provider_paths
+    aliases = {"lib": "package.module"}
+    graph = {"root": [expr("a"), expr("a")], "a": [expr("lib.fn"), expr("a")]}
+    assert paths(expr("root"), aliases, audit, graph) == ({"package.module.fn"}, True)
+    assert seen.count("lib") == 1
+    graph["a"] = [expr("lib.other")]
+    assert paths(expr("root"), aliases, audit, graph) == (
+        {"package.module.other"},
+        False,
+    )
+    assert paths(expr("root"), aliases, audit, graph, frozenset({"a"})) == (
+        set(),
+        False,
+    )
+    assert paths(expr("root"), aliases, audit, graph, depth=16) == (set(), False)
+    graph["root"] = [expr("a"), expr("a[0]")]
+    assert paths(expr("root"), aliases, audit, graph) == (
+        {"package.module.other"},
+        True,
+    )

@@ -233,6 +233,13 @@ def fingerprint_epoch(memo, state):
         active=False,
         query_facts=None,
         provider_walks={},
+        provider_digests=MappingProxyType(
+            {
+                raw: hashlib.sha256(raw).hexdigest()
+                for raw in index.source_bytes.values()
+                if type(raw) is bytes
+            }
+        ),
         provider_inputs={},
     )
 
@@ -259,6 +266,7 @@ def fingerprint_epoch(memo, state):
     finally:
         epoch.active = False
         epoch.provider_walks.clear()
+        epoch.provider_digests = None
         epoch.provider_inputs.clear()
         _FINGERPRINT_EPOCH.reset(token)
 
@@ -300,6 +308,7 @@ def _fingerprint_epoch_helpers():
         bind_fingerprint_epoch,
         _fingerprint_epoch_helpers,
         structural_ast_fingerprint,
+        _provider_source_digest,
         _uncached_structural_ast_fingerprint,
         _structural_ast_leaf_digest,
         _structural_ast_fields,
@@ -362,6 +371,22 @@ def _fingerprint_epoch_helpers():
         ast.walk,
         ast.iter_fields,
     )
+
+
+def _provider_source_digest(module, data):
+    """Share hashes only for exact immutable source bytes in the current owned batch."""
+    epoch = _FINGERPRINT_EPOCH.get()
+    if (
+        epoch is not None
+        and epoch.active
+        and type(module) is ast.Module
+        and module in epoch.owned
+        and type(data) is bytes
+    ):
+        stored = epoch.provider_digests.get(data)
+        if stored is not None:
+            return stored
+    return hashlib.sha256(data).hexdigest()
 
 
 def provider_walk(index, tree, excluded, callback):

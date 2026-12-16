@@ -5,6 +5,7 @@ import ast
 from .import_context import (
     security_literal_branch_blocks as security_literal_branch_blocks,
 )
+from . import import_context
 from .import_context import _SecurityFlowState as _SecurityFlowState
 import copy
 import hashlib
@@ -4339,7 +4340,7 @@ def _foreign_provider_mutation_facts(
                         (path.partition(".")[0], "*") for path in aliases.values()
                     )
                     break
-                source_hash = hashlib.sha256(data).hexdigest()
+                source_hash = import_context._provider_source_digest(module, data)
                 if source_hash == current_hash:
                     continue
                 facts.update(
@@ -4600,38 +4601,49 @@ def _provider_alias_bindings(nodes):
     return bindings
 
 
-def _provider_paths(node, aliases, audit, bindings, seen=frozenset(), depth=0):
+def _provider_paths(
+    node, aliases, audit, bindings, seen=frozenset(), depth=0, _memo=None
+):
+    """Resolve each branch once per query, retaining cycle and depth semantics."""
     if depth > 16 or not isinstance(node, (ast.Name, ast.Attribute)):
         if isinstance(node, ast.Subscript):
             paths, _ = _provider_paths(
-                node.value, aliases, audit, bindings, seen, depth + 1
+                node.value, aliases, audit, bindings, seen, depth + 1, _memo
             )
             return paths, True
         return set(), True
     if isinstance(node, ast.Attribute):
         paths, uncertain = _provider_paths(
-            node.value, aliases, audit, bindings, seen, depth + 1
+            node.value, aliases, audit, bindings, seen, depth + 1, _memo
         )
         return {path + "." + node.attr for path in paths}, uncertain
     canonical = audit._resolved_ast_name(node, aliases)
-    if "." in canonical:
-        return {canonical}, False
-    if aliases.get(node.id) == canonical and canonical:
+    if "." in canonical or (canonical and aliases.get(node.id) == canonical):
         return {canonical}, False
     if node.id in seen:
         return set(), True
     values = bindings.get(node.id)
     if not values:
         return set(), True
+    # Binding values can converge on the same name many times. Never cache a
+    # result across independent walks, different ancestors or depth cutoffs.
+    memo = {} if _memo is None else _memo
+    key = node.id, frozenset(seen), depth
+    if key in memo:
+        return memo[key]
+    branch = seen | {node.id}
     paths = set()
     uncertain = False
     for value in values:
         found, unknown = _provider_paths(
-            value, aliases, audit, bindings, seen | {node.id}, depth + 1
+            value, aliases, audit, bindings, branch, depth + 1, memo
         )
         paths.update(found)
         uncertain = uncertain or unknown or not found
-    return paths, uncertain and bool(paths)
+    result = paths, uncertain and bool(paths)
+    if len(memo) < 1024:
+        memo[key] = result
+    return result
 
 
 def _provider_call_argument(node, parents):
