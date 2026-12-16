@@ -1,7 +1,6 @@
 """Bounded source-only identity-effect summaries for selected object roots."""
 
 import ast
-from . import mock_fixture_provenance as fixture
 import hashlib
 from collections import deque
 from itertools import islice
@@ -3342,6 +3341,8 @@ class _Analyzer:
 
 
 def _fixture_symbol(index, path, expression, function=None):
+    from . import mock_fixture_provenance as fixture
+
     return fixture._app_source_symbol(index, path, expression, function)
 
 
@@ -3414,6 +3415,7 @@ def _fixture_chain(index, path, owner, maps, terminal, contract, *, protected=()
 
 def _fixture_identity_decorators(index, path, owner, *, require_execution=False):
     """Conditional unittest skip markers preserve C3 identity; opaque decorators do not."""
+    from . import mock_fixture_provenance as fixture
     from . import review_audits as audit
 
     source = index["source"]
@@ -3475,6 +3477,8 @@ def _fixture_identity_decorators(index, path, owner, *, require_execution=False)
 
 
 def _fixture_literal_setting(tree, name):
+    from . import mock_fixture_provenance as fixture
+
     rows = fixture._django_assignment(tree, name)
     if len(rows) != 1:
         return None
@@ -3485,6 +3489,7 @@ def _fixture_literal_setting(tree, name):
 
 
 def _django_test_collected_methods(index, path, roots, patterns, maps):
+    from . import mock_fixture_provenance as fixture
     from . import review_audits as audit
     from .pytest_collection_audit import (
         _pytest_collection_hook_names,
@@ -3543,6 +3548,8 @@ def _django_test_collected_methods(index, path, roots, patterns, maps):
 
 
 def _django_test_skipped(index, path, function):
+    from . import mock_fixture_provenance as fixture
+
     skipped = {
         "pytest.skip",
         "pytest.mark.skip",
@@ -3601,6 +3608,8 @@ def _django_test_module_consumer(
 
 
 def _django_test_method_consumer(index, path, test, chain, apps):
+    from . import mock_fixture_provenance as fixture
+
     if chain and (
         test.decorator_list
         or any(
@@ -3641,6 +3650,8 @@ def _django_test_method_consumer(index, path, test, chain, apps):
 
 
 def _django_test_database_marker(index, path, function):
+    from . import mock_fixture_provenance as fixture
+
     if not function.name.startswith("test_"):
         return False
     return (
@@ -3664,6 +3675,8 @@ def _django_test_database_marker(index, path, function):
 
 
 def _django_test_provider_stable(index, provider):
+    from . import mock_fixture_provenance as fixture
+
     for path, tree in index["modules"].items():
         imports = fixture._django_imports(index, path)
         if imports is None:
@@ -3682,6 +3695,8 @@ def _django_test_provider_stable(index, provider):
 
 
 def _django_test_data_consumer(index, path, function, call, apps, chain):
+    from . import mock_fixture_provenance as fixture
+
     canonical = fixture._django_expr(index, path, call.func, function)
     if canonical == "django.core.management.call_command":
         return _django_test_management_consumer(
@@ -3782,6 +3797,7 @@ def _django_test_consumer_record(index, path, function, call, model):
 
 
 def _fixture_settings(index):
+    from . import mock_fixture_provenance as fixture
     from .pytest_collection_audit import captured_pytest_configuration
 
     selection = captured_pytest_configuration(index["configuration_bytes"])
@@ -3845,6 +3861,8 @@ def _fixture_selected_user_model(index, settings, fixture):
 
 
 def _fixture_user_model(index, settings, maps):
+    from . import mock_fixture_provenance as fixture
+
     selected = _fixture_selected_user_model(index, settings, fixture)
     if selected is None:
         return None
@@ -3883,6 +3901,8 @@ def _fixture_class_binding(owner, name):
 
 
 def _fixture_testcase_owner_closed(index, path, owner):
+    from . import mock_fixture_provenance as fixture
+
     origin = fixture._django_name(index, path)
     if not origin:
         return False
@@ -4069,6 +4089,8 @@ def _fixture_create_user_username(call):
 
 
 def _fixture_creation_username(index, path, function, call):
+    from . import mock_fixture_provenance as fixture
+
     provider = _fixture_create_user_provider(call)
     if provider is None or not _fixture_resolve_user_model_provider(
         index, path, function, provider, fixture
@@ -4078,6 +4100,8 @@ def _fixture_creation_username(index, path, function, call):
 
 
 def _fixture_creator(index, path, function, call, use):
+    from . import mock_fixture_provenance as fixture
+
     if function.name != "setUp" or function.decorator_list:
         return None
     username = _fixture_creation_username(index, path, function, call)
@@ -4095,6 +4119,8 @@ def _fixture_creator(index, path, function, call, use):
 
 
 def _fixture_login(index, path, function, call, use, maps):
+    from . import mock_fixture_provenance as fixture
+
     if not function.name.startswith("test_") or function.decorator_list:
         return None
     if fixture._app_member_chain(call.func) != ["self", "client", "login"] or call.args:
@@ -4126,6 +4152,8 @@ def _fixture_login(index, path, function, call, use, maps):
 
 
 def _fixture_imports_secret(index, path, tree, origin_path, statement, secret):
+    from . import mock_fixture_provenance as fixture
+
     origin_module = fixture._django_name(index, origin_path)
     for node in tree.body:
         if not isinstance(node, (ast.Import, ast.ImportFrom)):
@@ -4149,6 +4177,8 @@ def _fixture_imports_secret(index, path, tree, origin_path, statement, secret):
 def _fixture_reflective_uses(
     index, origin_path, statement, secret, *, all_sources=False
 ):
+    from . import mock_fixture_provenance as fixture
+
     dynamic = {
         "globals",
         "locals",
@@ -4197,6 +4227,8 @@ def _fixture_reflective_uses(
 
 
 def _fixture_secret_aliases(index, path, statement):
+    from . import mock_fixture_provenance as fixture
+
     aliases = {}
     for source_path in index["modules"]:
         selected = fixture._django_imports(index, source_path)
@@ -4210,6 +4242,8 @@ def _fixture_secret_aliases(index, path, statement):
 
 
 def _fixture_module_aliases(index, origin_path):
+    from . import mock_fixture_provenance as fixture
+
     origin = fixture._django_name(index, origin_path)
     aliases = {}
     for path, tree in index["modules"].items():
@@ -4359,6 +4393,7 @@ def _fixture_setup_reaches(index, login, creation):
 
 def django_testcase_helper_secret_evidence(index, path, literal, assignment, secret):
     """Bind a helper-local password to one source-resolved TestCase account/client lifecycle."""
+    from . import mock_fixture_provenance as fixture
 
     source = index["source"]
     if not source.validate(path) or not isinstance(literal, ast.Constant):
@@ -4842,6 +4877,7 @@ def _fixture_keywords(call):
 
 
 def _fixture_owned_field_closure(index, path, owner, creation, methods, consumer):
+    from . import mock_fixture_provenance as fixture
     from .finite_capture import captured_value_use_closure
 
     assignment = index["source"].parents[path].get(id(creation))
@@ -5064,6 +5100,8 @@ def _fixture_setup_owner_is_supported(index, path, owner):
 
 
 def _fixture_setup_call_is_supported(index, path, method, call):
+    from . import mock_fixture_provenance as fixture
+
     expected = ast.parse("super().setUp()", mode="eval").body
     if ast.dump(call, include_attributes=False) != ast.dump(
         expected, include_attributes=False
@@ -5077,6 +5115,8 @@ def _fixture_setup_call_is_supported(index, path, method, call):
 
 
 def _fixture_demanded_providers_clear(index, rows):
+    from . import mock_fixture_provenance as fixture
+
     providers = {
         "django.contrib.auth.get_user_model",
         "django.contrib.auth.models.AbstractUser",
@@ -5234,6 +5274,7 @@ def module_fixture_credential_evidence(index, path, statement, secret):
 
 def module_fixture_helper_epoch():
     """Bind every captured module-role predicate and its reused source resolver."""
+    from . import mock_fixture_provenance as fixture
     from . import credential_role_constructor_provider as provider
     from . import credential_role_method_use_getter_audit as getter
     from . import review_integrity
@@ -5427,6 +5468,8 @@ def module_fixture_evidence_for_binding(index, path, assignment, secret):
 
 
 def _fixture_setup_super_unique(index, path, method, call):
+    from . import mock_fixture_provenance as fixture
+
     nodes = own_function_nodes(method, path, index["source"])
     names = [
         node
@@ -5445,6 +5488,8 @@ def _fixture_setup_super_unique(index, path, method, call):
 
 
 def _fixture_setup_client_use(index, path, method, node):
+    from . import mock_fixture_provenance as fixture
+
     parents = index["source"].parents[path]
     chain = fixture._app_member_chain(node)
     if chain == ["self", "client"]:
@@ -5473,6 +5518,8 @@ def _fixture_setup_client_use(index, path, method, node):
 
 
 def _fixture_setup_client_surface(index, path, method):
+    from . import mock_fixture_provenance as fixture
+
     nodes = own_function_nodes(method, path, index["source"])
     parents = index["source"].parents[path]
     for node in nodes:
@@ -5504,6 +5551,7 @@ def _fixture_setup_client_surface(index, path, method):
 
 def _fixture_setup_client_lifetime(index, path, method):
     """Close explicit selected-client writes and receiver escapes in captured setup."""
+    from . import mock_fixture_provenance as fixture
 
     if _class_binding._receiver(method) != "self" or binding_occurrences(
         method.body, "self"

@@ -472,3 +472,27 @@ def test_mutated_decorator_provider_keeps_receiver_unknown(tmp_path):
 def test_unresolved_base_keeps_decorated_receiver_unknown(tmp_path):
     source = _CONSUMER.replace("class Child:", "class Child(ExternalBase):")
     assert _case(tmp_path, _DECORATOR, source) is False
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        "credential_role_identity_effects",
+        "credential_role_method_use_getter_audit",
+        "mock_fixture_provenance",
+    ],
+)
+def test_credential_fixture_epoch_is_import_order_independent(first):
+    """An isolated test shard must bind the complete helper epoch on first import."""
+    import subprocess
+    import sys
+
+    script = """
+import importlib, sys
+importlib.import_module("factoryline." + sys.argv[1])
+from factoryline.credential_role_identity_effects import module_fixture_helper_epoch
+from factoryline.mock_fixture_provenance import CACHE_HELPERS
+helpers = module_fixture_helper_epoch()
+assert helpers and all(helper in CACHE_HELPERS for helper in helpers)
+"""
+    subprocess.run([sys.executable, "-B", "-c", script, first], check=True, timeout=30)

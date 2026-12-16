@@ -17,7 +17,8 @@ import json
 import re
 from typing import Any
 
-from ..protocol import POLYGLOT_SUFFIXES, source_language
+from ..protocol import POLYGLOT_SUFFIXES
+from ..deep_audit_io import source_language
 from . import library_breaches as lb
 from .core import iter_source_files, scan_tree
 

@@ -1474,7 +1474,7 @@ def test_blade_structure_pinned_grammar_source_binding(tmp_path):
         return report
 
     template = (
-        "<p>Café</p>\n"
+        "<p>CafÃ©</p>\n"
         "{{-- {{ 'comment' }} --}}\n"
         "@verbatim{{ 'literal' }}@endverbatim\n"
         "{{ 'hello' }}\n"
@@ -3266,6 +3266,7 @@ _WORKER_IMPORT_MODULES = frozenset(
         "factoryline/deep_audit_loop.py",
         "factoryline/deep_audit_attestation.py",
         "factoryline/audit_taxonomy.py",
+        "factoryline/agent_contract.py",
         "factoryline/enterprise_receipts.py",
         "factoryline/runtime_audit_common.py",
         "factoryline/runtime_audit_process.py",
@@ -12596,7 +12597,7 @@ def test_scores_and_order_match_the_javascript_triage_golden():
     assert rows == golden["expected"]
     # Cross-file ties break by code point, as in JavaScript, never by locale.
     tied = [row["path"] for row in rows if row["score"] == 2]
-    assert tied == sorted(tied) and {"A.PY", "_x.py", "ä.py"} <= set(tied)
+    assert tied == sorted(tied) and {"A.PY", "_x.py", "Ã¤.py"} <= set(tied)
 
 
 def test_only_lead_family_rules_are_text_tier():

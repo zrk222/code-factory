@@ -491,7 +491,9 @@
         "tests/test_review_audits.py::test_reported_canary_fixture_and_mutation_are_newline_portable",
         "tests/test_review_audits.py::test_reported_canary_test_mutations_keep_finding_after_admission",
         "tests/test_review_audits.py::test_reported_canary_consumer_mutations_keep_finding_after_admission",
-        "tests/test_cli_bootstrap.py::test_daily_checkpoint_stops_later_missions_and_preserves_first_failure"
+        "tests/test_cli_bootstrap.py::test_daily_checkpoint_stops_later_missions_and_preserves_first_failure",
+        "tests/test_adoption.py::test_command_and_flag_typos_suggest_the_closest_match",
+        "tests/test_adoption.py::test_friendly_parse_error_and_factory_parser_name_the_closest_match"
       ],
       "inputs": [
         "factoryline/cli_wrap.py",
@@ -537,7 +539,8 @@
         "factoryline/assembly.py",
         "factoryline/continuation.py",
         "factoryline/verification.py",
-        "factoryline/live_activity.py"
+        "factoryline/live_activity.py",
+        "factoryline/cli_runtime_proof.py"
       ],
       "outputs": [
         ".factory/github-proof-review/scan-and-first-proof-routing.xml"
@@ -696,7 +699,8 @@
         "tests/test_github_proof_review.py::test_pr_workflows_cancel_superseded_pr_runs_only",
         "tests/test_junie_taxonomy.py::test_shared_taxonomy_helpers_and_references_are_canonical_and_fail_closed",
         "tests/test_agentic_control.py::test_control_drift_receipt_blocks_removed_feature_and_detects_tampering",
-        "tests/test_audit_rule_search.py::test_source_language_classification_does_not_promote_unknown_formats"
+        "tests/test_audit_rule_search.py::test_source_language_classification_does_not_promote_unknown_formats",
+        "tests/test_credential_protocol_documents.py::test_credential_fixture_epoch_is_import_order_independent"
       ],
       "inputs": [
         ".github/workflows/architecture-health.yml",
@@ -746,7 +750,10 @@
         "tests/test_review_integrity.py",
         "tests/test_runtime_audit_integrity.py",
         "tests/test_semantic_credential_sensor.py",
-        "tests/test_sqlite_context_local_schema.py"
+        "tests/test_sqlite_context_local_schema.py",
+        "factoryline/implementation_audit.py",
+        "factoryline/runtime_audit_policy.py",
+        "tests/test_credential_protocol_documents.py"
       ],
       "absent_inputs": [
         "tests/test_credential_role_receiver_lifetime.py",
@@ -1380,7 +1387,8 @@
         "tests/test_cli_bootstrap.py",
         "tests/test_deep_audit.py",
         "tests/test_enterprise_receipts.py",
-        "tests/test_meta_connector_api.py"
+        "tests/test_meta_connector_api.py",
+        "factoryline/deep_audit_loop.py"
       ],
       "outputs": [
         ".factory/github-proof-review/muse-signed-read-scope.xml"

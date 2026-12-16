@@ -13,7 +13,7 @@ from typing import Any
 from pathlib import Path
 
 from .runtime_audit_common import RuntimeAuditError
-from .runtime_audit_contract import LANES
+from .runtime_audit_policy import LANES
 from . import finite_capture as _finite_capture
 from .finite_capture import (
     _fixed_program_span as _fixed_program_span,

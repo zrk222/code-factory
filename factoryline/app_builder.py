@@ -244,15 +244,41 @@ def _studio_log(value: object) -> str:
 
 
 def _studio_file(path: Path, anchor: Path, maximum: int) -> Path:
-    from .studio import _studio_file as implementation
-
-    return implementation(path, anchor, maximum)
+    """Resolve one regular file under anchor while rejecting links and reparse points."""
+    anchor = anchor.resolve(strict=True)
+    raw = Path(os.path.abspath(path))
+    if not raw.is_relative_to(anchor):
+        raise ValueError("Studio file must be beneath its declared root")
+    current = anchor
+    for part in raw.relative_to(anchor).parts:
+        current = current / part
+        info = current.lstat()
+        if current.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise ValueError("Studio files cannot traverse links or reparse points")
+    info = raw.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > maximum:
+        raise ValueError("Studio file must be a bounded regular file")
+    return raw
 
 
 def _studio_evidence_dir(root: Path, *, create: bool = False) -> Path:
-    from .studio import _studio_evidence_dir as implementation
-
-    return implementation(root, create=create)
+    root = root.resolve(strict=True)
+    factory_dir = root / ".factory"
+    directory = factory_dir / "studio-journey"
+    for path in (factory_dir, directory):
+        if path.exists() and (
+            path.is_symlink() or getattr(path.lstat(), "st_file_attributes", 0) & 0x400
+        ):
+            raise ValueError("Studio evidence directory cannot be a link")
+    if create:
+        directory.mkdir(parents=True, exist_ok=True)
+    if not directory.exists() or not directory.resolve(strict=True).is_relative_to(
+        root
+    ):
+        raise ValueError(
+            "Studio evidence directory is unavailable or outside the workspace"
+        )
+    return directory.resolve(strict=True)
 
 
 def _studio_binding(root: Path, payload: dict) -> tuple[Path, str, dict, dict]:
@@ -306,30 +332,259 @@ def _studio_write(root: Path, kind: str, value: dict) -> Path:
     return path
 
 
-def studio_journey_status(root: Path, payload: dict) -> dict:
-    """Read current candidate stage receipts without executing any command."""
-    from .studio import studio_journey_status as implementation
+def _studio_retained_attempts(root: Path) -> list[dict]:
+    raw_directory = root.resolve() / ".factory" / "studio-journey"
+    directory = _studio_evidence_dir(root) if raw_directory.exists() else None
+    attempts = []
+    if directory is not None:
+        for path in sorted(directory.glob("attempt-*.json"))[-24:]:
+            try:
+                receipt_path = _studio_file(path, directory.resolve(), 65_536)
+                envelope = json.loads(receipt_path.read_text(encoding="utf-8"))
+                attempt = envelope["receipt"]
+                if envelope.get("receipt_sha256") == _studio_sha(attempt):
+                    attempts.append(attempt)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+    return attempts[-24:]
 
-    return implementation(root, payload)
+
+def studio_journey_status(root: Path, payload: dict) -> dict:
+    """Read journey receipts and current candidate binding without dispatch."""
+
+    _, _, verification, binding = _studio_binding(root, payload)
+    attempts = _studio_retained_attempts(root)
+    stages = {
+        name: {"state": "missing_evidence", "attempts": []}
+        for name in ("build", "preview", "verification", "repair")
+    }
+    for attempt in attempts:
+        stage = attempt.get("stage")
+        if stage == "verify":
+            stage = "verification"
+        if (
+            stage in stages
+            and attempt.get("candidate_sha256") == verification["candidate_sha256"]
+            and attempt.get("binding_sha256") == verification["binding_sha256"]
+        ):
+            stages[stage]["attempts"].append(
+                {
+                    key: attempt.get(key)
+                    for key in (
+                        "stage",
+                        "candidate_sha256",
+                        "binding_sha256",
+                        "plan_sha256",
+                        "exit_code",
+                        "ok",
+                        "timed_out",
+                        "cleanup_confirmed",
+                        "container_removed",
+                        "candidate_unchanged",
+                        "path",
+                    )
+                }
+            )
+            stages[stage]["state"] = "executed" if attempt.get("ok") else "failed"
+    for stage in stages.values():
+        stage["attempts"] = stage["attempts"][-8:]
+    response = {
+        "schema": STUDIO_JOURNEY_SCHEMA,
+        "candidate_sha256": verification["candidate_sha256"],
+        "binding_sha256": verification["binding_sha256"],
+        "stages": stages,
+        "commands": [row["argv"] for row in binding["declaration"]["commands"]],
+        "complete_application": False,
+        "markers": list(STUDIO_JOURNEY_MARKERS),
+        "invariants": {
+            marker: "checked"
+            if marker
+            in {
+                "STUDIO_JOURNEY_R1",
+                "STUDIO_JOURNEY_R2",
+                "STUDIO_JOURNEY_R8",
+                "STUDIO_JOURNEY_R9",
+            }
+            else "not_applicable"
+            for marker in STUDIO_JOURNEY_MARKERS
+        },
+        "limits": [
+            "Status reads retained local receipts only; it does not execute project commands."
+        ],
+    }
+    if len(_studio_json(response)) > 65_536:
+        raise ValueError(
+            "approved command manifest exceeds the Studio status response bound"
+        )
+    return response
 
 
 def studio_journey_plan(root: Path, payload: dict) -> dict:
-    """Plan one exact candidate command for explicit isolated execution."""
-    from .studio import studio_journey_plan as implementation
+    """Create a digest-bound plan for one exact approved candidate argv."""
 
-    return implementation(root, payload)
+    binding_path, _, verification, binding = _studio_binding(root, payload)
+    stage = payload.get("stage")
+    if stage not in {"build", "verify"}:
+        raise ValueError("stage must be build or verify")
+    commands = binding["declaration"]["commands"]
+    index = payload.get("command_index")
+    if type(index) is not int or not 0 <= index < len(commands):
+        raise ValueError("command_index is outside the approved manifest")
+    command = commands[index]
+    _studio_argv(command["argv"])
+    if command.get("stage") not in {None, stage}:
+        raise ValueError("selected command is not declared for this stage")
+    image = payload.get("image")
+    if not isinstance(image, str) or not re.fullmatch(
+        r"[A-Za-z0-9._:/-]+@sha256:[0-9a-f]{64}", image
+    ):
+        raise ValueError("image must be digest-pinned")
+    plan = {
+        "schema": STUDIO_ACTION_PLAN_SCHEMA,
+        "stage": stage,
+        "binding_path": str(binding_path),
+        "binding_sha256": verification["binding_sha256"],
+        "candidate_sha256": verification["candidate_sha256"],
+        "candidate_files": binding["files"],
+        "workspace": binding["workspace"],
+        "command_id": command["id"],
+        "argv": command["argv"],
+        "image": image,
+        "limits": {
+            "timeout_seconds": _STUDIO_MAX_TIME,
+            "memory_mib": _STUDIO_MAX_MEMORY,
+            "pids": _STUDIO_MAX_PIDS,
+            "network": "none",
+            "workspace_mount": "read-only",
+            "logs_per_stream_bytes": _STUDIO_MAX_LOG,
+        },
+    }
+    plan["plan_sha256"] = _studio_sha(plan)
+    path = _studio_write(root, "plan", plan)
+    return {
+        **plan,
+        "path": str(path),
+        "confirmation_required": {
+            "argv": command["argv"],
+            "candidate_sha256": verification["candidate_sha256"],
+            "image": image,
+        },
+    }
 
 
 def _studio_read_plan(root: Path, payload: dict) -> tuple[dict, str]:
-    from .studio import _studio_read_plan as implementation
-
-    return implementation(root, payload)
+    plan_input = payload.get("plan_path") or payload.get("plan")
+    if not isinstance(plan_input, str) or not plan_input:
+        raise ValueError("plan_path is required")
+    raw_plan = Path(plan_input)
+    evidence_dir = _studio_evidence_dir(root)
+    plan_path = _studio_file(
+        raw_plan if raw_plan.is_absolute() else root / raw_plan, evidence_dir, 65_536
+    )
+    stored = json.loads(plan_path.read_text(encoding="utf-8"))
+    plan = stored.get("receipt") if isinstance(stored, dict) else None
+    if not isinstance(plan, dict) or stored.get("receipt_sha256") != _studio_sha(plan):
+        raise ValueError("action plan receipt integrity differs")
+    plan = dict(plan)
+    digest = plan.pop("plan_sha256", None)
+    if digest != payload.get("plan_sha256") or _studio_sha(plan) != digest:
+        raise ValueError("action plan digest differs")
+    plan["plan_sha256"] = digest
+    required = {
+        "schema",
+        "stage",
+        "binding_path",
+        "binding_sha256",
+        "candidate_sha256",
+        "candidate_files",
+        "workspace",
+        "command_id",
+        "argv",
+        "image",
+        "limits",
+        "plan_sha256",
+    }
+    if set(plan) != required or plan.get("schema") != STUDIO_ACTION_PLAN_SCHEMA:
+        raise ValueError("action plan schema or fields are invalid")
+    if (
+        plan["stage"] not in {"build", "verify"}
+        or not isinstance(plan["image"], str)
+        or not re.fullmatch(r"[A-Za-z0-9._:/-]+@sha256:[0-9a-f]{64}", plan["image"])
+    ):
+        raise ValueError("action plan stage or pinned image is invalid")
+    expected_limits = {
+        "timeout_seconds": _STUDIO_MAX_TIME,
+        "memory_mib": _STUDIO_MAX_MEMORY,
+        "pids": _STUDIO_MAX_PIDS,
+        "network": "none",
+        "workspace_mount": "read-only",
+        "logs_per_stream_bytes": _STUDIO_MAX_LOG,
+    }
+    if plan["limits"] != expected_limits:
+        raise ValueError("action plan limits differ from enforced constants")
+    return plan, digest
 
 
 def _studio_bind_plan(root: Path, payload: dict, plan: dict) -> tuple[dict, dict]:
-    from .studio import _studio_bind_plan as implementation
+    if payload.get("confirmed") is not True:
+        raise ValueError(
+            "explicit confirmation of exact argv, candidate and image is required"
+        )
+    supplied_binding = payload.get("binding_path")
+    if (
+        supplied_binding is not None
+        and (
+            Path(supplied_binding)
+            if Path(supplied_binding).is_absolute()
+            else root / supplied_binding
+        ).resolve()
+        != Path(plan["binding_path"]).resolve()
+    ):
+        raise ValueError("confirmed binding differs from the planned candidate")
+    binding_payload = {
+        "binding_path": plan["binding_path"],
+        "owner": payload.get("owner"),
+    }
+    _, _, verification, binding = _studio_revalidate(
+        root, binding_payload, plan["binding_sha256"]
+    )
+    if (
+        verification["candidate_sha256"] != plan["candidate_sha256"]
+        or binding["files"] != plan["candidate_files"]
+    ):
+        raise ProductMissionError(
+            "MISSION_CANDIDATE_INVALID",
+            "candidate source hashes changed after planning",
+        )
+    command = next(
+        (
+            row
+            for row in binding["declaration"]["commands"]
+            if row["id"] == plan["command_id"]
+        ),
+        None,
+    )
+    if command is None or command["argv"] != plan["argv"]:
+        raise ValueError("planned argv is no longer approved")
+    _studio_argv(plan["argv"])
+    return verification, binding
 
-    return implementation(root, payload, plan)
+
+def _studio_bound_preview_bytes(
+    binding: dict, relative_path: str, content: bytes
+) -> None:
+    bound_file = next(
+        (item for item in binding["files"] if item["path"] == relative_path), None
+    )
+    if (
+        bound_file is None
+        or bound_file["state"] != "existing"
+        or sha256(content).hexdigest() != bound_file["sha256"]
+    ):
+        raise ProductMissionError(
+            "MISSION_CANDIDATE_INVALID",
+            "preview asset differs from bound candidate bytes",
+        )
 
 
 def _studio_validated_plan(

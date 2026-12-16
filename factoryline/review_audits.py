@@ -72,12 +72,12 @@ from .audit_action_refs import (
 )
 from .finite_capture import closed_shell_finding, shell_execution_calls
 from .captured_security_audit import argument_role_proof_helpers
-from .deep_audit_io import local_file
 from .ops_telemetry import _measure_hash, _measure_parse
 from .runtime_audit_common import (
     MAX_SECURITY_SOURCE_FILES as MAX_SECURITY_SOURCE_FILES,
     RuntimeAuditError,
     bind_runtime_config_sources,
+    local_file,
 )
 from . import (
     review_integrity as integrity,

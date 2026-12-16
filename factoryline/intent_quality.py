@@ -156,8 +156,8 @@ try:
 except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
+from .ops_telemetry import _measure_phase
 from .implementation_audit import (  # noqa: F401
-    _BoundSourceBytes,
     _bind_file_contracts,
     _bind_imported_base,
     _borrowed_method,
@@ -184,8 +184,6 @@ from .implementation_audit import (  # noqa: F401
     _typing_io_base,
     _unsafe_project_bases,
     _walk_scope_nodes,
-    bind_project_contracts,
-    bound_snapshots,
     click_group_container,
     intentional_implementation_contract,
 )
@@ -208,6 +206,66 @@ from .semantic_credential_sensor import (
 
 
 _HTTP_LOG_MIN_POSITIONAL = {"log_message": 2, "log_error": 2, "log_request": 1}
+
+
+def bind_project_contracts(root, snapshots, contexts, edges, resolved_imports=None):
+    """Resolve direct local imported bases from the already hash-bound snapshots."""
+    from .review_audits import _oracle_imports
+
+    eligible = {p.resolve(): p for p in snapshots} if not resolved_imports else {}
+    resolved = resolved_imports or {
+        path: _oracle_imports(root, path, tree, eligible)
+        for path, tree in snapshots.items()
+    }
+    with _measure_phase("source_index", enabled=bool(snapshots)):
+        candidates = [path for path in snapshots if resolved[path]]
+    indexes = {path: _stable_import_index(snapshots[path]) for path in candidates}
+    blocked = _unsafe_project_bases(snapshots, resolved, indexes)
+    for path, index in indexes.items():
+        tree, imports = snapshots[path], resolved[path]
+        _bind_file_contracts(
+            root, path, tree, imports, snapshots, contexts, edges, blocked, index
+        )
+
+
+class _BoundSourceBytes:
+    def __init__(self, root, data, bindings):
+        self.root, self.data = root, data
+        self.expected = {row["path"]: row["sha256"] for row in bindings}
+
+    def get(self, path):
+        """Read source bytes only when they match the original scan identity."""
+        from .review_audits import _security_source_bytes, ReviewAuditError, MAX_BYTES
+        from .runtime_audit_common import RuntimeAuditError, local_file
+
+        relative = path.relative_to(self.root).as_posix()
+        expected = self.expected.get(relative)
+        if expected is None:
+            raise RuntimeAuditError(
+                "SOURCE_IDENTITY_MISSING", "Snapshot has no original source identity"
+            )
+        data = self.data.get(path)
+        if data is None:
+            if (
+                path.is_symlink()
+                or local_file(self.root, relative).stat().st_size > MAX_BYTES
+            ):
+                raise RuntimeAuditError(
+                    "SOURCE_BOUNDARY_INVALID", "Snapshot exceeds source boundary"
+                )
+            data = _security_source_bytes(self.root, relative)
+        if len(data) > MAX_BYTES or sha256(data).hexdigest() != expected:
+            raise ReviewAuditError(
+                "Source changed before snapshot parsing: " + relative
+            )
+        return data
+
+
+def bound_snapshots(root, files, data, bindings):
+    """Parse only byte snapshots bound to the original source manifest."""
+    from .review_audits import _oracle_snapshots
+
+    return _oracle_snapshots(root, files, _BoundSourceBytes(root, data, bindings))
 
 
 def _http_logging_hook(node, parents, module):
