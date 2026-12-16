@@ -4224,3 +4224,81 @@ def test_provider_resolution_shares_only_equivalent_branches(monkeypatch):
         {"package.module.other"},
         True,
     )
+
+
+@pytest.mark.parametrize(
+    "framework, method",
+    [("flask", "register_blueprint"), ("fastapi", "include_router")],
+)
+def test_route_index_resolves_only_registration_candidates(framework, method):
+    from pathlib import Path
+    from factoryline.credential_endpoint_admission import _CredentialHandlerIndex
+
+    tree = ast.parse(
+        "other.read(item)\n"
+        f"app.{method}(group)\n"
+        f"wrong.{method}(group)\n"
+        f"app.{method}(*args)\n"
+        f"app.{method}()\n"
+    )
+    path = Path("routes.py")
+    graph = object.__new__(_CredentialHandlerIndex)
+    graph.index = SimpleNamespace(
+        snapshots={path: tree},
+        parents={
+            path: {id(c): p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
+        },
+    )
+    calls = []
+    app = {"kind": "application", "framework": framework}
+    group = {"kind": "router", "framework": framework}
+    other = {
+        "kind": "application",
+        "framework": "fastapi" if framework == "flask" else "flask",
+    }
+
+    def resolve(path, expression, function):
+        calls.append(expression.id)
+        return {"app": app, "group": group, "wrong": other}.get(expression.id)
+
+    graph.binding = resolve
+    graph.edges = []
+    graph.allocations = {}
+    graph._connect()
+    assert not calls and not graph.edges
+    graph.allocations = {(path, 1): app, (path, 2): group, (path, 3): other}
+    graph._connect()
+    assert calls == ["app", "group", "wrong"]
+    assert graph.edges == [(app, group, path, tree.body[1].value)]
+
+
+def test_role_replay_reuses_foreign_parse_only_inside_one_native_check(monkeypatch):
+    from factoryline import primitive_observation_binding as roles
+
+    sources = {
+        "client.py": b"import pickle\nimport mutator\n"
+        b"def load_one(data):\n    return pickle.loads(data)\n"
+        b"def load_two(data):\n    return pickle.loads(data)\n",
+        "mutator.py": b"import pickle\npickle.loads = replacement\n",
+    }
+    raw = sources["client.py"]
+    baseline = roles._pickle_role_inventory(sources)
+    expected = roles._regenerate_native_findings(
+        "client.py", raw, source_model=baseline["source_model"]
+    )
+    assert any(row["code"] == "SECURITY_UNSAFE_DESERIALIZATION" for row in expected)
+    parse = ast.parse
+    calls = []
+
+    def observed(text, *args, **kwargs):
+        if text == sources["mutator.py"].decode():
+            calls.append(1)
+        return parse(text, *args, **kwargs)
+
+    monkeypatch.setattr(ast, "parse", observed)
+    for _ in range(2):
+        inventory = roles._pickle_role_inventory(sources)
+        calls.clear()
+        assert all(roles._pickle_role_native_match(row, inventory) for row in expected)
+        assert inventory["native"]["client.py"] == expected
+        assert len(calls) == 1

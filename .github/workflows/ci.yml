@@ -387,7 +387,9 @@ jobs:
 
   candidate-quality-work:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Wide changes require full source-role replay. Push events lack the PR
+    # path count, so allow the same headroom when checking the merged tree.
+    timeout-minutes: ${{ (github.event_name == 'push' || github.event.pull_request.changed_files >= 40) && 35 || 15 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

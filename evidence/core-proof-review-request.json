@@ -170,6 +170,8 @@
         "tests/test_assembly.py::test_complete_positive_and_default",
         "tests/test_assembly.py::test_current_ship_intent_blocks_changed_evidence",
         "tests/test_assembly.py::test_cli_strict_sequence",
+        "tests/test_agentic_control.py::test_runtime_duplicate_event_cannot_change_source_bytes",
+        "tests/test_agentic_control.py::test_runtime_new_head_fences_owner_until_retirement",
         "tests/test_publication_metadata.py::test_every_public_function_and_method_has_a_meaningful_docstring",
         "tests/test_deep_audit_contract.py::test_read_bounded_matches_plain_bounded_read",
         "tests/test_github_proof_review.py::test_core_proof_review_binds_brick_and_auditability_contracts"
@@ -180,6 +182,7 @@
         "evidence/core-proof-review-request.json",
         "factoryline/__init__.py",
         "factoryline/agentic_control.py",
+        "factoryline/enterprise_ops.py",
         "factoryline/analysis_evidence.py",
         "factoryline/assembly.py",
         "factoryline/audit_action_refs.py",
@@ -542,7 +545,8 @@
         "factoryline/continuation.py",
         "factoryline/verification.py",
         "factoryline/live_activity.py",
-        "factoryline/cli_runtime_proof.py"
+        "factoryline/cli_runtime_proof.py",
+        "factoryline/cli_ide.py"
       ],
       "outputs": [
         ".factory/github-proof-review/scan-and-first-proof-routing.xml"
@@ -712,7 +716,9 @@
         "tests/test_credential_protocol_documents.py::test_no_factory_creation_does_not_search_for_provider",
         "tests/test_sqlite_schema_constraints_and_triggers.py::test_call_binding_indexes_aliases_without_collapsing_ambiguity",
         "tests/test_credential_constructor_cache.py::test_provider_resolution_shares_only_equivalent_branches",
-        "tests/test_credential_constructor_cache.py::test_provider_digest_is_owned_immutable_and_batch_local"
+        "tests/test_credential_constructor_cache.py::test_provider_digest_is_owned_immutable_and_batch_local",
+        "tests/test_credential_constructor_cache.py::test_route_index_resolves_only_registration_candidates",
+        "tests/test_credential_constructor_cache.py::test_role_replay_reuses_foreign_parse_only_inside_one_native_check"
       ],
       "inputs": [
         ".github/workflows/architecture-health.yml",
@@ -732,6 +738,7 @@
         "factoryline/credential_role_identity_effects.py",
         "factoryline/database_context_audit.py",
         "factoryline/finite_capture.py",
+        "factoryline/credential_endpoint_admission.py",
         "factoryline/graph_forensics.py",
         "factoryline/graph_lineage.py",
         "factoryline/graph_ops.py",
