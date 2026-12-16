@@ -1,6 +1,8 @@
 package app.factoryline.intellij
 
 import com.intellij.ide.BrowserUtil
+import com.intellij.openapi.components.service
+import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
@@ -711,6 +713,7 @@ object FactoryLineController {
     }
 
     fun openLive(project: Project) {
+        if (!TrustedProjects.isProjectTrusted(project)) return
         if (!FactoryLineExecutionConfirmation.confirm(project, "Open Code Factory Live")) return
         ProgressManager.getInstance().run(object : Task.Backgroundable(project, "Code Factory Live", true) {
             private lateinit var result: CommandResult
@@ -719,10 +722,10 @@ object FactoryLineController {
             }
 
             override fun onSuccess() {
-                if (project.isDisposed) return
+                if (project.isDisposed || !TrustedProjects.isProjectTrusted(project)) return
                 val link = StudioUrl.activity(result.output)
                 if (!result.timedOut && result.exitCode == 0 && link != null) {
-                    BrowserUtil.browse(link)
+                    if (!project.service<FactoryLineLivePanel>().show(link)) BrowserUtil.browse(link)
                 } else {
                     FactoryLinePanels.show(project, result)
                 }

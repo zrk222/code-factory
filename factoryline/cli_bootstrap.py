@@ -30,7 +30,7 @@ Start here:
 Go further:
   Python-only scan   factory scan --static-only --root .
   Open dashboard     factory studio --root .
-  Watch live work    factory live --attach --root .
+  Watch live work    factory live --popup  or  factory live --attach --root .
   Check the 5 bricks factory doctor
   Preview the chain  factory init && factory assemble <feature> --dry-run
   All commands       factory --help-all
@@ -80,10 +80,18 @@ def main(argv=None) -> int:
     if values[:1] == ["live"]:
         from .cli_studio import run_live
 
-        return run_live(values[1:])
+        return run_live(
+            values[1:], panel_selector=_auto_panel, shell_host=_terminal_host()
+        )
     import os
 
-    host = os.environ.get("FACTORY_LIVE_HOST")
+    if os.environ.get("FACTORY_LIVE_OPERATION"):
+        return _run_command(values)
+    return _dispatch_local(values, os.environ.get("FACTORY_LIVE_HOST"))
+
+
+def _dispatch_local(values, host):
+    panel = _auto_panel(values, host)
     if host in {
         "muse",
         "jetbrains",
@@ -93,13 +101,101 @@ def main(argv=None) -> int:
         "opencode",
         "deepseek",
         "cursor",
-    } and not os.environ.get("FACTORY_LIVE_OPERATION"):
-        return _local_client(values, host)
+        "vscode",
+        "terminal",
+    }:
+        return _local_client(values, host, panel)
+    if panel:
+        return _local_client(values, _terminal_host() or "terminal", panel)
     return _run_command(values)
 
 
-def _local_client(values, host):
-    from .cli_studio import _live_action, _static_scan_scope
+def _terminal_host():
+    """Match local shell integrations without importing any IDE or browser SDK."""
+    import os
+
+    env = os.environ
+    if env.get("CLAUDECODE") == "1" or env.get("CLAUDE_CODE_SESSION_ID"):
+        return "claude"
+    if env.get("OPENCODE") or env.get("OPENCODE_SESSION_ID"):
+        return "opencode"
+    if env.get("DEEPSEEK_SESSION_ID"):
+        return "deepseek"
+    return _editor_host(env)
+
+
+def _editor_host(env):
+    if env.get("TERMINAL_EMULATOR", "").startswith("JetBrains"):
+        return "jetbrains"
+    if (
+        env.get("CURSOR_TRACE_ID")
+        or env.get("TERM_PROGRAM") == "cursor"
+        or "cursor" in env.get("VSCODE_GIT_ASKPASS_NODE", "").lower()
+    ):
+        return "cursor"
+    if env.get("TERM_PROGRAM") == "vscode":
+        return "vscode"
+    return None
+
+
+def _auto_panel(values, host):
+    import os
+
+    env = os.environ
+    mode = env.get("FACTORY_LIVE_AUTO", "auto").lower()
+    if mode not in ("auto", "popup") or not _local_display(env):
+        return None
+    if not values or {
+        "-h",
+        "--help",
+        "--help-all",
+        "--version",
+        "--output-contract",
+        "--pre-commit-config",
+    }.intersection(values):
+        return None
+    if values[0] in ("mcp", "live", "completion") or host in ("muse", "codex"):
+        return None
+    if mode == "popup":
+        return "popup"
+    if host in ("vscode", "cursor", "jetbrains", "junie"):
+        return host
+    return _editor_host(env) or ("popup" if _interactive_host(host) else None)
+
+
+def _interactive_host(host):
+    return (host or _terminal_host()) in ("claude", "opencode", "deepseek") or (
+        sys.stdin is not None
+        and sys.stdin.isatty()
+        and sys.stderr is not None
+        and sys.stderr.isatty()
+    )
+
+
+def _local_display(env):
+    if any(
+        env.get(k)
+        for k in (
+            "CI",
+            "SSH_CONNECTION",
+            "SSH_TTY",
+            "CODESPACES",
+            "PYTEST_CURRENT_TEST",
+            "T3CODE_THREAD_ID",
+            "VSCODE_AGENT_FOLDER",
+            "FACTORY_LIVE_OPERATION",
+        )
+    ):
+        return False
+    if env.get("CLAUDE_CODE_REMOTE") in ("true", "1") or env.get("TERM") == "dumb":
+        return False
+    return sys.platform in ("win32", "darwin") or bool(
+        env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")
+    )
+
+
+def _local_client(values, host, panel=None):
+    from .cli_studio import _live_action, _static_scan_scope, present_live
     from .live_activity import app_scope, client_app, observe_client
 
     brick = "appforge" if values[:1] == ["appforge"] else "factory"
@@ -111,6 +207,9 @@ def _local_client(values, host):
             lambda: _run_command(values),
             arguments=values,
             scan_scope=_static_scan_scope,
+            panel=(lambda root, directory: present_live(root, directory, panel))
+            if panel
+            else None,
         )
 
 

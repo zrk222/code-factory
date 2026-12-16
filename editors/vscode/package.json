@@ -53,6 +53,7 @@
     "verifier-calibration"
   ],
   "activationEvents": [
+    "onStartupFinished",
     "onView:factorylineEvidence",
     "onCommand:factoryline.auditWorkspace",
     "onCommand:factoryline.copyAuditSummary",
@@ -63,6 +64,7 @@
     "onCommand:factoryline.openSavings",
     "onCommand:factoryline.openLatestReceipt",
     "onCommand:factoryline.openStudio",
+    "onCommand:factoryline.openLiveActivity",
     "onCommand:factoryline.openProductMissions",
     "onCommand:factoryline.openGraphOps",
     "onCommand:factoryline.openRequirementEvidence",
@@ -95,6 +97,10 @@
       ]
     },
     "commands": [
+      {
+        "command": "factoryline.openLiveActivity",
+        "title": "FactoryLine: Open Live Activity"
+      },
       {
         "command": "factoryline.auditWorkspace",
         "title": "FactoryLine: Run CF + ForgeLine Audits",
@@ -177,7 +183,7 @@
   },
   "scripts": {
     "compile": "tsc -p . && node scripts/bundle.mjs",
-    "test": "node --test scripts/audit-lockfile.test.mjs scripts/packaging-glob.test.cjs && node --test ../proof-client/test/client.test.cjs && npm run compile && node ./dist/test/receipt.test.js",
+    "test": "node --test scripts/audit-lockfile.test.mjs scripts/packaging-glob.test.cjs && node --test ../proof-client/test/client.test.cjs && npm run compile && node ./dist/test/receipt.test.js && node --test ./dist/test/live.test.js",
     "audit": "node scripts/audit-lockfile.mjs",
     "package": "npm run test && vsce package --no-dependencies"
   },
