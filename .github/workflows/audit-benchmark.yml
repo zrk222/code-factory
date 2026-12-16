@@ -40,6 +40,11 @@ jobs:
       matrix:
         files: [10, 100, 1000]
         workers: [1, 2]
+        exclude:
+          - {files: 1000, workers: 1}
+        include:
+          - {files: 1000, workers: 1, part: a}
+          - {files: 1000, workers: 1, part: b}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -53,9 +58,62 @@ jobs:
       - run: python -m pip install .
       - name: Measure fresh processes on a fixed generated corpus
         run: |
-          node scripts/scan_benchmark.mjs "$RUNNER_TEMP/corpus" cold-scan.json --generate ${{ matrix.files }} --workers ${{ matrix.workers }} --runs 10
+          node scripts/scan_benchmark.mjs "$RUNNER_TEMP/corpus" cold-scan.json --generate ${{ matrix.files }} --workers ${{ matrix.workers }} --runs ${{ matrix.part && 5 || 10 }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: cold-scan-${{ github.sha }}-${{ matrix.files }}-${{ matrix.workers }}
+          name: ${{ matrix.part && format('timing-part-{0}-{1}', github.sha, matrix.part) || format('cold-scan-{0}-{1}-{2}', github.sha, matrix.files, matrix.workers) }}
+          path: cold-scan.json
+          if-no-files-found: error
+
+  combine-cold-scan:
+    needs: cold-scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: timing-part-${{ github.sha }}-*
+          path: parts
+      - name: Verify and pool ten independent one-worker samples
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import assert from 'node:assert/strict';
+          import { summarize } from './scripts/scan_benchmark.mjs';
+          const sha = process.env.GITHUB_SHA;
+          const [a,b] = ['a','b'].map(part => JSON.parse(readFileSync(`parts/timing-part-${sha}-${part}/cold-scan.json`)));
+          const {corpus_sha256, python_files, lines, host} = a;
+          const rows = [a,b].flatMap(r => {
+            assert.deepEqual(r.host, host);
+            assert.equal(host.source_commit, sha);
+            assert.equal(r.schema, 'factory.scan-benchmark.v1');
+            assert.equal(r.corpus_sha256, corpus_sha256);
+            assert.match(corpus_sha256, /^[a-f0-9]{64}$/);
+            assert.equal(r.lines, lines);
+            assert.equal(r.python_files, 1000);
+            assert.equal(r.static_files_audited, 1000);
+            assert.equal(r.workers, 1);
+            assert.equal(r.sample_count, 5);
+            assert.equal(r.runs_seconds.length, 5);
+            assert.equal(r.output_sha256.length, 1);
+            return r.runs_seconds.map(seconds => ({seconds, peak:r.peak_parent_rss_bytes,
+              digest:r.output_sha256[0], audited:r.static_files_audited, state:r.overall_state, version:host.python}));
+          });
+          const result = summarize({corpus_sha256, python_files, lines}, 1, rows, host, 10);
+          assert.equal(result.stable_output, true);
+          result.tail_note = 'Two runners, five cold starts each. Sample quantiles only.';
+          writeFileSync('cold-scan.json', JSON.stringify(result, null, 2) + '\n');
+          JS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cold-scan-${{ github.sha }}-1000-1
           path: cold-scan.json
           if-no-files-found: error
