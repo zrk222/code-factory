@@ -700,7 +700,10 @@
         "tests/test_junie_taxonomy.py::test_shared_taxonomy_helpers_and_references_are_canonical_and_fail_closed",
         "tests/test_agentic_control.py::test_control_drift_receipt_blocks_removed_feature_and_detects_tampering",
         "tests/test_audit_rule_search.py::test_source_language_classification_does_not_promote_unknown_formats",
-        "tests/test_credential_protocol_documents.py::test_credential_fixture_epoch_is_import_order_independent"
+        "tests/test_credential_protocol_documents.py::test_credential_fixture_epoch_is_import_order_independent",
+        "tests/test_sqlite_schema_constraints_and_triggers.py::test_bare_constraints_checks_and_autoincrement_are_retained",
+        "tests/test_sqlite_schema_constraints_and_triggers.py::test_sql_migration_leaf_rebinding_invalidates_identity",
+        "tests/test_mcp.py::test_tool_definitions_keep_catalogue_order_and_annotations_isolated"
       ],
       "inputs": [
         ".github/workflows/architecture-health.yml",
@@ -753,7 +756,9 @@
         "tests/test_sqlite_context_local_schema.py",
         "factoryline/implementation_audit.py",
         "factoryline/runtime_audit_policy.py",
-        "tests/test_credential_protocol_documents.py"
+        "tests/test_credential_protocol_documents.py",
+        "tests/test_sqlite_schema_constraints_and_triggers.py",
+        "factoryline/migration.py"
       ],
       "absent_inputs": [
         "tests/test_credential_role_receiver_lifetime.py",

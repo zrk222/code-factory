@@ -31,6 +31,9 @@ from .runtime_audit_common import (
     parse_json_bytes,
 )
 from .runtime_audit_policy import ENGINES, LANES, validate_lane_policy
+from .audit_action_refs import (
+    security_scan_pytest_collection_snapshot as security_scan_pytest_collection_snapshot,
+)
 from .runtime_attestation import ISOLATION_MODES
 from .intake_parameters import verify_intake_binding
 

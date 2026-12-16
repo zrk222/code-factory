@@ -3681,7 +3681,7 @@ class _ActivityHandler(_StudioHandler):
             self._error(404, "NOT_FOUND", "Activity route not found")
 
     def do_POST(self) -> None:
-        self._error(405, "READ_ONLY", "The activity viewer cannot run commands")
+        self._reject_post(405, "READ_ONLY", "The activity viewer cannot run commands")
 
 
 class _AssistedActivityHandler(_ActivityHandler):
@@ -3708,7 +3708,7 @@ class _AssistedActivityHandler(_ActivityHandler):
             and "Transfer-Encoding" not in self.headers
             and self._has_valid_token()
         ):
-            self._error(403, "REFUSED", "Use the local assisted tab.")
+            self._reject_post(403, "REFUSED", "Use the local assisted tab.")
             return
         accepted = self.assistant.recheck()
         self._json(202 if accepted else 409, {"accepted": accepted})

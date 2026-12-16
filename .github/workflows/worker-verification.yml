@@ -5,6 +5,7 @@ on:
       - deploy/deep-adapters/**
       - .dockerignore
       - factoryline/__init__.py
+      - factoryline/agent_contract.py
       - factoryline/assembly_process.py
       - factoryline/audit_taxonomy.py
       - factoryline/data/junie_pack.json
@@ -44,6 +45,7 @@ on:
       - deploy/deep-adapters/**
       - .dockerignore
       - factoryline/__init__.py
+      - factoryline/agent_contract.py
       - factoryline/assembly_process.py
       - factoryline/audit_taxonomy.py
       - factoryline/data/junie_pack.json

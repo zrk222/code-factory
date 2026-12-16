@@ -186,3 +186,17 @@ def test_database_leaf_rebinding_invalidates_identity(monkeypatch, name):
         patch.setattr(database_context_audit, name, graph)
         assert _db_code_identity(inspect, hashlib.sha256) != before
     assert _db_code_identity(inspect, hashlib.sha256) == before
+
+
+@pytest.mark.parametrize(
+    "name", ["_db_index_name", "_db_validate_index_columns", "_db_constraint_fact"]
+)
+def test_sql_migration_leaf_rebinding_invalidates_identity(monkeypatch, name):
+    from factoryline import migration
+    from factoryline.intent_quality import _db_code_identity
+
+    before = _db_code_identity(inspect, hashlib.sha256)
+    with monkeypatch.context() as patch:
+        patch.setattr(migration, name, graph)
+        assert _db_code_identity(inspect, hashlib.sha256) != before
+    assert _db_code_identity(inspect, hashlib.sha256) == before

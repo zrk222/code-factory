@@ -486,6 +486,7 @@ def install_project_mcp_config(
 
 
 def tool_definitions(annotations: dict[str, object]) -> list[dict[str, object]]:
+    """Build the ordered MCP catalogue with the caller’s read-only tool annotations."""
     no_args = {"type": "object", "properties": {}, "additionalProperties": False}
     tools = [
         {
@@ -1541,4 +1542,4 @@ def tool_definitions(annotations: dict[str, object]) -> list[dict[str, object]]:
             "inputSchema": no_args,
         },
     ]
-    return [{"annotations": annotations, **tool} for tool in tools]
+    return [{"annotations": annotations.copy(), **tool} for tool in tools]

@@ -2370,3 +2370,20 @@ def test_appforge_stage_status_dispatch_is_bounded_and_read_only(tmp_path, monke
     assert (
         mcp._tool_call_dispatch_8(tmp_path, "factory.appforge_init_status", {}) is None
     )
+
+
+def test_tool_definitions_keep_catalogue_order_and_annotations_isolated():
+    from factoryline.mcp_setup import tool_definitions
+
+    policy = {"readOnlyHint": True, "openWorldHint": False}
+    tools = tool_definitions(policy)
+    names = [tool["name"] for tool in tools]
+    assert len(names) == len(set(names)) and names[0] == "verify_claim"
+    original = tool_definitions(policy)
+    assert original == tools
+    tools[0]["annotations"]["readOnlyHint"] = False
+    tools[0]["inputSchema"]["type"] = "null"
+    assert policy["readOnlyHint"] is True
+    assert tools[1]["annotations"]["readOnlyHint"] is True
+    assert tool_definitions(policy) == original
+    assert any(tool["annotations"]["openWorldHint"] for tool in original)

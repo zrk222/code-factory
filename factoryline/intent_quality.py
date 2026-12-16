@@ -29,7 +29,7 @@ from .prd_grill import (
     normalize as normalize,
     require_clear as require_clear,
 )
-from . import database_context_audit
+from . import database_context_audit, migration
 from .database_context_audit import (
     _db_alter,
     _db_alter_action,
@@ -156,8 +156,8 @@ try:
 except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
-from .ops_telemetry import _measure_phase
 from .implementation_audit import (  # noqa: F401
+    bind_project_contracts,
     _bind_file_contracts,
     _bind_imported_base,
     _borrowed_method,
@@ -206,26 +206,6 @@ from .semantic_credential_sensor import (
 
 
 _HTTP_LOG_MIN_POSITIONAL = {"log_message": 2, "log_error": 2, "log_request": 1}
-
-
-def bind_project_contracts(root, snapshots, contexts, edges, resolved_imports=None):
-    """Resolve direct local imported bases from the already hash-bound snapshots."""
-    from .review_audits import _oracle_imports
-
-    eligible = {p.resolve(): p for p in snapshots} if not resolved_imports else {}
-    resolved = resolved_imports or {
-        path: _oracle_imports(root, path, tree, eligible)
-        for path, tree in snapshots.items()
-    }
-    with _measure_phase("source_index", enabled=bool(snapshots)):
-        candidates = [path for path in snapshots if resolved[path]]
-    indexes = {path: _stable_import_index(snapshots[path]) for path in candidates}
-    blocked = _unsafe_project_bases(snapshots, resolved, indexes)
-    for path, index in indexes.items():
-        tree, imports = snapshots[path], resolved[path]
-        _bind_file_contracts(
-            root, path, tree, imports, snapshots, contexts, edges, blocked, index
-        )
 
 
 class _BoundSourceBytes:
@@ -3975,12 +3955,13 @@ def _db_code_identity(inspect, digest_fn):
 
     # Bind both the imported aliases and the leaf's actual call targets.
     bound = dict.fromkeys((*helpers, *flask_model_identity_functions()))
-    for name, fn in vars(database_context_audit).items():
-        if name.startswith("_db_") or name in {
-            "_DBPythonWriteCollector",
-            "_bind_source_call",
-        }:
-            bound[fn] = None
+    for owner in (database_context_audit, migration):
+        for name, fn in vars(owner).items():
+            if name.startswith("_db_") or name in {
+                "_DBPythonWriteCollector",
+                "_bind_source_call",
+            }:
+                bound[fn] = None
     source = "".join(inspect.getsource(fn) for fn in bound)
     source += _db_python_http_stdlib_digest() or "stdlib_handler_unavailable"
     return digest_fn(
