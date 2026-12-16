@@ -1564,6 +1564,29 @@ def test_coupling_counts_nested_import_statements_once_and_detects_alias_edges(
     )
 
 
+def test_module_comparison_blocks_grade_trades_and_new_debt(tmp_path):
+    base = tmp_path / "old" / "demo"
+    new = tmp_path / "new" / "demo"
+    for root in (base, new):
+        root.mkdir(parents=True)
+        for name in ("first", "second"):
+            large = (name == "first") == (root == base)
+            (root / f"{name}.py").write_bytes(b"#\n" * (1000 + large))
+    current = {}
+    architecture_guard.measure_import_coupling(new, report=current)
+    assert architecture_guard.module_regressions(new, current) == []
+    assert architecture_guard.module_regressions(base, current) == [
+        "second.lines A -> B (1000 -> 1001)"
+    ]
+    (new / "extra.py").write_bytes(b"#\n" * 4001)
+    architecture_guard.measure_import_coupling(new, report=current)
+    assert "extra introduced at grade D" in architecture_guard.module_regressions(
+        base, current
+    )
+    with pytest.raises(ValueError, match="both package"):
+        architecture_guard.module_regressions(tmp_path / "absent", current)
+
+
 def test_coupling_refuses_unparseable_input(tmp_path):
     (tmp_path / "broken.py").write_text("def broken(:\n")
     with pytest.raises(ValueError, match="broken.py"):

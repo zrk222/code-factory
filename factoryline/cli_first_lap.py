@@ -2165,6 +2165,19 @@ def _review_lane(name, row):
     return "checked"
 
 
+def _time_signal(report):
+    if report.get("timed_out_lane") and report.get("verdict") in (
+        "BLOCK",
+        "INCOMPLETE",
+    ):
+        return "attention"
+    if report["elapsed_ms"] > report["budget_seconds"] * 1000:
+        return "attention"
+    if report.get("scope") == "staged" and report["elapsed_ms"] > 10_000:
+        return "limited"
+    return "checked"
+
+
 def _review_evidence(report, name, lanes):
     indices = [
         i
@@ -2174,15 +2187,7 @@ def _review_evidence(report, name, lanes):
     ]
     states = [_review_lane(name, report["lanes"][i]) for i in indices]
     if name == "performance":
-        states.append(
-            "attention"
-            if (
-                report.get("timed_out_lane")
-                and report.get("verdict") in ("BLOCK", "INCOMPLETE")
-            )
-            or report["elapsed_ms"] > report["budget_seconds"] * 1000
-            else "checked"
-        )
+        states.append(_time_signal(report))
     return dict(
         state=next(
             (s for s in ("attention", "limited", "checked") if s in states),
@@ -2219,6 +2224,14 @@ def _static_repair(scan):
         "NO_SOURCES",
     ):
         return "polyglot"
+    if scan.get("static_state") == "CLEAN" and scan.get("complete") is True:
+        policy = scan.get("file_policy", {})
+        if policy.get("leads") or policy.get("gaps"):
+            return "file_policy"
+        if scan.get("leads") or _pattern_status(scan) == "incomplete":
+            return "patterns"
+        if not scan.get("omitted") and set(policy.get("counts", {})) - {"python_lane"}:
+            return "mixed_scope"
     return "static"
 
 

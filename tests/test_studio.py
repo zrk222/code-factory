@@ -35,6 +35,47 @@ from factoryline.studio import (
 )
 
 
+def test_live_reports_subsets_without_double_counting_or_estimating_cost(tmp_path):
+    from factoryline import live_activity as live
+
+    event = dict(
+        type="result",
+        session_id="secret",
+        total_cost_usd=0.125,
+        modelUsage={
+            "secret": dict(
+                inputTokens=2,
+                cacheReadInputTokens=5,
+                cacheCreationInputTokens=1,
+                outputTokens=3,
+            )
+        },
+    )
+    for _ in range(2):
+        live.record_host_usage(tmp_path, "claude", json.dumps(event).encode())
+    usage = live._live_host_usage(tmp_path)
+    assert usage["detail"] == dict(cached="5", written="1", usd="0.125")
+    assert usage["tokens_in"] == "8" and usage["tokens_out"] == "3"
+    totals = dict(
+        inputTokens=6,
+        cachedInputTokens=4,
+        outputTokens=5,
+        reasoningOutputTokens=3,
+        totalTokens=11,
+    )
+    codex = dict(
+        method="thread/tokenUsage/updated",
+        params=dict(threadId="other", tokenUsage=dict(total=totals)),
+    )
+    live.record_host_usage(tmp_path, "codex", json.dumps(codex).encode())
+    usage = live._live_host_usage(tmp_path)
+    assert usage["detail"] == {
+        "cached": "9"
+    }  # No whole-workspace cost from one session.
+    assert usage["tokens_in"] == "14" and usage["tokens_out"] == "8"
+    assert "secret" not in str(usage)
+
+
 def test_live_cold_host_inventory_rechecks_replacements_and_invalid_rows(
     tmp_path, monkeypatch
 ):
@@ -4823,8 +4864,11 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
               if(first.hidden || !first.value.endsWith('factory check --staged')) throw Error('no copy fallback');
               paintMilestones(null,null,null,null,{situation:'ATTENTION',next_action:'REVIEW_FAILURE'});
               if(step.dataset.target!=='focus-step'|| !first.hidden) throw Error('issue displaced');
+              paintMilestones({verdict:'PASS',milestone:'repair'},null,null,null,null,null,
+                [{resolved:true,status:"finished",exit_code:1,action:"qa"}]);
+              if(xp.textContent!=='0 / 100 XP')throw Error("unverified retry scored");
               for(let i=0;i<2;i++){
-                paintMilestones({verdict:'PASS',milestone:'repair'},{latest_caught:true,caught:1},null,{pairs:1,saved_tokens:'5'});
+                paintMilestones({receipt_bound:true,verdict:'PASS',milestone:'repair'},{latest_caught:true,caught:1},null,{pairs:1,saved_tokens:'5'});
                 if(xp.textContent!=='100 / 100 XP') throw Error('distinct proof trail');
               }
               const goal = document.getElementById('award-savings');
@@ -4870,7 +4914,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
               activeFilter='complete';
               if(matchesFilter(gap)) throw Error('mistook zero exit for proof');
               activeFilter='all';
-              paintMilestones({verdict:'PASS',milestone:'repair'},null,null);
+              paintMilestones({receipt_bound:true,verdict:'PASS',milestone:'repair'},null,null);
               const repair = document.getElementById('award-repair');
               if(repair.dataset.earned!=='true')throw Error('lost repair');
               paintMilestones({verdict:'BLOCK',milestone:'checkpoint'},null,null);
@@ -5135,7 +5179,11 @@ def test_live_phone_auto_rewards_receipt_and_real_progress(tmp_path):
                   operations:[check],latest_by_brick:{factory:check},issue_history:[old,old,check]};
                 paint(frame); paint(frame);
             }""")
-            expect(page.locator("#xp")).to_have_text("50 / 100 XP")
+            # A successful retry isn't evidence of a verified repair.
+            expect(page.locator("#xp")).to_have_text("25 / 100 XP")
+            page.evaluate(
+                "() => paint({...latestLive,weekly:{...latestLive.weekly,repairs:1}})"
+            )
             expect(page.locator("#evidence-count")).to_contain_text("1 receipt")
             page.locator("#evidence-count").click()
             page.locator("#evidence-open").click()
@@ -5256,6 +5304,152 @@ def test_live_activity_projects_concurrent_bricks_and_assembly(tmp_path):
     assert finished["prestige"]["exit_code"] == 7
     assert all(row["status"] == "finished" for row in finished.values())
     assert all("argv" not in row and "output" not in row for row in finished.values())
+
+
+def test_live_scope_updates_without_waiting_for_another_command(tmp_path):
+    """Real index, loopback API and browser, with a local check receipt."""
+    import subprocess
+    from http.server import ThreadingHTTPServer
+    from threading import Thread
+    from factoryline import live_activity as live
+    from factoryline.repo_coordination import _check_snapshot
+    from factoryline.studio import _ActivityHandler
+
+    api = pytest.importorskip("playwright.sync_api")
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, capture_output=True, check=True)
+
+    git("init", "-q")
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "base",
+    )
+    path = tmp_path / "source.py"
+    path.write_text("n = 1\n")
+    git("add", path.name)
+    operation = live.LiveOperation(
+        live.live_directory(tmp_path, create=True), "factory", "check", "codex"
+    )
+    report = dict(
+        schema="factory.check.v1",
+        scope="staged",
+        task="fix",
+        lanes=[{"lane": "scan"}],
+        verdict="PASS",
+        elapsed_ms=70,
+        snapshot=_check_snapshot(tmp_path, time.monotonic() + 5, None, False),
+    )
+    report["receipt_sha256"] = live.compat_sha(report)
+    live.record_daily_check(tmp_path, report, operation=operation.path)
+    operation.record(status="finished", exit_code=0)
+    handler = type(
+        "Local",
+        (_ActivityHandler,),
+        dict(studio_root=tmp_path, studio_token="local-view"),
+    )
+    with (
+        api.sync_playwright() as browser,
+        ThreadingHTTPServer(("127.0.0.1", 0), handler) as server,
+    ):
+        if not Path(browser.chromium.executable_path).is_file():
+            pytest.skip("Needs Chromium")
+        server.workflow_scope = live.live_app()
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with browser.chromium.launch() as chrome:
+                page = chrome.new_page(
+                    viewport={"width": 566, "height": 668}, reduced_motion="reduce"
+                )
+                page.goto("http://127.0.0.1:" + str(server.server_port) + "/activity")
+                title = page.locator("#pilot-title")
+                api.expect(title).to_have_text("Checks passed")
+                api.expect(page.locator("#pilot-next")).to_have_text(
+                    "Review current evidence"
+                )
+                page.locator("#pause").click()
+                api.expect(title).not_to_have_text("Checks passed")
+                path.write_text("n = 2\n")
+                git("add", path.name)
+                page.locator("#pause").click()
+                api.expect(title).to_have_text("Change updated · recheck required")
+                api.expect(page.locator("#pilot-next")).to_have_text(
+                    "Copy staged check"
+                )
+                git("reset", "-q", "HEAD", "--", path.name)
+                api.expect(title).to_have_text("Nothing staged")
+                api.expect(page.locator("#last-check")).to_contain_text("Last check")
+                assert page.evaluate(
+                    "document.documentElement.scrollWidth <= innerWidth"
+                )
+        finally:
+            server.shutdown()
+
+
+def test_live_review_follows_the_index_and_rejects_invalid_evidence(
+    tmp_path, monkeypatch
+):
+    import subprocess
+    import time
+
+    from factoryline import live_activity as live
+    from factoryline.repo_coordination import _check_snapshot
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "initial",
+    )
+    git("checkout", "-b", "confidential-ticket")
+    assert live.live_review_context(tmp_path)["state"] == "empty"
+    target = tmp_path / "private-name.py"
+    target.write_text("n = 1\n")
+    git("add", target.name)
+    assert live.live_review_context(tmp_path)["state"] == "unverified"
+    directory = live.live_directory(tmp_path, create=True)
+    op = live.LiveOperation(directory, "factory", "check", "codex")
+    monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+    snapshot = _check_snapshot(tmp_path, time.monotonic() + 5, None, False)
+    report = dict(
+        schema="factory.check.v1",
+        task="fix",
+        scope="staged",
+        verdict="PASS",
+        elapsed_ms=89,
+        lanes=[dict(lane="scan")],
+        snapshot=snapshot,
+    )
+    report["receipt_sha256"] = live.compat_sha(report)
+    live.record_daily_check(tmp_path, report)
+    op.record(status="finished", exit_code=0)
+    ctx = live.live_review_context(tmp_path)
+    assert ctx["state"] == "match" and ctx["count"] == 1
+    assert "private-name" not in str(ctx) and "confidential-ticket" not in str(ctx)
+    target.write_text("n = 2\n")
+    assert live.live_review_context(tmp_path)["state"] == "match"
+    git("add", target.name)
+    assert live.live_review_context(tmp_path)["state"] == "changed"
+    target.write_text("n = 1\n")
+    git("add", target.name)
+    path = op.path.with_suffix(".daily")
+    live.write_live_record(path, dict(live.live_record(path), elapsed_ms=1))
+    assert live.live_review_context(tmp_path)["state"] == "unverified"
+    assert not live.live_view_snapshot(tmp_path)["daily_check"].get("receipt_bound")
 
 
 def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypatch):
@@ -6936,6 +7130,14 @@ def test_live_assist_denies_arbitrary_actions(tmp_path):
         }
         path = "/api/live/recheck"
         try:
+            for auth, expected in (({}, 403), (headers, 200)):
+                conn.request("GET", "/api/live/context", headers=auth)
+                response = conn.getresponse()
+                assert response.status == expected
+                body = json.loads(response.read())
+                if expected == 200:
+                    assert body["state"] == "unavailable"
+                    assert str(tmp_path) not in str(body)
             for h, body, url in [
                 ({}, None, path),
                 ({"Origin": "null"}, None, path),

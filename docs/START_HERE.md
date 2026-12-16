@@ -66,6 +66,37 @@ check of the current index. Other commands must be rerun in the terminal.
 The card celebrates when the last visible issue has a matching successful
 retry. Lost connections and stale activity earn no credit.
 
+### Read the current change in Live
+
+Start `factory live --attach` and open the local URL. In a second terminal,
+stage the files to review and run `factory live -- factory check --staged`.
+**Refresh** reads the scope again without running tests. An unstaged edit
+doesn't change the index. Staging different bytes, moving HEAD or switching
+workspaces invalidates a match. PR checks also require a clean tree. Live
+shows a short workspace ID and masks custom branch names. The time beside
+the snapshot tells you when Git was checked.
+
+- **Guided** shows the next action. A dependency change without an advisory
+  check stays visible. Review the disclosure before opting into OSV.
+- **Pro** keeps the command history and replay details close. Compare the
+  original and retry receipt IDs before handing a repair back to an agent.
+- **Mission control** shows the worker budget, recent verified outcomes,
+  recurring review priorities and the package evidence check. Only a human
+  can approve a checkpoint. A passing retry can resolve an issue without
+  earning repair XP.
+
+The token meter separates host usage from Assembly. Cache reads, cache
+writes and reasoning tokens are subsets. A subtotal or USD figure is shown
+only when every included session supplied it. Costs cannot be attributed to
+a particular repair from workspace totals. Savings require matched runs.
+
+For a local performance check, time a fresh staged change, then repeat it
+in the same assisted session. Check the reuse marker and receipt. The
+engineering targets are under 100 ms for UI feedback and warm session setup,
+2 s from staging to display, 10 s per typical staged check, 250 ms for
+evidence lookup and 5 s for a cached recheck. Track idle CPU below 1% and
+test separately on an 8 GiB machine. These are targets, not guarantees.
+
 ### Check file coverage
 
 **Offline file coverage.** `factory scan --static-only`, `factory scan --staged`

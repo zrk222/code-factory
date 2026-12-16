@@ -3606,6 +3606,39 @@ def test_daily_check_security_requirements_do_not_turn_absence_into_a_pass():
     assert report["security_controls"]["missing_required"] == ["static", "patterns"]
 
 
+def test_daily_check_distinguishes_mixed_coverage_from_python_findings():
+    from factoryline.cli_first_lap import _review_check
+    from factoryline.live_activity import _review_summary
+
+    policy = dict(counts={"python_lane": 4, "yaml": 1}, leads=[], gaps=0)
+    scan = dict(
+        lane="scan",
+        state="REVIEW",
+        static_state="CLEAN",
+        complete=True,
+        pattern_state="OK",
+        pattern_files=0,
+        pattern_matches=0,
+        omitted=0,
+        file_policy=policy,
+    )
+    report = dict(
+        verdict="WARN",
+        scope="staged",
+        lanes=[scan],
+        elapsed_ms=12000,
+        budget_seconds=50,
+    )
+    review = _review_summary(_review_check(report))
+    assert review["repair"] == "mixed_scope" and "non-Python" in review["next_action"]
+    assert review["lenses"]["performance"]["state"] == "limited"
+    assert report["verdict"] == "WARN"
+    policy["gaps"] = 1
+    assert _review_check(report)["repair"] == "file_policy"
+    scan["static_state"] = "BLOCKED"
+    assert _review_check(report)["repair"] == "static"
+
+
 def test_daily_check_polymath_prioritizes_real_gaps_and_preserves_verdict():
     from factoryline.cli_first_lap import _review_check
     from factoryline.live_activity import _review_summary

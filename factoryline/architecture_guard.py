@@ -545,3 +545,25 @@ def measure_import_coupling(
         "largest_import_cycle": largest,
         "function_local_imports": local_imports,
     }
+
+
+def module_regressions(baseline: Path, current: dict) -> list[str]:
+    """Compare like-for-like dimensions. A gain elsewhere cannot buy a downgrade."""
+    previous: dict[str, Any] = {}
+    measure_import_coupling(baseline, report=previous)
+    if not previous["modules"] or not current["modules"]:
+        raise ValueError("Module comparison requires both package snapshots.")
+    drops = []
+    for name, after in current["modules"].items():
+        before = previous["modules"].get(name)
+        if before is None:
+            if after["grade"] in ("D", "F"):
+                drops.append(f"{name} introduced at grade {after['grade']}")
+            continue
+        for key, old in before["dimensions"].items():
+            new = after["dimensions"][key]
+            if new > old:
+                drops.append(
+                    f"{name}.{key} {old} -> {new} ({before[key]} -> {after[key]})"
+                )
+    return drops

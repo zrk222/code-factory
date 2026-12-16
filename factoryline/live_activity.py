@@ -1444,6 +1444,41 @@ def _host_counts(host, event):
     raise ValueError("Expected a cumulative host usage event")
 
 
+def _host_detail(host, event):
+    """Only cumulative subsets and reported USD. Never infer charges from token counts."""
+    if host == "codex":
+        total = event["params"]["tokenUsage"]["total"]
+        return dict(
+            cached=total.get("cachedInputTokens"),
+            reasoning=total.get("reasoningOutputTokens"),
+        )
+    return dict(
+        cached=sum(row["cacheReadInputTokens"] for row in event["modelUsage"].values()),
+        written=sum(
+            row["cacheCreationInputTokens"] for row in event["modelUsage"].values()
+        ),
+        usd=event.get("total_cost_usd"),
+    )
+
+
+def _counter_detail(row, incoming, outgoing):
+    detail = {}
+    for key, bound in (
+        ("cached", incoming),
+        ("written", incoming),
+        ("reasoning", outgoing),
+    ):
+        count = row.get(key)
+        if type(count) is int and 0 <= count <= bound:
+            detail[key] = count
+    if detail.get("cached", 0) + detail.get("written", 0) > incoming:
+        raise ValueError("Invalid input subtotals")
+    cost = row.get("usd")
+    if type(cost) in (int, float) and 0 <= cost <= 10**9:
+        detail["usd"] = cost
+    return detail
+
+
 def _host_record(path):
     from .savings import _usage_count
 
@@ -1455,7 +1490,8 @@ def _host_record(path):
         or when > datetime.now(timezone.utc)
     ):
         raise ValueError("Invalid host counter")
-    return _usage_count(row, "tokens_in"), _usage_count(row, "tokens_out"), when
+    incoming, outgoing = _usage_count(row, "tokens_in"), _usage_count(row, "tokens_out")
+    return incoming, outgoing, when, _counter_detail(row, incoming, outgoing)
 
 
 def record_host_usage(root, host, raw):
@@ -1464,7 +1500,9 @@ def record_host_usage(root, host, raw):
 
     if len(raw) > 65536:
         raise ValueError("Oversized counter")
-    session, incoming, outgoing = _host_counts(host, json.loads(raw))
+    event = json.loads(raw)
+    session, incoming, outgoing = _host_counts(host, event)
+    detail = _counter_detail(_host_detail(host, event), incoming, outgoing)
     if not isinstance(session, str) or not session.strip() or len(session) > 512:
         raise ValueError("Missing host session")
     key = sha256(f"{host}:{session}".encode()).hexdigest()
@@ -1477,18 +1515,22 @@ def record_host_usage(root, host, raw):
     with _thread_lock_for(marker), marker.open("a+b") as stream:
         backend = _acquire_file_lock(stream)
         try:
-            _update_host_record(path, incoming, outgoing)
+            _update_host_record(path, incoming, outgoing, detail)
         finally:
             _release_file_lock(stream, backend)
 
 
-def _update_host_record(path, incoming, outgoing):
+def _update_host_record(path, incoming, outgoing, detail):
     if path.exists():
-        before_in, before_out, _ = _host_record(path)
+        before_in, before_out, _, old = _host_record(path)
         if incoming < before_in or outgoing < before_out:
             raise ValueError("Out-of-order host totals")
+        if any(detail[k] < old[k] for k in detail.keys() & old.keys()):
+            raise ValueError("Out-of-order host detail")
         if (incoming, outgoing) == (before_in, before_out):
-            return
+            detail = old | detail
+            if detail == old:
+                return
     write_live_record(
         path,
         dict(
@@ -1496,6 +1538,7 @@ def _update_host_record(path, incoming, outgoing):
             updated_at=_now(),
             tokens_in=incoming,
             tokens_out=outgoing,
+            **detail,
         ),
     )
 
@@ -1534,6 +1577,15 @@ def _host_rows(store):
     )
 
 
+def _detail_totals(rows):
+    from decimal import Decimal
+
+    keys = set.intersection(*(set(row[3]) for row in rows))
+    return {
+        key: str(sum(Decimal(str(row[3][key])) for row in rows)) for key in sorted(keys)
+    }
+
+
 def _live_host_usage(root):
     """Keep host totals separate from Factory execution and paired savings."""
     empty = dict(sessions=0, tokens_in=None, tokens_out=None, updated_at=None)
@@ -1553,6 +1605,7 @@ def _live_host_usage(root):
         tokens_in=str(sum(r[0] for r in rows)),
         tokens_out=str(sum(r[1] for r in rows)),
         updated_at=latest.isoformat(),
+        detail=_detail_totals(rows),
         action="reported" if age <= 300 else "stale",
     )
 
@@ -1716,6 +1769,8 @@ REPAIR_ACTIONS = {
     "polyglot": "Verify the signed language plan with factory adopt --verify-workers. On a clean revision, run factory check --since BASE --deep.",
     "dependencies": "Resolve unpinned packages or missing advisory results and rerun with --check-deps.",
     "static": "Review Python findings and omitted files in factory scan --static-only.",
+    "file_policy": "Inspect the file policy leads and coverage gaps in the receipt. Recheck affected files.",
+    "mixed_scope": "Review text integrity and run the matching checks for non-Python files. Python analysis alone cannot cover them.",
     "patterns": "Check omitted files and the offline pattern results in factory scan.",
     "journey": "Verify the Journey repair receipt against the approved patch.",
     "assembly": "Run factory verify FEATURE --strict-release on the current Assembly sequence.",
@@ -1950,6 +2005,19 @@ def record_daily_check(
         _policy_gap_summary(view, _daily_policy_counts(report["lanes"]))
         if weekly := _weekly_check_evidence(report, view):
             view["weekly"] = weekly
+            if weekly["snapshot"]:
+                view["dependency_check"] = next(
+                    (
+                        lane.get("state")
+                        for lane in report["lanes"]
+                        if lane.get("lane") == "dependencies"
+                    ),
+                    None,
+                )
+                view["view_sha256"] = activity_identity(root)["workspace_sha256"]
+                view["snapshot_sha256"] = weekly["snapshot"]
+                view["base_commit"] = report["snapshot"].get("base")
+                view["summary_sha256"] = compat_sha(view)
         write_live_record(path, view)
     except (OSError, ValueError, TypeError, KeyError):
         return
@@ -1996,9 +2064,22 @@ def _daily_summary(path: Path, row: dict) -> dict | None:
     _language_summary(view, data.get("worker_coverage"))
     _policy_gap_summary(view, data.get("policy_gaps"))
     _expand_policy_gaps(view)
-    if os.environ.get("T3CODE_THREAD_ID"):
-        _copy_check_binding(view, data, row)
+    _daily_binding(view, data, row)
     return view
+
+
+def _daily_binding(view, data, row):
+    seal = data.pop("summary_sha256", None)
+    if not seal and os.environ.get("T3CODE_THREAD_ID"):
+        _copy_check_binding(view, data, row)
+    if not seal or seal != compat_sha(data) or not isinstance(data.get("weekly"), dict):
+        return
+    _copy_check_binding(view, data, row)
+    if "binding" in view:
+        view["receipt_bound"] = True
+        view["reused_scan"] = data["weekly"].get("reused") is True
+        state = data.get("dependency_check")
+        view["dependency_check"] = state if state in ("PASS", "BLOCK") else "not_run"
 
 
 def _copy_check_binding(view, data, row):
@@ -2014,6 +2095,99 @@ def _copy_check_binding(view, data, row):
     view["binding"] = {
         k: data[k] for k in ("base_commit", "view_sha256", "snapshot_sha256")
     }
+
+
+def _change_impact(paths):
+    """Aggregate review surfaces. Neither path names nor source leave the worktree."""
+    from collections import Counter
+
+    groups = Counter()
+    for path in paths:
+        key = Path(path).name.lower()
+        if key.endswith((".lock", "-lock.json")) or key in {
+            "pyproject.toml",
+            "package.json",
+            "requirements.txt",
+            "go.mod",
+            "cargo.toml",
+        }:
+            groups["dependencies"] += 1
+        elif path.startswith(".github/workflows/"):
+            groups["automation"] += 1
+        elif (
+            {"tests", "test"}.intersection(Path(path).parts)
+            or key.startswith("test_")
+            or ".test." in key
+        ):
+            groups["tests"] += 1
+        elif key.endswith((".md", ".rst", ".txt")):
+            groups["docs"] += 1
+        else:
+            groups["other"] += 1
+    return dict(groups)
+
+
+def _scope_verdict(root, check, snapshot):
+    pin = check.get("binding") or {}
+    if not snapshot["paths"]:
+        return "empty"
+    if (
+        not check.get("receipt_bound")
+        or pin.get("view_sha256") != activity_identity(root)["workspace_sha256"]
+    ):
+        return "unverified"
+    return "match" if pin["snapshot_sha256"] == compat_sha(snapshot) else "changed"
+
+
+def _branch_label(root, deadline):
+    """Arbitrary branch names may contain customer identifiers."""
+    from .repo_coordination import _check_git
+
+    raw = _check_git(root, deadline, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    if raw in (b"main", b"master", b"develop", b"HEAD"):
+        return "detached" if raw == b"HEAD" else raw.decode()
+    return "branch " + sha256(raw).hexdigest()[:7]
+
+
+def live_review_context(root: Path) -> dict:
+    """Re-read Git on demand, outside the frame loop. Never confer release authority."""
+    from .repo_coordination import _check_git, _check_snapshot
+
+    _, daily = _workspace_operations(root)
+    check = daily or {}
+    scope = check.get("scope", "staged")
+    context = dict(
+        scope=scope,
+        state="unavailable",
+        receipt=check.get("receipt_sha256"),
+        workspace=activity_identity(root)["workspace_sha256"][:10],
+    )
+    pin = check.get("binding") or {}
+    base = pin.get("base_commit") if scope == "pr" else None
+    if scope == "pr" and not base:
+        return context
+    deadline = time.monotonic() + 1.6
+    try:
+        snapshot = _check_snapshot(root, deadline, base, False)
+        branch = _branch_label(root, deadline)
+        head = (
+            _check_git(root, deadline, "rev-parse", "--verify", "HEAD").decode().strip()
+        )
+        if snapshot["head"] != head or not re.fullmatch(
+            "[a-f0-9]{40}(?:[a-f0-9]{24})?", head
+        ):
+            return context
+    except (OSError, ValueError, TimeoutError):
+        return context
+    return dict(
+        context,
+        state=_scope_verdict(root, check, snapshot),
+        head=head[:12],
+        branch=branch,
+        count=len(snapshot["paths"]),
+        impact=_change_impact(snapshot["paths"]),
+        snapshot=compat_sha(snapshot)[:12],
+    )
 
 
 def _weekly_check_evidence(report, view):
@@ -2051,7 +2225,11 @@ def _keep_weekly_check(path, operation):
             return
         if operation.get("exit_code") != (2 if summary["verdict"] == "BLOCK" else 0):
             return
-        if summary["verdict"] == "PASS" and not evidence.get("snapshot"):
+        # Retained history can have a valid snapshot digest but no replayable base.
+        if summary["verdict"] == "PASS" and (
+            not evidence.get("snapshot")
+            or data.pop("summary_sha256", None) != compat_sha(data)
+        ):
             return
         directory = _local_directory(path.parent / "checks", create=True)
         row = {
