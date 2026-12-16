@@ -2646,6 +2646,9 @@ def test_scan_evidence_command_keeps_scope_and_incomplete_exit(tmp_path, capsys)
     assert f"factory scan --root '{root}' --deep --max-files 9" in command
     assert "state    : INCOMPLETE" in output
     assert main(["scan", str(root), "--deep"]) == 0
+    concise = capsys.readouterr().out.splitlines()
+    assert len(concise) == 1 and "limited coverage" in concise[0]
+    assert main(["scan", str(root), "--deep", "--explain"]) == 0
     output = capsys.readouterr().out
     assert "state    : INCOMPLETE" in output
     assert (
@@ -5786,6 +5789,9 @@ def test_scan_leads_with_a_plain_result_and_says_how_to_fix_each_finding(
 
     (tmp_path / "ship.py").write_text("def ship(order):\n    return order\n")
     assert main(["scan", "--root", str(tmp_path), "--static-only"]) == 0
+    concise = capsys.readouterr().out.splitlines()
+    assert len(concise) == 1 and "1 Python file audited" in concise[0]
+    assert main(["scan", "--root", str(tmp_path), "--static-only", "--explain"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[2] == (
         "result   : No problems found in 1 Python file (static checks; coverage below)."

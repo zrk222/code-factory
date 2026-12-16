@@ -2889,6 +2889,15 @@ def _render_human_scan(args, result, code, elapsed):
     )
 
 
+def _quiet_coverage(result):
+    security = result.get("static_security", {})
+    collection = security.get("oracle_context", {}).get("static_pytest_collection", {})
+    if collection.get("collection_state") == "UNKNOWN":
+        return None
+    coverage = security.get("audit_coverage", {})
+    return coverage.get("python_ast_security", coverage)
+
+
 def _quiet_scan(args, result, code, rows):
     if (
         code
@@ -2897,10 +2906,11 @@ def _quiet_scan(args, result, code, rows):
         or result.get("fast_checks", {}).get("findings")
     ):
         return False
-    coverage = result.get("static_security", {}).get("audit_coverage", {})
-    coverage = coverage.get("python_ast_security", coverage)
-    if (result.get("gate") or {}).get("decision") != "PASS" or not coverage.get(
-        "complete"
+    coverage = _quiet_coverage(result)
+    if (
+        not coverage
+        or (result.get("gate") or {}).get("decision") != "PASS"
+        or not coverage.get("complete")
     ):
         return False
     count = coverage.get("files_audited", 0)

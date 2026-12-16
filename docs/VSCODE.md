@@ -54,7 +54,6 @@ Durable mission graphs and secret-free BYOK routing are available from the
 workspace through the local `factory langgraph` and `factory provider`
 commands or through loopback Studio. Provider policies may select `vscode` as
 an allowed IDE, but the extension does not accept or retain credential values.
-4. Open a trusted project folder and run a command from the Command Palette.
 
 ## Commands
 
