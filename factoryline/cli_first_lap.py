@@ -21,12 +21,33 @@ from .repo_coordination import (
     _index_changes,
     _remaining,
 )
+from .cli_review_surfaces import (
+    _precommit_configuration as _precommit_configuration,
+    _print_scan_gate as _print_scan_gate,
+    _print_scan_gaps as _print_scan_gaps,
+    _print_scan_evidence_command as _print_scan_evidence_command,
+    _print_scan_next_actions as _print_scan_next_actions,
+    _print_oracle_hint as _print_oracle_hint,
+    _print_scan_lane_blocks as _print_scan_lane_blocks,
+    _print_file_policy as _print_file_policy,
+    _print_staged_scope as _print_staged_scope,
+    _print_text_integrity as _print_text_integrity,
+    _first_lap_error as _first_lap_error,
+    _execute_first_lap_command as _execute_first_lap_command,
+    _render_first_lap_result as _render_first_lap_result,
+)
 from .protocol import (
+    _scan_findings as _scan_findings,
+    _scan_sarif as _render_sarif,
+    _scan_execution_successful as _scan_execution_successful,
+    _sarif_scan_properties as _sarif_scan_properties,
+    _sarif_native_context as _sarif_native_context,
+    scan_output_contract as scan_output_contract,
     POLYGLOT_SUFFIXES,
+    _sarif_result as _sarif_result,
     _sarif_rule as _sarif_rule,
     _sarif_message as _sarif_message,
     _sarif_location as _sarif_location,
-    _sarif_result,
     worker_coverage_rows,
 )
 
@@ -156,8 +177,12 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
 
 
 def add_parser(sub: Any) -> None:
-    """Register scan and the First Lap activation and observation commands."""
-    _check_options(sub)
+    """Register the complete daily command family in help order."""
+    for register in DAILY_PARSERS.values():
+        register(sub)
+
+
+def _add_adopt(sub):
     adopt = sub.add_parser(
         "adopt",
         help="inspect local tools and choose a project proof without running tests",
@@ -174,6 +199,9 @@ def add_parser(sub: Any) -> None:
     adopt.add_argument(
         "--details", action="store_true", help="show all suggested workflows"
     )
+
+
+def _add_first_proof(sub):
     first_proof = sub.add_parser(
         "first-proof",
         help="see a test pass even after its example feature is broken",
@@ -267,7 +295,9 @@ def add_parser(sub: Any) -> None:
         action="store_true",
         help="print post-edit First Proof hook configs for Claude Code, Cursor, Codex, and T3 Code",
     )
-    add_scan_parser(sub)
+
+
+def _add_first_lap(sub):
     first_lap = sub.add_parser(
         "first-lap", help="prepare and verify the human-observed first activation lap"
     )
@@ -515,6 +545,15 @@ def _check_options(sub: Any) -> None:
         help="set a shared 1-300s deadline (default 10s per staged path up to 300s, 300s PR)",
     )
     check.add_argument("--json", action="store_true")
+
+
+DAILY_PARSERS = {
+    "check": _check_options,
+    "adopt": _add_adopt,
+    "first-proof": _add_first_proof,
+    "scan": add_scan_parser,
+    "first-lap": _add_first_lap,
+}
 
 
 _SECURITY_CONTROLS = {
@@ -3922,6 +3961,10 @@ def _run_scan(args: Any) -> int:
     )
 
 
+def _scan_sarif(result: dict, code: int) -> dict:
+    return _render_sarif(result, code, contract=scan_output_contract())
+
+
 def _render_scan_result(
     result: dict, args: Any, code: int, *, elapsed: float | None = None
 ) -> int:
@@ -3960,46 +4003,29 @@ def _attach_fast_checks(result: dict, args: Any) -> None:
     )
 
 
-def _print_oracle_hint(result: dict) -> None:
-    """Tests scan cannot judge statically can be settled by running first-proof."""
-    findings = (result.get("static_security") or {}).get("findings") or []
-    unknown = [f for f in findings if f.get("code") == "QUALITY_UNKNOWN_TEST_ORACLE"]
-    if not unknown:
-        return
-    first = unknown[0]
-    print(
-        f"tests    : {len(unknown)} with no assertion scan can recognize (QUALITY_UNKNOWN_TEST_ORACLE)."
-        f" Prove whether {first.get('path', 'one')} (line {first.get('line', '?')}) can fail:"
-        f" factory first-proof --test {first.get('path', '')}"
-    )
-
-
-def _print_scan_lane_blocks(result: dict) -> None:
-    if result.get("fast_checks"):
-        from .security_sensors.fast_checks import format_fast_checks
-
-        for line in format_fast_checks(result["fast_checks"]):
-            print(line)
-    labels = {
-        "python_ast_security": "Python security checks",
-        "native_worker_execution": "Configured workers",
-        "runtime_coverage": "Runtime coverage",
-        "dependencies_and_supply_chain": "Dependencies and supply chain",
-    }
-    for lane in (result.get("deep_audit") or {}).get("lanes", []):
-        if lane.get("state") == "BLOCKED":
-            label = labels.get(lane["measurement_id"], lane["measurement_id"])
-            print(
-                f"blocking : {label}: {lane.get('next_action', 'Review this check.')}"
-            )
-
-
 def _print_scan_elapsed(result: dict, elapsed: float | None) -> None:
     if elapsed is None:
         return
     cached = ((result.get("fast_checks") or {}).get("patterns") or {}).get("cache_hits")
     suffix = f" ({cached} sensor files cached)" if cached else ""
     print(f"elapsed  : {elapsed:.2f}s{suffix}")
+
+
+def _print_scan_summary(result: dict, code: int) -> None:
+    gate = result.get("gate") or {}
+    text, style = _scan_result_line(result)
+    if code and gate.get("decision") == "PASS":
+        text, style = (
+            "Findings gate passed, but the scan did not meet all requirements.",
+            "red",
+        )
+    print("result   : " + _paint(text, style))
+    _print_scan_gate(gate)
+    if gate.get("accepted"):
+        print(f"before baseline: state {result['state']}, verdict {result['verdict']}")
+    else:
+        print(f"state    : {result['state']}")
+        print(f"verdict  : {result['verdict']}")
 
 
 def _print_repo_scan(
@@ -4011,10 +4037,7 @@ def _print_repo_scan(
     elapsed: float | None = None,
 ) -> None:
     print("factory scan\n" + "=" * 44)
-    text, style = _scan_result_line(result)
-    print("result   : " + _paint(text, style))
-    print(f"state    : {result['state']}")
-    print(f"verdict  : {result['verdict']}")
+    _print_scan_summary(result, code)
     _print_scan_elapsed(result, elapsed)
     _print_staged_scope(result)
     _print_file_policy(result.get("file_policy"))
@@ -4033,7 +4056,7 @@ def _print_repo_scan(
         f"security : {security.get('state', 'unavailable')}; Python audited {coverage.get('files_audited', 0)}/{coverage.get('files_discovered', 0)}, limit {coverage.get('limit', 'unavailable')}"
     )
     if result["state"] == "BLOCKED":
-        _print_scan_blocking_reason(security, coverage)
+        _print_scan_blocking_reason(security, coverage, result.get("gate") or {})
     collection = security.get("oracle_context", {}).get("static_pytest_collection", {})
     if collection.get("collection_state") == "UNKNOWN":
         print(
@@ -4052,7 +4075,6 @@ def _print_repo_scan(
         f"exit     : {code}; 0=no blocking findings/checks (advisories may remain), "
         "1=--fail-on met by new findings, 2=blocked/invalid or --strict policy unmet."
     )
-    _print_scan_gate(result.get("gate"))
     if result.get("state") in {"INCOMPLETE", "BLOCKED"}:
         audited_n = coverage.get("files_audited", 0)
         disc_n = coverage.get("files_discovered", 0)
@@ -4075,57 +4097,9 @@ def _print_repo_scan(
         print(f"error    : {error}", file=sys.stderr)
 
 
-def _print_file_policy(policy):
-    if not policy:
-        return
-    print(
-        f"File policy · {policy['total']} entries · {len(policy['leads'])} leads · {policy['gaps']} limited or skipped"
-    )
-    if checked := sum(row.get("records_checked", 0) for row in policy["files"]):
-        print(f"  Data review · {checked} records checked locally · values omitted")
-    for lead in policy["leads"][:8]:
-        location = f" line {lead['line']}" if lead.get("line") else ""
-        print(f"  Review {ascii(lead['path'])}{location} · {lead['message']}")
-    if len(policy["leads"]) > 8:
-        print("  Use --json for the complete list of review leads.")
-    groups = {}
-    for row in policy["files"]:
-        if "reason_code" in row and row["handling"] != "python_lane":
-            groups.setdefault(row["reason"], []).append(ascii(row["path"]))
-    for reason, paths in groups.items():
-        extra = f" (+{len(paths) - 4} more in --json)" if len(paths) > 4 else ""
-        print(f"  {', '.join(paths[:4])}{extra} · {reason}")
-
-
-def _print_staged_scope(result: dict) -> None:
-    if scope := result.get("staged_scope"):
-        print(
-            f"Git index: {len(scope['captured'])} captured, {len(scope['excluded'])} excluded by size, "
-            f"{len(scope.get('excluded_factory_paths', []))} reserved .factory paths skipped, "
-            f"{len(scope['deleted_or_nonregular'])} deleted or nonregular; offline source checks."
-        )
-    _print_text_integrity(result.get("text_integrity"))
-
-
-def _print_text_integrity(integrity):
-    if not integrity:
-        return
-    counts = ", ".join(
-        f"{kind} {row['checked']}/{row['matched']} checked, {row['failed']} failed"
-        for kind, row in integrity["coverage"].items()
-        if row["matched"]
-    )
-    if counts:
-        print(f"integrity: {counts}. Syntax and text integrity only.")
-    if integrity["unsupported_extensions"]:
-        suffixes = ", ".join(map(ascii, integrity["unsupported_extensions"]))
-        print(f"outside staged syntax checks: {suffixes}")
-    if integrity["omitted_count"]:
-        for gap in integrity.get("omitted", []):
-            print(f"  {ascii(gap['path'])} · {gap['reason']}")
-
-
-def _print_scan_blocking_reason(security: dict, coverage: dict) -> None:
+def _print_scan_blocking_reason(
+    security: dict, coverage: dict, gate: dict | None = None
+) -> None:
     discovered = coverage.get("files_discovered", 0)
     limit = coverage.get("limit") or discovered
     if discovered > limit and coverage.get("files_attempted") == 0:
@@ -4141,10 +4115,15 @@ def _print_scan_blocking_reason(security: dict, coverage: dict) -> None:
         else:
             print("next     : Scan a smaller folder with factory scan --root PATH.")
         return
+    gate = gate or {}
+    accepted = {row["finding_id"] for row in gate.get("accepted_findings", [])}
+    if accepted and gate["decision"] == "PASS":
+        return
     blocking = [
         row
         for row in security.get("findings", [])
-        if str(row.get("severity", "")).upper() in {"CRITICAL", "HIGH"}
+        if row.get("finding_id") not in accepted
+        and str(row.get("severity", "")).upper() in {"CRITICAL", "HIGH"}
     ]
     if len(blocking) == 1:
         finding = blocking[0]
@@ -4160,27 +4139,6 @@ def _print_scan_blocking_reason(security: dict, coverage: dict) -> None:
         print(
             f"why      : BLOCKED: {len(blocking)} HIGH or CRITICAL source results. Review their locations below."
         )
-
-
-def _scan_findings(result: dict) -> list:
-    findings = list(result.get("static_security", {}).get("findings", []))
-    findings.extend(result.get("text_integrity", {}).get("findings", []))
-    deep = result.get("deep_audit") or {}
-    findings.extend(deep.get("native_domains", {}).get("findings", []))
-    for lane in deep.get("lanes", []):
-        if lane.get("measurement_id") != "python_ast_security":
-            findings.extend((lane.get("result") or {}).get("findings", []))
-    # The scan and lane projections can contain the same native observation.
-    seen_native = set()
-    displayed = []
-    for row in findings:
-        identity = (row.get("lane_id"), row.get("finding_id"))
-        if all(identity):
-            if identity in seen_native:
-                continue
-            seen_native.add(identity)
-        displayed.append(row)
-    return displayed
 
 
 _RULE_FIXES = {
@@ -4231,12 +4189,28 @@ def _scan_result_line(result: dict) -> tuple[str, str]:
         str(r.get("severity", "")).upper() for r in findings if r not in unjudged
     ]
     blocking = [s for s in _BLOCKING_SEVERITIES if s in severities]
-    if blocking:
+    if accepted and gate.get("decision") == "FAIL":
+        return (
+            f"{_plural(gate['failing'], 'new finding')} at {gate['threshold']} or above; "
+            f"{len(accepted)} accepted by the baseline.",
+            "red",
+        )
+    if accepted and gate.get("decision") == "PASS" and severities:
+        return (
+            f"{_plural(len(severities), 'new finding')} below the {gate['threshold']} threshold; "
+            f"{len(accepted)} accepted by the baseline.",
+            "bold",
+        )
+    if blocking and gate.get("decision") != "BLOCKED":
         count = sum(s in _BLOCKING_SEVERITIES for s in severities)
         detail = ", ".join(f"{severities.count(s)} {s}" for s in blocking)
         return f"{_plural(count, 'problem')} to fix before release ({detail}).", "red"
     blocked = result.get("state") in {"BLOCKED", "INVALID"}
-    if unjudged or (blocked and gate.get("decision") != "PASS"):
+    if (
+        unjudged
+        or gate.get("decision") == "BLOCKED"
+        or (blocked and gate.get("decision") != "PASS")
+    ):
         return "The scan could not check everything; see why below.", "red"
     if severities:
         return (
@@ -4362,86 +4336,6 @@ def _print_scan_findings(result: dict) -> int:
     return len(displayed)
 
 
-_EVIDENCE_PURPOSES = {
-    "candidate_inventory": "establish the source files in scope",
-    "python_ast_security": "assess Python source",
-    "native_worker_execution": "measure coverage with signed workers",
-    "runtime_coverage": "measure executed statements and branches",
-    "dependencies_and_supply_chain": "assess the declared dependencies",
-    "non_python_security": "measure coverage for other languages",
-    "pattern_and_guard_path_audit": "check required patterns and guard paths",
-    "requirement_to_test_coverage": "link requirements to non-hollow tests",
-    "documentation_integrity": "verify documentation against project evidence",
-    "workflow_integrity": "verify the declared CI workflow",
-}
-
-
-def _print_scan_gaps(result: dict) -> None:
-    """Explain missing evidence without implying that a rerun alone proves coverage."""
-    deep = result.get("deep_audit")
-    if not deep:
-        print("not cov. : Test coverage receipt needed to measure executed code.")
-        print(
-            "not cov. : Worker receipts needed to establish language-specific coverage."
-        )
-        return
-    for lane in deep.get("lanes", []):
-        if lane.get("applicability_state") == "NOT_APPLICABLE":
-            continue
-        state = lane.get("measurement_state", lane.get("state"))
-        if state not in {"NOT_MEASURED", "NOT_RUN", "INCOMPLETE", "REVIEW_REQUIRED"}:
-            continue
-        name = lane["measurement_id"]
-        purpose = _EVIDENCE_PURPOSES.get(name, "verify " + name.replace("_", " "))
-        need = "review" if state == "REVIEW_REQUIRED" else "evidence"
-        print(f"not cov. : {name} needs {need} to {purpose}.")
-
-
-def _print_scan_evidence_command(
-    result: dict, root: str, max_files: int | None
-) -> None:
-    import os
-    import shlex
-
-    if result.get("staged_scope"):
-        return
-    deep = result.get("deep_audit")
-    quoted_root = (
-        "'" + root.replace("'", "''") + "'" if os.name == "nt" else shlex.quote(root)
-    )
-    command = f"factory scan --root {quoted_root} --deep"
-    if max_files is not None:
-        command += f" --max-files {max_files}"
-    if deep is None:
-        print(f"next     : Run applicable local evidence checks: {command}")
-    elif any(
-        lane.get("measurement_id") == "native_worker_execution"
-        and lane.get("state") == "NOT_RUN"
-        for lane in deep.get("lanes", [])
-    ):
-        print(
-            f"next     : After configuring signed workers, run: {command} --worker-config .factory/native-worker-config.json"
-        )
-
-
-def _print_scan_next_actions(
-    result: dict, finding_count: int, root: str, max_files: int | None
-) -> None:
-    if result["state"] == "INCOMPLETE":
-        _print_scan_evidence_command(result, root, max_files)
-        print("next     : Use --strict if automation requires complete evidence.")
-    for action in result.get("next_actions", []):
-        if not finding_count:
-            action = action.replace(
-                "Review every finding and unmeasured lane", "Review unmeasured lanes"
-            )
-            action = action.replace(
-                "Review findings and worker coverage/challenge gaps",
-                "Review worker coverage/challenge gaps",
-            )
-        print(f"next     : {action}")
-
-
 def _scan_interface_error() -> int:
     print(
         json.dumps(
@@ -4454,336 +4348,6 @@ def _scan_interface_error() -> int:
         file=sys.stderr,
     )
     return 2
-
-
-def scan_output_contract() -> dict:
-    """Discover the bundled additive output boundary without scanning a workspace."""
-    from importlib.resources import files
-
-    raw = files("factoryline").joinpath("data/repo_scan.schema.json").read_bytes()
-    schema = json.loads(raw)
-    if (
-        not isinstance(schema, dict)
-        or schema.get("$id") != "urn:code-factory:repo-scan:v1"
-        or "$schema" not in schema
-    ):
-        raise ValueError("Invalid bundled scan output contract")
-    return {
-        "schema": "factory.scan-interface-discovery.v1",
-        "contract_sha256": hashlib.sha256(raw).hexdigest(),
-        "output_schema": schema,
-    }
-
-
-def _precommit_configuration() -> str:
-    return (
-        "repos:\n  - repo: local\n    hooks:\n"
-        "      - id: code-factory-scan\n        name: Code Factory staged scan (unmetered)\n"
-        "        entry: factory scan --staged --sarif\n"
-        "        language: system\n        pass_filenames: false\n"
-        "        require_serial: true\n        types_or: [python]\n"
-        "        stages: [pre-commit]\n"
-        "      - id: factory-janitor-guard\n"
-        "        name: The Janitor staged credential review\n"
-        "        entry: factory ops janitor guard --staged --pre-commit\n"
-        "        language: system\n"
-        "        pass_filenames: false\n"
-        "        require_serial: true\n"
-        "        stages: [pre-commit]\n"
-    )
-
-
-def _sarif_scan_properties(result: dict, code: int) -> dict:
-    coverage = result.get("static_security", {}).get("audit_coverage", {})
-    coverage = coverage.get("python_ast_security", coverage)
-    keys = (
-        "complete",
-        "measurement_state",
-        "files_discovered",
-        "files_attempted",
-        "files_audited",
-        "inventory_complete",
-        "audit_rate",
-    )
-    properties = {
-        "state": result.get("state", "INVALID"),
-        "verdict": result.get("verdict", "INCOMPLETE"),
-        "exitCode": code,
-        "releaseApproval": False,
-        "claimBoundary": "Output adaptation does not independently validate evidence or grant release approval.",
-        "staticCoverage": {k: coverage[k] for k in keys if k in coverage},
-        "deepLanes": [
-            {"measurementId": row.get("measurement_id"), "state": row.get("state")}
-            for row in (result.get("deep_audit") or {}).get("lanes", [])
-        ],
-    }
-    scan_hash = result.get("scan_sha256")
-    if isinstance(scan_hash, str) and re.fullmatch("[0-9a-f]{64}", scan_hash):
-        properties["scanSha256"] = scan_hash
-    if partition := result.get("source_partition"):
-        properties["sourcePartition"] = partition
-    if integrity := result.get("text_integrity"):
-        properties["stagedTextIntegrity"] = {
-            key: integrity[key]
-            for key in (
-                "coverage",
-                "omitted",
-                "omitted_count",
-                "unsupported_extensions",
-            )
-        }
-    if "file_policy" in result:
-        properties["filePolicy"] = result["file_policy"]
-    properties.update(_sarif_native_context(result))
-    properties["contractSha256"] = scan_output_contract()["contract_sha256"]
-    return properties
-
-
-def _sarif_native_context(result: dict) -> dict:
-    security = result.get("static_security") or {}
-    policy = security.get("policy_scopes", {}).get("native_static", {}).get("state")
-    properties = {"nativePolicyState": policy} if policy is not None else {}
-    native = (result.get("deep_audit") or {}).get("native_domains") or {}
-    properties["nativeDomains"] = [
-        {
-            "measurementId": row.get("measurement_id"),
-            "state": row.get("state"),
-            **(
-                {"sourceCurrent": row["result"]["source_current"]}
-                if isinstance(row.get("result"), dict)
-                and "source_current" in row["result"]
-                else {}
-            ),
-        }
-        for row in native.get("domains", [])
-    ]
-    return properties
-
-
-def _scan_execution_successful(result: dict) -> bool:
-    """Separate completed findings from an analyzer that could not execute."""
-    static = result.get("static_security", {})
-    layers = [
-        result,
-        static,
-        static.get("python_ast_security", {}),
-        result.get("deep_audit"),
-    ]
-    return all(
-        layer.get("state") not in {"INVALID", "ERROR"}
-        and not str(layer.get("schema", "")).endswith(".error.v1")
-        and layer.get("audit_coverage", {}).get("measurement_state")
-        not in {"invalid", "error", "failed"}
-        for layer in layers
-        if isinstance(layer, dict)
-    )
-
-
-def _print_scan_gate(gate: dict | None) -> None:
-    if not gate:
-        return
-    why = f" ({', '.join(gate['reasons'])})" if gate["reasons"] else ""
-    accepted = (
-        f"; {gate['accepted']} accepted by {gate['baseline']['path']}"
-        if gate["baseline"]
-        else ""
-    )
-    expired = f", {gate['expired']} expired" if gate["expired"] else ""
-    print(
-        f"gate     : {gate['decision']}{why}; {gate['failing']} new finding(s) at "
-        f"{gate['threshold']} or above{accepted}{expired}"
-    )
-
-
-def _scan_sarif(result: dict, code: int) -> dict:
-    findings = _scan_findings(result)
-    rows = [_sarif_result(row) for row in findings]
-    accepted = {
-        entry["finding_id"]: entry
-        for entry in (result.get("gate") or {}).get("accepted_findings", [])
-    }
-    for row, finding in zip(rows, findings):
-        if entry := accepted.get(finding.get("finding_id")):
-            row["suppressions"] = [
-                {
-                    "kind": "external",
-                    "status": "accepted",
-                    "justification": entry["reason"],
-                }
-            ]
-    notifications = []
-    if result.get("state") != "PASS" or result.get("verdict") != "PASS":
-        notifications.append(
-            {
-                "level": "warning",
-                "message": {
-                    "text": "Scan is not PASS; findings or evidence gaps remain. No release approval is granted."
-                },
-            }
-        )
-    if any("locations" not in row for row in rows):
-        notifications.append(
-            {
-                "level": "warning",
-                "message": {
-                    "text": "Some findings lack a safe known source location; no location or column was inferred."
-                },
-            }
-        )
-    invocation = {"executionSuccessful": _scan_execution_successful(result)}
-    if notifications:
-        invocation["toolExecutionNotifications"] = notifications
-    return {
-        "version": "2.1.0",
-        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
-        "runs": [
-            {
-                "tool": {
-                    "driver": {
-                        "name": "Code Factory",
-                        "rules": [
-                            {"id": key} for key in sorted({r["ruleId"] for r in rows})
-                        ],
-                    }
-                },
-                "results": rows,
-                "invocations": [invocation],
-                "properties": _sarif_scan_properties(result, code),
-            }
-        ],
-    }
-
-
-def _read_input(path: str | Path) -> Any:
-    return json.loads(Path(path).read_text(encoding="utf-8"))
-
-
-def _first_lap_init(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    result = first_lap.initialize_first_lap(
-        workspace,
-        mission=args.mission,
-        journeys=args.journeys,
-        holdouts=args.holdouts,
-        overwrite=args.force,
-    )
-    return result, 0
-
-
-def _first_lap_status(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    result = first_lap.first_lap_status(workspace)
-    code = 0 if result.get("state") in {"INITIALIZED", "NOT_INITIALIZED"} else 1
-    return result, code
-
-
-def _first_lap_calibrate(
-    args: Any, workspace: Path, first_lap: Any
-) -> tuple[dict, int]:
-    result = first_lap.verify_verifier_calibration(
-        workspace, _read_input(args.input), strict=args.strict
-    )
-    code = 0 if result.get("state") == "CALIBRATED" else 1
-    return result, code
-
-
-def _first_lap_incident(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    payload = _read_input(args.input)
-    result = first_lap.record_incident(workspace, payload)
-    if args.promote:
-        result = {
-            "recorded": result,
-            "promoted": first_lap.promote_incident(workspace, payload),
-        }
-    return result, 0
-
-
-def _first_lap_promote(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    return first_lap.promote_incident(workspace, _read_input(args.input)), 0
-
-
-def _first_lap_holdout(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    result = first_lap.verify_holdout_boundary(
-        workspace, _read_input(args.input), strict=args.strict
-    )
-    code = 0 if result.get("state") == "VERIFIED" else 1
-    return result, code
-
-
-def _first_lap_observe(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    result = first_lap.verify_observed_first_lap(
-        _read_input(args.input), strict=args.strict
-    )
-    code = 0 if result.get("state") == "OBSERVED" else 1
-    return result, code
-
-
-def _first_lap_failure(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    return (
-        first_lap.classify_failure(
-            args.kind,
-            provider=args.provider,
-            retry_after_seconds=args.retry_after,
-            strict=args.strict,
-        ),
-        0,
-    )
-
-
-def _first_lap_verify(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    result = first_lap.verify_activation(
-        workspace,
-        calibration=_read_input(args.calibration),
-        holdout=_read_input(args.holdout),
-        observed=_read_input(args.observed),
-        strict=args.strict,
-        persist=args.persist,
-    )
-    code = 0 if result.get("state") == "READY" else 1
-    return result, code
-
-
-def _execute_first_lap_command(
-    args: Any, workspace: Path, first_lap: Any
-) -> tuple[dict, int]:
-    handlers = {
-        "init": _first_lap_init,
-        "status": _first_lap_status,
-        "calibrate": _first_lap_calibrate,
-        "incident": _first_lap_incident,
-        "promote": _first_lap_promote,
-        "holdout": _first_lap_holdout,
-        "observe": _first_lap_observe,
-        "failure": _first_lap_failure,
-    }
-    handler = handlers.get(args.first_lap_cmd, _first_lap_verify)
-    return handler(args, workspace, first_lap)
-
-
-def _first_lap_error(exc: Exception) -> dict[str, Any]:
-    return {
-        "schema": "factory.first-lap.error.v1",
-        "marker": "FIRST_LAP_BLOCKED",
-        "code": getattr(exc, "code", "E_FIRST_LAP_INPUT"),
-        "message": str(exc),
-        "authority": "none",
-    }
-
-
-def _render_first_lap_success(result: dict[str, Any]) -> None:
-    print(f"first lap: {result.get('marker', result.get('state', 'READY'))}")
-    if result.get("paths"):
-        for name, path in result["paths"].items():
-            print(f"  {name}: {path}")
-    if result.get("retry_allowed") is not None:
-        print(f"retry allowed: {result['retry_allowed']}")
-
-
-def _render_first_lap_result(args: Any, result: dict[str, Any], code: int) -> None:
-    if args.json:
-        print(json.dumps(result, indent=2, sort_keys=True))
-    elif code == 0:
-        _render_first_lap_success(result)
-    else:
-        print(json.dumps(result, indent=2, sort_keys=True), file=sys.stderr)
 
 
 PR_CHECK_GUIDE = (

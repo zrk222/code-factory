@@ -690,19 +690,29 @@
         "tests/test_semantic_credential_sensor.py::test_oauth_placeholders_require_complete_captured_setup",
         "tests/test_architecture_health.py::test_legacy_native_provenance_names_remain_discoverable",
         "tests/test_architecture_health.py::test_modularity_grades_cycle_boundaries_and_incomplete_package",
-        "tests/test_github_proof_review.py::test_pr_workflows_cancel_superseded_pr_runs_only"
+        "tests/test_github_proof_review.py::test_pr_workflows_cancel_superseded_pr_runs_only",
+        "tests/test_junie_taxonomy.py::test_shared_taxonomy_helpers_and_references_are_canonical_and_fail_closed",
+        "tests/test_agentic_control.py::test_control_drift_receipt_blocks_removed_feature_and_detects_tampering",
+        "tests/test_audit_rule_search.py::test_source_language_classification_does_not_promote_unknown_formats"
       ],
       "inputs": [
+        ".github/workflows/architecture-health.yml",
         "architecture-policy.json",
         "docs/ARCHITECTURE.md",
         "evidence/core-proof-review-request.json",
         "factoryline/architecture_guard.py",
         "factoryline/architecture_health.py",
+        "factoryline/assurance.py",
         "factoryline/audit_action_refs.py",
+        "factoryline/audit_taxonomy.py",
         "factoryline/candidate_lineage.py",
         "factoryline/captured_security_audit.py",
         "factoryline/cli.py",
+        "factoryline/credential_identity_audit.py",
         "factoryline/credential_role_constructor_provider.py",
+        "factoryline/credential_role_identity_effects.py",
+        "factoryline/database_context_audit.py",
+        "factoryline/finite_capture.py",
         "factoryline/graph_forensics.py",
         "factoryline/graph_lineage.py",
         "factoryline/graph_ops.py",
@@ -717,21 +727,23 @@
         "factoryline/runtime_audit_integrity.py",
         "factoryline/semantic_credential_sensor.py",
         "factoryline/source_provenance.py",
+        "tests/test_agentic_control.py",
         "tests/test_architecture_health.py",
         "tests/test_assembly.py",
+        "tests/test_audit_rule_search.py",
         "tests/test_cli_bootstrap.py",
         "tests/test_continuous_proof.py",
-        "tests/test_sqlite_context_local_schema.py",
         "tests/test_credential_constructor_cache.py",
         "tests/test_credential_role_methodflow_social.py",
         "tests/test_github_proof_review.py",
         "tests/test_graph_forensics.py",
         "tests/test_graph_ops.py",
+        "tests/test_junie_taxonomy.py",
         "tests/test_langgraph_assurance.py",
         "tests/test_review_integrity.py",
         "tests/test_runtime_audit_integrity.py",
         "tests/test_semantic_credential_sensor.py",
-        ".github/workflows/architecture-health.yml"
+        "tests/test_sqlite_context_local_schema.py"
       ],
       "absent_inputs": [
         "tests/test_credential_role_receiver_lifetime.py",
@@ -1252,7 +1264,10 @@
       "absent_inputs": [
         "cq631.log",
         "docs/evidence/judge-packet-exposed-20261125.json",
-        "docs/evidence/precision-exposed-67456bde/context.json"
+        "docs/evidence/precision-exposed-67456bde/context.json",
+        "nf.log",
+        "nf2.log",
+        "s627.log"
       ],
       "outputs": [
         ".factory/github-proof-review/core-release-and-q9-results.xml"
@@ -1664,7 +1679,11 @@
         "tests/test_adoption.py::test_daily_view_checks_changed_code_before_anything_else",
         "tests/test_adoption.py::test_returning_screen_shows_the_daily_view_without_jargon",
         "tests/test_adoption.py::test_home_json_includes_the_daily_view",
-        "tests/test_studio.py::test_live_viewer_can_be_embedded_by_ide_panes_but_studio_cannot"
+        "tests/test_studio.py::test_live_viewer_can_be_embedded_by_ide_panes_but_studio_cannot",
+        "tests/test_adoption.py::test_baseline_rename_preserves_only_the_same_declaration",
+        "tests/test_adoption.py::test_baseline_rejects_escalation_and_reused_identity",
+        "tests/test_adoption.py::test_scan_human_baseline_distinguishes_raw_findings_from_gate",
+        "tests/test_cli_bootstrap.py::test_daily_parser_builds_only_requested_route_and_preserves_full_schema"
       ],
       "inputs": [
         "CHANGELOG.md",
@@ -1673,11 +1692,15 @@
         "factoryline/adoption.py",
         "factoryline/cli.py",
         "factoryline/cli_first_lap.py",
+        "factoryline/cli_foundations.py",
+        "factoryline/cli_review_surfaces.py",
+        "factoryline/first_lap.py",
         "factoryline/live_activity.py",
         "factoryline/protocol.py",
         "factoryline/studio.py",
         "factoryline/studio_live.html",
         "tests/test_adoption.py",
+        "tests/test_cli_bootstrap.py",
         "tests/test_studio.py"
       ],
       "outputs": [
@@ -1916,6 +1939,36 @@
       ],
       "outputs": [
         ".factory/github-proof-review/coordinator-and-review-boundaries.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
+    },
+    {
+      "name": "hosted-delivery-policy",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/hosted-delivery-policy.xml",
+        "tests/test_hosted_control.py::test_operations_thresholds_and_support_evidence",
+        "tests/test_hosted_control.py::test_operations_routes_require_verified_tenant_authority",
+        "tests/test_hosted_adapter.py::test_postgres_schema_forces_tenant_rls_and_transactional_outbox_contract"
+      ],
+      "inputs": [
+        ".github/workflows/hosted-adapter.yml",
+        "docs/HOSTED_CONTROL_PLANE.md",
+        "docs/SUPPORT_SLA_POLICY.json",
+        "evidence/core-proof-review-request.json",
+        "factoryline/hosted_api.py",
+        "factoryline/hosted_control.py",
+        "factoryline/hosted_storage.py",
+        "tests/test_hosted_adapter.py",
+        "tests/test_hosted_control.py",
+        "tests/test_hosted_postgres.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/hosted-delivery-policy.xml"
       ],
       "read_only": true,
       "safe_to_skip": false

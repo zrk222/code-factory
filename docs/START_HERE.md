@@ -214,6 +214,15 @@ default, at most 366). Expired entries count as new again. Accepted findings
 stay listed in JSON and are marked `accepted` in SARIF. `factory scan --staged`
 uses the same baseline. Pass `--no-baseline` to see every finding.
 
+The terminal separates raw observations from the decision about new findings.
+A reviewed baseline can keep an acceptance across a simple Python variable
+rename on a hardcoded credential declaration. The declaration must stand
+alone at module level or in a top-level function with at most a direct
+return of that variable. The path, role, literal, context and severity must
+still match uniquely. A changed value, higher severity or ambiguous match
+needs review. Older baselines match exact IDs until explicitly refreshed.
+Review the diff before refreshing, since the update accepts current findings.
+
 Use the maintained [GitHub Proof Review](GITHUB_PROOF_REVIEW.md) integration for
 review comments and [signed receipts](SIGNED_RECEIPTS.md) for verified CI
 evidence. Other CI providers can invoke the CLI and retain the JSON as an artifact.

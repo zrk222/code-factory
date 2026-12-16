@@ -847,6 +847,22 @@ def test_scoped_parser_preserves_errors_abbreviations_and_nested_help(
     )
 
 
+def test_daily_parser_builds_only_requested_route_and_preserves_full_schema():
+    from factoryline import cli, cli_first_lap
+
+    registry = cli._build_parser()
+    full = _parser_subcommands(registry)
+    arguments = {"first-lap": ["status"], "assemble": ["sample"]}
+    routes = {**cli.COMMON_PARSERS, **cli_first_lap.DAILY_PARSERS}
+    for name in routes:
+        argv = [name, *arguments.get(name, [])]
+        parser, actual = cli._parse_command(argv)
+        selected = _parser_subcommands(parser)
+        assert list(selected) == [name]
+        assert _parser_action_schema(selected[name]) == _parser_action_schema(full[name])
+        assert vars(actual) == vars(registry.parse_args(argv))
+
+
 def test_json_version_still_recomputes_provenance(monkeypatch, capsys):
     from factoryline import cli_bootstrap, cli_foundations, protocol
 

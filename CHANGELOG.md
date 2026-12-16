@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Separate accepted findings from new blockers in human scan output. Keep narrow, unambiguous Python declaration renames linked to a reviewed acceptance.
+- Enforce tenant approval policy and report check delivery times, exhausted retries and missing support evidence through the hosted API.
+- Separate scan output, baseline matching, decision readback and database analysis from their former CLI and provider modules.
+- Split the slowest cold benchmark across two runners while retaining ten independent samples.
+
 ## 0.53.0 (2026-12-16)
 
 - **See what still needs work.** Live tracks seven bricks beside your editor, shows where a check stopped and clears a warning after the matching repair passes.
