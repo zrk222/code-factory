@@ -4445,6 +4445,25 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
               if(!guide.hidden) throw Error('guide did not collapse');
               if(xp.textContent!=='0 / 100 XP') throw Error('rewarded incomplete');
               const gap={status:'finished',exit_code:0,verdict:'INCOMPLETE'};
+              const scan={...gap,action:'scan',brick:'factory',observations:0,target_sha256:'c'.repeat(64),receipt_sha256:'a'.repeat(64)};
+              const savedLive=latestLive;
+              const brick=document.querySelector('.brick[data-brick="factory"]');
+              function assertTone(row,tone,other=[]) {
+                latestLive={issue_history:[row,...other]};
+                paintBricks({factory:row},{},null,null);
+                if(brick.dataset.state!==tone || attentionCard.dataset.alert!==(tone==='review'?'review':'true'))
+                  throw Error('Wrong scan status '+brick.dataset.state+' expected '+tone);
+              }
+              assertTone(scan,'review');
+              assertTone({...scan,observations:1},'review');
+              assertTone({...scan,exit_code:2},'error');
+              assertTone({...scan,verdict:'BLOCK'},'error');
+              assertTone({...scan,receipt_sha256:null},'error');
+              assertTone({...scan,target_sha256:null},'error');
+              assertTone(scan,'error',[{...scan,exit_code:1}]);
+              assertTone(scan,'review',[{...scan,exit_code:1,resolved:true}]);
+              latestLive=savedLive;
+              paintBricks({},{},null,null);
               activeFilter='open';
               if(!matchesFilter(gap)||matchesFilter({...gap,resolved:true})) throw Error('open issues');
               activeFilter='resolved';

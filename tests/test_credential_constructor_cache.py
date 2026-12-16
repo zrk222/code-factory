@@ -1960,18 +1960,21 @@ def test_terminal367_contracted_class_module_prefix_is_a_namespace(
     )
     path = paths["source.py"]
     owner = index.snapshots[path].body[1]
-    assert (
-        provider.resolve_class_chain_with_terminals(
-            index,
-            path,
-            "Record",
-            {path: {}},
-            {(path, "Record"): owner},
-            audit,
-            {"django.db.models.Model": "reviewed.model.v1"},
-        )
-        is not None
+    result = provider.resolve_class_chain_with_terminals(
+        index,
+        path,
+        "Record",
+        {path: {}},
+        {(path, "Record"): owner},
+        audit,
+        {"django.db.models.Model": "reviewed.model.v1"},
     )
+    assert result == {
+        "chain": [(path, "Record", owner)],
+        "terminal_assumptions": [
+            {"canonical": "django.db.models.Model", "contract": "reviewed.model.v1"}
+        ],
+    }
 
 
 def test_terminal367_imported_class_receiver_does_not_receive_namespace_exemption(
@@ -2972,6 +2975,8 @@ def test_fingerprint_epoch_rejects_boundary_source_mutations(
         "_uncached_structural_ast_fingerprint",
         "_structural_ast_leaf_digest",
         "_structural_ast_fields",
+        "provider_walk",
+        "provider_inputs",
         "_iter_ast_nodes",
         "bind_fingerprint_epoch",
         "_fingerprint_epoch_helpers",
@@ -3177,6 +3182,41 @@ def query_facts_memo(tmp_path):
     memo = ClassChainMemo(index, {}, {}, audit)
     index.class_chain_memo = memo
     return memo, paths
+
+
+def test_provider_walk_reuses_only_owned_unfiltered_syntax(query_facts_memo):
+    from factoryline import import_context as context
+
+    memo, paths = query_facts_memo
+    index, path = memo.index, paths["source.py"]
+    tree = index.snapshots[path]
+    raw = list(ast.walk(tree))
+    with memo.analysis_batch() as batch:
+        assert index.validate(path)
+        nodes = context.provider_walk(index, tree, (), None)
+        assert list(nodes) == raw
+        assert context.provider_walk(index, tree, (), None) is nodes
+        indexes = context.provider_inputs(nodes)
+        assert context.provider_inputs(nodes) is indexes
+        assert context.provider_inputs(tuple(raw)) is not indexes
+        with pytest.raises(TypeError):
+            indexes[0][id(tree.body[0])] = None
+        with pytest.raises(TypeError):
+            indexes[1]["x"] = ()
+        assert indexes[0][id(tree.body[0])] is tree
+        assert [v.value for v in indexes[1]["x"]] == [1, 2, 3]
+        assert context.provider_walk(object(), tree, (), None) == raw
+        assert context.provider_walk(index, tree, (), lambda: True) == raw
+        assert context.provider_walk(index, tree, [tree], None) == raw[1:]
+        assert not provider._captured_terminal_provider_mutation(index, audit, "target")
+    assert batch.accepted
+    assert context.provider_walk(index, tree, (), None) == raw
+    assert context.provider_inputs(nodes) is not indexes
+    with memo.analysis_batch() as batch:
+        assert index.validate(path)
+        assert context.provider_walk(index, tree, (), None) is not nodes
+        tree.body[1].value.value = 42
+    assert not batch.accepted
 
 
 def test_query_facts_reconstructed_roots_share_events_and_name_results(

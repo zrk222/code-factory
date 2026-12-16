@@ -1847,6 +1847,33 @@ def test_mac_worker_counters_count_reclaimable_pages_and_idle_ticks(monkeypatch)
     assert budget._memory_headroom_mib() is None
 
 
+def test_device_budget_respects_linux_affinity_and_container_headroom(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from factoryline import worker_budget as budget
+
+    host = SimpleNamespace(
+        name="posix", cpu_count=lambda: 16, sched_getaffinity=lambda _: range(6)
+    )
+    monkeypatch.setattr(budget, "os", host)
+    monkeypatch.setattr(budget, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(budget, "Path", lambda name: tmp_path / name.lstrip("/"))
+    proc, group = tmp_path / "proc", tmp_path / "sys/fs/cgroup"
+    proc.mkdir()
+    group.mkdir(parents=True)
+    (proc / "stat").write_text("cpu 20 5 25 50 0 0 0 0")
+    (proc / "meminfo").write_text("MemAvailable: 16777216 kB")
+    (group / "memory.max").write_text(str(4096 << 20))
+    (group / "memory.current").write_text(str(1024 << 20))
+    assert budget._cpu_times() == (100, 50)
+    assert budget._memory_headroom_mib() == 3072
+    for quota, expected in (("max 100000", 6), ("150000 100000", 2), ("bad record", 6)):
+        (group / "cpu.max").write_text(quota)
+        assert budget._effective_cpu_count() == (16, expected, True)
+
+
 def test_device_budget_uses_tightest_limit_and_recovers(monkeypatch):
     from factoryline import worker_budget as budget
 
@@ -1980,6 +2007,51 @@ def test_pressure_sampling_never_sleeps_or_uses_stale_counters(monkeypatch):
     assert [budget._pressure()[1] for _ in range(5)] == [None, None, 95, 20, None]
 
 
+def test_admission_rechecks_capacity_and_expires_queued_work(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from factoryline import worker_budget as budget
+
+    clock, active = [0], []
+    release, two, waiting = Event(), Event(), Event()
+    limits = {"io_bound": 4, "subprocess": 2, "available_mib": 8192}
+    monkeypatch.setattr(budget, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(budget, "cpu_kernel_profile", lambda: dict(limits))
+    wait = budget._pool_slots.wait_for
+
+    def observe(predicate, timeout=None):
+        if not predicate():
+            waiting.set()
+        return wait(predicate, timeout)
+
+    def run(i):
+        if i:
+            active.append(i)
+            if len(active) == 2:
+                two.set()
+            assert release.wait(5)
+        return i
+
+    def expired():
+        raise TimeoutError("check budget exhausted")
+
+    monkeypatch.setattr(budget._pool_slots, "wait_for", observe)
+    streams = [budget.ordered_work(run, [0, i], 1) for i in range(1, 5)]
+    assert [next(s) for s in streams] == [0] * 4
+    clock[0], limits["io_bound"] = 1, 2
+    with ThreadPoolExecutor(max_workers=4) as callers:
+        jobs = [callers.submit(next, s) for s in streams]
+        try:
+            assert two.wait(5) and waiting.wait(5) and len(active) == 2
+            with pytest.raises(TimeoutError, match="budget"):
+                list(budget.ordered_work(run, [5], 1, kind="subprocess", check=expired))
+        finally:
+            release.set()
+        assert [job.result() for job in jobs] == [1, 2, 3, 4]
+    assert not budget._waiting_workers and budget._running_workers == 0
+
+
 def test_low_memory_pool_bounds_competing_serial_callers(monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier, Event
@@ -1992,10 +2064,10 @@ def test_low_memory_pool_bounds_competing_serial_callers(monkeypatch):
     waiting = Event()
     wait_for = budget._pool_slots.wait_for
 
-    def observe(predicate):
+    def observe(predicate, timeout=None):
         if not predicate():
             waiting.set()
-        return wait_for(predicate)
+        return wait_for(predicate, timeout)
 
     def blocked(item):
         filled.wait(timeout=5)

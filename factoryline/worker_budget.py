@@ -267,31 +267,63 @@ def shared_resource_budget(
     }
 
 
-def ordered_work(fn, items, workers: int, *, batch_size: int = 1):
-    """Bound outstanding work and preserve input order, including exceptions."""
+_next_sample = 0.0
+_capacity: dict[str, Any] = {}
+
+
+def _pool_profile(*, fresh=False):
+    """Called under the pool condition. Queued tasks share a recent host sample."""
+    global _capacity, _next_sample
+    now = monotonic()
+    if fresh or now >= _next_sample:
+        _capacity, _next_sample = cpu_kernel_profile(), now + 0.25
+    return _capacity
+
+
+def ordered_work(
+    fn, items, workers: int, *, batch_size: int = 1, kind="io_bound", check=None
+):
+    """Bound ordered work. A supplied deadline check must only read the clock."""
+    from functools import partial
+
     if getattr(_pool_worker, "active", False):
-        yield from map(fn, items)
+        for item in items:
+            if check:
+                check()
+            yield fn(item)
         return
     from itertools import islice
 
     if workers > 1 and batch_size > 1:
         source = iter(items)
         groups = iter(lambda: tuple(islice(source, batch_size)), ())
-        for batch in ordered_work(lambda group: list(map(fn, group)), groups, workers):
+        for batch in ordered_work(
+            lambda group: list(map(fn, group)), groups, workers, kind=kind, check=check
+        ):
             yield from batch
         return
-    yield from _ordered_pool(fn, items, workers)
+    yield from _ordered_pool(
+        partial(_run_worker, fn, kind, check), items, workers, kind
+    )
 
 
-def _run_worker(fn, item, limit):
+def _run_worker(fn, kind, check, item):
     global _running_workers
     ticket = object()
     with _pool_slots:
         _waiting_workers.append(ticket)
         try:
-            _pool_slots.wait_for(
-                lambda: _waiting_workers[0] is ticket and _running_workers < limit
-            )
+
+            def ready():
+                if check:
+                    check()
+                return (
+                    _waiting_workers[0] is ticket
+                    and _running_workers < _pool_profile()[kind]
+                )
+
+            while not _pool_slots.wait_for(ready, timeout=0.25):
+                continue
             _running_workers += 1
         finally:
             _waiting_workers.remove(ticket)
@@ -306,46 +338,42 @@ def _run_worker(fn, item, limit):
             _pool_slots.notify_all()
 
 
-def _ordered_pool(fn, items, workers: int):
+def _ordered_pool(run, items, workers: int, kind):
     """Reserve threads for the iterator lifetime, execution slots only while busy."""
     global _reserved_threads
-    profile = cpu_kernel_profile()
-    limit = profile["io_bound"]
     with _pool_slots:
-        workers = min(workers, limit - _reserved_threads)
+        limit = _pool_profile(fresh=True)[kind]
+        workers = max(1, min(workers, limit - _reserved_threads))
         if workers > 1:
             _reserved_threads += workers
     if workers <= 1:
-        for item in items:
-            yield _run_worker(fn, item, limit)
+        yield from map(run, items)
         return
     try:
-        yield from _worker_results(fn, items, workers, limit, profile["available_mib"])
+        yield from _worker_results(run, items, workers, kind)
     finally:
         with _pool_slots:
             _reserved_threads -= workers
 
 
-def _worker_results(fn, items, workers, limit, available):
+def _worker_results(run, items, workers, kind):
     from concurrent.futures import ThreadPoolExecutor
     from itertools import islice
 
     source = iter(items)
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="cf-work") as pool:
         pending = deque()
-        refresh = monotonic() + 0.25
         while True:
-            if monotonic() >= refresh:
-                profile = cpu_kernel_profile()
-                limit, available = profile["io_bound"], profile["available_mib"]
-                refresh = monotonic() + 0.25
+            with _pool_slots:
+                profile = _pool_profile()
+            limit, available = profile[kind], profile["available_mib"]
             # Drain queued work in order when capacity drops. Never expand
             # beyond this iterator's original reservation on recovery.
             window = min(workers, limit) * (
                 2 if available is not None and available >= 4096 else 1
             )
             for item in islice(source, max(0, window - len(pending))):
-                pending.append(pool.submit(_run_worker, fn, item, limit))
+                pending.append(pool.submit(run, item))
             if not pending:
                 break
             yield pending.popleft().result()

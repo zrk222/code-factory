@@ -67,7 +67,9 @@ from .database_context_audit import (
 
 
 _FINGERPRINT_EPOCH = ContextVar("factory_structural_fingerprint_epoch", default=None)
-_AST_DUMP_OPTIONS = dict.fromkeys({"show_empty"} & ast.dump.__kwdefaults__.keys(), True)
+_AST_DUMP_OPTIONS = dict.fromkeys(
+    {"show_empty"} & (ast.dump.__kwdefaults__ or {}).keys(), True
+)
 
 
 def structural_ast_fingerprint(tree):
@@ -222,6 +224,8 @@ def fingerprint_epoch(memo, state):
         fingerprints={},
         active=False,
         query_facts=None,
+        provider_walks={},
+        provider_inputs={},
     )
 
     def helpers():
@@ -246,6 +250,8 @@ def fingerprint_epoch(memo, state):
         yield epoch
     finally:
         epoch.active = False
+        epoch.provider_walks.clear()
+        epoch.provider_inputs.clear()
         _FINGERPRINT_EPOCH.reset(token)
 
 
@@ -331,6 +337,10 @@ def _fingerprint_epoch_helpers():
         binding_walker_epoch,
         _owned_ast_query_facts,
         _owned_ast_query_nodes,
+        provider_walk,
+        provider_inputs,
+        MappingProxyType,
+        provider.finite_capture._provider_alias_bindings,
         _captured_import_candidates,
         _raw_import_candidates,
         _bind_import_parent_mapping,
@@ -343,6 +353,47 @@ def _fingerprint_epoch_helpers():
         ast.walk,
         ast.iter_fields,
     )
+
+
+def provider_walk(index, tree, excluded, callback):
+    """Share a module traversal only inside its validated, read-only batch."""
+    epoch = _FINGERPRINT_EPOCH.get()
+    if (
+        epoch is None
+        or not epoch.active
+        or epoch.index is not index
+        or tree not in epoch.owned
+        or excluded
+        or callback is not None
+    ):
+        return [node for node in ast.walk(tree) if node not in excluded]
+    if tree not in epoch.provider_walks:
+        epoch.provider_walks[tree] = tuple(ast.walk(tree))
+    return epoch.provider_walks[tree]
+
+
+def provider_inputs(nodes):
+    """Reuse syntax indexes for exact owned walks. Re-evaluate all policy decisions."""
+    from .finite_capture import _provider_alias_bindings
+
+    epoch = _FINGERPRINT_EPOCH.get()
+    tree = nodes[0] if type(nodes) is tuple and nodes else None
+    owned = (
+        epoch is not None and epoch.active and epoch.provider_walks.get(tree) is nodes
+    )
+    if owned and tree in epoch.provider_inputs:
+        return epoch.provider_inputs[tree]
+    parents = {
+        id(child): node for node in nodes for child in ast.iter_child_nodes(node)
+    }
+    bindings = _provider_alias_bindings(nodes)
+    if not owned:
+        return parents, bindings
+    frozen = MappingProxyType(
+        {name: tuple(values) for name, values in bindings.items()}
+    )
+    epoch.provider_inputs[tree] = MappingProxyType(parents), frozen
+    return epoch.provider_inputs[tree]
 
 
 def _owned_ast_query_nodes(epoch):
@@ -2659,17 +2710,19 @@ def decode_structural_context(payload):
 
 def bind_security_call_scopes(tree: ast.AST, nodes=None) -> None:
     """Retain lexical parameter shadowing for nested security call readers."""
-    tree._security_sanitizer_provider_cache = {}
-    tree._security_builtin_identity_cache = {}
-    tree._security_tree_index = None
-    tree._security_parent_scope = None
-    tree._security_scope_kind = "module"
-    tree._security_local_names = set()
-    tree._security_nonlocal_names = set()
-    tree._security_calls_by_statement = {}
+    vars(tree).update(
+        _security_sanitizer_provider_cache={},
+        _security_builtin_identity_cache={},
+        _security_tree_index=None,
+        _security_parent_scope=None,
+        _security_scope_kind="module",
+        _security_local_names=set(),
+        _security_nonlocal_names=set(),
+        _security_calls_by_statement={},
+    )
     for parent in ast.walk(tree) if nodes is None else nodes:
         for child in ast.iter_child_nodes(parent):
-            child._security_parent = parent
+            vars(child)["_security_parent"] = parent
     _bind_security_scope_node(tree, tree, set(), tree)
 
 

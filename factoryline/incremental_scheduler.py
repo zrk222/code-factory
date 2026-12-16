@@ -306,14 +306,14 @@ def _pre_pr_wave(items: list[dict], rows: dict[str, dict], budget: dict) -> list
 
 
 def _pre_pr_wave_evidence(
-    wave: list[dict], completed: list[dict], budget: dict, elapsed_ns: int
+    wave: list[dict], completed: list[dict], budget: dict, elapsed_ns: int, workers: int
 ) -> dict | None:
     attempted = [row["id"] for row in completed if _pre_pr_attempted(row)]
     if not attempted:
         return None
     claims = [budget["gates"].get(item["id"], {}) for item in wave]
     return {
-        "mode": "parallel" if len(wave) > 1 else "serial",
+        "mode": "parallel" if workers > 1 else "serial",
         "admitted_gates": [item["id"] for item in wave],
         "attempted_gates": attempted,
         "reserved_cpu_slots": sum(item.get("cpu_slots", 0) for item in claims),
@@ -353,6 +353,8 @@ def _pre_pr_gate_rows(
         recheck_dependencies=budget is not None,
         dispatch_check=dispatch_check,
     )
+    from .worker_budget import optimal_worker_count, ordered_work
+
     position = 0
     while position < len(items):
         started = monotonic_ns()
@@ -362,19 +364,16 @@ def _pre_pr_gate_rows(
             if execute and budget
             else remaining[:1]
         )
-        if len(wave) == 1:
-            completed = [run(wave[0])]
-        else:
-            from .worker_budget import optimal_worker_count, ordered_work
-
-            workers = max(
-                1, optimal_worker_count("subprocess", items=len(wave), cap=16)
-            )
-            completed = list(ordered_work(run, wave, workers))
+        workers = optimal_worker_count("subprocess", items=len(wave), cap=16)
+        completed = (
+            list(ordered_work(run, wave, workers, kind="subprocess"))
+            if execute
+            else [run(wave[0])]
+        )
         rows.update((row["id"], row) for row in completed)
         if budget is not None:
             evidence = _pre_pr_wave_evidence(
-                wave, completed, budget, monotonic_ns() - started
+                wave, completed, budget, monotonic_ns() - started, workers
             )
             if evidence:
                 waves.append(evidence)

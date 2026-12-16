@@ -299,6 +299,7 @@
     .brick[data-state="running"], .brick[data-state="complete"] {
       --status-ink: #6ef5c3; --status-edge: rgba(94, 242, 190, 0.55); --status-surface: #12332a;
     }
+    .brick[data-state="review"] { --status-ink:var(--warm); --status-edge:var(--warm); --status-surface:color-mix(in srgb,var(--warm) 12%,var(--panel)); }
     .brick[data-state="error"] {
       --status-ink: #ff8ea2; --status-edge: rgba(255, 123, 147, 0.62); --status-surface: #331922;
     }
@@ -661,7 +662,8 @@
       --status-surface:color-mix(in srgb,var(--brick-tint) 12%,white);
     }
     [data-theme="light"] .brick[data-running="true"] {background:linear-gradient(155deg,#f0fff8,#b8f6d9)}
-    [data-theme="light"] .brick[data-state="idle"] .brick-state {background:#fff4d6;border-color:#ecc97a;color:#805008}
+    [data-theme="light"] .brick[data-state="review"] {--status-ink:#805008;--status-edge:#d4a239;--status-surface:#fff5dd}
+    [data-theme="light"] .brick:is([data-state="idle"],[data-state="review"]) .brick-state {background:#fff4d6;border-color:#ecc97a;color:#805008}
     [data-theme="light"] .brick-state {background:#fffc;border-color:var(--status-edge)}
     [data-theme="light"] .brick-link {color:#607d92}
     [data-theme="light"] .brief a.primary {box-shadow:0 3px 8px #0a614322}
@@ -1339,7 +1341,7 @@
       focusStep.hidden = !message;
       if (!message) return;
       focusStep.dataset.brick = focus.focus_brick;
-      focusStep.dataset.attention = String(focus.situation !== "RUNNING" && focus.situation !== "RETRYING");
+      focusStep.dataset.attention = String(!limitedScan(row) && focus.situation !== "RUNNING" && focus.situation !== "RETRYING");
       const label = names[focus.focus_brick] + " · " + message + "  →";
       if (focusStep.textContent !== label) focusStep.textContent = label;
     }
@@ -1353,6 +1355,7 @@
       && !row.assembly && !/^[a-f0-9]{64}$/.test(row.target_sha256 || "");
     function recoveryHint(row,daily) {
       if (row.status==="stale" || row.status==="interrupted") return "Check whether the process stopped before restarting it.";
+      if (limitedScan(row)) return row.observations ? "Review the observations in the scan receipt. Recheck the same scope." : "Review coverage limits in the receipt and run the missing checks.";
       if (row.assembly) return "Inspect the failed Assembly stage and recheck it in the same mission.";
       if (missingScope(row)) return (row.history_only ? "Earlier result. " : "") + "Original scope unavailable. A new check verifies only its own scope." + (row.receipt_sha256 && row.receipt_sha256===daily?.receipt_sha256 && daily?.review?.repair==="staged_latency" ? " The staged scan timed out. Retry with --budget 300." : "");
       return row.action === "verify-workers" ? "Check the signed manifest and authorization, then run factory adopt --verify-workers"
@@ -1898,6 +1901,9 @@
       if(status.textContent!==note) status.textContent=note;
     }
     const completedRow = row => row.status==="finished" && row.exit_code===0 && (!row.verdict || row.verdict==="PASS" || row.verdict==="STATIC_CLEAN");
+    const limitedScan = row => row?.action==="scan" && row.status==="finished" && row.exit_code===0 &&
+      row.verdict==="INCOMPLETE" && Number.isInteger(row.observations) && row.observations>=0 &&
+      [row.receipt_sha256,row.target_sha256].every(pin=>/^[a-f0-9]{64}$/.test(pin||""));
     const needsReview = row => row.status!=="running" && (row.status!=="finished" || row.exit_code!==0 || ["INCOMPLETE","BLOCK"].includes(row.verdict));
     let lastTimeline;
     function matchesFilter(row) {
@@ -1996,7 +2002,9 @@
     function paintBricks(latestCommands, activeCommands, live, current) {
       const activeBrick = current && brickOf(current.module);
       const nativeStages = latestAssemblyStages(live);
-      let attention = 0;
+      let attention = 0, reviews = 0;
+      const errors = new Set((latestLive?.issue_history || []).filter(row=>
+        !row.resolved && !row.history_only && needsReview(row) && !limitedScan(row)).map(row=>row.brick));
       for (const card of cards) {
         const brick = card.dataset.brick;
         const latest = latestCommands[brick];
@@ -2014,8 +2022,10 @@
           : latest?.status;
         const needsAttention = ["failed", "interrupted", "stale"].includes(result);
         const historyOnly = !newerStage && commandNeedsReview && latest.history_only;
-        const state = working ? "running" : historyOnly ? "idle" : result === "ok" ? "complete" : needsAttention ? "error" : "idle";
-        card.dataset.openError = String(needsAttention && !historyOnly);
+        const review = !newerStage && !historyOnly && commandNeedsReview && limitedScan(latest) && !errors.has(brick);
+        if (review) reviews++;
+        const state = working ? "running" : historyOnly ? "idle" : review ? "review" : result === "ok" ? "complete" : needsAttention ? "error" : "idle";
+        card.dataset.openError = String(needsAttention && !historyOnly && !review);
         if (needsAttention && !historyOnly) attention++;
         if (card.dataset.state === "running" && state === "complete") {
           flash(card, "done-flash");
@@ -2034,6 +2044,7 @@
           : brick === activeBrick ? "Running · " + current.stage
           : newerStage ? stageDuration(stageSummary(native.status), native.wall_ms)
           : historyOnly ? (latest.status === "finished" ? "Review history" : "Idle")
+          : review ? (latest.observations ? "Review observations" : "Coverage limited")
           : latest ? (latest.recovered ? "Resolved" : outcome(latest)) + " · " + elapsed(latest.elapsed_ms) : reporting && !controls.hidden ? reportState() : "Idle";
       }
       const label = `${attention} ${attention === 1 ? "brick needs" : "bricks need"} attention`;
@@ -2042,14 +2053,16 @@
         setCount(attentionCount, attention);
         attentionCount.setAttribute("aria-label", label);
       }
-      attentionCard.dataset.alert = String(attention > 0);
+      const limited = reviews>0 && reviews===attention;
+      attentionCard.dataset.alert = limited ? "review" : String(attention > 0);
+      attentionCard.querySelector('[data-show="open"]').textContent = limited ? "Review coverage" : "Need attention";
       const earlier = (latestLive?.issue_history || []).filter(row => row.history_only && !row.resolved).length;
       const prior = document.getElementById("prior-checks");
       prior.hidden = !earlier;
       const hint = earlier + " earlier " + (earlier === 1 ? "run" : "runs") + " unverified";
       if (earlier && prior.textContent !== hint) prior.textContent = hint;
       attentionBadge.textContent = attention ? "Review" : earlier ? "Current" : "Clear";
-      attentionSummary.textContent = attention ? "Bricks with open issues" :
+      attentionSummary.textContent = limited ? "Scan finished · verification incomplete" : attention ? "Bricks with open issues" :
         earlier ? "No active issues · Issue history" : "No open issues";
     }
     function latestAssemblyStages(live) {
@@ -2377,7 +2390,8 @@
       pilotCheck.disabled=state==="CHECKING" || state==="EMPTY" || waiting || paused || Boolean(data.active_by_brick?.factory && !data.active_by_brick.factory.preparing);
       pilotCheck.textContent=state==="CHECKING"?"Checking…":state==="PREPARING"?"Queue recheck":"Recheck staged";
       paintRetry();
-      const label=waiting?"Human checkpoint":running?"Follow work in progress":issue?"Review open issues"
+      const coverage=attentionCard.dataset.alert==="review";
+      const label=waiting?"Human checkpoint":running?"Follow work in progress":coverage?"Review scan coverage":issue?"Review open issues"
         : state==="EMPTY"?"Stage your next change":state==="READY"?"Ready for a fresh check":data.daily_check?.verdict==="PASS"?"Last local check passed":"Check your next change";
       pilotNode("pilot-title").textContent=label;
       const note={WAITING:"Watching the Git index.",PREPARING:"Preparing offline. No credit until you check.",
@@ -2386,9 +2400,10 @@
         EMPTY:"No staged changes. Stage a file to check it.",CHECKED:"See the latest verdict below.",UNAVAILABLE:"No reusable scan. You can still run the staged check."};
       pilotNode("prepare-note").textContent=waiting?"Confirm the requested decision in your terminal.":
         isActive && state==="EMPTY"?"See which bricks are running and how long each step takes.":
-        note[state] || (issue?"Open the failed check for its recovery step.":"Read-only viewer · Run factory live --assist for local rechecks.");
+        note[state] || (coverage?"Open the receipt to review observations and unverified files.":issue?"Open the failed check for its recovery step.":"Read-only viewer · Run factory live --assist for local rechecks.");
       const unknown=issue && (data.issue_history || []).some(row=>!row.resolved && needsReview(row) && missingScope(row));
       pilotNode("pilot-help").textContent=unknown?"Some earlier checks lack their original scope. Review those results separately."
+        : coverage?"The scan finished. Verify the remaining scope before relying on it."
         : issue?"Fix the reported cause. Only a passing retry of the same scope clears it."
         : state?"Only staged files are checked here. Project tests need your approval in the terminal."
         :"Stage one change, check it, then challenge the test that protects it.";
