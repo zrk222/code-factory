@@ -1867,7 +1867,7 @@ def _record_stage_evidence(
         )
     )
     receipt.meter = stage_meter
-    return ok, attribution_block, stage_evidence
+    return ok, attribution_block, stage_evidence, reported_meter
 
 
 def _execute_assembly_stage(
@@ -1940,7 +1940,7 @@ def _execute_assembly_stage(
                 "streams_closed": False,
                 "reason": f"runner exception: {type(exc).__name__}",
             }
-    ok, attribution_block, stage_evidence = _record_stage_evidence(
+    ok, attribution_block, stage_evidence, reported_meter = _record_stage_evidence(
         root, feature, stage, receipt, result, report, meterlog, run_id, sw.wall_ms
     )
     try:
@@ -1948,7 +1948,8 @@ def _execute_assembly_stage(
     except (OSError, ValueError) as error:
         _sequence_error(report, stage.stage_id, error)
         return False
-    ok = _assembly_outcome(root, feature, run_id, sequence, receipt_path, report) and ok
+    outcome = _assembly_outcome(root, feature, run_id, sequence, receipt_path, report)
+    ok = outcome is not None and ok
     status = "ok" if ok else "failed"
     receipt_fields = _assembly_receipt_fields(root, receipt, receipt_path)
     report["stages"].append(
@@ -1962,7 +1963,14 @@ def _execute_assembly_stage(
             **receipt_fields,
         }
     )
-    activity.stage_finished(stage.module, stage.name, status, wall_ms=sw.wall_ms)
+    activity.stage_finished(
+        stage.module,
+        stage.name,
+        status,
+        wall_ms=sw.wall_ms,
+        outcome=outcome,
+        meter=reported_meter,
+    )
     if not ok:
         report["halted_at"] = stage.stage_id
     return ok

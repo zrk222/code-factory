@@ -959,6 +959,30 @@ def _sequence_native_row(root, manifest, position, events, receipts_seen):
     }
 
 
+def stage_record_matches(root, feature, run_id, row):
+    """Recheck one recorded stage only. No whole-run or current-source judgement."""
+    directory, manifest = _manifest(root, feature, run_id)
+    position = row["sequence_position"]
+    if not 1 <= position <= len(manifest["stages"]):
+        return False
+    receipts = root / "receipts"
+    if receipts.resolve() != receipts or receipts.is_symlink():
+        return False
+    events = _sequence_events(
+        directory, manifest, position, _time(manifest["declared_at"])
+    )
+    intent, outcome = events[:2]
+    if not intent or not outcome:
+        return False
+    name = outcome.get("receipt_path")
+    if not isinstance(name, str) or ":" in name or PureWindowsPath(name).is_reserved():
+        return False
+    native = _sequence_native_row(root, manifest, position, events, set())
+    return all(native[k] == row[k] for k in ("module", "stage", "status")) and all(
+        outcome[k] == row[k] for k in ("intent_sha256", "receipt_sha256")
+    )
+
+
 def _verify_sequence_positions(root, directory, manifest, result) -> None:
     previous = _time(manifest["declared_at"])
     receipts_seen: set[str] = set()
@@ -1133,16 +1157,17 @@ def _assembly_intent(root, feature, run_id, stage_id, report) -> dict | None:
         return None
 
 
-def _assembly_outcome(root, feature, run_id, binding, receipt_path, report) -> bool:
-    """Bind the durable native receipt before the next stage can start."""
+def _assembly_outcome(
+    root, feature, run_id, binding, receipt_path, report
+) -> dict | None:
+    """Return the durable sequence event for display without reopening the receipt."""
     try:
-        record_outcome(
+        return record_outcome(
             root, feature, run_id, binding["sequence_position"], receipt_path
         )
     except (OSError, ValueError) as error:
         _sequence_error(report, "sequence:outcome", error)
-        return False
-    return True
+        return None
 
 
 def _quarantine(directory: Path, feature: str, run_id: str) -> bool:
