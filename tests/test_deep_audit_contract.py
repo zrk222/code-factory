@@ -3225,10 +3225,14 @@ def test_coordinator_native_private_worker_rejects_before_lanes(tmp_path, fault)
         return True
 
     try:
+        # Use the production launch path so the observed Windows PID is the worker,
+        # not the virtual environment's redirector.
+        executable, child_env = module._coordinator_worker_launch()
         result = run_cli_detailed(
-            sys.executable,
+            executable,
             module._coordinator_worker_args(root, directory, config),
             root,
+            env=child_env,
             # Production bound: the worker's lease plus cleanup, not a shorter
             # fixed budget that expires while the worker is still in its lease.
             timeout=config["expires_at"] - time.monotonic() + CLEANUP_TIMEOUT_SECONDS,
@@ -6513,6 +6517,7 @@ def test_signed_local_static_scan_runs_without_docker_or_full_audit_credit(
     )
     preview = adoption.inspect_worker_config(root, adoption._WORKER_CONFIG)
     assert preview["state"] == "SIGNATURE_VERIFIED"
+    assert preview["static_languages"] == {"python": "limited"}
     assert preview["scope"] == "local-static" and preview["lanes"] == 1
     assert preview["independent_review_required"] is True
     assert not preview["executed"] and not preview["coverage_verified"] and not calls

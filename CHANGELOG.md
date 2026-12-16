@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Show Polyglot coverage by language in scans, daily checks and Live. Verify signed static declarations separately from observed file counts and independent review.
 - Cap the largest Python import cycle at 45 modules, down from 111. Architecture checks count imports inside functions and block a 46th module in the cycle.
 - Scale worker pools to available CPU and memory. Long queues reduce prefetch under pressure and recover in order. macOS now reads native CPU and memory counters. When both CPU limits are set, the lower one wins.
 

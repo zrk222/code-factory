@@ -644,6 +644,77 @@ def test_native_language_group_coverage_keeps_every_member(
     assert len(lane["result"]["languages"]) == 1
     assert lane["result"]["languages"][0]["sources"] == inventory["files"]
 
+    assert lane["result"]["languages"][0]["covered"] == len(selected[coverage])
+
+
+def test_polyglot_inventory_matches_worker_suffixes_without_assuming_execution(
+    tmp_path,
+):
+    from factoryline.deep_audit_io import LANGUAGES
+    from factoryline.protocol import POLYGLOT_SUFFIXES
+
+    groups = {"c_cpp": ("c", "cpp"), "shell": ("shell", "powershell")}
+    for name, suffixes in POLYGLOT_SUFFIXES.items():
+        expected = {
+            s for lang in groups.get(name, (name,)) for s in LANGUAGES[lang].split()
+        }
+        assert set(suffixes) == expected
+        for suffix in suffixes:
+            (tmp_path / ("app" + suffix)).write_text("sample", encoding="utf-8")
+    result = run_repo_scan(tmp_path, deep=False)
+    rows = result["worker_coverage"]
+    assert {r["language"]: r["sources"] for r in rows} == {
+        name: len(suffixes) for name, suffixes in POLYGLOT_SUFFIXES.items()
+    }
+    assert all(r["covered"] == 0 and r["state"] == "NOT_RUN" for r in rows)
+    assert result["deep_audit"] is None and result["state"] != "PASS"
+
+
+def test_worker_coverage_rows_preserve_uncertainty_and_reject_duplicate_claims():
+    from factoryline.protocol import worker_coverage_rows
+
+    row = dict(language="swift", state="INCOMPLETE", covered=1, sources=2)
+    assert worker_coverage_rows([row]) == [row]
+    assert worker_coverage_rows([row, row]) == []
+    for damage in (
+        dict(covered=True),
+        dict(covered=3),
+        dict(language="PRIVATE"),
+        dict(state="REVIEW_REQUIRED"),
+        dict(state="PASS"),
+    ):
+        assert worker_coverage_rows([{**row, **damage}]) == []
+
+
+def test_polyglot_coverage_requires_unique_current_inventory():
+    from factoryline.adoption import _polyglot_coverage
+
+    group = dict(
+        language="swift",
+        sources=[{"path": "s.swift"}],
+        covered=1,
+        state="REVIEW_REQUIRED",
+    )
+    inventory = dict(files_truncated=False, file_types={"swift": 1})
+    scan = dict(
+        assessment=inventory,
+        static_security={"languages": [group]},
+        deep_audit={
+            "lanes": [
+                dict(measurement_id="native_worker_execution", state="REVIEW_REQUIRED")
+            ]
+        },
+    )
+    assert _polyglot_coverage(scan, None) == [
+        dict(language="swift", sources=1, covered=1, state="REVIEW_REQUIRED")
+    ]
+    assert _polyglot_coverage(scan, "source changed")[0]["covered"] == 0
+    inventory["files_truncated"] = True
+    assert _polyglot_coverage(scan, None)[0]["state"] == "INCOMPLETE"
+    inventory["files_truncated"] = False
+    scan["static_security"]["languages"].append(group)
+    assert _polyglot_coverage(scan, None)[0]["covered"] == 0
+
 
 def test_non_python_receipt_flags_cannot_admit_native_evidence(tmp_path):
     from factoryline.adoption import _non_python_security_lane
@@ -2742,7 +2813,7 @@ def test_native_worker_executes_existing_engine_without_granting_approval(
 
     assert _worker_status(result) == "review_required"
     assert _worker_coverage(result) == [
-        {"language": "rust", "sources": 1, "state": "REVIEW_REQUIRED"}
+        {"language": "rust", "sources": 1, "covered": 1, "state": "REVIEW_REQUIRED"}
     ]
     domains = result["deep_audit"]["native_domains"]["domains"]
     assert len(domains) == 6

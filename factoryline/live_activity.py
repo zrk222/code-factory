@@ -785,6 +785,15 @@ def _strip_retry_budget(args):
             break
 
 
+def _challenge_alias(brick, action, target):
+    """Correlate a successful JSON-emitting challenge with its old --json usage error."""
+    if brick == "prestige" and action == "challenge" and isinstance(target, tuple):
+        root, args = target
+        if len(args) == 2 and args[0] == action:
+            return compat_sha((root, (*args, "--json")))
+    return None
+
+
 def _retry_key(row):
     return row.get("brick"), row.get("action"), row.get("target_sha256")
 
@@ -836,6 +845,10 @@ def _retire_operation(old, row):
         row["verdict"] = summary.get("verdict") if summary else None
         row["staged_attempt"] = _staged_attempt(row, summary)
     _rotate_attention(old, row, marker)
+    if alias := _format_retry(row):
+        previous = old.with_name("attention-" + compat_sha(alias) + ".json")
+        if live_record(previous).get("exit_code") == 2:
+            _rotate_attention(old, row, previous)
     old.unlink(missing_ok=True)
     old.with_suffix(".current").unlink(missing_ok=True)
     old.with_suffix(".daily").unlink(missing_ok=True)
@@ -844,6 +857,12 @@ def _retire_operation(old, row):
 def _rotate_attention(old, row, marker):
     if row.get("status") == "finished" and _needs_review(row):
         existing = live_record(marker)
+        if (
+            existing
+            and _notice(row)
+            and (not _notice(existing) or existing.get("observations"))
+        ):
+            return  # A coverage note cannot overwrite an earlier error or finding.
         if row.get("staged_attempt") == "scan_timeout" and existing:
             return  # A later timeout must never replace a real failure.
         if str(existing.get("heartbeat_at", "")) < str(row.get("heartbeat_at", "")):
@@ -897,6 +916,8 @@ class LiveOperation:
             self.state["input_file"] = name
         if target:
             self.state["target_sha256"] = compat_sha(target)
+            if alias := _challenge_alias(brick, action, target):
+                self.state["format_target_sha256"] = alias
             if action == "scan" and scan_scope and (pin := scan_scope(target)):
                 self.state["static_scope_sha256"] = pin
         self.record()
@@ -1074,6 +1095,7 @@ def _scan_summary(row):
         receipt_sha256=pin,
         observations=count if type(count) is int and 0 <= count < 2**31 else None,
     )
+    _language_summary(view, row.get("worker_coverage"))
     _policy_gap_summary(view, row.get("policy_gaps"))
     if verdict == "STATIC_CLEAN":
         if view["observations"] != 0 or view.get("policy_gaps"):
@@ -1105,6 +1127,11 @@ def _operation_fields(row):
             else {}
         ),
         **({"current_file": filename} if filename else {}),
+        **(
+            {"format_target_sha256": row["format_target_sha256"]}
+            if _weekly_digest(row.get("format_target_sha256"))
+            else {}
+        ),
         **(
             {"verdict": row["verdict"]}
             if action == "check" and row.get("verdict") in ("INCOMPLETE", "BLOCK")
@@ -1618,6 +1645,7 @@ REPAIR_ACTIONS = {
     "agent_policy": "Restore the reviewed agent policy and sealed harness before retrying.",
     "workers": "Check the signed worker configuration and rerun with --worker-config PATH.",
     "worker_review": "Obtain independent review of the signed worker analysis.",
+    "polyglot": "Verify the signed language plan with factory adopt --verify-workers. On a clean revision, run factory check --since BASE --deep.",
     "dependencies": "Resolve unpinned packages or missing advisory results and rerun with --check-deps.",
     "static": "Review Python findings and omitted files in factory scan --static-only.",
     "patterns": "Check omitted files and the offline pattern results in factory scan.",
@@ -1773,12 +1801,23 @@ def record_scan_result(result: dict, *, static_only: bool = False) -> None:
         view = dict(
             verdict=verdict,
             receipt_sha256=pin if valid else None,
-            observations=len(findings),
+            observations=len(findings)
+            + len((result.get("fast_checks") or {}).get("findings", []))
+            + len((result.get("text_integrity") or {}).get("findings", []))
+            + len((result.get("file_policy") or {}).get("leads", [])),
         )
+        _language_summary(view, result.get("worker_coverage"))
         _policy_gap_summary(view, _daily_policy_counts([result]))
         write_live_record(path, view)
     except (OSError, ValueError, TypeError, AttributeError):
         return
+
+
+def _language_summary(view, rows):
+    from .protocol import worker_coverage_rows
+
+    if coverage := worker_coverage_rows(rows):
+        view["worker_coverage"] = coverage
 
 
 def _policy_gap_summary(view, counts):
@@ -1836,6 +1875,9 @@ def record_daily_check(
         view["lanes"] = len(report["lanes"])
         view["milestone"] = _daily_milestone(report)
         view["review"] = _review_summary(report.get("review"))
+        for lane in report["lanes"]:
+            if lane.get("lane") == "scan":
+                _language_summary(view, lane.get("worker_coverage"))
         _policy_gap_summary(view, _daily_policy_counts(report["lanes"]))
         if weekly := _weekly_check_evidence(report, view):
             view["weekly"] = weekly
@@ -1882,6 +1924,7 @@ def _daily_summary(path: Path, row: dict) -> dict | None:
     elif data["verdict"] == "BLOCK" and data.get("milestone") == "checkpoint":
         view["milestone"] = "checkpoint"
     view["review"] = _review_summary(data.get("review"))
+    _language_summary(view, data.get("worker_coverage"))
     _policy_gap_summary(view, data.get("policy_gaps"))
     _expand_policy_gaps(view)
     if os.environ.get("T3CODE_THREAD_ID"):
@@ -2402,8 +2445,32 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
     }
 
 
+def _format_retry(row):
+    pin = row.get("format_target_sha256")
+    if (
+        row.get("brick") == "prestige"
+        and row.get("action") == "challenge"
+        and _successful_retry(row)
+        and _weekly_digest(pin)
+    ):
+        return ("prestige", "challenge", pin)
+    return None
+
+
+def _notice(row):
+    return (
+        row.get("action") == "scan"
+        and row.get("verdict") == "INCOMPLETE"
+        and row.get("status") == "finished"
+        and row.get("exit_code") == 0
+        and _weekly_digest(row.get("target_sha256"))
+        and _weekly_digest(row.get("receipt_sha256"))
+        and type(row.get("observations")) is int
+    )
+
+
 def _status_key(row):
-    if row.get("staged_attempt"):
+    if row.get("staged_attempt") or _notice(row):
         return _retry_key(row)
     return row["brick"], row["action"], row.get("host")
 
@@ -2414,7 +2481,7 @@ def _superseded_attempt(row, newer):
         and row["action"] in _PRESTIGE_INPUTS
         and not row.get("target_sha256")
     )
-    if not legacy and row.get("staged_attempt") != "scan_timeout":
+    if not legacy and row.get("staged_attempt") != "scan_timeout" and not _notice(row):
         return False
     ended = _parse_time(row["heartbeat_at"])
     if newer and ended and newer >= ended:
@@ -2448,12 +2515,22 @@ def _record_recovery(row, previous, retry):
         previous["recovered"] = True
 
 
+def _remember_display_scope(row, scoped_success, formats):
+    started = _parse_time(row.get("started_at"))
+    if not started:
+        return
+    if _notice(row) and not row["observations"]:
+        scoped_success.setdefault(_status_key(row), started)
+    if alias := _format_retry(row):
+        formats.setdefault(alias, started)
+
+
 def _command_activity(operations: list[dict]) -> dict[str, dict]:
     """Keep the latest result per command type even after the timeline scrolls."""
     latest_by_brick: dict[str, dict] = {}
     active_by_brick: dict[str, dict] = {}
     successes: dict[tuple, datetime] = {}
-    scoped_success = {}
+    scoped_success, formats = {}, {}
     for row in operations:  # Newest starts first, including concurrent retries.
         brick = row["brick"]
         if row["status"] == "running":
@@ -2461,6 +2538,7 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
             continue
         identity = _retry_key(row)
         if not _needs_review(row):
+            _remember_display_scope(row, scoped_success, formats)
             _remember_retry(row, successes, scoped_success)
             latest_by_brick.setdefault(brick, row)
             continue
@@ -2468,17 +2546,43 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
             row, scoped_success.get(_status_key(row))
         ):
             continue
+        _remember_display_scope(row, scoped_success, formats)
         previous = latest_by_brick.setdefault(brick, row)
-        _record_recovery(row, previous, successes.get(identity))
+        retry = successes.get(identity) or (
+            formats.get(identity) if row.get("exit_code") == 2 else None
+        )
+        _record_recovery(row, previous, retry)
         if _open_priority(row, previous):
             latest_by_brick[brick] = row
     return {"latest_by_brick": latest_by_brick, "active_by_brick": active_by_brick}
+
+
+def _older_notice(row, previous):
+    if (
+        not _notice(row)
+        or row["observations"]
+        or previous.get("action") not in ("scan", "check", "audit", "verify")
+    ):
+        return False
+    ended = _parse_time(row.get("heartbeat_at"))
+    started = _parse_time(previous.get("started_at"))
+    return _successful_retry(previous) and bool(ended and started and started >= ended)
 
 
 def _open_priority(row, previous):
     """Keep lost contact and superseded unscoped records in history only."""
     if row["resolved"]:
         return False
+    if _older_notice(row, previous):
+        row["history_only"] = True
+        return False
+    if (
+        _notice(previous)
+        and not _notice(row)
+        and _matchable(row)
+        and not _lost_contact(row)
+    ):
+        return True
     if _lost_contact(row) or (previous is not row and not _matchable(row)):
         row["history_only"] = True
         return False

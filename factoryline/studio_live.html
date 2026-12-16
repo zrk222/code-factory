@@ -181,6 +181,13 @@
     #replay-flow { font-size:.8rem; color:var(--cyan); padding:6px 12px; min-height:44px; background:var(--panel); border:1px solid var(--border-strong); border-radius:12px }
     #replay-flow[hidden] { display:none }
     #replay-flow:focus-visible { outline:2px solid var(--accent); outline-offset:3px }
+    #polyglot-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr));gap:10px;margin:14px 0;padding:0;list-style:none}
+    #polyglot-list li {border:1px solid var(--border);background:var(--surface);padding:12px;border-radius:12px;display:grid;grid-template-columns:1fr auto;gap:6px;font-size:.91rem;font-variant-numeric:tabular-nums}
+    #polyglot-list progress {grid-column:1/-1;width:100%;height:7px;accent-color:var(--accent)}
+    #polyglot-list small {grid-column:1/-1;color:var(--warm);font-weight:600}
+    #polyglot-list li[data-state="BLOCKED"] small {color:var(--danger)}
+    #polyglot .details {overflow-wrap:anywhere;line-height:1.5}
+    #polyglot code {user-select:all;overflow-wrap:anywhere}
     #review-lenses {display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
     #review-lenses span {padding:4px 8px;border-radius:8px;background:var(--surface);font-size:.8rem;border:1px solid var(--border)}
     #review-lenses [data-state="attention"] {color:var(--danger)}
@@ -975,6 +982,11 @@
       </details>
     </section>
 
+    <section class="panel" id="polyglot" hidden aria-labelledby="polyglot-title">
+      <div class="panel-head"><h2 id="polyglot-title">Polyglot</h2><span id="polyglot-meta" class="details"></span></div>
+      <ul id="polyglot-list" aria-label="Static worker coverage by language"></ul>
+      <p class="details" id="polyglot-action"></p>
+    </section>
     <section class="panel" id="last-check" hidden aria-label="Last local check">
       <h2 id="check-title"></h2>
       <p id="check-meta" class="details"></p>
@@ -1304,6 +1316,35 @@
       title.tabIndex = -1;
       title.focus();
     });
+    const languageNames={javascript:"JavaScript",typescript:"TypeScript",go:"Go",rust:"Rust",java:"Java",kotlin:"Kotlin",c_cpp:"C / C++",csharp:"C#",ruby:"Ruby",php:"PHP",swift:"Swift",shell:"Shell"};
+    function paintPolyglot(data) {
+      const panel=document.getElementById("polyglot");
+      const last=data.operations?.find(r=>r.brick==="factory" && ["scan","check"].includes(r.action));
+      const scan=last?.action==="scan", report=scan?last:data.daily_check;
+      const rows=report?.worker_coverage || [];
+      panel.hidden=!rows.length || last?.status==="running" || !report?.receipt_sha256 ||
+        (!scan && last && last.receipt_sha256!==report.receipt_sha256);
+      if(panel.hidden){panel.dataset.pin="";return;}
+      if(panel.dataset.pin===report.receipt_sha256)return;
+      panel.dataset.pin=report.receipt_sha256;
+      const states={NOT_RUN:"Worker not run",INCOMPLETE:"Coverage incomplete",REVIEW_REQUIRED:"Review required",BLOCKED:"Worker blocked"};
+      document.getElementById("polyglot-meta").textContent=(scan?"Last scan":"Last check")+" · Sources observed / inventoried · "+report.receipt_sha256.slice(0,10);
+      document.getElementById("polyglot-list").replaceChildren(...rows.map(r=>{
+        const item=document.createElement("li"), name=document.createElement("strong"), count=document.createElement("span");
+        const bar=document.createElement("progress"), label=document.createElement("small");
+        name.textContent=languageNames[r.language];item.dataset.state=r.state;
+        count.textContent=r.covered+"/"+r.sources;label.textContent=states[r.state];
+        bar.max=r.sources;bar.value=r.covered;bar.setAttribute("aria-label",name.textContent+" sources observed");
+        item.append(name,count,bar,label);return item;
+      }));
+      const next=document.getElementById("polyglot-action");
+      next.textContent="Observed files still need independent review.";
+      if(rows.some(r=>r.state!=="REVIEW_REQUIRED")){
+        const plan=document.createElement("code"), run=document.createElement("code");
+        plan.textContent="factory adopt --verify-workers";run.textContent="factory check --since BASE --deep";
+        next.replaceChildren("Verify the signed plan with ",plan,". On a clean revision, replace BASE with your comparison branch and run ",run,". Independent review is still required.");
+      }
+    }
     function paintFileLimits(daily,changed) {
       const box=document.getElementById("file-limits");
       const rows=daily.file_limits || [];
@@ -2441,6 +2482,7 @@
         data={...data,active_by_brick:{...data.active_by_brick,factory}};
       }
       latestLive = data;
+      paintPolyglot(data);
       const daily = data.daily_check;
       const check = document.getElementById("last-check");
       check.hidden = !daily;
