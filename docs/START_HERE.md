@@ -244,8 +244,13 @@ Text and JSON scans also run two quick advisory checks, shown as `fast` and
 
 They never change the scan state, verdict or exit code and are not part of the
 run receipt. Dependency lookup is off by default. `--no-fast-checks`
-skips both. `--sarif` output and the pre-commit hook do not run them. For a
-release gate that fails on advisories, run
+skips both. `--sarif` output and the pre-commit hook do not run them. For PRs, `factory check --since BASE --check-deps` requires coverage for each
+recognized changed dependency file. It compares the file bytes with the input
+used for the lookup. Empty, removed, unsupported or changed manifests need
+review even if packages elsewhere came back clean. An external review alone
+cannot turn an unsupported manifest into a verified result.
+
+For a release gate that fails on advisories, run
 `python -m factoryline.security_sensors.library_breaches . --fail-closed`.
 
 `--deep` explicitly selects the default mode. Deep scan includes available

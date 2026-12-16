@@ -1871,6 +1871,7 @@ REPAIR_ACTIONS = {
     "workers": "Check the signed worker configuration and rerun with --worker-config PATH.",
     "worker_review": "Obtain independent review of the signed worker analysis.",
     "polyglot": "Verify the signed language plan with factory adopt --verify-workers. On a clean revision, run factory check --since BASE --deep.",
+    "dependency_scope": "Review changed manifests. Verify unsupported formats separately and recheck the current pinned files with --check-deps.",
     "dependencies": "Resolve unpinned packages or missing advisory results and rerun with --check-deps.",
     "static": "Review Python findings and omitted files in factory scan --static-only.",
     "database_dialect": "Database reference detected. Check for actual database use. Confirm the dialect (postgres or sqlite) in factory.database.json within the scanned snapshot. For unchanged config, run factory scan --static-only.",
@@ -2223,6 +2224,21 @@ def _copy_check_binding(view, data, row):
     }
 
 
+_DEPENDENCY_NAMES = frozenset(
+    "pyproject.toml package.json go.mod go.sum cargo.toml pnpm-lock.yaml "
+    "pom.xml build.gradle build.gradle.kts packages.config packages.lock.json "
+    "directory.packages.props composer.json gemfile pipfile npm-shrinkwrap.json".split()
+)
+
+
+def _dependency_input(key):
+    return (
+        key in _DEPENDENCY_NAMES
+        or key.endswith((".lock", "-lock.json", ".csproj", ".fsproj"))
+        or (key.startswith("requirements") and key.endswith(".txt"))
+    )
+
+
 def _change_impact(paths):
     """Aggregate review surfaces. Neither path names nor source leave the worktree."""
     from collections import Counter
@@ -2230,13 +2246,7 @@ def _change_impact(paths):
     groups = Counter()
     for path in paths:
         key = Path(path).name.lower()
-        if key.endswith((".lock", "-lock.json")) or key in {
-            "pyproject.toml",
-            "package.json",
-            "requirements.txt",
-            "go.mod",
-            "cargo.toml",
-        }:
+        if _dependency_input(key):
             groups["dependencies"] += 1
         elif path.startswith(".github/workflows/"):
             groups["automation"] += 1

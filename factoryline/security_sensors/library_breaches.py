@@ -13,6 +13,7 @@ use fail_closed=True in release pipelines so UNKNOWN and UNPINNED fail the gate.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -76,14 +77,22 @@ def parse_requirements(text: str) -> list[tuple[str, str, str]]:
     return out
 
 
+def _locked_version(value):
+    # Do not forward URL, range or local-path values as package versions.
+    if isinstance(value, str) and re.fullmatch(r"[0-9][A-Za-z0-9.!+_-]*", value):
+        return value
+    return ""
+
+
 def _lock_v2(pkgs: dict) -> list[tuple[str, str, str]]:
     out = []
     for key, meta in pkgs.items():
-        if not key or not isinstance(meta, dict) or meta.get("link"):
+        if not key or (isinstance(meta, dict) and meta.get("link") is True):
             continue
         name = key.rsplit("node_modules/", 1)[-1]  # prefix, not char-strip
-        if name and meta.get("version"):
-            out.append(("npm", name, str(meta["version"])))
+        if not name or not isinstance(meta, dict):
+            raise ValueError("invalid npm package entry")
+        out.append(("npm", name, _locked_version(meta.get("version"))))
     return out
 
 
@@ -91,9 +100,8 @@ def _lock_v1(deps: dict) -> list[tuple[str, str, str]]:
     out = []
     for name, meta in deps.items():
         if not isinstance(meta, dict):
-            continue
-        if meta.get("version"):
-            out.append(("npm", name, str(meta["version"])))
+            raise ValueError("invalid npm dependency entry")
+        out.append(("npm", name, _locked_version(meta.get("version"))))
         if isinstance(meta.get("dependencies"), dict):
             out.extend(_lock_v1(meta["dependencies"]))
     return out
@@ -114,14 +122,16 @@ def parse_pipfile_lock(text: str) -> list[tuple[str, str, str]]:
     out = []
     for section in ("default", "develop"):
         for name, meta in (data.get(section) or {}).items():
-            ver = str((meta or {}).get("version", "")).lstrip("=")
-            out.append(("PyPI", name, ver))
+            ver = str((meta or {}).get("version", "")).removeprefix("==")
+            out.append(("PyPI", name, _locked_version(ver)))
     return out
 
 
 def parse_manifest(path: Path) -> list[tuple[str, str, str]]:
-    text = path.read_text(encoding="utf-8", errors="replace")
-    name = path.name.lower()
+    return _parse_text(path.name.lower(), path.read_text(encoding="utf-8"))
+
+
+def _parse_text(name: str, text: str):
     if name == "package-lock.json":
         return parse_package_lock(text)
     if name == "pipfile.lock":
@@ -156,21 +166,41 @@ def _from_ids(key: tuple[str, str, str], ids: tuple[str, ...]) -> dict:
     return _entry(key, "BREACH" if ids else "CLEAN", vuln_ids=list(ids))
 
 
+def _advisories(result: dict) -> tuple[str, ...]:
+    # OSV uses an empty object for a clean result. Null, service errors and
+    # pagination cannot certify absence, even with the expected batch length.
+    if not isinstance(result, dict) or result.keys() - {"vulns"}:
+        raise ValueError("incomplete advisory response")
+    rows = result.get("vulns", [])
+    if not isinstance(rows, list):
+        raise ValueError("invalid advisory list")
+    ids = set()
+    for row in rows:
+        key = row.get("id") if isinstance(row, dict) else None
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("missing advisory id")
+        ids.add(key)
+    return tuple(sorted(ids))
+
+
 def _query_chunk(chunk: list, fetch: Fetch, entries: dict) -> None:
     queries = [
         {"package": {"ecosystem": e, "name": n}, "version": v} for e, n, v in chunk
     ]
     try:
         results = fetch(queries)
-        if len(results) != len(chunk):
+        if not isinstance(results, list) or len(results) != len(chunk):
             raise ValueError("result count mismatch")
     except Exception as exc:  # network or protocol failure: UNKNOWN, never CLEAN
         for key in chunk:
             entries[key] = _entry(key, "UNKNOWN", error=str(exc)[:80])
         return
     for key, res in zip(chunk, results):
-        vulns = (res or {}).get("vulns") or []
-        ids = tuple(sorted({x.get("id", "?") for x in vulns}))
+        try:
+            ids = _advisories(res)
+        except ValueError as exc:
+            entries[key] = _entry(key, "UNKNOWN", error=str(exc))
+            continue
         _CACHE[key] = ids
         entries[key] = _from_ids(key, ids)
 
@@ -219,13 +249,34 @@ def check_dependencies(
     }
 
 
+def _complete_manifest(name, text, parsed):
+    if name in ("package-lock.json", "pipfile.lock"):
+        return True
+    # Includes, editable/path declarations and unparsed lines require review.
+    declarations = sum(
+        1
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    )
+    return declarations == parsed
+
+
 def check_manifests(paths: Iterable[Path], **kw) -> dict:
-    pairs, used = [], []
-    for p in paths:
-        pairs.extend(parse_manifest(Path(p)))
-        used.append(str(p))
+    pairs, used, pins = [], [], {}
+    for path in map(Path, paths):
+        used.append(str(path))
+        if path.is_symlink() or path.resolve() != path.absolute() or not path.is_file():
+            continue
+        data = path.read_bytes()
+        text = data.decode("utf-8-sig")
+        name = path.name.lower()
+        parsed = _parse_text(name, text)
+        pairs.extend(parsed)
+        if parsed and _complete_manifest(name, text, len(parsed)):
+            pins[str(path)] = hashlib.sha256(data).hexdigest()
     report = check_dependencies(pairs, **kw)
     report["manifests"] = used
+    report["manifest_sha256"] = pins
     return report
 
 
@@ -242,7 +293,11 @@ def gate(
         fail_closed = unknown_is_failure
     if fail_on == "BREACH" and report.get("breaches"):
         return False
-    if fail_closed and (report.get("unknown_count") or report.get("unpinned_count")):
+    if fail_closed and (
+        report.get("unknown_count")
+        or report.get("unpinned_count")
+        or len(report.get("manifest_sha256", {})) != len(report.get("manifests", []))
+    ):
         return False
     return True
 

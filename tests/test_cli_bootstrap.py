@@ -4657,6 +4657,59 @@ def test_daily_check_security_policy_ignores_candidate_override(
     assert any(a.startswith("dependencies:") for a in result["actions"])
 
 
+def test_daily_dependency_receipt_reconciles_changed_inputs(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline.live_activity import _change_impact
+    from factoryline.security_sensors import fast_checks, library_breaches as lb
+
+    _, git, scan = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(lb, "_CACHE", {})
+    monkeypatch.setattr(lb, "_http_fetch", lambda queries: [{} for _ in queries])
+
+    def commit(label):
+        git("add", "-A")
+        git(
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            label,
+        )
+
+    (tmp_path / "requirements.txt").write_text("common==1.0\n")
+    commit("base")
+    private = tmp_path / "private"
+    private.mkdir()
+    manifest = private / "requirements-dev.txt"
+    manifest.write_text("helper==2.0\n")
+    commit("new manifest")
+    scan["fast_checks"]["dependencies"] = fast_checks._dependency_section(tmp_path)[0]
+    flags = ("--since", "HEAD~1", "--check-deps")
+    checked = _daily_verdict(tmp_path, capsys, *flags)
+    assert checked["security_controls"]["states"]["dependencies"] == "checked"
+    assert len(checked["lanes"][0]["advisory_sha256"]) == 64
+    manifest.write_text("helper==3.0\n")
+    (private / "go.sum").write_text("sample\n")
+    commit("changed input and unsupported ecosystem")
+    partial = _daily_verdict(tmp_path, capsys, *flags)
+    assert partial["verdict"] == "BLOCK"
+    assert partial["review"]["repair"] == "dependency_scope"
+    assert "private" not in partial["review"]["next_action"]
+    assert partial["security_controls"]["states"]["dependencies"] == "attention"
+    assert partial["lanes"][-1]["uncovered_manifests"] == 2
+    assert _change_impact(partial["snapshot"]["paths"]) == {"dependencies": 2}
+    scan["fast_checks"]["dependencies"] = fast_checks._dependency_section(tmp_path)[0]
+    fresh = _daily_verdict(tmp_path, capsys, *flags)
+    assert fresh["lanes"][-1]["uncovered_manifests"] == 1
+    assert (
+        fresh["lanes"][0]["advisory_sha256"] != checked["lanes"][0]["advisory_sha256"]
+    )
+    assert fresh["verdict"] == "BLOCK"
+
+
 def test_daily_check_dependency_failure_has_printable_scan_row(
     tmp_path, monkeypatch, capsys
 ):
