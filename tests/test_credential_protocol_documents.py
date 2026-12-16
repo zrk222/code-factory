@@ -494,9 +494,17 @@ importlib.import_module("factoryline." + sys.argv[1])
 from factoryline.credential_role_identity_effects import module_fixture_helper_epoch
 from factoryline.mock_fixture_provenance import CACHE_HELPERS
 helpers = module_fixture_helper_epoch()
-assert helpers and all(helper in CACHE_HELPERS for helper in helpers)
+print(len(helpers),sum(helper in CACHE_HELPERS for helper in helpers))
 """
-    subprocess.run([sys.executable, "-B", "-c", script, first], check=True, timeout=30)
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", script, first],
+        check=True,
+        timeout=30,
+        capture_output=True,
+        text=True,
+    )
+    expected, bound = map(int, result.stdout.split())
+    assert expected > 0 and bound == expected
 
 
 def test_local_witness_requires_external_check_only_after_local_eligibility(

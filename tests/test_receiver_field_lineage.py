@@ -242,7 +242,9 @@ def test_receiver_counterexamples_do_not_admit(tmp_path, source):
     ],
 )
 def test_standalone_and_nested_self_spelling_does_not_crash(tmp_path, declaration):
-    native(tmp_path, SOURCE + declaration)
+    rows = native(tmp_path, SOURCE + declaration)
+    assert len(rows) == 1 and rows[0]["tier"] == "SUPPORTED_DEFECT"
+    assert "subprocess.call(" in SOURCE.splitlines()[rows[0]["raw_finding"]["line"] - 1]
 
 
 def test_receiver_argument_callback_is_not_ignored(tmp_path):
