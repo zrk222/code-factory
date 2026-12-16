@@ -12,6 +12,7 @@ from . import canonical_json_compat_bytes as _canonical
 from contextlib import contextmanager
 import hmac
 import json
+import math
 import os
 import re
 import sys
@@ -1704,7 +1705,9 @@ def fleet_check(
         "E_FLEET_BUDGET",
         "choose a budget of 1–300 seconds and 1–32 workers",
     )
-    deadline = time.monotonic() + budget
+    # Round toward the start so even a same-tick read cannot exceed the budget.
+    started = time.monotonic()
+    deadline = math.nextafter(started + budget, started)
     workspace = Path(root).resolve()
     _, projects, manifest_sha = _fleet_manifest(workspace, fleet_path)
     projects.sort(key=lambda item: (-SEVERITIES[item["risk"]], item["id"]))

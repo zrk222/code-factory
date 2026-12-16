@@ -5740,6 +5740,25 @@ def test_live_brick_inspection_discloses_its_own_receipts(tmp_path):
                     ).to_have_count(0)
                     api.expect(work).to_contain_text("Passed at check")
                     api.expect(work).to_contain_text("c" * 64)
+                    daily = payload["daily_check"]
+                    pin = daily.pop("audit_at_check")
+                    daily.update(verdict="BLOCK", receipt_bound=True)
+                    notice = page.locator("#bridge-audit")
+                    for reason, label in (
+                        ("red_team_missing", "Audit required"),
+                        ("red_team", "Audit unverified"),
+                    ):
+                        daily["review"] = {"repair": reason}
+                        api.expect(work).to_contain_text(label)
+                        api.expect(notice).to_contain_text(label)
+                        api.expect(page.locator("#audit-pin")).to_have_text("")
+                        api.expect(work.locator("summary")).to_have_count(0)
+                    daily["receipt_bound"] = False
+                    api.expect(notice).to_be_hidden()
+                    api.expect(work).not_to_contain_text("Audit unverified")
+                    daily.update(receipt_bound=True, audit_at_check=pin, verdict="WARN")
+                    api.expect(work).to_contain_text("Passed at check")
+                    api.expect(notice).to_be_hidden()
                 else:
                     api.expect(work).to_contain_text(
                         "Tokens unknown" if i == 5 else f"{i} in · 0 out"

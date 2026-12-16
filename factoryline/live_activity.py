@@ -1857,7 +1857,8 @@ REVIEW_ACTIONS = {
 
 
 REPAIR_ACTIONS = {
-    "red_team": "Review the pinned RED-TEAM audit for this revision and verify the retest before continuing.",
+    "red_team_missing": "Supply the imported RED-TEAM receipt, independent digest, project, test and environment. Recheck this revision.",
+    "red_team": "Check the RED-TEAM receipt and scope. For a failed audit, fix the issue and verify a retest.",
     "snapshot_changed": "Git changed during the check. Review the new diff and rerun the same check before committing.",
     "staged_latency": "Retry the same check with --budget 300. Keep all coverage flags. For repeated staged checks use factory check --staged --watch --json.",
     "specline": "Refresh the SpecLine intent and acceptance evidence before Assembly.",
@@ -3138,5 +3139,6 @@ def activity_identity(root: Path) -> dict:
         "motion": "events.v5",
         "studio": "review.v1",
         "stage_records": "local.v1",
+        "audit_guidance": "bound.v1",
         "pulse": "last-run.v1",
     }
