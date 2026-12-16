@@ -75,6 +75,36 @@ reviewers can share biases even when their signatures authenticate separately.
 Legacy scores report `UNATTESTED`. Signed scores keep review independence
 `UNESTABLISHED` and confer no publication approval.
 
+## Held-out benchmark methodology
+
+For each refresh, assign a custodian and freeze the eligibility criteria,
+language and domain strata, exclusions, cohort membership, runner versions,
+budgets, metrics, and decision rules before scoring. Keep restricted source,
+case membership, blind-ID mappings, and label-level evidence in
+access-controlled storage. Record permitted uses, authorized access, and
+transfers. Give the scoring team blind packets and keep the answer key under
+separate custody. Retire exposed or tuned-on cohorts from future holdout claims.
+Retain the dated registration and evidence hashes so authorized reviewers can
+reconcile a public aggregate with the private record.
+
+A public claim must cite the scored cohort revision and registration or receipt
+digest. Report scope, observed numerator and registered denominator, misses,
+failed or missing observations, exclusions, and uncertainty for each reported
+metric. For precision, also give sample coverage and TP, FP, and unclear counts
+and state how unclear outcomes enter the denominator. Publish negative and
+inconclusive comparisons under the same reporting rules. An absent denominator
+or incomplete reconciliation blocks a qualified result. Keep headline metrics
+at aggregate level and apply disclosure review before releasing a breakdown.
+
+Label model-reviewed results as such, including when reviewer signatures verify.
+Human calibration requires a separately trusted reviewer role, an independently
+approved trust-root digest, a bound complete response, and evidence that
+reviewers were blinded and independent of development and model labels. Record
+the human calibration sample and denominator separately from the primary
+benchmark. Independent audit requires evidence of the auditor's remit, access
+and findings. Signatures establish attribution within the approved trust root.
+Qualify each claim only to the extent supported by its own evidence.
+
 ## Advisory-linked results
 
 Package saved OpenGrep outputs before review. Run the collector against a local

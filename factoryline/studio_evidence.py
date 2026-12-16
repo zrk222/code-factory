@@ -153,15 +153,19 @@ def _decision_coverage(challenge: dict, workflow: str, rows: list[str]) -> list[
     mutations = challenge["mutations"]
     observed = {row["trace"]: row["killed"] for row in mutations}
     uncovered = [row for row in rows if observed.get(row) is not True]
+    killed = sum(value is True for value in observed.values())
+    passed = len(mutations) > 1 and killed == len(mutations)
     if (
         not rows
         or len(observed) != len(mutations)
         or set(observed) - {*rows, "runtime.injection"}
+        or any(type(value) is not bool for value in observed.values())
         or observed.get("runtime.injection") is not True
+        or type(challenge["mutants_total"]) is not int
         or challenge["mutants_total"] != len(mutations)
-        or challenge["mutants_killed"]
-        != sum(value is True for value in observed.values())
-        or (not uncovered and challenge.get("passed") is not True)
+        or type(challenge["mutants_killed"]) is not int
+        or challenge["mutants_killed"] != killed
+        or challenge.get("passed") is not passed
     ):
         raise ValueError("Invalid HSF decision row challenge")
     return uncovered
@@ -224,12 +228,19 @@ def _decision_proof(
             native["shipped"] is True,
             native.get("spec_file_sha256") == source_hash,
             native["artifact_sha"] == _guided_digest(normalized),
+            len(gates) == len(native["gates"]),
             set(gates) == {"security", "syntax", "execution", "accuracy"},
             all(gate["passed"] is True for gate in gates.values()),
             type(checked) is int,
             checked > 0,
+            type(accuracy["correct"]) is int,
             accuracy["correct"] == checked,
-            runtime["model_calls_per_tx"] == runtime["tokens_per_tx"] == 0,
+            accuracy["accuracy"] == 1.0 and type(accuracy["accuracy"]) is not bool,
+            runtime.get("exact") is True,
+            all(
+                type(runtime[key]) is int and runtime[key] == 0
+                for key in ("model_calls_per_tx", "tokens_per_tx")
+            ),
         )
     ):
         raise ValueError(
@@ -334,9 +345,13 @@ def _decision_status(record, bound, coverage, prove, declared_rows):
     rows = declared_rows(record["workflow"], bound["source"])
     challenge = json.loads(bound["challenge"])
     uncovered = coverage(challenge, record["workflow"], rows)
+    golden_count = sum(
+        bool(line.strip()) for line in bound["goldens"].decode("utf-8").splitlines()
+    )
     expected = {key: record[key]["sha256"] for key in ("source", "goldens", "artifact")}
     if (
         checks != record["golden_cases"]
+        or checks != golden_count
         or record.get("compile_parity", parity) != parity
         or native.get("goldens_sha256") != record["goldens"]["sha256"]
         or len(rows) != record["decision_rows"]

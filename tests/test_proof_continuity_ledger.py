@@ -328,3 +328,164 @@ def test_proof_continuity_cli_keeps_observation_and_status_local(
     assert result["marker"] == "PROOF_CONTINUITY_SEALED"
     assert main(["proof-continuity", "status", "--root", str(tmp_path), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["marker"] == "PROOF_CONTINUITY_READ_ONLY"
+
+
+@pytest.mark.parametrize("invalid", ['{"k":0,"k":1}', '{"k":1e999}', "[]" * 9000])
+def test_interchange_main_refuses_ambiguous_or_unbounded_cards(
+    tmp_path, invalid, capsys
+):
+    from scripts.verify_release_preflight import interchange_main
+
+    card = tmp_path / "card.json"
+    card.write_text(invalid, encoding="utf-8")
+    assert (
+        interchange_main("proof-card", [str(card), "--expected-sha256", _sha({})]) == 1
+    )
+    output = capsys.readouterr()
+    assert output.err and not output.out and invalid not in output.err
+
+
+def test_first_proof_card_is_portable_without_installing_factory(tmp_path):
+    import subprocess
+    import sys
+    import shutil
+
+    root = Path(__file__).resolve().parents[1]
+    tool = shutil.copy(root / "scripts/verify_release_preflight.py", tmp_path)
+    card = json.loads(
+        (root / "docs/assets/first-proof-demo-proof-card.json").read_bytes()
+    )
+    path = tmp_path / "card.json"
+
+    def verify(value, pin):
+        path.write_text(json.dumps(value), encoding="utf8")
+        return subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-S",
+                tool,
+                "proof-card",
+                str(path),
+                "--expected-sha256",
+                pin,
+            ],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+
+    pin = card.pop("card_sha256")
+    assert _sha(card) == pin
+    sealed = dict(card, card_sha256=pin)
+    result = verify(sealed, pin)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == dict(
+        verdict="CARD_DIGEST_MATCH",
+        authority="none",
+        card_sha256=pin,
+        outcome="HOLLOW_TEST_DETECTED",
+    )
+    assert verify(sealed, "0" * 64).returncode == 1
+    for edited in [
+        dict(card, positive_check_passed=False),
+        dict(card, authority=dict(card["authority"], merge=True)),
+        dict(card, privacy=dict(card["privacy"], contains_paths=0)),
+        dict(card, logs="do not echo"),
+        dict(card, source_receipt_sha256=int("1" * 64)),
+    ]:
+        forged = _sha(edited)
+        refused = verify(dict(edited, card_sha256=forged), forged)
+        assert (
+            refused.returncode == 1
+            and not refused.stdout
+            and "do not echo" not in refused.stderr
+        )
+
+
+def test_portable_history_preserves_receipts_and_fails_closed(tmp_path, capsys):
+    from scripts import verify_release_preflight as verifier
+
+    contract = seal_proof_continuity(
+        tmp_path,
+        _input(tmp_path, _oracle(tmp_path), _evidence(tmp_path)),
+        Path("contract.json"),
+    )
+    evidence = tmp_path / "later.log"
+    evidence.write_bytes(b"observed locally")
+    paths = []
+    for index, outcome in enumerate(("confirmed", "contradicted"), 1):
+        observation_input = _write(
+            tmp_path / f"input-{index}.json",
+            {
+                "schema": "factory.proof-continuity-observation-input.v1",
+                "id": f"observation-{index}",
+                "contract_sha256": contract["receipt_sha256"],
+                "obligation_id": "restore-proof",
+                "outcome": outcome,
+                "kind": "runtime",
+                "evidence_path": evidence.name,
+                "evidence_sha256": hashlib.sha256(evidence.read_bytes()).hexdigest(),
+                "observed_at": "2026-09-03T12:00:00Z",
+                "reviewed_by": "Release Owner",
+                "consequence": "Review local evidence.",
+            },
+        )
+        output = Path(f"receipt-{index}.json")
+        record_proof_continuity_observation(
+            tmp_path, Path("contract.json"), observation_input, output
+        )
+        paths.append(str(tmp_path / output))
+
+    history = tmp_path / "history.json"
+    export = [
+        "continuity-history",
+        "export",
+        str(tmp_path / "contract.json"),
+        *paths,
+        "--out",
+        str(history),
+    ]
+    assert verifier.main(export) == 0
+    pinned = json.loads(capsys.readouterr().out)["history_sha256"]
+    verify = ["continuity-history", "verify", str(history), "--expected-sha256"]
+    assert verifier.main([*verify, pinned]) == 0
+    assert json.loads(capsys.readouterr().out)["observation_count"] == 2
+    assert verifier.main(export) == 1
+
+    original = history.read_bytes()
+    history.write_bytes(original + b" ")
+    assert verifier.main([*verify, pinned]) == 1
+    assert "independently supplied" in capsys.readouterr().err
+    payload = json.loads(original)
+    first, second = payload["observations"]
+    assert second["receipt"]["marker"] == "E_PROOF_CONTINUITY_REOPENED"
+
+    malformed = {
+        **second["receipt"],
+        "marker": "PROOF_CONTINUITY_OBSERVATION_CONFIRMED",
+    }
+    malformed.pop("receipt_sha256")
+    malformed["receipt_sha256"] = _sha(malformed)
+    for observations, error in (
+        ([], "requires 1 through 200"),
+        ([first, {**second, "receipt": malformed}], "marker"),
+        ([second, first], "order mismatch"),
+        ([second], "observation gap"),
+        ([first, {**second, "receipt": first["receipt"]}], "duplicate"),
+        (
+            [first, {**second, "receipt": {**second["receipt"], "verdict": "PASS"}}],
+            "seal",
+        ),
+    ):
+        _write(history, {**payload, "observations": observations})
+        new_digest = hashlib.sha256(history.read_bytes()).hexdigest()
+        assert verifier.main([*verify, new_digest]) == 1
+        assert error in capsys.readouterr().err
+
+    _write(history, {**payload, "observations": [first]})
+    assert verifier.main([*verify, pinned]) == 1
+    assert verifier.main([*verify, "not-a-digest"]) == 1
+    assert "64-digit hexadecimal" in capsys.readouterr().err

@@ -32,7 +32,9 @@ uvx --from factoryline-code-factory factory first-proof --mine
 ```
 
 First Proof runs the change in a temporary copy and saves a shareable proof
-card. If it helped you catch a gap, [star Code Factory on GitHub](https://github.com/zrk222/code-factory).
+card. [Verify the example with Python alone](docs/OVERVIEW.md#verify-a-proof-card-offline)
+or [hand off a release history](docs/PROOF_CONTINUITY_LEDGER.md#portable-audit-review)
+to a reviewer. If it helped you catch a gap, [star Code Factory on GitHub](https://github.com/zrk222/code-factory).
 
 **Try the same idea on a decision rule.** In the five-brick example, changing
 `>= 75` to `> 75` flips an approval at exactly 75. The decision test catches

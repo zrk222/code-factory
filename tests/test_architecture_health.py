@@ -1513,7 +1513,7 @@ def test_import_coupling_oversized_guard_changelog_and_precommit_hooks(tmp_path)
     assert report["counts"]["D"] + report["counts"]["F"] <= 60
     assert coupling["module_count"] > 100
     assert coupling["function_local_imports"] > 0
-    assert 1 <= coupling["largest_import_cycle"] <= 45
+    assert 1 <= coupling["largest_import_cycle"] <= 40
 
     big = tmp_path / "scratch.json"
     big.write_bytes(b"x" * 6_000_000)
@@ -1654,7 +1654,7 @@ def test_modularity_grades_cycle_boundaries_and_incomplete_package(tmp_path):
     policy = json.loads(
         (Path(__file__).resolve().parents[1] / "architecture-policy.json").read_bytes()
     )
-    assert policy["budgets"]["max_import_cycle"] == 45
+    assert policy["budgets"]["max_import_cycle"] == 40
     for name, bounds in report["limits"].items():
         for grade, bound in bounds.items():
             sample = dict(lines=1, cycle_size=1, fan_out=0)
@@ -1662,7 +1662,7 @@ def test_modularity_grades_cycle_boundaries_and_incomplete_package(tmp_path):
             assert architecture_guard._dimension_grades(sample)[name] == grade
             sample[name] += 1
             assert architecture_guard._dimension_grades(sample)[name] > grade
-    for size, grade in [(1, "A"), (5, "B"), (25, "C"), (45, "D"), (46, "F")]:
+    for size, grade in [(1, "A"), (5, "B"), (25, "C"), (40, "D"), (41, "F")]:
         assert (
             architecture_guard._dimension_grades(
                 dict(lines=1, cycle_size=size, fan_out=0)
@@ -1673,10 +1673,10 @@ def test_modularity_grades_cycle_boundaries_and_incomplete_package(tmp_path):
             {"largest_import_cycle": size, "markdown_python_ratio": 0},
             policy["budgets"],
         )
-        assert bool(reasons) == (size > 45)
+        assert bool(reasons) == (size > 40)
 
 
-@pytest.mark.parametrize("size, blocked", [(45, False), (46, True)])
+@pytest.mark.parametrize("size, blocked", [(40, False), (41, True)])
 def test_local_import_ring_respects_cycle_limit(tmp_path, size, blocked):
     for i in range(size):
         (tmp_path / f"m{i}.py").write_text(
