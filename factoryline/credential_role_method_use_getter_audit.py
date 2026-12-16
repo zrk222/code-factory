@@ -20,6 +20,8 @@ from .credential_role_identity_effects import (
     join_identity_values,
 )
 from .credential_role_constructor_provider import (
+    ClassChainMemo,
+    _receiver_calls,
     binding_occurrences,
     class_chain,
     instance_receiver,
@@ -65,7 +67,6 @@ def selected_receiver_field_value(field, index, path):
     if not _SelectedReceiverState._owner_supported(owner, index.snapshots[path]):
         return None
     from . import review_audits as audit
-    from .credential_role_constructor_provider import ClassChainMemo
 
     memo = getattr(index, "class_chain_memo", None)
     if memo is None:
@@ -94,6 +95,23 @@ def selected_receiver_field_value(field, index, path):
     )
 
 
+_NAMESPACE_ATTRIBUTES = frozenset(
+    {"__dict__", "__globals__", "__builtins__", "__getattribute__"}
+)
+
+
+def _receiver_index_helpers():
+    return (
+        ast.walk,
+        ClassChainMemo.receiver_calls,
+        _receiver_calls,
+        _namespace_effect_unknown,
+        _namespace_attribute_unknown,
+        _NAMESPACE_ATTRIBUTES,
+        _named,
+    )
+
+
 def _selected_receiver_helpers():
     from .credential_role_identity_effects import security_value_helper_epoch
     from .audit_log_flow import _LogReader
@@ -102,11 +120,11 @@ def _selected_receiver_helpers():
         *security_value_helper_epoch(),
         _LogReader._source,
         _LogReader._builtin_unshadowed,
-        _namespace_effect_unknown,
+        *_receiver_index_helpers(),
         *(
-            getattr(_SelectedReceiverState, name)
-            for name, value in vars(_SelectedReceiverState).items()
-            if callable(value)
+            getattr(_SelectedReceiverState, k)
+            for k, v in vars(_SelectedReceiverState).items()
+            if callable(v)
         ),
     )
 
@@ -140,20 +158,24 @@ class _SelectedReceiverState:
 
     def derive(self):
         """Join captured same-instance activations into a possible field value."""
-        if not self.owner_closed():
+        memo = self.index.class_chain_memo
+        calls = memo.receiver_calls(
+            self.path, self.tree, _receiver_calls, _receiver_index_helpers
+        )
+        candidates = [
+            call for call in calls.get(self.method.name, ()) if self.activation(call)
+        ]
+        if not candidates or not self.owner_closed():
             return None
         values = [
             value
-            for call in ast.walk(self.tree)
-            if self.activation(call)
+            for call in candidates
             for value in (self.activation_value(call),)
             if value is not None
         ]
-        if not values:
-            return None
         from .finite_capture import security_structural_join
 
-        return security_structural_join(values)
+        return security_structural_join(values) if values else None
 
     @staticmethod
     def _owner_supported(owner, tree):
@@ -169,11 +191,16 @@ class _SelectedReceiverState:
         forbidden = (*_HOOKS, "__new__", "__slots__", self.field.attr)
         if any(binding_occurrences(owner.body, name) for name in forbidden):
             return False
-        if "__init__" not in self.methods or _namespace_effect_unknown(
-            self.tree, self.aliases
-        ):
+        if "__init__" not in self.methods:
             return False
-        return self.binding_closed()
+        # Share only the local namespace walk. Revalidate cross-file bindings per use.
+        aliases = tuple(sorted(self.aliases.items()))
+        unknown = self.index.class_chain_memo.source_model(
+            ("receiver-namespace", self.path, id(self.tree), aliases),
+            lambda: _namespace_effect_unknown(self.tree, self.aliases),
+            helper_epoch=_receiver_index_helpers,
+        )
+        return not unknown and self.binding_closed()
 
     def binding_closed(self):
         """Verify that captured uses do not replace the selected class binding."""
@@ -957,12 +984,7 @@ def _provider_binding_uncertain(tree, aliases):
 def _namespace_effect_unknown(tree, aliases):
     """Unmodelled namespace authority invalidates finite provider binding proofs."""
     for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and node.attr in {
-            "__dict__",
-            "__globals__",
-            "__builtins__",
-            "__getattribute__",
-        }:
+        if isinstance(node, ast.Attribute) and node.attr in _NAMESPACE_ATTRIBUTES:
             return True
         reference = node.func if isinstance(node, ast.Call) else node
         name = _named(reference, aliases)
@@ -991,12 +1013,7 @@ def _namespace_effect_unknown(tree, aliases):
 def _namespace_attribute_unknown(call):
     if len(call.args) < 2 or not isinstance(call.args[1], ast.Constant):
         return True
-    return call.args[1].value in {
-        "__dict__",
-        "__globals__",
-        "__builtins__",
-        "__getattribute__",
-    }
+    return call.args[1].value in _NAMESPACE_ATTRIBUTES
 
 
 def _provider_result(index, path, aliases, records=True):

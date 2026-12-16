@@ -1,7 +1,6 @@
 """Captured application credential evidence and source-bound audit helpers."""
 
 import ast
-from . import mock_fixture_provenance as fixture
 from .fixture_scope_value_audit import _TEST_SCOPE_CONTRACT_EPOCH
 from .fixture_scope_value_audit import (
     _TestScopeContractEpoch as _TestScopeContractEpoch,
@@ -5879,3 +5878,7 @@ def application_identity_helper_epoch():
         _legacy.summarize_identity_effect,
         application_identity_helper_epoch,
     )
+
+
+# Fixture initialization reads our complete helper epoch, including on a cold import.
+from . import mock_fixture_provenance as fixture  # noqa: E402

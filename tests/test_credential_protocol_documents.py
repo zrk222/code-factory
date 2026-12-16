@@ -477,6 +477,7 @@ def test_unresolved_base_keeps_decorated_receiver_unknown(tmp_path):
 @pytest.mark.parametrize(
     "first",
     [
+        "credential_identity_audit",
         "credential_role_identity_effects",
         "credential_role_method_use_getter_audit",
         "mock_fixture_provenance",

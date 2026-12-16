@@ -288,6 +288,77 @@ def test_unsupported_receiver_owner_skips_helper_epoch(monkeypatch, owner):
     assert not hasattr(index, "class_chain_memo")
 
 
+def test_receiver_namespace_reused_only_for_identical_aliases(monkeypatch):
+    from factoryline import credential_role_method_use_getter_audit as receiver
+    from factoryline.credential_role_constructor_provider import ClassChainMemo
+
+    path, tree, index = context(SOURCE)
+    field = next(
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Attribute)
+        and n.attr == "command"
+        and isinstance(n.ctx, ast.Load)
+    )
+    calls = Mock(wraps=receiver._namespace_effect_unknown)
+    monkeypatch.setattr(receiver, "_namespace_effect_unknown", calls)
+    index.class_chain_memo = memo = ClassChainMemo(index, {}, {}, audit)
+    with memo.analysis_batch() as batch:
+        item = receiver._SelectedReceiverState(field, index, path)
+        assert item.owner_closed() and item.owner_closed()
+        assert calls.call_count == 1
+        item.aliases = {**item.aliases, "ambient": "builtins.globals"}
+        assert not item.owner_closed()
+        assert calls.call_count == 2
+    assert batch.accepted
+
+
+def test_receiver_lookup_shares_walk_preserving_order_and_vetoes(monkeypatch):
+    from factoryline import credential_role_method_use_getter_audit as receiver
+    from factoryline.credential_role_constructor_provider import ClassChainMemo
+
+    source = SOURCE.replace(
+        "    def ready(self):",
+        "    def unused(self):\n        return self.other\n    def ready(self):",
+    )
+    path, tree, index = context(source)
+    fields = {
+        node.attr: node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load)
+    }
+    collect = Mock(wraps=receiver._receiver_calls)
+    monkeypatch.setattr(receiver, "_receiver_calls", collect)
+    index.class_chain_memo = memo = ClassChainMemo(index, {}, {}, audit)
+    with memo.analysis_batch() as batch:
+        with monkeypatch.context() as local:
+            verify = Mock(side_effect=AssertionError("No possible activation"))
+            local.setattr(receiver._SelectedReceiverState, "owner_closed", verify)
+            assert (
+                receiver.selected_receiver_field_value(fields["other"], index, path)
+                is None
+            )
+        # Changing the proof helper invalidates the batch even for a cached lookup.
+        receiver.selected_receiver_field_value(fields["command"], index, path)
+    assert not batch.accepted
+    with memo.analysis_batch() as batch:
+        collect.reset_mock()
+        assert (
+            receiver.selected_receiver_field_value(fields["other"], index, path) is None
+        )
+        assert receiver.selected_receiver_field_value(fields["command"], index, path)
+        collect.assert_called_once_with(tree)
+    assert batch.accepted
+    calls = receiver._receiver_calls(tree)
+    assert calls["go"] == [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "go"
+    ]
+
+
 def test_unsupported_receiver_does_not_hide_helper_drift_in_active_batch(monkeypatch):
     from factoryline import credential_role_method_use_getter_audit as receiver
     from factoryline.credential_role_constructor_provider import ClassChainMemo
