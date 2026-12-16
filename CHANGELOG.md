@@ -2,6 +2,10 @@
 
 ## 0.53.0 (2026-12-16)
 
+- **See what still needs work.** Live tracks seven bricks beside your editor, shows where a check stopped and clears a warning after the matching repair passes.
+- **Focus on new findings.** Compare scans with a reviewed baseline, read a fix hint in the terminal and see which languages and files had limited coverage.
+- **Check a teammate's proof.** Verify a [shared proof card](docs/PROOF_CONTINUITY_LEDGER.md) offline with Python. The import cycle limit is now 40 modules.
+
 - Explain command typos, scan results and First Proof next steps in the terminal (#739).
 - Let worker queues regain capacity after pressure eases. Allow up to two minutes of clock skew for issue times while enforcing strict expiry (#741).
 - Avoid false ledger changes on Windows by checking timestamps on the open handle and file identity on the path (#742).
