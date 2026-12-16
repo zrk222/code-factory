@@ -4587,6 +4587,110 @@ def _assert_live_brick_outcomes(page, snapshot, cards, expect):
         expect(card.locator(".brick-description[data-file]")).to_have_count(0)
 
 
+def test_live_error_replay_is_read_only_until_explicit_staged_retry(tmp_path):
+    import hashlib
+    from factoryline.live_activity import live_view_snapshot
+
+    api = pytest.importorskip("playwright.sync_api")
+    html = (
+        (Path(__file__).parents[1] / "factoryline/studio_live.html")
+        .read_text(encoding="utf8")
+        .replace("__FACTORY_TOKEN__", '"test-token"')
+    )
+    issue = dict(
+        brick="factory",
+        host="codex",
+        action="check",
+        status="finished",
+        started_at="2026-01-01T00:01:00Z",
+        exit_code=2,
+        verdict="BLOCK",
+        receipt_sha256="a" * 64,
+        target_sha256="b" * 64,
+        retry_staged=True,
+        argv="private-argument",
+    )
+    frame = live_view_snapshot(tmp_path)
+    frame.update(
+        operations=[issue], latest_by_brick={"factory": issue}, issue_history=[issue]
+    )
+    posts = []
+
+    def request(route):
+        if route.request.method == "POST":
+            posts.append(
+                (
+                    route.request.url,
+                    route.request.headers.get("x-factory-studio-token"),
+                    route.request.post_data,
+                )
+            )
+            route.fulfill(json={"ok": True})
+        else:
+            route.fulfill(json=frame)
+
+    with api.sync_playwright() as pw:
+        if not Path(pw.chromium.executable_path).is_file():
+            pytest.skip("Replay requires Chromium")
+        with pw.chromium.launch() as browser:
+            page = browser.new_page()
+            page.route(
+                "https://studio.test/",
+                lambda route: route.fulfill(content_type="text/html", body=html),
+            )
+            page.route("https://studio.test/api/live**", request)
+            page.goto("https://studio.test/")
+            panel = page.locator("#operations details").first
+            panel.locator("summary").click()
+            api.expect(panel).to_contain_text("Error replay")
+            api.expect(panel).to_contain_text("factory live --assist")
+            button = panel.get_by_role("button", name="Recheck staged files")
+            api.expect(button).to_have_count(0)
+            with page.expect_download() as download:
+                panel.get_by_role("button", name="Save replay receipt").click()
+            data = download.value.path().read_bytes()
+            packet = json.loads(data)
+            assert b"private-argument" not in data
+            assert packet["facts"]["receipt_sha256"] == "a" * 64
+            assert packet["facts"]["authority"] == "observation_only"
+            assert (
+                hashlib.sha256(
+                    json.dumps(packet["facts"], separators=(",", ":")).encode()
+                ).hexdigest()
+                == packet["facts_sha256"]
+            )
+            frame.update(assistant={"state": "READY"})
+            page.evaluate("clearTimeout(timer);poll()")
+            api.expect(button).to_be_visible()
+            assert posts == []
+            with page.expect_response("https://studio.test/api/live/recheck"):
+                button.click()
+            assert posts == [
+                ("https://studio.test/api/live/recheck", "test-token", None)
+            ]
+            for motion in ["no-preference", "reduce"]:
+                page.emulate_media(reduced_motion=motion)
+                assert page.evaluate(
+                    """frame => {
+                  clearTimeout(timer);
+                  const row=frame.issue_history[0];
+                  const done={...row,resolved:true,retry_started_at:"2026-01-01T00:02:00Z"};
+                  const update=(issues,latest)=>paint({...frame,operations:issues,issue_history:issues,
+                    latest_by_brick:latest?{factory:latest}:{},active_by_brick:{}});
+                  update([row],row);
+                  update([],null);
+                  if(document.querySelector(".clear-burst") || attentionCard.dataset.cleared) return false;
+                  update([row],row);
+                  update([done,row],row);
+                  if(attentionCount.textContent!=="1" || attentionCard.dataset.cleared) return false;
+                  update([done],null);update([done],null);
+                  return attentionCount.textContent==="0" && attentionCard.dataset.cleared==="true" &&
+                    document.querySelectorAll(".clear-burst i").length===(reducedMotion.matches?0:16);
+                }""",
+                    frame,
+                )
+
+
 @pytest.mark.parametrize("theme", ["dark", "light"])
 def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
     import re
@@ -4639,6 +4743,16 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             page.goto(url)
             toggle = page.get_by_role("switch", name="Dark mode")
             expect(page.locator("html")).to_have_attribute("data-theme", theme)
+            gallery = page.get_by_role("link", name="AppForge designs")
+            expect(gallery).to_have_attribute("href", "/appforge")
+            gallery.focus()
+            expect(gallery).to_be_focused()
+            assert gallery.evaluate("""link => {
+              const a = getComputedStyle(link);
+              const b = getComputedStyle(document.getElementById("connection"));
+              return a.borderRadius === b.borderRadius && a.height === b.height &&
+                a.boxShadow.includes("inset") && a.backgroundImage.includes("linear-gradient");
+            }""")
             toggle.focus()
             page.keyboard.press("Space")
             expect(page.locator("html")).to_have_attribute(
@@ -4980,6 +5094,10 @@ def test_live_phone_auto_rewards_receipt_and_real_progress(tmp_path):
             )
             page.goto(url)
             expect(page.locator("#panel-nav")).to_be_visible()
+            expect(page.locator("#token-savings #live-progress-card")).to_be_visible()
+            expect(page.locator("#live-progress-arc")).to_have_attribute(
+                "stroke-dashoffset", "50"
+            )
             expect(page.locator("#live-progress-percent")).to_have_text("50%")
             expect(page.locator("#live-progress-eta")).to_contain_text(
                 "2 measured stages"
@@ -4990,6 +5108,9 @@ def test_live_phone_auto_rewards_receipt_and_real_progress(tmp_path):
             job.finish("completed")
             payload = live.live_view_snapshot(tmp_path)
             expect(page.locator("#live-progress-percent")).to_have_text("100%")
+            expect(page.locator("#live-progress-arc")).to_have_attribute(
+                "stroke-dashoffset", "0"
+            )
             expect(page.locator("#xp")).to_have_text("25 / 100 XP")
             second = live.LiveActivity(tmp_path, "second", "shop", 3)
             second.start()
@@ -5035,6 +5156,9 @@ def test_live_phone_auto_rewards_receipt_and_real_progress(tmp_path):
                 paintRunProgress(null,null,[{brick:"factory",action:"scan",status:"running"}],[]);
             }""")
             expect(page.locator("#live-progress-track")).to_be_hidden()
+            expect(page.locator("#live-progress-card")).to_have_attribute(
+                "data-unknown", "true"
+            )
             expect(page.locator("#live-progress-eta")).to_contain_text("unmeasured")
 
 
@@ -6226,8 +6350,14 @@ def test_live_scan_requires_matching_scope_and_receipt_before_recovery(
     assert scan(staged)["resolved_commands"] == 0
     assert scan(staged, "PASS", "bad-pin")["resolved_commands"] == 0
     assert scan(["--root", "PRIVATE_PATH"], "PASS")["resolved_commands"] == 0
-    repaired = scan([*staged, "--json"], "PASS")
+    repaired = scan([*staged, "--json"], "PASS", "a" * 64)
     assert repaired["resolved_commands"] == 4
+    assert all(
+        item["retry_receipt_sha256"] == "a" * 64 and item["retry_started_at"]
+        for item in repaired["issue_history"]
+    )
+    assert gap["operations"][0]["receipt_sha256"] == "f" * 64
+    assert "retry_receipt_sha256" not in gap["operations"][0]
     assert "PRIVATE" not in json.dumps(repaired)
     assert repaired["focus"]["situation"] == "IDLE"
 

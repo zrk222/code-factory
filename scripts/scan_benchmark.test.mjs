@@ -1,9 +1,41 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { corpusDigest, summarize } from './scan_benchmark.mjs';
+
+test('one-worker release timing pools only two matching five-run shards', t => {
+  const workflow = readFileSync(new URL('../.github/workflows/audit-benchmark.yml', import.meta.url), 'utf8');
+  const source = workflow.split("node --input-type=module <<'JS'")[1].split(/\r?\n +JS\b/)[0];
+  const root = mkdtempSync(join(tmpdir(), 'cf-cold-'));
+  t.after(() => rmSync(root, {recursive:true, force:true}));
+  const sha = '1'.repeat(40);
+  const part = {schema:'factory.scan-benchmark.v1', host:{source_commit:sha,python:'3.12',cpus:4,system:'linux'},
+    corpus_sha256:'b'.repeat(64), python_files:1000, lines:40000, workers:1, overall_state:'INCOMPLETE',
+    static_files_audited:1000, sample_count:5, runs_seconds:[1,2,3,4,5], output_sha256:['c'.repeat(64)], peak_parent_rss_bytes:100};
+  const put = (key,data) => {
+    const dir=join(root,'parts',`timing-part-${sha}-${key}`);
+    mkdirSync(dir,{recursive:true});
+    writeFileSync(join(dir,'cold-scan.json'),JSON.stringify({...part,...data}));
+  };
+  const run = () => spawnSync(process.execPath,['--input-type=module','-e',
+    source.replace('./scripts/scan_benchmark.mjs',new URL('./scan_benchmark.mjs',import.meta.url).href)],
+    {cwd:root,env:{...process.env,GITHUB_SHA:sha},encoding:'utf8'});
+  put('a',{});
+  assert.notEqual(run().status,0);
+  put('b',{runs_seconds:[6,7,8,9,10],peak_parent_rss_bytes:200});
+  const good=run();
+  assert.equal(good.status,0,good.stderr);
+  const combined=JSON.parse(readFileSync(join(root,'cold-scan.json')));
+  assert.deepEqual([combined.sample_count,combined.median_seconds,combined.p95_seconds,combined.peak_parent_rss_bytes],[10,5.5,10,200]);
+  for(const change of [{sample_count:4},{static_files_audited:999},{output_sha256:['d'.repeat(64)]},
+                       {host:{...part.host,source_commit:'2'.repeat(40)}},{overall_state:'PASS'}]) {
+    put('b',change);
+    assert.notEqual(run().status,0);
+  }
+});
 
 test('corpus digest binds names and bytes of Python files only', t => {
   const dir = mkdtempSync(join(tmpdir(), 'scan-bench-'));

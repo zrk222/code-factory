@@ -5317,10 +5317,18 @@ class _CredentialHandlerIndex:
         from .credential_role_identity_effects import _enclosing_function
         from .semantic_credential_sensor import _flask_path_conditions_clear
 
+        if not self.allocations:
+            return
         for path, tree in self.index.snapshots.items():
             for node in ast.walk(tree):
-                if not isinstance(node, ast.Call) or not isinstance(
-                    node.func, ast.Attribute
+                # Resolution can walk the entire project. Test the same mandatory
+                # call shape first, before resolving any receiver or arguments.
+                if not (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in ("register_blueprint", "include_router")
+                    and node.args
+                    and not any(isinstance(a, ast.Starred) for a in node.args)
                 ):
                     continue
                 function = _enclosing_function(node, self.index.parents[path])
@@ -5332,11 +5340,7 @@ class _CredentialHandlerIndex:
                     if receiver["framework"] == "flask"
                     else "include_router"
                 )
-                if (
-                    node.func.attr == expected
-                    and node.args
-                    and not any(isinstance(a, ast.Starred) for a in node.args)
-                ):
+                if node.func.attr == expected:
                     child = self.binding(path, node.args[0], function)
                     if (
                         child

@@ -1,10 +1,295 @@
 """Static database evidence from Python bindings, ORM declarations and SQL schema facts."""
 
 import ast
+from copy import deepcopy
+from pathlib import Path
 import hashlib
 import json
 
 from . import _bind_source_call
+from .migration import (
+    _db_apply_column_constraint as _db_apply_column_constraint,
+    _db_column_check_fact as _db_column_check_fact,
+    _db_column_fact as _db_column_fact,
+    _db_constraint_fact as _db_constraint_fact,
+    _db_create_table as _db_create_table,
+    _db_empty_table,
+    _db_ident as _db_ident,
+    _db_index_fact as _db_index_fact,
+    _db_reference_fact as _db_reference_fact,
+    _db_remove_column as _db_remove_column,
+    _db_rename_column as _db_rename_column,
+    _db_rename_table as _db_rename_table,
+    _db_index_name as _db_index_name,
+    _db_table_constraint_references as _db_table_constraint_references,
+    _db_table_name,
+    _db_valid_create_items as _db_valid_create_items,
+    _db_validate_autoincrement as _db_validate_autoincrement,
+    _db_validate_index_columns as _db_validate_index_columns,
+)
+
+
+def _db_sqlite_type_tokens(statements, sqlglot, text):
+    """Preserve original SQLite type tokens before SQLGlot normalizes them."""
+    from bisect import bisect_right
+
+    tokens = sqlglot.Dialect.get_or_raise("sqlite").tokenize(text)
+    starts = [token.start for token in tokens]
+    for statement in statements:
+        if statement is None:
+            continue
+        for column in statement.find_all(sqlglot.exp.ColumnDef):
+            end = column.this.meta.get("end")
+            if not isinstance(end, int):
+                continue
+            index = bisect_right(starts, end)
+            if index + 1 < len(tokens):
+                column.meta["sqlite_exact_integer_type"] = tokens[
+                    index
+                ].text.upper() == "INTEGER" and tokens[index + 1].token_type.name in {
+                    "PRIMARY_KEY",
+                    "NOT",
+                    "NULL",
+                    "UNIQUE",
+                    "CHECK",
+                    "REFERENCES",
+                    "CONSTRAINT",
+                    "COLLATE",
+                    "DEFAULT",
+                }
+
+
+def _db_read_statement(
+    statement,
+    exp,
+    path,
+    digest,
+    index,
+    dialect,
+    tables,
+    operations,
+    queries,
+    gaps,
+    *,
+    line=None,
+):
+    loc = {"path": path, "sha256": digest, "statement": index}
+    if line is not None:
+        loc["line"] = line
+    if isinstance(statement, exp.Command):
+        gaps.append("sql_command_fallback:" + path)
+    elif isinstance(statement, exp.Create):
+        if statement.kind == "INDEX" and isinstance(statement.this, exp.Index):
+            index = statement.this
+            index_name = _db_index_name(index, exp, path, dialect, gaps)
+
+            table_name = _db_table_name(index.args.get("table"), dialect)
+            if table_name not in tables:
+                gaps.append("index_table_unresolved:" + str(table_name))
+            else:
+                tables[table_name]["indexes"].append(
+                    _db_index_fact(
+                        index,
+                        index_name,
+                        statement,
+                        exp,
+                        dialect,
+                        tables[table_name],
+                        loc,
+                        gaps,
+                    )
+                )
+            operations.append(
+                {"op": "create_index", "table": table_name, "source": loc}
+            )
+        elif statement.kind == "TABLE" and isinstance(statement.this, exp.Schema):
+            _db_create_table(statement, exp, dialect, loc, tables, operations, gaps)
+        else:
+            gaps.append("unsupported_create:" + path)
+    elif isinstance(statement, exp.Alter):
+        _db_alter(statement, exp, dialect, loc, tables, operations, gaps)
+    elif isinstance(statement, exp.Drop):
+        _db_drop_statement(statement, exp, dialect, loc, tables, operations, gaps)
+    elif isinstance(statement, (exp.Select, exp.Insert, exp.Update, exp.Delete)):
+        _db_query(statement, exp, dialect, loc, queries, gaps)
+    else:
+        gaps.append("unsupported_statement:" + path)
+
+
+def _db_alter(statement, exp, dialect, loc, tables, operations, gaps):
+    name = _db_table_name(statement.this, dialect)
+    table = tables.get(name)
+    actions = statement.args.get("actions") or []
+    if table is None or not actions:
+        gaps.append("alter_target_unresolved:" + loc["path"])
+        return
+    for action in actions:
+        _db_alter_action(
+            action, exp, dialect, loc, name, table, tables, operations, gaps
+        )
+
+
+def _db_alter_action(action, exp, dialect, loc, name, table, tables, operations, gaps):
+    if isinstance(action, exp.ColumnDef):
+        if not isinstance(action.this, exp.Identifier) or not action.this.name.strip():
+            gaps.append("malformed_alter_column:" + loc["path"])
+            return
+        column_name = _db_ident(action.this, dialect)
+        if any(column["name"] == column_name for column in table["columns"]):
+            gaps.append("alter_add_column_duplicate:" + loc["path"])
+            return
+        _db_column_fact(action, exp, dialect, table, loc, gaps)
+        operations.append(
+            {"op": "add_column", "table": name, "column": column_name, "source": loc}
+        )
+    elif isinstance(action, exp.Drop) and action.args.get("kind") == "COLUMN":
+        for column in action.args.get("tables") or []:
+            column_name = _db_ident(column.this, dialect)
+            if not any(item["name"] == column_name for item in table["columns"]):
+                gaps.append("alter_drop_column_unresolved:" + loc["path"])
+                continue
+            _db_remove_column(table, column_name, tables)
+            operations.append(
+                {
+                    "op": "drop_column",
+                    "table": name,
+                    "column": column_name,
+                    "source": loc,
+                }
+            )
+    elif isinstance(action, exp.RenameColumn):
+        old = _db_ident(action.this.this, dialect)
+        new = _db_ident(action.args["to"].this, dialect)
+        names = {column["name"] for column in table["columns"]}
+        if old not in names or new in names:
+            gaps.append("rename_column_target_invalid:" + loc["path"])
+            return
+        _db_rename_column(table, old, new, name, tables)
+        operations.append(
+            {
+                "op": "rename_column",
+                "table": name,
+                "from": old,
+                "to": new,
+                "source": loc,
+            }
+        )
+    elif isinstance(action, exp.AlterRename) and isinstance(action.this, exp.Table):
+        _db_rename_table(
+            name, _db_table_name(action.this, dialect), tables, operations, loc, gaps
+        )
+    else:
+        gaps.append("alter_semantics_incomplete:" + loc["path"])
+
+
+def _db_drop_statement(statement, exp, dialect, loc, tables, operations, gaps):
+    kind = statement.args.get("kind")
+    targets = statement.args.get("tables") or []
+    if kind == "TABLE":
+        for target in targets:
+            name = _db_table_name(target, dialect)
+            if name not in tables:
+                if not statement.args.get("exists"):
+                    gaps.append("drop_table_target_unresolved:" + loc["path"])
+            else:
+                del tables[name]
+            operations.append({"op": "drop_table", "table": name, "source": loc})
+    elif kind == "INDEX":
+        target = _db_ident(targets[0], dialect) if targets else None
+        found = False
+        for table in tables.values():
+            before = len(table["indexes"])
+            table["indexes"] = [
+                index for index in table["indexes"] if index["name"] != target
+            ]
+            found = found or len(table["indexes"]) != before
+        if not found:
+            gaps.append("drop_index_target_unresolved:" + loc["path"])
+        operations.append({"op": "drop_index", "index": target, "source": loc})
+    else:
+        gaps.append("unsupported_drop:" + loc["path"])
+
+
+def _db_query_wildcards(statement, exp, dialect, alias_map, path, gaps):
+    columns = []
+    for projection in statement.args.get("expressions") or []:
+        target = None
+        if isinstance(projection, exp.Star):
+            columns.extend(
+                {"table": table, "name": "*", "wildcard": True}
+                for table in sorted(set(alias_map.values()))
+            )
+        elif isinstance(projection, exp.Column) and isinstance(
+            projection.this, exp.Star
+        ):
+            target = alias_map.get(projection.table)
+            if target is None:
+                gaps.append("unresolved_query_qualifier:" + path)
+            else:
+                columns.append({"table": target, "name": "*", "wildcard": True})
+    return columns
+
+
+def _db_query(statement, exp, dialect, loc, queries, gaps):
+    ctes = {cte.alias_or_name for cte in statement.find_all(exp.CTE)}
+    nested = any(select is not statement for select in statement.find_all(exp.Select))
+    if ctes or nested:
+        gaps.append(
+            ("unsupported_cte_scope:" if ctes else "unsupported_nested_query_scope:")
+            + loc["path"]
+        )
+        queries.append(
+            {
+                "operation": type(statement).__name__.lower(),
+                "tables": [],
+                "columns": [],
+                "source": loc,
+            }
+        )
+        return
+    alias_map = {}
+    for table in statement.find_all(exp.Table):
+        if table.name and table.alias_or_name not in ctes:
+            relation = _db_table_name(table, dialect)
+            if (
+                table.alias_or_name in alias_map
+                and alias_map[table.alias_or_name] != relation
+            ):
+                gaps.append("ambiguous_query_alias:" + loc["path"])
+                queries.append(
+                    {
+                        "operation": type(statement).__name__.lower(),
+                        "tables": [],
+                        "columns": [],
+                        "source": loc,
+                    }
+                )
+                return
+            alias_map[table.alias_or_name] = relation
+    tables = sorted(set(alias_map.values()))
+    columns = _db_query_wildcards(statement, exp, dialect, alias_map, loc["path"], gaps)
+    for column in statement.find_all(exp.Column):
+        if not column.name or isinstance(column.this, exp.Star):
+            continue
+        if column.table:
+            target = alias_map.get(column.table)
+            if target is None:
+                gaps.append("unresolved_query_qualifier:" + loc["path"])
+                continue
+        elif len(tables) == 1:
+            target = tables[0]
+        else:
+            gaps.append("unresolved_query_column_scope:" + loc["path"])
+            continue
+        columns.append({"table": target, "name": _db_ident(column.this, dialect)})
+    queries.append(
+        {
+            "operation": type(statement).__name__.lower(),
+            "tables": tables,
+            "columns": sorted(columns, key=lambda x: (x["table"], x["name"])),
+            "source": loc,
+        }
+    )
 
 
 def _db_python_resolve(node, symbols, shadowed):
@@ -3215,671 +3500,475 @@ def _db_python_core(call, path, digest, symbols, shadowed, metadatas, tables, ga
     table["columns"].sort(key=lambda column: column["name"])
 
 
-def _db_table_name(table, dialect):
-    if table is None:
+def database_project_exports(paths, unique, import_module):
+    """Resolve captured local imports to source-owned exported schema/provider facts."""
+    result = {}
+    for path, module in paths.items():
+        _, tree, shadowed, _ = unique.get(module, (None, None, set(), {}))
+        result[path] = (
+            _db_python_imported_bindings(module, tree, shadowed, unique, import_module)
+            if tree is not None
+            else {}
+        )
+    return result
+
+
+def _db_python_imported_bindings(module, tree, shadowed, unique, import_module):
+    symbols, bases, metadatas, model_bases = {}, set(), set(), {}
+    bound = {
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del))
+    }
+    for node in tree.body:
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        provider = unique.get(import_module(module, node))
+        if provider is None:
+            continue
+        for alias in node.names:
+            local = alias.asname or alias.name
+            if local in shadowed or local in bound:
+                continue
+            kind, value = provider[3].get(alias.name, (None, None))
+            if kind == "symbol":
+                symbols[local] = value
+            elif kind == "base":
+                bases.add(local)
+            elif kind == "metadata":
+                metadatas.add(local)
+            elif kind == "model_base":
+                model_bases[local] = value
+    return {
+        "symbols": symbols,
+        "bases": bases,
+        "metadatas": metadatas,
+        "model_bases": model_bases,
+    }
+
+
+def _db_python_flask_model_bases(module, row, unique, symbols_for, resolve):
+    path, tree, shadowed, _ = row
+    symbols, _ = symbols_for(tree)
+    result = {}
+    for statement in tree.body:
+        if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
+            continue
+        targets = (
+            statement.targets
+            if isinstance(statement, ast.Assign)
+            else [statement.target]
+        )
+        value = statement.value
+        if (
+            not isinstance(value, ast.Call)
+            or len(targets) != 1
+            or not isinstance(targets[0], ast.Name)
+        ):
+            continue
+        if (
+            len(value.args) != 1
+            or not isinstance(value.args[0], ast.Name)
+            or value.args[0].id != "app"
+            or value.keywords
+            or _db_python_flask_mutated(tree, targets[0].id)
+        ):
+            continue
+        class_name = value.func.id if isinstance(value.func, ast.Name) else None
+        selected = _db_python_flask_model_class(
+            class_name, path, tree, symbols, shadowed, unique, resolve
+        )
+        if selected is None:
+            continue
+        result[targets[0].id] = (
+            "model_base",
+            {
+                **selected,
+                "source_path": path,
+                "binding": statement,
+                "receiver": targets[0].id,
+            },
+        )
+    return result
+
+
+def _db_python_flask_mutation_closure(unique, import_module):
+    mutated = set()
+    for module, (_, tree, _, _) in unique.items():
+        for statement in tree.body:
+            if not isinstance(statement, ast.ImportFrom):
+                continue
+            provider = unique.get(import_module(module, statement))
+            if provider is None:
+                continue
+            for alias in statement.names:
+                local = alias.asname or alias.name
+                kind, value = provider[3].get(alias.name, (None, None))
+                if kind == "model_base" and _db_python_flask_mutated(tree, local):
+                    mutated.add((value["source_path"], value["receiver"]))
+    for _, (_, _, _, exports) in unique.items():
+        for name, (kind, value) in list(exports.items()):
+            if (
+                kind == "model_base"
+                and (value["source_path"], value["receiver"]) in mutated
+            ):
+                exports.pop(name)
+
+
+def _db_python_flask_model_class(name, path, tree, symbols, shadowed, unique, resolve):
+    if not name or name in shadowed:
         return None
-    unaliased = table.copy()
-    unaliased.set("alias", None)
-    return unaliased.sql(dialect=dialect, normalize=False, pretty=False)
-
-
-def _db_ident(identifier, dialect):
-    return identifier.sql(dialect=dialect, normalize=False, pretty=False)
-
-
-def _db_index_name(index, exp, path, dialect, gaps):
-    """Retain absent index identity as a gap while preserving other schema facts."""
-    name = index.this
-    if isinstance(name, exp.Identifier) and name.name:
-        return _db_ident(name, dialect)
-    reason = "index_name_omitted" if name is None else "malformed_index_name"
-    gaps.append(reason + ":" + path)
+    if any(
+        module.split(".")[0] == "flask_sqlalchemy"
+        for module, rows in unique.items()
+        if rows[0][0] == "flask_sqlalchemy.py"
+        or rows[0][0].endswith("/flask_sqlalchemy/__init__.py")
+    ):
+        return None
+    classes = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == name
+    ]
+    if len(classes) > 1:
+        return None
+    if classes:
+        owner = classes[0]
+        terminal = any(
+            resolve(base, symbols, shadowed) == "flask_sqlalchemy.SQLAlchemy"
+            for base in owner.bases
+        )
+        if (
+            not terminal
+            or _db_python_flask_mutated(tree, name)
+            or any(
+                isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and item.name
+                in {
+                    "__init__",
+                    "__new__",
+                    "__getattr__",
+                    "__getattribute__",
+                    "__setattr__",
+                    "Model",
+                    "model_class",
+                    "make_declarative_base",
+                }
+                for item in owner.body
+            )
+        ):
+            return None
+        for method in (
+            item
+            for item in owner.body
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ):
+            if any(
+                isinstance(node, ast.Attribute)
+                and isinstance(node.ctx, (ast.Store, ast.Del))
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "self"
+                and node.attr != "session"
+                for node in ast.walk(method)
+            ):
+                return None
+            if any(
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "setattr"
+                and len(node.args) >= 2
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id == "self"
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value in {"Model", "model_class", "__dict__"}
+                for node in ast.walk(method)
+            ) or any(
+                isinstance(node, ast.Attribute)
+                and node.attr in {"Model", "model_class", "__dict__"}
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "self"
+                for node in ast.walk(method)
+            ):
+                return None
+        return {
+            "class": name,
+            "path": path,
+            "line": owner.lineno,
+            "api_contract_assumptions": [
+                "flask_sqlalchemy.SQLAlchemy default Model semantics"
+            ],
+        }
+    if (
+        resolve(ast.Name(id=name, ctx=ast.Load()), symbols, shadowed)
+        == "flask_sqlalchemy.SQLAlchemy"
+    ):
+        return {
+            "class": "flask_sqlalchemy.SQLAlchemy",
+            "path": path,
+            "api_contract_assumptions": [
+                "flask_sqlalchemy.SQLAlchemy default Model semantics"
+            ],
+        }
     return None
 
 
-def _db_read_statement(
+def _db_python_flask_mutated(tree, receiver):
+    receivers = {receiver}
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, (ast.Assign, ast.AnnAssign))
+            and isinstance(node.value, ast.Name)
+            and node.value.id in receivers
+        ):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            receivers.update(
+                target.id for target in targets if isinstance(target, ast.Name)
+            )
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(
+            node.ctx, (ast.Store, ast.Del)
+        ):
+            root = node.value
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            if (
+                isinstance(root, ast.Name)
+                and root.id in receivers
+                and node.attr in {"Model", "model_class", "__dict__"}
+            ):
+                return True
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "setattr"
+            and len(node.args) >= 2
+        ):
+            if (
+                isinstance(node.args[0], ast.Name)
+                and node.args[0].id in receivers
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value in {"Model", "model_class"}
+            ):
+                return True
+        if _db_python_receiver_escape(node, receivers):
+            return True
+    return False
+
+
+def _db_python_receiver_escape(node, receivers):
+    children = (
+        [*node.args, *(keyword.value for keyword in node.keywords)]
+        if isinstance(node, ast.Call)
+        else list(ast.iter_child_nodes(node))
+    )
+    return isinstance(node, (ast.Call, ast.List, ast.Tuple, ast.Set, ast.Dict)) and any(
+        isinstance(item, ast.Name) and item.id in receivers
+        for child in children
+        for item in ast.walk(child)
+    )
+
+
+def _db_python_has_model_base(node, bases, model_bases):
+    return any(
+        isinstance(base, ast.Name) and base.id in bases for base in node.bases
+    ) or any(
+        isinstance(base, ast.Attribute)
+        and base.attr == "Model"
+        and isinstance(base.value, ast.Name)
+        and base.value.id in model_bases
+        for base in node.bases
+    )
+
+
+def _db_python_model_assumptions(node, model_bases):
+    return (
+        ["flask_sqlalchemy.SQLAlchemy default Model semantics"]
+        if any(
+            isinstance(base, ast.Attribute)
+            and isinstance(base.value, ast.Name)
+            and base.value.id in model_bases
+            for base in node.bases
+        )
+        else []
+    )
+
+
+def _db_python_executed_statement(
     statement,
     exp,
-    path,
-    digest,
-    index,
     dialect,
-    tables,
-    operations,
+    driver,
+    name,
+    bindings,
+    location,
     queries,
     gaps,
     *,
-    line=None,
+    parse_sql,
+    query,
+    read_statement,
 ):
-    loc = {"path": path, "sha256": digest, "statement": index}
-    if line is not None:
-        loc["line"] = line
-    if isinstance(statement, exp.Command):
-        gaps.append("sql_command_fallback:" + path)
-    elif isinstance(statement, exp.Create):
-        if statement.kind == "INDEX" and isinstance(statement.this, exp.Index):
-            index = statement.this
-            index_name = _db_index_name(index, exp, path, dialect, gaps)
-
-            table_name = _db_table_name(index.args.get("table"), dialect)
-            if table_name not in tables:
-                gaps.append("index_table_unresolved:" + str(table_name))
-            else:
-                tables[table_name]["indexes"].append(
-                    _db_index_fact(
-                        index,
-                        index_name,
-                        statement,
-                        exp,
-                        dialect,
-                        tables[table_name],
-                        loc,
-                        gaps,
-                    )
-                )
-            operations.append(
-                {"op": "create_index", "table": table_name, "source": loc}
-            )
-        elif statement.kind == "TABLE" and isinstance(statement.this, exp.Schema):
-            _db_create_table(statement, exp, dialect, loc, tables, operations, gaps)
-        else:
-            gaps.append("unsupported_create:" + path)
-    elif isinstance(statement, exp.Alter):
-        _db_alter(statement, exp, dialect, loc, tables, operations, gaps)
-    elif isinstance(statement, exp.Drop):
-        _db_drop_statement(statement, exp, dialect, loc, tables, operations, gaps)
-    elif isinstance(statement, (exp.Select, exp.Insert, exp.Update, exp.Delete)):
-        _db_query(statement, exp, dialect, loc, queries, gaps)
-    else:
-        gaps.append("unsupported_statement:" + path)
-
-
-def _db_validate_index_columns(index, exp, table, path, gaps):
-    params = index.args.get("params")
-    columns = (
-        params.args.get("columns") if isinstance(params, exp.IndexParameters) else None
-    )
-    if not columns or any(
-        not isinstance(item, exp.Ordered)
-        or not isinstance(item.this, exp.Column)
-        or item.this.table
-        or item.this.db
-        or item.this.catalog
-        or not isinstance(item.this.this, exp.Identifier)
-        for item in columns
-    ):
-        gaps.append("unsupported_index_expression:" + path)
-        return
-    names = {str(c["name"]).strip('"`[]').lower() for c in table["columns"]}
-    if any(item.this.name.lower() not in names for item in columns):
-        gaps.append("index_column_unresolved:" + path)
-    return columns
-
-
-def _db_index_fact(index, name, statement, exp, dialect, table, loc, gaps):
-    columns = _db_validate_index_columns(index, exp, table, loc["path"], gaps) or []
-    fact = {
-        "name": name,
-        "unique": bool(statement.args.get("unique") or index.args.get("unique")),
-        "columns": sorted(_db_ident(item.this.this, dialect) for item in columns),
-    }
-    params = index.args.get("params")
-    where = (
-        params.args.get("where") if isinstance(params, exp.IndexParameters) else None
-    )
-    if where is not None:
-        fact["partial"] = True
-        if not isinstance(where, exp.Where):
-            gaps.append("unsupported_index_predicate:" + loc["path"])
-            return fact
-        known = {
-            "_declared_columns": {
-                str(c["name"]).strip('"`[]').lower() for c in table["columns"]
-            }
-        }
-        check = _db_column_check_fact(
-            exp.CheckColumnConstraint(this=where.this), exp, dialect, known, loc, gaps
-        )
-        if check is not None:
-            fact["predicate_sha256"] = check["expression_sha256"]
-    return fact
-
-
-def _db_empty_table(name):
-    return {
-        "name": name,
-        "columns": [],
-        "primary_key": [],
-        "foreign_keys": [],
-        "unique": [],
-        "indexes": [],
-    }
-
-
-def _db_sqlite_type_tokens(statements, sqlglot, text):
-    """Preserve original SQLite type tokens before SQLGlot normalizes them."""
-    from bisect import bisect_right
-
-    tokens = sqlglot.Dialect.get_or_raise("sqlite").tokenize(text)
-    starts = [token.start for token in tokens]
-    for statement in statements:
-        if statement is None:
-            continue
-        for column in statement.find_all(sqlglot.exp.ColumnDef):
-            end = column.this.meta.get("end")
-            if not isinstance(end, int):
-                continue
-            index = bisect_right(starts, end)
-            if index + 1 < len(tokens):
-                column.meta["sqlite_exact_integer_type"] = tokens[
-                    index
-                ].text.upper() == "INTEGER" and tokens[index + 1].token_type.name in {
-                    "PRIMARY_KEY",
-                    "NOT",
-                    "NULL",
-                    "UNIQUE",
-                    "CHECK",
-                    "REFERENCES",
-                    "CONSTRAINT",
-                    "COLLATE",
-                    "DEFAULT",
-                }
-
-
-def _db_valid_create_items(table_node, items, exp, path, gaps):
-    if (
-        not isinstance(table_node, exp.Table)
-        or not isinstance(table_node.this, exp.Identifier)
-        or not table_node.this.name.strip()
-    ):
-        gaps.append("malformed_create_table:" + path)
-        return False
-    for item in items:
-        if isinstance(item, exp.ColumnDef) and (
-            not isinstance(item.this, exp.Identifier) or not item.this.name.strip()
-        ):
-            gaps.append("malformed_column_name:" + path)
-            return False
-        if isinstance(item, exp.Constraint) and not item.expressions:
-            gaps.append("malformed_table_constraint:" + path)
-            return False
-        if not isinstance(
-            item,
-            (
-                exp.ColumnDef,
-                exp.Constraint,
-                exp.PrimaryKey,
-                exp.ForeignKey,
-                exp.UniqueColumnConstraint,
-            ),
-        ):
-            gaps.append("unsupported_table_element:" + path)
-            return False
-    return True
-
-
-def _db_create_table(statement, exp, dialect, loc, tables, operations, gaps):
-    table_node = statement.this.this
-    items = statement.this.expressions
-    if not _db_valid_create_items(table_node, items, exp, loc["path"], gaps):
-        return
-    table_name = _db_table_name(table_node, dialect)
-    if table_name in tables:
-        if statement.args.get("exists"):
-            operations.append(
-                {"op": "create_table_if_not_exists", "table": table_name, "source": loc}
-            )
-            return
-        gaps.append("duplicate_create_table:" + loc["path"])
-        return
-    table = tables.setdefault(table_name, _db_empty_table(table_name))
-    primary_count = sum(
-        isinstance(kind, (exp.PrimaryKey, exp.PrimaryKeyColumnConstraint))
-        for item in items
-        for kind in (
-            [part.args.get("kind") for part in item.constraints]
-            if isinstance(item, exp.ColumnDef)
-            else item.expressions
-            if isinstance(item, exp.Constraint)
-            else [item]
-        )
-    )
-    if primary_count > 1:
-        gaps.append("duplicate_primary_key:" + loc["path"])
-    table["_declared_columns"] = {
-        item.this.name.lower() for item in items if isinstance(item, exp.ColumnDef)
-    }
-    for item in items:
-        if isinstance(item, exp.ColumnDef):
-            _db_column_fact(item, exp, dialect, table, loc, gaps)
-        elif isinstance(item, exp.Constraint):
-            for constraint in item.expressions:
-                _db_constraint_fact(constraint, exp, dialect, table, loc, gaps)
-        else:
-            _db_constraint_fact(item, exp, dialect, table, loc, gaps)
-    _db_table_constraint_references(table, loc, gaps)
-    table.pop("_declared_columns")
-    table["primary_key"] = sorted(set(table["primary_key"]))
-    table["unique"] = sorted(
-        {json.dumps(x, separators=(",", ":")): x for x in table["unique"]}.values(),
-        key=lambda x: json.dumps(x),
-    )
-    table["foreign_keys"].sort(key=lambda x: json.dumps(x, sort_keys=True))
-    table["columns"].sort(key=lambda x: x["name"])
-    operations.append({"op": "create_table", "table": table_name, "source": loc})
-
-
-def _db_column_fact(column, exp, dialect, table, loc, gaps):
-    if not isinstance(column.this, exp.Identifier) or not column.this.name.strip():
-        gaps.append("malformed_column_name:" + loc["path"])
-        return
-    name = _db_ident(column.this, dialect)
-    constraints = [c.args.get("kind") for c in column.constraints]
-    checks = []
-    for constraint in constraints:
-        _db_apply_column_constraint(
-            constraint,
-            column,
-            constraints,
+    if isinstance(statement, (exp.Select, exp.Insert, exp.Update, exp.Delete)):
+        _db_python_scoped_query(
+            statement,
+            exp,
+            dialect,
+            driver,
             name,
-            checks,
+            bindings,
+            location,
+            queries,
+            gaps,
+            parse_sql=parse_sql,
+            query=query,
+            read_statement=read_statement,
+        )
+    elif (
+        driver in {"sqlite", "sqlite_memory", "sqlite_uncertain"}
+        and isinstance(statement, exp.Create)
+        and (statement.kind == "TABLE")
+        and isinstance(statement.this, exp.Schema)
+        and (not statement.args.get("exists"))
+    ):
+        _db_python_scoped_create(
+            statement,
             exp,
             dialect,
-            table,
-            loc,
+            name,
+            bindings,
+            location,
+            queries,
             gaps,
+            parse_sql=parse_sql,
+            query=query,
+            read_statement=read_statement,
         )
-    table["columns"].append(
-        {
-            "name": name,
-            "type": column.args["kind"].sql(dialect=dialect)
-            if column.args.get("kind")
-            else None,
-            "nullable": not any(
-                isinstance(
-                    c, (exp.NotNullColumnConstraint, exp.PrimaryKeyColumnConstraint)
-                )
-                for c in constraints
-            ),
-            "source": loc,
-        }
-    )
-    if checks:
-        table["columns"][-1]["checks"] = checks
-    if any(isinstance(c, exp.AutoIncrementColumnConstraint) for c in constraints):
-        table["columns"][-1]["autoincrement"] = True
+    else:
+        schemas = dict(bindings.get(("sqlite_receiver_schemas",), {}))
+        schemas.pop(name, None)
+        bindings["sqlite_receiver_schemas",] = schemas
+        gaps.append("python_executed_non_query_unsupported:" + location["path"])
 
 
-def _db_apply_column_constraint(
-    constraint, column, constraints, name, checks, exp, dialect, table, loc, gaps
+def _db_python_scoped_query(
+    statement,
+    exp,
+    dialect,
+    driver,
+    name,
+    bindings,
+    location,
+    queries,
+    gaps,
+    *,
+    parse_sql,
+    query,
+    read_statement,
 ):
-    if isinstance(constraint, exp.PrimaryKeyColumnConstraint):
-        table["primary_key"].append(name)
-    elif isinstance(constraint, exp.UniqueColumnConstraint):
-        table["unique"].append([name])
-    elif isinstance(constraint, exp.Reference):
-        ref = _db_reference_fact(constraint, [name], exp, dialect, loc, gaps)
-        if ref is not None:
-            table["foreign_keys"].append(ref)
-    elif isinstance(constraint, exp.CheckColumnConstraint):
-        check = _db_column_check_fact(constraint, exp, dialect, table, loc, gaps)
-        if check is not None:
-            checks.append(check)
-    elif isinstance(constraint, exp.AutoIncrementColumnConstraint):
-        _db_validate_autoincrement(column, constraints, exp, dialect, loc, gaps)
-    elif not isinstance(
-        constraint, (exp.NotNullColumnConstraint, exp.DefaultColumnConstraint)
+    location["kind"] = (
+        "sqlite" if driver in {"sqlite_memory", "sqlite_uncertain"} else driver
+    ) + "_execute"
+    query(statement, exp, dialect, location, queries, gaps)
+    if driver == "sqlite_memory":
+        queries[-1]["private_schema_only"] = True
+    if driver == "sqlite_uncertain" or name in bindings.get(
+        ("sqlite_escaped_receivers",), set()
     ):
-        gaps.append("unsupported_column_constraint:" + loc["path"])
-
-
-def _db_validate_autoincrement(column, constraints, exp, dialect, loc, gaps):
-    primary = [c for c in constraints if isinstance(c, exp.PrimaryKeyColumnConstraint)]
-    if (
-        dialect != "sqlite"
-        or column.meta.get("sqlite_exact_integer_type") is not True
-        or len(primary) != 1
-        or primary[0].args.get("desc") is True
-    ):
-        gaps.append("invalid_autoincrement:" + loc["path"])
-
-
-def _db_column_check_fact(constraint, exp, dialect, table, loc, gaps):
-    from hashlib import sha256
-
-    expression = constraint.this
-    allowed = (
-        exp.Column,
-        exp.Identifier,
-        exp.Literal,
-        exp.In,
-        exp.GT,
-        exp.GTE,
-        exp.LT,
-        exp.LTE,
-        exp.Between,
-        exp.And,
-        exp.Or,
-        exp.Paren,
-        exp.EQ,
-        exp.NEQ,
-        exp.Is,
-        exp.Null,
-        exp.Boolean,
-        exp.Not,
-        exp.Neg,
-    )
-    if expression is None or any(
-        not isinstance(node, allowed) for node in expression.walk()
-    ):
-        gaps.append("unsupported_check_expression:" + loc["path"])
-        return None
-    columns = list(expression.find_all(exp.Column))
-    if any(
-        c.table or c.name.lower() not in table.get("_declared_columns", set())
-        for c in columns
-    ):
-        gaps.append("check_column_unresolved:" + loc["path"])
-        return None
-    canonical = expression.sql(dialect=dialect, pretty=False)
-    return {
-        "expression_sha256": sha256(canonical.encode()).hexdigest(),
-        "columns": sorted({_db_ident(c.this, dialect) for c in columns}),
-        "operators": sorted(
-            {
-                type(node).__name__
-                for node in expression.walk()
-                if not isinstance(node, (exp.Column, exp.Identifier, exp.Literal))
-            }
-        ),
+        queries[-1]["schema_unknown"] = True
+    scoped = bindings.get(("sqlite_receiver_schemas",), {}).get(name, {})
+    relevant = {
+        table: deepcopy(scoped[table])
+        for table in queries[-1]["tables"]
+        if table in scoped
     }
+    if relevant:
+        queries[-1]["scoped_tables"] = relevant
 
 
-def _db_table_constraint_references(table, loc, gaps):
-    names = table["_declared_columns"]
-    values = list(table["primary_key"])
-    values.extend(name for group in table["unique"] for name in group)
-    values.extend(name for item in table["foreign_keys"] for name in item["columns"])
-    if any(name.strip('"`[]').lower() not in names for name in values):
-        gaps.append("table_constraint_column_unresolved:" + loc["path"])
-
-
-def _db_constraint_fact(constraint, exp, dialect, table, loc, gaps):
-    if isinstance(constraint, exp.PrimaryKey):
-        table["primary_key"].extend(
-            _db_ident(x, dialect) for x in constraint.expressions
-        )
-    elif isinstance(constraint, exp.UniqueColumnConstraint):
-        schema = constraint.this
-        table["unique"].append(
-            [_db_ident(x, dialect) for x in schema.expressions]
-            if isinstance(schema, exp.Schema)
-            else []
-        )
-    elif isinstance(constraint, exp.ForeignKey):
-        columns = constraint.expressions
-        if (
-            not columns
-            or constraint.args.get("options")
-            or any(not isinstance(x, exp.Identifier) for x in columns)
-        ):
-            gaps.append("unsupported_foreign_key:" + loc["path"])
-            return
-        ref = _db_reference_fact(
-            constraint.args.get("reference"),
-            [_db_ident(x, dialect) for x in columns],
-            exp,
-            dialect,
-            loc,
-            gaps,
-        )
-        if ref is not None:
-            table["foreign_keys"].append(ref)
-    else:
-        gaps.append("unsupported_table_constraint:" + loc["path"])
-
-
-def _db_reference_fact(reference, columns, exp, dialect, loc, gaps):
-    schema = reference.this if isinstance(reference, exp.Reference) else None
-    if (
-        not isinstance(schema, exp.Schema)
-        or reference.args.get("options")
-        or not isinstance(schema.this, exp.Table)
-        or not schema.expressions
-        or len(schema.expressions) != len(columns)
-        or any(not isinstance(x, exp.Identifier) for x in schema.expressions)
-    ):
-        gaps.append("unsupported_foreign_key:" + loc["path"])
-        return None
-    return {
-        "columns": columns,
-        "target_table": _db_table_name(schema.this, dialect),
-        "target_columns": [_db_ident(x, dialect) for x in schema.expressions],
-    }
-
-
-def _db_alter(statement, exp, dialect, loc, tables, operations, gaps):
-    name = _db_table_name(statement.this, dialect)
-    table = tables.get(name)
-    actions = statement.args.get("actions") or []
-    if table is None or not actions:
-        gaps.append("alter_target_unresolved:" + loc["path"])
+def _db_python_scoped_create(
+    statement,
+    exp,
+    dialect,
+    name,
+    bindings,
+    location,
+    queries,
+    gaps,
+    *,
+    parse_sql,
+    query,
+    read_statement,
+):
+    if name in bindings.get(("sqlite_escaped_receivers",), set()):
+        gaps.append("python_connection_escaped_schema_unproven:" + location["path"])
         return
-    for action in actions:
-        _db_alter_action(
-            action, exp, dialect, loc, name, table, tables, operations, gaps
-        )
-
-
-def _db_alter_action(action, exp, dialect, loc, name, table, tables, operations, gaps):
-    if isinstance(action, exp.ColumnDef):
-        if not isinstance(action.this, exp.Identifier) or not action.this.name.strip():
-            gaps.append("malformed_alter_column:" + loc["path"])
-            return
-        column_name = _db_ident(action.this, dialect)
-        if any(column["name"] == column_name for column in table["columns"]):
-            gaps.append("alter_add_column_duplicate:" + loc["path"])
-            return
-        _db_column_fact(action, exp, dialect, table, loc, gaps)
-        operations.append(
-            {"op": "add_column", "table": name, "column": column_name, "source": loc}
-        )
-    elif isinstance(action, exp.Drop) and action.args.get("kind") == "COLUMN":
-        for column in action.args.get("tables") or []:
-            column_name = _db_ident(column.this, dialect)
-            if not any(item["name"] == column_name for item in table["columns"]):
-                gaps.append("alter_drop_column_unresolved:" + loc["path"])
-                continue
-            _db_remove_column(table, column_name, tables)
-            operations.append(
-                {
-                    "op": "drop_column",
-                    "table": name,
-                    "column": column_name,
-                    "source": loc,
-                }
-            )
-    elif isinstance(action, exp.RenameColumn):
-        old = _db_ident(action.this.this, dialect)
-        new = _db_ident(action.args["to"].this, dialect)
-        names = {column["name"] for column in table["columns"]}
-        if old not in names or new in names:
-            gaps.append("rename_column_target_invalid:" + loc["path"])
-            return
-        _db_rename_column(table, old, new, name, tables)
-        operations.append(
-            {
-                "op": "rename_column",
-                "table": name,
-                "from": old,
-                "to": new,
-                "source": loc,
-            }
-        )
-    elif isinstance(action, exp.AlterRename) and isinstance(action.this, exp.Table):
-        _db_rename_table(
-            name, _db_table_name(action.this, dialect), tables, operations, loc, gaps
-        )
-    else:
-        gaps.append("alter_semantics_incomplete:" + loc["path"])
-
-
-def _db_remove_column(table, name, tables):
-    table["columns"] = [column for column in table["columns"] if column["name"] != name]
-    table["primary_key"] = [column for column in table["primary_key"] if column != name]
-    table["unique"] = [columns for columns in table["unique"] if name not in columns]
-    table["foreign_keys"] = [
-        fk for fk in table["foreign_keys"] if name not in fk["columns"]
-    ]
-    table["indexes"] = [
-        index for index in table["indexes"] if name not in index["columns"]
-    ]
-
-
-def _db_rename_column(table, old, new, name, tables):
-    for column in table["columns"]:
-        if column["name"] == old:
-            column["name"] = new
-    table["primary_key"] = [
-        new if column == old else column for column in table["primary_key"]
-    ]
-    table["unique"] = [
-        [new if column == old else column for column in cols]
-        for cols in table["unique"]
-    ]
-    for fk in table["foreign_keys"]:
-        fk["columns"] = [new if column == old else column for column in fk["columns"]]
-    for index in table["indexes"]:
-        index["columns"] = [
-            new if column == old else column for column in index["columns"]
-        ]
-    for owner in tables.values():
-        for fk in owner["foreign_keys"]:
-            if fk["target_table"] == name:
-                fk["target_columns"] = [
-                    new if column == old else column for column in fk["target_columns"]
-                ]
-
-
-def _db_rename_table(old, new, tables, operations, loc, gaps):
-    if old not in tables or new in tables:
-        gaps.append("rename_table_target_invalid:" + loc["path"])
-        return
-    table = tables.pop(old)
-    table["name"] = new
-    tables[new] = table
-    for owner in tables.values():
-        for fk in owner["foreign_keys"]:
-            if fk["target_table"] == old:
-                fk["target_table"] = new
-    operations.append({"op": "rename_table", "from": old, "to": new, "source": loc})
-
-
-def _db_drop_statement(statement, exp, dialect, loc, tables, operations, gaps):
-    kind = statement.args.get("kind")
-    targets = statement.args.get("tables") or []
-    if kind == "TABLE":
-        for target in targets:
-            name = _db_table_name(target, dialect)
-            if name not in tables:
-                if not statement.args.get("exists"):
-                    gaps.append("drop_table_target_unresolved:" + loc["path"])
-            else:
-                del tables[name]
-            operations.append({"op": "drop_table", "table": name, "source": loc})
-    elif kind == "INDEX":
-        target = _db_ident(targets[0], dialect) if targets else None
-        found = False
-        for table in tables.values():
-            before = len(table["indexes"])
-            table["indexes"] = [
-                index for index in table["indexes"] if index["name"] != target
-            ]
-            found = found or len(table["indexes"]) != before
-        if not found:
-            gaps.append("drop_index_target_unresolved:" + loc["path"])
-        operations.append({"op": "drop_index", "index": target, "source": loc})
-    else:
-        gaps.append("unsupported_drop:" + loc["path"])
-
-
-def _db_query_wildcards(statement, exp, dialect, alias_map, path, gaps):
-    columns = []
-    for projection in statement.args.get("expressions") or []:
-        target = None
-        if isinstance(projection, exp.Star):
-            columns.extend(
-                {"table": table, "name": "*", "wildcard": True}
-                for table in sorted(set(alias_map.values()))
-            )
-        elif isinstance(projection, exp.Column) and isinstance(
-            projection.this, exp.Star
-        ):
-            target = alias_map.get(projection.table)
-            if target is None:
-                gaps.append("unresolved_query_qualifier:" + path)
-            else:
-                columns.append({"table": target, "name": "*", "wildcard": True})
-    return columns
-
-
-def _db_query(statement, exp, dialect, loc, queries, gaps):
-    ctes = {cte.alias_or_name for cte in statement.find_all(exp.CTE)}
-    nested = any(select is not statement for select in statement.find_all(exp.Select))
-    if ctes or nested:
-        gaps.append(
-            ("unsupported_cte_scope:" if ctes else "unsupported_nested_query_scope:")
-            + loc["path"]
-        )
-        queries.append(
-            {
-                "operation": type(statement).__name__.lower(),
-                "tables": [],
-                "columns": [],
-                "source": loc,
-            }
-        )
-        return
-    alias_map = {}
-    for table in statement.find_all(exp.Table):
-        if table.name and table.alias_or_name not in ctes:
-            relation = _db_table_name(table, dialect)
-            if (
-                table.alias_or_name in alias_map
-                and alias_map[table.alias_or_name] != relation
-            ):
-                gaps.append("ambiguous_query_alias:" + loc["path"])
-                queries.append(
-                    {
-                        "operation": type(statement).__name__.lower(),
-                        "tables": [],
-                        "columns": [],
-                        "source": loc,
-                    }
-                )
-                return
-            alias_map[table.alias_or_name] = relation
-    tables = sorted(set(alias_map.values()))
-    columns = _db_query_wildcards(statement, exp, dialect, alias_map, loc["path"], gaps)
-    for column in statement.find_all(exp.Column):
-        if not column.name or isinstance(column.this, exp.Star):
-            continue
-        if column.table:
-            target = alias_map.get(column.table)
-            if target is None:
-                gaps.append("unresolved_query_qualifier:" + loc["path"])
-                continue
-        elif len(tables) == 1:
-            target = tables[0]
-        else:
-            gaps.append("unresolved_query_column_scope:" + loc["path"])
-            continue
-        columns.append({"table": target, "name": _db_ident(column.this, dialect)})
-    queries.append(
-        {
-            "operation": type(statement).__name__.lower(),
-            "tables": tables,
-            "columns": sorted(columns, key=lambda x: (x["table"], x["name"])),
-            "source": loc,
-        }
+    key = ("sqlite_receiver_schemas",)
+    schemas = dict(bindings.get(key, {}))
+    local_tables = deepcopy(schemas.get(name, {}))
+    read_statement(
+        statement,
+        exp,
+        location["path"],
+        location["sha256"],
+        location["statement"],
+        dialect,
+        local_tables,
+        [],
+        queries,
+        gaps,
+        line=location["line"],
     )
+    schemas[name] = local_tables
+    bindings[key] = schemas
+
+
+def _db_python_sql_literal(node, symbols, shadowed, bindings=None):
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name) and bindings and node.id in bindings:
+        return bindings[node.id][0]
+    if (
+        isinstance(node, ast.Call)
+        and _db_python_is_text_call(node, symbols, shadowed)
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and isinstance(node.args[0].value, str)
+    ):
+        return node.args[0].value
+    return None
+
+
+def _db_python_is_text_call(node, symbols, shadowed):
+    return _db_python_call(
+        node, "sqlalchemy.text", symbols, shadowed
+    ) or _db_python_call(node, "sqlalchemy.sql.text", symbols, shadowed)
+
+
+def _db_python_contains_text(node, symbols, shadowed, bindings=None):
+    if isinstance(node, ast.Name) and bindings and node.id in bindings:
+        return bindings[node.id][1]
+    return any(
+        isinstance(child, ast.Call)
+        and _db_python_is_text_call(child, symbols, shadowed)
+        for child in ast.walk(node)
+    )
+
+
+def _db_python_module_name(path):
+    parts = list(Path(path).with_suffix("").parts)
+    if parts and parts[-1] == "__init__":
+        parts.pop()
+    return ".".join(parts)
+
+
+def _db_python_import_module(current, node):
+    if node.level:
+        package = current.split(".")[:-1]
+        keep = max(0, len(package) - node.level + 1)
+        base = package[:keep]
+        suffix = node.module.split(".") if node.module else []
+        return ".".join(base + suffix)
+    return node.module or ""
+
+
+# SQLite statement execution uses explicit parser and projection callbacks.

@@ -472,3 +472,80 @@ def test_mutated_decorator_provider_keeps_receiver_unknown(tmp_path):
 def test_unresolved_base_keeps_decorated_receiver_unknown(tmp_path):
     source = _CONSUMER.replace("class Child:", "class Child(ExternalBase):")
     assert _case(tmp_path, _DECORATOR, source) is False
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        "credential_role_identity_effects",
+        "credential_role_method_use_getter_audit",
+        "mock_fixture_provenance",
+    ],
+)
+def test_credential_fixture_epoch_is_import_order_independent(first):
+    """An isolated test shard must bind the complete helper epoch on first import."""
+    import subprocess
+    import sys
+
+    script = """
+import importlib, sys
+importlib.import_module("factoryline." + sys.argv[1])
+from factoryline.credential_role_identity_effects import module_fixture_helper_epoch
+from factoryline.mock_fixture_provenance import CACHE_HELPERS
+helpers = module_fixture_helper_epoch()
+assert helpers and all(helper in CACHE_HELPERS for helper in helpers)
+"""
+    subprocess.run([sys.executable, "-B", "-c", script, first], check=True, timeout=30)
+
+
+def test_local_witness_requires_external_check_only_after_local_eligibility(
+    monkeypatch,
+):
+    import ast
+    from types import SimpleNamespace
+    from factoryline import mock_fixture_provenance as fixture, pytest_collection_audit
+
+    fn = ast.parse("def test_login():\n    label = 'sample'").body[0]
+    assignment = fn.body[0]
+    index = {"source": SimpleNamespace(parents={"test_login.py": {id(assignment): fn}})}
+    calls = []
+
+    def reject_external(*args):
+        calls.append(args[-1])
+        return False
+
+    monkeypatch.setattr(
+        fixture, "_app_test_function_external_uses_clear", reject_external
+    )
+    for name in (
+        "_app_drf_enrollment",
+        "_app_pytest_store_enrollment",
+        "_app_unittest_enrollment",
+    ):
+        monkeypatch.setattr(fixture, name, lambda *_: None)
+    for witness in (None, {"bound": True}):
+        monkeypatch.setattr(
+            pytest_collection_audit,
+            "captured_pytest_django_user_fixture",
+            lambda *_, value=witness: value,
+        )
+        outcome = fixture._application_test_secret_from_local_binding(
+            index, "test_login.py", assignment.value, assignment, "label"
+        )
+        assert not outcome["eligible"] and outcome["classification"] == "UNPROVEN"
+        assert calls == ([fn] if witness else [])
+    assert "non-test caller" in outcome["reason"]
+
+
+def test_no_factory_creation_does_not_search_for_provider(monkeypatch):
+    from factoryline import credential_identity_audit as audit
+
+    monkeypatch.setattr(
+        audit, "_app_factory_test_context", lambda *_: (None, None, {}, ())
+    )
+    monkeypatch.setattr(
+        audit,
+        "_app_factory_client_requests",
+        lambda *_: pytest.fail("unreachable client query"),
+    )
+    assert audit._app_factory_test_authority({}, None, None, "label") is None

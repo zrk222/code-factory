@@ -270,6 +270,71 @@ def test_claude_hook_plugin_hashes_input_without_retaining_it(tmp_path: Path) ->
     assert json.loads(text)["tool_name"] == "Bash"
 
 
+def test_session_lock_is_released_on_writer_failure(tmp_path: Path):
+    import runpy
+
+    hook = (
+        Path(__file__).parents[1]
+        / "plugins/code-factory-session-recorder/scripts/record_hook.py"
+    )
+    session_lock = runpy.run_path(str(hook))["session_lock"]
+    with pytest.raises(RuntimeError, match="writer stopped"), session_lock(tmp_path):
+        raise RuntimeError("writer stopped")
+    with session_lock(tmp_path):
+        assert not list(tmp_path.glob("*.json"))
+
+
+def test_claude_hook_plugin_concurrent_events_form_an_immutable_chain(
+    tmp_path: Path,
+) -> None:
+    script = (
+        Path(__file__).parents[1]
+        / "plugins"
+        / "code-factory-session-recorder"
+        / "scripts"
+        / "record_hook.py"
+    )
+    secret = "concurrent-private-command"
+    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(tmp_path)}
+    payload = json.dumps(
+        {
+            "session_id": "concurrent-session",
+            "tool_name": "Bash",
+            "tool_input": {"command": secret},
+        }
+    )
+    from concurrent.futures import ThreadPoolExecutor
+
+    def record(event):
+        subprocess.run(
+            [sys.executable, str(script), event],
+            input=payload,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=15,
+            check=True,
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(record, ["pre-tool", "stop"] * 8))
+
+    folder = next(
+        (tmp_path / ".factory" / "session-recorder" / "claude-hooks").iterdir()
+    )
+    paths = sorted(folder.glob("*.json"))
+    assert len(paths) == 16
+    records = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
+    assert all(secret not in path.read_text(encoding="utf-8") for path in paths)
+    assert records[0]["previous_event_sha256"] is None
+    for previous, current in zip(records, records[1:]):
+        assert current["previous_event_sha256"] == previous["event_sha256"]
+    paths[0].unlink()
+    record("stop")
+    final = json.loads((folder / "000017-stop.json").read_bytes())
+    assert final["previous_event_sha256"] == records[-1]["event_sha256"]
+
+
 def test_observed_session_rejects_reused_or_mismatched_admission_before_execution(
     tmp_path: Path,
 ) -> None:

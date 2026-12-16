@@ -713,3 +713,190 @@ def _sarif_result(row: dict) -> dict:
             "factoryFinding/v1": hashlib.sha256(raw).hexdigest()
         }
     return result
+
+
+def _scan_findings(result: dict) -> list:
+    findings = list(result.get("static_security", {}).get("findings", []))
+    findings.extend(result.get("text_integrity", {}).get("findings", []))
+    deep = result.get("deep_audit") or {}
+    findings.extend(deep.get("native_domains", {}).get("findings", []))
+    for lane in deep.get("lanes", []):
+        if lane.get("measurement_id") != "python_ast_security":
+            findings.extend((lane.get("result") or {}).get("findings", []))
+    # The scan and lane projections can contain the same native observation.
+    seen_native = set()
+    displayed = []
+    for row in findings:
+        identity = (row.get("lane_id"), row.get("finding_id"))
+        if all(identity):
+            if identity in seen_native:
+                continue
+            seen_native.add(identity)
+        displayed.append(row)
+    return displayed
+
+
+def scan_output_contract() -> dict:
+    """Discover the bundled additive output boundary without scanning a workspace."""
+    from importlib.resources import files
+
+    raw = files("factoryline").joinpath("data/repo_scan.schema.json").read_bytes()
+    schema = json.loads(raw)
+    if (
+        not isinstance(schema, dict)
+        or schema.get("$id") != "urn:code-factory:repo-scan:v1"
+        or "$schema" not in schema
+    ):
+        raise ValueError("Invalid bundled scan output contract")
+    return {
+        "schema": "factory.scan-interface-discovery.v1",
+        "contract_sha256": hashlib.sha256(raw).hexdigest(),
+        "output_schema": schema,
+    }
+
+
+def _sarif_scan_properties(result: dict, code: int, contract=None) -> dict:
+    coverage = result.get("static_security", {}).get("audit_coverage", {})
+    coverage = coverage.get("python_ast_security", coverage)
+    keys = (
+        "complete",
+        "measurement_state",
+        "files_discovered",
+        "files_attempted",
+        "files_audited",
+        "inventory_complete",
+        "audit_rate",
+    )
+    properties = {
+        "state": result.get("state", "INVALID"),
+        "verdict": result.get("verdict", "INCOMPLETE"),
+        "exitCode": code,
+        "releaseApproval": False,
+        "claimBoundary": "Output adaptation does not independently validate evidence or grant release approval.",
+        "staticCoverage": {k: coverage[k] for k in keys if k in coverage},
+        "deepLanes": [
+            {"measurementId": row.get("measurement_id"), "state": row.get("state")}
+            for row in (result.get("deep_audit") or {}).get("lanes", [])
+        ],
+    }
+    scan_hash = result.get("scan_sha256")
+    if isinstance(scan_hash, str) and re.fullmatch("[0-9a-f]{64}", scan_hash):
+        properties["scanSha256"] = scan_hash
+    if partition := result.get("source_partition"):
+        properties["sourcePartition"] = partition
+    if integrity := result.get("text_integrity"):
+        properties["stagedTextIntegrity"] = {
+            key: integrity[key]
+            for key in (
+                "coverage",
+                "omitted",
+                "omitted_count",
+                "unsupported_extensions",
+            )
+        }
+    if "file_policy" in result:
+        properties["filePolicy"] = result["file_policy"]
+    properties.update(_sarif_native_context(result))
+    properties["contractSha256"] = (contract or scan_output_contract())[
+        "contract_sha256"
+    ]
+    return properties
+
+
+def _sarif_native_context(result: dict) -> dict:
+    security = result.get("static_security") or {}
+    policy = security.get("policy_scopes", {}).get("native_static", {}).get("state")
+    properties = {"nativePolicyState": policy} if policy is not None else {}
+    native = (result.get("deep_audit") or {}).get("native_domains") or {}
+    properties["nativeDomains"] = [
+        {
+            "measurementId": row.get("measurement_id"),
+            "state": row.get("state"),
+            **(
+                {"sourceCurrent": row["result"]["source_current"]}
+                if isinstance(row.get("result"), dict)
+                and "source_current" in row["result"]
+                else {}
+            ),
+        }
+        for row in native.get("domains", [])
+    ]
+    return properties
+
+
+def _scan_execution_successful(result: dict) -> bool:
+    """Separate completed findings from an analyzer that could not execute."""
+    static = result.get("static_security", {})
+    layers = [
+        result,
+        static,
+        static.get("python_ast_security", {}),
+        result.get("deep_audit"),
+    ]
+    return all(
+        layer.get("state") not in {"INVALID", "ERROR"}
+        and not str(layer.get("schema", "")).endswith(".error.v1")
+        and layer.get("audit_coverage", {}).get("measurement_state")
+        not in {"invalid", "error", "failed"}
+        for layer in layers
+        if isinstance(layer, dict)
+    )
+
+
+def _scan_sarif(result: dict, code: int, *, contract: dict) -> dict:
+    findings = _scan_findings(result)
+    rows = [_sarif_result(row) for row in findings]
+    accepted = {
+        entry["finding_id"]: entry
+        for entry in (result.get("gate") or {}).get("accepted_findings", [])
+    }
+    for row, finding in zip(rows, findings):
+        if entry := accepted.get(finding.get("finding_id")):
+            row["suppressions"] = [
+                {
+                    "kind": "external",
+                    "status": "accepted",
+                    "justification": entry["reason"],
+                }
+            ]
+    notifications = []
+    if result.get("state") != "PASS" or result.get("verdict") != "PASS":
+        notifications.append(
+            {
+                "level": "warning",
+                "message": {
+                    "text": "Scan is not PASS; findings or evidence gaps remain. No release approval is granted."
+                },
+            }
+        )
+    if any("locations" not in row for row in rows):
+        notifications.append(
+            {
+                "level": "warning",
+                "message": {
+                    "text": "Some findings lack a safe known source location; no location or column was inferred."
+                },
+            }
+        )
+    invocation = {"executionSuccessful": _scan_execution_successful(result)}
+    if notifications:
+        invocation["toolExecutionNotifications"] = notifications
+    return {
+        "version": "2.1.0",
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "Code Factory",
+                        "rules": [
+                            {"id": key} for key in sorted({r["ruleId"] for r in rows})
+                        ],
+                    }
+                },
+                "results": rows,
+                "invocations": [invocation],
+                "properties": _sarif_scan_properties(result, code, contract),
+            }
+        ],
+    }

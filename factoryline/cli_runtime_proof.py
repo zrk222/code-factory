@@ -8,6 +8,17 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from .cli_ide import (
+    _proof_routes,
+    _show_proof_routes,
+    _write_first_proof_comment,
+    _first_proof_repo_error,
+    _step_summary_lines,
+    _write_step_summary,
+    _print_repo_result,
+    _paint,
+)
+
 
 def add_parser(sub: Any) -> None:
     """Register runtime-proof command families."""
@@ -388,3 +399,523 @@ def run(args: Any) -> int:
     if args.cmd == "e2e":
         return _run_e2e(args)
     return _run_reality(args)
+
+
+def _first_proof_preflight(args: Any) -> int | None:
+    """Reject a missing --root; run on the caller's tests when asked."""
+    if not Path(args.root).is_dir():
+        print(
+            f"first-proof: {args.root} is not a folder; nothing was created.",
+            file=sys.stderr,
+        )
+        return 2
+    wants_repo = any(getattr(args, name, None) for name in ("mine", "since", "test"))
+    return _run_first_proof_on_repo(args) if wants_repo else None
+
+
+def _open_t3_thread(args: Any) -> int:
+    """Open the installed read-only watcher from the current T3 project action."""
+    import os
+    import subprocess
+    import sysconfig
+
+    required = (
+        "T3CODE_THREAD_ID",
+        "CF_T3_ENVIRONMENT_ID",
+        "CF_T3_URL",
+        "CF_T3_SESSION_FILE",
+    )
+    missing = [key for key in required if not os.environ.get(key)]
+    if missing:
+        print("Open a T3 terminal and configure " + ", ".join(missing), file=sys.stderr)
+        return 2
+    script = (
+        Path(sysconfig.get_path("data"))
+        / "share/code-factory/t3/t3_checkpoint_projection.mjs"
+    )
+    factory = Path(sysconfig.get_path("scripts")) / (
+        "factory.exe" if os.name == "nt" else "factory"
+    )
+    if not script.is_file() or not factory.is_file():
+        print(
+            "Install the Code Factory wheel on the T3 host to open missions.",
+            file=sys.stderr,
+        )
+        return 2
+    command = [
+        "node",
+        str(script),
+        "--current-thread",
+        "--mission",
+        "--environment-id",
+        os.environ["CF_T3_ENVIRONMENT_ID"],
+        "--url",
+        os.environ["CF_T3_URL"],
+        "--session-file",
+        os.environ["CF_T3_SESSION_FILE"],
+        "--worktree",
+        str(Path(args.root).resolve()),
+        "--factory",
+        str(factory),
+    ]
+    if not args.json:
+        command.append("--summary")
+    if args.checkpoint_store:
+        command.extend(["--checkpoint-store", str(args.checkpoint_store)])
+    try:
+        return subprocess.run(command, timeout=60, check=False).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        print(
+            "Check Node and the local T3 connection. No mission was verified.",
+            file=sys.stderr,
+        )
+        return 2
+
+
+def _first_proof_checkpoint(args: Any) -> int:
+    from .adoption import AdoptionError, t3_checkpoint_first_proof, t3_current_mission
+    from .e2e_proof import E2EProofError
+
+    path = args.t3_checkpoint
+    if (
+        args.current_mission
+        and not path
+        and not any(
+            (
+                args.since,
+                args.test,
+                args.mine,
+                args.out_dir,
+                args.python,
+                args.checkpoint_status,
+                args.require_strict_spec,
+            )
+        )
+    ):
+        return _open_t3_thread(args)
+    if not path or args.since or args.test or args.mine or args.out_dir:
+        print(
+            "Use --t3-checkpoint without --since, --test, --mine or --out-dir.",
+            file=sys.stderr,
+        )
+        return 2
+    require_spec = getattr(args, "require_strict_spec", False)
+    if any(
+        getattr(args, name, None) for name in ("typescript_manifest", "native_manifest")
+    ) and any((args.python, args.current_mission, args.checkpoint_mission)):
+        print(
+            "Select one reviewed manifest without Python or mission flags.",
+            file=sys.stderr,
+        )
+        return 2
+    if require_spec and not args.checkpoint_mission:
+        print("--require-strict-spec requires --checkpoint-mission.", file=sys.stderr)
+        return 2
+    store = args.checkpoint_store or Path.home() / ".factoryline" / "t3-checkpoints"
+    try:
+        if args.current_mission or args.checkpoint_mission is not None:
+            mission = t3_current_mission(
+                Path(args.root),
+                path,
+                store,
+                feature=args.checkpoint_mission,
+                require_strict_spec=require_spec,
+            )
+            print(
+                json.dumps(mission, indent=2) if args.json else _mission_text(mission)
+            )
+            return 0
+        receipt = t3_checkpoint_first_proof(
+            Path(args.root),
+            path,
+            store,
+            python=args.python,
+            status_only=args.checkpoint_status,
+            typescript_manifest=getattr(args, "typescript_manifest", None),
+            native_manifest=getattr(args, "native_manifest", None),
+        )
+    except (
+        AdoptionError,
+        E2EProofError,
+        OSError,
+        UnicodeError,
+        ValueError,
+        KeyError,
+    ) as exc:
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "schema": "factory.t3-first-proof.v1",
+                        "status": "BLOCKED",
+                        "message": str(exc),
+                    }
+                )
+            )
+        else:
+            print(
+                f"First Proof BLOCKED · {exc}",
+                file=sys.stderr,
+            )
+        return 2
+    if args.json:
+        print(json.dumps(receipt, indent=2))
+    else:
+        checkpoint = receipt["checkpoint"]
+        print(
+            f"First Proof {receipt['status']} · run {checkpoint['run_id']} · checkpoint {checkpoint['checkpoint_id']}"
+        )
+    return 0
+
+
+def _mission_text(mission: dict) -> str:
+    feedback = mission["feedback"]
+    return (
+        f"Mission {mission['feature'] or 'unbound'} · {feedback['status']}\n"
+        f"{feedback['next_human_action']}"
+    )
+
+
+def _first_proof_typescript(args: Any) -> int:
+    """Report a reviewed ForgeLine proof in human and machine modes."""
+    from .adoption import AdoptionError, run_first_proof_typescript
+
+    if any(
+        getattr(args, name, None)
+        for name in (
+            "mine",
+            "test",
+            "since",
+            "python",
+            "t3_checkpoint",
+            "checkpoint_store",
+            "checkpoint_status",
+            "checkpoint_mission",
+            "current_mission",
+            "require_strict_spec",
+        )
+    ):
+        return _proof_usage_error(
+            args, "--typescript-manifest is a separate First Proof selection"
+        )
+    try:
+        result = run_first_proof_typescript(
+            Path(args.root),
+            args.typescript_manifest,
+            out_dir=Path(args.out_dir) if args.out_dir else None,
+        )
+    except ImportError:
+        return _proof_usage_error(
+            args,
+            "JavaScript and TypeScript proof needs the Code Factory [factory] extra.",
+        )
+    except (AdoptionError, KeyError, OSError, TypeError, ValueError) as exc:
+        message = (
+            str(exc)
+            if isinstance(exc, AdoptionError)
+            else "Check the workspace and reviewed mutant manifest."
+        )
+        return _proof_usage_error(args, message)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(
+            f"JavaScript or TypeScript proof: {result['status']}. Evidence {result['receipt_path']}"
+        )
+    return {"CAUGHT": 0, "MISSED": 1, "BLOCKED": 2}[result["status"]]
+
+
+def _first_proof_native(args: Any) -> int:
+    """Run a hash-bound native-language mutation proof from a reviewed manifest."""
+    from .e2e_proof import E2EProofError, run_native_first_proof
+
+    if any(
+        getattr(args, name, None)
+        for name in (
+            "mine",
+            "test",
+            "since",
+            "python",
+            "typescript_manifest",
+            "checkpoint_status",
+            "checkpoint_store",
+            "current_mission",
+            "checkpoint_mission",
+            "require_strict_spec",
+        )
+    ):
+        return _proof_usage_error(
+            args, "--native-manifest is a separate First Proof selection"
+        )
+    try:
+        result = run_native_first_proof(
+            Path(args.root),
+            args.native_manifest,
+            out_dir=Path(args.out_dir) if args.out_dir else None,
+        )
+    except (E2EProofError, OSError, TypeError, ValueError) as exc:
+        return _proof_usage_error(
+            args,
+            f"Native First Proof BLOCKED · {exc}",
+        )
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        reason = f" · {result['reason']}" if result["reason"] else ""
+        print(
+            f"Native First Proof {result['status']}{reason} · "
+            f"evidence {result['receipt_path']}"
+        )
+    return {"CAUGHT": 0, "MISSED": 1, "INCOMPLETE": 2}.get(result["status"], 2)
+
+
+def _agent_hooks_payload() -> dict[str, Any]:
+    return {
+        "schema": "factory.agent-hooks.v1",
+        "command": "factory first-proof --since HEAD",
+        "claude_code": {
+            "path": ".claude/settings.json",
+            "config": {
+                "hooks": {
+                    "PostToolUse": [
+                        {
+                            "matcher": "Edit|Write",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "factory first-proof --since HEAD",
+                                }
+                            ],
+                        }
+                    ]
+                }
+            },
+        },
+        "cursor": {
+            "path": ".cursor/hooks.json",
+            "config": {
+                "version": 1,
+                "hooks": {
+                    "afterFileEdit": [{"command": "factory first-proof --since HEAD"}]
+                },
+            },
+        },
+        "codex": {
+            "path": "AGENTS.md / post-edit task",
+            "command": "factory first-proof --since HEAD",
+        },
+        "t3_code": {
+            "path": "t3.json",
+            "command": "factory first-proof --since HEAD --t3-checkpoint .factory/t3-checkpoint.json",
+        },
+        "pre_commit": {
+            "repo": "https://github.com/zrk222/code-factory",
+            "hooks": [
+                "code-factory-scan",
+                "code-factory-janitor",
+                "code-factory-first-proof",
+            ],
+        },
+    }
+
+
+def _discover_proof(args):
+    from .adoption import first_proof_survey
+
+    if any(
+        getattr(args, flag, None)
+        for flag in (
+            "mine",
+            "since",
+            "test",
+            "print_hooks",
+            "python",
+            "native_manifest",
+            "typescript_manifest",
+            "t3_checkpoint",
+            "checkpoint_status",
+            "checkpoint_store",
+            "current_mission",
+            "checkpoint_mission",
+            "require_strict_spec",
+            "comment_out",
+            "out_dir",
+        )
+    ):
+        return _proof_usage_error(
+            args, "Use --discover with --root and optional --json only."
+        )
+    root = Path(args.root).resolve()
+    if not root.is_dir():
+        return _proof_usage_error(
+            args, "Choose an existing project folder with --root."
+        )
+    survey = first_proof_survey(root)
+    packet = {
+        "schema": "factory.first-proof.discovery.v1",
+        "executed": False,
+        "discovery": survey,
+        "routes": list(_proof_routes(survey)),
+    }
+    if args.json:
+        print(json.dumps(packet, sort_keys=True))
+    else:
+        print(
+            f"Python test files inspected: {survey['python_test_files']}. No tests ran."
+        )
+        if survey["python_test_files"]:
+            print("  Python  factory first-proof --mine")
+        _show_proof_routes(survey)
+    return 0
+
+
+def _proof_usage_error(args, message):
+    error = {
+        "schema": "factory.first-proof.error.v1",
+        "code": "E_FIRST_PROOF_SELECTION",
+        "message": message,
+    }
+    print(json.dumps(error) if args.json else message, file=sys.stderr)
+    return 2
+
+
+def _print_proof_hooks(args):
+    payload = _agent_hooks_payload()
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print("Post-edit agent hooks (runs `factory first-proof --since HEAD`):")
+        print(
+            f"  Claude Code (.claude/settings.json): {json.dumps(payload['claude_code']['config'])}"
+        )
+        print(
+            f"  Cursor      (.cursor/hooks.json)   : {json.dumps(payload['cursor']['config'])}"
+        )
+        print(f"  Codex       (post-edit)            : {payload['codex']['command']}")
+        print(f"  T3 Code     (t3.json)              : {payload['t3_code']['command']}")
+        print(
+            "  pre-commit  (.pre-commit-hooks.yaml): code-factory-scan, code-factory-janitor, code-factory-first-proof"
+        )
+    return 0
+
+
+def _run_first_proof(args: Any) -> int:
+    if getattr(args, "discover", False):
+        return _discover_proof(args)
+    if getattr(args, "print_hooks", False):
+        return _print_proof_hooks(args)
+    if getattr(args, "native_manifest", None) and not getattr(
+        args, "t3_checkpoint", None
+    ):
+        return _first_proof_native(args)
+    if getattr(args, "typescript_manifest", None) and not getattr(
+        args, "t3_checkpoint", None
+    ):
+        return _first_proof_typescript(args)
+    if any(
+        getattr(args, flag, None)
+        for flag in (
+            "t3_checkpoint",
+            "checkpoint_status",
+            "checkpoint_store",
+            "current_mission",
+            "checkpoint_mission",
+            "require_strict_spec",
+        )
+    ):
+        return _first_proof_checkpoint(args)
+    from .adoption import (
+        FIRST_PROOF_ASSERTION,
+        FIRST_PROOF_DEMO_HEADLINE,
+        FIRST_PROOF_MUTATION,
+        FIRST_PROOF_ORIGINAL,
+        FIRST_PROOF_STRONG_ASSERTION,
+        AdoptionError,
+        run_first_proof,
+    )
+    from .e2e_proof import E2EProofError
+
+    code = _first_proof_preflight(args)
+    if code is not None:
+        return code
+    if not args.json:
+        print(
+            FIRST_PROOF_DEMO_HEADLINE,
+            flush=True,
+        )
+    try:
+        result = run_first_proof(
+            Path(args.root).resolve(),
+            out_dir=Path(args.out_dir) if args.out_dir else None,
+        )
+    except (AdoptionError, E2EProofError, OSError) as exc:
+        error = {
+            "schema": "factory.first-proof.error.v1",
+            "code": getattr(exc, "code", "E_FIRST_PROOF_FAILED"),
+            "message": str(exc),
+        }
+        print(
+            json.dumps(error, indent=2, sort_keys=True)
+            if args.json
+            else f"first proof failed: {error['code']}: {exc}",
+            file=sys.stderr,
+        )
+        return 2
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print("The feature broke. The test still passed.")
+        print()
+        print(f"{'Original: free shipping on $50+':<36} | Broken: never free")
+        print(f"{FIRST_PROOF_ORIGINAL:<36} | {FIRST_PROOF_MUTATION}")
+        print(f"{'Weak test passed':<36} | Weak test passed")
+        print(f"{'Strong test passed':<36} | Strong test failed")
+        print()
+        print(f"Weak:   {FIRST_PROOF_ASSERTION}")
+        print(f"Strong: {FIRST_PROOF_STRONG_ASSERTION}")
+        print()
+        print(f"Open or share the card: {result['proof_card']['paths']['svg']}")
+        print(f"Sample evidence: {result['activation_path']}")
+        print("Try it on one of your own tests: factory first-proof --mine")
+        print("Scan your code: factory scan --root . --static-only")
+    return 2 if getattr(args, "mine", False) else 0
+
+
+def _run_first_proof_on_repo(args: Any) -> int | None:
+    """Run the proof on the caller's tests; None means fall back to the sample."""
+    from .adoption import AdoptionError
+    from .e2e_proof import E2EProofError
+    from .adoption import run_first_proof_on_repo
+
+    since = getattr(args, "since", None)
+    if not args.json:
+        note = (
+            "" if getattr(args, "from_entry", False) else " Your files are not changed."
+        )
+        print(
+            _paint(
+                "Looking for a pytest test to run against a deliberately broken copy."
+                + note,
+                "dim",
+            ),
+            flush=True,
+        )
+    try:
+        result = run_first_proof_on_repo(
+            Path(args.root).resolve(),
+            python=getattr(args, "python", None),
+            out_dir=Path(args.out_dir) if args.out_dir else None,
+            since=since,
+            test=getattr(args, "test", None),
+        )
+    except (AdoptionError, E2EProofError, OSError) as exc:
+        return _first_proof_repo_error(args, exc)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        _print_repo_result(result)
+        _show_proof_routes(result.get("discovery", {}))
+    _write_step_summary(_step_summary_lines(result["activation"], since))
+    _write_first_proof_comment(args, result, since)
+    hollow = result["activation"].get("marker") == "HOLLOW_TEST_DETECTED"
+    return 1 if hollow and getattr(args, "strict", False) else 0

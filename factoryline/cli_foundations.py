@@ -1682,3 +1682,52 @@ def add_github_wow_subparsers(github_sub: Any) -> None:
     card.add_argument("--pr", type=int, help="pull request number (with --publish)")
     card.add_argument("--publish", action="store_true")
     card.add_argument("--out", type=Path)
+
+
+def _home_parser(sub):
+    s = sub.add_parser("home", help="show local code audit state and next action")
+    s.add_argument("--root", default=".")
+    s.add_argument("--schedule", help="schedule manifest")
+    s.add_argument("--json", action="store_true")
+
+
+def _doctor_parser(sub):
+    s = sub.add_parser("doctor", help="show brick versions and command compatibility")
+    s.add_argument("--strict", action="store_true")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--no-cache", action="store_true", help="bypass doctor cache")
+
+
+def _plan_parser(sub):
+    plan = sub.add_parser(
+        "plan", help="print the assembly pipeline or verify a human-approved agent plan"
+    )
+    plan_sub = plan.add_subparsers(dest="plan_cmd")
+    plan_verify = plan_sub.add_parser(
+        "verify",
+        help="join an agent-plan envelope to local Diff-to-Proof facts without execution",
+    )
+    plan_verify.add_argument(
+        "--plan", required=True, help="factory.agent_plan.v1 JSON path"
+    )
+    plan_verify.add_argument("--root", default=".")
+    plan_verify.add_argument("--base", default="main")
+    plan_verify.add_argument(
+        "--changed",
+        action="append",
+        default=[],
+        help="workspace-relative changed path; repeat as needed",
+    )
+    plan_verify.add_argument(
+        "--out-dir",
+        help="explicit local directory for JSON, Markdown, and Mermaid review artifacts",
+    )
+    plan_verify.add_argument("--json", action="store_true")
+
+
+COMMON_PARSERS = {
+    "home": _home_parser,
+    "doctor": _doctor_parser,
+    "plan": _plan_parser,
+    "assemble": _add_assemble_subparser,
+}

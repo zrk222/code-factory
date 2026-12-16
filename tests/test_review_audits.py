@@ -12009,6 +12009,11 @@ def test_canary_sabotage_and_credential_values_keep_secret_findings(tmp_path, so
 _CANARY_SOURCE = Path(__file__).parent / "fixtures" / "command-canary.txt"
 
 
+# Pair the historical caller with the exact v0.53.0 digest-only writer.
+# The concurrent production writer uses OS locks and a different I/O contract.
+_CANARY_RECORDER = _CANARY_SOURCE.with_name("command-canary-recorder.txt")
+
+
 def test_reported_command_canary_file_is_unchanged_and_scans_without_finding(
     tmp_path,
 ):
@@ -12024,8 +12029,12 @@ def test_reported_command_canary_file_is_unchanged_and_scans_without_finding(
     result = security_scan(tmp_path, cache_enabled=False)
     assert not _reported_canary_findings(result)
     script_relative = "plugins/code-factory-session-recorder/scripts/record_hook.py"
-    script_source = Path(__file__).parents[1] / script_relative
-    import hashlib
+    script_source = _CANARY_RECORDER
+    assert hashlib.sha256(
+        script_source.read_bytes().replace(b"\r\n", b"\n")
+    ).hexdigest() == (
+        "7727b002071eba3c674d463b5d4a9648f3fb1f5eb1a78c9878e43e0463786090"
+    )
 
     bound = {item["path"]: item["sha256"] for item in result["sources"]}
     assert (
@@ -12048,15 +12057,7 @@ def _write_reported_command_canary(tmp_path, original=None, recorder=None):
     )
     consumer.parent.mkdir(parents=True, exist_ok=True)
     consumer.write_bytes(
-        recorder
-        if recorder is not None
-        else (
-            Path(__file__).parents[1]
-            / "plugins"
-            / "code-factory-session-recorder"
-            / "scripts"
-            / "record_hook.py"
-        ).read_bytes()
+        recorder if recorder is not None else _CANARY_RECORDER.read_bytes()
     )
     return consumer
 
@@ -12080,13 +12081,7 @@ def _canary_lf_text(value):
 @pytest.fixture(scope="module")
 def clean_readback_control(tmp_path_factory):
     original = _CANARY_SOURCE.read_bytes()
-    recorder = (
-        Path(__file__).parents[1]
-        / "plugins"
-        / "code-factory-session-recorder"
-        / "scripts"
-        / "record_hook.py"
-    ).read_bytes()
+    recorder = _CANARY_RECORDER.read_bytes()
     control_root = tmp_path_factory.mktemp("readback-control")
     normalized = _canary_lf_text(recorder.decode("utf-8")).encode("utf-8")
     for index, control in enumerate(dict.fromkeys((recorder, normalized))):
@@ -12144,6 +12139,21 @@ def test_changed_readback_environment_or_escaping_source_path_keeps_finding(
     recorder_source = recorder_text.encode("utf-8")
     _write_reported_command_canary(tmp_path, test_source, recorder_source)
     assert _reported_canary_findings(security_scan(tmp_path, cache_enabled=False))
+
+
+def test_canary_does_not_grant_digest_only_trust_to_concurrent_writer(tmp_path):
+    """An unfamiliar I/O path must still surface the synthetic credential."""
+    import hashlib
+
+    script = "plugins/code-factory-session-recorder/scripts/record_hook.py"
+    live = (Path(__file__).parents[1] / script).read_bytes()
+    _write_reported_command_canary(tmp_path, recorder=live)
+    result = security_scan(tmp_path, cache_enabled=False)
+    assert _reported_canary_findings(result)
+    assert any(
+        row["path"] == script and row["sha256"] == hashlib.sha256(live).hexdigest()
+        for row in result["sources"]
+    )
 
 
 def test_missing_or_malicious_local_recorder_keeps_original_finding(tmp_path):
@@ -12370,13 +12380,7 @@ def test_reported_canary_fixture_and_mutation_are_newline_portable(tmp_path, new
     import ast
 
     original = _CANARY_SOURCE.read_bytes()
-    recorder = (
-        Path(__file__).parents[1]
-        / "plugins"
-        / "code-factory-session-recorder"
-        / "scripts"
-        / "record_hook.py"
-    ).read_bytes()
+    recorder = _CANARY_RECORDER.read_bytes()
     canonical = _canary_lf_text(original.decode("utf-8"))
     fixture = canonical.replace("\n", newline).encode("utf-8")
     suffix = "crlf" if "\r" in newline else "lf"

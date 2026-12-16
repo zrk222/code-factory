@@ -1295,6 +1295,83 @@ def test_mcp_langgraph_assurance_reads_existing_receipts_without_execution(
     assert _files(tmp_path) == before
 
 
+def test_mcp_receipt_poll_binds_filters_and_bytes_in_one_read(tmp_path, monkeypatch):
+    import os
+
+    receipt = tmp_path / "receipts" / "a.json"
+    receipt.parent.mkdir()
+    receipt.write_bytes(b'{"feature":"app","result":1}')
+    initial = receipt.stat()
+    original = Path.open
+    reads = []
+
+    def track(path, *args, **kwargs):
+        if path == receipt and args and args[0] == "rb":
+            reads.append(path)
+        return original(path, *args, **kwargs)
+
+    def call(name="list_receipts", **arguments):
+        reads.clear()
+        response = dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "factory." + name, "arguments": arguments},
+            },
+            tmp_path,
+        )
+        assert reads == [receipt]
+        return _content(response)
+
+    monkeypatch.setattr(Path, "open", track)
+    first = call(feature="app")
+    digest = first["catalog_sha256"]
+    assert len(digest) == 64
+    assert call(feature="app", if_catalog_sha256=digest) == {
+        "marker": "MCP_RECEIPTS_UNCHANGED",
+        "catalog_sha256": digest,
+        "verification": "not_run",
+    }
+    assert call(if_catalog_sha256=digest)["catalog_sha256"] != digest
+    assert (
+        call(feature="app", limit=1, if_catalog_sha256=digest)["catalog_sha256"]
+        != digest
+    )
+    raw = b'{"feature":"app","result":2}'
+    receipt.write_bytes(raw)
+    os.utime(receipt, ns=(initial.st_atime_ns, initial.st_mtime_ns))
+    changed = call(feature="app", if_catalog_sha256=digest)
+    assert changed["catalog_sha256"] != digest
+    for query in [{"feature": "app"}, {"path": "receipts/a.json"}]:
+        result = call("get_receipt", **query)
+        assert result["receipt"]["result"] == 2
+        assert result["metadata"] == changed["entries"][0]
+        assert result["metadata"]["content_sha256"] == hashlib.sha256(raw).hexdigest()
+    for bad in [b"invalid", b"[" * 10000, b" " * (mcp._MAX_RECEIPT_BYTES + 1)]:
+        receipt.write_bytes(bad)
+        assert call(if_catalog_sha256=digest)["catalog_sha256"] is None
+
+
+@pytest.mark.parametrize(
+    "invalid", [None, 1, True, "A" * 64, "0" * 63, "0" * 64 + "\n"]
+)
+def test_mcp_rejects_malformed_catalog_digest(tmp_path, invalid):
+    response = dispatch(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "factory.list_receipts",
+                "arguments": {"if_catalog_sha256": invalid},
+            },
+        },
+        tmp_path,
+    )
+    assert response["error"]["code"] == -32602
+
+
 def test_mcp_read_only_receipt_and_gate_status_tools(tmp_path: Path):
     receipt = tmp_path / "receipts" / "build.json"
     receipt.parent.mkdir()
@@ -2293,3 +2370,20 @@ def test_appforge_stage_status_dispatch_is_bounded_and_read_only(tmp_path, monke
     assert (
         mcp._tool_call_dispatch_8(tmp_path, "factory.appforge_init_status", {}) is None
     )
+
+
+def test_tool_definitions_keep_catalogue_order_and_annotations_isolated():
+    from factoryline.mcp_setup import tool_definitions
+
+    policy = {"readOnlyHint": True, "openWorldHint": False}
+    tools = tool_definitions(policy)
+    names = [tool["name"] for tool in tools]
+    assert len(names) == len(set(names)) and names[0] == "verify_claim"
+    original = tool_definitions(policy)
+    assert original == tools
+    tools[0]["annotations"]["readOnlyHint"] = False
+    tools[0]["inputSchema"]["type"] = "null"
+    assert policy["readOnlyHint"] is True
+    assert tools[1]["annotations"]["readOnlyHint"] is True
+    assert tool_definitions(policy) == original
+    assert any(tool["annotations"]["openWorldHint"] for tool in original)

@@ -3266,6 +3266,7 @@ _WORKER_IMPORT_MODULES = frozenset(
         "factoryline/deep_audit_loop.py",
         "factoryline/deep_audit_attestation.py",
         "factoryline/audit_taxonomy.py",
+        "factoryline/agent_contract.py",
         "factoryline/enterprise_receipts.py",
         "factoryline/runtime_audit_common.py",
         "factoryline/runtime_audit_process.py",

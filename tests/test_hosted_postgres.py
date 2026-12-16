@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 import hashlib
+import json
 import os
 import uuid
 
@@ -17,6 +18,213 @@ from factoryline.pr_assurance import PRAssuranceError, PullRequestEvent
 
 DSN = os.getenv("FACTORY_TEST_POSTGRES_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="FACTORY_TEST_POSTGRES_DSN is required")
+
+
+def _operations_fixture():
+    store, tenant, event = _postgres_delivery_fixture("ops")
+    control = PostgresControlStore(store)
+    control.initialize()
+    control.create_tenant(
+        Principal("platform", "*", ("platform_admin",)), tenant, "Ops"
+    )
+    return store, control, Principal("owner", tenant, ("admin",)), event
+
+
+def _policy(**changes):
+    return {
+        **dict(
+            expected_revision=0,
+            pause_approvals=False,
+            require_approver_role=True,
+            max_approval_age_minutes=5,
+            support_evidence={},
+        ),
+        **changes,
+    }
+
+
+def _decide(store, actor, approval, decision="approved"):
+    return store.decide(
+        actor,
+        approval,
+        issuer="https://id.integration.test",
+        jti=uuid.uuid4().hex,
+        decision=decision,
+        reason="independent integration check",
+    )
+
+
+def test_postgres_operations_serializes_policy_and_approval():
+    store, control, admin, event = _operations_fixture()
+    tenant = admin.tenant_id
+    pending = store.ingest(tenant, event)["approval_id"]
+    assert control.operations(admin, tenant)["policy"] == {"revision": 0}
+
+    def edit(_):
+        try:
+            return control.operations(
+                admin, tenant, update=_policy(pause_approvals=True)
+            )["policy"]["revision"]
+        except PRAssuranceError as exc:
+            return exc.code
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(edit, range(3)))
+    assert results.count(1) == 1 and results.count("E_POLICY_CONFLICT") == 2
+    reviewer = Principal("reviewer", tenant, ("approver",))
+    with pytest.raises(PRAssuranceError) as paused:
+        _decide(store, reviewer, pending)
+    assert paused.value.code == "E_APPROVAL_PAUSED"
+    control.operations(admin, tenant, update=_policy(expected_revision=1))
+    with pytest.raises(PRAssuranceError) as forbidden:
+        _decide(store, admin, pending)
+    assert forbidden.value.code == "E_ACTION_DENIED"
+    with store._transaction(tenant) as (_, cur):
+        cur.execute(
+            "UPDATE factory_pr_deliveries SET created_at=now()-interval '6 minutes' WHERE tenant_id=%s",
+            (tenant,),
+        )
+    with pytest.raises(PRAssuranceError) as expired:
+        _decide(store, reviewer, pending)
+    assert expired.value.code == "E_APPROVAL_EXPIRED"
+    with store._transaction(tenant) as (_, cur):
+        cur.execute(
+            "SELECT count(*) FROM factory_oidc_uses WHERE tenant_id=%s", (tenant,)
+        )
+        assert cur.fetchone() == (0,)
+        cur.execute(
+            "SELECT count(*) FROM factory_check_outbox WHERE tenant_id=%s", (tenant,)
+        )
+        assert cur.fetchone() == (0,)
+    result = control.operations(
+        admin, tenant, update=_policy(expected_revision=2, pause_approvals=True)
+    )
+    rejected = _decide(store, reviewer, pending, "rejected")
+    assert rejected["policy_sha256"] == result["policy"]["policy_sha256"]
+    assert control.overview(admin, tenant)["audit"]["valid"]
+    with store._transaction(tenant) as (_, cur):
+        cur.execute(
+            "SELECT policy_sha256 FROM factory_pr_deliveries WHERE tenant_id=%s",
+            (tenant,),
+        )
+        assert cur.fetchone() == (rejected["policy_sha256"],)
+
+
+def test_postgres_delivery_health_uses_durable_history_and_drops_stale_failures():
+    store, control, admin, event = _operations_fixture()
+    tenant = admin.tenant_id
+    viewer = Principal("reader", tenant, ("viewer",))
+    assert control.operations(viewer, tenant)["delivery_slo"]["state"] == "INCOMPLETE"
+    pending = store.ingest(tenant, event)["approval_id"]
+    assert _decide(store, admin, pending)["policy_sha256"] is None
+    store.initialize()
+    record = store.claim_outbox(tenant)[0]
+    newer = store.claim_outbox(tenant)[0]
+    assert store.mark_failed(record, "stale")["marker"] == "OUTBOX_STALE_ATTEMPT"
+    store.mark_published(newer, 42)
+    assert store.mark_failed(newer, "late")["marker"] == "OUTBOX_STALE_ATTEMPT"
+    with store._transaction(tenant) as (_, cur):
+        cur.execute(
+            """UPDATE factory_check_outbox SET created_at=now()-interval '10 minutes',
+                       published_at=now()-interval '5 minutes' WHERE tenant_id=%s""",
+            (tenant,),
+        )
+    report = control.operations(viewer, tenant)
+    assert report["delivery_slo"]["state"] == "MET"
+    assert event.repository not in json.dumps(report)
+    with store._transaction(tenant) as (_, cur):
+        cur.execute(
+            """UPDATE factory_check_outbox SET created_at=now()-interval '2 days',
+                       published_at=NULL,check_run_id=NULL,state='pending',attempts=25 WHERE tenant_id=%s""",
+            (tenant,),
+        )
+    incident = control.operations(viewer, tenant)["delivery_slo"]
+    assert incident["eligible"] == 0 and incident["overdue"] == 1
+    assert incident["exhausted_or_final_attempt"] == 1 and incident["state"] == "BREACH"
+
+
+def test_postgres_policy_first_edit_and_approval_cannot_cross(monkeypatch):
+    from threading import Event
+    from factoryline import hosted_control
+
+    store, control, admin, event = _operations_fixture()
+    tenant = admin.tenant_id
+    pending = store.ingest(tenant, event)["approval_id"]
+    locked, release, started = Event(), Event(), Event()
+    original = hosted_control.delivery_policy
+
+    def editing(cursor, selected, **options):
+        row = original(cursor, selected, **options)
+        locked.set()
+        assert release.wait(10)
+        return row
+
+    def decide():
+        started.set()
+        return _decide(store, admin, pending)
+
+    monkeypatch.setattr(hosted_control, "delivery_policy", editing)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        edit = pool.submit(
+            control.operations, admin, tenant, update=_policy(pause_approvals=True)
+        )
+        try:
+            assert locked.wait(10)
+            result = pool.submit(decide)
+            assert started.wait(10)
+        finally:
+            release.set()
+        assert edit.result()["policy"]["revision"] == 1
+        with pytest.raises(PRAssuranceError) as denied:
+            result.result()
+        assert denied.value.code == "E_APPROVAL_PAUSED"
+    with store._transaction(tenant) as (_, cur):
+        cur.execute(
+            "UPDATE factory_delivery_policies SET policy_sha256=%s WHERE tenant_id=%s",
+            ("b" * 64, tenant),
+        )
+    with pytest.raises(PRAssuranceError) as corrupt:
+        _decide(store, admin, pending)
+    assert corrupt.value.code == "E_DATABASE_POLICY"
+
+
+def test_postgres_operations_measures_tenant_scope_and_the_99_percent_boundary():
+    store, control, admin, event = _operations_fixture()
+    tenant = admin.tenant_id
+    with store._transaction(tenant) as (_, cur):
+        cur.execute(
+            """INSERT INTO factory_check_outbox
+               (outbox_id,tenant_id,approval_id,installation_id,repository,request_json,state,
+                created_at,published_at,check_run_id)
+               SELECT gen_random_uuid(),%s,gen_random_uuid(),%s,%s,'{}'::jsonb,'published',
+                      now()-interval '1 hour',
+                      now()-interval '1 hour'+interval '5 minutes'+
+                         CASE WHEN i<=10 THEN interval '1 second' ELSE interval '0 seconds' END,i
+                 FROM generate_series(1,1000) i""",
+            (tenant, event.installation_id, event.repository),
+        )
+    observed = control.operations(admin, tenant)["delivery_slo"]
+    assert (observed["eligible"], observed["on_time"], observed["state"]) == (
+        1000,
+        990,
+        "MET",
+    )
+    with store._transaction(tenant) as (_, cur):
+        cur.execute(
+            "UPDATE factory_check_outbox SET published_at=now() WHERE tenant_id=%s AND check_run_id=11",
+            (tenant,),
+        )
+    assert control.operations(admin, tenant)["delivery_slo"]["state"] == "BREACH"
+    with store._transaction("other") as (_, cur):
+        cur.execute(
+            "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='factory_rls_test') THEN CREATE ROLE factory_rls_test NOLOGIN; END IF; END $$"
+        )
+        cur.execute("GRANT SELECT ON factory_check_outbox TO factory_rls_test")
+        cur.execute("SET LOCAL ROLE factory_rls_test")
+        cur.execute(
+            "SELECT COUNT(*) FROM factory_check_outbox WHERE tenant_id=%s", (tenant,)
+        )
+        assert cur.fetchone() == (0,)
 
 
 def test_postgres_installation_binding_is_immutable_and_ready():

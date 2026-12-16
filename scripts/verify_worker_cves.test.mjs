@@ -238,7 +238,7 @@ test('worker workflow path filters cover every Docker build input without framew
   const dockerSourceFiles = [...new Set([...copySources, ...bindSources]
     .filter(path => path.startsWith('factoryline/')))];
   assert.deepEqual(dockerSourceFiles.sort(), [
-    'factoryline/__init__.py',
+    'factoryline/__init__.py', 'factoryline/agent_contract.py',
     'factoryline/assembly_process.py',
     'factoryline/audit_taxonomy.py',
     'factoryline/data/junie_pack.json',

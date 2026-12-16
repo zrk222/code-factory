@@ -8,15 +8,20 @@ authority.  The module records only bounded hashes and declared facts.
 
 from __future__ import annotations
 
-from . import canonical_json_bytes as _canonical
-
+import ast
+import copy
+from collections import Counter
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 from typing import Any, Iterable
+from . import canonical_json_bytes as _canonical
 from . import canonical_or_bytes_sha as _sha
+from . import compat_sha as _finding_sha
 from . import file_sha256 as _file_sha
 from . import CodedMessageError
 
@@ -1176,3 +1181,362 @@ def verify_activation_receipt(
             "authority": "none",
         }
     return {**receipt, "path": path.relative_to(workspace).as_posix(), "verified": True}
+
+
+SCAN_BASELINE_PATH = ".factory/scan-baseline.json"
+SCAN_BASELINE_SCHEMA = "factory.scan-baseline.v1"
+_SEVERITY_RANK = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+_BASELINE_DEFAULT_DAYS = 90
+_BASELINE_MAX_DAYS = 366
+_BASELINE_MAX_BYTES = 2 * 1024 * 1024
+_BASELINE_MAX_ENTRIES = 5000
+_BASELINE_ENTRY_KEYS = frozenset(
+    {"finding_id", "rule", "path", "severity", "owner", "reason", "expires"}
+)
+# These findings say the audit itself could not run. They are never a risk to accept.
+_UNACCEPTABLE_FINDINGS = frozenset({"SECURITY_AUDIT_INCOMPLETE"})
+
+
+def _utc_today():
+    return datetime.now(timezone.utc).date()
+
+
+def _severity_rank(severity: object) -> int:
+    # Unknown labels count as MEDIUM: visible to stricter gates, never blocking by default.
+    return _SEVERITY_RANK.get(str(severity or "").upper(), 2)
+
+
+def _finding_rule(row: dict[str, Any]) -> str:
+    return str(row.get("code") or row.get("rule_id") or "FINDING")
+
+
+def _static_findings(result: dict[str, Any]) -> list[dict[str, Any]]:
+    findings = (result.get("static_security") or {}).get("findings")
+    if not isinstance(findings, list):
+        return []
+    return [row for row in findings if isinstance(row, dict)]
+
+
+def _iso_day(value: object):
+    from datetime import date
+
+    # Only calendar dates: week dates such as 2026-W01-1 would sort as strings
+    # after any YYYY-MM-DD and never expire.
+    try:
+        if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            return date.fromisoformat(value)
+    except ValueError:
+        pass
+    raise ValueError("expiry dates must be YYYY-MM-DD")
+
+
+def scan_baseline_expiry(value: str | None, today=None) -> str:
+    """Return the acceptance expiry: 90 days by default, never more than 366."""
+    from datetime import timedelta
+
+    day = today or _utc_today()
+    if value is None:
+        return (day + timedelta(days=_BASELINE_DEFAULT_DAYS)).isoformat()
+    expires = _iso_day(value)
+    if not 0 < (expires - day).days <= _BASELINE_MAX_DAYS:
+        raise ValueError(
+            f"--expires must be after today and at most {_BASELINE_MAX_DAYS} days ahead"
+        )
+    return expires.isoformat()
+
+
+def _scan_baseline_file(root: Path, relative: str) -> Path:
+    name = Path(relative)
+    if not relative or name.is_absolute() or name.drive or ".." in name.parts:
+        raise ValueError(f"scan baseline {relative!r} must be inside the workspace")
+    workspace = Path(root).resolve()
+    path = workspace / name
+    if path.is_symlink() or not path.resolve().is_relative_to(workspace):
+        raise ValueError(f"scan baseline {relative} must be a regular workspace file")
+    return path
+
+
+def _baseline_entry(entry: object, today) -> dict[str, str]:
+    if not isinstance(entry, dict) or set(entry) != _BASELINE_ENTRY_KEYS:
+        raise ValueError(
+            "each entry needs exactly " + ", ".join(sorted(_BASELINE_ENTRY_KEYS))
+        )
+    if not re.fullmatch(r"[0-9a-f]{64}", str(entry["finding_id"])):
+        raise ValueError("finding_id must be a 64-character lowercase hex digest")
+    for key, limit in (("rule", 200), ("path", 1000), ("owner", 200), ("reason", 500)):
+        value = entry[key]
+        if not isinstance(value, str) or not value.strip() or len(value) > limit:
+            raise ValueError(f"{key} must be 1-{limit} characters")
+    if entry["rule"] in _UNACCEPTABLE_FINDINGS:
+        raise ValueError(
+            f"{entry['rule']} means the scan could not judge; it cannot be accepted"
+        )
+    if (
+        not isinstance(entry["severity"], str)
+        or entry["severity"] not in _SEVERITY_RANK
+    ):
+        raise ValueError("severity must be one of " + ", ".join(_SEVERITY_RANK))
+    if (_iso_day(entry["expires"]) - today).days > _BASELINE_MAX_DAYS:
+        raise ValueError(
+            f"expires {entry['expires']} is more than {_BASELINE_MAX_DAYS} days "
+            "ahead; renew acceptances instead of extending them"
+        )
+    return dict(entry)
+
+
+def _baseline_entries(raw: bytes, today) -> dict:
+    if len(raw) > _BASELINE_MAX_BYTES:
+        raise ValueError("file is larger than 2 MiB")
+    document = json.loads(raw.decode("utf-8"))
+    if (
+        not isinstance(document, dict)
+        or document.get("schema") != SCAN_BASELINE_SCHEMA
+        or not isinstance(document.get("entries"), list)
+        or len(document["entries"]) > _BASELINE_MAX_ENTRIES
+    ):
+        raise ValueError(
+            f"needs schema {SCAN_BASELINE_SCHEMA} and at most "
+            f"{_BASELINE_MAX_ENTRIES} entries"
+        )
+    entries = [_baseline_entry(entry, today) for entry in document["entries"]]
+    ids = {entry["finding_id"] for entry in entries}
+    if len(ids) != len(entries):
+        raise ValueError("finding_id values must be unique")
+    renames = document.get("rename_sha256", {})
+    if (
+        not isinstance(renames, dict)
+        or not renames.keys() <= ids
+        or any(
+            not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value)
+            for value in renames.values()
+        )
+    ):
+        raise ValueError("rename_sha256 must map known finding IDs to SHA-256 digests")
+    return {"entries": entries, "rename_sha256": renames}
+
+
+def load_scan_baseline(root: Path, relative: str | None = None, *, today=None):
+    """Read a committed scan baseline, or None when the default file is absent.
+
+    Every entry names an owner, a reason and an expiry at most a year ahead.
+    A malformed or unsafe file raises instead of silently accepting nothing.
+    """
+    name = relative or SCAN_BASELINE_PATH
+    path = _scan_baseline_file(root, name)
+    if relative is None and not path.exists():
+        return None
+    try:
+        if not path.is_file():
+            raise ValueError("file not found")
+        raw = path.read_bytes()
+        validated = _baseline_entries(raw, today or _utc_today())
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        # Any unreadable baseline refuses the scan; it never crashes into exit 1.
+        raise ValueError(f"scan baseline {name}: {exc}") from exc
+    digest = sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+    return {"path": name, "sha256": digest, **validated}
+
+
+def _baseline_candidates(rows, entries, renames):
+    """An exact ID reserves its entry. Neither side of a rename may be ambiguous."""
+    ids = Counter(row.get("finding_id") for row in rows)
+    previous = Counter(renames.values())
+    current = Counter(row.get("rename_sha256") for row in rows)
+    aliases = {
+        digest: fid
+        for fid, digest in renames.items()
+        if previous[digest] == current[digest] == 1 and fid not in ids
+    }
+    for row in rows:
+        fid = row.get("finding_id")
+        digest = row.get("rename_sha256")
+        candidate = fid if fid in entries else aliases.get(digest)
+        if candidate in renames and renames[candidate] != digest:
+            candidate = None
+        yield row, entries.get(candidate) if fid and ids[fid] == 1 else None
+
+
+def _match_baseline(result: dict[str, Any], entries: dict, day: str, renames: dict):
+    """Split findings into accepted entries and new counts by severity."""
+    accepted, matched, expired, fresh = [], set(), 0, Counter()
+    for row, entry in _baseline_candidates(_static_findings(result), entries, renames):
+        severity = str(row.get("severity") or "UNKNOWN").upper()
+        if entry and (entry["rule"], entry["path"], entry["severity"]) == (
+            _finding_rule(row),
+            row.get("path"),
+            severity,
+        ):
+            matched.add(entry["finding_id"])
+            if entry["expires"] >= day:
+                accepted.append({**entry, "finding_id": row["finding_id"]})
+                continue
+            expired += 1
+        fresh[severity] += 1
+    return accepted, matched, expired, fresh
+
+
+def _baseline_summary(baseline: dict[str, Any] | None, entries: int):
+    if baseline is None:
+        return None
+    return {"path": baseline["path"], "sha256": baseline["sha256"], "entries": entries}
+
+
+def _require_judged_scan(result: dict[str, Any], reasons: list[str]) -> None:
+    """Refuse to accept anything from a scan that could not judge every finding."""
+    static = result.get("static_security") or {}
+    python = static.get("python_ast_security", static)
+    if (
+        reasons
+        or result.get("source_partition")
+        or python.get("marker") != "SECURITY_AUDIT_COMPLETE"
+    ):
+        raise ValueError(
+            "this scan could not judge every finding; resolve "
+            f"{', '.join(reasons) or 'the incomplete audit'} and rerun"
+        )
+
+
+def _accepted_entry(row: dict[str, Any], **acceptance: str) -> dict[str, str]:
+    finding_id = row.get("finding_id")
+    if not isinstance(finding_id, str):
+        raise ValueError(
+            f"{_finding_rule(row)} at {row.get('path')} has no stable finding id "
+            "and cannot be accepted"
+        )
+    severity = str(row.get("severity") or "").upper()
+    return {
+        "finding_id": finding_id,
+        "rule": _finding_rule(row),
+        "path": str(row.get("path") or ""),
+        "severity": severity if severity in _SEVERITY_RANK else "MEDIUM",
+        **acceptance,
+    }
+
+
+def write_scan_baseline(
+    root: Path, relative: str | None, document: dict[str, Any]
+) -> Path:
+    """Replace the baseline atomically so a reviewer sees one complete diff."""
+    path = _scan_baseline_file(root, relative or SCAN_BASELINE_PATH)
+    raw = (json.dumps(document, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    if len(raw) > _BASELINE_MAX_BYTES:
+        raise ValueError("scan baseline would exceed 2 MiB; existing file unchanged")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_bytes(raw)
+    os.replace(temporary, path)
+    return path
+
+
+def _legacy_static_finding_id(row: dict[str, Any]) -> str:
+    """Compute legacy line-dependent SHA-256 matching prior ``_sarif_result`` hash."""
+    from urllib.parse import quote
+
+    severity = row.get("severity", "INFO")
+    severity = severity if isinstance(severity, str) and len(severity) <= 32 else "INFO"
+    rule = row.get("code") or row.get("rule_id") or "FINDING"
+    rule = (
+        rule
+        if isinstance(rule, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", rule)
+        else "FINDING"
+    )
+    msg = row.get("message") or row.get("summary") or row.get("remediation")
+    msg_text = msg if isinstance(msg, str) and msg else "Review finding evidence."
+    result: dict[str, Any] = {
+        "ruleId": rule,
+        "level": {"CRITICAL": "error", "HIGH": "error", "MEDIUM": "warning"}.get(
+            severity.upper(), "note"
+        ),
+        "message": {
+            "text": "".join(c if c.isprintable() else " " for c in msg_text)[:2048]
+            or "Review finding evidence."
+        },
+        "properties": {"originalSeverity": severity},
+    }
+    path, line = row.get("path"), row.get("line")
+    if isinstance(path, str) and path and type(line) is int and line > 0:
+        result["locations"] = [
+            {
+                "physicalLocation": {
+                    "artifactLocation": {"uri": quote(path, safe="/")},
+                    "region": {"startLine": line},
+                }
+            }
+        ]
+    return sha256(
+        json.dumps(result, sort_keys=True, ensure_ascii=True).encode()
+    ).hexdigest()
+
+
+def _finding_coordinate(row: dict[str, Any], name: str, default: int = 0) -> int:
+    value = row.get(name)
+    return int(value or default) if isinstance(value, int) else default
+
+
+def _finding_scan_order(row: dict[str, Any]) -> tuple[str, int, int, str]:
+    return (
+        str(row.get("path") or ""),
+        _finding_coordinate(row, "line"),
+        _finding_coordinate(row, "column"),
+        str(row.get("code") or row.get("rule_id") or ""),
+    )
+
+
+def _declaration_rename(row, tree, role_pattern):
+    """Bind only a standalone literal declaration, optionally returned directly."""
+    line = _finding_coordinate(row, "line")
+    scope = next(
+        (
+            node
+            for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.lineno <= line <= node.end_lineno
+        ),
+        tree,
+    )
+    if len(scope.body) > 2:
+        return None
+    match scope.body:
+        case [
+            ast.Assign(
+                targets=[ast.Name(id=name)], value=ast.Constant() as value
+            ) as assignment,
+            *rest,
+        ]:
+            pass
+        case _:
+            return None
+    roles = role_pattern.findall(name.lower())
+    if (
+        assignment.lineno != line
+        or assignment.end_lineno != line
+        or row.get("facts") != {"name": name}
+        or len(roles) != 1
+        or not _simple_declaration_use(scope, name, rest)
+    ):
+        return None
+    header = copy.copy(scope)
+    header.body = []
+    return _finding_sha(
+        [
+            "factory.declaration-rename.v1",
+            row["path"],
+            row["code"],
+            row.get("message"),
+            roles,
+            ast.dump(header),
+            ast.dump(value),
+            bool(rest),
+        ]
+    )
+
+
+def _simple_declaration_use(scope, name, rest):
+    if any(isinstance(node, ast.arg) and node.arg == name for node in ast.walk(scope)):
+        return False
+    match rest:
+        case []:
+            return True
+        case [ast.Return(value=ast.Name(id=returned))]:
+            return returned == name
+    return False

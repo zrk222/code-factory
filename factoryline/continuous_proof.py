@@ -21,6 +21,20 @@ from typing import Any
 from . import canonical_sha as _sha
 from . import file_sha256 as _file_sha
 from . import CodedError
+from .studio_evidence import (
+    _decision_inputs,
+    _oracle_object,
+    _shadow_active_pins,
+    _shadow_candidate_root,
+    _shadow_index,
+    _shadow_inputs,
+    _shadow_manifest,
+    _shadow_pin,
+    _shadow_pinned_comparison,
+    _shadow_read,
+    _shadow_receipt_path,
+    verify_hsf_decision,
+)
 from .agent_contract import session_evidence, inside_session_scope
 
 
@@ -877,3 +891,111 @@ def _verify_session_current(workspace, relative, value):
             relative, "candidate_inputs", "CONTINUOUS_PROOF_STALE"
         )
     return None
+
+
+def _shadow_scope(root: Path, reference: dict, snapshots: tuple[dict, dict]) -> str:
+    from .repair_sandbox import verify_repair_scope
+
+    scope = verify_repair_scope(
+        json.loads(_shadow_pin(root, reference), object_pairs_hook=_oracle_object), root
+    )
+    before, after = snapshots
+    changed = {
+        name
+        for name in before.keys() | after.keys()
+        if before.get(name) != after.get(name)
+    }
+    if changed - {entry["path"] for entry in scope["paths"]}:
+        raise ValueError("HSF shadow changes fall outside the sealed repair scope")
+    return scope["scope_sha256"]
+
+
+def _shadow_current_result(root: Path, active: dict, receipt: dict) -> dict:
+    changed, _ = _decision_inputs(root, active)
+    if changed:
+        raise ValueError("HSF shadow active proof inputs drifted")
+    manifest = _shadow_manifest(_shadow_pin(root, receipt["proposal"]))
+    candidate = manifest["candidate"]
+    if (
+        receipt["active"]["receipt"] != manifest["active_receipt"]
+        or {key: receipt["candidate"][key] for key in candidate} != candidate
+        or receipt["apply"] != {"state": "human_confirmation_required"}
+    ):
+        raise ValueError("HSF shadow receipt differs from the pinned proposal")
+    if (
+        receipt["workflow"],
+        receipt["compiler"],
+        receipt["active"]["artifact_sha256"],
+    ) != (
+        active["workflow"],
+        active["compiler"],
+        active["artifact"]["sha256"],
+    ):
+        raise ValueError("HSF shadow receipt has a different active decision identity")
+    proposed = _shadow_candidate_root(root, candidate["root"])
+    snapshots = (
+        _shadow_inputs(root, active, _shadow_active_pins(active)),
+        _shadow_inputs(proposed, active, candidate),
+    )
+    scope = (
+        _shadow_scope(root, manifest["repair_scope"], snapshots)
+        if "repair_scope" in manifest
+        else None
+    )
+    comparison = _shadow_pinned_comparison(active, snapshots)
+    cases, changes = comparison["cases"], comparison["changes"]
+    status = "DECLARED_CHANGE_VERIFIED" if changes else "EQUIVALENT_ON_CASES"
+    if (
+        receipt["comparison"] != comparison
+        or changes != manifest["expected_changes"]
+        or cases != active["golden_cases"]
+        or receipt["status"] != status
+        or receipt["repair_scope_sha256"] != scope
+    ):
+        raise ValueError("HSF shadow recorded decision changes differ from proposal")
+    return {
+        "status": status,
+        "state": "recorded",
+        "cases": cases,
+        "oracle_cases": comparison["oracle_cases"],
+        "changed_cases": len(changes),
+    }
+
+
+def decision_shadow_readback(root: Path, active_receipt: Path) -> dict | None:
+    """Read only the indexed local review and verify its current evidence pins."""
+    from . import canonical_sha, sha256_hex
+
+    try:
+        relative = active_receipt.relative_to(root).as_posix()
+        raw = _shadow_read(root, relative)
+        digest = sha256_hex(raw)
+        pointer = json.loads(_shadow_read(root, _shadow_index(digest), 4096))
+        if not re.fullmatch(
+            r"\.factory/decision-proposals/receipts/[a-f0-9]{64}\.json", pointer["path"]
+        ):
+            return None
+        receipt = json.loads(
+            _shadow_pin(root, pointer), object_pairs_hook=_oracle_object
+        )
+        declared = receipt.pop("receipt_sha256")
+        if (
+            receipt["schema"] != "factory.hsf-shadow-receipt.v1"
+            or declared != canonical_sha(receipt)
+            or pointer["path"] != _shadow_receipt_path(declared)
+            or receipt["active"]["receipt"] != {"path": relative, "sha256": digest}
+        ):
+            return None
+        verified = _shadow_current_result(root, json.loads(raw), receipt)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return {**verified, "receipt_path": pointer["path"]}
+
+
+def _decision_in_force(root: Path, path: Path) -> dict:
+    row = verify_hsf_decision(root, path)
+    if row["state"] == "active":
+        shadow = decision_shadow_readback(root, root / row["receipt"])
+        if shadow is not None:
+            row["shadow_review"] = shadow
+    return row

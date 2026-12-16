@@ -23,6 +23,11 @@ from .control_plane import (
     canonical_json,
 )
 from .hosted_identity import HttpTransport, JwksCache, get_jwks
+from .hosted_storage import (
+    SUPPORT_EVIDENCE,
+    delivery_policy,
+    validate_operations_policy,
+)
 from .integrations import principal_from_verified_oidc
 from .pr_assurance import PRAssuranceError, verify_oidc_token
 from . import utc_now as _utcnow
@@ -463,6 +468,79 @@ class EnvSecretResolver:
                 "referenced secret is missing or shorter than 16 bytes",
             )
         return value
+
+
+def _service_snapshot(cursor, tenant_id):
+    """Measure matured deliveries and outstanding incidents on a single database clock."""
+    cursor.execute(
+        """WITH cutoff AS (SELECT statement_timestamp() - interval '5 minutes' AS t)
+           SELECT t, eligible, timely, overdue, stalled FROM cutoff
+           CROSS JOIN LATERAL (
+             SELECT count(*) AS eligible, count(*) FILTER (
+                 WHERE state='published' AND check_run_id > 0
+                 AND published_at BETWEEN created_at AND created_at + interval '5 minutes'
+             ) AS timely FROM factory_check_outbox
+             WHERE tenant_id=%s AND created_at > t - interval '24 hours' AND created_at <= t
+           ) AS deliveries
+           CROSS JOIN LATERAL (
+             SELECT count(*) FILTER (WHERE created_at <= t) AS overdue,
+                    count(*) FILTER (WHERE attempts >= 25 OR state <> 'pending') AS stalled
+             FROM factory_check_outbox WHERE tenant_id=%s AND state <> 'published'
+           ) AS backlog""",
+        (tenant_id, tenant_id),
+    )
+    end, eligible, timely, overdue, stalled = cursor.fetchone()
+    return _service_level(end, eligible, timely, overdue, stalled)
+
+
+def _service_level(end, eligible, timely, overdue, stalled):
+    """A critical backlog overrides a quiet or otherwise healthy rolling period."""
+    state = "MET" if eligible else "INCOMPLETE"
+    if overdue or stalled or timely * 100 < eligible * 99:
+        state = "BREACH"
+    return {
+        "state": state,
+        "window_end": _utc_audit_timestamp(end).isoformat(),
+        "window_hours": 24,
+        "target_percent": 99,
+        "deadline_seconds": 300,
+        "eligible": eligible,
+        "on_time": timely,
+        "overdue": overdue,
+        "exhausted_or_final_attempt": stalled,
+        "next_action": {
+            "INCOMPLETE": "Collect a full delivery interval before judging the objective.",
+            "BREACH": "Inspect delayed or exhausted check deliveries and notify the incident owner.",
+            "MET": "Continue monitoring delivery latency.",
+        }[state],
+    }
+
+
+def _policy_summary(policy):
+    refs = (policy or {}).get("support_evidence", {})
+    missing = sorted(SUPPORT_EVIDENCE.difference(refs))
+    return {
+        "policy": {
+            k: v
+            for k, v in policy.items()
+            if k
+            in (
+                "revision",
+                "policy_sha256",
+                "pause_approvals",
+                "require_approver_role",
+                "max_approval_age_minutes",
+            )
+        }
+        if policy
+        else {"revision": 0},
+        "support": {
+            "status": "EVIDENCE_MISSING" if missing else "REVIEW_REQUIRED",
+            "missing": missing,
+            "references": len(refs),
+            "sla_effective": False,
+        },
+    }
 
 
 class PostgresControlStore:
@@ -1533,6 +1611,55 @@ class PostgresControlStore:
                 "E_SECRET_REFERENCE", "tenant secret reference is not configured"
             )
         return tenant_id, str(reference[0])
+
+    def operations(self, principal: Principal, tenant_id: str, *, update=None) -> dict:
+        """Read tenant delivery health or atomically replace its administrative policy."""
+        selected = _authorize(principal, tenant_id, write=update is not None)
+        if update is not None:
+            validate_operations_policy(update)
+        with self._workflow_transaction(selected) as (_db, cursor):
+            policy = delivery_policy(cursor, selected, edit=update is not None)
+            cursor.execute(
+                "SELECT status FROM factory_tenants WHERE tenant_id=%s FOR SHARE",
+                (selected,),
+            )
+            if cursor.fetchone() != ("active",):
+                raise PRAssuranceError("E_NOT_FOUND", "active tenant was not found")
+            if update is not None:
+                policy = self._replace_policy(
+                    cursor, selected, principal, policy, update
+                )
+            return {
+                "schema": "factory.hosted.operations.v1",
+                "tenant_id": selected,
+                **_policy_summary(policy),
+                "delivery_slo": _service_snapshot(cursor, selected),
+            }
+
+    def _replace_policy(self, cursor, tenant, principal, previous, update):
+        revision = (previous or {}).get("revision", 0)
+        if revision != update["expected_revision"]:
+            raise PRAssuranceError(
+                "E_POLICY_CONFLICT", "read current policy before updating"
+            )
+        data = dict(update, tenant_id=tenant, revision=revision + 1)
+        del data["expected_revision"]
+        encoded = canonical_json(data)
+        pin = hashlib.sha256(encoded).hexdigest()
+        cursor.execute(
+            """INSERT INTO factory_delivery_policies
+               (tenant_id,revision,policy_json,policy_sha256) VALUES (%s,%s,%s::jsonb,%s)""",
+            (tenant, revision + 1, encoded.decode(), pin),
+        )
+        self._audit(
+            cursor,
+            tenant_id=tenant,
+            action="delivery_policy.updated",
+            actor=principal.subject,
+            resource_id=pin,
+            payload={"revision": revision + 1},
+        )
+        return {**data, "policy_sha256": pin}
 
     def overview(self, principal: Principal, tenant_id: str) -> dict[str, Any]:
         """Return an allowlisted tenant read model or raise ``PRAssuranceError``."""

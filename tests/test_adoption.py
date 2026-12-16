@@ -2381,6 +2381,102 @@ def test_baseline_api_accepts_writes_loads_and_expires_findings(tmp_path):
         )
 
 
+def test_baseline_rename_preserves_only_the_same_declaration(tmp_path, monkeypatch):
+    app = tmp_path / "toy.py"
+    source = "def demo():\n    DEMO_PASSWORD = 'toy-example-placeholder-1234'\n    return DEMO_PASSWORD\n"
+
+    def scan(text):
+        app.write_text(text, encoding="utf-8")
+        return run_repo_scan(tmp_path, deep=False)
+
+    original = scan(source)
+    acceptance = dict(owner="team", reason="test only", expires=_utc_day(10))
+    document, _ = accept_scan_findings(original, None, **acceptance)
+    path = write_scan_baseline(tmp_path, None, document)
+    assert (
+        "toy-example" not in path.read_text()
+        and "DEMO_PASSWORD" not in path.read_text()
+    )
+    baseline = load_scan_baseline(tmp_path)
+    renamed = source.replace("DEMO_PASSWORD", "OTHER_PASSWORD")
+    current = scan(renamed)
+    gate = scan_gate(current, baseline=baseline)
+    finding = current["static_security"]["findings"][0]
+    assert finding["finding_id"] != document["entries"][0]["finding_id"]
+    assert gate["decision"] == "PASS" and gate["stale_entries"] == 0
+    assert gate["accepted_findings"] == [
+        dict(finding_id=finding["finding_id"], **acceptance)
+    ]
+    refreshed, added = accept_scan_findings(
+        current, baseline, owner="new", reason="new", expires=_utc_day(20)
+    )
+    assert added == 0 and refreshed["entries"][0]["owner"] == "team"
+    assert refreshed["entries"][0]["expires"] == acceptance["expires"]
+    expired = {
+        **baseline,
+        "entries": [{**baseline["entries"][0], "expires": _utc_day(-1)}],
+    }
+    gate = scan_gate(current, baseline=expired)
+    assert gate["expired"] == gate["failing"] == 1
+    second = {**baseline["entries"][0], "finding_id": "f" * 64}
+    ambiguous = {
+        **baseline,
+        "entries": baseline["entries"] + [second],
+        "rename_sha256": {
+            **baseline["rename_sha256"],
+            second["finding_id"]: finding["rename_sha256"],
+        },
+    }
+    assert scan_gate(current, baseline=ambiguous)["accepted"] == 0
+    for changed in (
+        renamed.replace("1234", "1235"),
+        renamed.replace("PASSWORD", "SECRET"),
+        renamed.replace("demo", "another"),
+        renamed.replace("return OTHER_PASSWORD", "return str(OTHER_PASSWORD)"),
+        source.replace("return DEMO_PASSWORD", "return str(DEMO_PASSWORD)"),
+    ):
+        assert scan_gate(scan(changed), baseline=baseline)["failing"] == 1
+    more = scan(renamed + "\n" + source.replace("demo", "unrelated"))
+    gate = scan_gate(more, baseline=baseline)
+    assert gate["accepted"] == 1 and gate["failing"] == 1
+    current["static_security"]["findings"].append({**finding, "finding_id": "f" * 64})
+    assert scan_gate(current, baseline=baseline)["failing"] == 2
+    document.pop("rename_sha256")
+    write_scan_baseline(tmp_path, None, document)
+    legacy = load_scan_baseline(tmp_path)
+    assert scan_gate(original, baseline=legacy)["accepted"] == 1
+    assert scan_gate(scan(renamed), baseline=legacy)["accepted"] == 0
+    prior = path.read_bytes()
+    with monkeypatch.context() as patch:
+        patch.setattr("factoryline.first_lap._BASELINE_MAX_BYTES", len(prior))
+        with pytest.raises(ValueError, match="exceed 2 MiB"):
+            write_scan_baseline(tmp_path, None, refreshed)
+        assert path.read_bytes() == prior
+    document["rename_sha256"] = {document["entries"][0]["finding_id"]: "bad"}
+    write_scan_baseline(tmp_path, None, document)
+    with pytest.raises(ValueError, match="rename_sha256"):
+        load_scan_baseline(tmp_path)
+
+
+def test_baseline_rejects_escalation_and_reused_identity(tmp_path):
+    result = _judged_scan(("a", "DEMO", "HIGH"))
+    document, _ = accept_scan_findings(
+        result, None, owner="team", reason="test", expires=_utc_day(10)
+    )
+    write_scan_baseline(tmp_path, None, document)
+    baseline = load_scan_baseline(tmp_path)
+    assert (
+        scan_gate(_judged_scan(("a", "DEMO", "CRITICAL")), baseline=baseline)["failing"]
+        == 1
+    )
+    duplicate = _judged_scan(("a", "DEMO", "HIGH"), ("a", "DEMO", "HIGH"))
+    assert scan_gate(duplicate, baseline=baseline)["failing"] == 2
+    with pytest.raises(ValueError, match="must be unique"):
+        accept_scan_findings(
+            duplicate, baseline, owner="team", reason="test", expires=_utc_day(10)
+        )
+
+
 def test_scan_fail_on_sets_a_ci_gate_by_severity(tmp_path, capsys):
     (tmp_path / "app.py").write_text(_GATE_SOURCE, encoding="utf-8")
     code, gate, _, _ = _gate_scan(tmp_path, capsys)
@@ -5852,3 +5948,33 @@ def test_first_proof_filters_scope_before_candidate_limit_and_reports_truncation
         and error["discovery"]["omitted_python_files"] == 1
     )
     assert "nothing to check" not in comment.read_text(encoding="utf8")
+
+
+def test_scan_human_baseline_distinguishes_raw_findings_from_gate(tmp_path, capsys):
+    (tmp_path / "app.py").write_text(_GATE_SOURCE, encoding="utf-8")
+    scan = ["scan", str(tmp_path), "--static-only"]
+    assert main([*scan, "--update-baseline", "--owner", "o", "--reason", "known"]) == 0
+    capsys.readouterr()
+    assert main(scan) == 0
+    out = capsys.readouterr().out
+    assert "No new problems; 2 accepted by the baseline." in out
+    assert (
+        "gate     : PASS" in out
+        and "before baseline: state BLOCKED, verdict BLOCKED" in out
+    )
+    assert "why      : BLOCKED" not in out and "verdict  : BLOCKED" not in out
+
+    (tmp_path / "new.py").write_text("def load(text):\n    return eval(text)\n")
+    assert main([*scan, "--fail-on", "high"]) == 1
+    out = capsys.readouterr().out
+    assert "1 new finding at HIGH or above; 2 accepted by the baseline." in out
+    assert "gate     : FAIL" in out and "1 HIGH finding at new.py:2" in out
+    assert main([*scan, "--fail-on", "critical"]) == 0
+    out = capsys.readouterr().out
+    assert "1 new finding below the CRITICAL threshold" in out
+    assert "why      : BLOCKED" not in out
+
+    assert main([*scan, "--max-files", "1"]) == 2
+    out = capsys.readouterr().out
+    assert "could not check everything" in out and "gate     : BLOCKED" in out
+    assert "2 Python files exceed the scan limit" in out

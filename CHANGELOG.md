@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Open **Error replay** in Live to copy a repair brief, save an observation receipt, or request a staged recheck in assisted mode. Live links the original and retry evidence and celebrates a verified return to zero open issues.
+- Open AppForge designs from the raised gallery button beside connection status in Live.
+- See stage progress, elapsed time and a measured ETA inside the token meter. A burst marks the last matched recovery, with a motion-free alternative.
+- Serialize overlapping Claude Code recorder hooks and publish complete event files without replacing earlier records.
+- Build just the requested daily CLI parser and suggest likely flags without echoing unknown option values.
+- Read T3 worktree and checkpoint identities together. Let MCP clients check a receipt listing for changes without repeating the full response.
+- Accept DeepSeek Chat Completions usage exports and reconcile cache hits and misses before comparing costs.
+- Separate accepted findings from new blockers in human scan output. Keep narrow, unambiguous Python declaration renames linked to a reviewed acceptance.
+- Enforce tenant approval policy and report check delivery times, exhausted retries and missing support evidence through the hosted API.
+- Separate scan output, baseline matching, decision readback and database analysis from their former CLI and provider modules.
+- Split the slowest cold benchmark across two runners while retaining ten independent samples.
+
 ## 0.53.0 (2026-12-16)
 
 - **See what still needs work.** Live tracks seven bricks beside your editor, shows where a check stopped and clears a warning after the matching repair passes.

@@ -28,8 +28,8 @@ from .release_integrity import release_integrity
 from .supply_chain import supply_chain_status
 from .context_efficiency import context_efficiency_status
 from .intake_parameters import intake_parameters_status
-from .audit_action_refs import _security_scan_report_candidate_payload
-from .runtime_audit_contract import (
+from .audit_action_refs import (
+    _security_scan_report_candidate_payload,
     _bind_security_scan_collection_observation,
     _capture_security_scan_collection,
     _security_scan_hash,

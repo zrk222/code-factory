@@ -10,6 +10,11 @@ Code Factory is a local proof layer for teams shipping AI-assisted code.
 See what your tests actually catch, then carry the evidence from requirements
 through build, design and release review.
 
+**You can check code quality without a frontier model.** Write code yourself
+or use a local, open-source or hosted model. First Proof and the offline scan
+run without a model API key. [Try the same repair with a smaller model](docs/START_HERE.md#work-with-a-smaller-model)
+and compare what its tests catch, how long it takes and what it costs.
+
 [![First Proof demo. A broken checkout still passes a Boolean check. The free-shipping assertion catches the same break.](docs/assets/first-proof-live-demo.gif)](docs/OVERVIEW.md#run-the-demo-yourself)
 
 **[Watch Sidecourt go from PRD to working app in 88 seconds](https://zrk222.github.io/code-factory/sidecourt/)**

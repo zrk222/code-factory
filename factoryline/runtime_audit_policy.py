@@ -15,6 +15,14 @@ from .runtime_audit_common import (
     require_unique_strings,
 )
 
+LANES = (
+    "stateful_invariant",
+    "tenant_isolation",
+    "failure_recovery",
+    "consumer_compatibility",
+    "migration_integrity",
+    "performance_regression",
+)
 ENGINES = {
     "stateful_invariant": {"hypothesis", "approved_state_machine"},
     "tenant_isolation": {"runtime_http_matrix"},

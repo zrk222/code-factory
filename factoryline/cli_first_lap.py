@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+
 from .repo_coordination import (
     CheckDeadline,
     _INDEX_DIFF,
@@ -21,13 +22,81 @@ from .repo_coordination import (
     _index_changes,
     _remaining,
 )
+from .cli_review_surfaces import (
+    _precommit_configuration as _precommit_configuration,
+    _print_scan_gate as _print_scan_gate,
+    _print_scan_gaps as _print_scan_gaps,
+    _print_scan_evidence_command as _print_scan_evidence_command,
+    _print_scan_next_actions as _print_scan_next_actions,
+    _print_oracle_hint as _print_oracle_hint,
+    _print_scan_lane_blocks as _print_scan_lane_blocks,
+    _print_file_policy as _print_file_policy,
+    _print_staged_scope as _print_staged_scope,
+    _print_text_integrity as _print_text_integrity,
+    _first_lap_error as _first_lap_error,
+    _execute_first_lap_command as _execute_first_lap_command,
+    _render_first_lap_result as _render_first_lap_result,
+)
 from .protocol import (
+    _scan_findings as _scan_findings,
+    _scan_sarif as _render_sarif,
+    _scan_execution_successful as _scan_execution_successful,
+    _sarif_scan_properties as _sarif_scan_properties,
+    _sarif_native_context as _sarif_native_context,
+    scan_output_contract as scan_output_contract,
     POLYGLOT_SUFFIXES,
+    _sarif_result as _sarif_result,
     _sarif_rule as _sarif_rule,
     _sarif_message as _sarif_message,
     _sarif_location as _sarif_location,
-    _sarif_result,
     worker_coverage_rows,
+)
+
+
+# Keep the First Lap entry points stable while separating execution from output.
+from .cli_runtime_proof import (
+    _first_proof_preflight as _first_proof_preflight,
+    _open_t3_thread as _open_t3_thread,
+    _first_proof_checkpoint as _first_proof_checkpoint,
+    _mission_text as _mission_text,
+    _first_proof_typescript as _first_proof_typescript,
+    _first_proof_native as _first_proof_native,
+    _agent_hooks_payload as _agent_hooks_payload,
+    _discover_proof as _discover_proof,
+    _proof_usage_error as _proof_usage_error,
+    _print_proof_hooks as _print_proof_hooks,
+    _run_first_proof as _run_first_proof,
+    _run_first_proof_on_repo as _run_first_proof_on_repo,
+)
+from .cli_ide import (
+    _find_test_fn as _find_test_fn,
+    _suggest_assertion_diff as _suggest_assertion_diff,
+    _assert_upgrade as _assert_upgrade,
+    _type_only_assertion as _type_only_assertion,
+    _proof_routes as _proof_routes,
+    _show_proof_routes as _show_proof_routes,
+    _write_first_proof_comment as _write_first_proof_comment,
+    _first_proof_repo_error as _first_proof_repo_error,
+    _first_proof_nothing_changed as _first_proof_nothing_changed,
+    _no_candidate_lines as _no_candidate_lines,
+    _step_summary_lines as _step_summary_lines,
+    _write_step_summary as _write_step_summary,
+    _print_install_hint as _print_install_hint,
+    _print_repo_result as _print_repo_result,
+    _outcome_label as _outcome_label,
+    _skip_reason as _skip_reason,
+    _paint as _paint,
+    _color_enabled as _color_enabled,
+    _windows_vt_ok as _windows_vt_ok,
+    _verdict_line as _verdict_line,
+    _break_score as _break_score,
+    _print_repo_next as _print_repo_next,
+    _print_step as _print_step,
+    _plural as _plural,
+    _PROOF_TOOLS as _PROOF_TOOLS,
+    _NO_SAMPLE_CODES as _NO_SAMPLE_CODES,
+    _LABELS as _LABELS,
+    _STYLES as _STYLES,
 )
 
 
@@ -156,8 +225,12 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
 
 
 def add_parser(sub: Any) -> None:
-    """Register scan and the First Lap activation and observation commands."""
-    _check_options(sub)
+    """Register the complete daily command family in help order."""
+    for register in DAILY_PARSERS.values():
+        register(sub)
+
+
+def _add_adopt(sub):
     adopt = sub.add_parser(
         "adopt",
         help="inspect local tools and choose a project proof without running tests",
@@ -174,6 +247,9 @@ def add_parser(sub: Any) -> None:
     adopt.add_argument(
         "--details", action="store_true", help="show all suggested workflows"
     )
+
+
+def _add_first_proof(sub):
     first_proof = sub.add_parser(
         "first-proof",
         help="see a test pass even after its example feature is broken",
@@ -267,7 +343,9 @@ def add_parser(sub: Any) -> None:
         action="store_true",
         help="print post-edit First Proof hook configs for Claude Code, Cursor, Codex, and T3 Code",
     )
-    add_scan_parser(sub)
+
+
+def _add_first_lap(sub):
     first_lap = sub.add_parser(
         "first-lap", help="prepare and verify the human-observed first activation lap"
     )
@@ -515,6 +593,15 @@ def _check_options(sub: Any) -> None:
         help="set a shared 1-300s deadline (default 10s per staged path up to 300s, 300s PR)",
     )
     check.add_argument("--json", action="store_true")
+
+
+DAILY_PARSERS = {
+    "check": _check_options,
+    "adopt": _add_adopt,
+    "first-proof": _add_first_proof,
+    "scan": add_scan_parser,
+    "first-lap": _add_first_lap,
+}
 
 
 _SECURITY_CONTROLS = {
@@ -2497,1053 +2584,6 @@ def run(args: Any) -> int:
     return code
 
 
-def _first_proof_preflight(args: Any) -> int | None:
-    """Reject a missing --root; run on the caller's tests when asked."""
-    if not Path(args.root).is_dir():
-        print(
-            f"first-proof: {args.root} is not a folder; nothing was created.",
-            file=sys.stderr,
-        )
-        return 2
-    wants_repo = any(getattr(args, name, None) for name in ("mine", "since", "test"))
-    return _run_first_proof_on_repo(args) if wants_repo else None
-
-
-def _open_t3_thread(args: Any) -> int:
-    """Open the installed read-only watcher from the current T3 project action."""
-    import os
-    import subprocess
-    import sysconfig
-
-    required = (
-        "T3CODE_THREAD_ID",
-        "CF_T3_ENVIRONMENT_ID",
-        "CF_T3_URL",
-        "CF_T3_SESSION_FILE",
-    )
-    missing = [key for key in required if not os.environ.get(key)]
-    if missing:
-        print("Open a T3 terminal and configure " + ", ".join(missing), file=sys.stderr)
-        return 2
-    script = (
-        Path(sysconfig.get_path("data"))
-        / "share/code-factory/t3/t3_checkpoint_projection.mjs"
-    )
-    factory = Path(sysconfig.get_path("scripts")) / (
-        "factory.exe" if os.name == "nt" else "factory"
-    )
-    if not script.is_file() or not factory.is_file():
-        print(
-            "Install the Code Factory wheel on the T3 host to open missions.",
-            file=sys.stderr,
-        )
-        return 2
-    command = [
-        "node",
-        str(script),
-        "--current-thread",
-        "--mission",
-        "--environment-id",
-        os.environ["CF_T3_ENVIRONMENT_ID"],
-        "--url",
-        os.environ["CF_T3_URL"],
-        "--session-file",
-        os.environ["CF_T3_SESSION_FILE"],
-        "--worktree",
-        str(Path(args.root).resolve()),
-        "--factory",
-        str(factory),
-    ]
-    if not args.json:
-        command.append("--summary")
-    if args.checkpoint_store:
-        command.extend(["--checkpoint-store", str(args.checkpoint_store)])
-    try:
-        return subprocess.run(command, timeout=60, check=False).returncode
-    except (OSError, subprocess.TimeoutExpired):
-        print(
-            "Check Node and the local T3 connection. No mission was verified.",
-            file=sys.stderr,
-        )
-        return 2
-
-
-def _first_proof_checkpoint(args: Any) -> int:
-    from .adoption import AdoptionError, t3_checkpoint_first_proof, t3_current_mission
-    from .e2e_proof import E2EProofError
-
-    path = args.t3_checkpoint
-    if (
-        args.current_mission
-        and not path
-        and not any(
-            (
-                args.since,
-                args.test,
-                args.mine,
-                args.out_dir,
-                args.python,
-                args.checkpoint_status,
-                args.require_strict_spec,
-            )
-        )
-    ):
-        return _open_t3_thread(args)
-    if not path or args.since or args.test or args.mine or args.out_dir:
-        print(
-            "Use --t3-checkpoint without --since, --test, --mine or --out-dir.",
-            file=sys.stderr,
-        )
-        return 2
-    require_spec = getattr(args, "require_strict_spec", False)
-    if any(
-        getattr(args, name, None) for name in ("typescript_manifest", "native_manifest")
-    ) and any((args.python, args.current_mission, args.checkpoint_mission)):
-        print(
-            "Select one reviewed manifest without Python or mission flags.",
-            file=sys.stderr,
-        )
-        return 2
-    if require_spec and not args.checkpoint_mission:
-        print("--require-strict-spec requires --checkpoint-mission.", file=sys.stderr)
-        return 2
-    store = args.checkpoint_store or Path.home() / ".factoryline" / "t3-checkpoints"
-    try:
-        if args.current_mission or args.checkpoint_mission is not None:
-            mission = t3_current_mission(
-                Path(args.root),
-                path,
-                store,
-                feature=args.checkpoint_mission,
-                require_strict_spec=require_spec,
-            )
-            print(
-                json.dumps(mission, indent=2) if args.json else _mission_text(mission)
-            )
-            return 0
-        receipt = t3_checkpoint_first_proof(
-            Path(args.root),
-            path,
-            store,
-            python=args.python,
-            status_only=args.checkpoint_status,
-            typescript_manifest=getattr(args, "typescript_manifest", None),
-            native_manifest=getattr(args, "native_manifest", None),
-        )
-    except (
-        AdoptionError,
-        E2EProofError,
-        OSError,
-        UnicodeError,
-        ValueError,
-        KeyError,
-    ) as exc:
-        if args.json:
-            print(
-                json.dumps(
-                    {
-                        "schema": "factory.t3-first-proof.v1",
-                        "status": "BLOCKED",
-                        "message": str(exc),
-                    }
-                )
-            )
-        else:
-            print(
-                f"First Proof BLOCKED ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {exc}",
-                file=sys.stderr,
-            )
-        return 2
-    if args.json:
-        print(json.dumps(receipt, indent=2))
-    else:
-        checkpoint = receipt["checkpoint"]
-        print(
-            f"First Proof {receipt['status']} ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· run {checkpoint['run_id']} ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· checkpoint {checkpoint['checkpoint_id']}"
-        )
-    return 0
-
-
-def _mission_text(mission: dict) -> str:
-    feedback = mission["feedback"]
-    return (
-        f"Mission {mission['feature'] or 'unbound'} ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {feedback['status']}\n"
-        f"{feedback['next_human_action']}"
-    )
-
-
-def _first_proof_typescript(args: Any) -> int:
-    """Report a reviewed ForgeLine proof in human and machine modes."""
-    from .adoption import AdoptionError, run_first_proof_typescript
-
-    if any(
-        getattr(args, name, None)
-        for name in (
-            "mine",
-            "test",
-            "since",
-            "python",
-            "t3_checkpoint",
-            "checkpoint_store",
-            "checkpoint_status",
-            "checkpoint_mission",
-            "current_mission",
-            "require_strict_spec",
-        )
-    ):
-        return _proof_usage_error(
-            args, "--typescript-manifest is a separate First Proof selection"
-        )
-    try:
-        result = run_first_proof_typescript(
-            Path(args.root),
-            args.typescript_manifest,
-            out_dir=Path(args.out_dir) if args.out_dir else None,
-        )
-    except ImportError:
-        return _proof_usage_error(
-            args,
-            "JavaScript and TypeScript proof needs the Code Factory [factory] extra.",
-        )
-    except (AdoptionError, KeyError, OSError, TypeError, ValueError) as exc:
-        message = (
-            str(exc)
-            if isinstance(exc, AdoptionError)
-            else "Check the workspace and reviewed mutant manifest."
-        )
-        return _proof_usage_error(args, message)
-    if args.json:
-        print(json.dumps(result, indent=2, sort_keys=True))
-    else:
-        print(
-            f"JavaScript or TypeScript proof: {result['status']}. Evidence {result['receipt_path']}"
-        )
-    return {"CAUGHT": 0, "MISSED": 1, "BLOCKED": 2}[result["status"]]
-
-
-def _first_proof_native(args: Any) -> int:
-    """Run a hash-bound native-language mutation proof from a reviewed manifest."""
-    from .e2e_proof import E2EProofError, run_native_first_proof
-
-    if any(
-        getattr(args, name, None)
-        for name in (
-            "mine",
-            "test",
-            "since",
-            "python",
-            "typescript_manifest",
-            "checkpoint_status",
-            "checkpoint_store",
-            "current_mission",
-            "checkpoint_mission",
-            "require_strict_spec",
-        )
-    ):
-        return _proof_usage_error(
-            args, "--native-manifest is a separate First Proof selection"
-        )
-    try:
-        result = run_native_first_proof(
-            Path(args.root),
-            args.native_manifest,
-            out_dir=Path(args.out_dir) if args.out_dir else None,
-        )
-    except (E2EProofError, OSError, TypeError, ValueError) as exc:
-        return _proof_usage_error(
-            args,
-            f"Native First Proof BLOCKED ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {exc}",
-        )
-    if args.json:
-        print(json.dumps(result, indent=2, sort_keys=True))
-    else:
-        reason = (
-            f" ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {result['reason']}"
-            if result["reason"]
-            else ""
-        )
-        print(
-            f"Native First Proof {result['status']}{reason} ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· "
-            f"evidence {result['receipt_path']}"
-        )
-    return {"CAUGHT": 0, "MISSED": 1, "INCOMPLETE": 2}.get(result["status"], 2)
-
-
-def _agent_hooks_payload() -> dict[str, Any]:
-    return {
-        "schema": "factory.agent-hooks.v1",
-        "command": "factory first-proof --since HEAD",
-        "claude_code": {
-            "path": ".claude/settings.json",
-            "config": {
-                "hooks": {
-                    "PostToolUse": [
-                        {
-                            "matcher": "Edit|Write",
-                            "hooks": [
-                                {
-                                    "type": "command",
-                                    "command": "factory first-proof --since HEAD",
-                                }
-                            ],
-                        }
-                    ]
-                }
-            },
-        },
-        "cursor": {
-            "path": ".cursor/hooks.json",
-            "config": {
-                "version": 1,
-                "hooks": {
-                    "afterFileEdit": [{"command": "factory first-proof --since HEAD"}]
-                },
-            },
-        },
-        "codex": {
-            "path": "AGENTS.md / post-edit task",
-            "command": "factory first-proof --since HEAD",
-        },
-        "t3_code": {
-            "path": "t3.json",
-            "command": "factory first-proof --since HEAD --t3-checkpoint .factory/t3-checkpoint.json",
-        },
-        "pre_commit": {
-            "repo": "https://github.com/zrk222/code-factory",
-            "hooks": [
-                "code-factory-scan",
-                "code-factory-janitor",
-                "code-factory-first-proof",
-            ],
-        },
-    }
-
-
-def _find_test_fn(source: str, func_part: str) -> Any:
-    import ast
-
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return None
-    return next(
-        (
-            n
-            for n in ast.walk(tree)
-            if isinstance(n, ast.FunctionDef) and n.name == func_part
-        ),
-        None,
-    )
-
-
-def _suggest_assertion_diff(
-    workspace: Path, subject: dict[str, Any]
-) -> dict[str, str] | None:
-    """Suggest a concrete 1-line assertion for a missed First Proof test."""
-    import ast
-
-    file_part, _, func_part = str(subject.get("test") or "").partition("::")
-    fn_name = str(subject.get("function") or "").rsplit(":", 1)[-1].rsplit(".", 1)[-1]
-    if not file_part or not func_part or not fn_name:
-        return None
-    test_path = (workspace / file_part).resolve()
-    try:
-        if not test_path.is_relative_to(workspace.resolve()) or not test_path.is_file():
-            return None
-        source = test_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-    target_test = _find_test_fn(source, func_part)
-    if target_test is None:
-        return None
-    lines = source.splitlines()
-    mut = subject.get("mutation") or {}
-    orig, broken = mut.get("original", "break"), mut.get("broken", "broken")
-    for stmt in target_test.body:
-        indent = lines[stmt.lineno - 1][
-            : len(lines[stmt.lineno - 1]) - len(lines[stmt.lineno - 1].lstrip())
-        ]
-        if (
-            isinstance(stmt, ast.Assign)
-            and isinstance(stmt.value, ast.Call)
-            and isinstance(stmt.targets[0], ast.Name)
-            and getattr(stmt.value.func, "id", None) == fn_name
-        ):
-            var = stmt.targets[0].id
-            return {
-                "file": file_part,
-                "hint": f"Assert `{var}` equals the expected value affected by `{orig}` -> `{broken}`.",
-                "diff": f"+{indent}assert {var} == <expected>  # catches {orig} -> {broken}",
-            }
-        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
-            call = ast.get_source_segment(source, stmt.value)
-            if call and fn_name in call:
-                return {
-                    "file": file_part,
-                    "hint": f"Capture and assert the return value of `{call}` (catches `{orig}` -> `{broken}`).",
-                    "diff": f"-{indent}{call}\n+{indent}assert {call} == <expected>",
-                }
-        upgrade = _assert_upgrade(source, lines, stmt, fn_name, orig, broken)
-        if upgrade:
-            return {"file": file_part, **upgrade}
-    return None
-
-
-def _assert_upgrade(
-    source: str, lines: list[str], stmt: Any, fn_name: str, orig: str, broken: str
-) -> dict[str, str] | None:
-    """Strengthen an existing assert: check the value, or cross the changed branch."""
-    import ast
-
-    line = lines[stmt.lineno - 1]
-    indent = line[: len(line) - len(line.lstrip())]
-    weak = _type_only_assertion(source, stmt, fn_name)
-    if weak:
-        return {
-            "hint": f"Assert the value of `{weak}`, not only its type (catches `{orig}` -> `{broken}`).",
-            "diff": f"-{line}\n+{indent}assert {weak} == <expected>",
-        }
-    if not isinstance(stmt, ast.Assert):
-        return None
-    test = stmt.test
-    calls = [
-        node
-        for node in ast.walk(test)
-        if isinstance(node, ast.Call)
-        and fn_name
-        in {getattr(node.func, "id", None), getattr(node.func, "attr", None)}
-    ]
-    if not calls:
-        return None
-    exact = (
-        isinstance(test, ast.Compare)
-        and len(test.ops) == 1
-        and isinstance(test.ops[0], ast.Eq)
-        and len(calls) == 1
-        and calls[0] in (test.left, test.comparators[0])
-    )
-    if not exact:
-        call = ast.get_source_segment(source, calls[0]) or f"{fn_name}(...)"
-        return {
-            "hint": f"Compare `{call}` with its exact expected value (catches `{orig}` -> `{broken}`).",
-            "diff": f"-{line}\n+{indent}assert {call} == <expected>",
-            "fix": f"compare `{call}` with its exact expected value",
-        }
-    return {
-        "hint": (
-            f"Your assertion uses inputs where `{orig}` and `{broken}` give the "
-            f"same result. Add a case where `{orig}` changes the result."
-        ),
-        "diff": f"+{indent}assert {fn_name}(<input where {orig} changes the result>) == <expected>",
-        "fix": f"add a case where `{orig}` changes the result",
-    }
-
-
-def _type_only_assertion(source: str, stmt: Any, fn_name: str) -> str | None:
-    """Return the call inside ``assert isinstance(call, T)`` when it calls fn_name."""
-    import ast
-
-    test = stmt.test if isinstance(stmt, ast.Assert) else None
-    if not (
-        isinstance(test, ast.Call)
-        and getattr(test.func, "id", None) == "isinstance"
-        and test.args
-        and isinstance(test.args[0], ast.Call)
-    ):
-        return None
-    call = ast.get_source_segment(source, test.args[0])
-    return call if call and fn_name in call else None
-
-
-_PROOF_TOOLS = {
-    "JavaScript/TypeScript": ("node", "Node 22 and the factory extra"),
-    "C": ("clang", "Clang and the platform C SDK"),
-    "C++": ("clang++", "Clang++ and the platform C++ SDK"),
-    "Go": ("go", "Go test"),
-    "Java": ("mvn", "Maven Surefire"),
-    "Kotlin": ("mvn", "Maven Surefire"),
-    "PHP": ("php", "PHPUnit"),
-    "Ruby": ("ruby", "Minitest"),
-    "Rust": ("cargo", "Cargo with a tracked Cargo.lock"),
-    "Swift": ("swift", "SwiftPM XCTest"),
-}
-
-
-def _proof_routes(survey):
-    import shutil
-
-    counts = survey.get("other_language_test_files", {})
-    for language, count in counts.items():
-        tool, requirement = _PROOF_TOOLS[language]
-        js = tool == "node"
-        yield {
-            "language": language,
-            "file_hints": count,
-            "status": "MANIFEST_REQUIRED",
-            "command": "factory first-proof --"
-            + ("typescript" if js else "native")
-            + "-manifest PATH",
-            "requires": requirement
-            if js
-            else f"Trusted Git snapshot and {requirement}",
-            "tool": tool,
-            "on_path": bool(shutil.which(tool)),
-        }
-
-
-def _show_proof_routes(survey):
-    for key, label in (
-        ("omitted_python_files", "pytest files outside the search limit"),
-        ("unreadable_directories", "unreadable directories"),
-        ("unreadable_python_files", "unreadable Python test files"),
-    ):
-        if survey.get(key):
-            print(f"  {survey[key]} {label}")
-    if survey.get("other_language_test_files"):
-        print(
-            "Other test files detected by name. Review a trusted manifest before running:"
-        )
-        for route in _proof_routes(survey):
-            missing = "" if route["on_path"] else f", {route['tool']} missing from PATH"
-            print(
-                f"  {route['language']} ({route['file_hints']})  {route['command']}  [{route['requires']}{missing}]"
-            )
-
-
-def _discover_proof(args):
-    from .adoption import first_proof_survey
-
-    if any(
-        getattr(args, flag, None)
-        for flag in (
-            "mine",
-            "since",
-            "test",
-            "print_hooks",
-            "python",
-            "native_manifest",
-            "typescript_manifest",
-            "t3_checkpoint",
-            "checkpoint_status",
-            "checkpoint_store",
-            "current_mission",
-            "checkpoint_mission",
-            "require_strict_spec",
-            "comment_out",
-            "out_dir",
-        )
-    ):
-        return _proof_usage_error(
-            args, "Use --discover with --root and optional --json only."
-        )
-    root = Path(args.root).resolve()
-    if not root.is_dir():
-        return _proof_usage_error(
-            args, "Choose an existing project folder with --root."
-        )
-    survey = first_proof_survey(root)
-    packet = {
-        "schema": "factory.first-proof.discovery.v1",
-        "executed": False,
-        "discovery": survey,
-        "routes": list(_proof_routes(survey)),
-    }
-    if args.json:
-        print(json.dumps(packet, sort_keys=True))
-    else:
-        print(
-            f"Python test files inspected: {survey['python_test_files']}. No tests ran."
-        )
-        if survey["python_test_files"]:
-            print("  Python  factory first-proof --mine")
-        _show_proof_routes(survey)
-    return 0
-
-
-def _proof_usage_error(args, message):
-    error = {
-        "schema": "factory.first-proof.error.v1",
-        "code": "E_FIRST_PROOF_SELECTION",
-        "message": message,
-    }
-    print(json.dumps(error) if args.json else message, file=sys.stderr)
-    return 2
-
-
-def _print_proof_hooks(args):
-    payload = _agent_hooks_payload()
-    if args.json:
-        print(json.dumps(payload, indent=2))
-    else:
-        print("Post-edit agent hooks (runs `factory first-proof --since HEAD`):")
-        print(
-            f"  Claude Code (.claude/settings.json): {json.dumps(payload['claude_code']['config'])}"
-        )
-        print(
-            f"  Cursor      (.cursor/hooks.json)   : {json.dumps(payload['cursor']['config'])}"
-        )
-        print(f"  Codex       (post-edit)            : {payload['codex']['command']}")
-        print(f"  T3 Code     (t3.json)              : {payload['t3_code']['command']}")
-        print(
-            "  pre-commit  (.pre-commit-hooks.yaml): code-factory-scan, code-factory-janitor, code-factory-first-proof"
-        )
-    return 0
-
-
-def _run_first_proof(args: Any) -> int:
-    if getattr(args, "discover", False):
-        return _discover_proof(args)
-    if getattr(args, "print_hooks", False):
-        return _print_proof_hooks(args)
-    if getattr(args, "native_manifest", None) and not getattr(
-        args, "t3_checkpoint", None
-    ):
-        return _first_proof_native(args)
-    if getattr(args, "typescript_manifest", None) and not getattr(
-        args, "t3_checkpoint", None
-    ):
-        return _first_proof_typescript(args)
-    if any(
-        getattr(args, flag, None)
-        for flag in (
-            "t3_checkpoint",
-            "checkpoint_status",
-            "checkpoint_store",
-            "current_mission",
-            "checkpoint_mission",
-            "require_strict_spec",
-        )
-    ):
-        return _first_proof_checkpoint(args)
-    from .adoption import (
-        FIRST_PROOF_ASSERTION,
-        FIRST_PROOF_DEMO_HEADLINE,
-        FIRST_PROOF_MUTATION,
-        FIRST_PROOF_ORIGINAL,
-        FIRST_PROOF_STRONG_ASSERTION,
-        AdoptionError,
-        run_first_proof,
-    )
-    from .e2e_proof import E2EProofError
-
-    code = _first_proof_preflight(args)
-    if code is not None:
-        return code
-    if not args.json:
-        print(
-            FIRST_PROOF_DEMO_HEADLINE,
-            flush=True,
-        )
-    try:
-        result = run_first_proof(
-            Path(args.root).resolve(),
-            out_dir=Path(args.out_dir) if args.out_dir else None,
-        )
-    except (AdoptionError, E2EProofError, OSError) as exc:
-        error = {
-            "schema": "factory.first-proof.error.v1",
-            "code": getattr(exc, "code", "E_FIRST_PROOF_FAILED"),
-            "message": str(exc),
-        }
-        print(
-            json.dumps(error, indent=2, sort_keys=True)
-            if args.json
-            else f"first proof failed: {error['code']}: {exc}",
-            file=sys.stderr,
-        )
-        return 2
-    if args.json:
-        print(json.dumps(result, indent=2, sort_keys=True))
-    else:
-        print("The feature broke. The test still passed.")
-        print()
-        print(f"{'Original: free shipping on $50+':<36} | Broken: never free")
-        print(f"{FIRST_PROOF_ORIGINAL:<36} | {FIRST_PROOF_MUTATION}")
-        print(f"{'Weak test passed':<36} | Weak test passed")
-        print(f"{'Strong test passed':<36} | Strong test failed")
-        print()
-        print(f"Weak:   {FIRST_PROOF_ASSERTION}")
-        print(f"Strong: {FIRST_PROOF_STRONG_ASSERTION}")
-        print()
-        print(f"Open or share the card: {result['proof_card']['paths']['svg']}")
-        print(f"Sample evidence: {result['activation_path']}")
-        print("Try it on one of your own tests: factory first-proof --mine")
-        print("Scan your code: factory scan --root . --static-only")
-    return 2 if getattr(args, "mine", False) else 0
-
-
-def _run_first_proof_on_repo(args: Any) -> int | None:
-    """Run the proof on the caller's tests; None means fall back to the sample."""
-    from .adoption import AdoptionError
-    from .e2e_proof import E2EProofError
-    from .adoption import run_first_proof_on_repo
-
-    since = getattr(args, "since", None)
-    if not args.json:
-        note = (
-            "" if getattr(args, "from_entry", False) else " Your files are not changed."
-        )
-        print(
-            _paint(
-                "Looking for a pytest test to run against a deliberately broken copy."
-                + note,
-                "dim",
-            ),
-            flush=True,
-        )
-    try:
-        result = run_first_proof_on_repo(
-            Path(args.root).resolve(),
-            python=getattr(args, "python", None),
-            out_dir=Path(args.out_dir) if args.out_dir else None,
-            since=since,
-            test=getattr(args, "test", None),
-        )
-    except (AdoptionError, E2EProofError, OSError) as exc:
-        return _first_proof_repo_error(args, exc)
-    if args.json:
-        print(json.dumps(result, indent=2, sort_keys=True))
-    else:
-        _print_repo_result(result)
-        _show_proof_routes(result.get("discovery", {}))
-    _write_step_summary(_step_summary_lines(result["activation"], since))
-    _write_first_proof_comment(args, result, since)
-    hollow = result["activation"].get("marker") == "HOLLOW_TEST_DETECTED"
-    return 1 if hollow and getattr(args, "strict", False) else 0
-
-
-def _write_first_proof_comment(
-    args: Any,
-    result: dict[str, Any] | None,
-    since: str | None,
-    skipped_reason: str | None = None,
-) -> None:
-    """Write the story-style pull-request comment when --comment-out is given."""
-    target = getattr(args, "comment_out", None)
-    if not target:
-        return
-    from .github_proof_review import render_first_proof_comment
-
-    activation = (result or {}).get("activation") or {}
-    subject = activation.get("subject") or {}
-    suggestion = (
-        _suggest_assertion_diff(Path(args.root).resolve(), subject)
-        if activation.get("marker") == "HOLLOW_TEST_DETECTED"
-        else None
-    )
-    body = render_first_proof_comment(
-        result,
-        since=since,
-        suggestion=suggestion,
-        share=not getattr(args, "no_share", False),
-        skipped_reason=skipped_reason,
-    )
-    target = Path(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(body, encoding="utf-8", newline="\n")
-
-
-def _first_proof_repo_error(args: Any, exc: Exception) -> int | None:
-    """Report a run that could not finish; None falls back to the sample."""
-    code = getattr(exc, "code", "E_FIRST_PROOF_FAILED")
-    since = getattr(args, "since", None)
-    survey = getattr(exc, "discovery", {})
-    if code == "E_FIRST_PROOF_INCOMPLETE":
-        _write_first_proof_comment(args, None, since, skipped_reason=str(exc))
-    if code == "E_FIRST_PROOF_NO_CHANGED_CANDIDATE":
-        uncovered = getattr(exc, "uncovered", ())
-        return _first_proof_nothing_changed(args, since, survey, uncovered)
-    if args.json:
-        error = {
-            "schema": "factory.first-proof.error.v1",
-            "code": code,
-            "message": str(exc),
-        }
-        if survey:
-            error.update(discovery=survey, routes=list(_proof_routes(survey)))
-        print(json.dumps(error, indent=2, sort_keys=True), file=sys.stderr)
-        return 2
-    print(f"Could not run a proof on your tests ({code}): {exc}")
-    _show_proof_routes(survey)
-    if since or getattr(args, "test", None) or code in _NO_SAMPLE_CODES:
-        return 2
-    if survey.get("other_language_test_files"):
-        return 2
-    if code == "E_FIRST_PROOF_NO_CANDIDATE":
-        for line in _no_candidate_lines(Path(args.root).resolve(), survey):
-            print(line)
-    print(
-        "Showing the built-in sample instead, so you can see what a hollow test looks like."
-    )
-    print()
-    return None
-
-
-_NO_SAMPLE_CODES = {"E_FIRST_PROOF_INCOMPLETE", "E_FIRST_PROOF_NOT_RUNNABLE"}
-
-
-def _first_proof_nothing_changed(
-    args: Any, since: str | None, survey, uncovered=()
-) -> int:
-    message = f"No eligible pytest test covers a function changed since {since}."
-    if uncovered:
-        message = (
-            f"UNCOVERED  {len(uncovered)} function(s) changed since {since}: no pytest"
-            " file names them or their module: " + ", ".join(uncovered)
-        )
-    if survey.get("other_language_test_files"):
-        message += " Other languages were not tested. Run factory first-proof --discover to see the available routes."
-    if not args.json:
-        _show_proof_routes(survey)
-    print(
-        json.dumps(
-            {
-                "schema": "factory.first-proof.skipped.v1",
-                "status": "UNCOVERED" if uncovered else "NO_ELIGIBLE_TEST",
-                "uncovered": list(uncovered),
-                "message": message,
-                "discovery": survey,
-                "routes": list(_proof_routes(survey)),
-            }
-        )
-        if args.json
-        else message
-    )
-    _write_step_summary(["### Test check on this change", "", message])
-    _write_first_proof_comment(
-        args,
-        None,
-        since,
-        skipped_reason=message
-        if uncovered or survey.get("other_language_test_files")
-        else None,
-    )
-    return 1 if uncovered and getattr(args, "strict", False) else 0
-
-
-def _no_candidate_lines(root: Path, survey=None) -> list[str]:
-    """Explain automatic pytest discovery separately from manifest-based proofs."""
-    from .adoption import first_proof_survey
-
-    survey = survey or first_proof_survey(root)
-    lines = [
-        f"Looked at {survey['python_tests']} pytest tests in {survey['python_test_files']} Python test files."
-    ]
-    if survey["no_repo_function_call"]:
-        lines.append(
-            f"  {survey['no_repo_function_call']} call no function imported from this repository."
-        )
-    if survey["function_not_breakable"]:
-        lines.append(
-            f"  {survey['function_not_breakable']} call only functions with nothing to change"
-            " (no comparison, and/or, or return value) or longer than 120 lines."
-        )
-    for language, count in sorted(survey["other_language_test_files"].items()):
-        lines.append(
-            f"  {count} {language} test files: first-proof checks Python automatically. Use a reviewed manifest for this language."
-        )
-    lines.append(
-        "A test qualifies when it calls a function defined in this repository, for example"
-        " `from shop.pricing import total` and then `total(...)`."
-    )
-    return lines
-
-
-def _step_summary_lines(activation: dict[str, Any], since: str | None) -> list[str]:
-    subject = activation["subject"]
-    mutation = subject["mutation"]
-    where = f"`{subject['function']}`, line {mutation['line']}"
-    change = f"`{mutation['original']}` ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ `{mutation['broken']}`"
-    title = "### Test check on this change" if since else "### Test check"
-    if activation["marker"] == "HOLLOW_TEST_DETECTED":
-        verdict = (
-            f"**Hollow test:** `{subject['test']}` still passes when {where}"
-            f" is changed ({change}). Assert on the result to make it catch this."
-        )
-    else:
-        verdict = f"`{subject['test']}` caught a break in {where} ({change})."
-    lines = [title, "", verdict]
-    if activation["marker"] == "HOLLOW_TEST_DETECTED":
-        suggestion = _suggest_assertion_diff(Path(".").resolve(), subject)
-        if suggestion:
-            lines.extend(
-                [
-                    "",
-                    f"Suggested fix in `{suggestion['file']}`:",
-                    "```diff",
-                    suggestion["diff"],
-                    "```",
-                ]
-            )
-    others = [row for row in activation["tried"] if row["test"] != subject["test"]]
-    lines += [""] if others else []
-    lines += [
-        f"- `{row['test']}`: {row['outcome'].replace('_', ' ')}" for row in others
-    ]
-    return lines
-
-
-def _write_step_summary(lines: list[str]) -> None:
-    """Append to the GitHub Actions job summary when running in Actions."""
-    import os
-
-    path = os.environ.get("GITHUB_STEP_SUMMARY", "")
-    if not path:
-        return
-    try:
-        with open(path, "a", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
-    except OSError:
-        return
-
-
-def _print_install_hint() -> None:
-    """Tell uvx users how to keep the ``factory`` command the next steps use."""
-    import shutil
-
-    if shutil.which("factory") is None:
-        print()
-        print("To keep the factory command: uv tool install factoryline-code-factory")
-
-
-def _print_repo_result(result: dict[str, Any]) -> None:
-    activation = result["activation"]
-    subject = activation["subject"]
-    hollow = activation["marker"] == "HOLLOW_TEST_DETECTED"
-    mutation = subject["mutation"]
-    print()
-    print(_outcome_label("hollow" if hollow else "caught") + subject["test"])
-    print(
-        f"{'':8}{subject['function']}, line {mutation['line']}:  "
-        + _paint(f"{mutation['original']}  ->  {mutation['broken']}", "bold")
-    )
-    print(f"{'':8}{_verdict_line(activation)}")
-    for row in activation["tried"]:
-        if row["test"] != subject["test"]:
-            print(_outcome_label(row["outcome"]) + row["test"] + _skip_reason(row))
-    score = _break_score(activation["tried"])
-    if score:
-        print()
-        print(_paint(score, "bold"))
-    print()
-    suggestion = None
-    if hollow:
-        root_hint = Path(result.get("proof_card", {}).get("root") or ".").resolve()
-        suggestion = _suggest_assertion_diff(
-            root_hint, subject
-        ) or _suggest_assertion_diff(Path(".").resolve(), subject)
-        if suggestion:
-            print(_paint("Suggested assertion fix", "bold"))
-            print(f"  {suggestion['hint']}")
-            for diff_line in suggestion["diff"].splitlines():
-                print(f"  {diff_line}")
-            print()
-    _print_repo_next(subject, hollow, (suggestion or {}).get("fix"))
-    print(
-        _paint(
-            f"Card: {result['proof_card']['paths']['svg']} (no code, paths, or repository name on it)",
-            "dim",
-        )
-    )
-
-
-_LABELS = {"caught": ("CAUGHT", "green"), "hollow": ("MISSED", "red")}
-
-
-def _outcome_label(outcome: str) -> str:
-    word, style = _LABELS.get(outcome, ("SKIPPED", "dim"))
-    return _paint(f"{word:<8}", style)
-
-
-def _skip_reason(row: dict[str, Any]) -> str:
-    if row["outcome"] in _LABELS:
-        return ""
-    return _paint(f"  ({row['outcome'].replace('_', ' ')})", "dim")
-
-
-_STYLES = {"bold": "1", "dim": "2", "red": "1;31", "green": "1;32", "cyan": "36"}
-
-
-def _paint(text: str, style: str) -> str:
-    """ANSI colour for a person at a terminal; plain text everywhere else."""
-    return f"\033[{_STYLES[style]}m{text}\033[0m" if _color_enabled() else text
-
-
-def _color_enabled() -> bool:
-    import os
-
-    if os.environ.get("NO_COLOR"):
-        return False
-    if os.environ.get("FORCE_COLOR"):
-        return True
-    tty = getattr(sys.stdout, "isatty", lambda: False)()
-    return tty and os.environ.get("TERM") != "dumb" and _windows_vt_ok()
-
-
-def _windows_vt_ok() -> bool:
-    """Turn on ANSI handling in a Windows console; other systems already have it."""
-    if sys.platform != "win32":
-        return True
-    try:
-        import ctypes
-
-        kernel = ctypes.windll.kernel32
-        handle = kernel.GetStdHandle(-11)
-        mode = ctypes.c_uint32()
-        kernel.GetConsoleMode(handle, ctypes.byref(mode))
-        return bool(kernel.SetConsoleMode(handle, mode.value | 0x0004))
-    except (AttributeError, OSError):
-        return False
-
-
-def _verdict_line(activation: dict[str, Any]) -> str:
-    subject = activation["subject"]
-    chosen = next((r for r in activation["tried"] if r["test"] == subject["test"]), {})
-    if activation["marker"] != "HOLLOW_TEST_DETECTED":
-        return "Your test caught the break."
-    if chosen.get("test_has_assertion") is False:
-        return (
-            "Your test runs this line but has no assertion, so it cannot fail when it breaks.\n"
-            + " " * 8
-            + _paint(
-                "factory scan calls this QUALITY_UNKNOWN_TEST_ORACLE; this run proves it.",
-                "dim",
-            )
-        )
-    return (
-        "Your test runs this line and still passes when it is changed,"
-        " so it does not check what this line does."
-    )
-
-
-def _break_score(tried: list[dict[str, Any]]) -> str:
-    caught = sum(1 for row in tried if row.get("outcome") == "caught")
-    hollow = sum(1 for row in tried if row.get("outcome") == "hollow")
-    if caught + hollow < 2:
-        return ""
-    return f"Your tests caught {caught} of {caught + hollow} deliberate breaks."
-
-
-def _print_repo_next(
-    subject: dict[str, Any], hollow: bool, fix: str | None = None
-) -> None:
-    print(_paint("Next", "bold"))
-    if hollow:
-        function = subject["function"].rsplit(":", 1)[-1]
-        fix = fix or f"assert on what {function}() returns"
-        print(f"  Fix it:     in {subject['test']}, {fix}")
-        _print_step("Re-check:", f"factory first-proof --test {subject['test']}")
-    else:
-        _print_step("Try another:", "factory first-proof --mine")
-    _print_step("Every PR:", "factory first-proof --since origin/main")
-    _print_step("Your code:", "factory scan --root .")
-    _print_install_hint()
-
-
-def _print_step(label: str, command: str) -> None:
-    print(f"  {label:<11} " + _paint(command, "cyan"))
-
-
 def _scan_staged(args: Any) -> dict:
     """Use the Janitor's bounded Git snapshot to scan index bytes offline."""
     from tempfile import TemporaryDirectory
@@ -3922,6 +2962,10 @@ def _run_scan(args: Any) -> int:
     )
 
 
+def _scan_sarif(result: dict, code: int) -> dict:
+    return _render_sarif(result, code, contract=scan_output_contract())
+
+
 def _render_scan_result(
     result: dict, args: Any, code: int, *, elapsed: float | None = None
 ) -> int:
@@ -3960,46 +3004,29 @@ def _attach_fast_checks(result: dict, args: Any) -> None:
     )
 
 
-def _print_oracle_hint(result: dict) -> None:
-    """Tests scan cannot judge statically can be settled by running first-proof."""
-    findings = (result.get("static_security") or {}).get("findings") or []
-    unknown = [f for f in findings if f.get("code") == "QUALITY_UNKNOWN_TEST_ORACLE"]
-    if not unknown:
-        return
-    first = unknown[0]
-    print(
-        f"tests    : {len(unknown)} with no assertion scan can recognize (QUALITY_UNKNOWN_TEST_ORACLE)."
-        f" Prove whether {first.get('path', 'one')} (line {first.get('line', '?')}) can fail:"
-        f" factory first-proof --test {first.get('path', '')}"
-    )
-
-
-def _print_scan_lane_blocks(result: dict) -> None:
-    if result.get("fast_checks"):
-        from .security_sensors.fast_checks import format_fast_checks
-
-        for line in format_fast_checks(result["fast_checks"]):
-            print(line)
-    labels = {
-        "python_ast_security": "Python security checks",
-        "native_worker_execution": "Configured workers",
-        "runtime_coverage": "Runtime coverage",
-        "dependencies_and_supply_chain": "Dependencies and supply chain",
-    }
-    for lane in (result.get("deep_audit") or {}).get("lanes", []):
-        if lane.get("state") == "BLOCKED":
-            label = labels.get(lane["measurement_id"], lane["measurement_id"])
-            print(
-                f"blocking : {label}: {lane.get('next_action', 'Review this check.')}"
-            )
-
-
 def _print_scan_elapsed(result: dict, elapsed: float | None) -> None:
     if elapsed is None:
         return
     cached = ((result.get("fast_checks") or {}).get("patterns") or {}).get("cache_hits")
     suffix = f" ({cached} sensor files cached)" if cached else ""
     print(f"elapsed  : {elapsed:.2f}s{suffix}")
+
+
+def _print_scan_summary(result: dict, code: int) -> None:
+    gate = result.get("gate") or {}
+    text, style = _scan_result_line(result)
+    if code and gate.get("decision") == "PASS":
+        text, style = (
+            "Findings gate passed, but the scan did not meet all requirements.",
+            "red",
+        )
+    print("result   : " + _paint(text, style))
+    _print_scan_gate(gate)
+    if gate.get("accepted"):
+        print(f"before baseline: state {result['state']}, verdict {result['verdict']}")
+    else:
+        print(f"state    : {result['state']}")
+        print(f"verdict  : {result['verdict']}")
 
 
 def _print_repo_scan(
@@ -4011,10 +3038,7 @@ def _print_repo_scan(
     elapsed: float | None = None,
 ) -> None:
     print("factory scan\n" + "=" * 44)
-    text, style = _scan_result_line(result)
-    print("result   : " + _paint(text, style))
-    print(f"state    : {result['state']}")
-    print(f"verdict  : {result['verdict']}")
+    _print_scan_summary(result, code)
     _print_scan_elapsed(result, elapsed)
     _print_staged_scope(result)
     _print_file_policy(result.get("file_policy"))
@@ -4033,7 +3057,7 @@ def _print_repo_scan(
         f"security : {security.get('state', 'unavailable')}; Python audited {coverage.get('files_audited', 0)}/{coverage.get('files_discovered', 0)}, limit {coverage.get('limit', 'unavailable')}"
     )
     if result["state"] == "BLOCKED":
-        _print_scan_blocking_reason(security, coverage)
+        _print_scan_blocking_reason(security, coverage, result.get("gate") or {})
     collection = security.get("oracle_context", {}).get("static_pytest_collection", {})
     if collection.get("collection_state") == "UNKNOWN":
         print(
@@ -4052,7 +3076,6 @@ def _print_repo_scan(
         f"exit     : {code}; 0=no blocking findings/checks (advisories may remain), "
         "1=--fail-on met by new findings, 2=blocked/invalid or --strict policy unmet."
     )
-    _print_scan_gate(result.get("gate"))
     if result.get("state") in {"INCOMPLETE", "BLOCKED"}:
         audited_n = coverage.get("files_audited", 0)
         disc_n = coverage.get("files_discovered", 0)
@@ -4075,57 +3098,9 @@ def _print_repo_scan(
         print(f"error    : {error}", file=sys.stderr)
 
 
-def _print_file_policy(policy):
-    if not policy:
-        return
-    print(
-        f"File policy · {policy['total']} entries · {len(policy['leads'])} leads · {policy['gaps']} limited or skipped"
-    )
-    if checked := sum(row.get("records_checked", 0) for row in policy["files"]):
-        print(f"  Data review · {checked} records checked locally · values omitted")
-    for lead in policy["leads"][:8]:
-        location = f" line {lead['line']}" if lead.get("line") else ""
-        print(f"  Review {ascii(lead['path'])}{location} · {lead['message']}")
-    if len(policy["leads"]) > 8:
-        print("  Use --json for the complete list of review leads.")
-    groups = {}
-    for row in policy["files"]:
-        if "reason_code" in row and row["handling"] != "python_lane":
-            groups.setdefault(row["reason"], []).append(ascii(row["path"]))
-    for reason, paths in groups.items():
-        extra = f" (+{len(paths) - 4} more in --json)" if len(paths) > 4 else ""
-        print(f"  {', '.join(paths[:4])}{extra} · {reason}")
-
-
-def _print_staged_scope(result: dict) -> None:
-    if scope := result.get("staged_scope"):
-        print(
-            f"Git index: {len(scope['captured'])} captured, {len(scope['excluded'])} excluded by size, "
-            f"{len(scope.get('excluded_factory_paths', []))} reserved .factory paths skipped, "
-            f"{len(scope['deleted_or_nonregular'])} deleted or nonregular; offline source checks."
-        )
-    _print_text_integrity(result.get("text_integrity"))
-
-
-def _print_text_integrity(integrity):
-    if not integrity:
-        return
-    counts = ", ".join(
-        f"{kind} {row['checked']}/{row['matched']} checked, {row['failed']} failed"
-        for kind, row in integrity["coverage"].items()
-        if row["matched"]
-    )
-    if counts:
-        print(f"integrity: {counts}. Syntax and text integrity only.")
-    if integrity["unsupported_extensions"]:
-        suffixes = ", ".join(map(ascii, integrity["unsupported_extensions"]))
-        print(f"outside staged syntax checks: {suffixes}")
-    if integrity["omitted_count"]:
-        for gap in integrity.get("omitted", []):
-            print(f"  {ascii(gap['path'])} · {gap['reason']}")
-
-
-def _print_scan_blocking_reason(security: dict, coverage: dict) -> None:
+def _print_scan_blocking_reason(
+    security: dict, coverage: dict, gate: dict | None = None
+) -> None:
     discovered = coverage.get("files_discovered", 0)
     limit = coverage.get("limit") or discovered
     if discovered > limit and coverage.get("files_attempted") == 0:
@@ -4141,10 +3116,15 @@ def _print_scan_blocking_reason(security: dict, coverage: dict) -> None:
         else:
             print("next     : Scan a smaller folder with factory scan --root PATH.")
         return
+    gate = gate or {}
+    accepted = {row["finding_id"] for row in gate.get("accepted_findings", [])}
+    if accepted and gate["decision"] == "PASS":
+        return
     blocking = [
         row
         for row in security.get("findings", [])
-        if str(row.get("severity", "")).upper() in {"CRITICAL", "HIGH"}
+        if row.get("finding_id") not in accepted
+        and str(row.get("severity", "")).upper() in {"CRITICAL", "HIGH"}
     ]
     if len(blocking) == 1:
         finding = blocking[0]
@@ -4160,27 +3140,6 @@ def _print_scan_blocking_reason(security: dict, coverage: dict) -> None:
         print(
             f"why      : BLOCKED: {len(blocking)} HIGH or CRITICAL source results. Review their locations below."
         )
-
-
-def _scan_findings(result: dict) -> list:
-    findings = list(result.get("static_security", {}).get("findings", []))
-    findings.extend(result.get("text_integrity", {}).get("findings", []))
-    deep = result.get("deep_audit") or {}
-    findings.extend(deep.get("native_domains", {}).get("findings", []))
-    for lane in deep.get("lanes", []):
-        if lane.get("measurement_id") != "python_ast_security":
-            findings.extend((lane.get("result") or {}).get("findings", []))
-    # The scan and lane projections can contain the same native observation.
-    seen_native = set()
-    displayed = []
-    for row in findings:
-        identity = (row.get("lane_id"), row.get("finding_id"))
-        if all(identity):
-            if identity in seen_native:
-                continue
-            seen_native.add(identity)
-        displayed.append(row)
-    return displayed
 
 
 _RULE_FIXES = {
@@ -4231,12 +3190,28 @@ def _scan_result_line(result: dict) -> tuple[str, str]:
         str(r.get("severity", "")).upper() for r in findings if r not in unjudged
     ]
     blocking = [s for s in _BLOCKING_SEVERITIES if s in severities]
-    if blocking:
+    if accepted and gate.get("decision") == "FAIL":
+        return (
+            f"{_plural(gate['failing'], 'new finding')} at {gate['threshold']} or above; "
+            f"{len(accepted)} accepted by the baseline.",
+            "red",
+        )
+    if accepted and gate.get("decision") == "PASS" and severities:
+        return (
+            f"{_plural(len(severities), 'new finding')} below the {gate['threshold']} threshold; "
+            f"{len(accepted)} accepted by the baseline.",
+            "bold",
+        )
+    if blocking and gate.get("decision") != "BLOCKED":
         count = sum(s in _BLOCKING_SEVERITIES for s in severities)
         detail = ", ".join(f"{severities.count(s)} {s}" for s in blocking)
         return f"{_plural(count, 'problem')} to fix before release ({detail}).", "red"
     blocked = result.get("state") in {"BLOCKED", "INVALID"}
-    if unjudged or (blocked and gate.get("decision") != "PASS"):
+    if (
+        unjudged
+        or gate.get("decision") == "BLOCKED"
+        or (blocked and gate.get("decision") != "PASS")
+    ):
         return "The scan could not check everything; see why below.", "red"
     if severities:
         return (
@@ -4325,12 +3300,30 @@ def _unknown_flag_message(parser: Any, message: str) -> tuple[str, str]:
         target = child or target
     prog = target.prog
     flags = list(target._option_string_actions)
-    for token in message.split(": ", 1)[1].split():
+    # Argparse includes every leftover token in its error. Those may be option
+    # values (including credentials), so inspect argv only to match option
+    # spellings and never reproduce the raw error text.
+    unknown = message.split(": ", 1)[1].split()[:8]
+    suggestions = []
+    for token in unknown:
         name = token.split("=", 1)[0]
-        close = name.startswith("-") and difflib.get_close_matches(name, flags, n=1)
+        close = (
+            name.startswith("-")
+            and len(name) <= 128
+            and difflib.get_close_matches(name, flags, n=1)
+        )
         if close:
-            return prog, f"{message}; did you mean {close[0]}?"
-    return prog, message
+            suggestions.append(close[0])
+    if suggestions:
+        # Stable ordering and unique results keep diagnostics deterministic.
+        hint = ", ".join(sorted(set(suggestions))[:3])
+        # Repeat only one short, isolated switch. Never include a trailing value.
+        isolated = len(unknown) == 1 and re.fullmatch(
+            r"--[A-Za-z][A-Za-z0-9-]{1,47}", unknown[0]
+        )
+        suffix = f": {unknown[0]}" if isolated else ""
+        return prog, f"unrecognized arguments{suffix}; did you mean {hint}?"
+    return prog, "unrecognized arguments; see --help"
 
 
 def _print_scan_findings(result: dict) -> int:
@@ -4362,86 +3355,6 @@ def _print_scan_findings(result: dict) -> int:
     return len(displayed)
 
 
-_EVIDENCE_PURPOSES = {
-    "candidate_inventory": "establish the source files in scope",
-    "python_ast_security": "assess Python source",
-    "native_worker_execution": "measure coverage with signed workers",
-    "runtime_coverage": "measure executed statements and branches",
-    "dependencies_and_supply_chain": "assess the declared dependencies",
-    "non_python_security": "measure coverage for other languages",
-    "pattern_and_guard_path_audit": "check required patterns and guard paths",
-    "requirement_to_test_coverage": "link requirements to non-hollow tests",
-    "documentation_integrity": "verify documentation against project evidence",
-    "workflow_integrity": "verify the declared CI workflow",
-}
-
-
-def _print_scan_gaps(result: dict) -> None:
-    """Explain missing evidence without implying that a rerun alone proves coverage."""
-    deep = result.get("deep_audit")
-    if not deep:
-        print("not cov. : Test coverage receipt needed to measure executed code.")
-        print(
-            "not cov. : Worker receipts needed to establish language-specific coverage."
-        )
-        return
-    for lane in deep.get("lanes", []):
-        if lane.get("applicability_state") == "NOT_APPLICABLE":
-            continue
-        state = lane.get("measurement_state", lane.get("state"))
-        if state not in {"NOT_MEASURED", "NOT_RUN", "INCOMPLETE", "REVIEW_REQUIRED"}:
-            continue
-        name = lane["measurement_id"]
-        purpose = _EVIDENCE_PURPOSES.get(name, "verify " + name.replace("_", " "))
-        need = "review" if state == "REVIEW_REQUIRED" else "evidence"
-        print(f"not cov. : {name} needs {need} to {purpose}.")
-
-
-def _print_scan_evidence_command(
-    result: dict, root: str, max_files: int | None
-) -> None:
-    import os
-    import shlex
-
-    if result.get("staged_scope"):
-        return
-    deep = result.get("deep_audit")
-    quoted_root = (
-        "'" + root.replace("'", "''") + "'" if os.name == "nt" else shlex.quote(root)
-    )
-    command = f"factory scan --root {quoted_root} --deep"
-    if max_files is not None:
-        command += f" --max-files {max_files}"
-    if deep is None:
-        print(f"next     : Run applicable local evidence checks: {command}")
-    elif any(
-        lane.get("measurement_id") == "native_worker_execution"
-        and lane.get("state") == "NOT_RUN"
-        for lane in deep.get("lanes", [])
-    ):
-        print(
-            f"next     : After configuring signed workers, run: {command} --worker-config .factory/native-worker-config.json"
-        )
-
-
-def _print_scan_next_actions(
-    result: dict, finding_count: int, root: str, max_files: int | None
-) -> None:
-    if result["state"] == "INCOMPLETE":
-        _print_scan_evidence_command(result, root, max_files)
-        print("next     : Use --strict if automation requires complete evidence.")
-    for action in result.get("next_actions", []):
-        if not finding_count:
-            action = action.replace(
-                "Review every finding and unmeasured lane", "Review unmeasured lanes"
-            )
-            action = action.replace(
-                "Review findings and worker coverage/challenge gaps",
-                "Review worker coverage/challenge gaps",
-            )
-        print(f"next     : {action}")
-
-
 def _scan_interface_error() -> int:
     print(
         json.dumps(
@@ -4454,336 +3367,6 @@ def _scan_interface_error() -> int:
         file=sys.stderr,
     )
     return 2
-
-
-def scan_output_contract() -> dict:
-    """Discover the bundled additive output boundary without scanning a workspace."""
-    from importlib.resources import files
-
-    raw = files("factoryline").joinpath("data/repo_scan.schema.json").read_bytes()
-    schema = json.loads(raw)
-    if (
-        not isinstance(schema, dict)
-        or schema.get("$id") != "urn:code-factory:repo-scan:v1"
-        or "$schema" not in schema
-    ):
-        raise ValueError("Invalid bundled scan output contract")
-    return {
-        "schema": "factory.scan-interface-discovery.v1",
-        "contract_sha256": hashlib.sha256(raw).hexdigest(),
-        "output_schema": schema,
-    }
-
-
-def _precommit_configuration() -> str:
-    return (
-        "repos:\n  - repo: local\n    hooks:\n"
-        "      - id: code-factory-scan\n        name: Code Factory staged scan (unmetered)\n"
-        "        entry: factory scan --staged --sarif\n"
-        "        language: system\n        pass_filenames: false\n"
-        "        require_serial: true\n        types_or: [python]\n"
-        "        stages: [pre-commit]\n"
-        "      - id: factory-janitor-guard\n"
-        "        name: The Janitor staged credential review\n"
-        "        entry: factory ops janitor guard --staged --pre-commit\n"
-        "        language: system\n"
-        "        pass_filenames: false\n"
-        "        require_serial: true\n"
-        "        stages: [pre-commit]\n"
-    )
-
-
-def _sarif_scan_properties(result: dict, code: int) -> dict:
-    coverage = result.get("static_security", {}).get("audit_coverage", {})
-    coverage = coverage.get("python_ast_security", coverage)
-    keys = (
-        "complete",
-        "measurement_state",
-        "files_discovered",
-        "files_attempted",
-        "files_audited",
-        "inventory_complete",
-        "audit_rate",
-    )
-    properties = {
-        "state": result.get("state", "INVALID"),
-        "verdict": result.get("verdict", "INCOMPLETE"),
-        "exitCode": code,
-        "releaseApproval": False,
-        "claimBoundary": "Output adaptation does not independently validate evidence or grant release approval.",
-        "staticCoverage": {k: coverage[k] for k in keys if k in coverage},
-        "deepLanes": [
-            {"measurementId": row.get("measurement_id"), "state": row.get("state")}
-            for row in (result.get("deep_audit") or {}).get("lanes", [])
-        ],
-    }
-    scan_hash = result.get("scan_sha256")
-    if isinstance(scan_hash, str) and re.fullmatch("[0-9a-f]{64}", scan_hash):
-        properties["scanSha256"] = scan_hash
-    if partition := result.get("source_partition"):
-        properties["sourcePartition"] = partition
-    if integrity := result.get("text_integrity"):
-        properties["stagedTextIntegrity"] = {
-            key: integrity[key]
-            for key in (
-                "coverage",
-                "omitted",
-                "omitted_count",
-                "unsupported_extensions",
-            )
-        }
-    if "file_policy" in result:
-        properties["filePolicy"] = result["file_policy"]
-    properties.update(_sarif_native_context(result))
-    properties["contractSha256"] = scan_output_contract()["contract_sha256"]
-    return properties
-
-
-def _sarif_native_context(result: dict) -> dict:
-    security = result.get("static_security") or {}
-    policy = security.get("policy_scopes", {}).get("native_static", {}).get("state")
-    properties = {"nativePolicyState": policy} if policy is not None else {}
-    native = (result.get("deep_audit") or {}).get("native_domains") or {}
-    properties["nativeDomains"] = [
-        {
-            "measurementId": row.get("measurement_id"),
-            "state": row.get("state"),
-            **(
-                {"sourceCurrent": row["result"]["source_current"]}
-                if isinstance(row.get("result"), dict)
-                and "source_current" in row["result"]
-                else {}
-            ),
-        }
-        for row in native.get("domains", [])
-    ]
-    return properties
-
-
-def _scan_execution_successful(result: dict) -> bool:
-    """Separate completed findings from an analyzer that could not execute."""
-    static = result.get("static_security", {})
-    layers = [
-        result,
-        static,
-        static.get("python_ast_security", {}),
-        result.get("deep_audit"),
-    ]
-    return all(
-        layer.get("state") not in {"INVALID", "ERROR"}
-        and not str(layer.get("schema", "")).endswith(".error.v1")
-        and layer.get("audit_coverage", {}).get("measurement_state")
-        not in {"invalid", "error", "failed"}
-        for layer in layers
-        if isinstance(layer, dict)
-    )
-
-
-def _print_scan_gate(gate: dict | None) -> None:
-    if not gate:
-        return
-    why = f" ({', '.join(gate['reasons'])})" if gate["reasons"] else ""
-    accepted = (
-        f"; {gate['accepted']} accepted by {gate['baseline']['path']}"
-        if gate["baseline"]
-        else ""
-    )
-    expired = f", {gate['expired']} expired" if gate["expired"] else ""
-    print(
-        f"gate     : {gate['decision']}{why}; {gate['failing']} new finding(s) at "
-        f"{gate['threshold']} or above{accepted}{expired}"
-    )
-
-
-def _scan_sarif(result: dict, code: int) -> dict:
-    findings = _scan_findings(result)
-    rows = [_sarif_result(row) for row in findings]
-    accepted = {
-        entry["finding_id"]: entry
-        for entry in (result.get("gate") or {}).get("accepted_findings", [])
-    }
-    for row, finding in zip(rows, findings):
-        if entry := accepted.get(finding.get("finding_id")):
-            row["suppressions"] = [
-                {
-                    "kind": "external",
-                    "status": "accepted",
-                    "justification": entry["reason"],
-                }
-            ]
-    notifications = []
-    if result.get("state") != "PASS" or result.get("verdict") != "PASS":
-        notifications.append(
-            {
-                "level": "warning",
-                "message": {
-                    "text": "Scan is not PASS; findings or evidence gaps remain. No release approval is granted."
-                },
-            }
-        )
-    if any("locations" not in row for row in rows):
-        notifications.append(
-            {
-                "level": "warning",
-                "message": {
-                    "text": "Some findings lack a safe known source location; no location or column was inferred."
-                },
-            }
-        )
-    invocation = {"executionSuccessful": _scan_execution_successful(result)}
-    if notifications:
-        invocation["toolExecutionNotifications"] = notifications
-    return {
-        "version": "2.1.0",
-        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
-        "runs": [
-            {
-                "tool": {
-                    "driver": {
-                        "name": "Code Factory",
-                        "rules": [
-                            {"id": key} for key in sorted({r["ruleId"] for r in rows})
-                        ],
-                    }
-                },
-                "results": rows,
-                "invocations": [invocation],
-                "properties": _sarif_scan_properties(result, code),
-            }
-        ],
-    }
-
-
-def _read_input(path: str | Path) -> Any:
-    return json.loads(Path(path).read_text(encoding="utf-8"))
-
-
-def _first_lap_init(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    result = first_lap.initialize_first_lap(
-        workspace,
-        mission=args.mission,
-        journeys=args.journeys,
-        holdouts=args.holdouts,
-        overwrite=args.force,
-    )
-    return result, 0
-
-
-def _first_lap_status(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    result = first_lap.first_lap_status(workspace)
-    code = 0 if result.get("state") in {"INITIALIZED", "NOT_INITIALIZED"} else 1
-    return result, code
-
-
-def _first_lap_calibrate(
-    args: Any, workspace: Path, first_lap: Any
-) -> tuple[dict, int]:
-    result = first_lap.verify_verifier_calibration(
-        workspace, _read_input(args.input), strict=args.strict
-    )
-    code = 0 if result.get("state") == "CALIBRATED" else 1
-    return result, code
-
-
-def _first_lap_incident(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    payload = _read_input(args.input)
-    result = first_lap.record_incident(workspace, payload)
-    if args.promote:
-        result = {
-            "recorded": result,
-            "promoted": first_lap.promote_incident(workspace, payload),
-        }
-    return result, 0
-
-
-def _first_lap_promote(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    return first_lap.promote_incident(workspace, _read_input(args.input)), 0
-
-
-def _first_lap_holdout(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    result = first_lap.verify_holdout_boundary(
-        workspace, _read_input(args.input), strict=args.strict
-    )
-    code = 0 if result.get("state") == "VERIFIED" else 1
-    return result, code
-
-
-def _first_lap_observe(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    result = first_lap.verify_observed_first_lap(
-        _read_input(args.input), strict=args.strict
-    )
-    code = 0 if result.get("state") == "OBSERVED" else 1
-    return result, code
-
-
-def _first_lap_failure(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    return (
-        first_lap.classify_failure(
-            args.kind,
-            provider=args.provider,
-            retry_after_seconds=args.retry_after,
-            strict=args.strict,
-        ),
-        0,
-    )
-
-
-def _first_lap_verify(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    result = first_lap.verify_activation(
-        workspace,
-        calibration=_read_input(args.calibration),
-        holdout=_read_input(args.holdout),
-        observed=_read_input(args.observed),
-        strict=args.strict,
-        persist=args.persist,
-    )
-    code = 0 if result.get("state") == "READY" else 1
-    return result, code
-
-
-def _execute_first_lap_command(
-    args: Any, workspace: Path, first_lap: Any
-) -> tuple[dict, int]:
-    handlers = {
-        "init": _first_lap_init,
-        "status": _first_lap_status,
-        "calibrate": _first_lap_calibrate,
-        "incident": _first_lap_incident,
-        "promote": _first_lap_promote,
-        "holdout": _first_lap_holdout,
-        "observe": _first_lap_observe,
-        "failure": _first_lap_failure,
-    }
-    handler = handlers.get(args.first_lap_cmd, _first_lap_verify)
-    return handler(args, workspace, first_lap)
-
-
-def _first_lap_error(exc: Exception) -> dict[str, Any]:
-    return {
-        "schema": "factory.first-lap.error.v1",
-        "marker": "FIRST_LAP_BLOCKED",
-        "code": getattr(exc, "code", "E_FIRST_LAP_INPUT"),
-        "message": str(exc),
-        "authority": "none",
-    }
-
-
-def _render_first_lap_success(result: dict[str, Any]) -> None:
-    print(f"first lap: {result.get('marker', result.get('state', 'READY'))}")
-    if result.get("paths"):
-        for name, path in result["paths"].items():
-            print(f"  {name}: {path}")
-    if result.get("retry_allowed") is not None:
-        print(f"retry allowed: {result['retry_allowed']}")
-
-
-def _render_first_lap_result(args: Any, result: dict[str, Any], code: int) -> None:
-    if args.json:
-        print(json.dumps(result, indent=2, sort_keys=True))
-    elif code == 0:
-        _render_first_lap_success(result)
-    else:
-        print(json.dumps(result, indent=2, sort_keys=True), file=sys.stderr)
 
 
 PR_CHECK_GUIDE = (
@@ -5018,10 +3601,6 @@ def _daily_gaps(changed: dict, is_git: bool, tests: dict, scan: dict) -> list[st
 
 def _daily_action(action_id: str, label: str, command: str | None, why: str):
     return {"id": action_id, "label": label, "command": command, "why": why}
-
-
-def _plural(count: int, noun: str) -> str:
-    return f"{count} {noun}{'s' * (count != 1)}"
 
 
 def _daily_changed_proof(changed: dict, tests: dict) -> dict | None:

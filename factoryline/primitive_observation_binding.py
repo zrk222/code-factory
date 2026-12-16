@@ -2787,7 +2787,11 @@ def _pickle_role_native_match(finding, inventory):
     if path not in inventory["native"]:
         with _security_only_scan_context(True):
             inventory["native"][path] = _regenerate_native_findings(
-                path, inventory["sources"][path], source_model=inventory["source_model"]
+                path,
+                inventory["sources"][path],
+                source_model=inventory["source_model"],
+                # Reuse foreign syntax only within this independent replay.
+                provider_mutation_cache={},
             )
     return finding in inventory["native"][path]
 

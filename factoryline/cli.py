@@ -24,6 +24,7 @@ from typing import Any
 from functools import lru_cache
 from importlib import import_module
 from .cli_foundations import (
+    COMMON_PARSERS,
     add_app_parser,
     add_deep_audit_parser,
     add_github_parser,
@@ -573,39 +574,8 @@ def _build_parser(
     p = _root_parser()
     sub = p.add_subparsers(dest="cmd")
 
-    s = sub.add_parser("home", help="show local code audit state and next action")
-    s.add_argument("--root", default=".")
-    s.add_argument("--schedule", help="schedule manifest")
-    s.add_argument("--json", action="store_true")
-
-    s = sub.add_parser("doctor", help="show brick versions and command compatibility")
-    s.add_argument("--strict", action="store_true")
-    s.add_argument("--json", action="store_true")
-    s.add_argument("--no-cache", action="store_true", help="bypass doctor cache")
-    plan = sub.add_parser(
-        "plan", help="print the assembly pipeline or verify a human-approved agent plan"
-    )
-    plan_sub = plan.add_subparsers(dest="plan_cmd")
-    plan_verify = plan_sub.add_parser(
-        "verify",
-        help="join an agent-plan envelope to local Diff-to-Proof facts without execution",
-    )
-    plan_verify.add_argument(
-        "--plan", required=True, help="factory.agent_plan.v1 JSON path"
-    )
-    plan_verify.add_argument("--root", default=".")
-    plan_verify.add_argument("--base", default="main")
-    plan_verify.add_argument(
-        "--changed",
-        action="append",
-        default=[],
-        help="workspace-relative changed path; repeat as needed",
-    )
-    plan_verify.add_argument(
-        "--out-dir",
-        help="explicit local directory for JSON, Markdown, and Mermaid review artifacts",
-    )
-    plan_verify.add_argument("--json", action="store_true")
+    for name in ("home", "doctor", "plan"):
+        COMMON_PARSERS[name](sub)
     if common_only:
         from .cli_first_lap import add_scan_parser
         from .cli_foundations import _add_assemble_subparser
@@ -4701,8 +4671,14 @@ def group_parser(command: str) -> argparse.ArgumentParser:
 def _parse_command(argv):
     """Defer global help, unknown commands and leftover arguments to the full CLI."""
     command = argv[0] if argv else None
-    if command in {"home", "doctor", "plan", "scan", "assemble"}:
-        parser = _build_parser(common_only=True)
+    if command in COMMON_PARSERS:
+        parser = _root_parser()
+        COMMON_PARSERS[command](parser.add_subparsers(dest="cmd"))
+    elif command == "scan" or FAST_GROUP_MODULES.get(command) == "cli_first_lap":
+        from .cli_first_lap import DAILY_PARSERS
+
+        parser = _root_parser()
+        DAILY_PARSERS[command](parser.add_subparsers(dest="cmd"))
     elif command in FAST_GROUP_MODULES:
         parser = group_parser(command)
     else:

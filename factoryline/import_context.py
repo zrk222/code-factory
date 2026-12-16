@@ -13,6 +13,15 @@ from copy import deepcopy
 from collections import OrderedDict, defaultdict
 
 from .database_context_audit import (
+    _db_python_call as _db_python_call,
+    _db_python_sql_literal as _db_python_sql_literal,
+    _db_python_is_text_call as _db_python_is_text_call,
+    _db_python_contains_text as _db_python_contains_text,
+    _db_python_module_name as _db_python_module_name,
+    _db_python_import_module as _db_python_import_module,
+    _db_python_executed_statement as _db_python_executed_statement,
+    _db_python_scoped_query as _db_python_scoped_query,
+    _db_python_scoped_create as _db_python_scoped_create,
     _DBPythonWriteCollector as _DBPythonWriteCollector,
     _db_assignment_targets,
     _db_python_argparse_locals_safe as _db_python_argparse_locals_safe,
@@ -21,7 +30,6 @@ from .database_context_audit import (
     _db_python_argparse_proven as _db_python_argparse_proven,
     _db_python_argparse_uses_safe as _db_python_argparse_uses_safe,
     _db_python_argument_names,
-    _db_python_call,
     _db_python_class_witness_accepted,
     _db_python_class_witnesses,
     _db_python_connection_call as _db_python_connection_call,
@@ -225,6 +233,13 @@ def fingerprint_epoch(memo, state):
         active=False,
         query_facts=None,
         provider_walks={},
+        provider_digests=MappingProxyType(
+            {
+                raw: hashlib.sha256(raw).hexdigest()
+                for raw in index.source_bytes.values()
+                if type(raw) is bytes
+            }
+        ),
         provider_inputs={},
     )
 
@@ -251,6 +266,7 @@ def fingerprint_epoch(memo, state):
     finally:
         epoch.active = False
         epoch.provider_walks.clear()
+        epoch.provider_digests = None
         epoch.provider_inputs.clear()
         _FINGERPRINT_EPOCH.reset(token)
 
@@ -292,6 +308,7 @@ def _fingerprint_epoch_helpers():
         bind_fingerprint_epoch,
         _fingerprint_epoch_helpers,
         structural_ast_fingerprint,
+        _provider_source_digest,
         _uncached_structural_ast_fingerprint,
         _structural_ast_leaf_digest,
         _structural_ast_fields,
@@ -354,6 +371,22 @@ def _fingerprint_epoch_helpers():
         ast.walk,
         ast.iter_fields,
     )
+
+
+def _provider_source_digest(module, data):
+    """Share hashes only for exact immutable source bytes in the current owned batch."""
+    epoch = _FINGERPRINT_EPOCH.get()
+    if (
+        epoch is not None
+        and epoch.active
+        and type(module) is ast.Module
+        and module in epoch.owned
+        and type(data) is bytes
+    ):
+        stored = epoch.provider_digests.get(data)
+        if stored is not None:
+            return stored
+    return hashlib.sha256(data).hexdigest()
 
 
 def provider_walk(index, tree, excluded, callback):
@@ -3580,19 +3613,32 @@ def _db_python_call_contexts(unique, import_module):
 def _db_python_bind_tree_calls(
     module, path, tree, digest, functions, project_trees, import_module
 ):
+    if not functions:
+        return
     parents = {
         child: parent
         for parent in ast.walk(tree)
         for child in ast.iter_child_nodes(parent)
     }
-    imports = [n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)]
+    # Resolve only matching imports, preserving duplicates and lexical order.
+    imports = defaultdict(list)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for local in {alias.asname or alias.name for alias in node.names}:
+                imports[local].append(node)
     stability = {}
     for call in ast.walk(tree):
         if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
             continue
         local = call.func.id
         options = _db_python_call_options(
-            module, local, call, imports, parents, functions, import_module
+            module,
+            local,
+            call,
+            imports.get(local, ()),
+            parents,
+            functions,
+            import_module,
         )
         if len(options) != 1:
             continue
@@ -4816,58 +4862,6 @@ def _db_python_with_scope_native(
     )
 
 
-def _db_python_sql_literal(node, symbols, shadowed, bindings=None):
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    if isinstance(node, ast.Name) and bindings and node.id in bindings:
-        return bindings[node.id][0]
-    if (
-        isinstance(node, ast.Call)
-        and _db_python_is_text_call(node, symbols, shadowed)
-        and node.args
-        and isinstance(node.args[0], ast.Constant)
-        and isinstance(node.args[0].value, str)
-    ):
-        return node.args[0].value
-    return None
-
-
-def _db_python_is_text_call(node, symbols, shadowed):
-    return _db_python_call(
-        node, "sqlalchemy.text", symbols, shadowed
-    ) or _db_python_call(node, "sqlalchemy.sql.text", symbols, shadowed)
-
-
-def _db_python_contains_text(node, symbols, shadowed, bindings=None):
-    if isinstance(node, ast.Name) and bindings and node.id in bindings:
-        return bindings[node.id][1]
-    return any(
-        isinstance(child, ast.Call)
-        and _db_python_is_text_call(child, symbols, shadowed)
-        for child in ast.walk(node)
-    )
-
-
-def _db_python_module_name(path):
-    parts = list(Path(path).with_suffix("").parts)
-    if parts and parts[-1] == "__init__":
-        parts.pop()
-    return ".".join(parts)
-
-
-def _db_python_import_module(current, node):
-    if node.level:
-        package = current.split(".")[:-1]
-        keep = max(0, len(package) - node.level + 1)
-        base = package[:keep]
-        suffix = node.module.split(".") if node.module else []
-        return ".".join(base + suffix)
-    return node.module or ""
-
-
-# SQLite statement execution uses explicit parser and projection callbacks.
-
-
 def _db_python_execute_native(
     call,
     path,
@@ -4945,132 +4939,3 @@ def _db_python_execute_native(
             query=query,
             read_statement=read_statement,
         )
-
-
-def _db_python_executed_statement(
-    statement,
-    exp,
-    dialect,
-    driver,
-    name,
-    bindings,
-    location,
-    queries,
-    gaps,
-    *,
-    parse_sql,
-    query,
-    read_statement,
-):
-    if isinstance(statement, (exp.Select, exp.Insert, exp.Update, exp.Delete)):
-        _db_python_scoped_query(
-            statement,
-            exp,
-            dialect,
-            driver,
-            name,
-            bindings,
-            location,
-            queries,
-            gaps,
-            parse_sql=parse_sql,
-            query=query,
-            read_statement=read_statement,
-        )
-    elif (
-        driver in {"sqlite", "sqlite_memory", "sqlite_uncertain"}
-        and isinstance(statement, exp.Create)
-        and (statement.kind == "TABLE")
-        and isinstance(statement.this, exp.Schema)
-        and (not statement.args.get("exists"))
-    ):
-        _db_python_scoped_create(
-            statement,
-            exp,
-            dialect,
-            name,
-            bindings,
-            location,
-            queries,
-            gaps,
-            parse_sql=parse_sql,
-            query=query,
-            read_statement=read_statement,
-        )
-    else:
-        schemas = dict(bindings.get(("sqlite_receiver_schemas",), {}))
-        schemas.pop(name, None)
-        bindings["sqlite_receiver_schemas",] = schemas
-        gaps.append("python_executed_non_query_unsupported:" + location["path"])
-
-
-def _db_python_scoped_query(
-    statement,
-    exp,
-    dialect,
-    driver,
-    name,
-    bindings,
-    location,
-    queries,
-    gaps,
-    *,
-    parse_sql,
-    query,
-    read_statement,
-):
-    location["kind"] = (
-        "sqlite" if driver in {"sqlite_memory", "sqlite_uncertain"} else driver
-    ) + "_execute"
-    query(statement, exp, dialect, location, queries, gaps)
-    if driver == "sqlite_memory":
-        queries[-1]["private_schema_only"] = True
-    if driver == "sqlite_uncertain" or name in bindings.get(
-        ("sqlite_escaped_receivers",), set()
-    ):
-        queries[-1]["schema_unknown"] = True
-    scoped = bindings.get(("sqlite_receiver_schemas",), {}).get(name, {})
-    relevant = {
-        table: deepcopy(scoped[table])
-        for table in queries[-1]["tables"]
-        if table in scoped
-    }
-    if relevant:
-        queries[-1]["scoped_tables"] = relevant
-
-
-def _db_python_scoped_create(
-    statement,
-    exp,
-    dialect,
-    name,
-    bindings,
-    location,
-    queries,
-    gaps,
-    *,
-    parse_sql,
-    query,
-    read_statement,
-):
-    if name in bindings.get(("sqlite_escaped_receivers",), set()):
-        gaps.append("python_connection_escaped_schema_unproven:" + location["path"])
-        return
-    key = ("sqlite_receiver_schemas",)
-    schemas = dict(bindings.get(key, {}))
-    local_tables = deepcopy(schemas.get(name, {}))
-    read_statement(
-        statement,
-        exp,
-        location["path"],
-        location["sha256"],
-        location["statement"],
-        dialect,
-        local_tables,
-        [],
-        queries,
-        gaps,
-        line=location["line"],
-    )
-    schemas[name] = local_tables
-    bindings[key] = schemas

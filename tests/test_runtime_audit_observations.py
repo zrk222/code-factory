@@ -1380,7 +1380,7 @@ def test_collection_transaction_cli_rejects_aba_configuration(
 def test_collection_transaction_cli_final_guard_fails_closed(
     tmp_path, monkeypatch, capsys, failure
 ):
-    from factoryline import review_audits as audit, runtime_audit_contract as contract
+    from factoryline import review_audits as audit, audit_action_refs as contract
     from factoryline.cli import main
 
     config = tmp_path / "pytest.ini"

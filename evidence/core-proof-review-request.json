@@ -170,6 +170,8 @@
         "tests/test_assembly.py::test_complete_positive_and_default",
         "tests/test_assembly.py::test_current_ship_intent_blocks_changed_evidence",
         "tests/test_assembly.py::test_cli_strict_sequence",
+        "tests/test_agentic_control.py::test_runtime_duplicate_event_cannot_change_source_bytes",
+        "tests/test_agentic_control.py::test_runtime_new_head_fences_owner_until_retirement",
         "tests/test_publication_metadata.py::test_every_public_function_and_method_has_a_meaningful_docstring",
         "tests/test_deep_audit_contract.py::test_read_bounded_matches_plain_bounded_read",
         "tests/test_github_proof_review.py::test_core_proof_review_binds_brick_and_auditability_contracts"
@@ -180,6 +182,7 @@
         "evidence/core-proof-review-request.json",
         "factoryline/__init__.py",
         "factoryline/agentic_control.py",
+        "factoryline/enterprise_ops.py",
         "factoryline/analysis_evidence.py",
         "factoryline/assembly.py",
         "factoryline/audit_action_refs.py",
@@ -401,6 +404,7 @@
         "tests/test_studio.py::test_live_reporting_switch_limits_private_reads",
         "tests/test_studio.py::test_live_pane_runs_current_svg_states_and_denies_studio_post",
         "tests/test_studio.py::test_live_brick_depth_tracks_active_operations",
+        "tests/test_studio.py::test_live_error_replay_is_read_only_until_explicit_staged_retry",
         "tests/test_studio.py::test_live_pause_reasons_and_check_retries_are_scoped",
         "tests/test_studio.py::test_live_factory_commands_use_viewer_runtime",
         "tests/test_studio.py::test_live_daily_receipt_is_operation_scoped_and_redacted",
@@ -449,6 +453,7 @@
         "tests/test_repair_sandbox.py::test_one_repair_preserves_assertion_and_binding",
         "tests/test_continuation.py::test_incident_regression_requires_exact_committed_proof",
         "tests/test_evidence_supply_line.py::test_cli_draft_and_wrap_are_exposed",
+        "tests/test_evidence_supply_line.py::test_claude_hook_plugin_concurrent_events_form_an_immutable_chain",
         "tests/test_continuity.py::test_fleet_coverage",
         "tests/test_continuity.py::test_fleet_checkpoint_resume_history_and_authentication",
         "tests/test_continuity.py::test_fleet_checkpoint_survives_interrupted_run",
@@ -489,7 +494,11 @@
         "tests/test_review_audits.py::test_reported_canary_fixture_and_mutation_are_newline_portable",
         "tests/test_review_audits.py::test_reported_canary_test_mutations_keep_finding_after_admission",
         "tests/test_review_audits.py::test_reported_canary_consumer_mutations_keep_finding_after_admission",
-        "tests/test_cli_bootstrap.py::test_daily_checkpoint_stops_later_missions_and_preserves_first_failure"
+        "tests/test_cli_bootstrap.py::test_daily_checkpoint_stops_later_missions_and_preserves_first_failure",
+        "tests/test_adoption.py::test_command_and_flag_typos_suggest_the_closest_match",
+        "tests/test_adoption.py::test_friendly_parse_error_and_factory_parser_name_the_closest_match",
+        "tests/test_e2e_proof.py::test_native_git_environment_ignores_active_git_overrides",
+        "tests/test_e2e_proof.py::test_rust_proof_reports_untracked_lockfile"
       ],
       "inputs": [
         "factoryline/cli_wrap.py",
@@ -529,12 +538,15 @@
         "tests/test_redteam_bridge.py",
         "factoryline/review_audits.py",
         "tests/fixtures/command-canary.txt",
+        "tests/fixtures/command-canary-recorder.txt",
         "plugins/code-factory-session-recorder/scripts/record_hook.py",
         "tests/test_review_audits.py",
         "factoryline/assembly.py",
         "factoryline/continuation.py",
         "factoryline/verification.py",
-        "factoryline/live_activity.py"
+        "factoryline/live_activity.py",
+        "factoryline/cli_runtime_proof.py",
+        "factoryline/cli_ide.py"
       ],
       "outputs": [
         ".factory/github-proof-review/scan-and-first-proof-routing.xml"
@@ -690,19 +702,43 @@
         "tests/test_semantic_credential_sensor.py::test_oauth_placeholders_require_complete_captured_setup",
         "tests/test_architecture_health.py::test_legacy_native_provenance_names_remain_discoverable",
         "tests/test_architecture_health.py::test_modularity_grades_cycle_boundaries_and_incomplete_package",
-        "tests/test_github_proof_review.py::test_pr_workflows_cancel_superseded_pr_runs_only"
+        "tests/test_github_proof_review.py::test_pr_workflows_cancel_superseded_pr_runs_only",
+        "tests/test_junie_taxonomy.py::test_shared_taxonomy_helpers_and_references_are_canonical_and_fail_closed",
+        "tests/test_agentic_control.py::test_control_drift_receipt_blocks_removed_feature_and_detects_tampering",
+        "tests/test_audit_rule_search.py::test_source_language_classification_does_not_promote_unknown_formats",
+        "tests/test_credential_protocol_documents.py::test_credential_fixture_epoch_is_import_order_independent",
+        "tests/test_sqlite_schema_constraints_and_triggers.py::test_bare_constraints_checks_and_autoincrement_are_retained",
+        "tests/test_sqlite_schema_constraints_and_triggers.py::test_sql_migration_leaf_rebinding_invalidates_identity",
+        "tests/test_mcp.py::test_tool_definitions_keep_catalogue_order_and_annotations_isolated",
+        "tests/test_publication_metadata.py::test_published_python_text_has_no_utf8_decoded_as_windows_punctuation",
+        "tests/test_deep_audit.py::test_scores_and_order_match_the_javascript_triage_golden",
+        "tests/test_credential_protocol_documents.py::test_local_witness_requires_external_check_only_after_local_eligibility",
+        "tests/test_credential_protocol_documents.py::test_no_factory_creation_does_not_search_for_provider",
+        "tests/test_sqlite_schema_constraints_and_triggers.py::test_call_binding_indexes_aliases_without_collapsing_ambiguity",
+        "tests/test_credential_constructor_cache.py::test_provider_resolution_shares_only_equivalent_branches",
+        "tests/test_credential_constructor_cache.py::test_provider_digest_is_owned_immutable_and_batch_local",
+        "tests/test_credential_constructor_cache.py::test_route_index_resolves_only_registration_candidates",
+        "tests/test_credential_constructor_cache.py::test_role_replay_reuses_foreign_parse_only_inside_one_native_check"
       ],
       "inputs": [
+        ".github/workflows/architecture-health.yml",
         "architecture-policy.json",
         "docs/ARCHITECTURE.md",
         "evidence/core-proof-review-request.json",
         "factoryline/architecture_guard.py",
         "factoryline/architecture_health.py",
+        "factoryline/assurance.py",
         "factoryline/audit_action_refs.py",
+        "factoryline/audit_taxonomy.py",
         "factoryline/candidate_lineage.py",
         "factoryline/captured_security_audit.py",
         "factoryline/cli.py",
+        "factoryline/credential_identity_audit.py",
         "factoryline/credential_role_constructor_provider.py",
+        "factoryline/credential_role_identity_effects.py",
+        "factoryline/database_context_audit.py",
+        "factoryline/finite_capture.py",
+        "factoryline/credential_endpoint_admission.py",
         "factoryline/graph_forensics.py",
         "factoryline/graph_lineage.py",
         "factoryline/graph_ops.py",
@@ -717,21 +753,30 @@
         "factoryline/runtime_audit_integrity.py",
         "factoryline/semantic_credential_sensor.py",
         "factoryline/source_provenance.py",
+        "tests/test_agentic_control.py",
         "tests/test_architecture_health.py",
         "tests/test_assembly.py",
+        "tests/test_audit_rule_search.py",
         "tests/test_cli_bootstrap.py",
         "tests/test_continuous_proof.py",
-        "tests/test_sqlite_context_local_schema.py",
         "tests/test_credential_constructor_cache.py",
         "tests/test_credential_role_methodflow_social.py",
         "tests/test_github_proof_review.py",
         "tests/test_graph_forensics.py",
         "tests/test_graph_ops.py",
+        "tests/test_junie_taxonomy.py",
         "tests/test_langgraph_assurance.py",
         "tests/test_review_integrity.py",
         "tests/test_runtime_audit_integrity.py",
         "tests/test_semantic_credential_sensor.py",
-        ".github/workflows/architecture-health.yml"
+        "tests/test_sqlite_context_local_schema.py",
+        "factoryline/implementation_audit.py",
+        "factoryline/runtime_audit_policy.py",
+        "tests/test_credential_protocol_documents.py",
+        "tests/test_sqlite_schema_constraints_and_triggers.py",
+        "factoryline/migration.py",
+        "factoryline/repair_sandbox.py",
+        "factoryline/mock_fixture_provenance.py"
       ],
       "absent_inputs": [
         "tests/test_credential_role_receiver_lifetime.py",
@@ -760,6 +805,7 @@
         "tests/test_integrations.py::test_proof_issue_sync_open_retry_and_verify_close",
         "tests/test_import_context_profiles.py::test_indexed_schedule_matches_segment_comparison_and_refuses_partial_batches",
         "tests/test_mcp.py::test_mcp_revenue_appforge_saas_and_memory_tools_are_read_only",
+        "tests/test_mcp.py::test_mcp_receipt_poll_binds_filters_and_bytes_in_one_read",
         "tests/test_mcp.py::test_appforge_stage_status_dispatch_is_bounded_and_read_only",
         "tests/test_factoryline.py::test_doctor_probes_run_in_parallel_and_keep_module_order",
         "tests/test_deep_audit_contract.py::test_coordinator_native_restart_reconciles_expired_lease"
@@ -1048,6 +1094,7 @@
         "tests/test_appforge_submission_assurance.py::test_completed_fastlane_return_replays_exact_store_media",
         "tests/test_savings.py::test_savings_cli_compares_exact_usage_files_and_keeps_their_digests",
         "tests/test_savings.py::test_register_savings_cli_rejects_two_sources_for_the_same_arm",
+        "tests/test_savings.py::test_deepseek_cache_is_a_partition_not_a_discount",
         "tests/test_savings.py::test_equivalent_token_delta_keeps_unknown_zero_and_negative_distinct",
         "tests/test_studio.py::test_live_retry_clears_current_failure_but_retains_failure_history",
         "tests/test_studio.py::test_live_pane_runs_current_svg_states_and_denies_studio_post",
@@ -1252,7 +1299,10 @@
       "absent_inputs": [
         "cq631.log",
         "docs/evidence/judge-packet-exposed-20261125.json",
-        "docs/evidence/precision-exposed-67456bde/context.json"
+        "docs/evidence/precision-exposed-67456bde/context.json",
+        "nf.log",
+        "nf2.log",
+        "s627.log"
       ],
       "outputs": [
         ".factory/github-proof-review/core-release-and-q9-results.xml"
@@ -1360,7 +1410,8 @@
         "tests/test_cli_bootstrap.py",
         "tests/test_deep_audit.py",
         "tests/test_enterprise_receipts.py",
-        "tests/test_meta_connector_api.py"
+        "tests/test_meta_connector_api.py",
+        "factoryline/deep_audit_loop.py"
       ],
       "outputs": [
         ".factory/github-proof-review/muse-signed-read-scope.xml"
@@ -1664,7 +1715,11 @@
         "tests/test_adoption.py::test_daily_view_checks_changed_code_before_anything_else",
         "tests/test_adoption.py::test_returning_screen_shows_the_daily_view_without_jargon",
         "tests/test_adoption.py::test_home_json_includes_the_daily_view",
-        "tests/test_studio.py::test_live_viewer_can_be_embedded_by_ide_panes_but_studio_cannot"
+        "tests/test_studio.py::test_live_viewer_can_be_embedded_by_ide_panes_but_studio_cannot",
+        "tests/test_adoption.py::test_baseline_rename_preserves_only_the_same_declaration",
+        "tests/test_adoption.py::test_baseline_rejects_escalation_and_reused_identity",
+        "tests/test_adoption.py::test_scan_human_baseline_distinguishes_raw_findings_from_gate",
+        "tests/test_cli_bootstrap.py::test_daily_parser_builds_only_requested_route_and_preserves_full_schema"
       ],
       "inputs": [
         "CHANGELOG.md",
@@ -1673,11 +1728,15 @@
         "factoryline/adoption.py",
         "factoryline/cli.py",
         "factoryline/cli_first_lap.py",
+        "factoryline/cli_foundations.py",
+        "factoryline/cli_review_surfaces.py",
+        "factoryline/first_lap.py",
         "factoryline/live_activity.py",
         "factoryline/protocol.py",
         "factoryline/studio.py",
         "factoryline/studio_live.html",
         "tests/test_adoption.py",
+        "tests/test_cli_bootstrap.py",
         "tests/test_studio.py"
       ],
       "outputs": [
@@ -1916,6 +1975,36 @@
       ],
       "outputs": [
         ".factory/github-proof-review/coordinator-and-review-boundaries.xml"
+      ],
+      "read_only": true,
+      "safe_to_skip": false
+    },
+    {
+      "name": "hosted-delivery-policy",
+      "command": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "--junitxml=.factory/github-proof-review/hosted-delivery-policy.xml",
+        "tests/test_hosted_control.py::test_operations_thresholds_and_support_evidence",
+        "tests/test_hosted_control.py::test_operations_routes_require_verified_tenant_authority",
+        "tests/test_hosted_adapter.py::test_postgres_schema_forces_tenant_rls_and_transactional_outbox_contract"
+      ],
+      "inputs": [
+        ".github/workflows/hosted-adapter.yml",
+        "docs/HOSTED_CONTROL_PLANE.md",
+        "docs/SUPPORT_SLA_POLICY.json",
+        "evidence/core-proof-review-request.json",
+        "factoryline/hosted_api.py",
+        "factoryline/hosted_control.py",
+        "factoryline/hosted_storage.py",
+        "tests/test_hosted_adapter.py",
+        "tests/test_hosted_control.py",
+        "tests/test_hosted_postgres.py"
+      ],
+      "outputs": [
+        ".factory/github-proof-review/hosted-delivery-policy.xml"
       ],
       "read_only": true,
       "safe_to_skip": false

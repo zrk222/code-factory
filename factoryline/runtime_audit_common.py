@@ -30,29 +30,21 @@ MAX_CHALLENGE_FILES = 64
 MAX_CHALLENGE_SOURCE_BYTES = 8 * 1_048_576
 MAX_NATIVE_ARTIFACTS = 16
 MAX_NATIVE_ARTIFACT_BYTES = 8 * 1_048_576
-NATIVE_ARTIFACT_ROLES = {
-    "codeql": {"sarif_report", "query_inventory"},
-    "semgrep": {"sarif_report", "rule_inventory"},
-    "trivy": {"sarif_report", "policy_inventory"},
-    "osv": {"osv_json_report", "advisory_db_identity"},
-    "gitleaks": {"sarif_report", "gitleaks_rule_ledger"},
-    "runtime": {"junit_xml", "coverage_json"},
-    "atheris": {"fuzz_result", "corpus_manifest"},
-    "jazzer": {"fuzz_result", "corpus_manifest"},
-    "zap": {"zap_report"},
-    "syft": {"sbom_json"},
+# The first artifact is the report, except for the inventory-only Syft lane.
+_NATIVE_ARTIFACTS = {
+    "codeql": ("sarif_report", "query_inventory"),
+    "semgrep": ("sarif_report", "rule_inventory"),
+    "trivy": ("sarif_report", "policy_inventory"),
+    "osv": ("osv_json_report", "advisory_db_identity"),
+    "gitleaks": ("sarif_report", "gitleaks_rule_ledger"),
+    "runtime": ("junit_xml", "coverage_json"),
+    "atheris": ("fuzz_result", "corpus_manifest"),
+    "jazzer": ("fuzz_result", "corpus_manifest"),
+    "zap": ("zap_report",),
 }
-NATIVE_REPORT_ROLE = {
-    "codeql": "sarif_report",
-    "semgrep": "sarif_report",
-    "trivy": "sarif_report",
-    "osv": "osv_json_report",
-    "gitleaks": "sarif_report",
-    "runtime": "junit_xml",
-    "atheris": "fuzz_result",
-    "jazzer": "fuzz_result",
-    "zap": "zap_report",
-}
+NATIVE_REPORT_ROLE = {lane: roles[0] for lane, roles in _NATIVE_ARTIFACTS.items()}
+NATIVE_ARTIFACT_ROLES = {lane: set(roles) for lane, roles in _NATIVE_ARTIFACTS.items()}
+NATIVE_ARTIFACT_ROLES["syft"] = {"sbom_json"}
 IGNORED_VERDICT_FIELDS = {"passed", "ok", "verdict", "decision"}
 FORBIDDEN_SECRET_FIELDS = {"body", "headers", "token", "password", "secret"}
 
@@ -519,6 +511,26 @@ def validate_production_mutation_origins(observation, root, manifest, production
     return all(found.values())
 
 
+def local_file(root: Path, value: object) -> Path:
+    """Resolve one regular workspace file while rejecting symlinks and Windows reparse points throughout."""
+    root = Path(root).resolve()
+    candidate = root
+    for part in relative_path(value).split("/"):
+        candidate = candidate / part
+        try:
+            info = candidate.lstat()
+        except OSError as exc:
+            raise RuntimeAuditError(
+                "E_SOURCE_MISSING", "regular file required"
+            ) from exc
+        if _linked_entry(info):
+            raise RuntimeAuditError("E_PATH_ESCAPE", "linked evidence is not supported")
+    candidate.resolve().relative_to(root)
+    if not candidate.is_file():
+        raise RuntimeAuditError("E_SOURCE_MISSING", "regular file required")
+    return candidate
+
+
 def relative_path(value: object) -> str:
     """Require a canonical workspace path, rejecting ambiguous URI, Windows and traversal spellings."""
     text = require_str(value, "path", maximum=512)
@@ -806,7 +818,7 @@ def _stable_read_identity(before, opened, after, current, *, windows: bool) -> b
 
 def _linked_entry(info: os.stat_result) -> bool:
     """Reject symlinks and Windows reparse points."""
-    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
     return stat.S_ISLNK(info.st_mode) or bool(
         getattr(info, "st_file_attributes", 0) & reparse
     )
@@ -814,34 +826,24 @@ def _linked_entry(info: os.stat_result) -> bool:
 
 def _bounded_target(path: Path, root: Path | None) -> Path:
     """Bound a lexical path and reject linked ancestors."""
-    target = path
-    if root is not None:
+    if root is None:
+        target = path.absolute()
+        base = Path(target.anchor)
+        parts = target.parts[1:-1]
+        message = "linked input parent forbidden"
+    else:
         base = root.resolve(strict=True)
         target = path if path.is_absolute() else base / path
-        try:
-            relative = target.relative_to(base)
-        except ValueError as exc:
-            raise RuntimeAuditError(
-                "E_CHALLENGE_PATH", "path outside bound root"
-            ) from exc
-        if ".." in relative.parts:
+        if not target.is_relative_to(base):
+            raise RuntimeAuditError("E_CHALLENGE_PATH", "path outside bound root")
+        parts = target.relative_to(base).parts
+        if ".." in parts:
             raise RuntimeAuditError("E_CHALLENGE_PATH", "parent traversal forbidden")
-        for part in relative.parts:
-            base = base / part
-            if _linked_entry(base.lstat()):
-                raise RuntimeAuditError(
-                    "E_CHALLENGE_PATH", "symlink component forbidden"
-                )
-        target = base
-    else:
-        target = path.absolute()
-        cursor = Path(target.anchor)
-        for part in target.parts[1:-1]:
-            cursor = cursor / part
-            if _linked_entry(cursor.lstat()):
-                raise RuntimeAuditError(
-                    "E_CHALLENGE_PATH", "linked input parent forbidden"
-                )
+        message = "symlink component forbidden"
+    for part in parts:
+        base = base / part
+        if _linked_entry(base.lstat()):
+            raise RuntimeAuditError("E_CHALLENGE_PATH", message)
     return target
 
 

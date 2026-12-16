@@ -1,7 +1,6 @@
 """AST-only implementation contracts and hash-bound project contract helpers."""
 
 import ast
-from hashlib import sha256
 
 from .ops_telemetry import _measure_phase, _measured_phase
 
@@ -757,44 +756,3 @@ def _unsafe_project_bases(snapshots, resolved, indexes=None):
                 continue
             blocked.update((source, attr) for attr in indexes[path][2].get(local, ()))
     return blocked
-
-
-class _BoundSourceBytes:
-    def __init__(self, root, data, bindings):
-        self.root, self.data = root, data
-        self.expected = {row["path"]: row["sha256"] for row in bindings}
-
-    def get(self, path):
-        """Read source bytes only when they match the original scan identity."""
-        from .review_audits import _security_source_bytes, ReviewAuditError, MAX_BYTES
-        from .runtime_audit_common import RuntimeAuditError
-        from .deep_audit_io import local_file
-
-        relative = path.relative_to(self.root).as_posix()
-        expected = self.expected.get(relative)
-        if expected is None:
-            raise RuntimeAuditError(
-                "SOURCE_IDENTITY_MISSING", "Snapshot has no original source identity"
-            )
-        data = self.data.get(path)
-        if data is None:
-            if (
-                path.is_symlink()
-                or local_file(self.root, relative).stat().st_size > MAX_BYTES
-            ):
-                raise RuntimeAuditError(
-                    "SOURCE_BOUNDARY_INVALID", "Snapshot exceeds source boundary"
-                )
-            data = _security_source_bytes(self.root, relative)
-        if len(data) > MAX_BYTES or sha256(data).hexdigest() != expected:
-            raise ReviewAuditError(
-                "Source changed before snapshot parsing: " + relative
-            )
-        return data
-
-
-def bound_snapshots(root, files, data, bindings):
-    """Parse only byte snapshots bound to the original source manifest."""
-    from .review_audits import _oracle_snapshots
-
-    return _oracle_snapshots(root, files, _BoundSourceBytes(root, data, bindings))

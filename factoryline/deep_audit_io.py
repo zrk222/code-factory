@@ -29,6 +29,7 @@ from .repository_checkpoint_audit import (
 )
 from .runtime_audit_common import (
     RuntimeAuditError,
+    local_file as local_file,
     canonical_bytes,
     exact_keys,  # noqa: F401
     require_digest,
@@ -45,29 +46,97 @@ NATIVE_SOURCE_MAP_LIMIT = NATIVE_COVERAGE_LIMIT
 NATIVE_ACCOUNTING_LIMIT = NATIVE_COVERAGE_LIMIT
 
 
+LANGUAGES = {
+    "python": ".py .pyi",
+    "javascript": ".js .jsx .mjs .cjs",
+    "typescript": ".ts .tsx .mts .cts",
+    "java": ".java",
+    "kotlin": ".kt .kts",
+    "go": ".go",
+    "rust": ".rs",
+    "swift": ".swift",
+    "c": ".c .h",
+    "cpp": ".cpp .cc .cxx .hpp",
+    "csharp": ".cs",
+    "ruby": ".rb .erb .gemspec",
+    "php": ".php .phtml",
+    "shell": ".sh .bash .zsh",
+    "powershell": ".ps1 .psm1 .psd1",
+    "web": ".html .htm .vue .svelte .css .scss",
+    "configuration": ".json .jsonc .yml .yaml .toml .ini .cfg .xml .gradle .tf .tfvars .properties .csproj .props .targets .sln .slnx .qls",
+    "dependency": ".lock .sum .dll .jar",
+    "archive": ".gz",
+    "batch": ".bat .cmd",
+    "codeql": ".ql .qll",
+    "source-fixture": ".fixture",
+    "patch": ".patch .diff",
+    "notebook": ".ipynb",
+    "data": ".md .rst .txt .adoc .csv .tsv .png .jpg .jpeg .gif .ico .webp .pdf .woff .woff2 .ttf .mp4 .wav .mp3",
+    "document-code": ".svg .mdc",
+    "structured-data": ".jsonl .sarif .cff",
+    "log": ".log",
+}
+LANGUAGE_BY_SUFFIX = {
+    ext: lang for lang, group in LANGUAGES.items() for ext in group.split()
+}
+DATA_BASENAMES = frozenset(
+    "license license-apache license-mit sha256sums notice authors codeowners "
+    ".gitignore .gitattributes .dockerignore .editorconfig".split()
+)
+DEPENDENCY_BASENAMES = frozenset(
+    "requirements.txt poetry.lock uv.lock package-lock.json yarn.lock go.mod go.sum cargo.lock packages.config packages.lock.json".split()
+)
+
+
+_SHEBANG_EXECUTABLE = re.compile(
+    rb"(?P<python>python(?:[23](?:\.[0-9]+)?)?)|(?P<javascript>node(?:js)?)|"
+    rb"(?P<php>php)|(?P<ruby>ruby)|(?P<swift>swift)|(?P<kotlin>kotlinc?)|"
+    rb"(?P<powershell>(?:pwsh|powershell)(?:\.exe)?)|"
+    rb"(?P<shell>sh|bash|dash|ash|ksh|zsh)"
+)
+
+
+def _interpreter_language(first: bytes) -> str:
+    """Recognize the explicit executable in a direct or simple env shebang."""
+    directive = first[2:].removesuffix(b"\r").strip(b" \t")
+    if not directive.startswith(b"/") or b"\0" in directive or b"\r" in directive:
+        return "unknown"
+    command, *args = re.split(rb"[ \t]+", directive, maxsplit=3)
+    if command.rsplit(b"/", 1)[-1] == b"env":
+        if len(args) == 1:
+            command = args[0]
+        elif args and args[0] == b"-S":
+            command = args[1]
+        else:
+            return "unknown"
+        # env -S can change the executable through expansion, quoting or escaping.
+        if not re.fullmatch(rb"[A-Za-z0-9_./+-]+", command):
+            return "unknown"
+    match = _SHEBANG_EXECUTABLE.fullmatch(command.rsplit(b"/", 1)[-1])
+    return match.lastgroup if match else "unknown"
+
+
+def source_language(name: str, raw: bytes) -> str:
+    """Classify source paths and interpreter markers."""
+    path = Path(name)
+    suffix, base = path.suffix.lower(), path.name.lower()
+    if base in {"dockerfile", "makefile", "justfile", "procfile"}:
+        return "configuration"
+    if base in DEPENDENCY_BASENAMES:
+        return "dependency"
+    if raw.startswith(b"#!"):
+        line_end = raw.find(b"\n")
+        return _interpreter_language(raw if line_end < 0 else raw[:line_end])
+    if base in {".npmrc", ".vscodeignore", "manifest.in", "env.example"}:
+        return "configuration"
+    if base in DATA_BASENAMES:
+        return "data"
+    return LANGUAGE_BY_SUFFIX.get(suffix, "ruby" if base == "gemfile" else "unknown")
+
+
 def digest(value: object) -> str:
     """Fingerprint normalized JSON using the existing canonical receipt encoding without assigning any authority."""
     return sha256_bytes(canonical_bytes(value))
-
-
-def local_file(root: Path, value: object) -> Path:
-    """Resolve one regular workspace file while rejecting symlinks and Windows reparse points throughout."""
-    root = Path(root).resolve()
-    candidate = root
-    for part in relative_path(value).split("/"):
-        candidate = candidate / part
-        try:
-            info = candidate.lstat()
-        except OSError as exc:
-            raise RuntimeAuditError(
-                "E_SOURCE_MISSING", "regular file required"
-            ) from exc
-        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
-            raise RuntimeAuditError("E_PATH_ESCAPE", "linked evidence is not supported")
-    candidate.resolve().relative_to(root)
-    if not candidate.is_file():
-        raise RuntimeAuditError("E_SOURCE_MISSING", "regular file required")
-    return candidate
 
 
 def bound_bytes(root: Path, binding: dict) -> bytes:
@@ -144,46 +213,6 @@ def _generated_factory_path(name: str) -> bool:
     )
 
 
-LANGUAGES = {
-    "python": ".py .pyi",
-    "javascript": ".js .jsx .mjs .cjs",
-    "typescript": ".ts .tsx .mts .cts",
-    "java": ".java",
-    "kotlin": ".kt .kts",
-    "go": ".go",
-    "rust": ".rs",
-    "swift": ".swift",
-    "c": ".c .h",
-    "cpp": ".cpp .cc .cxx .hpp",
-    "csharp": ".cs",
-    "ruby": ".rb .erb .gemspec",
-    "php": ".php .phtml",
-    "shell": ".sh .bash .zsh",
-    "powershell": ".ps1 .psm1 .psd1",
-    "web": ".html .htm .vue .svelte .css .scss",
-    "configuration": ".json .jsonc .yml .yaml .toml .ini .cfg .xml .gradle .tf .tfvars .properties .csproj .props .targets .sln .slnx .qls",
-    "dependency": ".lock .sum .dll .jar",
-    "archive": ".gz",
-    "batch": ".bat .cmd",
-    "codeql": ".ql .qll",
-    "source-fixture": ".fixture",
-    "patch": ".patch .diff",
-    "notebook": ".ipynb",
-    "data": ".md .rst .txt .adoc .csv .tsv .png .jpg .jpeg .gif .ico .webp .pdf .woff .woff2 .ttf .mp4 .wav .mp3",
-    "document-code": ".svg .mdc",
-    "structured-data": ".jsonl .sarif .cff",
-    "log": ".log",
-}
-LANGUAGE_BY_SUFFIX = {
-    ext: lang for lang, group in LANGUAGES.items() for ext in group.split()
-}
-DATA_BASENAMES = frozenset(
-    "license license-apache license-mit sha256sums notice authors codeowners "
-    ".gitignore .gitattributes .dockerignore .editorconfig".split()
-)
-DEPENDENCY_BASENAMES = frozenset(
-    "requirements.txt poetry.lock uv.lock package-lock.json yarn.lock go.mod go.sum cargo.lock packages.config packages.lock.json".split()
-)
 # Exact native grammar to inventory identities; these are pattern-limited capabilities.
 SEMGREP_SOURCE_LANGUAGES = frozenset(
     {
@@ -231,52 +260,6 @@ def _git_paths(root: Path) -> list[str]:
     # Generated state is excluded only when untracked. Tracked files never vanish.
     generated = {name for name in untracked if _generated_factory_path(name)}
     return sorted(tracked | (untracked - generated))
-
-
-_SHEBANG_EXECUTABLE = re.compile(
-    rb"(?P<python>python(?:[23](?:\.[0-9]+)?)?)|(?P<javascript>node(?:js)?)|"
-    rb"(?P<php>php)|(?P<ruby>ruby)|(?P<swift>swift)|(?P<kotlin>kotlinc?)|"
-    rb"(?P<powershell>(?:pwsh|powershell)(?:\.exe)?)|"
-    rb"(?P<shell>sh|bash|dash|ash|ksh|zsh)"
-)
-
-
-def _interpreter_language(first: bytes) -> str:
-    """Recognize the explicit executable in a direct or simple env shebang."""
-    directive = first[2:].removesuffix(b"\r").strip(b" \t")
-    if not directive.startswith(b"/") or b"\0" in directive or b"\r" in directive:
-        return "unknown"
-    command, *args = re.split(rb"[ \t]+", directive, maxsplit=3)
-    if command.rsplit(b"/", 1)[-1] == b"env":
-        if len(args) == 1:
-            command = args[0]
-        elif args and args[0] == b"-S":
-            command = args[1]
-        else:
-            return "unknown"
-        # env -S can change the executable through expansion, quoting or escaping.
-        if not re.fullmatch(rb"[A-Za-z0-9_./+-]+", command):
-            return "unknown"
-    match = _SHEBANG_EXECUTABLE.fullmatch(command.rsplit(b"/", 1)[-1])
-    return match.lastgroup if match else "unknown"
-
-
-def source_language(name: str, raw: bytes) -> str:
-    """Classify source paths and interpreter markers."""
-    path = Path(name)
-    suffix, base = path.suffix.lower(), path.name.lower()
-    if base in {"dockerfile", "makefile", "justfile", "procfile"}:
-        return "configuration"
-    if base in DEPENDENCY_BASENAMES:
-        return "dependency"
-    if raw.startswith(b"#!"):
-        line_end = raw.find(b"\n")
-        return _interpreter_language(raw if line_end < 0 else raw[:line_end])
-    if base in {".npmrc", ".vscodeignore", "manifest.in", "env.example"}:
-        return "configuration"
-    if base in DATA_BASENAMES:
-        return "data"
-    return LANGUAGE_BY_SUFFIX.get(suffix, "ruby" if base == "gemfile" else "unknown")
 
 
 def _source_bytes(root: Path, name: str) -> tuple[bytes, int]:

@@ -186,3 +186,44 @@ def test_database_leaf_rebinding_invalidates_identity(monkeypatch, name):
         patch.setattr(database_context_audit, name, graph)
         assert _db_code_identity(inspect, hashlib.sha256) != before
     assert _db_code_identity(inspect, hashlib.sha256) == before
+
+
+@pytest.mark.parametrize(
+    "name", ["_db_index_name", "_db_validate_index_columns", "_db_constraint_fact"]
+)
+def test_sql_migration_leaf_rebinding_invalidates_identity(monkeypatch, name):
+    from factoryline import migration
+    from factoryline.intent_quality import _db_code_identity
+
+    before = _db_code_identity(inspect, hashlib.sha256)
+    with monkeypatch.context() as patch:
+        patch.setattr(migration, name, graph)
+        assert _db_code_identity(inspect, hashlib.sha256) != before
+    assert _db_code_identity(inspect, hashlib.sha256) == before
+
+
+def test_call_binding_indexes_aliases_without_collapsing_ambiguity(monkeypatch):
+    import ast
+    from factoryline import import_context as audit
+
+    # Keep duplicate bindings, ignore unrelated imports and honor lexical order.
+    tree = ast.parse(
+        "from a import f as open_db, g as open_db\n"
+        + "from x import unused\n" * 80
+        + "open_db()\nfrom b import f as open_db\nother()"
+    )
+    seen = []
+    earlier = audit._db_python_import_before_call
+
+    def checked(node, call, parents):
+        seen.append(node.module)
+        return earlier(node, call, parents)
+
+    monkeypatch.setattr(audit, "_db_python_import_before_call", checked)
+    row = (None, None, None, None, None, None)
+    funcs = {("a", "f"): row, ("a", "g"): row, ("b", "f"): row}
+    audit._db_python_bind_tree_calls(
+        "test", None, tree, "sha", funcs, [], lambda _m, n: n.module
+    )
+    assert seen == ["a", "b"]
+    assert all(not hasattr(n, "_db_callee_context") for n in ast.walk(tree))

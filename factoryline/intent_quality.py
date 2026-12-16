@@ -29,7 +29,7 @@ from .prd_grill import (
     normalize as normalize,
     require_clear as require_clear,
 )
-from . import database_context_audit
+from . import database_context_audit, migration
 from .database_context_audit import (
     _db_alter,
     _db_alter_action,
@@ -157,7 +157,7 @@ except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
 from .implementation_audit import (  # noqa: F401
-    _BoundSourceBytes,
+    bind_project_contracts,
     _bind_file_contracts,
     _bind_imported_base,
     _borrowed_method,
@@ -184,8 +184,6 @@ from .implementation_audit import (  # noqa: F401
     _typing_io_base,
     _unsafe_project_bases,
     _walk_scope_nodes,
-    bind_project_contracts,
-    bound_snapshots,
     click_group_container,
     intentional_implementation_contract,
 )
@@ -208,6 +206,46 @@ from .semantic_credential_sensor import (
 
 
 _HTTP_LOG_MIN_POSITIONAL = {"log_message": 2, "log_error": 2, "log_request": 1}
+
+
+class _BoundSourceBytes:
+    def __init__(self, root, data, bindings):
+        self.root, self.data = root, data
+        self.expected = {row["path"]: row["sha256"] for row in bindings}
+
+    def get(self, path):
+        """Read source bytes only when they match the original scan identity."""
+        from .review_audits import _security_source_bytes, ReviewAuditError, MAX_BYTES
+        from .runtime_audit_common import RuntimeAuditError, local_file
+
+        relative = path.relative_to(self.root).as_posix()
+        expected = self.expected.get(relative)
+        if expected is None:
+            raise RuntimeAuditError(
+                "SOURCE_IDENTITY_MISSING", "Snapshot has no original source identity"
+            )
+        data = self.data.get(path)
+        if data is None:
+            if (
+                path.is_symlink()
+                or local_file(self.root, relative).stat().st_size > MAX_BYTES
+            ):
+                raise RuntimeAuditError(
+                    "SOURCE_BOUNDARY_INVALID", "Snapshot exceeds source boundary"
+                )
+            data = _security_source_bytes(self.root, relative)
+        if len(data) > MAX_BYTES or sha256(data).hexdigest() != expected:
+            raise ReviewAuditError(
+                "Source changed before snapshot parsing: " + relative
+            )
+        return data
+
+
+def bound_snapshots(root, files, data, bindings):
+    """Parse only byte snapshots bound to the original source manifest."""
+    from .review_audits import _oracle_snapshots
+
+    return _oracle_snapshots(root, files, _BoundSourceBytes(root, data, bindings))
 
 
 def _http_logging_hook(node, parents, module):
@@ -3917,12 +3955,13 @@ def _db_code_identity(inspect, digest_fn):
 
     # Bind both the imported aliases and the leaf's actual call targets.
     bound = dict.fromkeys((*helpers, *flask_model_identity_functions()))
-    for name, fn in vars(database_context_audit).items():
-        if name.startswith("_db_") or name in {
-            "_DBPythonWriteCollector",
-            "_bind_source_call",
-        }:
-            bound[fn] = None
+    for owner in (database_context_audit, migration):
+        for name, fn in vars(owner).items():
+            if name.startswith("_db_") or name in {
+                "_DBPythonWriteCollector",
+                "_bind_source_call",
+            }:
+                bound[fn] = None
     source = "".join(inspect.getsource(fn) for fn in bound)
     source += _db_python_http_stdlib_digest() or "stdlib_handler_unavailable"
     return digest_fn(

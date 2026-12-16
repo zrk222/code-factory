@@ -18,6 +18,7 @@ import re
 from typing import Any
 
 from ..protocol import POLYGLOT_SUFFIXES
+from ..deep_audit_io import source_language
 from . import library_breaches as lb
 from .core import iter_source_files, scan_tree
 
@@ -922,7 +923,6 @@ def _policy_plist(raw):
 
 
 def _policy_format(raw, name, row):
-    from ..deep_audit_io import source_language
     import codecs
     import hashlib
 
