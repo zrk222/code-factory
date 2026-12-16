@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.53.0 (2026-12-16)
+
+- Explain command typos, scan results and First Proof next steps in the terminal (#739).
+- Let worker queues regain capacity after pressure eases. Allow up to two minutes of clock skew for issue times while enforcing strict expiry (#741).
+- Avoid false ledger changes on Windows by checking timestamps on the open handle and file identity on the path (#742).
+- [Recount the original Q15 decisions](https://github.com/zrk222/code-factory/pull/715#issuecomment-7766618277). Both initial model labellers agreed on a matching line in 30 of 60 v4 cases. The final labels counted 31. This historical comparison uses the original changed files and labels.
 
 - Verify a shared First Proof card with Python alone. Reviewers can also check a pinned CI receipt or export and verify an ordered history of one contract's observations offline.
 - Reject duplicate or contradictory HSF gates, inflated test totals and false zero-cost claims. Calibration now requires a pinned reviewer trust root and distinct reviewer identities and keys.

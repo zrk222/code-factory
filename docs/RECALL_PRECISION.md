@@ -229,6 +229,16 @@ re-asked once, as registered. v4 was written on earlier cohorts; Q15 is its only
 held-out test, from a single run of one model family. Following the registered
 decision, v4 is now the shipped verifier and falsifier.
 
+### Q15 label sensitivity
+
+The [16 December recount](https://github.com/zrk222/code-factory/pull/715#issuecomment-7766618277)
+matched the 60 registered cases and all 26 artifact digests. In an exploratory
+check, a case counted only if both initial model labellers independently marked
+the **same** line in the fix as true. That left 24/60 cases for v2 and 30/60
+for v4, with six gains and no losses. The final labels after adjudication
+gave 24/60 and 31/60. This checks sensitivity to model disagreement on the
+original run. Human calibration remains open.
+
 ### Reconcile the public Q15 counts
 
 ```sh

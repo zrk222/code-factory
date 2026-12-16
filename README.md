@@ -406,12 +406,12 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.52.12**
+**Code Factory 0.53.0**
 
-- **Keep empty commits moving.** A plain staged check returns `NO_CHANGES` without claiming proof. Strict checks and committed block rules still require changes. Generated lifecycle receipts stay out of Git without hiding your own files.
-- **Find gaps in changed Python code.** First Proof names uncovered functions when no eligible candidate is found and no pytest file mentions the function or its module. The strict hook exits 1 on a missed mutation or an uncovered change.
-- **Know when the clock ran out.** An ordinary staged check reports `INCOMPLETE` when its scan times out. Required checks still block. First Proof prefers a Python environment with pytest, and upgrade guidance points to the running interpreter.
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.52.12)
+- **See what still needs work.** Live tracks seven bricks beside your editor, shows where a check stopped and clears a warning after the matching repair passes.
+- **Focus on new findings.** Compare scans with a reviewed baseline, read a fix hint in the terminal and see which languages and files had limited coverage.
+- **Check a teammate's proof.** Verify a [shared proof card](docs/PROOF_CONTINUITY_LEDGER.md) offline with Python. The import cycle limit is now 40 modules.
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.53.0)
 
 ## Reference
 
