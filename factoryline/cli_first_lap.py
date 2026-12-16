@@ -53,49 +53,51 @@ from .protocol import (
 )
 
 
-from . import cli_runtime_proof as _cli_runtime_proof
-
-# Preserve the historical First Lap helper surface for tests and integrations.
-_first_proof_preflight = _cli_runtime_proof._first_proof_preflight
-_open_t3_thread = _cli_runtime_proof._open_t3_thread
-_first_proof_checkpoint = _cli_runtime_proof._first_proof_checkpoint
-_mission_text = _cli_runtime_proof._mission_text
-_first_proof_typescript = _cli_runtime_proof._first_proof_typescript
-_first_proof_native = _cli_runtime_proof._first_proof_native
-_agent_hooks_payload = _cli_runtime_proof._agent_hooks_payload
-_find_test_fn = _cli_runtime_proof._find_test_fn
-_suggest_assertion_diff = _cli_runtime_proof._suggest_assertion_diff
-_assert_upgrade = _cli_runtime_proof._assert_upgrade
-_type_only_assertion = _cli_runtime_proof._type_only_assertion
-_proof_routes = _cli_runtime_proof._proof_routes
-_show_proof_routes = _cli_runtime_proof._show_proof_routes
-_discover_proof = _cli_runtime_proof._discover_proof
-_proof_usage_error = _cli_runtime_proof._proof_usage_error
-_print_proof_hooks = _cli_runtime_proof._print_proof_hooks
-_run_first_proof = _cli_runtime_proof._run_first_proof
-_run_first_proof_on_repo = _cli_runtime_proof._run_first_proof_on_repo
-_write_first_proof_comment = _cli_runtime_proof._write_first_proof_comment
-_first_proof_repo_error = _cli_runtime_proof._first_proof_repo_error
-_first_proof_nothing_changed = _cli_runtime_proof._first_proof_nothing_changed
-_no_candidate_lines = _cli_runtime_proof._no_candidate_lines
-_step_summary_lines = _cli_runtime_proof._step_summary_lines
-_write_step_summary = _cli_runtime_proof._write_step_summary
-_print_install_hint = _cli_runtime_proof._print_install_hint
-_print_repo_result = _cli_runtime_proof._print_repo_result
-_outcome_label = _cli_runtime_proof._outcome_label
-_skip_reason = _cli_runtime_proof._skip_reason
-_paint = _cli_runtime_proof._paint
-_color_enabled = _cli_runtime_proof._color_enabled
-_windows_vt_ok = _cli_runtime_proof._windows_vt_ok
-_verdict_line = _cli_runtime_proof._verdict_line
-_break_score = _cli_runtime_proof._break_score
-_print_repo_next = _cli_runtime_proof._print_repo_next
-_print_step = _cli_runtime_proof._print_step
-_plural = _cli_runtime_proof._plural
-_PROOF_TOOLS = _cli_runtime_proof._PROOF_TOOLS
-_NO_SAMPLE_CODES = _cli_runtime_proof._NO_SAMPLE_CODES
-_LABELS = _cli_runtime_proof._LABELS
-_STYLES = _cli_runtime_proof._STYLES
+# Keep the First Lap entry points stable while separating execution from output.
+from .cli_runtime_proof import (
+    _first_proof_preflight as _first_proof_preflight,
+    _open_t3_thread as _open_t3_thread,
+    _first_proof_checkpoint as _first_proof_checkpoint,
+    _mission_text as _mission_text,
+    _first_proof_typescript as _first_proof_typescript,
+    _first_proof_native as _first_proof_native,
+    _agent_hooks_payload as _agent_hooks_payload,
+    _discover_proof as _discover_proof,
+    _proof_usage_error as _proof_usage_error,
+    _print_proof_hooks as _print_proof_hooks,
+    _run_first_proof as _run_first_proof,
+    _run_first_proof_on_repo as _run_first_proof_on_repo,
+)
+from .cli_ide import (
+    _find_test_fn as _find_test_fn,
+    _suggest_assertion_diff as _suggest_assertion_diff,
+    _assert_upgrade as _assert_upgrade,
+    _type_only_assertion as _type_only_assertion,
+    _proof_routes as _proof_routes,
+    _show_proof_routes as _show_proof_routes,
+    _write_first_proof_comment as _write_first_proof_comment,
+    _first_proof_repo_error as _first_proof_repo_error,
+    _first_proof_nothing_changed as _first_proof_nothing_changed,
+    _no_candidate_lines as _no_candidate_lines,
+    _step_summary_lines as _step_summary_lines,
+    _write_step_summary as _write_step_summary,
+    _print_install_hint as _print_install_hint,
+    _print_repo_result as _print_repo_result,
+    _outcome_label as _outcome_label,
+    _skip_reason as _skip_reason,
+    _paint as _paint,
+    _color_enabled as _color_enabled,
+    _windows_vt_ok as _windows_vt_ok,
+    _verdict_line as _verdict_line,
+    _break_score as _break_score,
+    _print_repo_next as _print_repo_next,
+    _print_step as _print_step,
+    _plural as _plural,
+    _PROOF_TOOLS as _PROOF_TOOLS,
+    _NO_SAMPLE_CODES as _NO_SAMPLE_CODES,
+    _LABELS as _LABELS,
+    _STYLES as _STYLES,
+)
 
 
 def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:

@@ -21,7 +21,7 @@ import threading
 from typing import Any, Iterable
 from urllib.parse import urlsplit
 from . import canonical_or_bytes_sha as _sha
-from .assurance import (
+from .enterprise_ops import (
     _GIT_SHA,
     _bounded_text,
     _id,
@@ -40,6 +40,8 @@ from .assurance import (
     WorkflowEventStore as WorkflowEventStore,
     DurableIncidentDriver as DurableIncidentDriver,
     RegisteredIncidentDriver as RegisteredIncidentDriver,
+)
+from .assurance import (
     AGENTIC_SCHEMA as SCHEMA,
     DRIFT_SCHEMA as DRIFT_SCHEMA,
     AgenticControlError as AgenticControlError,
