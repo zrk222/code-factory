@@ -164,7 +164,13 @@ A change on the candidate branch cannot drop this control. Run the check
 from trusted tooling and supply the five inputs from the review system,
 including the independently obtained digest. Omitting them blocks the check
 before project tests run. This control is unavailable on staged files.
-Live shows what the last check observed. Run a new check after a retest.
+Live distinguishes three reasons to stop on the last PR check. **Audit
+required** means the check stopped before other controls ran. Supply all
+five inputs first. **Audit unverified** means CF could not bind the supplied
+observation to this revision. Check the pin, scope and artifact bytes.
+**Failed at check** records a verified failure. Fix it and provide a new
+retest. Recheck the PR in each case. Switching live monitoring on or off
+does not change that evidence.
 
 ### Import a defensive RED-TEAM report
 

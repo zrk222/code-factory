@@ -1328,6 +1328,7 @@
 
         </div>
       </section>
+      <p id="bridge-audit" class="report" role="status" hidden></p>
       <p id="bridge-report" class="report" hidden></p>
       <p class="details" id="bridge-offer">Free basic audit and two free deep reports per agent key. Pro adds repair guidance and retests beyond the trial.</p>
       <p id="report-purpose" class="details">Configured local keys show existing jobs automatically. Monitoring starts no scan and uses no free report.</p>
@@ -2000,6 +2001,7 @@
       const recent=[active[selected],latest[selected],...rows.filter(belongs),...issues.filter(belongs)].filter(Boolean);
       const audit=selected==="redteam" ? latestLive?.daily_check?.audit_at_check : null;
       const reports=selected==="redteam" ? [
+        ["Evidence", document.getElementById("bridge-audit")],
         ["Report", document.getElementById("bridge-report")],
         ["Live reports",controls.hidden?null:health],
         ["Summary",summary]
@@ -2863,6 +2865,12 @@
     });
     refreshJobs.addEventListener("click", () => checkReports());
     readBrief.addEventListener("click", () => checkReports(true));
+    function auditGap(daily) {
+      if (daily?.scope !== "pr" || daily.verdict !== "BLOCK" || daily.receipt_bound !== true || daily.audit_at_check) return "";
+      if (daily.review?.repair === "red_team_missing") return "Audit required. Supply the receipt, independent digest, project, test and environment before rechecking.";
+      if (daily.review?.repair === "red_team") return "Audit unverified. Check the receipt digest, revision and environment before rechecking.";
+      return "";
+    }
     let lastBridge = "";
     function paintBridge({ latest, brief } = {}) {
       const signature = JSON.stringify([latest?.action, latest?.status, latest?.exit_code, brief]);
@@ -3369,7 +3377,10 @@
       const daily = data.daily_check;
       const check = document.getElementById("last-check");
       check.hidden = !daily;
-      if (daily && (!daily.receipt_sha256 || check.dataset.pin !== daily.receipt_sha256)) {
+      const gap = auditGap(daily);
+      const auditKey = daily?.audit_at_check?.receipt_sha256 || gap;
+      if (daily && (!daily.receipt_sha256 || check.dataset.pin !== daily.receipt_sha256 || check.dataset.audit !== auditKey)) {
+        check.dataset.audit = auditKey;
         const emptyStage = daily.verdict === "NO_CHANGES";
         const next = emptyStage ? "Stage a change to check it. No proof was recorded." : daily.verdict === "BLOCK" ? "Fix the blocked checks and retry."
           : daily.verdict === "WARN" ? "Review warnings in the terminal." : daily.review?.repair==="staged_latency" ? "Scan timed out. Retry the same check with --budget 300." : "Recheck after changes.";
@@ -3408,6 +3419,10 @@
         setReporting(wired);
         lastBridge = "";
       }
+      const auditNotice = document.getElementById("bridge-audit");
+      const notice = gap ? "Last PR check · " + gap : "";
+      if (auditNotice.textContent !== notice) auditNotice.textContent = notice;
+      auditNotice.hidden = !gap;
       paintBridge(data.redteam);
       if (!controls.hidden && Date.now() >= nextCheck) checkReports();
       const {operations: rows, assembly: live, token_savings: savings} = data;

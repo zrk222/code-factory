@@ -2033,7 +2033,7 @@ def _apply_security_requirements(report):
         report["verdict"] = "BLOCK"
         report["actions"].extend(
             f"{k}: {_SECURITY_CONTROLS[k]}"
-            for k in gaps
+            for k in sorted(gaps, key=lambda k: k != "red_team")
             if states[k] != "review_required"
         )
 
@@ -2129,6 +2129,9 @@ def _security_repair(report, blocked):
     if "red_team" in blocked:
         return "red_team"
     gaps = report.get("security_controls", {}).get("missing_required", [])
+    # The PR stops at this prerequisite. Other required lanes haven't run yet.
+    if "red_team" in gaps:
+        return "red_team_missing"
     workers = blocked.get("scan", {}).get("workers")
     if workers:
         return "worker_review" if workers == "review_required" else "workers"

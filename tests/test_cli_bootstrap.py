@@ -4649,7 +4649,11 @@ def test_daily_check_security_policy_ignores_candidate_override(
     ]
     assert result["verdict"] == "BLOCK"
     assert not result["lanes"]
-    assert any("--redteam-" in action for action in result["actions"])
+    assert result["actions"][0].startswith("red_team:")
+    assert "--redteam-" in result["actions"][0]
+    assert result["review"]["repair"] == "red_team_missing"
+    assert "independent digest" in result["review"]["next_action"]
+    assert any(a.startswith("dependencies:") for a in result["actions"])
 
 
 def test_daily_check_dependency_failure_has_printable_scan_row(
