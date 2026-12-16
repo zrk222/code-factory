@@ -301,7 +301,11 @@ jobs:
           coverage = bundle["artifacts"]["coverage.json"]
           assert coverage["source_accounting"]["policy_excluded_paths"] == ["vendor/ignored.py"]
           assert coverage["source_accounting"]["measured_paths"] == ["app.py"]
-          assert coverage["errors"] == ["NATIVE_CHALLENGES_REQUIRED"]
+          assert coverage["source_accounting"]["state"] == "INCOMPLETE"
+          assert coverage["source_accounting"]["required_paths"] == ["app.py", "vendor/ignored.py"]
+          assert coverage["source_accounting"]["missing_paths"] == ["vendor/ignored.py"]
+          assert sorted(coverage["errors"]) == ["NATIVE_CHALLENGES_REQUIRED", "NATIVE_SOURCE_ACCOUNTING_REQUIRED"]
+          assert "SEMGREP_NATIVE_SOURCES_MISSING" in observed["gaps"]
           assert observed["state"] == "INCOMPLETE" and "OBLIGATION_COVERAGE_MISSING" in observed["gaps"]
           assert "SEMGREP_NATIVE_RULE_EXECUTION_UNVERIFIED" not in observed["gaps"]
           assert any(row["rule_id"].endswith("python.sink-param-to-path") for row in observed["findings"])

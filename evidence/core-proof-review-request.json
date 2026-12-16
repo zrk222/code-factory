@@ -840,6 +840,7 @@
         "scripts/t3_checkpoint_projection.mjs",
         "scripts/t3_checkpoint_projection.test.mjs",
         "scripts/verify_codeql_structural.mjs",
+        "scripts/verify_php_interfile.mjs",
         "scripts/verify_polyglot_qualification.mjs",
         "scripts/verify_worker_cves.test.mjs",
         "specs/polyglot-first-proof.md",
