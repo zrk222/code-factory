@@ -74,7 +74,11 @@ stage the files to review and run `factory live -- factory check --staged`.
 doesn't change the index. Staging different bytes, moving HEAD or switching
 workspaces invalidates a match. PR checks also require a clean tree. Live
 shows a short workspace ID and masks custom branch names. The time beside
-the snapshot tells you when Git was checked.
+the snapshot tells you when Git was checked. Live watches the index, HEAD
+and branch metadata between checks. A change requests a fresh Git comparison.
+For a changed PR, **Copy PR check** keeps the original base commit. Paste
+the command into a clean worktree. It does not run project tests or contact
+an advisory service. Review any additional evidence the policy requires.
 
 - **Guided** shows the next action. A dependency change without an advisory
   check stays visible. Review the disclosure before opting into OSV.

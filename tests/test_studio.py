@@ -5410,7 +5410,58 @@ def test_live_activity_projects_concurrent_bricks_and_assembly(tmp_path):
     assert all("argv" not in row and "output" not in row for row in finished.values())
 
 
-def test_live_scope_updates_without_waiting_for_another_command(tmp_path):
+def test_live_scope_invalidation_follows_only_git_metadata(tmp_path, monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+    from factoryline.studio import _ActivityHandler
+
+    def git(*args):
+        return (
+            subprocess.check_output(
+                [
+                    "git",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.org",
+                    *args,
+                ],
+                cwd=tmp_path,
+            )
+            .strip()
+            .decode()
+        )
+
+    git("init", "-q", "-b", "confidential-branch")
+    git("commit", "--allow-empty", "-qm", "base")
+    first = git("rev-parse", "HEAD")
+    second = git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "next")
+    handler = object.__new__(_ActivityHandler)
+    handler.server = SimpleNamespace()
+    assert "confidential-branch" not in str(handler._context(tmp_path))
+    with monkeypatch.context() as guard:
+        guard.setattr(
+            subprocess, "Popen", lambda *_a, **_kw: pytest.fail("frame launched Git")
+        )
+        before = handler._scope_pulse()
+        assert before and before == handler._scope_pulse()
+    git("update-ref", "HEAD", second)
+    moved = handler._scope_pulse()
+    assert moved != before
+    git("pack-refs", "--all", "--prune")
+    packed = handler._scope_pulse()
+    assert packed != moved
+    git("update-ref", "HEAD", first)
+    assert handler._scope_pulse() != packed
+    git("checkout", "-q", "--detach", first)
+    assert handler._context(tmp_path)["branch"] == "detached"
+    detached = handler._scope_pulse()
+    git("update-ref", "HEAD", second)
+    assert handler._scope_pulse() != detached
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_live_scope_updates_without_waiting_for_another_command(tmp_path, compact):
     """Real index, loopback API and browser, with a local check receipt."""
     import subprocess
     from http.server import ThreadingHTTPServer
@@ -5471,12 +5522,62 @@ def test_live_scope_updates_without_waiting_for_another_command(tmp_path):
                 page = chrome.new_page(
                     viewport={"width": 566, "height": 668}, reduced_motion="reduce"
                 )
-                page.goto("http://127.0.0.1:" + str(server.server_port) + "/activity")
+                page.add_init_script(
+                    "Object.defineProperty(navigator,'clipboard',{value:{writeText:async()=>{throw Error('denied')}}})"
+                )
+                url = "http://127.0.0.1:" + str(server.server_port) + "/activity"
+                if compact:
+                    page.set_viewport_size({"width": 390, "height": 820})
+                    url += "?panel=1"
+                page.goto(url)
+                if compact:
+                    api.expect(page.locator("#studio-state")).to_have_text(
+                        "Checks passed"
+                    )
+                    assert (
+                        page.locator("#pause").evaluate(
+                            "el=>parseFloat(getComputedStyle(el).fontSize)"
+                        )
+                        >= 12
+                    )
+                    page.locator("#panel-coach-label").press("Space")
+                    api.expect(page.locator("#scope-refresh")).to_be_visible()
                 title = page.locator("#pilot-title")
                 api.expect(title).to_have_text("Checks passed")
                 api.expect(page.locator("#pilot-next")).to_have_text(
                     "Review current evidence"
                 )
+                # Move only the branch tip. Neither the staged bytes nor the
+                # index metadata changes, so an index-only hint would miss it.
+                before = (tmp_path / ".git/index").stat()
+                head = report["snapshot"]["head"]
+                alternate = (
+                    subprocess.check_output(
+                        [
+                            "git",
+                            "-c",
+                            "user.name=Test",
+                            "-c",
+                            "user.email=test@example.org",
+                            "commit-tree",
+                            "HEAD^{tree}",
+                            "-p",
+                            head,
+                            "-m",
+                            "same tree",
+                        ],
+                        cwd=tmp_path,
+                    )
+                    .strip()
+                    .decode()
+                )
+                git("update-ref", "HEAD", alternate)
+                api.expect(title).to_have_text("Change updated · recheck required")
+                assert (
+                    tmp_path / ".git/index"
+                ).stat().st_mtime_ns == before.st_mtime_ns
+                git("update-ref", "HEAD", head)
+                api.expect(title).to_have_text("Checks passed")
                 page.locator("#pause").click()
                 api.expect(title).not_to_have_text("Checks passed")
                 path.write_text("n = 2\n")
@@ -5489,6 +5590,58 @@ def test_live_scope_updates_without_waiting_for_another_command(tmp_path):
                 git("reset", "-q", "HEAD", "--", path.name)
                 api.expect(title).to_have_text("Nothing staged")
                 api.expect(page.locator("#last-check")).to_contain_text("Last check")
+                # A PR receipt has a different base than the staged check.
+                (tmp_path / ".git/info/exclude").write_text(".factory/\n")
+                git("add", path.name)
+                git(
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "commit",
+                    "-qm",
+                    "candidate",
+                )
+                review = live.LiveOperation(
+                    live.live_directory(tmp_path), "factory", "check", "codex"
+                )
+                report.pop("receipt_sha256")
+                report.update(
+                    scope="pr",
+                    snapshot=_check_snapshot(
+                        tmp_path, time.monotonic() + 5, head, False
+                    ),
+                )
+                report["receipt_sha256"] = live.compat_sha(report)
+                live.record_daily_check(tmp_path, report, operation=review.path)
+                review.record(status="finished", exit_code=0)
+                api.expect(title).to_have_text("Checks passed")
+                git(
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "commit",
+                    "--allow-empty",
+                    "-qm",
+                    "new head",
+                )
+                next_step = page.locator("#pilot-next")
+                if compact:
+                    page.locator("#panel-coach-label").press("Enter")
+                    api.expect(page.locator("#studio-state")).to_have_text(
+                        "PR changed · recheck"
+                    )
+                    page.locator("#panel-coach-label").press("Enter")
+                api.expect(next_step).to_have_text("Copy PR check")
+                next_step.press("Enter")
+                command = page.locator("#pr-check-command")
+                api.expect(command).to_be_visible()
+                assert command.input_value().endswith(
+                    " -- factory check --since " + head
+                )
+                page.locator("#scope-refresh").click()
+                api.expect(command).to_be_hidden()
                 assert page.evaluate(
                     "document.documentElement.scrollWidth <= innerWidth"
                 )

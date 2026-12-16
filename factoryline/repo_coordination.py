@@ -214,6 +214,49 @@ def _staged_blob_digests(root, deadline, rows, file_limit, total_limit):
             return _blob_digests(proc, sizes, deadline)
 
 
+def _review_git_paths(root, deadline):
+    """Discover private revision markers only during a scope review, never a frame."""
+    raw = _check_git(
+        root,
+        deadline,
+        "rev-parse",
+        "--git-path",
+        "index",
+        "--git-path",
+        "HEAD",
+        "--git-common-dir",
+        "--symbolic-full-name",
+        "--revs-only",
+        "HEAD",
+    )
+    index, head, common, *refs = [os.fsdecode(item) for item in raw.splitlines()]
+    shared = root / common
+    paths = [
+        root / index,
+        root / head,
+        shared / "packed-refs",
+        shared / "reftable/tables.list",
+    ]
+    # A linked worktree has a private HEAD but shares its branch with the main checkout.
+    if len(refs) == 1 and refs[0].startswith("refs/heads/"):
+        if (
+            any(part in ("", ".", "..") for part in refs[0].split("/"))
+            or "\\" in refs[0]
+            or ":" in refs[0]
+        ):
+            raise ValueError("Invalid branch reference.")
+        paths.append(shared / refs[0])
+    return tuple(paths)
+
+
+def _review_marker(path):
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        return ("missing", exc.errno)
+    return info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_ino
+
+
 def _check_dirty(git, since):
     # Never exempt tracked edits, even under CF-owned output directories.
     tracked = (
