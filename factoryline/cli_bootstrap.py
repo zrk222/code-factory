@@ -68,7 +68,7 @@ def main(argv=None) -> int:
         return 0
     if values == ["--help-all"]:
         values = ["--help"]
-    if values and values[0] == "--version":
+    if values[:1] == ["--version"]:
         if "--json" not in values:
             from . import __version__
 
@@ -224,7 +224,9 @@ def _local_client(values, host, panel=None):
             _live_action(values),
             lambda: _run_command(values),
             arguments=values,
-            workspace=_root_from_argv,
+            workspace=_root_from_argv
+            if panel and values[0] in ("scan", "check")
+            else None,
             scan_scope=_static_scan_scope,
             panel=(lambda root, directory: present_live(root, directory, panel))
             if panel

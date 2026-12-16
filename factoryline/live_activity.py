@@ -1013,7 +1013,7 @@ def observe_client(
 
     try:
         root = Path.cwd()
-        if panel and workspace and action in ("scan", "check"):
+        if workspace:
             root = workspace(arguments, root)
         directory = live_directory(root, create=bool(panel))
         if not panel and not live_record(directory / "viewer.json").get("port"):
