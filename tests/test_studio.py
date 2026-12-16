@@ -4375,11 +4375,16 @@ def _assert_live_pending_checks(page, expect):
       paint(pendingRun);
     }""")
     card = page.locator('.brick[data-brick="factory"]')
-    expect(card).to_have_attribute("data-state", "pending")
+    expect(card).to_have_attribute("data-state", "complete")
+    expect(card).to_have_attribute("data-open-error", "false")
     expect(card).to_contain_text("architecture complete")
     expect(page.locator("#focus-step")).to_contain_text("Earlier issue")
-    expect(page.locator("#attention-count")).to_have_text("1")
-    expect(page.locator("#attention-card")).to_contain_text("Still open")
+    expect(page.locator("#attention-count")).to_have_text("0")
+    expect(page.locator("#attention-card")).to_have_attribute("data-alert", "false")
+    expect(page.locator("#attention-summary")).to_contain_text(
+        "1 earlier issue still open"
+    )
+    expect(page.locator("#resolved-count")).to_have_text("0")
     page.locator('[data-show="open"]').click()
     expect(page.locator("#operations")).to_contain_text("verify-workers")
     page.keyboard.press("Escape")
@@ -4404,6 +4409,31 @@ def _assert_live_pending_checks(page, expect):
             override,
         )
         expect(card).to_have_attribute("data-state", "error")
+        expect(page.locator("#attention-count")).to_have_text("1")
+    page.evaluate("""() => {
+      const old={...pendingRun.issue_history[0],action:"scan",target_sha256:"a".repeat(64),verdict:"BLOCK"};
+      const repaired={...old,target_sha256:"b".repeat(64),resolved:true};
+      const pass={...pendingRun.operations[0],action:"scan",target_sha256:repaired.target_sha256,
+        verdict:"PASS",receipt_sha256:"c".repeat(64),recovered:true};
+      window.afterFix={...pendingRun,operations:[],last_gate_by_brick:{factory:pass},
+        latest_by_brick:{factory:old},issue_history:[repaired,old],resolved_commands:1};
+      paint(afterFix);
+    }""")
+    expect(card).to_contain_text("scan resolved")
+    expect(page.locator("#attention-count")).to_have_text("0")
+    expect(page.locator("#attention-summary")).to_contain_text(
+        "1 earlier issue still open"
+    )
+    expect(page.locator("#resolved-count")).to_have_text("1")
+    page.evaluate("""() => {
+      const pass=afterFix.last_gate_by_brick.factory;
+      paint({...afterFix,focus:null,latest_by_brick:{factory:pass},resolved_commands:2,
+        issue_history:afterFix.issue_history.map(row=>({...row,resolved:true}))});
+    }""")
+    expect(page.locator("#attention-summary")).to_have_text("No open issues")
+    expect(page.locator("#attention-badge")).to_have_text("Clear")
+    expect(page.locator("#attention-count")).to_have_text("0")
+    expect(page.locator("#resolved-count")).to_have_text("2")
 
 
 def _assert_live_summary_shortcuts(page, expect):

@@ -121,7 +121,6 @@
     .stat-card.stat-complete { --stat-accent: var(--cyan); }
     .stat-card.stat-resolved { --stat-accent: var(--accent); }
     .stat-card.stat-attention { --stat-accent: var(--warm); }
-    .stat-card.stat-attention[data-alert="earlier"] { --stat-accent:var(--cyan); }
     .stat-card.stat-attention[data-alert="false"] { --stat-accent: var(--accent); }
     .stat-card.stat-attention[data-alert="true"] {
       --stat-accent: var(--danger);
@@ -325,7 +324,6 @@
       --status-ink: #6ef5c3; --status-edge: rgba(94, 242, 190, 0.55); --status-surface: #12332a;
     }
     .brick[data-state="review"] { --status-ink:var(--warm); --status-edge:var(--warm); --status-surface:color-mix(in srgb,var(--warm) 12%,var(--panel)); }
-    .brick[data-state="pending"] { --status-ink:var(--cyan); --status-edge:var(--cyan); --status-surface:color-mix(in srgb,var(--cyan) 9%,var(--panel)); }
     .brick[data-state="error"] {
       --status-ink: #ff8ea2; --status-edge: rgba(255, 123, 147, 0.62); --status-surface: #331922;
     }
@@ -891,7 +889,7 @@
         <span class="stat-sub">Commands completed · last 24</span>
       </article>
       <article id="attention-card" class="stat-card stat-attention">
-        <div class="stat-label"><button type="button" class="stat-jump" data-show="open" aria-controls="operations" aria-describedby="attention-count">Need attention</button><span id="attention-badge" class="stat-badge"></span></div>
+        <div class="stat-label"><button type="button" class="stat-jump" data-show="open" aria-controls="operations" aria-describedby="attention-count attention-summary">Need attention</button><span id="attention-badge" class="stat-badge"></span></div>
         <strong id="attention-count" class="stat-value open-count" role="status">—</strong>
         <span class="stat-sub" id="attention-summary">Checking for open issues</span>
         <button class="stat-jump" id="prior-checks" type="button" data-show="attention" aria-controls="operations" hidden>Review unverified runs</button>
@@ -2293,7 +2291,10 @@
       const proof = [...(latestLive.operations || []),...(latestLive.last_gate_by_brick?.[issue.brick]?[latestLive.last_gate_by_brick[issue.brick]]:[])].filter(row => row.brick === issue.brick &&
         ["architecture","audit","check","scan","verify-workers","qa","strict","challenge","verify","gate"].includes(row.action))
         .sort((a,b) => Date.parse(b.heartbeat_at) - Date.parse(a.heartbeat_at))[0];
-      if (!proof || proof.action === issue.action || !(Date.parse(proof.started_at) > Date.parse(issue.heartbeat_at))) return;
+      if (!proof || !(Date.parse(proof.started_at) > Date.parse(issue.heartbeat_at))) return;
+      // A verified retry on one target cannot clear a different target's history.
+      if (proof.action===issue.action && (proof.target_sha256===issue.target_sha256 ||
+          ![proof,issue].every(row=>/^[a-f0-9]{64}$/.test(row.target_sha256||"")))) return;
       const limited = limitedScan(proof) && proof.observations===0;
       if (!limited && (!completedRow(proof) || (["scan","check"].includes(proof.action) && !proof.verdict))) return;
       const overlaps = (latestLive.issue_history || []).some(row => row.brick === issue.brick &&
@@ -2304,7 +2305,8 @@
     function paintBricks(latestCommands, activeCommands, live, current) {
       const activeBrick = current && brickOf(current.module);
       const nativeStages = latestAssemblyStages(live);
-      let attention = 0, reviews = 0, pending = 0;
+      let attention = 0, reviews = 0;
+      const older = new Set();
       const errors = new Set((latestLive?.issue_history || []).filter(row=>
         !row.resolved && !row.history_only && needsReview(row) && !limitedScan(row)).map(row=>row.brick));
       for (const card of cards) {
@@ -2324,13 +2326,15 @@
           : latest?.status;
         const needsAttention = ["failed", "interrupted", "stale"].includes(result);
         const historyOnly = !newerStage && commandNeedsReview && latest.history_only;
-        const review = !newerStage && !historyOnly && commandNeedsReview && limitedScan(latest) && !errors.has(brick);
-        const recent = !working && !newerStage && laterCheck(latest);
-        if (recent) pending++;
-        else if (review) reviews++;
-        const state = working ? "running" : historyOnly ? "idle" : recent ? "pending" : review ? "review" : result === "ok" ? "complete" : needsAttention ? "error" : "idle";
-        card.dataset.openError = String(needsAttention && !historyOnly && !review);
-        if (needsAttention && !historyOnly) attention++;
+        const recent = !newerStage && laterCheck(latest);
+        const review = recent ? limitedScan(recent) : !newerStage && !historyOnly && commandNeedsReview && limitedScan(latest) && !errors.has(brick);
+        // Count the current result once. Other scopes remain inspectable and earn no recovery credit.
+        if (recent && !review) older.add(brick);
+        if (review) reviews++;
+        const currentError = needsAttention && !historyOnly && !recent && !review;
+        const state = working ? "running" : historyOnly ? "idle" : review ? "review" : currentError ? "error" : recent || result === "ok" ? "complete" : "idle";
+        card.dataset.openError = String(currentError);
+        if (currentError || review) attention++;
         if (card.dataset.state === "running" && state === "complete") {
           flash(card, "done-flash");
           announce(names[brick] + " finished");
@@ -2348,7 +2352,7 @@
           : brick === activeBrick ? "Running · " + current.stage
           : newerStage ? stageDuration(stageSummary(native.status), native.wall_ms)
           : historyOnly ? (latest.status === "finished" ? "Review history" : "Idle")
-          : recent ? (limitedScan(recent) ? "Scan limited" : actionName(recent) + " complete") + " · prior issue"
+          : recent ? (review ? "Scan limited" : actionName(recent) + (recent.recovered ? " resolved" : " complete"))
           : review ? (latest.observations ? "Review observations" : "Coverage limited")
           : latest ? (latest.recovered ? "Resolved" : outcome(latest)) + " · " + elapsed(latest.elapsed_ms) : reporting && !controls.hidden ? reportState() : "Idle";
       }
@@ -2359,16 +2363,18 @@
         attentionCount.setAttribute("aria-label", label);
       }
       const limited = reviews>0 && reviews===attention;
-      const priorOnly = pending>0 && pending+reviews===attention;
-      attentionCard.dataset.alert = priorOnly ? "earlier" : limited ? "review" : String(attention > 0);
-      attentionCard.querySelector('[data-show="open"]').textContent = priorOnly ? "Earlier issues" : limited ? "Review coverage" : "Need attention";
+      const retained = older.size && groupAttempts((latestLive?.issue_history || []).filter(row =>
+        older.has(row.brick) && !row.history_only && !row.resolved && needsReview(row))).length;
+      attentionCard.dataset.alert = limited ? "review" : String(attention > 0);
+      attentionCard.querySelector('[data-show="open"]').textContent = limited ? "Review coverage" : "Need attention";
       const earlier = (latestLive?.issue_history || []).filter(row => row.history_only && !row.resolved).length;
       const prior = document.getElementById("prior-checks");
       prior.hidden = !earlier;
       const hint = earlier + " earlier " + (earlier === 1 ? "run" : "runs") + " unverified";
       if (earlier && prior.textContent !== hint) prior.textContent = hint;
-      attentionBadge.textContent = attention ? "Review" : earlier ? "Current" : "Clear";
-      attentionSummary.textContent = priorOnly ? "Still open · review and retry" : limited ? "Scan finished · verification incomplete" : attention ? "Bricks with open issues" :
+      attentionBadge.textContent = attention ? "Review" : retained || earlier ? "Current" : "Clear";
+      attentionSummary.textContent = retained ? retained + (retained===1 ? " earlier issue still open" : " earlier issues still open") + " · Review"
+        : limited ? "Scan finished · verification incomplete" : attention ? "Bricks with open issues" :
         earlier ? "No active issues · Issue history" : "No open issues";
     }
     function latestAssemblyStages(live) {
