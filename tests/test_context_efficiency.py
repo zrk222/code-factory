@@ -7272,8 +7272,33 @@ def _raise_on_third(name, index):
 def _single_threaded(monkeypatch):
     import threading
 
+    from factoryline import worker_budget
+
+    # The requested pool size is a ceiling. A busy CI host, low memory or
+    # an inherited user quota must not silently turn a fork test into a serial run.
+    monkeypatch.delenv("FACTORY_WORKERS", raising=False)
+    monkeypatch.delenv("FACTORY_CPU_QUOTA", raising=False)
+    monkeypatch.setattr(worker_budget, "_effective_cpu_count", lambda: (2, 2, False))
+    monkeypatch.setattr(worker_budget, "_pressure", lambda: (8192, 0))
     monkeypatch.setattr(threading, "active_count", lambda: 1)
     monkeypatch.setenv("FACTORY_SCAN_WORKERS", "2")
+
+
+@pytest.mark.parametrize("memory,busy", [(8192, 95), (3072, 0), (None, None)])
+def test_scan_workers_respects_pressure_even_with_explicit_cap(
+    monkeypatch, memory, busy
+):
+    from factoryline import worker_budget
+
+    _single_threaded(monkeypatch)
+    monkeypatch.setattr(worker_budget, "_pressure", lambda: (memory, busy))
+    assert (
+        worker_budget.optimal_worker_count(
+            "process_pool", items=6, env_var="FACTORY_SCAN_WORKERS"
+        )
+        == 1
+    )
+    assert scan_pool.scan_workers(6) == 1
 
 
 def test_map_scan_jobs_replays_a_worker_exception_in_the_parent(monkeypatch):
