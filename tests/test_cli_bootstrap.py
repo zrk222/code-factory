@@ -3606,6 +3606,28 @@ def test_daily_check_security_requirements_do_not_turn_absence_into_a_pass():
     assert report["security_controls"]["missing_required"] == ["static", "patterns"]
 
 
+def test_daily_check_rejects_staging_during_scan_with_specific_recovery(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline.live_activity import _review_summary
+
+    daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    capture = daily._check_child
+
+    def change_index(*args):
+        scan = capture(*args)
+        (tmp_path / "value.py").write_text("value = 2\n")
+        git("add", "value.py")
+        return scan
+
+    monkeypatch.setattr(daily, "_check_child", change_index)
+    report = _daily_verdict(tmp_path, capsys, "--staged")
+    assert report["verdict"] == "BLOCK" and report["snapshot_changed"] is True
+    assert _review_summary(report["review"])["repair"] == "snapshot_changed"
+    monkeypatch.setattr(daily, "_check_child", capture)
+    assert _daily_verdict(tmp_path, capsys, "--staged")["verdict"] == "PASS"
+
+
 def test_daily_check_distinguishes_mixed_coverage_from_python_findings():
     from factoryline.cli_first_lap import _review_check
     from factoryline.live_activity import _review_summary

@@ -1936,6 +1936,7 @@ def _daily_coverage(args, root, deadline, report, snapshot):
     if args.run_bricks and snapshot != _check_snapshot(
         root, deadline, args.since, args.trust_tests
     ):
+        report["snapshot_changed"] = True
         raise ValueError(
             "Git snapshot changed during Assembly. Review changes before running tests."
         )
@@ -1946,6 +1947,7 @@ def _daily_coverage(args, root, deadline, report, snapshot):
         not args.since
         and scan["staged_scope"]["change_sha256"] != snapshot["change_sha256"]
     ):
+        report["snapshot_changed"] = True
         raise ValueError("Git snapshot changed during capture. Retry the check.")
     scan_actions = _check_scan_actions(row, scan, paths, report["policy"])
     blocked = "BLOCKED" in (row["full_scan_state"], row["static_state"])
@@ -1998,6 +2000,7 @@ def _recheck_inputs(args, root, deadline, report, snapshot):
     pending = pool.submit(_watch_identity, root, deadline) if pool else None
     try:
         if snapshot != _check_snapshot(root, deadline, args.since, args.trust_tests):
+            report["snapshot_changed"] = True
             raise ValueError("Git snapshot changed. Re-run on the current revision.")
         if pending and report["scanner_sha256"] != pending.result(
             timeout=_remaining(deadline)
@@ -2290,7 +2293,11 @@ def _review_check(report):
         lenses["security"]["state"] = "attention"
     if not priority:
         priority = "inspect" if report["verdict"] != "PASS" else "continue"
-    repair = _review_repair(report, priority)
+    repair = (
+        "snapshot_changed"
+        if report.get("snapshot_changed")
+        else _review_repair(report, priority)
+    )
     return dict(
         schema="factory.polymath.v1",
         lenses=lenses,
