@@ -139,7 +139,9 @@ jobs:
                   "ci-evidence-continuity": "code-factory-3-compile",
                   "prd-intent-contract": "code-factory-1-spec",
               }
-              if "live-gallery-delivery" in selected:
+              # Gates with browser tests need Playwright and Chromium, or those tests skip.
+              needs_browser = bool({"live-gallery-delivery", "coordinator-and-review-boundaries"} & selected)
+              if needs_browser:
                   packages.append("playwright==1.57.0")
               selected_companions = {companion_for_gate[name] for name in selected if name in companion_for_gate}
               if selected_companions or "evidence-boundaries" in selected:
@@ -161,7 +163,7 @@ jobs:
                   "install",
                   *packages,
               ], check=True)
-              if "live-gallery-delivery" in selected:
+              if needs_browser:
                   subprocess.run([
                       sys.executable, "-m", "playwright", "install", "chromium",
                   ], check=True)
