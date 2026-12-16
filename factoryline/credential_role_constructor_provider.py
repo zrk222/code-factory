@@ -2869,9 +2869,13 @@ def _terminal_registry_mutation(nodes, aliases, audit, canonical):
         return False
     parents, bindings = provider_inputs(nodes)
     for node in nodes:
-        if _terminal_registry_augmented_alias(node, aliases, audit, bindings):
+        if isinstance(node, ast.AugAssign) and _terminal_registry_augmented_alias(
+            node, aliases, audit, bindings
+        ):
             return True
-        if _terminal_registry_node_targets(node, aliases, audit, bindings, canonical):
+        if ("target" in node._fields or "targets" in node._fields) and (
+            _terminal_registry_node_targets(node, aliases, audit, bindings, canonical)
+        ):
             return True
         if isinstance(node, ast.Call) and _terminal_registry_call(
             node, aliases, audit, bindings, canonical

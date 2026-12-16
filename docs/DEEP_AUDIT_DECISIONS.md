@@ -585,6 +585,28 @@ to its source and execution evidence.
 Pass the coordinator's `review-envelope.json` to `--attestation` and
 its `invocation-envelope.json` to `--invocation`.
 
+#### Owner dispatch for a Windows static worker
+
+Review the captured candidate, tool manifest, profile, rules and controls on
+the operator machine. The JavaScript positive and negative fixtures under
+`deploy/deep-adapters/controls/` stay outside the scanner's default test
+exclusions. Require one positive match and zero negative and disabled-rule
+matches. These controls exercise a single rule.
+
+To authorize one canonical `factory.deep-execution.local-static.v1` manifest,
+pin the three workflow identities above to the protected main SHA. Use one
+lane named `windows-static`. The repository owner can dispatch
+`deep-audit-keyless-coordinator.yml` on main with `operation=authorize-local`
+and `local_pins=MAIN_SHA:CANDIDATE_SHA256:MANIFEST_SHA256:RUNNER_SHA256`.
+Use the SHA-256 of the canonical lane `runner_binding` for the last field.
+Only send those hashes. Keep local paths and the manifest on the operator host.
+
+Download the authorization from that run and compare the pins independently.
+Check it with `factory adopt --verify-workers CONFIG` before execution. The
+grant lasts 59 minutes. Recompute pins and dispatch again after changes or
+expiry. This workflow cannot authorize container images, issue review
+evidence, approve release or certify language coverage.
+
 ### Adapter evidence contract
 
 The worker endpoint is implemented in `factoryline.deep_audit_io.adapter_main`.

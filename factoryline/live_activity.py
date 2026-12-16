@@ -761,14 +761,29 @@ def retry_target(root, brick, action, arguments):
     """Keep coverage options in the retry hash. A longer timeout changes no checks."""
     if brick == "prestige" and action in _PRESTIGE_INPUTS and len(arguments) > 1:
         return (str(root.resolve()), tuple(arguments))
-    if brick == "factory" and arguments[:2] == ["audit", "data"]:
-        return (str(root.resolve()), tuple(arg for arg in arguments if arg != "--json"))
-    if brick != "factory" or action not in ("scan", "check"):
+    if brick != "factory":
+        return None
+    if action == "verify-workers":
+        return (str(root.resolve()), _worker_scope(arguments))
+    if action not in ("scan", "check") and arguments[:2] != ["audit", "data"]:
         return None
     args = list(arguments)
     if action == "check":
         _strip_retry_budget(args)
     return (str(root.resolve()), tuple(arg for arg in args if arg != "--json"))
+
+
+def _worker_scope(arguments):
+    """Bind verification to both operator inputs. Never persist paths in Live."""
+    args = list(arguments[1:])
+    scope = {"--root": ".", "--verify-workers": ".factory/native-worker-config.json"}
+    for i, arg in enumerate(args):
+        name, equals, value = arg.partition("=")
+        if name in scope:
+            following = args[i + 1] if i + 1 < len(args) else ""
+            if equals or (following and not following.startswith("-")):
+                scope[name] = value if equals else following
+    return ("verify-workers", scope["--root"], scope["--verify-workers"])
 
 
 def _strip_retry_budget(args):
@@ -2483,12 +2498,14 @@ def _status_key(row):
     return row["brick"], row["action"], row.get("host")
 
 
-def _superseded_attempt(row, newer):
-    legacy = (
-        row["brick"] == "prestige"
-        and row["action"] in _PRESTIGE_INPUTS
-        and not row.get("target_sha256")
+def _requires_input_identity(row):
+    return (row["brick"] == "prestige" and row["action"] in _PRESTIGE_INPUTS) or (
+        row["brick"] == "factory" and row["action"] == "verify-workers"
     )
+
+
+def _superseded_attempt(row, newer):
+    legacy = _requires_input_identity(row) and not row.get("target_sha256")
     notice_only = _notice(row) and row["observations"] == 0
     if not legacy and row.get("staged_attempt") != "scan_timeout" and not notice_only:
         return False
@@ -2509,7 +2526,7 @@ def _remember_retry(row, successes, superseding):
     elif _successful_retry(row):
         if row["brick"] != "prestige" or row.get("target_sha256"):
             successes.setdefault(_retry_key(row), started)
-        if row["brick"] == "prestige" and row.get("target_sha256"):
+        if _requires_input_identity(row) and row.get("target_sha256"):
             superseding.setdefault(_status_key(row), started)
 
 
