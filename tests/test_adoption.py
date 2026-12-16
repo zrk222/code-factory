@@ -27,8 +27,13 @@ from factoryline.adoption import (
     _repo_scan_state,
     _state_for_findings,
     _workspace_inventory,
+    accept_scan_findings,
+    load_scan_baseline,
+    scan_baseline_expiry,
+    scan_gate,
     verify_proof_card,
     write_proof_card,
+    write_scan_baseline,
 )
 from factoryline.cli import main
 
@@ -2276,6 +2281,76 @@ def _gate_scan(root, capsys, *extra):
 
 def _utc_day(offset: int = 0) -> str:
     return (datetime.now(timezone.utc).date() + timedelta(days=offset)).isoformat()
+
+
+def _judged_scan(*findings: tuple[str, str, str]) -> dict:
+    return {
+        "state": "INCOMPLETE",
+        "verdict": "INCOMPLETE",
+        "static_security": {
+            "marker": "SECURITY_AUDIT_COMPLETE",
+            "findings": [
+                {
+                    "finding_id": fid * 64,
+                    "code": rule,
+                    "path": "app.py",
+                    "severity": sev,
+                }
+                for fid, rule, sev in findings
+            ],
+        },
+    }
+
+
+def test_baseline_api_accepts_writes_loads_and_expires_findings(tmp_path):
+    from datetime import date
+
+    today = date(2026, 6, 1)
+    assert scan_baseline_expiry(None, today) == "2026-08-30"
+    assert scan_baseline_expiry("2026-07-01", today) == "2026-07-01"
+    for bad in ("2026-W27-1", "2026-06-01", "2027-06-03"):
+        with pytest.raises(ValueError):
+            scan_baseline_expiry(bad, today)
+
+    result = _judged_scan(("a", "SECURITY_WEAK_HASH", "MEDIUM"))
+    document, added = accept_scan_findings(
+        result,
+        None,
+        owner="team-sec",
+        reason="legacy",
+        expires="2026-07-01",
+        today=today,
+    )
+    assert added == 1 and document["entries"][0]["owner"] == "team-sec"
+    path = write_scan_baseline(tmp_path, None, document)
+    assert path == tmp_path / ".factory" / "scan-baseline.json"
+    baseline = load_scan_baseline(tmp_path, today=today)
+    assert baseline["entries"] == document["entries"]
+    assert load_scan_baseline(tmp_path / "empty", today=today) is None
+
+    passed = scan_gate(result, fail_on="medium", baseline=baseline, today=today)
+    assert (passed["decision"], passed["accepted"], passed["failing"]) == ("PASS", 1, 0)
+    new = _judged_scan(("a", "SECURITY_WEAK_HASH", "MEDIUM"), ("b", "X", "HIGH"))
+    gate = scan_gate(new, fail_on="high", baseline=baseline, today=today)
+    assert (gate["decision"], gate["new_counts"]) == ("FAIL", {"HIGH": 1})
+    lapsed = scan_gate(result, fail_on="low", baseline=baseline, today=date(2026, 7, 2))
+    assert (lapsed["decision"], lapsed["expired"], lapsed["accepted"]) == ("FAIL", 1, 0)
+
+    again, added = accept_scan_findings(
+        new, baseline, owner="o", reason="r", expires="2026-07-01", today=today
+    )
+    assert added == 1 and len(again["entries"]) == 2
+    blocked = {**result, "static_security": {"marker": "INCOMPLETE", "findings": []}}
+    with pytest.raises(ValueError, match="could not judge"):
+        accept_scan_findings(
+            blocked, None, owner="o", reason="r", expires="2026-07-01", today=today
+        )
+    nameless = {**result, "static_security": {**result["static_security"]}}
+    nameless["static_security"]["findings"] = [{"code": "X", "path": "app.py"}]
+    with pytest.raises(ValueError, match="no stable finding id"):
+        accept_scan_findings(
+            nameless, None, owner="o", reason="r", expires="2026-07-01", today=today
+        )
 
 
 def test_scan_fail_on_sets_a_ci_gate_by_severity(tmp_path, capsys):
