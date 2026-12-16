@@ -3124,7 +3124,13 @@ def test_daily_check_explains_non_python_only_index(tmp_path, monkeypatch, capsy
         state="NO_SOURCES", audit_coverage={"measurement_state": "not_applicable"}
     )
     report["fast_checks"]["patterns"].update(files_scanned=1, files_matched=1)
+    report["worker_coverage"] = [
+        dict(language="typescript", sources=1, covered=0, state="NOT_RUN")
+    ]
     result = _daily_verdict(tmp_path, capsys, "--strict")
+    assert result["lanes"][0]["worker_coverage"] == report["worker_coverage"]
+    assert result["review"]["repair"] == "polyglot"
+    assert "factory adopt --verify-workers" in result["review"]["next_action"]
     assert result["verdict"] == "BLOCK"
     assert "No Python sources" in result["actions"][0]
     assert ".ts" in result["actions"][-1]

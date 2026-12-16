@@ -4559,6 +4559,27 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             expect(page.locator("#last-check")).to_be_focused()
             expect(page.locator("#check-title")).to_contain_text("Warning")
             expect(page.locator("#check-meta")).to_contain_text("1 check")
+            page.evaluate("""() => paintPolyglot({operations:[],daily_check:{
+                receipt_sha256:'a'.repeat(64),worker_coverage:[
+                  {language:"rust",covered:1,sources:2,state:"INCOMPLETE"},
+                  {language:"kotlin",covered:0,sources:1,state:"NOT_RUN"}
+                ]}})""")
+            panel = page.locator("#polyglot")
+            expect(panel).to_contain_text("Rust")
+            expect(panel).to_contain_text("1/2")
+            expect(panel).to_contain_text("Kotlin")
+            expect(panel).to_contain_text("factory adopt --verify-workers")
+            expect(
+                panel.get_by_role("progressbar", name="Rust sources observed")
+            ).to_have_attribute("value", "1")
+            page.evaluate("""() => paintPolyglot({operations:[{
+                brick:"factory",action:"scan",status:"finished",receipt_sha256:"b".repeat(64),
+                worker_coverage:[{language:"go",covered:1,sources:1,state:"REVIEW_REQUIRED"}]
+            }]})""")
+            expect(panel).to_contain_text("Review required")
+            expect(panel).not_to_contain_text("Rust")
+            page.evaluate("() => paintPolyglot({operations:[]})")
+            expect(panel).to_be_hidden()
             caption = page.locator("#file-limits summary")
             expect(caption).to_have_text("Coverage limits · 2 entries")
             caption.click()
@@ -4747,7 +4768,27 @@ def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypat
         scope="pr",
         lanes=[
             {
+                "lane": "scan",
                 "path": "PRIVATE_PATH",
+                "worker_coverage": [
+                    dict(
+                        language="rust",
+                        sources=2,
+                        covered=1,
+                        state="INCOMPLETE",
+                        path="PRIVATE_PATH",
+                    ),
+                    dict(
+                        language="PRIVATE_NAME", sources=1, covered=0, state="NOT_RUN"
+                    ),
+                    dict(language="go", sources=2, covered=1, state="REVIEW_REQUIRED"),
+                    dict(
+                        language="ruby",
+                        sources=1,
+                        covered=True,
+                        state="REVIEW_REQUIRED",
+                    ),
+                ],
                 "file_policy": {
                     "files": [
                         {
@@ -4771,6 +4812,9 @@ def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypat
     op.record(status="finished", exit_code=1)
     snapshot = live.live_view_snapshot(tmp_path)
     assert snapshot["daily_check"]["lanes"] == 1
+    assert snapshot["daily_check"]["worker_coverage"] == [
+        dict(language="rust", sources=2, covered=1, state="INCOMPLETE")
+    ]
     assert snapshot["daily_check"]["file_limits"] == [
         {"count": 1, "reason": "Read permission denied. Verify access before retrying."}
     ]
@@ -5742,6 +5786,15 @@ def test_live_scan_requires_matching_scope_and_receipt_before_recovery(
                     verdict=state,
                     run_receipt_sha256=pin,
                     static_security={"findings": [{"message": "PRIVATE_TEXT"}]},
+                    worker_coverage=[
+                        dict(
+                            language="typescript",
+                            sources=2,
+                            covered=1,
+                            state="INCOMPLETE",
+                            path="PRIVATE_PATH",
+                        )
+                    ],
                     file_policy={
                         "files": [
                             {"path": "PRIVATE_PATH", "reason_code": "missing"},
@@ -5760,6 +5813,9 @@ def test_live_scan_requires_matching_scope_and_receipt_before_recovery(
     gap = scan(staged, "INCOMPLETE")
     assert gap["resolved_commands"] == 0 and gap["operations"][0]["observations"] == 1
     assert "PRIVATE" not in json.dumps(gap)
+    assert gap["operations"][0]["worker_coverage"] == [
+        dict(language="typescript", sources=2, covered=1, state="INCOMPLETE")
+    ]
     limits = gap["operations"][0]["file_limits"]
     assert len(limits) == limits[0]["count"] == 1
     assert "disappeared" in limits[0]["reason"]
@@ -5867,6 +5923,63 @@ def test_live_retry_extends_time_without_changing_coverage(tmp_path):
         )
         latest = live.live_view_snapshot(tmp_path)["latest_by_brick"]["factory"]
         assert latest.get("retry_staged", False) is auto
+
+
+def test_challenge_retry_and_coverage_notice_cannot_mask_failure(tmp_path):
+    from factoryline import live_activity as live
+
+    directory = live.live_directory(tmp_path, create=True)
+
+    def challenge(file, flags, code):
+        args = ["challenge", file, *flags]
+        target = live.retry_target(tmp_path, "prestige", "challenge", args)
+        live.LiveOperation(
+            directory, "prestige", "challenge", "codex", target=target
+        ).record(status="finished", exit_code=code)
+        return live.live_view_snapshot(tmp_path)
+
+    challenge("panel.html", ["--json"], 2)
+    assert challenge("other.html", [], 0)["resolved_commands"] == 0
+    assert challenge("panel.html", [], 0)["resolved_commands"] == 1
+    challenge("real.html", ["--json"], 1)
+    assert challenge("real.html", [], 0)["focus"]["situation"] == "ATTENTION"
+    note = dict(
+        brick="factory",
+        action="scan",
+        target_sha256="a" * 64,
+        receipt_sha256="b" * 64,
+        status="finished",
+        verdict="INCOMPLETE",
+        exit_code=0,
+        observations=0,
+        started_at="2026-01-01T00:00:01Z",
+        heartbeat_at="2026-01-01T00:00:02Z",
+    )
+    good = dict(
+        brick="factory",
+        action="audit",
+        status="finished",
+        exit_code=0,
+        started_at="2026-01-01T00:00:03Z",
+    )
+    history = note.copy()
+    assert (
+        live._command_activity([good, history])["latest_by_brick"]["factory"] is history
+    )
+    assert not history.get("history_only") and not history["resolved"]
+    newer = dict(note, started_at=good["started_at"], receipt_sha256="c" * 64)
+    assert (
+        live._command_activity([newer, history])["latest_by_brick"]["factory"] is newer
+    )
+    assert history["history_only"] and not history["resolved"]
+    observed = dict(note, observations=1)
+    live._command_activity([newer, observed])
+    assert not observed.get("history_only") and not observed["resolved"]
+    failure = dict(note, exit_code=2)
+    assert (
+        live._command_activity([note, failure])["latest_by_brick"]["factory"] is failure
+    )
+    assert not failure["resolved"]
 
 
 def test_live_prior_scope_gaps_stay_in_history_without_masking_a_new_failure(tmp_path):

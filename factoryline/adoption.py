@@ -53,7 +53,7 @@ from .run_metrics import (
     record_adoption_event as record_adoption_event,
 )
 from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
-from .protocol import _SCRIPT_LANGUAGE_SUFFIXES
+from .protocol import POLYGLOT_SUFFIXES
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _sha
 
@@ -216,24 +216,14 @@ def _workspace_inventory(
                 break
         if truncated:
             break
-    suffixes = {
-        "python": (".py",),
-        **_SCRIPT_LANGUAGE_SUFFIXES,
-        "docs": (".md", ".rst"),
-        "go": (".go",),
-        "rust": (".rs",),
-        "java": (".java",),
-        "kotlin": (".kt", ".kts"),
-        "c_cpp": (".c", ".h", ".cpp", ".hpp", ".cc"),
-        "csharp": (".cs",),
-        "ruby": (".rb",),
-        "php": (".php",),
-        "swift": (".swift",),
-        "shell": (".sh", ".ps1", ".bash"),
-    }
+    suffixes = {"python": (".py",), **POLYGLOT_SUFFIXES, "docs": (".md", ".rst")}
+    totals = Counter(
+        "." + row["path"].rpartition(".")[2].lower()
+        for row in rows
+        if "." in row["path"]
+    )
     counts = {
-        key: sum(row["path"].lower().endswith(extensions) for row in rows)
-        for key, extensions in suffixes.items()
+        lang: sum(totals[ext] for ext in group) for lang, group in suffixes.items()
     }
     return {
         "state": "ASSESSED" if rows else "INCOMPLETE",
@@ -1433,7 +1423,24 @@ def inspect_worker_config(
         trust_root_sha256=inputs["trust_root_sha256"],
         candidate_sha256=plan["candidate_sha256"],
         lanes=len(plan["lanes"]),
+        static_languages=_static_plan_modes(plan),
     )
+
+
+def _static_plan_modes(plan):
+    """Report static declarations only after the signed plan has been verified."""
+    from .deep_audit_io import LANGUAGES
+
+    modes = {}
+    for lane in plan["lanes"]:
+        if lane["family"] != "static":
+            continue
+        for language in lane["languages"]:
+            if language in LANGUAGES:
+                modes.setdefault(language, "limited")
+                if lane["mode"] == "interprocedural-full":
+                    modes[language] = "full"
+    return dict(sorted(modes.items()))
 
 
 def project_readiness(workspace: Path) -> dict:
@@ -1453,6 +1460,7 @@ def project_readiness(workspace: Path) -> dict:
         "worker_state": worker["state"],
         "worker_stage": worker.get("stage"),
         "worker_scope": worker.get("scope"),
+        "static_languages": worker.get("static_languages", {}),
         "operator_check": worker.get("code") == "E_OPERATOR_BUNDLE",
         **focus,
         "attempted": proofs["attempted"],
@@ -1642,11 +1650,13 @@ def _non_python_security_lane(
                 "shell": {"shell", "powershell"},
             }.get(language, {language})
             sources = [row for row in inventory["files"] if row["language"] in group]
-            complete = bool(sources) and all(row["path"] in covered for row in sources)
+            count = sum(row["path"] in covered for row in sources)
+            complete = count > 0 and count == len(sources)
             language_results.append(
                 {
                     "language": language,
                     "sources": sources,
+                    "covered": count,
                     "state": "REVIEW_REQUIRED" if complete else "INCOMPLETE",
                 }
             )
@@ -2710,10 +2720,52 @@ def _bind_file_policy(workspace, result, file_inputs, max_files, source_partitio
         result.update(state="INCOMPLETE", verdict="INCOMPLETE")
 
 
+def _polyglot_coverage(scan, error):
+    """Join discovered files with source-verified observations, without reading files again."""
+    inventory = scan["assessment"]
+    plan = (scan.get("deep_audit") or {}).get("lanes", [])
+    state = next(
+        (
+            row.get("state")
+            for row in plan
+            if row["measurement_id"] == "native_worker_execution"
+        ),
+        "NOT_RUN",
+    )
+    languages = scan["static_security"].get("languages", [])
+    groups = {row["language"]: row for row in languages} if not error else {}
+    if inventory["files_truncated"] or len(groups) != len(languages):
+        groups.clear()
+    return [
+        _language_coverage(name, count, state, groups.get(name, {}))
+        for name, count in sorted(inventory["file_types"].items())
+        if count and name in POLYGLOT_SUFFIXES
+    ]
+
+
+def _language_coverage(name, count, status, group):
+    state = status if status in ("NOT_RUN", "BLOCKED") else "INCOMPLETE"
+    covered = 0
+    paths, measured = group.get("sources"), group.get("covered")
+    if (
+        state == "INCOMPLETE"
+        and isinstance(paths, list)
+        and len(paths) == count
+        and type(measured) is int
+        and 0 <= measured <= count
+    ):
+        covered = measured
+        if group.get("state") == "REVIEW_REQUIRED" and covered == count:
+            state = "REVIEW_REQUIRED"
+    return dict(language=name, sources=count, covered=covered, state=state)
+
+
 def _seal_repo_scan_result(result, security_error, source_partition) -> dict[str, Any]:
     """Bind scanner errors and partition limits into the returned receipt."""
     if security_error:
         result["static_security_error"] = security_error
+    if not source_partition and (rows := _polyglot_coverage(result, security_error)):
+        result["worker_coverage"] = rows
     if source_partition:
         index, count = source_partition
         inventory = result["assessment"]

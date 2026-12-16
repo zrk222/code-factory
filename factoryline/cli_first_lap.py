@@ -25,6 +25,7 @@ from .protocol import (
     _sarif_message as _sarif_message,
     _sarif_location as _sarif_location,
     _sarif_result,
+    worker_coverage_rows,
 )
 
 
@@ -636,19 +637,26 @@ def _positive_count(value):
 
 
 def _worker_coverage(scan):
-    """Summarize only the current scan's verified per-language projection."""
-    rows = [
-        row
-        for row in (scan.get("deep_audit") or {}).get("lanes", [])
-        if row.get("measurement_id") == "non_python_security"
-    ]
-    if len(rows) != 1:
-        return []
-    languages = (rows[0].get("result") or {}).get("languages", [])
-    return [
-        dict(language=row["language"], sources=len(row["sources"]), state=row["state"])
-        for row in languages
-    ]
+    """Read only the language counts bound to this scan receipt."""
+    return worker_coverage_rows(scan.get("worker_coverage"))
+
+
+def _print_worker_coverage(rows):
+    if not rows:
+        return
+    print("  Polyglot · observed sources / inventory")
+    for row in rows:
+        print(
+            f"    {row['language']}  {row['covered']}/{row['sources']}  {row['state']}"
+        )
+    if any(r["state"] != "REVIEW_REQUIRED" for r in rows):
+        print(
+            "  Verify the signed plan with factory adopt --verify-workers, then run factory check --since BASE --deep on a clean revision."
+        )
+    else:
+        print(
+            "  Verify worker scope and obtain independent review. No release approval."
+        )
 
 
 def _worker_status(scan):
@@ -1824,9 +1832,10 @@ def _daily_coverage(args, root, deadline, report, snapshot):
         raise ValueError("Git snapshot changed during capture. Retry the check.")
     scan_actions = _check_scan_actions(row, scan, paths, report["policy"])
     blocked = "BLOCKED" in (row["full_scan_state"], row["static_state"])
+    if coverage := _worker_coverage(scan):
+        row["worker_coverage"] = coverage
     if args.worker_config:
         row["workers"] = _worker_status(scan)
-        row["worker_coverage"] = _worker_coverage(scan)
         scan_actions.append(
             "Obtain independent review of the signed worker analysis."
             if row["workers"] == "review_required"
@@ -2087,6 +2096,15 @@ def _assembly_repair(row):
     )
 
 
+def _static_repair(scan):
+    if scan.get("worker_coverage") and scan.get("static_state") in (
+        "CLEAN",
+        "NO_SOURCES",
+    ):
+        return "polyglot"
+    return "static"
+
+
 def _review_repair(report, priority):
     """Select a fixed hint without relaying lane details to Live."""
     # Later missions blocked behind a checkpoint have no diagnosis of their own.
@@ -2100,7 +2118,9 @@ def _review_repair(report, priority):
             return "worker_review" if workers == "review_required" else "workers"
         if gaps:
             return gaps[0]
-        return "dependencies" if "dependencies" in blocked else "static"
+        if "dependencies" in blocked:
+            return "dependencies"
+        return _static_repair(blocked.get("scan", {}))
     if (
         priority == "performance"
         and report.get("scope") == "staged"
@@ -2171,8 +2191,7 @@ def _print_daily_check(report):
         print(f"  {lane['lane']}  {lane['state']}")
         _print_text_integrity(lane.get("text_integrity"))
         _print_file_policy(lane.get("file_policy"))
-        for row in lane.get("worker_coverage", []):
-            print(f"    {row['language']}  {row['sources']} sources  {row['state']}")
+        _print_worker_coverage(lane.get("worker_coverage"))
     savings = report.get("token_economy", {})
     if savings.get("pairs"):
         print(
@@ -2310,10 +2329,13 @@ def _adopt_workers(root, path):
             "authorization": "Renew signed authorization and verify the operator trust root.",
         }[result["stage"]]
         return result, f"BLOCKED at {result['stage']} ({result['code']}). {action}"
+    modes = ", ".join(
+        f"{lang} ({mode})" for lang, mode in result["static_languages"].items()
+    )
     return result, (
         f"Signature verified for {result['scope']}. Worker lanes: {result['lanes']}. "
-        "No coverage established. Check the trust pin independently, run on a clean revision "
-        "and obtain independent review."
+        f"Static languages: {modes or 'none'}. No coverage established. "
+        "Check the trust pin independently, run factory check --since BASE --deep on a clean revision and obtain independent review."
     )
 
 
@@ -3883,6 +3905,7 @@ def _print_repo_scan(
     finding_count = _print_scan_findings(result)
     _print_oracle_hint(result)
     _print_scan_lane_blocks(result)
+    _print_worker_coverage(_worker_coverage(result))
     _print_scan_next_actions(result, finding_count, root, max_files)
     error = (
         result.get("message")

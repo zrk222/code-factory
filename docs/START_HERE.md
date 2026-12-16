@@ -103,6 +103,21 @@ That scope accepts only signed host-native static lanes, requires the same
 operator trust pin and candidate-bound authorization, and leaves the full
 audit incomplete.
 
+### Polyglot coverage
+
+Run `factory adopt --verify-workers` to see which languages the signed static
+plan declares and which profiles have limited scope. This checks the plan
+without launching it. Compare its trust pin with the operator's copy.
+On a clean revision, run `factory check --since origin/main --deep`.
+The staged check stays offline.
+
+Read the Polyglot panel in Live or `worker_coverage` in the scan receipt.
+For example, **Rust 1/2** means the worker observed one of two inventoried
+files. A signature alone covers zero files. A missing worker stays unmeasured,
+and a partial run stays incomplete. Full file counts still require independent
+review. A pattern-only profile cannot establish whole-program coverage.
+Live shows counts and statuses without source paths.
+
 Optional model-assisted review can use an agent you already have authorized
 by [exchanging review packets](../deploy/deep-adapters/hunter/README.md).
 The [managed keyless reviewer](../.github/workflows/deep-audit-keyless-reviewer.yml)

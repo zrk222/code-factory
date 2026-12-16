@@ -547,6 +547,52 @@ _SCRIPT_LANGUAGE_SUFFIXES = {
     "typescript": (".ts", ".tsx", ".mts", ".cts"),
 }
 
+POLYGLOT_SUFFIXES = {
+    **_SCRIPT_LANGUAGE_SUFFIXES,
+    "go": (".go",),
+    "rust": (".rs",),
+    "java": (".java",),
+    "kotlin": (".kt", ".kts"),
+    "c_cpp": (".c", ".h", ".cpp", ".hpp", ".cc", ".cxx"),
+    "csharp": (".cs",),
+    "ruby": (".rb", ".erb", ".gemspec"),
+    "php": (".php", ".phtml"),
+    "swift": (".swift",),
+    "shell": (".sh", ".ps1", ".bash", ".zsh", ".psm1", ".psd1"),
+}
+
+
+def _coverage_status(state, covered, total):
+    if not all(type(n) is int for n in (covered, total)) or not 0 <= covered <= total:
+        return False
+    if not 0 < total <= 100_000:
+        return False
+    if state == "REVIEW_REQUIRED":
+        return covered == total
+    return state == "INCOMPLETE" or (state in ("NOT_RUN", "BLOCKED") and not covered)
+
+
+def worker_coverage_rows(rows):
+    """Bound local display data to known languages, coverage counts and states."""
+    if not isinstance(rows, list) or len(rows) > len(POLYGLOT_SUFFIXES):
+        return []
+    result = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        lang, state = row.get("language"), row.get("state")
+        if not isinstance(lang, str) or lang not in POLYGLOT_SUFFIXES:
+            continue
+        if lang in result:
+            return []
+        total, covered = row.get("sources"), row.get("covered")
+        if _coverage_status(state, covered, total):
+            result[lang] = dict(
+                language=lang, state=state, covered=covered, sources=total
+            )
+    return [result[name] for name in sorted(result)]
+
+
 # `factory appforge <short>` reuses the `factory revenue <long>` parser and handler.
 APPFORGE_SHORT_NAMES = {
     "init": "appforge-init",
