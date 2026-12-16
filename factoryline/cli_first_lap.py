@@ -4114,7 +4114,11 @@ _UNJUDGED_RULES = {
 
 def _scan_result_line(result: dict) -> tuple[str, str]:
     """One plain sentence a newcomer can act on, ahead of the evidence detail."""
-    findings = _scan_findings(result)
+    gate = result.get("gate") or {}
+    accepted = {row.get("finding_id") for row in gate.get("accepted_findings", [])}
+    findings = [
+        r for r in _scan_findings(result) if r.get("finding_id") not in accepted
+    ]
     unjudged = [r for r in findings if r.get("code") in _UNJUDGED_RULES]
     severities = [
         str(r.get("severity", "")).upper() for r in findings if r not in unjudged
@@ -4124,13 +4128,16 @@ def _scan_result_line(result: dict) -> tuple[str, str]:
         count = sum(s in _BLOCKING_SEVERITIES for s in severities)
         detail = ", ".join(f"{severities.count(s)} {s}" for s in blocking)
         return f"{_plural(count, 'problem')} to fix before release ({detail}).", "red"
-    if unjudged or result.get("state") in {"BLOCKED", "INVALID"}:
+    blocked = result.get("state") in {"BLOCKED", "INVALID"}
+    if unjudged or (blocked and gate.get("decision") != "PASS"):
         return "The scan could not check everything; see why below.", "red"
     if severities:
         return (
             f"No blocking problems; {_plural(len(severities), 'note')} below.",
             "bold",
         )
+    if accepted:
+        return f"No new problems; {len(accepted)} accepted by the baseline.", "green"
     coverage = result.get("static_security", {}).get("audit_coverage", {})
     coverage = coverage.get("python_ast_security", coverage)
     checked = _plural(coverage.get("files_audited", 0), "Python file")

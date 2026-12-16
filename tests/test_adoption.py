@@ -5386,6 +5386,24 @@ def test_scan_leads_with_a_plain_result_and_says_how_to_fix_each_finding(
     assert lines[2] == "result   : The scan could not check everything; see why below."
 
 
+def test_scan_result_line_leaves_out_findings_a_baseline_accepted():
+    from factoryline.cli_first_lap import _scan_result_line
+
+    finding = {"finding_id": "a" * 64, "code": "SECURITY_SHELL_COMMAND"}
+    result = {
+        "state": "BLOCKED",
+        "verdict": "BLOCKED",
+        "static_security": {"findings": [{**finding, "severity": "HIGH"}]},
+    }
+    assert _scan_result_line(result)[0].startswith("1 problem to fix")
+    result["gate"] = {"decision": "PASS", "accepted_findings": [finding]}
+    assert _scan_result_line(result)[0] == (
+        "No new problems; 1 accepted by the baseline."
+    )
+    result["gate"]["decision"] = "BLOCKED"
+    assert _scan_result_line(result)[0].startswith("The scan could not check")
+
+
 def test_first_proof_asks_for_the_exact_value_when_the_assert_is_weak(tmp_path):
     from factoryline.cli_first_lap import _suggest_assertion_diff
 
