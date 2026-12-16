@@ -58,6 +58,29 @@ def test_terminal_namespace_rejects_non_import_binding_shapes(source):
 
 
 @pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("sys.modules['library.client'] = entry", True),
+        ("del sys.modules['library.client']", True),
+        ("sys.modules['library.client']: object = entry", True),
+        ("for sys.modules['library.client'] in entries: pass", True),
+        ("[None for sys.modules['library.client'] in entries]", True),
+        ("registry = sys.modules\nregistry |= entries", True),
+        ("sys.modules['unrelated'] = entry", False),
+        ("'library.client' in sys.modules", False),
+    ],
+)
+def test_terminal_registry_checks_all_assignment_target_shapes(source, expected):
+    nodes = tuple(ast.walk(ast.parse("import sys\n" + source)))
+    assert (
+        provider._terminal_registry_mutation(
+            nodes, {"sys": "sys"}, audit, "library.client.Base"
+        )
+        is expected
+    )
+
+
+@pytest.mark.parametrize(
     "helper_name", ["_walk", "_index_source_nodes", "_references", "_provider_uses"]
 )
 @pytest.mark.parametrize("mutation", ["binding", "code"])

@@ -1069,7 +1069,9 @@ def _live_action(arguments: list[str]) -> str:
         "--pre-commit-config",
     }.intersection(arguments):
         return "help"
-    if arguments[:1] == ["adopt"] and "--verify-workers" in arguments:
+    if arguments[:1] == ["adopt"] and any(
+        arg.partition("=")[0] == "--verify-workers" for arg in arguments
+    ):
         return "verify-workers"
     if arguments[:1] == ["redteam"]:
         action = "-".join(arguments[:2])

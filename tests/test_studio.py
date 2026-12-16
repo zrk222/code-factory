@@ -4203,6 +4203,51 @@ def _assert_live_productivity(page, expect):
     page.set_viewport_size({"width": 1280, "height": 900})
 
 
+def _assert_live_pending_checks(page, expect):
+    """A new gate is current without resolving a different failed command."""
+    page.evaluate("""() => {
+      clearTimeout(timer);
+      const issue={brick:"factory",host:"codex",action:"verify-workers",status:"finished",
+        exit_code:2,started_at:"2026-01-01T00:00:00Z",heartbeat_at:"2026-01-01T00:00:02Z"};
+      const gate={...issue,action:"architecture",exit_code:0,started_at:"2026-01-01T00:00:03Z",
+        heartbeat_at:"2026-01-01T00:00:04Z"};
+      window.pendingRun={...latestLive,latest_by_brick:{factory:issue},active_by_brick:{},
+        focus:{focus_brick:"factory",situation:"ATTENTION",next_action:"REVIEW_FAILURE"},
+        assembly:null,daily_check:null,operations:[gate,issue],issue_history:[issue],resolved_commands:0};
+      paint(pendingRun);
+    }""")
+    card = page.locator('.brick[data-brick="factory"]')
+    expect(card).to_have_attribute("data-state", "pending")
+    expect(card).to_contain_text("architecture complete")
+    expect(page.locator("#focus-step")).to_contain_text("Earlier issue")
+    expect(page.locator("#attention-count")).to_have_text("1")
+    expect(page.locator("#attention-card")).to_contain_text("Still open")
+    page.locator('[data-show="open"]').click()
+    expect(page.locator("#operations")).to_contain_text("verify-workers")
+    page.keyboard.press("Escape")
+    page.evaluate("""() => {
+      const scan={...pendingRun.operations[0], action:"scan", verdict:"INCOMPLETE", observations:0,
+        receipt_sha256:"a".repeat(64), target_sha256:"b".repeat(64), heartbeat_at:"2026-01-01T00:00:06Z"};
+      paint({...pendingRun, operations:[pendingRun.operations[0],scan], issue_history:[scan,...pendingRun.issue_history]});
+    }""")
+    expect(card).to_contain_text("Scan limited")
+    expect(page.locator("#attention-count")).to_have_text("1")
+    for override in [
+        {"action": "doctor"},
+        {"started_at": "2026-01-01T00:00:01Z"},
+        {"action": "verify-workers"},
+        {"action": "scan"},
+        {"action": "check"},
+        {"exit_code": 2},
+        {"verdict": "INCOMPLETE"},
+    ]:
+        page.evaluate(
+            """o => paint({...pendingRun, operations:[{...pendingRun.operations[0], ...o}]})""",
+            override,
+        )
+        expect(card).to_have_attribute("data-state", "error")
+
+
 def _assert_live_summary_shortcuts(page, expect):
     """Counters lead to real evidence including simultaneous work and earlier retries."""
     page.evaluate("""() => {
@@ -4604,6 +4649,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             expect(caption).to_have_text("Coverage limits · 1 entry")
             snapshot["daily_check"] = None
             _assert_live_productivity(page, expect)
+            _assert_live_pending_checks(page, expect)
             _assert_live_summary_shortcuts(page, expect)
             _assert_live_working_cards(page, snapshot, cards, expect)
             reporting = page.locator('[data-brick="redteam"]')
@@ -6148,6 +6194,36 @@ def test_live_terminal_bricks_track_native_stages_and_keep_agent_reads_private(
         assert live.operations_panel(tmp_path)["open"] == 1
     with live.app_scope("opencode"):
         assert live.operations_panel(tmp_path)["open"] == 0
+
+
+def test_live_worker_retry_requires_same_root_and_config(tmp_path):
+    from factoryline.cli_studio import _live_action
+    from factoryline.live_activity import (
+        LiveOperation,
+        live_directory,
+        live_view_snapshot,
+        retry_target,
+    )
+
+    directory = live_directory(tmp_path, create=True)
+
+    def verify(options, code):
+        args = ["adopt", *options]
+        action = _live_action(args)
+        assert action == "verify-workers"
+        target = retry_target(tmp_path, "factory", action, args)
+        LiveOperation(directory, "factory", action, "codex", target=target).record(
+            status="finished", exit_code=code
+        )
+
+    verify(["--verify-workers", "--json"], 2)
+    verify(["--verify-workers=private.json"], 0)
+    verify(["--root", "other", "--verify-workers"], 0)
+    pending = live_view_snapshot(tmp_path)
+    assert not pending["issue_history"][0]["resolved"]
+    assert "private.json" not in str(pending)
+    verify(["--verify-workers=.factory/native-worker-config.json", "--root=."], 0)
+    assert live_view_snapshot(tmp_path)["resolved_commands"] == 1
 
 
 def test_live_worker_verification_does_not_resolve_on_adoption_summary(tmp_path):

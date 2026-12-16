@@ -121,6 +121,7 @@
     .stat-card.stat-complete { --stat-accent: var(--cyan); }
     .stat-card.stat-resolved { --stat-accent: var(--accent); }
     .stat-card.stat-attention { --stat-accent: var(--warm); }
+    .stat-card.stat-attention[data-alert="earlier"] { --stat-accent:var(--cyan); }
     .stat-card.stat-attention[data-alert="false"] { --stat-accent: var(--accent); }
     .stat-card.stat-attention[data-alert="true"] {
       --stat-accent: var(--danger);
@@ -307,6 +308,7 @@
       --status-ink: #6ef5c3; --status-edge: rgba(94, 242, 190, 0.55); --status-surface: #12332a;
     }
     .brick[data-state="review"] { --status-ink:var(--warm); --status-edge:var(--warm); --status-surface:color-mix(in srgb,var(--warm) 12%,var(--panel)); }
+    .brick[data-state="pending"] { --status-ink:var(--cyan); --status-edge:var(--cyan); --status-surface:color-mix(in srgb,var(--cyan) 9%,var(--panel)); }
     .brick[data-state="error"] {
       --status-ink: #ff8ea2; --status-edge: rgba(255, 123, 147, 0.62); --status-surface: #331922;
     }
@@ -1369,6 +1371,7 @@
       if ((focus?.next_action==="INSPECT_LAST_CHECK" && data.daily_check) ||
           (row?.history_only && ['REVIEW_FAILURE','CHECK_RUN_STATE'].includes(focus.next_action))) {
         focusStep.hidden = true;
+        delete focusStep.dataset.brick;
         return;
       }
       const message = {
@@ -1380,10 +1383,11 @@
         INSPECT_LAST_CHECK:"Review gaps in the last check before continuing"
       }[focus?.next_action];
       focusStep.hidden = !message;
-      if (!message) return;
+      if (!message) { delete focusStep.dataset.brick; return; }
       focusStep.dataset.brick = focus.focus_brick;
-      focusStep.dataset.attention = String(!limitedScan(row) && focus.situation !== "RUNNING" && focus.situation !== "RETRYING");
-      const label = names[focus.focus_brick] + " · " + message + "  →";
+      const earlier = focus.next_action==="REVIEW_FAILURE" && laterCheck(row);
+      focusStep.dataset.attention = String(!earlier && !limitedScan(row) && focus.situation !== "RUNNING" && focus.situation !== "RETRYING");
+      const label = names[focus.focus_brick] + (earlier ? " · Earlier issue · " : " · ") + message + "  →";
       if (focusStep.textContent !== label) focusStep.textContent = label;
     }
     function recovery(row, daily) {
@@ -2040,10 +2044,25 @@
         label.removeAttribute("title");
       }
     }
+    function laterCheck(issue) {
+      if (!issue || issue.resolved || issue.history_only || !needsReview(issue)) return;
+      // Separate the last completed gate from open work. Neither a probe nor
+      // an overlapping run can replace a failure, even on another target.
+      const proof = (latestLive.operations || []).filter(row => row.brick === issue.brick &&
+        ["architecture","audit","check","scan","verify-workers","qa","strict","challenge","verify","gate"].includes(row.action))
+        .sort((a,b) => Date.parse(b.heartbeat_at) - Date.parse(a.heartbeat_at))[0];
+      if (!proof || proof.action === issue.action || !(Date.parse(proof.started_at) > Date.parse(issue.heartbeat_at))) return;
+      const limited = limitedScan(proof) && proof.observations===0;
+      if (!limited && (!completedRow(proof) || (["scan","check"].includes(proof.action) && !proof.verdict))) return;
+      const overlaps = (latestLive.issue_history || []).some(row => row.brick === issue.brick &&
+        !row.resolved && !row.history_only && !(limited && row.receipt_sha256===proof.receipt_sha256 && row.started_at===proof.started_at) &&
+        !(Date.parse(row.heartbeat_at) < Date.parse(proof.started_at)));
+      return overlaps ? undefined : proof;
+    }
     function paintBricks(latestCommands, activeCommands, live, current) {
       const activeBrick = current && brickOf(current.module);
       const nativeStages = latestAssemblyStages(live);
-      let attention = 0, reviews = 0;
+      let attention = 0, reviews = 0, pending = 0;
       const errors = new Set((latestLive?.issue_history || []).filter(row=>
         !row.resolved && !row.history_only && needsReview(row) && !limitedScan(row)).map(row=>row.brick));
       for (const card of cards) {
@@ -2064,8 +2083,10 @@
         const needsAttention = ["failed", "interrupted", "stale"].includes(result);
         const historyOnly = !newerStage && commandNeedsReview && latest.history_only;
         const review = !newerStage && !historyOnly && commandNeedsReview && limitedScan(latest) && !errors.has(brick);
-        if (review) reviews++;
-        const state = working ? "running" : historyOnly ? "idle" : review ? "review" : result === "ok" ? "complete" : needsAttention ? "error" : "idle";
+        const recent = !working && !newerStage && laterCheck(latest);
+        if (recent) pending++;
+        else if (review) reviews++;
+        const state = working ? "running" : historyOnly ? "idle" : recent ? "pending" : review ? "review" : result === "ok" ? "complete" : needsAttention ? "error" : "idle";
         card.dataset.openError = String(needsAttention && !historyOnly && !review);
         if (needsAttention && !historyOnly) attention++;
         if (card.dataset.state === "running" && state === "complete") {
@@ -2085,6 +2106,7 @@
           : brick === activeBrick ? "Running · " + current.stage
           : newerStage ? stageDuration(stageSummary(native.status), native.wall_ms)
           : historyOnly ? (latest.status === "finished" ? "Review history" : "Idle")
+          : recent ? (limitedScan(recent) ? "Scan limited" : actionName(recent) + " complete") + " · prior issue"
           : review ? (latest.observations ? "Review observations" : "Coverage limited")
           : latest ? (latest.recovered ? "Resolved" : outcome(latest)) + " · " + elapsed(latest.elapsed_ms) : reporting && !controls.hidden ? reportState() : "Idle";
       }
@@ -2095,15 +2117,16 @@
         attentionCount.setAttribute("aria-label", label);
       }
       const limited = reviews>0 && reviews===attention;
-      attentionCard.dataset.alert = limited ? "review" : String(attention > 0);
-      attentionCard.querySelector('[data-show="open"]').textContent = limited ? "Review coverage" : "Need attention";
+      const priorOnly = pending>0 && pending+reviews===attention;
+      attentionCard.dataset.alert = priorOnly ? "earlier" : limited ? "review" : String(attention > 0);
+      attentionCard.querySelector('[data-show="open"]').textContent = priorOnly ? "Earlier issues" : limited ? "Review coverage" : "Need attention";
       const earlier = (latestLive?.issue_history || []).filter(row => row.history_only && !row.resolved).length;
       const prior = document.getElementById("prior-checks");
       prior.hidden = !earlier;
       const hint = earlier + " earlier " + (earlier === 1 ? "run" : "runs") + " unverified";
       if (earlier && prior.textContent !== hint) prior.textContent = hint;
       attentionBadge.textContent = attention ? "Review" : earlier ? "Current" : "Clear";
-      attentionSummary.textContent = limited ? "Scan finished · verification incomplete" : attention ? "Bricks with open issues" :
+      attentionSummary.textContent = priorOnly ? "Still open · review and retry" : limited ? "Scan finished · verification incomplete" : attention ? "Bricks with open issues" :
         earlier ? "No active issues · Issue history" : "No open issues";
     }
     function latestAssemblyStages(live) {

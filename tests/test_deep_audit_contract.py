@@ -114,6 +114,52 @@ def test_keyless_coordinator_seals_exact_eight_lane_plan(
     assert payload["authority"] == "none"
 
 
+def test_keyless_owner_local_grant_is_static_only_and_revision_bound(
+    tmp_path, monkeypatch
+):
+    import yaml
+
+    workflow = (
+        Path(__file__).parents[1]
+        / ".github/workflows/deep-audit-keyless-coordinator.yml"
+    )
+    job = yaml.load(workflow.read_bytes(), Loader=yaml.BaseLoader)["jobs"]["authorize"]
+    for guard in (
+        "github.ref == 'refs/heads/main' && github.ref_protected",
+        "github.actor == github.repository_owner && github.triggering_actor == github.actor",
+        "github.run_attempt == 1",
+    ):
+        assert guard in job["if"]
+    step = next(item for item in job["steps"] if "LOCAL_PINS" in item.get("env", {}))
+    assert step["if"] == "inputs.operation == 'authorize-local'"
+    assert "${{" not in step["run"]
+    source = step["run"].split("\n", 1)[1].rsplit("\nPY", 1)[0]
+    monkeypatch.chdir(tmp_path)
+    revision = "a" * 40
+    monkeypatch.setenv("GITHUB_SHA", revision)
+    candidate, manifest, binding = (c * 64 for c in "bcd")
+    pins = ":".join((revision, candidate, manifest, binding))
+    for invalid in ("", pins + "\n", pins[:-1], pins.replace(revision, "e" * 40)):
+        monkeypatch.setenv("LOCAL_PINS", invalid)
+        with pytest.raises(ValueError):
+            exec(source, {})
+        assert not Path("control").exists()
+    monkeypatch.setenv("LOCAL_PINS", pins)
+    exec(source, {})
+    raw = Path("control/authorization-payload.json").read_bytes()
+    grant = json.loads(raw)
+    assert sha256_bytes(raw) == digest(grant)
+    assert grant["schema"] == "factory.deep-execution-authorization.v1"
+    assert grant["manifest_content_sha256"] == grant["manifest_sha256"] == manifest
+    assert grant["candidate_sha256"] == candidate
+    assert grant["local_runner_bindings"] == {"windows-static": binding}
+    assert not grant["adapter_images"] and grant["authority"] == "none"
+    lifetime = datetime.fromisoformat(grant["expires_at"]) - datetime.fromisoformat(
+        grant["issued_at"]
+    )
+    assert lifetime == timedelta(minutes=59)
+
+
 def test_keyless_artifact_download_follows_producing_job_on_rerun():
     import yaml
 
@@ -4785,6 +4831,33 @@ def test_tracked_operator_control_collision_is_rejected(tmp_path, name):
         gap["code"] == "E_RESERVED_SOURCE" and gap["path"] == name
         for gap in observed["gaps"]
     )
+
+
+@pytest.mark.parametrize(
+    "name,kind,required",
+    [
+        ("app.jar", "dependency", "dependencies"),
+        ("build.cmd", "batch", "static"),
+        ("guard.ql", "codeql", "static"),
+        ("controls.fixture", "source-fixture", "static"),
+        ("lib.patch", "patch", "static"),
+        ("policy.mdc", "document-code", "static"),
+        ("data.json.gz", "archive", "static"),
+        ("outputs.jsonl", "structured-data", "static"),
+        ("build.log", "log", "static"),
+        ("env.example", "configuration", "configuration"),
+        ("suite.qls", "configuration", "configuration"),
+        ("LICENSE-APACHE", "data", "secrets"),
+        ("opaque.example", "unknown", "static"),
+    ],
+)
+def test_inventory_recognition_preserves_unmeasured_families(name, kind, required):
+    from factoryline.deep_audit import _source_families
+    from factoryline.deep_audit_io import source_language
+
+    assert source_language(name, b"") == kind
+    assert {"secrets", required} <= _source_families(kind)
+    assert source_language(name, b"#!/usr/bin/env python\n") == "python"
 
 
 def test_inventory_accounts_ignored_deleted_unknown_and_dirty_inputs(tmp_path):

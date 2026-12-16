@@ -162,15 +162,26 @@ LANGUAGES = {
     "shell": ".sh .bash .zsh",
     "powershell": ".ps1 .psm1 .psd1",
     "web": ".html .htm .vue .svelte .css .scss",
-    "configuration": ".json .jsonc .yml .yaml .toml .ini .cfg .xml .gradle .tf .tfvars .properties .csproj .props .targets .sln .slnx",
-    "dependency": ".lock .sum .dll",
+    "configuration": ".json .jsonc .yml .yaml .toml .ini .cfg .xml .gradle .tf .tfvars .properties .csproj .props .targets .sln .slnx .qls",
+    "dependency": ".lock .sum .dll .jar",
+    "archive": ".gz",
+    "batch": ".bat .cmd",
+    "codeql": ".ql .qll",
+    "source-fixture": ".fixture",
+    "patch": ".patch .diff",
     "notebook": ".ipynb",
     "data": ".md .rst .txt .adoc .csv .tsv .png .jpg .jpeg .gif .ico .webp .pdf .woff .woff2 .ttf .mp4 .wav .mp3",
-    "document-code": ".svg",
+    "document-code": ".svg .mdc",
+    "structured-data": ".jsonl .sarif .cff",
+    "log": ".log",
 }
 LANGUAGE_BY_SUFFIX = {
     ext: lang for lang, group in LANGUAGES.items() for ext in group.split()
 }
+DATA_BASENAMES = frozenset(
+    "license license-apache license-mit sha256sums notice authors codeowners "
+    ".gitignore .gitattributes .dockerignore .editorconfig".split()
+)
 DEPENDENCY_BASENAMES = frozenset(
     "requirements.txt poetry.lock uv.lock package-lock.json yarn.lock go.mod go.sum cargo.lock packages.config packages.lock.json".split()
 )
@@ -223,6 +234,21 @@ def _git_paths(root: Path) -> list[str]:
     return sorted(tracked | (untracked - generated))
 
 
+def _interpreter_language(first: bytes) -> str:
+    """An explicit interpreter takes precedence over passive data extensions."""
+    for language, marker in (
+        ("python", b"python"),
+        ("javascript", b"node"),
+        ("shell", b"sh"),
+    ):
+        if marker in first:
+            return language
+    parts = first.replace(b"/", b" ").split()
+    return next(
+        (name.decode() for name in (b"ruby", b"php") if name in parts), "unknown"
+    )
+
+
 def source_language(name: str, raw: bytes) -> str:
     """Classify source paths and interpreter markers."""
     path = Path(name)
@@ -232,28 +258,10 @@ def source_language(name: str, raw: bytes) -> str:
     if base in DEPENDENCY_BASENAMES:
         return "dependency"
     if raw.startswith(b"#!"):
-        first = raw.split(b"\n", 1)[0].lower()
-        for language, marker in (
-            ("python", b"python"),
-            ("javascript", b"node"),
-            ("shell", b"sh"),
-        ):
-            if marker in first:
-                return language
-        for marker in (b"ruby", b"php"):
-            if marker in first.replace(b"/", b" ").split():
-                return marker.decode()
-        return "unknown"
-    if base in {
-        "license",
-        "notice",
-        "authors",
-        "codeowners",
-        ".gitignore",
-        ".gitattributes",
-        ".dockerignore",
-        ".editorconfig",
-    }:
+        return _interpreter_language(raw.partition(b"\n")[0].lower())
+    if base in {".npmrc", ".vscodeignore", "manifest.in", "env.example"}:
+        return "configuration"
+    if base in DATA_BASENAMES:
         return "data"
     return LANGUAGE_BY_SUFFIX.get(suffix, "ruby" if base == "gemfile" else "unknown")
 

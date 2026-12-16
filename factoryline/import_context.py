@@ -3528,12 +3528,15 @@ def _db_python_call_contexts(unique, import_module):
         digest = getattr(tree, "_db_source_sha256", None)
         if not isinstance(digest, str):
             continue
+        symbols, shadowed = _db_python_symbols(tree)
+        nodes = tuple(ast.walk(tree))
         for node in tree.body:
             if not isinstance(node, ast.FunctionDef) or node.decorator_list:
                 continue
-            if not _db_python_resource_function(node, tree):
+            connect = _db_python_returned_sqlite_connect(node, symbols, shadowed, nodes)
+            if connect is None and not _db_python_resource_function(node, tree):
                 continue
-            functions[module, node.name] = (node, path, digest, tree, module)
+            functions[module, node.name] = (node, path, digest, tree, module, connect)
     for module, path, tree in rows:
         digest = getattr(tree, "_db_source_sha256", None)
         if not isinstance(digest, str):
@@ -3562,7 +3565,9 @@ def _db_python_bind_tree_calls(
         )
         if len(options) != 1:
             continue
-        function, source, source_hash, provider_tree, provider_module = options[0]
+        function, source, source_hash, provider_tree, provider_module, connect = (
+            options[0]
+        )
         if not _db_python_call_stable(
             tree,
             module,
@@ -3584,6 +3589,7 @@ def _db_python_bind_tree_calls(
             "line": call.lineno,
             "symbols": provider_symbols,
             "shadowed": provider_shadowed,
+            "returned_sqlite_connect": connect,
         }
 
 
@@ -3638,6 +3644,106 @@ def _db_python_resource_function(node, tree):
         )
         == 1
     )
+
+
+def _db_python_returned_sqlite_connect(function, symbols, shadowed, nodes):
+    """Identify a fresh SQLite connection returned without rebinding or escaping."""
+    final = function.body[-1]
+    if not isinstance(final, ast.Return) or not isinstance(final.value, ast.Name):
+        return None
+    name = final.value.id
+    if name in _db_python_argument_names(function.args):
+        return None
+    assignments = [
+        statement
+        for statement in function.body[:-1]
+        if isinstance(statement, ast.Assign)
+        and len(statement.targets) == 1
+        and isinstance(statement.targets[0], ast.Name)
+        and statement.targets[0].id == name
+        and _db_python_sqlite_connect(statement.value, symbols, shadowed)
+    ]
+    if len(assignments) != 1:
+        return None
+    assignment = assignments[0]
+    other_body = ast.Module(
+        body=[statement for statement in function.body if statement is not assignment],
+        type_ignores=[],
+    )
+    written, wildcard = _db_python_write_names(other_body)
+    if wildcard or name in written:
+        return None
+    parents = {
+        child: parent
+        for parent in ast.walk(function)
+        for child in ast.iter_child_nodes(parent)
+    }
+    if any(
+        isinstance(node, (ast.Yield, ast.YieldFrom, ast.Global, ast.Nonlocal))
+        or isinstance(node, ast.Return)
+        and node is not final
+        for node in parents
+    ):
+        return None
+    if any(
+        not _db_python_return_receiver_use(node, parents)
+        for node in parents
+        if isinstance(node, ast.Name)
+        and node.id == name
+        and node is not final.value
+        and node is not assignment.targets[0]
+    ):
+        return None
+    return (
+        assignment.value
+        if _db_python_context_name_stable(function.name, nodes)
+        else None
+    )
+
+
+def _db_python_return_receiver_use(node, parents):
+    attribute = parents[node]
+    call = parents.get(attribute)
+    if not (
+        isinstance(node.ctx, ast.Load)
+        and isinstance(attribute, ast.Attribute)
+        and attribute.attr in {"execute", "commit", "rollback"}
+        and isinstance(call, ast.Call)
+        and call.func is attribute
+    ):
+        return False
+    consumer = parents[call]
+    if isinstance(consumer, ast.Expr):
+        return True
+    fetch = parents.get(consumer)
+    return (
+        attribute.attr == "execute"
+        and isinstance(consumer, ast.Attribute)
+        and consumer.attr in {"fetchone", "fetchall"}
+        and isinstance(fetch, ast.Call)
+        and fetch.func is consumer
+    )
+
+
+def _db_python_return_driver(call, assignment_target=None):
+    context = getattr(call, "_db_callee_context", {})
+    connect = context.get("returned_sqlite_connect")
+    if connect is None:
+        return None
+    if assignment_target and any(
+        isinstance(node, ast.Name) and node.id == assignment_target
+        for node in ast.walk(call)
+    ):
+        return None
+    from . import _bind_source_call
+
+    try:
+        _bind_source_call(call, context["function"])
+    except ValueError:
+        return None
+    # The connection type is proven. Setup effects and database path do not
+    # supply schema facts at the call site.
+    return "sqlite_uncertain"
 
 
 def _db_python_call_options(
@@ -3958,6 +4064,9 @@ def _db_python_local_refactor_identity_functions():
         _db_python_bind_tree_calls,
         _db_python_call_stable,
         _db_python_resource_function,
+        _db_python_returned_sqlite_connect,
+        _db_python_return_receiver_use,
+        _db_python_return_driver,
         _db_python_call_options,
         _db_python_query_class,
         _db_python_mark_plain_fields,
@@ -4047,7 +4156,8 @@ def _db_python_scope_assignment(
         or isinstance(statement, ast.AnnAssign)
         and not isinstance(statement.target, ast.Name)
     )
-    for name in _db_assignment_targets(statement):
+    names = _db_assignment_targets(statement)
+    for name in names:
         if destructured:
             _db_python_invalidate_names((name,), engines, connections, sql_bindings)
             continue
@@ -4058,6 +4168,9 @@ def _db_python_scope_assignment(
             sql_bindings.pop(name, None)
             continue
         value = statement.value
+        driver = _db_python_return_driver(value, name) if len(names) == 1 else None
+        if driver:
+            connections[name] = driver
         literal = _db_python_sql_literal(value, symbols, shadowed, sql_bindings)
         if literal is not None:
             sql_bindings[name] = (
@@ -4633,6 +4746,13 @@ def _db_python_with_scope_native(
         item_bindings = _db_python_with_bindings(
             statement, symbols, shadowed, items=(item,)
         )
+        returned = _db_python_return_driver(item.context_expr)
+        if (
+            isinstance(statement, ast.With)
+            and isinstance(item.optional_vars, ast.Name)
+            and returned
+        ):
+            item_bindings[item.optional_vars.id] = returned
         _db_python_invalidate_names(item_bindings, engines, connections, sql_bindings)
         for name, driver in item_bindings.items():
             if driver:
@@ -4755,7 +4875,9 @@ def _db_python_execute_native(
         gaps.append("python_dynamic_or_unwrapped_sql:" + path)
         return
     if driver in {"sqlite", "sqlite_memory", "sqlite_uncertain"} and re.fullmatch(
-        "\\s*(?:PRAGMA\\s+foreign_keys\\s*=\\s*ON|PRAGMA\\s+journal_mode\\s*=\\s*WAL|PRAGMA\\s+table_info\\s*\\(\\s*[A-Za-z_][A-Za-z_0-9]*\\s*\\)|BEGIN\\s+IMMEDIATE)\\s*;?\\s*",
+        r"\s*(?:PRAGMA\s+(?:foreign_keys\s*=\s*ON|journal_mode\s*=\s*WAL|"
+        r"busy_timeout\s*=\s*[0-9]{1,10}|table_info\s*\(\s*[A-Za-z_][A-Za-z_0-9]*\s*\))|"
+        r"BEGIN\s+IMMEDIATE)\s*;?\s*",
         query_text,
         re.IGNORECASE,
     ):
