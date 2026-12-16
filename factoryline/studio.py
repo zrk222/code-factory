@@ -3540,10 +3540,42 @@ class _ActivityHandler(_StudioHandler):
         with app_scope(getattr(self.server, "workflow_scope", None)):
             super().handle()
 
+    def _scope_pulse(self):
+        """Cheap invalidation hint only. No Git subprocess on the frame path."""
+        index = getattr(self.server, "review_index", None)
+        if index is None:
+            return None
+        try:
+            info = index.stat()
+        except OSError:
+            return None
+        stamp = info.st_mtime_ns, info.st_size, info.st_ino
+        return hashlib.sha256(str(stamp).encode()).hexdigest()[:16]
+
+    def _context(self, root):
+        from .live_activity import live_review_context
+        from .repo_coordination import _check_git
+
+        if not hasattr(self.server, "review_index"):
+            try:
+                raw = _check_git(
+                    root, monotonic() + 0.8, "rev-parse", "--git-path", "index"
+                )
+                self.server.review_index = root / os.fsdecode(raw.rstrip(b"\r\n"))
+            except (OSError, ValueError):
+                self.server.review_index = None
+        start = self._scope_pulse()
+        view = live_review_context(root)
+        if start != self._scope_pulse():
+            view["state"] = "changed"
+        return view
+
     def _snapshot(self, root):
         from .worker_budget import shared_resource_budget
 
         data = live_view_snapshot(root)
+        data["review_context"] = True
+        data["index_pulse"] = self._scope_pulse()
         active = len(data["active_by_brick"])
         if active:
             limit = os.environ.get("FACTORY_MODEL_TOKEN_BUDGET", "")
@@ -3551,18 +3583,21 @@ class _ActivityHandler(_StudioHandler):
             data["resources"] = shared_resource_budget(active, model_tokens=tokens)
         return data
 
-    def _shared_snapshot(self, root):
+    def _shared_snapshot(self, root, *, context=False):
         """Join overlapping, authenticated reads on this server. Never reuse a past frame."""
         from concurrent.futures import Future
 
+        slot = "review_frame" if context else "live_frame"
         with _FRAME_LOCK:
-            pending = getattr(self.server, "live_frame", None)
+            pending = getattr(self.server, slot, None)
             if pending is None:
-                self.server.live_frame = frame = Future()
+                frame = Future()
+                setattr(self.server, slot, frame)
         if pending is not None:
             return pending.result(timeout=2.5)
         try:
-            body = json.dumps(self._snapshot(root), sort_keys=True).encode("utf-8")
+            data = self._context(root) if context else self._snapshot(root)
+            body = json.dumps(data, sort_keys=True).encode("utf-8")
             result = body, f'"{hashlib.sha256(body).hexdigest()}"'
         except BaseException as exc:
             frame.set_exception(exc)
@@ -3572,7 +3607,7 @@ class _ActivityHandler(_StudioHandler):
             return result
         finally:
             with _FRAME_LOCK:
-                self.server.live_frame = None
+                setattr(self.server, slot, None)
 
     def _serve_reporting(self):
         from .live_activity import reporting_snapshot
@@ -3656,9 +3691,13 @@ class _ActivityHandler(_StudioHandler):
             self._serve_html(_activity_html)
         elif self.path in ("/api/live/reporting", "/api/live/reporting/summary"):
             self._serve_reporting()
-        elif self.path == "/api/live":
+        elif self.path in ("/api/live", "/api/live/context"):
             try:
-                self._serve_token_json(self._shared_snapshot)
+                self._serve_token_json(
+                    lambda root: self._shared_snapshot(
+                        root, context=self.path == "/api/live/context"
+                    )
+                )
             except TimeoutError:
                 self._error(503, "BUSY", "Activity refresh is busy. Retry shortly.")
         elif self.path == "/api/live/package":

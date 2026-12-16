@@ -900,6 +900,88 @@
       [data-panel="true"] .pipeline-wrap {margin-top:4px}
       [data-panel="true"] .brick:not([data-brick="redteam"]) .brick-description {-webkit-line-clamp:1}
     }
+    /* Preserve the working surface above the fold in an editor pane. */
+    main {padding-top:6px}
+    header.bar {gap:6px}
+    .brand h1 {font-size:1.42rem}
+    .brand .subtitle {display:none}
+    .panel-coach .pilot {margin-top:8px}
+    .panel-coach .pilot-head {padding:7px 12px;gap:6px}
+    .panel-coach .pilot-actions {padding:9px 12px}
+    .panel-coach .pilot-copy {flex:1 1 210px}
+    #pilot-title {display:block;font-size:1.15rem;letter-spacing:-.024em}
+    #review-scope {grid-column:1/-1;border-top:1px solid var(--border);padding:6px 12px;font-variant-numeric:tabular-nums}
+    .review-line,#scope-lenses {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+    #scope-lenses[hidden] {display:none}
+    #last-check[data-fresh="false"] {--check-color:var(--muted)}
+    #last-check[data-fresh="false"] #check-title {color:var(--muted)}
+    #review-meta {flex:1;min-width:0;font-size:.86rem;font-weight:650;overflow-wrap:anywhere}
+    #scope-refresh {min-height:32px;padding:3px 10px;font-size:.8rem}
+    #review-extra {font-size:.79rem;color:var(--muted);overflow-wrap:anywhere}
+    #scope-lenses span {font-size:.78rem;border:1px solid var(--border);border-radius:6px;padding:2px 7px}
+    #scope-lenses [data-state=checked] {color:var(--accent)}
+    #scope-lenses :is([data-state=attention],[data-state=limited]) {color:var(--warm)}
+    .pilot:has(#review-scope:not([hidden])[data-state=PASS]) #pilot-title {color:var(--accent)}
+    .pilot:has(#review-scope:not([hidden])[data-state=BLOCK]) #pilot-title {color:var(--danger)}
+    #summary {margin-top:10px;gap:8px}
+    @media(max-width:880px) {
+      main {padding:5px 10px 16px}
+      header.bar {margin:0 -10px;padding:5px 10px}
+      .brand {gap:6px}
+      .brand h1 {font-size:1.13rem}
+      .brand-mark {width:28px;height:28px}
+      .controls {gap:6px}
+      .controls button,.controls .pill {font-size:.77rem;padding:5px 8px}
+      #theme-toggle .report-track,.controls #appforge-gallery span {display:none}
+      #theme-toggle {font-size:0;gap:0;padding:9px}
+      #summary .stat-card:not(.stat-tokens) {padding:6px 8px}
+      #summary .stat-card:not(.stat-tokens) :is(.stat-sub,.stat-badge) {display:none}
+      #summary .stat-card:not(.stat-tokens) .stat-value {font-size:1.34rem;line-height:1.5}
+      #summary .stat-jump {min-height:28px;font-size:.78rem;letter-spacing:0}
+      #summary .stat-tokens {grid-column:1/-1}
+      .panel-coach .pilot {border-radius:14px}
+      #pilot-help {font-size:.8rem}
+    }
+    @media(min-width:500px) and (max-width:1079px) {
+      #summary {grid-template-columns:repeat(4,minmax(0,1fr))}
+      #summary .stat-tokens {grid-column:1/-1}
+    }
+    .panel-coach .pilot:has(#review-scope:not([hidden])) {display:block}
+    .panel-coach .pilot:has(#review-scope:not([hidden])) .pilot-head {flex-direction:row;align-items:center}
+    #scope-lenses:not([hidden]) {padding:6px 0 3px}
+    #scope-lenses [data-state=checked]::before {content:"✓ "}
+    #review-meta {font-family:ui-monospace,Consolas,monospace;font-weight:550}
+    #review-scope:not([hidden]) + .pilot-actions {border-left:none}
+    #review-scope:not([hidden]) + .pilot-actions #pilot-next {color:#fff;background:#07684e;border:1px solid #004c37;font-weight:650}
+    #review-scope:not([hidden]) + .pilot-actions #pilot-next:hover {background:#00553e}
+    #token-savings[data-empty=true] #token-pairs {display:none}
+    @media(max-width:880px) {
+      #summary #token-savings {padding:8px 12px}
+      #token-savings[data-empty=true] #tokens-saved {display:none}
+      .pipeline-wrap {padding:10px;margin-top:10px}
+      .pipeline-header {margin-bottom:5px}
+      .handoff-banner {padding:6px 9px;margin-bottom:8px}
+      .lane[data-route] {padding-top:16px;row-gap:20px}
+      #review-scope {padding:4px 10px}
+      #review-scope:not([hidden]) + .pilot-actions {gap:6px}
+      #review-scope:not([hidden]) + .pilot-actions #pilot-next {font-size:.84rem}
+      #review-meta {font-size:.79rem}
+      #pilot-help {margin:0}
+      .panel-coach .pilot-head {padding:4px}
+      #live-progress-card .progress-dial {height:50px;width:50px}
+      #live-progress-card .progress-dial svg {width:100%;height:100%}
+    }
+    @media(min-width:521px) and (max-width:880px) {
+      .lane {grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+      .brick:not([data-brick=redteam]) {padding:8px;display:grid;grid-template-columns:32px minmax(0,1fr);gap:4px;align-items:center}
+      .brick:not([data-brick=redteam]) .glyph {height:28px;margin:0}
+      .brick-head .kbd {display:none}
+      .brick .brick-title {font-size:.84rem}
+      .brick:not([data-brick=redteam]) :is(.brick-description,.brick-state) {grid-column:1/-1;margin:0;justify-self:start;font-size:.74rem}
+      .brick-slot:last-child {grid-column:1/-1}
+    }
+    @media(max-width:499px) {header.bar {position:static}}
+    @media(max-width:400px) {.controls {justify-content:space-between;width:100%}}
   </style>
 </head>
 <body>
@@ -932,6 +1014,36 @@
         <button id="pause" type="button">Pause updates</button>
       </div>
     </header>
+
+    <details class="panel-coach" open>
+    <summary id="panel-coach-label" hidden>Workspace coach</summary>
+    <section class="pilot" aria-label="Workspace coach">
+      <div class="pilot-head">
+        <strong><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m16 8-2.8 5.2L8 16l2.8-5.2Z" fill="currentColor"/></svg>Next move</strong>
+        <div role="group" aria-label="Workspace view" class="modes">
+          <button type="button" data-mode="guided" aria-pressed="true">Guided</button>
+          <button type="button" data-mode="pro" aria-pressed="false">Pro</button>
+          <button type="button" aria-controls="pilot-info weekly" data-mode="mission" aria-pressed="false">Mission control</button>
+        </div>
+      </div>
+      <div id="review-scope" hidden>
+        <div class="review-line"><span id="review-meta"></span>
+          <button id="scope-refresh" type="button" aria-label="Refresh change scope">Refresh</button>
+        </div>
+        <div id="review-extra"></div>
+        <div id="scope-lenses" aria-label="Review coverage" hidden></div>
+      </div>
+      <div class="pilot-actions">
+        <div class="pilot-copy">
+          <strong id="pilot-title">Waiting for workspace activity</strong>
+          <p id="prepare-note"></p>
+          <p id="pilot-help">Stage one change, check it, then challenge the test that protects it.</p>
+        </div>
+        <button id="pilot-check" type="button" hidden>Recheck staged</button>
+        <button id="pilot-next" type="button" class="chip">Show next step</button>
+      </div>
+    </section>
+    </details>
 
     <section id="summary" class="summary" aria-label="Local activity statistics">
       <article class="stat-card stat-running">
@@ -984,29 +1096,6 @@
         </section>
       </article>
     </section>
-
-    <details class="panel-coach" open>
-    <summary id="panel-coach-label" hidden>Workspace coach</summary>
-    <section class="pilot" aria-label="Workspace coach">
-      <div class="pilot-head">
-        <strong><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m16 8-2.8 5.2L8 16l2.8-5.2Z" fill="currentColor"/></svg>Next move</strong>
-        <div role="group" aria-label="Workspace view" class="modes">
-          <button type="button" data-mode="guided" aria-pressed="true">Guided</button>
-          <button type="button" data-mode="pro" aria-pressed="false">Pro</button>
-          <button type="button" aria-controls="pilot-info weekly" data-mode="mission" aria-pressed="false">Mission control</button>
-        </div>
-      </div>
-      <div class="pilot-actions">
-        <div class="pilot-copy">
-          <strong id="pilot-title">Waiting for workspace activity</strong>
-          <p id="prepare-note"></p>
-          <p id="pilot-help">Stage one change, check it, then challenge the test that protects it.</p>
-        </div>
-        <button id="pilot-check" type="button" hidden>Recheck staged</button>
-        <button id="pilot-next" type="button" class="chip">Show next step</button>
-      </div>
-    </section>
-    </details>
 
     <section class="pipeline-wrap" aria-label="Code Factory and its bricks">
       <div class="pipeline-header">
@@ -1170,6 +1259,7 @@
     </section>
     <section class="panel" id="last-check" hidden aria-label="Last local check">
       <h2 id="check-title"></h2>
+      <strong id="scope-status"></strong>
       <p id="check-meta" class="details"></p>
       <p id="review-next"></p>
       <div id="review-lenses"></div>
@@ -1240,6 +1330,8 @@
       <summary>Compare token usage</summary>
       <button id="back-meter" type="button" class="panel-only chip" hidden>Back to overview</button>
       <p id="meter-detail"></p>
+      <p id="meter-subsets" hidden></p>
+      <p id="meter-route"></p>
       <p id="meter-help">Connect a counter stream to see host usage. Forward filtered cumulative token events only. Never send prompts or transcripts.</p>
       <a href="https://github.com/zrk222/code-factory/blob/main/docs/AI_CLIENTS.md#compare-token-usage" target="_blank" rel="noopener noreferrer">Host connections and measurements</a>
       <p>Compare the same task with and without Code Factory. Counts stay in this tab. A preview never changes your measured savings.</p>
@@ -1514,7 +1606,7 @@
       if (replayTimer !== null) replay.click();
       idleTag = null;
       paused = !paused;
-      if (paused) pilotCheck.disabled=true;
+      if (paused) {pilotCheck.disabled=true; resetScope();}
       paintRetry();
       replay.disabled = paused;
       document.querySelector("main").dataset.paused = String(paused);
@@ -1707,6 +1799,10 @@
         : recoveryHint(row,latestLive?.daily_check);
       paragraph(next);
       if (!row.receipt_sha256) paragraph("No original receipt available. This is a local activity record.");
+      else if (row.resolved) {
+        const after=row.retry_receipt_sha256?.slice(0,12);
+        paragraph("Before · "+row.receipt_sha256.slice(0,12)+" → After · "+(after || "no receipt attached"));
+      }
       replayAction(actions,row.resolved?"Copy recovery":"Copy repair brief",async()=>{
         try {
           const refs=[["Scope",row.target_sha256],["Original",row.receipt_sha256],["Retry",row.retry_receipt_sha256]];
@@ -1848,6 +1944,16 @@
         if (!entries.length) entries.push(line("Reporting off", "Use the switch on brick 7 to follow existing reports."));
       }
       if (!entries.length) entries.push(line("Idle", "Waiting for work in this workspace"));
+      const purpose={
+        factory:"Review coverage gaps for the changed scope in the receipt.",
+        specline:"Trace intent to acceptance criteria and unresolved questions.",
+        forge:"Inspect the challenge, proposed repair and rerun before accepting a change.",
+        hsf:"Compare decision table hashes and cases tested at compile time.",
+        prestige:"Review design checks, planted failures and accessibility evidence.",
+        appforge:"Check build identity, device results and missing delivery steps.",
+        redteam:"Read authorized reports only. Monitoring never launches a scan."
+      };
+      if (purpose[selected]) entries.push(line("Review",purpose[selected]));
       document.getElementById("brick-detail-title").textContent = names[selected] + " activity";
       const fragment=document.createDocumentFragment();
       fragment.append(...entries);
@@ -2113,6 +2219,18 @@
       document.getElementById("meter-detail").textContent = sources.map(([name,data])=>name+" · "+split(data)).join("  /  ") +
         (sources.length ? ". Sources can overlap. Totals stay separate." : help+".") +
         (local?.unknown ? " Unreported stages: "+local.unknown+"." : "");
+      const breakdown=host?.detail || {};
+      const subsets=[["cached","cached input"],["written","cache writes"],["reasoning","reasoning output"]]
+        .filter(([k])=>breakdown[k]!=null).map(([k,label])=>count(breakdown[k])+" "+label);
+      const costs=breakdown.usd!=null?"Host reported US$"+breakdown.usd:"Cost unavailable";
+      const parts=document.getElementById("meter-subsets");
+      parts.hidden=!host?.sessions;
+      parts.textContent=[costs,...subsets].join(" · ")+(subsets.length?". Subsets are already included in totals.":"");
+      const available=latestLive?.resources?.model_tokens_per_brick;
+      document.getElementById("meter-route").textContent=available===0?
+        "No model tokens allocated per active brick. Run local checks first.":
+        "Run the local staged check first. Reserve model review for unresolved questions."+
+        (available!=null?" Advisory budget · "+count(available)+" tokens per active brick.":" No active model budget reported.");
       document.getElementById("meter-help").textContent = host?.action==="reported"
         ? "Host counts can include work outside Code Factory. Only matched runs measure savings."
         : help+". Forward filtered totals to factory live --root . --host codex --usage-stdin (or --host claude). Never send prompts or transcripts.";
@@ -2159,8 +2277,7 @@
       const app = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(label || "") ? " --app "+label : "";
       return "factory live --root ."+app+" -- factory check --staged";
     }
-    objective.addEventListener("click", async () => {
-      if (objective.dataset.target==="first-command") {
+    async function copyStaged() {
         const cmd = starterCommand(latestLive?.workflow_label);
         firstCommand.value=cmd;
         firstCommand.hidden=false;
@@ -2170,8 +2287,9 @@
           await navigator.clipboard.writeText(cmd);
           announce("Copied. Paste in this workspace after staging a change.");
         } catch { announce("Command selected. Copy it into this workspace terminal."); }
-        return;
-      }
+    }
+    objective.addEventListener("click", () => {
+      if (objective.dataset.target==="first-command") return copyStaged();
       if (objective.dataset.target === "focus-step") return focusStep.click();
       const target = document.getElementById(objective.dataset.target);
       if (!target) return;
@@ -2236,7 +2354,7 @@
     }
     function paintMilestones(daily,proofs,live,savings,focus,week,history=[]) {
       const waiting=live?.status==="waiting_for_human"||daily?.milestone==="checkpoint";
-      const pass=!waiting && daily?.verdict==="PASS" && ["passed","repair"].includes(daily.milestone);
+      const pass=!waiting && daily?.receipt_bound===true && daily.verdict==="PASS" && ["passed","repair"].includes(daily.milestone);
       const repaired=pass && daily.milestone==="repair";
       const caught=proofs?.latest_caught===true && proofs?.caught>0;
       const saved = savings?.pairs>0 && /^\d+$/.test(String(savings.saved_tokens)) && BigInt(savings.saved_tokens)>0n;
@@ -2250,7 +2368,7 @@
       const recovered=history.find(row=>row.resolved===true && row.status==="finished" &&
         row.exit_code===1 && ["qa","architecture","strict","challenge","gate","verify"].includes(row.action));
       const buildTitle = clean ? "Clean build · "+done+"/"+total+(combo>1?" · "+combo+"-brick combo":"") : repaired ? "Repair verified"
-        : recovered ? "Gate recovered" : measured ? "Build · "+done+"/"+total+" passed" : "Build or repair";
+        : recovered ? "Retry succeeded" : measured ? "Build · "+done+"/"+total+" passed" : "Build or repair";
       if (buildBadge.textContent!==buildTitle) buildBadge.textContent=buildTitle;
       // Retained achievements do not change the latest verdict or its next action.
       const priorCheck = Number.isSafeInteger(week?.passes) && week.passes>0;
@@ -2258,13 +2376,13 @@
       const priorRepair = Number.isSafeInteger(week?.repairs) && week.repairs>0;
       const priorBuild = live?.recent_clean_build===true;
       const goals = [["check",pass||priorCheck],["proof",caught||priorProof],
-                     ["repair",!!(repaired||clean||priorRepair||priorBuild||recovered)],["savings",saved]];
+                     ["repair",!!(repaired||clean||priorRepair||priorBuild)],["savings",saved]];
       const step = focus?.next_action==="INSPECT_LAST_CHECK" && daily ? [daily.verdict==="WARN"?"Review last warning":"Review last check","last-check"]
         : focus && focus.situation !== "IDLE" ? [waiting ? "Review checkpoint" : focus.next_action==="WAIT_FOR_RESULT" ? "Follow current work" : "Review the open issue","focus-step"]
         : !daily || daily.verdict==="NO_CHANGES" ? ["Copy first check command · 25 XP on pass","first-command"]
         : !pass ? ["Inspect the daily check","last-check"]
         : !caught ? ["Find a test to challenge","proof-heading"]
-        : !(repaired||clean||priorRepair||priorBuild||recovered) ? ["Review build progress",live?.available?"assembly":"operations-title"]
+        : !(repaired||clean||priorRepair||priorBuild) ? ["Review build progress",live?.available?"assembly":"operations-title"]
         : !saved ? ["Measure a matched pair","token-lab"] : ["Inspect your proof trail","operations-title"];
       paintTrail(goals.filter(([,earned])=>earned).length,step[0],step[1],waiting);
       for (const [name,earned] of goals) {
@@ -2756,11 +2874,13 @@
     });
     const modes = Array.from(document.querySelectorAll(".modes [data-mode]"));
     function setMode(mode) {
+      mode=({focused:"guided",professional:"pro"})[mode] || mode;
       if (!modes.some(b => b.dataset.mode === mode)) mode = "guided";
       for (const b of modes) b.setAttribute("aria-pressed",String(b.dataset.mode === mode));
       pilotNode("pilot-help").hidden = mode!=="guided";
       pilotNode("pilot-info").hidden = mode!=="mission";
       weekly.open = mode==="mission";
+      document.documentElement.dataset.view=mode;
     }
     setMode(new URLSearchParams(location.search).get("view"));
     for (const b of modes) b.addEventListener("click", () => {
@@ -2852,6 +2972,127 @@
       pilotNode("habit").textContent = suggestions[priority] && w.repeat_count>=2
         ? priority[0].toUpperCase()+priority.slice(1)+" needed attention "+w.repeat_count+" times. "+suggestions[priority] : "";
     }
+    // Keep the index probe off the telemetry path. Scope is an observation at a point in time.
+    const reviewPanel = pilotNode("review-scope");
+    let scopeSequence=0, scopeKey, scopeData, scopeTime=0, scopePending=false;
+    function resetScope() {
+      ++scopeSequence;
+      scopeData=null;
+      scopePending=false;
+      scopeTime=0;
+      reviewPanel.hidden=true;
+      pilotNode("last-check").dataset.fresh="false";
+      pilotNode("scope-status").textContent="History only · awaiting scope refresh";
+      pilotNode("pilot-title").textContent="Waiting for a current check";
+    }
+    function scopeHeading(data, context) {
+      if (!context) return "Checking change scope…";
+      if (context.state==="empty") return context.scope==="pr" ? "No changes since base" : "Nothing staged";
+      if (context.state==="changed") return "Change updated · recheck required";
+      if (context.state==="unavailable") return "Scope unavailable";
+      if (context.state!=="match" || !data.daily_check?.receipt_bound) return "No check for these changes";
+      const check=data.daily_check;
+      return ({PASS:"Checks passed",WARN:"Check needs review",BLOCK:"Change blocked",
+        INCOMPLETE:"Evidence incomplete"})[check?.verdict] || "Recheck required";
+    }
+    function drawScope(data) {
+      if (!data?.review_context || paused || document.hidden || failures) return;
+      const check=data.daily_check, ctx=scopeData;
+      const match=ctx?.state==="match" && check?.receipt_bound===true && ctx.receipt===check.receipt_sha256;
+      const busy=isActive || ["CHECKING","PREPARING"].includes(data.assistant?.state);
+      const priority=busy || data.assembly?.status==="waiting_for_human" || Number(attentionCount.textContent)>0;
+      const evidence=match && !busy;
+      const area=ctx?.scope==="pr"?"PR":"Staged";
+      const meta=ctx?.head ? [area+" · "+ctx.count+(ctx.count===1?" file":" files"),ctx.branch,
+        ctx.head.slice(0,8),check?.task,data.assembly?.feature].filter(Boolean).join(" / ") : "Workspace";
+      reviewPanel.hidden=false;
+      reviewPanel.dataset.state=evidence && !priority ? check.verdict : "pending";
+      pilotNode("review-meta").textContent=meta;
+      pilotNode("scope-refresh").disabled=scopePending;
+      pilotNode("scope-refresh").textContent=scopePending?"Checking…":"Refresh";
+      const extra=pilotNode("review-extra");
+      pilotNode("scope-status").textContent=match ? "Receipt matches this snapshot" :
+        check?"History only · recheck current scope":"";
+      pilotNode("last-check").dataset.fresh=String(!!match);
+      const impact=Object.entries(ctx?.impact||{}).map(([key,n])=>n+" "+key);
+      if (evidence && check.reused_scan) impact.push("scan reused");
+      const summary=ctx?.head ? ["Workspace "+ctx.workspace,"snapshot "+ctx.snapshot,
+        ...impact,"as of "+new Date(scopeTime).toLocaleTimeString()].join(" · ") : "";
+      extra.textContent=summary;
+      extra.hidden=!summary;
+      const lines=pilotNode("scope-lenses");
+      const lenses=evidence ? Object.entries(check.review?.lenses||{}) : [];
+      const key=JSON.stringify(lenses);
+      if (lines.dataset.key!==key) {
+        lines.dataset.key=key;
+        lines.replaceChildren(...lenses.map(([name,lens])=>{
+          const node=document.createElement("span");
+          node.dataset.state=lens.state;
+          node.textContent=(name==="ux"?"UX":name[0].toUpperCase()+name.slice(1))+" · "+lens.state;
+          return node;
+        }));
+      }
+      lines.hidden=!lenses.length;
+      if (priority) return;
+      pilotNode("pilot-help").textContent=evidence ? "Local evidence only. Release requires separate approval." :
+        ctx?.state==="empty"?"": "A previous pass stays in history until you check again.";
+      pilotNode("pilot-title").textContent=scopeHeading(data,ctx);
+      if (evidence) {
+        const deps=ctx.impact?.dependencies && check.dependency_check==="not_run";
+        if (deps && check.verdict==="PASS") {
+          reviewPanel.dataset.state="pending";
+          pilotNode("pilot-title").textContent="Dependency review outstanding";
+        }
+        pilotNode("prepare-note").textContent=deps && check.verdict==="PASS" ?
+          "Local checks passed. Confirm before sending dependency names and versions to OSV." :
+          check.review?.next_action || "Review the local receipt and any missing checks.";
+        pilotNext.dataset.target="current";
+        pilotNext.textContent="Review current evidence";
+      } else {
+        const gap=ctx?.state==="empty"?"Stage the next change to start a review.":
+          ctx?.state==="unavailable"?"Check the Git root and working tree. Previous receipts are historical.":
+          ctx?.impact?.dependencies?"Dependency change · include the lockfile and dependency audit.":
+          ctx?.impact?.automation?"Workflow change · review permissions and run the affected jobs.":
+          "Only a check of this exact scope can verify it.";
+        pilotNode("prepare-note").textContent=gap;
+        if (area==="Staged" && pilotCheck.hidden) {
+          pilotNext.dataset.target="stage";
+          pilotNext.textContent="Copy staged check";
+        }
+      }
+    }
+    async function refreshScope(force=false) {
+      const data=latestLive;
+      if (!data?.review_context || paused || document.hidden || failures) return;
+      const receipt=data.daily_check?.receipt_sha256||null;
+      const key=JSON.stringify([receipt,data.index_pulse,data.assistant?.state,data.operations?.[0]?.started_at,isActive]);
+      if (scopeKey!==key) {
+        scopeKey=key;
+        resetScope();
+        paintCoach(data);
+      }
+      if (scopePending || (!force && scopeTime && Date.now()-scopeTime<12000)) return;
+      scopePending=true;
+      const seq=++scopeSequence;
+      drawScope(data);
+      try {
+        const reply=await fetch("/api/live/context",{headers:{"X-Factory-Studio-Token":token},signal:pollSignal(),cache:"no-store"});
+        if (!reply.ok) throw new Error();
+        const ctx=await reply.json();
+        if (seq!==scopeSequence) return;
+        scopeData=ctx.receipt===receipt ? ctx : {state:"unverified"};
+      } catch {
+        if (seq===scopeSequence) scopeData={state:"unavailable"};
+      } finally {
+        if (seq===scopeSequence) {
+          scopePending=false;
+          scopeTime=Date.now();
+          paintCoach(latestLive);
+          drawScope(latestLive);
+        }
+      }
+    }
+    pilotNode("scope-refresh").addEventListener("click",()=>refreshScope(true));
     function paintCoach(data) {
       paintWeek(data.weekly,data.token_savings,data.proof_outcomes);
       if (checkedMission!==missionKey(data)) packageProgress.hidden=true;
@@ -2893,6 +3134,13 @@
     }
     pilotNext.addEventListener("click",()=>{
       const target=pilotNext.dataset.target;
+      if(target==="stage") return copyStaged();
+      if(target==="current") {
+        const check=pilotNode("last-check");
+        check.tabIndex=-1;
+        check.focus();
+        panelJump(check,"center");
+      }
       if(target==="objective") objective.click();
       else document.querySelector('[data-show="'+target+'"]')?.click();
     });
@@ -3100,6 +3348,7 @@
       paintHandoffs(live);
       paintOperations(rows);
       paintCoach(data);
+      drawScope(data);
     }
     let failures = 0;
     const reconnect = document.getElementById("reconnect");
@@ -3123,6 +3372,7 @@
         if (idleTag && !isActive) headers["If-None-Match"] = idleTag;
         const response = await fetch("/api/live", {headers, signal: pollSignal()});
         if (response.status === 304 && headers["If-None-Match"]) {
+          refreshScope();
           if (!controls.hidden && Date.now() >= nextCheck) checkReports();
           return;
         }
@@ -3131,6 +3381,7 @@
         failures = 0;
         if (!paused && !document.hidden) {
           paint(data);
+          refreshScope();
           idleTag = isActive ? null : response.headers.get("ETag");
         }
         reconnect.hidden = true;
@@ -3139,6 +3390,7 @@
         if (!paused && !document.hidden) {
           isActive = false;
           failures++;
+          resetScope();
           workSignal.hidden = true;
           seenCommands = undefined;
           signal("offline", "Disconnected");
@@ -3183,6 +3435,7 @@
       idleTag = null;
       clearTimeout(timer);
       if (document.hidden) {
+        resetScope();
         if (replayTimer !== null) replay.click();
         seenCommands = undefined;
         dispatch = null;

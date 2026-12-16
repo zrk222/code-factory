@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import hashlib
 import fnmatch
+import os
 import re
 import subprocess
 from datetime import datetime, timedelta, timezone
@@ -15,6 +16,7 @@ from .architecture_guard import (
     file_size_report as evaluate_file_size_guard,
     find_oversized_tracked_files,
     measure_import_coupling,
+    module_regressions,
 )
 
 DEFAULT_POLICY_NAME = "architecture-policy.json"
@@ -1306,6 +1308,19 @@ def evaluate_architecture_health(
     oversized = find_oversized_tracked_files(root, tracked_paths)
     metrics["oversized_tracked_files"] = oversized
     regressions = _budget_regressions(metrics, budgets)
+    if baseline := os.environ.get("FACTORY_MODULE_BASELINE"):
+        drops = module_regressions(Path(baseline), modularity)
+        metrics["module_regressions"] = drops
+        regressions.extend(
+            _finding(
+                "E_ARCH_MODULE_REGRESSION",
+                "BLOCKER",
+                drop,
+                "Reduce this module's size or coupling before merging.",
+                blocking=True,
+            )
+            for drop in drops
+        )
     if oversized:
         regressions.append(
             _finding(
