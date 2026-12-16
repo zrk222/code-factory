@@ -4530,6 +4530,40 @@ def test_ordered_work_reuses_worker_for_nested_jobs_and_releases_reserved_slots(
     assert all(worker != caller for _, worker in result)
 
 
+def test_ordered_pool_grows_back_after_starting_under_pressure(monkeypatch):
+    from threading import get_ident
+
+    from factoryline import worker_budget
+
+    samples = []
+
+    def profile():
+        samples.append(None)
+        return {"io_bound": 1 if len(samples) <= 2 else 2, "available_mib": 1024}
+
+    monkeypatch.setattr(worker_budget, "cpu_kernel_profile", profile)
+    caller = get_ident()
+    result = list(worker_budget.ordered_work(lambda i: (i, get_ident()), range(6), 2))
+    assert [item for item, _ in result] == list(range(6))
+    assert result[0][1] == caller, "the first item runs while capacity is low"
+    assert any(thread != caller for _, thread in result[2:]), "the pool grows back"
+    assert worker_budget._reserved_threads == 0
+
+
+def test_cpu_taper_discounts_the_pool_own_running_workers(monkeypatch):
+    from factoryline import worker_budget
+
+    monkeypatch.delenv("FACTORY_WORKERS", raising=False)
+    monkeypatch.delenv("FACTORY_CPU_QUOTA", raising=False)
+    monkeypatch.setattr(worker_budget, "_effective_cpu_count", lambda: (4, 4, False))
+    monkeypatch.setattr(worker_budget, "_pressure", lambda: (8192, 100))
+    assert worker_budget.cpu_kernel_profile()["subprocess"] == 1
+    # Three of four CPUs are this pool's own workers: only 25% is outside load.
+    monkeypatch.setattr(worker_budget, "_running_workers", 3)
+    profile = worker_budget.cpu_kernel_profile()
+    assert profile["subprocess"] == 4 and profile["busy_percent"] == 100
+
+
 def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generation(
     tmp_path, capsys, monkeypatch
 ):

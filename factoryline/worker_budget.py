@@ -187,8 +187,12 @@ def cpu_kernel_profile() -> dict[str, Any]:
     memory, busy = _pressure()
     active = min(override or effective, effective)
     if busy is not None:
+        # Taper on outside load only: this pool's own running workers are part
+        # of `busy`, and throttling on them drains the pool before refilling.
+        own = round(100 * min(_running_workers, effective) / effective)
+        outside = max(0, busy - own)
         # Allow light contention, then taper before the high-pressure cutoff.
-        idle_share = (100 - busy) / (100 if busy >= 85 else 75)
+        idle_share = (100 - outside) / (100 if outside >= 85 else 75)
         active = max(1, min(active, math.ceil(effective * idle_share)))
     # Plan from free headroom, not installed RAM. Leave at least 2 GiB or
     # one quarter free. Sixteen heavy slots need no more than 16 GiB total.
@@ -341,16 +345,22 @@ def _run_worker(fn, kind, check, item):
 def _ordered_pool(run, items, workers: int, kind):
     """Reserve threads for the iterator lifetime, execution slots only while busy."""
     global _reserved_threads
-    with _pool_slots:
-        limit = _pool_profile(fresh=True)[kind]
-        workers = max(1, min(workers, limit - _reserved_threads))
-        if workers > 1:
-            _reserved_threads += workers
-    if workers <= 1:
-        yield from map(run, items)
-        return
+    requested, source, done = workers, iter(items), object()
+    while True:
+        with _pool_slots:
+            limit = _pool_profile(fresh=True)[kind]
+            workers = max(1, min(requested, limit - _reserved_threads))
+            if workers > 1:
+                _reserved_threads += workers
+                break
+        # Under pressure, run one item in order, then look at capacity again so
+        # a long queue grows back instead of staying serial to the end.
+        item = next(source, done)
+        if item is done:
+            return
+        yield run(item)
     try:
-        yield from _worker_results(run, items, workers, kind)
+        yield from _worker_results(run, source, workers, kind)
     finally:
         with _pool_slots:
             _reserved_threads -= workers
