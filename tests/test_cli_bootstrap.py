@@ -3628,6 +3628,35 @@ def test_daily_check_rejects_staging_during_scan_with_specific_recovery(
     assert _daily_verdict(tmp_path, capsys, "--staged")["verdict"] == "PASS"
 
 
+def test_daily_check_reports_dialect_gap_without_exposing_project_data(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline.live_activity import _review_summary
+
+    _, _, scan = _daily_fixture(tmp_path, monkeypatch)
+    security = scan["static_security"]
+    security.update(
+        state="INCOMPLETE",
+        database_context={
+            "status": "INCOMPLETE",
+            "gaps": ["database_dialect_confirmation_required"],
+            "source_manifest": [{"path": "private_name.py"}],
+        },
+    )
+    result = _daily_verdict(tmp_path, capsys, "--staged")
+    live = _review_summary(result["review"])
+    assert result["verdict"] == "WARN" and live["repair"] == "database_dialect"
+    assert "factory.database.json" in live["next_action"] == result["actions"][0]
+    assert "private_name" not in json.dumps(result)
+    scan["state"] = "BLOCKED"
+    blocked = _daily_verdict(tmp_path, capsys, "--staged")
+    assert blocked["verdict"] == "BLOCK" and blocked["review"]["repair"] == "static"
+    scan["state"] = "PASS"
+    security.update(state="CLEAN", database_context={"status": "COMPLETE", "gaps": []})
+    resolved = _daily_verdict(tmp_path, capsys, "--staged")
+    assert resolved["verdict"] == "PASS" and resolved["review"]["repair"] is None
+
+
 def test_daily_check_distinguishes_mixed_coverage_from_python_findings():
     from factoryline.cli_first_lap import _review_check
     from factoryline.live_activity import _review_summary

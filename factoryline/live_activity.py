@@ -1770,6 +1770,7 @@ REPAIR_ACTIONS = {
     "polyglot": "Verify the signed language plan with factory adopt --verify-workers. On a clean revision, run factory check --since BASE --deep.",
     "dependencies": "Resolve unpinned packages or missing advisory results and rerun with --check-deps.",
     "static": "Review Python findings and omitted files in factory scan --static-only.",
+    "database_dialect": "Database reference detected. Check for actual database use. Confirm the dialect (postgres or sqlite) in factory.database.json within the scanned snapshot. For unchanged config, run factory scan --static-only.",
     "file_policy": "Inspect the file policy leads and coverage gaps in the receipt. Recheck affected files.",
     "mixed_scope": "Review text integrity and run the matching checks for non-Python files. Python analysis alone cannot cover them.",
     "patterns": "Check omitted files and the offline pattern results in factory scan.",

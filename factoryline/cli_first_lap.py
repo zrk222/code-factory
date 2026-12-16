@@ -810,7 +810,7 @@ def _check_scan(scan, staged):
         raise ValueError("Unexpected scan state. Check the analysis environment.")
     if staged and scope.get("kind") != "git_index":
         raise ValueError("Missing Git index evidence. Re-run factory scan --staged.")
-    return {
+    row = {
         "lane": "scan",
         "full_scan_state": scan["state"],
         "static_state": security["state"],
@@ -835,6 +835,16 @@ def _check_scan(scan, staged):
         "leads": len(fast.get("findings", [])),
         "receipt_sha256": scan["run_receipt_sha256"],
     }
+    database = security.get("database_context") or {}
+    if (
+        scan["state"] != "BLOCKED"
+        and security["state"] == database.get("status") == "INCOMPLETE"
+        and database.get("gaps") == ["database_dialect_confirmation_required"]
+        and row["complete"]
+        and row["audited"]
+    ):
+        row["database_dialect_required"] = True
+    return row
 
 
 def _check_static_actions(row, scan):
@@ -848,7 +858,11 @@ def _check_static_actions(row, scan):
             for f in _scan_findings(scan)[:5]
         ]
         actions.append("Review scan results before retrying. " + " ".join(locations))
-    if row["static_state"] == "NO_SOURCES":
+    if row.get("database_dialect_required"):
+        from .live_activity import REPAIR_ACTIONS
+
+        actions.append(REPAIR_ACTIONS["database_dialect"])
+    elif row["static_state"] == "NO_SOURCES":
         actions.append(
             f"No Python sources. Offline patterns checked {row['pattern_files']} files. Review language coverage before proceeding."
         )
@@ -2222,6 +2236,8 @@ def _assembly_repair(row):
 
 
 def _static_repair(scan):
+    if scan.get("database_dialect_required"):
+        return "database_dialect"
     if scan.get("worker_coverage") and scan.get("static_state") in (
         "CLEAN",
         "NO_SOURCES",
