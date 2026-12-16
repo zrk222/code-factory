@@ -408,6 +408,64 @@ def test_savings_counts_provider_usage_once(tmp_path, provider, usage):
     assert '"api_key"' not in encoded and '"prompt"' not in encoded
 
 
+@pytest.mark.parametrize("hits,misses", [(0, 350), (200, 150), (350, 0), (None, None)])
+def test_deepseek_cache_is_a_partition_not_a_discount(tmp_path, hits, misses):
+    data = {
+        "prompt_tokens": 350,
+        "completion_tokens": 150,
+        "total_tokens": 500,
+        "completion_tokens_details": {"reasoning_tokens": 100},
+    }
+    if hits is not None:
+        data.update(prompt_cache_hit_tokens=hits, prompt_cache_miss_tokens=misses)
+    source = tmp_path / "usage.json"
+
+    def compare():
+        source.write_text(
+            json.dumps(
+                {
+                    "schema": PROVIDER_USAGE_SCHEMA,
+                    "quality": "exact",
+                    "provider": "deepseek",
+                    "model_calls": 1,
+                    "usage": data,
+                    "messages": ["never print"],
+                }
+            )
+        )
+        return record_savings_pair(
+            tmp_path,
+            "deepseek",
+            {"elapsed_ms": 100, "tokens": 500},
+            {"elapsed_ms": 80},
+            factory_usage=source,
+            replace=True,
+        )
+
+    pair = compare()
+    usage = pair["factory"]["usage"]
+    assert usage.get("prompt_cache_hit_tokens") == hits
+    assert usage.get("prompt_cache_miss_tokens") == misses
+    assert pair["factory"]["tokens"] == 500 and pair["savings"]["tokens_saved"] == 0
+    assert pair["factory"]["cost_usd"] is None and "never print" not in json.dumps(pair)
+    if hits is None:
+        data["prompt_cache_hit_tokens"] = 1
+    else:
+        data["prompt_cache_hit_tokens"] = hits + 1
+    with pytest.raises(SavingsError, match="must equal|must be"):
+        compare()
+    data.update(
+        prompt_cache_hit_tokens=350,
+        prompt_cache_miss_tokens=0,
+        prompt_tokens_details={"cached_tokens": 349},
+    )
+    with pytest.raises(SavingsError, match="conflicts"):
+        compare()
+    data.update(prompt_cache_miss_tokens=False)
+    with pytest.raises(SavingsError, match="must be"):
+        compare()
+
+
 @pytest.mark.parametrize(
     ("provider", "changes", "message"),
     [

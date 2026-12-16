@@ -847,6 +847,23 @@ def test_scoped_parser_preserves_errors_abbreviations_and_nested_help(
     )
 
 
+def test_unknown_option_suggestion_never_echoes_option_values():
+    from factoryline.cli_first_lap import FactoryParser, _unknown_flag_message
+
+    parser = FactoryParser(prog="factory deploy")
+    parser.add_argument("--region")
+    parser.factory_argv = ["deploy", "--regoin", "private-secret-value"]
+
+    prog, message = _unknown_flag_message(
+        parser, "unrecognized arguments: --regoin private-secret-value"
+    )
+
+    assert prog == "factory deploy"
+    assert "--region" in message
+    assert "--regoin" not in message
+    assert "private-secret-value" not in message
+
+
 def test_daily_parser_builds_only_requested_route_and_preserves_full_schema():
     from factoryline import cli, cli_first_lap
 
@@ -859,7 +876,9 @@ def test_daily_parser_builds_only_requested_route_and_preserves_full_schema():
         parser, actual = cli._parse_command(argv)
         selected = _parser_subcommands(parser)
         assert list(selected) == [name]
-        assert _parser_action_schema(selected[name]) == _parser_action_schema(full[name])
+        assert _parser_action_schema(selected[name]) == _parser_action_schema(
+            full[name]
+        )
         assert vars(actual) == vars(registry.parse_args(argv))
 
 

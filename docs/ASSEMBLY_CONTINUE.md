@@ -87,6 +87,19 @@ For `anthropic`, supply `input_tokens` and `output_tokens` plus any
 counts add to the input. Inconsistent totals are rejected. Keep private
 exports out of version control.
 
+For DeepSeek Chat Completions, set `provider` to `deepseek` in the same
+wrapper. This example shows the `usage` field for one request.
+
+```json
+{"prompt_tokens":350,"prompt_cache_hit_tokens":200,"prompt_cache_miss_tokens":150,"completion_tokens":150,"total_tokens":500}
+```
+
+The two [cache counters](https://api-docs.deepseek.com/guides/kv_cache/)
+must add up to the prompt total when supplied. The example counts 500 tokens.
+The 200 hits describe reuse and count once. Attach only the actual cost in
+`cost_usd` when known. Missing costs stay unknown. The local importer makes
+no API request.
+
 Live shows both token totals, the signed difference and how many recorded
 pairs have exact totals and equivalent-outcome evidence. **Not measured**
 means no pair qualifies. The command retains numeric usage and the source

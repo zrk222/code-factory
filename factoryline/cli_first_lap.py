@@ -4299,12 +4299,25 @@ def _unknown_flag_message(parser: Any, message: str) -> tuple[str, str]:
         target = child or target
     prog = target.prog
     flags = list(target._option_string_actions)
-    for token in message.split(": ", 1)[1].split():
+    # Argparse includes every leftover token in its error. Those may be option
+    # values (including credentials), so inspect argv only to match option
+    # spellings and never reproduce the raw error text.
+    unknown = message.split(": ", 1)[1].split()[:8]
+    suggestions = []
+    for token in unknown:
         name = token.split("=", 1)[0]
-        close = name.startswith("-") and difflib.get_close_matches(name, flags, n=1)
+        close = (
+            name.startswith("-")
+            and len(name) <= 128
+            and difflib.get_close_matches(name, flags, n=1)
+        )
         if close:
-            return prog, f"{message}; did you mean {close[0]}?"
-    return prog, message
+            suggestions.append(close[0])
+    if suggestions:
+        # Stable ordering and unique results keep diagnostics deterministic.
+        hint = ", ".join(sorted(set(suggestions))[:3])
+        return prog, f"unrecognized arguments; did you mean {hint}?"
+    return prog, "unrecognized arguments; see --help"
 
 
 def _print_scan_findings(result: dict) -> int:

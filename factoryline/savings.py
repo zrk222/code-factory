@@ -138,12 +138,31 @@ def _openai_usage_counts(usage: dict) -> tuple[int, int]:
     return tokens_in, tokens_out
 
 
+def _deepseek_cache(usage: dict) -> dict[str, int]:
+    """Cache counts partition the prompt. They never add tokens or prove savings."""
+    prompt = _usage_count(usage, "prompt_tokens")
+    if not {"prompt_cache_hit_tokens", "prompt_cache_miss_tokens"}.intersection(usage):
+        return {}
+    hit = _usage_count(usage, "prompt_cache_hit_tokens")
+    miss = _usage_count(usage, "prompt_cache_miss_tokens")
+    if hit + miss != prompt:
+        raise ValueError("DeepSeek cache hits plus misses must equal prompt_tokens")
+    details = usage.get("prompt_tokens_details")
+    if (
+        isinstance(details, dict)
+        and "cached_tokens" in details
+        and _usage_count(details, "cached_tokens") != hit
+    ):
+        raise ValueError("cached_tokens conflicts with prompt_cache_hit_tokens")
+    return {"prompt_cache_hit_tokens": hit, "prompt_cache_miss_tokens": miss}
+
+
 def _provider_usage(value: dict) -> dict:
     usage = value.get("usage")
     if not isinstance(usage, dict):
         raise ValueError("provider usage must be an object")
     provider = value.get("provider")
-    if provider == "openai":
+    if provider in ("openai", "deepseek"):
         tokens_in, tokens_out = _openai_usage_counts(usage)
     elif provider == "anthropic":
         tokens_in = _usage_count(usage, "input_tokens") + sum(
@@ -152,8 +171,8 @@ def _provider_usage(value: dict) -> dict:
         )
         tokens_out = _usage_count(usage, "output_tokens")
     else:
-        raise ValueError("provider usage must identify OpenAI or Anthropic")
-    _check_total(usage, tokens_in + tokens_out, required=provider == "openai")
+        raise ValueError("provider usage must identify OpenAI, DeepSeek or Anthropic")
+    _check_total(usage, tokens_in + tokens_out, required=provider != "anthropic")
     return {
         "quality": value.get("quality"),
         "model_calls": value.get("model_calls"),
@@ -171,11 +190,14 @@ def _read_usage(source: Path) -> dict[str, Any]:
         if len(raw) > MAX_USAGE_BYTES:
             raise ValueError("usage file exceeds 1 MiB")
         value = json.loads(raw.decode("utf-8-sig"))
+        cache = {}
         if isinstance(value, dict):
             if value.get("schema") == RUN_SCHEMA:
                 value = value.get("usage")
             elif value.get("schema") == PROVIDER_USAGE_SCHEMA:
-                value = _provider_usage(value)
+                export, value = value, _provider_usage(value)
+                if export["provider"] == "deepseek":
+                    cache = _deepseek_cache(export["usage"])
         if value is None:
             raise ValueError("exact usage is missing")
         usage = _normalize_usage(value)
@@ -183,6 +205,7 @@ def _read_usage(source: Path) -> dict[str, Any]:
     except (OSError, ValueError) as exc:
         raise SavingsError("USAGE_INVALID", str(exc)) from exc
     return {key: usage[key] for key in ("model_calls", "tokens_in", "tokens_out")} | {
+        **cache,
         "source_sha256": hashlib.sha256(raw).hexdigest(),
         "cost_usd": usage.get("cost_usd"),
     }

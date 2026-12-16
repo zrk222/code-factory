@@ -87,6 +87,22 @@ prompts. Tool discovery and reconnect behavior are provided by DeepSeek
 Harness; Code Factory returns only bounded local data and does not supervise a
 remote service.
 
+## Keep repeated turns small
+
+Use the same tool definitions and stable instructions at the start of each
+request. Put changing test failures and patch details last. DeepSeek's
+[context cache](https://api-docs.deepseek.com/guides/kv_cache/) works on
+shared prefixes. Hit rates depend on the provider.
+
+For repeated checks, call `factory.list_receipts` with a specific `feature`
+and small `limit`. When the server advertises `if_catalog_sha256`, pass the
+previous `catalog_sha256` with the same filters in the same workspace.
+`MCP_RECEIPTS_UNCHANGED` means the bounded listing matched. It grants no
+approval. Fetch an individual receipt only when its evidence is needed.
+
+Use [paired usage records](../../docs/ASSEMBLY_CONTINUE.md) to compare
+actual costs including retries. Keep API keys and raw chats out of receipts.
+
 ## Compatibility
 
 DeepSeek Harness is in developer preview and explicitly allows

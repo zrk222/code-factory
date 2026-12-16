@@ -2698,6 +2698,17 @@ def _load_scan_source(
     return text
 
 
+def _bind_declaration_rename(row, tree):
+    """Remove stale rename evidence before deriving it from this source."""
+    row.pop("rename_sha256", None)
+    if row.get("code") != "SECURITY_HARDCODED_SECRET" or tree is None:
+        return
+    from .review_audits import _SECRET_ASSIGNMENT
+
+    if digest := _declaration_rename(row, tree, _SECRET_ASSIGNMENT):
+        row["rename_sha256"] = digest
+
+
 def attach_stable_finding_ids(
     findings: list[dict[str, Any]],
     workspace: Path | None = None,
@@ -2728,14 +2739,7 @@ def attach_stable_finding_ids(
         ordinals[key] += 1
         row.setdefault("legacy_finding_id", _legacy_static_finding_id(row))
         row["enclosing_symbol"] = symbol
-        row.pop("rename_sha256", None)
-        if row.get("code") == "SECURITY_HARDCODED_SECRET" and tree_cache.get(rel_path):
-            from .review_audits import _SECRET_ASSIGNMENT
-
-            if digest := _declaration_rename(
-                row, tree_cache[rel_path], _SECRET_ASSIGNMENT
-            ):
-                row["rename_sha256"] = digest
+        _bind_declaration_rename(row, tree_cache.get(rel_path))
         row["finding_id"] = _sha(
             {
                 "schema": "factory.finding-id.v2",
