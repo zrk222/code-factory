@@ -1301,6 +1301,14 @@ def test_repo_scan_is_zero_config_without_inventing_tenant_contract_advice(
     assert result["assessment"]["file_types"]["python"] == 1
     static = run_repo_scan(tmp_path, deep=False)
     assert static["deep_audit"] is None
+    assert "static_scope_sha256" not in result
+    assert "static_scope_sha256" not in static
+    scoped = run_repo_scan(tmp_path, deep=False, bind_static_scope=True)
+    assert scoped["static_scope_sha256"] == _sha(
+        ["static-only", str(tmp_path.resolve())]
+    )
+    assert scoped["state"] == scoped["verdict"] == "INCOMPLETE"
+    assert scoped["run_receipt_sha256"] != static["run_receipt_sha256"]
     assert static["file_policy"] == result["file_policy"]
     assert [(r["path"], r["handling"]) for r in static["file_policy"]["files"]] == [
         ("app.py", "python_lane")
@@ -2312,6 +2320,7 @@ def test_static_partitions_cover_disjoint_sources_without_a_full_verdict(
         }
         assert report["verdict"] == "INCOMPLETE"
         assert report["static_security"]["audit_coverage"]["files_audited"] == 2
+        assert "static_scope_sha256" not in report
         assert [row["path"] for row in report["static_security"]["sources"]] == [
             f"{name}.py" for name in "abcd"[index - 1 :: 2]
         ]
