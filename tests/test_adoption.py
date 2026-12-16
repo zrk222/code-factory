@@ -5796,6 +5796,117 @@ def test_scan_leads_with_a_plain_result_and_says_how_to_fix_each_finding(
     assert lines[2] == "result   : The scan could not check everything; see why below."
 
 
+_AUTOFIX_SOURCE = (
+    "import subprocess\n\nimport yaml\n\n\n"
+    "def load(path):\n"
+    "    with open(path) as handle:\n"
+    "        return yaml.load(handle, Loader=yaml.FullLoader)\n\n\n"
+    "def listing():\n"
+    '    return subprocess.run("ls -l", shell=True, check=True)\n\n\n'
+    "def ship(order):\n"
+    '    return subprocess.call("ship " + order, shell=True)\n\n\n'
+    "def risky():\n"
+    "    try:\n"
+    "        return 1 / 0\n"
+    "    except:\n"
+    "        return None\n"
+)
+_AUTOFIXED_SOURCE = (
+    _AUTOFIX_SOURCE.replace(
+        "yaml.load(handle, Loader=yaml.FullLoader)", "yaml.safe_load(handle)"
+    )
+    .replace('run("ls -l", shell=True, check=True)', "run(['ls', '-l'], check=True)")
+    .replace("    except:\n", "    except Exception:\n")
+)
+_AUTOFIX_FINDINGS = [
+    {"code": "SECURITY_UNSAFE_YAML", "line": 8, "column": 15},
+    {"code": "SECURITY_SHELL_COMMAND", "line": 12, "column": 11},
+    {"code": "SECURITY_SHELL_COMMAND", "line": 16, "column": 11},
+    {"code": "QUALITY_BARE_EXCEPT", "line": 22, "column": 4},
+]
+
+
+def test_safe_fix_source_rewrites_only_mechanical_findings():
+    from factoryline.cli_first_lap import safe_fix_source
+
+    fixed, applied = safe_fix_source(_AUTOFIX_SOURCE, _AUTOFIX_FINDINGS)
+    assert fixed == _AUTOFIXED_SOURCE
+    assert [row["line"] for row in applied] == [8, 12, 22]
+
+    crlf = _AUTOFIX_SOURCE.replace("\n", "\r\n")
+    fixed, applied = safe_fix_source(crlf, _AUTOFIX_FINDINGS)
+    assert fixed == _AUTOFIXED_SOURCE.replace("\n", "\r\n") and len(applied) == 3
+
+    # Shell builtins, shell syntax, extra arguments and stale lines stay as they are.
+    for source, finding in (
+        ('subprocess.run("echo hi", shell=True)\n', ("SECURITY_SHELL_COMMAND", 1, 0)),
+        ('subprocess.run("npm ci", shell=True)\n', ("SECURITY_SHELL_COMMAND", 1, 0)),
+        ('subprocess.run("ls *.py", shell=True)\n', ("SECURITY_SHELL_COMMAND", 1, 0)),
+        ("subprocess.run(cmd, shell=True)\n", ("SECURITY_SHELL_COMMAND", 1, 0)),
+        (
+            'subprocess.run("ls", shell=True, **extra)\n',
+            ("SECURITY_SHELL_COMMAND", 1, 0),
+        ),
+        ("yaml.load(a, b)\n", ("SECURITY_UNSAFE_YAML", 1, 0)),
+        ("yaml.load(a, Loader=L, extra=1)\n", ("SECURITY_UNSAFE_YAML", 1, 0)),
+        ("yaml.load(a)\n", ("SECURITY_UNSAFE_YAML", 2, 0)),
+        ("x = (\n", ("QUALITY_BARE_EXCEPT", 1, 0)),
+        ("d = y.load(s)\n", ("SECURITY_UNSAFE_YAML", 1, 4)),
+        ("yaml.load(a, Loader=MyLoader)\n", ("SECURITY_UNSAFE_YAML", 1, 0)),
+        ("yaml.load(a, Loader=yaml.BaseLoader)\n", ("SECURITY_UNSAFE_YAML", 1, 0)),
+        ("yaml.load(a, Loader=get_loader())\n", ("SECURITY_UNSAFE_YAML", 1, 0)),
+        (
+            'run("mkdir out", shell=True, executable="/bin/bash")\n',
+            ("SECURITY_SHELL_COMMAND", 1, 0),
+        ),
+        ('subprocess.run(". env.sh", shell=True)\n', ("SECURITY_SHELL_COMMAND", 1, 0)),
+        ('subprocess.run("mkdir out", shell=True)\n', ("SECURITY_SHELL_COMMAND", 1, 0)),
+        ('subprocess.run("ls\\xa0-l", shell=True)\n', ("SECURITY_SHELL_COMMAND", 1, 0)),
+    ):
+        code, line, column = finding
+        rows = [{"code": code, "line": line, "column": column}]
+        assert safe_fix_source(source, rows) == (source, [])
+
+
+def test_scan_fix_previews_then_applies_safe_rewrites(tmp_path, monkeypatch, capsys):
+    import io
+
+    from factoryline.cli import main
+
+    target = tmp_path / "demo.py"
+    target.write_text(_AUTOFIX_SOURCE, encoding="utf-8")
+    assert main(["scan", "--root", str(tmp_path), "--static-only"]) == 2
+    assert (
+        "autofix  : 3 findings have a safe automatic fix; "
+        "preview them with factory scan --fix" in capsys.readouterr().out
+    )
+
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    assert main(["scan", "--root", str(tmp_path), "--static-only", "--fix"]) == 2
+    out = capsys.readouterr().out
+    assert "-        return yaml.load(handle, Loader=yaml.FullLoader)" in out
+    assert "+        return yaml.safe_load(handle)" in out
+    assert "+    except Exception:" in out
+    assert "Preview only: 3 safe fixes in 1 file. Apply them with --fix --yes." in out
+    assert target.read_text(encoding="utf-8") == _AUTOFIX_SOURCE
+
+    assert (
+        main(["scan", "--root", str(tmp_path), "--static-only", "--fix", "--yes"]) == 2
+    )
+    out = capsys.readouterr().out
+    assert "Applied 3 fixes in 1 file. Review with git diff" in out
+    assert target.read_text(encoding="utf-8") == _AUTOFIXED_SOURCE
+
+    assert main(["scan", "--root", str(tmp_path), "--static-only", "--json"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    from factoryline.protocol import _scan_findings
+
+    assert [row["code"] for row in _scan_findings(result)] == ["SECURITY_SHELL_COMMAND"]
+
+    assert main(["scan", "--root", str(tmp_path), "--fix", "--json"]) == 2
+    assert "--fix prints a diff; drop --json" in capsys.readouterr().err
+
+
 def test_scan_result_line_leaves_out_findings_a_baseline_accepted():
     from factoryline.cli_first_lap import _scan_result_line
 
