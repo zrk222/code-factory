@@ -5565,6 +5565,145 @@ def test_first_proof_suggests_a_value_assertion_for_a_type_only_test(tmp_path):
     )
 
 
+def test_first_proof_asks_for_a_boundary_case_when_the_test_already_asserts(
+    tmp_path,
+):
+    from factoryline.cli_first_lap import _suggest_assertion_diff
+
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_cart.py").write_text(
+        "def test_total():\n    assert total([10, 20]) == 30\n", encoding="utf-8"
+    )
+    subject = {
+        "test": "tests/test_cart.py::test_total",
+        "function": "shop/cart.py:total",
+        "mutation": {"original": "subtotal > 100", "broken": "subtotal <= 100"},
+    }
+
+    suggestion = _suggest_assertion_diff(tmp_path, subject)
+
+    assert "`subtotal > 100`" in suggestion["hint"]
+    assert "same result" in suggestion["hint"]
+    assert suggestion["diff"] == (
+        "+    assert total(<input where subtotal > 100 changes the result>) == <expected>"
+    )
+    assert suggestion["fix"] == "add a case where `subtotal > 100` changes the result"
+
+
+def test_command_and_flag_typos_suggest_the_closest_match(capsys):
+    from factoryline.cli import main
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["scna"])
+    err = capsys.readouterr().err
+    assert exit_info.value.code == 2
+    assert "unknown command 'scna'" in err and "factory scan" in err
+    assert len(err) < 600, "a typo must not print every command"
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["scan", "--statc-only"])
+    err = capsys.readouterr().err
+    assert exit_info.value.code == 2
+    assert "--statc-only" in err and "did you mean --static-only?" in err
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["ops", "janitor", "guard", "--jsn"])
+    err = capsys.readouterr().err
+    assert exit_info.value.code == 2
+    assert "factory ops janitor guard: error" in err and "did you mean --json?" in err
+
+
+def test_friendly_parse_error_and_factory_parser_name_the_closest_match():
+    from factoryline.cli_first_lap import FactoryParser, friendly_parse_error
+
+    parser = FactoryParser(prog="factory")
+    scan = parser.add_subparsers(dest="cmd").add_parser("scan")
+    scan.add_argument("--static-only", action="store_true")
+    _, unknown = parser.parse_known_args(["scan", "--statc-only"])
+    assert parser.factory_argv == ["scan", "--statc-only"]
+    assert unknown == ["--statc-only"]
+
+    flag = friendly_parse_error(parser, "unrecognized arguments: --statc-only")
+    assert "factory scan: error: unrecognized arguments: --statc-only; " in flag
+    assert flag.endswith("did you mean --static-only?\n")
+    command = friendly_parse_error(
+        parser, "argument cmd: invalid choice: 'scna' (choose from 'scan')"
+    )
+    assert command.startswith(
+        "factory: unknown command 'scna'. Did you mean: factory scan?"
+    )
+    other = friendly_parse_error(parser, "the following arguments are required: path")
+    assert other.endswith(
+        "factory: error: the following arguments are required: path\n"
+    )
+
+
+def test_scan_leads_with_a_plain_result_and_says_how_to_fix_each_finding(
+    tmp_path, capsys
+):
+    from factoryline.cli import main
+
+    (tmp_path / "ship.py").write_text(
+        "import subprocess\n\n\ndef ship(order):\n"
+        '    return subprocess.call("ship " + order, shell=True)\n',
+        encoding="utf-8",
+    )
+    assert main(["scan", "--root", str(tmp_path), "--static-only"]) == 2
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    assert lines[2] == "result   : 1 problem to fix before release (1 HIGH)."
+    assert "fix: pass the command as a list of arguments and drop shell=True" in out
+
+    (tmp_path / "ship.py").write_text("def ship(order):\n    return order\n")
+    assert main(["scan", "--root", str(tmp_path), "--static-only"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[2] == (
+        "result   : No problems found in 1 Python file (static checks; coverage below)."
+    )
+
+    assert main(["scan", "--root", str(tmp_path), "--max-files", "0"]) == 2
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[2] == "result   : The scan could not check everything; see why below."
+
+
+def test_scan_result_line_leaves_out_findings_a_baseline_accepted():
+    from factoryline.cli_first_lap import _scan_result_line
+
+    finding = {"finding_id": "a" * 64, "code": "SECURITY_SHELL_COMMAND"}
+    result = {
+        "state": "BLOCKED",
+        "verdict": "BLOCKED",
+        "static_security": {"findings": [{**finding, "severity": "HIGH"}]},
+    }
+    assert _scan_result_line(result)[0].startswith("1 problem to fix")
+    result["gate"] = {"decision": "PASS", "accepted_findings": [finding]}
+    assert _scan_result_line(result)[0] == (
+        "No new problems; 1 accepted by the baseline."
+    )
+    result["gate"]["decision"] = "BLOCKED"
+    assert _scan_result_line(result)[0].startswith("The scan could not check")
+
+
+def test_first_proof_asks_for_the_exact_value_when_the_assert_is_weak(tmp_path):
+    from factoryline.cli_first_lap import _suggest_assertion_diff
+
+    (tmp_path / "tests").mkdir()
+    subject = {
+        "test": "tests/test_cart.py::test_total",
+        "function": "shop/cart.py:total",
+        "mutation": {"original": "subtotal > 100", "broken": "subtotal <= 100"},
+    }
+    for weak in ("total([10]) > 0", "total([10]) is not None", "total([10])"):
+        (tmp_path / "tests" / "test_cart.py").write_text(
+            f"def test_total():\n    assert {weak}\n", encoding="utf-8"
+        )
+        suggestion = _suggest_assertion_diff(tmp_path, subject)
+        assert (
+            suggestion["fix"] == "compare `total([10])` with its exact expected value"
+        )
+        assert suggestion["diff"].endswith("+    assert total([10]) == <expected>")
+
+
 def test_polyglot_inventory_never_executes_and_mine_does_not_claim_sample(
     tmp_path, capsys, monkeypatch
 ):

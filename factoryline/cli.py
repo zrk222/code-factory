@@ -561,7 +561,7 @@ def __getattr__(name: str):
 
 
 def _root_parser() -> argparse.ArgumentParser:
-    return argparse.ArgumentParser(
+    return _lazy_import("cli_first_lap", "FactoryParser")(
         prog="factory",
         description="Review code and collect evidence for changes.",
     )
