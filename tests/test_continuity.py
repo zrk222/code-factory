@@ -825,6 +825,11 @@ def test_fleet_check_schedules_risk_and_rejects_unbound_receipts(
         "change_sha256": "b" * 64,
     }
     monkeypatch.setattr(repo_coordination, "_check_snapshot", lambda *_: snapshot)
+    # At this clock tick adding 30 then subtracting the same tick rounds up.
+    # A coarse system clock can give both reads the identical value.
+    import time
+
+    monkeypatch.setattr(time, "monotonic", lambda: 239.08)
     scheduled = []
 
     def check_child(exe, argv, cwd, *, timeout, max_stream_bytes):
