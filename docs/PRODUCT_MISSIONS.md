@@ -68,6 +68,25 @@ automation. The example names show the artifact layout only.
 
 ## PRD Grill preflight
 
+For multiple requirements, name the owner of each acceptance scenario.
+A shared example lists all the IDs it verifies.
+
+```gherkin
+Scenario: [REQ-EXPORT, REQ-ACCESS] Export only authorized reports
+  Given a viewer without export rights
+  When the viewer requests an export
+  Then the service refuses the export
+```
+
+The Grill asks you to clarify vague requirements, assign unlinked scenarios
+and supply missing examples. With SpecLine installed, strict diagnostics
+also return to the interview. Base installs use local checks only.
+Review the revised PRD and confirm it again. In Studio, **Plan only** prepares
+an independent slice while affected requirements and their dependents wait.
+Resume the interview to resolve outstanding questions. Planning grants no
+execution or release permission.
+
+
 Use [PRD Grill](PRD_GRILL.md) before compiling when a PRD is thin, ambiguous,
 or likely to hide a decision that would otherwise surface after scaffolding.
 It converts the Product Graph compiler's observed gaps into a deterministic
@@ -117,6 +136,17 @@ or authorize that tool. The generated Loop Passport:
   worktree and records that provisioning itself requires execution approval;
 - gives builder, checker, and UX reviewer distinct role permissions and only the
   selected requirement/acceptance context needed for the slice.
+
+Verification replays the manifest claims and checks owner, loop ID, budget
+and manifest digest against the mission. Runtime checks both files again
+before spending budget. Local hashes detect drift relative to the bound
+records. They do not establish independent signer identity.
+
+Keep the original PRD in the workspace. A file-backed graph checks both the
+current PRD and its captured copy. Pasted text uses its captured snapshot.
+Recompile external or legacy unbound graphs before planning. Reusing a
+mission requires the same slice, input files, optional bindings, owner,
+executor and budget.
 
 Any source, slice, mission, manifest, or passport drift makes verification fail
 with `MISSION_INPUT_DRIFT` before a PR packet is generated.

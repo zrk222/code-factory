@@ -72,10 +72,15 @@ PRD = """# Signal Desk
 - Accessibility: expose names, roles, focus order, and keyboard operation.
 
 ## Acceptance
-Scenario: Review the most important signal
+Scenario: [REQ-LOGIN, REQ-DASH] Review the most important signal
   Given an authenticated operator with prioritized signals
   When the operator opens the dashboard
   Then the highest-priority signal is visible with its reason
+
+Scenario: [REQ-EXPORT] Export the selected signal
+  Given the operator selected one signal
+  When the operator exports a report
+  Then the local report contains the selected signal and its reason
 """
 
 
@@ -2861,3 +2866,99 @@ def test_mission_repair_budget_records_cleanup_overrun_and_stops(
     with pytest.raises(sandbox.RepairSandboxError) as blocked:
         sandbox._admit_mission_repair(context, "a" * 64, approval)
     assert blocked.value.code == "MISSION_BUDGET_BLOCKED"
+
+
+def test_intake_pauses_only_missing_acceptance_and_dependents(tmp_path):
+    from factoryline.prd_grill import grill_prd
+
+    path = tmp_path / "PRD.md"
+    text = PRD.split("Scenario: [REQ-EXPORT]", 1)[0].replace(
+        "## Experience states",
+        "- REQ-SEND: The operator must send a report and depends on REQ-EXPORT.\n\n## Experience states",
+    )
+    path.write_text(text, encoding="utf-8")
+    graph = compile_product_prd(path, tmp_path)
+    grill = grill_prd(path, tmp_path, mode="quick")
+    assert {q["target"] for q in grill["questions"]} == {"REQ-EXPORT", "REQ-SEND"}
+    assert all(q["gap_code"] == "SPEC_EXAMPLE" for q in grill["questions"])
+    with pytest.raises(ProductMissionError, match="PRD_GRILL_UNRESOLVED"):
+        grill_prd(path, tmp_path, confirm=True)
+    plan = plan_value_slices(Path(graph["path"]), tmp_path)
+    assert plan["coverage"]["unresolved"] == ["REQ-EXPORT", "REQ-SEND"]
+    by_id = {k: s for s in plan["slices"] for k in s["requirement_ids"]}
+    assert by_id["REQ-EXPORT"]["acceptance_refs"] == []
+    assert by_id["REQ-DASH"]["acceptance_refs"] == ["AC-001"]
+    ready = create_mission(
+        Path(plan["path"]), by_id["REQ-DASH"]["id"], tmp_path, "owner"
+    )
+    assert ready["context_packet"]["acceptance_refs"] == ["AC-001"]
+    with pytest.raises(ProductMissionError, match="INTAKE_GRILL_REQUIRED"):
+        create_mission(Path(plan["path"]), by_id["REQ-EXPORT"]["id"], tmp_path, "owner")
+
+
+def test_scoped_acceptance_propagates_to_dependency_without_cross_credit(tmp_path):
+    text = PRD.replace("[REQ-LOGIN, REQ-DASH]", "[REQ-DASH]")
+    path = tmp_path / "PRD.md"
+    path.write_text(text, encoding="utf-8")
+    graph = compile_product_prd(path, tmp_path)
+    plan = plan_value_slices(Path(graph["path"]), tmp_path)
+    assert plan["coverage"]["unresolved"] == ["REQ-DASH", "REQ-LOGIN"]
+    by_id = {k: s for s in plan["slices"] for k in s["requirement_ids"]}
+    assert by_id["REQ-EXPORT"]["acceptance_refs"] == ["AC-002"]
+    with pytest.raises(ProductMissionError, match="INTAKE_GRILL_REQUIRED"):
+        create_mission(Path(plan["path"]), by_id["REQ-DASH"]["id"], tmp_path, "owner")
+    assert "blocked_by" not in by_id["REQ-EXPORT"]
+    approved = create_mission(
+        Path(plan["path"]), by_id["REQ-EXPORT"]["id"], tmp_path, "owner"
+    )
+    assert [a["id"] for a in approved["task_packet"]["acceptance_examples"]] == [
+        "AC-002"
+    ]
+
+
+def test_mission_rechecks_current_prd_owner_budgets_and_intake_on_reuse(tmp_path):
+    from factoryline.prd_grill import spec_requirement
+
+    graph, slices, mission = _pipeline(tmp_path)
+    assert "REQ-EXPORT" in spec_requirement(graph["requirements"][-1])
+    assert graph["source"]["workspace_path"] == "PRD.md"
+    bound = (Path(slices["path"]), mission["slice_id"], tmp_path)
+    assert create_mission(*bound, "release-owner")["idempotent"]
+    with pytest.raises(ProductMissionError, match="INTAKE"):
+        create_mission(*bound, "release-owner", require_intake=True)
+    with pytest.raises(ProductMissionError, match="MISSION_INPUT_DRIFT"):
+        create_mission(*bound, "other-owner")
+    with pytest.raises(ProductMissionError, match="MISSION_INPUT_DRIFT"):
+        create_mission(*bound, "release-owner", max_tokens=9876)
+    path = tmp_path / "PRD.md"
+    path.write_text(PRD.replace("audit report", "revised report"), encoding="utf8")
+    assert (
+        "original PRD source drift"
+        in verify_product_graph(Path(graph["path"]))["errors"]
+    )
+    assert not verify_mission(Path(mission["path"]))["valid"]
+    with pytest.raises(ProductMissionError, match="MISSION_INPUT_DRIFT"):
+        create_mission(*bound, "release-owner")
+    path.unlink()
+    assert not verify_mission(Path(mission["path"]))["valid"]
+
+
+def test_mission_does_not_reuse_another_plan_or_removed_optional_binding(tmp_path):
+    from factoryline.product_missions import _require_same_mission
+
+    _, plan, mission = _pipeline(tmp_path)
+    inputs = mission["inputs"]
+    altered = tmp_path / "other.json"
+    altered.write_bytes(Path(plan["path"]).read_bytes())
+    with pytest.raises(ProductMissionError, match="MISSION_INPUT_DRIFT"):
+        create_mission(altered, mission["slice_id"], tmp_path, mission["owner"])
+    bound = dict(mission, inputs=dict(inputs, migration_readiness={"sha256": "1" * 64}))
+    with pytest.raises(ProductMissionError, match="MISSION_INPUT_DRIFT"):
+        _require_same_mission(
+            bound,
+            mission["slice"],
+            mission["owner"],
+            mission["executor"],
+            mission["budgets"],
+            inputs,
+        )

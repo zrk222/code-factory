@@ -754,24 +754,35 @@ def live_input_file(root, brick, args):
     return None
 
 
+_PRESTIGE_INPUTS = {"audit", "critique", "challenge", "render-audit", "verify-tokens"}
+
+
 def retry_target(root, brick, action, arguments):
     """Keep coverage options in the retry hash. A longer timeout changes no checks."""
+    if brick == "prestige" and action in _PRESTIGE_INPUTS and len(arguments) > 1:
+        return (str(root.resolve()), tuple(arguments))
+    if brick == "factory" and arguments[:2] == ["audit", "data"]:
+        return (str(root.resolve()), tuple(arg for arg in arguments if arg != "--json"))
     if brick != "factory" or action not in ("scan", "check"):
         return None
     args = list(arguments)
     if action == "check":
-        for i, arg in enumerate(args):
-            if arg == "--budget" and i + 1 < len(args):
-                if (
-                    re.fullmatch(r"[0-9]{1,3}", args[i + 1])
-                    and 1 <= int(args[i + 1]) <= 300
-                ):
-                    del args[i : i + 2]
-                break
-            if re.fullmatch(r"--budget=(?:[1-9][0-9]?|[12][0-9]{2}|300)", arg):
-                del args[i]
-                break
+        _strip_retry_budget(args)
     return (str(root.resolve()), tuple(arg for arg in args if arg != "--json"))
+
+
+def _strip_retry_budget(args):
+    for i, arg in enumerate(args):
+        if arg == "--budget" and i + 1 < len(args):
+            if (
+                re.fullmatch(r"[0-9]{1,3}", args[i + 1])
+                and 1 <= int(args[i + 1]) <= 300
+            ):
+                del args[i : i + 2]
+            break
+        if re.fullmatch(r"--budget=(?:[1-9][0-9]?|[12][0-9]{2}|300)", arg):
+            del args[i]
+            break
 
 
 def _retry_key(row):
@@ -789,8 +800,32 @@ def _successful_retry(row):
         row.get("status") == "finished"
         and row.get("exit_code") == 0
         and _matchable(row)
-        and (row.get("action") not in ("check", "scan") or row.get("verdict") == "PASS")
+        and (
+            row.get("action") not in ("check", "scan")
+            or row.get("verdict") == "PASS"
+            or (row.get("action") == "scan" and row.get("verdict") == "STATIC_CLEAN")
+        )
     )
+
+
+def _staged_attempt(row, daily):
+    """Distinguish a zero-lane scan timeout from a completed review or a real block."""
+    if (
+        not daily
+        or row.get("exit_code") != 0
+        or daily.get("scope") != "staged"
+        or not _matchable(row)
+    ):
+        return None
+    if daily["verdict"] == "WARN" and daily["lanes"] > 0:
+        return "review"
+    if (
+        daily["verdict"] == "INCOMPLETE"
+        and not daily["lanes"]
+        and daily["review"].get("repair") == "staged_latency"
+    ):
+        return "scan_timeout"
+    return None
 
 
 def _retire_operation(old, row):
@@ -799,21 +834,34 @@ def _retire_operation(old, row):
     if row.get("action") == "check":
         summary = _daily_summary(old, row)
         row["verdict"] = summary.get("verdict") if summary else None
+        row["staged_attempt"] = _staged_attempt(row, summary)
+    _rotate_attention(old, row, marker)
+    old.unlink(missing_ok=True)
+    old.with_suffix(".current").unlink(missing_ok=True)
+    old.with_suffix(".daily").unlink(missing_ok=True)
+
+
+def _rotate_attention(old, row, marker):
     if row.get("status") == "finished" and _needs_review(row):
         existing = live_record(marker)
+        if row.get("staged_attempt") == "scan_timeout" and existing:
+            return  # A later timeout must never replace a real failure.
         if str(existing.get("heartbeat_at", "")) < str(row.get("heartbeat_at", "")):
             if row.get("verdict") in ("INCOMPLETE", "BLOCK"):
                 write_live_record(marker, row)
             else:
                 old.replace(marker)
-    elif _successful_retry(row):
-        prior = _parse_time(live_record(marker).get("heartbeat_at"))
+    elif _successful_retry(row) or row.get("staged_attempt") == "review":
+        prior_row = live_record(marker)
+        if (
+            row.get("staged_attempt") == "review"
+            and prior_row.get("staged_attempt") != "scan_timeout"
+        ):
+            return
+        prior = _parse_time(prior_row.get("heartbeat_at"))
         start = _parse_time(row.get("started_at"))
         if prior and start and start >= prior:
             marker.unlink(missing_ok=True)
-    old.unlink(missing_ok=True)
-    old.with_suffix(".current").unlink(missing_ok=True)
-    old.with_suffix(".daily").unlink(missing_ok=True)
 
 
 class LiveOperation:
@@ -828,6 +876,7 @@ class LiveOperation:
         *,
         input_file=None,
         target=None,
+        scan_scope=None,
     ):
         import uuid
 
@@ -848,6 +897,8 @@ class LiveOperation:
             self.state["input_file"] = name
         if target:
             self.state["target_sha256"] = compat_sha(target)
+            if action == "scan" and scan_scope and (pin := scan_scope(target)):
+                self.state["static_scope_sha256"] = pin
         self.record()
         for old in reversed(_operation_paths(directory)[OPERATION_LIMIT:]):
             previous = live_record(old)
@@ -898,7 +949,7 @@ def _refresh_direct(operation, done):
             return
 
 
-def observe_client(host, brick, action, run, *, arguments=()):
+def observe_client(host, brick, action, run, *, arguments=(), scan_scope=None):
     """Track a local adapter only after attachment. Never dispatch twice."""
     from threading import Event, Thread
 
@@ -912,7 +963,9 @@ def observe_client(host, brick, action, run, *, arguments=()):
         return run()
     try:
         target = retry_target(Path.cwd(), brick, action, arguments)
-        operation = LiveOperation(directory, brick, action, host, target=target)
+        operation = LiveOperation(
+            directory, brick, action, host, target=target, scan_scope=scan_scope
+        )
         done = Event()
         worker = Thread(target=_refresh_direct, args=(operation, done), daemon=True)
         worker.start()
@@ -1010,7 +1063,7 @@ def _display_operation(filename, identity, window):
 
 def _scan_summary(row):
     verdict = row.get("verdict")
-    if verdict not in ("PASS", "INCOMPLETE", "BLOCK"):
+    if verdict not in ("PASS", "INCOMPLETE", "BLOCK", "STATIC_CLEAN"):
         return {}
     pin = row.get("receipt_sha256")
     count = row.get("observations")
@@ -1022,6 +1075,11 @@ def _scan_summary(row):
         observations=count if type(count) is int and 0 <= count < 2**31 else None,
     )
     _policy_gap_summary(view, row.get("policy_gaps"))
+    if verdict == "STATIC_CLEAN":
+        if view["observations"] != 0 or view.get("policy_gaps"):
+            view["verdict"] = "INCOMPLETE"
+        else:
+            view["full_scan_verdict"] = "INCOMPLETE"
     return view
 
 
@@ -1053,6 +1111,11 @@ def _operation_fields(row):
             else {}
         ),
         **(_scan_summary(row) if action == "scan" else {}),
+        **(
+            {"staged_attempt": "scan_timeout"}
+            if action == "check" and row.get("staged_attempt") == "scan_timeout"
+            else {}
+        ),
         "brick": row["brick"],
         "action": action
         if isinstance(action, str) and action in OPERATIONS
@@ -1640,18 +1703,72 @@ def _result_path(root: Path, action: str, operation: Path | None = None) -> Path
     return None
 
 
-def record_scan_result(result: dict) -> None:
+def _static_scope_clean(result):
+    """A completed local source check has no authority over deep verification."""
+    audit = result.get("static_security", {})
+    coverage = audit.get("audit_coverage", {})
+    policy = result.get("file_policy", {})
+    return (
+        result.get("schema") == "factory.repo-scan.v1"
+        and result.get("state") == result.get("verdict") == "INCOMPLETE"
+        and result.get("deep_audit") is None
+        and not result.get("source_partition")
+        and not result.get("static_security_error")
+        and audit.get("state") == "CLEAN"
+        and audit.get("findings") == []
+        and coverage.get("complete") is True
+        and coverage.get("inventory_complete") is True
+        and 0 < coverage.get("files_audited", 0) == coverage.get("files_discovered")
+        and policy.get("state") == "OBSERVED"
+        and policy.get("gaps") == 0
+        and not policy.get("leads")
+        and _static_receipt_current(result)
+    )
+
+
+def _static_receipt_current(result):
+    core = dict(result)
+    pin = core.pop("run_receipt_sha256", None)
+    fast = core.pop("fast_checks", None)
+    if fast is not None and (
+        fast.get("findings") != []
+        or fast.get("patterns", {}).get("state") != "OK"
+        or fast.get("dependencies", {}).get("state") not in ("SKIPPED", "NO_MANIFESTS")
+    ):
+        return False
+    return pin == compat_sha(core)
+
+
+def _same_static_scope(path, result):
+    scope = result.get("static_scope_sha256")
+    return scope and scope == live_record(path.with_suffix(".json")).get(
+        "static_scope_sha256"
+    )
+
+
+def _scan_scope_verdict(path, result, static_only, valid):
+    state = result.get("state")
+    if valid and state == result.get("verdict") == "PASS":
+        return "PASS"
+    if (
+        static_only
+        and valid
+        and _same_static_scope(path, result)
+        and _static_scope_clean(result)
+    ):
+        return "STATIC_CLEAN"
+    return "BLOCK" if state == "BLOCKED" else "INCOMPLETE"
+
+
+def record_scan_result(result: dict, *, static_only: bool = False) -> None:
     """Project only a normalized verdict, receipt digest and counts from the CLI."""
     try:
         path = _result_path(Path.cwd(), "scan")
         if path is None:
             return
-        state = result.get("state")
         pin = result.get("run_receipt_sha256")
         valid = re.fullmatch("[0-9a-f]{64}", str(pin))
-        verdict = "BLOCK" if state == "BLOCKED" else "INCOMPLETE"
-        if valid and state == result.get("verdict") == "PASS":
-            verdict = "PASS"
+        verdict = _scan_scope_verdict(path, result, static_only, valid)
         findings = result.get("static_security", {}).get("findings", [])
         view = dict(
             verdict=verdict,
@@ -2103,6 +2220,8 @@ def _workspace_operations(root: Path):
             if daily:
                 row["verdict"] = daily["verdict"]
                 row["receipt_sha256"] = daily["receipt_sha256"]
+                if attempt := _staged_attempt(row, daily):
+                    row["staged_attempt"] = attempt
         operations.append(row)
     operations.sort(key=lambda row: row["status"] != "running")
     # Split the reporting lane for display only. It is never a launchable binary.
@@ -2283,11 +2402,58 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
     }
 
 
+def _status_key(row):
+    if row.get("staged_attempt"):
+        return _retry_key(row)
+    return row["brick"], row["action"], row.get("host")
+
+
+def _superseded_attempt(row, newer):
+    legacy = (
+        row["brick"] == "prestige"
+        and row["action"] in _PRESTIGE_INPUTS
+        and not row.get("target_sha256")
+    )
+    if not legacy and row.get("staged_attempt") != "scan_timeout":
+        return False
+    ended = _parse_time(row["heartbeat_at"])
+    if newer and ended and newer >= ended:
+        row["history_only"] = True
+        row["resolved"] = False
+        return True
+    return False
+
+
+def _remember_retry(row, successes, superseding):
+    started = _parse_time(row["started_at"])
+    if not started:
+        return
+    if row.get("staged_attempt") == "review":
+        superseding.setdefault(_status_key(row), started)
+    elif _successful_retry(row):
+        if row["brick"] != "prestige" or row.get("target_sha256"):
+            successes.setdefault(_retry_key(row), started)
+        if row["brick"] == "prestige" and row.get("target_sha256"):
+            superseding.setdefault(_status_key(row), started)
+
+
+def _record_recovery(row, previous, retry):
+    ended = _parse_time(row["heartbeat_at"])
+    row["resolved"] = bool(retry and ended and retry >= ended)
+    if (
+        row["resolved"]
+        and _retry_key(previous) == _retry_key(row)
+        and not _needs_review(previous)
+    ):
+        previous["recovered"] = True
+
+
 def _command_activity(operations: list[dict]) -> dict[str, dict]:
     """Keep the latest result per command type even after the timeline scrolls."""
     latest_by_brick: dict[str, dict] = {}
     active_by_brick: dict[str, dict] = {}
     successes: dict[tuple, datetime] = {}
+    scoped_success = {}
     for row in operations:  # Newest starts first, including concurrent retries.
         brick = row["brick"]
         if row["status"] == "running":
@@ -2295,21 +2461,15 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
             continue
         identity = _retry_key(row)
         if not _needs_review(row):
-            started = _parse_time(row["started_at"])
-            if started and _successful_retry(row):
-                successes.setdefault(identity, started)
+            _remember_retry(row, successes, scoped_success)
             latest_by_brick.setdefault(brick, row)
             continue
-        retry = successes.get(identity)
-        ended = _parse_time(row["heartbeat_at"])
-        row["resolved"] = bool(retry and ended and retry >= ended)
-        previous = latest_by_brick.setdefault(brick, row)
-        if (
-            row["resolved"]
-            and _retry_key(previous) == identity
-            and not _needs_review(previous)
+        if identity not in successes and _superseded_attempt(
+            row, scoped_success.get(_status_key(row))
         ):
-            previous["recovered"] = True
+            continue
+        previous = latest_by_brick.setdefault(brick, row)
+        _record_recovery(row, previous, successes.get(identity))
         if _open_priority(row, previous):
             latest_by_brick[brick] = row
     return {"latest_by_brick": latest_by_brick, "active_by_brick": active_by_brick}

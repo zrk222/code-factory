@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Review local CSV, TSV and JSON exports with `factory audit data --file ledger.csv`. Scans and staged checks share the same value-free leads for sensitive fields, duplicate transactions, amount differences and journal imbalances.
+- Return unclear requirements and unassigned scenarios to Intake Grill. Studio can plan independent work while affected requirements wait for answers. Loop Passports recheck manifest claims, and missions reject stale PRDs or changed inputs.
+- Live resolves a repaired static-only scan for its exact scope while keeping deep verification pending.
+
 - Add offline file-policy receipts to scans and daily checks. Mixed-language projects get local configuration checks and explicit reasons for limited, unreadable and skipped inputs. Live groups coverage limits without exposing private paths.
 - Live now distinguishes prior warnings from open failures. In Studio, tracker results stay beside the action that produced them.
 

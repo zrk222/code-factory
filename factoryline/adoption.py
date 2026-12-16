@@ -2614,6 +2614,15 @@ def attach_stable_finding_ids(
         )
 
 
+def _validate_scan_profile(worker_config, deep, source_partition, oracle_options):
+    if worker_config is not None and not deep:
+        raise ValueError("--worker-config requires --deep")
+    if source_partition and (deep or oracle_options):
+        raise ValueError(
+            "--partition requires --static-only without runtime oracle evidence"
+        )
+
+
 def run_repo_scan(
     root: Path,
     *,
@@ -2622,6 +2631,7 @@ def run_repo_scan(
     oracle_options: dict[str, str] | None = None,
     max_files: int | None = None,
     source_partition: tuple[int, int] | None = None,
+    bind_static_scope: bool = False,
 ) -> dict[str, Any]:
     """Run every local audit lane unless explicitly restricted to static checks.
 
@@ -2629,12 +2639,7 @@ def run_repo_scan(
     workspace, but a clean result remains incomplete until the project supplies
     applicable runtime/test evidence.
     """
-    if worker_config is not None and not deep:
-        raise ValueError("--worker-config requires --deep")
-    if source_partition and (deep or oracle_options):
-        raise ValueError(
-            "--partition requires --static-only without runtime oracle evidence"
-        )
+    _validate_scan_profile(worker_config, deep, source_partition, oracle_options)
     from .review_audits import _validate_source_file_limit
 
     max_files = _validate_source_file_limit(max_files)
@@ -2684,6 +2689,8 @@ def run_repo_scan(
         ],
         "next_actions": _repo_scan_next_actions(deep_audit, static_security),
     }
+    if bind_static_scope and not deep and not source_partition:
+        result["static_scope_sha256"] = _sha(["static-only", str(workspace)])
     _bind_file_policy(workspace, result, file_inputs, max_files, source_partition)
     return _seal_repo_scan_result(result, security_error, source_partition)
 

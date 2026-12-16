@@ -31,6 +31,7 @@ def add_parser(sub: Any) -> None:
             "convergence",
             "governance",
             "workflows",
+            "data",
             "taxonomy",
             "agent-context",
             "actionability",
@@ -38,6 +39,11 @@ def add_parser(sub: Any) -> None:
     )
     code_audit.add_argument("--policy", default=".factory/review-audits.json")
     code_audit.add_argument("--root", default=".")
+    code_audit.add_argument(
+        "--file",
+        action="append",
+        help="audit data only. Local CSV, TSV or JSON export under --root. Repeat for independent files.",
+    )
     code_audit.add_argument("--round", dest="review_round", help="review round JSON")
     code_audit.add_argument("--previous", help="previous convergence receipt")
     code_audit.add_argument(
@@ -838,8 +844,58 @@ def _run_code(args: Any) -> int:
     return 0 if result["state"] == "no_structural_findings" else 2
 
 
+def _data_inputs(paths):
+    if not paths or len(paths) > 256:
+        return None
+    files = set()
+    for value in paths:
+        path = Path(value)
+        if (
+            path.anchor
+            or ".." in path.parts
+            or ":" in value
+            or path.suffix.lower() not in {".csv", ".tsv", ".json"}
+        ):
+            return None
+        files.add(path)
+    return sorted(files)
+
+
+def _run_data(args):
+    """Inspect only explicitly selected local exports. Nothing is posted or executed."""
+    from .adoption import _inventory_policy_entry
+    from .security_sensors.fast_checks import check_file_policy
+
+    files = _data_inputs(args.file)
+    if not files or args.live or args.out:
+        print(
+            json.dumps(
+                dict(
+                    state="INVALID",
+                    code="E_DATA_INPUT",
+                    message="Use 1 to 256 relative --file paths under --root (CSV, TSV or JSON). Use --json for a receipt. No --live or --out.",
+                )
+            ),
+            file=sys.stderr,
+        )
+        return 2
+    root = Path(args.root).resolve()
+    inputs = [_inventory_policy_entry(root / f, f.as_posix()) for f in files]
+    report = check_file_policy(root, inputs, len(files), records_required=True)
+    if args.json:
+        print(json.dumps(report, sort_keys=True))
+    else:
+        from .cli_first_lap import _print_file_policy
+
+        print(f"Local data audit · {report['state']} · review leads only")
+        _print_file_policy(report)
+    return 2 if report["gaps"] else 0
+
+
 def _audit_option_scope_error(args):
     """Apply audit option scope precedence before selecting a handler."""
+    if getattr(args, "file", None) and args.tool != "data":
+        return ("E_DATA_SCOPE", "--file requires audit data")
     if getattr(args, "security_only", False) and (
         args.tool != "security" or getattr(args, "full_repository", False)
     ):
@@ -933,6 +989,7 @@ def run(args: Any) -> int:
         "governance": _run_governance,
         "fingerprint": _run_fingerprint,
         "workflows": _run_workflows,
+        "data": _run_data,
         "taxonomy": _run_taxonomy,
         "agent-context": _run_agent_context,
         "actionability": _run_actionability,

@@ -160,11 +160,21 @@ def compile_product_text(
     force: bool = False,
     bindings: dict[str, str] | None = None,
     intake_binding: dict[str, Any] | None = None,
+    source_file: Path | None = None,
 ) -> dict[str, Any]:
     """Compile UTF-8 PRD text into a local Product Graph and gap inventory."""
     core = analyze_product_text(
         text, source_name=source_name, project=project, bindings=bindings
     )
+    core["source"]["scope"] = "captured_text"
+    if source_file is not None:
+        resolved = source_file.resolve()
+        core["source"]["scope"] = "external_snapshot"
+        if resolved.is_relative_to(Path(root).resolve()):
+            core["source"]["scope"] = "workspace"
+            core["source"]["workspace_path"] = resolved.relative_to(
+                Path(root).resolve()
+            ).as_posix()
     if intake_binding is not None:
         core["intake"] = intake_binding
         core["markers"] = [*core["markers"], "PRODUCT_INTAKE_CONFIRMATION_BOUND"]
@@ -265,15 +275,49 @@ def compile_product_prd(
         text,
         root=root,
         source_name=str(path),
+        source_file=path,
         project=project,
         force=force,
         intake_binding=intake_binding,
     )
 
 
+def _graph_source_errors(graph_path, graph):
+    source = graph["source"]
+    directory = Path(graph_path).resolve().parent
+    if any("requirement_ids" not in case for case in graph["acceptance"]):
+        return ["unbound acceptance examples. Recompile the product graph"]
+    local = source.get("workspace_path")
+    if not local and source.get("scope") != "captured_text":
+        return ["unbound PRD source. Place the PRD inside the workspace and recompile"]
+    try:
+        if local:
+            root = directory.parents[2]
+            current = (root / local).resolve()
+            if not current.is_relative_to(root) or not current.is_file():
+                return ["original PRD missing or outside workspace"]
+            if (
+                current.stat().st_size != source["bytes"]
+                or _sha_path(current) != source["sha256"]
+            ):
+                return ["original PRD source drift"]
+        captured = directory / "source.md"
+        if not captured.is_file():
+            return ["captured PRD source is missing"]
+        if _sha_path(captured) != source["sha256"]:
+            return ["captured PRD source drift"]
+    except (IndexError, KeyError, OSError, ValueError, TypeError, RuntimeError):
+        return ["PRD source unavailable"]
+    return []
+
+
 def verify_product_graph(graph_path: Path) -> dict[str, Any]:
     """Verify a Product Graph's own hash and its captured PRD source binding."""
     graph = _load_json(graph_path, PRODUCT_GRAPH_SCHEMA)
+    return _graph_verification(graph_path, graph)
+
+
+def _graph_verification(graph_path, graph):
     core = {
         key: value
         for key, value in graph.items()
@@ -282,11 +326,7 @@ def verify_product_graph(graph_path: Path) -> dict[str, Any]:
     errors: list[str] = []
     if _sha_bytes(_canonical(core)) != graph.get("graph_sha256"):
         errors.append("product graph hash mismatch")
-    source = Path(graph_path).resolve().parent / "source.md"
-    if not source.exists():
-        errors.append("captured PRD source is missing")
-    elif _sha_path(source) != graph.get("source", {}).get("sha256"):
-        errors.append("captured PRD source drift")
+    errors.extend(_graph_source_errors(graph_path, graph))
     return {
         "schema": "factory.product_graph.verification.v1",
         "valid": not errors,
@@ -309,6 +349,70 @@ def _slices_mermaid(plan: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _pending_intent(graph):
+    """Block uncovered requirements and all dependents, never unrelated slices."""
+    covered = {
+        rid for case in graph["acceptance"] for rid in case.get("requirement_ids", [])
+    }
+    pending = {r["id"] for r in graph["requirements"]} - covered
+    pending.update(g["target"] for g in graph["gaps"] if g["code"] == "SPEC_INTENT")
+    invalid = {g["target"] for g in graph["gaps"] if g["code"] == "SPEC_SCENARIO"}
+    for case in graph["acceptance"]:
+        if case["id"] in invalid:
+            pending.update(case["requirement_ids"])
+    dependents = {}
+    for item in graph["requirements"]:
+        for dependency in item["depends_on_requirements"]:
+            dependents.setdefault(dependency, set()).add(item["id"])
+    queue = list(pending)
+    while queue:
+        new = dependents.get(queue.pop(), set()) - pending
+        pending.update(new)
+        queue.extend(new)
+    return pending
+
+
+def _plan_slices(graph, maximum, pending):
+    slices = []
+    for name, group in _requirement_groups(graph["requirements"], maximum):
+        for blocked in (False, True):
+            rows = [r for r in group if (r["id"] in pending) == blocked]
+            if rows:
+                item = _value_slice(name, rows, graph)
+                if blocked:
+                    item["blocked_by"] = "intake_grill"
+                slices.append(item)
+    return slices
+
+
+def _prioritized_slices(graph, maximum=3):
+    pending = _pending_intent(graph)
+    slices = _plan_slices(graph, maximum, pending)
+    _bind_slice_dependencies(slices, graph["requirements"])
+    slices.sort(key=lambda item: (-item["score"]["priority"], item["id"]))
+    return pending, slices
+
+
+def _graph_for_planning(graph_path):
+    graph = _load_json(graph_path, PRODUCT_GRAPH_SCHEMA)
+    verification = _graph_verification(graph_path, graph)
+    if not verification["valid"]:
+        raise ProductMissionError(
+            "MISSION_INPUT_DRIFT", ", ".join(verification["errors"])
+        )
+    blocking = [
+        item["code"]
+        for item in graph.get("gaps", [])
+        if item.get("severity") == "blocking"
+        and item.get("return_to") != "intake_grill"
+    ]
+    if blocking:
+        raise ProductMissionError(
+            "MISSION_BLOCKED_BY_PRODUCT_GAPS", ", ".join(blocking)
+        )
+    return graph
+
+
 def plan_value_slices(
     graph_path: Path, root: Path, max_requirements: int = 3, force: bool = False
 ) -> dict:
@@ -318,23 +422,8 @@ def plan_value_slices(
             "SLICE_BOUND_INVALID",
             f"max requirements must be 1-{MAX_SLICE_REQUIREMENTS}",
         )
-    graph = _load_json(graph_path, PRODUCT_GRAPH_SCHEMA)
-    blocking = [
-        item for item in graph.get("gaps", []) if item.get("severity") == "blocking"
-    ]
-    if blocking:
-        raise ProductMissionError(
-            "MISSION_BLOCKED_BY_PRODUCT_GAPS",
-            ", ".join(item["code"] for item in blocking),
-        )
-    slices = [
-        _value_slice(name, requirements, graph)
-        for name, requirements in _requirement_groups(
-            graph["requirements"], max_requirements
-        )
-    ]
-    _bind_slice_dependencies(slices, graph["requirements"])
-    slices.sort(key=lambda item: (-item["score"]["priority"], item["id"]))
+    graph = _graph_for_planning(graph_path)
+    pending, slices = _prioritized_slices(graph, max_requirements)
     assigned, expected = _validate_slice_coverage(slices, graph["requirements"])
     core = {
         "schema": VALUE_SLICES_SCHEMA,
@@ -347,12 +436,12 @@ def plan_value_slices(
             "assigned": len(assigned),
             "deferred": [],
             "rejected": [],
-            "unresolved": [],
-            "complete": True,
+            "unresolved": sorted(pending),
+            "complete": not pending,
         },
-        "status": "ready",
+        "status": "needs_input" if pending else "ready",
         "markers": [
-            "VALUE_SLICES_COVERAGE_COMPLETE",
+            "INTAKE_GRILL_REQUIRED" if pending else "VALUE_SLICES_COVERAGE_COMPLETE",
             "DEPENDENCY_ORDER_DETERMINISTIC",
             "VALUE_SLICE_SCORE_DETERMINISTIC",
             "VERTICAL_SLICE_CONTRACT_BOUND",
@@ -849,16 +938,7 @@ def _validated_slices(path: Path) -> dict[str, Any]:
 
 def _validated_graph(slices: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
     graph_path = Path(slices["graph_path"])
-    graph = _load_json(graph_path, PRODUCT_GRAPH_SCHEMA)
-    core = {
-        key: value
-        for key, value in graph.items()
-        if key not in {"graph_sha256", "generated_at"}
-    }
-    if _sha_bytes(_canonical(core)) != graph["graph_sha256"]:
-        raise ProductMissionError(
-            "MISSION_INPUT_DRIFT", "Product Graph content hash is invalid"
-        )
+    graph = _graph_for_planning(graph_path)
     if slices.get("graph_sha256") != graph.get("graph_sha256"):
         raise ProductMissionError(
             "MISSION_INPUT_DRIFT",
@@ -884,6 +964,18 @@ def _existing_mission(path: Path, force: bool) -> dict[str, Any] | None:
     raise ProductMissionError(
         "MISSION_EXISTS", f"mission exists but is invalid: {path}; use --force"
     )
+
+
+def _require_same_mission(existing, selected, owner, executor, budget, inputs):
+    requested = dict(
+        slice=selected, owner=owner.strip(), executor=executor, budgets=budget
+    )
+    previous = {key: existing[key] for key in requested}
+    if previous != requested or existing["inputs"] != inputs:
+        raise ProductMissionError(
+            "MISSION_INPUT_DRIFT",
+            "Mission contract changed. Review the new inputs before replacing the plan.",
+        )
 
 
 def _optional_mission_inputs(
@@ -1027,14 +1119,16 @@ def create_mission(
     slices = _validated_slices(slices_path)
     graph_path, graph = _validated_graph(slices)
     selected = _selected_slice(slices, slice_id)
+    if blocked := _pending_intent(graph).intersection(selected["requirement_ids"]):
+        raise ProductMissionError(
+            "INTAKE_GRILL_REQUIRED",
+            "Resolve intent before starting " + ", ".join(sorted(blocked)),
+        )
     mission_id = _slug(f"{slices['project']}-{slice_id}", "mission")[:64]
     directory = Path(root).resolve() / ".factory" / "missions" / mission_id
     workspace_path = Path(root).resolve() / ".factory" / "worktrees" / mission_id
     branch_name = f"codex/{mission_id}"[:120]
     mission_path = directory / "mission.json"
-    existing = _existing_mission(mission_path, force)
-    if existing is not None:
-        return existing
     budget = {
         name: _bounded_budget(name, value)
         for name, value in {
@@ -1044,7 +1138,23 @@ def create_mission(
             "max_cost_usd": max_cost_usd,
         }.items()
     }
-    loop_manifest = default_manifest(mission_id, owner)
+    optional_inputs, optional_markers = _optional_mission_inputs(
+        Path(root), readiness_path, graph, require_intake
+    )
+    inputs = {
+        "graph_path": str(graph_path.resolve()),
+        "graph_file_sha256": _sha_path(graph_path),
+        "graph_sha256": graph["graph_sha256"],
+        "slices_path": str(Path(slices_path).resolve()),
+        "slices_file_sha256": _sha_path(slices_path),
+        "slices_sha256": slices["slices_sha256"],
+        **optional_inputs,
+    }
+    existing = _existing_mission(mission_path, force)
+    if existing is not None:
+        _require_same_mission(existing, selected, owner, executor, budget, inputs)
+        return existing
+    loop_manifest = default_manifest(mission_id, owner.strip())
     loop_manifest.update(
         {
             "autonomy": "supervised",
@@ -1085,18 +1195,6 @@ def create_mission(
         "verdict": passport["verdict"],
     }
     criteria = _completion_criteria(selected)
-    inputs = {
-        "graph_path": str(graph_path.resolve()),
-        "graph_file_sha256": _sha_path(graph_path),
-        "graph_sha256": graph["graph_sha256"],
-        "slices_path": str(Path(slices_path).resolve()),
-        "slices_file_sha256": _sha_path(slices_path),
-        "slices_sha256": slices["slices_sha256"],
-    }
-    optional_inputs, optional_markers = _optional_mission_inputs(
-        Path(root), readiness_path, graph, require_intake
-    )
-    inputs.update(optional_inputs)
     task_packet = _small_agent_task_packet(
         mission_id,
         graph_path,
@@ -1245,6 +1343,8 @@ def _verify_primary_input(mission: dict[str, Any], name: str) -> list[str]:
         return [f"missing {name} input"]
     if _sha_path(path) != mission["inputs"][f"{name}_file_sha256"]:
         return [f"{name} input drift"]
+    if name == "graph":
+        return verify_product_graph(path)["errors"]
     return []
 
 
@@ -1281,10 +1381,14 @@ def _verify_mission_passport(mission: dict[str, Any]) -> list[str]:
     if not path.exists():
         return ["missing Loop Passport"]
     result = verify_loop_passport(path)
-    if (
-        not result["valid"]
-        or result["passport_sha256"] != mission["loop"]["passport_sha256"]
-    ):
+    claims = {
+        key: mission["loop"][key]
+        for key in ("manifest_path", "manifest_sha256", "passport_sha256")
+    }
+    claims.update(
+        loop_id=mission["id"], owner=mission["owner"], budgets=mission["budgets"]
+    )
+    if not result["valid"] or any(result.get(k) != v for k, v in claims.items()):
         return ["Loop Passport invalid or changed"]
     return []
 

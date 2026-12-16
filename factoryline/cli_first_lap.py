@@ -3548,6 +3548,7 @@ def _workspace_scan(args: Any) -> dict:
         max_files=args.max_files,
         source_partition=partition,
         deep=args.deep,
+        bind_static_scope=not args.deep,
         worker_config=args.worker_config,
         oracle_options={
             name: getattr(args, name, None)
@@ -3734,7 +3735,10 @@ def _run_scan(args: Any) -> int:
     if os.environ.get("FACTORY_LIVE_OPERATION") or os.environ.get("FACTORY_LIVE_HOST"):
         from .live_activity import record_scan_result
 
-        record_scan_result(result)
+        record_scan_result(
+            result,
+            static_only=not (args.deep or args.staged or args.require_complete or code),
+        )
     return _render_scan_result(
         result, args, code, elapsed=time.perf_counter() - started
     )
@@ -3895,8 +3899,11 @@ def _print_file_policy(policy):
     print(
         f"File policy · {policy['total']} entries · {len(policy['leads'])} leads · {policy['gaps']} limited or skipped"
     )
+    if checked := sum(row.get("records_checked", 0) for row in policy["files"]):
+        print(f"  Data review · {checked} records checked locally · values omitted")
     for lead in policy["leads"][:8]:
-        print(f"  Review {ascii(lead['path'])} · {lead['message']}")
+        location = f" line {lead['line']}" if lead.get("line") else ""
+        print(f"  Review {ascii(lead['path'])}{location} · {lead['message']}")
     if len(policy["leads"]) > 8:
         print("  Use --json for the complete list of review leads.")
     groups = {}
