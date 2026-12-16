@@ -496,3 +496,56 @@ helpers = module_fixture_helper_epoch()
 assert helpers and all(helper in CACHE_HELPERS for helper in helpers)
 """
     subprocess.run([sys.executable, "-B", "-c", script, first], check=True, timeout=30)
+
+
+def test_local_witness_requires_external_check_only_after_local_eligibility(
+    monkeypatch,
+):
+    import ast
+    from types import SimpleNamespace
+    from factoryline import mock_fixture_provenance as fixture, pytest_collection_audit
+
+    fn = ast.parse("def test_login():\n    label = 'sample'").body[0]
+    assignment = fn.body[0]
+    index = {"source": SimpleNamespace(parents={"test_login.py": {id(assignment): fn}})}
+    calls = []
+
+    def reject_external(*args):
+        calls.append(args[-1])
+        return False
+
+    monkeypatch.setattr(
+        fixture, "_app_test_function_external_uses_clear", reject_external
+    )
+    for name in (
+        "_app_drf_enrollment",
+        "_app_pytest_store_enrollment",
+        "_app_unittest_enrollment",
+    ):
+        monkeypatch.setattr(fixture, name, lambda *_: None)
+    for witness in (None, {"bound": True}):
+        monkeypatch.setattr(
+            pytest_collection_audit,
+            "captured_pytest_django_user_fixture",
+            lambda *_, value=witness: value,
+        )
+        outcome = fixture._application_test_secret_from_local_binding(
+            index, "test_login.py", assignment.value, assignment, "label"
+        )
+        assert not outcome["eligible"] and outcome["classification"] == "UNPROVEN"
+        assert calls == ([fn] if witness else [])
+    assert "non-test caller" in outcome["reason"]
+
+
+def test_no_factory_creation_does_not_search_for_provider(monkeypatch):
+    from factoryline import credential_identity_audit as audit
+
+    monkeypatch.setattr(
+        audit, "_app_factory_test_context", lambda *_: (None, None, {}, ())
+    )
+    monkeypatch.setattr(
+        audit,
+        "_app_factory_client_requests",
+        lambda *_: pytest.fail("unreachable client query"),
+    )
+    assert audit._app_factory_test_authority({}, None, None, "label") is None

@@ -5665,8 +5665,6 @@ def _application_test_secret_from_local_binding(
         or function.decorator_list
     ):
         return _django_unknown("literal is not a direct test-function declaration")
-    if not _app_test_function_external_uses_clear(index, path, function):
-        return _django_unknown("test-account creator has a captured non-test caller")
     if _app_local_assignment(function, secret) is not assignment:
         return _django_unknown("credential is rebound or not a unique local binding")
     owner = parents.get(id(function))
@@ -5684,6 +5682,10 @@ def _application_test_secret_from_local_binding(
         return _django_unknown(
             "captured framework authority creation and same-client exercise are unresolved"
         )
+    # Prove local eligibility before the whole-project caller walk. Every
+    # candidate still needs a complete, current external-use check.
+    if not _app_test_function_external_uses_clear(index, path, function):
+        return _django_unknown("test-account creator has a captured non-test caller")
     return _application_test_secret_witness(
         index, path, literal, assignment, function, secret, witness
     )
@@ -5717,9 +5719,10 @@ def _app_test_function_external_uses_clear(index, selected_path, selected_functi
             if path == selected_path and owner is selected_function:
                 continue
             selected = _app_source_symbol(index, path, node, owner)
-            if selected == (selected_path, selected_function) or _app_expression_name(
-                index, path, node, owner
-            ) == _django_name(index, selected_path):
+            if (
+                selected == (selected_path, selected_function)
+                or _app_expression_name(index, path, node, owner) == target
+            ):
                 return False
     return True
 

@@ -4378,8 +4378,10 @@ def _app_factory_test_authority(index, path, assignment, secret):
         return None
     source, function, parents, nodes = context
     creates = _app_factory_creation_calls(index, path, function, secret, nodes, fixture)
+    if not creates:
+        return None
     requests = _app_factory_client_requests(index, path, function)
-    if not creates or not requests:
+    if not requests:
         return None
     exercised, request_permitted = _app_factory_exercised_requests(
         function, secret, requests, parents
@@ -4881,10 +4883,11 @@ def _app_factory_client_requests(index, path, function):
         )
         if requests:
             clients.extend(requests)
-    if _app_factory_provider_closed(index, path, "rest_framework.test.APIClient"):
-        clients.extend(
-            _app_factory_inline_client_requests(index, path, function, fixture)
-        )
+    inline = _app_factory_inline_client_requests(index, path, function, fixture)
+    if inline and _app_factory_provider_closed(
+        index, path, "rest_framework.test.APIClient"
+    ):
+        clients.extend(inline)
     return clients
 
 

@@ -3588,19 +3588,32 @@ def _db_python_call_contexts(unique, import_module):
 def _db_python_bind_tree_calls(
     module, path, tree, digest, functions, project_trees, import_module
 ):
+    if not functions:
+        return
     parents = {
         child: parent
         for parent in ast.walk(tree)
         for child in ast.iter_child_nodes(parent)
     }
-    imports = [n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)]
+    # Resolve only matching imports, preserving duplicates and lexical order.
+    imports = defaultdict(list)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for local in {alias.asname or alias.name for alias in node.names}:
+                imports[local].append(node)
     stability = {}
     for call in ast.walk(tree):
         if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
             continue
         local = call.func.id
         options = _db_python_call_options(
-            module, local, call, imports, parents, functions, import_module
+            module,
+            local,
+            call,
+            imports.get(local, ()),
+            parents,
+            functions,
+            import_module,
         )
         if len(options) != 1:
             continue
