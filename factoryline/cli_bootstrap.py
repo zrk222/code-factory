@@ -29,7 +29,7 @@ Start here:
 
 Go further:
   Python-only scan   factory scan --static-only --root .
-  Open dashboard     factory studio --root .
+  Open Studio        factory studio --root .  or  factory studio --attach
   Watch live work    factory live --popup  or  factory live --attach --root .
   Check the 5 bricks factory doctor
   Preview the chain  factory init && factory assemble <feature> --dry-run
@@ -77,6 +77,10 @@ def main(argv=None) -> int:
         from .protocol import _emit_version
 
         return _emit_version("--json" in values)
+    if values[:1] == ["studio"] and "--attach" in values:
+        from .cli_studio import attach_studio
+
+        return attach_studio(values[1:], _auto_panel, _terminal_host())
     if values[:1] == ["live"]:
         from .cli_studio import run_live
 
@@ -154,7 +158,16 @@ def _auto_panel(values, host):
         "--pre-commit-config",
     }.intersection(values):
         return None
-    if values[0] in ("mcp", "live", "completion") or host in ("muse", "codex"):
+    if values[0] in ("mcp", "live", "completion", "studio") or host in (
+        "muse",
+        "codex",
+    ):
+        return None
+    if (
+        env.get("TERM") == "dumb"
+        and host in (None, "terminal")
+        and not _terminal_host()
+    ):
         return None
     if mode == "popup":
         return "popup"
@@ -164,7 +177,9 @@ def _auto_panel(values, host):
 
 
 def _interactive_host(host):
-    return (host or _terminal_host()) in ("claude", "opencode", "deepseek") or (
+    if host in (None, "terminal"):
+        host = _terminal_host()
+    return host in ("claude", "opencode", "deepseek") or (
         sys.stdin is not None
         and sys.stdin.isatty()
         and sys.stderr is not None
@@ -178,6 +193,9 @@ def _local_display(env):
         for k in (
             "CI",
             "SSH_CONNECTION",
+            "SSH_CLIENT",
+            "VSCODE_REMOTE_NAME",
+            "GITHUB_ACTIONS",
             "SSH_TTY",
             "CODESPACES",
             "PYTEST_CURRENT_TEST",
@@ -187,7 +205,7 @@ def _local_display(env):
         )
     ):
         return False
-    if env.get("CLAUDE_CODE_REMOTE") in ("true", "1") or env.get("TERM") == "dumb":
+    if env.get("CLAUDE_CODE_REMOTE") in ("true", "1"):
         return False
     return sys.platform in ("win32", "darwin") or bool(
         env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")
@@ -206,6 +224,7 @@ def _local_client(values, host, panel=None):
             _live_action(values),
             lambda: _run_command(values),
             arguments=values,
+            workspace=_root_from_argv,
             scan_scope=_static_scan_scope,
             panel=(lambda root, directory: present_live(root, directory, panel))
             if panel

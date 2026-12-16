@@ -854,6 +854,13 @@
     [data-panel="true"] #token-savings :is(.stat-sub,.token-readout) {font-size:.72rem;overflow-wrap:anywhere}
     [data-panel="true"] .pilot {margin:8px 0;border-radius:11px}
     .panel-coach {display:contents}
+    #studio-review {display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;grid-column:1/-1;padding:6px 12px;border-bottom:1px solid var(--border)}
+    #studio-review strong {font-size:.88rem}
+    #studio-result,#studio-state {font-size:.79rem;color:var(--muted);overflow-wrap:anywhere}
+    #studio-state {margin-left:6px;font-weight:500}
+    #studio-proof {min-height:36px;padding:4px 10px;font-size:.81rem}
+    [data-panel="true"] #studio-review strong {display:none}
+    [data-panel="true"] #studio-proof {min-height:44px}
     [data-panel="true"] .panel-coach {display:block;margin:8px 0}
     [data-panel="true"] .panel-coach > summary:not([hidden]) {cursor:pointer;padding:10px 8px;min-height:44px;font-size:.82rem;font-weight:680}
     [data-panel="true"] .pilot-head {padding:4px 5px}
@@ -1016,8 +1023,13 @@
     </header>
 
     <details class="panel-coach" open>
-    <summary id="panel-coach-label" hidden>Workspace coach</summary>
+    <summary id="panel-coach-label" hidden>Factory Studio <span id="studio-state">Workspace review</span></summary>
     <section class="pilot" aria-label="Workspace coach">
+      <div id="studio-review">
+        <strong>Factory Studio</strong>
+        <button type="button" id="studio-proof" aria-controls="studio-result">Review latest proof</button>
+        <span id="studio-result" role="status">Native and TypeScript receipts · read only</span>
+      </div>
       <div class="pilot-head">
         <strong><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m16 8-2.8 5.2L8 16l2.8-5.2Z" fill="currentColor"/></svg>Next move</strong>
         <div role="group" aria-label="Workspace view" class="modes">
@@ -3093,6 +3105,21 @@
       }
     }
     pilotNode("scope-refresh").addEventListener("click",()=>refreshScope(true));
+    pilotNode("studio-proof").addEventListener("click",async event=>{
+      const button=event.currentTarget, result=pilotNode("studio-result");
+      button.disabled=true;
+      result.textContent="Checking the latest receipt…";
+      try {
+        const response=await fetch("/api/live/studio",{headers:{"X-Factory-Studio-Token":token},cache:"no-store",signal:pollSignal()});
+        if (!response.ok) throw new Error();
+        const {status}=await response.json();
+        const labels={NO_RECEIPT:"No reviewed native or TypeScript receipt.",STALE:"Inputs changed. Run First Proof again.",
+          CAUGHT:"Test caught the change.",MISSED:"Test missed the change. Strengthen the assertion.",
+          BLOCKED:"Proof blocked. Check the inputs.",INCOMPLETE:"Evidence incomplete. Check the receipt."};
+        result.textContent=Object.hasOwn(labels,status) ? labels[status]+" · "+new Date().toLocaleTimeString() : "Receipt unavailable. Check First Proof.";
+      } catch { result.textContent="Review unavailable. Reconnect and retry."; }
+      finally { button.disabled=false; }
+    });
     function paintCoach(data) {
       paintWeek(data.weekly,data.token_savings,data.proof_outcomes);
       if (checkedMission!==missionKey(data)) packageProgress.hidden=true;
@@ -3101,6 +3128,7 @@
       const waiting=data.assembly?.status==="waiting_for_human";
       const issue=Number(attentionCount.textContent)>0;
       const running=isActive || busy;
+      if (compactPanel) pilotNode("studio-state").textContent=waiting?"Approval needed":issue?"Review issues":running?"Working":"Workspace review";
       pilotCheck.hidden=!state;
       pilotCheck.disabled=state==="CHECKING" || state==="EMPTY" || waiting || paused || Boolean(data.active_by_brick?.factory && !data.active_by_brick.factory.preparing);
       pilotCheck.textContent=state==="CHECKING"?"Checking…":state==="PREPARING"?"Queue recheck":"Recheck staged";

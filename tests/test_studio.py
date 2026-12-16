@@ -4067,6 +4067,102 @@ def test_live_direct_ide_launches_once_without_changing_the_command(
     assert cli.main(["scan"]) == 7 and len(calls) == 5
 
 
+def test_live_studio_activation_routes_to_the_current_host_and_keeps_json_small(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import (
+        cli_bootstrap as cli,
+        cli_studio as ui,
+        live_activity as live,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_local_display", lambda env: True)
+    monkeypatch.setattr(cli, "_editor_host", lambda env: None)
+    monkeypatch.setattr(cli, "_terminal_host", lambda: "opencode")
+    monkeypatch.setenv("FACTORY_LIVE_AUTO", "auto")
+    for name in ("FACTORY_LIVE_APP", "FACTORY_LIVE_HOST", "T3CODE_THREAD_ID"):
+        monkeypatch.delenv(name, raising=False)
+    root = tmp_path / "project"
+    root.mkdir()
+    url = "http://127.0.0.1:41863/activity"
+    opened = []
+    monkeypatch.setattr(ui, "_attach_activity", lambda *_: url)
+    monkeypatch.setattr(ui, "_phone_open", opened.append)
+    args = ["studio", "--attach", "--root", str(root), "--json"]
+    for _ in range(2):
+        assert cli.main(args) == 0
+        raw = capsys.readouterr().out
+        assert len(raw) < 430 and str(root) not in raw
+        packet = json.loads(raw)
+        assert packet["url"] == url + "?view=guided&panel=1"
+        assert packet["read_only"] is True
+    assert opened == [url]
+    assert (
+        cli.main(["live", "--host", "deepseek", "--root", str(root), "--attach"]) == 0
+    )
+    assert capsys.readouterr().out.strip() == url and opened == [url, url]
+    monkeypatch.setattr(cli, "_editor_host", lambda env: "cursor")
+    assert cli.main(args) == 0
+    with live.app_scope("opencode"):
+        record = live.live_record(live.live_directory(root) / "panel.json")
+        assert record["host"] == "cursor"
+        assert (
+            record["workspace_sha256"]
+            == live.activity_identity(root)["workspace_sha256"]
+        )
+    assert not (tmp_path / ".factory").exists()
+    assert len(opened) == 2
+    monkeypatch.setattr(cli, "_run_command", lambda _: 7)
+    monkeypatch.setattr(ui, "_activity_url", lambda *_: url)
+    assert cli.main(["check", "--root", str(root)]) == 7
+    assert cli.main(["check", "--root=project"]) == 7
+    with live.app_scope("opencode"):
+        assert [
+            op["exit_code"] for op in live.live_view_snapshot(root)["operations"]
+        ] == [7, 7]
+    assert not (tmp_path / ".factory").exists()
+    monkeypatch.setenv("FACTORY_LIVE_AUTO", "popup")
+    assert cli.main([*args, "--app", "other", "--no-browser"]) == 0
+    assert len(opened) == 2
+    assert cli._auto_panel(["studio", "--check"], "terminal") is None
+    assert cli._auto_panel(["studio", "--no-browser"], "terminal") is None
+    with pytest.raises(SystemExit) as exc:
+        cli.main([*args, "--", "factory", "scan"])
+    assert exc.value.code == 2
+
+
+def test_live_piped_ide_can_present_only_on_a_local_desktop(monkeypatch):
+    from factoryline import cli_bootstrap as cli
+
+    for key in (
+        "CI",
+        "GITHUB_ACTIONS",
+        "SSH_CLIENT",
+        "SSH_TTY",
+        "SSH_CONNECTION",
+        "CODESPACES",
+        "T3CODE_THREAD_ID",
+        "PYTEST_CURRENT_TEST",
+        "VSCODE_AGENT_FOLDER",
+        "VSCODE_REMOTE_NAME",
+        "FACTORY_LIVE_OPERATION",
+        "CLAUDE_CODE_REMOTE",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("TERM", "dumb")
+    monkeypatch.setenv("FACTORY_LIVE_AUTO", "auto")
+    monkeypatch.setattr(cli, "_terminal_host", lambda: None)
+    monkeypatch.setattr(cli, "_editor_host", lambda _: None)
+    assert cli._auto_panel(["scan"], "terminal") is None
+    for host in ("opencode", "deepseek", "claude"):
+        assert cli._auto_panel(["scan"], host) == "popup"
+    assert cli._auto_panel(["check"], "vscode") == "vscode"
+    monkeypatch.setenv("SSH_CLIENT", "remote")
+    assert cli._auto_panel(["check"], "opencode") is None
+
+
 def test_live_presentation_failure_and_remote_shell_guards(tmp_path, monkeypatch):
     from factoryline import (
         cli_bootstrap as cli,
@@ -5138,6 +5234,14 @@ def test_live_phone_auto_rewards_receipt_and_real_progress(tmp_path):
             )
             page.goto(url)
             expect(page.locator("#panel-nav")).to_be_visible()
+            page.route(
+                "http://studio.test/api/live/studio",
+                lambda route: route.fulfill(json={"status": "STALE"}),
+            )
+            page.locator("#panel-coach-label").click()
+            page.locator("#studio-proof").click()
+            expect(page.locator("#studio-result")).to_contain_text("Inputs changed")
+            page.locator("#panel-coach-label").click()
             expect(page.locator("#token-savings #live-progress-card")).to_be_visible()
             expect(page.locator("#live-progress-arc")).to_have_attribute(
                 "stroke-dashoffset", "50"
@@ -6136,6 +6240,20 @@ def test_live_viewer_can_be_embedded_by_ide_panes_but_studio_cannot(tmp_path):
             assert "@media (max-width: 520px)" in body
             assert 'data-empty="true"' in body
             assert 'opencode: "OpenCode"' in body
+            assert "Review latest proof" in body
+            connection.request("GET", "/api/live/studio")
+            response = connection.getresponse()
+            assert response.status == 403
+            response.read()
+            connection.request(
+                "GET",
+                "/api/live/studio",
+                headers={"X-Factory-Studio-Token": "local-proof"},
+            )
+            response = connection.getresponse()
+            assert response.status == 200 and json.loads(response.read()) == {
+                "status": "NO_RECEIPT"
+            }
             connection.request("POST", "/api/activity/stop")
             response = connection.getresponse()
             assert response.status == 405
@@ -7453,7 +7571,10 @@ def test_studio_grill_plans_only_a_confirmed_independent_slice(tmp_path):
         _intake_round(tmp_path, draft, "confirm", confirmed=True)
 
 
-def test_static_scan_cli_publishes_only_explicit_scope(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("auto_panel", [True, False])
+def test_static_scan_cli_publishes_only_explicit_scope(
+    tmp_path, monkeypatch, capsys, auto_panel
+):
     from factoryline import cli_bootstrap, live_activity as live
 
     monkeypatch.chdir(tmp_path)
@@ -7463,7 +7584,14 @@ def test_static_scan_cli_publishes_only_explicit_scope(tmp_path, monkeypatch, ca
     root = tmp_path / "sample"
     root.mkdir()
     (root / "app.py").write_text("def ready(): return True\n", encoding="utf8")
-    directory = live.live_directory(tmp_path, create=True)
+    viewing = tmp_path
+    if auto_panel:
+        from factoryline import cli_studio
+
+        viewing = root
+        monkeypatch.setattr(cli_bootstrap, "_auto_panel", lambda *_: "vscode")
+        monkeypatch.setattr(cli_studio, "present_live", lambda *_: None)
+    directory = live.live_directory(viewing, create=True)
     live.write_live_record(directory / "viewer.json", {"port": 4567})
     for strict in (False, True):
         args = [
@@ -7480,7 +7608,7 @@ def test_static_scan_cli_publishes_only_explicit_scope(tmp_path, monkeypatch, ca
         result = json.loads(capsys.readouterr().out)
         assert code == (2 if strict else 0)
         assert result["verdict"] == "INCOMPLETE"
-        view = live.live_view_snapshot(tmp_path)["operations"][0]
+        view = live.live_view_snapshot(viewing)["operations"][0]
         assert view["verdict"] == ("INCOMPLETE" if strict else "STATIC_CLEAN")
 
 
