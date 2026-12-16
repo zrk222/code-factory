@@ -33,6 +33,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            .integration/prestige/pyproject.toml
       - name: Install optional native acceptance tools
         run: python -m pip install -e ".[dev]" ./.integration/prestige pytest playwright==1.57.0
       - name: Install the pinned Playwright browser
@@ -109,6 +113,11 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            .integration/spec/pyproject.toml
+            .integration/forge/pyproject.toml
       - name: Install exact checked-out tool sources
         run: python -m pip install -e . -e .integration/spec -e .integration/forge pytest
       - name: Verify native handoff and stale-evidence controls
@@ -146,6 +155,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install test dependencies
         run: python -m pip install -e ".[dev]" pytest
       - name: Exercise actual signed worker handshake, stop, and cleanup
@@ -487,15 +498,13 @@ jobs:
       - name: Audit production and build dependencies without ignore rules
         run: npm run audit
       - run: npm test
-      - name: Exercise Muse receipt integrity and hook event handling
+      - name: Exercise Muse receipts, Jev controls and T3 checkpoint rewinds in parallel
         working-directory: .
-        run: node --test plugins/muse-code-factory-audit/tests/mcp-server.test.mjs
-      - name: Exercise offline Jev evaluation and failure controls
-        working-directory: .
-        run: node --test scripts/evaluate_jev.test.mjs
-      - name: Exercise T3 checkpoint and rewind controls
-        working-directory: .
-        run: node --test scripts/t3_checkpoint_projection.test.mjs
+        run: >-
+          node --test
+          plugins/muse-code-factory-audit/tests/mcp-server.test.mjs
+          scripts/evaluate_jev.test.mjs
+          scripts/t3_checkpoint_projection.test.mjs
 
   video-regressions:
     runs-on: ubuntu-latest

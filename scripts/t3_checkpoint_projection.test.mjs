@@ -108,6 +108,15 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
     await assert.rejects(resolveCheckpoint(changed, registration), match);
   };
   await reject((p) => { p.thread.worktreePath = sibling; }, /does not target/);
+  await reject((p) => { p.checkpointScopes[0].cwd = sibling; }, /does not target/);
+  git(worktree, "update-ref", end.ref, base);
+  const moved = await resolveCheckpoint(snapshot, registration);
+  assert.notEqual(moved.generation, receipt.generation);
+  assert.equal(moved.candidate_commit, base);
+  git(worktree, "update-ref", end.ref, git(worktree, "rev-parse", "HEAD^{tree}"));
+  await assert.rejects(resolveCheckpoint(snapshot, registration));
+  git(worktree, "update-ref", end.ref, candidate);
+  assert.deepEqual(await resolveCheckpoint(snapshot, registration), receipt);
   await reject((p) => { p.thread.rollbackRequestId = "rewind:1"; }, /rewind requires/);
   await reject((p) => { p.thread.rollbackCompletedRequestId = "rewind:1"; }, /rewind requires/);
   await reject((p) => { p.runs[0].status = "rolled_back"; }, /rewound/);

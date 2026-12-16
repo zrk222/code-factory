@@ -59,18 +59,22 @@ function requireCurrentHistory({ checkpoints, runs }) {
   }
 }
 
-async function linkedWorktree(worktree, thread = {}) {
+async function linkedWorktree(worktree, thread = {}, refs = []) {
   const root = await canonicalPath(worktree);
   // A T3 project opened directly on a linked Git worktree has no T3-managed
   // worktreePath. Its canonical root checkpoint scope is still authoritative.
   if (thread.worktreePath != null && await canonicalPath(thread.worktreePath) !== root) {
     blocked("snapshot does not target the registered worktree");
   }
-  const top = await canonicalPath(git(root, "rev-parse", "--show-toplevel"));
-  const gitDir = await canonicalPath(git(root, "rev-parse", "--absolute-git-dir"));
-  const common = await canonicalPath(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"));
+  // Only exactCheckpoint-generated refs reach rev-parse. Re-read both objects
+  // with the worktree identity on every validation, including after proof.
+  const fields = git(root, "rev-parse", "--path-format=absolute", "--show-toplevel",
+    "--absolute-git-dir", "--git-common-dir", ...refs.map(ref => `${ref}^{commit}`)).split(/\r?\n/);
+  const commits = fields.slice(3);
+  if (fields.length !== 3 + refs.length || !commits.every(commitId)) blocked("invalid checkpoint identity");
+  const [top, gitDir, common] = await Promise.all(fields.slice(0, 3).map(canonicalPath));
   if (top !== root || gitDir === common) blocked("registered path must be a linked Git worktree");
-  return { root, gitDir, common };
+  return { root, gitDir, common, commits };
 }
 
 function latestCompletedRun(runs, threadId) {
@@ -85,12 +89,11 @@ function latestCompletedRun(runs, threadId) {
   return run;
 }
 
-async function rootCheckpointScope(checkpointScopes, threadId, root) {
+function rootCheckpointScope(checkpointScopes, threadId) {
   const scopes = checkpointScopes.filter((scope) => scope.kind === "root_run");
   const scope = scopes[0];
   if (scopes.length !== 1 || scope.threadId !== threadId || !identifier(scope.id)
-    || checkpointScopes.some((item) => item.repositoryPath !== undefined)
-    || await canonicalPath(scope.cwd) !== root) {
+    || checkpointScopes.some((item) => item.repositoryPath !== undefined)) {
     blocked("expected one root checkpoint scope in the registered worktree");
   }
   return scope;
@@ -110,17 +113,16 @@ export async function resolveCheckpoint(snapshot, registration) {
   const { environmentId, projectId, threadId, worktree } = registration;
   const p = registeredProjection(snapshot, registration);
   requireCurrentHistory(p);
-  const { root, gitDir, common } = await linkedWorktree(worktree, p.thread);
   const run = latestCompletedRun(p.runs, threadId);
-  const scope = await rootCheckpointScope(p.checkpointScopes, threadId, root);
+  const scope = rootCheckpointScope(p.checkpointScopes, threadId);
   const end = exactCheckpoint(p.checkpoints, scope, run.ordinal);
   const base = exactCheckpoint(p.checkpoints, scope, run.ordinal - 1);
   if (end.id !== run.checkpointId || end.runId !== run.id || end.appRunOrdinal !== run.ordinal) {
     blocked("endpoint checkpoint does not belong to the latest run");
   }
-  const baseCommit = git(root, "rev-parse", "--verify", `${base.ref}^{commit}`);
-  const candidateCommit = git(root, "rev-parse", "--verify", `${end.ref}^{commit}`);
-  if (!commitId(baseCommit) || !commitId(candidateCommit)) blocked("invalid checkpoint commit");
+  const { root, gitDir, common, commits: [baseCommit, candidateCommit] } =
+    await linkedWorktree(worktree, p.thread, [base.ref, end.ref]);
+  if (await canonicalPath(scope.cwd) !== root) blocked("checkpoint scope does not target this worktree");
   // Match the native T3 First Proof worker before any rewind.
   const generation = hash(JSON.stringify([
     environmentId, projectId, threadId, root, gitDir, common, run.id, run.activeAttemptId,

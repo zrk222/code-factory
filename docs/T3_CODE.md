@@ -100,6 +100,10 @@ The optional watcher polls at 1.5 seconds after changes. Identical checkpoint
 and proof summaries slow polling to 3 and then 6 seconds. Each poll revalidates
 the checkpoint. A running proof may finish after the requested watch duration.
 
+Each validation reads the linked worktree and both Git commit objects in a
+single Git invocation. The watcher repeats this check after the proof and
+before any opted-in feedback. A changed checkpoint invalidates that result.
+
 ## Shared MCP tools
 
 Preview the entry with `factory mcp config --client t3 --root . --json`.
