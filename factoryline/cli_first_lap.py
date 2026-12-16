@@ -3407,188 +3407,10 @@ def _print_scan_findings(result: dict) -> int:
     return len(displayed)
 
 
-# Rules whose fix is a mechanical rewrite of the flagged node. Every other
-# rule keeps its text hint because the right fix needs a person's judgment.
-_FIXABLE_RULES = frozenset(
-    ("SECURITY_UNSAFE_YAML", "SECURITY_SHELL_COMMAND", "QUALITY_BARE_EXCEPT")
-)
-# Shell builtins (POSIX and cmd.exe) and Windows .cmd launchers stop working
-# without shell=True, so their commands keep the shell.
-_SHELL_BUILTINS = frozenset(
-    "cd echo set export source alias type exit dir cls copy del move ren rd md "
-    "mkdir rmdir ver vol title date time path start pushd popd call ulimit umask "
-    "read eval exec true false test command unset trap wait "
-    "npm npx yarn pnpm mvn gradle code".split()
-)
-# A command is rewritten only when it is plain words: a program name, then
-# arguments made of these ASCII characters, separated by single spaces.
-_PLAIN_COMMAND = re.compile(r"[A-Za-z][A-Za-z0-9_.+/-]*( [A-Za-z0-9_.,:+/=@-]+)*")
-# yaml loaders whose replacement by safe_load is the intended security fix.
-_REPLACEABLE_LOADERS = frozenset(
-    "Loader FullLoader UnsafeLoader SafeLoader CLoader CFullLoader CUnsafeLoader "
-    "CSafeLoader".split()
-)
-
-
-def safe_fix_source(source: str, findings: list[dict]) -> tuple[str, list[dict]]:
-    """Apply the mechanical fixes for these findings; return the source and the rows fixed.
-
-    A finding is fixed only when its line and column still point at the
-    flagged node and the rewrite is behaviour-preserving apart from the risk.
-    The result must parse, or the source comes back unchanged.
-    """
-    import ast
-
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return source, []
-    nodes = {
-        (type(node), node.lineno, node.col_offset): node
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.Call, ast.ExceptHandler))
-    }
-    encoded = source.encode("utf-8")
-    starts = [0]
-    for line in encoded.splitlines(keepends=True):
-        starts.append(starts[-1] + len(line))
-    edits, applied = [], []
-    for finding in findings:
-        if edit := _finding_edit(source, encoded, nodes, starts, finding):
-            edits.append(edit)
-            applied.append(finding)
-    fixed = _splice_edits(encoded, edits)
-    try:
-        ast.parse(fixed or "(")
-    except SyntaxError:
-        return source, []
-    return fixed, applied
-
-
-def _finding_edit(source, encoded, nodes, starts, finding):
-    import ast
-
-    code, line, column = (finding.get(k) for k in ("code", "line", "column"))
-    if code not in _FIXABLE_RULES or not isinstance(line, int) or line < 1:
-        return None
-    if line >= len(starts) or not isinstance(column, int):
-        return None
-    if code == "QUALITY_BARE_EXCEPT":
-        handler = nodes.get((ast.ExceptHandler, line, column))
-        start = starts[line - 1] + column + len(b"except")
-        if handler is None or handler.type is not None:
-            return None
-        return (
-            (start, start, b" Exception")
-            if encoded[start - 6 : start] == b"except"
-            else None
-        )
-    call = nodes.get((ast.Call, line, column))
-    build = _yaml_fix if code == "SECURITY_UNSAFE_YAML" else _shell_fix
-    text = build(source, call) if call is not None else None
-    if text is None:
-        return None
-    start = starts[call.lineno - 1] + call.col_offset
-    return (start, starts[call.end_lineno - 1] + call.end_col_offset, text.encode())
-
-
-def _yaml_fix(source, call):
-    import ast
-
-    func = call.func
-    if (
-        not isinstance(func, ast.Attribute)
-        or func.attr != "load"
-        or len(call.args) != 1
-    ):
-        return None
-    # Only the yaml module: other loaders (such as ruamel's YAML().load) have no safe_load.
-    if not (isinstance(func.value, ast.Name) and func.value.id == "yaml"):
-        return None
-    if not all(_replaceable_loader(keyword) for keyword in call.keywords):
-        return None
-    return f"yaml.safe_load({ast.get_source_segment(source, call.args[0])})"
-
-
-def _replaceable_loader(keyword) -> bool:
-    import ast
-
-    value = keyword.value
-    return (
-        keyword.arg == "Loader"
-        and isinstance(value, ast.Attribute)
-        and isinstance(value.value, ast.Name)
-        and value.value.id == "yaml"
-        and value.attr in _REPLACEABLE_LOADERS
-    )
-
-
-def _shell_fix(source, call):
-    import ast
-
-    command = call.args[0] if len(call.args) == 1 else None
-    if not (isinstance(command, ast.Constant) and isinstance(command.value, str)):
-        return None
-    if not _PLAIN_COMMAND.fullmatch(command.value):
-        return None
-    argv = command.value.split(" ")
-    if argv[0].lower() in _SHELL_BUILTINS:
-        return None
-    shell = [k for k in call.keywords if k.arg == "shell"]
-    kept = [k for k in call.keywords if k.arg != "shell"]
-    if len(shell) != 1 or not _is_true(shell[0].value):
-        return None
-    # executable= names the shell here; without a shell it would replace the program.
-    if any(keyword.arg in (None, "executable") for keyword in kept):
-        return None
-    parts = [repr(argv)] + [ast.get_source_segment(source, k) for k in kept]
-    return f"{ast.get_source_segment(source, call.func)}({', '.join(parts)})"
-
-
-def _is_true(node) -> bool:
-    import ast
-
-    return isinstance(node, ast.Constant) and node.value is True
-
-
-def _splice_edits(encoded: bytes, edits: list) -> str | None:
-    pieces, cursor = [], 0
-    for start, end, text in sorted(edits):
-        if start < cursor:
-            return None
-        pieces += [encoded[cursor:start], text]
-        cursor = end
-    return b"".join(pieces + [encoded[cursor:]]).decode("utf-8")
-
-
-def _plan_scan_fixes(result: dict, root: Path) -> list[tuple]:
-    by_path: dict[str, list] = {}
-    for row in _scan_findings(result):
-        relative = str(row.get("path") or "")
-        if row.get("code") in _FIXABLE_RULES and relative.endswith(".py"):
-            by_path.setdefault(relative, []).append(row)
-    root, plans = root.resolve(), []
-    for relative, rows in sorted(by_path.items()):
-        candidate = root / relative
-        path = candidate.resolve()
-        if (
-            candidate.is_symlink()
-            or not path.is_relative_to(root)
-            or not path.is_file()
-        ):
-            continue
-        try:
-            before = path.read_bytes().decode("utf-8")
-        except (OSError, UnicodeError):
-            continue
-        after, applied = safe_fix_source(before, rows)
-        if applied:
-            plans.append((relative, path, before, after, applied))
-    return plans
-
-
 def _scan_autofix(result: dict, args: Any) -> None:
     """Point at safe automatic fixes, or with --fix show them as a diff and apply them."""
+    from .adoption import _plan_scan_fixes, _scan_fix_report, _write_scan_fixes
+
     plans = _plan_scan_fixes(result, Path(args.root))
     count = sum(len(plan[4]) for plan in plans)
     if not getattr(args, "fix", False):
@@ -3602,44 +3424,21 @@ def _scan_autofix(result: dict, args: Any) -> None:
     if not count:
         print("autofix  : no findings with a safe automatic fix")
         return
-    for relative, _, before, after, _ in plans:
-        _print_fix_diff(relative, before, after)
+    styles = {"+": "green", "-": "red", "@": "cyan"}
+    for line in _scan_fix_report(plans):
+        style = None if line.startswith(("+++", "---")) else styles.get(line[:1])
+        print(_paint(line, style) if style else line)
     fixes, files = f"{count} safe fix{'es' * (count != 1)}", _plural(len(plans), "file")
-    codes = {row.get("code") for plan in plans for row in plan[4]}
-    if "SECURITY_SHELL_COMMAND" in codes:
-        print(
-            "note     : the program now starts without a shell: it must be on PATH, "
-            "and a missing program raises FileNotFoundError instead of exit code 127"
-        )
-    if "QUALITY_BARE_EXCEPT" in codes:
-        print(
-            "note     : except Exception no longer catches KeyboardInterrupt or SystemExit"
-        )
     if not _confirm_fixes(args, count):
         print(f"Preview only: {fixes} in {files}. Apply them with --fix --yes.")
         return
-    written, changed = _write_fixes(plans)
+    written, changed, skipped = _write_scan_fixes(plans)
+    for note in skipped:
+        print(f"skipped  : {note}")
     print(
         f"Applied {written} fix{'es' * (written != 1)} in {_plural(changed, 'file')}. "
         "Review with git diff; rerun factory scan to confirm."
     )
-
-
-def _print_fix_diff(relative: str, before: str, after: str) -> None:
-    import difflib
-
-    lines = difflib.unified_diff(
-        before.splitlines(),
-        after.splitlines(),
-        f"a/{relative}",
-        f"b/{relative}",
-        n=1,
-        lineterm="",
-    )
-    styles = {"+": "green", "-": "red", "@": "cyan"}
-    for line in lines:
-        style = None if line.startswith(("+++", "---")) else styles.get(line[:1])
-        print(_paint(line, style) if style else line)
 
 
 def _confirm_fixes(args: Any, count: int) -> bool:
@@ -3652,41 +3451,6 @@ def _confirm_fixes(args: Any, count: int) -> bool:
     except EOFError:
         return False
     return answer.strip().lower() in ("", "y", "yes")
-
-
-def _write_fixes(plans: list[tuple]) -> tuple[int, int]:
-    written = changed = 0
-    for relative, path, before, after, applied in plans:
-        # Skip a file that changed after the diff was shown.
-        if path.read_bytes() != before.encode("utf-8"):
-            print(f"skipped  : {relative} changed since the scan; nothing written")
-            continue
-        try:
-            _replace_file(path, after.encode("utf-8"))
-        except OSError as exc:
-            print(f"skipped  : {relative} could not be written ({exc.strerror or exc})")
-            continue
-        written, changed = written + len(applied), changed + 1
-    return written, changed
-
-
-def _replace_file(path: Path, data: bytes) -> None:
-    """Write beside the file, keep its permissions, then swap it in one step."""
-    import os
-    import shutil
-    import tempfile
-
-    handle, temporary = tempfile.mkstemp(
-        dir=path.parent, prefix=f".{path.name}.", suffix=".fix"
-    )
-    try:
-        with os.fdopen(handle, "wb") as stream:
-            stream.write(data)
-        shutil.copymode(path, temporary)
-        os.replace(temporary, path)
-    except OSError:
-        Path(temporary).unlink(missing_ok=True)
-        raise
 
 
 def _scan_interface_error() -> int:

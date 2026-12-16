@@ -5827,7 +5827,7 @@ _AUTOFIX_FINDINGS = [
 
 
 def test_safe_fix_source_rewrites_only_mechanical_findings():
-    from factoryline.cli_first_lap import safe_fix_source
+    from factoryline.adoption import safe_fix_source
 
     fixed, applied = safe_fix_source(_AUTOFIX_SOURCE, _AUTOFIX_FINDINGS)
     assert fixed == _AUTOFIXED_SOURCE
