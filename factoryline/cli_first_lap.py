@@ -20,6 +20,7 @@ from .repo_coordination import (
     _check_git as _check_git,
     _check_snapshot,
     _index_changes,
+    _staged_blob_digests,
     _remaining,
 )
 from .cli_quality import (
@@ -1541,67 +1542,18 @@ def _watch_identity(root, deadline):
     return hashlib.sha256(implementation.encode() + b"\0" + git_config).hexdigest()
 
 
-def _watch_cat_file(root, deadline, mode, request):
-    import os
-    import subprocess
-
-    try:
-        result = subprocess.run(
-            [
-                "git",
-                "--no-replace-objects",
-                "-c",
-                "core.fsmonitor=false",
-                "cat-file",
-                mode,
-            ],
-            cwd=root,
-            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
-            input=request,
-            capture_output=True,
-            timeout=_remaining(deadline),
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise CheckDeadline("Git blob validation exceeded the check budget.") from exc
-    if result.returncode:
-        raise ValueError("Cannot revalidate staged Git blobs. Retry the check.")
-    return result.stdout
-
-
 def _watch_verify_blobs(root, deadline, rows, expected):
     """Reject missing or altered objects before crediting an index cache hit."""
-    from io import BytesIO
     from .cli_ops import _JANITOR_FILE_BYTES, _JANITOR_HISTORY_BYTES
 
     # Use the current snapshot's own index rows. A separate final snapshot
     # still rejects edits during validation. Charge all paths, read each blob once.
     if sorted(expected) != [path for path, _ in rows]:
         raise ValueError("Incomplete staged blob inventory. Retry the check.")
-    sizes = dict.fromkeys(oid for _, oid in rows)
-    request = "".join(f"{oid}\n" for oid in sizes).encode("ascii")
-    headers = _watch_cat_file(root, deadline, "--batch-check", request).splitlines()
-    for oid, header in zip(sizes, headers, strict=True):
-        fields = header.split()
-        if len(fields) != 3 or fields[:2] != [oid.encode("ascii"), b"blob"]:
-            raise ValueError("A staged Git blob is missing. Retry the check.")
-        sizes[oid] = int(fields[2])
-    if any(not 0 <= size <= _JANITOR_FILE_BYTES for size in sizes.values()) or (
-        sum(sizes[oid] for _, oid in rows) > _JANITOR_HISTORY_BYTES
-    ):
-        raise ValueError(
-            "Staged Git blobs exceeded the capture budget. Retry the check."
-        )
-    stream = BytesIO(_watch_cat_file(root, deadline, "--batch", request))
-    hashes = {}
-    for oid, size in sizes.items():
-        _remaining(deadline)
-        if stream.readline() != f"{oid} blob {size}\n".encode("ascii"):
-            raise ValueError("Staged Git blob metadata changed. Retry the check.")
-        data = stream.read(size)
-        if stream.read(1) != b"\n":
-            raise ValueError("Truncated Git blob. Retry the check.")
-        hashes[oid] = hashlib.sha256(data).hexdigest()
-    if stream.read(1) or any(hashes[oid] != expected[path] for path, oid in rows):
+    hashes = _staged_blob_digests(
+        root, deadline, rows, _JANITOR_FILE_BYTES, _JANITOR_HISTORY_BYTES
+    )
+    if any(hashes[oid] != expected[path] for path, oid in rows):
         raise ValueError("Staged Git blob bytes changed. Retry the check.")
 
 

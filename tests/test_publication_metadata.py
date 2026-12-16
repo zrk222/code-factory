@@ -1103,11 +1103,30 @@ def test_hosted_release_and_editor_versions_are_declared():
     assert "configure the native workers you need" in editor_copy
     assert "Install the CLI separately" in editor_copy
     assert f"factoryline-intellij-{intellij_version}.zip" in release_channels
-    assert "postgres:17" in hosted_workflow
     assert "FACTORY_TEST_POSTGRES_DSN" in hosted_workflow
     assert f"`factoryline-code-factory=={__version__}`" in release_channels
     assert f"Core {__version__}" in release_channels
     assert "bundles the local recall observer" in release_channels
+
+
+def test_postgres_retry_keeps_one_pinned_image_and_the_real_integration():
+    import yaml
+
+    workflow = ROOT / ".github/workflows/hosted-adapter.yml"
+    job = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"][
+        "postgres-integration"
+    ]
+    image = job["services"]["postgres"]["image"]
+    registry, digest = image.split("/library/postgres:17@sha256:")
+    assert (
+        registry
+        == "${{ github.run_attempt == '1' && 'public.ecr.aws/docker' || 'mirror.gcr.io' }}"
+    )
+    assert re.fullmatch(r"[0-9a-f]{64}", digest)
+    assert not job.get("continue-on-error")
+    assert any(
+        "tests/test_hosted_postgres.py" in step.get("run", "") for step in job["steps"]
+    )
 
 
 def test_wheel_resources_are_specific_and_generated_bytecode_is_excluded():

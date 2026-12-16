@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 
+from contextlib import contextmanager, suppress
 import hashlib
 import json
 import os
@@ -66,6 +67,151 @@ def _check_git(root, deadline, *args):
             "Check the Git root, base revision and remaining time budget."
         ) from exc
     return result.stdout
+
+
+class _BatchCommandUnavailable(Exception):
+    """Git before 2.36 rejects --batch-command before replying."""
+
+
+@contextmanager
+def _blob_reader(root, deadline, mode):
+    """Bound even a blocked pipe read on Windows. Never fetch missing objects."""
+    from threading import Timer
+
+    _remaining(deadline)
+    args = [
+        "git",
+        "--no-replace-objects",
+        "-c",
+        "core.fsmonitor=false",
+        "cat-file",
+        *(["--buffer"] if mode == "--batch-command" else []),
+        mode,
+    ]
+    with subprocess.Popen(
+        args,
+        cwd=root,
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as proc:
+        timer = None
+        try:
+            timer = Timer(_remaining(deadline), proc.kill)
+            timer.daemon = True
+            timer.start()
+            yield proc
+            proc.stdin.close()
+            if proc.stdout.read(1) or proc.wait(timeout=_remaining(deadline)):
+                raise ValueError("Cannot revalidate staged Git blobs. Retry the check.")
+            _remaining(deadline)
+        except subprocess.TimeoutExpired as exc:
+            raise CheckDeadline(
+                "Git blob validation exceeded the check budget."
+            ) from exc
+        finally:
+            if timer:
+                timer.cancel()
+            if proc.poll() is None:
+                proc.kill()
+            _remaining(deadline)
+
+
+def _send_blob_requests(proc, commands, first):
+    try:
+        proc.stdin.write(commands)
+        proc.stdin.flush()
+        header = proc.stdout.readline(128)
+    except OSError as exc:
+        # Git can exit before the first write (EPIPE, or EINVAL on Windows).
+        # Close once so Popen.__exit__ cannot flush the rejected batch again.
+        with suppress(OSError):
+            proc.stdin.close()
+        if first and proc.wait() == 129:
+            raise _BatchCommandUnavailable from exc
+        raise
+    # An option rejection can also arrive as EOF after a successful write.
+    if first and not header and proc.wait() == 129:
+        raise _BatchCommandUnavailable
+    return header
+
+
+def _blob_responses(proc, sizes, action, deadline):
+    # Buffered Git reads up to each flush before it writes any data. Bound
+    # pending requests and drain the corresponding replies before the next group.
+    modern = proc.args[-1] == "--batch-command"
+    width = 64 if modern else 1
+    keys = tuple(sizes)
+    for start in range(0, len(keys), width):
+        _remaining(deadline)
+        group = keys[start : start + width]
+        request = (
+            "".join(f"{action} {oid}\n" for oid in group) + "flush\n"
+            if modern
+            else group[0] + "\n"
+        )
+        first = modern and action == "info" and start == 0
+        header = _send_blob_requests(proc, request.encode("ascii"), first)
+        yield group[0], header
+        for oid in group[1:]:
+            yield oid, proc.stdout.readline(128)
+
+
+def _blob_sizes(proc, rows, deadline, file_limit, total_limit):
+    sizes = dict.fromkeys(oid for _, oid in rows)
+    if not all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) for oid in sizes):
+        raise ValueError("Invalid staged Git blob identity.")
+    for oid, header in _blob_responses(proc, sizes, "info", deadline):
+        match = re.fullmatch(rb"([a-f0-9]+) blob (0|[1-9]\d*)\n", header)
+        if not match or match[1] != oid.encode("ascii"):
+            raise ValueError("A staged Git blob is missing. Retry the check.")
+        sizes[oid] = int(match[2])
+    if any(size > file_limit for size in sizes.values()) or (
+        sum(sizes[oid] for _, oid in rows) > total_limit
+    ):
+        raise ValueError(
+            "Staged Git blobs exceeded the capture budget. Retry the check."
+        )
+    return sizes
+
+
+def _blob_hash(stream, size, deadline):
+    digest = hashlib.sha256()
+    while size:
+        _remaining(deadline)
+        chunk = stream.read(min(128 * 1024, size))
+        if not chunk:
+            raise ValueError("Truncated Git blob. Retry the check.")
+        digest.update(chunk)
+        size -= len(chunk)
+    if stream.read(1) != b"\n":
+        raise ValueError("Invalid Git blob terminator. Retry the check.")
+    return digest.hexdigest()
+
+
+def _blob_digests(proc, sizes, deadline):
+    hashes = {}
+    for oid, header in _blob_responses(proc, sizes, "contents", deadline):
+        size = sizes[oid]
+        if header != f"{oid} blob {size}\n".encode("ascii"):
+            raise ValueError("Staged Git blob metadata changed. Retry the check.")
+        hashes[oid] = _blob_hash(proc.stdout, size, deadline)
+    return hashes
+
+
+def _staged_blob_digests(root, deadline, rows, file_limit, total_limit):
+    """Preflight the entire inventory before streaming each unique blob once."""
+    args = rows, deadline, file_limit, total_limit
+    try:
+        with _blob_reader(root, deadline, "--batch-command") as proc:
+            sizes = _blob_sizes(proc, *args)
+            return _blob_digests(proc, sizes, deadline)
+    except _BatchCommandUnavailable:
+        with _blob_reader(root, deadline, "--batch-check") as proc:
+            sizes = _blob_sizes(proc, *args)
+        with _blob_reader(root, deadline, "--batch") as proc:
+            return _blob_digests(proc, sizes, deadline)
 
 
 def _check_dirty(git, since):

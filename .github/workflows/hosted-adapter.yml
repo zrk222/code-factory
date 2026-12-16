@@ -17,7 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17
+        # Same Docker Official Image on both registries. Retry without changing the tested database.
+        image: ${{ github.run_attempt == '1' && 'public.ecr.aws/docker' || 'mirror.gcr.io' }}/library/postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
