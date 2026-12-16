@@ -2590,6 +2590,7 @@ def _captured_terminal_provider_mutation(
     additional_bindings=(),
     readonly_nodes=(),
 ):
+    from .import_context import provider_walk
     from .runtime_audit_integrity import _conditional_module_name
 
     providers = ((canonical, local_binding), *additional_bindings)
@@ -2599,7 +2600,7 @@ def _captured_terminal_provider_mutation(
             return True
         if not _terminal_source_context_valid(index, tree, covered_contexts):
             return True
-        nodes = [node for node in ast.walk(tree) if node not in readonly_nodes]
+        nodes = provider_walk(index, tree, readonly_nodes, readonly_argument)
         relative = index.relative(path)
         module = _conditional_module_name(relative)
         package = (
@@ -2660,9 +2661,9 @@ def _terminal_provider_mutated(
         for value in aliases.values()
     ):
         return False
-    parents = {
-        id(child): node for node in nodes for child in ast.iter_child_nodes(node)
-    }
+    from .import_context import provider_inputs
+
+    parents, bindings = provider_inputs(nodes)
     mutations = set()
     receiver_facts = {} if readonly_argument is None else None
     # The validated outer inventory owns the full closure; avoid rewalking foreign sources.
@@ -2671,7 +2672,7 @@ def _terminal_provider_mutated(
         aliases,
         audit,
         parents,
-        finite_capture._provider_alias_bindings(nodes),
+        bindings,
         mutations,
         None,
         lambda node, current_aliases, current_parents: not (
@@ -2786,11 +2787,12 @@ def _terminal_receiver_module_scope(
                     while parents.get(id(module_scope)) is not None:
                         module_scope = parents[id(module_scope)]
                     if isinstance(module_scope, ast.Module):
-                        top_bindings = binding_occurrences(
-                            module_scope.body,
-                            name,
-                            per_pass_facts=per_pass_facts,
-                        )
+                        key = ("terminal-top", module_scope, name)
+                        if key not in facts:
+                            facts[key] = binding_occurrences(
+                                module_scope.body, name, per_pass_facts=per_pass_facts
+                            )
+                        top_bindings = facts[key]
                         if _terminal_namespace_import_prefix(
                             top_bindings, name, canonical
                         ):
@@ -2854,7 +2856,7 @@ def _terminal_namespace_import_prefix(bindings, name, canonical):
 
 
 def _terminal_registry_mutation(nodes, aliases, audit, canonical):
-    from .finite_capture import _provider_alias_bindings
+    from .import_context import provider_inputs
     from .finite_capture import _provider_paths
 
     if not any(
@@ -2865,10 +2867,7 @@ def _terminal_registry_mutation(nodes, aliases, audit, canonical):
         for value in aliases.values()
     ):
         return False
-    bindings = _provider_alias_bindings(nodes)
-    parents = {
-        id(child): node for node in nodes for child in ast.iter_child_nodes(node)
-    }
+    parents, bindings = provider_inputs(nodes)
     for node in nodes:
         if _terminal_registry_augmented_alias(node, aliases, audit, bindings):
             return True
