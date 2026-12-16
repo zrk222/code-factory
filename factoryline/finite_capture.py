@@ -701,13 +701,15 @@ def security_helper_return_kind(call, requests, aliases):
 
 
 def _security_forward_helper_candidate(call, requests, aliases, flow):
+    function = flow._security_local_helper_definition(call)
+    if function is None:
+        return None
     actual_values = [*call.args, *(keyword.value for keyword in call.keywords)]
     if not any(
         flow._security_expr_tainted(value, requests, set(), aliases)
         for value in actual_values
     ):
         return None
-    function = flow._security_local_helper_definition(call)
     binding = _security_helper_binding(call, function)
     if binding is None:
         return None
