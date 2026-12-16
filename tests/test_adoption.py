@@ -6028,6 +6028,7 @@ def test_daily_repair_and_undo_with_recheck(tmp_path, monkeypatch, capsys):
 
 
 def test_daily_review_refuses_ambiguous_or_drifted_source(tmp_path):
+    from factoryline import cli_coordination as coordination
     from factoryline import cli_review_surfaces as review
     import hashlib
 
@@ -6040,7 +6041,7 @@ def test_daily_review_refuses_ambiguous_or_drifted_source(tmp_path):
     with pytest.raises(ValueError, match="stale"):
         list(review._source_edits(tmp_path, source, {}))
     with pytest.raises(ValueError):
-        review._review_target(tmp_path, "../other.py")
+        coordination._review_target(tmp_path, "../other.py")
     with pytest.raises(ValueError):
         review._apply_reviewed(tmp_path, [dict(path="a.py", sha=source["sha256"])])
     assert path.read_bytes() == raw + b"# drift"
@@ -6073,9 +6074,49 @@ def test_daily_review_policy_and_history(tmp_path, monkeypatch, capsys):
     assert len(capsys.readouterr().out.strip().splitlines()) == 1
     assert main(argv + ["--explain"]) == 0
     assert "Python audited" in capsys.readouterr().out
+    (root / "source.py").write_text(_GATE_SOURCE, encoding="utf-8")
+    target.write_text('[scan]\nfail_on="critical"\n', encoding="utf-8")
+    assert main(argv + ["--json"]) == 2
+    captured = capsys.readouterr()
+    gate = json.loads(captured.out)["gate"]
+    assert (gate["threshold"], gate["decision"]) == ("HIGH", "FAIL")
+    assert "--fail-on critical" in captured.err
+    assert main(argv + ["--fail-on", "critical", "--json"]) == 0
+    captured = capsys.readouterr()
+    gate = json.loads(captured.out)["gate"]
+    assert (gate["threshold"], gate["decision"]) == ("CRITICAL", "PASS")
+    assert "cannot raise" not in captured.err
     target.write_text('[scan]\nfail_on="off"\n', encoding="utf-8")
     assert main(argv) == 2
     assert "factory.toml" in capsys.readouterr().err
+
+
+def test_daily_review_terminal_output_sanitizes_untrusted_text(
+    tmp_path, monkeypatch, capsys
+):
+    from argparse import Namespace
+
+    from factoryline import cli_first_lap, cli_review_surfaces as review
+
+    monkeypatch.setattr(review.Path, "home", lambda: tmp_path / "user")
+    path = "foo\x1b[2J\u202e.py"
+    finding = {"severity": "HIGH", "code": "RULE", "path": path}
+    cli_first_lap._print_scan_blocking_reason({"findings": [finding]}, {})
+    review._remember_findings(tmp_path, [finding], {})
+    review._explain_review(Namespace(report=None, finding="RULE"), tmp_path)
+
+    def refusal(*_args):
+        raise OSError(path)
+
+    monkeypatch.setattr(review, "review_scan", refusal)
+    monkeypatch.setattr(
+        cli_first_lap, "_execute_scan_request", lambda *_args: ({}, 0, True)
+    )
+    assert cli_first_lap._review_and_scan(Namespace(fix=True), True, None)[1] == 2
+    output = capsys.readouterr()
+    assert output.out.count("foo?[2J?.py") == 2
+    assert "foo?[2J?.py" in output.err
+    assert not any(char in output.out + output.err for char in "\x1b\u202e")
 
 
 def test_daily_triage_accepts_only_selected_row_and_undo(tmp_path, monkeypatch, capsys):
@@ -6167,7 +6208,7 @@ def test_review_scan_keeps_existing_file_on_cancel_and_invalid_baseline(
 
 
 def test_daily_review_rolls_back_partial_batch_and_recovers(tmp_path, monkeypatch):
-    from factoryline import cli_review_surfaces as review
+    from factoryline import cli_coordination as review
 
     root = tmp_path / "project"
     root.mkdir()
@@ -6197,6 +6238,7 @@ def test_daily_review_rolls_back_partial_batch_and_recovers(tmp_path, monkeypatc
 
 
 def test_review_approval_requires_current_scan_and_denies_links(tmp_path, monkeypatch):
+    from factoryline import cli_coordination as coordination
     from factoryline import cli_review_surfaces as review
     from argparse import Namespace
     from factoryline.adoption import run_repo_scan
@@ -6221,4 +6263,57 @@ def test_review_approval_requires_current_scan_and_denies_links(tmp_path, monkey
     alias = root / "alias.py"
     alias.hardlink_to(path)
     with pytest.raises(ValueError, match="single regular"):
-        review._review_target(root, "alias.py")
+        coordination._review_target(root, "alias.py")
+
+
+def test_review_parent_binding_and_file_permissions(tmp_path, monkeypatch):
+    from factoryline import cli_coordination as review
+    import os
+    import stat
+
+    root = tmp_path.resolve()
+    path = root / "app.py"
+    path.write_bytes(b"a=1\n")
+    path.chmod(0o640)
+    mode = stat.S_IMODE(path.stat().st_mode)
+    review._replace_review(root, path.name, b"a=1\n", b"a=2\n")
+    assert stat.S_IMODE(path.stat().st_mode) == mode
+    with pytest.raises(ValueError, match="changed"):
+        review._replace_review(root, path.name, b"a=1\n", b"a=3\n")
+    assert path.read_bytes() == b"a=2\n"
+    if os.name != "nt":
+        other = root / "moved"
+        other.mkdir()
+        (other / path.name).write_bytes(path.read_bytes())
+        fd = os.open(other, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with pytest.raises(ValueError, match="directory changed"):
+                review._pinned_preimage(path, fd, path.read_bytes())
+        finally:
+            os.close(fd)
+        path.chmod(0o4750)
+        with pytest.raises(ValueError, match="permissions"):
+            review._replace_review(root, path.name, path.read_bytes(), b"a=3\n")
+        assert not list(root.glob(".cf-review-*"))
+
+
+def test_review_rechecks_acceptance_inside_locked_batch(tmp_path, monkeypatch):
+    from factoryline import cli_coordination as review
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    monkeypatch.setattr(review.Path, "home", lambda: tmp_path / "user")
+    source = root / "changed.py"
+    source.write_bytes(b"accepted")
+    expected = {source.name: review._edit_digest(source.read_bytes())}
+    original = review._private_replace
+
+    def drift(*args):
+        original(*args)
+        source.write_bytes(b"edited after review")
+
+    monkeypatch.setattr(review, "_private_replace", drift)
+    with pytest.raises(ValueError, match="accepted source changed"):
+        review._write_batch(root, [("baseline.json", None, b"{}")], expected)
+    assert not (root / "baseline.json").exists()
+    assert source.read_bytes() == b"edited after review"

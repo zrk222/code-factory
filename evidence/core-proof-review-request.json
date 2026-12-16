@@ -1733,6 +1733,8 @@
         "factoryline/cli_first_lap.py",
         "factoryline/cli_foundations.py",
         "factoryline/cli_review_surfaces.py",
+        "factoryline/cli_quality.py",
+        "factoryline/cli_coordination.py",
         "factoryline/first_lap.py",
         "factoryline/live_activity.py",
         "factoryline/protocol.py",

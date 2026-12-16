@@ -22,7 +22,7 @@ from .repo_coordination import (
     _index_changes,
     _remaining,
 )
-from .cli_review_surfaces import (
+from .cli_quality import (
     add_scan_parser as add_scan_parser,
     _scan_review_requested as _scan_review_requested,
     _scan_preferences as _scan_preferences,
@@ -505,6 +505,7 @@ _SECURITY_CONTROLS = {
     "dependencies": "Use --since BASE --check-deps and resolve unknown or affected packages.",
     "workers": "Use --since BASE --worker-config PATH with signed workers.",
     "agent_policy": "Run the reviewed mission with --agent and its sealed harness.",
+    "red_team": "Supply the five --redteam-* inputs from a trusted PR audit and recheck this revision.",
 }
 
 
@@ -1886,7 +1887,7 @@ def _daily_inputs(args, root, deadline, report):
         rows = [] if identity else None
         snapshot = _check_snapshot(root, deadline, args.since, args.trust_tests, rows)
         report["snapshot"] = snapshot
-        from .cli_review_surfaces import _review_security_evidence
+        from .cli_quality import _review_security_evidence
 
         _review_security_evidence(args, root, report, snapshot)
         rules = _check_policy(root, deadline, snapshot)
@@ -1920,6 +1921,9 @@ def _recheck_inputs(args, root, deadline, report, snapshot):
             raise ValueError(
                 "Scanner or Git configuration changed. Restart the watcher."
             )
+        from .cli_quality import _review_security_evidence
+
+        _review_security_evidence(args, root, report, snapshot)
     finally:
         if pending:
             pending.cancel()
@@ -1960,6 +1964,10 @@ def _daily_check(args, root, deadline, report):
     report["required_security"] = sorted(
         set(_required_security(rules).get(report["scope"], []))
     )
+    if "red_team" in report["required_security"] and not any(
+        row["lane"] == "red_team" for row in report["lanes"]
+    ):
+        return "BLOCK"
     paths = snapshot["paths"]
     if not paths:
         return _empty_check(args, root, deadline, report, snapshot, rules)
@@ -2029,6 +2037,17 @@ def _scan_controls(scan):
     )
 
 
+def _audit_state(lane):
+    if (
+        lane.get("state") == "PASS"
+        and lane.get("verdict") == "passed"
+        and lane.get("authority") == "observed_external"
+        and re.fullmatch(r"[a-f0-9]{64}", str(lane.get("receipt_sha256", "")))
+    ):
+        return "checked"
+    return "attention"
+
+
 def _security_inventory(report):
     """Project scope from the same receipt. No second scan or automatic network calls."""
     lanes = {row.get("lane"): row for row in report["lanes"]}
@@ -2045,6 +2064,8 @@ def _security_inventory(report):
             and deps["advisories"] == 0
         )
         states["dependencies"] = "checked" if verified else "attention"
+    if "red_team" in lanes:
+        states["red_team"] = _audit_state(lanes["red_team"])
     if "agent_policy" in lanes:
         states["agent_policy"] = (
             "checked" if lanes["agent_policy"].get("state") == "PASS" else "attention"
@@ -2841,6 +2862,7 @@ def _execute_scan_request(
 
 
 def _review_and_scan(args, interactive, baseline):
+    from .cli_coordination import _display_value
     from .cli_review_surfaces import review_scan
 
     result, code, completed = _execute_scan_request(args, interactive, baseline)
@@ -2852,7 +2874,7 @@ def _review_and_scan(args, interactive, baseline):
                 )
         except (OSError, ValueError, EOFError, KeyboardInterrupt) as exc:
             print(
-                f"Review stopped: {exc}. Check current files before continuing.",
+                f"Review stopped: {_display_value(exc)}. Check current files before continuing.",
                 file=sys.stderr,
             )
             return result, 2, completed

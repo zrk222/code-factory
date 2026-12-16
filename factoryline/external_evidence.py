@@ -641,10 +641,25 @@ def _verified_redteam_scope(value, relative, expected, scope):
             "EXTERNAL_EVIDENCE_SCOPE_MISMATCH",
             "receipt scope differs from the requested scope",
         )
-    if value.get("verdict") not in ("passed", "failed"):
+    _require_redteam_outcome(value)
+
+
+def _require_redteam_outcome(value):
+    verdict = value.get("verdict")
+    if verdict not in ("passed", "failed") or not value.get("artifacts"):
         _reject(
             "EXTERNAL_EVIDENCE_VERDICT_UNSUPPORTED",
-            "report has no supported completed verdict",
+            "report needs a supported completed verdict and evidence artifacts",
+        )
+    if verdict == "passed" and (
+        value.get("failure_kind") != "none"
+        or value.get("first_failed_step") != {"index": None, "label": None}
+        or value.get("hypothesis")
+        or value.get("recommended_fix")
+    ):
+        _reject(
+            "EXTERNAL_EVIDENCE_VERDICT_UNSUPPORTED",
+            "passed report contains failure details",
         )
 
 

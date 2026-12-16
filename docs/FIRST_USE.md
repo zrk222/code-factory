@@ -30,7 +30,10 @@ findings still need manual review. Commit the baseline separately for review.
 
 `factory config-init` creates `factory.toml` only if absent. Under `[scan]`,
 set `fail_on = "high"`, `baseline = ".factory/scan-baseline.json"` for an
-existing baseline, or `ignore_paths = ["generated/**"]`. Explicit flags win.
+existing baseline, or `ignore_paths = ["generated/**"]`. Project policy may
+keep the default HIGH threshold or tighten it to MEDIUM or LOW. Use
+`--fail-on critical` explicitly to fail on CRITICAL findings only. Explicit
+flags take precedence over project policy.
 Ignore patterns only fold low-priority human output on passing gates.
 `--explain` restores the full list. Machine evidence includes every row.
 

@@ -1113,7 +1113,13 @@ def test_verify_imported_redteam_report_preserves_observation(tmp_path, verdict)
 def _redteam_observation(tmp_path, *, provider="red-team", verdict="failed"):
     root = tmp_path / "workspace"
     root.mkdir()
-    bundle = _write_bundle(root, "redteam-1", provider=provider, verdict=verdict)
+    bundle = _write_bundle(
+        root,
+        "redteam-1",
+        provider=provider,
+        verdict=verdict,
+        failure_kind="none" if verdict == "passed" else "assertion",
+    )
     imported = import_external_runtime_bundle(root, bundle, provider)
     trusted = {
         "receipt_sha256": imported["receipt"]["receipt_sha256"],
@@ -1177,6 +1183,30 @@ def test_verify_imported_redteam_report_rejects_unbound_evidence(tmp_path, case,
     with pytest.raises(ExternalEvidenceError) as error:
         verify_imported_redteam_report(root, report, **trust)
     assert error.value.code == f"EXTERNAL_EVIDENCE_{code}"
+
+
+@pytest.mark.parametrize(
+    "contradiction",
+    [
+        {"artifacts": []},
+        {"failure_kind": "timeout"},
+        {"first_failed_step": {"index": 1, "label": "review"}},
+        {"hypothesis": "A failed check remains open."},
+        {"recommended_fix": "Resolve the failed check."},
+    ],
+)
+def test_redteam_pass_requires_artifacts_and_no_failure_details(
+    tmp_path, contradiction
+):
+    root, _, trust = _redteam_observation(tmp_path, verdict="passed")
+    bundle = root / "bundle-redteam-1.json"
+    payload = json.loads(bundle.read_bytes())
+    bundle.write_text(json.dumps({**payload, **contradiction}), encoding="utf-8")
+    imported = import_external_runtime_bundle(root, bundle, "red-team")
+    trust["receipt_sha256"] = imported["receipt"]["receipt_sha256"]
+    with pytest.raises(ExternalEvidenceError) as error:
+        verify_imported_redteam_report(root, Path(imported["path"]), **trust)
+    assert error.value.code == "EXTERNAL_EVIDENCE_VERDICT_UNSUPPORTED"
 
 
 def test_verify_imported_redteam_report_rejects_linked_artifact(tmp_path):
@@ -1525,17 +1555,20 @@ def test_checkpoint_fix_is_bound_to_scope_patch_and_human_approval(tmp_path: Pat
     assert verified["checkpoint_fix"]["state"] == "BOUND_FOR_EXTERNAL_HARNESS"
 
 
-@pytest.mark.parametrize("outcome", ["passed", "failed", "wrong_revision", "no_pin"])
-def test_daily_security_review_uses_bound_observations(tmp_path, outcome):
+@pytest.mark.parametrize(
+    "outcome", ["passed", "failed", "wrong_revision", "no_pin", "stale_after_start"]
+)
+def test_daily_security_review_uses_bound_observations(tmp_path, monkeypatch, outcome):
     from argparse import Namespace
-    from factoryline.cli_review_surfaces import _review_security_evidence
-    from factoryline.cli_first_lap import _seal_check
+    from factoryline.cli_quality import _review_security_evidence
+    from factoryline import cli_first_lap as daily
 
     verdict = "failed" if outcome == "failed" else "passed"
     root, receipt, trust = _redteam_observation(tmp_path, verdict=verdict)
     scope = trust["scope"]
     args = Namespace(
         since="main",
+        trust_tests=False,
         redteam_receipt=str(receipt.relative_to(root)),
         redteam_sha256=trust["receipt_sha256"],
         redteam_project=scope["project_id"],
@@ -1555,15 +1588,27 @@ def test_daily_security_review_uses_bound_observations(tmp_path, outcome):
         args.redteam_sha256 = None
     if outcome == "wrong_revision":
         snapshot["head"] = "newer"
-    if outcome == "passed":
+    if outcome in {"passed", "stale_after_start"}:
         _review_security_evidence(args, root, report, snapshot)
         assert report["lanes"][0]["state"] == "PASS"
         assert report["lanes"][0]["receipt_sha256"] == trust["receipt_sha256"]
+        monkeypatch.setattr(daily, "_check_snapshot", lambda *_: snapshot)
+        if outcome == "passed":
+            daily._recheck_inputs(args, root, 1, report, snapshot)
+            assert len(report["lanes"]) == 1
+            assert report["lanes"][0]["state"] == "PASS"
+        else:
+            (root / "runtime.txt").write_text("stale during check", encoding="utf-8")
+            with pytest.raises(ValueError, match="RED-TEAM"):
+                daily._recheck_inputs(args, root, 1, report, snapshot)
+            assert len(report["lanes"]) == 1
+            assert report["lanes"][0]["state"] == "BLOCK"
+            assert "receipt_sha256" not in report["lanes"][0]
     else:
         with pytest.raises(ValueError, match="RED-TEAM"):
             _review_security_evidence(args, root, report, snapshot)
         report["verdict"] = "BLOCK"
-        report = _seal_check(report)
+        report = daily._seal_check(report)
         assert report["review"]["priority"] == "security"
         assert report["review"]["repair"] == "red_team"
         assert report["release_approval"] is False

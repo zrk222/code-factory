@@ -1993,6 +1993,30 @@ def _daily_policy_counts(lanes):
     )
 
 
+def _audit_history(lane):
+    """Expose only the observation recorded at check time, never the report body."""
+    if not isinstance(lane, dict):
+        return None
+    pin = lane.get("receipt_sha256")
+    if not isinstance(pin, str) or not re.fullmatch("[a-f0-9]{64}", pin):
+        return None
+    if (lane.get("state"), lane.get("verdict")) not in (
+        ("PASS", "passed"),
+        ("BLOCK", "failed"),
+    ):
+        return None
+    return {key: lane[key] for key in ("state", "verdict", "receipt_sha256")}
+
+
+def _daily_lanes(view, lanes):
+    for lane in lanes:
+        if lane.get("lane") == "scan":
+            _language_summary(view, lane.get("worker_coverage"))
+        if lane.get("lane") == "red_team":
+            view["audit_at_check"] = _audit_history(lane)
+    _policy_gap_summary(view, _daily_policy_counts(lanes))
+
+
 def record_daily_check(
     root: Path, report: dict, *, operation: Path | None = None
 ) -> None:
@@ -2012,10 +2036,7 @@ def record_daily_check(
         view["lanes"] = len(report["lanes"])
         view["milestone"] = _daily_milestone(report)
         view["review"] = _review_summary(report.get("review"))
-        for lane in report["lanes"]:
-            if lane.get("lane") == "scan":
-                _language_summary(view, lane.get("worker_coverage"))
-        _policy_gap_summary(view, _daily_policy_counts(report["lanes"]))
+        _daily_lanes(view, report["lanes"])
         if weekly := _weekly_check_evidence(report, view):
             view["weekly"] = weekly
             if weekly["snapshot"] and not report.get("snapshot_changed"):
@@ -2090,6 +2111,8 @@ def _daily_binding(view, data, row):
     _copy_check_binding(view, data, row)
     if "binding" in view:
         view["receipt_bound"] = True
+        if audit := _audit_history(data.get("audit_at_check")):
+            view["audit_at_check"] = audit
         view["reused_scan"] = data["weekly"].get("reused") is True
         state = data.get("dependency_check")
         view["dependency_check"] = state if state in ("PASS", "BLOCK") else "not_run"

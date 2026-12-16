@@ -4504,7 +4504,12 @@ def test_daily_check_security_policy_ignores_candidate_override(
     policy.parent.mkdir()
     policy.write_text(
         json.dumps(
-            {"required_security": {"staged": ["patterns"], "pr": ["dependencies"]}}
+            {
+                "required_security": {
+                    "staged": ["patterns"],
+                    "pr": ["dependencies", "red_team"],
+                }
+            }
         ),
         encoding="utf8",
     )
@@ -4529,8 +4534,13 @@ def test_daily_check_security_policy_ignores_candidate_override(
     assert staged["verdict"] == "BLOCK"
     commit("override")
     result = _daily_verdict(tmp_path, capsys, "--since", "HEAD~1")
-    assert result["security_controls"]["missing_required"] == ["dependencies"]
+    assert result["security_controls"]["missing_required"] == [
+        "dependencies",
+        "red_team",
+    ]
     assert result["verdict"] == "BLOCK"
+    assert not result["lanes"]
+    assert any("--redteam-" in action for action in result["actions"])
 
 
 def test_daily_check_dependency_failure_has_printable_scan_row(
@@ -4642,6 +4652,7 @@ def test_daily_check_security_policy_rejects_unknown_scopes_and_controls():
 
     for bad in (
         {"staged": ["workers"]},
+        {"staged": ["red_team"]},
         {"pr": ["typo"]},
         {"pr": "static"},
         {"all": []},
