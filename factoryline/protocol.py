@@ -713,3 +713,278 @@ def _sarif_result(row: dict) -> dict:
             "factoryFinding/v1": hashlib.sha256(raw).hexdigest()
         }
     return result
+
+
+def _scan_findings(result: dict) -> list:
+    findings = list(result.get("static_security", {}).get("findings", []))
+    findings.extend(result.get("text_integrity", {}).get("findings", []))
+    deep = result.get("deep_audit") or {}
+    findings.extend(deep.get("native_domains", {}).get("findings", []))
+    for lane in deep.get("lanes", []):
+        if lane.get("measurement_id") != "python_ast_security":
+            findings.extend((lane.get("result") or {}).get("findings", []))
+    # The scan and lane projections can contain the same native observation.
+    seen_native = set()
+    displayed = []
+    for row in findings:
+        identity = (row.get("lane_id"), row.get("finding_id"))
+        if all(identity):
+            if identity in seen_native:
+                continue
+            seen_native.add(identity)
+        displayed.append(row)
+    return displayed
+
+
+def scan_output_contract() -> dict:
+    """Discover the bundled additive output boundary without scanning a workspace."""
+    from importlib.resources import files
+
+    raw = files("factoryline").joinpath("data/repo_scan.schema.json").read_bytes()
+    schema = json.loads(raw)
+    if (
+        not isinstance(schema, dict)
+        or schema.get("$id") != "urn:code-factory:repo-scan:v1"
+        or "$schema" not in schema
+    ):
+        raise ValueError("Invalid bundled scan output contract")
+    return {
+        "schema": "factory.scan-interface-discovery.v1",
+        "contract_sha256": hashlib.sha256(raw).hexdigest(),
+        "output_schema": schema,
+    }
+
+
+def _sarif_scan_properties(result: dict, code: int, contract=None) -> dict:
+    coverage = result.get("static_security", {}).get("audit_coverage", {})
+    coverage = coverage.get("python_ast_security", coverage)
+    keys = (
+        "complete",
+        "measurement_state",
+        "files_discovered",
+        "files_attempted",
+        "files_audited",
+        "inventory_complete",
+        "audit_rate",
+    )
+    properties = {
+        "state": result.get("state", "INVALID"),
+        "verdict": result.get("verdict", "INCOMPLETE"),
+        "exitCode": code,
+        "releaseApproval": False,
+        "claimBoundary": "Output adaptation does not independently validate evidence or grant release approval.",
+        "staticCoverage": {k: coverage[k] for k in keys if k in coverage},
+        "deepLanes": [
+            {"measurementId": row.get("measurement_id"), "state": row.get("state")}
+            for row in (result.get("deep_audit") or {}).get("lanes", [])
+        ],
+    }
+    scan_hash = result.get("scan_sha256")
+    if isinstance(scan_hash, str) and re.fullmatch("[0-9a-f]{64}", scan_hash):
+        properties["scanSha256"] = scan_hash
+    if partition := result.get("source_partition"):
+        properties["sourcePartition"] = partition
+    if integrity := result.get("text_integrity"):
+        properties["stagedTextIntegrity"] = {
+            key: integrity[key]
+            for key in (
+                "coverage",
+                "omitted",
+                "omitted_count",
+                "unsupported_extensions",
+            )
+        }
+    if "file_policy" in result:
+        properties["filePolicy"] = result["file_policy"]
+    properties.update(_sarif_native_context(result))
+    properties["contractSha256"] = (contract or scan_output_contract())[
+        "contract_sha256"
+    ]
+    return properties
+
+
+def _sarif_native_context(result: dict) -> dict:
+    security = result.get("static_security") or {}
+    policy = security.get("policy_scopes", {}).get("native_static", {}).get("state")
+    properties = {"nativePolicyState": policy} if policy is not None else {}
+    native = (result.get("deep_audit") or {}).get("native_domains") or {}
+    properties["nativeDomains"] = [
+        {
+            "measurementId": row.get("measurement_id"),
+            "state": row.get("state"),
+            **(
+                {"sourceCurrent": row["result"]["source_current"]}
+                if isinstance(row.get("result"), dict)
+                and "source_current" in row["result"]
+                else {}
+            ),
+        }
+        for row in native.get("domains", [])
+    ]
+    return properties
+
+
+def _scan_execution_successful(result: dict) -> bool:
+    """Separate completed findings from an analyzer that could not execute."""
+    static = result.get("static_security", {})
+    layers = [
+        result,
+        static,
+        static.get("python_ast_security", {}),
+        result.get("deep_audit"),
+    ]
+    return all(
+        layer.get("state") not in {"INVALID", "ERROR"}
+        and not str(layer.get("schema", "")).endswith(".error.v1")
+        and layer.get("audit_coverage", {}).get("measurement_state")
+        not in {"invalid", "error", "failed"}
+        for layer in layers
+        if isinstance(layer, dict)
+    )
+
+
+def _scan_sarif(result: dict, code: int, *, contract: dict) -> dict:
+    findings = _scan_findings(result)
+    rows = [_sarif_result(row) for row in findings]
+    accepted = {
+        entry["finding_id"]: entry
+        for entry in (result.get("gate") or {}).get("accepted_findings", [])
+    }
+    for row, finding in zip(rows, findings):
+        if entry := accepted.get(finding.get("finding_id")):
+            row["suppressions"] = [
+                {
+                    "kind": "external",
+                    "status": "accepted",
+                    "justification": entry["reason"],
+                }
+            ]
+    notifications = []
+    if result.get("state") != "PASS" or result.get("verdict") != "PASS":
+        notifications.append(
+            {
+                "level": "warning",
+                "message": {
+                    "text": "Scan is not PASS; findings or evidence gaps remain. No release approval is granted."
+                },
+            }
+        )
+    if any("locations" not in row for row in rows):
+        notifications.append(
+            {
+                "level": "warning",
+                "message": {
+                    "text": "Some findings lack a safe known source location; no location or column was inferred."
+                },
+            }
+        )
+    invocation = {"executionSuccessful": _scan_execution_successful(result)}
+    if notifications:
+        invocation["toolExecutionNotifications"] = notifications
+    return {
+        "version": "2.1.0",
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "Code Factory",
+                        "rules": [
+                            {"id": key} for key in sorted({r["ruleId"] for r in rows})
+                        ],
+                    }
+                },
+                "results": rows,
+                "invocations": [invocation],
+                "properties": _sarif_scan_properties(result, code, contract),
+            }
+        ],
+    }
+
+
+LANGUAGES = {
+    "python": ".py .pyi",
+    "javascript": ".js .jsx .mjs .cjs",
+    "typescript": ".ts .tsx .mts .cts",
+    "java": ".java",
+    "kotlin": ".kt .kts",
+    "go": ".go",
+    "rust": ".rs",
+    "swift": ".swift",
+    "c": ".c .h",
+    "cpp": ".cpp .cc .cxx .hpp",
+    "csharp": ".cs",
+    "ruby": ".rb .erb .gemspec",
+    "php": ".php .phtml",
+    "shell": ".sh .bash .zsh",
+    "powershell": ".ps1 .psm1 .psd1",
+    "web": ".html .htm .vue .svelte .css .scss",
+    "configuration": ".json .jsonc .yml .yaml .toml .ini .cfg .xml .gradle .tf .tfvars .properties .csproj .props .targets .sln .slnx .qls",
+    "dependency": ".lock .sum .dll .jar",
+    "archive": ".gz",
+    "batch": ".bat .cmd",
+    "codeql": ".ql .qll",
+    "source-fixture": ".fixture",
+    "patch": ".patch .diff",
+    "notebook": ".ipynb",
+    "data": ".md .rst .txt .adoc .csv .tsv .png .jpg .jpeg .gif .ico .webp .pdf .woff .woff2 .ttf .mp4 .wav .mp3",
+    "document-code": ".svg .mdc",
+    "structured-data": ".jsonl .sarif .cff",
+    "log": ".log",
+}
+LANGUAGE_BY_SUFFIX = {
+    ext: lang for lang, group in LANGUAGES.items() for ext in group.split()
+}
+DATA_BASENAMES = frozenset(
+    "license license-apache license-mit sha256sums notice authors codeowners "
+    ".gitignore .gitattributes .dockerignore .editorconfig".split()
+)
+DEPENDENCY_BASENAMES = frozenset(
+    "requirements.txt poetry.lock uv.lock package-lock.json yarn.lock go.mod go.sum cargo.lock packages.config packages.lock.json".split()
+)
+
+
+_SHEBANG_EXECUTABLE = re.compile(
+    rb"(?P<python>python(?:[23](?:\.[0-9]+)?)?)|(?P<javascript>node(?:js)?)|"
+    rb"(?P<php>php)|(?P<ruby>ruby)|(?P<swift>swift)|(?P<kotlin>kotlinc?)|"
+    rb"(?P<powershell>(?:pwsh|powershell)(?:\.exe)?)|"
+    rb"(?P<shell>sh|bash|dash|ash|ksh|zsh)"
+)
+
+
+def _interpreter_language(first: bytes) -> str:
+    """Recognize the explicit executable in a direct or simple env shebang."""
+    directive = first[2:].removesuffix(b"\r").strip(b" \t")
+    if not directive.startswith(b"/") or b"\0" in directive or b"\r" in directive:
+        return "unknown"
+    command, *args = re.split(rb"[ \t]+", directive, maxsplit=3)
+    if command.rsplit(b"/", 1)[-1] == b"env":
+        if len(args) == 1:
+            command = args[0]
+        elif args and args[0] == b"-S":
+            command = args[1]
+        else:
+            return "unknown"
+        # env -S can change the executable through expansion, quoting or escaping.
+        if not re.fullmatch(rb"[A-Za-z0-9_./+-]+", command):
+            return "unknown"
+    match = _SHEBANG_EXECUTABLE.fullmatch(command.rsplit(b"/", 1)[-1])
+    return match.lastgroup if match else "unknown"
+
+
+def source_language(name: str, raw: bytes) -> str:
+    """Classify source paths and interpreter markers."""
+    path = Path(name)
+    suffix, base = path.suffix.lower(), path.name.lower()
+    if base in {"dockerfile", "makefile", "justfile", "procfile"}:
+        return "configuration"
+    if base in DEPENDENCY_BASENAMES:
+        return "dependency"
+    if raw.startswith(b"#!"):
+        line_end = raw.find(b"\n")
+        return _interpreter_language(raw if line_end < 0 else raw[:line_end])
+    if base in {".npmrc", ".vscodeignore", "manifest.in", "env.example"}:
+        return "configuration"
+    if base in DATA_BASENAMES:
+        return "data"
+    return LANGUAGE_BY_SUFFIX.get(suffix, "ruby" if base == "gemfile" else "unknown")

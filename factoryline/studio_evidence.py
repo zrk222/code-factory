@@ -527,3 +527,188 @@ def _decision_oracle(
         "manifest_sha256": digest,
         "output_sha256": output,
     }
+
+
+_SHADOW_DIR = Path(".factory/decision-proposals")
+
+
+def _shadow_read(root: Path, relative: str, limit: int = 1_048_576) -> bytes:
+    return _guided_read(_guided_path(root, relative, required=True), limit)
+
+
+def _shadow_pin(root: Path, reference: dict) -> bytes:
+    from . import sha256_hex
+
+    if not isinstance(reference, dict) or set(reference) != {"path", "sha256"}:
+        raise ValueError("HSF shadow requires exact evidence references")
+    raw = _shadow_read(root, reference["path"])
+    if sha256_hex(raw) != reference["sha256"]:
+        raise ValueError("HSF shadow evidence changed after proposal")
+    return raw
+
+
+def _shadow_manifest(raw: bytes) -> dict:
+    data = json.loads(raw, object_pairs_hook=_oracle_object)
+    required = {"schema", "active_receipt", "candidate", "expected_changes"}
+    if (
+        not isinstance(data, dict)
+        or set(data) - {"repair_scope"} != required
+        or data["schema"] != "factory.hsf-decision-proposal.v1"
+        or not isinstance(data["expected_changes"], dict)
+    ):
+        raise ValueError("invalid HSF shadow proposal")
+    candidate = data["candidate"]
+    if not isinstance(candidate, dict) or set(candidate) != {
+        "root",
+        "source_sha256",
+        "goldens_sha256",
+        "oracle_sha256",
+    }:
+        raise ValueError("invalid HSF shadow candidate pins")
+    return data
+
+
+def _shadow_candidate_root(root: Path, relative: str) -> Path:
+    path = _guided_path(root, relative)
+    destination = path.relative_to(root)
+    if (
+        destination.parent != _SHADOW_DIR
+        or destination.name in {"current", "receipts"}
+        or not path.is_dir()
+    ):
+        raise ValueError("HSF shadow requires a separate decision proposal directory")
+    return path
+
+
+def _shadow_oracle_inputs(
+    root: Path, source: str, record: dict, expected: str | None
+) -> dict:
+    relative = f"{source}.oracle.json"
+    path = _guided_path(root, relative)
+    if expected is None:
+        if path.exists():
+            raise ValueError("HSF shadow oracle evidence has no pin")
+        return {}
+    raw = _shadow_pin(root, {"path": relative, "sha256": expected})
+    pins = _oracle_pins(raw, record["source_sha256"])
+    evidence = _oracle_files(root, root / source, record["workflow"], pins)
+    folder = Path(source).parent.parent / "oracle-evidence" / record["workflow"]
+    return {
+        relative: raw,
+        **{
+            (folder / _ORACLE_INPUTS[name][0]).as_posix(): content
+            for name, content in evidence.items()
+        },
+    }
+
+
+def _shadow_inputs(root: Path, active: dict, pins: dict) -> dict:
+    source = active["source"]["path"]
+    goldens = active["goldens"]["path"]
+    return {
+        source: _shadow_pin(root, {"path": source, "sha256": pins["source_sha256"]}),
+        goldens: _shadow_pin(root, {"path": goldens, "sha256": pins["goldens_sha256"]}),
+        **_shadow_oracle_inputs(
+            root,
+            source,
+            {**pins, "workflow": active["workflow"]},
+            pins["oracle_sha256"],
+        ),
+    }
+
+
+def _shadow_cases(raw: bytes) -> dict[str, tuple[str, str]]:
+    from . import canonical_sha
+
+    cases = {}
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        case = json.loads(line, object_pairs_hook=_oracle_object)
+        label = case["case_id"]
+        if (
+            not isinstance(label, str)
+            or not label
+            or label in cases
+            or label == "@oracle"
+        ):
+            raise ValueError("HSF shadow requires unique nonempty case IDs")
+        expected = case["expected"]
+        if not isinstance(expected, dict) or set(expected) != {"status", "reason"}:
+            raise ValueError("HSF shadow cases require exact expected decisions")
+        cases[label] = (
+            canonical_sha([case["input_text"], case["extracted"]]),
+            canonical_sha(expected),
+        )
+    return cases
+
+
+def _shadow_golden_deltas(
+    goldens: str, snapshots: tuple[dict, dict]
+) -> tuple[int, dict]:
+    active, candidate = (_shadow_cases(snapshot[goldens]) for snapshot in snapshots)
+    if {key: row[0] for key, row in active.items()} != {
+        key: row[0] for key, row in candidate.items()
+    }:
+        raise ValueError("HSF shadow requires the same golden inputs and case IDs")
+    changes = {
+        key: {"from_sha256": active[key][1], "to_sha256": candidate[key][1]}
+        for key in sorted(active)
+        if active[key][1] != candidate[key][1]
+    }
+    return len(active), changes
+
+
+def _shadow_oracle_delta(snapshots, oracles, changes) -> None:
+    before, after = oracles
+    if not before or not after:
+        raise ValueError(
+            "HSF shadow requires comparable oracle evidence on both tables"
+        )
+    a, b = (
+        json.loads(snapshot[record["manifest"]])
+        for snapshot, record in zip(snapshots, oracles, strict=True)
+    )
+    if (a["facts"], a["public_key"]) != (b["facts"], b["public_key"]):
+        raise ValueError("HSF shadow requires identical oracle facts and trusted key")
+    if before["output_sha256"] != after["output_sha256"]:
+        changes["@oracle"] = {
+            "from_sha256": before["output_sha256"],
+            "to_sha256": after["output_sha256"],
+        }
+
+
+def _shadow_active_pins(active: dict) -> dict:
+    return {
+        "source_sha256": active["source"]["sha256"],
+        "goldens_sha256": active["goldens"]["sha256"],
+        "oracle_sha256": active.get("oracle_replay", {}).get("manifest_sha256"),
+    }
+
+
+def _shadow_receipt_path(digest: str) -> str:
+    return f"{_SHADOW_DIR.as_posix()}/receipts/{digest}.json"
+
+
+def _shadow_index(digest: str) -> str:
+    return f"{_SHADOW_DIR.as_posix()}/current/{digest}.json"
+
+
+def _shadow_pinned_oracle_output(snapshot: dict, manifest: str) -> dict | None:
+    if manifest not in snapshot:
+        return None
+    return {
+        "manifest": manifest,
+        "output_sha256": json.loads(snapshot[manifest])["expected_output_sha256"],
+    }
+
+
+def _shadow_pinned_comparison(active: dict, snapshots: tuple[dict, dict]) -> dict:
+    cases, changes = _shadow_golden_deltas(active["goldens"]["path"], snapshots)
+    oracle_path = active["source"]["path"] + ".oracle.json"
+    oracles = tuple(
+        _shadow_pinned_oracle_output(snapshot, oracle_path) for snapshot in snapshots
+    )
+    if any(oracles):
+        _shadow_oracle_delta(snapshots, oracles, changes)
+    return {"cases": cases, "oracle_cases": int(any(oracles)), "changes": changes}

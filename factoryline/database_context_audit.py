@@ -1,6 +1,8 @@
 """Static database evidence from Python bindings, ORM declarations and SQL schema facts."""
 
 import ast
+from copy import deepcopy
+from pathlib import Path
 import hashlib
 import json
 
@@ -3883,3 +3885,477 @@ def _db_query(statement, exp, dialect, loc, queries, gaps):
             "source": loc,
         }
     )
+
+
+def database_project_exports(paths, unique, import_module):
+    """Resolve captured local imports to source-owned exported schema/provider facts."""
+    result = {}
+    for path, module in paths.items():
+        _, tree, shadowed, _ = unique.get(module, (None, None, set(), {}))
+        result[path] = (
+            _db_python_imported_bindings(module, tree, shadowed, unique, import_module)
+            if tree is not None
+            else {}
+        )
+    return result
+
+
+def _db_python_imported_bindings(module, tree, shadowed, unique, import_module):
+    symbols, bases, metadatas, model_bases = {}, set(), set(), {}
+    bound = {
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del))
+    }
+    for node in tree.body:
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        provider = unique.get(import_module(module, node))
+        if provider is None:
+            continue
+        for alias in node.names:
+            local = alias.asname or alias.name
+            if local in shadowed or local in bound:
+                continue
+            kind, value = provider[3].get(alias.name, (None, None))
+            if kind == "symbol":
+                symbols[local] = value
+            elif kind == "base":
+                bases.add(local)
+            elif kind == "metadata":
+                metadatas.add(local)
+            elif kind == "model_base":
+                model_bases[local] = value
+    return {
+        "symbols": symbols,
+        "bases": bases,
+        "metadatas": metadatas,
+        "model_bases": model_bases,
+    }
+
+
+def _db_python_flask_model_bases(module, row, unique, symbols_for, resolve):
+    path, tree, shadowed, _ = row
+    symbols, _ = symbols_for(tree)
+    result = {}
+    for statement in tree.body:
+        if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
+            continue
+        targets = (
+            statement.targets
+            if isinstance(statement, ast.Assign)
+            else [statement.target]
+        )
+        value = statement.value
+        if (
+            not isinstance(value, ast.Call)
+            or len(targets) != 1
+            or not isinstance(targets[0], ast.Name)
+        ):
+            continue
+        if (
+            len(value.args) != 1
+            or not isinstance(value.args[0], ast.Name)
+            or value.args[0].id != "app"
+            or value.keywords
+            or _db_python_flask_mutated(tree, targets[0].id)
+        ):
+            continue
+        class_name = value.func.id if isinstance(value.func, ast.Name) else None
+        selected = _db_python_flask_model_class(
+            class_name, path, tree, symbols, shadowed, unique, resolve
+        )
+        if selected is None:
+            continue
+        result[targets[0].id] = (
+            "model_base",
+            {
+                **selected,
+                "source_path": path,
+                "binding": statement,
+                "receiver": targets[0].id,
+            },
+        )
+    return result
+
+
+def _db_python_flask_mutation_closure(unique, import_module):
+    mutated = set()
+    for module, (_, tree, _, _) in unique.items():
+        for statement in tree.body:
+            if not isinstance(statement, ast.ImportFrom):
+                continue
+            provider = unique.get(import_module(module, statement))
+            if provider is None:
+                continue
+            for alias in statement.names:
+                local = alias.asname or alias.name
+                kind, value = provider[3].get(alias.name, (None, None))
+                if kind == "model_base" and _db_python_flask_mutated(tree, local):
+                    mutated.add((value["source_path"], value["receiver"]))
+    for _, (_, _, _, exports) in unique.items():
+        for name, (kind, value) in list(exports.items()):
+            if (
+                kind == "model_base"
+                and (value["source_path"], value["receiver"]) in mutated
+            ):
+                exports.pop(name)
+
+
+def _db_python_flask_model_class(name, path, tree, symbols, shadowed, unique, resolve):
+    if not name or name in shadowed:
+        return None
+    if any(
+        module.split(".")[0] == "flask_sqlalchemy"
+        for module, rows in unique.items()
+        if rows[0][0] == "flask_sqlalchemy.py"
+        or rows[0][0].endswith("/flask_sqlalchemy/__init__.py")
+    ):
+        return None
+    classes = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == name
+    ]
+    if len(classes) > 1:
+        return None
+    if classes:
+        owner = classes[0]
+        terminal = any(
+            resolve(base, symbols, shadowed) == "flask_sqlalchemy.SQLAlchemy"
+            for base in owner.bases
+        )
+        if (
+            not terminal
+            or _db_python_flask_mutated(tree, name)
+            or any(
+                isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and item.name
+                in {
+                    "__init__",
+                    "__new__",
+                    "__getattr__",
+                    "__getattribute__",
+                    "__setattr__",
+                    "Model",
+                    "model_class",
+                    "make_declarative_base",
+                }
+                for item in owner.body
+            )
+        ):
+            return None
+        for method in (
+            item
+            for item in owner.body
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ):
+            if any(
+                isinstance(node, ast.Attribute)
+                and isinstance(node.ctx, (ast.Store, ast.Del))
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "self"
+                and node.attr != "session"
+                for node in ast.walk(method)
+            ):
+                return None
+            if any(
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "setattr"
+                and len(node.args) >= 2
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id == "self"
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value in {"Model", "model_class", "__dict__"}
+                for node in ast.walk(method)
+            ) or any(
+                isinstance(node, ast.Attribute)
+                and node.attr in {"Model", "model_class", "__dict__"}
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "self"
+                for node in ast.walk(method)
+            ):
+                return None
+        return {
+            "class": name,
+            "path": path,
+            "line": owner.lineno,
+            "api_contract_assumptions": [
+                "flask_sqlalchemy.SQLAlchemy default Model semantics"
+            ],
+        }
+    if (
+        resolve(ast.Name(id=name, ctx=ast.Load()), symbols, shadowed)
+        == "flask_sqlalchemy.SQLAlchemy"
+    ):
+        return {
+            "class": "flask_sqlalchemy.SQLAlchemy",
+            "path": path,
+            "api_contract_assumptions": [
+                "flask_sqlalchemy.SQLAlchemy default Model semantics"
+            ],
+        }
+    return None
+
+
+def _db_python_flask_mutated(tree, receiver):
+    receivers = {receiver}
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, (ast.Assign, ast.AnnAssign))
+            and isinstance(node.value, ast.Name)
+            and node.value.id in receivers
+        ):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            receivers.update(
+                target.id for target in targets if isinstance(target, ast.Name)
+            )
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(
+            node.ctx, (ast.Store, ast.Del)
+        ):
+            root = node.value
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            if (
+                isinstance(root, ast.Name)
+                and root.id in receivers
+                and node.attr in {"Model", "model_class", "__dict__"}
+            ):
+                return True
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "setattr"
+            and len(node.args) >= 2
+        ):
+            if (
+                isinstance(node.args[0], ast.Name)
+                and node.args[0].id in receivers
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value in {"Model", "model_class"}
+            ):
+                return True
+        if _db_python_receiver_escape(node, receivers):
+            return True
+    return False
+
+
+def _db_python_receiver_escape(node, receivers):
+    children = (
+        [*node.args, *(keyword.value for keyword in node.keywords)]
+        if isinstance(node, ast.Call)
+        else list(ast.iter_child_nodes(node))
+    )
+    return isinstance(node, (ast.Call, ast.List, ast.Tuple, ast.Set, ast.Dict)) and any(
+        isinstance(item, ast.Name) and item.id in receivers
+        for child in children
+        for item in ast.walk(child)
+    )
+
+
+def _db_python_has_model_base(node, bases, model_bases):
+    return any(
+        isinstance(base, ast.Name) and base.id in bases for base in node.bases
+    ) or any(
+        isinstance(base, ast.Attribute)
+        and base.attr == "Model"
+        and isinstance(base.value, ast.Name)
+        and base.value.id in model_bases
+        for base in node.bases
+    )
+
+
+def _db_python_model_assumptions(node, model_bases):
+    return (
+        ["flask_sqlalchemy.SQLAlchemy default Model semantics"]
+        if any(
+            isinstance(base, ast.Attribute)
+            and isinstance(base.value, ast.Name)
+            and base.value.id in model_bases
+            for base in node.bases
+        )
+        else []
+    )
+
+
+def _db_python_executed_statement(
+    statement,
+    exp,
+    dialect,
+    driver,
+    name,
+    bindings,
+    location,
+    queries,
+    gaps,
+    *,
+    parse_sql,
+    query,
+    read_statement,
+):
+    if isinstance(statement, (exp.Select, exp.Insert, exp.Update, exp.Delete)):
+        _db_python_scoped_query(
+            statement,
+            exp,
+            dialect,
+            driver,
+            name,
+            bindings,
+            location,
+            queries,
+            gaps,
+            parse_sql=parse_sql,
+            query=query,
+            read_statement=read_statement,
+        )
+    elif (
+        driver in {"sqlite", "sqlite_memory", "sqlite_uncertain"}
+        and isinstance(statement, exp.Create)
+        and (statement.kind == "TABLE")
+        and isinstance(statement.this, exp.Schema)
+        and (not statement.args.get("exists"))
+    ):
+        _db_python_scoped_create(
+            statement,
+            exp,
+            dialect,
+            name,
+            bindings,
+            location,
+            queries,
+            gaps,
+            parse_sql=parse_sql,
+            query=query,
+            read_statement=read_statement,
+        )
+    else:
+        schemas = dict(bindings.get(("sqlite_receiver_schemas",), {}))
+        schemas.pop(name, None)
+        bindings["sqlite_receiver_schemas",] = schemas
+        gaps.append("python_executed_non_query_unsupported:" + location["path"])
+
+
+def _db_python_scoped_query(
+    statement,
+    exp,
+    dialect,
+    driver,
+    name,
+    bindings,
+    location,
+    queries,
+    gaps,
+    *,
+    parse_sql,
+    query,
+    read_statement,
+):
+    location["kind"] = (
+        "sqlite" if driver in {"sqlite_memory", "sqlite_uncertain"} else driver
+    ) + "_execute"
+    query(statement, exp, dialect, location, queries, gaps)
+    if driver == "sqlite_memory":
+        queries[-1]["private_schema_only"] = True
+    if driver == "sqlite_uncertain" or name in bindings.get(
+        ("sqlite_escaped_receivers",), set()
+    ):
+        queries[-1]["schema_unknown"] = True
+    scoped = bindings.get(("sqlite_receiver_schemas",), {}).get(name, {})
+    relevant = {
+        table: deepcopy(scoped[table])
+        for table in queries[-1]["tables"]
+        if table in scoped
+    }
+    if relevant:
+        queries[-1]["scoped_tables"] = relevant
+
+
+def _db_python_scoped_create(
+    statement,
+    exp,
+    dialect,
+    name,
+    bindings,
+    location,
+    queries,
+    gaps,
+    *,
+    parse_sql,
+    query,
+    read_statement,
+):
+    if name in bindings.get(("sqlite_escaped_receivers",), set()):
+        gaps.append("python_connection_escaped_schema_unproven:" + location["path"])
+        return
+    key = ("sqlite_receiver_schemas",)
+    schemas = dict(bindings.get(key, {}))
+    local_tables = deepcopy(schemas.get(name, {}))
+    read_statement(
+        statement,
+        exp,
+        location["path"],
+        location["sha256"],
+        location["statement"],
+        dialect,
+        local_tables,
+        [],
+        queries,
+        gaps,
+        line=location["line"],
+    )
+    schemas[name] = local_tables
+    bindings[key] = schemas
+
+
+def _db_python_sql_literal(node, symbols, shadowed, bindings=None):
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name) and bindings and node.id in bindings:
+        return bindings[node.id][0]
+    if (
+        isinstance(node, ast.Call)
+        and _db_python_is_text_call(node, symbols, shadowed)
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and isinstance(node.args[0].value, str)
+    ):
+        return node.args[0].value
+    return None
+
+
+def _db_python_is_text_call(node, symbols, shadowed):
+    return _db_python_call(
+        node, "sqlalchemy.text", symbols, shadowed
+    ) or _db_python_call(node, "sqlalchemy.sql.text", symbols, shadowed)
+
+
+def _db_python_contains_text(node, symbols, shadowed, bindings=None):
+    if isinstance(node, ast.Name) and bindings and node.id in bindings:
+        return bindings[node.id][1]
+    return any(
+        isinstance(child, ast.Call)
+        and _db_python_is_text_call(child, symbols, shadowed)
+        for child in ast.walk(node)
+    )
+
+
+def _db_python_module_name(path):
+    parts = list(Path(path).with_suffix("").parts)
+    if parts and parts[-1] == "__init__":
+        parts.pop()
+    return ".".join(parts)
+
+
+def _db_python_import_module(current, node):
+    if node.level:
+        package = current.split(".")[:-1]
+        keep = max(0, len(package) - node.level + 1)
+        base = package[:keep]
+        suffix = node.module.split(".") if node.module else []
+        return ".".join(base + suffix)
+    return node.module or ""
+
+
+# SQLite statement execution uses explicit parser and projection callbacks.

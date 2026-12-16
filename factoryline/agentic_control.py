@@ -21,10 +21,20 @@ import threading
 from typing import Any, Iterable, Protocol
 from urllib.parse import urlsplit
 from . import canonical_or_bytes_sha as _sha
-from . import CodedMessageError
+from .assurance import (
+    AGENTIC_SCHEMA as SCHEMA,
+    DRIFT_SCHEMA as DRIFT_SCHEMA,
+    AgenticControlError as AgenticControlError,
+    _AGENTIC_AUTHORITY as _AUTHORITY,
+    _agentic_digest as _digest,
+    _SHA,
+    _semantic_lane,
+    _supply_chain_lane,
+    compare_agentic_control_drift as compare_agentic_control_drift,
+    verify_agentic_control_drift as verify_agentic_control_drift,
+)
 
 
-SCHEMA = "factory.agentic-control.v1"
 HANDOFF_SCHEMA = "factory.agent-handoff.v1"
 SWIMLANE_SCHEMA = "factory.swimlane-event.v1"
 WORKFLOW_SCHEMA = "factory.reusable-workflow.v1"
@@ -32,7 +42,6 @@ SANDBOX_SCHEMA = "factory.sandbox-boundary.v1"
 ROUTE_TRACE_SCHEMA = "factory.route-trace.v1"
 EXTENDED_RECEIPT_SCHEMA = "factory.receipt.v2"
 EXTENDED_ASSURANCE_SCHEMA = "factory.extended-assurance.v1"
-DRIFT_SCHEMA = "factory.agentic-control-drift.v1"
 CAPABILITY_SCHEMA = "factory.capability-registry.v1"
 TASK_CARD_SCHEMA = "factory.task-card.v1"
 ORCHESTRATOR_PLAN_SCHEMA = "factory.orchestrator-plan.v1"
@@ -53,7 +62,7 @@ SENIOR_CONTROL_SLICES = (
     "policy_simulation",
 )
 _ID = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,95}$")
-_SHA = re.compile(r"^[0-9a-f]{64}$")
+
 _GIT_SHA = re.compile(r"^[0-9a-f]{40,64}$")
 _PHASES = ("scout", "plan", "build", "verify", "handoff", "review")
 _TASK_STATES = (
@@ -81,22 +90,6 @@ EXTENDED_LANES = (
     "supply_chain_provenance",
     "semantic_robustness",
 )
-_AUTHORITY = {
-    "execution": False,
-    "approval": False,
-    "repair": False,
-    "merge": False,
-    "publication": False,
-    "deployment": False,
-    "signing": False,
-    "credential": False,
-    "connector": False,
-    "model_call": False,
-}
-
-
-class AgenticControlError(CodedMessageError):
-    """Fail-closed validation error for the agent-access boundary."""
 
 
 def _a2a_required_text(card, reject):
@@ -412,14 +405,6 @@ def audit_a2a_agent_card(card: object) -> dict[str, Any]:
 def _id(value: object, label: str) -> str:
     if not isinstance(value, str) or not _ID.fullmatch(value):
         raise AgenticControlError("E_AGENTIC_ID", f"{label} must be a safe identifier")
-    return value
-
-
-def _digest(value: object, label: str) -> str:
-    if not isinstance(value, str) or not _SHA.fullmatch(value):
-        raise AgenticControlError(
-            "E_AGENTIC_DIGEST", f"{label} must be a SHA-256 digest"
-        )
     return value
 
 
@@ -2696,348 +2681,6 @@ def agentic_control_projection(root: Path) -> dict[str, Any]:
         "authority": dict(_AUTHORITY),
         "claim_boundary": "Control-plane metadata only; no model, source, branch, merge, approval, credential, or network action ran.",
         "marker": "AGENTIC_CONTROL_PROJECTION_READY",
-    }
-
-
-def _projection_core(projection: dict[str, Any]) -> dict[str, Any]:
-    """Return the stable projection fields used for reproducible drift hashes."""
-    core = dict(projection)
-    core.pop("marker", None)
-    return core
-
-
-def _validate_projection(projection: object, label: str) -> dict[str, Any]:
-    """Validate a control projection before comparing its nested policy state."""
-    if not isinstance(projection, dict) or projection.get("schema") != SCHEMA:
-        raise AgenticControlError(
-            "E_AGENTIC_DRIFT_SCHEMA", f"{label} must use {SCHEMA}"
-        )
-    features = projection.get("features")
-    extended = projection.get("extended_assurance")
-    authority = projection.get("authority")
-    if not isinstance(features, dict) or not features:
-        raise AgenticControlError(
-            "E_AGENTIC_DRIFT_SCHEMA", f"{label}.features must be a non-empty object"
-        )
-    if not isinstance(extended, dict) or not isinstance(authority, dict):
-        raise AgenticControlError(
-            "E_AGENTIC_DRIFT_SCHEMA",
-            f"{label} must include extended assurance and authority",
-        )
-    if any(value is not False for value in authority.values()):
-        raise AgenticControlError(
-            "E_AGENTIC_DRIFT_AUTHORITY", f"{label} contains an authority escalation"
-        )
-    if projection.get("root_bound") is not True:
-        raise AgenticControlError(
-            "E_AGENTIC_DRIFT_SCHEMA", f"{label}.root_bound must remain true"
-        )
-    return projection
-
-
-def _deep_diffs(before: object, after: object, path: str = "") -> list[dict[str, Any]]:
-    """Produce bounded, deterministic leaf diffs for nested JSON-compatible values."""
-    if isinstance(before, dict) and isinstance(after, dict):
-        diffs: list[dict[str, Any]] = []
-        for key in sorted(set(before) | set(after)):
-            child = f"{path}.{key}" if path else str(key)
-            if key not in before:
-                diffs.append(
-                    {
-                        "path": child,
-                        "kind": "added",
-                        "before": None,
-                        "after": after[key],
-                    }
-                )
-            elif key not in after:
-                diffs.append(
-                    {
-                        "path": child,
-                        "kind": "removed",
-                        "before": before[key],
-                        "after": None,
-                    }
-                )
-            else:
-                diffs.extend(_deep_diffs(before[key], after[key], child))
-        return diffs
-    if before != after:
-        return [
-            {"path": path or "$", "kind": "changed", "before": before, "after": after}
-        ]
-    return []
-
-
-def _assurance_lane_drift(diff: dict[str, Any]) -> tuple[str, str]:
-    """Classify added or removed extended assurance lanes."""
-    before = set(diff["before"] or []) if isinstance(diff["before"], list) else set()
-    after = set(diff["after"] or []) if isinstance(diff["after"], list) else set()
-    if before - after:
-        return "AGENTIC_ASSURANCE_LANE_REMOVED", "BLOCKED"
-    return "AGENTIC_ASSURANCE_LANES_CHANGED", "REVIEW_REQUIRED"
-
-
-def _extended_assurance_drift(
-    path: str, kind: str, diff: dict[str, Any]
-) -> tuple[str, str]:
-    """Classify drift in optional assurance policy and lane coverage."""
-    if path == "extended_assurance.blocking_policy" and diff["after"] != (
-        "only explicitly required lanes can block release"
-    ):
-        return "AGENTIC_BLOCKING_POLICY_WEAKENED", "BLOCKED"
-    if path == "extended_assurance.status" and diff["after"] == "disabled":
-        return "AGENTIC_ASSURANCE_DISABLED", "BLOCKED"
-    if path == "extended_assurance.lanes" and kind == "changed":
-        return _assurance_lane_drift(diff)
-    return "AGENTIC_CONTROL_DRIFT", "REVIEW_REQUIRED"
-
-
-def _drift_classification(diff: dict[str, Any]) -> tuple[str, str]:
-    """Apply release-sensitive rules to one changed control-plane path."""
-    path = str(diff["path"])
-    kind = str(diff["kind"])
-    if path.startswith("authority."):
-        return "AGENTIC_AUTHORITY_ESCALATION", "BLOCKED"
-    if path == "schema" or path.endswith(".schema"):
-        return "AGENTIC_SCHEMA_CHANGED", "BLOCKED"
-    if path.startswith("features.") and kind == "removed":
-        return "AGENTIC_FEATURE_REMOVED", "BLOCKED"
-    return _extended_assurance_drift(path, kind, diff)
-
-
-def _drift_finding(diff: dict[str, Any]) -> dict[str, Any]:
-    """Classify one projection diff using release-sensitive control-plane rules."""
-    code, severity = _drift_classification(diff)
-    return {**diff, "code": code, "severity": severity}
-
-
-def compare_agentic_control_drift(
-    baseline: dict[str, Any], current: dict[str, Any]
-) -> dict[str, Any]:
-    """Compare two control projections and emit a tamper-evident drift receipt."""
-    baseline = _validate_projection(baseline, "baseline")
-    current = _validate_projection(current, "current")
-    baseline_core = _projection_core(baseline)
-    current_core = _projection_core(current)
-    diffs = _deep_diffs(baseline_core, current_core)
-    findings = [_drift_finding(item) for item in diffs[:128]]
-    blocked = [item for item in findings if item["severity"] == "BLOCKED"]
-    verdict = "BLOCKED" if blocked else ("REVIEW_REQUIRED" if findings else "CLEAR")
-    core = {
-        "schema": DRIFT_SCHEMA,
-        "baseline_sha256": _sha(baseline_core),
-        "current_sha256": _sha(current_core),
-        "findings": findings,
-        "verdict": verdict,
-        "authority": dict(_AUTHORITY),
-    }
-    return {
-        **core,
-        "drift_sha256": _sha(core),
-        "marker": f"AGENTIC_CONTROL_DRIFT_{verdict}",
-        "summary": {
-            "changed": len(findings),
-            "blocked": len(blocked),
-            "review_required": sum(
-                item["severity"] == "REVIEW_REQUIRED" for item in findings
-            ),
-        },
-        "claim_boundary": "Deterministic comparison of supplied control-plane projections only; it does not prove runtime behavior, identity, deployment, publication, or release approval.",
-    }
-
-
-def _expected_drift_verdict(findings: list[dict[str, Any]]) -> str:
-    """Derive the strongest reported drift verdict from finding severities."""
-    if any(item.get("severity") == "BLOCKED" for item in findings):
-        return "BLOCKED"
-    return "REVIEW_REQUIRED" if findings else "CLEAR"
-
-
-def _verify_drift_authority(authority: Any) -> None:
-    """Reject a drift receipt that grants any downstream authority."""
-    if not isinstance(authority, dict) or any(
-        value is not False for value in authority.values()
-    ):
-        raise AgenticControlError(
-            "E_AGENTIC_DRIFT_AUTHORITY", "drift receipt cannot grant authority"
-        )
-
-
-def verify_agentic_control_drift(receipt: dict[str, Any]) -> dict[str, Any]:
-    """Verify a control-plane drift receipt hash, verdict, and authority boundary."""
-    if not isinstance(receipt, dict) or receipt.get("schema") != DRIFT_SCHEMA:
-        raise AgenticControlError(
-            "E_AGENTIC_DRIFT_SCHEMA", f"receipt must use {DRIFT_SCHEMA}"
-        )
-    core_keys = (
-        "schema",
-        "baseline_sha256",
-        "current_sha256",
-        "findings",
-        "verdict",
-        "authority",
-    )
-    core = {key: receipt.get(key) for key in core_keys}
-    for key in ("baseline_sha256", "current_sha256"):
-        _digest(core[key], key)
-    if not isinstance(core["findings"], list) or core["verdict"] not in {
-        "CLEAR",
-        "REVIEW_REQUIRED",
-        "BLOCKED",
-    }:
-        raise AgenticControlError(
-            "E_AGENTIC_DRIFT_SCHEMA", "receipt findings or verdict are invalid"
-        )
-    _verify_drift_authority(core["authority"])
-    if receipt.get("drift_sha256") != _sha(core):
-        raise AgenticControlError(
-            "E_AGENTIC_DRIFT_TAMPERED", "drift receipt digest does not match contents"
-        )
-    expected = _expected_drift_verdict(core["findings"])
-    if (
-        core["verdict"] != expected
-        or receipt.get("marker") != f"AGENTIC_CONTROL_DRIFT_{expected}"
-    ):
-        raise AgenticControlError(
-            "E_AGENTIC_DRIFT_TAMPERED", "drift verdict does not match findings"
-        )
-    return {
-        "schema": DRIFT_SCHEMA,
-        "verdict": expected,
-        "drift_sha256": receipt["drift_sha256"],
-        "marker": "AGENTIC_CONTROL_DRIFT_VERIFIED",
-        "claim_boundary": receipt.get("claim_boundary"),
-    }
-
-
-def _required_digest(value: object, label: str) -> str:
-    """Accept a plain SHA-256 value or a sha256:<value> notation."""
-    if isinstance(value, str) and value.startswith("sha256:"):
-        value = value[7:]
-    return _digest(value, label)
-
-
-def _supply_chain_lane(evidence: object) -> dict[str, Any]:
-    if not isinstance(evidence, dict):
-        return {"status": "BLOCKED", "reason": "provenance evidence is required"}
-    required = ("source_sha256", "builder_id", "artifact_sha256", "dependencies_sha256")
-    if any(key not in evidence for key in required):
-        return {
-            "status": "BLOCKED",
-            "reason": "source, builder, artifact, and dependency bindings are required",
-        }
-    try:
-        source = _required_digest(evidence["source_sha256"], "source_sha256")
-        artifact = _required_digest(evidence["artifact_sha256"], "artifact_sha256")
-        dependencies = _required_digest(
-            evidence["dependencies_sha256"], "dependencies_sha256"
-        )
-    except AgenticControlError as exc:
-        return {"status": "BLOCKED", "reason": exc.message}
-    builder = evidence["builder_id"]
-    if not isinstance(builder, str) or not builder.strip() or len(builder) > 256:
-        return {
-            "status": "BLOCKED",
-            "reason": "builder_id must be a bounded non-empty identifier",
-        }
-    challenge = evidence.get("challenge")
-    if (
-        not isinstance(challenge, dict)
-        or challenge.get("provenance_mutation_rejected") is not True
-    ):
-        return {
-            "status": "BLOCKED",
-            "reason": "provenance mutation challenge must be rejected",
-        }
-    return {
-        "status": "PASSED",
-        "bindings": {
-            "source_sha256": source,
-            "artifact_sha256": artifact,
-            "dependencies_sha256": dependencies,
-            "builder_id": builder.strip(),
-        },
-        "challenge": {"provenance_mutation_rejected": True},
-    }
-
-
-def _semantic_case(case: Any, index: int) -> tuple[dict[str, Any] | None, str | None]:
-    """Normalize one differential case or return its specific refusal reason."""
-    if not isinstance(case, dict) or set(case) != {
-        "case_id",
-        "expected",
-        "observed",
-        "matched",
-    }:
-        return (
-            None,
-            f"case {index} must contain case_id, expected, observed, and matched",
-        )
-    if (
-        not isinstance(case["case_id"], str)
-        or not case["case_id"].strip()
-        or not isinstance(case["matched"], bool)
-    ):
-        return None, f"case {index} has invalid identity or match flag"
-    return {
-        "case_id": case["case_id"].strip(),
-        "expected": str(case["expected"]),
-        "observed": str(case["observed"]),
-        "matched": case["matched"],
-    }, None
-
-
-def _semantic_challenge(challenge: Any) -> tuple[tuple[int, int] | None, str | None]:
-    """Require an equal number of attempted and caught semantic mutations."""
-    if not isinstance(challenge, dict):
-        return None, "semantic mutation challenge is required"
-    attempted, caught = (
-        challenge.get("mutations_attempted"),
-        challenge.get("mutations_caught"),
-    )
-    if (
-        any(
-            isinstance(value, bool) or not isinstance(value, int) or value < 1
-            for value in (attempted, caught)
-        )
-        or caught != attempted
-    ):
-        return None, "every semantic mutation must be caught"
-    return (attempted, caught), None
-
-
-def _semantic_lane(evidence: object) -> dict[str, Any]:
-    if not isinstance(evidence, dict):
-        return {
-            "status": "BLOCKED",
-            "reason": "semantic robustness evidence is required",
-        }
-    cases = evidence.get("cases")
-    if not isinstance(cases, list) or not cases:
-        return {
-            "status": "BLOCKED",
-            "reason": "at least one differential/property case is required",
-        }
-    normalized = []
-    for index, case in enumerate(cases):
-        normalized_case, reason = _semantic_case(case, index)
-        if reason is not None:
-            return {"status": "BLOCKED", "reason": reason}
-        normalized.append(normalized_case)
-    counts, reason = _semantic_challenge(evidence.get("challenge"))
-    if reason is not None:
-        return {"status": "BLOCKED", "reason": reason}
-    attempted, caught = counts
-    if not all(case["matched"] for case in normalized):
-        return {
-            "status": "BLOCKED",
-            "reason": "differential/property observations diverge from their declared expectations",
-        }
-    return {
-        "status": "PASSED",
-        "cases": normalized,
-        "challenge": {"mutations_attempted": attempted, "mutations_caught": caught},
     }
 
 

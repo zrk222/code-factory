@@ -56,6 +56,7 @@ from .repair_sandbox import (
 )
 from .runtime_coverage import read_junit_report, read_runtime_coverage_report
 from .savings import SavingsError, public_savings_report, record_savings_pair
+from .continuous_proof import _decision_in_force
 from .studio_evidence import (
     StudioRequestError as StudioRequestError,
     _decision_inputs as _decision_inputs,
@@ -65,7 +66,7 @@ from .studio_evidence import (
     _guided_rel,
     _guided_relative as _guided_relative,
     _guided_write,
-    verify_hsf_decision,
+    verify_hsf_decision as verify_hsf_decision,
 )
 from .target_compiler import TARGETS, TargetCompileError, create_target_from_prompt
 from . import sha256_hex as _guided_digest
@@ -435,17 +436,6 @@ def _context_engine_value(root: Path) -> dict[str, Any]:
 
 def _context_number(value: Any) -> int | float | None:
     return value if type(value) in (int, float) and -1e15 <= value <= 1e15 else None
-
-
-def _decision_in_force(root: Path, path: Path) -> dict:
-    row = verify_hsf_decision(root, path)
-    if row["state"] == "active":
-        from .cli_studio import decision_shadow_readback
-
-        shadow = decision_shadow_readback(root, root / row["receipt"])
-        if shadow is not None:
-            row["shadow_review"] = shadow
-    return row
 
 
 def _decisions_in_force(root: Path) -> list[dict]:

@@ -18,6 +18,15 @@ import time
 import tokenize  # noqa: F401
 from collections import Counter
 from pathlib import Path
+from .protocol import (
+    source_language as source_language,
+    _SHEBANG_EXECUTABLE as _SHEBANG_EXECUTABLE,
+    _interpreter_language as _interpreter_language,
+    LANGUAGES as LANGUAGES,
+    LANGUAGE_BY_SUFFIX as LANGUAGE_BY_SUFFIX,
+    DATA_BASENAMES as DATA_BASENAMES,
+    DEPENDENCY_BASENAMES as DEPENDENCY_BASENAMES,
+)
 from . import read_bounded
 from .repository_checkpoint_audit import (
     _full_repository_checkpoint_identity as _full_repository_checkpoint_identity,
@@ -144,46 +153,6 @@ def _generated_factory_path(name: str) -> bool:
     )
 
 
-LANGUAGES = {
-    "python": ".py .pyi",
-    "javascript": ".js .jsx .mjs .cjs",
-    "typescript": ".ts .tsx .mts .cts",
-    "java": ".java",
-    "kotlin": ".kt .kts",
-    "go": ".go",
-    "rust": ".rs",
-    "swift": ".swift",
-    "c": ".c .h",
-    "cpp": ".cpp .cc .cxx .hpp",
-    "csharp": ".cs",
-    "ruby": ".rb .erb .gemspec",
-    "php": ".php .phtml",
-    "shell": ".sh .bash .zsh",
-    "powershell": ".ps1 .psm1 .psd1",
-    "web": ".html .htm .vue .svelte .css .scss",
-    "configuration": ".json .jsonc .yml .yaml .toml .ini .cfg .xml .gradle .tf .tfvars .properties .csproj .props .targets .sln .slnx .qls",
-    "dependency": ".lock .sum .dll .jar",
-    "archive": ".gz",
-    "batch": ".bat .cmd",
-    "codeql": ".ql .qll",
-    "source-fixture": ".fixture",
-    "patch": ".patch .diff",
-    "notebook": ".ipynb",
-    "data": ".md .rst .txt .adoc .csv .tsv .png .jpg .jpeg .gif .ico .webp .pdf .woff .woff2 .ttf .mp4 .wav .mp3",
-    "document-code": ".svg .mdc",
-    "structured-data": ".jsonl .sarif .cff",
-    "log": ".log",
-}
-LANGUAGE_BY_SUFFIX = {
-    ext: lang for lang, group in LANGUAGES.items() for ext in group.split()
-}
-DATA_BASENAMES = frozenset(
-    "license license-apache license-mit sha256sums notice authors codeowners "
-    ".gitignore .gitattributes .dockerignore .editorconfig".split()
-)
-DEPENDENCY_BASENAMES = frozenset(
-    "requirements.txt poetry.lock uv.lock package-lock.json yarn.lock go.mod go.sum cargo.lock packages.config packages.lock.json".split()
-)
 # Exact native grammar to inventory identities; these are pattern-limited capabilities.
 SEMGREP_SOURCE_LANGUAGES = frozenset(
     {
@@ -231,52 +200,6 @@ def _git_paths(root: Path) -> list[str]:
     # Generated state is excluded only when untracked. Tracked files never vanish.
     generated = {name for name in untracked if _generated_factory_path(name)}
     return sorted(tracked | (untracked - generated))
-
-
-_SHEBANG_EXECUTABLE = re.compile(
-    rb"(?P<python>python(?:[23](?:\.[0-9]+)?)?)|(?P<javascript>node(?:js)?)|"
-    rb"(?P<php>php)|(?P<ruby>ruby)|(?P<swift>swift)|(?P<kotlin>kotlinc?)|"
-    rb"(?P<powershell>(?:pwsh|powershell)(?:\.exe)?)|"
-    rb"(?P<shell>sh|bash|dash|ash|ksh|zsh)"
-)
-
-
-def _interpreter_language(first: bytes) -> str:
-    """Recognize the explicit executable in a direct or simple env shebang."""
-    directive = first[2:].removesuffix(b"\r").strip(b" \t")
-    if not directive.startswith(b"/") or b"\0" in directive or b"\r" in directive:
-        return "unknown"
-    command, *args = re.split(rb"[ \t]+", directive, maxsplit=3)
-    if command.rsplit(b"/", 1)[-1] == b"env":
-        if len(args) == 1:
-            command = args[0]
-        elif args and args[0] == b"-S":
-            command = args[1]
-        else:
-            return "unknown"
-        # env -S can change the executable through expansion, quoting or escaping.
-        if not re.fullmatch(rb"[A-Za-z0-9_./+-]+", command):
-            return "unknown"
-    match = _SHEBANG_EXECUTABLE.fullmatch(command.rsplit(b"/", 1)[-1])
-    return match.lastgroup if match else "unknown"
-
-
-def source_language(name: str, raw: bytes) -> str:
-    """Classify source paths and interpreter markers."""
-    path = Path(name)
-    suffix, base = path.suffix.lower(), path.name.lower()
-    if base in {"dockerfile", "makefile", "justfile", "procfile"}:
-        return "configuration"
-    if base in DEPENDENCY_BASENAMES:
-        return "dependency"
-    if raw.startswith(b"#!"):
-        line_end = raw.find(b"\n")
-        return _interpreter_language(raw if line_end < 0 else raw[:line_end])
-    if base in {".npmrc", ".vscodeignore", "manifest.in", "env.example"}:
-        return "configuration"
-    if base in DATA_BASENAMES:
-        return "data"
-    return LANGUAGE_BY_SUFFIX.get(suffix, "ruby" if base == "gemfile" else "unknown")
 
 
 def _source_bytes(root: Path, name: str) -> tuple[bytes, int]:

@@ -59,293 +59,157 @@ from .semantic_credential_sensor import (
 )
 
 
-from .pickle_model_audit import _PROVIDER_ASSUMPTIONS as _PROVIDER_ASSUMPTIONS
-from .pickle_model_audit import _PROVIDER_MODEL as _PROVIDER_MODEL
-from .pickle_model_audit import _PROVIDER_MODEL_V2 as _PROVIDER_MODEL_V2
-from .pickle_model_audit import _PROVIDER_MODEL_V3 as _PROVIDER_MODEL_V3
-from .pickle_model_audit import _PROVIDER_MODEL_V4 as _PROVIDER_MODEL_V4
-from .pickle_model_audit import _PROVIDER_MODELS as _PROVIDER_MODELS
-from .pickle_model_audit import _ProviderV3EnumMember as _ProviderV3EnumMember
-from .pickle_model_audit import _ProviderV4SourceObject as _ProviderV4SourceObject
-from .pickle_model_audit import _ProviderV4Iterator as _ProviderV4Iterator
-from .pickle_model_audit import _ProviderV4OrderedDict as _ProviderV4OrderedDict
-from .pickle_model_audit import _ProviderV4AbstractScalar as _ProviderV4AbstractScalar
-from .pickle_model_audit import _ProviderV4Return as _ProviderV4Return
-from .pickle_model_audit import _ProviderV4Graph as _ProviderV4Graph
-from .pickle_model_audit import _provider_v4_scalar as _provider_v4_scalar
 from .pickle_model_audit import (
+    _PROVIDER_ASSUMPTIONS as _PROVIDER_ASSUMPTIONS,
+    _PROVIDER_MODEL as _PROVIDER_MODEL,
+    _PROVIDER_MODEL_V2 as _PROVIDER_MODEL_V2,
+    _PROVIDER_MODEL_V3 as _PROVIDER_MODEL_V3,
+    _PROVIDER_MODEL_V4 as _PROVIDER_MODEL_V4,
+    _PROVIDER_MODELS as _PROVIDER_MODELS,
+    _ProviderV3EnumMember as _ProviderV3EnumMember,
+    _ProviderV4SourceObject as _ProviderV4SourceObject,
+    _ProviderV4Iterator as _ProviderV4Iterator,
+    _ProviderV4OrderedDict as _ProviderV4OrderedDict,
+    _ProviderV4AbstractScalar as _ProviderV4AbstractScalar,
+    _ProviderV4Return as _ProviderV4Return,
+    _ProviderV4Graph as _ProviderV4Graph,
+    _provider_v4_scalar as _provider_v4_scalar,
     _provider_v4_protocol_recipes as _provider_v4_protocol_recipes,
-)
-from .pickle_model_audit import (
     _ProviderV4SourceInterpreter as _ProviderV4SourceInterpreter,
-)
-from .pickle_model_audit import _provider_v4_mapping_key as _provider_v4_mapping_key
-from .pickle_model_audit import (
+    _provider_v4_mapping_key as _provider_v4_mapping_key,
     _provider_v4_super_call_shape as _provider_v4_super_call_shape,
-)
-from .pickle_model_audit import _provider_v4_ast_digest as _provider_v4_ast_digest
-from .pickle_model_audit import _provider_v4_method_use as _provider_v4_method_use
-from .pickle_model_audit import (
+    _provider_v4_ast_digest as _provider_v4_ast_digest,
+    _provider_v4_method_use as _provider_v4_method_use,
     _provider_v4_replayed_state_matches as _provider_v4_replayed_state_matches,
-)
-from .pickle_model_audit import (
     _provider_v4_source_classes as _provider_v4_source_classes,
-)
-from .pickle_model_audit import _provider_v4_class_model as _provider_v4_class_model
-from .pickle_model_audit import (
+    _provider_v4_class_model as _provider_v4_class_model,
     _provider_v4_class_constant as _provider_v4_class_constant,
-)
-from .pickle_model_audit import _provider_v4_base_symbol as _provider_v4_base_symbol
-from .pickle_model_audit import _provider_v4_resolve_mro as _provider_v4_resolve_mro
-from .pickle_model_audit import _provider_v4_c3_merge as _provider_v4_c3_merge
-from .pickle_model_audit import _provider_v4_apply_mro as _provider_v4_apply_mro
-from .pickle_model_audit import (
+    _provider_v4_base_symbol as _provider_v4_base_symbol,
+    _provider_v4_resolve_mro as _provider_v4_resolve_mro,
+    _provider_v4_c3_merge as _provider_v4_c3_merge,
+    _provider_v4_apply_mro as _provider_v4_apply_mro,
     _provider_v4_forbidden_methods as _provider_v4_forbidden_methods,
-)
-from .pickle_model_audit import (
     _provider_v4_inert_class_member as _provider_v4_inert_class_member,
-)
-from .pickle_model_audit import _provider_v4_class_slots as _provider_v4_class_slots
-from .pickle_model_audit import (
+    _provider_v4_class_slots as _provider_v4_class_slots,
     _provider_v4_class_slots_value as _provider_v4_class_slots_value,
-)
-from .pickle_model_audit import (
     _provider_v4_reduce_delegation as _provider_v4_reduce_delegation,
-)
-from .pickle_model_audit import (
     _provider_v4_resolve_symbol as _provider_v4_resolve_symbol,
-)
-from .pickle_model_audit import _provider_v4_bind_values as _provider_v4_bind_values
-from .pickle_model_audit import _provider_v4_builtin_call as _provider_v4_builtin_call
-from .pickle_model_audit import (
+    _provider_v4_bind_values as _provider_v4_bind_values,
+    _provider_v4_builtin_call as _provider_v4_builtin_call,
     _provider_v4_builtin_method as _provider_v4_builtin_method,
-)
-from .pickle_model_audit import (
     provider_pickle_graph_record as provider_pickle_graph_record,
-)
-from .pickle_model_audit import (
     _provider_v4_caller_expression as _provider_v4_caller_expression,
-)
-from .pickle_model_audit import (
     _provider_v4_builtins_source_closed as _provider_v4_builtins_source_closed,
-)
-from .pickle_model_audit import _provider_v4_source_root as _provider_v4_source_root
-from .pickle_model_audit import _provider_v4_graph_record as _provider_v4_graph_record
-from .pickle_model_audit import _provider_profile_error as _provider_profile_error
-from .pickle_model_audit import _provider_runtime_identity as _provider_runtime_identity
-from .pickle_model_audit import (
+    _provider_v4_source_root as _provider_v4_source_root,
+    _provider_v4_graph_record as _provider_v4_graph_record,
+    _provider_profile_error as _provider_profile_error,
+    _provider_runtime_identity as _provider_runtime_identity,
     provider_runtime_identity_v3 as provider_runtime_identity_v3,
-)
-from .pickle_model_audit import (
     provider_runtime_identity_v4 as provider_runtime_identity_v4,
-)
-from .pickle_model_audit import (
     _provider_runtime_for_model as _provider_runtime_for_model,
-)
-from .pickle_model_audit import _provider_digest as _provider_digest
-from .pickle_model_audit import (
+    _provider_digest as _provider_digest,
     _provider_artifact_module_identity as _provider_artifact_module_identity,
-)
-from .pickle_model_audit import _provider_artifacts_valid as _provider_artifacts_valid
-from .pickle_model_audit import _provider_class_rows_valid as _provider_class_rows_valid
-from .pickle_model_audit import _provider_contract_valid as _provider_contract_valid
-from .pickle_model_audit import provider_analysis_profile as provider_analysis_profile
-from .pickle_model_audit import (
+    _provider_artifacts_valid as _provider_artifacts_valid,
+    _provider_class_rows_valid as _provider_class_rows_valid,
+    _provider_contract_valid as _provider_contract_valid,
+    provider_analysis_profile as provider_analysis_profile,
     _provider_analysis_profile_v2 as _provider_analysis_profile_v2,
-)
-from .pickle_model_audit import (
     _provider_contract_sort_key as _provider_contract_sort_key,
-)
-from .pickle_model_audit import (
     _provider_contract_set_unambiguous as _provider_contract_set_unambiguous,
-)
-from .pickle_model_audit import _provider_model_descriptor as _provider_model_descriptor
-from .pickle_model_audit import provider_contract_view as provider_contract_view
-from .pickle_model_audit import (
+    _provider_model_descriptor as _provider_model_descriptor,
+    provider_contract_view as provider_contract_view,
     _provider_v2_selected_contract as _provider_v2_selected_contract,
-)
-from .pickle_model_audit import _provider_record_classes as _provider_record_classes
-from .pickle_model_audit import _provider_annotation_names as _provider_annotation_names
-from .pickle_model_audit import _provider_annotation_kind as _provider_annotation_kind
-from .pickle_model_audit import (
+    _provider_record_classes as _provider_record_classes,
+    _provider_annotation_names as _provider_annotation_names,
+    _provider_annotation_kind as _provider_annotation_kind,
     _provider_annotation_supported as _provider_annotation_supported,
-)
-from .pickle_model_audit import (
     _provider_record_constructor as _provider_record_constructor,
-)
-from .pickle_model_audit import _provider_record_export as _provider_record_export
-from .pickle_model_audit import _provider_v3_record_export as _provider_v3_record_export
-from .pickle_model_audit import provider_export_chain_v3 as provider_export_chain_v3
-from .pickle_model_audit import _provider_v3_export_chain as _provider_v3_export_chain
-from .pickle_model_audit import (
+    _provider_record_export as _provider_record_export,
+    _provider_v3_record_export as _provider_v3_record_export,
+    provider_export_chain_v3 as provider_export_chain_v3,
+    _provider_v3_export_chain as _provider_v3_export_chain,
     _provider_v3_export_chain_step as _provider_v3_export_chain_step,
-)
-from .pickle_model_audit import (
     _provider_v3_final_export_class as _provider_v3_final_export_class,
-)
-from .pickle_model_audit import (
     _provider_v3_export_packages_closed as _provider_v3_export_packages_closed,
-)
-from .pickle_model_audit import (
     _provider_v3_package_initializers_present as _provider_v3_package_initializers_present,
-)
-from .pickle_model_audit import (
     _provider_v3_package_initializer_closed as _provider_v3_package_initializer_closed,
-)
-from .pickle_model_audit import (
     _provider_v3_reexport_module_closed as _provider_v3_reexport_module_closed,
-)
-from .pickle_model_audit import (
     _provider_v3_import_from_path as _provider_v3_import_from_path,
-)
-from .pickle_model_audit import _provider_import_target as _provider_import_target
-from .pickle_model_audit import _provider_source_trees as _provider_source_trees
-from .pickle_model_audit import _provider_global_callable as _provider_global_callable
-from .pickle_model_audit import (
+    _provider_import_target as _provider_import_target,
+    _provider_source_trees as _provider_source_trees,
+    _provider_global_callable as _provider_global_callable,
     provider_constructor_binding as provider_constructor_binding,
-)
-from .pickle_model_audit import _provider_binding_contract as _provider_binding_contract
-from .pickle_model_audit import (
+    _provider_binding_contract as _provider_binding_contract,
     _provider_constructor_binding_source as _provider_constructor_binding_source,
-)
-from .pickle_model_audit import (
     _provider_constructor_scope as _provider_constructor_scope,
-)
-from .pickle_model_audit import (
     _provider_constructor_import_is_closed as _provider_constructor_import_is_closed,
-)
-from .pickle_model_audit import _provider_import_target_v2 as _provider_import_target_v2
-from .pickle_model_audit import (
+    _provider_import_target_v2 as _provider_import_target_v2,
     _provider_import_name_matches as _provider_import_name_matches,
-)
-from .pickle_model_audit import _provider_v2_preload_path as _provider_v2_preload_path
-from .pickle_model_audit import (
+    _provider_v2_preload_path as _provider_v2_preload_path,
     _provider_v2_top_level_imports as _provider_v2_top_level_imports,
-)
-from .pickle_model_audit import (
     _provider_v2_child_binding_stable as _provider_v2_child_binding_stable,
-)
-from .pickle_model_audit import (
     _provider_v2_child_name_stable as _provider_v2_child_name_stable,
-)
-from .pickle_model_audit import (
     _provider_v2_target_binding_stable as _provider_v2_target_binding_stable,
-)
-from .pickle_model_audit import _provider_record_value as _provider_record_value
-from .pickle_model_audit import _provider_record_block as _provider_record_block
-from .pickle_model_audit import _provider_record_state as _provider_record_state
-from .pickle_model_audit import _provider_v2_class_chain as _provider_v2_class_chain
-from .pickle_model_audit import _provider_v2_class_row as _provider_v2_class_row
-from .pickle_model_audit import _provider_v2_class_members as _provider_v2_class_members
-from .pickle_model_audit import (
+    _provider_record_value as _provider_record_value,
+    _provider_record_block as _provider_record_block,
+    _provider_record_state as _provider_record_state,
+    _provider_v2_class_chain as _provider_v2_class_chain,
+    _provider_v2_class_row as _provider_v2_class_row,
+    _provider_v2_class_members as _provider_v2_class_members,
     _provider_v2_method_header_supported as _provider_v2_method_header_supported,
-)
-from .pickle_model_audit import _provider_v2_class_value as _provider_v2_class_value
-from .pickle_model_audit import (
+    _provider_v2_class_value as _provider_v2_class_value,
     _provider_v2_immutable_value as _provider_v2_immutable_value,
-)
-from .pickle_model_audit import _provider_v2_header_effect as _provider_v2_header_effect
-from .pickle_model_audit import _provider_v2_value as _provider_v2_value
-from .pickle_model_audit import _provider_v2_text_size as _provider_v2_text_size
-from .pickle_model_audit import _provider_v2_fstring as _provider_v2_fstring
-from .pickle_model_audit import _provider_v2_ast_value as _provider_v2_ast_value
-from .pickle_model_audit import (
+    _provider_v2_header_effect as _provider_v2_header_effect,
+    _provider_v2_value as _provider_v2_value,
+    _provider_v2_text_size as _provider_v2_text_size,
+    _provider_v2_fstring as _provider_v2_fstring,
+    _provider_v2_ast_value as _provider_v2_ast_value,
     _provider_v2_initializer_call as _provider_v2_initializer_call,
-)
-from .pickle_model_audit import _provider_v2_super_call as _provider_v2_super_call
-from .pickle_model_audit import _provider_v2_call_values as _provider_v2_call_values
-from .pickle_model_audit import _provider_v2_run_block as _provider_v2_run_block
-from .pickle_model_audit import _provider_v2_run_statement as _provider_v2_run_statement
-from .pickle_model_audit import (
+    _provider_v2_super_call as _provider_v2_super_call,
+    _provider_v2_call_values as _provider_v2_call_values,
+    _provider_v2_run_block as _provider_v2_run_block,
+    _provider_v2_run_statement as _provider_v2_run_statement,
     _provider_v2_selected_branch as _provider_v2_selected_branch,
-)
-from .pickle_model_audit import _provider_v2_assignment as _provider_v2_assignment
-from .pickle_model_audit import _provider_v2_run_parent as _provider_v2_run_parent
-from .pickle_model_audit import _provider_v2_construct as _provider_v2_construct
-from .pickle_model_audit import (
+    _provider_v2_assignment as _provider_v2_assignment,
+    _provider_v2_run_parent as _provider_v2_run_parent,
+    _provider_v2_construct as _provider_v2_construct,
     _provider_v2_instance_state_walk as _provider_v2_instance_state_walk,
-)
-from .pickle_model_audit import _provider_record_state_v2 as _provider_record_state_v2
-from .pickle_model_audit import provider_exception_record as provider_exception_record
-from .pickle_model_audit import (
+    _provider_record_state_v2 as _provider_record_state_v2,
+    provider_exception_record as provider_exception_record,
     _provider_exception_record_v1 as _provider_exception_record_v1,
-)
-from .pickle_model_audit import (
     _provider_exception_record_v2 as _provider_exception_record_v2,
-)
-from .pickle_model_audit import _provider_v2_model_record as _provider_v2_model_record
-from .pickle_model_audit import _provider_v3_model_record as _provider_v3_model_record
-from .pickle_model_audit import _provider_v3_model_context as _provider_v3_model_context
-from .pickle_model_audit import (
+    _provider_v2_model_record as _provider_v2_model_record,
+    _provider_v3_model_record as _provider_v3_model_record,
+    _provider_v3_model_context as _provider_v3_model_context,
     _provider_v3_constructed_state as _provider_v3_constructed_state,
-)
-from .pickle_model_audit import _provider_v3_graph_record as _provider_v3_graph_record
-from .pickle_model_audit import _provider_v3_source_call as _provider_v3_source_call
-from .pickle_model_audit import (
+    _provider_v3_graph_record as _provider_v3_graph_record,
+    _provider_v3_source_call as _provider_v3_source_call,
     _provider_v3_source_name_call as _provider_v3_source_name_call,
-)
-from .pickle_model_audit import (
     _provider_v3_source_call_matches as _provider_v3_source_call_matches,
-)
-from .pickle_model_audit import _provider_v3_scope_nodes as _provider_v3_scope_nodes
-from .pickle_model_audit import _provider_v3_span as _provider_v3_span
-from .pickle_model_audit import _provider_v3_class_models as _provider_v3_class_models
-from .pickle_model_audit import _provider_v3_class_model as _provider_v3_class_model
-from .pickle_model_audit import (
+    _provider_v3_scope_nodes as _provider_v3_scope_nodes,
+    _provider_v3_span as _provider_v3_span,
+    _provider_v3_class_models as _provider_v3_class_models,
+    _provider_v3_class_model as _provider_v3_class_model,
     _provider_v3_exception_class as _provider_v3_exception_class,
-)
-from .pickle_model_audit import (
     _provider_v3_display_method as _provider_v3_display_method,
-)
-from .pickle_model_audit import (
     _provider_v3_cast_return_shape as _provider_v3_cast_return_shape,
-)
-from .pickle_model_audit import (
     _provider_v3_typing_cast_source_closed as _provider_v3_typing_cast_source_closed,
-)
-from .pickle_model_audit import (
     _provider_v3_method_header_supported as _provider_v3_method_header_supported,
-)
-from .pickle_model_audit import (
     _provider_v3_int_enum_class as _provider_v3_int_enum_class,
-)
-from .pickle_model_audit import (
     _provider_v3_caller_enum_aliases as _provider_v3_caller_enum_aliases,
-)
-from .pickle_model_audit import _provider_v3_value as _provider_v3_value
-from .pickle_model_audit import (
+    _provider_v3_value as _provider_v3_value,
     _provider_v3_container_value as _provider_v3_container_value,
-)
-from .pickle_model_audit import (
     _provider_v3_validate_scalar as _provider_v3_validate_scalar,
-)
-from .pickle_model_audit import (
     _provider_v3_run_initializer as _provider_v3_run_initializer,
-)
-from .pickle_model_audit import (
     _provider_v3_external_instance_state as _provider_v3_external_instance_state,
-)
-from .pickle_model_audit import (
     _provider_v3_python_literal as _provider_v3_python_literal,
-)
-from .pickle_model_audit import (
     _provider_v3_instance_aliases as _provider_v3_instance_aliases,
-)
-from .pickle_model_audit import _provider_v3_graph_node as _provider_v3_graph_node
-from .pickle_model_audit import _provider_v3_graph_scalar as _provider_v3_graph_scalar
-from .pickle_model_audit import (
+    _provider_v3_graph_node as _provider_v3_graph_node,
+    _provider_v3_graph_scalar as _provider_v3_graph_scalar,
     _provider_v3_graph_enum_member as _provider_v3_graph_enum_member,
-)
-from .pickle_model_audit import (
     _provider_v3_graph_container as _provider_v3_graph_container,
-)
-from .pickle_model_audit import (
     _provider_v3_deduplicate_enum_uses as _provider_v3_deduplicate_enum_uses,
-)
-from .pickle_model_audit import (
     _provider_v2_instance_state_map as _provider_v2_instance_state_map,
-)
-from .pickle_model_audit import (
     _provider_v2_instance_state_cost as _provider_v2_instance_state_cost,
 )
 from . import node_span as _finite_source_span
