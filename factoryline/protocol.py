@@ -590,6 +590,15 @@ def worker_coverage_rows(rows):
             result[lang] = dict(
                 language=lang, state=state, covered=covered, sources=total
             )
+    return _bounded_language_rows(result, len(rows))
+
+
+def _bounded_language_rows(result, expected):
+    """Keep valid partial evidence without certifying an incomplete panel."""
+    if len(result) != expected:
+        for row in result.values():
+            if row["state"] == "REVIEW_REQUIRED":
+                row["state"] = "INCOMPLETE"
     return [result[name] for name in sorted(result)]
 
 

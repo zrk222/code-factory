@@ -1330,18 +1330,23 @@
       if(panel.dataset.pin===report.receipt_sha256)return;
       panel.dataset.pin=report.receipt_sha256;
       const states={NOT_RUN:"Worker not run",INCOMPLETE:"Coverage incomplete",REVIEW_REQUIRED:"Review required",BLOCKED:"Worker blocked"};
-      document.getElementById("polyglot-meta").textContent=(scan?"Last scan":"Last check")+" · Sources observed / inventoried · "+report.receipt_sha256.slice(0,10);
+      const missing=rows.reduce((n,r)=>n+r.sources-r.covered,0);
+      const total=rows.reduce((n,r)=>n+r.sources,0);
+      const unverified=rows.filter(r=>r.state!=="REVIEW_REQUIRED");
+      const coverage=missing ? missing+" unverified" : unverified.length ? "Evidence incomplete" : "All files observed · review required";
+      document.getElementById("polyglot-meta").textContent=(scan?"Last scan":"Last check")+" · "+(total-missing)+"/"+total+" polyglot files · "+coverage+" · "+report.receipt_sha256.slice(0,10);
       document.getElementById("polyglot-list").replaceChildren(...rows.map(r=>{
         const item=document.createElement("li"), name=document.createElement("strong"), count=document.createElement("span");
         const bar=document.createElement("progress"), label=document.createElement("small");
         name.textContent=languageNames[r.language];item.dataset.state=r.state;
-        count.textContent=r.covered+"/"+r.sources;label.textContent=states[r.state];
+        count.textContent=r.covered+"/"+r.sources;
+        label.textContent=states[r.state]+(r.covered<r.sources?" · "+(r.sources-r.covered)+" unverified":"");
         bar.max=r.sources;bar.value=r.covered;bar.setAttribute("aria-label",name.textContent+" sources observed");
         item.append(name,count,bar,label);return item;
       }));
       const next=document.getElementById("polyglot-action");
       next.textContent="Observed files still need independent review.";
-      if(rows.some(r=>r.state!=="REVIEW_REQUIRED")){
+      if(unverified.length){
         const plan=document.createElement("code"), run=document.createElement("code");
         plan.textContent="factory adopt --verify-workers";run.textContent="factory check --since BASE --deep";
         next.replaceChildren("Verify the signed plan with ",plan,". On a clean revision, replace BASE with your comparison branch and run ",run,". Independent review is still required.");
@@ -1400,7 +1405,12 @@
       && !row.assembly && !/^[a-f0-9]{64}$/.test(row.target_sha256 || "");
     function recoveryHint(row,daily) {
       if (row.status==="stale" || row.status==="interrupted") return "Check whether the process stopped before restarting it.";
-      if (limitedScan(row)) return row.observations ? "Review the observations in the scan receipt. Recheck the same scope." : "Review coverage limits in the receipt and run the missing checks.";
+      if (limitedScan(row)) {
+        if (row.worker_coverage?.some(r=>r.state==="NOT_RUN" || r.state==="BLOCKED"))
+          return "Worker coverage missing. Verify the plan with factory adopt --verify-workers and recheck this revision.";
+        if (row.observations) return "Review alerts in this receipt and recheck the same scope.";
+        return "No alerts recorded. Coverage is incomplete. Check the receipt for missing lanes before relying on this run.";
+      }
       if (row.assembly) return "Inspect the failed Assembly stage and recheck it in the same mission.";
       if (missingScope(row)) return (row.history_only ? "Earlier result. " : "") + "Original scope unavailable. A new check verifies only its own scope." + (row.receipt_sha256 && row.receipt_sha256===daily?.receipt_sha256 && daily?.review?.repair==="staged_latency" ? " The staged scan timed out. Retry with --budget 300." : "");
       return row.action === "verify-workers" ? "Check the signed manifest and authorization, then run factory adopt --verify-workers"
@@ -1462,7 +1472,13 @@
       const parts=[row.assembly ? "Assembly" : host[row.host] || "Local",row.current_file];
       if (Number.isFinite(row.elapsed_ms)) parts.push(elapsed(row.elapsed_ms));
       if (row.verdict==="STATIC_CLEAN") parts.push("Static only · deep verification pending");
-      if (Number.isInteger(row.observations)) parts.push(countFormat.format(row.observations)+(row.observations===1?" observation":" observations"));
+      if (Number.isInteger(row.observations)) parts.push(row.observations
+        ? countFormat.format(row.observations)+(row.observations===1?" alert":" alerts") : "No alerts recorded");
+      if (row.worker_coverage?.length) {
+        const observed=row.worker_coverage.reduce((n,r)=>n+r.covered,0);
+        const files=row.worker_coverage.reduce((n,r)=>n+r.sources,0);
+        parts.push(observed+"/"+files+" polyglot files observed");
+      }
       if (row.attempts>1) parts.push(row.attempts+(row.target_sha256 || row.assembly ? " attempts" : " unscoped attempts"));
       if (row.attempts && row.target_sha256) parts.push("scope "+row.target_sha256.slice(0,8));
       meta.textContent=parts.filter(Boolean).join(" · ");
@@ -2012,6 +2028,12 @@
         const count = new Set(display.map(row => row.brick)).size;
         scope.textContent = count + (count === 1 ? " brick" : " bricks") + " · " + display.length
           + (display.length === 1 ? " open issue" : " open issues");
+        const limits = display.filter(limitedScan).length;
+        if (limits) {
+          const failed=display.length-limits;
+          scope.textContent = count+(count===1?" brick":" bricks")+" · "+failed+(failed===1?" failed check":" failed checks")+
+            " · "+limits+(limits===1?" coverage gap":" coverage gaps");
+        }
         const unknown = display.filter(missingScope).length;
         if (unknown) scope.textContent += " ("+unknown+" without original scope)";
       }

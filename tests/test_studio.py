@@ -4612,6 +4612,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             panel = page.locator("#polyglot")
             expect(panel).to_contain_text("Rust")
             expect(panel).to_contain_text("1/2")
+            expect(panel).to_contain_text("1/3 polyglot files · 2 unverified")
             expect(panel).to_contain_text("Kotlin")
             expect(panel).to_contain_text("factory adopt --verify-workers")
             expect(
@@ -4622,6 +4623,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 worker_coverage:[{language:"go",covered:1,sources:1,state:"REVIEW_REQUIRED"}]
             }]})""")
             expect(panel).to_contain_text("Review required")
+            expect(panel).to_contain_text("All files observed · review required")
             expect(panel).not_to_contain_text("Rust")
             page.evaluate("() => paintPolyglot({operations:[]})")
             expect(panel).to_be_hidden()

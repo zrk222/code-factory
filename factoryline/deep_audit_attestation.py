@@ -3709,6 +3709,7 @@ def _semgrep_source_accounting(
         for item in inventory["files"]
         if item["language"] in lane["languages"]
     }
+    measured.intersection_update(required)
     policy_excluded = (
         required.intersection(
             path
@@ -3719,14 +3720,15 @@ def _semgrep_source_accounting(
         if measured & required
         else set()
     )
-    required -= policy_excluded
+    # A rule exclusion explains a gap. It never shrinks the source inventory.
     missing = sorted(required - measured)
+    unexplained = set(missing) - policy_excluded
     blade_gap = (
         lane.get("tool_version") == "2.0.0"
         and "php" in lane["languages"]
-        and all(path.lower().endswith(".blade.php") for path in missing)
+        and all(path.lower().endswith(".blade.php") for path in unexplained)
     )
-    if missing and not blade_gap:
+    if unexplained and not blade_gap:
         raise RuntimeAuditError(
             "E_SEMGREP_EXECUTION", "native source accounting incomplete"
         )

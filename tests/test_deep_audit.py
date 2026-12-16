@@ -4397,10 +4397,16 @@ def test_php_accounting_distinguishes_rule_exclusions_from_missing_sources(fault
             _semgrep_source_accounting(execution, inventory, lane)
     else:
         result = _semgrep_source_accounting(execution, inventory, lane)
-        assert result["state"] == "COMPLETE"
-        assert result["required_paths"] == measured
+        assert result["state"] == "INCOMPLETE"
+        assert result["required_paths"] == sorted([*measured, *scoped])
+        assert result["measured_paths"] == sorted(measured)
         assert result["policy_excluded_paths"] == sorted(scoped)
-        assert result["missing_paths"] == []
+        assert result["missing_paths"] == sorted(scoped)
+        from factoryline.deep_audit_sarif import _semgrep_rule_execution_gaps
+
+        assert _semgrep_rule_execution_gaps(
+            {**execution, "complete": True}, lane, sources, baseline
+        ) == ["SEMGREP_NATIVE_SOURCES_MISSING"]
         assert _semgrep_rule_exclusions(
             config["rules"][0],
             {
