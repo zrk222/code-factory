@@ -371,6 +371,7 @@ def _run_decisions(root: Path, base: str | None, selected: str | None = None) ->
                 lambda source: _compile_decision(root, source, executable, compiler),
                 sources,
                 workers,
+                kind="subprocess",
             )
         )
     except (

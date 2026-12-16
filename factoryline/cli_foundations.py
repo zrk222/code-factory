@@ -1519,7 +1519,7 @@ def _run_canary_batch(suffixes: list[str], run_one, compiler_path, *, parallel: 
         if any(s != "py" for s in suffixes):
             compiler_path()
         workers = max(1, optimal_worker_count("subprocess", items=len(suffixes), cap=8))
-        return list(ordered_work(run_one, suffixes, workers))
+        return list(ordered_work(run_one, suffixes, workers, kind="subprocess"))
     return [run_one(s) for s in suffixes]
 
 
@@ -1542,7 +1542,7 @@ def _run_doctor_checks(
         if cache is not None
         else check_one
     )
-    results = list(ordered_work(runner, mods, workers))
+    results = list(ordered_work(runner, mods, workers, kind="subprocess"))
     if cache_out is not None and cache_out != cache:
         _save_doctor_cache(cache_out)
     return mods, results

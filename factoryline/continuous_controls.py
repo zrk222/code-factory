@@ -1623,15 +1623,35 @@ def _fleet_run_queue(
     return rows, totals
 
 
-def _fleet_queue_rows(workspace, deadline, projects, count, state, path, key):
+def _fleet_work(run, projects, count, deadline):
     from .worker_budget import ordered_work
 
+    rows = ordered_work(
+        run,
+        projects,
+        count,
+        kind="subprocess",
+        check=lambda: _fleet_time_left(deadline),
+    )
+    completed = 0
+    try:
+        for row in rows:
+            completed += 1
+            yield row
+    except ControlsError as exc:
+        if exc.code != "E_FLEET_DEADLINE":
+            raise
+        for project in projects[completed:]:
+            yield dict(project, verdict="INCOMPLETE", error_code=exc.code)
+
+
+def _fleet_queue_rows(workspace, deadline, projects, count, state, path, key):
     def check(project):
         return _fleet_check_project(
             workspace, deadline, project, state["rows"].get(project["id"], {})
         )
 
-    for row in ordered_work(check, projects, count):
+    for row in _fleet_work(check, projects, count, deadline):
         prior = state["rows"].get(row["id"], {})
         unvalidated = (
             row.get("error_code") == "E_FLEET_DEADLINE"
@@ -1674,7 +1694,7 @@ def fleet_check(
 ) -> dict[str, Any]:
     """Run bounded staged checks in descending declared risk order."""
     from functools import partial
-    from .worker_budget import optimal_worker_count, ordered_work
+    from .worker_budget import optimal_worker_count
 
     _require(
         type(budget) is int
@@ -1696,8 +1716,11 @@ def fleet_check(
         if state_key
         else (
             list(
-                ordered_work(
-                    partial(_fleet_check_project, workspace, deadline), projects, count
+                _fleet_work(
+                    partial(_fleet_check_project, workspace, deadline),
+                    projects,
+                    count,
+                    deadline,
                 )
             ),
             None,
