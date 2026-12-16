@@ -18,6 +18,7 @@ import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.vfs.newvfs.ManagingFS
+import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBTextField
 import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.util.ui.FormBuilder
@@ -493,7 +494,7 @@ object ReceiptLocator {
 
 @State(name = "FactoryLineSettings", storages = [Storage("factoryline.xml")])
 class FactoryLineSettings : PersistentStateComponent<FactoryLineSettings.State> {
-    data class State(var command: String = "factory", var forgeCommand: String = "")
+    data class State(var command: String = "factory", var forgeCommand: String = "", var autoOpenLive: Boolean = true)
 
     private var state = State()
 
@@ -507,6 +508,10 @@ class FactoryLineSettings : PersistentStateComponent<FactoryLineSettings.State> 
         val configured = state.command.trim().ifBlank { "factory" }
         return if (SystemInfo.isWindows && configured == "factory") "factory.exe" else configured
     }
+
+    fun autoOpenLive(): Boolean = state.autoOpenLive
+
+    fun setAutoOpenLive(enabled: Boolean) { state.autoOpenLive = enabled }
 
     fun configuredCommand(): String = state.command
 
@@ -530,13 +535,16 @@ class FactoryLineSettings : PersistentStateComponent<FactoryLineSettings.State> 
 class FactoryLineSettingsConfigurable : Configurable {
     private var commandField: JBTextField? = null
     private var forgeCommandField: JBTextField? = null
+    private var autoOpenLiveField: JBCheckBox? = null
 
     override fun getDisplayName(): String = "FactoryLine"
 
     override fun createComponent(): JComponent {
         commandField = JBTextField(FactoryLineSettings.instance().configuredCommand())
         forgeCommandField = JBTextField(FactoryLineSettings.instance().configuredForgeCommand())
+        autoOpenLiveField = JBCheckBox("Open Code Factory Live on activity", FactoryLineSettings.instance().autoOpenLive())
         return FormBuilder.createFormBuilder()
+            .addComponent(autoOpenLiveField!!)
             .addLabeledComponent("FactoryLine executable:", commandField!!)
             .addLabeledComponent("ForgeLine executable (absolute path):", forgeCommandField!!)
             .addComponentFillVertically(javax.swing.JPanel(), 0)
@@ -545,21 +553,25 @@ class FactoryLineSettingsConfigurable : Configurable {
 
     override fun isModified(): Boolean =
         commandField?.text?.trim() != FactoryLineSettings.instance().configuredCommand() ||
-            forgeCommandField?.text?.trim() != FactoryLineSettings.instance().configuredForgeCommand()
+            forgeCommandField?.text?.trim() != FactoryLineSettings.instance().configuredForgeCommand() ||
+            autoOpenLiveField?.isSelected != FactoryLineSettings.instance().autoOpenLive()
 
     override fun apply() {
         FactoryLineSettings.instance().setConfiguredCommand(commandField?.text.orEmpty())
         FactoryLineSettings.instance().setConfiguredForgeCommand(forgeCommandField?.text.orEmpty())
+        autoOpenLiveField?.let { FactoryLineSettings.instance().setAutoOpenLive(it.isSelected) }
     }
 
     override fun reset() {
         commandField?.text = FactoryLineSettings.instance().configuredCommand()
         forgeCommandField?.text = FactoryLineSettings.instance().configuredForgeCommand()
+        autoOpenLiveField?.isSelected = FactoryLineSettings.instance().autoOpenLive()
     }
 
     override fun disposeUIResources() {
         commandField = null
         forgeCommandField = null
+        autoOpenLiveField = null
     }
 }
 

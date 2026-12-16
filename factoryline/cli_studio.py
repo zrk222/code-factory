@@ -994,9 +994,156 @@ def _live_argv(brick: str, arguments: list[str]) -> list[str] | None:
     return [resolved, *arguments] if resolved else None
 
 
-def _attach_activity(root: Path, directory: Path) -> str:
+def _spawn_live(args):
+    """Detach the UI from stdin, stdout and the lifetime of the terminal command."""
     import os
     import subprocess
+
+    return subprocess.Popen(
+        args,
+        cwd=Path(__file__).resolve().parent.parent,
+        env=_live_env(None),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        start_new_session=os.name != "nt",
+    )
+
+
+def _phone_browser():
+    """Prefer an installed app-window browser, never search the repository PATH."""
+    import sys
+    import os
+
+    if sys.platform == "win32":
+        for base in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+            folder = Path(os.environ.get(base, ""))
+            for binary in (
+                "Microsoft/Edge/Application/msedge.exe",
+                "Google/Chrome/Application/chrome.exe",
+                "BraveSoftware/Brave-Browser/Application/brave.exe",
+            ):
+                if folder.is_absolute() and (folder / binary).is_file():
+                    return folder / binary
+    elif sys.platform == "darwin":
+        for name in ("Google Chrome", "Microsoft Edge", "Brave Browser"):
+            path = Path("/Applications") / (name + ".app") / "Contents/MacOS" / name
+            if path.is_file():
+                return path
+    else:
+        return next(
+            (
+                p
+                for name in (
+                    "google-chrome",
+                    "chromium",
+                    "chromium-browser",
+                    "microsoft-edge",
+                )
+                if (p := Path("/usr/bin") / name).is_file()
+            ),
+            None,
+        )
+
+
+def _phone_geometry():
+    """Place the companion beside the terminal inside the usable desktop."""
+    import sys
+
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes.wintypes import RECT
+
+        area = RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(48, 0, ctypes.byref(area), 0):
+            width = min(412, max(320, area.right - area.left - 24))
+            height = min(804, max(480, area.bottom - area.top - 32))
+            return [
+                f"--window-size={width},{height}",
+                f"--window-position={max(area.left, area.right - width - 12)},{area.top + 14}",
+            ]
+    return ["--window-size=412,804"]
+
+
+def _phone_open(url):
+    import os
+    import sys
+
+    target = url + "?view=guided&panel=1"
+    if browser := _phone_browser():
+        _spawn_live([str(browser), "--app=" + target, *_phone_geometry()])
+    elif os.name == "nt":
+        os.startfile(target)
+    else:
+        _spawn_live(
+            [
+                "/usr/bin/open" if sys.platform == "darwin" else "/usr/bin/xdg-open",
+                target,
+            ]
+        )
+
+
+def _show_live(root, directory, destination, url, *, explicit=False):
+    import os
+    import time
+    from urllib.parse import urlsplit
+    from .live_activity import activity_identity, write_live_record
+
+    port = urlsplit(url).port
+    if not port or url != f"http://127.0.0.1:{port}/activity":
+        raise ValueError("A verified loopback activity URL is required")
+    if destination != "popup":
+        write_live_record(
+            directory / "panel.json",
+            dict(
+                schema="factory.live-panel.v1",
+                host=destination,
+                port=port,
+                workspace_sha256=activity_identity(root)["workspace_sha256"],
+                started_ms=time.time_ns() // 1_000_000,
+            ),
+        )
+        return
+    # One winner per viewer, even if multiple commands start simultaneously.
+    marker = directory / f"popup-{port}.once"
+    try:
+        os.close(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        if not explicit:
+            return
+    try:
+        _phone_open(url)
+    except OSError:
+        marker.unlink(missing_ok=True)
+        raise
+
+
+def present_live(root, directory, destination, url=None):
+    """Never wait for a cold browser or let presentation change the CLI verdict."""
+    try:
+        url = url or _activity_url(root, directory)
+        if url:
+            _show_live(root, directory, destination, url)
+        else:
+            _spawn_live(
+                _live_argv(
+                    "factory",
+                    [
+                        "live",
+                        "--root",
+                        str(root.resolve()),
+                        "--present",
+                        destination,
+                    ],
+                )
+            )
+    except (OSError, ValueError, RuntimeError):
+        pass
+
+
+def _attach_activity(root: Path, directory: Path) -> str:
+    import os
     import time
 
     lock = directory / "viewer.lock"
@@ -1017,18 +1164,8 @@ def _attach_activity(root: Path, directory: Path) -> str:
         os.close(fd)
         try:
             if not _activity_url(root, directory):
-                flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-                subprocess.Popen(
-                    _live_argv(
-                        "factory", ["live", "--root", str(root), "--background"]
-                    ),
-                    cwd=Path(__file__).resolve().parent.parent,
-                    env=_live_env(None),
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    creationflags=flags,
-                    start_new_session=os.name != "nt",
+                _spawn_live(
+                    _live_argv("factory", ["live", "--root", str(root), "--background"])
                 )
             while time.monotonic() < deadline:
                 if url := _activity_url(root, directory):
@@ -1200,6 +1337,16 @@ def _live_options(values: list[str]):
         action="store_true",
         help="trusted local Git workspace only: prewarm offline staged scans and enable recheck in a standalone tab",
     )
+    mode.add_argument(
+        "--popup",
+        action="store_true",
+        help="open the full Live controls in a phone-sized companion window",
+    )
+    mode.add_argument(
+        "--present",
+        choices=("popup", "vscode", "cursor", "jetbrains", "junie"),
+        help=argparse.SUPPRESS,
+    )
     mode.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
     mode.add_argument(
         "--usage-stdin",
@@ -1207,6 +1354,10 @@ def _live_options(values: list[str]):
         help="record filtered cumulative host counters from stdin (JSON lines)",
     )
     options = parser.parse_args(values[:separator])
+    if (options.popup or options.present) and (
+        separator < len(values) or options.page != "activity"
+    ):
+        parser.error("use --popup alone with the local activity page")
     if options.assist and (separator < len(values) or options.page != "activity"):
         parser.error("use --assist alone with the local activity page")
     if options.terminal and separator < len(values):
@@ -1421,25 +1572,40 @@ def _assisted_live(root, directory, options):
     return 0
 
 
+def _announce_live(root, directory, options, command):
+    import sys
+
+    try:
+        url = _attach_activity(root, directory)
+    except OSError as error:
+        if not command:
+            raise
+        print(f"Factory Live: {error}", file=sys.stderr)
+        return
+    if options.page == "appforge":
+        url = url.rsplit("/", 1)[0] + "/appforge"
+    elif options.destination:
+        present_live(root, directory, options.destination, url)
+    print(url, file=sys.stderr if command else sys.stdout, flush=True)
+
+
 def _live_target(root: Path, directory: Path, options, command: list[str]) -> int:
     """Start or attach to the viewer and preserve an authorized wrapped command."""
-    import sys
 
     if options.assist:
         return _assisted_live(root, directory, options)
     if options.terminal:
         return _terminal_view(root, directory)
+    if options.popup or options.present:
+        url = _attach_activity(root, directory)
+        if options.popup:
+            print(url + "?view=guided&panel=1", flush=True)
+        _show_live(
+            root, directory, options.present or "popup", url, explicit=options.popup
+        )
+        return 0
     if command or options.attach:
-        try:
-            url = _attach_activity(root, directory)
-        except OSError as error:
-            if not command:
-                raise
-            print(f"Factory Live: {error}", file=sys.stderr)
-        else:
-            if options.page == "appforge":
-                url = url.rsplit("/", 1)[0] + "/appforge"
-            print(url, file=sys.stderr if command else sys.stdout, flush=True)
+        _announce_live(root, directory, options, command)
         return (
             _run_live_operation(root, directory, command, options.host)
             if command
@@ -1478,7 +1644,7 @@ def _record_live_usage(options, command):
     return 0
 
 
-def run_live(values: list[str]) -> int:
+def run_live(values: list[str], *, panel_selector=None, shell_host=None) -> int:
     """Launch the read-only pane or wrap a real brick invocation."""
 
     from .live_activity import app_scope, client_app
@@ -1486,15 +1652,27 @@ def run_live(values: list[str]) -> int:
     options, command = _live_options(values)
     if options.usage_stdin:
         return _record_live_usage(options, command)
+    options.destination = (
+        panel_selector(command[1:] or command, options.host)
+        if command and panel_selector
+        else None
+    )
+    _select_live_mode(options, command, shell_host)
     with app_scope(options.app or client_app(options.host)):
-        if (
-            options.app
-            and not command
-            and not options.background
-            and not options.assist
-        ):
-            options.attach = True
         return _run_live_scope(options, command)
+
+
+def _select_live_mode(options, command, shell_host):
+    if options.popup and options.host == "terminal":
+        options.host = _popup_host(shell_host)
+    if options.app and not command and not options.background and not options.assist:
+        options.attach = True
+
+
+def _popup_host(shell_host):
+    import os
+
+    return os.environ.get("FACTORY_LIVE_HOST") or shell_host or "terminal"
 
 
 def _run_live_scope(options, command):

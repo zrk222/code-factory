@@ -213,6 +213,23 @@
     #assembly .details { margin:0; overflow-wrap:anywhere }
     #assembly[data-waiting="true"] { border-left:3px solid var(--warm); background:color-mix(in srgb,var(--warm) 7%,var(--panel)) }
     #assembly[data-waiting="true"] .progress {accent-color:var(--warm)}
+    #live-progress-card {
+      display:grid;gap:7px;margin-top:9px;padding:10px 12px;border:1px solid var(--border);
+      border-inline-start:3px solid var(--cyan);border-radius:11px;background:var(--panel);
+      font-variant-numeric:tabular-nums;
+    }
+    #live-progress-card[hidden],#live-progress-card [hidden] {display:none}
+    #live-progress-card[data-state="completed"] {border-inline-start-color:var(--accent)}
+    #live-progress-card:is([data-state="paused"],[data-state="stale"]) {border-inline-start-color:var(--warm)}
+    #live-progress-card[data-state="failed"] {border-inline-start-color:var(--danger)}
+    .run-progress-head,.run-progress-facts {display:flex;align-items:baseline;justify-content:space-between;gap:4px 12px;flex-wrap:wrap}
+    .run-progress-facts {font-size:.78rem;color:var(--muted)}
+    #live-progress-state {color:var(--text);font-weight:700}
+    #live-progress-percent {color:var(--accent);font-weight:750}
+    #live-progress-track {width:100%;height:8px;accent-color:var(--accent)}
+    #live-progress-samples {display:flex;align-items:flex-end;gap:4px;height:22px;border-bottom:1px solid var(--border)}
+    #live-progress-samples span {width:8px;min-height:3px;height:var(--sample);border-radius:3px 3px 0 0;background:var(--cyan)}
+    #live-progress-label {overflow-wrap:anywhere;font-size:.87rem}
     @media(max-width:600px) {
       .handoff-chain {flex-basis:100%;order:3}
       .handoff-banner {justify-content:space-between}
@@ -506,6 +523,10 @@
     .trail strong {line-height:1.5}
     .trail .award[aria-expanded=true] {border-color:var(--violet);box-shadow:0 0 0 2px color-mix(in srgb,var(--violet) 25%,transparent)}
     #trail-guide {grid-column:1/-1;margin:0;padding:8px 12px;border-left:3px solid var(--violet);background:var(--panel);border-radius:4px;font-size:.9rem}
+    #evidence-card {grid-column:1/-1;min-width:0;padding:9px 12px;border-radius:12px;border:1px solid var(--border);font-size:.85rem;line-height:1.55;overflow-wrap:anywhere}
+    #evidence-card summary {cursor:pointer;font-weight:700;color:var(--text);padding:4px 0}
+    #evidence-card p {margin:.5em 0;color:var(--muted)}
+    #evidence-open {min-height:38px}
     .trail #xp {font-variant-numeric:tabular-nums;font-weight:800;color:var(--violet)}
     .trail-track {grid-column:2/-1;display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
     .trail-track i {display:block;height:7px;background:var(--border);border-radius:4px}
@@ -755,6 +776,81 @@
       #week-head {display:block;margin:2px 0 0 15px}
     }
     @media(prefers-reduced-motion:reduce){#weekly.win #week-prize{animation:none}}
+    .panel-only {display:none}
+    [data-panel="true"] {scroll-padding-bottom:76px}
+    [data-panel="true"] main {max-width:490px;padding:12px 12px calc(76px + env(safe-area-inset-bottom, 0px))}
+    [data-panel="true"] header.bar {position:static;gap:8px;margin:0;padding:0;background:none;box-shadow:none}
+    [data-panel="true"] .brand {gap:8px}
+    [data-panel="true"] .brand-mark {width:32px;height:32px;border-radius:9px}
+    [data-panel="true"] h1 {font-size:1.42rem;line-height:1.25}
+    [data-panel="true"] .subtitle,
+    [data-panel="true"] :is(.live-flow-tag,.brick-head .kbd) {display:none}
+    [data-panel="true"] .controls {width:100%;gap:5px}
+    [data-panel="true"] .controls button,
+    [data-panel="true"] .controls .star {min-height:44px;padding:5px 7px;font-size:.77rem}
+    [data-panel="true"] .controls .star {display:inline-flex;align-items:center}
+    [data-panel="true"] #theme-toggle {gap:4px;font-size:0}
+    [data-panel="true"] #theme-toggle svg {width:14px;height:14px}
+    [data-panel="true"] #theme-toggle .report-track {flex:none}
+    [data-panel="true"] #connection {padding:4px 7px;font-size:.74rem}
+    [data-panel="true"] .summary {grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin-top:8px}
+    [data-panel="true"] .summary .stat-card {border-radius:9px;padding:7px;min-height:54px}
+    [data-panel="true"] .stat-label {min-width:0;font-size:.67rem;line-height:1.5;letter-spacing:0;text-transform:none}
+    [data-panel="true"] .stat-badge {display:none}
+    [data-panel="true"] .stat-value {font-size:1.07rem;line-height:1.5}
+    [data-panel="true"] .stat-card:not(.stat-tokens) .stat-sub {display:none}
+    [data-panel="true"] #prior-checks:not([hidden]) {font-size:.65rem;overflow-wrap:anywhere}
+    [data-panel="true"] #token-savings {grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 6px}
+    [data-panel="true"] #meter-open {grid-column:2;grid-row:1/5;align-self:center;min-height:44px;max-width:100px;line-height:1.5;text-align:end;padding:4px}
+    [data-panel="true"] #token-savings :is(.stat-sub,.token-readout) {font-size:.72rem;overflow-wrap:anywhere}
+    [data-panel="true"] .pilot {margin:8px 0;border-radius:11px}
+    .panel-coach {display:contents}
+    [data-panel="true"] .panel-coach {display:block;margin:8px 0}
+    [data-panel="true"] .panel-coach > summary:not([hidden]) {cursor:pointer;padding:10px 8px;min-height:44px;font-size:.82rem;font-weight:680}
+    [data-panel="true"] .pilot-head {padding:4px 5px}
+    [data-panel="true"] .pilot-head strong {display:none}
+    [data-panel="true"] .modes button {min-height:44px}
+    [data-panel="true"] .pilot-actions {padding:6px 8px;gap:4px;font-size:.8rem}
+    [data-panel="true"] .pilot-copy {flex-basis:150px}
+    [data-panel="true"] .pilot-copy p {font-size:.73rem}
+    [data-panel="true"] .pilot-actions .chip {padding:4px 7px;min-height:44px;font-size:.75rem}
+    [data-panel="true"] .pipeline-wrap {margin-top:8px;padding:8px;border-radius:12px}
+    [data-panel="true"] .pipeline-header {margin-bottom:4px;gap:4px}
+    [data-panel="true"] .handoff-banner {padding:6px;gap:4px;margin-bottom:7px}
+    [data-panel="true"] :is(.handoff-chain,.handoff-tag,.handoff-node) {font-size:.72rem}
+    [data-panel="true"] .handoff-chain {gap:4px;min-width:0}
+    [data-panel="true"] .handoff-node {padding:4px}
+    [data-panel="true"] .conduit-svg {width:25px}
+    [data-panel="true"] .lane {grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+    [data-panel="true"] .lane[data-route] {padding-top:14px;row-gap:15px}
+    [data-panel="true"] .brick-slot:last-child {grid-column:1/-1}
+    [data-panel="true"] .brick {padding:6px;min-height:65px;border-radius:9px;overflow:hidden}
+    [data-panel="true"] .brick:not([data-brick="redteam"]) {display:flex;align-items:flex-start;gap:0}
+    [data-panel="true"] .brick:not([data-brick="redteam"]) .glyph {width:24px;height:19px;margin:0 0 2px}
+    [data-panel="true"] .brick-head {display:block;width:100%;margin:0;min-width:0}
+    [data-panel="true"] .brick-title {font-size:.76rem;line-height:1.5;word-break:normal}
+    [data-panel="true"] .brick-description {font-size:.69rem;line-height:1.5;margin:2px 0;overflow-wrap:anywhere}
+    [data-panel="true"] .brick:not([data-brick="redteam"]) .brick-description {
+      display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;
+    }
+    [data-panel="true"] .brick-state {font-size:.67rem;padding:2px 4px;margin:3px 0 0;white-space:normal;overflow-wrap:anywhere}
+    [data-panel="true"] .brick[data-brick="redteam"] {grid-template-columns:28px minmax(0,1fr) auto;column-gap:7px;min-height:50px;padding-right:53px}
+    [data-panel="true"] .brick[data-brick="redteam"] .glyph {width:26px;height:23px}
+    [data-panel="true"] .panel {padding:9px;border-radius:11px;overflow-wrap:anywhere}
+    [data-panel="true"] .panel-only:not([hidden]) {display:inline-flex;align-items:center}
+    [data-panel="true"] #panel-nav:not([hidden]) {
+      position:fixed;z-index:12;inset:auto 0 0;margin:auto;width:min(490px,100%);
+      display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;
+      padding:6px 10px calc(6px + env(safe-area-inset-bottom, 0px));
+      color:var(--text);background:var(--panel);border-top:1px solid var(--border-strong);
+      box-shadow:0 -5px 18px rgb(10 40 55 / .12);
+    }
+    #panel-nav button {font-size:.83rem;font-weight:680;padding-inline:4px}
+    @media(max-width:360px) {
+      [data-panel="true"] .panel-coach {margin:4px 0}
+      [data-panel="true"] .pipeline-wrap {margin-top:4px}
+      [data-panel="true"] .brick:not([data-brick="redteam"]) .brick-description {-webkit-line-clamp:1}
+    }
   </style>
 </head>
 <body>
@@ -773,7 +869,7 @@
       </div>
       <div class="controls">
         <span id="connection" class="pill" data-state="idle" role="status">Connecting</span>
-        <a class="star" href="/appforge">AppForge designs</a>
+        <a class="star" href="/appforge" aria-label="AppForge designs">AppForge designs</a>
         <button id="reconnect" type="button" hidden>Reconnect</button>
         <button id="theme-toggle" type="button" role="switch" aria-label="Dark mode" aria-checked="false">
           <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg>
@@ -792,7 +888,7 @@
       <article class="stat-card stat-complete">
         <div class="stat-label"><button type="button" class="stat-jump" data-show="complete" aria-controls="operations" aria-describedby="complete-count">Completed</button><span class="stat-badge">Recent</span></div>
         <strong id="complete-count" class="stat-value">—</strong>
-        <span class="stat-sub">Recent successful commands</span>
+        <span class="stat-sub">Commands completed · last 24</span>
       </article>
       <article id="attention-card" class="stat-card stat-attention">
         <div class="stat-label"><button type="button" class="stat-jump" data-show="open" aria-controls="operations" aria-describedby="attention-count">Need attention</button><span id="attention-badge" class="stat-badge"></span></div>
@@ -803,7 +899,7 @@
       <article class="stat-card stat-resolved">
         <div class="stat-label"><button type="button" class="stat-jump" data-show="resolved" aria-controls="operations" aria-describedby="resolved-count">Resolved</button><span class="stat-badge" aria-hidden="true">✓</span></div>
         <strong id="resolved-count" class="stat-value" role="status" aria-atomic="true">—</strong>
-        <span class="stat-sub">Earlier failures cleared by retries</span>
+        <span class="stat-sub">Matched retries · retained history</span>
       </article>
       <article id="token-savings" class="stat-card stat-tokens token-savings" data-empty="true">
         <div class="stat-label"><span>Token meter</span><span id="meter-source" class="stat-badge">Local</span></div>
@@ -815,6 +911,8 @@
       </article>
     </section>
 
+    <details class="panel-coach" open>
+    <summary id="panel-coach-label" hidden>Workspace coach</summary>
     <section class="pilot" aria-label="Workspace coach">
       <div class="pilot-head">
         <strong><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m16 8-2.8 5.2L8 16l2.8-5.2Z" fill="currentColor"/></svg>Next move</strong>
@@ -834,10 +932,11 @@
         <button id="pilot-next" type="button" class="chip">Show next step</button>
       </div>
     </section>
+    </details>
 
     <section class="pipeline-wrap" aria-label="Code Factory and its bricks">
       <div class="pipeline-header">
-        <h2>Assembly pipeline</h2>
+        <h2 id="pipeline-title" tabindex="-1">Assembly pipeline</h2>
         <span id="work-signal" role="status" hidden></span>
         <span class="live-flow-tag">Keys <span class="kbd">1</span>–<span class="kbd">7</span> inspect · <span class="kbd">Space</span> pause · <span class="kbd">/</span> filter</span>
       </div>
@@ -952,11 +1051,31 @@
         <p id="trail-guide" role="status" hidden></p>
         <button id="trail-step" type="button">View next objective →</button>
         <input id="first-command" class="search" style="grid-column:1/-1;width:100%" readonly aria-label="First check command" hidden>
-        <p id="trail-note">25 XP per distinct objective in recent evidence. Repeating a check adds no points. XP never approves a release.</p>
+        <p id="trail-note">Earn 25 XP automatically per goal. Repeats earn no extra points. XP never approves a release.</p>
+        <details id="evidence-card">
+          <summary id="evidence-count">Inspect local evidence</summary>
+          <p id="evidence-basis"></p>
+          <p>Local receipts link results to inputs. A hash alone cannot verify who ran the check or prove the software is correct. Review coverage and unresolved issues before shipping.</p>
+          <button type="button" id="evidence-open" hidden>Inspect latest receipt</button>
+        </details>
       </section>
       <section id="assembly" hidden aria-label="Current Assembly stage">
         <p id="assembly-stage" class="details"></p>
         <progress id="assembly-progress" class="progress" aria-label="Assembly stages passed" hidden></progress>
+      </section>
+      <section id="live-progress-card" hidden aria-label="Live run progress">
+        <div class="run-progress-head">
+          <h2 id="live-progress-title">Run progress</h2>
+          <strong id="live-progress-percent" hidden></strong>
+        </div>
+        <p id="live-progress-label"></p>
+        <progress id="live-progress-track" aria-label="Share of planned Assembly stages passed" hidden></progress>
+        <div class="run-progress-facts">
+          <span id="live-progress-state"></span>
+          <span id="live-progress-elapsed"></span>
+          <span id="live-progress-eta"></span>
+        </div>
+        <div id="live-progress-samples" role="img" hidden></div>
       </section>
     </section>
 
@@ -1004,6 +1123,7 @@
       <section id="brick-detail" class="panel" hidden aria-labelledby="brick-detail-title">
         <div class="panel-head">
           <h2 id="brick-detail-title"></h2>
+          <button id="back-bricks" type="button" class="panel-only chip" hidden>Back to bricks</button>
           <button id="copy-brick-cmd" type="button" class="copy-cmd">Copy command</button>
         </div>
         <input id="copy-fallback" class="search" type="text" readonly aria-label="Command to copy" hidden>
@@ -1058,6 +1178,7 @@
 
     <details id="token-lab" class="panel">
       <summary>Compare token usage</summary>
+      <button id="back-meter" type="button" class="panel-only chip" hidden>Back to overview</button>
       <p id="meter-detail"></p>
       <p id="meter-help">Connect a counter stream to see host usage. Forward filtered cumulative token events only. Never send prompts or transcripts.</p>
       <a href="https://github.com/zrk222/code-factory/blob/main/docs/AI_CLIENTS.md#compare-token-usage" target="_blank" rel="noopener noreferrer">Host connections and measurements</a>
@@ -1110,11 +1231,27 @@
         <a href="https://buy.stripe.com/4gM00d8LP0Bn2F20O95Ne00" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" title="Choose an amount on Stripe. Tips do not grant Pro access.">Leave a one-time tip</a>
       </div>
     </footer>
+    <nav id="panel-nav" class="panel-only" aria-label="Live viewer navigation" hidden>
+      <button id="panel-bricks" type="button" aria-controls="pipeline-title">Bricks</button>
+      <button id="panel-issues" type="button" aria-controls="operations">Open issues</button>
+      <button id="panel-meter" type="button" aria-controls="token-lab">Token meter</button>
+    </nav>
   </main>
   <script>
     "use strict";
     const token = __FACTORY_TOKEN__;
-    const requestedTheme = new URLSearchParams(location.search).get("theme");
+    const query = new URLSearchParams(location.search);
+    const requestedTheme = query.get("theme");
+    const compactPanel = query.get("panel") === "1";
+    if (compactPanel) {
+      document.documentElement.dataset.panel = "true";
+      for (const id of ["panel-nav", "back-bricks", "back-meter"]) document.getElementById(id).hidden = false;
+      const coachLabel = document.getElementById("panel-coach-label");
+      coachLabel.hidden = false;
+      coachLabel.parentElement.open = false;
+      document.querySelector("header .star").textContent = "Designs";
+      document.getElementById("pause").textContent = "Pause";
+    }
     const themeToggle = document.getElementById("theme-toggle");
     function applyTheme(dark) {
       document.documentElement.dataset.theme = dark ? "dark" : "light";
@@ -1202,6 +1339,10 @@
     let idleTag = null;
     let shownHandoffs = new Set();
     let paintedOperations = null;
+    const panelJump = (target, block = "start") => {
+      target.focus({preventScroll:true});
+      target.scrollIntoView({block});
+    };
 
     function selectBrick(brick) {
       selected = brick;
@@ -1212,8 +1353,19 @@
       card.addEventListener("click", () => {
         selectBrick(card.dataset.brick);
         paintDetail(...(lastPaint || [[], null]));
+        if (compactPanel) panelJump(document.getElementById("brick-detail-title"));
       });
     }
+    document.getElementById("brick-detail-title").tabIndex = -1;
+    document.getElementById("panel-bricks").addEventListener("click", () => {
+      panelJump(document.getElementById("pipeline-title"));
+    });
+    document.getElementById("back-bricks").addEventListener("click", () => {
+      const source = cards.find(card => card.dataset.brick === selected);
+      selectBrick("");
+      detail.hidden = true;
+      panelJump(source || document.getElementById("pipeline-title"), "center");
+    });
     if (copyCmdBtn) {
       copyCmdBtn.addEventListener("click", async () => {
         const cmd = commands[selected] || "factory";
@@ -1249,12 +1401,19 @@
     }
     backSummary.addEventListener("click", () => {
       sourceTile?.focus({preventScroll:true});
-      sourceTile?.closest(".stat-card").scrollIntoView({block:"center"});
+      sourceTile?.closest(".stat-card,#evidence-card")?.scrollIntoView({block:"center"});
+      if (compactPanel && sourceTile?.id === "panel-issues") {
+        document.getElementById("pipeline-title").scrollIntoView({block:"start"});
+      }
       sourceTile = null;
       backSummary.hidden = true;
     });
     timelineTitle.addEventListener("keydown", event => {
       if (event.key === "Escape" && sourceTile) backSummary.click();
+    });
+    document.getElementById("panel-issues").addEventListener("click", event => {
+      document.querySelector('.stat-jump[data-show="open"]').click();
+      sourceTile = event.currentTarget;
     });
     for (const chip of filterChips) {
       chip.addEventListener("click", () => {
@@ -1299,7 +1458,7 @@
       paintRetry();
       replay.disabled = paused;
       document.querySelector("main").dataset.paused = String(paused);
-      pause.textContent = paused ? "Resume updates" : "Pause updates";
+      pause.textContent = compactPanel ? (paused ? "Resume" : "Pause") : (paused ? "Resume updates" : "Pause updates");
       if (paused) {
         clearTimeout(timer);
         seenCommands = undefined;
@@ -1838,10 +1997,20 @@
         ? "Host counts can include work outside Code Factory. Only matched runs measure savings."
         : help+". Forward filtered totals to factory live --root . --host codex --usage-stdin (or --host claude). Never send prompts or transcripts.";
     }
-    document.getElementById("meter-open").addEventListener("click",()=>{
+    let meterSource;
+    function openMeter(event) {
+      meterSource = event.currentTarget;
       pairLab.open=true;
-      pairLab.querySelector("summary").focus();
-      pairLab.scrollIntoView({block:"center"});
+      panelJump(pairLab.querySelector("summary"), compactPanel ? "start" : "center");
+    }
+    document.getElementById("meter-open").addEventListener("click",openMeter);
+    document.getElementById("panel-meter").addEventListener("click",openMeter);
+    document.getElementById("back-meter").addEventListener("click",()=>{
+      pairLab.open=false;
+      if (meterSource?.id === "panel-meter") {
+        document.getElementById("pipeline-title").scrollIntoView({block:"start"});
+        meterSource.focus({preventScroll:true});
+      } else if (meterSource) panelJump(meterSource,"center");
     });
     const trail = document.getElementById("proof-trail");
     const objective = document.getElementById("trail-step");
@@ -1909,7 +2078,43 @@
       if (target!=="first-command") firstCommand.hidden=true;
       if(objective.textContent !== next+" →") objective.textContent = next+" →";
     }
-    function paintMilestones(daily,proofs,live,savings,focus) {
+    const awarded = new Set();
+    function showReceipt(pin,filter) {
+      const button=document.getElementById("evidence-open");
+      sourceTile=button;
+      backSummary.hidden=false;
+      searchInput.value=searchQuery=pin;
+      filterChips.find(chip=>chip.dataset.filter===filter).click();
+      const details=Array.from(document.querySelectorAll("#operations details"))
+        .find(item=>item.dataset.pin?.includes(pin));
+      if (!details) return;
+      details.open=true;
+      details.querySelector("summary").focus({preventScroll:true});
+      details.scrollIntoView({block:"center"});
+    }
+    function paintEvidence(rows,history=[]) {
+      const finished = rows.filter(row=>row.status==="finished");
+      const pinned = row=>/^[a-f0-9]{64}$/.test(row.receipt_sha256||"");
+      const receipts = finished.filter(pinned);
+      const earlier = history.filter(row=>row.status==="finished" && pinned(row));
+      const pins = new Map([...receipts,...earlier].map(row=>[row.receipt_sha256,row]));
+      const unique = pins.size;
+      const limited = Array.from(pins.values()).filter(r=>r.verdict==="INCOMPLETE" || r.file_limits?.length).length;
+      const summary = document.getElementById("evidence-count");
+      const basis = document.getElementById("evidence-basis");
+      const inspect = document.getElementById("evidence-open");
+      const row = receipts[0] || earlier[0];
+      const title = "Evidence · "+unique+(unique===1?" receipt":" receipts")+" · "+limited+" with limits";
+      if (summary.textContent!==title) summary.textContent=title;
+      const text = "Recent commands and issue history. "+receipts.length+" of "+finished.length+" recent completions have receipts. "+
+        (row ? (receipts.length ? "Latest recent result" : "Earlier issue")+" · "+row.action+" · "+outcome(row)+" · "+row.receipt_sha256.slice(0,12)
+             : "No receipt attached. Exit codes alone earn no XP.");
+      if (basis.textContent!==text) basis.textContent=text;
+      inspect.hidden=!row;
+      if(row) inspect.textContent=receipts.length?"Inspect latest receipt":"Inspect earlier receipt";
+      inspect.onclick=row ? () => showReceipt(row.receipt_sha256,receipts.length?"all":"attention") : null;
+    }
+    function paintMilestones(daily,proofs,live,savings,focus,week,history=[]) {
       const waiting=live?.status==="waiting_for_human"||daily?.milestone==="checkpoint";
       const pass=!waiting && daily?.verdict==="PASS" && ["passed","repair"].includes(daily.milestone);
       const repaired=pass && daily.milestone==="repair";
@@ -1922,16 +2127,24 @@
         done===total && live.failed_stages===0 && live.skipped_stages===0;
       const buildBadge = document.getElementById("award-repair");
       const combo = clean && new Set((live.recent_stages||[]).filter(row=>row.status==="ok").map(row=>brickOf(row.module)).filter(Boolean)).size;
+      const recovered=history.find(row=>row.resolved===true && row.status==="finished" &&
+        row.exit_code===1 && ["qa","architecture","strict","challenge","gate","verify"].includes(row.action));
       const buildTitle = clean ? "Clean build · "+done+"/"+total+(combo>1?" · "+combo+"-brick combo":"") : repaired ? "Repair verified"
-        : measured ? "Build · "+done+"/"+total+" passed" : "Build or repair";
+        : recovered ? "Gate recovered" : measured ? "Build · "+done+"/"+total+" passed" : "Build or repair";
       if (buildBadge.textContent!==buildTitle) buildBadge.textContent=buildTitle;
-      const goals = [["check",pass],["proof",caught],["repair",repaired||clean],["savings",saved]];
+      // Retained achievements do not change the latest verdict or its next action.
+      const priorCheck = Number.isSafeInteger(week?.passes) && week.passes>0;
+      const priorProof = Number.isSafeInteger(proofs?.caught) && proofs.caught>0;
+      const priorRepair = Number.isSafeInteger(week?.repairs) && week.repairs>0;
+      const priorBuild = live?.recent_clean_build===true;
+      const goals = [["check",pass||priorCheck],["proof",caught||priorProof],
+                     ["repair",!!(repaired||clean||priorRepair||priorBuild||recovered)],["savings",saved]];
       const step = focus?.next_action==="INSPECT_LAST_CHECK" && daily ? [daily.verdict==="WARN"?"Review last warning":"Review last check","last-check"]
         : focus && focus.situation !== "IDLE" ? [waiting ? "Review checkpoint" : focus.next_action==="WAIT_FOR_RESULT" ? "Follow current work" : "Review the open issue","focus-step"]
         : !daily || daily.verdict==="NO_CHANGES" ? ["Copy first check command · 25 XP on pass","first-command"]
         : !pass ? ["Inspect the daily check","last-check"]
         : !caught ? ["Find a test to challenge","proof-heading"]
-        : !(repaired||clean) ? ["Review build progress",live?.available?"assembly":"operations-title"]
+        : !(repaired||clean||priorRepair||priorBuild||recovered) ? ["Review build progress",live?.available?"assembly":"operations-title"]
         : !saved ? ["Measure a matched pair","token-lab"] : ["Inspect your proof trail","operations-title"];
       paintTrail(goals.filter(([,earned])=>earned).length,step[0],step[1],waiting);
       for (const [name,earned] of goals) {
@@ -1939,7 +2152,8 @@
         const before=badge.dataset.earned;
         badge.dataset.earned=String(!!earned);
         badge.setAttribute("aria-label",badge.textContent+(earned?" achieved":" pending"));
-        if(before==="false" && earned) flash(badge,"earned");
+        if(before==="false" && earned && !awarded.has(name)) flash(badge,"earned");
+        if (earned) awarded.add(name);
       }
       goalCopy = {
         check: pass ? "The last local check passed in "+elapsed(daily.elapsed_ms)+". Review its scope below."
@@ -1952,11 +2166,17 @@
         savings: saved ? countFormat.format(BigInt(savings.saved_tokens))+" fewer tokens across "+savings.pairs+" matched comparisons."
           : "Compare equivalent work with and without Code Factory. Only positive measured savings earn credit."
       };
+      if (!pass && priorCheck) goalCopy.check="A retained daily check passed in the last seven days. The latest result is separate.";
+      if (!caught && priorProof) goalCopy.proof=proofs.caught+" earlier catches in the recent First Proof records. Check the latest outcome before relying on it.";
+      if (!clean && !repaired && (priorBuild || priorRepair))
+        goalCopy.repair=(priorRepair?"A verified repair":"A complete build")+" was recorded in the last seven days. Current work is judged separately.";
+      if (recovered && !clean && !repaired && !priorRepair && !priorBuild)
+        goalCopy.repair="A matching "+recovered.action+" retry succeeded. This records recovery only. Open issues still need review.";
       showGoal();
       const note=waiting?"Human checkpoint · Review before resuming":
         daily?.verdict==="BLOCK"?"Paused · Review the blocked check":
         clean?"Clean build · all "+total+" stages passed":repaired?"Regression caught on recheck":caught?"Latest proof caught the break":
-        pass?"Latest local check passed":step[1]==="first-command"?"Stage one change and paste the command in this workspace.":"Earn milestones with a check or a proof";
+        pass?"Latest local check passed":recovered?"Gate recovered · see Resolved for the attempt":step[1]==="first-command"?"Stage one change and paste the command in this workspace.":"Earn milestones with a check or a proof";
       const status=document.getElementById("reward-note");
       status.dataset.human=String(waiting);
       if(status.textContent!==note) status.textContent=note;
@@ -2070,7 +2290,7 @@
       if (!issue || issue.resolved || issue.history_only || !needsReview(issue)) return;
       // Separate the last completed gate from open work. Neither a probe nor
       // an overlapping run can replace a failure, even on another target.
-      const proof = (latestLive.operations || []).filter(row => row.brick === issue.brick &&
+      const proof = [...(latestLive.operations || []),...(latestLive.last_gate_by_brick?.[issue.brick]?[latestLive.last_gate_by_brick[issue.brick]]:[])].filter(row => row.brick === issue.brick &&
         ["architecture","audit","check","scan","verify-workers","qa","strict","challenge","verify","gate"].includes(row.action))
         .sort((a,b) => Date.parse(b.heartbeat_at) - Date.parse(a.heartbeat_at))[0];
       if (!proof || proof.action === issue.action || !(Date.parse(proof.started_at) > Date.parse(issue.heartbeat_at))) return;
@@ -2414,7 +2634,7 @@
     });
     let weeklyKey, lastWins;
     function paintWeek(w, savings, proofs) {
-      const key = JSON.stringify([w,savings?.saved_tokens,savings?.pairs,proofs?.caught]);
+      const key = JSON.stringify([new Date().toISOString().slice(0,10),w,savings?.saved_tokens,savings?.pairs,proofs?.caught]);
       if (weeklyKey===key) return;
       weeklyKey=key;
       const count = w?.checks || 0;
@@ -2444,7 +2664,7 @@
         : "Build your streak with a different passing change";
       if (lastWins!=null && wins>lastWins) {
         flash(weekly,"win");
-        announce("Boss cleared. A verified fix after multiple failures.");
+        announce("Boss cleared. A verified fix after multiple checks needed attention.");
       }
       lastWins=wins;
       pilotNode("personal-records").textContent = count+(count===1?" check":" checks")+" · "+(w?.reused||0)+(w?.reused===1?" scan reused":" scans reused")+" · "+
@@ -2521,6 +2741,76 @@
       clearTimeout(timer);
       poll();
     });
+    function paintRunProgress(live, current, running, rows) {
+      const node = name => document.getElementById("live-progress-"+name);
+      const command = running[0] || rows[0], hasAssembly = Boolean(live?.available);
+      const useAssembly = hasAssembly && (!running.length ||
+        ["active","waiting_for_human"].includes(live.status));
+      const card = node("card");
+      card.hidden = !useAssembly && !command;
+      if (card.hidden) return;
+      const integer = n => Number.isSafeInteger(n) && n >= 0;
+      const ago = value => {
+        const start = typeof value === "string" ? Date.parse(value) : NaN;
+        return start <= Date.now() ? Date.now()-start : null;
+      };
+      const runTime = ms => {
+        const seconds = Math.round(ms/1000);
+        return seconds < 60 ? seconds+" s" : Math.floor(seconds/60)+"m "+seconds%60+"s";
+      };
+      const total = useAssembly && integer(live.planned_stages) ? live.planned_stages : 0;
+      const count = key => useAssembly && integer(live[key]) ? live[key] : 0;
+      const passed = count("completed_stages"), failed = count("failed_stages"), skipped = count("skipped_stages");
+      const closed = passed + failed + skipped;
+      const status = useAssembly
+        ? ({active:"running",waiting_for_human:"paused",halted:"failed",stale:"stale",completed:"completed"})[live.status] || "unmeasured"
+        : command.preparing ? "preparing" : command.status === "running" ? "running" : command.status === "interrupted" ? "stale"
+          : command.exit_code === 0 ? "completed" : Number.isInteger(command.exit_code) ? "failed" : "unmeasured";
+      const validTotal = total > 0 && integer(live.completed_stages) && integer(live.failed_stages) && integer(live.skipped_stages) && closed <= total;
+      const allPassed = status === "completed" && passed === total && !skipped && !failed;
+      const percent = validTotal && (passed < total || allPassed) ? Math.floor(100*passed/total) : null;
+      const measured = useAssembly ? (live.recent_stages || []).filter(row =>
+        row.status === "ok" && Number.isFinite(row.wall_ms) && row.wall_ms > 0).map(row => row.wall_ms) : [];
+      const stageTime = useAssembly && status === "running" ? ago(current?.started_at) : null;
+      const time = useAssembly ? integer(live.run_elapsed_ms) ? live.run_elapsed_ms : null
+        : status === "running" ? ago(command.started_at) : integer(command.elapsed_ms) ? command.elapsed_ms : null;
+      const remaining = total - closed;
+      const average = measured.reduce((sum, ms) => sum + ms, 0)/measured.length;
+      const eta = useAssembly && status === "running" && validTotal && remaining > 0 && measured.length >= 2
+        && (stageTime === null || stageTime < average) ? average*remaining-(stageTime ?? 0) : null;
+      card.dataset.state = status;
+      node("title").textContent = useAssembly ? "Assembly progress" : "Command activity";
+      node("label").textContent = useAssembly
+        ? [current?.stage || live.feature, validTotal ? passed+"/"+total+" stages passed" : "Stage total unmeasured",
+          failed ? failed+" failed" : "", skipped ? skipped+" skipped or previewed" : ""].filter(Boolean).join(" · ")
+        : [names[command.brick], actionName(command)].filter(Boolean).join(" · ");
+      node("state").textContent = ({running:"Running",paused:"Paused for review",failed:"Failed",stale:"Updates stopped",
+        completed:useAssembly && skipped ? "Finished with skips or previews" : "Finished",preparing:"Preparing",
+        unmeasured:"Status unmeasured"})[status];
+      node("elapsed").textContent = time === null ? "Elapsed unmeasured" : (useAssembly ? "Run elapsed " : "Elapsed ")+runTime(time);
+      node("eta").textContent = eta === null
+        ? status === "running" && validTotal && remaining > 0 ? "Estimating ETA" : "ETA unmeasured"
+        : "Rough ETA ~"+runTime(eta)+" · "+measured.length+" measured stages";
+      node("percent").hidden = node("track").hidden = percent === null;
+      if (percent !== null) {
+        node("percent").textContent = percent+"%";
+        node("track").max = total;
+        node("track").value = passed;
+      }
+      const samples = node("samples"), key = measured.join(",");
+      samples.hidden = !measured.length;
+      if (samples.dataset.key !== key) {
+        samples.dataset.key = key;
+        samples.setAttribute("aria-label", "Measured successful stages: "+measured.map(runTime).join(", "));
+        const max = Math.max(...measured);
+        samples.replaceChildren(...measured.map(ms => {
+          const sample = document.createElement("span");
+          sample.style.setProperty("--sample", (100*ms/max)+"%");
+          sample.title = runTime(ms);
+          return sample;
+        }));
+      }
+    }
     function paint(data) {
       if (data.assistant?.state==="PREPARING" && !data.active_by_brick.factory) {
         const factory={brick:"factory",action:"Prepare staged scan",status:"running",host:"terminal",preparing:true};
@@ -2570,7 +2860,8 @@
       if (!controls.hidden && Date.now() >= nextCheck) checkReports();
       const {operations: rows, assembly: live, token_savings: savings} = data;
       paintTokenSavings(savings, data.token_usage, data.host_usage, data.local_usage);
-      paintMilestones(daily,data.proof_outcomes,live,savings,data.focus);
+      paintMilestones(daily,data.proof_outcomes,live,savings,data.focus,data.weekly,data.issue_history);
+      paintEvidence(rows,data.issue_history);
       paintFocus(data);
       lastPaint = [rows, live, data.issue_history || rows, data.latest_by_brick, data.active_by_brick];
       const running = Object.values(data.active_by_brick);
@@ -2598,6 +2889,7 @@
       if (!selected && firstWork) selectBrick(firstWork);
       signal(isActive ? "active" : "idle", isActive ? "Connected" : "Idle");
       paintBricks(data.latest_by_brick, data.active_by_brick, live, current);
+      paintRunProgress(live, current, running, rows);
       paintWork(rows, running);
       assembly.hidden = !live?.available;
       assembly.dataset.waiting = String(live?.status === "waiting_for_human");

@@ -151,7 +151,9 @@ class LiveActivity:
         atomically so a reader cannot observe a partially written activity file.
         """
         now = _now()
+        prior_build = _retained_build(live_record(self.path))
         self._state = {
+            **({"last_clean_build": prior_build} if prior_build else {}),
             "schema": ACTIVITY_SCHEMA,
             "status": "active",
             "operation": "assemble",
@@ -993,13 +995,15 @@ def _refresh_direct(operation, done):
             return
 
 
-def observe_client(host, brick, action, run, *, arguments=(), scan_scope=None):
-    """Track a local adapter only after attachment. Never dispatch twice."""
+def observe_client(
+    host, brick, action, run, *, arguments=(), scan_scope=None, panel=None
+):
+    """Start recording before first paint. A viewer failure must never replay work."""
     from threading import Event, Thread
 
     try:
-        directory = live_directory(Path.cwd())
-        if not live_record(directory / "viewer.json").get("port"):
+        directory = live_directory(Path.cwd(), create=bool(panel))
+        if not panel and not live_record(directory / "viewer.json").get("port"):
             directory = None
     except (OSError, ValueError):
         directory = None
@@ -1015,6 +1019,8 @@ def observe_client(host, brick, action, run, *, arguments=(), scan_scope=None):
         worker.start()
     except (OSError, RuntimeError):
         return run()
+    if panel:
+        panel(Path.cwd(), directory)
     token = _DIRECT.set(operation.path.name)
     result = None
     try:
@@ -1237,6 +1243,38 @@ def _stage_outcomes(current: dict) -> dict:
     }
 
 
+def _retained_build(state):
+    """A recent milestone is history only and never changes the current verdict."""
+    if state.get("schema") != ACTIVITY_SCHEMA:
+        return None
+    stamp = state.get("last_clean_build")
+    total = state.get("planned_stages")
+    if (
+        state.get("status") == "completed"
+        and type(total) is int
+        and total > 0
+        and state.get("completed_stages") == total
+        and not state.get("current_stage")
+        and state.get("failed_stages") == state.get("skipped_stages") == 0
+    ):
+        stamp = state.get("finished_at")
+    when = _parse_time(stamp)
+    if when and 0 <= (datetime.now(timezone.utc) - when).total_seconds() < 7 * 86400:
+        return when.isoformat()
+    return None
+
+
+def _run_elapsed(current):
+    """Freeze elapsed time at the last observation on stopped or paused runs."""
+    if current.get("status") == "active":
+        return current.get("elapsed_ms")
+    started = _parse_time(current.get("started_at"))
+    ended = _parse_time(current.get("finished_at") or current.get("heartbeat_at"))
+    if started and ended and ended >= started:
+        return int((ended - started).total_seconds() * 1000)
+    return None
+
+
 def _assembly_view(root: Path) -> dict | None:
     try:
         _local_directory(root / ACTIVITY_RELATIVE_PATH.parent)
@@ -1276,6 +1314,8 @@ def _assembly_view(root: Path) -> dict | None:
             ),
             "available": True,
             "run_sha256": compat_sha(current.get("run_id")),
+            "recent_clean_build": bool(_retained_build(current)),
+            "run_elapsed_ms": _run_elapsed(current),
             "current_stage": _activity_labels(
                 current.get("current_stage"), ("module", "stage", "started_at")
             )
@@ -2434,6 +2474,29 @@ def operations_panel(root: Path, *, local=False) -> dict:
     }
 
 
+def _last_gates(operations):
+    """Do not let an older failure take over after the recent list rolls over."""
+    gates = {}
+    actions = {
+        "architecture",
+        "audit",
+        "check",
+        "scan",
+        "verify-workers",
+        "qa",
+        "strict",
+        "challenge",
+        "verify",
+        "gate",
+    }
+    for row in operations:
+        if row["action"] in actions and row["status"] == "finished":
+            prior = gates.get(row["brick"])
+            if not prior or row["heartbeat_at"] > prior["heartbeat_at"]:
+                gates[row["brick"]] = row
+    return gates
+
+
 def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, Any]:
     """Project bounded state. Command arguments, logs, and source stay local."""
     operations, check = _workspace_operations(root)
@@ -2461,6 +2524,7 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
         "focus": _focus(activity, assembly, check),
         "workflow_label": _scope()[1],
         "operations": operations[:24],
+        "last_gate_by_brick": _last_gates(operations),
         "weekly": _weekly_view(workspace, window),
         "redteam": {
             "wired": _wired_reports(workspace, window),

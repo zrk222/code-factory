@@ -29,6 +29,7 @@
         <applicationService serviceImplementation="app.factoryline.intellij.FactoryLineSettings"/>
         <applicationConfigurable instance="app.factoryline.intellij.FactoryLineSettingsConfigurable"
                                displayName="FactoryLine" parentId="tools"/>
+        <postStartupActivity implementation="app.factoryline.intellij.FactoryLineLiveStartup"/>
         <toolWindow id="FactoryLine"
                     anchor="right"
                     factoryClass="app.factoryline.intellij.FactoryLineToolWindowFactory"/>

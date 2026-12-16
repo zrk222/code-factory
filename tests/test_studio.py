@@ -3917,6 +3917,125 @@ def test_live_local_client_is_opt_in_and_preserves_results(tmp_path, monkeypatch
     assert not live.live_view_snapshot(tmp_path)["operations"]
 
 
+def test_live_direct_ide_launches_once_without_changing_the_command(
+    tmp_path, monkeypatch
+):
+    from factoryline import (
+        cli_bootstrap as cli,
+        cli_studio as studio,
+        live_activity as live,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    for key in (
+        "FACTORY_LIVE_OPERATION",
+        "FACTORY_LIVE_HOST",
+        "FACTORY_LIVE_APP",
+        "FACTORY_LIVE_AUTO",
+        "TERM_PROGRAM",
+        "TERMINAL_EMULATOR",
+        "CURSOR_TRACE_ID",
+        "VSCODE_GIT_ASKPASS_NODE",
+        "T3CODE_THREAD_ID",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sensitive-session")
+    monkeypatch.setattr(cli, "_local_display", lambda env: True)
+    url = "http://127.0.0.1:41999/activity"
+    monkeypatch.setattr(studio, "_activity_url", lambda *_: url)
+    opened, calls = [], []
+    monkeypatch.setattr(studio, "_phone_open", opened.append)
+    monkeypatch.setattr(cli, "_run_command", lambda args: calls.append(args) or 7)
+    assert cli.main(["scan", "--help"]) == 7
+    assert not opened
+    for _ in range(2):
+        assert cli.main(["scan"]) == 7
+    assert opened == [url] and len(calls) == 3
+    monkeypatch.setenv("TERM_PROGRAM", "vscode")
+    assert cli.main(["doctor"]) == 7
+    with live.app_scope(live.client_app("claude")):
+        folder = live.live_directory(tmp_path)
+        marker = live.live_record(folder / "panel.json")
+        assert (
+            marker["schema"] == "factory.live-panel.v1" and marker["host"] == "vscode"
+        )
+        assert (
+            marker["workspace_sha256"]
+            == live.activity_identity(tmp_path)["workspace_sha256"]
+        )
+        assert marker["port"] == 41999 and "sensitive-session" not in str(marker)
+        assert live.live_view_snapshot(tmp_path)["operations"][0]["exit_code"] == 7
+    assert cli.main(["live", "--popup"]) == 0
+    assert opened == [url, url]
+    monkeypatch.setenv("FACTORY_LIVE_OPERATION", "parent")
+    assert cli.main(["scan"]) == 7 and len(calls) == 5
+
+
+def test_live_presentation_failure_and_remote_shell_guards(tmp_path, monkeypatch):
+    from factoryline import (
+        cli_bootstrap as cli,
+        cli_studio as studio,
+        live_activity as live,
+    )
+
+    for flag in (
+        "CI",
+        "SSH_TTY",
+        "SSH_CONNECTION",
+        "CLAUDE_CODE_REMOTE",
+        "T3CODE_THREAD_ID",
+    ):
+        assert not cli._local_display({flag: "1", "DISPLAY": ":0"})
+    assert cli._editor_host({"TERMINAL_EMULATOR": "JetBrains-JediTerm"}) == "jetbrains"
+    assert (
+        cli._editor_host({"TERM_PROGRAM": "vscode", "CURSOR_TRACE_ID": "opaque"})
+        == "cursor"
+    )
+    monkeypatch.setenv("FACTORY_LIVE_AUTO", "off")
+    assert cli._auto_panel(["scan"], "claude") is None
+    directory = live.live_directory(tmp_path, create=True)
+    opened = []
+
+    def fail_open(*args):
+        opened.append(args)
+        raise OSError("No desktop")
+
+    monkeypatch.setattr(studio, "_phone_open", fail_open)
+    studio.present_live(
+        tmp_path, directory, "popup", "https://example.invalid/activity"
+    )
+    assert not opened
+    for _ in range(2):
+        studio.present_live(
+            tmp_path, directory, "popup", "http://127.0.0.1:41367/activity"
+        )
+    assert len(opened) == 2
+    monkeypatch.setattr(studio, "_activity_url", lambda *_: None)
+    spawned = []
+    monkeypatch.setattr(studio, "_spawn_live", spawned.append)
+    studio.present_live(tmp_path, directory, "popup")
+    assert spawned[0][-2:] == ["--present", "popup"]
+
+
+def test_live_build_credit_survives_next_run_without_marking_it_passed(tmp_path):
+    from factoryline import live_activity as live
+
+    prior = live.LiveActivity(tmp_path, "a", "shop", 1)
+    prior.start()
+    prior._state["completed_stages"] = 1
+    prior.finish("completed")
+    active = live.LiveActivity(tmp_path, "b", "shop", 4)
+    active.start()
+    view = live.live_view_snapshot(tmp_path)["assembly"]
+    assert view["recent_clean_build"] and view["status"] == "active"
+    assert view["completed_stages"] == 0 and view["run_elapsed_ms"] >= 0
+    active.finish("halted")
+    assert live.live_view_snapshot(tmp_path)["assembly"]["status"] == "halted"
+    with live.app_scope("other"):
+        assert live.live_view_snapshot(tmp_path)["assembly"] is None
+
+
 def test_observe_client_interruption_is_recorded_once(tmp_path, monkeypatch):
     from factoryline import live_activity as live
 
@@ -4744,6 +4863,95 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 expect(card).to_have_attribute("data-running", "false")
                 expect(card).to_have_css("transform", "none")
                 expect(card.locator(".brick-description[data-file]")).to_have_count(0)
+
+
+def test_live_phone_auto_rewards_receipt_and_real_progress(tmp_path):
+    """Read the normal projection in a phone viewport, including after a reload."""
+    from factoryline import live_activity as live
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    expect = api.expect
+    job = live.LiveActivity(tmp_path, "first", "shop", 4)
+    job.start()
+    for brick in ("specline", "forge"):
+        job.stage_started(brick, "verify")
+        job.stage_finished(brick, "verify", "ok", wall_ms=10000)
+    job.stage_started("prestige", "design")
+    payload = live.live_view_snapshot(tmp_path)
+    url = "http://studio.test/activity?view=guided&panel=1"
+    with api.sync_playwright() as playwright:
+        if not Path(playwright.chromium.executable_path).is_file():
+            pytest.skip("Live panel verification requires Chromium")
+        with playwright.chromium.launch() as browser:
+            page = browser.new_page(viewport={"width": 410, "height": 780})
+            page.route(
+                url,
+                lambda route: route.fulfill(
+                    body=_activity_html("test-token"), content_type="text/html"
+                ),
+            )
+            page.route(
+                "http://studio.test/api/live", lambda route: route.fulfill(json=payload)
+            )
+            page.goto(url)
+            expect(page.locator("#panel-nav")).to_be_visible()
+            expect(page.locator("#live-progress-percent")).to_have_text("50%")
+            expect(page.locator("#live-progress-eta")).to_contain_text(
+                "2 measured stages"
+            )
+            expect(page.locator("#xp")).to_have_text("0 / 100 XP")
+            for brick in ("prestige", "appforge"):
+                job.stage_finished(brick, "design", "ok", wall_ms=65)
+            job.finish("completed")
+            payload = live.live_view_snapshot(tmp_path)
+            expect(page.locator("#live-progress-percent")).to_have_text("100%")
+            expect(page.locator("#xp")).to_have_text("25 / 100 XP")
+            second = live.LiveActivity(tmp_path, "second", "shop", 3)
+            second.start()
+            second.finish("waiting_for_human")
+            payload = live.live_view_snapshot(tmp_path)
+            page.reload()
+            expect(page.locator("#live-progress-card")).to_have_attribute(
+                "data-state", "paused"
+            )
+            expect(page.locator("#xp")).to_have_text("25 / 100 XP")
+            page.locator("#award-repair").click()
+            expect(page.locator("#trail-guide")).to_contain_text("last seven days")
+            page.set_viewport_size({"width": 320, "height": 780})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.evaluate("""() => {
+                clearTimeout(timer);
+                const old={action:"qa",brick:"forge",status:"finished",exit_code:1,resolved:true};
+                const check={status:"finished",brick:"factory",host:"codex",action:"scan",
+                  verdict:"INCOMPLETE",exit_code:0,observations:0,started_at:"2026-01-01T00:00:01Z",
+                  heartbeat_at:"2026-01-01T00:00:02Z",target_sha256:"b".repeat(64),receipt_sha256:"a".repeat(64)};
+                const frame={...latestLive,assembly:null,weekly:{...latestLive.weekly,passes:1},
+                  operations:[check],latest_by_brick:{factory:check},issue_history:[old,old,check]};
+                paint(frame); paint(frame);
+            }""")
+            expect(page.locator("#xp")).to_have_text("50 / 100 XP")
+            expect(page.locator("#evidence-count")).to_contain_text("1 receipt")
+            page.locator("#evidence-count").click()
+            page.locator("#evidence-open").click()
+            expect(page.locator("#operations details[open]")).to_contain_text("a" * 64)
+            expect(page.locator("#xp")).to_have_text("50 / 100 XP")
+            page.evaluate("() => paint({...latestLive,operations:[]})")
+            expect(page.locator("#evidence-open")).to_have_text(
+                "Inspect earlier receipt"
+            )
+            page.locator("#evidence-open").click()
+            expect(page.locator("#operations details[open]")).to_contain_text("a" * 64)
+            page.evaluate("""() => {
+                const base={available:true,planned_stages:3,completed_stages:2,failed_stages:0,
+                  skipped_stages:1,status:"completed",recent_stages:[]};
+                paintRunProgress(base,null,[],[]);
+                if(document.getElementById("live-progress-percent").textContent==="100%")
+                    throw Error("skipped stage got completion credit");
+                paintRunProgress(null,null,[{brick:"factory",action:"scan",status:"running"}],[]);
+            }""")
+            expect(page.locator("#live-progress-track")).to_be_hidden()
+            expect(page.locator("#live-progress-eta")).to_contain_text("unmeasured")
 
 
 def test_live_file_limits_and_stale_history(tmp_path):

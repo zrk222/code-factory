@@ -10,6 +10,7 @@ import { createUnapprovedRequirementProofDraft, findRequirementEvidence, MAX_TES
 import { GITHUB_REPOSITORY_URL, shouldOfferGitHubStar, starPromptKey } from "./star_prompt";
 import { registerEvidence } from "./evidence";
 import { registerScanOnSave } from "./scan_on_save";
+import { registerLivePanel } from "./live";
 import { runCommand } from "@factoryline/proof-client";
 
 const output = vscode.window.createOutputChannel("FactoryLine");
@@ -507,6 +508,7 @@ async function openFactoryStudio(view: StudioView = "studio"): Promise<void> {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  registerLivePanel(context);
   registerEvidence(context);
   registerScanOnSave(context);
   vscode.workspace.textDocuments.forEach(document => refreshTestProofDiagnostics(document));

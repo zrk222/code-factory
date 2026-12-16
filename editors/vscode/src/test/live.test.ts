@@ -1,0 +1,154 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs/promises";
+import * as http from "node:http";
+import * as os from "node:os";
+import * as path from "node:path";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+
+type LocalUri = { scheme: string; fsPath: string };
+
+test("trusted local Live markers open, reuse and explicitly reopen the editor panel", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "factoryline-editor-live-"));
+  const directory = path.join(root, ".factory", "live-" + "a".repeat(24));
+  await fs.mkdir(directory, { recursive: true });
+  const rootUri = { scheme: "file", fsPath: root };
+  const markerUri = { scheme: "file", fsPath: path.join(directory, "panel.json") };
+  const workspaceId = "b".repeat(64);
+  let requests = 0;
+  let observedHash = workspaceId;
+  const server = http.createServer((request, response) => {
+    requests += 1;
+    assert.equal(request.url, "/api/live/health");
+    response.end(JSON.stringify({ schema: "factory.live-view.v1", workspace_sha256: observedHash }));
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert(address && typeof address === "object");
+  const port = address.port;
+  const record = { schema: "factory.live-panel.v1", host: "cursor", port, workspace_sha256: workspaceId };
+  const write = (fields: Record<string, unknown> = {}) =>
+    fs.writeFile(markerUri.fsPath, JSON.stringify({ ...record, started_ms: Date.now(), ...fields }));
+
+  let onMarker!: (uri: LocalUri) => void;
+  let openLive!: () => Promise<void>;
+  let trusted = false;
+  let remote: string | undefined;
+  let dismissed = false;
+  const disposable = { dispose() {} };
+  const panels: { webview: { html: string }; dispose: () => void }[] = [];
+  const focus: boolean[] = [];
+  const fake = {
+    env: { appName: "Cursor", get remoteName() { return remote; } },
+    ViewColumn: { Beside: -2 },
+    workspace: {
+      get isTrusted() { return trusted; },
+      workspaceFolders: [{ uri: rootUri }],
+      getWorkspaceFolder: () => ({ uri: rootUri }),
+      findFiles: async () => [markerUri],
+      createFileSystemWatcher: () => ({
+        ...disposable,
+        onDidCreate: (handler: typeof onMarker) => { onMarker = handler; return disposable; },
+        onDidChange: () => disposable,
+      }),
+      onDidGrantWorkspaceTrust: () => disposable,
+    },
+    window: {
+      createWebviewPanel: (_id: string, _title: string, options: { preserveFocus: boolean }) => {
+        focus.push(options.preserveFocus);
+        let onDispose = () => {};
+        const panel = {
+          webview: { html: "" },
+          onDidDispose: (handler: () => void) => { onDispose = handler; },
+          reveal() {},
+          dispose() { onDispose(); },
+        };
+        panels.push(panel);
+        return panel;
+      },
+    },
+    commands: {
+      registerCommand: (name: string, handler: typeof openLive) => {
+        assert.equal(name, "factoryline.openLiveActivity");
+        openLive = handler;
+        return disposable;
+      },
+    },
+  };
+  const loader = require("node:module") as { _load: (...args: unknown[]) => unknown };
+  const load = loader._load;
+  const context = {
+    subscriptions: [] as { dispose(): void }[],
+    workspaceState: {
+      get: () => dismissed,
+      async update(_key: string, value: boolean) { dismissed = value; },
+    },
+  };
+  try {
+    loader._load = (id, ...args) => id === "vscode" ? fake : load.apply(loader, [id, ...args]);
+    const live = require("../live") as typeof import("../live");
+    loader._load = load;
+    live.registerLivePanel(context as unknown as import("vscode").ExtensionContext);
+    await write();
+    onMarker(markerUri);
+    await delay(20);
+    assert.equal(requests, 0);
+
+    trusted = true;
+    remote = "ssh-remote";
+    onMarker(markerUri);
+    await delay(20);
+    assert.equal(requests, 0);
+    remote = undefined;
+
+    const linkedDirectory = path.join(root, ".factory", "live");
+    await fs.symlink(directory, linkedDirectory, "junction");
+    onMarker({ scheme: "file", fsPath: path.join(linkedDirectory, "panel.json") });
+    await delay(30);
+    assert.equal(requests, 0);
+
+    for (const fields of [{ host: "vscode" }, { started_ms: Date.now() - 31_000 }]) {
+      await write(fields);
+      onMarker(markerUri);
+      await delay(60);
+      assert.equal(requests, 0);
+    }
+    observedHash = "c".repeat(64);
+    await write();
+    onMarker(markerUri);
+    await until(() => requests === 1);
+    await delay(20);
+    assert.equal(panels.length, 0);
+
+    observedHash = workspaceId;
+    onMarker(markerUri);
+    await until(() => panels.length === 1);
+    const html = panels[0].webview.html;
+    assert.match(html, /127\.0\.0\.1:\d+\/activity\?view=guided&amp;panel=1/);
+    assert.deepEqual(focus, [true]);
+    onMarker(markerUri);
+    await until(() => requests === 3);
+    assert.equal(panels.length, 1);
+
+    panels[0].dispose();
+    assert(dismissed);
+    onMarker(markerUri);
+    await delay(30);
+    assert.equal(requests, 3);
+    await openLive();
+    assert.equal(panels.length, 2);
+    assert.deepEqual(focus, [true, false]);
+    assert(!dismissed);
+  } finally {
+    loader._load = load;
+    for (const item of context.subscriptions) item.dispose();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+async function until(condition: () => boolean): Promise<void> {
+  const timeout = Date.now() + 2000;
+  while (!condition() && Date.now() < timeout) await delay(10);
+  assert(condition());
+}
