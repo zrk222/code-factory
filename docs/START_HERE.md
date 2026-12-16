@@ -31,6 +31,43 @@ analysis incomplete.
 Use your current tests and CI alongside the scan.
 
 First Proof and the static scan run locally without Docker or a model API key.
+
+### Work with a smaller model
+
+Start with one observable requirement. For example, delivery is free on orders
+of $50 or more. Ask your model to add tests for $49.99 and $50, then propose
+the smallest patch. A local open-source model can do this without sending
+your project to a hosted provider.
+
+1. In a trusted checkout, run the tests and then `factory first-proof --test <file>::<test>`.
+   If the test still passes after a deliberate break, give the model the
+   missed behavior and the relevant assertion. Leave unrelated files out.
+2. Re-run the same check. A caught mutation shows that the test noticed that
+   particular break. Review the boundary values and run the rest of your suite.
+   Investigate incomplete checks before you rely on the result.
+3. Compare two runs from the same starting commit with the same acceptance
+   tests. Include retries and review time. [Record actual usage](ASSEMBLY_CONTINUE.md)
+   for both runs. Escalate unresolved work to a reviewer or a stronger model.
+
+These checks work independently of the author. Model choice can still change
+the cost, number of attempts and quality of the patch.
+
+### Replay a failed check
+
+Open **Issue history** in Code Factory Live and expand **Error replay**.
+Copy a repair brief or save the local observation as a JSON file. It includes
+the available original and retry receipt hashes. The SHA-256 covers the
+UTF-8 bytes of `JSON.stringify(facts)`. It checks integrity only. Neither
+command arguments nor terminal output are included.
+
+Start `factory live --assist` from a trusted checkout to enable **Recheck
+staged files** for a matching staged failure. The button requests a fresh
+check of the current index. Other commands must be rerun in the terminal.
+The card celebrates when the last visible issue has a matching successful
+retry. Lost connections and stale activity earn no credit.
+
+### Check file coverage
+
 **Offline file coverage.** `factory scan --static-only`, `factory scan --staged`
 and the default scan include a built-in file policy pass. Use `factory check`
 to see the same policy on the staged snapshot. No project code runs in this

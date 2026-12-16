@@ -2607,14 +2607,19 @@ def _remember_retry(row, successes, superseding):
         superseding.setdefault(_status_key(row), started)
     elif _successful_retry(row):
         if row["brick"] != "prestige" or row.get("target_sha256"):
-            successes.setdefault(_retry_key(row), started)
+            successes.setdefault(_retry_key(row), (started, row))
         if _requires_input_identity(row) and row.get("target_sha256"):
             superseding.setdefault(_status_key(row), started)
 
 
 def _record_recovery(row, previous, retry):
     ended = _parse_time(row["heartbeat_at"])
-    row["resolved"] = bool(retry and ended and retry >= ended)
+    row["resolved"] = bool(retry and ended and retry[0] >= ended)
+    if row["resolved"]:
+        started, match = retry
+        row["retry_started_at"] = started.isoformat()
+        if _weekly_digest(pin := match.get("receipt_sha256")):
+            row["retry_receipt_sha256"] = pin
     if (
         row["resolved"]
         and _retry_key(previous) == _retry_key(row)
@@ -2630,14 +2635,14 @@ def _remember_display_scope(row, scoped_success, formats):
     if _notice(row) and not row["observations"]:
         scoped_success.setdefault(_status_key(row), started)
     if alias := _format_retry(row):
-        formats.setdefault(alias, started)
+        formats.setdefault(alias, (started, row))
 
 
 def _command_activity(operations: list[dict]) -> dict[str, dict]:
     """Keep the latest result per command type even after the timeline scrolls."""
     latest_by_brick: dict[str, dict] = {}
     active_by_brick: dict[str, dict] = {}
-    successes: dict[tuple, datetime] = {}
+    successes: dict[tuple, tuple[datetime, dict]] = {}
     scoped_success, formats = {}, {}
     for row in operations:  # Newest starts first, including concurrent retries.
         brick = row["brick"]

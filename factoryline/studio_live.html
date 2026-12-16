@@ -122,6 +122,26 @@
     .stat-card.stat-resolved { --stat-accent: var(--accent); }
     .stat-card.stat-attention { --stat-accent: var(--warm); }
     .stat-card.stat-attention[data-alert="false"] { --stat-accent: var(--accent); }
+    #attention-card[data-cleared="true"] {
+      border-color:var(--accent);
+      background:linear-gradient(120deg,color-mix(in srgb,var(--accent) 15%,var(--panel)),var(--panel));
+    }
+    #attention-card[data-cleared="true"] #attention-badge {color:var(--bg);background:var(--accent)}
+    #attention-card[data-cleared="true"] #attention-badge::before {content:"✓ "}
+    #attention-count {align-self:flex-start;position:relative}
+    .clear-burst {position:absolute;pointer-events:none;left:50%;top:50%;z-index:2}
+    .clear-burst::before {content:"";position:absolute;inset:-14px;border:2px solid var(--accent);border-radius:50%;animation:clear-ring .52s ease-out both}
+    .clear-burst i {position:absolute;inset:-2px;width:5px;height:9px;border-radius:2px;background:var(--accent);
+      transform:rotate(var(--angle));animation:clear-spark .68s cubic-bezier(.12,.73,.33,1) both}
+    .clear-burst i:nth-child(3n) {background:var(--cyan);height:6px}
+    .clear-burst i:nth-child(4n) {background:var(--warm);animation-duration:.54s}
+    @keyframes clear-spark {
+      from {transform:rotate(var(--angle)) translateY(-6px) scale(.4);opacity:1}
+      65% {opacity:1}
+      to {transform:rotate(var(--angle)) translateY(var(--flight)) rotate(140deg) scale(.5);opacity:0}
+    }
+    @keyframes clear-ring {from{transform:scale(.35)}to{opacity:0;transform:scale(2.8)}}
+    @media (prefers-reduced-motion:reduce) {.clear-burst {display:none}}
     .stat-card.stat-attention[data-alert="true"] {
       --stat-accent: var(--danger);
       border-color: rgba(255, 123, 147, 0.42);
@@ -212,23 +232,36 @@
     #assembly .details { margin:0; overflow-wrap:anywhere }
     #assembly[data-waiting="true"] { border-left:3px solid var(--warm); background:color-mix(in srgb,var(--warm) 7%,var(--panel)) }
     #assembly[data-waiting="true"] .progress {accent-color:var(--warm)}
+    .meter-usage {display:flex;flex-direction:column;min-width:0;gap:3px;align-items:flex-start}
+    .meter-usage .stat-label {width:100%}
     #live-progress-card {
-      display:grid;gap:7px;margin-top:9px;padding:10px 12px;border:1px solid var(--border);
-      border-inline-start:3px solid var(--cyan);border-radius:11px;background:var(--panel);
-      font-variant-numeric:tabular-nums;
+      display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;align-content:center;gap:4px;
+      padding-inline-start:10px;border-inline-start:1px solid var(--border);text-align:center;
+      font-variant-numeric:tabular-nums;--gauge:var(--cyan);
     }
-    #live-progress-card[hidden],#live-progress-card [hidden] {display:none}
-    #live-progress-card[data-state="completed"] {border-inline-start-color:var(--accent)}
-    #live-progress-card:is([data-state="paused"],[data-state="stale"]) {border-inline-start-color:var(--warm)}
-    #live-progress-card[data-state="failed"] {border-inline-start-color:var(--danger)}
-    .run-progress-head,.run-progress-facts {display:flex;align-items:baseline;justify-content:space-between;gap:4px 12px;flex-wrap:wrap}
-    .run-progress-facts {font-size:.78rem;color:var(--muted)}
-    #live-progress-state {color:var(--text);font-weight:700}
-    #live-progress-percent {color:var(--accent);font-weight:750}
-    #live-progress-track {width:100%;height:8px;accent-color:var(--accent)}
-    #live-progress-samples {display:flex;align-items:flex-end;gap:4px;height:22px;border-bottom:1px solid var(--border)}
-    #live-progress-samples span {width:8px;min-height:3px;height:var(--sample);border-radius:3px 3px 0 0;background:var(--cyan)}
-    #live-progress-label {overflow-wrap:anywhere;font-size:.87rem}
+    #live-progress-card [hidden] {display:none}
+    #live-progress-card[data-state="completed"] {--gauge:var(--accent)}
+    #live-progress-card:is([data-state="paused"],[data-state="stale"],[data-state="limited"]) {--gauge:var(--warm)}
+    #live-progress-card[data-state="failed"] {--gauge:var(--danger)}
+    #live-progress-title {font-size:.72rem;color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
+    .progress-dial {position:relative;display:grid;place-items:center;width:64px;height:64px;color:var(--gauge)}
+    .progress-dial svg {position:absolute;inset:0;transform:rotate(-90deg)}
+    #live-progress-mark {font-size:1.35rem;font-weight:750}
+    #live-progress-percent {font-weight:750;font-size:.91rem}
+    .run-progress-facts {color:var(--muted);font-size:.75rem;line-height:1.5;overflow-wrap:anywhere}
+    .run-progress-facts span {display:block}
+    #live-progress-state {color:var(--gauge);font-weight:700}
+    #live-progress-samples {display:flex;align-items:flex-end;gap:2px;height:13px;max-width:100%;overflow:hidden}
+    #live-progress-samples span {width:6px;min-height:3px;height:var(--sample);border-radius:2px 2px 0 0;background:var(--cyan)}
+    @media(prefers-reduced-motion:no-preference) {
+      #live-progress-arc {transition:stroke-dashoffset .4s ease}
+      #live-progress-card[data-unknown="true"] .progress-dial svg {animation:gauge-turn 1.6s linear infinite}
+      [data-paused="true"] .progress-dial svg {animation-play-state:paused!important}
+    }
+    @keyframes gauge-turn {from{transform:rotate(-90deg)} to{transform:rotate(270deg)}}
+    @media(min-width:1081px) {
+      .summary {grid-template-columns:repeat(4,minmax(0,1fr)) minmax(300px,2fr)}
+    }
     @media(max-width:600px) {
       .handoff-chain {flex-basis:100%;order:3}
       .handoff-banner {justify-content:space-between}
@@ -401,8 +434,6 @@
 
     .progress { width: min(100%, 420px); height: 10px; display: block; margin-top: 10px; accent-color: var(--accent); }
     .progress[hidden] { display: none; }
-    .star { color: var(--accent); text-underline-offset: 3px; font-weight: 600; }
-    .star:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
     .grid-2 { display: grid; gap: 14px; margin-top: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
     .panel {
@@ -465,6 +496,11 @@
     .run summary:hover {color:var(--text)}
     .run summary:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
     .run code {display:block;white-space:normal;overflow-wrap:anywhere;font-size:.82rem;background:var(--panel-2);padding:8px;border-radius:6px;user-select:all}
+    .replay-body {display:grid;gap:8px;padding:12px;border-radius:12px;border:1px solid var(--border);background:var(--panel-2);font-size:.87rem}
+    .replay-body p {margin:0;line-height:1.5;overflow-wrap:anywhere}
+    .replay-actions {display:flex;flex-wrap:wrap;gap:8px}
+    .replay-actions button {font-weight:650;min-height:40px}
+    .replay-actions .recheck {background:var(--accent);color:var(--bg)}
     .timeline .tip,#brick-remedy:not([hidden]) {grid-column:1/-1;font-size:.94rem;overflow-wrap:anywhere;color:var(--text);line-height:1.5;padding:8px 10px;border-radius:7px;background:var(--panel-2)}
     .tip::before,#brick-remedy::before {content:"Next  ";font-weight:750}
     @media(max-width:480px){.timeline li.run{gap:6px}.run .run-meta {grid-column:1/-1}.run .run-state{max-width:8rem;text-align:center}}
@@ -628,12 +664,26 @@
     [data-theme="light"] .brick[data-state="error"] { --status-ink: #b4223f; --status-edge: rgba(194, 42, 74, 0.5); --status-surface: #fbe8ec; }
     [data-theme="light"] .pill[data-state="active"] { background: #e3f5ee; }
     [data-theme="light"] header.bar[data-stuck="true"] { box-shadow: 0 8px 20px rgba(24, 44, 64, 0.08); }
-    #connection {
-      --top: #ffe3a0; --base: #edaa3b; --edge: #935715; --ink: #412304;
+    #connection, #appforge-gallery {
       color: var(--ink); background: linear-gradient(180deg,var(--top),var(--base));
       font-weight: 750; line-height: 1.5; border: 1px solid var(--edge);
       box-shadow: inset 0 2px 1px #ffffffa6, inset 0 -2px 2px #00000012,
-                  0 3px 0 var(--edge), 0 6px 12px #0003;
+                  0 var(--depth, 3px) 0 var(--edge), 0 6px 12px #0003;
+    }
+    #connection {
+      --top: #ffe3a0; --base: #edaa3b; --edge: #935715; --ink: #412304;
+    }
+    #appforge-gallery {
+      --top: #c4f1ff; --base: #52c2f8; --edge: #14638b; --ink: #072f49;
+      position: relative; text-decoration: none;
+    }
+    #appforge-gallery::before { display: none; }
+    #appforge-gallery::after { content: ""; position: absolute; inset: -5px 0; }
+    #appforge-gallery:hover { --top: #e0f7ff; --base: #77d3ff; }
+    #appforge-gallery:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+    #appforge-gallery:active { --depth: 1px; transform: translateY(2px); }
+    @media (prefers-reduced-motion: no-preference) {
+      #appforge-gallery { transition: transform 100ms ease, box-shadow 100ms ease; }
     }
     #connection[data-state="active"] {
       --top: #9bffcf; --base: #38d98d; --edge: #146645; --ink: #062f20;
@@ -746,8 +796,6 @@
       #meter-open {min-height:27px}
     }
     @media (max-width:590px) {
-      #token-savings {display:grid;grid-template-columns:1fr auto;gap:1px 6px}
-      #meter-open {grid-column:2;grid-row:1/4;align-self:center}
       #token-savings .stat-value {font-size:.93rem}
       .pilot-head strong {display:none}
       .pilot-actions {padding:10px}
@@ -785,12 +833,10 @@
     [data-panel="true"] :is(.live-flow-tag,.brick-head .kbd) {display:none}
     [data-panel="true"] .controls {width:100%;gap:5px}
     [data-panel="true"] .controls button,
-    [data-panel="true"] .controls .star {min-height:44px;padding:5px 7px;font-size:.77rem}
-    [data-panel="true"] .controls .star {display:inline-flex;align-items:center}
     [data-panel="true"] #theme-toggle {gap:4px;font-size:0}
     [data-panel="true"] #theme-toggle svg {width:14px;height:14px}
     [data-panel="true"] #theme-toggle .report-track {flex:none}
-    [data-panel="true"] #connection {padding:4px 7px;font-size:.74rem}
+    [data-panel="true"] .controls .pill {padding:4px 7px;font-size:.74rem;gap:5px}
     [data-panel="true"] .summary {grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin-top:8px}
     [data-panel="true"] .summary .stat-card {border-radius:9px;padding:7px;min-height:54px}
     [data-panel="true"] .stat-label {min-width:0;font-size:.67rem;line-height:1.5;letter-spacing:0;text-transform:none}
@@ -798,8 +844,13 @@
     [data-panel="true"] .stat-value {font-size:1.07rem;line-height:1.5}
     [data-panel="true"] .stat-card:not(.stat-tokens) .stat-sub {display:none}
     [data-panel="true"] #prior-checks:not([hidden]) {font-size:.65rem;overflow-wrap:anywhere}
-    [data-panel="true"] #token-savings {grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 6px}
-    [data-panel="true"] #meter-open {grid-column:2;grid-row:1/5;align-self:center;min-height:44px;max-width:100px;line-height:1.5;text-align:end;padding:4px}
+    #token-savings,[data-panel="true"] #token-savings {display:grid;grid-template-columns:minmax(0,1.25fr) minmax(110px,1fr);gap:10px;align-items:center}
+    [data-panel="true"] #token-savings {grid-column:1/-1}
+    @media(min-width:550px) and (max-width:1080px) {
+      #live-progress-card {grid-template-columns:80px minmax(0,1fr);text-align:left;align-items:center}
+      #live-progress-title {grid-column:1/-1}
+    }
+    [data-panel="true"] #meter-open {min-height:44px;max-width:100%;line-height:1.5}
     [data-panel="true"] #token-savings :is(.stat-sub,.token-readout) {font-size:.72rem;overflow-wrap:anywhere}
     [data-panel="true"] .pilot {margin:8px 0;border-radius:11px}
     .panel-coach {display:contents}
@@ -867,7 +918,12 @@
       </div>
       <div class="controls">
         <span id="connection" class="pill" data-state="idle" role="status">Connecting</span>
-        <a class="star" href="/appforge" aria-label="AppForge designs">AppForge designs</a>
+        <a id="appforge-gallery" class="pill" href="/appforge" aria-label="AppForge designs">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <rect x="1" y="1" width="5.5" height="5.5" rx="1.2"/><rect x="9.5" y="1" width="5.5" height="5.5" rx="1.2"/>
+            <rect x="1" y="9.5" width="5.5" height="5.5" rx="1.2"/><rect x="9.5" y="9.5" width="5.5" height="5.5" rx="1.2"/>
+          </svg><span>AppForge designs</span>
+        </a>
         <button id="reconnect" type="button" hidden>Reconnect</button>
         <button id="theme-toggle" type="button" role="switch" aria-label="Dark mode" aria-checked="false">
           <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg>
@@ -900,12 +956,32 @@
         <span class="stat-sub">Matched retries · retained history</span>
       </article>
       <article id="token-savings" class="stat-card stat-tokens token-savings" data-empty="true">
+        <div class="meter-usage">
         <div class="stat-label"><span>Token meter</span><span id="meter-source" class="stat-badge">Local</span></div>
         <strong class="stat-value" id="tokens-saved">Listening…</strong>
         <span class="stat-sub" id="token-pairs">Waiting for a measured pair</span>
         <span class="stat-sub" id="token-totals" hidden></span>
         <span class="token-readout" id="token-usage">Waiting for counters</span>
         <button id="meter-open" type="button" aria-controls="token-lab">View meter</button>
+        </div>
+        <section id="live-progress-card" aria-label="Live run progress" data-state="idle">
+          <h2 id="live-progress-title">Progress</h2>
+          <div class="progress-dial">
+            <svg viewBox="0 0 80 80" aria-hidden="true" fill="none" stroke-width="7">
+              <circle cx="40" cy="40" r="34" stroke="var(--border)"/>
+              <circle id="live-progress-arc" cx="40" cy="40" r="34" stroke="currentColor" stroke-linecap="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
+            </svg>
+            <strong id="live-progress-percent" hidden></strong><span id="live-progress-mark" aria-hidden="true">–</span>
+          </div>
+          <progress id="live-progress-track" class="sr-only" aria-label="Share of planned Assembly stages passed" hidden></progress>
+          <div class="run-progress-facts">
+            <span id="live-progress-state">Ready</span>
+            <span id="live-progress-label">Waiting for a run</span>
+            <span id="live-progress-elapsed"></span>
+            <span id="live-progress-eta"></span>
+          </div>
+          <div id="live-progress-samples" role="img" hidden></div>
+        </section>
       </article>
     </section>
 
@@ -1060,20 +1136,6 @@
       <section id="assembly" hidden aria-label="Current Assembly stage">
         <p id="assembly-stage" class="details"></p>
         <progress id="assembly-progress" class="progress" aria-label="Assembly stages passed" hidden></progress>
-      </section>
-      <section id="live-progress-card" hidden aria-label="Live run progress">
-        <div class="run-progress-head">
-          <h2 id="live-progress-title">Run progress</h2>
-          <strong id="live-progress-percent" hidden></strong>
-        </div>
-        <p id="live-progress-label"></p>
-        <progress id="live-progress-track" aria-label="Share of planned Assembly stages passed" hidden></progress>
-        <div class="run-progress-facts">
-          <span id="live-progress-state"></span>
-          <span id="live-progress-elapsed"></span>
-          <span id="live-progress-eta"></span>
-        </div>
-        <div id="live-progress-samples" role="img" hidden></div>
       </section>
     </section>
 
@@ -1247,7 +1309,7 @@
       const coachLabel = document.getElementById("panel-coach-label");
       coachLabel.hidden = false;
       coachLabel.parentElement.open = false;
-      document.querySelector("header .star").textContent = "Designs";
+      document.querySelector("#appforge-gallery span").textContent = "AppForge";
       document.getElementById("pause").textContent = "Pause";
     }
     const themeToggle = document.getElementById("theme-toggle");
@@ -1620,6 +1682,62 @@
       if (row.assembly) return row.status==="failed"?"error":row.status==="ok"?"good":"history";
       return needsReview(row) ? "error" : completedRow(row) ? "good" : "history";
     }
+    function replayFacts(row) {
+      const fields=["brick","action","host","status","started_at","heartbeat_at","elapsed_ms","exit_code",
+        "verdict","target_sha256","receipt_sha256","observations","retry_started_at","retry_receipt_sha256"];
+      return {schema:"factory.error-replay.v1", ...Object.fromEntries(fields.filter(k=>row[k]!=null).map(k=>[k,row[k]])),
+        disposition:row.resolved?"resolved":row.history_only?"historical":"open",
+        authority:"observation_only"};
+    }
+    function replayAction(node,label,run) {
+      const button=document.createElement("button");
+      button.type="button"; button.textContent=label; button.onclick=run;
+      node.append(button);
+      return button;
+    }
+    function errorReplay(details,row) {
+      const body=document.createElement("div"), actions=document.createElement("div");
+      body.className="replay-body"; actions.className="replay-actions";
+      const paragraph=text=>{ const p=document.createElement("p"); p.textContent=text; body.append(p); };
+      const facts=replayFacts(row);
+      const failed=outcome({...row,resolved:false});
+      const event=[names[row.brick],actionName(row),failed,row.started_at].filter(Boolean).join(" · ");
+      paragraph(event);
+      const next=row.resolved ? "Matched retry passed"+(row.retry_started_at?" · "+row.retry_started_at:"")
+        : recoveryHint(row,latestLive?.daily_check);
+      paragraph(next);
+      if (!row.receipt_sha256) paragraph("No original receipt available. This is a local activity record.");
+      replayAction(actions,row.resolved?"Copy recovery":"Copy repair brief",async()=>{
+        try {
+          const refs=[["Scope",row.target_sha256],["Original",row.receipt_sha256],["Retry",row.retry_receipt_sha256]];
+          await navigator.clipboard.writeText([event,next,...refs.filter(([,v])=>v).map(([k,v])=>k+" "+v)].join("\n"));
+          announce("Copied repair brief");
+        } catch { announce("Copy unavailable. Select the text in Error replay."); }
+      });
+      replayAction(actions,"Save replay receipt",async()=>{
+        try {
+          const bytes=new TextEncoder().encode(JSON.stringify(facts));
+          const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),n=>n.toString(16).padStart(2,"0")).join("");
+          const link=document.createElement("a");
+          link.href=URL.createObjectURL(new Blob([JSON.stringify({facts,facts_sha256:hash})],{type:"application/json"}));
+          link.download="factory-replay-"+hash.slice(0,12)+".json"; link.click();
+          setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+          announce("Replay receipt prepared");
+        } catch { announce("Receipt export unavailable. Copy the repair brief instead."); }
+      });
+      if(row.retry_staged && row.action==="check" && row.brick==="factory" && row.started_at && row.target_sha256 && !row.resolved && !row.history_only) {
+        const button=replayAction(actions,"Recheck staged files",()=>{
+          const last=latestLive?.latest_by_brick?.factory;
+          if(!last?.retry_staged || last.resolved || !needsReview(last) || last.started_at!==row.started_at || last.target_sha256!==row.target_sha256 ||
+             pilotCheck.disabled || pilotCheck.hidden || failures || paused) return announce("Refresh activity before rechecking.");
+          pilotCheck.click();
+        });
+        button.className="recheck";
+        button.hidden=!latestLive?.assistant;
+        if(button.hidden) paragraph("Run factory check --staged locally, or start factory live --assist for one-click rechecks.");
+      }
+      body.append(actions); details.append(body);
+    }
     function commandLine(name, row) {
       const item=line(name, row.recovered ? "Resolved" : outcome(row), "run-state");
       item.className="run";
@@ -1640,12 +1758,16 @@
       if (row.attempts && row.target_sha256) parts.push("scope "+row.target_sha256.slice(0,8));
       meta.textContent=parts.filter(Boolean).join(" · ");
       item.append(meta);
-      const pins=[["Receipt",row.receipt_sha256],["Scope",row.target_sha256]].filter(([,v])=>/^[a-f0-9]{64}$/.test(v || ""));
-      if (pins.length) {
+      const pins=[["Receipt",row.receipt_sha256],["Scope",row.target_sha256],["Retry",row.retry_receipt_sha256]].filter(([,v])=>/^[a-f0-9]{64}$/.test(v || ""));
+      const replayable=needsReview(row) && !row.assembly && row.status!=="stale";
+      if (pins.length || replayable) {
         const details=document.createElement("details"), summary=document.createElement("summary");
         details.dataset.pin=JSON.stringify([row.brick,row.action,row.started_at,...pins]);
-        summary.textContent=pins[0][0]+" · "+pins[0][1].slice(0,10);
+        summary.textContent=[replayable?"Error replay":"",pins.length?pins[0][0]+" · "+pins[0][1].slice(0,10):""].filter(Boolean).join(" · ");
         details.append(summary);
+        if (replayable) details.addEventListener("toggle",()=>{
+          if(details.open && !details.querySelector(".replay-body")) errorReplay(details,row);
+        });
         if (row.file_limits?.length) {
           const limits=document.createElement("ul");
           limits.className="coverage";
@@ -2229,7 +2351,7 @@
       const filtered = timelineRows(rows).filter(matchesFilter);
       const open = activeFilter === "open";
       const daily = open && latestLive?.daily_check;
-      const key = JSON.stringify([activeFilter,searchQuery,rows.length,filtered,daily?.receipt_sha256]);
+      const key = JSON.stringify([activeFilter,searchQuery,rows.length,filtered,daily?.receipt_sha256,latestLive?.assistant?.state]);
       if (key === lastTimeline) return;
       lastTimeline = key;
       empty.hidden = filtered.length > 0;
@@ -2302,6 +2424,45 @@
         !(Date.parse(row.heartbeat_at) < Date.parse(proof.started_at)));
       return overlaps ? undefined : proof;
     }
+    let outstanding = new Set();
+    function markRecovery(history,live,attention,retained) {
+      const pending=new Set();
+      let matched=false;
+      function observe(key,resolved) {
+        if(!resolved) pending.add(key);
+        else if(outstanding.has(key)) matched=true;
+      }
+      for(const row of history) {
+        if(!row.started_at || row.history_only || row.status!=="finished" || !needsReview(row)) continue;
+        observe(JSON.stringify([row.brick,row.action,row.host,row.started_at,row.target_sha256,row.receipt_sha256]),row.resolved===true);
+      }
+      for(const row of live?.recent_stages || []) {
+        if(row.status==="failed" && row.started_at) observe(JSON.stringify([live.run_id,row.module,row.stage,row.started_at]),row.resolved===true);
+      }
+      outstanding=pending;
+      if(attention || retained || pending.size) {
+        delete attentionCard.dataset.cleared;
+        attentionCount.querySelector(".clear-burst")?.remove();
+        return;
+      }
+      if(matched) {
+        attentionCard.dataset.cleared="true";
+        announce("Repair verified. No open issues.");
+        if(!paused && !reducedMotion.matches && !document.hidden) {
+          const burst=document.createElement("span");
+          burst.className="clear-burst";
+          burst.setAttribute("aria-hidden","true");
+          for(let i=0;i<16;i++) {
+            const spark=document.createElement("i");
+            spark.style.setProperty("--angle",i*22.5+"deg");
+            spark.style.setProperty("--flight",-(34+11*(i%3))+"px");
+            burst.append(spark);
+          }
+          attentionCount.append(burst);
+          setTimeout(()=>burst.remove(),750);
+        }
+      }
+    }
     function paintBricks(latestCommands, activeCommands, live, current) {
       const activeBrick = current && brickOf(current.module);
       const nativeStages = latestAssemblyStages(live);
@@ -2373,6 +2534,7 @@
       const hint = earlier + " earlier " + (earlier === 1 ? "run" : "runs") + " unverified";
       if (earlier && prior.textContent !== hint) prior.textContent = hint;
       attentionBadge.textContent = attention ? "Review" : retained || earlier ? "Current" : "Clear";
+      markRecovery(latestLive?.issue_history || [],live,attention,retained);
       attentionSummary.textContent = retained ? retained + (retained===1 ? " earlier issue still open" : " earlier issues still open") + " · Review"
         : limited ? "Scan finished · verification incomplete" : attention ? "Bricks with open issues" :
         earlier ? "No active issues · Issue history" : "No open issues";
@@ -2753,8 +2915,19 @@
       const useAssembly = hasAssembly && (!running.length ||
         ["active","waiting_for_human"].includes(live.status));
       const card = node("card");
-      card.hidden = !useAssembly && !command;
-      if (card.hidden) return;
+      if(!useAssembly && !command) {
+        card.dataset.state="idle";
+        card.dataset.unknown="false";
+        node("title").textContent="Progress";
+        node("state").textContent="Ready";
+        node("label").textContent="Waiting for a run";
+        node("elapsed").textContent=node("eta").textContent="";
+        node("percent").hidden=node("track").hidden=node("samples").hidden=true;
+        node("mark").hidden=false;
+        node("mark").textContent="–";
+        node("arc").setAttribute("stroke-dashoffset","100");
+        return;
+      }
       const integer = n => Number.isSafeInteger(n) && n >= 0;
       const ago = value => {
         const start = typeof value === "string" ? Date.parse(value) : NaN;
@@ -2771,6 +2944,7 @@
       const status = useAssembly
         ? ({active:"running",waiting_for_human:"paused",halted:"failed",stale:"stale",completed:"completed"})[live.status] || "unmeasured"
         : command.preparing ? "preparing" : command.status === "running" ? "running" : command.status === "interrupted" ? "stale"
+          : command.verdict==="BLOCK" ? "failed" : ["WARN","INCOMPLETE","STATIC_CLEAN"].includes(command.verdict) ? "limited"
           : command.exit_code === 0 ? "completed" : Number.isInteger(command.exit_code) ? "failed" : "unmeasured";
       const validTotal = total > 0 && integer(live.completed_stages) && integer(live.failed_stages) && integer(live.skipped_stages) && closed <= total;
       const allPassed = status === "completed" && passed === total && !skipped && !failed;
@@ -2785,18 +2959,24 @@
       const eta = useAssembly && status === "running" && validTotal && remaining > 0 && measured.length >= 2
         && (stageTime === null || stageTime < average) ? average*remaining-(stageTime ?? 0) : null;
       card.dataset.state = status;
-      node("title").textContent = useAssembly ? "Assembly progress" : "Command activity";
+      node("title").textContent = useAssembly ? "Assembly" : "Progress";
+      const active = status==="running" || status==="preparing";
+      card.dataset.unknown=String(active && percent===null);
+      node("arc").setAttribute("stroke-dashoffset",String(percent===null ? (active?74:status==="completed"?0:100) : 100-percent));
+      node("mark").hidden=percent!==null;
+      node("mark").textContent=({completed:"✓",failed:"!",limited:"!",paused:"Ⅱ",running:"…",preparing:"…"})[status] || "–";
       node("label").textContent = useAssembly
         ? [current?.stage || live.feature, validTotal ? passed+"/"+total+" stages passed" : "Stage total unmeasured",
           failed ? failed+" failed" : "", skipped ? skipped+" skipped or previewed" : ""].filter(Boolean).join(" · ")
         : [names[command.brick], actionName(command)].filter(Boolean).join(" · ");
-      node("state").textContent = ({running:"Running",paused:"Paused for review",failed:"Failed",stale:"Updates stopped",
+      node("state").textContent = ({running:"Running",paused:"Paused for review",failed:"Failed",limited:"Review coverage",stale:"Updates stopped",
         completed:useAssembly && skipped ? "Finished with skips or previews" : "Finished",preparing:"Preparing",
         unmeasured:"Status unmeasured"})[status];
       node("elapsed").textContent = time === null ? "Elapsed unmeasured" : (useAssembly ? "Run elapsed " : "Elapsed ")+runTime(time);
       node("eta").textContent = eta === null
         ? status === "running" && validTotal && remaining > 0 ? "Estimating ETA" : "ETA unmeasured"
         : "Rough ETA ~"+runTime(eta)+" · "+measured.length+" measured stages";
+      node("eta").hidden=!active && eta===null;
       node("percent").hidden = node("track").hidden = percent === null;
       if (percent !== null) {
         node("percent").textContent = percent+"%";
