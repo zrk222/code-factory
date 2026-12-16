@@ -1881,13 +1881,18 @@ def _semgrep_rule_execution_gaps(
     from .deep_audit_io import verify_semgrep_rule_execution
 
     try:
-        verify_semgrep_rule_execution(
+        replay = verify_semgrep_rule_execution(
             coverage.get("semgrep_rule_execution"),
             lane,
             required,
             report,
             execution_context=execution_context,
         )
+        measured = {
+            path for rule in replay["rules"] for path in rule["executed_sources"]
+        }
+        if required.keys() - measured:
+            return ["SEMGREP_NATIVE_SOURCES_MISSING"]
     except (RuntimeAuditError, ValueError, TypeError, KeyError, AttributeError):
         return ["SEMGREP_NATIVE_RULE_EXECUTION_UNVERIFIED"]
     return []
@@ -2651,6 +2656,14 @@ def _is_v2_obligation(identity, approved):
     return item is not None and "fixture_manifest" in item[0]
 
 
+def _covered_source_paths(lane, required, gaps, dependency_accounting):
+    if dependency_accounting is not None:
+        return dependency_accounting["measured_paths"]
+    if gaps and lane["engine"] == "semgrep":
+        return []
+    return sorted(required)
+
+
 def normalize_execution_bundle(
     bundle: dict,
     lane: dict,
@@ -2722,10 +2735,8 @@ def normalize_execution_bundle(
             else None
         ),
         "challenge_sha256": digest(challenges),
-        "covered_paths": (
-            dependency_accounting["measured_paths"]
-            if dependency_accounting is not None
-            else sorted(required)
+        "covered_paths": _covered_source_paths(
+            lane, required, gaps, dependency_accounting
         ),
         **(
             {"source_accounting": dependency_accounting}

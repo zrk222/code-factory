@@ -1,0 +1,189 @@
+package app.factoryline.intellij
+
+import com.google.gson.JsonParser
+import com.intellij.ide.trustedProjects.TrustedProjects
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.startup.ProjectActivity
+import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.ui.content.ContentFactory
+import com.intellij.ui.jcef.JBCefApp
+import com.intellij.ui.jcef.JBCefBrowser
+import com.intellij.util.concurrency.AppExecutorUtil
+import org.cef.browser.CefBrowser
+import org.cef.browser.CefFrame
+import org.cef.handler.CefLifeSpanHandlerAdapter
+import org.cef.handler.CefRequestHandlerAdapter
+import org.cef.network.CefRequest
+import java.net.HttpURLConnection
+import java.net.Proxy
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+
+internal data class LivePanelSignal(val port: Int, val workspace: String, val started: Long) {
+    val origin get() = "http://127.0.0.1:$port"
+    val activity get() = "$origin/activity?view=guided&panel=1"
+
+    fun isFresh(now: Long) = started in (now - 30_000)..now
+
+    fun matchesHealth(json: String): Boolean = runCatching {
+        val health = JsonParser.parseString(json).asJsonObject
+        health.get("schema")?.asString == "factory.live-view.v1" &&
+            health.get("workspace_sha256")?.asString == workspace
+    }.getOrDefault(false)
+
+    companion object {
+        private val digest = Regex("[0-9a-f]{64}")
+
+        fun parse(json: String, now: Long): LivePanelSignal? = runCatching {
+            val marker = JsonParser.parseString(json).asJsonObject
+            if (marker.get("schema")?.asString != "factory.live-panel.v1" ||
+                marker.get("host")?.asString !in setOf("jetbrains", "junie")
+            ) return null
+            val port = marker.getAsJsonPrimitive("port").takeIf { it.isNumber }
+                ?.asString?.toIntOrNull() ?: return null
+            val started = marker.getAsJsonPrimitive("started_ms").takeIf { it.isNumber }
+                ?.asString?.toLongOrNull() ?: return null
+            val workspace = marker.get("workspace_sha256")?.asString ?: return null
+            LivePanelSignal(port, workspace, started).takeIf {
+                port in 1..65_535 && digest.matches(workspace) && it.isFresh(now)
+            }
+        }.getOrNull()
+
+        fun allowsNavigation(url: String, port: Int): Boolean = runCatching {
+            val uri = URI(url)
+            uri.scheme == "http" && uri.host == "127.0.0.1" && uri.port == port && uri.userInfo == null
+        }.getOrDefault(false)
+    }
+}
+
+class FactoryLineLiveStartup : ProjectActivity {
+    override suspend fun execute(project: Project) {
+        project.service<FactoryLineLivePanel>().start()
+    }
+}
+
+@Service(Service.Level.PROJECT)
+class FactoryLineLivePanel(private val project: Project) : Disposable {
+    private val liveDirectoryName = Regex("live(?:-[0-9a-f]{24})?")
+    private var watcher: ScheduledFuture<*>? = null
+    @Volatile private var automaticallyOpened = false
+    @Volatile private var pending = false
+    private var browser: JBCefBrowser? = null
+    private var loadedUrl: String? = null
+    @Volatile private var allowedPort = 0
+
+    fun start() {
+        watcher = AppExecutorUtil.getAppScheduledExecutorService().scheduleWithFixedDelay({
+            if (!automaticallyOpened && !pending && canOpenAutomatically()) {
+                val signal = runCatching { currentSignal() }.getOrNull()
+                if (signal != null) {
+                    pending = true
+                    ApplicationManager.getApplication().invokeLater {
+                        try {
+                            if (!automaticallyOpened && canOpenAutomatically() && signal.isFresh(System.currentTimeMillis())) {
+                                show(signal.activity)
+                            }
+                        } finally {
+                            pending = false
+                        }
+                    }
+                }
+            }
+        }, 1, 2, TimeUnit.SECONDS)
+    }
+
+    private fun canOpenAutomatically(): Boolean =
+        !project.isDisposed && TrustedProjects.isProjectTrusted(project) &&
+            FactoryLineSettings.instance().autoOpenLive() && JBCefApp.isSupported()
+
+    private fun currentSignal(): LivePanelSignal? {
+        val root = project.basePath?.let(Path::of)?.toRealPath() ?: return null
+        val factory = root.resolve(".factory")
+        if (!Files.isDirectory(factory, NOFOLLOW_LINKS) || factory.toRealPath() != factory) return null
+        val now = System.currentTimeMillis()
+        return Files.newDirectoryStream(factory, "live*").use { directories ->
+            directories.asSequence().take(32)
+                .filter { liveDirectoryName.matches(it.fileName.toString()) }
+                .mapNotNull { readSignal(it, now) }
+                .sortedByDescending { it.started }
+                .firstOrNull(::healthy)
+        }
+    }
+
+    private fun readSignal(directory: Path, now: Long): LivePanelSignal? = runCatching {
+        if (!Files.isDirectory(directory, NOFOLLOW_LINKS) || directory.toRealPath() != directory) return null
+        val marker = directory.resolve("panel.json")
+        if (!Files.isRegularFile(marker, NOFOLLOW_LINKS) || marker.toRealPath() != marker) return null
+        Files.newInputStream(marker, NOFOLLOW_LINKS).use { input ->
+            val bytes = input.readNBytes(4_097)
+            if (bytes.size > 4_096) null else LivePanelSignal.parse(bytes.toString(Charsets.UTF_8), now)
+        }
+    }.getOrNull()
+
+    private fun healthy(signal: LivePanelSignal): Boolean = runCatching {
+        val connection = URI("${signal.origin}/api/live/health").toURL()
+            .openConnection(Proxy.NO_PROXY) as HttpURLConnection
+        try {
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 500
+            connection.readTimeout = 500
+            connection.responseCode == 200 && connection.inputStream.use { input ->
+                val bytes = input.readNBytes(4_097)
+                bytes.size <= 4_096 && signal.matchesHealth(bytes.toString(Charsets.UTF_8))
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }.getOrDefault(false)
+
+    /** Select the interactive Live content without activating the window or editor focus. */
+    fun show(url: String): Boolean {
+        val validUrl = StudioUrl.activity(url.substringBefore('?')) ?: return false
+        if (project.isDisposed || !TrustedProjects.isProjectTrusted(project) || !JBCefApp.isSupported()) return false
+        val toolWindow = ToolWindowManager.getInstance(project).getToolWindow(FactoryLineIds.TOOL_WINDOW) ?: return false
+        allowedPort = URI(validUrl).port
+        val activity = "$validUrl?view=guided&panel=1"
+        val manager = toolWindow.contentManager
+        val content = manager.findContent("Code Factory Live") ?: run {
+            val view = JBCefBrowser()
+            view.setProperty(JBCefBrowser.Properties.FOCUS_ON_SHOW, false)
+            view.setProperty(JBCefBrowser.Properties.FOCUS_ON_NAVIGATION, false)
+            view.jbCefClient.addLifeSpanHandler(object : CefLifeSpanHandlerAdapter() {
+                override fun onBeforePopup(
+                    browser: CefBrowser, frame: CefFrame, targetUrl: String, targetFrameName: String,
+                ): Boolean = true
+            }, view.cefBrowser)
+            view.jbCefClient.addRequestHandler(object : CefRequestHandlerAdapter() {
+                override fun onBeforeBrowse(
+                    browser: CefBrowser, frame: CefFrame, request: CefRequest,
+                    userGesture: Boolean, isRedirect: Boolean,
+                ): Boolean = !LivePanelSignal.allowsNavigation(request.url, allowedPort)
+            }, view.cefBrowser)
+            browser = view
+            ContentFactory.getInstance().createContent(view.component, "Code Factory Live", false).also {
+                it.setDisposer(view)
+                manager.addContent(it)
+            }
+        }
+        if (activity != loadedUrl) {
+            browser?.loadURL(activity)
+            loadedUrl = activity
+        }
+        automaticallyOpened = true
+        manager.setSelectedContent(content, false)
+        toolWindow.show()
+        return true
+    }
+
+    override fun dispose() {
+        watcher?.cancel(false)
+    }
+}

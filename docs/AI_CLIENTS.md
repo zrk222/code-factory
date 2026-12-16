@@ -22,6 +22,16 @@ The directory must already exist. Keep the path explicit when the client may
 open more than one workspace; this prevents an agent from silently inspecting
 the wrong checkout.
 
+## Follow work while you code
+
+Run a local `factory check` in a trusted worktree. With the matching FactoryLine extension installed, VS Code, Cursor and JetBrains can open Live beside your editor. Trust the project first. The extension checks the local address, workspace identity and freshness of the activity signal before displaying it. A closed panel stays closed until you open **FactoryLine: Open Live Activity** or use the JetBrains Live action.
+
+In a local interactive terminal or a detected Claude Code shell, the first command opens a compact Live window. Chrome, Edge, Brave or Chromium can open it as an app window. Other browsers may use a normal tab. Closing the window suppresses automatic popups for the same viewer. To open again, run `factory live --popup` in the same worktree. For separate app scopes, use `factory live --app NAME --popup`. The desktop needs a graphical session.
+
+- Set `FACTORY_LIVE_AUTO=popup` to prefer the companion in a terminal IDE without the extension. Set `FACTORY_LIVE_AUTO=off` to stop automatic opening. `factory live --attach` still returns the local address.
+- OpenCode and DeepSeek can set `FACTORY_LIVE_HOST=opencode` or `deepseek`. Wrap a standalone brick with `factory live --host terminal -- <brick command>`. T3 and Codex keep their dedicated viewers. Hosted MCP requests, remote terminals and CI do not automatically open local windows.
+- Progress counts passed stages against the declared plan. An ETA needs two measured stages. A command without stage counts shows elapsed time. Select **Evidence** to inspect a receipt, scope and limits. XP comes from retained milestones, including successful gate retries. A later failure remains visible even after a goal is earned. XP has no approval authority.
+
 ## One-shot stateless requests
 
 For CI jobs or HTTP bridges that cannot keep a local MCP session, evaluate one

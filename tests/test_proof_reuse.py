@@ -465,6 +465,73 @@ def test_shared_snapshot_does_not_bypass_per_receipt_freshness_check(
     )
 
 
+def _shared_receipts(root):
+    source, output, gate = _workspace(root)
+    gates = [dict(gate, name=f"check-{i}") for i in range(8)]
+    for item in gates:
+        record_proof(root, item, elapsed_ms=1000)
+    return source, output, {"schema": "factory.proof-request.v1", "gates": gates}
+
+
+def test_shared_receipts_read_each_artifact_at_both_boundaries(tmp_path, monkeypatch):
+    source, output, manifest = _shared_receipts(tmp_path)
+    reads = []
+    original = proof_reuse._stable_file_read
+
+    def track(path, *, label):
+        reads.append(path)
+        return original(path, label=label)
+
+    monkeypatch.setattr(proof_reuse, "_stable_file_read", track)
+    assert evaluate_proofs(tmp_path, manifest)["counts"]["REUSE"] == 8
+    # One input key read plus one verification and one closing read per file.
+    assert reads.count(source) == 3
+    assert reads.count(output) == 2
+    output.write_text("changed", encoding="utf-8")
+    assert evaluate_proofs(tmp_path, manifest)["counts"]["RUN"] == 8
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_shared_receipts_reject_late_same_stat_edits(tmp_path, monkeypatch, index):
+    import os
+
+    source, output, manifest = _shared_receipts(tmp_path)
+    path = (source, output)[index]
+    original = proof_reuse._route_gate
+
+    def change_after_gate(*args, **kwargs):
+        item = original(*args, **kwargs)
+        if item["gate"] == "check-6":
+            info = path.stat()
+            path.write_bytes(b" " * info.st_size)
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+        return item
+
+    monkeypatch.setattr(proof_reuse, "_route_gate", change_after_gate)
+    plan = evaluate_proofs(tmp_path, manifest)
+    assert plan["counts"]["RUN"] == 8
+    for item in plan["items"]:
+        assert item["receipt_sha256"] is None
+        assert "PROOF_RECEIPT_REUSED" not in item["markers"]
+        assert "PROOF_EXECUTION_REQUIRED" in item["markers"]
+
+
+def test_shared_receipts_reject_removal_after_first_gate(tmp_path, monkeypatch):
+    _, output, manifest = _shared_receipts(tmp_path)
+    original = proof_reuse._route_gate
+
+    def remove_after_first(*args, **kwargs):
+        item = original(*args, **kwargs)
+        if item["gate"] == "check-0":
+            output.unlink()
+        return item
+
+    monkeypatch.setattr(proof_reuse, "_route_gate", remove_after_first)
+    plan = evaluate_proofs(tmp_path, manifest)
+    assert plan["counts"]["REUSE"] == 0
+    assert plan["items"][0]["disposition"] == "RUN"
+
+
 def test_malformed_gate_does_not_suppress_valid_sibling(tmp_path):
     _, _, valid = _workspace(tmp_path)
     invalid = {**valid, "name": 42}

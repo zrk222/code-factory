@@ -9,7 +9,7 @@ from types import FunctionType, MethodType, SimpleNamespace
 from contextlib import contextmanager
 from .finite_capture import finite_provider_mutation_index
 from .source_provenance import _ast_matches_source
-from .review_audits import _resolved_ast_name
+from .review_audits import _name, _resolved_ast_name
 from .review_integrity import bind_source_call
 from urllib.parse import urlsplit
 from functools import partial
@@ -2174,6 +2174,13 @@ def _same_helper_epoch(left, right):
     )
 
 
+_REGISTRY_PATH_HELPERS = (
+    *map(_helper_identity, (_name, _resolved_ast_name)),
+    _helper_identity(finite_capture._provider_paths),
+    _helper_identity(finite_capture._provider_alias_bindings),
+)
+
+
 def helper_epochs_valid(epochs):
     """Check that cached helper epochs still match the current helper snapshots."""
     return all(
@@ -2677,28 +2684,30 @@ def _terminal_provider_mutated(
         None,
         lambda node, current_aliases, current_parents: not (
             _terminal_imported_module_receiver(
-                node, current_parents, audit, canonical, facts=receiver_facts
+                node,
+                current_parents,
+                audit,
+                canonical,
+                facts=receiver_facts,
+                share_owned_bindings=type(nodes) is tuple,
             )
             or readonly_argument is not None
             and readonly_argument(node, current_aliases, current_parents)
         ),
     )
-    if receiver_facts is not None and receiver_facts.get(
-        "terminal-shadowed-provider-use"
-    ):
-        return True
-    return any(
+    return bool(
+        receiver_facts and receiver_facts.get("terminal-shadowed-provider-use")
+    ) or any(
         _terminal_mutation_overlaps(provider, attribute, canonical)
         for provider, attribute in mutations
     )
 
 
-def _terminal_imported_module_receiver(node, parents, audit, canonical, *, facts=None):
-    """A proven import namespace receiver is not the value passed to a call.
-
-    Keep actual module arguments, bound object/class receivers and reflective
-    namespace access conservative. Only explicit, unshadowed import prefixes
-    qualify; this does not establish the safety of the leaf argument.
+def _terminal_imported_module_receiver(
+    node, parents, audit, canonical, *, facts=None, share_owned_bindings=False
+):
+    """Only explicit, unshadowed import prefixes qualify. Module arguments, object or
+    class receivers, reflective accesses, and leaf arguments remain conservative.
     """
     parent = parents.get(id(node))
     namespace_receiver = isinstance(parent, ast.Attribute) and parent.value is node
@@ -2712,6 +2721,8 @@ def _terminal_imported_module_receiver(node, parents, audit, canonical, *, facts
     if root is None:
         return False
     per_pass_facts = facts if isinstance(facts, dict) else None
+    # Exact owned walks can reuse syntax queries. Receiver decisions stay per pass.
+    binding_facts = None if share_owned_bindings else per_pass_facts
     facts = {} if facts is None else facts
     module = _terminal_receiver_module_scope(
         node,
@@ -2720,7 +2731,7 @@ def _terminal_imported_module_receiver(node, parents, audit, canonical, *, facts
         audit,
         facts,
         canonical=canonical,
-        per_pass_facts=per_pass_facts,
+        per_pass_facts=binding_facts,
     )
     if not isinstance(module, ast.Module) or not namespace_receiver:
         return False
@@ -2747,14 +2758,15 @@ def _terminal_imported_module_receiver(node, parents, audit, canonical, *, facts
             binding_occurrences(
                 module.body,
                 root.id,
-                per_pass_facts=per_pass_facts,
+                per_pass_facts=binding_facts,
             ),
         )
     unmodified, argument_shadow, bindings = facts[key]
-    if not unmodified or argument_shadow:
-        return False
-    if not bindings or any(
-        not isinstance(item, (ast.Import, ast.ImportFrom)) for item in bindings
+    if (
+        not unmodified
+        or argument_shadow
+        or not bindings
+        or any(not isinstance(item, (ast.Import, ast.ImportFrom)) for item in bindings)
     ):
         return False
     prefix = _terminal_namespace_import_prefix(bindings, root.id, canonical)
@@ -2856,16 +2868,10 @@ def _terminal_namespace_import_prefix(bindings, name, canonical):
 
 
 def _terminal_registry_mutation(nodes, aliases, audit, canonical):
-    from .import_context import provider_inputs
+    from .import_context import provider_inputs, provider_registry_possible
     from .finite_capture import _provider_paths
 
-    if not any(
-        isinstance(value, str)
-        and (
-            value == "sys" or value == "sys.modules" or value.startswith("sys.modules.")
-        )
-        for value in aliases.values()
-    ):
+    if not provider_registry_possible(nodes, aliases, audit, _REGISTRY_PATH_HELPERS):
         return False
     parents, bindings = provider_inputs(nodes)
     for node in nodes:
@@ -4293,7 +4299,7 @@ def constructor_provider_helper_epoch():
     from .runtime_audit_integrity import _conditional_module_name
     from .finite_capture import _provider_alias_bindings
     from .finite_capture import _provider_paths
-    from .import_context import import_source_bases
+    from .import_context import import_source_bases, provider_registry_possible
     from .finite_capture import _provider_mutation_for_node
     from .finite_capture import _provider_call_argument
     from .review_audits import _resolved_ast_name
@@ -4343,6 +4349,7 @@ def constructor_provider_helper_epoch():
         _terminal_provider_related,
         _terminal_mutation_overlaps,
         _terminal_registry_mutation,
+        provider_registry_possible,
         _terminal_registry_node_targets,
         _terminal_registry_augmented_alias,
         _terminal_registry_target,

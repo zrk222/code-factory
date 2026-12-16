@@ -6,6 +6,16 @@ const { LANES, audit, auditArgs, parseReport, runCommand, summary, findings } = 
 
 const root = process.cwd();
 
+test("Live tags editor commands without replacing the active app", async () => {
+  const script = "process.stdout.write(JSON.stringify({host:process.env.FACTORY_LIVE_HOST,app:process.env.FACTORY_LIVE_APP}))";
+  for (const liveHost of ["vscode", "cursor", "opencode"]) {
+    const result = await runCommand(process.execPath, ["-e", script], { root, liveHost });
+    const { host, app } = parseReport(result.stdout);
+    assert.equal(host, liveHost);
+    assert.equal(app, liveHost === "opencode" ? "opencode" : process.env.FACTORY_LIVE_APP);
+  }
+});
+
 test("each lane executes a fixed command with an explicit root", () => {
   assert.deepEqual(auditArgs("review", root), ["change", "review", "--root", root, "--json"]);
   assert.deepEqual(auditArgs("forgeline", root), ["qa", "--repo-wide", "--root", root]);

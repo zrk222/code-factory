@@ -568,15 +568,20 @@ def forge_stage_skippable(
     return not (stage.required and prior is None), state, prior
 
 
-def _source_binding(root: Path, value: str | Path) -> dict[str, str]:
-    """Hash one contained assembly input using the filesystem bytes."""
-    from . import file_sha256
-
+def _assembly_source_path(root: Path, value: str | Path) -> tuple[Path, str]:
     path = root / Path(value)
     resolved = path.resolve(strict=True)
     relative = resolved.relative_to(root).as_posix()
     if resolved != path or not path.is_file() or path.is_symlink():
         raise ValueError(f"assembly input is not a regular file: {relative}")
+    return path, relative
+
+
+def _source_binding(root: Path, value: str | Path) -> dict[str, str]:
+    """Hash one contained assembly input using the filesystem bytes."""
+    from . import file_sha256
+
+    path, relative = _assembly_source_path(root, value)
     return {"path": relative, "sha256": file_sha256(path)}
 
 
@@ -587,22 +592,23 @@ def _decision_inputs(root, feature, exported):
     if handoff and not exported:
         raise ValueError("HSF handoff did not provide the decision path")
     decision = exported["decision"] if handoff else f"specs/{feature}.yaml"
-    identity = _source_binding(root, decision)
-    if (
-        handoff
-        and identity["path"]
-        != f"handoff/{feature}_decisions-{identity['sha256'][:16]}.yaml"
-    ):
+    path, relative = _assembly_source_path(root, decision)
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if handoff and relative != f"handoff/{feature}_decisions-{digest[:16]}.yaml":
         raise ValueError(
             "HSF handoff does not match the feature and the exported bytes"
         )
-    workflow = _workflow_id((root / decision).read_text(encoding="utf-8"))
+    workflow = _workflow_id(raw.decode("utf-8"))
     if not workflow:
         raise ValueError("HSF decision spec requires a workflow ID")
-    paths = {"decision": decision, "goldens": f"goldens/{workflow}/cases.jsonl"}
+    bindings = {
+        "decision": {"path": relative, "sha256": digest},
+        "goldens": _source_binding(root, f"goldens/{workflow}/cases.jsonl"),
+    }
     if handoff:
-        paths["spec"] = f"specs/{feature}.md"
-    return paths
+        bindings["spec"] = _source_binding(root, f"specs/{feature}.md")
+    return bindings
 
 
 def _stage_source_inputs(root, feature, stage_id, exported=None):
@@ -616,7 +622,7 @@ def _stage_source_inputs(root, feature, stage_id, exported=None):
         if stage_id == "prestige:score" and (root / "DESIGN.md").exists():
             paths["tokens"] = "DESIGN.md"
     elif stage_id == "hsf:compile":
-        paths = _decision_inputs(root, feature, exported)
+        return _decision_inputs(root, feature, exported)
     elif stage_id == "hsf:harness-check":
         paths = {"harness": "harness/harness.yaml"}
     elif stage_id == "forgeline:architect":

@@ -446,7 +446,52 @@ def _load_receipt(receipt_path: Path) -> tuple[dict[str, Any] | None, list[str]]
     return payload, []
 
 
-def _verify_rows(root: Path, payload: dict[str, Any], field: str) -> list[str]:
+class _ReceiptBatch:
+    """Share reads inside one plan only. Rehash shared rows before returning it."""
+
+    def __init__(self):
+        self.index = 0
+        self.files = {}
+
+    def read(self, path, field, relative):
+        key = field, relative
+        if key in self.files:
+            identity, digest, consumers = self.files[key]
+            consumers.add(self.index)
+            _verify_file_after_read(path, identity, identity, field)
+            return identity, digest
+        identity, digest = _stable_file_read(path, label=field)
+        if len(self.files) < SNAPSHOT_CACHE_ENTRY_LIMIT:
+            self.files[key] = identity, digest, {self.index}
+        return identity, digest
+
+    def recheck(self, root, items):
+        for (field, relative), (identity, digest, consumers) in self.files.items():
+            row = dict(path=relative, sha256=digest, identity=identity)
+            try:
+                if len(consumers) == 1:
+                    _verify_file_after_read(root / relative, identity, identity, field)
+                    continue
+                changed = _verify_row(root, row, field)
+            except (OSError, RuntimeError, ProofReuseError):
+                changed = True
+            if changed:
+                for index in consumers:
+                    _invalidate_shared_proof(items[index])
+
+
+def _invalidate_shared_proof(item):
+    if item["disposition"] == "REUSE":
+        item.update(
+            disposition="RUN", receipt_sha256=None, reason="shared artifact changed"
+        )
+        markers = set(item["markers"]) - {"PROOF_RECEIPT_REUSED"}
+        item["markers"] = sorted(markers | {"PROOF_EXECUTION_REQUIRED"})
+
+
+def _verify_rows(
+    root: Path, payload: dict[str, Any], field: str, batch=None
+) -> list[str]:
     rows = payload.get(field)
     if not isinstance(rows, list) or not rows:
         return [f"{field} are missing"]
@@ -455,7 +500,7 @@ def _verify_rows(root: Path, payload: dict[str, Any], field: str) -> list[str]:
         if not isinstance(row, dict):
             errors.append(f"{field}: artifact row must be an object")
             continue
-        error = _verify_row(Path(root), row, field)
+        error = _verify_row(Path(root), row, field, batch)
         if error:
             errors.append(error)
     return errors
@@ -482,7 +527,7 @@ def _declared_output_paths(root: Path, paths: object) -> list[str]:
     return sorted(seen)
 
 
-def _verify_row(root: Path, row: dict[str, Any], field: str) -> str | None:
+def _verify_row(root: Path, row: dict[str, Any], field: str, batch=None) -> str | None:
     if field == "inputs" and row.get("absent") is True:
         return _verify_absent_input(root, row)
     try:
@@ -497,7 +542,11 @@ def _verify_row(root: Path, row: dict[str, Any], field: str) -> str | None:
             raise ProofReuseError(
                 "PROOF_REUSE_BLOCKED", f"{field} identity is missing: {relative}"
             )
-        identity, digest = _stable_file_read(candidate, label=field)
+        identity, digest = (
+            batch.read(candidate, field, relative)
+            if batch is not None
+            else _stable_file_read(candidate, label=field)
+        )
         if identity != expected_identity:
             raise ProofReuseError(
                 "PROOF_REUSE_BLOCKED", f"{field} file identity changed: {relative}"
@@ -545,6 +594,7 @@ def _verify_proof_receipt(
     receipt_path: Path,
     *,
     expected_outputs: list[str] | None = None,
+    batch=None,
 ) -> dict[str, Any]:
     """Verify receipt integrity and, when supplied, its output declaration."""
     payload, errors = _load_receipt(receipt_path)
@@ -561,8 +611,8 @@ def _verify_proof_receipt(
         errors.append("receipt hash mismatch")
     if payload.get("read_only") is not True or payload.get("status") != "green":
         errors.append("receipt is not a green read-only proof")
-    errors.extend(_verify_rows(Path(root), payload, "inputs"))
-    errors.extend(_verify_rows(Path(root), payload, "outputs"))
+    errors.extend(_verify_rows(Path(root), payload, "inputs", batch))
+    errors.extend(_verify_rows(Path(root), payload, "outputs", batch))
     if expected_outputs is not None:
         rows = payload.get("outputs")
         receipt_outputs = (
@@ -675,6 +725,7 @@ def _route_gate(
     auto_savings: bool,
     *,
     snapshot_cache: dict[tuple[str, str], dict[str, Any]] | None = None,
+    batch=None,
 ) -> dict[str, Any]:
     started = time.perf_counter_ns()
     name = gate.get("name") if isinstance(gate, dict) else None
@@ -713,6 +764,7 @@ def _route_gate(
         markers,
         started,
         expected_outputs=expected_outputs,
+        batch=batch,
     )
 
 
@@ -726,10 +778,13 @@ def _route_receipt(
     started: int,
     *,
     expected_outputs: list[str],
+    batch=None,
 ) -> dict[str, Any]:
     receipt_path = _proof_directory(root) / f"{proof}.json"
     verification = (
-        _verify_proof_receipt(root, receipt_path, expected_outputs=expected_outputs)
+        _verify_proof_receipt(
+            root, receipt_path, expected_outputs=expected_outputs, batch=batch
+        )
         if receipt_path.exists()
         else None
     )
@@ -814,6 +869,7 @@ def _evaluate_gate_safely(
     changed: list[str],
     auto_savings: bool,
     snapshot_cache: dict[tuple[str, str], dict[str, Any]],
+    batch=None,
 ) -> dict[str, Any]:
     started = time.perf_counter_ns()
     try:
@@ -823,6 +879,7 @@ def _evaluate_gate_safely(
             changed,
             auto_savings,
             snapshot_cache=snapshot_cache,
+            batch=batch,
         )
     except Exception as error:
         name = gate.get("name") if isinstance(gate, dict) else None
@@ -860,10 +917,19 @@ def evaluate_proofs(
         changed = _normalize_changed(changed_paths)
         root = Path(root).resolve()
         snapshot_cache: dict[tuple[str, str], dict[str, Any]] = {}
-        items = [
-            _evaluate_gate_safely(root, gate, changed, auto_savings, snapshot_cache)
-            for gate in gates
-        ]
+        # Auto-savings can persist a pair immediately and needs independent reads.
+        batch = _ReceiptBatch() if not auto_savings and len(gates) > 1 else None
+        items = []
+        for index, gate in enumerate(gates):
+            if batch is not None:
+                batch.index = index
+            items.append(
+                _evaluate_gate_safely(
+                    root, gate, changed, auto_savings, snapshot_cache, batch
+                )
+            )
+        if batch is not None:
+            batch.recheck(root, items)
         counts = {
             name: sum(item["disposition"] == name for item in items)
             for name in ("RUN", "REUSE", "SKIP", "BLOCK")
@@ -888,8 +954,7 @@ def evaluate_proofs(
             ],
         }
         plan_sha = _sha_bytes(_canonical(core))
-        plan = {**core, "plan_sha256": plan_sha}
-        return {**plan, "plan_sha256": plan_sha}
+        return {**core, "plan_sha256": plan_sha}
 
 
 def load_manifest(path: Path) -> dict[str, Any]:

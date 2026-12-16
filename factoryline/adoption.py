@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import ast
 import copy
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime
 from hashlib import sha256
 from html import escape
@@ -1594,6 +1594,32 @@ def _pattern_guard_path_lane(workspace: Path, source_count: int) -> dict[str, An
     )
 
 
+def _unique_coverage_paths(values):
+    if not isinstance(values, list) or not all(
+        isinstance(value, str) and value for value in values
+    ):
+        return None
+    paths = set(values)
+    return paths if len(paths) == len(values) else None
+
+
+def _native_static_paths(row, source_paths):
+    paths = _unique_coverage_paths(row.get("covered_paths"))
+    if (
+        row.get("state") == "OBSERVED"
+        and row.get("gaps") == []
+        and _unique_coverage_paths(row.get("obligations"))
+        and paths
+        and paths <= source_paths
+        and all(
+            _SHA256.fullmatch(str(row.get(key, "")))
+            for key in ("report_sha256", "coverage_sha256", "challenge_sha256")
+        )
+    ):
+        return paths
+    return set()
+
+
 def _non_python_security_lane(
     workspace: Path, languages: list[str], execution: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -1615,8 +1641,10 @@ def _non_python_security_lane(
         from .deep_audit_io import inventory_candidate
 
         inventory = inventory_candidate(workspace)
+        source_paths = {row["path"] for row in inventory["files"]}
         current = (
             not inventory["gaps"]
+            and len(source_paths) == len(inventory["files"])
             and not any(
                 row.get("code")
                 in {"SOURCE_CHANGED_DURING_RUN", "CANDIDATE_DRIFT", "SNAPSHOT_DRIFT"}
@@ -1627,22 +1655,12 @@ def _non_python_security_lane(
         workers = [
             row for row in execution.get("lanes", []) if row.get("family") == "static"
         ]
-        source_paths = {row["path"] for row in inventory["files"]}
-        observed = [
-            row
-            for row in workers
-            if current
-            and row.get("state") == "OBSERVED"
-            and not row.get("gaps")
-            and row.get("obligations")
-            and row.get("covered_paths")
-            and set(row["covered_paths"]) <= source_paths
-            and all(
-                _SHA256.fullmatch(str(row.get(key, "")))
-                for key in ("report_sha256", "coverage_sha256", "challenge_sha256")
-            )
-        ]
-        covered = {path for row in observed for path in row.get("covered_paths", [])}
+        observed = []
+        covered = set()
+        for row in workers if current else ():
+            if paths := _native_static_paths(row, source_paths):
+                observed.append(row)
+                covered.update(paths)
         language_results = []
         for language in non_python:
             group = {
@@ -1650,13 +1668,15 @@ def _non_python_security_lane(
                 "shell": {"shell", "powershell"},
             }.get(language, {language})
             sources = [row for row in inventory["files"] if row["language"] in group]
-            count = sum(row["path"] in covered for row in sources)
+            covered_paths = [row["path"] for row in sources if row["path"] in covered]
+            count = len(covered_paths)
             complete = count > 0 and count == len(sources)
             language_results.append(
                 {
                     "language": language,
                     "sources": sources,
                     "covered": count,
+                    "covered_paths": covered_paths,
                     "state": "REVIEW_REQUIRED" if complete else "INCOMPLETE",
                 }
             )
@@ -3040,7 +3060,7 @@ def run_repo_scan(
     if bind_static_scope and not deep and not source_partition:
         result["static_scope_sha256"] = _sha(["static-only", str(workspace)])
     _bind_file_policy(workspace, result, file_inputs, max_files, source_partition)
-    return _seal_repo_scan_result(result, security_error, source_partition)
+    return _seal_repo_scan_result(result, security_error, source_partition, file_inputs)
 
 
 def _bind_file_policy(workspace, result, file_inputs, max_files, source_partition):
@@ -3058,7 +3078,7 @@ def _bind_file_policy(workspace, result, file_inputs, max_files, source_partitio
         result.update(state="INCOMPLETE", verdict="INCOMPLETE")
 
 
-def _polyglot_coverage(scan, error):
+def _polyglot_coverage(scan, error, file_inputs=()):
     """Join discovered files with source-verified observations, without reading files again."""
     inventory = scan["assessment"]
     plan = (scan.get("deep_audit") or {}).get("lanes", [])
@@ -3074,35 +3094,66 @@ def _polyglot_coverage(scan, error):
     groups = {row["language"]: row for row in languages} if not error else {}
     if inventory["files_truncated"] or len(groups) != len(languages):
         groups.clear()
+    captured = defaultdict(list)
+    if groups:
+        suffixes = {
+            suffix for name in groups for suffix in POLYGLOT_SUFFIXES.get(name, ())
+        }
+        for row in file_inputs:
+            path = row["path"]
+            _, dot, extension = path.rpartition(".")
+            suffix = dot + extension.lower()
+            if suffix in suffixes and "reason_code" not in row:
+                captured[suffix].append(path)
     return [
-        _language_coverage(name, count, state, groups.get(name, {}))
+        _language_coverage(name, count, state, groups.get(name, {}), captured)
         for name, count in sorted(inventory["file_types"].items())
         if count and name in POLYGLOT_SUFFIXES
     ]
 
 
-def _language_coverage(name, count, status, group):
+def _language_coverage(name, count, status, group, captured):
     state = status if status in ("NOT_RUN", "BLOCKED") else "INCOMPLETE"
     covered = 0
-    paths, measured = group.get("sources"), group.get("covered")
+    sources, measured = group.get("sources"), group.get("covered")
+    group_state = group.get("state")
     if (
-        state == "INCOMPLETE"
-        and isinstance(paths, list)
-        and len(paths) == count
-        and type(measured) is int
-        and 0 <= measured <= count
+        state != "INCOMPLETE"
+        or group_state not in ("INCOMPLETE", "REVIEW_REQUIRED")
+        or not isinstance(sources, list)
+        or not all(isinstance(row, dict) for row in sources)
     ):
-        covered = measured
-        if group.get("state") == "REVIEW_REQUIRED" and covered == count:
+        return dict(language=name, sources=count, covered=covered, state=state)
+    expected = _unique_coverage_paths(
+        [path for suffix in POLYGLOT_SUFFIXES[name] for path in captured[suffix]]
+    )
+    paths = _unique_coverage_paths([row.get("path") for row in sources])
+    observed = _unique_coverage_paths(group.get("covered_paths"))
+    if (
+        expected is not None
+        and len(expected) == count
+        and paths == expected
+        and observed is not None
+        and observed <= expected
+        and type(measured) is int
+        and measured == len(observed)
+        and (group_state != "REVIEW_REQUIRED" or measured == count)
+    ):
+        covered = len(observed)
+        if group_state == "REVIEW_REQUIRED":
             state = "REVIEW_REQUIRED"
     return dict(language=name, sources=count, covered=covered, state=state)
 
 
-def _seal_repo_scan_result(result, security_error, source_partition) -> dict[str, Any]:
+def _seal_repo_scan_result(
+    result, security_error, source_partition, file_inputs
+) -> dict[str, Any]:
     """Bind scanner errors and partition limits into the returned receipt."""
     if security_error:
         result["static_security_error"] = security_error
-    if not source_partition and (rows := _polyglot_coverage(result, security_error)):
+    if not source_partition and (
+        rows := _polyglot_coverage(result, security_error, file_inputs)
+    ):
         result["worker_coverage"] = rows
     if source_partition:
         index, count = source_partition

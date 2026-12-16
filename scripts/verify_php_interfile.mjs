@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { docker } from './verify_worker_cves.mjs';
+import { verifyPhpScope } from './verify_polyglot_qualification.mjs';
 import { completeRegisteredPhpReport, phpRegisteredAdvisory, prepareRegisteredPhpPair } from './php_registered_pair.mjs';
 import { profileArgv } from './recall_harness.mjs';
 
@@ -13,14 +14,6 @@ if (!image || !output || (extra.length && !replayPair) || (variant && !['--exten
   throw new Error('Usage: verify_php_interfile.mjs IMAGE RECEIPT [--extended [--registered-pair]|--wide]');
 }
 const hash = value => createHash('sha256').update(value).digest('hex');
-function verifySourceAccounting(accounting, files) {
-  assert.equal(accounting.state, 'COMPLETE');
-  assert.deepEqual(accounting.missing_paths, []);
-  assert.deepEqual(accounting.measured_paths, accounting.required_paths);
-  const excluded = accounting.policy_excluded_paths ?? [];
-  assert.deepEqual([...accounting.measured_paths, ...excluded].sort(), files.map(file => file.path).sort());
-  return excluded;
-}
 
 const root = mkdtempSync(join(tmpdir(), 'cf-php-interfile-'));
 const suffix = variant ? variant.slice(1) : '';
@@ -94,8 +87,7 @@ try {
   assert.equal(bundle.candidate_sha256, hash(JSON.stringify(files)));
   const coverage = bundle.artifacts['coverage.json'];
   assert.equal(coverage.complete, false, 'Unsigned fixture lacks admission challenges');
-  assert.deepEqual(verifySourceAccounting(coverage.source_accounting, files), [scopeProbe]);
-  assert.deepEqual(coverage.source_accounting.required_paths, scannedPaths);
+  verifyPhpScope(coverage, scannedPaths, [scopeProbe]);
   const observations = coverage.semgrep_rule_execution.observations;
   assert.deepEqual(observations.map(row => row.rule_id), ruleIds);
   for (const observation of observations) {
@@ -109,12 +101,7 @@ try {
   writeFileSync(`${output}.mixed.adapter.json`, unsupported.stdout);
   const mixedCoverage = JSON.parse(unsupported.stdout).artifacts['coverage.json'];
   const accounting = mixedCoverage.source_accounting;
-  assert.equal(mixedCoverage.complete, false);
-  assert.ok(mixedCoverage.errors.includes('NATIVE_SOURCE_ACCOUNTING_REQUIRED'));
-  assert.equal(accounting.state, 'INCOMPLETE');
-  assert.deepEqual(accounting.measured_paths, scannedPaths);
-  assert.deepEqual(accounting.missing_paths, [templatePath]);
-  assert.deepEqual(accounting.policy_excluded_paths, [scopeProbe]);
+  verifyPhpScope(mixedCoverage, scannedPaths, [scopeProbe], [templatePath]);
   receipt.blade_scope = { state: accounting.state, missing_paths: accounting.missing_paths,
     retained_php_paths: accounting.measured_paths, sha256: hash(unsupported.stdout) };
 
@@ -214,11 +201,10 @@ try {
         const bound = JSON.parse(captured.stdout);
         const accounting = bound.artifacts['coverage.json'].source_accounting;
         assert.equal(bound.candidate_sha256, item.inventory_sha256);
-        const excluded = verifySourceAccounting(accounting, item.files);
+        verifyPhpScope(bound.artifacts['coverage.json'], item.files.map(file => file.path));
         assert.ok(completeRegisteredPhpReport(bound.artifacts['native.json']), 'Registered PHP analysis incomplete on ' + side);
         replay.sides[side] = { revision: item.revision, tree: item.tree, inventory_sha256: item.inventory_sha256,
-          contract_sha256: hash(bytes), adapter_sha256: hash(captured.stdout), scanned: accounting.measured_paths.length,
-          ...(excluded.length && { policy_excluded_paths: excluded }) };
+          contract_sha256: hash(bytes), adapter_sha256: hash(captured.stdout), scanned: accounting.measured_paths.length };
       }
       replay.state = 'PASS';
     } catch (error) {

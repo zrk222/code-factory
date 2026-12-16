@@ -35,6 +35,43 @@ from factoryline.studio import (
 )
 
 
+def test_live_cold_host_inventory_rechecks_replacements_and_invalid_rows(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity as live
+
+    store = tmp_path / ".factory" / "live-usage"
+    store.mkdir(parents=True)
+    for i in range(96):
+        path = store / f"{i:064x}.json"
+        record = dict(
+            session_sha256=path.stem, updated_at=live._now(), tokens_in=1, tokens_out=2
+        )
+        live.write_live_record(path, record)
+    first = live._live_host_usage(tmp_path)
+    assert (first["sessions"], first["tokens_in"], first["tokens_out"]) == (
+        96,
+        "96",
+        "192",
+    )
+    live.write_live_record(path, dict(record, tokens_out=120))
+    assert live._live_host_usage(tmp_path)["tokens_out"] == "310"
+    live.write_live_record(path, dict(record, session_sha256="invalid"))
+    assert live._live_host_usage(tmp_path)["action"] == "invalid"
+
+    def unexpected(*args):
+        pytest.fail("Thread readback accessed a viewer-only projection")
+
+    for name in (
+        "_live_host_usage",
+        "_weekly_view",
+        "_bridge_report",
+        "_live_proof_outcomes",
+    ):
+        monkeypatch.setattr(live, name, unexpected)
+    assert live.workspace_activity(tmp_path)["measured_runs"] == 0
+
+
 def _studio_bound_candidate(tmp_path: Path):
     from test_product_missions import _approved_binding_inputs
     from factoryline.product_missions import bind_mission_candidate
@@ -3856,6 +3893,8 @@ def test_live_local_client_is_opt_in_and_preserves_results(tmp_path, monkeypatch
     monkeypatch.setenv("FACTORY_LIVE_HOST", host)
     app = live.client_app(host)
     assert app.startswith(host) and "private" not in app
+    # Viewer children must keep the IDE scope even under a parent agent.
+    assert live.client_app("vscode") == "vscode"
     calls = []
 
     def work(args):
@@ -3878,6 +3917,125 @@ def test_live_local_client_is_opt_in_and_preserves_results(tmp_path, monkeypatch
         assert snapshot["operations"][0]["exit_code"] == 7
         assert "private" not in json.dumps(snapshot)
     assert not live.live_view_snapshot(tmp_path)["operations"]
+
+
+def test_live_direct_ide_launches_once_without_changing_the_command(
+    tmp_path, monkeypatch
+):
+    from factoryline import (
+        cli_bootstrap as cli,
+        cli_studio as studio,
+        live_activity as live,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    for key in (
+        "FACTORY_LIVE_OPERATION",
+        "FACTORY_LIVE_HOST",
+        "FACTORY_LIVE_APP",
+        "FACTORY_LIVE_AUTO",
+        "TERM_PROGRAM",
+        "TERMINAL_EMULATOR",
+        "CURSOR_TRACE_ID",
+        "VSCODE_GIT_ASKPASS_NODE",
+        "T3CODE_THREAD_ID",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sensitive-session")
+    monkeypatch.setattr(cli, "_local_display", lambda env: True)
+    url = "http://127.0.0.1:41999/activity"
+    monkeypatch.setattr(studio, "_activity_url", lambda *_: url)
+    opened, calls = [], []
+    monkeypatch.setattr(studio, "_phone_open", opened.append)
+    monkeypatch.setattr(cli, "_run_command", lambda args: calls.append(args) or 7)
+    assert cli.main(["scan", "--help"]) == 7
+    assert not opened
+    for _ in range(2):
+        assert cli.main(["scan"]) == 7
+    assert opened == [url] and len(calls) == 3
+    monkeypatch.setenv("TERM_PROGRAM", "vscode")
+    assert cli.main(["doctor"]) == 7
+    with live.app_scope(live.client_app("claude")):
+        folder = live.live_directory(tmp_path)
+        marker = live.live_record(folder / "panel.json")
+        assert (
+            marker["schema"] == "factory.live-panel.v1" and marker["host"] == "vscode"
+        )
+        assert (
+            marker["workspace_sha256"]
+            == live.activity_identity(tmp_path)["workspace_sha256"]
+        )
+        assert marker["port"] == 41999 and "sensitive-session" not in str(marker)
+        assert live.live_view_snapshot(tmp_path)["operations"][0]["exit_code"] == 7
+    assert cli.main(["live", "--popup"]) == 0
+    assert opened == [url, url]
+    monkeypatch.setenv("FACTORY_LIVE_OPERATION", "parent")
+    assert cli.main(["scan"]) == 7 and len(calls) == 5
+
+
+def test_live_presentation_failure_and_remote_shell_guards(tmp_path, monkeypatch):
+    from factoryline import (
+        cli_bootstrap as cli,
+        cli_studio as studio,
+        live_activity as live,
+    )
+
+    for flag in (
+        "CI",
+        "SSH_TTY",
+        "SSH_CONNECTION",
+        "CLAUDE_CODE_REMOTE",
+        "T3CODE_THREAD_ID",
+    ):
+        assert not cli._local_display({flag: "1", "DISPLAY": ":0"})
+    assert cli._editor_host({"TERMINAL_EMULATOR": "JetBrains-JediTerm"}) == "jetbrains"
+    assert (
+        cli._editor_host({"TERM_PROGRAM": "vscode", "CURSOR_TRACE_ID": "opaque"})
+        == "cursor"
+    )
+    monkeypatch.setenv("FACTORY_LIVE_AUTO", "off")
+    assert cli._auto_panel(["scan"], "claude") is None
+    directory = live.live_directory(tmp_path, create=True)
+    opened = []
+
+    def fail_open(*args):
+        opened.append(args)
+        raise OSError("No desktop")
+
+    monkeypatch.setattr(studio, "_phone_open", fail_open)
+    studio.present_live(
+        tmp_path, directory, "popup", "https://example.invalid/activity"
+    )
+    assert not opened
+    for _ in range(2):
+        studio.present_live(
+            tmp_path, directory, "popup", "http://127.0.0.1:41367/activity"
+        )
+    assert len(opened) == 2
+    monkeypatch.setattr(studio, "_activity_url", lambda *_: None)
+    spawned = []
+    monkeypatch.setattr(studio, "_spawn_live", spawned.append)
+    studio.present_live(tmp_path, directory, "popup")
+    assert spawned[0][-2:] == ["--present", "popup"]
+
+
+def test_live_build_credit_survives_next_run_without_marking_it_passed(tmp_path):
+    from factoryline import live_activity as live
+
+    prior = live.LiveActivity(tmp_path, "a", "shop", 1)
+    prior.start()
+    prior._state["completed_stages"] = 1
+    prior.finish("completed")
+    active = live.LiveActivity(tmp_path, "b", "shop", 4)
+    active.start()
+    view = live.live_view_snapshot(tmp_path)["assembly"]
+    assert view["recent_clean_build"] and view["status"] == "active"
+    assert view["completed_stages"] == 0 and view["run_elapsed_ms"] >= 0
+    active.finish("halted")
+    assert live.live_view_snapshot(tmp_path)["assembly"]["status"] == "halted"
+    with live.app_scope("other"):
+        assert live.live_view_snapshot(tmp_path)["assembly"] is None
 
 
 def test_observe_client_interruption_is_recorded_once(tmp_path, monkeypatch):
@@ -4217,11 +4375,16 @@ def _assert_live_pending_checks(page, expect):
       paint(pendingRun);
     }""")
     card = page.locator('.brick[data-brick="factory"]')
-    expect(card).to_have_attribute("data-state", "pending")
+    expect(card).to_have_attribute("data-state", "complete")
+    expect(card).to_have_attribute("data-open-error", "false")
     expect(card).to_contain_text("architecture complete")
     expect(page.locator("#focus-step")).to_contain_text("Earlier issue")
-    expect(page.locator("#attention-count")).to_have_text("1")
-    expect(page.locator("#attention-card")).to_contain_text("Still open")
+    expect(page.locator("#attention-count")).to_have_text("0")
+    expect(page.locator("#attention-card")).to_have_attribute("data-alert", "false")
+    expect(page.locator("#attention-summary")).to_contain_text(
+        "1 earlier issue still open"
+    )
+    expect(page.locator("#resolved-count")).to_have_text("0")
     page.locator('[data-show="open"]').click()
     expect(page.locator("#operations")).to_contain_text("verify-workers")
     page.keyboard.press("Escape")
@@ -4246,6 +4409,31 @@ def _assert_live_pending_checks(page, expect):
             override,
         )
         expect(card).to_have_attribute("data-state", "error")
+        expect(page.locator("#attention-count")).to_have_text("1")
+    page.evaluate("""() => {
+      const old={...pendingRun.issue_history[0],action:"scan",target_sha256:"a".repeat(64),verdict:"BLOCK"};
+      const repaired={...old,target_sha256:"b".repeat(64),resolved:true};
+      const pass={...pendingRun.operations[0],action:"scan",target_sha256:repaired.target_sha256,
+        verdict:"PASS",receipt_sha256:"c".repeat(64),recovered:true};
+      window.afterFix={...pendingRun,operations:[],last_gate_by_brick:{factory:pass},
+        latest_by_brick:{factory:old},issue_history:[repaired,old],resolved_commands:1};
+      paint(afterFix);
+    }""")
+    expect(card).to_contain_text("scan resolved")
+    expect(page.locator("#attention-count")).to_have_text("0")
+    expect(page.locator("#attention-summary")).to_contain_text(
+        "1 earlier issue still open"
+    )
+    expect(page.locator("#resolved-count")).to_have_text("1")
+    page.evaluate("""() => {
+      const pass=afterFix.last_gate_by_brick.factory;
+      paint({...afterFix,focus:null,latest_by_brick:{factory:pass},resolved_commands:2,
+        issue_history:afterFix.issue_history.map(row=>({...row,resolved:true}))});
+    }""")
+    expect(page.locator("#attention-summary")).to_have_text("No open issues")
+    expect(page.locator("#attention-badge")).to_have_text("Clear")
+    expect(page.locator("#attention-count")).to_have_text("0")
+    expect(page.locator("#resolved-count")).to_have_text("2")
 
 
 def _assert_live_summary_shortcuts(page, expect):
@@ -4612,6 +4800,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             panel = page.locator("#polyglot")
             expect(panel).to_contain_text("Rust")
             expect(panel).to_contain_text("1/2")
+            expect(panel).to_contain_text("1/3 polyglot files · 2 unverified")
             expect(panel).to_contain_text("Kotlin")
             expect(panel).to_contain_text("factory adopt --verify-workers")
             expect(
@@ -4622,6 +4811,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 worker_coverage:[{language:"go",covered:1,sources:1,state:"REVIEW_REQUIRED"}]
             }]})""")
             expect(panel).to_contain_text("Review required")
+            expect(panel).to_contain_text("All files observed · review required")
             expect(panel).not_to_contain_text("Rust")
             page.evaluate("() => paintPolyglot({operations:[]})")
             expect(panel).to_be_hidden()
@@ -4705,6 +4895,95 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 expect(card).to_have_attribute("data-running", "false")
                 expect(card).to_have_css("transform", "none")
                 expect(card.locator(".brick-description[data-file]")).to_have_count(0)
+
+
+def test_live_phone_auto_rewards_receipt_and_real_progress(tmp_path):
+    """Read the normal projection in a phone viewport, including after a reload."""
+    from factoryline import live_activity as live
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    expect = api.expect
+    job = live.LiveActivity(tmp_path, "first", "shop", 4)
+    job.start()
+    for brick in ("specline", "forge"):
+        job.stage_started(brick, "verify")
+        job.stage_finished(brick, "verify", "ok", wall_ms=10000)
+    job.stage_started("prestige", "design")
+    payload = live.live_view_snapshot(tmp_path)
+    url = "http://studio.test/activity?view=guided&panel=1"
+    with api.sync_playwright() as playwright:
+        if not Path(playwright.chromium.executable_path).is_file():
+            pytest.skip("Live panel verification requires Chromium")
+        with playwright.chromium.launch() as browser:
+            page = browser.new_page(viewport={"width": 410, "height": 780})
+            page.route(
+                url,
+                lambda route: route.fulfill(
+                    body=_activity_html("test-token"), content_type="text/html"
+                ),
+            )
+            page.route(
+                "http://studio.test/api/live", lambda route: route.fulfill(json=payload)
+            )
+            page.goto(url)
+            expect(page.locator("#panel-nav")).to_be_visible()
+            expect(page.locator("#live-progress-percent")).to_have_text("50%")
+            expect(page.locator("#live-progress-eta")).to_contain_text(
+                "2 measured stages"
+            )
+            expect(page.locator("#xp")).to_have_text("0 / 100 XP")
+            for brick in ("prestige", "appforge"):
+                job.stage_finished(brick, "design", "ok", wall_ms=65)
+            job.finish("completed")
+            payload = live.live_view_snapshot(tmp_path)
+            expect(page.locator("#live-progress-percent")).to_have_text("100%")
+            expect(page.locator("#xp")).to_have_text("25 / 100 XP")
+            second = live.LiveActivity(tmp_path, "second", "shop", 3)
+            second.start()
+            second.finish("waiting_for_human")
+            payload = live.live_view_snapshot(tmp_path)
+            page.reload()
+            expect(page.locator("#live-progress-card")).to_have_attribute(
+                "data-state", "paused"
+            )
+            expect(page.locator("#xp")).to_have_text("25 / 100 XP")
+            page.locator("#award-repair").click()
+            expect(page.locator("#trail-guide")).to_contain_text("last seven days")
+            page.set_viewport_size({"width": 320, "height": 780})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.evaluate("""() => {
+                clearTimeout(timer);
+                const old={action:"qa",brick:"forge",status:"finished",exit_code:1,resolved:true};
+                const check={status:"finished",brick:"factory",host:"codex",action:"scan",
+                  verdict:"INCOMPLETE",exit_code:0,observations:0,started_at:"2026-01-01T00:00:01Z",
+                  heartbeat_at:"2026-01-01T00:00:02Z",target_sha256:"b".repeat(64),receipt_sha256:"a".repeat(64)};
+                const frame={...latestLive,assembly:null,weekly:{...latestLive.weekly,passes:1},
+                  operations:[check],latest_by_brick:{factory:check},issue_history:[old,old,check]};
+                paint(frame); paint(frame);
+            }""")
+            expect(page.locator("#xp")).to_have_text("50 / 100 XP")
+            expect(page.locator("#evidence-count")).to_contain_text("1 receipt")
+            page.locator("#evidence-count").click()
+            page.locator("#evidence-open").click()
+            expect(page.locator("#operations details[open]")).to_contain_text("a" * 64)
+            expect(page.locator("#xp")).to_have_text("50 / 100 XP")
+            page.evaluate("() => paint({...latestLive,operations:[]})")
+            expect(page.locator("#evidence-open")).to_have_text(
+                "Inspect earlier receipt"
+            )
+            page.locator("#evidence-open").click()
+            expect(page.locator("#operations details[open]")).to_contain_text("a" * 64)
+            page.evaluate("""() => {
+                const base={available:true,planned_stages:3,completed_stages:2,failed_stages:0,
+                  skipped_stages:1,status:"completed",recent_stages:[]};
+                paintRunProgress(base,null,[],[]);
+                if(document.getElementById("live-progress-percent").textContent==="100%")
+                    throw Error("skipped stage got completion credit");
+                paintRunProgress(null,null,[{brick:"factory",action:"scan",status:"running"}],[]);
+            }""")
+            expect(page.locator("#live-progress-track")).to_be_hidden()
+            expect(page.locator("#live-progress-eta")).to_contain_text("unmeasured")
 
 
 def test_live_file_limits_and_stale_history(tmp_path):
@@ -5767,6 +6046,33 @@ def test_live_reporting_switch_limits_private_reads(tmp_path, monkeypatch):
         bridge, "call_tool", lambda *_: {"data": {"jobs": [None]}, "is_error": False}
     )
     assert reporting_snapshot(tmp_path, read=True) == {"state": "unavailable"}
+
+
+@pytest.mark.parametrize("winerror", [5, 32, 33])
+def test_live_locked_history_keeps_active_record_and_retries(
+    tmp_path, monkeypatch, winerror
+):
+    from factoryline import live_activity as live
+
+    monkeypatch.setattr(live, "OPERATION_LIMIT", 1)
+    previous = live.LiveOperation(tmp_path, "factory", "scan", "codex")
+    previous.record(status="finished", exit_code=1)
+
+    def locked(*args):
+        error = PermissionError("record being read")
+        error.winerror = winerror
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(live, "_retire_operation", locked)
+        active = live.LiveOperation(tmp_path, "factory", "doctor", "codex")
+        active.record(status="finished", exit_code=0)
+        assert live.live_record(active.path)["status"] == "finished"
+        assert live.live_record(previous.path)["exit_code"] == 1
+    live.LiveOperation._rotate_history(tmp_path)
+    assert not previous.path.exists()
+    (marker,) = tmp_path.glob("attention-*.json")
+    assert live.live_record(marker)["exit_code"] == 1
 
 
 def test_live_record_retries_only_short_windows_sharing_conflicts(

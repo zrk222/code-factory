@@ -1157,44 +1157,58 @@ def test_muse_audit_mcp_reads_current_receipt_and_rejects_changed_workspace(
     )
     assert not list((data_dir / "cf-build-audit").glob("*.jsonl"))
 
-    def call(name: str, **arguments: int) -> dict[str, object]:
-        request = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": name,
-                "arguments": {"workspace": str(workspace), **arguments},
-            },
-        }
+    def read_session(*queries):
+        # Use one real stdio session for one workspace state. Each read still
+        # binds the receipt with three independently bounded Git calls.
+        requests = [
+            {
+                "jsonrpc": "2.0",
+                "id": i,
+                "method": "tools/call",
+                "params": {
+                    "name": name,
+                    "arguments": {"workspace": str(workspace), **args},
+                },
+            }
+            for i, (name, args) in enumerate(queries, 1)
+        ]
         process = subprocess.run(
             ["node", str(server)],
-            input=json.dumps(request) + "\n",
+            input="".join(json.dumps(request) + "\n" for request in requests),
             capture_output=True,
             text=True,
             check=True,
-            timeout=10,
+            timeout=10 + 6 * (len(requests) - 1),
             env=env,
         )
-        return json.loads(process.stdout)["result"]["structuredContent"]
+        replies = [json.loads(line) for line in process.stdout.splitlines()]
+        assert [r["id"] for r in replies] == [r["id"] for r in requests]
+        return [r["result"]["structuredContent"] for r in replies]
 
-    status = call("cf_audit_status")
+    def call(name: str, **arguments: int) -> dict[str, object]:
+        return read_session((name, arguments))[0]
+
+    status, first_page, second_page, last_page, coverage, brief, repeated = (
+        read_session(
+            ("cf_audit_status", {}),
+            ("cf_audit_findings", {"offset": 0, "limit": 3}),
+            ("cf_audit_findings", {"offset": 3, "limit": 3}),
+            ("cf_audit_findings", {"offset": 6}),
+            ("cf_audit_coverage", {}),
+            ("cf_pr_review_brief", {}),
+            ("cf_audit_status", {}),
+        )
+    )
     assert status["status"] == "current"
     assert status["outcomes"]["deepPenetration"] == "incomplete"
-    first_page = call("cf_audit_findings", offset=0, limit=3)
     assert first_page["status"] == "current"
     assert first_page["pagination"]["reported"] == 7
     assert first_page["pagination"]["captured"] == 7
     assert first_page["pagination"]["hasMore"] is True
     assert [item["line"] for item in first_page["findings"]] == [1, 2, 3]
-    second_page = call("cf_audit_findings", offset=3, limit=3)
     assert [item["line"] for item in second_page["findings"]] == [4, 5, 6]
-    assert [
-        item["line"] for item in call("cf_audit_findings", offset=6)["findings"]
-    ] == [7]
-    assert call("cf_audit_coverage")["status"] == "current"
-    assert call("cf_pr_review_brief")["status"] == "current"
-    assert call("cf_audit_status")["status"] == "current"
+    assert [item["line"] for item in last_page["findings"]] == [7]
+    assert coverage["status"] == brief["status"] == repeated["status"] == "current"
     oversized_harness = tmp_path / "oversized-rerun.mjs"
     oversized_harness.write_text(
         "import {buildAudit} from '" + hook.resolve().as_uri() + "';\n"
