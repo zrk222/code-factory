@@ -959,7 +959,7 @@ class LiveOperation:
                 except FileNotFoundError:
                     pass  # Another writer already rotated this record.
                 except OSError as exc:
-                    if getattr(exc, "winerror", None) != 32:
+                    if getattr(exc, "winerror", None) not in (5, 32, 33):
                         raise
                     # A Windows reader temporarily owns this record. Retry at next rotation.
 

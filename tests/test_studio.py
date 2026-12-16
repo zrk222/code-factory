@@ -5808,6 +5808,33 @@ def test_live_reporting_switch_limits_private_reads(tmp_path, monkeypatch):
     assert reporting_snapshot(tmp_path, read=True) == {"state": "unavailable"}
 
 
+@pytest.mark.parametrize("winerror", [5, 32, 33])
+def test_live_locked_history_keeps_active_record_and_retries(
+    tmp_path, monkeypatch, winerror
+):
+    from factoryline import live_activity as live
+
+    monkeypatch.setattr(live, "OPERATION_LIMIT", 1)
+    previous = live.LiveOperation(tmp_path, "factory", "scan", "codex")
+    previous.record(status="finished", exit_code=1)
+
+    def locked(*args):
+        error = PermissionError("record being read")
+        error.winerror = winerror
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(live, "_retire_operation", locked)
+        active = live.LiveOperation(tmp_path, "factory", "doctor", "codex")
+        active.record(status="finished", exit_code=0)
+        assert live.live_record(active.path)["status"] == "finished"
+        assert live.live_record(previous.path)["exit_code"] == 1
+    live.LiveOperation._rotate_history(tmp_path)
+    assert not previous.path.exists()
+    (marker,) = tmp_path.glob("attention-*.json")
+    assert live.live_record(marker)["exit_code"] == 1
+
+
 def test_live_record_retries_only_short_windows_sharing_conflicts(
     tmp_path, monkeypatch
 ):

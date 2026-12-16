@@ -1846,6 +1846,7 @@
         "tests/test_assembly.py::test_stage_output_evidence_keeps_conflicting_usage_unknown",
         "tests/test_factoryline.py::test_meter_labels_partial_module_reporting",
         "tests/test_studio.py::test_live_cold_host_inventory_rechecks_replacements_and_invalid_rows",
+        "tests/test_studio.py::test_live_locked_history_keeps_active_record_and_retries",
         "tests/test_adoption.py::test_t3_workspace_aggregates_exclude_other_thread_details",
         "tests/test_assembly.py::test_live_host_meter_tracks_distinct_sessions_across_tabs",
         "tests/test_assembly.py::test_live_host_meter_only_exposes_aggregate_counts",
