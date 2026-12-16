@@ -514,7 +514,7 @@ def _policy_assignment(match, symbols):
 
 
 _PRIVATE_FIELDS = frozenset(
-    "ssn socialsecuritynumber socialinsurancenumber taxid taxidentifier "
+    "ssn socialsecuritynumber socialinsurancenumber taxid taxidnumber taxidentifier "
     "bankaccount bankaccountnumber accountnumber routingnumber iban cardnumber "
     "creditcardnumber cvv cvc password privatekey accesstoken apikey".split()
 )
@@ -550,18 +550,36 @@ def _record_applicable(keys):
 
 
 def _record_field(name):
-    key = re.sub(r"[\s_-]", "", name.casefold())
+    key = re.sub(r"[\s_./-]", "", name.casefold())
+    if key not in _RECORD_FIELDS:
+        # Exports abbreviate "number": "Card No", "Account #", "Routing Num".
+        key = re.sub(r"(?:no|num|nbr|#)$", "number", key)
     return key if key in _RECORD_FIELDS else ""
 
 
+# Optional sign, one currency symbol, and comma thousands groups: "$1,234.50".
+_AMOUNT_TEXT = re.compile(
+    r"([+-]?)[$€£¥]?([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,18})(?:\.([0-9]{1,6}))?"
+)
+
+
 def _amount(value):
-    """Parse fixed-point units exactly. Never round an export to cents."""
-    match = re.fullmatch(r"([+-]?)([0-9]{1,18})(?:\.([0-9]{1,6}))?", value)
-    if not match:
+    """Parse fixed-point units exactly. Never round an export to cents.
+
+    Accounting negatives "(5.00)" are accepted; a comma decimal such as
+    "1.234,50" is ambiguous and stays invalid.
+    """
+    text = value.strip()
+    bracketed = len(text) > 2 and text[0] == "(" and text[-1] == ")"
+    match = _AMOUNT_TEXT.fullmatch(text[1:-1].strip() if bracketed else text)
+    if not match or (bracketed and match.group(1)):
         return None
     sign, whole, fraction = match.groups()
+    whole = whole.replace(",", "")
+    if len(whole) > 18:
+        return None
     units = int(whole) * 1_000_000 + int((fraction or "").ljust(6, "0"))
-    return -units if sign == "-" else units
+    return -units if bracketed or sign == "-" else units
 
 
 def _reconcile(fields, journals, line):
@@ -603,12 +621,15 @@ def _review_record(fields, seen, journals, line):
     if None in fields.values():
         yield "partial_record", line
         return
-    if "transactionid" in fields and "journalid" not in fields:
+    if "transactionid" in fields:
         scope = tuple(
             fields.get(k, "") for k in ("accountid", "account", "accountnumber")
         )
         key = scope, fields.get("currency", "").upper(), fields["transactionid"]
-        if not key[-1]:
+        if "journalid" in fields:
+            # Journal lines share a transaction id; only an identical line repeats.
+            key += tuple(fields.get(k, "") for k in ("journalid", "debit", "credit"))
+        if not fields["transactionid"]:
             yield "missing_transaction", line
         elif key in seen:
             yield "duplicate_transaction", line
@@ -703,26 +724,26 @@ def _json_fields(obj):
 
 
 def _json_records(data, row):
-    # Each array is a separate export. Never join unrelated account ledgers.
+    # Sibling records in one array or one keyed object are one export, so
+    # duplicates among them are found. Never join unrelated containers.
+    if isinstance(data, dict) and (fields := _json_fields(data)):
+        yield from _record_signals([(None, fields)], row)
     todo = [data]
     while todo:
         value = todo.pop()
-        if isinstance(value, list):
-            records = (
-                (None, f)
-                for item in value
-                if isinstance(item, dict) and (f := _json_fields(item))
-            )
-            yield from _record_signals(records, row)
-            for item in value:
-                if isinstance(item, dict):
-                    todo.extend(item.values())
-                elif isinstance(item, list):
-                    todo.append(item)
-        elif isinstance(value, dict):
-            if fields := _json_fields(value):
-                yield from _record_signals([(None, fields)], row)
-            todo.extend(value.values())
+        if isinstance(value, dict):
+            children = list(value.values())
+        elif isinstance(value, list):
+            children = value
+        else:
+            continue
+        records = [
+            (None, f)
+            for item in children
+            if isinstance(item, dict) and (f := _json_fields(item))
+        ]
+        yield from _record_signals(records, row)
+        todo.extend(item for item in children if isinstance(item, (dict, list)))
 
 
 def _json_policy(text, suffix, row):
