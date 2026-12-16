@@ -1824,6 +1824,7 @@ def _static_scope_clean(result):
 
 def _static_receipt_current(result):
     core = dict(result)
+    core.pop("gate", None)  # the CI gate is derived after the receipt
     pin = core.pop("run_receipt_sha256", None)
     fast = core.pop("fast_checks", None)
     if fast is not None and (

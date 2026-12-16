@@ -43,8 +43,10 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
             "or --no-fast-checks to omit supplemental leads."
         ),
         epilog=(
-            "Exit 0: no blocking findings/checks (advisories may remain). Exit 2: "
-            "blocked or invalid analysis, or an incomplete result under --strict. "
+            "Exit 0: no blocking findings/checks (advisories may remain). Exit 1: "
+            "--fail-on found findings at or above its severity that the baseline "
+            "does not accept. Exit 2: blocked or invalid analysis, new HIGH or "
+            "CRITICAL findings without --fail-on, or an incomplete result under --strict. "
             "Exit 3: workspace scan could not start due to quota or entitlement. "
             "INCOMPLETE means evidence gaps remain. Base static analysis covers Python. "
             "Supplemental leads are advisory."
@@ -113,6 +115,35 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         "--strict",
         action="store_true",
         help="CI policy: exit 2 unless state and verdict are both PASS; retain advisory default",
+    )
+    scan.add_argument(
+        "--fail-on",
+        type=str.lower,
+        choices=("critical", "high", "medium", "low"),
+        help="CI gate: exit 1 when a finding at or above this severity is not "
+        "accepted by the baseline (default: new HIGH or CRITICAL findings exit 2)",
+    )
+    baseline = scan.add_mutually_exclusive_group()
+    baseline.add_argument(
+        "--baseline",
+        metavar="PATH",
+        help="workspace-relative accepted-findings file "
+        "(default: .factory/scan-baseline.json when present)",
+    )
+    baseline.add_argument(
+        "--no-baseline", action="store_true", help="ignore accepted findings"
+    )
+    scan.add_argument(
+        "--update-baseline",
+        action="store_true",
+        help="accept every current finding in the baseline; needs --owner and --reason",
+    )
+    scan.add_argument("--owner", help="owner of findings accepted by --update-baseline")
+    scan.add_argument("--reason", help="why --update-baseline accepts these findings")
+    scan.add_argument(
+        "--expires",
+        metavar="YYYY-MM-DD",
+        help="expiry for --update-baseline (default: 90 days; at most 366)",
     )
     for flag, help_text in (
         ("oracle-evidence", "workspace-relative DSSE per-test mutation attestation"),
@@ -610,13 +641,10 @@ def _check_child(root, deadline, command, *flags):
             f"{command} failed. Review the command output before retrying."
         )
     if command == "scan":
-        # Workspace scans append advisory checks after issuing their receipt.
-        # Staged receipts already include them. Bind both in the outer report.
-        signed = (
-            result
-            if "--staged" in flags
-            else {k: v for k, v in result.items() if k != "fast_checks"}
-        )
+        # Workspace scans append advisory checks and the CI gate after issuing
+        # their receipt. Staged receipts are resealed over both. Bind both here.
+        appended = set() if "--staged" in flags else {"gate", "fast_checks"}
+        signed = {k: v for k, v in result.items() if k not in appended}
         _check_digest(signed, "run_receipt_sha256")
     elif result.get("schema") == "factory.first-proof.skipped.v1":
         raise ValueError(
@@ -3688,24 +3716,95 @@ def _tty_status(message: str | None) -> None:
     sys.stderr.flush()
 
 
-def _execute_scan_request(args: Any, interactive: bool) -> tuple[dict, int, bool]:
+def _scan_baseline_request(args: Any) -> dict | None:
+    """Validate baseline flags and load the committed baseline before any scan runs."""
+    from .adoption import load_scan_baseline, scan_baseline_expiry
+
+    update = getattr(args, "update_baseline", False)
+    details = [getattr(args, key, None) for key in ("owner", "reason", "expires")]
+    if not update and any(value is not None for value in details):
+        raise ValueError(
+            "--owner, --reason and --expires apply only to --update-baseline"
+        )
+    if update:
+        if not all((value or "").strip() for value in details[:2]):
+            raise ValueError(
+                "--update-baseline needs --owner and --reason so every accepted "
+                "finding has an accountable owner"
+            )
+        if args.staged or args.partition or args.no_baseline:
+            raise ValueError("--update-baseline needs a full workspace scan")
+        args.owner, args.reason = args.owner.strip(), args.reason.strip()
+        args.expires = scan_baseline_expiry(args.expires)
+    if getattr(args, "no_baseline", False):
+        return None
+    return load_scan_baseline(Path(args.root), getattr(args, "baseline", None))
+
+
+def _apply_scan_gate(result: dict, args: Any, baseline, completed: bool) -> int:
+    """Attach the CI gate and return its exit code.
+
+    Workspace receipts stay unchanged and verifiers skip ``gate``, as they skip
+    ``fast_checks``. Staged receipts cover their whole output, so reseal them.
+    """
+    from . import compat_sha
+    from .adoption import scan_gate
+
+    fail_on = getattr(args, "fail_on", None)
+    gate = scan_gate(result, fail_on=fail_on, baseline=baseline)
+    result["gate"] = gate
+    if getattr(args, "staged", False):
+        result.pop("scan_sha256", None)
+        result.pop("run_receipt_sha256", None)
+        result["scan_sha256"] = compat_sha(result)
+        result["run_receipt_sha256"] = compat_sha(result)
+    code = {"PASS": 0, "FAIL": 1 if fail_on else 2}.get(gate["decision"], 2)
+    if getattr(args, "require_complete", False) and (
+        result.get("state") != "PASS" or result.get("verdict") != "PASS"
+    ):
+        code = 2
+    return code if completed else 2
+
+
+def _update_scan_baseline(args: Any, result: dict, baseline, completed: bool) -> int:
+    from .adoption import accept_scan_findings, load_scan_baseline, write_scan_baseline
+
+    relative = getattr(args, "baseline", None)
+    try:
+        if not completed:
+            raise ValueError("this scan could not judge every finding; rerun it first")
+        document, added = accept_scan_findings(
+            result, baseline, owner=args.owner, reason=args.reason, expires=args.expires
+        )
+        path = write_scan_baseline(Path(args.root), relative, document)
+        baseline = load_scan_baseline(Path(args.root), relative)
+    except (OSError, ValueError) as exc:
+        print(f"baseline not updated: {exc}", file=sys.stderr)
+        return 2
+    stream = sys.stderr if args.json or getattr(args, "sarif", False) else sys.stdout
+    print(
+        f"baseline : {len(document['entries'])} accepted ({added} new) in "
+        f"{baseline['path'] if baseline else path.name}, "
+        f"owner {args.owner}, expires {args.expires}. Commit it for review.",
+        file=stream,
+    )
+    return _apply_scan_gate(result, args, baseline, completed)
+
+
+def _execute_scan_request(
+    args: Any, interactive: bool, baseline=None
+) -> tuple[dict, int, bool]:
     if interactive:
         _tty_status(f"Scanning {args.root} ...")
     try:
         staged = getattr(args, "staged", False)
         result = _scan_staged(args) if staged else _workspace_scan(args)
-        code = 2 if result["state"] == "BLOCKED" else 0
         if not staged:
             if interactive:
                 _tty_status(f"Running fast checks on {args.root} ...")
             _attach_fast_checks(result, args)
-        if getattr(args, "require_complete", False) and (
-            result.get("state") != "PASS" or result.get("verdict") != "PASS"
-        ):
-            code = 2
         completed = _scan_execution_successful(result)
-        if not completed:
-            code = 2
+        code = _apply_scan_gate(result, args, baseline, completed)
         return result, code, completed
     except (OSError, UnicodeError, ValueError) as exc:
         return (
@@ -3737,6 +3836,11 @@ def _run_scan(args: Any) -> int:
         print(_precommit_configuration(), end="")
         return 0
     args.root = scan_workspace_arg(args)
+    try:
+        baseline = _scan_baseline_request(args)
+    except ValueError as exc:
+        print(f"scan refused: {exc}", file=sys.stderr)
+        return 2
     # Commercial metering (launch 2027-01-15): one full security scan counts
     # against the Basic allowance (2/month) or the paid seat (100/month).
     # A completed scan counts even when findings block it; a tool error
@@ -3750,9 +3854,11 @@ def _run_scan(args: Any) -> int:
     started = time.perf_counter()
     completed = False
     try:
-        result, code, completed = _execute_scan_request(args, interactive)
+        result, code, completed = _execute_scan_request(args, interactive, baseline)
     finally:
         settle_scan(admission, outcome="completed" if completed else "tool_error")
+    if getattr(args, "update_baseline", False):
+        code = _update_scan_baseline(args, result, baseline, completed)
     import os
 
     if os.environ.get("FACTORY_LIVE_OPERATION") or os.environ.get("FACTORY_LIVE_HOST"):
@@ -3893,8 +3999,9 @@ def _print_repo_scan(
     )
     print(
         f"exit     : {code}; 0=no blocking findings/checks (advisories may remain), "
-        "2=blocked/invalid or --strict policy unmet."
+        "1=--fail-on met by new findings, 2=blocked/invalid or --strict policy unmet."
     )
+    _print_scan_gate(result.get("gate"))
     if result.get("state") in {"INCOMPLETE", "BLOCKED"}:
         audited_n = coverage.get("files_audited", 0)
         disc_n = coverage.get("files_discovered", 0)
@@ -4269,8 +4376,38 @@ def _scan_execution_successful(result: dict) -> bool:
     )
 
 
+def _print_scan_gate(gate: dict | None) -> None:
+    if not gate:
+        return
+    why = f" ({', '.join(gate['reasons'])})" if gate["reasons"] else ""
+    accepted = (
+        f"; {gate['accepted']} accepted by {gate['baseline']['path']}"
+        if gate["baseline"]
+        else ""
+    )
+    expired = f", {gate['expired']} expired" if gate["expired"] else ""
+    print(
+        f"gate     : {gate['decision']}{why}; {gate['failing']} new finding(s) at "
+        f"{gate['threshold']} or above{accepted}{expired}"
+    )
+
+
 def _scan_sarif(result: dict, code: int) -> dict:
-    rows = [_sarif_result(row) for row in _scan_findings(result)]
+    findings = _scan_findings(result)
+    rows = [_sarif_result(row) for row in findings]
+    accepted = {
+        entry["finding_id"]: entry
+        for entry in (result.get("gate") or {}).get("accepted_findings", [])
+    }
+    for row, finding in zip(rows, findings):
+        if entry := accepted.get(finding.get("finding_id")):
+            row["suppressions"] = [
+                {
+                    "kind": "external",
+                    "status": "accepted",
+                    "justification": entry["reason"],
+                }
+            ]
     notifications = []
     if result.get("state") != "PASS" or result.get("verdict") != "PASS":
         notifications.append(

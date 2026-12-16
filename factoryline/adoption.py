@@ -2395,6 +2395,344 @@ def _repo_scan_state(
     return "INCOMPLETE", "INCOMPLETE"
 
 
+SCAN_BASELINE_PATH = ".factory/scan-baseline.json"
+SCAN_BASELINE_SCHEMA = "factory.scan-baseline.v1"
+_SEVERITY_RANK = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+_BASELINE_DEFAULT_DAYS = 90
+_BASELINE_MAX_DAYS = 366
+_BASELINE_MAX_BYTES = 2 * 1024 * 1024
+_BASELINE_MAX_ENTRIES = 5000
+_BASELINE_ENTRY_KEYS = frozenset(
+    {"finding_id", "rule", "path", "severity", "owner", "reason", "expires"}
+)
+# These findings say the audit itself could not run. They are never a risk to accept.
+_UNACCEPTABLE_FINDINGS = frozenset({"SECURITY_AUDIT_INCOMPLETE"})
+
+
+def _utc_today():
+    from datetime import timezone
+
+    return datetime.now(timezone.utc).date()
+
+
+def _severity_rank(severity: object) -> int:
+    # Unknown labels count as MEDIUM: visible to stricter gates, never blocking by default.
+    return _SEVERITY_RANK.get(str(severity or "").upper(), 2)
+
+
+def _finding_rule(row: dict[str, Any]) -> str:
+    return str(row.get("code") or row.get("rule_id") or "FINDING")
+
+
+def _static_findings(result: dict[str, Any]) -> list[dict[str, Any]]:
+    findings = (result.get("static_security") or {}).get("findings")
+    if not isinstance(findings, list):
+        return []
+    return [row for row in findings if isinstance(row, dict)]
+
+
+def _iso_day(value: object):
+    from datetime import date
+
+    # Only calendar dates: week dates such as 2026-W01-1 would sort as strings
+    # after any YYYY-MM-DD and never expire.
+    try:
+        if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            return date.fromisoformat(value)
+    except ValueError:
+        pass
+    raise ValueError("expiry dates must be YYYY-MM-DD")
+
+
+def scan_baseline_expiry(value: str | None, today=None) -> str:
+    """Return the acceptance expiry: 90 days by default, never more than 366."""
+    from datetime import timedelta
+
+    day = today or _utc_today()
+    if value is None:
+        return (day + timedelta(days=_BASELINE_DEFAULT_DAYS)).isoformat()
+    expires = _iso_day(value)
+    if not 0 < (expires - day).days <= _BASELINE_MAX_DAYS:
+        raise ValueError(
+            f"--expires must be after today and at most {_BASELINE_MAX_DAYS} days ahead"
+        )
+    return expires.isoformat()
+
+
+def _scan_baseline_file(root: Path, relative: str) -> Path:
+    name = Path(relative)
+    if not relative or name.is_absolute() or name.drive or ".." in name.parts:
+        raise ValueError(f"scan baseline {relative!r} must be inside the workspace")
+    workspace = Path(root).resolve()
+    path = workspace / name
+    if path.is_symlink() or not path.resolve().is_relative_to(workspace):
+        raise ValueError(f"scan baseline {relative} must be a regular workspace file")
+    return path
+
+
+def _baseline_entry(entry: object, today) -> dict[str, str]:
+    if not isinstance(entry, dict) or set(entry) != _BASELINE_ENTRY_KEYS:
+        raise ValueError(
+            "each entry needs exactly " + ", ".join(sorted(_BASELINE_ENTRY_KEYS))
+        )
+    if not re.fullmatch(r"[0-9a-f]{64}", str(entry["finding_id"])):
+        raise ValueError("finding_id must be a 64-character lowercase hex digest")
+    for key, limit in (("rule", 200), ("path", 1000), ("owner", 200), ("reason", 500)):
+        value = entry[key]
+        if not isinstance(value, str) or not value.strip() or len(value) > limit:
+            raise ValueError(f"{key} must be 1-{limit} characters")
+    if entry["rule"] in _UNACCEPTABLE_FINDINGS:
+        raise ValueError(
+            f"{entry['rule']} means the scan could not judge; it cannot be accepted"
+        )
+    if (
+        not isinstance(entry["severity"], str)
+        or entry["severity"] not in _SEVERITY_RANK
+    ):
+        raise ValueError("severity must be one of " + ", ".join(_SEVERITY_RANK))
+    if (_iso_day(entry["expires"]) - today).days > _BASELINE_MAX_DAYS:
+        raise ValueError(
+            f"expires {entry['expires']} is more than {_BASELINE_MAX_DAYS} days "
+            "ahead; renew acceptances instead of extending them"
+        )
+    return dict(entry)
+
+
+def _baseline_entries(raw: bytes, today) -> list[dict[str, str]]:
+    if len(raw) > _BASELINE_MAX_BYTES:
+        raise ValueError("file is larger than 2 MiB")
+    document = json.loads(raw.decode("utf-8"))
+    if (
+        not isinstance(document, dict)
+        or document.get("schema") != SCAN_BASELINE_SCHEMA
+        or not isinstance(document.get("entries"), list)
+        or len(document["entries"]) > _BASELINE_MAX_ENTRIES
+    ):
+        raise ValueError(
+            f"needs schema {SCAN_BASELINE_SCHEMA} and at most "
+            f"{_BASELINE_MAX_ENTRIES} entries"
+        )
+    entries = [_baseline_entry(entry, today) for entry in document["entries"]]
+    if len({entry["finding_id"] for entry in entries}) != len(entries):
+        raise ValueError("finding_id values must be unique")
+    return entries
+
+
+def load_scan_baseline(root: Path, relative: str | None = None, *, today=None):
+    """Read a committed scan baseline, or None when the default file is absent.
+
+    Every entry names an owner, a reason and an expiry at most a year ahead.
+    A malformed or unsafe file raises instead of silently accepting nothing.
+    """
+    name = relative or SCAN_BASELINE_PATH
+    path = _scan_baseline_file(root, name)
+    if relative is None and not path.exists():
+        return None
+    try:
+        if not path.is_file():
+            raise ValueError("file not found")
+        raw = path.read_bytes()
+        entries = _baseline_entries(raw, today or _utc_today())
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        # Any unreadable baseline refuses the scan; it never crashes into exit 1.
+        raise ValueError(f"scan baseline {name}: {exc}") from exc
+    digest = sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+    return {"path": name, "sha256": digest, "entries": entries}
+
+
+def _scan_block_reasons(result: dict[str, Any]) -> list[str]:
+    """Name each block that no baseline or severity threshold may clear."""
+    if result.get("state") not in {"BLOCKED", "INVALID"}:
+        return []
+    from .pytest_collection_audit import _UNAVAILABLE_COLLECTION_INPUTS
+
+    static = result.get("static_security") or {}
+    python = static.get("python_ast_security", static)
+    findings = _static_findings(result)
+    deep = result.get("deep_audit") or {}
+    lanes = [
+        lane
+        for lane in deep.get("lanes", [])
+        if isinstance(lane, dict) and lane.get("state") in {"BLOCKED", "INVALID"}
+    ]
+    collection = (python.get("oracle_context") or {}).get(
+        "static_pytest_collection", {}
+    )
+    checks = (
+        ("invalid", "INVALID" in (result.get("state"), result.get("verdict"))),
+        ("scanner_error", bool(result.get("static_security_error"))),
+        ("test_collection", collection.get("state") in _UNAVAILABLE_COLLECTION_INPUTS),
+        (
+            "audit_incomplete",
+            any(_finding_rule(row) in _UNACCEPTABLE_FINDINGS for row in findings),
+        ),
+        (
+            "audit_invalid",
+            python.get("marker") != "SECURITY_AUDIT_COMPLETE"
+            or "INVALID" in (static.get("state"), python.get("state")),
+        ),
+        ("regressions", bool(python.get("regressions") or static.get("regressions"))),
+        ("deep_audit", deep.get("state") in {"BLOCKED", "INVALID"} and not lanes),
+        ("text_integrity", bool((result.get("text_integrity") or {}).get("findings"))),
+    )
+    reasons = [name for name, hit in checks if hit]
+    reasons += sorted(
+        {
+            f"lane:{lane.get('measurement_id')}"
+            for lane in lanes
+            if lane.get("measurement_id") != "python_ast_security"
+        }
+    )
+    if not reasons and not any(
+        _severity_rank(row.get("severity")) >= _SEVERITY_RANK["HIGH"]
+        for row in findings
+    ):
+        reasons.append("unexplained")
+    return reasons
+
+
+def scan_gate(
+    result: dict[str, Any],
+    *,
+    fail_on: str | None = None,
+    baseline: dict[str, Any] | None = None,
+    today=None,
+) -> dict[str, Any]:
+    """Decide a CI gate from findings that no unexpired baseline entry accepts.
+
+    The receipt's own state and verdict are never changed. A block that a
+    finding acceptance cannot explain stays BLOCKED.
+    """
+    day = (today or _utc_today()).isoformat()
+    threshold = (fail_on or "high").upper()
+    entries = {row["finding_id"]: row for row in (baseline or {}).get("entries", [])}
+    accepted, matched, expired, fresh = _match_baseline(result, entries, day)
+    failing = sum(
+        count
+        for severity, count in fresh.items()
+        if _severity_rank(severity) >= _SEVERITY_RANK[threshold]
+    )
+    reasons = _scan_block_reasons(result)
+    return {
+        "schema": "factory.scan-gate.v1",
+        "fail_on": fail_on.upper() if fail_on else None,
+        "threshold": threshold,
+        "decision": "BLOCKED" if reasons else "FAIL" if failing else "PASS",
+        "reasons": reasons,
+        "new_counts": dict(sorted(fresh.items())),
+        "failing": failing,
+        "accepted": len(accepted),
+        "accepted_findings": [
+            {key: entry[key] for key in ("finding_id", "owner", "reason", "expires")}
+            for entry in sorted(accepted, key=lambda entry: entry["finding_id"])
+        ],
+        "expired": expired,
+        "stale_entries": len(set(entries) - matched),
+        "baseline": _baseline_summary(baseline, len(entries)),
+    }
+
+
+def _match_baseline(result: dict[str, Any], entries: dict, day: str):
+    """Split findings into accepted entries and new counts by severity."""
+    accepted, matched, expired, fresh = [], set(), 0, Counter()
+    for row in _static_findings(result):
+        entry = entries.get(row.get("finding_id"))
+        if entry and (entry["rule"], entry["path"]) == (
+            _finding_rule(row),
+            row.get("path"),
+        ):
+            matched.add(entry["finding_id"])
+            if entry["expires"] >= day:
+                accepted.append(entry)
+                continue
+            expired += 1
+        fresh[str(row.get("severity") or "UNKNOWN").upper()] += 1
+    return accepted, matched, expired, fresh
+
+
+def _baseline_summary(baseline: dict[str, Any] | None, entries: int):
+    if baseline is None:
+        return None
+    return {"path": baseline["path"], "sha256": baseline["sha256"], "entries": entries}
+
+
+def accept_scan_findings(
+    result: dict[str, Any],
+    baseline: dict[str, Any] | None,
+    *,
+    owner: str,
+    reason: str,
+    expires: str,
+    today=None,
+) -> tuple[dict[str, Any], int]:
+    """Accept every current finding; keep unexpired entries and drop stale ones."""
+    day = today or _utc_today()
+    gate = scan_gate(result, baseline=baseline, today=day)
+    _require_judged_scan(result, gate["reasons"])
+    active = {row["finding_id"] for row in gate["accepted_findings"]}
+    kept = {
+        row["finding_id"]: row
+        for row in (baseline or {}).get("entries", [])
+        if row["finding_id"] in active
+    }
+    added = 0
+    for row in _static_findings(result):
+        entry = _accepted_entry(row, owner=owner, reason=reason, expires=expires)
+        if entry["finding_id"] not in kept:
+            kept[entry["finding_id"]] = _baseline_entry(entry, day)
+            added += 1
+    entries = sorted(
+        kept.values(), key=lambda row: (row["path"], row["rule"], row["finding_id"])
+    )
+    return {"schema": SCAN_BASELINE_SCHEMA, "entries": entries}, added
+
+
+def _require_judged_scan(result: dict[str, Any], reasons: list[str]) -> None:
+    """Refuse to accept anything from a scan that could not judge every finding."""
+    static = result.get("static_security") or {}
+    python = static.get("python_ast_security", static)
+    if (
+        reasons
+        or result.get("source_partition")
+        or python.get("marker") != "SECURITY_AUDIT_COMPLETE"
+    ):
+        raise ValueError(
+            "this scan could not judge every finding; resolve "
+            f"{', '.join(reasons) or 'the incomplete audit'} and rerun"
+        )
+
+
+def _accepted_entry(row: dict[str, Any], **acceptance: str) -> dict[str, str]:
+    finding_id = row.get("finding_id")
+    if not isinstance(finding_id, str):
+        raise ValueError(
+            f"{_finding_rule(row)} at {row.get('path')} has no stable finding id "
+            "and cannot be accepted"
+        )
+    severity = str(row.get("severity") or "").upper()
+    return {
+        "finding_id": finding_id,
+        "rule": _finding_rule(row),
+        "path": str(row.get("path") or ""),
+        "severity": severity if severity in _SEVERITY_RANK else "MEDIUM",
+        **acceptance,
+    }
+
+
+def write_scan_baseline(
+    root: Path, relative: str | None, document: dict[str, Any]
+) -> Path:
+    """Replace the baseline atomically so a reviewer sees one complete diff."""
+    path = _scan_baseline_file(root, relative or SCAN_BASELINE_PATH)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_bytes(
+        (json.dumps(document, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    )
+    os.replace(temporary, path)
+    return path
+
+
 def _validated_oracle_options(
     options: dict[str, str] | None,
     python_count: int,
