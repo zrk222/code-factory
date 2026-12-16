@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as http from "node:http";
 import * as os from "node:os";
@@ -14,7 +15,9 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
   await fs.mkdir(directory, { recursive: true });
   const rootUri = { scheme: "file", fsPath: root };
   const markerUri = { scheme: "file", fsPath: path.join(directory, "panel.json") };
-  const workspaceId = "b".repeat(64);
+  const resolvedRoot = await fs.realpath(root);
+  const scopedHash = (letter: string) => createHash("sha256").update(resolvedRoot + "-" + letter.repeat(24)).digest("hex");
+  const workspaceId = scopedHash("a");
   let requests = 0;
   let observedHash = workspaceId;
   const server = http.createServer((request, response) => {
@@ -34,33 +37,48 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
   let openLive!: () => Promise<void>;
   let trusted = false;
   let remote: string | undefined;
-  let dismissed = false;
+  let dismissed: string[] = [];
+  let statusVisible = false;
+  let picked = false;
+  const status = { command: "", show() { statusVisible = true; }, dispose() {} };
+  let grant = () => {};
+  let visibleFiles = [markerUri];
+  const terminal: string[] = [];
+  const launches: string[] = [];
   const disposable = { dispose() {} };
   const panels: { webview: { html: string }; dispose: () => void }[] = [];
   const focus: boolean[] = [];
+  const reveals: number[] = [];
   const fake = {
     env: { appName: "Cursor", get remoteName() { return remote; } },
     ViewColumn: { Beside: -2 },
+    StatusBarAlignment: { Left: 1 },
     workspace: {
       get isTrusted() { return trusted; },
       workspaceFolders: [{ uri: rootUri }],
       getWorkspaceFolder: () => ({ uri: rootUri }),
-      findFiles: async () => [markerUri],
+      findFiles: async () => visibleFiles,
       createFileSystemWatcher: () => ({
         ...disposable,
         onDidCreate: (handler: typeof onMarker) => { onMarker = handler; return disposable; },
         onDidChange: () => disposable,
       }),
-      onDidGrantWorkspaceTrust: () => disposable,
+      onDidGrantWorkspaceTrust: (handler: () => void) => { grant = handler; return disposable; },
     },
     window: {
+      createStatusBarItem: () => status,
+      showQuickPick: async (options: {file: LocalUri}[]) => {
+        picked = true;
+        return options.find(item => item.file.fsPath === markerUri.fsPath);
+      },
       createWebviewPanel: (_id: string, _title: string, options: { preserveFocus: boolean }) => {
         focus.push(options.preserveFocus);
         let onDispose = () => {};
         const panel = {
           webview: { html: "" },
           onDidDispose: (handler: () => void) => { onDispose = handler; },
-          reveal() {},
+          viewColumn: 3,
+          reveal(column: number) { reveals.push(column); },
           dispose() { onDispose(); },
         };
         panels.push(panel);
@@ -79,18 +97,40 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
   const load = loader._load;
   const context = {
     subscriptions: [] as { dispose(): void }[],
+    environmentVariableCollection: {
+      persistent: true,
+      replace(name: string, value: string) { terminal.push(name + "=" + value); },
+    },
     workspaceState: {
       get: () => dismissed,
-      async update(_key: string, value: boolean) { dismissed = value; },
+      async update(_key: string, value: string[]) { dismissed = value; },
     },
   };
   const previousMode = process.env.FACTORY_LIVE_AUTO;
+  const previousHost = process.env.FACTORY_LIVE_HOST;
+  delete process.env.FACTORY_LIVE_HOST;
   try {
     process.env.FACTORY_LIVE_AUTO = "auto";
     loader._load = (id, ...args) => id === "vscode" ? fake : load.apply(loader, [id, ...args]);
     const live = require("../live") as typeof import("../live");
     loader._load = load;
-    live.registerLivePanel(context as unknown as import("vscode").ExtensionContext);
+    live.registerLivePanel(context as unknown as import("vscode").ExtensionContext, async (cwd, host) => {
+      assert.equal(cwd, root);
+      launches.push(host);
+      visibleFiles = [markerUri];
+      await write();
+      return true;
+    });
+    assert.deepEqual(terminal, []);
+    assert.equal(statusVisible, false);
+    assert.equal(status.command, "factoryline.openLiveActivity");
+    for (const name of ["Visual Studio Code", "VSCodium", "Windsurf", "Trae", "Kiro", "Antigravity"]) {
+      fake.env.appName = name;
+      trusted = true;
+      assert.equal(live.nativeLiveHost(), "vscode");
+    }
+    trusted = false;
+    fake.env.appName = "Cursor";
     assert.equal(live.nativeLiveHost(), undefined);
     await write();
     onMarker(markerUri);
@@ -103,6 +143,8 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
     onMarker(markerUri);
     await delay(20);
     assert.equal(requests, 0);
+    await openLive();
+    assert.deepEqual(launches, []);
     remote = undefined;
     assert.equal(live.nativeLiveHost(), "cursor");
 
@@ -124,7 +166,7 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
     await delay(30);
     assert.equal(requests, 0);
 
-    for (const fields of [{ host: "vscode" }, { started_ms: Date.now() - 31_000 }]) {
+    for (const fields of [{ host: "vscode" }, { started_ms: Date.now() - 31_000 }, { workspace_sha256: scopedHash("b") }]) {
       await write(fields);
       onMarker(markerUri);
       await delay(60);
@@ -148,16 +190,38 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
     assert.equal(panels.length, 1);
 
     panels[0].dispose();
-    assert(dismissed);
+    assert.deepEqual(dismissed, [workspaceId]);
     onMarker(markerUri);
     await delay(30);
     assert.equal(requests, 3);
+    const second = { scheme: "file", fsPath: path.join(root, ".factory", "live-" + "b".repeat(24), "panel.json") };
+    await fs.mkdir(path.dirname(second.fsPath));
+    observedHash = scopedHash("b");
+    await fs.writeFile(second.fsPath, JSON.stringify({ ...record, workspace_sha256: observedHash, started_ms: Date.now() }));
+    onMarker(second);
+    await until(() => panels.length === 2);
+    observedHash = workspaceId;
+    visibleFiles = [second, markerUri];
     process.env.FACTORY_LIVE_AUTO = "off";
     await openLive();
-    assert.equal(panels.length, 2);
-    assert.deepEqual(focus, [true, false]);
-    assert(!dismissed);
+    assert(picked);
+    assert.equal(panels.length, 3);
+    assert.deepEqual(focus, [true, true, false]);
+    assert.deepEqual(dismissed, []);
+    assert.deepEqual(launches, []);
+    visibleFiles = [];
+    process.env.FACTORY_LIVE_AUTO = "auto";
+    grant();
+    assert.deepEqual(terminal, ["FACTORY_LIVE_HOST=cursor"]);
+    assert.equal(context.environmentVariableCollection.persistent, false);
+    await openLive();
+    assert.deepEqual(launches, ["cursor"]);
+    assert.equal(panels.length, 3);
+    assert(statusVisible);
+    assert.deepEqual(reveals, [3]);
   } finally {
+    if (previousHost === undefined) delete process.env.FACTORY_LIVE_HOST;
+    else process.env.FACTORY_LIVE_HOST = previousHost;
     if (previousMode === undefined) delete process.env.FACTORY_LIVE_AUTO;
     else process.env.FACTORY_LIVE_AUTO = previousMode;
     loader._load = load;

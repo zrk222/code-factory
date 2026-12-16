@@ -34,7 +34,11 @@ from .studio_evidence import (
 
 def add_parser(sub) -> None:
     """Register the local Studio status and server commands."""
-    studio = sub.add_parser("studio", help="run the loopback-only local target builder")
+    studio = sub.add_parser(
+        "studio",
+        help="run the loopback-only local target builder",
+        epilog="Use factory studio --attach [--root PATH] [--json] [--no-browser] for the read-only IDE pane.",
+    )
     studio.add_argument(
         "--root", default=".", help="directory beneath which Studio may create targets"
     )
@@ -1363,6 +1367,49 @@ def _record_live_usage(options, command):
     return 0
 
 
+def attach_studio(values, panel_selector, shell_host):
+    """Return a private, reusable Studio pane without starting a write server."""
+    import argparse
+    from .live_activity import (
+        HOSTS,
+        activity_identity,
+        app_scope,
+        client_app,
+        live_directory,
+    )
+
+    parser = argparse.ArgumentParser(prog="factory studio", allow_abbrev=False)
+    parser.add_argument("--attach", required=True, action="store_true")
+    parser.add_argument("--root", type=Path, default=Path.cwd())
+    parser.add_argument("--host", choices=HOSTS)
+    parser.add_argument("--app")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--no-browser", action="store_true")
+    args = parser.parse_args(values)
+    host = args.host or _popup_host(shell_host)
+    destination = None if args.no_browser else panel_selector(["attach"], host)
+    with app_scope(args.app or client_app(host)):
+        try:
+            root = args.root.resolve(strict=True)
+            directory = live_directory(root, create=True)
+            url = _attach_activity(root, directory)
+            if destination:
+                present_live(root, directory, destination, url)
+            packet = {
+                "schema": "factory.studio.attach.v1",
+                "url": url + "?view=guided&panel=1",
+                "workspace_sha256": activity_identity(root)["workspace_sha256"],
+                "presentation_requested": destination,
+                "read_only": True,
+            }
+        except (OSError, RuntimeError, ValueError):
+            parser.error(
+                "Cannot open a verified local viewer. Check the workspace and retry."
+            )
+    print(json.dumps(packet) if args.json else packet["url"])
+    return 0
+
+
 def run_live(values: list[str], *, panel_selector=None, shell_host=None) -> int:
     """Launch the read-only pane or wrap a real brick invocation."""
 
@@ -1371,18 +1418,19 @@ def run_live(values: list[str], *, panel_selector=None, shell_host=None) -> int:
     options, command = _live_options(values)
     if options.usage_stdin:
         return _record_live_usage(options, command)
-    options.destination = (
-        panel_selector(command[1:] or command, options.host)
-        if command and panel_selector
-        else None
-    )
     _select_live_mode(options, command, shell_host)
+    signal = command[1:] or command
+    if options.attach and options.host != "terminal" and options.page == "activity":
+        signal = ["attach"]
+    options.destination = (
+        panel_selector(signal, options.host) if signal and panel_selector else None
+    )
     with app_scope(options.app or client_app(options.host)):
         return _run_live_scope(options, command)
 
 
 def _select_live_mode(options, command, shell_host):
-    if options.popup and options.host == "terminal":
+    if options.host == "terminal" and (options.popup or command or options.attach):
         options.host = _popup_host(shell_host)
     if options.app and not command and not options.background and not options.assist:
         options.attach = True

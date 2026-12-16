@@ -24,6 +24,10 @@ the wrong checkout.
 
 ## Follow work while you code
 
+**Factory Studio opens in the activity pane.** Expand **Factory Studio** in a compact pane to review the current scope and check the newest native or TypeScript First Proof receipt. The check reads local evidence on request. Use `factory studio` separately for actions that can change the project.
+
+For a hosted IDE, run `factory studio --attach --root . --no-browser --json` in the project. Open the returned loopback `url` through the IDE’s private preview on that same host. Compare `workspace_sha256` with the viewer health response before reusing a pane. A presentation request does not prove that a window opened. Keep the viewer private. The existing `factory studio --check` command only describes the server configuration.
+
 Run a local `factory check` in a trusted worktree. With the matching FactoryLine extension installed, VS Code, Cursor and JetBrains can open Live beside your editor. Trust the project first. The extension checks the local address, workspace identity and freshness of the activity signal before displaying it. A closed panel stays closed until you open **FactoryLine: Open Live Activity** or use the JetBrains Live action.
 
 In a local interactive terminal or a detected Claude Code shell, the first command opens a compact Live window. Chrome, Edge, Brave or Chromium can open it as an app window. Other browsers may use a normal tab. Closing the window suppresses automatic popups for the same viewer. To open again, run `factory live --popup` in the same worktree. For separate app scopes, use `factory live --app NAME --popup`. The desktop needs a graphical session.

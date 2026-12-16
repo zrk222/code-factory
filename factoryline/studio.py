@@ -3700,6 +3700,10 @@ class _ActivityHandler(_StudioHandler):
                 )
             except TimeoutError:
                 self._error(503, "BUSY", "Activity refresh is busy. Retry shortly.")
+        elif self.path == "/api/live/studio":
+            self._serve_token_json(
+                lambda _: {"status": _latest_reviewed_proof(self.studio_root)["status"]}
+            )
         elif self.path == "/api/live/package":
             self._serve_token_json(self._package_status)
         elif self.path == "/favicon.ico":

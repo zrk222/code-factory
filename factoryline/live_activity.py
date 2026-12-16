@@ -685,14 +685,14 @@ def _sample_files(record: Path, active: dict) -> None:
 
 
 @lru_cache(maxsize=1)
-def _file_channel(operation: str, pid: int) -> dict | None:
+def _file_channel(operation: str, pid: int, directory=None) -> dict | None:
     """Each wrapped process, including forked workers, owns its sampling thread."""
     from threading import Thread
 
     if not _OPERATION_FILE.fullmatch(operation):
         return None
     try:
-        record = live_directory(Path.cwd()) / operation
+        record = (directory or live_directory(Path.cwd())) / operation
         if live_record(record).get("status") != "running":
             return None
         active = {}
@@ -705,11 +705,12 @@ def _file_channel(operation: str, pid: int) -> dict | None:
 @contextmanager
 def processing_file(path):
     """Report a file only during its actual work, independently of proof state."""
-    operation = _DIRECT.get() or os.environ.get("FACTORY_LIVE_OPERATION")
+    direct = _DIRECT.get()
+    operation = direct.name if direct else os.environ.get("FACTORY_LIVE_OPERATION")
     if not operation:
         yield
         return
-    active = _file_channel(operation, os.getpid())
+    active = _file_channel(operation, os.getpid(), direct.parent if direct else None)
     key = object()
     if active is not None:
         active[key] = _display_file(Path(path).name)
@@ -997,13 +998,24 @@ def _refresh_direct(operation, done):
 
 
 def observe_client(
-    host, brick, action, run, *, arguments=(), scan_scope=None, panel=None
+    host,
+    brick,
+    action,
+    run,
+    *,
+    arguments=(),
+    scan_scope=None,
+    panel=None,
+    workspace=None,
 ):
     """Start recording before first paint. A viewer failure must never replay work."""
     from threading import Event, Thread
 
     try:
-        directory = live_directory(Path.cwd(), create=bool(panel))
+        root = Path.cwd()
+        if workspace:
+            root = workspace(arguments, root)
+        directory = live_directory(root, create=bool(panel))
         if not panel and not live_record(directory / "viewer.json").get("port"):
             directory = None
     except (OSError, ValueError):
@@ -1021,8 +1033,8 @@ def observe_client(
     except (OSError, RuntimeError):
         return run()
     if panel:
-        panel(Path.cwd(), directory)
-    token = _DIRECT.set(operation.path.name)
+        panel(root, directory)
+    token = _DIRECT.set(operation.path)
     result = None
     try:
         result = run()
@@ -1836,14 +1848,12 @@ def _daily_milestone(report):
 
 def _result_path(root: Path, action: str, operation: Path | None = None) -> Path | None:
     """Bind a readback to the running command. Nested scans never own a check."""
-    name = (
-        operation.name
-        if operation is not None
-        else _DIRECT.get() or os.environ.get("FACTORY_LIVE_OPERATION", "")
-    )
+    direct = _DIRECT.get() if operation is None else None
+    operation = operation or direct
+    name = operation.name if operation else os.environ.get("FACTORY_LIVE_OPERATION", "")
     if not _OPERATION_FILE.fullmatch(name):
         return None
-    path = live_directory(root) / name
+    path = direct if direct and action == "scan" else live_directory(root) / name
     if operation is not None and operation != path:
         return None
     record = live_record(path)
@@ -2958,4 +2968,5 @@ def activity_identity(root: Path) -> dict:
         "reporting": "read-only.v1",
         "handoffs": "replay.v1",
         "motion": "events.v5",
+        "studio": "review.v1",
     }

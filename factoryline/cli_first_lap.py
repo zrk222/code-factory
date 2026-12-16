@@ -2745,12 +2745,13 @@ def _root_from_argv(argv: list[str], fallback: Path) -> Path:
         scan_root = _scan_root_from_argv(argv)
         if scan_root is not None:
             return (fallback / scan_root).resolve()
-    for index, value in enumerate(argv[:-1]):
-        if value == "--root":
-            candidate = Path(argv[index + 1])
-            return (
-                candidate if candidate.is_absolute() else fallback / candidate
-            ).resolve()
+    for index, value in enumerate(argv):
+        if value == "--":
+            break
+        if value == "--root" and index + 1 < len(argv):
+            return (fallback / argv[index + 1]).resolve()
+        if value.startswith("--root="):
+            return (fallback / value.partition("=")[2]).resolve()
     return Path(fallback).resolve()
 
 

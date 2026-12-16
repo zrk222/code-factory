@@ -1943,6 +1943,7 @@
         "editors/proof-client/test/client.test.cjs",
         "editors/vscode/src/evidence.ts",
         "editors/vscode/src/extension.ts",
+        "docs/VSCODE.md",
         "editors/vscode/src/live.ts",
         "editors/vscode/src/scan.ts",
         "editors/vscode/src/scan_on_save.ts",
