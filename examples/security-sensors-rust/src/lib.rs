@@ -67,30 +67,39 @@ fn rules() -> &'static Vec<(&'static str, Vec<Rule>)> {
 
 fn ext_lang(ext: &str) -> Option<&'static str> {
     Some(match ext.to_ascii_lowercase().as_str() {
-        "php" | "inc" => "php",
-        "ts" | "tsx" | "js" | "jsx" | "mjs" => "ts_js",
-        "rb" | "erb" => "ruby",
+        "php" | "inc" | "phtml" => "php",
+        "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" => "ts_js",
+        "rb" | "erb" | "gemspec" => "ruby",
         "go" => "go",
         _ => return None,
     })
 }
 
-fn collect_files(root: &Path, skip: &HashMap<String, ()>, out: &mut Vec<(PathBuf, &'static str)>) {
-    let rd = match fs::read_dir(root) { Ok(rd) => rd, Err(_) => return };
-    let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
+fn collect_files(root: &Path, skip: &HashMap<String, ()>, out: &mut Vec<(PathBuf, &'static str)>) -> std::io::Result<()> {
+    let mut entries = fs::read_dir(root)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
         let p = e.path();
         let name = e.file_name().to_string_lossy().to_string();
-        if p.is_dir() {
+        let kind = e.file_type()?;
+        if kind.is_symlink() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,
+                format!("linked input: {}", p.display())));
+        }
+        if kind.is_dir() {
             if skip.contains_key(&name) { continue; }
-            collect_files(&p, skip, out);
+            collect_files(&p, skip, out)?;
         } else if let Some(ext) = p.extension().and_then(|x| x.to_str()) {
             if let Some(lang) = ext_lang(ext) {
+                if !kind.is_file() {
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,
+                        format!("nonregular input: {}", p.display())));
+                }
                 out.push((p, lang));
             }
         }
     }
+    Ok(())
 }
 
 #[pyfunction]
@@ -107,16 +116,36 @@ fn scan_tree_py(py: Python<'_>, root: String, exclude: Option<Vec<String>>) -> P
         for e in ex { skip.insert(e.trim_matches('/').to_string(), ()); }
     }
     let mut files: Vec<(PathBuf, &str)> = Vec::new();
-    collect_files(&rpath, &skip, &mut files);
+    collect_files(&rpath, &skip, &mut files)?;
+    let omitted = PyList::empty(py);
 
     let all_rules = rules();
     let findings = PyList::empty(py);
     let mut count = 0usize;
     for (path, lang) in &files {
-        let text = match fs::read_to_string(path) { Ok(t) => t, Err(_) => continue };
         let rel = path.strip_prefix(&rpath).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        let text = match fs::read_to_string(path) {
+            Ok(t) if !t.contains('\0') => Ok(t),
+            Ok(_) => Err("binary"),
+            Err(e) => Err(match e.kind() {
+                std::io::ErrorKind::InvalidData => "encoding",
+                std::io::ErrorKind::PermissionDenied => "permission",
+                std::io::ErrorKind::NotFound => "missing",
+                _ => "read_error",
+            }),
+        };
+        let text = match text {
+            Ok(text) => text,
+            Err(code) => {
+                let row = PyDict::new(py);
+                row.set_item("path", rel)?;
+                row.set_item("reason_code", code)?;
+                omitted.append(row)?;
+                continue;
+            }
+        };
         let lang_rules = &all_rules.iter().find(|(l, _)| l == lang).unwrap().1;
-        'lines: for (i, line) in text.lines().enumerate() {
+        'lines: for (i, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
             for rule in lang_rules.iter() {
                 if rule.re.is_match(line) {
                     let snip: String = line.trim().chars().take(240).collect();
@@ -141,7 +170,8 @@ fn scan_tree_py(py: Python<'_>, root: String, exclude: Option<Vec<String>>) -> P
     let out = PyDict::new(py);
     out.set_item("schema", "factory.security-sensor-findings.v1")?;
     out.set_item("root", root)?;
-    out.set_item("files_scanned", files.len())?;
+    out.set_item("files_scanned", files.len() - omitted.len())?;
+    out.set_item("omitted", omitted)?;
     out.set_item("finding_count", count)?;
     out.set_item("findings", findings)?;
     out.set_item("engine", "sensors-rs")?;

@@ -1800,6 +1800,7 @@ def collect_report_facts(
         "sabotage": lane_sabotage(_load_json(first_proof)),
         "sensors": {
             "files": sensors["files_scanned"],
+            "omitted": len(sensors.get("omitted", [])),
             "findings": sensors["finding_count"],
             "rules": sum(len(rules) for rules in RULES.values()),
         },
@@ -1840,7 +1841,14 @@ def _checks(facts: dict) -> list[tuple[str, str, str, str]]:
     icon = {"pass": "🟢", "fail": "🔴", "skip": "⚪"}[lane["verdict"]]
     sabotage_row = ("Break test", icon, lane["label"], lane["detail"])
     sensors = facts["sensors"]
-    if not sensors["files"]:
+    if sensors.get("omitted"):
+        sensor_row = (
+            "Security sensors",
+            "🔴",
+            "incomplete",
+            f"{sensors['omitted']} omitted, {sensors['findings']} finding(s). Run python -m factoryline.security_sensors . for file details.",
+        )
+    elif not sensors["files"]:
         sensor_row = (
             "Security sensors",
             "⚪",
@@ -1885,8 +1893,10 @@ def render_report_card(facts: dict) -> str:
     """Render the first-run report card as GitHub markdown."""
     checks = _checks(facts)
     tests = facts["tests"]
-    if checks[0][1] == "🟢":
+    if all(icon == "🟢" for _, icon, _, _ in checks) and not tests["skipped"]:
         headline = "## 🎉 Your app is on GitHub and its checks pass"
+    elif checks[0][1] == "🟢":
+        headline = "## Your app is on GitHub and some checks need review"
     elif tests and tests["failed"]:
         headline = f"## 🛠️ Your app is on GitHub — {tests['failed']} test{'s' if tests['failed'] != 1 else ''} failing"
     else:

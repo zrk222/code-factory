@@ -202,14 +202,18 @@ RULES: dict[str, list[dict]] = {
 
 EXT_LANG = {
     ".php": "php",
+    ".phtml": "php",
     ".inc": "php",
     ".ts": "ts_js",
+    ".cts": "ts_js",
+    ".mts": "ts_js",
     ".tsx": "ts_js",
     ".js": "ts_js",
     ".jsx": "ts_js",
     ".mjs": "ts_js",
     ".cjs": "ts_js",
     ".rb": "ruby",
+    ".gemspec": "ruby",
     ".erb": "ruby",
     ".go": "go",
 }
@@ -231,7 +235,12 @@ class Finding:
         return hashlib.sha256(blob).hexdigest()
 
 
-def iter_source_files(root: Path, exclude: set[str] | None = None) -> Iterator[Path]:
+def iter_source_files(
+    root: Path,
+    exclude: set[str] | None = None,
+    *,
+    omitted: list[dict] | None = None,
+) -> Iterator[Path]:
     skip_parts = {
         "node_modules",
         ".git",
@@ -245,7 +254,19 @@ def iter_source_files(root: Path, exclude: set[str] | None = None) -> Iterator[P
     if exclude:
         skip_parts |= {e.strip("/") for e in exclude}
     root_path = Path(root)
-    for current, dirs, filenames in os.walk(root_path, topdown=True):
+
+    def failed(exc):
+        if omitted is None:
+            raise exc
+        name = Path(exc.filename or root_path)
+        rel = (
+            name.relative_to(root_path).as_posix()
+            if name.is_relative_to(root_path)
+            else "."
+        )
+        omitted.append({"path": rel, "reason_code": _read_failure(exc)})
+
+    for current, dirs, filenames in os.walk(root_path, topdown=True, onerror=failed):
         dirs[:] = sorted(d for d in dirs if d not in skip_parts)
         base = Path(current)
         for name in sorted(filenames):
@@ -281,10 +302,10 @@ def _scan_text(text: str, lang: str, rel: str) -> list[Finding]:
 
 
 def scan_file(path: Path, lang: str, root: Path | None = None) -> list[Finding]:
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return []
+    # A single-file caller has no coverage ledger. Propagate read failures.
+    text = path.read_text(encoding="utf-8-sig")
+    if "\0" in text:
+        raise ValueError("Expected source text, received binary content")
     rel = (
         str(Path(path).relative_to(root)).replace("\\", "/")
         if root and str(path).startswith(str(root))
@@ -295,24 +316,51 @@ def scan_file(path: Path, lang: str, root: Path | None = None) -> list[Finding]:
 
 def _scan_one_cached(
     path: Path, root: Path, cache: dict | None
-) -> tuple[str, str, list[Finding], bool]:
+) -> tuple[str, str, list[Finding], bool, str | None]:
     rel = path.relative_to(root).as_posix()
     try:
+        if path.is_symlink():
+            return rel, "", [], False, "linked"
         raw = path.read_bytes()
-    except OSError:
-        return rel, "", [], False
+    except OSError as exc:
+        return rel, "", [], False, _read_failure(exc)
+    if b"\0" in raw:
+        return rel, "", [], False, "binary"
     digest = hashlib.sha256(raw).hexdigest() if cache is not None else ""
-    hit = cache.get(rel) if cache is not None else None
-    if hit and hit.get("sha256") == digest:
-        return rel, digest, [Finding(**d) for d in hit["findings"]], True
-    text = raw.decode("utf-8", errors="replace")
+    hit = _matching_findings(cache, rel, digest)
+    if hit is not None:
+        return rel, digest, hit, True, None
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return rel, "", [], False, "encoding"
     found = _scan_text(text, EXT_LANG[path.suffix.lower()], rel)
-    return rel, digest, found, False
+    return rel, digest, found, False, None
+
+
+def _read_failure(exc):
+    if isinstance(exc, PermissionError):
+        return "permission"
+    if isinstance(exc, FileNotFoundError):
+        return "missing"
+    return "read_error"
+
+
+def _matching_findings(cache, rel, digest):
+    hit = cache.get(rel) if isinstance(cache, dict) else None
+    if not isinstance(hit, dict) or hit.get("sha256") != digest:
+        return None
+    try:
+        if isinstance(hit["findings"], list):
+            return [Finding(**row) for row in hit["findings"]]
+    except (KeyError, TypeError):
+        pass
+    return None
 
 
 def _scan_files_python(
     root: Path, files: Iterable[Path], cache: dict | None
-) -> tuple[list[Finding], dict, int, int]:
+) -> tuple[list[Finding], dict, int, int, list[dict]]:
     from ..worker_budget import optimal_worker_count, ordered_work
 
     source = iter(files)
@@ -331,7 +379,12 @@ def _scan_files_python(
     count = 0
     cached_files: dict = {}
     cache_hits = 0
-    for count, (rel, digest, found, is_hit) in enumerate(scanned, 1):
+    omitted = []
+    for rel, digest, found, is_hit, problem in scanned:
+        if problem:
+            omitted.append({"path": rel, "reason_code": problem})
+            continue
+        count += 1
         if is_hit:
             cache_hits += 1
         if digest:
@@ -340,7 +393,7 @@ def _scan_files_python(
                 "findings": [asdict(f) for f in found],
             }
         findings.extend(found)
-    return findings, cached_files, cache_hits, count
+    return findings, cached_files, cache_hits, count, omitted
 
 
 def scan_tree(
@@ -365,8 +418,15 @@ def scan_tree(
         report["by_language"] = _by_language(report["findings"])
         return report
     cache = _load_cache(cache_path) if cache_path else None
-    source = files if files is not None else iter_source_files(root, exclude)
-    findings, cached_files, cache_hits, count = _scan_files_python(root, source, cache)
+    unreadable = []
+    source = (
+        files
+        if files is not None
+        else iter_source_files(root, exclude, omitted=unreadable)
+    )
+    findings, cached_files, cache_hits, count, omitted = _scan_files_python(
+        root, source, cache
+    )
     if cache_path:
         _save_cache(
             cache_path, {"ruleset": _ruleset_fingerprint(), "files": cached_files}
@@ -376,6 +436,7 @@ def scan_tree(
         "schema": "factory.security-sensor-findings.v1",
         "root": str(root),
         "files_scanned": count,
+        "omitted": unreadable + omitted,
         "cache_hits": cache_hits,
         "finding_count": len(findings),
         "engine": "python",
@@ -405,7 +466,7 @@ def _ruleset_fingerprint() -> str:
         },
         sort_keys=True,
     )
-    return hashlib.sha256(blob.encode()).hexdigest()
+    return hashlib.sha256(b"utf8-sig-strict-v1:" + blob.encode()).hexdigest()
 
 
 def _load_cache(cache_path: Path | None) -> dict:
@@ -476,6 +537,8 @@ def to_sarif(report: dict) -> dict:
                         ],
                     }
                 },
+                "invocations": [{"executionSuccessful": not report.get("omitted")}],
+                "properties": {"omitted": report.get("omitted", [])},
                 "results": [
                     {
                         "ruleId": f["rule_id"],

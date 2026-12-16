@@ -56,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
         json.dump(sarif, sys.stdout, indent=1)
     else:
         json.dump(report, sys.stdout, indent=1)
-    return 0
+    return 2 if report.get("omitted") else 0
 
 
 if __name__ == "__main__":
