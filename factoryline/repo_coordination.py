@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 import json
 import os
@@ -123,9 +123,15 @@ def _send_blob_requests(proc, commands, first):
         proc.stdin.write(commands)
         proc.stdin.flush()
         header = proc.stdout.readline(128)
-    except BrokenPipeError:
-        header = b""
-    # Only a usage error before any reply can select the legacy protocol.
+    except OSError as exc:
+        # Git can exit before the first write (EPIPE, or EINVAL on Windows).
+        # Close once so Popen.__exit__ cannot flush the rejected batch again.
+        with suppress(OSError):
+            proc.stdin.close()
+        if first and proc.wait() == 129:
+            raise _BatchCommandUnavailable from exc
+        raise
+    # An option rejection can also arrive as EOF after a successful write.
     if first and not header and proc.wait() == 129:
         raise _BatchCommandUnavailable
     return header

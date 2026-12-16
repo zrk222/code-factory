@@ -3472,6 +3472,7 @@ def test_daily_watch_bounded_groups_and_old_git(tmp_path, monkeypatch, legacy):
         seen.append(argv[-1])
         if legacy and argv[-1] == "--batch-command":
             proc = original([*argv[:-1], "--unsupported-cf-option"], **kwargs)
+            assert proc.wait(timeout=5) == 129  # Exercise an already closed stdin pipe.
             proc.args = argv
             return proc
         return original(argv, **kwargs)
