@@ -94,6 +94,7 @@ def client_app(host: str) -> str:
             "opencode",
             "deepseek",
             "cursor",
+            "vscode",
         }
         else ""
     )

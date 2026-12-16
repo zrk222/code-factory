@@ -3893,6 +3893,8 @@ def test_live_local_client_is_opt_in_and_preserves_results(tmp_path, monkeypatch
     monkeypatch.setenv("FACTORY_LIVE_HOST", host)
     app = live.client_app(host)
     assert app.startswith(host) and "private" not in app
+    # Viewer children must keep the IDE scope even under a parent agent.
+    assert live.client_app("vscode") == "vscode"
     calls = []
 
     def work(args):

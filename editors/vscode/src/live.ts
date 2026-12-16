@@ -17,6 +17,19 @@ type LiveMarker = {
   started_ms: number;
 };
 
+function editorLiveHost(): "vscode" | "cursor" {
+  return /cursor/i.test(vscode.env?.appName ?? "") ? "cursor" : "vscode";
+}
+
+function liveMode(): string {
+  return (process.env.FACTORY_LIVE_AUTO ?? "auto").toLowerCase();
+}
+
+export function nativeLiveHost(): "vscode" | "cursor" | undefined {
+  if (!vscode.workspace.isTrusted || vscode.env?.remoteName) return;
+  if (liveMode() === "auto" || liveMode() === "popup") return editorLiveHost();
+}
+
 async function readMarker(root: string, file: string, host: string): Promise<LiveMarker | undefined> {
   const relative = path.relative(root, file);
   if (!markerPath.test(relative)) return;
@@ -96,16 +109,17 @@ function panelHtml(port: number): string {
 }
 
 export function registerLivePanel(context: vscode.ExtensionContext): void {
-  const host = /cursor/i.test(vscode.env?.appName ?? "") ? "cursor" : "vscode";
+  const host = editorLiveHost();
   const available = () => !disposed && vscode.workspace.isTrusted && !vscode.env?.remoteName;
   const panels = new Map<string, { panel: vscode.WebviewPanel; marker: LiveMarker }>();
   const prior = new Map<string, LiveMarker>();
   const pending = new Set<string>();
   let dismissed = context.workspaceState?.get<boolean>(dismissalKey) === true;
   let disposed = false;
+  const autoAllowed = () => !dismissed && liveMode() === "auto";
 
   async function show(uri: vscode.Uri, automatic: boolean): Promise<boolean> {
-    if (!available() || uri.scheme !== "file" || (automatic && dismissed)) return false;
+    if (!available() || uri.scheme !== "file" || (automatic && !autoAllowed())) return false;
     const root = vscode.workspace.getWorkspaceFolder(uri)?.uri;
     if (!root || root.scheme !== "file") return false;
     const key = root.fsPath;
@@ -113,7 +127,7 @@ export function registerLivePanel(context: vscode.ExtensionContext): void {
     if (automatic) pending.add(key);
     try {
       const marker = await readMarker(key, uri.fsPath, host) ?? (!automatic ? prior.get(key) : undefined);
-      if (!marker || !await verifyHealth(marker) || !available() || (automatic && dismissed)) return false;
+      if (!marker || !await verifyHealth(marker) || !available() || (automatic && !autoAllowed())) return false;
       if (automatic && (prior.get(key)?.started_ms ?? 0) > marker.started_ms) return false;
       prior.set(key, marker);
       const existing = panels.get(key);
@@ -148,7 +162,7 @@ export function registerLivePanel(context: vscode.ExtensionContext): void {
   }
 
   async function discover(automatic: boolean): Promise<void> {
-    if (!available() || (automatic && dismissed) || !vscode.workspace.workspaceFolders?.length) return;
+    if (!available() || (automatic && !autoAllowed()) || !vscode.workspace.workspaceFolders?.length) return;
     const active = vscode.window.activeTextEditor?.document.uri;
     const folder = active && vscode.workspace.getWorkspaceFolder(active);
     const files = await vscode.workspace.findFiles(markerPattern, null, 128);

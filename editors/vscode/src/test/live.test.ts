@@ -84,11 +84,14 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
       async update(_key: string, value: boolean) { dismissed = value; },
     },
   };
+  const previousMode = process.env.FACTORY_LIVE_AUTO;
   try {
+    process.env.FACTORY_LIVE_AUTO = "auto";
     loader._load = (id, ...args) => id === "vscode" ? fake : load.apply(loader, [id, ...args]);
     const live = require("../live") as typeof import("../live");
     loader._load = load;
     live.registerLivePanel(context as unknown as import("vscode").ExtensionContext);
+    assert.equal(live.nativeLiveHost(), undefined);
     await write();
     onMarker(markerUri);
     await delay(20);
@@ -96,10 +99,24 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
 
     trusted = true;
     remote = "ssh-remote";
+    assert.equal(live.nativeLiveHost(), undefined);
     onMarker(markerUri);
     await delay(20);
     assert.equal(requests, 0);
     remote = undefined;
+    assert.equal(live.nativeLiveHost(), "cursor");
+
+    process.env.FACTORY_LIVE_AUTO = "off";
+    assert.equal(live.nativeLiveHost(), undefined);
+    onMarker(markerUri);
+    await delay(20);
+    assert.equal(requests, 0);
+    process.env.FACTORY_LIVE_AUTO = "popup";
+    assert.equal(live.nativeLiveHost(), "cursor");
+    onMarker(markerUri);
+    await delay(20);
+    assert.equal(requests, 0);
+    process.env.FACTORY_LIVE_AUTO = "auto";
 
     const linkedDirectory = path.join(root, ".factory", "live");
     await fs.symlink(directory, linkedDirectory, "junction");
@@ -135,11 +152,14 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
     onMarker(markerUri);
     await delay(30);
     assert.equal(requests, 3);
+    process.env.FACTORY_LIVE_AUTO = "off";
     await openLive();
     assert.equal(panels.length, 2);
     assert.deepEqual(focus, [true, false]);
     assert(!dismissed);
   } finally {
+    if (previousMode === undefined) delete process.env.FACTORY_LIVE_AUTO;
+    else process.env.FACTORY_LIVE_AUTO = previousMode;
     loader._load = load;
     for (const item of context.subscriptions) item.dispose();
     await new Promise<void>(resolve => server.close(() => resolve()));

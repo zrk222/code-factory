@@ -10,7 +10,7 @@ import { createUnapprovedRequirementProofDraft, findRequirementEvidence, MAX_TES
 import { GITHUB_REPOSITORY_URL, shouldOfferGitHubStar, starPromptKey } from "./star_prompt";
 import { registerEvidence } from "./evidence";
 import { registerScanOnSave } from "./scan_on_save";
-import { registerLivePanel } from "./live";
+import { nativeLiveHost, registerLivePanel } from "./live";
 import { runCommand } from "@factoryline/proof-client";
 
 const output = vscode.window.createOutputChannel("FactoryLine");
@@ -198,7 +198,7 @@ async function runFactory(root: string, args: string[]): Promise<string> {
     const controller = new AbortController();
     const cancel = token.onCancellationRequested(() => controller.abort());
     try {
-      const result = await runCommand(command, args, { root, signal: controller.signal, timeoutMs: 30 * 60 * 1000, onOutput: text => output.append(text) });
+      const result = await runCommand(command, args, { root, liveHost: nativeLiveHost(), signal: controller.signal, timeoutMs: 30 * 60 * 1000, onOutput: text => output.append(text) });
       if (result.state !== "OBSERVED") throw new Error(`FactoryLine ${result.state.toLowerCase()} (exit ${result.exitCode ?? "unavailable"}).`);
       return result.stdout;
     } finally { cancel.dispose(); }

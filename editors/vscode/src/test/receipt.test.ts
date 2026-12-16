@@ -181,6 +181,12 @@ let acceptDraft = false;
 let openedDocuments = 0;
 let disposedResources = 0;
 const disposable = { dispose() { disposedResources += 1; } };
+async function waitForDiagnostics(uri: string): Promise<void> {
+  const deadline = Date.now() + 2000;
+  while (!diagnosticEntries.has(uri) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
 const outputChannel = { dispose() { disposedResources += 1; } };
 class FakeEventEmitter {
   event = () => disposable;
@@ -299,11 +305,10 @@ void (async () => {
     const closeEvent = workspaceEvents.get("close");
     assert.ok(openEvent && changeEvent && trustEvent && closeEvent);
     openEvent(doc);
-    await new Promise(resolve => setTimeout(resolve, 180));
+    await waitForDiagnostics(docUri.toString());
     assert.equal(diagnosticEntries.get(docUri.toString())?.length, 1, "opening a test document should produce its missing-draft diagnostic");
     workspaceTrusted = false;
     changeEvent({ document: doc });
-    await new Promise(resolve => setTimeout(resolve, 180));
     assert.equal(diagnosticEntries.has(docUri.toString()), false, "untrusted workspaces must clear test-proof diagnostics");
     const draftCommand = registeredCommands.get("factoryline.draftTestProof");
     assert.ok(draftCommand);
@@ -314,7 +319,7 @@ void (async () => {
     assert.match(warningMessages.at(-1) || "", /test_lifecycle.*line 1/);
     assert.equal(openedDocuments, 0, "the unconfirmed editor action must stay read-only");
     trustEvent();
-    await new Promise(resolve => setTimeout(resolve, 180));
+    await waitForDiagnostics(docUri.toString());
     assert.equal(diagnosticEntries.get(docUri.toString())?.length, 1, "trust grant should refresh open-document diagnostics");
     closeEvent(doc);
     assert.equal(diagnosticEntries.has(docUri.toString()), false, "closing a document should remove its diagnostics");
@@ -361,6 +366,9 @@ test("single-file scan findings map to editor ranges as the scanner reports them
   assert.equal(scanDiagnosticSpecs("{\"partial\": true}", "loader.py"), null);
   assert.deepEqual(scanDiagnosticSpecs(JSON.stringify({ static_security: { findings: [] } }), "loader.py"), []);
   assert.deepEqual(singleFileScanArgs("/tmp/x"), ["scan", "--root", "/tmp/x", "--static-only", "--json"]);
+  assert.deepEqual(singleFileScanArgs("/tmp/x", { root: "/workspace", host: "vscode" }), [
+    "live", "--root", "/workspace", "--host", "vscode", "--", "factory", "scan", "--root", "/tmp/x", "--static-only", "--json",
+  ]);
   assert.equal(scanCompleted(null), true);
   assert.equal(scanCompleted({ code: 2 }), true);
   assert.equal(scanCompleted({ code: 2, killed: true, signal: "SIGTERM" }), false);
