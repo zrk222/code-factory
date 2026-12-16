@@ -818,6 +818,17 @@ def _build_parser(
     s.add_argument(
         "--package", help="workspace-relative package bound by the release Oracle"
     )
+    readback = s.add_mutually_exclusive_group()
+    readback.add_argument(
+        "--intent-status",
+        action="store_true",
+        help="read current persisted package evidence without running any stage",
+    )
+    readback.add_argument(
+        "--stop-hook",
+        action="store_true",
+        help="check a Claude Code Stop event for an explicitly selected persisted feature",
+    )
     continuation_output = s.add_mutually_exclusive_group()
     continuation_output.add_argument("--json", action="store_true")
     continuation_output.add_argument(
@@ -2302,7 +2313,7 @@ _DIRECT_ROUTES = {
         ("cli_first_lap", "first-lap first-proof scan check adopt"),
         (
             "cli_review_surfaces",
-            "proof-card adoption counterexample guardrail resilience",
+            "proof-card adoption counterexample guardrail resilience explain undo config-init pulse",
         ),
         ("cli_governance_surfaces", "license combine"),
         ("cli_wrap", "wrap"),
@@ -3109,6 +3120,8 @@ def _dispatch_route_group_17(a, capture_command, p):
     if a.cmd != "continue":
         return _UNHANDLED
     try:
+        if a.intent_status or a.stop_hook:
+            return _lazy_import("continuation", "intent_readback")(a)
         usage = (
             json.loads(Path(a.usage_json).read_text(encoding="utf-8"))
             if a.usage_json

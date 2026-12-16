@@ -4707,3 +4707,26 @@ def test_check_staged_text_skips_unavailable_parser_and_budgeted_paths(
     assert result["coverage"]["json"]["checked"] == 1
     assert result["coverage"]["markdown"]["checked"] == 0
     assert result["findings"] == []
+
+
+def test_assisted_panel_receives_launch_policy_before_workspace_access(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli_studio, cli_bootstrap, repo_coordination
+
+    calls = []
+
+    def stop_at_index(*args):
+        calls.append("index")
+        raise ValueError("fixture ends before index")
+
+    monkeypatch.setattr(repo_coordination, "_check_git", stop_at_index)
+    monkeypatch.setattr(
+        cli_bootstrap, "apply_launch_default_mode", lambda: calls.append("policy")
+    )
+    args = ["--root", str(tmp_path), "--assist"]
+    assert cli_studio.run_live(args) == 2
+    assert "launch policy" in capsys.readouterr().err
+    assert not calls
+    assert cli_bootstrap.main(["live", *args]) == 2
+    assert calls == ["policy", "index"]

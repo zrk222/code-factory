@@ -1768,6 +1768,7 @@ REVIEW_ACTIONS = {
 
 
 REPAIR_ACTIONS = {
+    "red_team": "Review the pinned RED-TEAM audit for this revision and verify the retest before continuing.",
     "snapshot_changed": "Git changed during the check. Review the new diff and rerun the same check before committing.",
     "staged_latency": "Retry the same check with --budget 300. Keep all coverage flags. For repeated staged checks use factory check --staged --watch --json.",
     "specline": "Refresh the SpecLine intent and acceptance evidence before Assembly.",
@@ -2959,6 +2960,61 @@ def workspace_activity(root: Path, *, checkpoint=None, verified_head=None) -> di
         return {}
 
 
+def _pulse_color(path, row):
+    if row["status"] == "running":
+        return "running"
+    if row["status"] != "finished" or row["exit_code"] is None:
+        return "unknown"
+    if row["exit_code"]:
+        return "red"
+    report = _daily_summary(path, row) if row["action"] == "check" else row
+    verdict = (report or {}).get("verdict")
+    if verdict == "BLOCK":
+        return "red"
+    if verdict in ("WARN", "INCOMPLETE", "STATIC_CLEAN"):
+        return "amber"
+    if verdict == "PASS" and (row["action"] == "scan" or report.get("receipt_bound")):
+        return "green"
+    return "unknown"
+
+
+def _pulse_sample(path, now):
+    if not _OPERATION_FILE.fullmatch(path.name):
+        return None
+    row = _operation_view(str(path), path.stat().st_mtime_ns, int(now.timestamp()), now)
+    if not row or row["action"] not in ("check", "scan"):
+        return None
+    started = _parse_time(row["started_at"])
+    elapsed = row.get("elapsed_ms")
+    if not started or elapsed is None or not 0 <= elapsed <= 2**31:
+        return None
+    return dict(
+        id=path.stem,
+        action=row["action"],
+        state=_pulse_color(path, row),
+        started_ms=int(started.timestamp() * 1000),
+        elapsed_ms=elapsed,
+    )
+
+
+def live_pulse(root):
+    """Small local last-run indicator. Never a new gate or an approval."""
+    packet = dict(
+        schema="factory.live-pulse.v1",
+        workspace_sha256=activity_identity(root)["workspace_sha256"],
+        latest=None,
+    )
+    try:
+        now = datetime.now(timezone.utc)
+        for path in _operation_paths(live_directory(root))[:12]:
+            if sample := _pulse_sample(path, now):
+                packet["latest"] = sample
+                break
+    except (OSError, ValueError, OverflowError, TypeError):
+        pass
+    return packet
+
+
 def activity_identity(root: Path) -> dict:
     """Identify a local viewer by workspace hash without exposing its path."""
     identity = sha256((str(root.resolve()) + _scope()[0]).encode("utf-8")).hexdigest()
@@ -2969,4 +3025,5 @@ def activity_identity(root: Path) -> dict:
         "handoffs": "replay.v1",
         "motion": "events.v5",
         "studio": "review.v1",
+        "pulse": "last-run.v1",
     }

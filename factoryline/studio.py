@@ -3685,8 +3685,14 @@ class _ActivityHandler(_StudioHandler):
             self._error(403, "ORIGIN_REJECTED", "Use the local activity URL")
             return
         self.server.last_view = monotonic()
-        if self.path == "/api/live/health":
-            self._json(200, activity_identity(self.studio_root))
+        if self.path in ("/api/live/health", "/api/live/pulse"):
+            from .live_activity import live_pulse
+
+            read = {
+                "/api/live/health": activity_identity,
+                "/api/live/pulse": live_pulse,
+            }
+            self._json(200, read[self.path](self.studio_root))
         elif self.path.partition("?")[0] in {"/", "/activity"}:
             self._serve_html(_activity_html)
         elif self.path in ("/api/live/reporting", "/api/live/reporting/summary"):

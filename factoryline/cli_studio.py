@@ -807,7 +807,7 @@ def _phone_open(url):
         )
 
 
-def _show_live(root, directory, destination, url, *, explicit=False):
+def _show_live(root, directory, destination, url, *, explicit=False, trigger=None):
     import os
     import time
     from urllib.parse import urlsplit
@@ -821,6 +821,7 @@ def _show_live(root, directory, destination, url, *, explicit=False):
             directory / "panel.json",
             dict(
                 schema="factory.live-panel.v1",
+                **({"trigger": trigger} if trigger in ("scan", "check") else {}),
                 host=destination,
                 port=port,
                 workspace_sha256=activity_identity(root)["workspace_sha256"],
@@ -842,12 +843,12 @@ def _show_live(root, directory, destination, url, *, explicit=False):
         raise
 
 
-def present_live(root, directory, destination, url=None):
+def present_live(root, directory, destination, url=None, trigger=None):
     """Never wait for a cold browser or let presentation change the CLI verdict."""
     try:
         url = url or _activity_url(root, directory)
         if url:
-            _show_live(root, directory, destination, url)
+            _show_live(root, directory, destination, url, trigger=trigger)
         else:
             _spawn_live(
                 _live_argv(
@@ -858,6 +859,11 @@ def present_live(root, directory, destination, url=None):
                         str(root.resolve()),
                         "--present",
                         destination,
+                        *(
+                            ["--trigger", trigger]
+                            if trigger in ("scan", "check")
+                            else []
+                        ),
                     ],
                 )
             )
@@ -1070,6 +1076,7 @@ def _live_options(values: list[str]):
         choices=("popup", "vscode", "cursor", "jetbrains", "junie"),
         help=argparse.SUPPRESS,
     )
+    parser.add_argument("--trigger", choices=("scan", "check"), help=argparse.SUPPRESS)
     mode.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
     mode.add_argument(
         "--usage-stdin",
@@ -1273,12 +1280,13 @@ def _assisted_live(root, directory, options):
     import os
     from concurrent.futures import ThreadPoolExecutor
     from time import monotonic
-    from .cli_bootstrap import apply_launch_default_mode
     from .cli_first_lap import staged_session
     from .repo_coordination import _check_git
     from .studio import serve_activity
 
-    apply_launch_default_mode()
+    if options.launch_policy is None:
+        raise ValueError("Assisted mode requires the CLI launch policy.")
+    options.launch_policy()
     index = _check_git(root, monotonic() + 3, "rev-parse", "--git-path", "index")
     with staged_session(root) as request, ThreadPoolExecutor(max_workers=1) as pool:
         assistant = LiveAssistant(
@@ -1308,7 +1316,9 @@ def _announce_live(root, directory, options, command):
     if options.page == "appforge":
         url = url.rsplit("/", 1)[0] + "/appforge"
     elif options.destination:
-        present_live(root, directory, options.destination, url)
+        present_live(
+            root, directory, options.destination, url, _live_action(command[1:])
+        )
     print(url, file=sys.stderr if command else sys.stdout, flush=True)
 
 
@@ -1324,7 +1334,12 @@ def _live_target(root: Path, directory: Path, options, command: list[str]) -> in
         if options.popup:
             print(url + "?view=guided&panel=1", flush=True)
         _show_live(
-            root, directory, options.present or "popup", url, explicit=options.popup
+            root,
+            directory,
+            options.present or "popup",
+            url,
+            explicit=options.popup,
+            trigger=options.trigger,
         )
         return 0
     if command or options.attach:
@@ -1410,12 +1425,15 @@ def attach_studio(values, panel_selector, shell_host):
     return 0
 
 
-def run_live(values: list[str], *, panel_selector=None, shell_host=None) -> int:
+def run_live(
+    values: list[str], *, panel_selector=None, shell_host=None, launch_policy=None
+) -> int:
     """Launch the read-only pane or wrap a real brick invocation."""
 
     from .live_activity import app_scope, client_app
 
     options, command = _live_options(values)
+    options.launch_policy = launch_policy
     if options.usage_stdin:
         return _record_live_usage(options, command)
     _select_live_mode(options, command, shell_host)

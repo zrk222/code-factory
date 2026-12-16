@@ -744,6 +744,90 @@ def _resume_package(root: Path, directory: Path, intent: dict, evidence: dict) -
     return _package_receipt(root, directory, intent, report["run_id"])
 
 
+def intent_status(root: Path, feature: str) -> dict:
+    """A missing pin is different from a stale or unreadable one."""
+    if not feature or not FEATURE_PATTERN.fullmatch(feature):
+        raise ValueError("select a feature for intent readback")
+    root = Path(root).resolve(strict=True)
+    directory = _intent_directory(root, feature)
+    if not directory.exists():
+        return {"state": "not_started"}
+    current = persisted_intent_view(root, feature)
+    return current or {"state": "stale"}
+
+
+def _polymath_handoff(root):
+    """Require a verified current binding. Only local policy text can reach a hook."""
+    from .live_activity import (
+        _review_summary,
+        _workspace_operations,
+        app_scope,
+        client_app,
+        live_review_context,
+    )
+
+    with app_scope(client_app("claude")):
+        context = live_review_context(root)
+        if context.get("state") != "match":
+            return ""
+        _, check = _workspace_operations(root)
+        if not check or check.get("receipt_sha256") != context.get("receipt"):
+            return ""
+        guidance = _review_summary(check.get("review"))
+    if not guidance or guidance["priority"] == "continue":
+        return ""
+    return f"Polymath priority {guidance['priority']}. {guidance['next_action']} "
+
+
+def _stop_decision(view, event, root, feature):
+    """Request one further bounded turn. Never evaluate agent-supplied instructions."""
+    if not isinstance(event, dict) or event.get("hook_event_name") != "Stop":
+        raise ValueError("expected a Stop event")
+    cwd = event.get("cwd")
+    if not isinstance(cwd, str) or Path(cwd).resolve(strict=True) != root:
+        raise ValueError("hook and workspace roots must match")
+    if event.get("stop_hook_active") is not False:
+        return {}
+    if view.get("status") in (_READY, _WAITING):
+        return {}
+    if view.get("state") == "not_started":
+        # An opted-in hook never adopts a different feature or creates an intent.
+        return {}
+    return {
+        "decision": "block",
+        "reason": (
+            f"Code Factory still has unfinished work for {feature}. {_polymath_handoff(root)}Inspect the current failure, "
+            "complete safe local repairs and rerun the affected checks. Reuse the approved intent "
+            f"with factory continue {feature} --persist-intent --json only if its inputs still match. "
+            "Never change approval, authority or scope. If progress needs a decision, "
+            "report the exact outstanding evidence and checkpoint together."
+        ),
+    }
+
+
+def intent_readback(args):
+    """Read-only editor status or a bounded Claude Code Stop hook response."""
+    import sys
+
+    if (
+        args.persist_intent
+        or args.dry_run
+        or args.package
+        or args.release_contract
+        or args.usage_json
+    ):
+        raise ValueError("intent readback cannot run or modify a mission")
+    root = Path(args.root).resolve(strict=True)
+    view = intent_status(root, args.feature)
+    if args.stop_hook:
+        raw = sys.stdin.read(65537)
+        if len(raw) > 65536:
+            raise ValueError("oversized stop notification")
+        view = _stop_decision(view, json.loads(raw), root, args.feature)
+    print(json.dumps(view, sort_keys=True))
+    return 0
+
+
 def persisted_intent_view(root: Path, feature: str) -> dict | None:
     """Read bounded current outcome metadata without exposing workspace paths."""
     try:
