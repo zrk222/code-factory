@@ -679,6 +679,29 @@ def test_financial_review_reads_common_headers_and_keyed_records(tmp_path):
         assert marker not in json.dumps(policy)
 
 
+def test_financial_review_reads_formatted_amounts_and_repeated_journal_lines(
+    tmp_path,
+):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    sample = {
+        "formatted.csv": "transaction_id,gross,fee,net\n"
+        't1,"$1,234.50",$4.50,"1,230.00"\n'
+        "t2,(5.00),0,(5.00)\n",
+        "ambiguous.csv": 'transaction_id,amount\nt3,"1.234,50"\n',
+        "journal.csv": "journal_id,transaction_id,account,debit,credit\n"
+        "j1,t1,cash,10,\nj1,t1,cash,10,\nj1,t2,sales,,20\n",
+    }
+    for name, value in sample.items():
+        (tmp_path / name).write_bytes(value.encode())
+    rows = [{"path": k, "bytes": len(v.encode())} for k, v in sample.items()]
+    policy = check_file_policy(tmp_path, rows, 20)
+    assert sorted((lead["path"], lead["code"]) for lead in policy["leads"]) == [
+        ("ambiguous.csv", "POLICY_INVALID_AMOUNT"),
+        ("journal.csv", "POLICY_DUPLICATE_TRANSACTION"),
+    ]
+
+
 def test_financial_report_keeps_safe_leads_on_truncated_invalid_rows(tmp_path, capsys):
     fixtures = {
         "invalid.tsv": "password\tfee\nxxx1234\t11\n"

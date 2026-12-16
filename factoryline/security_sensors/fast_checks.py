@@ -557,14 +557,29 @@ def _record_field(name):
     return key if key in _RECORD_FIELDS else ""
 
 
+# Optional sign, one currency symbol, and comma thousands groups: "$1,234.50".
+_AMOUNT_TEXT = re.compile(
+    r"([+-]?)[$€£¥]?([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,18})(?:\.([0-9]{1,6}))?"
+)
+
+
 def _amount(value):
-    """Parse fixed-point units exactly. Never round an export to cents."""
-    match = re.fullmatch(r"([+-]?)([0-9]{1,18})(?:\.([0-9]{1,6}))?", value)
-    if not match:
+    """Parse fixed-point units exactly. Never round an export to cents.
+
+    Accounting negatives "(5.00)" are accepted; a comma decimal such as
+    "1.234,50" is ambiguous and stays invalid.
+    """
+    text = value.strip()
+    bracketed = len(text) > 2 and text[0] == "(" and text[-1] == ")"
+    match = _AMOUNT_TEXT.fullmatch(text[1:-1].strip() if bracketed else text)
+    if not match or (bracketed and match.group(1)):
         return None
     sign, whole, fraction = match.groups()
+    whole = whole.replace(",", "")
+    if len(whole) > 18:
+        return None
     units = int(whole) * 1_000_000 + int((fraction or "").ljust(6, "0"))
-    return -units if sign == "-" else units
+    return -units if bracketed or sign == "-" else units
 
 
 def _reconcile(fields, journals, line):
@@ -606,12 +621,15 @@ def _review_record(fields, seen, journals, line):
     if None in fields.values():
         yield "partial_record", line
         return
-    if "transactionid" in fields and "journalid" not in fields:
+    if "transactionid" in fields:
         scope = tuple(
             fields.get(k, "") for k in ("accountid", "account", "accountnumber")
         )
         key = scope, fields.get("currency", "").upper(), fields["transactionid"]
-        if not key[-1]:
+        if "journalid" in fields:
+            # Journal lines share a transaction id; only an identical line repeats.
+            key += tuple(fields.get(k, "") for k in ("journalid", "debit", "credit"))
+        if not fields["transactionid"]:
             yield "missing_transaction", line
         elif key in seen:
             yield "duplicate_transaction", line
