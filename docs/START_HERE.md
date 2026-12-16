@@ -43,8 +43,16 @@ review, such as disabled transport checks or a release debug flag.
 | CSV, TSV and JSON records | Populated sensitive fields, transaction duplicates and reconciliation checks on recognized columns. |
 | JSON, YAML, TOML, XML and Apple property lists | Structured settings checks, including nested objects, attributes and lists. |
 | JS/TS, Java, Kotlin, Go, Rust, Swift, C/C++, C#, PHP, Ruby, shell and other recognized source | Literal policy checks and simple same-scope constants. These checks do not resolve dynamic values or trace data flows across files. |
+| Markdown and HTML | Unclosed Markdown fences, duplicate HTML IDs and attributes, and frames without titles. This checks source markup only. |
 | Other text, including extensionless files | Encoding and Unicode direction checks. The receipt identifies text-only coverage. |
 | Binary files, archives and unsupported encodings | Record the content digest when captured and explain the limit. Archives stay packed. |
+
+Staged source files get UTF-8, NUL and merge-marker checks even when their
+syntax requires a separate language tool. Local PHP, TS/JS and Ruby patterns
+also cover PHTML, CTS, MTS and gemspec files. An unreadable pattern input
+reduces the checked count. Inspect `fast_checks.patterns.omitted` in the JSON
+report for paths and reasons, repair the inputs, then rerun the same command.
+A clean offline check does not certify a signed worker run.
 
 ### Review financial exports and sensitive data
 

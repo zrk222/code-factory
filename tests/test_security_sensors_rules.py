@@ -1,5 +1,7 @@
 """Rule behaviour: known false positives stay silent, known detections fire."""
 
+from pathlib import Path
+
 import pytest
 
 from factoryline.security_sensors.core import (
@@ -122,6 +124,87 @@ def test_findings_deduped_and_sorted_errors_first(tmp_path):
     r = scan_tree(tmp_path)
     assert [f["level"] for f in r["findings"]] == ["error", "warning"]
     assert [f["uri"] for f in r["findings"]] == ["z.php", "a.php"]
+
+
+def test_sensor_accounts_for_failed_reads_without_losing_valid_coverage(
+    tmp_path, monkeypatch
+):
+    from factoryline.security_sensors.fast_checks import (
+        run_fast_checks,
+        format_fast_checks,
+    )
+
+    for suffix in (".phtml", ".cts", ".mts", ".gemspec"):
+        (tmp_path / ("one" + suffix)).write_text("ok", encoding="utf8")
+    (tmp_path / "ok.js").write_bytes(b"eval(x);")
+    (tmp_path / "broken.ts").write_bytes(b"\xff")
+    (tmp_path / "binary.rb").write_bytes(b"\x00")
+    (tmp_path / "denied.go").touch()
+    read = Path.read_bytes
+
+    def checked(path):
+        if path.name == "denied.go":
+            raise PermissionError("sensitive OS detail")
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", checked)
+    first = run_fast_checks(tmp_path)
+    patterns = first["patterns"]
+    assert patterns["state"] == "INCOMPLETE"
+    assert patterns["files_scanned"] == 5 and patterns["files_matched"] == 8
+    assert [(row["path"], row["reason_code"]) for row in patterns["omitted"]] == [
+        ("binary.rb", "binary"),
+        ("broken.ts", "encoding"),
+        ("denied.go", "permission"),
+    ]
+    assert len(first["findings"]) == 1 and first["findings"][0]["path"] == "ok.js"
+    printed = "\n".join(format_fast_checks(first))
+    assert "denied.go" in printed and "sensitive OS detail" not in printed
+    assert "sensitive OS detail" not in str(first)
+    assert not to_sarif(scan_tree(tmp_path))["runs"][0]["invocations"][0][
+        "executionSuccessful"
+    ]
+    monkeypatch.undo()
+    for name in ("broken.ts", "binary.rb"):
+        (tmp_path / name).write_bytes(b"ok")
+    final = run_fast_checks(tmp_path)
+    assert (
+        final["patterns"]["state"] == "OK" and final["patterns"]["files_scanned"] == 8
+    )
+
+
+def test_sensor_discovery_does_not_silently_drop_an_unreadable_directory(
+    tmp_path, monkeypatch
+):
+    from factoryline.security_sensors import core, fast_checks
+
+    def partial(root, *, topdown, onerror):
+        onerror(PermissionError(13, "private OS detail", str(root / "denied")))
+        yield str(root), [], ["part.mts"]
+
+    (tmp_path / "part.mts").write_text("ok", encoding="utf8")
+    monkeypatch.setattr(core.os, "walk", partial)
+    report = core.scan_tree(tmp_path)
+    assert report["files_scanned"] == 1
+    assert report["omitted"] == [{"path": "denied", "reason_code": "permission"}]
+    patterns = fast_checks.run_fast_checks(tmp_path)["patterns"]
+    assert patterns["state"] == "INCOMPLETE"
+    assert patterns["omitted"][0]["path"] == "denied"
+    assert "private OS detail" not in str(patterns)
+
+
+@pytest.mark.parametrize("sarif", [False, True])
+def test_sensor_command_fails_closed_on_lost_input(tmp_path, capsys, sarif):
+    import json
+    from factoryline.security_sensors.__main__ import main
+
+    (tmp_path / "main.cts").write_bytes(b"\xff")
+    assert main([str(tmp_path)] + (["--sarif"] if sarif else [])) == 2
+    report = json.loads(capsys.readouterr().out)
+    if sarif:
+        assert not report["runs"][0]["invocations"][0]["executionSuccessful"]
+        report = report["runs"][0]["properties"]
+    assert report["omitted"] == [{"path": "main.cts", "reason_code": "encoding"}]
 
 
 def test_scan_streams_each_file_once_and_preserves_cache(tmp_path, monkeypatch):

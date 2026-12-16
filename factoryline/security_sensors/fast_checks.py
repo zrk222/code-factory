@@ -17,6 +17,7 @@ import json
 import re
 from typing import Any
 
+from ..protocol import POLYGLOT_SUFFIXES
 from . import library_breaches as lb
 from .core import iter_source_files, scan_tree
 
@@ -30,6 +31,7 @@ LIMITS = [
 ]
 
 _TEXT_KINDS = {
+    **{ext: "source" for group in POLYGLOT_SUFFIXES.values() for ext in group},
     ".json": "json",
     ".toml": "toml",
     ".html": "html",
@@ -78,8 +80,14 @@ def _toml_parser():
     return toml
 
 
+def _staged_limit(kind, checked, limit, toml):
+    if checked >= limit:
+        return "budget"
+    return "missing_parser" if kind == "toml" and toml is None else None
+
+
 def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
-    """Check captured files offline. HTML and Markdown get text integrity only."""
+    """Keep source integrity distinct from syntax, document policy and native checks."""
     toml = _toml_parser()
     coverage = {
         kind: dict(matched=0, checked=0, failed=0)
@@ -92,14 +100,13 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
     for name in paths:
         suffix = Path(name).suffix.lower()
         kind = _TEXT_KINDS.get(suffix)
+        if kind in {None, "source"} and suffix != ".py":
+            unsupported.add(suffix or "(no extension)")
         if not kind:
-            if suffix != ".py":
-                unsupported.add(suffix or "(no extension)")
             continue
         row = coverage[kind]
         row["matched"] += 1
-        if checked >= limit or (kind == "toml" and toml is None):
-            reason = "budget" if checked >= limit else "missing_parser"
+        if reason := _staged_limit(kind, checked, limit, toml):
             omitted.append(
                 {"path": name, "reason_code": reason, "reason": _POLICY_REASONS[reason]}
             )
@@ -142,7 +149,10 @@ def _sensor_cache_path(root: Path) -> Path | None:
 
 
 def _sensor_section(root: Path) -> tuple[dict, list[dict]]:
-    files = list(islice(iter_source_files(root), MAX_SENSOR_FILES + 1))
+    unreadable = []
+    files = list(
+        islice(iter_source_files(root, omitted=unreadable), MAX_SENSOR_FILES + 1)
+    )
     if len(files) > MAX_SENSOR_FILES:
         return {
             "state": "SKIPPED",
@@ -161,8 +171,13 @@ def _sensor_section(root: Path) -> tuple[dict, list[dict]]:
         }
         for f in report["findings"]
     ]
+    omitted = [
+        {**item, "reason": _POLICY_REASONS[item["reason_code"]]}
+        for item in unreadable + report.get("omitted", [])
+    ]
     return {
-        "state": "OK",
+        "state": "INCOMPLETE" if omitted else "OK",
+        "omitted": omitted,
         "files_matched": len(files),
         "files_scanned": report["files_scanned"],
         "cache_hits": report.get("cache_hits", 0),
@@ -264,18 +279,30 @@ def format_dependency_checks(dependencies: dict) -> str:
     return ""
 
 
-def format_fast_checks(fc: dict, limit: int = 20) -> list[str]:
-    """Human-readable lines for the scan report."""
+def _pattern_summary(patterns, limit):
     lines = []
-    patterns = fc.get("patterns", {})
     state = patterns.get("state")
     if state == "OK":
         lines.append(
             f"fast     : {patterns['finding_count']} pattern leads in {patterns['files_scanned']} PHP/JS/TS/Ruby/Go files (single-line checks, precision not measured)"
         )
+    elif state == "INCOMPLETE":
+        lines.append(
+            f"fast     : incomplete · checked {patterns['files_scanned']}/{patterns['files_matched']} pattern files"
+        )
+        for gap in patterns["omitted"][:limit]:
+            lines.append(f"  {ascii(gap['path'])} · {gap['reason']}")
+        if len(patterns["omitted"]) > limit:
+            lines.append("  See --json for all omitted files.")
     elif state in ("SKIPPED", "ERROR"):
         detail = patterns.get("reason") or patterns.get("message", "")
         lines.append(f"fast     : pattern checks {state.lower()} ({detail})")
+    return lines
+
+
+def format_fast_checks(fc: dict, limit: int = 20) -> list[str]:
+    """Human-readable lines for the scan report."""
+    lines = _pattern_summary(fc.get("patterns", {}), limit)
     dependency_line = format_dependency_checks(fc.get("dependencies", {}))
     if dependency_line:
         lines.append(dependency_line)
@@ -312,6 +339,10 @@ _POLICY_RULES = {
     "debuggable": True,
 }
 _POLICY_TEXT = {
+    "duplicate_id": "An HTML ID is repeated. Give each element a unique ID.",
+    "duplicate_attribute": "An HTML attribute is repeated. Keep one intended value.",
+    "frame_title": "Give the inline frame a descriptive title.",
+    "open_fence": "Close the Markdown code block with the matching fence.",
     "sensitive_field": "Review a populated sensitive field. Remove or mask it before sharing the export.",
     "duplicate_transaction": "Repeated transaction ID in the same account and currency. Check for duplicate imports.",
     "missing_transaction": "Blank transaction ID. Supply an identifier before checking for duplicates.",
@@ -709,7 +740,60 @@ def _json_policy(text, suffix, row):
     return "json", rules
 
 
+def _markdown_policy(text):
+    """Track CommonMark backtick and tilde fences without interpreting code."""
+    opened = None
+    for number, line in enumerate(text.splitlines(), 1):
+        match = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if not match:
+            continue
+        fence, tail = match.groups()
+        if opened:
+            if fence.startswith(opened[0]) and not tail.strip(" \t"):
+                opened = None
+        elif fence[0] != "`" or "`" not in tail:
+            opened = fence, number
+    if opened:
+        yield "open_fence", opened[1]
+
+
+def _html_policy(text):
+    """Read markup only. Do not load assets or evaluate scripts."""
+    from html.parser import HTMLParser
+
+    signals, seen = [], set()
+
+    class Document(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            if len(signals) >= 33:
+                return
+            line = self.getpos()[0]
+            fields = dict(attrs)
+            if len(fields) != len(attrs):
+                signals.append(("duplicate_attribute", line))
+            if tag == "iframe" and not (fields.get("title") or "").strip():
+                signals.append(("frame_title", line))
+            if key := fields.get("id"):
+                if key in seen:
+                    signals.append(("duplicate_id", line))
+                seen.add(key)
+
+    parser = Document()
+    try:
+        parser.feed(text)
+        parser.close()
+    except AssertionError as exc:
+        raise ValueError("invalid markup") from exc
+    if parser.cdata_elem:
+        raise ValueError("unterminated raw text")
+    return signals
+
+
 def _policy_checks(text, language, suffix, row):
+    if suffix in {".html", ".htm"}:
+        return "html", _html_policy(text)
+    if suffix in {".md", ".markdown"}:
+        return "markdown", _markdown_policy(text)
     if suffix in {".csv", ".tsv"}:
         return _table_policy(text, suffix, row)
     if suffix in {".json", ".ipynb"}:

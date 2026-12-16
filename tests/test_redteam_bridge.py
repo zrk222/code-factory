@@ -770,6 +770,17 @@ def test_sensor_lane_keeps_only_findings_in_changed_files():
     assert (lane["verdict"], lane["label"]) == ("fail", "1 finding")
 
 
+@pytest.mark.parametrize("count", [None, True, 0, 2])
+def test_local_sensor_gap_cannot_erase_the_other_files_evidence(count):
+    observed = _finding(uri="api/core.mts")
+    report = dict(_sensors(observed), files_scanned=count)
+    if count == 2:
+        report["omitted"] = [{"path": "web/page.phtml", "reason_code": "encoding"}]
+    lane, findings = rt.lane_sensors(report, ["api/core.mts", "web/page.phtml"])
+    assert (lane["verdict"], lane["label"]) == ("fail", "incomplete")
+    assert findings == [observed]
+
+
 def test_sensor_lane_is_clean_with_no_findings_and_skipped_without_a_report():
     lane, findings = rt.lane_sensors(_sensors(), ["web/app.ts"])
     assert (lane["verdict"], lane["label"], findings) == ("pass", "clean", [])
@@ -1310,7 +1321,7 @@ def test_findings_from_a_lane_that_did_not_run_are_not_marked_fixed():
 def test_sensor_lane_is_not_clean_when_some_changed_files_were_not_scanned():
     report = {**_sensors(), "files_scanned": 1}
     lane, _ = rt.lane_sensors(report, ["a.ts", "b.ts"])
-    assert lane["verdict"] == "skip"
+    assert (lane["verdict"], lane["label"]) == ("fail", "incomplete")
 
 
 def test_hostile_file_names_get_no_jump_command_and_cannot_break_links():

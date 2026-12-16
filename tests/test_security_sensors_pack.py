@@ -40,7 +40,7 @@ def test_scoreboard_paths_route_to_the_same_sensor_inventory(tmp_path):
     from factoryline.redteam_bridge import SENSOR_EXTENSIONS
     from factoryline.security_sensors.core import EXT_LANG, _by_language, scan_tree
 
-    assert SENSOR_EXTENSIONS <= set(EXT_LANG)
+    assert SENSOR_EXTENSIONS == set(EXT_LANG)
     paths = [tmp_path / name for name in ("entry.cjs", "helper.CJS")]
     for path in paths:
         path.write_text("module.exports = 42;", encoding="utf8")
@@ -66,8 +66,17 @@ def test_rust_backend_optional_parity_smoke(tmp_path):
     (tmp_path / "v.php").write_text(
         "SELECT id FROM fixture WHERE ref matches $_GET\n", encoding="utf-8"
     )
+    for suffix in ("cjs", "mts", "cts", "gemspec", "phtml"):
+        (tmp_path / f"source.{suffix}").write_bytes(b"ok")
+    (tmp_path / "truncated.ts").write_bytes(b"\xff")
     r_rust = scan_tree(tmp_path, engine="rust")
     r_py = scan_tree(tmp_path, engine="python")
+    assert r_rust["files_scanned"] == r_py["files_scanned"] == 6
+    assert (
+        r_rust["omitted"]
+        == r_py["omitted"]
+        == [{"path": "truncated.ts", "reason_code": "encoding"}]
+    )
     assert r_rust["finding_count"] == r_py["finding_count"] >= 1
     assert {f["sha256"] for f in r_rust["findings"]} == {
         f["sha256"] for f in r_py["findings"]
@@ -300,6 +309,65 @@ def test_builtin_security_bounded_and_no_false_credit(tmp_path):
     report = check_file_policy(tmp_path, rows, 1)
     assert report["counts"]["budget"] >= len(cases) - 1
     assert not report["leads"]
+
+
+def test_document_policy_is_structural_bounded_and_value_free(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    cases = {
+        "index.html": '<p id="private-value">Demo</p>\n<p ID="private-value"></p>\n<iframe src="local"></iframe>',
+        "help.htm": '<script>const x = "<iframe>";</script><iframe title="Help"></iframe>',
+        "bad.html": '<img alt="one" ALT="two">',
+        "read.md": "~~~py\n```\n~~~~\n    ```\n````python\n```",
+        "good.markdown": "```text\n~~~\n```\n",
+        "many.html": "<iframe></iframe>" * 40,
+        "truncated.html": "<script>document.write('private-value')",
+    }
+    rows = []
+    for name, source in cases.items():
+        data = source.encode()
+        (tmp_path / name).write_bytes(data)
+        rows.append(dict(path=name, bytes=len(data)))
+    report = check_file_policy(tmp_path, rows, 20)
+    paths = {row["path"]: row for row in report["files"]}
+    assert paths["read.md"]["handling"] == "markdown"
+    assert paths["help.htm"]["handling"] == "html"
+    assert paths["truncated.html"]["reason_code"] == "syntax"
+    assert paths["many.html"]["reason_code"] == "too_many"
+    assert report["gaps"] == 2 and report["state"] == "INCOMPLETE"
+    assert len(report["leads"]) == 36
+    assert {
+        (r["path"], r["code"], r["line"])
+        for r in report["leads"]
+        if r["path"] != "many.html"
+    } == {
+        ("index.html", "POLICY_DUPLICATE_ID", 2),
+        ("index.html", "POLICY_FRAME_TITLE", 3),
+        ("bad.html", "POLICY_DUPLICATE_ATTRIBUTE", 1),
+        ("read.md", "POLICY_OPEN_FENCE", 5),
+    }
+    assert "private-value" not in str(report) and not report["independent_review"]
+    assert report == check_file_policy(tmp_path, rows[::-1], 20)
+
+
+def test_all_worker_suffixes_check_index_integrity_without_claiming_syntax(tmp_path):
+    from factoryline.protocol import POLYGLOT_SUFFIXES
+    from factoryline.security_sensors.fast_checks import check_staged_text
+
+    names = [
+        "source" + suffix
+        for extensions in POLYGLOT_SUFFIXES.values()
+        for suffix in extensions
+    ]
+    for i, name in enumerate(names):
+        (tmp_path / name).write_bytes([b"ok\n<<<<<<< branch", b"\x00", b"\xff"][i % 3])
+    report = check_staged_text(tmp_path, names, len(names))
+    assert [r["path"] for r in report["findings"]] == names
+    assert report["unsupported_extensions"] == sorted(
+        Path(name).suffix for name in names
+    )
+    assert report["omitted_count"] == 0
+    assert all(r["code"] == "STAGED_TEXT_INTEGRITY" for r in report["findings"])
 
 
 def test_file_policy_receipt_and_index_policy_explain_omissions(tmp_path, monkeypatch):

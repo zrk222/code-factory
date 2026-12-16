@@ -264,10 +264,10 @@ def test_quality_registration_does_not_import_command_engines(monkeypatch):
         return original(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", guarded)
-    _quality_adapter_parser()
-    cli._build_parser()
-    cli._build_parser(common_only=True)
-    cli._build_parser(first_lap_only=True)
+    assert "quality-harness" in _parser_subcommands(_quality_adapter_parser())
+    assert "quality-harness" in _parser_subcommands(cli._build_parser())
+    assert "scan" in _parser_subcommands(cli._build_parser(common_only=True))
+    assert "scan" in _parser_subcommands(cli._build_parser(first_lap_only=True))
 
 
 @pytest.mark.parametrize("raw", [b"+line\n" * 100, b"+" + b"x" * 9000])
@@ -2118,54 +2118,48 @@ def test_indexed_brick_shares_use_remainders_without_exceeding_budgets(monkeypat
         budget.shared_resource_budget(3, brick_index=3)
 
 
-def test_lightweight_worker_and_pr_import_boundaries():
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys, factoryline; "
-            "assert 'factoryline.database_context_audit' not in sys.modules; "
-            "assert not hasattr(factoryline, '_db_python_server_field_contexts'); "
-            "import factoryline.pr_assurance; "
-            "assert 'factoryline.integrations' not in sys.modules; "
-            "from factoryline import integrations, pr_assurance; "
-            "assert integrations.principal_from_verified_oidc is pr_assurance.principal_from_verified_oidc",
-        ],
+def _fresh_import_report(script):
+    child = subprocess.run(
+        [sys.executable, "-c", script],
         check=True,
         cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        timeout=20,
     )
+    return json.loads(child.stdout)
+
+
+def test_lightweight_worker_and_pr_import_boundaries():
+    report = _fresh_import_report("""
+import json, sys, factoryline
+database = "factoryline.database_context_audit" in sys.modules
+exposed = hasattr(factoryline, "_db_python_server_field_contexts")
+import factoryline.pr_assurance
+eager = "factoryline.integrations" in sys.modules
+from factoryline import integrations, pr_assurance
+shared = integrations.principal_from_verified_oidc is pr_assurance.principal_from_verified_oidc
+print(json.dumps(dict(database=database, exposed=exposed, eager=eager, shared=shared)))
+""")
+    assert report == dict(database=False, exposed=False, eager=False, shared=True)
 
 
 def test_change_review_import_defers_graph_and_audit_stacks():
-    # scope-check and GitHub proof review import change_review on every PR;
-    # graph_ops alone pulls ~50 projection modules (~2 s cold).
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys, factoryline.github_proof_review; "
-            "loaded = {'factoryline.graph_ops', 'factoryline.review_audits'} "
-            "& sys.modules.keys(); "
-            "assert not loaded, loaded",
-        ],
-        check=True,
-        cwd=Path(__file__).resolve().parents[1],
-    )
+    # The PR route should not pay for unused graph projections.
+    loaded = _fresh_import_report("""
+import json, sys, factoryline.github_proof_review
+print(json.dumps(sorted({"factoryline.graph_ops", "factoryline.review_audits"} & sys.modules.keys())))
+""")
+    assert loaded == []
 
 
 def test_protocol_import_defers_importlib_metadata():
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys, factoryline.protocol as p; "
-            "assert 'importlib.metadata' not in sys.modules; "
-            "assert p.package_version('definitely-not-installed-cf') is None; "
-            "assert p.provenance()['package']",
-        ],
-        check=True,
-        cwd=Path(__file__).resolve().parents[1],
-    )
+    report = _fresh_import_report("""
+import json, sys, factoryline.protocol as p
+eager = "importlib.metadata" in sys.modules
+missing = p.package_version("definitely-not-installed-cf")
+print(json.dumps([eager, missing, p.provenance()["package"]]))
+""")
+    assert report == [False, None, "factoryline-code-factory"]
 
 
 def test_telemetry_inventory_remains_a_read_only_cli_route(tmp_path, capsys):
@@ -2223,13 +2217,25 @@ for name in ("mcp", "issues", "github", "deep-audit", "app", "oracle", "mission-
 assert not {"factoryline.integrations", "factoryline.cli_integrations", "factoryline.cli_deep_audit",
             "factoryline.app_builder", "factoryline.cli_app", "factoryline.independent_execution"} & sys.modules.keys()
 """
-    subprocess.run(
+    help_run = subprocess.run(
         [sys.executable, "-c", code],
         cwd=Path(__file__).resolve().parents[1],
         check=True,
-        stdout=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
         timeout=20,
     )
+    for command in (
+        b"mcp",
+        b"issues",
+        b"github",
+        b"deep-audit",
+        b"app",
+        b"oracle",
+        b"mission-control",
+        b"commercial",
+        b"lifecycle",
+    ):
+        assert b"factory " + command in help_run.stdout
 
 
 def test_all_scoped_command_schemas_match_full_registry():
@@ -2407,8 +2413,10 @@ def test_report_card_command_writes_markdown(tmp_path, capsys):
         ]
     )
     assert code == 0
-    assert "its checks pass" in out_md.read_text(encoding="utf-8")
-    assert "its checks pass" in capsys.readouterr().out
+    for rendered in (out_md.read_text(encoding="utf-8"), capsys.readouterr().out):
+        assert "pass 1/1" in rendered
+        assert "some checks need review" in rendered
+        assert "its checks pass" not in rendered
 
 
 def test_help_for_new_commands_keeps_implementations_unloaded():
@@ -4507,7 +4515,13 @@ def test_check_staged_text_skips_unavailable_parser_and_budgeted_paths(
         tmp_path, ["config.toml", "app.json", "docs.md", "other.ts", "source.py"], 1
     )
     assert result["toml_parser_available"] is False
-    assert result["omitted_count"] == 2
+    assert result["omitted_count"] == 3
+    assert [(r["path"], r["reason_code"]) for r in result["omitted"]] == [
+        ("config.toml", "missing_parser"),
+        ("docs.md", "budget"),
+        ("other.ts", "budget"),
+    ]
+    assert result["coverage"]["source"] == {"matched": 1, "checked": 0, "failed": 0}
     assert result["unsupported_extensions"] == [".ts"]
     assert result["coverage"]["toml"] == {"matched": 1, "checked": 0, "failed": 0}
     assert result["coverage"]["json"]["checked"] == 1

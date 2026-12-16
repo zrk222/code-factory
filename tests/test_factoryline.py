@@ -2866,6 +2866,24 @@ def test_report_card_celebrates_only_what_was_verified(tmp_path):
     assert "2 min 41 s" in body
 
 
+def test_report_card_holds_incomplete_sensors_despite_passing_tests(tmp_path):
+    root = _app(tmp_path)
+    source = root / "frontend/src/Other.mts"
+    source.write_bytes(b"\xff")
+    facts = gl.collect_report_facts(
+        root, junit=root / "junit.xml", first_proof=root / "fp.json"
+    )
+    assert facts["sensors"]["omitted"] == facts["sensors"]["files"] == 1
+    body = gl.render_report_card(facts)
+    assert "checks pass" not in body and "1 omitted" in body
+    source.write_bytes(b"export const ready = true;")
+    fresh = gl.collect_report_facts(
+        root, junit=root / "junit.xml", first_proof=root / "fp.json"
+    )
+    assert fresh["sensors"]["omitted"] == 0 and fresh["sensors"]["files"] == 2
+    assert "checks pass" in gl.render_report_card(fresh)
+
+
 def test_report_card_never_claims_green_when_tests_fail_or_lanes_did_not_run(tmp_path):
     root = _app(tmp_path)
     (root / "junit.xml").write_text(

@@ -1014,7 +1014,7 @@ _STATE_RE = re.compile(
 MAX_FINDINGS = 50
 CHECK_PREFIX = "Red team / "
 SENSOR_EXTENSIONS = frozenset(
-    {".php", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rb", ".erb", ".go"}
+    ".php .inc .phtml .ts .tsx .mts .cts .js .jsx .mjs .cjs .rb .erb .gemspec .go".split()
 )
 SEVERITY = {"error": "high", "warning": "medium", "note": "low"}
 _LEVEL_RANK = {"error": 0, "warning": 1, "note": 2}
@@ -1145,16 +1145,18 @@ def lane_sensors(report: object, changed: list[str]) -> tuple[dict, list[dict]]:
             "Sensors cover PHP, TS/JS, Ruby and Go.",
             applicable=False,
         ), []
-    scanned = report.get("files_scanned")
-    if isinstance(scanned, int) and scanned < len(relevant):
-        return _not_checked(
-            *args,
-            f"Only {scanned} of {len(relevant)} changed file(s) could be scanned.",
-        ), []
-    wanted = set(changed)
+    wanted = set(relevant)
     findings = [
         f for f in report["findings"] if isinstance(f, dict) and f.get("uri") in wanted
     ]
+    scanned = report.get("files_scanned")
+    if type(scanned) is not int or scanned < len(relevant) or report.get("omitted"):
+        return _lane(
+            *args,
+            "fail",
+            "incomplete",
+            "Missing coverage of changed files. Review the omitted paths and rerun the local checks.",
+        ), findings
     detail = (
         f"{_rule_count()} risky-pattern rules over {len(relevant)} changed file(s)."
     )
