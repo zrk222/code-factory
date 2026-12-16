@@ -5364,6 +5364,31 @@ def test_command_and_flag_typos_suggest_the_closest_match(capsys):
     assert "factory ops janitor guard: error" in err and "did you mean --json?" in err
 
 
+def test_friendly_parse_error_and_factory_parser_name_the_closest_match():
+    from factoryline.cli_first_lap import FactoryParser, friendly_parse_error
+
+    parser = FactoryParser(prog="factory")
+    scan = parser.add_subparsers(dest="cmd").add_parser("scan")
+    scan.add_argument("--static-only", action="store_true")
+    _, unknown = parser.parse_known_args(["scan", "--statc-only"])
+    assert parser.factory_argv == ["scan", "--statc-only"]
+    assert unknown == ["--statc-only"]
+
+    flag = friendly_parse_error(parser, "unrecognized arguments: --statc-only")
+    assert "factory scan: error: unrecognized arguments: --statc-only; " in flag
+    assert flag.endswith("did you mean --static-only?\n")
+    command = friendly_parse_error(
+        parser, "argument cmd: invalid choice: 'scna' (choose from 'scan')"
+    )
+    assert command.startswith(
+        "factory: unknown command 'scna'. Did you mean: factory scan?"
+    )
+    other = friendly_parse_error(parser, "the following arguments are required: path")
+    assert other.endswith(
+        "factory: error: the following arguments are required: path\n"
+    )
+
+
 def test_scan_leads_with_a_plain_result_and_says_how_to_fix_each_finding(
     tmp_path, capsys
 ):
