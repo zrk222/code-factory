@@ -2635,8 +2635,10 @@ def test_wait_briefly_returns_when_the_child_exits():
     assert time.monotonic() - started < 4
 
 
-@pytest.mark.parametrize("workers", [1, 2])
-def test_doctor_probes_run_in_parallel_and_keep_module_order(monkeypatch, workers):
+@pytest.mark.parametrize("planned, workers", [(1, 1), (2, 2), (2, 1)])
+def test_doctor_probes_run_in_parallel_and_keep_module_order(
+    monkeypatch, planned, workers
+):
     import threading
     from types import SimpleNamespace
 
@@ -2647,10 +2649,13 @@ def test_doctor_probes_run_in_parallel_and_keep_module_order(monkeypatch, worker
         for name in ("specline", "forgeline", "hsf", "prestige")
     ]
     monkeypatch.setattr(cli, "_lazy_import", lambda module, symbol: (lambda: modules))
-    # Resource pressure can legitimately reduce a CI host to one worker.
-    monkeypatch.setattr(
-        "factoryline.worker_budget.optimal_worker_count", lambda *a, **kw: workers
-    )
+    # Plan and admission read the host independently. Keep the real limiter.
+    samples = iter([planned])
+
+    def profile():
+        return dict(io_bound=4, subprocess=next(samples, workers), available_mib=8192)
+
+    monkeypatch.setattr("factoryline.worker_budget.cpu_kernel_profile", profile)
     overlap = threading.Barrier(workers, timeout=5)
     caller = threading.get_ident()
 
