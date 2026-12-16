@@ -4,6 +4,8 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 import factoryline.architecture_health as architecture_health
 import factoryline.architecture_guard as architecture_guard
 from factoryline.architecture_guard import (
@@ -1217,8 +1219,6 @@ def test_release_cadence_excludes_only_bound_candidate(tmp_path, monkeypatch):
     assert result["admission"]
     assert result["recent_count"] == 1
     assert result["excluded_candidate_tag"] == "v0.46.9"
-    import pytest
-
     with pytest.raises(ValueError, match="checked-out commit"):
         release_cadence_status(tmp_path, now, candidate_tag="v0.46.8")
     with pytest.raises(ValueError, match="vMAJOR"):
@@ -1513,7 +1513,7 @@ def test_import_coupling_oversized_guard_changelog_and_precommit_hooks(tmp_path)
     assert report["counts"]["D"] + report["counts"]["F"] <= 60
     assert coupling["module_count"] > 100
     assert coupling["function_local_imports"] > 0
-    assert 1 <= coupling["largest_import_cycle"] <= 111
+    assert 1 <= coupling["largest_import_cycle"] <= 45
 
     big = tmp_path / "scratch.json"
     big.write_bytes(b"x" * 6_000_000)
@@ -1565,8 +1565,6 @@ def test_coupling_counts_nested_import_statements_once_and_detects_alias_edges(
 
 
 def test_coupling_refuses_unparseable_input(tmp_path):
-    import pytest
-
     (tmp_path / "broken.py").write_text("def broken(:\n")
     with pytest.raises(ValueError, match="broken.py"):
         architecture_guard.measure_import_coupling(tmp_path)
@@ -1576,8 +1574,6 @@ def test_import_cache_tracks_exact_content_and_live_membership(tmp_path, monkeyp
     import os
     from collections import OrderedDict
     from unittest.mock import Mock
-
-    import pytest
 
     guard = architecture_guard
     parse = Mock(wraps=guard._parse_module_imports)
@@ -1658,7 +1654,7 @@ def test_modularity_grades_cycle_boundaries_and_incomplete_package(tmp_path):
     policy = json.loads(
         (Path(__file__).resolve().parents[1] / "architecture-policy.json").read_bytes()
     )
-    assert policy["budgets"]["max_import_cycle"] == 111
+    assert policy["budgets"]["max_import_cycle"] == 45
     for name, bounds in report["limits"].items():
         for grade, bound in bounds.items():
             sample = dict(lines=1, cycle_size=1, fan_out=0)
@@ -1666,7 +1662,7 @@ def test_modularity_grades_cycle_boundaries_and_incomplete_package(tmp_path):
             assert architecture_guard._dimension_grades(sample)[name] == grade
             sample[name] += 1
             assert architecture_guard._dimension_grades(sample)[name] > grade
-    for size, grade in [(1, "A"), (5, "B"), (25, "C"), (111, "D"), (112, "F")]:
+    for size, grade in [(1, "A"), (5, "B"), (25, "C"), (45, "D"), (46, "F")]:
         assert (
             architecture_guard._dimension_grades(
                 dict(lines=1, cycle_size=size, fan_out=0)
@@ -1677,7 +1673,24 @@ def test_modularity_grades_cycle_boundaries_and_incomplete_package(tmp_path):
             {"largest_import_cycle": size, "markdown_python_ratio": 0},
             policy["budgets"],
         )
-        assert bool(reasons) == (size > 111)
+        assert bool(reasons) == (size > 45)
+
+
+@pytest.mark.parametrize("size, blocked", [(45, False), (46, True)])
+def test_local_import_ring_respects_cycle_limit(tmp_path, size, blocked):
+    for i in range(size):
+        (tmp_path / f"m{i}.py").write_text(
+            f"def run():\n    from . import m{(i + 1) % size}\n", encoding="utf-8"
+        )
+    policy = Path(__file__).resolve().parents[1] / "architecture-policy.json"
+    metrics = architecture_guard.measure_import_coupling(tmp_path)
+    assert metrics["largest_import_cycle"] == metrics["function_local_imports"] == size
+    reasons = architecture_health._budget_regressions(
+        {**metrics, "markdown_python_ratio": 0},
+        json.loads(policy.read_bytes())["budgets"],
+    )
+    expected = [("E_ARCH_LARGEST_IMPORT_CYCLE_GROWTH", True)] if blocked else []
+    assert [(item["code"], item["blocking"]) for item in reasons] == expected
 
 
 def test_read_only_evidence_does_not_import_its_executors():
