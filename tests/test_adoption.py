@@ -5357,6 +5357,12 @@ def test_command_and_flag_typos_suggest_the_closest_match(capsys):
     assert exit_info.value.code == 2
     assert "--statc-only" in err and "did you mean --static-only?" in err
 
+    with pytest.raises(SystemExit) as exit_info:
+        main(["ops", "janitor", "guard", "--jsn"])
+    err = capsys.readouterr().err
+    assert exit_info.value.code == 2
+    assert "factory ops janitor guard: error" in err and "did you mean --json?" in err
+
 
 def test_scan_leads_with_a_plain_result_and_says_how_to_fix_each_finding(
     tmp_path, capsys

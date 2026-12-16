@@ -4199,16 +4199,25 @@ def friendly_parse_error(parser: Any, message: str) -> str:
     return f"{prog}: error: {message}\nOptions: {prog} --help\n"
 
 
+def _subcommand(parser: Any, token: str) -> Any:
+    """The sub-parser that ``token`` selects under ``parser``, if any."""
+    for action in parser._actions:
+        if isinstance(action.choices, dict) and token in action.choices:
+            return action.choices[token]
+    return None
+
+
 def _unknown_flag_message(parser: Any, message: str) -> tuple[str, str]:
     import difflib
 
-    argv = getattr(parser, "factory_argv", None) or []
-    commands = next(
-        (a.choices for a in parser._actions if isinstance(a.choices, dict)), {}
-    )
-    target = commands.get(argv[0]) if argv else None
-    prog = target.prog if target else parser.prog
-    flags = list((target or parser)._option_string_actions)
+    target = parser
+    for token in getattr(parser, "factory_argv", None) or []:
+        child = _subcommand(target, token)
+        if child is None and not token.startswith("-"):
+            break
+        target = child or target
+    prog = target.prog
+    flags = list(target._option_string_actions)
     for token in message.split(": ", 1)[1].split():
         name = token.split("=", 1)[0]
         close = name.startswith("-") and difflib.get_close_matches(name, flags, n=1)
