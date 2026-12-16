@@ -2259,6 +2259,174 @@ def test_scan_blocking_reason_names_critical_credential_lead(tmp_path, capsys):
     assert "fixture-only-placeholder-613" not in output
 
 
+_GATE_SOURCE = (
+    "import hashlib\n\n\n"
+    "def digest(data):\n    return hashlib.md5(data).hexdigest()\n\n\n"
+    "def run(expr):\n    return eval(expr)\n"
+)
+
+
+def _gate_scan(root, capsys, *extra):
+    argv = ["scan", str(root), "--static-only", "--json", "--no-fast-checks"]
+    code = main(argv + list(extra))
+    captured = capsys.readouterr()
+    result = json.loads(captured.out) if captured.out.strip() else {}
+    return code, result.get("gate"), result, captured.err
+
+
+def _utc_day(offset: int = 0) -> str:
+    return (datetime.now(timezone.utc).date() + timedelta(days=offset)).isoformat()
+
+
+def test_scan_fail_on_sets_a_ci_gate_by_severity(tmp_path, capsys):
+    (tmp_path / "app.py").write_text(_GATE_SOURCE, encoding="utf-8")
+    code, gate, _, _ = _gate_scan(tmp_path, capsys)
+    assert code == 2 and gate["decision"] == "FAIL" and gate["fail_on"] is None
+    assert gate["threshold"] == "HIGH" and gate["baseline"] is None
+    for level, expected in (("critical", 0), ("high", 1), ("medium", 1), ("low", 1)):
+        code, gate, _, _ = _gate_scan(tmp_path, capsys, "--fail-on", level)
+        assert code == expected, level
+        assert gate["decision"] == ("PASS" if expected == 0 else "FAIL"), level
+    assert gate["new_counts"] == {"HIGH": 1, "MEDIUM": 1} and gate["failing"] == 2
+    (tmp_path / "app.py").write_text("value = 1\n", encoding="utf-8")
+    code, gate, _, _ = _gate_scan(tmp_path, capsys, "--fail-on", "low")
+    assert code == 0 and gate["decision"] == "PASS" and gate["new_counts"] == {}
+
+
+def test_scan_baseline_accepts_known_findings_until_they_expire(tmp_path, capsys):
+    app = tmp_path / "app.py"
+    app.write_text(_GATE_SOURCE, encoding="utf-8")
+    accept = ["scan", str(tmp_path), "--static-only", "--update-baseline"]
+    assert main(accept) == 2
+    assert "--owner" in capsys.readouterr().err
+    assert main(accept + ["--owner", "team-sec", "--reason", "legacy, SEC-12"]) == 0
+    assert "2 accepted" in capsys.readouterr().out
+    path = tmp_path / ".factory" / "scan-baseline.json"
+    text = path.read_text(encoding="utf-8")
+    document = json.loads(text)
+    assert document["schema"] == "factory.scan-baseline.v1"
+    assert sorted(row["rule"] for row in document["entries"]) == [
+        "SECURITY_DYNAMIC_EXECUTION",
+        "SECURITY_WEAK_HASH",
+    ]
+    assert {(row["owner"], row["expires"]) for row in document["entries"]} == {
+        ("team-sec", _utc_day(90))
+    }
+    assert "eval" not in text and "md5" not in text
+    code, gate, _, _ = _gate_scan(tmp_path, capsys, "--fail-on", "low")
+    assert code == 0 and gate["accepted"] == 2 and gate["new_counts"] == {}
+    assert gate["baseline"]["entries"] == 2 and len(gate["baseline"]["sha256"]) == 64
+    assert _gate_scan(tmp_path, capsys)[0] == 0
+    # Moving code keeps its acceptance; a new finding still fails the gate.
+    app.write_text(
+        "# moved\n\n" + _GATE_SOURCE + "\n\ndef load(text):\n    return eval(text)\n",
+        encoding="utf-8",
+    )
+    code, gate, _, _ = _gate_scan(tmp_path, capsys, "--fail-on", "high")
+    assert code == 1 and gate["accepted"] == 2 and gate["new_counts"] == {"HIGH": 1}
+    assert _gate_scan(tmp_path, capsys)[0] == 2
+    assert _gate_scan(tmp_path, capsys, "--no-baseline", "--fail-on", "low")[0] == 1
+    app.write_text(_GATE_SOURCE, encoding="utf-8")
+    for row in document["entries"]:
+        row["expires"] = _utc_day(-1)
+    path.write_text(json.dumps(document), encoding="utf-8")
+    code, gate, _, _ = _gate_scan(tmp_path, capsys, "--fail-on", "medium")
+    assert code == 1 and gate["expired"] == 2 and gate["accepted"] == 0
+    for row in document["entries"]:
+        row["expires"] = _utc_day(400)
+    path.write_text(json.dumps(document), encoding="utf-8")
+    code, _, _, err = _gate_scan(tmp_path, capsys)
+    assert code == 2 and "366 days" in err
+    # Malformed baselines refuse the scan with exit 2; they never crash into exit 1.
+    for key, value in (("expires", "2026-W01-1"), ("severity", ["HIGH"])):
+        broken = json.loads(json.dumps(document))
+        broken["entries"][0][key] = value
+        path.write_text(json.dumps(broken), encoding="utf-8")
+        code, _, _, err = _gate_scan(tmp_path, capsys)
+        assert code == 2 and "scan refused: scan baseline" in err, key
+    path.write_text("[" * 100_000, encoding="utf-8")
+    code, _, _, err = _gate_scan(tmp_path, capsys)
+    assert code == 2 and "scan refused: scan baseline" in err
+
+
+def test_scan_baseline_never_accepts_a_scan_that_could_not_judge(tmp_path, capsys):
+    for name in ("a.py", "b.py"):
+        (tmp_path / name).write_text("value = 1\n", encoding="utf-8")
+    limited = ["--max-files", "1"]
+    accept = ["--update-baseline", "--owner", "o", "--reason", "r"]
+    assert main(["scan", str(tmp_path), "--static-only", *limited, *accept]) == 2
+    assert "could not judge" in capsys.readouterr().err
+    path = tmp_path / ".factory" / "scan-baseline.json"
+    assert not path.exists()
+    code, gate, result, _ = _gate_scan(tmp_path, capsys, *limited, "--fail-on", "low")
+    assert code == 2 and gate["decision"] == "BLOCKED"
+    assert "audit_incomplete" in gate["reasons"]
+    finding = result["static_security"]["findings"][0]
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "schema": "factory.scan-baseline.v1",
+                "entries": [
+                    {
+                        "finding_id": finding["finding_id"],
+                        "rule": finding["code"],
+                        "path": finding["path"],
+                        "severity": finding["severity"],
+                        "owner": "o",
+                        "reason": "r",
+                        "expires": _utc_day(30),
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    code, _, _, err = _gate_scan(tmp_path, capsys, *limited)
+    assert code == 2 and "cannot be accepted" in err
+
+
+def test_staged_scan_gates_on_the_committed_baseline(tmp_path, capsys):
+    import subprocess
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True)
+
+    git("init", "-q")
+    app = tmp_path / "app.py"
+    app.write_text(_GATE_SOURCE, encoding="utf-8")
+    accept = ["--update-baseline", "--owner", "o", "--reason", "known"]
+    assert main(["scan", str(tmp_path), "--static-only", *accept]) == 0
+    git("add", "app.py")
+    staged = ["scan", str(tmp_path), "--staged", "--no-fast-checks", "--json"]
+    assert main(staged + ["--fail-on", "low"]) == 0
+    capsys.readouterr()
+    app.write_text(_GATE_SOURCE + "\n\ndef load(t):\n    return eval(t)\n", "utf-8")
+    git("add", "app.py")
+    assert main(staged + ["--fail-on", "low"]) == 1
+    assert json.loads(capsys.readouterr().out)["gate"]["new_counts"] == {"HIGH": 1}
+
+
+def test_scan_gate_stays_outside_the_receipt_and_marks_sarif(tmp_path, capsys):
+    from factoryline.live_activity import _static_receipt_current
+
+    (tmp_path / "app.py").write_text("value = 1\n", encoding="utf-8")
+    _, gate, result, _ = _gate_scan(tmp_path, capsys, "--fail-on", "low")
+    assert gate["decision"] == "PASS" and _static_receipt_current(result)
+    (tmp_path / "app.py").write_text(_GATE_SOURCE, encoding="utf-8")
+    accept = ["--update-baseline", "--owner", "o", "--reason", "known risk"]
+    assert main(["scan", str(tmp_path), "--static-only", *accept]) == 0
+    capsys.readouterr()
+    assert main(["scan", str(tmp_path), "--static-only", "--sarif"]) == 0
+    results = json.loads(capsys.readouterr().out)["runs"][0]["results"]
+    assert len(results) == 2
+    assert all(
+        row["suppressions"]
+        == [{"kind": "external", "status": "accepted", "justification": "known risk"}]
+        for row in results
+    )
+
+
 def test_scan_evidence_command_keeps_scope_and_incomplete_exit(tmp_path, capsys):
     root = tmp_path / "example repo"
     root.mkdir()

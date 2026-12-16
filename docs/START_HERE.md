@@ -190,6 +190,30 @@ Retain the JSON output. With `--require-complete`, exit **0** requires both
 `state` and `verdict` to be `PASS`. Exit **2** flags incomplete, blocked or
 invalid analysis. Without the flag, incomplete evidence can exit **0**.
 
+To gate pull requests on new findings only:
+
+```powershell
+factory scan --root . --static-only --fail-on medium
+```
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | No new finding at or above the threshold |
+| 1 | `--fail-on` met by findings the baseline does not accept |
+| 2 | Blocked, invalid or unjudged analysis (never cleared by a baseline) |
+
+Accept existing findings once, then commit `.factory/scan-baseline.json` so the
+acceptance is reviewed like code:
+
+```powershell
+factory scan --root . --static-only --update-baseline --owner platform-team --reason "legacy module, SEC-12"
+```
+
+Each entry records the finding, owner, reason and an expiry (90 days by
+default, at most 366). Expired entries count as new again. Accepted findings
+stay listed in JSON and are marked `accepted` in SARIF. `factory scan --staged`
+uses the same baseline. Pass `--no-baseline` to see every finding.
+
 Use the maintained [GitHub Proof Review](GITHUB_PROOF_REVIEW.md) integration for
 review comments and [signed receipts](SIGNED_RECEIPTS.md) for verified CI
 evidence. Other CI providers can invoke the CLI and retain the JSON as an artifact.
