@@ -5,7 +5,7 @@ from __future__ import annotations
 from . import deep_audit_io as _deep_audit_io
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import math
 from pathlib import Path
 from typing import Any
@@ -245,6 +245,10 @@ def _execution_signer(signature, trust_value, identity, keyid):
         )
 
 
+# The signing runner's clock may be slightly ahead; expiry stays strict.
+_ISSUED_CLOCK_SKEW = timedelta(minutes=2)
+
+
 def _execution_freshness(parsed):
     now = datetime.now(timezone.utc)
     issued, expires = (
@@ -252,7 +256,7 @@ def _execution_freshness(parsed):
         _instant(parsed.get("expires_at"), "expires_at"),
     )
     if (
-        not issued <= now < expires
+        not issued - _ISSUED_CLOCK_SKEW <= now < expires
         or not 0 < (expires - issued).total_seconds() <= 3600
     ):
         raise RuntimeAuditError(
@@ -989,16 +993,17 @@ def _stable_ledger_read(opened, after, current, raw):
         return False
     if (opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino):
         return False
-    return _deep_audit_io._ledger_metadata_matches(opened, after, current, raw)
+    return _deep_audit_io._ledger_metadata_matches(opened, after, raw)
 
 
-def _ledger_metadata_matches(opened, after, current, raw):
+def _ledger_metadata_matches(opened, after, raw):
+    # Times come from the open handle only. On Windows a path stat can return a
+    # just-written file's directory entry with stale times; the path is
+    # checked for identity instead.
     return (
         opened.st_size == after.st_size
         and opened.st_mtime_ns == after.st_mtime_ns
         and opened.st_ctime_ns == after.st_ctime_ns
-        and opened.st_mtime_ns == current.st_mtime_ns
-        and opened.st_ctime_ns == current.st_ctime_ns
         and len(raw) == opened.st_size
     )
 

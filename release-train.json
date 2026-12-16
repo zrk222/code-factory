@@ -323,6 +323,13 @@
         "candidate_tag": "v0.52.12",
         "environment": "pypi",
         "owner_request": "Publish 0.52.12 with a one-time core-only cadence exception, keeping all tests and signing"
+      },
+      {
+        "version": "0.53.0",
+        "channel": "core",
+        "candidate_tag": "v0.53.0",
+        "environment": "pypi",
+        "owner_request": "Approve the v0.53.0 core-only cadence exception for GitHub and PyPI"
       }
     ]
   },

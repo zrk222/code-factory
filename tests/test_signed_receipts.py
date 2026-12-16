@@ -861,6 +861,42 @@ def portable_ci_receipt(tmp_path):
     return path
 
 
+def test_portable_digest_checks_metadata_offline(portable_ci_receipt, capsys):
+    raw = portable_ci_receipt.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    command = [
+        "ci-receipt-digest",
+        str(portable_ci_receipt),
+        "--repository",
+        REPOSITORY,
+        "--expected-sha256",
+        digest,
+    ]
+    standalone = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(portable_verifier.__file__),
+            *command,
+            "--commit",
+            COMMIT,
+        ],
+        cwd=portable_ci_receipt.parent,
+        capture_output=True,
+        check=False,
+    )
+    assert standalone.returncode == 0, standalone.stderr
+    assert json.loads(standalone.stdout) == {
+        "verdict": "DIGEST_MATCH",
+        "receipt_sha256": digest,
+    }
+    assert portable_verifier.main([*command, "--commit", "d" * 40]) == 1
+    assert "expected source" in capsys.readouterr().err
+    portable_ci_receipt.write_bytes(raw + b" ")
+    assert portable_verifier.main([*command, "--commit", COMMIT]) == 1
+    assert "independently supplied" in capsys.readouterr().err
+
+
 def test_policy_and_original_bytes_reach_github_verifier(
     portable_ci_receipt, tmp_path, monkeypatch
 ):

@@ -6158,6 +6158,32 @@ def test_signed_golden_cannot_replace_positive_detection_semantics(tmp_path):
         )
 
 
+def test_execution_freshness_tolerates_small_clock_skew_only(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    import factoryline.deep_audit_attestation as module
+
+    now = datetime.now(timezone.utc)
+
+    def grant(issued_offset, lifetime=timedelta(minutes=59)):
+        issued = now + issued_offset
+        return {
+            "issued_at": issued.isoformat(),
+            "expires_at": (issued + lifetime).isoformat(),
+            "authority": "none",
+        }
+
+    # The signing runner's clock may run up to two minutes ahead of this one.
+    module._execution_freshness(grant(timedelta(seconds=90)))
+    for rejected in (
+        grant(timedelta(minutes=5)),
+        grant(-timedelta(hours=2)),
+        grant(timedelta(seconds=0), lifetime=timedelta(minutes=61)),
+    ):
+        with pytest.raises(module.RuntimeAuditError, match="current and valid"):
+            module._execution_freshness(rejected)
+
+
 def test_specialty_review_stages_do_not_hide_complexity():
     import ast
     import inspect

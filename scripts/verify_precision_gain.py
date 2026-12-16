@@ -4279,7 +4279,7 @@ def _calibration_rows(raw):
 
 
 def _calibration_reviewers(attestations, trust, expected, queue_key):
-    reviewers = set()
+    reviewers, identities, used_keys = set(), set(), {queue_key}
     keys = {key["keyid"]: key["public_key"] for key in trust["keys"]}
     _check_study(len(keys) == len(trust["keys"]), "Duplicate calibration trust key")
     for envelope in attestations:
@@ -4296,13 +4296,16 @@ def _calibration_reviewers(attestations, trust, expected, queue_key):
         signer = statement["signature"]
         identity = signer["identity"]
         key = keys[signer["keyid"]]
+        raw_key = urlsafe_b64decode(key + "=" * (-len(key) % 4))
         _check_study(
-            identity not in reviewers
-            and urlsafe_b64decode(key + "=" * (-len(key) % 4)) != queue_key
+            identity.casefold() not in identities
+            and raw_key not in used_keys
             and statement["payload"] == {**expected, "reviewer": identity},
             "Unbound human reviewer attestation",
         )
         reviewers.add(identity)
+        identities.add(identity.casefold())
+        used_keys.add(raw_key)
     return reviewers
 
 
@@ -4333,6 +4336,7 @@ def score_study_calibration(
     """Score a complete attested human review of the sealed historical sample."""
     from datetime import datetime
 
+    _check_study(_hash(trust_sha256), "Calibration requires a pinned trust root")
     packet = _calibration_packet(packet, seal_sha256)
     roster_raw = packet["calibration-60.csv"]
     roster = _calibration_rows(roster_raw)

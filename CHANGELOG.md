@@ -1,12 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.53.0 (2026-12-16)
+
+- **See what still needs work.** Live tracks seven bricks beside your editor, shows where a check stopped and clears a warning after the matching repair passes.
+- **Focus on new findings.** Compare scans with a reviewed baseline, read a fix hint in the terminal and see which languages and files had limited coverage.
+- **Check a teammate's proof.** Verify a [shared proof card](docs/PROOF_CONTINUITY_LEDGER.md) offline with Python. The import cycle limit is now 40 modules.
+
+- Explain command typos, scan results and First Proof next steps in the terminal (#739).
+- Let worker queues regain capacity after pressure eases. Allow up to two minutes of clock skew for issue times while enforcing strict expiry (#741).
+- Avoid false ledger changes on Windows by checking timestamps on the open handle and file identity on the path (#742).
+- [Recount the original Q15 decisions](https://github.com/zrk222/code-factory/pull/715#issuecomment-7766618277). Both initial model labellers agreed on a matching line in 30 of 60 v4 cases. The final labels counted 31. This historical comparison uses the original changed files and labels.
+
+- Verify a shared First Proof card with Python alone. Reviewers can also check a pinned CI receipt or export and verify an ordered history of one contract's observations offline.
+- Reject duplicate or contradictory HSF gates, inflated test totals and false zero-cost claims. Calibration now requires a pinned reviewer trust root and distinct reviewer identities and keys.
 
 - Open Live beside trusted local editor work or in a compact terminal companion with `factory live --popup`. Track measured stage progress, inspect receipt limits and earn milestone XP automatically. Use `FACTORY_LIVE_AUTO=off` to opt out.
 - Keep excluded sources in the worker inventory, recheck shared proof bytes at plan completion, and preserve usage uncertainty when stage totals disagree.
 
 - Show Polyglot coverage by language in scans, daily checks and Live. Verify signed static declarations separately from observed file counts and independent review.
-- Cap the largest Python import cycle at 45 modules, down from 111. Architecture checks count imports inside functions and block a 46th module in the cycle.
+- Cap the largest Python import cycle at 40 modules, down from 111. Architecture checks count imports inside functions and block a 41st module in the cycle.
 - Scale worker pools to available CPU and memory. Long queues reduce prefetch under pressure and recover in order. macOS now reads native CPU and memory counters. When both CPU limits are set, the lower one wins.
 
 - Review local CSV, TSV and JSON exports with `factory audit data --file ledger.csv`. Scans and staged checks share the same value-free leads for sensitive fields, duplicate transactions, amount differences and journal imbalances.

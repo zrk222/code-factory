@@ -56,6 +56,70 @@ approves/rejects a release.
    and record it. Treat a reopened chain as a named human-review event, not as
    permission for an agent to rewrite the gate.
 
+
+## Portable audit review
+
+Export one sealed contract and one or more observation receipts in the order
+the reviewer has agreed to record. The export embeds the complete receipt JSON values and records their
+positions. It refuses duplicate observation IDs or receipts for another contract,
+and fails if the destination already exists.
+
+```text
+python -I scripts/verify_release_preflight.py continuity-history export contract.json first.json second.json --out history.json
+python -I scripts/verify_release_preflight.py continuity-history verify history.json --expected-sha256 <reviewed-history-sha256>
+```
+
+Give the reviewer the manifest and communicate its SHA-256 through a separately
+trusted channel. The verifier uses the standard library and needs only the
+script, manifest, and independently obtained digest. It validates the numbered
+positions within the export, receipt seals, and contract links. The digest covers the exact exported
+bytes, so edits, missing entries, and changes in order invalidate a prior pin.
+The export covers the explicitly supplied history. Keep reviewed digests
+externally to detect later truncation or replacement of that history. Receipt
+links preserve the recorded revision, observations, and decisions. Provenance of
+the underlying evidence requires independent review.
+
+For a CI receipt, the same script can check the published schema and expected
+repository, commit and raw file digest offline. Copy the script alongside the
+schema at its repository-relative path and use Python with `jsonschema` installed. For example, from PowerShell with the
+reviewer's digest, repository, and commit already set in the environment:
+
+```powershell
+python -I scripts/verify_release_preflight.py ci-receipt-digest ./ci-receipt.json `
+  --repository $env:REVIEWED_REPOSITORY --commit $env:REVIEWED_COMMIT `
+  --expected-sha256 $env:REVIEWED_RECEIPT_SHA256
+```
+
+`DIGEST_MATCH` describes only the byte and metadata checks. Use the existing
+`ci-receipt` attestation command for signer and workflow verification.
+
+## Team handoff for a payment rule
+
+For a change to an entitlement or refund rule, keep the account data and
+private test inputs with their custodian. Use an approved synthetic boundary
+case in the shared example. Name the policy owner, release revision, decision
+table digest and the reviewer responsible for the next check.
+
+| Review question | Share with the reviewer | Stop if |
+| --- | --- | --- |
+| What was agreed? | Sealed obligation and its revision | The intent, table or revision has changed |
+| Is the rule enforced? | HSF row challenge and the matching First Proof result | Rows are missing, a mutation survives or the result is inconclusive |
+| What changed after the build? | Pinned CI receipt and ordered observation history | A receipt is missing, the digest differs or a contradiction remains open |
+| Can another engineer reproduce it? | Trusted verifier revision, input references and the recorded decision | The only verifier, trust root or expected digest comes from the producer |
+
+Have a second engineer reproduce one success and one intentionally changed
+receipt in a clean environment before relying on the handoff. Record who
+reviewed it, the date and unresolved limitations in the team's existing
+change record. A changed receipt should fail verification against its prior
+digest. Keep the original export when a later observation reopens the issue.
+
+An export can contain project identifiers and complete evidence references.
+Inspect it before sharing. For a public example, share an approved synthetic
+[First Proof card](OVERVIEW.md#verify-a-proof-card-offline) instead. Never
+publish private inputs, reviewer lists or customer history as a template.
+This workflow supplies material for a control review. Compliance, approval
+and the release decision remain with the organization.
+
 ## Boundary
 
 The ledger is Windows-operable because it reads and writes bounded local JSON

@@ -732,6 +732,9 @@ def test_signed_human_calibration_requires_complete_bound_reviews(tmp_path):
     report = score(*args)
     assert report["precision"] == 0.95 and report["reviewed"] == 60
     assert report["wilson95"] == _gain["review_wilson"](57, 60)
+    assert sum(report["counts"].values()) == report["reviewed"]
+    with pytest.raises(ValueError, match="pinned trust root"):
+        score(*args[:-1], None)
     files[1].write_bytes(labels.splitlines(keepends=True)[0])
     with pytest.raises(ValueError, match="all 60"):
         score(*args)
@@ -746,6 +749,51 @@ def test_signed_human_calibration_requires_complete_bound_reviews(tmp_path):
     files[0].write_bytes(custody + b" ")
     with pytest.raises(ValueError, match="Custodian map"):
         score(*args)
+
+
+@pytest.mark.parametrize("duplicate", ["identity", "key"])
+def test_calibration_rejects_reviewer_aliases(duplicate):
+    from base64 import urlsafe_b64encode
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from factoryline.enterprise_receipts import TRUST_ROOT_SCHEMA, sign_payload
+
+    def encode(raw):
+        return urlsafe_b64encode(raw).decode().rstrip("=")
+
+    keys, attestations = [], []
+    expected = {"schema": _gain["_CALIBRATION_ATTESTATION"], "origin": "human"}
+    first_key = Ed25519PrivateKey.generate()
+    for key_id, identity, key in [
+        ("first", "Ada", first_key),
+        (
+            "second",
+            "ADA" if duplicate == "identity" else "Bea",
+            first_key if duplicate == "key" else Ed25519PrivateKey.generate(),
+        ),
+    ]:
+        signer = dict(keyid=key_id, identity=identity, issuer="fixture")
+        keys.append(
+            dict(
+                **signer,
+                public_key=encode(key.public_key().public_bytes_raw()),
+                roles=["human-calibration-reviewer"],
+            )
+        )
+        attestations.append(
+            sign_payload(
+                {**expected, "reviewer": identity},
+                payload_type=_gain["_CALIBRATION_PAYLOAD"],
+                private_key_path=urlsafe_b64encode(key.private_bytes_raw()).rstrip(
+                    b"="
+                ),
+                **signer,
+            )
+        )
+    trust = {"schema": TRUST_ROOT_SCHEMA, "keys": keys}
+    with pytest.raises(ValueError, match="Unbound human reviewer attestation"):
+        _gain["_calibration_reviewers"](attestations, trust, expected, b"queue-key")
 
 
 def test_study_role_pins_and_artifacts(tmp_path):

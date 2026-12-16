@@ -478,7 +478,7 @@ def _parse_module_imports(
 # Inclusive upper bounds. The weakest dimension sets the module grade.
 _MODULARITY_LIMITS = {
     "lines": (1000, 2000, 4000, 6000),
-    "cycle_size": (1, 5, 25, 45),
+    "cycle_size": (1, 5, 25, 40),
     "fan_out": (10, 20, 35, 60),
 }
 

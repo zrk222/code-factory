@@ -31,6 +31,28 @@ In your own trusted Python project with pytest, run
 broken version still passes, add an assertion for the missed behavior and
 rerun the specific test with `factory first-proof --test <file>::<test>`.
 
+## Verify a proof card offline
+
+A teammate can check the card without installing Code Factory or running your
+project. From a trusted checkout, use Python 3.11 or newer and the example's
+published card digest.
+
+```sh
+python -I -S scripts/verify_release_preflight.py proof-card docs/assets/first-proof-demo-proof-card.json --expected-sha256 bcc96af85b57e243bf03133064b51ee2b8203928c37bb2becce2023bd14411ea
+```
+
+The expected result is `CARD_DIGEST_MATCH` **and** `HOLLOW_TEST_DETECTED`.
+The example is intact. Its test still missed a broken checkout.
+
+For a PR, send the JSON card and share its `card_sha256` separately through a
+trusted channel. Use the card digest in that command, not the file checksum.
+Pair the original card with the card from the repaired test. Ask the reviewer
+to compare which behavior changed and reproduce the check on the same commit.
+The digest alone cannot establish who ran the test or prove the product works.
+
+[Verify an ordered history of receipts](PROOF_CONTINUITY_LEDGER.md#portable-audit-review)
+or [inspect how benchmark misses are counted](RECALL_EVIDENCE.md#held-out-benchmark-methodology).
+
 ## Run the five-brick workflow
 
 The [ProofLab fixture](../examples/prooflab) shows how these tools work

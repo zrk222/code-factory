@@ -23,7 +23,7 @@ not turn a source merge into release approval.
 | Channel | Artifact or surface | Release path | Success evidence |
 | --- | --- | --- | --- |
 | GitHub | Source tag, wheel, sdist, media and any editor packages included in the selected release mode | Dispatch `publish.yml` with an existing draft tag; its protected publisher attaches the verified bundle and publishes the release after PyPI | Public release URL and green workflow |
-| PyPI | `factoryline-code-factory==0.52.12` | Trusted Publishing from `publish.yml` | PyPI project version and attestation |
+| PyPI | `factoryline-code-factory==0.53.0` | Trusted Publishing from `publish.yml` | PyPI project version and attestation |
 | Official MCP Registry | `io.github.zrk222/code-factory` local stdio descriptor | Post-PyPI GitHub OIDC job in `publish.yml` | Public registry entry and green registry job |
 | Hugging Face | Static Code Factory Space | Manually dispatch the `huggingface` environment workflow | Green Space workflow and public Space |
 | Zenodo | Versioned source archive under concept DOI | GitHub release integration | Public version record; concept DOI remains stable |
@@ -35,12 +35,12 @@ not turn a source merge into release approval.
 
 ### Install all six bricks offline
 
-Once published, download `code-factory-app-v0.52.12.zip` and its Sigstore bundle from the
-[GitHub release](https://github.com/zrk222/code-factory/releases/tag/v0.52.12).
+Once published, download `code-factory-app-v0.53.0.zip` and its Sigstore bundle from the
+[GitHub release](https://github.com/zrk222/code-factory/releases/tag/v0.53.0).
 Verify the archive before unpacking it.
 
 ```text
-python -m sigstore verify identity --bundle code-factory-app-v0.52.12.zip.sigstore.json --cert-identity https://github.com/zrk222/code-factory/.github/workflows/publish.yml@refs/heads/main --cert-oidc-issuer https://token.actions.githubusercontent.com code-factory-app-v0.52.12.zip
+python -m sigstore verify identity --bundle code-factory-app-v0.53.0.zip.sigstore.json --cert-identity https://github.com/zrk222/code-factory/.github/workflows/publish.yml@refs/heads/main --cert-oidc-issuer https://token.actions.githubusercontent.com code-factory-app-v0.53.0.zip
 ```
 
 Unpack the archive and use CPython 3.11 to run
@@ -59,13 +59,14 @@ The owner-approved cooldown exception applies only to `vscode-v1.5.1` on VS Code
 Marketplace and Open VSX and `jetbrains-v1.5.1` on JetBrains Marketplace.
 All other release checks and the monthly cap remain in effect.
 
-### Core 0.52.12
+### Core 0.53.0
 
-This patch distinguishes empty staged checks, timed-out checks and missing tests.
+Live now shows handoffs and verified repairs. Scans support reviewed baselines,
+and reviewers can verify shared proof cards offline with Python.
 It retains the v4 review files `confirm.md` and `falsify.md` shipped in 0.52.11.
 
 The core wheel and enterprise extra require cryptography 51.0.1 or later in the 51.x series.
-After publication, upgrade existing installations with `python -m pip install --upgrade factoryline-code-factory==0.52.12`.
+After publication, upgrade existing installations with `python -m pip install --upgrade factoryline-code-factory==0.53.0`.
 The editor builds keep their independent version numbers.
 
 ### Core 0.52.10
