@@ -232,7 +232,14 @@ class LiveActivity:
         self._write()
 
     def stage_finished(
-        self, module: str, stage: str, status: str, *, wall_ms: int | None = None
+        self,
+        module: str,
+        stage: str,
+        status: str,
+        *,
+        wall_ms: int | None = None,
+        outcome: dict | None = None,
+        meter: Any = None,
     ) -> None:
         """Record a bounded finished-stage summary in the live projection.
 
@@ -249,6 +256,14 @@ class LiveActivity:
         }
         if wall_ms is not None:
             row["wall_ms"] = wall_ms
+        if (
+            outcome
+            and outcome.get("sequence_run_id") == self.run_id
+            and outcome.get("stage") == f"{module}:{stage}"
+        ):
+            row.update(_stage_pins(outcome))
+        if meter is not None:
+            row.update(_stage_usage(vars(meter)))
         recent = list(self._state.get("recent_stages", []))[-11:]
         recent.append(row)
         self._state["recent_stages"] = recent
@@ -1235,21 +1250,95 @@ def _activity_labels(record: object, fields: tuple[str, ...]) -> dict:
     }
 
 
+def _stage_pins(row):
+    """A display reference to an already recorded decision, never a fresh verification."""
+    position = row.get("sequence_position")
+    if type(position) is not int or not 0 < position <= 2**31:
+        return {}
+    if not all(_weekly_digest(row.get(k)) for k in ("receipt_sha256", "intent_sha256")):
+        return {}
+    return {k: row[k] for k in ("sequence_position", "intent_sha256", "receipt_sha256")}
+
+
+def _stage_usage(row):
+    fields = ("model_calls", "tokens_in", "tokens_out")
+    if not all(type(row.get(k)) is int and 0 <= row[k] <= 2**53 - 1 for k in fields):
+        return {}
+    return {k: row[k] for k in fields}
+
+
+def _stage_view(row):
+    view = _activity_labels(
+        row, ("module", "stage", "status", "finished_at", "wall_ms")
+    )
+    if view.get("status") in ("ok", "failed"):
+        view.update(_stage_pins(row))
+        view.update(_stage_usage(row))
+    return view
+
+
+def _recent_stages(current):
+    for entry in current.get("recent_stages", [])[-12:]:
+        row = _stage_view(entry)
+        if "receipt_sha256" in row:
+            row["evidence_id"] = compat_sha([current.get("run_id"), row])
+        yield row
+
+
+def _same_live_stage(state, latest, evidence_id):
+    return (
+        state.get("feature") == latest.get("feature")
+        and latest.get("schema") == ACTIVITY_SCHEMA
+        and any(row.get("evidence_id") == evidence_id for row in _recent_stages(latest))
+    )
+
+
+def check_live_stage(root, evidence_id):
+    """The client selects a displayed entry, never a path, command or feature."""
+    from .verification import stage_record_matches
+
+    try:
+        if _weekly_digest(evidence_id):
+            _local_directory(root / ".factory")
+            state = live_record(_assembly_path(root))
+            if state.get("schema") == ACTIVITY_SCHEMA:
+                for row in _recent_stages(state):
+                    if row.get("evidence_id") == evidence_id:
+                        match = stage_record_matches(
+                            root, state["feature"], state["run_id"], row
+                        )
+                        latest = live_record(_assembly_path(root))
+                        return {
+                            "matches": match
+                            and _same_live_stage(state, latest, evidence_id)
+                        }
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        IndexError,
+        AttributeError,
+        RecursionError,
+    ):
+        pass
+    return {"matches": False}
+
+
 def _stage_outcomes(current: dict) -> dict:
     """Recover only failed attempts followed by success in the same assembly."""
-    stages = [
-        _activity_labels(row, ("module", "stage", "status", "finished_at", "wall_ms"))
-        for row in current.get("recent_stages", [])[-12:]
-    ]
-    passed = set()
+    stages = list(_recent_stages(current))
+    passed = {}
     for stage in reversed(stages):
         key = stage.get("module"), stage.get("stage")
         if not all(key):
             continue
         if stage.get("status") == "ok":
-            passed.add(key)
+            passed[key] = stage.get("receipt_sha256")
         elif stage.get("status") == "failed":
             stage["resolved"] = key in passed
+            if retry := passed.get(key):
+                stage["retry_receipt_sha256"] = retry
     return {
         "recent_stages": stages,
         "resolved_stages": sum(row.get("resolved", False) for row in stages),
@@ -3048,5 +3137,6 @@ def activity_identity(root: Path) -> dict:
         "handoffs": "replay.v1",
         "motion": "events.v5",
         "studio": "review.v1",
+        "stage_records": "local.v1",
         "pulse": "last-run.v1",
     }

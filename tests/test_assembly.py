@@ -472,6 +472,7 @@ def test_assembly_preserves_explicit_unverified_forge_intent_status_in_standard_
         {
             "shipped": True,
             "intent_traceable": False,
+            "meter": {"model_calls": 2, "tokens_in": 300, "tokens_out": 0},
             "intent_hash": "a" * 64,
             "obligations_met": "1/1",
         }
@@ -499,6 +500,17 @@ def test_assembly_preserves_explicit_unverified_forge_intent_status_in_standard_
     assert adapter["obligations"] == "1/1"
     assert len(adapter["forge_receipt_sha256"]) == 64
     assert adapter["authority"]["execution"] is False
+
+    from factoryline.live_activity import live_view_snapshot
+    from factoryline.verification import _hash
+
+    row = live_view_snapshot(tmp_path)["assembly"]["recent_stages"][-1]
+    (intent_path,) = tmp_path.rglob("0001.intent.json")
+    assert row["receipt_sha256"] == _hash(payload)
+    assert row["intent_sha256"] == _hash(json.loads(intent_path.read_bytes()))
+    assert row["sequence_position"] == 1
+    assert (row["model_calls"], row["tokens_in"], row["tokens_out"]) == (2, 300, 0)
+    assert "receipt_path" not in row and "outputs" not in row
 
 
 def test_assembly_omits_inferred_forge_intent_trace_when_cli_flag_is_missing(
@@ -1783,6 +1795,59 @@ def verify(run):
     return verify_feature(
         run[0], "sample", strict_sequence=True, sequence_run_id="run1"
     )
+
+
+def test_live_receipt_check_binds_activity_to_disk_and_rejects_stale_records(run):
+    import http.client
+    from threading import Thread
+    from http.server import ThreadingHTTPServer
+    from factoryline.studio import _ActivityHandler
+    from factoryline.live_activity import (
+        LiveActivity,
+        live_view_snapshot,
+        check_live_stage,
+        activity_identity,
+    )
+
+    root, directory, receipts = run
+    assert activity_identity(root)["stage_records"] == "local.v1"
+    job = LiveActivity(root, "run1", "sample", len(receipts))
+    job.start()
+    outcome = json.loads((directory / "0001.outcome.json").read_bytes())
+    owner, name = outcome["stage"].split(":")
+    job.stage_started(owner, name)
+    job.stage_finished(owner, name, "ok", outcome=outcome)
+    key = live_view_snapshot(root)["assembly"]["recent_stages"][0]["evidence_id"]
+    assert check_live_stage(root, "../receipts/") == {"matches": False}
+    handler = type(
+        "Activity", (_ActivityHandler,), {"studio_root": root, "studio_token": "test"}
+    )
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            connection = http.client.HTTPConnection(
+                "127.0.0.1", server.server_port, timeout=4
+            )
+            headers = {"X-Factory-Stage": key}
+            connection.request("GET", "/api/live/receipt", headers=headers)
+            response = connection.getresponse()
+            response.read()
+            assert response.status == 403
+            headers["X-Factory-Studio-Token"] = "test"
+            connection.request("GET", "/api/live/receipt", headers=headers)
+            assert json.loads(connection.getresponse().read()) == {"matches": True}
+            connection.close()
+        finally:
+            server.shutdown()
+            thread.join()
+    raw = receipts[0].read_bytes()
+    put(receipts[0], json.loads(raw) | {"ok": False})
+    assert check_live_stage(root, key) == {"matches": False}
+    receipts[0].write_bytes(raw)
+    assert check_live_stage(root, key) == {"matches": True}
+    LiveActivity(root, "run2", "sample", 1).start()
+    assert check_live_stage(root, key) == {"matches": False}
 
 
 def test_complete_positive_and_default(run):

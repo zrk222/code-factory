@@ -5594,6 +5594,162 @@ def test_live_audit_history_requires_a_bound_check(tmp_path, monkeypatch):
     assert "audit_at_check" not in live.live_view_snapshot(tmp_path)["daily_check"]
 
 
+def test_live_only_projects_bounded_matching_assembly_evidence(tmp_path):
+    from factoryline import live_activity as live
+    from factoryline.contract import Meter
+
+    job = live.LiveActivity(tmp_path, "build", "feature", 3)
+    job.start()
+    event = dict(
+        sequence_run_id="build",
+        stage="hsf:compile",
+        sequence_position=1,
+        receipt_sha256="b" * 64,
+        intent_sha256="a" * 64,
+        receipt_path="PRIVATE_PATH",
+    )
+    for change in ({"sequence_run_id": "other"}, {"stage": "forge:ship"}, {}):
+        job.stage_started("hsf", "compile")
+        job.stage_finished("hsf", "compile", "failed", outcome={**event, **change})
+    rows = live.live_view_snapshot(tmp_path)["assembly"]["recent_stages"]
+    assert all("receipt_sha256" not in row for row in rows[:-1])
+    assert "tokens_in" not in rows[-1] and rows[-1]["receipt_sha256"] == "b" * 64
+    job.stage_started("hsf", "compile")
+    job.stage_finished(
+        "hsf",
+        "compile",
+        "ok",
+        outcome={**event, "sequence_position": 2, "receipt_sha256": "c" * 64},
+        meter=Meter(),
+    )
+    retry = live.live_view_snapshot(tmp_path)["assembly"]["recent_stages"][-2]
+    assert retry["resolved"] and retry["receipt_sha256"] == "b" * 64
+    assert retry["retry_receipt_sha256"] == "c" * 64
+    data = live.live_record(job.path)
+    assert "PRIVATE_PATH" not in str(data)
+    row = data["recent_stages"][-1]
+    assert row["tokens_in"] == row["tokens_out"] == row["model_calls"] == 0
+    row.update(intent_sha256="PRIVATE_TOKEN", model_calls=True)
+    live.write_live_record(job.path, data)
+    exposed = live.live_view_snapshot(tmp_path)["assembly"]["recent_stages"][-1]
+    assert not {
+        "tokens_in",
+        "model_calls",
+        "receipt_sha256",
+        "intent_sha256",
+    }.intersection(exposed)
+
+
+def test_live_brick_inspection_discloses_its_own_receipts(tmp_path):
+    from factoryline import live_activity as live
+    from factoryline.contract import Meter
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    job = live.LiveActivity(tmp_path, "build", "sample", 6)
+    job.start()
+    cards = {
+        "factory": "factoryline",
+        "specline": "specline",
+        "forge": "forgeline",
+        "hsf": "hsf",
+        "prestige": "prestige",
+        "appforge": "appforge",
+    }
+    for i, module in enumerate(cards.values(), 1):
+        job.stage_started(module, "verify")
+        event = dict(
+            sequence_run_id="build",
+            stage=f"{module}:verify",
+            sequence_position=i,
+            receipt_sha256=str(i) * 64,
+            intent_sha256="a" * 64,
+        )
+        job.stage_finished(
+            module,
+            "verify",
+            "ok",
+            outcome=event,
+            meter=Meter(1, 1, i, 0) if i != 5 else None,
+        )
+    job.finish("completed")
+    payload = live.live_view_snapshot(tmp_path)
+    payload["daily_check"] = dict(
+        scope="pr",
+        verdict="WARN",
+        receipt_sha256="c" * 64,
+        audit_at_check=dict(state="PASS", verdict="passed", receipt_sha256="b" * 64),
+    )
+    url = "http://studio.test/activity?view=guided&panel=1"
+    with api.sync_playwright() as playwright:
+        if not Path(playwright.chromium.executable_path).is_file():
+            pytest.skip("Live panel verification requires Chromium")
+        with playwright.chromium.launch() as browser:
+            page = browser.new_page(
+                viewport={"width": 375, "height": 730}, reduced_motion="reduce"
+            )
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.route(
+                url,
+                lambda route: route.fulfill(
+                    body=_activity_html("fixture"), content_type="text/html"
+                ),
+            )
+            page.route(
+                "http://studio.test/api/live", lambda route: route.fulfill(json=payload)
+            )
+            checks = []
+
+            def verify_record(route):
+                headers = route.request.headers
+                checks.append(
+                    (headers["x-factory-studio-token"], headers["x-factory-stage"])
+                )
+                route.fulfill(json={"matches": len(checks) != 2})
+
+            page.route("http://studio.test/api/live/receipt", verify_record)
+            page.goto(url)
+            page.set_default_timeout(4000)
+            for i, brick in enumerate([*cards, "redteam"], 1):
+                if i == 4:
+                    page.locator("#theme-toggle").click()
+                page.locator(f'[data-brick="{brick}"].brick').press("Enter")
+                work = page.locator("#brick-work")
+                api.expect(page.locator("#brick-evidence")).to_contain_text(
+                    "1 recorded receipt"
+                )
+                api.expect(work.locator("summary")).to_have_count(1)
+                work.locator("summary").press("Enter")
+                pin = "b" if brick == "redteam" else str(i)
+                api.expect(work.locator("code").first).to_have_text(pin * 64)
+                if i == 1:
+                    verify = work.get_by_role("button", name="Verify record")
+                    verify.press("Enter")
+                    api.expect(work).to_contain_text("Intent and receipt matched")
+                    verify.press("Enter")
+                    api.expect(work).to_contain_text("Record missing or changed")
+                    key = payload["assembly"]["recent_stages"][0]["evidence_id"]
+                    api.expect(work.locator(".run-state")).to_have_text("Unverified")
+                    verify.press("Enter")
+                    api.expect(work.locator(".run-state")).to_have_text("Complete")
+                    assert checks == [("fixture", key)] * 3
+                if brick == "redteam":
+                    api.expect(
+                        work.get_by_role("button", name="Verify record")
+                    ).to_have_count(0)
+                    api.expect(work).to_contain_text("Passed at check")
+                    api.expect(work).to_contain_text("c" * 64)
+                else:
+                    api.expect(work).to_contain_text(
+                        "Tokens unknown" if i == 5 else f"{i} in · 0 out"
+                    )
+                    api.expect(work).to_contain_text("Execution intent")
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                page.locator("#back-bricks").click()
+            assert not errors
+
+
 def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypatch):
     from factoryline import live_activity as live
 

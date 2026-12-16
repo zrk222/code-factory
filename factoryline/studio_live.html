@@ -493,6 +493,10 @@
     .run .run-meta {line-height:1.5;font-size:.9rem}
     .run details {grid-column:1/-1;min-width:0}
     .run summary {width:fit-content;cursor:pointer;font-size:.85rem;color:var(--muted);padding:6px 0;font-weight:600}
+    .record-review {display:flex;align-items:center;gap:10px;margin:10px 0;line-height:1.5}
+    .record-review button {flex:none;min-height:40px}
+    .record-review span {font-size:.87rem}
+    .record-review[data-gap="true"] span {color:var(--warm);font-weight:650}
     .run summary:hover {color:var(--text)}
     .run summary:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
     .run code {display:block;white-space:normal;overflow-wrap:anywhere;font-size:.82rem;background:var(--panel-2);padding:8px;border-radius:6px;user-select:all}
@@ -1291,6 +1295,7 @@
           <button id="copy-brick-cmd" type="button" class="copy-cmd">Copy command</button>
         </div>
         <input id="copy-fallback" class="search" type="text" readonly aria-label="Command to copy" hidden>
+        <p id="brick-evidence" class="details" hidden></p>
         <p id="brick-remedy" class="details" hidden></p>
         <button type="button" class="chip" id="brick-retry" hidden>Recheck staged files</button>
         <ul id="brick-work" class="timeline"></ul>
@@ -1761,6 +1766,7 @@
       };
     const actionName = row => row.brick === "redteam" ? bridgeNames[row.action] || "Reporting" : row.action;
     const outcome = row => row.resolved ? "Resolved"
+      : row.external ? (row.status==="ok" ? "Passed at check" : "Failed at check")
       : row.assembly && row.status !== "running" ? stageSummary(row.status)
       : row.verdict === "NO_CHANGES" ? "No staged changes"
       : row.verdict === "STATIC_CLEAN" && row.exit_code===0 ? "Static checks clean"
@@ -1848,13 +1854,62 @@
       }
       body.append(actions); details.append(body);
     }
+    const inspectedStages=new Map();
+    function paintInspection(button,item) {
+      const observation=inspectedStages.get(button.dataset.stageCheck);
+      const missing=observation?.matched===false;
+      const badge=item.querySelector(".run-state");
+      badge.dataset.original ||= badge.textContent;
+      item.dataset.originalTone ||= item.dataset.tone;
+      const uncertain=missing && item.dataset.originalTone==="good";
+      item.dataset.tone=uncertain?"review":item.dataset.originalTone;
+      badge.textContent=uncertain?"Unverified":badge.dataset.original;
+      button.disabled=observation?.pending===true;
+      button.textContent=button.disabled?"Checking…":"Verify record";
+      button.parentElement.dataset.gap=String(missing);
+      button.nextElementSibling.textContent=observation?.text||"Read the saved intent and receipt locally.";
+    }
+    function stageInspector(details,id,item) {
+      const tools=document.createElement("div"), hint=document.createElement("span");
+      tools.className="record-review";
+      hint.setAttribute("role","status");
+      const button=replayAction(tools,"Verify record",async()=>{
+        const previous=inspectedStages.get(id);
+        if (previous?.pending) return;
+        if (!previous && inspectedStages.size>=12) inspectedStages.delete(inspectedStages.keys().next().value);
+        inspectedStages.set(id,{...previous,pending:true,text:"Reading the local record…"});
+        paintInspection(button,item);
+        let result={matched:false,text:"Could not read this record. Reconnect and retry."};
+        try {
+          const reply=await fetch("/api/live/receipt",{headers:{"X-Factory-Studio-Token":token,
+            "X-Factory-Stage":id},cache:"no-store",signal:AbortSignal.timeout(4000)});
+          if (reply.ok) result=(await reply.json()).matches===true
+            ? {matched:true,text:"Intent and receipt matched at "+new Date().toLocaleTimeString()+"."}
+            : {matched:false,text:"Record missing or changed. Run the stage again."};
+        } catch {}
+        inspectedStages.set(id,result);
+        for(const current of document.querySelectorAll('[data-stage-check="'+id+'"]'))
+          paintInspection(current,current.closest(".run"));
+      });
+      button.className="chip";
+      button.dataset.stageCheck=id;
+      tools.append(hint);
+      details.append(tools);
+      paintInspection(button,item);
+    }
     function commandLine(name, row) {
       const item=line(name, row.recovered ? "Resolved" : outcome(row), "run-state");
       item.className="run";
       item.dataset.tone=resultTone(row);
       const meta=document.createElement("span");
       meta.className="run-meta";
-      const parts=[row.assembly ? "Assembly" : host[row.host] || "Local",row.current_file];
+      const parts=[row.external ? "PR history" : row.assembly ? "Assembly" : host[row.host] || "Local",row.current_file];
+      if (row.sequence_position) parts.push("Step "+row.sequence_position);
+      if (row.assembly && !row.external && ["ok","failed"].includes(row.status)) {
+        parts.push(Number.isSafeInteger(row.tokens_in)
+          ? "Tokens · "+countFormat.format(row.tokens_in)+" in · "+countFormat.format(row.tokens_out)+" out"
+          : "Tokens unknown");
+      }
       if (Number.isFinite(row.elapsed_ms)) parts.push(elapsed(row.elapsed_ms));
       if (row.verdict==="STATIC_CLEAN") parts.push("Static only · deep verification pending");
       if (Number.isInteger(row.observations)) parts.push(row.observations
@@ -1868,13 +1923,22 @@
       if (row.attempts && row.target_sha256) parts.push("scope "+row.target_sha256.slice(0,8));
       meta.textContent=parts.filter(Boolean).join(" · ");
       item.append(meta);
-      const pins=[["Receipt",row.receipt_sha256],["Scope",row.target_sha256],["Retry",row.retry_receipt_sha256]].filter(([,v])=>/^[a-f0-9]{64}$/.test(v || ""));
+      const pins=[[row.external?"Audit receipt":"Receipt",row.receipt_sha256],["Execution intent",row.intent_sha256],
+        ["PR check",row.check_sha256],["Scope",row.target_sha256],["Retry",row.retry_receipt_sha256]].filter(([,v])=>/^[a-f0-9]{64}$/.test(v || ""));
       const replayable=needsReview(row) && !row.assembly && row.status!=="stale";
       if (pins.length || replayable) {
         const details=document.createElement("details"), summary=document.createElement("summary");
         details.dataset.pin=JSON.stringify([row.brick,row.action,row.started_at,...pins]);
         summary.textContent=[replayable?"Error replay":"",pins.length?pins[0][0]+" · "+pins[0][1].slice(0,10):""].filter(Boolean).join(" · ");
         details.append(summary);
+        if (row.assembly) {
+          const basis=document.createElement("p");
+          basis.textContent=row.external ? "Imported audit at the last PR check. Recheck after a retest."
+            : "Recorded outcome · "+outcome(row)+". Recheck after changes.";
+          if (Number.isSafeInteger(row.model_calls)) basis.textContent+=" Model calls · "+countFormat.format(row.model_calls);
+          details.append(basis);
+          if (/^[a-f0-9]{64}$/.test(row.evidence_id || "")) stageInspector(details,row.evidence_id,item);
+        }
         if (replayable) details.addEventListener("toggle",()=>{
           if(details.open && !details.querySelector(".replay-body")) errorReplay(details,row);
         });
@@ -1929,32 +1993,48 @@
       remedy.hidden=!issue || issue.history_only || issue.resolved || !needsReview(issue);
       if (!remedy.hidden) remedy.textContent=recoveryHint(issue,latestLive?.daily_check);
       paintRetry();
-      const key = JSON.stringify([selected,rows,live,issues,latest[selected],active[selected]]);
-      if (selected!=="redteam" && !detail.hidden && key===lastDetail) return;
+      const current = currentStage(live);
+      const working = current && brickOf(current.module) === selected;
+      const stages=(live?.recent_stages || []).filter(stage=>brickOf(stage.module)===selected);
+      const belongs=row=>row?.brick===selected;
+      const recent=[active[selected],latest[selected],...rows.filter(belongs),...issues.filter(belongs)].filter(Boolean);
+      const audit=selected==="redteam" ? latestLive?.daily_check?.audit_at_check : null;
+      const reports=selected==="redteam" ? [
+        ["Report", document.getElementById("bridge-report")],
+        ["Live reports",controls.hidden?null:health],
+        ["Summary",summary]
+      ].filter(([,node])=>node && !node.hidden).map(([name,node])=>[name,node.textContent]) : [];
+      const key=JSON.stringify([selected,live?.run_sha256,working && current,stages,recent,
+        reports,audit,audit && latestLive.daily_check.receipt_sha256]);
+      if (!working && !detail.hidden && key===lastDetail) return;
       lastDetail=key;
       const entries = [];
-      const current = currentStage(live);
-      if (current && brickOf(current.module) === selected) {
+      const pins=new Set();
+      const record=(name,row)=>{
+        if (row.receipt_sha256) pins.add(row.receipt_sha256);
+        entries.push(commandLine(name,row));
+      };
+      if (working) {
         entries.push(commandLine(current.stage, {...stageEntry(current,true),elapsed_ms:Date.now()-Date.parse(current.started_at)}));
       }
-      for (const stg of (live?.recent_stages || []).slice().reverse()) {
-        if (brickOf(stg.module) !== selected) continue;
-        entries.push(commandLine(stg.stage, stageEntry(stg)));
-      }
-      const recent = rows.filter(row => row.brick === selected);
+      for (const stg of stages.reverse()) record(stg.stage,stageEntry(stg));
+      if (audit) record("Imported audit", {external:true,assembly:true,brick:selected,action:"audit",
+        status:audit.state==="PASS"?"ok":"failed",receipt_sha256:audit.receipt_sha256,
+        check_sha256:latestLive.daily_check.receipt_sha256});
       const seen = new Set();
-      for (const row of [active[selected], latest[selected], ...recent, ...issues]) {
-        if (!row || row.brick !== selected) continue;
+      for (const row of recent) {
+        if (!belongs(row)) continue;
         const key = [row.action, row.started_at, row.host, row.target_sha256, row.exit_code].join("|");
         if (seen.has(key)) continue;
         seen.add(key);
-        entries.push(commandLine(actionName(row), row));
+        record(actionName(row),row);
       }
+      const evidence=pilotNode("brick-evidence");
+      evidence.hidden=!entries.length;
+      evidence.textContent=pins.size ? pins.size+(pins.size===1?" recorded receipt":" recorded receipts")+" · Expand to inspect"
+        : "Activity only · No receipt attached";
       if (selected === "redteam") {
-        const report = document.getElementById("bridge-report");
-        if (!report.hidden) entries.push(line("Report", report.textContent));
-        if (!controls.hidden) entries.push(line("Live reports", health.textContent));
-        if (!summary.hidden) entries.push(line("Summary", summary.textContent));
+        for (const [name,text] of reports) entries.push(line(name,text));
         if (!entries.length) entries.push(line("Reporting off", "Use the switch on brick 7 to follow existing reports."));
       }
       if (!entries.length) entries.push(line("Idle", "Waiting for work in this workspace"));
@@ -2454,7 +2534,11 @@
     function stageEntry(row,running=false) {
       return {assembly:true, brick:brickOf(row.module), action:row.stage,
         status:running?"running":row.status, resolved:row.resolved,
-        started_at:row.started_at || row.finished_at, elapsed_ms:row.wall_ms};
+        started_at:row.started_at || row.finished_at, elapsed_ms:row.wall_ms,
+        evidence_id:row.evidence_id,sequence_position:row.sequence_position,
+        receipt_sha256:row.receipt_sha256,intent_sha256:row.intent_sha256,
+        retry_receipt_sha256:row.retry_receipt_sha256,
+        model_calls:row.model_calls,tokens_in:row.tokens_in,tokens_out:row.tokens_out};
     }
     function timelineRows(rows) {
       const [,live,issues,,active]=lastPaint;

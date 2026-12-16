@@ -85,6 +85,18 @@ the snapshot tells you when Git was checked.
   can approve a checkpoint. A passing retry can resolve an issue without
   earning repair XP.
 
+Select a brick to see its work. Expand a recorded stage to compare the
+receipt and execution-intent digests from Assembly. Choose **Verify record**
+to check that stage’s saved intent, outcome and native receipt against each
+other. The check is local and read-only. A matching record can document a
+failed stage. It does not establish whole-run coverage or current source
+freshness. A resolved attempt links to the matching retry digest when
+available. Token counts are
+per stage. A measured zero is different from **Tokens unknown**. A
+command with only a scope ID has no attached receipt. RED-TEAM shows
+the imported audit and its PR check separately from live reports.
+These are historical observations. Recheck after changing inputs.
+
 The token meter separates host usage from Assembly. Cache reads, cache
 writes and reasoning tokens are subsets. A subtotal or USD figure is shown
 only when every included session supplied it. Costs cannot be attributed to

@@ -3706,16 +3706,25 @@ class _ActivityHandler(_StudioHandler):
                 )
             except TimeoutError:
                 self._error(503, "BUSY", "Activity refresh is busy. Retry shortly.")
-        elif self.path == "/api/live/studio":
-            self._serve_token_json(
-                lambda _: {"status": _latest_reviewed_proof(self.studio_root)["status"]}
-            )
-        elif self.path == "/api/live/package":
-            self._serve_token_json(self._package_status)
+        elif self.path in (
+            "/api/live/studio",
+            "/api/live/receipt",
+            "/api/live/package",
+        ):
+            self._serve_token_json(self._read_evidence)
         elif self.path == "/favicon.ico":
             self._serve_favicon()
         else:
             self._activity_gallery()
+
+    def _read_evidence(self, root):
+        if self.path == "/api/live/receipt":
+            from .live_activity import check_live_stage
+
+            return check_live_stage(root, self.headers.get("X-Factory-Stage"))
+        if self.path == "/api/live/studio":
+            return {"status": _latest_reviewed_proof(self.studio_root)["status"]}
+        return self._package_status(root)
 
     def _activity_gallery(self):
         if self.path.partition("?")[0] == "/appforge":
