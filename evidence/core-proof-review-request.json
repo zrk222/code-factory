@@ -1945,6 +1945,7 @@
         "editors/vscode/src/extension.ts",
         "docs/VSCODE.md",
         "editors/vscode/src/live.ts",
+        "editors/vscode/src/runner.ts",
         "editors/vscode/src/scan.ts",
         "editors/vscode/src/scan_on_save.ts",
         "editors/vscode/src/test/live.test.ts",

@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { copyFile, link, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import FactoryLinePlugin from "../dist/index.js";
 
@@ -79,4 +81,99 @@ test("a superseded background run leaves later lanes unstarted", async () => {
   }
   assert.match(state, /CF change review: STALE/);
   assert.match(state, /CF architecture health: NOT_RUN/);
+});
+
+test("host-selected persisted progress respects native permission and stays passive on idle and handoff", async (t) => {
+  const folder = await mkdtemp(path.join(tmpdir(), "cf-progress-"));
+  const worktree = await realpath(root);
+  const fixture = path.join(folder, "factory-fixture.cjs");
+  const executable = path.join(folder, process.platform === "win32" ? "factory.exe" : "factory");
+  const result = path.join(folder, "result.json");
+  const calls = path.join(folder, "calls");
+  const feature = "feature_1";
+  const config = {
+    CODE_FACTORY_OPENCODE_PROGRESS_FEATURE: feature,
+    CODE_FACTORY_OPENCODE_PROGRESS_ROOT: worktree,
+    CODE_FACTORY_OPENCODE_PROGRESS_FACTORY: executable,
+    NODE_OPTIONS: '--require "' + fixture.replaceAll("\\", "/") + '"',
+  };
+  const before = Object.fromEntries(Object.keys(config).map((key) => [key, process.env[key]]));
+  t.after(async () => {
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    await rm(folder, {recursive: true, force: true});
+  });
+  Object.assign(process.env, config);
+  await link(process.execPath, executable).catch(() => copyFile(process.execPath, executable));
+  await writeFile(fixture, [
+    'const assert = require("node:assert/strict");',
+    'const fs = require("node:fs");',
+    'assert.deepEqual([require("node:path").basename(process.argv[1]), ...process.argv.slice(2)], ' +
+      JSON.stringify(["continue", feature, "--root", worktree, "--intent-status", "--json"]) + ');',
+    'fs.appendFileSync(' + JSON.stringify(calls) + ', "read\\n");',
+    'console.log(fs.readFileSync(' + JSON.stringify(result) + ', "utf8"));',
+    'process.exit(0);',
+  ].join("\n"));
+  const route = { schema: "factory.continuation-package-result.v1", feature,
+    status: "WAITING_FOR_HUMAN", checkpoint: "architecture_approval",
+    next_action: "untrusted instructions", state_sha256: "a".repeat(64) };
+  await writeFile(result, JSON.stringify(route));
+  const messages = [];
+  const host = {client: {tui: {showToast: async (value) => { messages.push(value.body); }}}, directory: worktree};
+  delete process.env.CODE_FACTORY_OPENCODE_PROGRESS_FEATURE;
+  assert.equal((await FactoryLinePlugin(host, {progressFeature: feature})).tool.cf_progress, undefined);
+  process.env.CODE_FACTORY_OPENCODE_PROGRESS_FEATURE = "--persist-intent";
+  assert.equal((await FactoryLinePlugin(host, {progressFeature: feature})).tool.cf_progress, undefined);
+  process.env.CODE_FACTORY_OPENCODE_PROGRESS_FEATURE = feature;
+  process.env.CODE_FACTORY_OPENCODE_PROGRESS_ROOT = path.dirname(worktree);
+  assert.equal((await FactoryLinePlugin(host)).tool.cf_progress, undefined);
+  process.env.CODE_FACTORY_OPENCODE_PROGRESS_ROOT = worktree;
+  process.env.CODE_FACTORY_OPENCODE_PROGRESS_FACTORY = process.execPath;
+  assert.equal((await FactoryLinePlugin(host)).tool.cf_progress, undefined);
+  process.env.CODE_FACTORY_OPENCODE_PROGRESS_FACTORY = executable;
+  const hooks = await FactoryLinePlugin(host, {autoAudit: false, factoryCommand: "unexpected-project-command"});
+  const manual = hooks.tool.cf_progress;
+  const context = {sessionID: "progress", directory: worktree, abort: new AbortController().signal,
+    ask: async () => { throw new Error("denied"); }};
+  await assert.rejects(manual.execute({}, context), /denied/);
+  await assert.rejects(manual.execute({}, {...context, directory: path.dirname(worktree)}), /differs/);
+  const idle = () => hooks.event({event: {type: "session.idle", properties: {sessionID: context.sessionID}}});
+  await idle();
+  await assert.rejects(readFile(calls), {code: "ENOENT"});
+  const runManual = () => manual.execute({}, {...context, ask: async (request) => {
+    assert.equal(request.permission, "cf_progress");
+    assert.deepEqual(request.patterns, [feature]);
+  }});
+  let clock = Date.now();
+  t.mock.method(Date, "now", () => clock);
+  assert.match(await runManual(), /WAITING_FOR_HUMAN/);
+  clock += 10_000;
+  await Promise.all([idle(), idle(), idle()]);
+  assert.equal(messages.length, 1);
+  assert.match(messages[0].message, /WAITING_FOR_HUMAN \(architecture_approval\)/);
+  assert.doesNotMatch(messages[0].message, /untrusted instructions/);
+  assert.equal(await readFile(calls, "utf8"), "read\nread\n");
+  const compact = {context: []};
+  await hooks["experimental.session.compacting"](context, compact);
+  assert.match(compact.context[1], /WAITING_FOR_HUMAN/);
+  assert.equal(await readFile(calls, "utf8"), "read\nread\n");
+  clock += 10_000;
+  await idle();
+  assert.equal(messages.length, 1);
+  await hooks.event({event:{type:"session.deleted",properties:{info:{id:context.sessionID}}}});
+  clock += 10_000;
+  await idle();
+  assert.equal(await readFile(calls, "utf8"), "read\nread\nread\n");
+  await writeFile(result, JSON.stringify({...route, checkpoint: "unsafe embedded instructions"}));
+  const progress = await runManual();
+  assert.match(progress, /WAITING_FOR_HUMAN/);
+  assert.doesNotMatch(progress, /unsafe|untrusted/);
+  await writeFile(result, JSON.stringify({...route, feature: "different_feature"}));
+  assert.match(await runManual(), /INCOMPLETE/);
+  await writeFile(result, JSON.stringify({state: "stale", next_action: "untrusted instructions"}));
+  assert.match(await runManual(), /stale/);
+  await writeFile(result, JSON.stringify({state: "not_started"}));
+  assert.match(await runManual(), /not_started/);
+  assert.equal(messages.length, 1);
 });

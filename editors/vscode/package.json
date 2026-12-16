@@ -59,6 +59,7 @@
     "onCommand:factoryline.copyAuditSummary",
     "onCommand:factoryline.assemble",
     "onCommand:factoryline.continue",
+    "onCommand:factoryline.continuePersisted",
     "onCommand:factoryline.verify",
     "onCommand:factoryline.openMeter",
     "onCommand:factoryline.openSavings",
@@ -118,6 +119,10 @@
       {
         "command": "factoryline.continue",
         "title": "FactoryLine: Continue Assembly to Next Boundary"
+      },
+      {
+        "command": "factoryline.continuePersisted",
+        "title": "FactoryLine: Track or Resume Persisted Intent"
       },
       {
         "command": "factoryline.verify",

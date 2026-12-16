@@ -1,6 +1,7 @@
 import { type Plugin, tool } from "@opencode-ai/plugin";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
+import { basename, isAbsolute, relative, sep } from "node:path";
 import { readinessArgs, readinessReport } from "../../muse-code-factory-audit/mcp/readiness.mjs";
 import {
   LANES,
@@ -26,6 +27,31 @@ type State = {
   busy: boolean;
 };
 type Options = Record<string, unknown>;
+const PROGRESS_GUIDANCE = {
+  LOCAL_PACKAGE_READY: "Hand the local package receipt to the release owner.",
+  WAITING_FOR_HUMAN: "Ask the authorized human to resolve the checkpoint before continuing.",
+  BLOCKED: "Inspect the persisted release gate and report what is blocking progress.",
+  stale: "Inspect the current inputs before relying on earlier progress.",
+  not_started: "No persisted intent has been started for this feature.",
+  INCOMPLETE: "Current persisted intent could not be verified.",
+};
+const PROGRESS_CHECKPOINTS = tool.schema.enum([
+  "author_spec", "architecture_contract", "architecture_approval", "implementation_fill",
+  "decision_goldens", "scrutiny_floor", "nfr_conflict",
+]);
+type ProgressView = {
+  state: keyof typeof PROGRESS_GUIDANCE;
+  checkpoint?: string;
+};
+type Progress = {
+  feature: string;
+  command: string;
+  latest?: ProgressView;
+  inFlight?: Promise<ProgressView>;
+  nextIdleRead: number;
+  lastNotice?: string;
+  sessions: Set<string>;
+};
 type AuditContext = {
   sessionID: string;
   directory: string;
@@ -247,6 +273,106 @@ function readinessTool(state: State, options: Options) {
   });
 }
 
+async function configuredProgress(root: string): Promise<Progress | undefined> {
+  const feature = process.env.CODE_FACTORY_OPENCODE_PROGRESS_FEATURE ?? "";
+  const directory = process.env.CODE_FACTORY_OPENCODE_PROGRESS_ROOT ?? "";
+  const executable = process.env.CODE_FACTORY_OPENCODE_PROGRESS_FACTORY ?? "";
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(feature) ||
+      !isAbsolute(directory) || !isAbsolute(executable)) return;
+  try {
+    if (await realpath(directory) !== root) return;
+    const command = await realpath(executable);
+    if (basename(command).toLowerCase() !== (process.platform === "win32" ? "factory.exe" : "factory")) return;
+    const fromRoot = relative(root, command);
+    if (!isAbsolute(fromRoot) && fromRoot !== ".." && !fromRoot.startsWith(".." + sep)) return;
+    return { feature, command, nextIdleRead: 0, sessions: new Set() };
+  } catch {
+    return undefined;
+  }
+}
+
+function parseProgress(stdout: string, feature: string): ProgressView {
+  const value = JSON.parse(stdout);
+  if (value?.state === "not_started" || value?.state === "stale") return { state: value.state };
+  if (value?.schema !== "factory.continuation-package-result.v1" || value.feature !== feature ||
+      typeof value.state_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(value.state_sha256)) return { state: "INCOMPLETE" };
+  switch (value.status) {
+    case "LOCAL_PACKAGE_READY":
+    case "BLOCKED":
+      return { state: value.status };
+    case "WAITING_FOR_HUMAN": {
+      const checkpoint = PROGRESS_CHECKPOINTS.safeParse(value.checkpoint);
+      return checkpoint.success
+        ? { state: value.status, checkpoint: checkpoint.data }
+        : { state: value.status };
+    }
+    default:
+      return { state: "INCOMPLETE" };
+  }
+}
+
+function readProgress(state: State, progress: Progress, signal?: AbortSignal): Promise<ProgressView> {
+  if (progress.inFlight) return progress.inFlight;
+  const revision = state.revision;
+  progress.nextIdleRead = Date.now() + 10_000;
+  progress.inFlight = runCommand(progress.command,
+    ["continue", progress.feature, "--root", state.root, "--intent-status", "--json"],
+    { root: state.root, signal, liveHost: "opencode", timeoutMs: 5000, maxBytes: 8192 },
+  ).then((run): ProgressView =>
+    run.state === "OBSERVED" && revision === state.revision
+      ? parseProgress(run.stdout, progress.feature)
+      : { state: "INCOMPLETE" },
+  ).catch((): ProgressView => ({ state: "INCOMPLETE" }))
+    .then((view) => {
+      progress.latest = view;
+      return view;
+    }).finally(() => { delete progress.inFlight; });
+  return progress.inFlight;
+}
+
+function progressSummary(progress: Progress, view: ProgressView): string {
+  const checkpoint = view.checkpoint ? " (" + view.checkpoint + ")" : "";
+  return progress.feature + ": " + view.state + checkpoint + ". " + PROGRESS_GUIDANCE[view.state];
+}
+
+function progressTool(state: State, progress: Progress) {
+  return tool({
+    description: "Read the host-selected feature's persisted progress and human checkpoint. Does not continue work.",
+    args: {},
+    async execute(_args, context) {
+      if (await realpath(context.worktree || context.directory) !== state.root)
+        throw new Error("Session workspace differs from this plugin's workspace.");
+      await context.ask({ permission: "cf_progress", patterns: [progress.feature],
+        always: [progress.feature], metadata: { workspace: state.root } });
+      const view = await readProgress(state, progress, context.abort);
+      if (context.abort.aborted) return "Persisted progress read cancelled.";
+      if (view.state !== "INCOMPLETE") {
+        if (progress.sessions.size >= 100) {
+          const oldest = progress.sessions.values().next().value;
+          if (oldest) progress.sessions.delete(oldest);
+        }
+        progress.sessions.add(context.sessionID);
+      }
+      return progressSummary(progress, view);
+    },
+  });
+}
+
+async function progressOnIdle(state: State, progress: Progress, client: any): Promise<void> {
+  if (Date.now() < progress.nextIdleRead || progress.inFlight) return;
+  const view = await readProgress(state, progress);
+  if (view.state === "not_started" || view.state === "LOCAL_PACKAGE_READY") delete progress.lastNotice;
+  if (view.state !== "WAITING_FOR_HUMAN" && view.state !== "BLOCKED" && view.state !== "stale") return;
+  const message = progressSummary(progress, view);
+  if (message === progress.lastNotice) return;
+  progress.lastNotice = message;
+  try {
+    await client.tui.showToast({ body: { title: "FactoryLine persisted progress", message, variant: "info" } });
+  } catch {
+    delete progress.lastNotice;
+  }
+}
+
 function auditTool(
   state: State,
   options: Options,
@@ -457,6 +583,7 @@ function makeHooks(
   options: Options,
   client: any,
   textFor: ReturnType<typeof makeText>,
+  progress?: Progress,
 ) {
   return {
     config: async (config: any) => setupConfig(config),
@@ -466,6 +593,7 @@ function makeHooks(
       cf_audit: auditTool(state, options, textFor, () => drainIdle(state, options, client)),
       cf_evidence: evidenceTool(textFor),
       cf_findings: findingTool(state),
+      ...(progress ? { cf_progress: progressTool(state, progress) } : {}),
     },
     "tool.execute.before": async (input: any) => markPendingEdit(state, input),
     "tool.execute.after": async (input: any) => {
@@ -473,24 +601,34 @@ function makeHooks(
         state.pending.add(input.sessionID);
       }
     },
-    event: (arg: any) =>
-      onEvent(
+    event: async (arg: any) => {
+      await onEvent(
         state,
         options.autoAudit !== false,
         options,
         client,
         textFor,
         arg,
-      ),
+      );
+      if (arg.event.type === "session.deleted") progress?.sessions.delete(arg.event.properties?.info?.id);
+      if (progress && options.notifications !== false && arg.event.type === "session.idle" &&
+          progress.sessions.has(arg.event.properties?.sessionID))
+        await progressOnIdle(state, progress, client);
+    },
     "experimental.chat.system.transform": async (_input: any, output: any) => {
       output.system.push(
         "FactoryLine tools are available. After implementation, use cf_audit then cf_evidence and include both CF and ForgeLine states and scope limits in the final build summary. Ask through native permissions before execution. If an audit was not run, report NOT_RUN. Static inventory, runtime readiness and UNBOUND observations do not establish runtime correctness or release approval.",
       );
+      if (progress)
+        output.system.push("Use cf_progress for persisted status before the final handoff. Report an unresolved checkpoint and wait for authorized human action.");
     },
     "experimental.session.compacting": async (input: any, output: any) => {
       output.context.push(
         `FactoryLine evidence handoff (observations only):\n${textFor(input.sessionID)}`,
       );
+      if (progress)
+        output.context.push("FactoryLine last observed persisted progress: " +
+          progressSummary(progress, progress.latest ?? { state: "INCOMPLETE" }));
     },
   };
 }
@@ -501,7 +639,7 @@ const FactoryLinePlugin: Plugin = async (
 ) => {
   const root = await realpath(worktree || directory);
   const state = makeState(root);
-  return makeHooks(state, options, client, makeText(state));
+  return makeHooks(state, options, client, makeText(state), await configuredProgress(root));
 };
 
 export default FactoryLinePlugin;

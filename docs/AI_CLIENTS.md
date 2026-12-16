@@ -22,6 +22,39 @@ The directory must already exist. Keep the path explicit when the client may
 open more than one workspace; this prevents an agent from silently inspecting
 the wrong checkout.
 
+## Persist an approved feature
+
+Use the updated CLI in a trusted workspace. An IDE needs no built-in goal
+feature. Choose a reviewed release contract and its exact local package once.
+
+```sh
+factory continue checkout --persist-intent --release-contract contracts/checkout.json --package dist/checkout.zip --json
+factory continue checkout --intent-status --json
+factory continue checkout --persist-intent --json
+```
+
+The first command binds an intent and may run local stages. The second reads
+the current evidence. The third resumes the same intent after a repair or
+approval. A stale binding needs review. Completed stages are reused only
+while their evidence matches. No command here publishes the package.
+
+**Claude Code** can invoke `factory continue checkout --stop-hook` as a
+project-specific [Stop hook](https://code.claude.com/docs/en/hooks#stop) from
+the trusted project root. Use an absolute trusted Factory executable and a
+fixed feature ID. The hook accepts the host event on standard input. An open
+problem requests one further turn. A matching Polymath review selects the
+first repair from security, correctness, reliability, performance and UX.
+The hook permits an explicit human checkpoint, an already active stop hook,
+or a finished or unselected intent. It never creates approvals or restarts
+a stopped host.
+
+**OpenCode** can read progress via `cf_progress`. In the trusted host
+environment set `CODE_FACTORY_OPENCODE_PROGRESS_ROOT` to the exact workspace,
+`CODE_FACTORY_OPENCODE_PROGRESS_FEATURE` to the chosen feature and
+`CODE_FACTORY_OPENCODE_PROGRESS_FACTORY` to an absolute Factory executable
+outside that workspace. A permitted manual read enables deduplicated idle
+updates for the session. Compaction carries the last observation.
+
 ## Follow work while you code
 
 **Factory Studio opens in the activity pane.** Expand **Factory Studio** in a compact pane to review the current scope and check the newest native or TypeScript First Proof receipt. The check reads local evidence on request. Use `factory studio` separately for actions that can change the project.
