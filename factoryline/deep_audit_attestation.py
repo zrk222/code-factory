@@ -993,16 +993,17 @@ def _stable_ledger_read(opened, after, current, raw):
         return False
     if (opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino):
         return False
-    return _deep_audit_io._ledger_metadata_matches(opened, after, current, raw)
+    return _deep_audit_io._ledger_metadata_matches(opened, after, raw)
 
 
-def _ledger_metadata_matches(opened, after, current, raw):
+def _ledger_metadata_matches(opened, after, raw):
+    # Times come from the open handle only. On Windows a path stat can return a
+    # just-written file's directory entry with stale times; the path is
+    # checked for identity instead.
     return (
         opened.st_size == after.st_size
         and opened.st_mtime_ns == after.st_mtime_ns
         and opened.st_ctime_ns == after.st_ctime_ns
-        and opened.st_mtime_ns == current.st_mtime_ns
-        and opened.st_ctime_ns == current.st_ctime_ns
         and len(raw) == opened.st_size
     )
 

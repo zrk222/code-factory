@@ -2653,6 +2653,39 @@ def test_gitleaks_ledger_stable_read_rejects_metadata_drift(tmp_path, monkeypatc
         deep_audit_io._read_gitleaks_ledger(target)
 
 
+def test_gitleaks_ledger_ignores_stale_path_times_but_not_a_swapped_file(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from factoryline import deep_audit_io
+
+    target = tmp_path / "ledger.json"
+    target.write_bytes(b"{}")
+    real_stat = type(target).stat
+
+    def path_stat(shift_ino):
+        def stat(self, *, follow_symlinks=True):
+            result = real_stat(self, follow_symlinks=follow_symlinks)
+            return SimpleNamespace(
+                st_mode=result.st_mode,
+                st_dev=result.st_dev,
+                st_ino=result.st_ino + shift_ino,
+                st_size=result.st_size + 1,
+                st_mtime_ns=result.st_mtime_ns - 1,
+                st_ctime_ns=result.st_ctime_ns - 1,
+            )
+
+        return stat
+
+    # Windows can report a just-written file's directory entry with stale times.
+    monkeypatch.setattr(type(target), "stat", path_stat(0))
+    assert deep_audit_io._read_gitleaks_ledger(target)[0] == {}
+    monkeypatch.setattr(type(target), "stat", path_stat(1))
+    with pytest.raises(RuntimeAuditError, match="E_GITLEAKS_LEDGER_SIZE"):
+        deep_audit_io._read_gitleaks_ledger(target)
+
+
 def test_gitleaks_rule_inventory_must_match_hash_pinned_toml():
     from factoryline.deep_audit_io import _gitleaks_rule_inventory
 
