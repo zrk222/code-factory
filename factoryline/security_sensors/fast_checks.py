@@ -514,7 +514,7 @@ def _policy_assignment(match, symbols):
 
 
 _PRIVATE_FIELDS = frozenset(
-    "ssn socialsecuritynumber socialinsurancenumber taxid taxidentifier "
+    "ssn socialsecuritynumber socialinsurancenumber taxid taxidnumber taxidentifier "
     "bankaccount bankaccountnumber accountnumber routingnumber iban cardnumber "
     "creditcardnumber cvv cvc password privatekey accesstoken apikey".split()
 )
@@ -550,7 +550,10 @@ def _record_applicable(keys):
 
 
 def _record_field(name):
-    key = re.sub(r"[\s_-]", "", name.casefold())
+    key = re.sub(r"[\s_./-]", "", name.casefold())
+    if key not in _RECORD_FIELDS:
+        # Exports abbreviate "number": "Card No", "Account #", "Routing Num".
+        key = re.sub(r"(?:no|num|nbr|#)$", "number", key)
     return key if key in _RECORD_FIELDS else ""
 
 
@@ -703,26 +706,26 @@ def _json_fields(obj):
 
 
 def _json_records(data, row):
-    # Each array is a separate export. Never join unrelated account ledgers.
+    # Sibling records in one array or one keyed object are one export, so
+    # duplicates among them are found. Never join unrelated containers.
+    if isinstance(data, dict) and (fields := _json_fields(data)):
+        yield from _record_signals([(None, fields)], row)
     todo = [data]
     while todo:
         value = todo.pop()
-        if isinstance(value, list):
-            records = (
-                (None, f)
-                for item in value
-                if isinstance(item, dict) and (f := _json_fields(item))
-            )
-            yield from _record_signals(records, row)
-            for item in value:
-                if isinstance(item, dict):
-                    todo.extend(item.values())
-                elif isinstance(item, list):
-                    todo.append(item)
-        elif isinstance(value, dict):
-            if fields := _json_fields(value):
-                yield from _record_signals([(None, fields)], row)
-            todo.extend(value.values())
+        if isinstance(value, dict):
+            children = list(value.values())
+        elif isinstance(value, list):
+            children = value
+        else:
+            continue
+        records = [
+            (None, f)
+            for item in children
+            if isinstance(item, dict) and (f := _json_fields(item))
+        ]
+        yield from _record_signals(records, row)
+        todo.extend(item for item in children if isinstance(item, (dict, list)))
 
 
 def _json_policy(text, suffix, row):

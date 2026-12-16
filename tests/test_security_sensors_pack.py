@@ -652,6 +652,33 @@ def test_financial_ledgers_isolate_currencies_and_summarize_limits(tmp_path):
     assert policy == check_file_policy(tmp_path, rows[::-1], 20)
 
 
+def test_financial_review_reads_common_headers_and_keyed_records(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    sample = {
+        "cards.csv": "transaction_id,amount,Card No.,Account #\n"
+        "t1,1,4111111111111111,12345678\n",
+        "people.csv": "transaction_id,amount,Social Security No,Tax ID Number\n"
+        "t2,1,123-45-6789,\n",
+        "masked.csv": "transaction_id,amount,Card No\nt3,1,****1111\n",
+        "keyed.json": '{"accounts":{"A":{"transactionId":"t4","amount":"1"},'
+        '"B":{"transactionId":"t4","amount":"1"}}}',
+        "split.json": '{"usd":[{"transactionId":"t5","amount":"1"}],'
+        '"cad":[{"transactionId":"t5","amount":"1"}]}',
+    }
+    for name, value in sample.items():
+        (tmp_path / name).write_bytes(value.encode())
+    rows = [{"path": k, "bytes": len(v.encode())} for k, v in sample.items()]
+    policy = check_file_policy(tmp_path, rows, 20)
+    assert sorted((lead["path"], lead["code"]) for lead in policy["leads"]) == [
+        ("cards.csv", "POLICY_SENSITIVE_FIELD"),
+        ("keyed.json", "POLICY_DUPLICATE_TRANSACTION"),
+        ("people.csv", "POLICY_SENSITIVE_FIELD"),
+    ]
+    for marker in ("4111111111111111", "12345678", "123-45-6789"):
+        assert marker not in json.dumps(policy)
+
+
 def test_financial_report_keeps_safe_leads_on_truncated_invalid_rows(tmp_path, capsys):
     fixtures = {
         "invalid.tsv": "password\tfee\nxxx1234\t11\n"
