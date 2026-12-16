@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Review Python repairs with `factory scan --fix`, triage individual findings, explain a finding ID, and undo a reviewed edit. Set shared scan defaults in `factory.toml`.
+- See the last check in a terminal or the VS Code status bar. Track a persisted feature in VS Code and OpenCode, and use a bounded Claude Code stop check with current Polymath guidance.
+- Verify an imported RED-TEAM audit against a pinned receipt, environment and exact Git diff. Optional GitHub suggestions offer a timeout on narrowly matched added lines.
+
 - Open **Error replay** in Live to copy a repair brief, save an observation receipt, or request a staged recheck in assisted mode. Live links the original and retry evidence and celebrates a verified return to zero open issues.
 - Open AppForge designs from the raised gallery button beside connection status in Live.
 - See stage progress, elapsed time and a measured ETA inside the token meter. A burst marks the last matched recovery, with a motion-free alternative.

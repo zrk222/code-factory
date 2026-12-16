@@ -1279,7 +1279,9 @@
         <ul id="limit-reasons"></ul>
         <p class="details">Paths stay local. See the scan receipt under <code>file_policy.files</code> for the reason recorded against each path.</p>
       </details>
-      <details><summary>Receipt digest</summary><code id="review-pin"></code></details>
+      <details><summary>Receipt digest</summary><code id="review-pin"></code>
+        <code id="audit-pin" hidden style="overflow-wrap:anywhere;user-select:all"></code>
+      </details>
     </section>
     <div class="grid-2">
       <section id="brick-detail" class="panel" hidden aria-labelledby="brick-detail-title">
@@ -3293,7 +3295,8 @@
         document.getElementById("check-meta").textContent=[
           daily.scope==="pr"?"Pull request":daily.scope==="staged"?"Staged files":daily.scope,daily.task,
           !emptyStage && Number.isInteger(daily.lanes) ? daily.lanes+(daily.lanes===1?" check":" checks") : "",
-          Number.isFinite(daily.elapsed_ms) ? elapsed(daily.elapsed_ms) : ""
+          Number.isFinite(daily.elapsed_ms) ? elapsed(daily.elapsed_ms) : "",
+          daily.audit_at_check ? "RED-TEAM at check · " + daily.audit_at_check.verdict : ""
         ].filter(Boolean).join(" · ");
         const labels = {correctness:"Correctness",security:"Security",performance:"Check time",ux:"UX",reliability:"Reliability"};
         const chips = Object.entries(daily.review?.lenses || {}).map(([name, item]) => {
@@ -3307,6 +3310,9 @@
         const pin=document.getElementById("review-pin");
         pin.textContent=daily.receipt_sha256 || "";
         pin.parentElement.hidden=!pin.textContent;
+        const auditPin=document.getElementById("audit-pin");
+        auditPin.hidden=!daily.audit_at_check;
+        auditPin.textContent=daily.audit_at_check ? "RED-TEAM · " + daily.audit_at_check.receipt_sha256 : "";
         paintFileLimits(daily,check.dataset.pin!==pin.textContent);
         if(check.dataset.pin!==pin.textContent)pin.parentElement.open=false;
         check.dataset.pin=pin.textContent;

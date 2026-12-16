@@ -257,6 +257,20 @@ def test_persisted_package_waits_and_resumes_exact_verified_intent(
     assert view["package_sha256"] == ready["package_sha256"]
     assert view["sequence_receipts_sha256"] == ready["sequence_receipts_sha256"]
     assert "package" not in view
+    assert (
+        main(
+            [
+                "continue",
+                "feature",
+                "--root",
+                str(tmp_path),
+                "--intent-status",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out) == view
     assert main(argv) == 0
     assert json.loads(capsys.readouterr().out) == ready
 
@@ -2105,3 +2119,101 @@ def test_persisted_package_uses_real_strict_sequence_receipts(
     assert main(argv) == 1
     assert json.loads(capsys.readouterr().out)["status"] == "BLOCKED"
     assert delivered.read_bytes() == package.read_bytes()
+
+
+def test_intent_status_and_stop_hook_never_launch_stages(tmp_path, monkeypatch, capsys):
+    import io
+    import sys
+    from factoryline.cli import main
+    from factoryline import continuation
+
+    flags = ["continue", "feature", "--root", str(tmp_path)]
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("status must not run or persist the assembly")
+
+    monkeypatch.setattr(continuation, "continue_assembly", forbidden)
+    monkeypatch.setattr(continuation, "persist_release_intent", forbidden)
+    assert continuation.intent_status(tmp_path, "feature") == {"state": "not_started"}
+    assert main([*flags, "--intent-status", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"state": "not_started"}
+    assert main([*flags, "--intent-status", "--persist-intent"]) == 2
+    capsys.readouterr()
+    assert not (tmp_path / ".factory" / "continuation" / "feature").exists()
+    directory = tmp_path / ".factory" / "continuation" / "feature"
+    directory.mkdir(parents=True)
+    assert continuation.intent_status(tmp_path, "feature") == {"state": "stale"}
+
+    def decide(active, **custom):
+        event = dict(hook_event_name="Stop", stop_hook_active=active, cwd=str(tmp_path))
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({**event, **custom})))
+        assert main([*flags, "--stop-hook"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    assert decide(False)["decision"] == "block"
+    assert decide(True) == {}
+    for status in ("WAITING_FOR_HUMAN", "LOCAL_PACKAGE_READY", "BLOCKED"):
+        monkeypatch.setattr(
+            continuation, "persisted_intent_view", lambda *args: dict(status=status)
+        )
+        response = decide(False, last_assistant_message="Not a directive")
+        assert ("decision" in response) == (status == "BLOCKED")
+        assert "Not a directive" not in str(response)
+    with pytest.raises(ValueError, match="roots must match"):
+        continuation._stop_decision(
+            {},
+            dict(hook_event_name="Stop", cwd=str(tmp_path.parent)),
+            tmp_path,
+            "feature",
+        )
+    with pytest.raises(ValueError):
+        continuation.intent_status(tmp_path, "../other")
+
+
+def test_polymath_handoff_binds_the_current_receipt_and_never_relays_user_text(
+    tmp_path, monkeypatch, capsys
+):
+    from argparse import Namespace
+    from factoryline import continuation, live_activity
+
+    report = dict(
+        receipt_sha256="a" * 64,
+        review=dict(
+            priority="reliability",
+            repair="hsf",
+            next_action="untrusted",
+            lenses={
+                name: dict(state="limited")
+                for name in (
+                    "correctness",
+                    "security",
+                    "performance",
+                    "ux",
+                    "reliability",
+                )
+            },
+        ),
+    )
+    context = dict(state="match", receipt="a" * 64)
+    monkeypatch.setattr(live_activity, "live_review_context", lambda root: context)
+    monkeypatch.setattr(
+        live_activity, "_workspace_operations", lambda root: ([], report)
+    )
+    result = continuation._polymath_handoff(tmp_path)
+    assert "HSF" in result and "untrusted" not in result
+    report["receipt_sha256"] = "b" * 64
+    assert not continuation._polymath_handoff(tmp_path)
+    context["state"] = "changed"
+    assert not continuation._polymath_handoff(tmp_path)
+    args = Namespace(
+        persist_intent=False,
+        dry_run=False,
+        package=None,
+        release_contract=None,
+        usage_json=None,
+        feature="sample",
+        root=tmp_path,
+        stop_hook=False,
+    )
+    assert continuation.intent_readback(args) == 0
+    assert json.loads(capsys.readouterr().out) == {"state": "not_started"}

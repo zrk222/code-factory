@@ -3,6 +3,45 @@
 Code Factory is most useful when it meets code you already own. Start with one
 small feature or risky workflow, not a whole migration.
 
+## Review a change in a trusted workspace
+
+These commands require the updated CLI from this checkout. Start with `factory
+check --staged`. A pass covers the measured scope. Add `--explain` for the lanes.
+A limited scan still says so. JSON, SARIF and strict exit rules stay intact.
+
+| Action | Command |
+| --- | --- |
+| Review the exact changes before writing | `factory scan --fix` |
+| Work through individual findings | `factory scan --triage` |
+| Read the latest recorded reason, location and available call context | `factory explain ID_PREFIX` |
+| Restore the last group of reviewed changes | `factory undo` |
+| Read recent local status or measured weekly outcomes | `factory pulse` or `factory pulse --week` |
+
+The fixer handles narrow Python forms such as `requests.get(url)` and a direct
+single-executable `subprocess.run` with a literal argument list. Check the
+timeout and executable lookup before accepting. Switching off shell processing
+can change behavior. Enter applies the preview and reruns the scan. Other keys
+cancel. No staging, test execution or merge is implied.
+
+In triage, use ↑/↓ to move, **f** to select a proposed fix, **a** to select a
+baseline acceptance, **s** to skip and **q** to finish selecting. Enter confirms
+the batch. Acceptances need an owner, a reason and an expiry. Unsupported
+findings still need manual review. Commit the baseline separately for review.
+
+`factory config-init` creates `factory.toml` only if absent. Under `[scan]`,
+set `fail_on = "high"`, `baseline = ".factory/scan-baseline.json"` for an
+existing baseline, or `ignore_paths = ["generated/**"]`. Project policy may
+keep the default HIGH threshold or tighten it to MEDIUM or LOW. Use
+`--fail-on critical` explicitly to fail on CRITICAL findings only. Explicit
+flags take precedence over project policy.
+Ignore patterns only fold low-priority human output on passing gates.
+`--explain` restores the full list. Machine evidence includes every row.
+
+Local explanations and undo records live under `~/.factoryline/review` by
+workspace hash. Undo refuses changed content. It covers approved repairs,
+baseline edits and config creation. Keep this directory private. For a specific
+saved scan use `factory explain ID_PREFIX --report scan.json`.
+
 ## Check one of your own tests first
 
 ```powershell

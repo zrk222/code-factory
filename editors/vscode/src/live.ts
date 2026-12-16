@@ -7,9 +7,13 @@ import { runCommand } from "@factoryline/proof-client";
 import { factoryExecutable } from "./runner";
 
 const markerPattern = ".factory/{live,live-*}/panel.json";
+const operationPattern = ".factory/{live,live-*}/operation-*.json";
 const markerPath = /^\.factory[/\\]live(?:-[a-f0-9]{24})?[/\\]panel\.json$/;
 const markerLimit = 65536;
-const healthLimit = 2048;
+const responseLimit = 2048;
+const longCheckMs = 15_000;
+const runningExpiryMs = 10_000;
+const verdictExpiryMs = 120_000;
 const dismissalKey = "factoryline.live.dismissed";
 
 type LiveMarker = {
@@ -18,6 +22,16 @@ type LiveMarker = {
   port: number;
   workspace_sha256: string;
   started_ms: number;
+  trigger?: "check" | "scan";
+};
+
+type PulseState = "green" | "amber" | "red" | "running" | "unknown";
+type LivePulse = {
+  id: string;
+  action: "check" | "scan";
+  state: PulseState;
+  started_ms: number;
+  elapsed_ms: number;
 };
 
 function editorLiveHost(): "vscode" | "cursor" {
@@ -65,44 +79,57 @@ async function readMarker(root: string, file: string, host: string): Promise<Liv
     const expected = createHash("sha256").update(resolvedRoot + suffix).digest("hex");
     if (marker.workspace_sha256 !== expected) return;
     const age = Date.now() - marker.started_ms;
-    if (age < 0 || age > 30_000) return;
+    if (age < 0 || age > 30_000 ||
+      (marker.trigger !== undefined && marker.trigger !== "check" && marker.trigger !== "scan")) return;
     return marker;
   } finally {
     await stream.close();
   }
 }
 
-function verifyHealth(marker: LiveMarker): Promise<boolean> {
+function readViewer(marker: LiveMarker, endpoint: "health" | "pulse", timeout: number): Promise<Record<string, unknown> | undefined> {
   return new Promise(resolve => {
-    const request = http.get("http://127.0.0.1:" + marker.port + "/api/live/health", response => {
+    const request = http.get("http://127.0.0.1:" + marker.port + "/api/live/" + endpoint, response => {
       if (response.statusCode !== 200) {
         response.destroy();
-        resolve(false);
+        resolve(undefined);
         return;
       }
       let body = "";
       response.setEncoding("utf8");
       response.on("data", chunk => {
         body += chunk;
-        if (Buffer.byteLength(body) > healthLimit) {
-          resolve(false);
+        if (Buffer.byteLength(body) > responseLimit) {
+          resolve(undefined);
           request.destroy();
         }
       });
       response.on("end", () => {
         try {
-          const health = JSON.parse(body);
-          resolve(health.schema === "factory.live-view.v1" && health.workspace_sha256 === marker.workspace_sha256);
+          const view = JSON.parse(body);
+          resolve(view?.workspace_sha256 === marker.workspace_sha256 ? view : undefined);
         } catch {
-          resolve(false);
+          resolve(undefined);
         }
       });
-      response.on("error", () => resolve(false));
+      response.on("error", () => resolve(undefined));
     });
-    const deadline = setTimeout(() => { request.destroy(); resolve(false); }, 250);
+    const deadline = setTimeout(() => { request.destroy(); resolve(undefined); }, timeout);
     request.on("close", () => clearTimeout(deadline));
-    request.on("error", () => resolve(false));
+    request.on("error", () => resolve(undefined));
   });
+}
+
+function parsePulse(latest: unknown): LivePulse | undefined {
+  if (!latest || typeof latest !== "object") return;
+  const pulse = latest as LivePulse;
+  if (typeof pulse.id !== "string" || !/^operation-[0-9]{20}-(?:[a-f0-9]{16}-)?[a-f0-9]{32}$/.test(pulse.id) ||
+    (pulse.action !== "check" && pulse.action !== "scan") ||
+    !["green", "amber", "red", "running", "unknown"].includes(pulse.state) ||
+    !Number.isSafeInteger(pulse.started_ms) || pulse.started_ms <= 0 || pulse.started_ms > Date.now() ||
+    !Number.isSafeInteger(pulse.elapsed_ms) || pulse.elapsed_ms < 0 ||
+    pulse.started_ms + pulse.elapsed_ms > Date.now() + 1_000) return;
+  return pulse;
 }
 
 function panelHtml(port: number): string {
@@ -128,7 +155,11 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
   const panels = new Map<string, { panel: vscode.WebviewPanel; marker: LiveMarker }>();
   const prior = new Map<string, LiveMarker>();
   const pending = new Set<string>();
-  const refresh = new Set<string>();
+  const refresh = new Map<string, "marker" | "operation">();
+  const pulses = new Map<string, { pulse: LivePulse; expires: number; root: string }>();
+  const notified = new Map<string, string>();
+  const prompted = new Map<string, string>();
+  let expiration: ReturnType<typeof setTimeout> | undefined;
   const saved = context.workspaceState?.get<boolean | string[]>(dismissalKey);
   let legacyDismissal = saved === true;
   const dismissed = new Set(Array.isArray(saved) ? saved : []);
@@ -138,27 +169,100 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
   let disposed = false;
   const autoAllowed = () => !legacyDismissal && liveMode() === "auto";
 
-  async function show(uri: vscode.Uri, automatic: boolean): Promise<boolean> {
+  function activeRoot(): vscode.WorkspaceFolder | undefined {
+    const active = vscode.window.activeTextEditor?.document.uri;
+    const roots = vscode.workspace.workspaceFolders;
+    return (active && vscode.workspace.getWorkspaceFolder(active)) ??
+      (roots?.length === 1 ? roots[0] : undefined);
+  }
+
+  function paintStatus(): void {
+    clearTimeout(expiration);
+    if (!status) return;
+    const root = activeRoot()?.uri.fsPath;
+    const now = Date.now();
+    const latest = [...pulses.values()]
+      .filter(sample => sample.root === root && sample.expires > now)
+      .sort((a, b) => b.pulse.started_ms - a.pulse.started_ms)[0];
+    const state = latest?.pulse.state ?? "unknown";
+    const label = { green: "Clean", amber: "Limited coverage", red: "Blocked", running: "Running", unknown: "Unknown" }[state];
+    const hue = { green: "charts.green", amber: "charts.yellow", red: "charts.red", running: "charts.yellow", unknown: "descriptionForeground" }[state];
+    status.text = "$(circle-filled) CF Studio · " + label;
+    status.color = new vscode.ThemeColor(hue);
+    status.tooltip = latest
+      ? `Factory Live ${latest.pulse.action}: ${label}. Open Code Factory Live beside the editor.`
+      : "No current check or scan verdict. Open Code Factory Live beside the editor.";
+    if (latest) expiration = setTimeout(paintStatus, latest.expires - now);
+  }
+
+  async function updatePulse(key: string, marker: LiveMarker, root: string): Promise<boolean> {
+    const view = await readViewer(marker, "pulse", 1_000);
+    if (!available() || !autoAllowed() || activeRoot()?.uri.fsPath !== root) return false;
+    const verified = view?.schema === "factory.live-pulse.v1";
+    const latest = verified ? parsePulse(view.latest) : undefined;
+    const previousResult = latest && marker.trigger === latest.action && latest.state !== "running" &&
+      latest.started_ms + latest.elapsed_ms < marker.started_ms;
+    const pulse = previousResult ? undefined : latest;
+    const previous = pulses.get(key)?.pulse;
+    const now = Date.now();
+    const expires = pulse && (pulse.state === "running"
+      ? now + runningExpiryMs : pulse.started_ms + pulse.elapsed_ms + verdictExpiryMs);
+    if (pulse && expires && expires > now) pulses.set(key, { pulse, expires, root });
+    else pulses.delete(key);
+    paintStatus();
+    if (pulse && expires && expires > now && previous?.id === pulse.id &&
+      previous.state === "running" && pulse.state !== "running" && pulse.state !== "unknown" &&
+      pulse.elapsed_ms >= longCheckMs && notified.get(key) !== pulse.id && !dismissed.has(marker.workspace_sha256)) {
+      notified.set(key, pulse.id);
+      const result = { green: "clean", amber: "limited coverage", red: "blocked" }[pulse.state];
+      void vscode.window.showInformationMessage(`Factory Live ${pulse.action} finished: ${result}.`);
+    }
+    return verified;
+  }
+
+  async function show(uri: vscode.Uri, automatic: boolean, reason: "marker" | "operation" = "marker"): Promise<boolean> {
     if (!available() || uri.scheme !== "file" || (automatic && !autoAllowed())) return false;
     const root = vscode.workspace.getWorkspaceFolder(uri)?.uri;
     if (!root || root.scheme !== "file") return false;
+    if (automatic && activeRoot()?.uri.fsPath !== root.fsPath) return false;
     // Each app in the same worktree owns a distinct, validated marker.
     const key = uri.fsPath;
     if (automatic && pending.has(key)) {
-      refresh.add(key);
+      if (reason === "marker" || !refresh.has(key)) refresh.set(key, reason);
       return false;
     }
     if (automatic) pending.add(key);
     try {
-      const marker = await readMarker(root.fsPath, uri.fsPath, host) ?? (!automatic ? prior.get(key) : undefined);
+      const usablePrior = !automatic || reason === "operation";
+      const marker = await readMarker(root.fsPath, uri.fsPath, host) ?? (usablePrior ? prior.get(key) : undefined);
       if (!marker) return false;
       const muted = () => automatic && (!autoAllowed() || dismissed.has(marker.workspace_sha256));
-      if (muted() || !await verifyHealth(marker) || !available() || muted()) return false;
+      const previousMarker = prior.get(key);
+      const selected = activeRoot()?.uri.fsPath === root.fsPath;
+      const isQuietOperation = automatic && (marker.trigger !== undefined || reason === "operation");
+      if (previousMarker && automatic && previousMarker.started_ms > marker.started_ms) return false;
+      if (automatic && selected && (isQuietOperation || !muted())) {
+        const verified = await updatePulse(key, marker, root.fsPath);
+        if (verified) prior.set(key, marker);
+        if (isQuietOperation) {
+          const sample = pulses.get(key);
+          const pulse = sample?.pulse;
+          if (!verified || !sample || sample.expires <= Date.now() || pulse?.state !== "red" ||
+            (marker.trigger && (pulse.action !== marker.trigger || pulse.started_ms + pulse.elapsed_ms < marker.started_ms)) ||
+            prompted.get(key) === pulse.id || muted()) return false;
+          prompted.set(key, pulse.id);
+        }
+      } else if (isQuietOperation) {
+        return false;
+      }
+      if (muted() || !available()) return false;
+      if (!isQuietOperation &&
+        (await readViewer(marker, "health", 250))?.schema !== "factory.live-view.v1") return false;
+      if (!available() || muted()) return false;
       if (!automatic && (dismissed.delete(marker.workspace_sha256) || legacyDismissal)) {
         legacyDismissal = false;
         persistDismissals();
       }
-      if (automatic && (prior.get(key)?.started_ms ?? 0) > marker.started_ms) return false;
       prior.set(key, marker);
       const existing = panels.get(key);
       if (existing) {
@@ -189,17 +293,18 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
     } finally {
       if (automatic) {
         pending.delete(key);
-        if (refresh.delete(key)) void show(uri, true);
+        const queued = refresh.get(key);
+        if (queued) {
+          refresh.delete(key);
+          void show(uri, true, queued);
+        }
       }
     }
   }
 
   async function discover(automatic: boolean, launch = false, selected?: vscode.WorkspaceFolder): Promise<void> {
     if (!available() || (automatic && !autoAllowed()) || !vscode.workspace.workspaceFolders?.length) return;
-    const active = vscode.window.activeTextEditor?.document.uri;
-    const roots = vscode.workspace.workspaceFolders;
-    const folder = selected ?? (active && vscode.workspace.getWorkspaceFolder(active)) ??
-      (roots.length === 1 ? roots[0] : automatic ? undefined : await vscode.window.showWorkspaceFolderPick());
+    const folder = selected ?? activeRoot() ?? (automatic ? undefined : await vscode.window.showWorkspaceFolderPick());
     if (!automatic && folder?.uri.scheme !== "file") return;
     const files = (await vscode.workspace.findFiles(markerPattern, null, 128)).filter(file =>
       automatic || vscode.workspace.getWorkspaceFolder(file)?.uri.fsPath === folder?.uri.fsPath);
@@ -229,11 +334,10 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
 
   const status = vscode.window.createStatusBarItem?.(vscode.StatusBarAlignment.Left, 25);
   if (status) {
-    status.text = "$(dashboard) CF Studio";
-    status.tooltip = "Open Code Factory Live beside the editor";
     status.command = "factoryline.openLiveActivity";
     context.subscriptions.push(status);
   }
+  paintStatus();
 
   function bindTerminal(): void {
     if (available() && vscode.workspace.workspaceFolders?.some(folder => folder.uri.scheme === "file")) status?.show();
@@ -246,8 +350,26 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
 
   bindTerminal();
   const watcher = vscode.workspace.createFileSystemWatcher("**/" + markerPattern, false, false, true);
+  const operations = vscode.workspace.createFileSystemWatcher("**/" + operationPattern);
+  function onOperation(uri: vscode.Uri): void {
+    const folder = uri.scheme === "file" ? vscode.workspace.getWorkspaceFolder(uri) : undefined;
+    if (!folder || activeRoot()?.uri.fsPath !== folder.uri.fsPath || !autoAllowed()) return;
+    const key = path.join(path.dirname(uri.fsPath), "panel.json");
+    if (prior.get(key)?.trigger || pulses.has(key) || pending.has(key)) {
+      void show(vscode.Uri.file(key), true, "operation");
+    }
+  }
+  const activeEditor = vscode.window.onDidChangeActiveTextEditor?.(() => {
+    paintStatus();
+    void discover(true).catch(() => {});
+  });
+  if (activeEditor) context.subscriptions.push(activeEditor);
   context.subscriptions.push(
     watcher,
+    operations,
+    operations.onDidCreate(onOperation),
+    operations.onDidChange(onOperation),
+    operations.onDidDelete(onOperation),
     watcher.onDidCreate(uri => { void show(uri, true); }),
     watcher.onDidChange(uri => { void show(uri, true); }),
     vscode.workspace.onDidGrantWorkspaceTrust(() => { bindTerminal(); void discover(true).catch(() => {}); }),
@@ -255,7 +377,12 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
       if (!available()) return;
       await discover(false, true);
     }),
-    { dispose() { disposed = true; for (const { panel } of panels.values()) panel.dispose(); panels.clear(); } },
+    { dispose() {
+      disposed = true;
+      clearTimeout(expiration);
+      for (const { panel } of panels.values()) panel.dispose();
+      panels.clear();
+    } },
   );
   void discover(true).catch(() => {});
 }

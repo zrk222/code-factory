@@ -2485,9 +2485,38 @@ const context = {payload:{repository:repo,workflow_run:run},repo:{owner:'test',r
 const pr = {state:'open',head:{sha,repo,ref:'demo'},base:{repo,ref:'main'}};
 const artifact = {workflow_run:{id:12,head_sha:sha},id:71,name:'cf-advisory-2',size_in_bytes:100};
 const writes = [], outputs = {};
+const reviews = [];
+const blobSha = 'b'.repeat(40);
+const treeSha = 'c'.repeat(40);
+const triple = '"'.repeat(3);
+const original = [
+  'import requests', 'requests.get(url)', triple, 'requests.get(url)', triple,
+  'response = requests.get(url)', 'requests.get("test-value-not-for-comments")',
+  'raise RuntimeError("top-level code must never run")',
+].join('\\n');
+let source = Buffer.from(original), extraEntries = [], forcedSize, blobReads = 0;
+const file = {filename:'client.py',status:'modified',sha:blobSha,additions:3,deletions:1,
+  patch:['@@ -1,5 +1,7 @@', ' import requests', ' requests.get(url)', ' '+triple, '+requests.get(url)',
+    ' '+triple, '-old()', '+response = requests.get(url)', '+requests.get("test-value-not-for-comments")'].join('\\n')};
+let changedOnReview = false;
+let staleAttempt = false, historyPages = 0, fullHistory = false;
+const listReviews = async () => {
+  historyPages++;
+  if (changedOnReview) pr.base.sha = 'd'.repeat(40);
+  if (fullHistory) return {data:Array.from({length:100},()=>({}))};
+  return {data:reviews};
+};
 const record = async item => writes.push(item);
-const github = {paginate:async()=>[],rest:{pulls:{get:async()=>({data:pr})},
-  actions:{getWorkflow:async()=>({data:{id:17}}),getWorkflowRun:async()=>({data:run}),
+const github = {paginate:async()=>[],rest:{pulls:{
+    get:async()=>({data:structuredClone(pr)}), listFiles:async()=>({data:[file]}),listReviews,
+    createReview:async review=>{await record(review);reviews.push({...review,user:{login:'github-actions[bot]'}});}},
+  git:{getCommit:async request=>{assert.equal(request.commit_sha,sha);return {data:{sha,tree:{sha:treeSha}}};},
+    getTree:async request=>{assert.equal(request.tree_sha,treeSha);return {data:{sha:treeSha,truncated:false,
+      tree:[{path:'client.py',type:'blob',mode:'100644',sha:blobSha,size:forcedSize ?? source.length},...extraEntries]}};},
+    getBlob:async request=>{assert.equal(request.file_sha,blobSha);blobReads++;
+    return {data:{sha:blobSha,encoding:'base64',size:source.length,content:source.toString('base64')}};}},
+  actions:{getWorkflow:async()=>({data:{id:17}}),getWorkflowRun:async()=>({data:{
+      ...run,run_attempt:run.run_attempt+Number(staleAttempt && historyPages > 0)}}),
     listWorkflowRunArtifacts:async()=>({data:{total_count:1,artifacts:[artifact]}})},
   issues:{createComment:record,updateComment:record},checks:{create:record}}};
 const execute = f => f(context,github,{setOutput:(k,v)=>outputs[k]=v},require);
@@ -2512,6 +2541,40 @@ const save = data => fs.writeFileSync('cf-input/advisory.json',JSON.stringify(da
   await execute(bind);await execute(post); assert.equal(writes.length,7);
   assert.equal(writes[3].conclusion,'failure');assert.match(writes[6].body,/factory-redteam-state:/);
   board.lanes[0].check='arbitrary';save(board);await assert.rejects(execute(post));assert.equal(writes.length,7);
+  run.name='FactoryLine Proof Review';run.path='.github/workflows/factory-pr-proof-review.yml';
+  save({head_sha:sha,findings:[],changed_paths:['client.py'],unproven_claims:[],payload_sha256:'1'.repeat(64),
+        inline:[{line:1,body:'@everyone injected replacement'}]});
+  process.env.INLINE_SUGGESTIONS='true';
+  pr.base.sha='c'.repeat(40);pr.changed_files=1;
+  changedOnReview=true;await execute(post);assert.equal(reviews.length,0);
+  changedOnReview=false;
+  historyPages=0;staleAttempt=true;await execute(post);assert.equal(reviews.length,0);staleAttempt=false;
+  file.additions=4;await execute(post);assert.equal(reviews.length,0);
+  file.additions=3;
+  const previouslyRead = blobReads;
+  forcedSize=131073;await execute(post);forcedSize=undefined;
+  extraEntries=[{path:'vendor/requests',type:'tree'}];await execute(post);extraEntries=[];
+  assert.equal(blobReads,previouslyRead);assert.equal(reviews.length,0);
+  for (const rebind of ['requests = replacement', 'def read(requests): pass',
+    'from other import client as requests', 'import other as requests', 'requests.get = replacement',
+    'client = requests', 'setattr(requests, "get", replacement)',
+    'from other import *']) {
+    source=Buffer.from(original+'\\n'+rebind);await execute(post);assert.equal(reviews.length,0);
+  }
+  source=Buffer.from(original);
+  fullHistory=true;historyPages=0;await execute(post);
+  assert.equal(historyPages,5);assert.equal(reviews.length,0);
+  fullHistory=false;await execute(post);
+  assert.equal(reviews.length,1);
+  assert.equal(reviews[0].event,'COMMENT');
+  assert.equal(reviews[0].commit_id,sha);
+  const [{path,line,side,body}] = reviews[0].comments;
+  assert.equal(reviews[0].comments.length,1);
+  assert.deepEqual({path,line,side},{path:'client.py',line:6,side:'RIGHT'});
+  const fence = String.fromCharCode(96).repeat(3);
+  assert.ok(body.endsWith(fence+'suggestion\\nresponse = requests.get(url, timeout=10)\\n'+fence));
+  assert.doesNotMatch(JSON.stringify(writes), /injected replacement|test-value-not-for-comments/);
+  await execute(post);assert.equal(reviews.length,1);
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """,
         encoding="utf-8",

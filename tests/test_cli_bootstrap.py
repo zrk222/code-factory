@@ -4504,7 +4504,12 @@ def test_daily_check_security_policy_ignores_candidate_override(
     policy.parent.mkdir()
     policy.write_text(
         json.dumps(
-            {"required_security": {"staged": ["patterns"], "pr": ["dependencies"]}}
+            {
+                "required_security": {
+                    "staged": ["patterns"],
+                    "pr": ["dependencies", "red_team"],
+                }
+            }
         ),
         encoding="utf8",
     )
@@ -4529,8 +4534,13 @@ def test_daily_check_security_policy_ignores_candidate_override(
     assert staged["verdict"] == "BLOCK"
     commit("override")
     result = _daily_verdict(tmp_path, capsys, "--since", "HEAD~1")
-    assert result["security_controls"]["missing_required"] == ["dependencies"]
+    assert result["security_controls"]["missing_required"] == [
+        "dependencies",
+        "red_team",
+    ]
     assert result["verdict"] == "BLOCK"
+    assert not result["lanes"]
+    assert any("--redteam-" in action for action in result["actions"])
 
 
 def test_daily_check_dependency_failure_has_printable_scan_row(
@@ -4642,6 +4652,7 @@ def test_daily_check_security_policy_rejects_unknown_scopes_and_controls():
 
     for bad in (
         {"staged": ["workers"]},
+        {"staged": ["red_team"]},
         {"pr": ["typo"]},
         {"pr": "static"},
         {"all": []},
@@ -4707,3 +4718,26 @@ def test_check_staged_text_skips_unavailable_parser_and_budgeted_paths(
     assert result["coverage"]["json"]["checked"] == 1
     assert result["coverage"]["markdown"]["checked"] == 0
     assert result["findings"] == []
+
+
+def test_assisted_panel_receives_launch_policy_before_workspace_access(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli_studio, cli_bootstrap, repo_coordination
+
+    calls = []
+
+    def stop_at_index(*args):
+        calls.append("index")
+        raise ValueError("fixture ends before index")
+
+    monkeypatch.setattr(repo_coordination, "_check_git", stop_at_index)
+    monkeypatch.setattr(
+        cli_bootstrap, "apply_launch_default_mode", lambda: calls.append("policy")
+    )
+    args = ["--root", str(tmp_path), "--assist"]
+    assert cli_studio.run_live(args) == 2
+    assert "launch policy" in capsys.readouterr().err
+    assert not calls
+    assert cli_bootstrap.main(["live", *args]) == 2
+    assert calls == ["policy", "index"]

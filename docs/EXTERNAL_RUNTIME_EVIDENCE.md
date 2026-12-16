@@ -137,6 +137,35 @@ false-positive counts and explicit coverage. Those measurements are pending.
 
 **Verification scope.** The bridge [transport tests](../tests/test_redteam_bridge.py) exercise real HTTP on loopback with simulated responses. The local stub review covered setup, the tool list, submission, polling, remote refusal and rejected credentials. It did not exercise `jobs` or `drop-zone` against the private service. No live server validation or independent security rating follows from these tests.
 
+### Bind a defensive audit to a PR check
+
+The updated CLI can require an already imported local RED-TEAM observation.
+Supply the trusted receipt digest independently. The expected `code_version`
+is the exact clean Git HEAD. The expected `snapshot_id` is the PR check’s
+`snapshot.change_sha256` for the same base and commit.
+
+```sh
+factory check --since origin/main --redteam-receipt .factory/external-evidence/audit.json \
+  --redteam-sha256 "$EXPECTED_RECEIPT_SHA256" --redteam-project checkout \
+  --redteam-test approval --redteam-environment linux-node-22 --json
+```
+
+All five fields are required together. A passing observation needs a hash-bound
+artifact, `failure_kind` set to `none`, null failed-step fields, and empty
+failure notes. The final PR checkpoint rechecks the imported evidence.
+A failed observation, missing evidence
+or scope mismatch blocks that request. A matching pass is external evidence
+only. It cannot approve a release or replace the required local checks.
+Readback sends no network traffic and consumes no report allowance.
+
+To require it on every PR, add `"red_team"` to `required_security.pr` in the
+trusted base revision’s `.factory/check.json`. Preserve existing requirements.
+A change on the candidate branch cannot drop this control. Run the check
+from trusted tooling and supply the five inputs from the review system,
+including the independently obtained digest. Omitting them blocks the check
+before project tests run. This control is unavailable on staged files.
+Live shows what the last check observed. Run a new check after a retest.
+
 ### Import a defensive RED-TEAM report
 
 Export an independently reviewed report from a test of a system you own.

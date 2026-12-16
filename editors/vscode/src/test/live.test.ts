@@ -19,8 +19,15 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
   const scopedHash = (letter: string) => createHash("sha256").update(resolvedRoot + "-" + letter.repeat(24)).digest("hex");
   const workspaceId = scopedHash("a");
   let requests = 0;
+  let pulseRequests = 0;
+  let latest: Record<string, unknown> | null = null;
   let observedHash = workspaceId;
   const server = http.createServer((request, response) => {
+    if (request.url === "/api/live/pulse") {
+      pulseRequests += 1;
+      response.end(JSON.stringify({ schema: "factory.live-pulse.v1", workspace_sha256: observedHash, latest }));
+      return;
+    }
     requests += 1;
     assert.equal(request.url, "/api/live/health");
     response.end(JSON.stringify({ schema: "factory.live-view.v1", workspace_sha256: observedHash }));
@@ -34,13 +41,15 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
     fs.writeFile(markerUri.fsPath, JSON.stringify({ ...record, started_ms: Date.now(), ...fields }));
 
   let onMarker!: (uri: LocalUri) => void;
+  let onOperation!: (uri: LocalUri) => void;
   let openLive!: () => Promise<void>;
   let trusted = false;
   let remote: string | undefined;
   let dismissed: string[] = [];
   let statusVisible = false;
   let picked = false;
-  const status = { command: "", show() { statusVisible = true; }, dispose() {} };
+  const status = { command: "", text: "", color: { id: "" }, show() { statusVisible = true; }, dispose() {} };
+  const messages: string[] = [];
   let grant = () => {};
   let visibleFiles = [markerUri];
   const terminal: string[] = [];
@@ -51,6 +60,8 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
   const reveals: number[] = [];
   const fake = {
     env: { appName: "Cursor", get remoteName() { return remote; } },
+    Uri: { file: (fsPath: string) => ({ fsPath, scheme: "file" }) },
+    ThemeColor: class { constructor(readonly id: string) {} },
     ViewColumn: { Beside: -2 },
     StatusBarAlignment: { Left: 1 },
     workspace: {
@@ -58,15 +69,22 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
       workspaceFolders: [{ uri: rootUri }],
       getWorkspaceFolder: () => ({ uri: rootUri }),
       findFiles: async () => visibleFiles,
-      createFileSystemWatcher: () => ({
+      createFileSystemWatcher: (pattern: string) => ({
         ...disposable,
-        onDidCreate: (handler: typeof onMarker) => { onMarker = handler; return disposable; },
+        onDidCreate: (handler: typeof onMarker) => {
+          if (pattern.endsWith("panel.json")) onMarker = handler;
+          else onOperation = handler;
+          return disposable;
+        },
         onDidChange: () => disposable,
+        onDidDelete: () => disposable,
       }),
       onDidGrantWorkspaceTrust: (handler: () => void) => { grant = handler; return disposable; },
     },
     window: {
       createStatusBarItem: () => status,
+      onDidChangeActiveTextEditor: () => disposable,
+      showInformationMessage: async (message: string) => { messages.push(message); },
       showQuickPick: async (options: {file: LocalUri}[]) => {
         picked = true;
         return options.find(item => item.file.fsPath === markerUri.fsPath);
@@ -124,6 +142,7 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
     assert.deepEqual(terminal, []);
     assert.equal(statusVisible, false);
     assert.equal(status.command, "factoryline.openLiveActivity");
+    assert.match(status.text, /Unknown$/);
     for (const name of ["Visual Studio Code", "VSCodium", "Windsurf", "Trae", "Kiro", "Antigravity"]) {
       fake.env.appName = name;
       trusted = true;
@@ -219,6 +238,61 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
     assert.equal(panels.length, 3);
     assert(statusVisible);
     assert.deepEqual(reveals, [3]);
+
+    const third = { scheme: "file", fsPath: path.join(root, ".factory", "live-" + "c".repeat(24), "panel.json") };
+    await fs.mkdir(path.dirname(third.fsPath));
+    observedHash = scopedHash("c");
+    const issued = Date.now();
+    await fs.writeFile(third.fsPath, JSON.stringify({
+      ...record, workspace_sha256: observedHash, started_ms: issued, trigger: "check",
+    }));
+    latest = {
+      id: "operation-" + "0".repeat(20) + "-" + "a".repeat(32),
+      action: "check", state: "red", started_ms: issued - 2_000, elapsed_ms: 1_000,
+    };
+    const before = pulseRequests;
+    onMarker(third);
+    await until(() => pulseRequests > before);
+    assert.equal(panels.length, 3);
+    assert.match(status.text, /Unknown$/);
+
+    const operationId = "operation-" + "1".repeat(20) + "-" + "a".repeat(32);
+    const operation = { scheme: "file", fsPath: path.join(path.dirname(third.fsPath), operationId + ".json") };
+    const started = Date.now() - 20_000;
+    latest = { id: operationId, action: "check", state: "running", started_ms: started, elapsed_ms: 20_000 };
+    onOperation(operation);
+    await until(() => /Running$/.test(status.text));
+    assert.equal(status.color.id, "charts.yellow");
+    assert.equal(panels.length, 3);
+
+    latest = { ...latest, state: "green", elapsed_ms: Date.now() - started };
+    onOperation(operation);
+    await until(() => /Clean$/.test(status.text) && messages.length === 1);
+    assert.equal(status.color.id, "charts.green");
+    assert.equal(panels.length, 3);
+    onOperation(operation);
+
+    latest = { ...latest, state: "amber" };
+    onOperation(operation);
+    await until(() => /Limited coverage$/.test(status.text));
+    assert.equal(status.color.id, "charts.yellow");
+    assert.equal(panels.length, 3);
+
+    const red = "operation-" + "2".repeat(20) + "-" + "a".repeat(32);
+    latest = { id: red, action: "check", state: "red", started_ms: Date.now(), elapsed_ms: 0 };
+    onOperation({ ...operation, fsPath: path.join(path.dirname(third.fsPath), red + ".json") });
+    await until(() => panels.length === 4);
+    assert.match(status.text, /Blocked$/);
+    assert.equal(status.color.id, "charts.red");
+    assert.equal(messages.length, 1);
+    panels[3].dispose();
+    observedHash = scopedHash("f");
+    onOperation(operation);
+    await until(() => /Unknown$/.test(status.text));
+    assert.equal(panels.length, 4);
+    const after = pulseRequests;
+    await delay(200);
+    assert.equal(pulseRequests, after);
   } finally {
     if (previousHost === undefined) delete process.env.FACTORY_LIVE_HOST;
     else process.env.FACTORY_LIVE_HOST = previousHost;

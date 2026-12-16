@@ -5556,6 +5556,44 @@ def test_live_review_follows_the_index_and_rejects_invalid_evidence(
     assert not live.live_view_snapshot(tmp_path)["daily_check"].get("receipt_bound")
 
 
+def test_live_audit_history_requires_a_bound_check(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+
+    directory = live.live_directory(tmp_path, create=True)
+    op = live.LiveOperation(directory, "factory", "check", "codex")
+    monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+    lane = dict(
+        lane="red_team",
+        state="BLOCK",
+        verdict="failed",
+        receipt_sha256="b" * 64,
+        location="PRIVATE_PATH",
+        message="PRIVATE_TOKEN",
+    )
+    report = dict(
+        schema="factory.check.v1",
+        task="fix",
+        scope="pr",
+        verdict="BLOCK",
+        elapsed_ms=27,
+        lanes=[lane],
+        snapshot=dict(base="a" * 40, change_sha256="c" * 64),
+    )
+    report["receipt_sha256"] = live.compat_sha(report)
+    live.record_daily_check(tmp_path, report)
+    op.record(status="finished", exit_code=2)
+    path = op.path.with_suffix(".daily")
+    assert "PRIVATE" not in str(live.live_record(path))
+    view = live.live_view_snapshot(tmp_path)["daily_check"]
+    assert view["audit_at_check"] == dict(
+        state="BLOCK", verdict="failed", receipt_sha256="b" * 64
+    )
+    assert live._audit_history(dict(lane, verdict="passed")) is None
+    assert live._audit_history(dict(lane, receipt_sha256="invalid")) is None
+    live.write_live_record(path, dict(live.live_record(path), elapsed_ms=1))
+    assert "audit_at_check" not in live.live_view_snapshot(tmp_path)["daily_check"]
+
+
 def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypatch):
     from factoryline import live_activity as live
 

@@ -85,13 +85,25 @@ def main(argv=None) -> int:
         from .cli_studio import run_live
 
         return run_live(
-            values[1:], panel_selector=_auto_panel, shell_host=_terminal_host()
+            values[1:],
+            panel_selector=_auto_panel,
+            shell_host=_terminal_host(),
+            launch_policy=apply_launch_default_mode,
         )
     import os
 
-    if os.environ.get("FACTORY_LIVE_OPERATION"):
+    if _unobserved(values, os.environ):
         return _run_command(values)
     return _dispatch_local(values, os.environ.get("FACTORY_LIVE_HOST"))
+
+
+def _unobserved(values, env):
+    if env.get("FACTORY_LIVE_OPERATION"):
+        return True
+    return values[:1] == ["pulse"] or (
+        values[:1] == ["continue"]
+        and bool({"--intent-status", "--stop-hook"}.intersection(values))
+    )
 
 
 def _dispatch_local(values, host):
@@ -158,7 +170,7 @@ def _auto_panel(values, host):
         "--pre-commit-config",
     }.intersection(values):
         return None
-    if values[0] in ("mcp", "live", "completion", "studio") or host in (
+    if values[0] in ("mcp", "live", "completion", "studio", "pulse") or host in (
         "muse",
         "codex",
     ):
@@ -228,7 +240,11 @@ def _local_client(values, host, panel=None):
             if panel and values[0] in ("scan", "check")
             else None,
             scan_scope=_static_scan_scope,
-            panel=(lambda root, directory: present_live(root, directory, panel))
+            panel=(
+                lambda root, directory: present_live(
+                    root, directory, panel, None, values[0]
+                )
+            )
             if panel
             else None,
         )
