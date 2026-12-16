@@ -705,7 +705,9 @@
         "tests/test_credential_protocol_documents.py::test_credential_fixture_epoch_is_import_order_independent",
         "tests/test_sqlite_schema_constraints_and_triggers.py::test_bare_constraints_checks_and_autoincrement_are_retained",
         "tests/test_sqlite_schema_constraints_and_triggers.py::test_sql_migration_leaf_rebinding_invalidates_identity",
-        "tests/test_mcp.py::test_tool_definitions_keep_catalogue_order_and_annotations_isolated"
+        "tests/test_mcp.py::test_tool_definitions_keep_catalogue_order_and_annotations_isolated",
+        "tests/test_publication_metadata.py::test_published_python_text_has_no_utf8_decoded_as_windows_punctuation",
+        "tests/test_deep_audit.py::test_scores_and_order_match_the_javascript_triage_golden"
       ],
       "inputs": [
         ".github/workflows/architecture-health.yml",
@@ -760,7 +762,8 @@
         "factoryline/runtime_audit_policy.py",
         "tests/test_credential_protocol_documents.py",
         "tests/test_sqlite_schema_constraints_and_triggers.py",
-        "factoryline/migration.py"
+        "factoryline/migration.py",
+        "factoryline/repair_sandbox.py"
       ],
       "absent_inputs": [
         "tests/test_credential_role_receiver_lifetime.py",

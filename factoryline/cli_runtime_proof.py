@@ -543,7 +543,7 @@ def _first_proof_checkpoint(args: Any) -> int:
             )
         else:
             print(
-                f"First Proof BLOCKED ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {exc}",
+                f"First Proof BLOCKED · {exc}",
                 file=sys.stderr,
             )
         return 2
@@ -552,7 +552,7 @@ def _first_proof_checkpoint(args: Any) -> int:
     else:
         checkpoint = receipt["checkpoint"]
         print(
-            f"First Proof {receipt['status']} ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· run {checkpoint['run_id']} ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· checkpoint {checkpoint['checkpoint_id']}"
+            f"First Proof {receipt['status']} · run {checkpoint['run_id']} · checkpoint {checkpoint['checkpoint_id']}"
         )
     return 0
 
@@ -560,7 +560,7 @@ def _first_proof_checkpoint(args: Any) -> int:
 def _mission_text(mission: dict) -> str:
     feedback = mission["feedback"]
     return (
-        f"Mission {mission['feature'] or 'unbound'} ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {feedback['status']}\n"
+        f"Mission {mission['feature'] or 'unbound'} · {feedback['status']}\n"
         f"{feedback['next_human_action']}"
     )
 
@@ -645,18 +645,14 @@ def _first_proof_native(args: Any) -> int:
     except (E2EProofError, OSError, TypeError, ValueError) as exc:
         return _proof_usage_error(
             args,
-            f"Native First Proof BLOCKED ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {exc}",
+            f"Native First Proof BLOCKED · {exc}",
         )
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
-        reason = (
-            f" ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· {result['reason']}"
-            if result["reason"]
-            else ""
-        )
+        reason = f" · {result['reason']}" if result["reason"] else ""
         print(
-            f"Native First Proof {result['status']}{reason} ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· "
+            f"Native First Proof {result['status']}{reason} · "
             f"evidence {result['receipt_path']}"
         )
     return {"CAUGHT": 0, "MISSED": 1, "INCOMPLETE": 2}.get(result["status"], 2)
@@ -1246,7 +1242,7 @@ def _step_summary_lines(activation: dict[str, Any], since: str | None) -> list[s
     subject = activation["subject"]
     mutation = subject["mutation"]
     where = f"`{subject['function']}`, line {mutation['line']}"
-    change = f"`{mutation['original']}` ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ `{mutation['broken']}`"
+    change = f"`{mutation['original']}` → `{mutation['broken']}`"
     title = "### Test check on this change" if since else "### Test check"
     if activation["marker"] == "HOLLOW_TEST_DETECTED":
         verdict = (

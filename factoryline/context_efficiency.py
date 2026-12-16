@@ -3224,7 +3224,7 @@ def _selection(
     half = max(1, budget // 2)
     head = raw[:half].decode("utf-8", "ignore")
     tail = raw[-half:].decode("utf-8", "ignore")
-    selected = _redact(head) + "\nÃ¢â‚¬Â¦[context omitted]Ã¢â‚¬Â¦\n" + _redact(tail)
+    selected = _redact(head) + "\n…[context omitted]…\n" + _redact(tail)
     selected_bytes = len(selected.encode("utf-8"))
     if selected_bytes > budget:
         selected = selected.encode("utf-8")[:budget].decode("utf-8", "ignore")

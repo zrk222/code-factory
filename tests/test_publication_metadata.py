@@ -2177,3 +2177,25 @@ def test_full_suite_checkout_terms_are_distinct_from_tips_and_pro():
         .split("### RED-TEAM ·", 1)[1]
         .split("## Built-in", 1)[0]
     )
+
+
+def test_published_python_text_has_no_utf8_decoded_as_windows_punctuation():
+    """Catch damaged UI copy and CLI separators before building distributions."""
+    broken = []
+    for source in sorted((ROOT / "factoryline").rglob("*.py")):
+        text = source.read_text(encoding="utf-8")
+        if text.isascii():
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            if not any(
+                marker in line
+                for marker in ("\xc3", "\xc2", "\xe2\u20ac", "\xf0\u0178")
+            ):
+                continue
+            try:
+                restored = line.encode("cp1252").decode("utf-8")
+            except UnicodeError:
+                continue
+            if restored != line:
+                broken.append(f"{source.relative_to(ROOT)}:{number}")
+    assert not broken, broken

@@ -569,11 +569,11 @@ def _scope_mermaid(scope: dict[str, Any]) -> str:
 
 def _scope_markdown(scope: dict[str, Any]) -> str:
     paths = "\n".join(
-        f"- `{item['path']}` â€” {'present' if item['exists'] else 'expected deletion'}"
+        f"- `{item['path']}` — {'present' if item['exists'] else 'expected deletion'}"
         for item in scope["paths"]
     )
     checks = "\n".join(
-        f"- `{item['id']}` â€” {item['description']}"
+        f"- `{item['id']}` — {item['description']}"
         for item in scope["verification"]["required_checks"]
     )
     return "\n".join(
@@ -590,7 +590,7 @@ def _scope_markdown(scope: dict[str, Any]) -> str:
             "",
             "## Fact-derived next action",
             "",
-            f"- `{scope['review']['next_action']['action']}` â€” {scope['review']['next_action']['reason']}",
+            f"- `{scope['review']['next_action']['action']}` — {scope['review']['next_action']['reason']}",
             "",
             "## Required before a human applies a candidate",
             "",
