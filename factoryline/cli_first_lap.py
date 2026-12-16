@@ -640,10 +640,9 @@ def _check_child(root, deadline, command, *flags):
             f"{command} failed. Review the command output before retrying."
         )
     if command == "scan":
-        # Workspace scans append advisory checks after issuing their receipt.
-        # Staged receipts already include them. Bind both in the outer report.
-        # The CI gate is derived after the receipt and is never part of it.
-        appended = {"gate"} if "--staged" in flags else {"gate", "fast_checks"}
+        # Workspace scans append advisory checks and the CI gate after issuing
+        # their receipt. Staged receipts are resealed over both. Bind both here.
+        appended = set() if "--staged" in flags else {"gate", "fast_checks"}
         signed = {k: v for k, v in result.items() if k not in appended}
         _check_digest(signed, "run_receipt_sha256")
     elif result.get("schema") == "factory.first-proof.skipped.v1":
@@ -3742,12 +3741,22 @@ def _scan_baseline_request(args: Any) -> dict | None:
 
 
 def _apply_scan_gate(result: dict, args: Any, baseline, completed: bool) -> int:
-    """Attach the CI gate and return its exit code; the receipt stays unchanged."""
+    """Attach the CI gate and return its exit code.
+
+    Workspace receipts stay unchanged and verifiers skip ``gate``, as they skip
+    ``fast_checks``. Staged receipts cover their whole output, so reseal them.
+    """
+    from . import compat_sha
     from .adoption import scan_gate
 
     fail_on = getattr(args, "fail_on", None)
     gate = scan_gate(result, fail_on=fail_on, baseline=baseline)
     result["gate"] = gate
+    if getattr(args, "staged", False):
+        result.pop("scan_sha256", None)
+        result.pop("run_receipt_sha256", None)
+        result["scan_sha256"] = compat_sha(result)
+        result["run_receipt_sha256"] = compat_sha(result)
     code = {"PASS": 0, "FAIL": 1 if fail_on else 2}.get(gate["decision"], 2)
     if getattr(args, "require_complete", False) and (
         result.get("state") != "PASS" or result.get("verdict") != "PASS"

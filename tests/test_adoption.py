@@ -2404,7 +2404,13 @@ def test_staged_scan_gates_on_the_committed_baseline(tmp_path, capsys):
     app.write_text(_GATE_SOURCE + "\n\ndef load(t):\n    return eval(t)\n", "utf-8")
     git("add", "app.py")
     assert main(staged + ["--fail-on", "low"]) == 1
-    assert json.loads(capsys.readouterr().out)["gate"]["new_counts"] == {"HIGH": 1}
+    report = json.loads(capsys.readouterr().out)
+    assert report["gate"]["new_counts"] == {"HIGH": 1}
+    from factoryline import compat_sha
+
+    # A staged receipt covers its whole report, the gate included.
+    signed = {k: v for k, v in report.items() if k != "run_receipt_sha256"}
+    assert report["run_receipt_sha256"] == compat_sha(signed)
 
 
 def test_scan_gate_stays_outside_the_receipt_and_marks_sarif(tmp_path, capsys):
