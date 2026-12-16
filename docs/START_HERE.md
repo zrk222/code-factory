@@ -40,10 +40,49 @@ review, such as disabled transport checks or a release debug flag.
 | Input | What runs locally |
 | --- | --- |
 | Python | The Python analyzer reports its own source bindings and parse failures. |
+| CSV, TSV and JSON records | Populated sensitive fields, transaction duplicates and reconciliation checks on recognized columns. |
 | JSON, YAML, TOML, XML and Apple property lists | Structured settings checks, including nested objects, attributes and lists. |
 | JS/TS, Java, Kotlin, Go, Rust, Swift, C/C++, C#, PHP, Ruby, shell and other recognized source | Literal policy checks and simple same-scope constants. These checks do not resolve dynamic values or trace data flows across files. |
 | Other text, including extensionless files | Encoding and Unicode direction checks. The receipt identifies text-only coverage. |
 | Binary files, archives and unsupported encodings | Record the content digest when captured and explain the limit. Archives stay packed. |
+
+### Review financial exports and sensitive data
+
+```sh
+factory audit data --file ledger.csv
+factory audit data --root exports --file payments.json --file journals.tsv --json
+```
+
+Only the named local files are read for this audit. Supply up to 256 paths
+relative to the root. The reader does not execute formulas, contact a bank
+or submit records to a model. Receipts include paths, file hashes, counts,
+review codes and available line numbers. Keep filenames free of personal data.
+Check the original file locally to see the values.
+
+Use a header row in CSV or TSV. For JSON, put related records in one array.
+Each file and JSON array is checked independently. Spaces, hyphens, underscores
+and letter case in column names are ignored.
+
+| Fields | What to review |
+| --- | --- |
+| `transaction_id`, optional `account_id`, `account`, `account_number`, `currency` | Missing or repeated IDs in the same account and currency. Journal entries can repeat transaction IDs. |
+| `amount`, or `gross`, `fee`, `net` | Plain decimals with up to 18 whole and six fractional digits. The reconciliation rule is gross minus fee equals net. |
+| `journal_id`, `debit`, `credit`, optional `currency` | One positive side per entry. The other side may be blank or zero. Debits and credits must balance per journal and currency. |
+| Sensitive headers such as `tax_id`, `ssn`, `iban`, `card_number`, `cvv`, `password` and `api_key` | Populated fields to remove or mask. This checks named fields only. Free text, disguised values and additional identifiers need separate review. |
+
+Keep single-currency exports separate if currency is absent. A partial journal
+or a different fee convention can explain a lead. `OBSERVED` means these checks
+raised no leads. `REVIEW` means check the reported rows. Both exit 0. Missing
+coverage, invalid rows and truncated results return `INCOMPLETE` and exit 2.
+Output is capped at 32 leads per file and 256 per run. Use smaller exports
+for review and keep each journal together. These checks provide no assurance
+of accounting accuracy, compliance or release readiness.
+
+### Check coverage
+
+A clean, explicitly static-only retry in Live resolves the same static task
+when its receipt and inventory match. Deep verification stays pending.
+A full scan or `--require-complete` still requires its own evidence.
 
 Inspect `file_policy.files` in scan JSON or `runs[0].properties.filePolicy`
 in SARIF. Each omission has a path, a reason code and a next action. The

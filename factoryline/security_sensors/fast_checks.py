@@ -312,6 +312,14 @@ _POLICY_RULES = {
     "debuggable": True,
 }
 _POLICY_TEXT = {
+    "sensitive_field": "Review a populated sensitive field. Remove or mask it before sharing the export.",
+    "duplicate_transaction": "Repeated transaction ID in the same account and currency. Check for duplicate imports.",
+    "missing_transaction": "Blank transaction ID. Supply an identifier before checking for duplicates.",
+    "invalid_amount": "Check the amount. Use plain decimal notation with up to six fractional digits.",
+    "amount_mismatch": "Gross minus fee differs from net. Check the source entries and fee convention.",
+    "partial_record": "Missing or structured financial fields. Check the export columns and scalar types.",
+    "journal_entry": "Check the journal ID and enter one nonzero debit or credit per line.",
+    "unbalanced_journal": "Debits and credits differ within a journal and currency. Verify the complete export.",
     "debuggable": "Review release debug settings. Confirm the production build disables debugging.",
     "transport": "Review the transport policy. Confirm certificate checks and encrypted transport in the shipped build.",
     "direction": "Review Unicode direction controls in the original file before approving it.",
@@ -474,15 +482,238 @@ def _policy_assignment(match, symbols):
     return _policy_option(key, symbols.get(value, value))
 
 
-def _policy_checks(text, language, suffix):
-    if suffix in {".json", ".ipynb"}:
-        return "json", _policy_mapping(
-            json.loads(
-                text,
-                object_pairs_hook=_policy_pairs,
-                parse_constant=_reject_json_constant,
-            )
+_PRIVATE_FIELDS = frozenset(
+    "ssn socialsecuritynumber socialinsurancenumber taxid taxidentifier "
+    "bankaccount bankaccountnumber accountnumber routingnumber iban cardnumber "
+    "creditcardnumber cvv cvc password privatekey accesstoken apikey".split()
+)
+_RECORD_FIELDS = _PRIVATE_FIELDS | {
+    "account",
+    "accountid",
+    "currency",
+    "transactionid",
+    "journalid",
+    "debit",
+    "credit",
+    "gross",
+    "fee",
+    "net",
+    "amount",
+}
+_CREDENTIAL_FIELDS = {"password", "privatekey", "accesstoken", "apikey"}
+_MASKED = re.compile(r"(?:[*•xX#]{3,}(?:[ -]?\d{1,4})?)")
+_AMOUNT_SET = {"gross", "fee", "net"}
+_JOURNAL_SET = {"journalid", "debit", "credit"}
+
+
+def _populated(key, value):
+    if not value or value.casefold() == "[redacted]":
+        return False
+    if key in _CREDENTIAL_FIELDS:
+        return not re.fullmatch(r"[*•]{4,}", value)
+    return not _MASKED.fullmatch(value)
+
+
+def _record_applicable(keys):
+    return bool(set(keys) - {"account", "accountid", "currency"})
+
+
+def _record_field(name):
+    key = re.sub(r"[\s_-]", "", name.casefold())
+    return key if key in _RECORD_FIELDS else ""
+
+
+def _amount(value):
+    """Parse fixed-point units exactly. Never round an export to cents."""
+    match = re.fullmatch(r"([+-]?)([0-9]{1,18})(?:\.([0-9]{1,6}))?", value)
+    if not match:
+        return None
+    sign, whole, fraction = match.groups()
+    units = int(whole) * 1_000_000 + int((fraction or "").ljust(6, "0"))
+    return -units if sign == "-" else units
+
+
+def _reconcile(fields, journals, line):
+    if _AMOUNT_SET <= fields.keys():
+        gross, fee, net = (_amount(fields[k]) for k in ("gross", "fee", "net"))
+        if None in (gross, fee, net):
+            yield "invalid_amount", line
+        elif gross - fee != net:
+            yield "amount_mismatch", line
+    elif _AMOUNT_SET.intersection(fields):
+        yield "partial_record", line
+    if "amount" in fields and _amount(fields["amount"]) is None:
+        yield "invalid_amount", line
+    if _JOURNAL_SET <= fields.keys():
+        yield from _journal_entry(fields, journals, line)
+    elif _JOURNAL_SET.intersection(fields):
+        yield "partial_record", line
+
+
+def _journal_entry(fields, journals, line):
+    key = fields["journalid"], fields.get("currency", "").upper()
+    debit, credit = (_amount(fields[k] or "0") for k in ("debit", "credit"))
+    if (
+        not key[0]
+        or None in (debit, credit)
+        or min(debit, credit) < 0
+        or bool(debit) == bool(credit)
+    ):
+        journals[key] = None
+        yield "journal_entry", line
+    elif journals.get(key, ()) is not None:
+        balance, first = journals.get(key, (0, line))
+        journals[key] = balance + debit - credit, first
+
+
+def _review_record(fields, seen, journals, line):
+    if any(_populated(k, fields[k]) for k in _PRIVATE_FIELDS.intersection(fields)):
+        yield "sensitive_field", line
+    if None in fields.values():
+        yield "partial_record", line
+        return
+    if "transactionid" in fields and "journalid" not in fields:
+        scope = tuple(
+            fields.get(k, "") for k in ("accountid", "account", "accountnumber")
         )
+        key = scope, fields.get("currency", "").upper(), fields["transactionid"]
+        if not key[-1]:
+            yield "missing_transaction", line
+        elif key in seen:
+            yield "duplicate_transaction", line
+        seen.add(key)
+    yield from _reconcile(fields, journals, line)
+
+
+def _record_signals(records, row):
+    seen, journals = set(), {}
+    count = 0
+    for line, fields in records:
+        count += 1
+        yield from _review_record(fields, seen, journals, line)
+    for entry in journals.values():
+        if entry and entry[0]:
+            yield "unbalanced_journal", entry[1]
+    if count:
+        row["records_checked"] = row.get("records_checked", 0) + count
+
+
+def _table_records(reader, headers, columns, row):
+    import csv
+
+    try:
+        for values in reader:
+            if not values:
+                continue
+            if len(values) != len(headers):
+                row.setdefault("line", reader.line_num)
+                continue
+            if columns:
+                yield reader.line_num, {key: values[i].strip() for i, key in columns}
+    except csv.Error:
+        row.setdefault("line", reader.line_num)
+
+
+def _table_policy(text, suffix, row):
+    import csv
+    from io import StringIO
+
+    reader = csv.reader(
+        StringIO(text, newline=""),
+        delimiter="," if suffix == ".csv" else "\t",
+        strict=True,
+    )
+    try:
+        headers = next(reader, [])
+    except csv.Error as exc:
+        raise ValueError("table shape") from exc
+    columns = [
+        (i, key) for i, name in enumerate(headers) if (key := _record_field(name))
+    ]
+    if len({key for _, key in columns}) != len(columns):
+        raise ValueError("duplicate setting")
+    if not _record_applicable(key for _, key in columns):
+        columns = []
+    records = _table_records(reader, headers, columns, row)
+    return "records" if columns else "text_integrity", _record_signals(records, row)
+
+
+def _bounded_signals(pairs, signals, row, kind):
+    """Bound output separately from validation of the captured record stream."""
+    if kind not in {"records", "json", "text_integrity"}:
+        signals.extend(islice(pairs, 33))
+        return kind, signals
+    try:
+        for pair in pairs:
+            if len(signals) < 33:
+                signals.append(pair)
+    except ValueError as exc:
+        return _policy_parse_reason(exc), signals
+    if "line" in row:
+        return "table_shape", signals
+    if kind == "records" and not row.get("records_checked"):
+        return "empty_table", signals
+    return kind, signals
+
+
+def _json_fields(obj):
+    fields = {}
+    for name, value in obj.items():
+        key = _record_field(name)
+        if not key:
+            continue
+        if key in fields:
+            raise ValueError("duplicate setting")
+        if isinstance(value, (list, dict, bool)):
+            fields[key] = "[structured]" if key in _PRIVATE_FIELDS else None
+            continue
+        fields[key] = "" if value is None else str(value).strip()
+    return fields if fields and _record_applicable(fields) else {}
+
+
+def _json_records(data, row):
+    # Each array is a separate export. Never join unrelated account ledgers.
+    todo = [data]
+    while todo:
+        value = todo.pop()
+        if isinstance(value, list):
+            records = (
+                (None, f)
+                for item in value
+                if isinstance(item, dict) and (f := _json_fields(item))
+            )
+            yield from _record_signals(records, row)
+            for item in value:
+                if isinstance(item, dict):
+                    todo.extend(item.values())
+                elif isinstance(item, list):
+                    todo.append(item)
+        elif isinstance(value, dict):
+            if fields := _json_fields(value):
+                yield from _record_signals([(None, fields)], row)
+            todo.extend(value.values())
+
+
+def _json_policy(text, suffix, row):
+    from itertools import chain
+
+    data = json.loads(
+        text,
+        object_pairs_hook=_policy_pairs,
+        parse_constant=_reject_json_constant,
+        parse_float=str,
+    )
+    rules = _policy_mapping(data)
+    if suffix == ".json":
+        rules = chain(rules, _json_records(data, row))
+    return "json", rules
+
+
+def _policy_checks(text, language, suffix, row):
+    if suffix in {".csv", ".tsv"}:
+        return _table_policy(text, suffix, row)
+    if suffix in {".json", ".ipynb"}:
+        return _json_policy(text, suffix, row)
     if suffix == ".toml":
         parser = _toml_parser()
         if not parser:
@@ -498,6 +729,9 @@ def _policy_checks(text, language, suffix):
 
 
 _POLICY_REASONS = {
+    "table_shape": "Inconsistent columns or invalid quoting. Check the delimiter and export the table again.",
+    "no_records": "No recognized data records. Check field names and supply a supported export.",
+    "empty_table": "No data records to review. Supply an export with at least one record.",
     "ambiguous": "Duplicate or non-scalar map key. Use unique scalar keys.",
     "complex": "Parser nesting limit reached. Simplify the nested input.",
     "symbols": "More than 1,024 local constants in one scope. Review the file separately.",
@@ -611,13 +845,12 @@ def _policy_format(raw, name, row):
             return "binary", ()
         encoding = "utf-8-sig"
     text = raw.decode(encoding)
-    kind, pairs = _policy_checks(text, language, ext)
+    kind, pairs = _policy_checks(text, language, ext, row)
     controls = _POLICY_CONTROL.search(text)
     signals = (
         [("direction", 1 + text.count("\n", 0, controls.start()))] if controls else []
     )
-    signals.extend(islice(pairs, 33))
-    return kind, signals
+    return _bounded_signals(pairs, signals, row, kind)
 
 
 def _policy_parse_reason(exc):
@@ -625,6 +858,7 @@ def _policy_parse_reason(exc):
         return "complex"
     return {
         "policy symbols": "symbols",
+        "table shape": "table_shape",
         "duplicate setting": "ambiguous",
         "ambiguous YAML key": "ambiguous",
         "unsupported XML declaration": "doctype",
@@ -646,12 +880,14 @@ def _policy_inspect(root, row, leads):
         if isinstance(getattr(exc, "lineno", None), int):
             row["line"] = exc.lineno
         return
-    row["handling"] = kind
+    row["handling"] = "invalid" if kind in {"table_shape", "ambiguous"} else kind
     if kind in _POLICY_REASONS:
         row.update(reason_code=kind, reason=_POLICY_REASONS[kind])
     available = min(32, 256 - len(leads))
     if len(signals) > available:
-        row.update(reason_code="too_many", reason=_POLICY_REASONS["too_many"])
+        row["truncated"] = True
+        row.setdefault("reason_code", "too_many")
+        row.setdefault("reason", _POLICY_REASONS["too_many"])
     for rule, line in signals[:available]:
         leads.append(
             {
@@ -718,16 +954,20 @@ def _policy_skip(row, remaining, byte_limit):
 
 
 def check_file_policy(
-    root: Path, inputs: list[dict], limit: int, *, static=None
+    root: Path, inputs: list[dict], limit: int, *, static=None, records_required=False
 ) -> dict:
     """Describe precisely the captured file policy, never native-worker credit."""
     if static is not None:
         inputs = [dict(row) for row in inputs]
         _python_file_reasons(inputs, static)
-    return _policy_rows(root, inputs, limit, _POLICY_TOTAL, [], [])
+    return _policy_rows(
+        root, inputs, limit, _POLICY_TOTAL, [], [], records_required=records_required
+    )
 
 
-def _policy_rows(root, inputs, remaining, byte_limit, files, leads):
+def _policy_rows(
+    root, inputs, remaining, byte_limit, files, leads, *, records_required=False
+):
     for src in sorted(inputs, key=lambda r: r["path"]):
         row = dict(src)
         files.append(row)
@@ -739,6 +979,12 @@ def _policy_rows(root, inputs, remaining, byte_limit, files, leads):
         remaining -= 1
         byte_limit -= row["bytes"]
         _policy_inspect(root, row, leads)
+        if (
+            records_required
+            and not row.get("records_checked")
+            and not row.get("reason_code")
+        ):
+            row.update(reason_code="no_records", reason=_POLICY_REASONS["no_records"])
     return policy_receipt(sorted(files, key=lambda r: r["path"]), leads)
 
 

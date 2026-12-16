@@ -1380,6 +1380,7 @@
     const outcome = row => row.resolved ? "Resolved"
       : row.assembly && row.status !== "running" ? stageSummary(row.status)
       : row.verdict === "NO_CHANGES" ? "No staged changes"
+      : row.verdict === "STATIC_CLEAN" && row.exit_code===0 ? "Static checks clean"
       : row.verdict && row.verdict !== "PASS" ? row.verdict.replace("_", " ")
       : row.status === "finished" && row.action === "redteam-submit" && row.exit_code === 0 ? "Submitted"
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 0 ? "Request returned"
@@ -1412,6 +1413,7 @@
       meta.className="run-meta";
       const parts=[row.assembly ? "Assembly" : host[row.host] || "Local",row.current_file];
       if (Number.isFinite(row.elapsed_ms)) parts.push(elapsed(row.elapsed_ms));
+      if (row.verdict==="STATIC_CLEAN") parts.push("Static only · deep verification pending");
       if (Number.isInteger(row.observations)) parts.push(countFormat.format(row.observations)+(row.observations===1?" observation":" observations"));
       if (row.attempts>1) parts.push(row.attempts+(row.target_sha256 || row.assembly ? " attempts" : " unscoped attempts"));
       if (row.attempts && row.target_sha256) parts.push("scope "+row.target_sha256.slice(0,8));
@@ -1895,7 +1897,7 @@
       status.dataset.human=String(waiting);
       if(status.textContent!==note) status.textContent=note;
     }
-    const completedRow = row => row.status==="finished" && row.exit_code===0 && (!row.verdict || row.verdict==="PASS");
+    const completedRow = row => row.status==="finished" && row.exit_code===0 && (!row.verdict || row.verdict==="PASS" || row.verdict==="STATIC_CLEAN");
     const needsReview = row => row.status!=="running" && (row.status!=="finished" || row.exit_code!==0 || ["INCOMPLETE","BLOCK"].includes(row.verdict));
     let lastTimeline;
     function matchesFilter(row) {

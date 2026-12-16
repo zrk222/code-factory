@@ -476,6 +476,137 @@ def _extract_acceptance(lines: Iterable[str | None]) -> list[dict[str, Any]]:
     return [item for item in scenarios if _has_acceptance_steps(item["steps"])]
 
 
+def spec_requirement(item):
+    """Project a requirement identically for draft review and Studio handoff."""
+    identifier = item["id"]
+    body = re.sub(
+        rf"^{re.escape(identifier)}\s*[:.-]?\s+", "", item["statement"], flags=re.I
+    )
+    if re.match(r"(The system shall|When|While|If|Where)\b", body, re.I):
+        return f"- {body} (`{identifier}`)"
+    return f"- When `{identifier}` applies, the system shall return the declared outcome: {item['statement']}"
+
+
+def _strict_reasons(requirements, examples):
+    # A base install can still bind examples and use the local clarity checks.
+    try:
+        from specline.strict_lint import strict_validate_text
+    except ImportError:
+        return {}
+    lines = ["## MUST — Product intent", "### Requirements (EARS)"]
+    lines.extend(map(spec_requirement, requirements))
+    targets = {i: item["id"] for i, item in enumerate(requirements, 3)}
+    lines.extend(["### Acceptance criteria (Gherkin)", "```gherkin"])
+    for case in examples:
+        lines.append(f"Scenario: {case['title']}")
+        targets[len(lines)] = case["id"]
+        for step in case["steps"]:
+            lines.append(f"  {step}")
+            targets[len(lines)] = case["id"]
+    lines.append("```")
+    result = {}
+    for block in strict_validate_text("\n".join(lines)).blocks:
+        if target := targets.get(block.line):
+            result.setdefault(
+                target, f"{block.code} · {block.message.split(': ')[0][:112]}"
+            )
+    return result
+
+
+def _return_gap(code, item, message):
+    return {
+        "code": code,
+        "severity": "blocking",
+        "message": message,
+        "target": item["id"],
+        "source_line": item["source_line"],
+        "return_to": "intake_grill",
+    }
+
+
+def _acceptance_links(examples, ids):
+    """A sole requirement is unambiguous. Shared tests require explicit owners."""
+    missing = set(ids)
+    gaps = []
+    for item in examples:
+        marker = re.match(r"^\[([^\]]*)\]\s*(.*)$", item["title"])
+        owners = [s.strip().upper() for s in marker[1].split(",")] if marker else []
+        if not marker and len(ids) == 1:
+            owners = list(ids)
+        if not owners or not set(owners) <= ids or len(set(owners)) != len(owners):
+            gaps.append(_return_gap("SPEC_LINK", item, item["title"][:200]))
+            owners = []
+        item["requirement_ids"] = owners
+        missing.difference_update(owners)
+    return missing, gaps
+
+
+def _intent_returns(requirements, examples):
+    if not requirements:
+        return []
+    missing, gaps = _acceptance_links(examples, {item["id"] for item in requirements})
+    link_pending = bool(gaps)
+    strict = _strict_reasons(requirements, examples)
+    for case in examples:
+        if case["requirement_ids"] and case["id"] in strict:
+            gaps.append(
+                _return_gap(
+                    "SPEC_SCENARIO",
+                    case,
+                    f"{strict[case['id']]} · {case['title'][:150]}",
+                )
+            )
+    for item in requirements:
+        key, statement = item["id"], item["statement"]
+        _, local = assess(statement, field=key, require_action=False)
+        reason = strict.get(key) or (local[0].code if local else "")
+        if reason:
+            gaps.append(
+                _return_gap("SPEC_INTENT", item, f"{reason} · {statement[:240]}")
+            )
+        elif examples and key in missing and not link_pending:
+            gaps.append(_return_gap("SPEC_EXAMPLE", item, statement[:240]))
+    return gaps
+
+
+def _intent_question(gap):
+    key, code = gap["target"], gap["code"]
+    section, title, hint = {
+        "SPEC_LINK": (
+            "Acceptance",
+            f"Which requirements does {key} verify?",
+            "Enter requirement IDs from your PRD. Separate shared IDs with commas.",
+        ),
+        "SPEC_INTENT": (
+            "Requirements",
+            f"What exact result should {key} produce?",
+            "Rewrite this requirement in one sentence with an observable result and any necessary threshold.",
+        ),
+        "SPEC_SCENARIO": (
+            "Acceptance",
+            f"What observable steps should replace {key}?",
+            "Rewrite the Given, When and Then steps using only values declared in your requirements.",
+        ),
+        "SPEC_EXAMPLE": (
+            "Acceptance",
+            f"How will you verify {key}?",
+            "Write Given, When and Then on separate lines. State an observable result.",
+        ),
+    }[code]
+    return {
+        **gap,
+        "id": f"Q-{code}-{key}",
+        "gap_code": code,
+        "order": 40,
+        "depends_on": ["Q-REQUIREMENTS", "Q-ACCEPTANCE"],
+        "section": section,
+        "title": title,
+        "recommendation": hint,
+        "prompt": gap["message"],
+        "evidence": f"PRD line {gap['source_line']}",
+    }
+
+
 def _has_acceptance_steps(steps: list[str]) -> bool:
     remaining = iter(step.split(None, 1)[0].lower() for step in steps)
     return all(keyword in remaining for keyword in ("given", "when", "then"))
@@ -620,6 +751,7 @@ def analyze_product_source(
     unknowns = _bullets_in_sections(sections, ("unknown", "question", "open issue"))
     ux_states = _ux_audit(text, requirements)
     gaps = _product_gaps(requirements, acceptance, actors, outcomes, ux_states, facts)
+    gaps.extend(_intent_returns(requirements, acceptance))
     source_sha = _sha(source_bytes)
     core = {
         "schema": PRODUCT_GRAPH_SCHEMA,
@@ -881,7 +1013,13 @@ def _value_slice(
                 if status == "missing"
             ],
         },
-        "acceptance_refs": [item["id"] for item in graph["acceptance"]],
+        "acceptance_refs": [
+            item["id"]
+            for item in graph["acceptance"]
+            if set(item.get("requirement_ids", ())).intersection(
+                r["id"] for r in requirements
+            )
+        ],
         "depends_on": [],
     }
 
@@ -979,6 +1117,8 @@ def _repository_facts(root: Path) -> list[dict[str, str]]:
 
 
 def _question(code: str, gap: dict[str, str]) -> dict[str, Any]:
+    if gap.get("return_to") == "intake_grill":
+        return _intent_question(gap)
     if code.startswith("UX_") and code.endswith("_MISSING"):
         state = code.removeprefix("UX_").removesuffix("_MISSING").lower()
         return {
@@ -1013,7 +1153,7 @@ def _frontier(
     candidates = [
         _question(item["code"], item)
         for item in gaps
-        if mode == "deep" or item["code"] in _QUICK_CODES
+        if mode == "deep" or item["code"] in _QUICK_CODES or item.get("return_to")
     ]
     missing_ids = {item["id"] for item in candidates}
     ready = [item for item in candidates if not (set(item["depends_on"]) & missing_ids)]
@@ -1129,6 +1269,16 @@ def _write_grill_artifacts(
     _atomic_write(markdown_path, _markdown(receipt).encode("utf-8"), force=force)
 
 
+def _grill_questions(analysis, mode):
+    questions, deferred = _frontier(analysis["gaps"], mode)
+    for question in questions:
+        if question["gap_code"] == "SPEC_LINK":
+            question["options"] = [
+                r["id"] for r in analysis["requirements"][:32] if len(r["id"]) <= 80
+            ]
+    return questions, deferred
+
+
 def grill_prd(
     prd_path: Path,
     root: Path,
@@ -1147,7 +1297,7 @@ def grill_prd(
     analysis = analyze_product_text(
         source.decode("utf-8"), source_name=Path(prd_path).name, project=project
     )
-    questions, deferred = _frontier(analysis["gaps"], mode)
+    questions, deferred = _grill_questions(analysis, mode)
     if confirm and analysis["gaps"]:
         raise ProductMissionError(
             "PRD_GRILL_UNRESOLVED",

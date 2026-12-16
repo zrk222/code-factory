@@ -34,13 +34,20 @@ from .meter import MeterLog, live_snapshot
 from .product_missions import (
     ProductMissionError,
     _candidate_approval,
+    _prioritized_slices,
     compile_product_text,
     create_mission,
     decide_mission,
     plan_value_slices,
     verify_product_graph,
 )
-from .prd_grill import grill_prd, verify_prd_grill
+from .prd_grill import (
+    _has_acceptance_steps,
+    analyze_product_text,
+    grill_prd,
+    spec_requirement,
+    verify_prd_grill,
+)
 from .run_metrics import public_metrics
 from .repair_sandbox import (
     RepairSandboxError,
@@ -1023,10 +1030,63 @@ def _guided_response(
         "confirmation_required": True,
         "implementation_authorized": False,
     }
+    if any(q.get("return_to") for q in grill["questions"]):
+        if ready := _independent_slice(response["source_text"]):
+            response["ready_slice"] = ready
     handoff = _guided_approved_handoff(root, core)
     if handoff is not None:
         response["agent_handoff"] = handoff
     return response
+
+
+def _independent_slice(text):
+    graph = analyze_product_text(text, "review.md")
+    blockers = [g for g in graph["gaps"] if g["severity"] == "blocking"]
+    if not blockers or any(g.get("return_to") != "intake_grill" for g in blockers):
+        return None
+    pending, slices = _prioritized_slices(graph)
+    for item in slices:
+        if not item["depends_on"] and not item.get("blocked_by"):
+            return dict(
+                id=item["id"],
+                requirements=item["requirement_ids"],
+                pending=sorted(pending),
+            )
+    return None
+
+
+def _guided_plan_slice(root, payload):
+    fields = {"action", "session_path", "session_sha256", "slice_id", "confirmed"}
+    if set(payload) != fields or payload.get("confirmed") is not True:
+        raise StudioRequestError(
+            "CONFIRMATION_REQUIRED", "Confirm planning for one independent slice."
+        )
+    session, source, _ = _guided_session(
+        root, payload["session_path"], payload["session_sha256"]
+    )
+    text = _guided_source_text(source, session["source_sha256"])
+    ready = _independent_slice(text)
+    if not ready or payload["slice_id"] != ready["id"]:
+        raise StudioRequestError(
+            "SLICE_UNAVAILABLE",
+            "Reopen the current PRD and review its unanswered questions.",
+            409,
+        )
+    graph = compile_product_text(
+        text,
+        root=root,
+        source_name=source.name,
+        source_file=source,
+        project=f"slice-{payload['session_sha256'][:16]}",
+        bindings={
+            "planning_session_sha256": payload["session_sha256"],
+            "planning_slice_id": ready["id"],
+        },
+    )
+    slices, mission = _first_product_mission(root, graph, "local-studio-user", "manual")
+    result = _planned_product_mission_response(graph, slices, mission, "human_approval")
+    result.update(remaining_intent=ready["pending"], implementation_authorized=False)
+    return result
 
 
 def _guided_approved_handoff(
@@ -1235,11 +1295,98 @@ def _guided_section_answer_lines(section: str, answer: str) -> list[str]:
     return ["- " + lines[0], *("  " + line if line else "" for line in lines[1:])]
 
 
+def _guided_steps(answer):
+    steps = [s.strip() for s in answer.splitlines() if s.strip()]
+    if not _has_acceptance_steps(steps) or not all(
+        re.fullmatch(r"(Given|When|Then|And|But)\s+\S.*", step, re.I) for step in steps
+    ):
+        raise StudioRequestError(
+            "ANSWER_INVALID", "Use separate Given, When and Then lines in that order."
+        )
+    return steps
+
+
+def _guided_replace_steps(lines, number, steps):
+    from .prd_grill import _parse_prd
+
+    source = _parse_prd("\n".join(lines))
+    for idx, line in enumerate(source.scenarios[number + 1 :], number + 1):
+        if line is None or re.match(r"^\s*Scenario(?: Outline)?:", line, re.I):
+            break
+        if re.match(r"^\s*(?:Given|When|Then|And|But)\s+\S", line, re.I):
+            lines[idx] = ""
+    lines[number] += "\n" + "\n".join(steps)
+
+
+def _guided_spec_answer(lines, question, answer, ids):
+    """Resolve a single source location without overwriting an approved draft."""
+    key = question["target"]
+    number = question["source_line"] - 1
+    if question["gap_code"] == "SPEC_LINK":
+        selected = [item.strip().upper() for item in answer.split(",")]
+        if not set(selected) <= ids or len(selected) != len(set(selected)):
+            raise StudioRequestError(
+                "ANSWER_INVALID", "Choose the requirement IDs shown for this scenario."
+            )
+        prefix = re.match(
+            r"^(\s*Scenario(?: Outline)?:\s*)(?:\[[^\]]*\]\s*)?(.*)$",
+            lines[number],
+            re.I,
+        )
+        if not prefix or not prefix[2]:
+            raise StudioRequestError(
+                "ANSWER_INVALID", "Give the scenario a title before assigning it."
+            )
+        lines[number] = f"{prefix[1]}[{', '.join(selected)}] {prefix[2]}"
+    elif question["gap_code"] == "SPEC_INTENT":
+        body = re.sub(rf"^{re.escape(key)}\s*:\s*", "", answer, flags=re.I)
+        if not body or len(body.splitlines()) != 1:
+            raise StudioRequestError(
+                "ANSWER_INVALID", "Supply one complete replacement requirement."
+            )
+        lines[number] = f"- {key}: {body}"
+    elif question["gap_code"] == "SPEC_SCENARIO":
+        _guided_replace_steps(lines, number, _guided_steps(answer))
+    else:
+        lines.extend(
+            [
+                "",
+                "## Acceptance",
+                f"Scenario: [{key}] Verify {key}",
+                *_guided_steps(answer),
+            ]
+        )
+
+
+def _guided_spec_revision(text, answers, questions):
+    graph = analyze_product_text(text, "review.md")
+    current = {(g["code"], g.get("target")): g for g in graph["gaps"]}
+    ids = {r["id"] for r in graph["requirements"]}
+    lines = text.splitlines()
+    for answer in sorted(
+        answers, key=lambda a: questions[a["question_id"]]["source_line"], reverse=True
+    ):
+        q = questions[answer["question_id"]]
+        gap = current.get((q["gap_code"], q.get("target")))
+        if not gap or q.get("source_line") != gap.get("source_line"):
+            raise StudioRequestError(
+                "SOURCE_BINDING_INVALID", "Review the current SpecLine question.", 409
+            )
+        _guided_spec_answer(lines, q, answer["answer"], ids)
+    return "\n".join(lines) + "\n"
+
+
 def _guided_apply_answers(
     text: str, answers: list[dict[str, str]], questions: list[dict[str, Any]]
 ) -> str:
     targets = {item["id"]: item["section"] for item in questions}
+    returned = {q["id"]: q for q in questions if q.get("return_to") == "intake_grill"}
+    revisions = [a for a in answers if a["question_id"] in returned]
+    if revisions:
+        text = _guided_spec_revision(text, revisions, returned)
     for answer in answers:
+        if answer["question_id"] in returned:
+            continue
         question_id = answer["question_id"]
         if question_id not in targets:
             raise StudioRequestError("QUESTION_ID_INVALID", "unknown question id")
@@ -1478,6 +1625,7 @@ def _guided_compile_graph(
         source_bytes.decode("utf-8"),
         root=Path(root),
         source_name=source.name,
+        source_file=source,
         project=session["project"],
     )
     if graph["status"] != "ready":
@@ -1891,6 +2039,7 @@ def product_grill_from_studio(root: Path, payload: dict[str, Any]) -> dict[str, 
     handlers = {
         "product-grill-start": _guided_start,
         "product-grill-answer": _guided_answer,
+        "product-grill-plan-slice": _guided_plan_slice,
         "product-grill-resume": _guided_resume,
         "product-grill-confirm": _guided_confirm,
         "product-guided-compile": _guided_compile,
@@ -1973,7 +2122,11 @@ def _first_product_mission(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Plan the product graph and return its first dependency-ready mission."""
     slices = plan_value_slices(Path(graph["path"]), root)
-    ready = [item for item in slices["slices"] if not item["depends_on"]]
+    ready = [
+        item
+        for item in slices["slices"]
+        if not item["depends_on"] and not item.get("blocked_by")
+    ]
     if not ready:
         raise ProductMissionError(
             "MISSION_DEPENDENCY_CYCLE", "no dependency-ready value slice is available"
@@ -2022,10 +2175,7 @@ def _product_spec_draft(root: Path, graph: dict, mission: dict) -> dict[str, Any
             "### Requirements (EARS)",
             "",
         ]
-        lines.extend(
-            f"- When `{item['id']}` applies, the system shall return the declared outcome: {item['statement']}"
-            for item in packet["requirements"]
-        )
+        lines.extend(map(spec_requirement, packet["requirements"]))
         lines.extend(("", "### Acceptance criteria (Gherkin)", "", "```gherkin"))
         for example in packet["acceptance_examples"]:
             lines.append(f"Scenario: {example['id']} {example['title']}")
@@ -2659,7 +2809,9 @@ async function resumeGuided(){{const saved=readGuidedBookmark();if(!saved)return
 function guidedButton(label,action){{const control=document.createElement('button');control.type='button';control.textContent=label;control.onclick=action;result.appendChild(control);return control;}}
 function validateGuidedAnswer(input){{if(input.value.trim())return true;input.setCustomValidity('Choose an answer or write your own before continuing.');input.focus();input.reportValidity();return false;}}
 function guidedStepper(answers,save){{let active=0;const progress=document.createElement('p');progress.className='result-row';progress.setAttribute('aria-live','polite');result.insertBefore(progress,answers[0].field);const back=guidedButton('Back',()=>show(active-1));const next=guidedButton('Next question',()=>{{if(validateGuidedAnswer(answers[active].input))show(active+1);}});function show(index){{active=index;answers.forEach((row,i)=>row.field.hidden=i!==active);progress.textContent=`Question ${{active+1}} of ${{answers.length}} in this step`;back.hidden=active===0;next.hidden=active===answers.length-1;save.hidden=active!==answers.length-1;}}show(0);}}
-function guidedAnswerOptions(question){{const choices={{
+function guidedAnswerOptions(question){{
+if(question.return_to==='intake_grill')return question.options||[];
+const choices={{
 'Q-REQUIREMENTS':['REQ-CORE: The user must create, view, edit, and delete their own records.','REQ-CORE: The user must submit an input and receive a reviewable result.','REQ-CORE: The operator must review a prioritized list and export a selected report.'],
 'Q-ACTORS':['User: performs the main task. Owner: approves irreversible actions.','Operator: reviews results. Reviewer: independently checks evidence. Owner: approves release.','Workspace member: manages their own records. Administrator: manages access.'],
 'Q-OUTCOMES':['The primary user completes the main task within five minutes; validate this target with users.','At least 9 of 10 trial users complete the primary task without assistance; measure before claiming success.','Record task completion and errors first; the target remains undecided until a baseline is measured.'],
@@ -2672,7 +2824,14 @@ function guidedAnswerOptions(question){{const choices={{
 }};if(question.id.startsWith('Q-UX-')){{const state=question.id.slice(5).toLowerCase();const states={{loading:['Show progress and keep the layout stable.','Show the current step and offer cancellation where safe.'],empty:['Explain how to add the first item.','Show a clearly labelled example and a button to create a real item.'],error:['Preserve the draft, explain the problem, and offer retry.','Keep the last safe result and provide a safe recovery action.'],success:['Confirm what completed and show the next useful action.','Show the saved result and how to review or undo it where possible.'],permission:['Explain the required role and how to request access.','Hide private data and provide a safe route back.'],offline:['Preserve read-only cached data and explain how to reconnect.','Preserve the draft locally and require reconnection before submission.'],recovery:['Resume the interrupted action without duplication.','Restore the last safe draft and require confirmation before retry.'],accessibility:['Expose control names, roles, keyboard focus order, and status announcements.','Support keyboard operation, visible focus, readable contrast, and associated form errors.']}};return (states[state]||['Explain the current state and the next safe action.']).map(answer=>`${{state}}: ${{answer}}`);}}return choices[question.id]||['This decision needs clarification from the product owner before implementation.'];}}
 function guidedAnswerFormat(question){{if(question.id==='Q-ACTORS')return ' Use Role: responsibility, for example Operator: reviews signals.';if(question.id.startsWith('Q-UX-'))return ` Begin with ${{question.id.slice(5).toLowerCase()}}: followed by the visible state and next safe action.`;return '';}}
 async function sendGuided(body){{if(guidedBusy)return null;guidedBusy=true;const generation=guidedGeneration,requestedMode=mode;button.disabled=true;const controls=[...result.querySelectorAll('button')];controls.forEach(control=>control.disabled=true);try{{const response=await fetch('/api/product-grill',{{method:'POST',headers:{{'Content-Type':'application/json','X-Factory-Studio-Token':token}},body:JSON.stringify(body)}});const payload=await response.json();if(generation!==guidedGeneration||mode!==requestedMode)return null;if(!response.ok){{renderFailure(payload);return null;}}return payload;}}catch(error){{if(generation===guidedGeneration&&mode===requestedMode)renderFailure({{code:'NETWORK_ERROR',message:String(error)}});return null;}}finally{{guidedBusy=false;button.disabled=false;controls.forEach(control=>control.disabled=false);}}}}
-function renderGuided(payload){{saveGuidedBookmark(payload);guidedSession=payload.session;guidedConfirmation=null;guidedDraft=payload;currentMission=null;result.className='';result.textContent='';addText('result-title',payload.status==='ready_for_confirmation'?'Review your PRD before confirming':'Clarify your product, one decision at a time');addText('result-row','Choose a starting point, then edit it to fit your app. Choices are examples, not verified facts. Your answers become the PRD; confirmation does not approve execution or release.');const preview=document.createElement('details');preview.open=payload.status==='ready_for_confirmation';const summary=document.createElement('summary');summary.textContent='Review the exact current PRD';const source=document.createElement('pre');source.style.whiteSpace='pre-wrap';source.style.overflowWrap='anywhere';source.textContent=payload.source_text;preview.append(summary,source);result.appendChild(preview);addText('result-row',`PRD SHA-256: ${{payload.source_sha256}}`);const answers=[];payload.questions.forEach((question,index)=>{{const field=document.createElement('div');field.className='field';const label=document.createElement('label');const input=document.createElement('textarea');input.id=`guided-answer-${{index}}`;input.maxLength=2000;label.htmlFor=input.id;label.textContent=question.title;const explanation=document.createElement('p');explanation.className='result-row';explanation.textContent=question.prompt;const hint=document.createElement('p');hint.className='result-row';hint.textContent=`Suggested starting point: ${{question.recommendation}}${{guidedAnswerFormat(question)}}`;input.setAttribute('aria-describedby',`guided-hint-${{index}}`);hint.id=`guided-hint-${{index}}`;const choiceLabel=document.createElement('label');const choice=document.createElement('select');choice.id=`guided-choice-${{index}}`;choiceLabel.htmlFor=choice.id;choiceLabel.textContent='Choose a starting point or write your own';const custom=document.createElement('option');custom.value='';custom.textContent='Custom answer / edit a choice';choice.appendChild(custom);guidedAnswerOptions(question).forEach((answer,optionIndex)=>{{const option=document.createElement('option');option.value=String(optionIndex);option.textContent=answer;choice.appendChild(option);}});choice.setAttribute('aria-describedby',hint.id);choice.onchange=()=>{{if(choice.value!=='')input.value=guidedAnswerOptions(question)[Number(choice.value)];input.setCustomValidity('');input.focus();}};input.addEventListener('input',()=>{{choice.value='';input.setCustomValidity('');}});field.append(label,explanation,hint,choiceLabel,choice,input);result.appendChild(field);answers.push({{question,input,field}});}});if(payload.deferred_questions.length)addText('result-row',`${{payload.deferred_questions.length}} dependent questions will follow after these decisions.`);if(answers.length){{const save=guidedButton('Save my answers',async()=>{{const invalid=answers.find(row=>!row.input.value.trim());if(invalid){{invalid.field.hidden=false;validateGuidedAnswer(invalid.input);return;}}const rows=answers.filter(row=>row.input.value.trim()).map(row=>({{question_id:row.question.id,answer:row.input.value}}));if(!rows.length){{answers[0].input.focus();answers[0].input.setCustomValidity('Write at least one answer.');answers[0].input.reportValidity();answers[0].input.oninput=()=>answers[0].input.setCustomValidity('');return;}}const next=await sendGuided({{action:'product-grill-answer',session_path:guidedSession.path,session_sha256:guidedSession.session_sha256,answers:rows}});if(next)renderGuided(next);}});guidedStepper(answers,save);}}else if(payload.status==='ready_for_confirmation')guidedButton('Confirm this PRD',confirmGuided);else if(payload.status==='deep_review_required')guidedButton('Continue with deeper questions',async()=>{{const next=await sendGuided({{action:'product-grill-start',prompt:payload.source_text,name:document.getElementById('name').value,mode:'deep'}});if(next)renderGuided(next);}});renderAgentHandoff(payload.agent_handoff);result.scrollIntoView({{block:'start'}});}}
+function renderGuided(payload){{saveGuidedBookmark(payload);guidedSession=payload.session;guidedConfirmation=null;guidedDraft=payload;currentMission=null;result.className='';result.textContent='';addText('result-title',payload.status==='ready_for_confirmation'?'Review your PRD before confirming':'Clarify your product, one decision at a time');addText('result-row','Choose a starting point, then edit it to fit your app. Choices are examples, not verified facts. Your answers become the PRD; confirmation does not approve execution or release.');const preview=document.createElement('details');preview.open=payload.status==='ready_for_confirmation';const summary=document.createElement('summary');summary.textContent='Review the exact current PRD';const source=document.createElement('pre');source.style.whiteSpace='pre-wrap';source.style.overflowWrap='anywhere';source.textContent=payload.source_text;preview.append(summary,source);result.appendChild(preview);addText('result-row',`PRD SHA-256: ${{payload.source_sha256}}`);const answers=[];payload.questions.forEach((question,index)=>{{const field=document.createElement('div');field.className='field';const label=document.createElement('label');const input=document.createElement('textarea');input.id=`guided-answer-${{index}}`;input.maxLength=2000;if(question.gap_code==='SPEC_EXAMPLE')input.placeholder='Given …\\nWhen …\\nThen …';label.htmlFor=input.id;label.textContent=question.return_to==='intake_grill'?'SpecLine · '+question.title:question.title;const explanation=document.createElement('p');explanation.className='result-row';explanation.textContent=question.prompt;const hint=document.createElement('p');hint.className='result-row';hint.textContent=`Suggested starting point: ${{question.recommendation}}${{guidedAnswerFormat(question)}}`;input.setAttribute('aria-describedby',`guided-hint-${{index}}`);hint.id=`guided-hint-${{index}}`;const choiceLabel=document.createElement('label');const choice=document.createElement('select');choice.id=`guided-choice-${{index}}`;choiceLabel.htmlFor=choice.id;choiceLabel.textContent='Choose a starting point or write your own';const custom=document.createElement('option');custom.value='';custom.textContent='Custom answer / edit a choice';choice.appendChild(custom);guidedAnswerOptions(question).forEach((answer,optionIndex)=>{{const option=document.createElement('option');option.value=String(optionIndex);option.textContent=answer;choice.appendChild(option);}});choice.setAttribute('aria-describedby',hint.id);choice.onchange=()=>{{if(choice.value!=='')input.value=guidedAnswerOptions(question)[Number(choice.value)];input.setCustomValidity('');input.focus();}};input.addEventListener('input',()=>{{choice.value='';input.setCustomValidity('');}});field.append(label,explanation,hint);if(choice.options.length>1)field.append(choiceLabel,choice);field.append(input);result.appendChild(field);answers.push({{question,input,field}});}});if(payload.deferred_questions.length)addText('result-row',`${{payload.deferred_questions.length}} dependent questions will follow after these decisions.`);if(answers.length){{const save=guidedButton('Save my answers',async()=>{{const invalid=answers.find(row=>!row.input.value.trim());if(invalid){{invalid.field.hidden=false;validateGuidedAnswer(invalid.input);return;}}const rows=answers.filter(row=>row.input.value.trim()).map(row=>({{question_id:row.question.id,answer:row.input.value}}));if(!rows.length){{answers[0].input.focus();answers[0].input.setCustomValidity('Write at least one answer.');answers[0].input.reportValidity();answers[0].input.oninput=()=>answers[0].input.setCustomValidity('');return;}}const next=await sendGuided({{action:'product-grill-answer',session_path:guidedSession.path,session_sha256:guidedSession.session_sha256,answers:rows}});if(next)renderGuided(next);}});guidedStepper(answers,save);if(payload.ready_slice)showIndependentSlice(payload.ready_slice);}}else if(payload.status==='ready_for_confirmation')guidedButton('Confirm this PRD',confirmGuided);else if(payload.status==='deep_review_required')guidedButton('Continue with deeper questions',async()=>{{const next=await sendGuided({{action:'product-grill-start',prompt:payload.source_text,name:document.getElementById('name').value,mode:'deep'}});if(next)renderGuided(next);}});renderAgentHandoff(payload.agent_handoff);result.scrollIntoView({{block:'start'}});}}
+function showIndependentSlice(slice){{
+  addText('result-row','Independent work can be planned now. Unanswered questions stay open. Resume the interview to continue.');
+  guidedButton('Plan only '+slice.requirements.join(', '),async()=>{{
+    const next=await sendGuided({{action:'product-grill-plan-slice',session_path:guidedSession.path,session_sha256:guidedSession.session_sha256,slice_id:slice.id,confirmed:true}});
+    if(next){{renderMission(next);addText('result-row','Only this slice is planned. The full PRD still needs your review.');}}
+  }});
+}}
 async function confirmGuided(){{const payload=await sendGuided({{action:'product-grill-confirm',session_path:guidedSession.path,session_sha256:guidedSession.session_sha256,confirmed:true}});if(!payload)return;guidedConfirmation=payload.confirmation;result.textContent='';addText('result-title','PRD confirmed. Prepare the first mission.');addText('result-row',`Confirmed PRD: ${{payload.source_sha256}}`);addText('result-row','The next step prepares a bounded mission for separate execution approval.');guidedButton('Compile reviewed PRD',compileGuided);}}
 async function compileGuided(){{const payload=await sendGuided({{action:'product-guided-compile',confirmation_path:guidedConfirmation.path,confirmation_sha256:guidedConfirmation.sha256,owner:document.getElementById('owner').value,executor:document.getElementById('executor').value,resolution_mode:document.getElementById('resolution-mode').value}});if(payload)renderMission(payload);}}
 document.getElementById('resume-guided').onclick=resumeGuided;
@@ -3061,7 +3220,10 @@ class _StudioHandler(BaseHTTPRequestHandler):
             etag=tag,
         )
         if not unchanged:
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                self.close_connection = True  # Client closed a pending status read.
 
     def _error(self, status: int, code: str, message: str) -> None:
         self._json(

@@ -1239,3 +1239,62 @@ def test_loop_runtime_cli_session_admit_settle_and_status(tmp_path, capsys):
         "tokens": 11,
         "cost_usd": "0.02",
     }
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "owner",
+        "autonomy",
+        "capabilities",
+        "approvals",
+        "validators",
+        "workspace",
+        "states",
+        "trigger",
+        "validation",
+        "scope_limits",
+    ],
+)
+def test_loop_passport_replays_every_manifest_claim(tmp_path, key):
+    import hashlib
+    from factoryline.loop_passport import _canonical
+
+    _, path = _runtime_passport(tmp_path)
+    document = json.loads(path.read_bytes())
+    document.pop("passport_sha256")
+    document[key] = "different"
+    document["passport_sha256"] = hashlib.sha256(_canonical(document)).hexdigest()
+    path.write_text(json.dumps(document), encoding="utf8")
+    result = verify_loop_passport(path)
+    assert not result["valid"]
+    assert any(key in item for item in result["errors"])
+
+
+def test_passport_swap_before_runtime_is_refused(tmp_path, monkeypatch):
+    from factoryline import loop_passport as loop
+
+    _, path = _runtime_passport(tmp_path)
+
+    def replace(target):
+        result = verify_loop_passport(target)
+        target.write_bytes(target.read_bytes() + b" ")
+        return result
+
+    monkeypatch.setattr(loop, "verify_loop_passport", replace)
+    with pytest.raises(ValueError, match="changed after verification"):
+        loop._runtime_payload(path)
+
+
+def test_loop_contract_rejects_ambiguous_or_excessive_bytes(tmp_path):
+    manifest, path = _runtime_passport(tmp_path)
+    raw = path.read_bytes()
+    path.write_bytes(b'{"verdict":"BLOCKED",' + raw.lstrip()[1:])
+    assert not verify_loop_passport(path)["valid"]
+    path.write_bytes(raw + b" " * 1_048_577)
+    assert not verify_loop_passport(path)["valid"]
+    path.write_bytes(raw)
+    manifest.write_bytes(b'{"owner":"unverified",' + manifest.read_bytes().lstrip()[1:])
+    with pytest.raises(ValueError, match="duplicate field"):
+        load_manifest(manifest)
+    assert not verify_loop_passport(path)["valid"]

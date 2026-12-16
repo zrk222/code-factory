@@ -1038,6 +1038,23 @@ def _attach_activity(root: Path, directory: Path) -> str:
     raise OSError("The local activity viewer could not be reached")
 
 
+def _static_scan_scope(target):
+    """Pin the workspace with the real scan parser only when Live needs it."""
+    if (
+        not isinstance(target, tuple)
+        or len(target) != 2
+        or "--static-only" not in target[1]
+    ):
+        return None
+    from . import compat_sha
+    from .cli_first_lap import _scan_root_from_argv
+
+    selected = _scan_root_from_argv(list(target[1]))
+    if selected is None:
+        return None
+    return compat_sha(["static-only", str((Path(target[0]) / selected).resolve())])
+
+
 def _live_action(arguments: list[str]) -> str:
     """Help and version probes never count as successful retries."""
     from .live_activity import BRIDGE_ACTIONS, OPERATIONS
@@ -1102,9 +1119,9 @@ def _run_live_operation(
                 action,
                 host,
                 input_file=filename,
-                target=arguments[1]
-                if filename
-                else retry_target(root, brick, action, arguments),
+                scan_scope=_static_scan_scope,
+                target=retry_target(root, brick, action, arguments)
+                or (arguments[1] if filename else None),
             )
         except OSError as error:
             print(f"Factory Live telemetry unavailable: {error}", file=sys.stderr)
