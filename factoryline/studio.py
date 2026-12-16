@@ -3624,11 +3624,6 @@ class _ActivityHandler(_StudioHandler):
             reporting_snapshot(self.studio_root, read=self.path.endswith("/summary")),
         )
 
-    @staticmethod
-    def _studio_review(root):
-        """Keep source names, receipt paths and Studio write authority out of panes."""
-        return {"status": _latest_reviewed_proof(root)["status"]}
-
     def _package_status(self, root):
         """Check only the selected Assembly on explicit request, never on a poll."""
         from .continuation import persisted_intent_view
@@ -3706,7 +3701,9 @@ class _ActivityHandler(_StudioHandler):
             except TimeoutError:
                 self._error(503, "BUSY", "Activity refresh is busy. Retry shortly.")
         elif self.path == "/api/live/studio":
-            self._serve_token_json(self._studio_review)
+            self._serve_token_json(
+                lambda _: {"status": _latest_reviewed_proof(self.studio_root)["status"]}
+            )
         elif self.path == "/api/live/package":
             self._serve_token_json(self._package_status)
         elif self.path == "/favicon.ico":
