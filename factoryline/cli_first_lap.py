@@ -1703,10 +1703,45 @@ def _daily_economy(report, root):
         report["token_economy"].update(_live_token_savings(root, int(time.time()) // 5))
 
 
-def _dependency_lane(scan, report):
+def _current_manifest(root, path, pin):
+    if root is None or not isinstance(pin, str):
+        return False
+    file = root / path
+    try:
+        if (
+            not file.is_relative_to(root)
+            or file.resolve() != file
+            or not file.is_file()
+        ):
+            return False
+        digest = hashlib.sha256()
+        with file.open("rb") as stream:
+            for block in iter(lambda: stream.read(65536), b""):
+                digest.update(block)
+        return digest.hexdigest() == pin
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _uncovered_manifests(report, root, deps):
+    from .live_activity import _dependency_input
+
+    pins = deps.get("manifest_sha256")
+    pins = pins if isinstance(pins, dict) else {}
+    return sum(
+        1
+        for path in report.get("snapshot", {}).get("paths", [])
+        if _dependency_input(Path(path).name.lower())
+        and not _current_manifest(root, path, pins.get(path))
+    )
+
+
+def _dependency_lane(scan, report, root=None):
     deps = scan["fast_checks"].get("dependencies") or {}
+    uncovered = _uncovered_manifests(report, root, deps)
     ok = (
-        deps.get("state") == "OK"
+        not uncovered
+        and deps.get("state") == "OK"
         and _positive_count(deps.get("checked_count"))
         and all(
             type(deps.get(key)) is int and deps[key] == 0
@@ -1719,8 +1754,13 @@ def _dependency_lane(scan, report):
             "state": "PASS" if ok else "BLOCK",
             "checked": deps.get("checked_count", 0),
             "advisories": deps.get("breach_count", 0),
+            "uncovered_manifests": uncovered,
         }
     )
+    if uncovered:
+        raise ValueError(
+            f"{uncovered} changed manifest(s) lack current OSV evidence. Check removed, unsupported, empty or changed inputs."
+        )
     if not ok:
         raise ValueError(
             "Pin dependencies and resolve missing OSV results or advisories with factory scan --check-deps."
@@ -1827,7 +1867,7 @@ def _daily_coverage(args, root, deadline, report, snapshot):
     report["lanes"].append(row)
     report["actions"].extend(scan_actions)
     if args.check_deps:
-        _dependency_lane(scan, report)
+        _dependency_lane(scan, report, root)
     return blocked
 
 
@@ -2135,6 +2175,8 @@ def _security_repair(report, blocked):
     workers = blocked.get("scan", {}).get("workers")
     if workers:
         return "worker_review" if workers == "review_required" else "workers"
+    if blocked.get("dependencies", {}).get("uncovered_manifests"):
+        return "dependency_scope"
     if gaps:
         return gaps[0]
     if "dependencies" in blocked:
