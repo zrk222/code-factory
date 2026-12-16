@@ -5758,6 +5758,7 @@ def test_static_repair_only_retires_matching_complete_source_checks(
 ):
     from factoryline import live_activity as live
     from factoryline.adoption import run_repo_scan
+    from factoryline.cli_studio import _static_scan_scope
 
     monkeypatch.chdir(tmp_path)
     root = tmp_path / "project"
@@ -5773,7 +5774,14 @@ def test_static_repair_only_retires_matching_complete_source_checks(
             else ["scan", "--deep"]
         )
         target = live.retry_target(tmp_path, "factory", "scan", args)
-        op = live.LiveOperation(directory, "factory", "scan", "codex", target=target)
+        op = live.LiveOperation(
+            directory,
+            "factory",
+            "scan",
+            "codex",
+            target=target,
+            scan_scope=_static_scan_scope,
+        )
         monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
         live.record_scan_result(report, static_only=static_only)
         op.record(status="finished", exit_code=2 if report["state"] == "BLOCKED" else 0)
@@ -6548,14 +6556,17 @@ def test_studio_grill_plans_only_a_confirmed_independent_slice(tmp_path):
 
 
 def test_static_scan_cli_publishes_only_explicit_scope(tmp_path, monkeypatch, capsys):
-    from factoryline import live_activity as live
-    from factoryline.cli import main
+    from factoryline import cli_bootstrap, live_activity as live
 
     monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("FACTORY_LIVE_OPERATION", raising=False)
+    monkeypatch.setenv("FACTORY_LIVE_HOST", "codex")
+    monkeypatch.setenv("FACTORY_LIVE_APP", "scope-check")
     root = tmp_path / "sample"
     root.mkdir()
     (root / "app.py").write_text("def ready(): return True\n", encoding="utf8")
     directory = live.live_directory(tmp_path, create=True)
+    live.write_live_record(directory / "viewer.json", {"port": 4567})
     for strict in (False, True):
         args = [
             "scan",
@@ -6567,14 +6578,10 @@ def test_static_scan_cli_publishes_only_explicit_scope(tmp_path, monkeypatch, ca
         ]
         if strict:
             args.append("--require-complete")
-        target = live.retry_target(tmp_path, "factory", "scan", args)
-        op = live.LiveOperation(directory, "factory", "scan", "codex", target=target)
-        monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
-        code = main(args)
+        code = cli_bootstrap.main(args)
         result = json.loads(capsys.readouterr().out)
         assert code == (2 if strict else 0)
         assert result["verdict"] == "INCOMPLETE"
-        op.record(status="finished", exit_code=code)
         view = live.live_view_snapshot(tmp_path)["operations"][0]
         assert view["verdict"] == ("INCOMPLETE" if strict else "STATIC_CLEAN")
 

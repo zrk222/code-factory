@@ -864,21 +864,6 @@ def _rotate_attention(old, row, marker):
             marker.unlink(missing_ok=True)
 
 
-def _static_target(target):
-    if (
-        not isinstance(target, tuple)
-        or len(target) != 2
-        or "--static-only" not in target[1]
-    ):
-        return None
-    from .cli_first_lap import _scan_root_from_argv
-
-    selected = _scan_root_from_argv(list(target[1]))
-    if selected is not None:
-        return compat_sha(["static-only", str((Path(target[0]) / selected).resolve())])
-    return None
-
-
 class LiveOperation:
     """Measure an actual local subprocess without retaining arguments or output."""
 
@@ -891,6 +876,7 @@ class LiveOperation:
         *,
         input_file=None,
         target=None,
+        scan_scope=None,
     ):
         import uuid
 
@@ -911,7 +897,7 @@ class LiveOperation:
             self.state["input_file"] = name
         if target:
             self.state["target_sha256"] = compat_sha(target)
-            if action == "scan" and (pin := _static_target(target)):
+            if action == "scan" and scan_scope and (pin := scan_scope(target)):
                 self.state["static_scope_sha256"] = pin
         self.record()
         for old in reversed(_operation_paths(directory)[OPERATION_LIMIT:]):
@@ -963,7 +949,7 @@ def _refresh_direct(operation, done):
             return
 
 
-def observe_client(host, brick, action, run, *, arguments=()):
+def observe_client(host, brick, action, run, *, arguments=(), scan_scope=None):
     """Track a local adapter only after attachment. Never dispatch twice."""
     from threading import Event, Thread
 
@@ -977,7 +963,9 @@ def observe_client(host, brick, action, run, *, arguments=()):
         return run()
     try:
         target = retry_target(Path.cwd(), brick, action, arguments)
-        operation = LiveOperation(directory, brick, action, host, target=target)
+        operation = LiveOperation(
+            directory, brick, action, host, target=target, scan_scope=scan_scope
+        )
         done = Event()
         worker = Thread(target=_refresh_direct, args=(operation, done), daemon=True)
         worker.start()
