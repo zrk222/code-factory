@@ -3541,33 +3541,30 @@ class _ActivityHandler(_StudioHandler):
             super().handle()
 
     def _scope_pulse(self):
-        """Cheap invalidation hint only. No Git subprocess on the frame path."""
-        index = getattr(self.server, "review_index", None)
-        if index is None:
+        """A local invalidation hint. Only a fresh Git comparison can confirm scope."""
+        from .repo_coordination import _review_marker
+
+        paths = getattr(self.server, "review_paths", ())
+        if not paths:
             return None
-        try:
-            info = index.stat()
-        except OSError:
-            return None
-        stamp = info.st_mtime_ns, info.st_size, info.st_ino
-        return hashlib.sha256(str(stamp).encode()).hexdigest()[:16]
+        stamps = tuple(map(_review_marker, paths))
+        return hashlib.sha256(str(stamps).encode()).hexdigest()[:16]
 
     def _context(self, root):
         from .live_activity import live_review_context
-        from .repo_coordination import _check_git
+        from .repo_coordination import _review_git_paths
 
-        if not hasattr(self.server, "review_index"):
-            try:
-                raw = _check_git(
-                    root, monotonic() + 0.8, "rev-parse", "--git-path", "index"
-                )
-                self.server.review_index = root / os.fsdecode(raw.rstrip(b"\r\n"))
-            except (OSError, ValueError):
-                self.server.review_index = None
+        try:
+            self.server.review_paths = _review_git_paths(root, monotonic() + 0.8)
+        except (OSError, ValueError):
+            self.server.review_paths = ()
         start = self._scope_pulse()
         view = live_review_context(root)
         if start != self._scope_pulse():
             view["state"] = "changed"
+        elif start is None and view["state"] == "match":
+            view["state"] = "unavailable"
+        view["index_pulse"] = start
         return view
 
     def _snapshot(self, root):

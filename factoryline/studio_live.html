@@ -61,7 +61,7 @@
       transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease, box-shadow 150ms ease;
     }
     button:hover { background-color: var(--panel-2); border-color: var(--border-strong); }
-    button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .pill {
       display: inline-flex; align-items: center; gap: 8px;
       padding: 5px 12px; border: 1px solid var(--border); border-radius: 99px;
@@ -836,8 +836,8 @@
     [data-panel="true"] .subtitle,
     [data-panel="true"] :is(.live-flow-tag,.brick-head .kbd) {display:none}
     [data-panel="true"] .controls {width:100%;gap:5px}
-    [data-panel="true"] .controls button,
-    [data-panel="true"] #theme-toggle {gap:4px;font-size:0}
+    [data-panel="true"] .controls button {font-size:.8rem;min-height:44px}
+    [data-panel="true"] #theme-toggle {gap:4px;font-size:0;min-width:44px}
     [data-panel="true"] #theme-toggle svg {width:14px;height:14px}
     [data-panel="true"] #theme-toggle .report-track {flex:none}
     [data-panel="true"] .controls .pill {padding:4px 7px;font-size:.74rem;gap:5px}
@@ -861,7 +861,9 @@
     #studio-review {display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;grid-column:1/-1;padding:6px 12px;border-bottom:1px solid var(--border)}
     #studio-review strong {font-size:.88rem}
     #studio-result,#studio-state {font-size:.79rem;color:var(--muted);overflow-wrap:anywhere}
-    #studio-state {margin-left:6px;font-weight:500}
+    #studio-state {margin-left:6px;font-weight:600}
+    .panel-coach:has(#review-scope:not([hidden])[data-state=PASS]) #studio-state {color:var(--accent)}
+    .panel-coach:has(#review-scope:not([hidden])[data-state=BLOCK]) #studio-state {color:var(--danger)}
     #studio-proof {min-height:36px;padding:4px 10px;font-size:.81rem}
     [data-panel="true"] #studio-review strong {display:none}
     [data-panel="true"] #studio-proof {min-height:44px}
@@ -1047,6 +1049,7 @@
           <button id="scope-refresh" type="button" aria-label="Refresh change scope">Refresh</button>
         </div>
         <div id="review-extra"></div>
+        <textarea id="pr-check-command" class="search" style="width:100%;resize:vertical;overflow-wrap:anywhere" rows="4" readonly spellcheck="false" aria-label="PR recheck command" hidden></textarea>
         <div id="scope-lenses" aria-label="Review coverage" hidden></div>
       </div>
       <div class="pilot-actions">
@@ -1608,7 +1611,7 @@
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName) || event.target?.isContentEditable) return;
       if (event.key === "/") { event.preventDefault(); searchInput.focus(); return; }
       if (event.key === " ") {
-        if (/^(BUTTON|A)$/.test(event.target?.tagName)) return;
+        if (/^(BUTTON|A|SUMMARY)$/.test(event.target?.tagName)) return;
         event.preventDefault(); pause.click(); return;
       }
       const idx = Number(event.key) - 1;
@@ -2369,23 +2372,26 @@
     const celebrated = new Set();
     let lastLevel;
     const firstCommand = document.getElementById("first-command");
-    function starterCommand(label) {
+    function starterCommand(label,base) {
       const app = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(label || "") ? " --app "+label : "";
-      return "factory live --root ."+app+" -- factory check --staged";
+      const scope = base ? "--since "+base : "--staged";
+      return "factory live --root ."+app+" -- factory check "+scope;
     }
-    async function copyStaged() {
-        const cmd = starterCommand(latestLive?.workflow_label);
-        firstCommand.value=cmd;
-        firstCommand.hidden=false;
-        firstCommand.focus();
-        firstCommand.select();
+    async function copyCheck(base) {
+        if (base !== undefined && !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(base)) return;
+        const cmd = starterCommand(latestLive?.workflow_label,base);
+        const field = base ? pilotNode("pr-check-command") : firstCommand;
+        field.value=cmd;
+        field.hidden=false;
+        field.focus();
+        field.select();
         try {
           await navigator.clipboard.writeText(cmd);
-          announce("Copied. Paste in this workspace after staging a change.");
+          announce(base ? "PR check copied. Run in the clean worktree." : "Copied. Paste in this workspace after staging a change.");
         } catch { announce("Command selected. Copy it into this workspace terminal."); }
     }
     objective.addEventListener("click", () => {
-      if (objective.dataset.target==="first-command") return copyStaged();
+      if (objective.dataset.target==="first-command") return copyCheck();
       if (objective.dataset.target === "focus-step") return focusStep.click();
       const target = document.getElementById(objective.dataset.target);
       if (!target) return;
@@ -3087,9 +3093,11 @@
       scopePending=false;
       scopeTime=0;
       reviewPanel.hidden=true;
+      pilotNode("pr-check-command").hidden=true;
       pilotNode("last-check").dataset.fresh="false";
       pilotNode("scope-status").textContent="History only · awaiting scope refresh";
       pilotNode("pilot-title").textContent="Waiting for a current check";
+      if (compactPanel) pilotNode("studio-state").textContent=paused?"Paused":"Awaiting refresh";
     }
     function scopeHeading(data, context) {
       if (!context) return "Checking change scope…";
@@ -3108,7 +3116,7 @@
       const busy=isActive || ["CHECKING","PREPARING"].includes(data.assistant?.state);
       const priority=busy || data.assembly?.status==="waiting_for_human" || Number(attentionCount.textContent)>0;
       const evidence=match && !busy;
-      const area=ctx?.scope==="pr"?"PR":"Staged";
+      const area=(ctx?.scope || check?.scope)==="pr"?"PR":"Staged";
       const meta=ctx?.head ? [area+" · "+ctx.count+(ctx.count===1?" file":" files"),ctx.branch,
         ctx.head.slice(0,8),check?.task,data.assembly?.feature].filter(Boolean).join(" / ") : "Workspace";
       reviewPanel.hidden=false;
@@ -3161,18 +3169,28 @@
           ctx?.impact?.automation?"Workflow change · review permissions and run the affected jobs.":
           "Only a check of this exact scope can verify it.";
         pilotNode("prepare-note").textContent=gap;
-        if (area==="Staged" && pilotCheck.hidden) {
+        if (area==="PR" && ctx?.state==="changed" && check?.receipt_bound && ctx.receipt===check.receipt_sha256 && check.binding?.base_commit) {
+          pilotCheck.hidden=true;
+          pilotNext.dataset.target="pr";
+          pilotNext.textContent="Copy PR check";
+        } else if (area==="Staged" && pilotCheck.hidden) {
           pilotNext.dataset.target="stage";
           pilotNext.textContent="Copy staged check";
         }
       }
+      if (compactPanel) pilotNode("studio-state").textContent=ctx?.state==="changed" ?
+        (area==="PR"?"PR changed":"Index changed")+" · recheck" : pilotNode("pilot-title").textContent;
+    }
+    function scopeIdentity(data, pulse) {
+      return JSON.stringify([data.daily_check?.receipt_sha256,data.daily_check?.receipt_bound,pulse,
+        data.assistant?.state,data.operations?.[0]?.started_at,isActive]);
     }
     async function refreshScope(force=false) {
       const data=latestLive;
       if (!data?.review_context || paused || document.hidden || failures) return;
       const receipt=data.daily_check?.receipt_sha256||null;
-      const key=JSON.stringify([receipt,data.index_pulse,data.assistant?.state,data.operations?.[0]?.started_at,isActive]);
-      if (scopeKey!==key) {
+      const key=scopeIdentity(data,data.index_pulse);
+      if (force || scopeKey!==key) {
         scopeKey=key;
         resetScope();
         paintCoach(data);
@@ -3187,6 +3205,7 @@
         const ctx=await reply.json();
         if (seq!==scopeSequence) return;
         scopeData=ctx.receipt===receipt ? ctx : {state:"unverified"};
+        if (ctx.index_pulse) scopeKey=scopeIdentity(data,ctx.index_pulse);
       } catch {
         if (seq===scopeSequence) scopeData={state:"unavailable"};
       } finally {
@@ -3256,7 +3275,8 @@
     }
     pilotNext.addEventListener("click",()=>{
       const target=pilotNext.dataset.target;
-      if(target==="stage") return copyStaged();
+      if(target==="stage") return copyCheck();
+      if(target==="pr") return copyCheck(latestLive?.daily_check?.binding?.base_commit || null);
       if(target==="current") {
         const check=pilotNode("last-check");
         check.tabIndex=-1;

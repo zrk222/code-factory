@@ -3140,5 +3140,6 @@ def activity_identity(root: Path) -> dict:
         "studio": "review.v1",
         "stage_records": "local.v1",
         "audit_guidance": "bound.v1",
+        "revision_pulse": "git.v1",
         "pulse": "last-run.v1",
     }
