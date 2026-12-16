@@ -8,8 +8,12 @@ on:
     inputs:
       operation:
         type: choice
-        options: [authorize, review]
+        options: [authorize, review, authorize-local]
         default: authorize
+      local_pins:
+        description: 'Owner-reviewed local-static pins only, separated by colons (main SHA, candidate, canonical manifest, windows-static runner binding)'
+        type: string
+        required: false
       review_packet:
         description: Base64 gzip or XZ containing the exact synthetic candidate and audit evidence
         type: string
@@ -19,7 +23,13 @@ permissions: {}
 
 jobs:
   authorize:
-    if: github.repository == 'zrk222/code-factory' && (github.event_name == 'push' || inputs.operation == 'authorize')
+    if: >-
+      github.repository == 'zrk222/code-factory' &&
+      (github.event_name == 'push' || inputs.operation == 'authorize' ||
+       (inputs.operation == 'authorize-local' && github.event_name == 'workflow_dispatch' &&
+        github.ref == 'refs/heads/main' && github.ref_protected &&
+        github.actor == github.repository_owner && github.triggering_actor == github.actor &&
+        github.run_attempt == 1))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -27,12 +37,14 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: inputs.operation != 'authorize-local'
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.11'
       - name: Bind only the approved candidate to exact role workflows
+        if: inputs.operation != 'authorize-local'
         run: |
           python - <<'PY'
           from datetime import datetime, timedelta, timezone
@@ -91,6 +103,40 @@ jobs:
               "expires_at": (now + timedelta(minutes=59)).isoformat(),
           }
           (directory / "authorization-payload.json").write_bytes(canonical(payload))
+          PY
+      - name: Bind owner-approved local static digests
+        if: inputs.operation == 'authorize-local'
+        env:
+          LOCAL_PINS: ${{ inputs.local_pins }}
+        run: |
+          python -I - <<'PY'
+          from datetime import datetime, timedelta, timezone
+          import json, os, re
+          from pathlib import Path
+
+          pins = os.environ["LOCAL_PINS"]
+          if not re.fullmatch(r"[0-9a-f]{40}(?::[0-9a-f]{64}){3}", pins):
+              raise ValueError("Expected one revision and three lowercase SHA-256 pins")
+          revision, candidate, manifest, runner = pins.split(":")
+          if revision != os.environ["GITHUB_SHA"]:
+              raise ValueError("Workflow revision differs from the operator pin")
+          directory = Path("control")
+          directory.mkdir()
+          now = datetime.now(timezone.utc)
+          payload = {
+              "schema": "factory.deep-execution-authorization.v1",
+              "candidate_sha256": candidate,
+              "manifest_sha256": manifest,
+              "manifest_content_sha256": manifest,
+              "local_runner_bindings": {"windows-static": runner},
+              "adapter_images": {},
+              "authority": "none",
+              "issued_at": now.isoformat(),
+              "expires_at": (now + timedelta(minutes=59)).isoformat(),
+          }
+          (directory / "authorization-payload.json").write_text(
+              json.dumps(payload, sort_keys=True, separators=(",", ":")), encoding="utf-8"
+          )
           PY
       - uses: sigstore/gh-action-sigstore-python@790bc6befb9d733738f18d8f895854b453640ec9
         with:

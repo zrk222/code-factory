@@ -90,6 +90,85 @@ with sqlite3.connect(':memory:') as db:
     assert "python_executed_non_query_unsupported:main.py" in result["gaps"]
 
 
+RETURNED_CONNECTION = """import sqlite3
+def open_db(path):
+    db = sqlite3.connect(path, isolation_level=None)
+    db.execute('PRAGMA busy_timeout = 5000')
+    return db
+"""
+
+
+@pytest.mark.parametrize(
+    "binding", ["db = open_db(':memory:')", "with open_db(':memory:') as db:"]
+)
+def test_returned_sqlite_connection_proves_receiver(binding):
+    source = RETURNED_CONNECTION + "def run():\n    " + binding + "\n"
+    indent = "        " if binding.startswith("with") else "    "
+    source += indent + "return db.execute('SELECT 1').fetchone()\n"
+    namespace = {}
+    exec(source, namespace)
+    assert namespace["run"]() == (1,)
+    result = project(source)
+    assert result["status"] == "COMPLETE", result["gaps"]
+    assert result["queries"][0]["source"]["kind"] == "sqlite_execute"
+
+
+@pytest.mark.parametrize(
+    "before_return",
+    [
+        "db.close()",
+        "db.execute('SELECT 1').connection.close()",
+        "db = other()",
+        "import fake as db",
+        "if condition: return other()",
+        "other(db)",
+    ],
+)
+def test_returned_sqlite_connection_rejects_unproven_receiver(before_return):
+    source = RETURNED_CONNECTION.replace(
+        "    return db", f"    {before_return}\n    return db"
+    )
+    result = project(
+        source + "connection = open_db(':memory:')\nconnection.execute('SELECT 1')\n"
+    )
+    assert "python_execute_receiver_unproven:main.py" in result["gaps"]
+
+
+def test_annotated_factory_cannot_prove_receiver():
+    result = project("""import sqlite3
+def open_db(path) -> sqlite3.Connection:
+    db = other(path)
+    return db
+connection = open_db(':memory:')
+connection.execute('SELECT 1')
+""")
+    assert "python_execute_receiver_unproven:main.py" in result["gaps"]
+
+
+def test_imported_sqlite_factory_proves_identity_without_exporting_schema():
+    provider = RETURNED_CONNECTION.replace(
+        "    return db",
+        "    db.execute('CREATE TABLE sample(value TEXT)')\n    return db",
+    )
+    caller = """from pkg.provider import open_db
+db = open_db(':memory:')
+db.execute('SELECT value FROM sample')
+"""
+    sources = {"pkg/provider.py": provider.encode(), "pkg/caller.py": caller.encode()}
+    result = _database_structure(sources, "sqlite", None)
+    assert result["gaps"] == ["query_table_unresolved:sample"]
+    assert result["queries"][0]["source"]["kind"] == "sqlite_execute"
+    assert "scoped_tables" not in result["queries"][0]
+
+
+def test_sqlite_busy_timeout_does_not_hide_a_second_statement():
+    result = project("""import sqlite3
+db = sqlite3.connect(':memory:')
+db.execute('PRAGMA busy_timeout=5000; PRAGMA writable_schema=ON')
+""")
+    assert "python_sqlite_multiple_statements_unsupported:main.py" in result["gaps"]
+
+
 def test_nested_function_can_prove_its_own_connection():
     source = """import sqlite3
 def outer():

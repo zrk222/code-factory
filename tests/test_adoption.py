@@ -528,6 +528,8 @@ def test_scan_text_labels_raw_credentials_as_leads(tmp_path, capsys):
         "stale",
         "missing",
         "path",
+        "duplicate",
+        "malformed_paths",
         "gap",
         "unobserved",
         "digest",
@@ -578,6 +580,8 @@ def test_non_python_projects_trusted_engine_return_boundary(
     worker.update(
         {
             "path": {"covered_paths": ["elsewhere.tsx"]},
+            "duplicate": {"covered_paths": [f"app.{suffix}"] * 2},
+            "malformed_paths": {"covered_paths": [{"path": f"app.{suffix}"}]},
             "gap": {"gaps": ["NATIVE_ARTIFACTS_UNVERIFIED"]},
             "unobserved": {"state": "VERIFIED"},
             "digest": {"challenge_sha256": None},
@@ -602,8 +606,11 @@ def test_non_python_projects_trusted_engine_return_boundary(
         "obligations",
         "missing",
         "path",
+        "duplicate",
+        "malformed_paths",
     }:
         assert lane["result"]["findings"] == []
+        assert lane["result"]["languages"][0]["covered"] == 0
 
 
 @pytest.mark.parametrize("suffixes", [("c", "cpp"), ("sh", "ps1")])
@@ -684,6 +691,11 @@ def test_worker_coverage_rows_preserve_uncertainty_and_reject_duplicate_claims()
         dict(state="PASS"),
     ):
         assert worker_coverage_rows([{**row, **damage}]) == []
+        complete = dict(language="go", state="REVIEW_REQUIRED", covered=1, sources=1)
+        assert worker_coverage_rows([complete, {**row, **damage}]) == [
+            dict(complete, state="INCOMPLETE")
+        ]
+    assert worker_coverage_rows([row, None]) == [row]
 
 
 def test_polyglot_coverage_requires_unique_current_inventory():
@@ -691,11 +703,13 @@ def test_polyglot_coverage_requires_unique_current_inventory():
 
     group = dict(
         language="swift",
-        sources=[{"path": "s.swift"}],
+        sources=[{"path": "s.swift"}, {"path": "t.swift"}],
         covered=1,
-        state="REVIEW_REQUIRED",
+        covered_paths=["s.swift"],
+        state="INCOMPLETE",
     )
-    inventory = dict(files_truncated=False, file_types={"swift": 1})
+    files = [{"path": "s.swift", "bytes": 1}, {"path": "t.swift", "bytes": 2}]
+    inventory = dict(files_truncated=False, file_types={"swift": 2})
     scan = dict(
         assessment=inventory,
         static_security={"languages": [group]},
@@ -705,15 +719,29 @@ def test_polyglot_coverage_requires_unique_current_inventory():
             ]
         },
     )
-    assert _polyglot_coverage(scan, None) == [
-        dict(language="swift", sources=1, covered=1, state="REVIEW_REQUIRED")
+    assert _polyglot_coverage(scan, None, files) == [
+        dict(language="swift", sources=2, covered=1, state="INCOMPLETE")
     ]
-    assert _polyglot_coverage(scan, "source changed")[0]["covered"] == 0
+    for damage in (
+        dict(sources=[{"path": "s.swift"}, {"path": "s.swift"}]),
+        dict(sources=[{"path": "s.swift"}, {"path": "other.swift"}]),
+        dict(covered_paths=None),
+        dict(covered_paths=["other.swift"]),
+        dict(covered_paths=["s.swift", "s.swift"]),
+        dict(covered=2),
+        dict(state="REVIEW_REQUIRED"),
+    ):
+        scan["static_security"]["languages"] = [{**group, **damage}]
+        assert _polyglot_coverage(scan, None, files)[0]["covered"] == 0
+    scan["static_security"]["languages"] = [group]
+    assert _polyglot_coverage(scan, None)[0]["covered"] == 0
+    assert _polyglot_coverage(scan, None, [files[0], files[0]])[0]["covered"] == 0
+    assert _polyglot_coverage(scan, "source changed", files)[0]["covered"] == 0
     inventory["files_truncated"] = True
-    assert _polyglot_coverage(scan, None)[0]["state"] == "INCOMPLETE"
+    assert _polyglot_coverage(scan, None, files)[0]["covered"] == 0
     inventory["files_truncated"] = False
     scan["static_security"]["languages"].append(group)
-    assert _polyglot_coverage(scan, None)[0]["covered"] == 0
+    assert _polyglot_coverage(scan, None, files)[0]["covered"] == 0
 
 
 def test_non_python_receipt_flags_cannot_admit_native_evidence(tmp_path):
@@ -4723,12 +4751,17 @@ def test_t3_workspace_aggregates_exclude_other_thread_details(tmp_path, monkeypa
     snapshot = {
         "assembly": {"resolved_stages": 2},
         "active_by_brick": {"a": private},
-        "latest_by_brick": {"b": private},
+        "latest_by_brick": {"b": private, "c": dict(private, history_only=True)},
         "resolved_commands": 1,
         "token_savings": {"pairs": 1, "saved_tokens": "125"},
         "token_usage": {"measured": 0, "tokens_in": None, "tokens_out": None},
     }
-    monkeypatch.setattr(live, "live_view_snapshot", lambda root: snapshot)
+
+    def summary(root, *, summary_only):
+        assert summary_only
+        return snapshot
+
+    monkeypatch.setattr(live, "live_view_snapshot", summary)
     activity = live.workspace_activity(tmp_path)
     assert "private" not in str(activity)
     assert activity["running_bricks"] == activity["attention_bricks"] == 1

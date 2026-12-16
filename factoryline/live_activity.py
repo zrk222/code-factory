@@ -94,6 +94,7 @@ def client_app(host: str) -> str:
             "opencode",
             "deepseek",
             "cursor",
+            "vscode",
         }
         else ""
     )
@@ -151,7 +152,9 @@ class LiveActivity:
         atomically so a reader cannot observe a partially written activity file.
         """
         now = _now()
+        prior_build = _retained_build(live_record(self.path))
         self._state = {
+            **({"last_clean_build": prior_build} if prior_build else {}),
             "schema": ACTIVITY_SCHEMA,
             "status": "active",
             "operation": "assemble",
@@ -761,14 +764,29 @@ def retry_target(root, brick, action, arguments):
     """Keep coverage options in the retry hash. A longer timeout changes no checks."""
     if brick == "prestige" and action in _PRESTIGE_INPUTS and len(arguments) > 1:
         return (str(root.resolve()), tuple(arguments))
-    if brick == "factory" and arguments[:2] == ["audit", "data"]:
-        return (str(root.resolve()), tuple(arg for arg in arguments if arg != "--json"))
-    if brick != "factory" or action not in ("scan", "check"):
+    if brick != "factory":
+        return None
+    if action == "verify-workers":
+        return (str(root.resolve()), _worker_scope(arguments))
+    if action not in ("scan", "check") and arguments[:2] != ["audit", "data"]:
         return None
     args = list(arguments)
     if action == "check":
         _strip_retry_budget(args)
     return (str(root.resolve()), tuple(arg for arg in args if arg != "--json"))
+
+
+def _worker_scope(arguments):
+    """Bind verification to both operator inputs. Never persist paths in Live."""
+    args = list(arguments[1:])
+    scope = {"--root": ".", "--verify-workers": ".factory/native-worker-config.json"}
+    for i, arg in enumerate(args):
+        name, equals, value = arg.partition("=")
+        if name in scope:
+            following = args[i + 1] if i + 1 < len(args) else ""
+            if equals or (following and not following.startswith("-")):
+                scope[name] = value if equals else following
+    return ("verify-workers", scope["--root"], scope["--verify-workers"])
 
 
 def _strip_retry_budget(args):
@@ -944,7 +962,7 @@ class LiveOperation:
                 except FileNotFoundError:
                     pass  # Another writer already rotated this record.
                 except OSError as exc:
-                    if getattr(exc, "winerror", None) != 32:
+                    if getattr(exc, "winerror", None) not in (5, 32, 33):
                         raise
                     # A Windows reader temporarily owns this record. Retry at next rotation.
 
@@ -978,13 +996,15 @@ def _refresh_direct(operation, done):
             return
 
 
-def observe_client(host, brick, action, run, *, arguments=(), scan_scope=None):
-    """Track a local adapter only after attachment. Never dispatch twice."""
+def observe_client(
+    host, brick, action, run, *, arguments=(), scan_scope=None, panel=None
+):
+    """Start recording before first paint. A viewer failure must never replay work."""
     from threading import Event, Thread
 
     try:
-        directory = live_directory(Path.cwd())
-        if not live_record(directory / "viewer.json").get("port"):
+        directory = live_directory(Path.cwd(), create=bool(panel))
+        if not panel and not live_record(directory / "viewer.json").get("port"):
             directory = None
     except (OSError, ValueError):
         directory = None
@@ -1000,6 +1020,8 @@ def observe_client(host, brick, action, run, *, arguments=(), scan_scope=None):
         worker.start()
     except (OSError, RuntimeError):
         return run()
+    if panel:
+        panel(Path.cwd(), directory)
     token = _DIRECT.set(operation.path.name)
     result = None
     try:
@@ -1222,6 +1244,38 @@ def _stage_outcomes(current: dict) -> dict:
     }
 
 
+def _retained_build(state):
+    """A recent milestone is history only and never changes the current verdict."""
+    if state.get("schema") != ACTIVITY_SCHEMA:
+        return None
+    stamp = state.get("last_clean_build")
+    total = state.get("planned_stages")
+    if (
+        state.get("status") == "completed"
+        and type(total) is int
+        and total > 0
+        and state.get("completed_stages") == total
+        and not state.get("current_stage")
+        and state.get("failed_stages") == state.get("skipped_stages") == 0
+    ):
+        stamp = state.get("finished_at")
+    when = _parse_time(stamp)
+    if when and 0 <= (datetime.now(timezone.utc) - when).total_seconds() < 7 * 86400:
+        return when.isoformat()
+    return None
+
+
+def _run_elapsed(current):
+    """Freeze elapsed time at the last observation on stopped or paused runs."""
+    if current.get("status") == "active":
+        return current.get("elapsed_ms")
+    started = _parse_time(current.get("started_at"))
+    ended = _parse_time(current.get("finished_at") or current.get("heartbeat_at"))
+    if started and ended and ended >= started:
+        return int((ended - started).total_seconds() * 1000)
+    return None
+
+
 def _assembly_view(root: Path) -> dict | None:
     try:
         _local_directory(root / ACTIVITY_RELATIVE_PATH.parent)
@@ -1261,6 +1315,8 @@ def _assembly_view(root: Path) -> dict | None:
             ),
             "available": True,
             "run_sha256": compat_sha(current.get("run_id")),
+            "recent_clean_build": bool(_retained_build(current)),
+            "run_elapsed_ms": _run_elapsed(current),
             "current_stage": _activity_labels(
                 current.get("current_stage"), ("module", "stage", "started_at")
             )
@@ -1445,12 +1501,13 @@ def _update_host_record(path, incoming, outgoing):
 
 
 @lru_cache(maxsize=4096)
-def _display_counter(path: Path, identity: tuple):
+def _display_counter(path: str, identity: tuple):
     """Cache only parsed display counters. Writers always validate from disk."""
-    return _host_record(path)
+    return _host_record(Path(path))
 
 
 def _host_rows(store):
+    inputs = []
     with os.scandir(store) as entries:
         for entry in entries:
             if not entry.name.lower().endswith(".json"):
@@ -1467,7 +1524,14 @@ def _host_rows(store):
                 info.st_mtime_ns,
                 info.st_ctime_ns,
             )
-            yield _display_counter(Path(entry.path), identity)
+            if len(inputs) >= 4096 or not stat.S_ISREG(info.st_mode):
+                raise ValueError("Invalid host counter inventory")
+            inputs.append((entry.path, identity))
+    return list(
+        _project_counters(
+            inputs, lambda pair: _display_counter(*pair), _display_counter, batch_size=8
+        )
+    )
 
 
 def _live_host_usage(root):
@@ -1475,11 +1539,7 @@ def _live_host_usage(root):
     empty = dict(sessions=0, tokens_in=None, tokens_out=None, updated_at=None)
     try:
         store = _local_directory(_local_directory(root / ".factory") / "live-usage")
-        rows = []
-        for row in _host_rows(store):
-            if len(rows) >= 4096:
-                raise ValueError("Oversized counter directory")
-            rows.append(row)
+        rows = _host_rows(store)
     except FileNotFoundError:
         rows = []
     except (OSError, ValueError, TypeError):
@@ -2241,14 +2301,21 @@ def _project_operations(paths, now):
             row = None
         return name, row, archived
 
-    before = _display_operation.cache_info().misses
+    yield from _project_counters(paths, project, _display_operation)
+
+
+def _project_counters(paths, project, cache, *, batch_size=1):
+    """Overlap cold local reads only. Do not allocate a pool per warm frame."""
+    before = cache.cache_info().misses
     yield from map(project, paths[:8])
-    if len(paths) < 24 or _display_operation.cache_info().misses - before < 6:
+    if len(paths) < 24 or cache.cache_info().misses - before < 6:
         yield from map(project, paths[8:])
         return
     from .worker_budget import optimal_worker_count, ordered_work
 
-    yield from ordered_work(project, paths[8:], optimal_worker_count(cap=6))
+    yield from ordered_work(
+        project, paths[8:], optimal_worker_count(cap=6), batch_size=batch_size
+    )
 
 
 def _workspace_operations(root: Path):
@@ -2408,23 +2475,57 @@ def operations_panel(root: Path, *, local=False) -> dict:
     }
 
 
-def live_view_snapshot(root: Path) -> dict[str, Any]:
+def _last_gates(operations):
+    """Do not let an older failure take over after the recent list rolls over."""
+    gates = {}
+    actions = {
+        "architecture",
+        "audit",
+        "check",
+        "scan",
+        "verify-workers",
+        "qa",
+        "strict",
+        "challenge",
+        "verify",
+        "gate",
+    }
+    for row in operations:
+        if row["action"] in actions and row["status"] == "finished":
+            prior = gates.get(row["brick"])
+            if not prior or row["heartbeat_at"] > prior["heartbeat_at"]:
+                gates[row["brick"]] = row
+    return gates
+
+
+def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, Any]:
     """Project bounded state. Command arguments, logs, and source stay local."""
     operations, check = _workspace_operations(root)
     activity = _command_activity(operations)
     window = int(time.monotonic()) // 5
     workspace = root.resolve()
+    assembly = _assembly_view(workspace)
+    summary = {
+        **activity,
+        "daily_check": check or None,
+        "resolved_commands": sum(row.get("resolved", False) for row in operations),
+        "assembly": assembly,
+        "token_savings": _live_token_savings(workspace, window),
+        "token_usage": _live_run_usage(workspace, window),
+    }
+    if summary_only:
+        return summary
     latest = activity["latest_by_brick"].get("factory")
     if latest and latest["action"] == "check" and _needs_review(latest):
         target = retry_target(workspace, "factory", "check", ["check", "--staged"])
         if latest.get("target_sha256") == compat_sha(target):
             latest["retry_staged"] = True
-    assembly = _assembly_view(workspace)
     return {
+        **summary,
         "focus": _focus(activity, assembly, check),
         "workflow_label": _scope()[1],
         "operations": operations[:24],
-        "daily_check": check or None,
+        "last_gate_by_brick": _last_gates(operations),
         "weekly": _weekly_view(workspace, window),
         "redteam": {
             "wired": _wired_reports(workspace, window),
@@ -2438,15 +2539,10 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
             for row in operations
             if row["status"] != "running" and _needs_review(row)
         ],
-        **activity,
-        "resolved_commands": sum(row.get("resolved", False) for row in operations),
         "failed_commands": sum(
             row["status"] == "finished" and row["exit_code"] not in (None, 0)
             for row in operations
         ),
-        "assembly": assembly,
-        "token_savings": _live_token_savings(workspace, window),
-        "token_usage": _live_run_usage(workspace, window),
         "host_usage": _live_host_usage(workspace),
         "local_usage": _live_local_usage(workspace),
         "proof_outcomes": _live_proof_outcomes(workspace, window),
@@ -2483,12 +2579,14 @@ def _status_key(row):
     return row["brick"], row["action"], row.get("host")
 
 
-def _superseded_attempt(row, newer):
-    legacy = (
-        row["brick"] == "prestige"
-        and row["action"] in _PRESTIGE_INPUTS
-        and not row.get("target_sha256")
+def _requires_input_identity(row):
+    return (row["brick"] == "prestige" and row["action"] in _PRESTIGE_INPUTS) or (
+        row["brick"] == "factory" and row["action"] == "verify-workers"
     )
+
+
+def _superseded_attempt(row, newer):
+    legacy = _requires_input_identity(row) and not row.get("target_sha256")
     notice_only = _notice(row) and row["observations"] == 0
     if not legacy and row.get("staged_attempt") != "scan_timeout" and not notice_only:
         return False
@@ -2509,7 +2607,7 @@ def _remember_retry(row, successes, superseding):
     elif _successful_retry(row):
         if row["brick"] != "prestige" or row.get("target_sha256"):
             successes.setdefault(_retry_key(row), started)
-        if row["brick"] == "prestige" and row.get("target_sha256"):
+        if _requires_input_identity(row) and row.get("target_sha256"):
             superseding.setdefault(_status_key(row), started)
 
 
@@ -2642,7 +2740,7 @@ def workspace_activity(root: Path, *, checkpoint=None, verified_head=None) -> di
     from .worker_budget import cpu_kernel_profile
 
     try:
-        view = live_view_snapshot(root)
+        view = live_view_snapshot(root, summary_only=True)
         assembly = view["assembly"] or {}
         savings, usage = view["token_savings"], view["token_usage"]
         daily = _thread_check(root, view.get("daily_check"), checkpoint, verified_head)
@@ -2650,7 +2748,8 @@ def workspace_activity(root: Path, *, checkpoint=None, verified_head=None) -> di
             **({"daily_check": daily} if daily else {}),
             "running_bricks": len(view["active_by_brick"]),
             "attention_bricks": sum(
-                _needs_review(row) for row in view["latest_by_brick"].values()
+                _needs_review(row) and not row.get("history_only")
+                for row in view["latest_by_brick"].values()
             ),
             "resolved_commands": view["resolved_commands"],
             "resolved_stages": assembly.get("resolved_stages", 0),

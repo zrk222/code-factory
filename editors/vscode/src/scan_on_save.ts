@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { factoryExecutable } from "./runner";
+import { nativeLiveHost } from "./live";
 import { scanCompleted, scanDiagnosticSpecs, singleFileScanArgs } from "./scan";
 
 const LEVEL = { error: vscode.DiagnosticSeverity.Error, warning: vscode.DiagnosticSeverity.Warning, information: vscode.DiagnosticSeverity.Information };
@@ -13,10 +14,12 @@ const inFlight = new Set<string>();
 const rescan = new Map<string, vscode.TextDocument>();
 let running = 0;
 
-function runScan(root: string): Promise<string> {
+function runScan(root: string, workspace?: vscode.Uri): Promise<string> {
   const command = vscode.workspace.getConfiguration("factoryline").get<string>("command", "factory");
+  const host = workspace?.scheme === "file" ? nativeLiveHost() : undefined;
+  const live = workspace && host ? { root: workspace.fsPath, host } : undefined;
   return new Promise((resolve, reject) => {
-    childProcess.execFile(factoryExecutable(command), singleFileScanArgs(root), { timeout: SCAN_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true },
+    childProcess.execFile(factoryExecutable(command), singleFileScanArgs(root, live), { timeout: SCAN_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true },
       (error, out) => (scanCompleted(error as never) ? resolve(out) : reject(error ?? new Error("FactoryLine scan failed"))));
   });
 }
@@ -34,7 +37,8 @@ async function scanDocument(diagnostics: vscode.DiagnosticCollection, document: 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "factoryline-scan-"));
   try {
     await fs.writeFile(path.join(dir, path.basename(document.fileName)), document.getText(), "utf8");
-    const specs = scanDiagnosticSpecs(await runScan(dir), document.fileName);
+    const workspace = vscode.workspace.getWorkspaceFolder(document.uri)?.uri;
+    const specs = scanDiagnosticSpecs(await runScan(dir, workspace), document.fileName);
     if (specs === null) throw new Error("the scan output was not a FactoryLine report");
     if (document.isClosed || document.version !== version) return;
     diagnostics.set(document.uri, specs.map(spec => {

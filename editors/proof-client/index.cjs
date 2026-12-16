@@ -41,7 +41,11 @@ function _executeCommand(command, args, options, resolve) {
     let stdout = "", stderr = "", bytes = 0, stopped, finished = false, fallback;
     const started = Date.now();
     if (signal?.aborted) { resolve(_commandResult("CANCELLED", stdout, stderr, null, 0)); return; }
-    const env = options.liveHost === "opencode" ? { ...process.env, FACTORY_LIVE_HOST: "opencode", FACTORY_LIVE_APP: "opencode" } : undefined;
+    const env = options.liveHost === "opencode"
+      ? { ...process.env, FACTORY_LIVE_HOST: "opencode", FACTORY_LIVE_APP: "opencode" }
+      : ["vscode", "cursor"].includes(options.liveHost)
+        ? { ...process.env, FACTORY_LIVE_HOST: options.liveHost }
+        : undefined;
     const child = spawn(executable(command), args, { cwd: root, env, shell: false, windowsHide: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
     const finish = (state, exitCode = null) => {
       if (finished) return;

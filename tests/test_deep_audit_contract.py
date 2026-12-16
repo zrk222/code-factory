@@ -114,6 +114,52 @@ def test_keyless_coordinator_seals_exact_eight_lane_plan(
     assert payload["authority"] == "none"
 
 
+def test_keyless_owner_local_grant_is_static_only_and_revision_bound(
+    tmp_path, monkeypatch
+):
+    import yaml
+
+    workflow = (
+        Path(__file__).parents[1]
+        / ".github/workflows/deep-audit-keyless-coordinator.yml"
+    )
+    job = yaml.load(workflow.read_bytes(), Loader=yaml.BaseLoader)["jobs"]["authorize"]
+    for guard in (
+        "github.ref == 'refs/heads/main' && github.ref_protected",
+        "github.actor == github.repository_owner && github.triggering_actor == github.actor",
+        "github.run_attempt == 1",
+    ):
+        assert guard in job["if"]
+    step = next(item for item in job["steps"] if "LOCAL_PINS" in item.get("env", {}))
+    assert step["if"] == "inputs.operation == 'authorize-local'"
+    assert "${{" not in step["run"]
+    source = step["run"].split("\n", 1)[1].rsplit("\nPY", 1)[0]
+    monkeypatch.chdir(tmp_path)
+    revision = "a" * 40
+    monkeypatch.setenv("GITHUB_SHA", revision)
+    candidate, manifest, binding = (c * 64 for c in "bcd")
+    pins = ":".join((revision, candidate, manifest, binding))
+    for invalid in ("", pins + "\n", pins[:-1], pins.replace(revision, "e" * 40)):
+        monkeypatch.setenv("LOCAL_PINS", invalid)
+        with pytest.raises(ValueError):
+            exec(source, {})
+        assert not Path("control").exists()
+    monkeypatch.setenv("LOCAL_PINS", pins)
+    exec(source, {})
+    raw = Path("control/authorization-payload.json").read_bytes()
+    grant = json.loads(raw)
+    assert sha256_bytes(raw) == digest(grant)
+    assert grant["schema"] == "factory.deep-execution-authorization.v1"
+    assert grant["manifest_content_sha256"] == grant["manifest_sha256"] == manifest
+    assert grant["candidate_sha256"] == candidate
+    assert grant["local_runner_bindings"] == {"windows-static": binding}
+    assert not grant["adapter_images"] and grant["authority"] == "none"
+    lifetime = datetime.fromisoformat(grant["expires_at"]) - datetime.fromisoformat(
+        grant["issued_at"]
+    )
+    assert lifetime == timedelta(minutes=59)
+
+
 def test_keyless_artifact_download_follows_producing_job_on_rerun():
     import yaml
 
@@ -4784,6 +4830,96 @@ def test_tracked_operator_control_collision_is_rejected(tmp_path, name):
     assert any(
         gap["code"] == "E_RESERVED_SOURCE" and gap["path"] == name
         for gap in observed["gaps"]
+    )
+
+
+@pytest.mark.parametrize(
+    "name,kind,required",
+    [
+        ("app.jar", "dependency", "dependencies"),
+        ("build.cmd", "batch", "static"),
+        ("guard.ql", "codeql", "static"),
+        ("controls.fixture", "source-fixture", "static"),
+        ("lib.patch", "patch", "static"),
+        ("policy.mdc", "document-code", "static"),
+        ("data.json.gz", "archive", "static"),
+        ("outputs.jsonl", "structured-data", "static"),
+        ("build.log", "log", "static"),
+        ("env.example", "configuration", "configuration"),
+        ("run.KTS", "kotlin", "static"),
+        ("App.kt", "kotlin", "static"),
+        ("run.SWIFT", "swift", "static"),
+        ("Build.ps1", "powershell", "static"),
+        ("Module.psm1", "powershell", "static"),
+        ("Module.psd1", "powershell", "static"),
+        ("suite.qls", "configuration", "configuration"),
+        ("LICENSE-APACHE", "data", "secrets"),
+        ("opaque.example", "unknown", "static"),
+    ],
+)
+def test_inventory_recognition_preserves_unmeasured_families(name, kind, required):
+    from factoryline.deep_audit import _source_families
+    from factoryline.deep_audit_io import source_language
+
+    assert source_language(name, b"") == kind
+    assert {"secrets", required} <= _source_families(kind)
+    assert source_language(name, b"#!/usr/bin/env python\n") == "python"
+
+
+@pytest.mark.parametrize(
+    "directive,language",
+    [
+        (b"/usr/bin/env kotlin", "kotlin"),
+        (b"/opt/bin/kotlinc -script", "kotlin"),
+        (b"/usr/bin/swift", "swift"),
+        (b"/usr/bin/env -S swift -O", "swift"),
+        (b"/usr/bin/env pwsh", "powershell"),
+        (b"/opt/scripts/powershell.exe -NoProfile", "powershell"),
+        (b"/opt/sh-bin/python3.11 -I", "python"),
+        (b"/usr/bin/env -S node --require python-helper", "javascript"),
+        (b"/usr/bin/nodejs", "javascript"),
+        (b"/usr/bin/php -n", "php"),
+        (b"/usr/bin/env ruby", "ruby"),
+        (b" /bin/bash -e", "shell"),
+        (b"/usr/bin/env\tsh", "shell"),
+        (b"/opt/python-tools/runner --name=bash", "unknown"),
+        (b"/usr/bin/env unknown python", "unknown"),
+        (b"/usr/bin/env -S unknown /bin/sh", "unknown"),
+        (b"/usr/bin/env -i python", "unknown"),
+        (b'/usr/bin/env -S "python3" -I', "unknown"),
+        (b"/usr/bin/env -S ${PYTHON} -I", "unknown"),
+        (b"/usr/bin/env bash -e", "unknown"),
+        (b"/usr/bin/env python-wrapper", "unknown"),
+        (b"/usr/bin/env swiftc", "unknown"),
+        (b"/usr/bin/env bash\0", "unknown"),
+        (b"", "unknown"),
+    ],
+)
+def test_shebang_uses_only_explicit_interpreter(directive, language):
+    from factoryline.deep_audit_io import source_language
+
+    for path in ("run", "run.txt", "run.py"):
+        assert source_language(path, b"#!" + directive + b"\r\n") == language
+
+
+def test_inventory_counts_explicit_shebangs_and_preserves_unclassified_scope(tmp_path):
+    from factoryline.deep_audit_io import inventory_candidate
+
+    root, *_ = execution_fixture(tmp_path)
+    (root / "run").write_bytes(b"#!/usr/bin/env -S swift -O\n")
+    (root / "sample.kts").write_bytes(b"println(1)\n")
+    (root / "sample.psm1").write_bytes(b"Write-Output 1\n")
+    (root / "wrapper.py").write_bytes(b"#!/usr/bin/env -S wrapper python\n")
+    inventory = inventory_candidate(root)
+    observed = {row["path"]: row["language"] for row in inventory["files"]}
+    assert observed["run"] == "swift"
+    assert observed["sample.kts"] == "kotlin"
+    assert observed["sample.psm1"] == "powershell"
+    assert observed["wrapper.py"] == "unknown"
+    assert inventory["discovered_paths"] == inventory["accounted_paths"]
+    assert any(
+        gap["path"] == "wrapper.py" and gap["code"] == "UNCLASSIFIED_INPUT"
+        for gap in inventory["gaps"]
     )
 
 
