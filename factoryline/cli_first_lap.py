@@ -4155,10 +4155,12 @@ class FactoryParser(argparse.ArgumentParser):
     """Parse errors that name the closest command or flag instead of all of them."""
 
     def parse_known_args(self, args=None, namespace=None):
+        """Remember the raw arguments so a flag typo can be matched to its command."""
         self.factory_argv = list(sys.argv[1:] if args is None else args)
         return super().parse_known_args(args, namespace)
 
     def error(self, message: str):
+        """Print a short error with the closest command or flag, then exit with 2."""
         sys.stderr.write(friendly_parse_error(self, message))
         raise SystemExit(2)
 
