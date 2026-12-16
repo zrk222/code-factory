@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import argparse
 import re
 import sys
 from contextlib import contextmanager
@@ -2854,14 +2855,60 @@ def _suggest_assertion_diff(
                     "hint": f"Capture and assert the return value of `{call}` (catches `{orig}` -> `{broken}`).",
                     "diff": f"-{indent}{call}\n+{indent}assert {call} == <expected>",
                 }
-        weak = _type_only_assertion(source, stmt, fn_name)
-        if weak:
-            return {
-                "file": file_part,
-                "hint": f"Assert the value of `{weak}`, not only its type (catches `{orig}` -> `{broken}`).",
-                "diff": f"-{lines[stmt.lineno - 1]}\n+{indent}assert {weak} == <expected>",
-            }
+        upgrade = _assert_upgrade(source, lines, stmt, fn_name, orig, broken)
+        if upgrade:
+            return {"file": file_part, **upgrade}
     return None
+
+
+def _assert_upgrade(
+    source: str, lines: list[str], stmt: Any, fn_name: str, orig: str, broken: str
+) -> dict[str, str] | None:
+    """Strengthen an existing assert: check the value, or cross the changed branch."""
+    import ast
+
+    line = lines[stmt.lineno - 1]
+    indent = line[: len(line) - len(line.lstrip())]
+    weak = _type_only_assertion(source, stmt, fn_name)
+    if weak:
+        return {
+            "hint": f"Assert the value of `{weak}`, not only its type (catches `{orig}` -> `{broken}`).",
+            "diff": f"-{line}\n+{indent}assert {weak} == <expected>",
+        }
+    if not isinstance(stmt, ast.Assert):
+        return None
+    test = stmt.test
+    calls = [
+        node
+        for node in ast.walk(test)
+        if isinstance(node, ast.Call)
+        and fn_name
+        in {getattr(node.func, "id", None), getattr(node.func, "attr", None)}
+    ]
+    if not calls:
+        return None
+    exact = (
+        isinstance(test, ast.Compare)
+        and len(test.ops) == 1
+        and isinstance(test.ops[0], ast.Eq)
+        and len(calls) == 1
+        and calls[0] in (test.left, test.comparators[0])
+    )
+    if not exact:
+        call = ast.get_source_segment(source, calls[0]) or f"{fn_name}(...)"
+        return {
+            "hint": f"Compare `{call}` with its exact expected value (catches `{orig}` -> `{broken}`).",
+            "diff": f"-{line}\n+{indent}assert {call} == <expected>",
+            "fix": f"compare `{call}` with its exact expected value",
+        }
+    return {
+        "hint": (
+            f"Your assertion uses inputs where `{orig}` and `{broken}` give the "
+            f"same result. Add a case where `{orig}` changes the result."
+        ),
+        "diff": f"+{indent}assert {fn_name}(<input where {orig} changes the result>) == <expected>",
+        "fix": f"add a case where `{orig}` changes the result",
+    }
 
 
 def _type_only_assertion(source: str, stmt: Any, fn_name: str) -> str | None:
@@ -3351,6 +3398,7 @@ def _print_repo_result(result: dict[str, Any]) -> None:
         print()
         print(_paint(score, "bold"))
     print()
+    suggestion = None
     if hollow:
         root_hint = Path(result.get("proof_card", {}).get("root") or ".").resolve()
         suggestion = _suggest_assertion_diff(
@@ -3362,7 +3410,7 @@ def _print_repo_result(result: dict[str, Any]) -> None:
             for diff_line in suggestion["diff"].splitlines():
                 print(f"  {diff_line}")
             print()
-    _print_repo_next(subject, hollow)
+    _print_repo_next(subject, hollow, (suggestion or {}).get("fix"))
     print(
         _paint(
             f"Card: {result['proof_card']['paths']['svg']} (no code, paths, or repository name on it)",
@@ -3448,13 +3496,14 @@ def _break_score(tried: list[dict[str, Any]]) -> str:
     return f"Your tests caught {caught} of {caught + hollow} deliberate breaks."
 
 
-def _print_repo_next(subject: dict[str, Any], hollow: bool) -> None:
+def _print_repo_next(
+    subject: dict[str, Any], hollow: bool, fix: str | None = None
+) -> None:
     print(_paint("Next", "bold"))
     if hollow:
         function = subject["function"].rsplit(":", 1)[-1]
-        print(
-            f"  Fix it:     in {subject['test']}, assert on what {function}() returns"
-        )
+        fix = fix or f"assert on what {function}() returns"
+        print(f"  Fix it:     in {subject['test']}, {fix}")
         _print_step("Re-check:", f"factory first-proof --test {subject['test']}")
     else:
         _print_step("Try another:", "factory first-proof --mine")
@@ -3856,6 +3905,8 @@ def _print_repo_scan(
     elapsed: float | None = None,
 ) -> None:
     print("factory scan\n" + "=" * 44)
+    text, style = _scan_result_line(result)
+    print("result   : " + _paint(text, style))
     print(f"state    : {result['state']}")
     print(f"verdict  : {result['verdict']}")
     _print_scan_elapsed(result, elapsed)
@@ -4025,6 +4076,138 @@ def _scan_findings(result: dict) -> list:
     return displayed
 
 
+_RULE_FIXES = {
+    "SECURITY_HARDCODED_SECRET": "move the value to an environment variable or secret store, then rotate it",
+    "SECURITY_DYNAMIC_EXECUTION": "replace eval/exec with explicit parsing, such as ast.literal_eval or a lookup table",
+    "SECURITY_PATH_TRAVERSAL": "resolve the path and check it stays inside the allowed folder before using it",
+    "SECURITY_OS_COMMAND": "call subprocess with a list of arguments instead of os.system or os.popen",
+    "SECURITY_UNSAFE_DESERIALIZATION": "use json for untrusted data; never unpickle input you did not create",
+    "SECURITY_SHELL_COMMAND": "pass the command as a list of arguments and drop shell=True",
+    "SECURITY_LOG_INJECTION": "log user values as parameters (logger.info('%s', value)) and strip newlines",
+    "SECURITY_UNSAFE_YAML": "use yaml.safe_load instead of yaml.load",
+    "SECURITY_TLS_VERIFY_DISABLED": "remove verify=False; point verify at a CA bundle for private certificates",
+    "SECURITY_SQL_INJECTION": "pass values as query parameters (cursor.execute(sql, params)), not in the SQL string",
+    "SECURITY_SSRF": "allow-list the hosts this request may reach before sending it",
+    "SECURITY_LITERAL_HTTP_CREDENTIAL": "load the credential from the environment, not from the URL or source",
+    "SECURITY_XML_ENTITY_RESOLUTION": "parse untrusted XML with defusedxml or turn entity resolution off",
+    "SECURITY_WEAK_HASH": "use hashlib.sha256, or pass usedforsecurity=False when it is not for security",
+    "SECURITY_OPEN_REDIRECT": "redirect only to relative paths or an allow-listed host",
+    "SECURITY_JINJA_AUTOESCAPE_DISABLED": "turn autoescape on, for example autoescape=select_autoescape()",
+    "QUALITY_UNKNOWN_TEST_ORACLE": "assert on the result; factory first-proof --test <test> shows whether it can fail",
+    "QUALITY_HOLLOW_TEST": "assert on what the code returns or changes, not only that it runs",
+    "QUALITY_WEAK_TEST_ORACLE": "compare the actual value, not only its type or truthiness",
+    "QUALITY_BARE_EXCEPT": "catch the exception you expect and handle or re-raise it",
+    "QUALITY_UNAWAITED_COROUTINE": "await the call, or schedule it with asyncio.create_task",
+    "QUALITY_SYNTAX_ERROR": "fix the syntax error so the file can be parsed and checked",
+    "QUALITY_SHADOWED_TEST": "rename one test; the later definition hides the earlier one",
+    "QUALITY_EMPTY_PARAMETER_SET": "give the parametrize list at least one case, or remove it",
+}
+_BLOCKING_SEVERITIES = ("CRITICAL", "HIGH")
+# Findings that mean "could not check", not "found a problem".
+_UNJUDGED_RULES = {
+    "SECURITY_AUDIT_INCOMPLETE",
+    "SECURITY_SOURCE_TOO_LARGE",
+    "SECURITY_SOURCE_UNREADABLE",
+    "SECURITY_FINDING_CONSERVATION_FAILED",
+}
+
+
+def _scan_result_line(result: dict) -> tuple[str, str]:
+    """One plain sentence a newcomer can act on, ahead of the evidence detail."""
+    findings = _scan_findings(result)
+    unjudged = [r for r in findings if r.get("code") in _UNJUDGED_RULES]
+    severities = [
+        str(r.get("severity", "")).upper() for r in findings if r not in unjudged
+    ]
+    blocking = [s for s in _BLOCKING_SEVERITIES if s in severities]
+    if blocking:
+        count = sum(s in _BLOCKING_SEVERITIES for s in severities)
+        detail = ", ".join(f"{severities.count(s)} {s}" for s in blocking)
+        return f"{_plural(count, 'problem')} to fix before release ({detail}).", "red"
+    if unjudged or result.get("state") in {"BLOCKED", "INVALID"}:
+        return "The scan could not check everything; see why below.", "red"
+    if severities:
+        return (
+            f"No blocking problems; {_plural(len(severities), 'note')} below.",
+            "bold",
+        )
+    coverage = result.get("static_security", {}).get("audit_coverage", {})
+    coverage = coverage.get("python_ast_security", coverage)
+    checked = _plural(coverage.get("files_audited", 0), "Python file")
+    if result.get("source_partition"):
+        return (
+            f"No problems in this partition ({checked}); scan the others too.",
+            "bold",
+        )
+    if result.get("state") == "PASS" and result.get("verdict") == "PASS":
+        return f"No problems found in {checked}.", "green"
+    return f"No problems found in {checked} (static checks; coverage below).", "bold"
+
+
+class FactoryParser(argparse.ArgumentParser):
+    """Parse errors that name the closest command or flag instead of all of them."""
+
+    def parse_known_args(self, args=None, namespace=None):
+        self.factory_argv = list(sys.argv[1:] if args is None else args)
+        return super().parse_known_args(args, namespace)
+
+    def error(self, message: str):
+        sys.stderr.write(friendly_parse_error(self, message))
+        raise SystemExit(2)
+
+
+def friendly_parse_error(parser: Any, message: str) -> str:
+    """Point a typo at the closest command or flag instead of listing every choice."""
+    import difflib
+
+    prog = parser.prog
+    choice = re.search(
+        r"argument (\S+): invalid choice: '([^']*)' \(choose from (.*)\)", message, re.S
+    )
+    if choice:
+        dest, word, listed = choice.groups()
+        options = [item.strip().strip("'\"") for item in listed.split(",")]
+        close = difflib.get_close_matches(word, options, n=3, cutoff=0.6)
+        if dest == "cmd":
+            text = f"{prog}: unknown command '{word}'."
+            if close:
+                text += (
+                    " Did you mean: " + ", ".join(f"{prog} {c}" for c in close) + "?"
+                )
+            return (
+                text + f"\nNew here? Try `{prog} first-proof --mine` or `{prog} scan "
+                f"--root .`. Every command: {prog} --help\n"
+            )
+        if len(options) > 12:
+            message = f"argument {dest}: invalid choice: '{word}' (see {prog} --help)"
+        if close:
+            message += f"; did you mean {close[0]}?"
+    elif message.startswith("unrecognized arguments: "):
+        prog, message = _unknown_flag_message(parser, message)
+    usage = parser.format_usage()
+    if len(usage) < 400:
+        return f"{usage}{prog}: error: {message}\n"
+    return f"{prog}: error: {message}\nOptions: {prog} --help\n"
+
+
+def _unknown_flag_message(parser: Any, message: str) -> tuple[str, str]:
+    import difflib
+
+    argv = getattr(parser, "factory_argv", None) or []
+    commands = next(
+        (a.choices for a in parser._actions if isinstance(a.choices, dict)), {}
+    )
+    target = commands.get(argv[0]) if argv else None
+    prog = target.prog if target else parser.prog
+    flags = list((target or parser)._option_string_actions)
+    for token in message.split(": ", 1)[1].split():
+        name = token.split("=", 1)[0]
+        close = name.startswith("-") and difflib.get_close_matches(name, flags, n=1)
+        if close:
+            return prog, f"{message}; did you mean {close[0]}?"
+    return prog, message
+
+
 def _print_scan_findings(result: dict) -> int:
     displayed = _scan_findings(result)
     has_credential_leads = any(
@@ -4044,6 +4227,8 @@ def _print_scan_findings(result: dict) -> int:
         print(
             f"  {label} {code} {row.get('path', '.')}:{row.get('line', 1)}:{row.get('column', 0)} - {row.get('message', row.get('summary', row.get('remediation', 'Review finding evidence.')))}"
         )
+        if fix := _RULE_FIXES.get(code):
+            print(_paint(f"      fix: {fix}", "dim"))
     if has_credential_leads:
         print(
             "Review credential leads in source context. Scan can stop on raw matches. "
