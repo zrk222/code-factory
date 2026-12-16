@@ -915,12 +915,20 @@ class LiveOperation:
         if name := _display_file(input_file):
             self.state["input_file"] = name
         if target:
-            self.state["target_sha256"] = compat_sha(target)
-            if alias := _challenge_alias(brick, action, target):
-                self.state["format_target_sha256"] = alias
-            if action == "scan" and scan_scope and (pin := scan_scope(target)):
-                self.state["static_scope_sha256"] = pin
+            self._bind_target(target, scan_scope)
         self.record()
+        self._rotate_history(directory)
+
+    def _bind_target(self, target, scan_scope):
+        self.state["target_sha256"] = compat_sha(target)
+        action = self.state["action"]
+        if alias := _challenge_alias(self.state["brick"], action, target):
+            self.state["format_target_sha256"] = alias
+        if action == "scan" and scan_scope and (pin := scan_scope(target)):
+            self.state["static_scope_sha256"] = pin
+
+    @staticmethod
+    def _rotate_history(directory):
         for old in reversed(_operation_paths(directory)[OPERATION_LIMIT:]):
             previous = live_record(old)
             if previous.get("schema") != OPERATION_SCHEMA:
@@ -2481,7 +2489,8 @@ def _superseded_attempt(row, newer):
         and row["action"] in _PRESTIGE_INPUTS
         and not row.get("target_sha256")
     )
-    if not legacy and row.get("staged_attempt") != "scan_timeout" and not _notice(row):
+    notice_only = _notice(row) and row["observations"] == 0
+    if not legacy and row.get("staged_attempt") != "scan_timeout" and not notice_only:
         return False
     ended = _parse_time(row["heartbeat_at"])
     if newer and ended and newer >= ended:
@@ -2557,24 +2566,9 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
     return {"latest_by_brick": latest_by_brick, "active_by_brick": active_by_brick}
 
 
-def _older_notice(row, previous):
-    if (
-        not _notice(row)
-        or row["observations"]
-        or previous.get("action") not in ("scan", "check", "audit", "verify")
-    ):
-        return False
-    ended = _parse_time(row.get("heartbeat_at"))
-    started = _parse_time(previous.get("started_at"))
-    return _successful_retry(previous) and bool(ended and started and started >= ended)
-
-
 def _open_priority(row, previous):
     """Keep lost contact and superseded unscoped records in history only."""
     if row["resolved"]:
-        return False
-    if _older_notice(row, previous):
-        row["history_only"] = True
         return False
     if (
         _notice(previous)

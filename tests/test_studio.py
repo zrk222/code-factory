@@ -5963,8 +5963,18 @@ def test_challenge_retry_and_coverage_notice_cannot_mask_failure(tmp_path):
         started_at="2026-01-01T00:00:03Z",
     )
     history = note.copy()
-    assert live._command_activity([good, history])["latest_by_brick"]["factory"] is good
+    assert (
+        live._command_activity([good, history])["latest_by_brick"]["factory"] is history
+    )
+    assert not history.get("history_only") and not history["resolved"]
+    newer = dict(note, started_at=good["started_at"], receipt_sha256="c" * 64)
+    assert (
+        live._command_activity([newer, history])["latest_by_brick"]["factory"] is newer
+    )
     assert history["history_only"] and not history["resolved"]
+    observed = dict(note, observations=1)
+    live._command_activity([newer, observed])
+    assert not observed.get("history_only") and not observed["resolved"]
     failure = dict(note, exit_code=2)
     assert (
         live._command_activity([note, failure])["latest_by_brick"]["factory"] is failure

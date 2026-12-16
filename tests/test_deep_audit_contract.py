@@ -2431,10 +2431,12 @@ else:
         (tmp_path / f"observed-{row['pid']}").touch(exist_ok=False)
 
     def launch(mode):
+        executable, child_env = module._coordinator_worker_launch()
         return run_cli_detailed(
-            sys.executable,
+            executable,
             ["-I", "-c", bootstrap, package, str(tmp_path.resolve()), phase, mode],
             tmp_path,
+            env=child_env,
             timeout=20,
             started_observer=started,
         )
