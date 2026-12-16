@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Cap the largest Python import cycle at 45 modules, down from 111. Architecture checks count imports inside functions and block a 46th module in the cycle.
 - Scale worker pools to available CPU and memory. Long queues reduce prefetch under pressure and recover in order. macOS now reads native CPU and memory counters. When both CPU limits are set, the lower one wins.
 
 - Review local CSV, TSV and JSON exports with `factory audit data --file ledger.csv`. Scans and staged checks share the same value-free leads for sensitive fields, duplicate transactions, amount differences and journal imbalances.
