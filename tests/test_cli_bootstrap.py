@@ -3424,13 +3424,13 @@ def test_daily_watch_reads_identical_blobs_once_but_verifies_every_path(
     git("add", "copy.py")
     monkeypatch.setattr(daily, "_watch_identity", lambda *_: "scanner")
     requests = []
-    original = daily._watch_cat_file
+    original = repo_coordination._blob_responses
     diffs = []
     checked_git = repo_coordination._check_git
 
-    def cat(root, deadline, mode, request):
-        requests.append((mode, len(request.splitlines())))
-        return original(root, deadline, mode, request)
+    def cat(proc, sizes, action, deadline):
+        requests.append((action, len(sizes)))
+        return original(proc, sizes, action, deadline)
 
     def count(root, deadline, *argv):
         if argv == daily._INDEX_DIFF:
@@ -3439,13 +3439,122 @@ def test_daily_watch_reads_identical_blobs_once_but_verifies_every_path(
 
     with daily.staged_session(tmp_path) as run:
         assert run("prepare")["state"] == "READY"
-        monkeypatch.setattr(daily, "_watch_cat_file", cat)
+        monkeypatch.setattr(repo_coordination, "_blob_responses", cat)
         monkeypatch.setattr(repo_coordination, "_check_git", count)
         assert run("check")["reused_scan"]
         assert len(diffs) == 2
-        assert requests == [("--batch-check", 1), ("--batch", 1)]
+        assert requests == [("info", 1), ("contents", 1)]
         monkeypatch.setattr(cli_ops, "_JANITOR_HISTORY_BYTES", len(value))
         assert run("check")["verdict"] == "BLOCK"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_daily_watch_bounded_groups_and_old_git(tmp_path, monkeypatch, legacy):
+    import hashlib
+    import time
+    from factoryline import cli_first_lap as daily, repo_coordination as repos
+
+    subprocess.run(["git", "init", "-q", "--template=", str(tmp_path)], check=True)
+    expected = {}
+    for i in range(66):
+        data = b"\0\n" * (131073 if i == 65 else i)
+        path = f"file{i}.bin"
+        (tmp_path / path).write_bytes(data)
+        expected[path] = hashlib.sha256(data).hexdigest()
+    git = ["git", "-C", str(tmp_path), "-c", "core.autocrlf=false"]
+    subprocess.run([*git, "add", "-f", "."], check=True)
+    rows = daily._index_changes(subprocess.check_output([*git, *daily._INDEX_DIFF]))[1]
+    original = repos.subprocess.Popen
+    seen = []
+
+    def command(argv, **kwargs):
+        assert kwargs["env"]["GIT_NO_LAZY_FETCH"] == "1"
+        seen.append(argv[-1])
+        if legacy and argv[-1] == "--batch-command":
+            proc = original([*argv[:-1], "--unsupported-cf-option"], **kwargs)
+            proc.args = argv
+            return proc
+        return original(argv, **kwargs)
+
+    monkeypatch.setattr(repos.subprocess, "Popen", command)
+    daily._watch_verify_blobs(tmp_path, time.monotonic() + 10, rows, expected)
+    assert seen == ["--batch-command"] + (
+        ["--batch-check", "--batch"] if legacy else []
+    )
+    expected[rows[-1][0]] = "0" * 64
+    with pytest.raises(ValueError, match="bytes changed"):
+        daily._watch_verify_blobs(tmp_path, time.monotonic() + 10, rows, expected)
+
+
+@pytest.mark.parametrize(
+    ("reply", "code", "reason"),
+    [
+        (b"H", 0, "metadata changed"),
+        (b"HO blob 4\nabc\n", 0, "metadata changed"),
+        (b"O tree 3\n", 0, "missing"),
+        (b"O blob -3\n", 0, "missing"),
+        (b"O blob 2000001\n", 0, "exceeded"),
+        (b"HHab", 0, "Truncated"),
+        (b"HHabc!", 0, "terminator"),
+        (b"HHabc\nextra", 0, "Cannot revalidate"),
+        (b"HHabc\n", 129, "Cannot revalidate"),
+        (b"", 1, "missing"),
+    ],
+)
+def test_daily_watch_rejects_invalid_blob_stream(
+    tmp_path, monkeypatch, reply, code, reason
+):
+    import io
+    import time
+    from contextlib import nullcontext
+    from factoryline import repo_coordination as repos
+
+    oid = "a" * 40
+    stream = reply.replace(b"H", b"O blob 3\n").replace(b"O", oid.encode())
+    proc = SimpleNamespace(
+        stdin=io.BytesIO(),
+        stdout=io.BytesIO(stream),
+        args=["--batch-command"],
+        wait=lambda **_: code,
+        poll=lambda: code,
+        kill=lambda: None,
+    )
+    calls = []
+
+    def launch(argv, **kwargs):
+        calls.append(argv[-1])
+        return nullcontext(proc)
+
+    monkeypatch.setattr(repos.subprocess, "Popen", launch)
+    with pytest.raises(ValueError, match=reason):
+        repos._staged_blob_digests(
+            tmp_path, time.monotonic() + 5, [("item", oid)], 2000000, 96000000
+        )
+    assert calls == ["--batch-command"]
+    if reason == "exceeded":
+        assert b"contents" not in proc.stdin.getvalue()
+
+
+def test_daily_watch_stalled_git_is_reaped_under_deadline(tmp_path, monkeypatch):
+    import time
+    from factoryline import repo_coordination as repos
+
+    original = repos.subprocess.Popen
+    children = []
+
+    def stalled(argv, **kwargs):
+        child = original(
+            [sys.executable, "-I", "-c", "import time; time.sleep(30)"], **kwargs
+        )
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(repos.subprocess, "Popen", stalled)
+    with pytest.raises(repos.CheckDeadline):
+        repos._staged_blob_digests(
+            tmp_path, time.monotonic() + 0.5, [("x", "f" * 40)], 100, 100
+        )
+    assert len(children) == 1 and children[0].poll() is not None
 
 
 def test_daily_watch_rejects_missing_staged_blob(tmp_path, monkeypatch):
