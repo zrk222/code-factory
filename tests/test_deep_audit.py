@@ -2597,6 +2597,32 @@ def test_signed_gitleaks_mutation_digest_map_must_cover_exact_rule_inventory(tmp
         _execution_lane(lane)
 
 
+def test_gitleaks_ledger_bounded_read_keeps_exact_boundary(tmp_path, monkeypatch):
+    from factoryline import deep_audit_attestation, deep_audit_io
+
+    target = tmp_path / "ledger.json"
+    target.write_bytes(b"{}")
+    reads = []
+
+    def bounded_read(stream, limit):
+        raw = deep_audit_io.read_bounded(stream, limit)
+        reads.append((limit, raw))
+        return raw
+
+    monkeypatch.setattr(deep_audit_attestation, "read_bounded", bounded_read)
+    monkeypatch.setattr(deep_audit_io, "NATIVE_LEDGER_LIMIT", 2)
+    assert deep_audit_io._read_gitleaks_ledger(target) == (
+        {},
+        sha256_bytes(b"{}"),
+        "{}",
+    )
+    assert reads == [(2, b"{}")]
+    target.write_bytes(b"{} ")
+    with pytest.raises(RuntimeAuditError, match="E_GITLEAKS_LEDGER_SIZE"):
+        deep_audit_io._read_gitleaks_ledger(target)
+    assert reads == [(2, b"{}")]
+
+
 def test_gitleaks_ledger_stable_read_rejects_metadata_drift(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
@@ -6815,6 +6841,35 @@ def _codeql_result_record_args(tmp_path):
         "artifact": artifact,
         "raw": raw,
     }
+
+
+def test_codeql_batched_query_bounded_read_rejects_changed_artifact(
+    tmp_path, monkeypatch
+):
+    from factoryline import deep_audit_attestation, deep_audit_io
+
+    query = "codeql/javascript-queries/2.4.6/Security/A.ql"
+    artifact = tmp_path / deep_audit_io._codeql_result_path(query)
+    artifact.parent.mkdir(parents=True)
+    artifact.write_bytes(b"original")
+    reads = []
+
+    def bounded_read(stream, limit):
+        raw = deep_audit_io.read_bounded(stream, limit)
+        reads.append((limit, raw))
+        return raw
+
+    def inspect(*_args):
+        artifact.write_bytes(b"replaced")
+        return [b"{}"], {}
+
+    monkeypatch.setattr(deep_audit_attestation, "read_bounded", bounded_read)
+    monkeypatch.setattr(deep_audit_attestation, "_codeql_run_info_batch", inspect)
+    with pytest.raises(RuntimeAuditError, match="result artifact changed"):
+        deep_audit_attestation._codeql_query_batches(
+            {}, {"query_ids": {"rule/a": query}}, tmp_path, tmp_path, 0
+        )
+    assert reads == [(67_108_864, b"original")]
 
 
 def test_codeql_query_execution_inspects_in_pairs_and_retains_rule_order(

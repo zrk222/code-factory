@@ -960,7 +960,7 @@ def _read_gitleaks_ledger(path: _deep_audit_io.Path) -> tuple[dict, str, str]:
                 raise RuntimeAuditError(
                     "E_GITLEAKS_LEDGER_SIZE", "native ledger over budget"
                 )
-            raw = stream.read(_deep_audit_io.NATIVE_LEDGER_LIMIT + 1)
+            raw = read_bounded(stream, _deep_audit_io.NATIVE_LEDGER_LIMIT)
             after = _deep_audit_io.os.fstat(stream.fileno())
         current = path.stat(follow_symlinks=False)
     except OSError as exc:
@@ -3222,7 +3222,7 @@ def _codeql_source_measurement(profile, source, scratch, inventory, lane, deadli
         directory,
     )
     with _deep_audit_io.local_file(directory, decoded.name).open("rb") as stream:
-        raw = stream.read(_deep_audit_io.NATIVE_COVERAGE_LIMIT + 1)
+        raw = read_bounded(stream, _deep_audit_io.NATIVE_COVERAGE_LIMIT)
     rows = _deep_audit_io._codeql_parse_rows(raw)
     with _deep_audit_io.local_file(directory / "step-2", "stdout.log").open(
         "rb"
@@ -3233,7 +3233,7 @@ def _codeql_source_measurement(profile, source, scratch, inventory, lane, deadli
     ]:
         raise RuntimeAuditError("E_CODEQL_SOURCE", "source result metadata differs")
     with _deep_audit_io.local_file(directory, result.name).open("rb") as stream:
-        binary = stream.read(67_108_865)
+        binary = read_bounded(stream, 67_108_864)
     if not binary or len(binary) > 67_108_864:
         raise RuntimeAuditError("E_CODEQL_SOURCE", "source result budget exceeded")
     required = {
@@ -3252,7 +3252,7 @@ def _codeql_source_measurement(profile, source, scratch, inventory, lane, deadli
     with _deep_audit_io.local_file(scratch / "codeql-db", "src.zip").open(
         "rb"
     ) as stream:
-        archive = stream.read(67_108_865)
+        archive = read_bounded(stream, 67_108_864)
     if _deep_audit_io.sha256_bytes(archive) != archive_sha:
         raise RuntimeAuditError("E_CODEQL_SOURCE", "source archive changed")
     prefix = source.resolve().as_posix().lstrip("/") + "/"
@@ -3384,7 +3384,7 @@ def _codeql_archived_sources(source, scratch, required, *, allow_csharp_bom=Fals
 
     archive = _deep_audit_io.local_file(scratch / "codeql-db", "src.zip")
     with archive.open("rb") as stream:
-        raw = stream.read(67_108_865)
+        raw = read_bounded(stream, 67_108_864)
     if len(raw) > 67_108_864:
         raise RuntimeAuditError("E_CODEQL_SOURCE", "source archive budget exceeded")
     prefix = source.resolve().as_posix().lstrip("/") + "/"
@@ -3457,7 +3457,7 @@ def _codeql_query_individual(profile, inventory, source, database, deadline):
                 result_path = _deep_audit_io._codeql_result_path(query_path)
                 artifact = _deep_audit_io.local_file(database, result_path)
                 with artifact.open("rb") as stream:
-                    raw = stream.read(67_108_865)
+                    raw = read_bounded(stream, 67_108_864)
                 total_bytes += len(raw)
                 if not raw or len(raw) > 67_108_864 or total_bytes > 536_870_912:
                     raise RuntimeAuditError(
@@ -3490,7 +3490,7 @@ def _codeql_query_batches(profile, inventory, source, database, deadline):
         for rule, query in ordered[start : start + _CODEQL_INFO_BATCH_SIZE]:
             result = _deep_audit_io._codeql_result_path(query)
             with local_file(database, result).open("rb") as stream:
-                raw = stream.read(min(budget, 67_108_864) + 1)
+                raw = read_bounded(stream, min(budget, 67_108_864))
             if not raw or len(raw) > min(budget, 67_108_864):
                 raise RuntimeAuditError(
                     "E_CODEQL_EXECUTION", "result artifact budget exceeded"

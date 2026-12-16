@@ -4751,12 +4751,17 @@ def test_t3_workspace_aggregates_exclude_other_thread_details(tmp_path, monkeypa
     snapshot = {
         "assembly": {"resolved_stages": 2},
         "active_by_brick": {"a": private},
-        "latest_by_brick": {"b": private},
+        "latest_by_brick": {"b": private, "c": dict(private, history_only=True)},
         "resolved_commands": 1,
         "token_savings": {"pairs": 1, "saved_tokens": "125"},
         "token_usage": {"measured": 0, "tokens_in": None, "tokens_out": None},
     }
-    monkeypatch.setattr(live, "live_view_snapshot", lambda root: snapshot)
+
+    def summary(root, *, summary_only):
+        assert summary_only
+        return snapshot
+
+    monkeypatch.setattr(live, "live_view_snapshot", summary)
     activity = live.workspace_activity(tmp_path)
     assert "private" not in str(activity)
     assert activity["running_bricks"] == activity["attention_bricks"] == 1

@@ -35,6 +35,43 @@ from factoryline.studio import (
 )
 
 
+def test_live_cold_host_inventory_rechecks_replacements_and_invalid_rows(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity as live
+
+    store = tmp_path / ".factory" / "live-usage"
+    store.mkdir(parents=True)
+    for i in range(96):
+        path = store / f"{i:064x}.json"
+        record = dict(
+            session_sha256=path.stem, updated_at=live._now(), tokens_in=1, tokens_out=2
+        )
+        live.write_live_record(path, record)
+    first = live._live_host_usage(tmp_path)
+    assert (first["sessions"], first["tokens_in"], first["tokens_out"]) == (
+        96,
+        "96",
+        "192",
+    )
+    live.write_live_record(path, dict(record, tokens_out=120))
+    assert live._live_host_usage(tmp_path)["tokens_out"] == "310"
+    live.write_live_record(path, dict(record, session_sha256="invalid"))
+    assert live._live_host_usage(tmp_path)["action"] == "invalid"
+
+    def unexpected(*args):
+        pytest.fail("Thread readback accessed a viewer-only projection")
+
+    for name in (
+        "_live_host_usage",
+        "_weekly_view",
+        "_bridge_report",
+        "_live_proof_outcomes",
+    ):
+        monkeypatch.setattr(live, name, unexpected)
+    assert live.workspace_activity(tmp_path)["measured_runs"] == 0
+
+
 def _studio_bound_candidate(tmp_path: Path):
     from test_product_missions import _approved_binding_inputs
     from factoryline.product_missions import bind_mission_candidate

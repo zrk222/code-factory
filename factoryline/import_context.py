@@ -339,6 +339,7 @@ def _fingerprint_epoch_helpers():
         _owned_ast_query_nodes,
         provider_walk,
         provider_inputs,
+        provider_registry_possible,
         MappingProxyType,
         provider.finite_capture._provider_alias_bindings,
         _captured_import_candidates,
@@ -394,6 +395,36 @@ def provider_inputs(nodes):
     )
     epoch.provider_inputs[tree] = MappingProxyType(parents), frozen
     return epoch.provider_inputs[tree]
+
+
+def provider_registry_possible(nodes, aliases, audit, path_helpers):
+    """Exclude registry paths only when a complete owned walk has no matching syntax."""
+    values = tuple(value for value in aliases.values() if isinstance(value, str))
+    if any(value.startswith("sys.modules") for value in values):
+        return True
+    if "sys" not in values:
+        return False
+    epoch = _FINGERPRINT_EPOCH.get()
+    if not getattr(epoch, "active", False) or type(nodes) is not tuple or not nodes:
+        return True
+    if epoch.provider_walks.get(nodes[0]) is not nodes:
+        return True
+    from . import credential_role_constructor_provider as provider, finite_capture
+
+    resolver = getattr(audit, "_resolved_ast_name", None)
+    helpers = (
+        getattr(resolver, "__globals__", {}).get("_name"),
+        resolver,
+        finite_capture._provider_paths,
+        finite_capture._provider_alias_bindings,
+    )
+    if not provider._same_helper_epoch(
+        path_helpers, tuple(map(provider._helper_identity, helpers))
+    ):
+        return True
+    return any(
+        isinstance(node, ast.Attribute) and node.attr == "modules" for node in nodes
+    )
 
 
 def _owned_ast_query_nodes(epoch):
