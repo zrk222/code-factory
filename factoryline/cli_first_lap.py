@@ -21,6 +21,7 @@ from .repo_coordination import (
     _remaining,
 )
 from .protocol import (
+    POLYGLOT_SUFFIXES,
     _sarif_rule as _sarif_rule,
     _sarif_message as _sarif_message,
     _sarif_location as _sarif_location,
@@ -4521,8 +4522,16 @@ def _test_check_lines(activation: dict[str, Any], trend: str = "") -> list[str]:
 
 _DAILY_BASES = ("origin/HEAD", "origin/main", "origin/master", "main", "master")
 _DAILY_SEVERITY_ORDER = ("critical", "high", "medium", "low", "review", "info")
-_DAILY_OTHER_CODE = (".js", ".jsx", ".ts", ".tsx", ".go", ".rs", ".java", ".kt")
-_DAILY_OTHER_CODE += (".rb", ".php", ".cs", ".swift", ".c", ".cc", ".cpp")
+_DAILY_SOURCE_LANGUAGE = {
+    suffix: language
+    for language, suffixes in POLYGLOT_SUFFIXES.items()
+    for suffix in suffixes
+}
+_DAILY_MANIFEST_LANGUAGES = {name.lower() for name in _PROOF_TOOLS} | {
+    "javascript",
+    "typescript",
+    "c_cpp",
+}
 _DAILY_SHOWN = 5
 _DAILY_SCAN_GAPS = {
     "MISSING": "Your code has not been scanned.",
@@ -4658,11 +4667,12 @@ def _daily_gaps(changed: dict, is_git: bool, tests: dict, scan: dict) -> list[st
         gaps.append("Files changed after your last test check.")
     if scan["health"] in _DAILY_SCAN_GAPS:
         gaps.append(_DAILY_SCAN_GAPS[scan["health"]])
-    if changed["uncheckable"]:
+    if count := changed.get("manifest_required"):
         gaps.append(
-            f"{changed['uncheckable']} changed files are in languages "
-            "First Proof cannot check yet."
+            f"First Proof needs a manifest to check {_plural(count, 'changed file')}."
         )
+    if count := changed["uncheckable"]:
+        gaps.append(f"First Proof has no route for {_plural(count, 'changed file')}.")
     return gaps
 
 
@@ -4674,9 +4684,31 @@ def _plural(count: int, noun: str) -> str:
     return f"{count} {noun}{'s' * (count != 1)}"
 
 
+def _daily_changed_proof(changed: dict, tests: dict) -> dict | None:
+    base = changed["base"]
+    manifest = changed.get("manifest_required", 0)
+    count = changed["count"]
+    if manifest or changed["uncheckable"]:
+        count = sum(Path(path).suffix.lower() == ".py" for path in changed["paths"])
+    if base and count and tests["freshness"] in {"NOT_CHECKED", "CHANGED_SINCE_CHECK"}:
+        return _daily_action(
+            "check_changed_tests",
+            "Check the tests for what you changed",
+            f"factory first-proof --since {base}",
+            f"{_plural(count, 'changed file')} since {base} not covered by a test check.",
+        )
+    if manifest:
+        return _daily_action(
+            "find_proof_manifest",
+            "Find the First Proof setup for your changes",
+            "factory first-proof --discover",
+            "A manifest is needed to check these changed files.",
+        )
+    return None
+
+
 def _daily_next(changed: dict, tests: dict, scan: dict) -> dict[str, Any]:
     """One primary action, highest risk first."""
-    base = changed["base"]
     if tests["missed"]:
         miss = tests["missed"][0]
         return _daily_action(
@@ -4693,22 +4725,19 @@ def _daily_next(changed: dict, tests: dict, scan: dict) -> dict[str, Any]:
             "factory scan --root .",
             f"{_plural(scan['in_changed_count'], 'scan finding')} in files you changed.",
         )
-    if (
-        base
-        and changed["count"]
-        and tests["freshness"] in {"NOT_CHECKED", "CHANGED_SINCE_CHECK"}
-    ):
-        return _daily_action(
-            "check_changed_tests",
-            "Check the tests for what you changed",
-            f"factory first-proof --since {base}",
-            f"{_plural(changed['count'], 'changed file')} since {base} "
-            "not covered by a test check.",
-        )
+    if action := _daily_changed_proof(changed, tests):
+        return action
     if scan["health"] != "CURRENT":
         why = _DAILY_SCAN_GAPS[scan["health"]]
         return _daily_action(
             "scan_code", "Review my code", "factory scan --root .", why
+        )
+    if changed["uncheckable"]:
+        return _daily_action(
+            "review_uncheckable_tests",
+            "Review tests for the changed files",
+            None,
+            "First Proof has no route for some changed files.",
         )
     if tests["freshness"] == "NOT_CHECKED":
         return _daily_action(
@@ -4729,9 +4758,16 @@ def daily_view(root: Path) -> dict[str, Any]:
     """Read-only daily view: what changed, what is wrong, and one next action."""
     root = Path(root).resolve()
     changed = _daily_changes(root)
+    languages = [
+        _DAILY_SOURCE_LANGUAGE.get(Path(path).suffix.lower())
+        for path in changed["paths"]
+    ]
     changed["uncheckable"] = sum(
-        path.endswith(_DAILY_OTHER_CODE) for path in changed["paths"]
+        language is not None and language not in _DAILY_MANIFEST_LANGUAGES
+        for language in languages
     )
+    if count := sum(language in _DAILY_MANIFEST_LANGUAGES for language in languages):
+        changed["manifest_required"] = count
     tests = _daily_tests(root, changed["paths"])
     scan = _daily_scan(root, changed["paths"])
     return {

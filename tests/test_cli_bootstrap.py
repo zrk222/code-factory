@@ -13,6 +13,67 @@ from factoryline import provenance as bootstrap
 from factoryline import provenance as provenance_module
 
 
+@pytest.mark.parametrize(
+    ("path", "manifest"),
+    [
+        ("script.CJS", True),
+        ("module.MTS", True),
+        ("main.GO", True),
+        ("lib.RS", True),
+        ("Main.JAVA", True),
+        ("build.gradle.KTS", True),
+        ("bridge.HPP", True),
+        ("Main.CS", False),
+        ("app.GEMSPEC", True),
+        ("view.PHTML", True),
+        ("Screen.SWIFT", True),
+        ("build.PSM1", False),
+    ],
+)
+def test_daily_view_separates_manifest_routes_from_unsupported_sources(
+    tmp_path, monkeypatch, path, manifest
+):
+    from factoryline import cli_first_lap as daily
+
+    monkeypatch.setattr(
+        daily,
+        "_daily_changes",
+        lambda _: dict(base="main", paths=[path], count=1, compared=True),
+    )
+    monkeypatch.setattr(
+        daily, "_daily_tests", lambda *_: dict(freshness="NOT_CHECKED", missed=[])
+    )
+    monkeypatch.setattr(
+        daily, "_daily_scan", lambda *_: dict(health="CURRENT", in_changed_count=0)
+    )
+    view = daily.daily_view(tmp_path)
+    assert view["changed"].get("manifest_required", 0) == int(manifest)
+    assert view["changed"]["uncheckable"] == int(not manifest)
+    assert view["gaps"][-1] == (
+        "First Proof needs a manifest to check 1 changed file."
+        if manifest
+        else "First Proof has no route for 1 changed file."
+    )
+    assert view["next"]["command"] == (
+        "factory first-proof --discover" if manifest else None
+    )
+
+
+def test_daily_changed_proof_counts_only_python_when_changes_are_mixed():
+    from factoryline import cli_first_lap as daily
+
+    changes = dict(
+        base="main",
+        paths=["screen.swift", "task.PY", "build.sh", "README.md"],
+        count=4,
+        manifest_required=1,
+        uncheckable=1,
+    )
+    action = daily._daily_changed_proof(changes, {"freshness": "CHANGED_SINCE_CHECK"})
+    assert action["command"] == "factory first-proof --since main"
+    assert action["why"] == "1 changed file since main not covered by a test check."
+
+
 def _quality_adapter_parser():
     from factoryline.cli_quality import add_parser
 

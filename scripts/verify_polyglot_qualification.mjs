@@ -150,6 +150,23 @@ export function compiledStructure(receipt, load, commit, language) {
   return { structural_repeats: runs.length, source_sha256: sourceHashes(files) };
 }
 
+// Only explicitly planted controls may be missing. A registered replay passes no exceptions.
+export function verifyPhpScope(coverage, measured, excluded = [], unsupported = []) {
+  const scope = coverage.source_accounting;
+  const missing = [...excluded, ...unsupported].sort();
+  const required = [...measured, ...missing].sort();
+  assert.equal(new Set(required).size, required.length);
+  assert.deepEqual(scope.required_paths, required);
+  assert.deepEqual(scope.measured_paths, [...measured].sort());
+  assert.deepEqual(scope.policy_excluded_paths ?? [], excluded);
+  assert.deepEqual(scope.missing_paths, missing);
+  assert.equal(scope.state, missing.length ? 'INCOMPLETE' : 'COMPLETE');
+  if (missing.length) {
+    assert.equal(coverage.complete, false);
+    assert.ok(coverage.errors.includes('NATIVE_SOURCE_ACCOUNTING_REQUIRED'));
+  }
+}
+
 function phpInterfile(receipt, load, commit) {
   assert.equal(receipt.candidate_commit, commit);
   sourcePins({ [`${profiles}/semgrep-php-interfile.json`]: receipt.profile_sha256 }, []);
@@ -162,15 +179,10 @@ function phpInterfile(receipt, load, commit) {
   assert.equal(bundle.candidate_sha256, candidate);
   assert.equal(coverage.fallback, false);
   assert.deepEqual(coverage.sources, sourceHashes(files));
-  assert.equal(coverage.source_accounting.state, 'COMPLETE');
-  assert.deepEqual(coverage.source_accounting.measured_paths, paths);
-  assert.deepEqual(coverage.source_accounting.policy_excluded_paths, excluded);
+  verifyPhpScope(coverage, paths, excluded);
   const mixed = load('.mixed.adapter.json', receipt.blade_scope.sha256).artifacts['coverage.json'];
-  assert.equal(mixed.complete, false);
-  assert.equal(mixed.source_accounting.state, 'INCOMPLETE');
-  assert.deepEqual(mixed.source_accounting.measured_paths, paths);
-  assert.deepEqual(mixed.source_accounting.policy_excluded_paths, excluded);
-  assert.deepEqual(mixed.source_accounting.missing_paths, ['tests/view.blade.php']);
+  verifyPhpScope(mixed, paths, excluded, ['tests/view.blade.php']);
+  assert.deepEqual(receipt.blade_scope.missing_paths, mixed.source_accounting.missing_paths);
   const findings = {};
   for (const name of ['interfile', 'disabled', 'safe']) {
     const native = load(`.${name}.json`, receipt.controls[name].sha256);

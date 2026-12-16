@@ -128,20 +128,22 @@ def _meter_block(payload: dict) -> Meter | None:
 
 def _stage_output_evidence(output: str, *, ship: bool):
     attribution = meter = ship_result = None
+    conflicting_meter = False
     for payload in _output_objects(output):
         if attribution is None:
             attribution = _attribution_block(payload)
-        if meter is None:
-            meter = _meter_block(payload)
+        if (candidate := _meter_block(payload)) is not None:
+            if meter is None:
+                meter = candidate
+            elif candidate != meter:
+                conflicting_meter = True
         if (
             ship
             and isinstance(payload.get("shipped"), bool)
             and isinstance(payload.get("intent_traceable"), bool)
         ):
             ship_result = payload
-        if not ship and attribution is not None and meter is not None:
-            break
-    return attribution, meter, ship_result
+    return attribution, None if conflicting_meter else meter, ship_result
 
 
 def _forge_mutation_evidence(

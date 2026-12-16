@@ -959,7 +959,7 @@ class LiveOperation:
                 except FileNotFoundError:
                     pass  # Another writer already rotated this record.
                 except OSError as exc:
-                    if getattr(exc, "winerror", None) != 32:
+                    if getattr(exc, "winerror", None) not in (5, 32, 33):
                         raise
                     # A Windows reader temporarily owns this record. Retry at next rotation.
 
@@ -1460,12 +1460,13 @@ def _update_host_record(path, incoming, outgoing):
 
 
 @lru_cache(maxsize=4096)
-def _display_counter(path: Path, identity: tuple):
+def _display_counter(path: str, identity: tuple):
     """Cache only parsed display counters. Writers always validate from disk."""
-    return _host_record(path)
+    return _host_record(Path(path))
 
 
 def _host_rows(store):
+    inputs = []
     with os.scandir(store) as entries:
         for entry in entries:
             if not entry.name.lower().endswith(".json"):
@@ -1482,7 +1483,14 @@ def _host_rows(store):
                 info.st_mtime_ns,
                 info.st_ctime_ns,
             )
-            yield _display_counter(Path(entry.path), identity)
+            if len(inputs) >= 4096 or not stat.S_ISREG(info.st_mode):
+                raise ValueError("Invalid host counter inventory")
+            inputs.append((entry.path, identity))
+    return list(
+        _project_counters(
+            inputs, lambda pair: _display_counter(*pair), _display_counter, batch_size=8
+        )
+    )
 
 
 def _live_host_usage(root):
@@ -1490,11 +1498,7 @@ def _live_host_usage(root):
     empty = dict(sessions=0, tokens_in=None, tokens_out=None, updated_at=None)
     try:
         store = _local_directory(_local_directory(root / ".factory") / "live-usage")
-        rows = []
-        for row in _host_rows(store):
-            if len(rows) >= 4096:
-                raise ValueError("Oversized counter directory")
-            rows.append(row)
+        rows = _host_rows(store)
     except FileNotFoundError:
         rows = []
     except (OSError, ValueError, TypeError):
@@ -2256,14 +2260,21 @@ def _project_operations(paths, now):
             row = None
         return name, row, archived
 
-    before = _display_operation.cache_info().misses
+    yield from _project_counters(paths, project, _display_operation)
+
+
+def _project_counters(paths, project, cache, *, batch_size=1):
+    """Overlap cold local reads only. Do not allocate a pool per warm frame."""
+    before = cache.cache_info().misses
     yield from map(project, paths[:8])
-    if len(paths) < 24 or _display_operation.cache_info().misses - before < 6:
+    if len(paths) < 24 or cache.cache_info().misses - before < 6:
         yield from map(project, paths[8:])
         return
     from .worker_budget import optimal_worker_count, ordered_work
 
-    yield from ordered_work(project, paths[8:], optimal_worker_count(cap=6))
+    yield from ordered_work(
+        project, paths[8:], optimal_worker_count(cap=6), batch_size=batch_size
+    )
 
 
 def _workspace_operations(root: Path):
@@ -2423,23 +2434,33 @@ def operations_panel(root: Path, *, local=False) -> dict:
     }
 
 
-def live_view_snapshot(root: Path) -> dict[str, Any]:
+def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, Any]:
     """Project bounded state. Command arguments, logs, and source stay local."""
     operations, check = _workspace_operations(root)
     activity = _command_activity(operations)
     window = int(time.monotonic()) // 5
     workspace = root.resolve()
+    assembly = _assembly_view(workspace)
+    summary = {
+        **activity,
+        "daily_check": check or None,
+        "resolved_commands": sum(row.get("resolved", False) for row in operations),
+        "assembly": assembly,
+        "token_savings": _live_token_savings(workspace, window),
+        "token_usage": _live_run_usage(workspace, window),
+    }
+    if summary_only:
+        return summary
     latest = activity["latest_by_brick"].get("factory")
     if latest and latest["action"] == "check" and _needs_review(latest):
         target = retry_target(workspace, "factory", "check", ["check", "--staged"])
         if latest.get("target_sha256") == compat_sha(target):
             latest["retry_staged"] = True
-    assembly = _assembly_view(workspace)
     return {
+        **summary,
         "focus": _focus(activity, assembly, check),
         "workflow_label": _scope()[1],
         "operations": operations[:24],
-        "daily_check": check or None,
         "weekly": _weekly_view(workspace, window),
         "redteam": {
             "wired": _wired_reports(workspace, window),
@@ -2453,15 +2474,10 @@ def live_view_snapshot(root: Path) -> dict[str, Any]:
             for row in operations
             if row["status"] != "running" and _needs_review(row)
         ],
-        **activity,
-        "resolved_commands": sum(row.get("resolved", False) for row in operations),
         "failed_commands": sum(
             row["status"] == "finished" and row["exit_code"] not in (None, 0)
             for row in operations
         ),
-        "assembly": assembly,
-        "token_savings": _live_token_savings(workspace, window),
-        "token_usage": _live_run_usage(workspace, window),
         "host_usage": _live_host_usage(workspace),
         "local_usage": _live_local_usage(workspace),
         "proof_outcomes": _live_proof_outcomes(workspace, window),
@@ -2659,7 +2675,7 @@ def workspace_activity(root: Path, *, checkpoint=None, verified_head=None) -> di
     from .worker_budget import cpu_kernel_profile
 
     try:
-        view = live_view_snapshot(root)
+        view = live_view_snapshot(root, summary_only=True)
         assembly = view["assembly"] or {}
         savings, usage = view["token_savings"], view["token_usage"]
         daily = _thread_check(root, view.get("daily_check"), checkpoint, verified_head)
@@ -2667,7 +2683,8 @@ def workspace_activity(root: Path, *, checkpoint=None, verified_head=None) -> di
             **({"daily_check": daily} if daily else {}),
             "running_bricks": len(view["active_by_brick"]),
             "attention_bricks": sum(
-                _needs_review(row) for row in view["latest_by_brick"].values()
+                _needs_review(row) and not row.get("history_only")
+                for row in view["latest_by_brick"].values()
             ),
             "resolved_commands": view["resolved_commands"],
             "resolved_stages": assembly.get("resolved_stages", 0),

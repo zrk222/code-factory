@@ -160,6 +160,11 @@ def summarize(
                 "METER_UNKNOWN_VALUES_PRESERVED",
             ],
             "stages_measured": 0,
+            "token_reporting": {
+                "status": "unknown",
+                "reported_stages": 0,
+                "unreported_stages": 0,
+            },
             "status": "no measured runs yet",
             "note": "Run `factory assemble <feature>` first. Savings are computed only "
             "from real measured runs - factoryline never reports a percentage "
@@ -177,7 +182,16 @@ def summarize(
     )
 
     # Missing token usage is unknown; measured wall time remains real.
-    tokens_reported = any(stage.usage_reported for stage in stages)
+    reported_stages = sum(stage.usage_reported for stage in stages)
+    unreported_stages = len(stages) - reported_stages
+    reporting_status = "unknown"
+    if reported_stages:
+        reporting_status = "partial" if unreported_stages else "complete"
+    reporting_notes = {
+        "unknown": "No module reported token usage. Token savings are a model projection.",
+        "partial": f"Token usage was reported by {reported_stages} of {len(stages)} stages.",
+        "complete": "Every stage reported token usage.",
+    }
     flow = _flow_metrics(stages)
     return {
         "schema": "factory.meter.summary.v2",
@@ -193,7 +207,12 @@ def summarize(
         "build_wall_ms": total.wall_ms,
         "build_model_calls": total.model_calls,
         "build_tokens": factory_one_time_tokens,
-        "tokens_reported_by_modules": tokens_reported,
+        "tokens_reported_by_modules": bool(reported_stages),
+        "token_reporting": {
+            "status": reporting_status,
+            "reported_stages": reported_stages,
+            "unreported_stages": unreported_stages,
+        },
         "assumptions": {
             "baseline_tokens_per_run": baseline_tokens_per_run,
             "runs_projected": runs_projected,
@@ -205,17 +224,8 @@ def summarize(
         "tokens_saved": tokens_saved,
         "pct_tokens_saved": round(pct_saved, 1),
         "flow": flow,
-        "note": (
-            "All wall_ms are measured. "
-            + (
-                "Token counts are reported by one or more modules."
-                if tokens_reported
-                else "NOTE: no module reported token usage on these runs, so the token-savings "
-                "figure reflects the MODEL (compile-once -> 0/run), not measured token "
-                "deltas. Wire per-module token reporting for measured token savings."
-            )
-            + " Savings depend on the declared baseline above. Nothing here is fabricated."
-        ),
+        "note": f"All wall_ms are measured. {reporting_notes[reporting_status]} "
+        "Savings depend on the declared baseline above. Nothing here is fabricated.",
     }
 
 
@@ -558,6 +568,8 @@ def summary_table(summary: dict) -> str:
         if summary.get("tokens_reported_by_modules")
         else "one-time build tokens  : (not reported by modules on these runs)"
     )
+    if summary.get("token_reporting", {}).get("status") == "partial":
+        tok_line += " (partial reporting)"
     lines = [
         "FACTORY COST & SAVINGS (measured on your runs)",
         "-" * 52,

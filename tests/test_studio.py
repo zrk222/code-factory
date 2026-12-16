@@ -35,6 +35,43 @@ from factoryline.studio import (
 )
 
 
+def test_live_cold_host_inventory_rechecks_replacements_and_invalid_rows(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity as live
+
+    store = tmp_path / ".factory" / "live-usage"
+    store.mkdir(parents=True)
+    for i in range(96):
+        path = store / f"{i:064x}.json"
+        record = dict(
+            session_sha256=path.stem, updated_at=live._now(), tokens_in=1, tokens_out=2
+        )
+        live.write_live_record(path, record)
+    first = live._live_host_usage(tmp_path)
+    assert (first["sessions"], first["tokens_in"], first["tokens_out"]) == (
+        96,
+        "96",
+        "192",
+    )
+    live.write_live_record(path, dict(record, tokens_out=120))
+    assert live._live_host_usage(tmp_path)["tokens_out"] == "310"
+    live.write_live_record(path, dict(record, session_sha256="invalid"))
+    assert live._live_host_usage(tmp_path)["action"] == "invalid"
+
+    def unexpected(*args):
+        pytest.fail("Thread readback accessed a viewer-only projection")
+
+    for name in (
+        "_live_host_usage",
+        "_weekly_view",
+        "_bridge_report",
+        "_live_proof_outcomes",
+    ):
+        monkeypatch.setattr(live, name, unexpected)
+    assert live.workspace_activity(tmp_path)["measured_runs"] == 0
+
+
 def _studio_bound_candidate(tmp_path: Path):
     from test_product_missions import _approved_binding_inputs
     from factoryline.product_missions import bind_mission_candidate
@@ -4612,6 +4649,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             panel = page.locator("#polyglot")
             expect(panel).to_contain_text("Rust")
             expect(panel).to_contain_text("1/2")
+            expect(panel).to_contain_text("1/3 polyglot files · 2 unverified")
             expect(panel).to_contain_text("Kotlin")
             expect(panel).to_contain_text("factory adopt --verify-workers")
             expect(
@@ -4622,6 +4660,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 worker_coverage:[{language:"go",covered:1,sources:1,state:"REVIEW_REQUIRED"}]
             }]})""")
             expect(panel).to_contain_text("Review required")
+            expect(panel).to_contain_text("All files observed · review required")
             expect(panel).not_to_contain_text("Rust")
             page.evaluate("() => paintPolyglot({operations:[]})")
             expect(panel).to_be_hidden()
@@ -5767,6 +5806,33 @@ def test_live_reporting_switch_limits_private_reads(tmp_path, monkeypatch):
         bridge, "call_tool", lambda *_: {"data": {"jobs": [None]}, "is_error": False}
     )
     assert reporting_snapshot(tmp_path, read=True) == {"state": "unavailable"}
+
+
+@pytest.mark.parametrize("winerror", [5, 32, 33])
+def test_live_locked_history_keeps_active_record_and_retries(
+    tmp_path, monkeypatch, winerror
+):
+    from factoryline import live_activity as live
+
+    monkeypatch.setattr(live, "OPERATION_LIMIT", 1)
+    previous = live.LiveOperation(tmp_path, "factory", "scan", "codex")
+    previous.record(status="finished", exit_code=1)
+
+    def locked(*args):
+        error = PermissionError("record being read")
+        error.winerror = winerror
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(live, "_retire_operation", locked)
+        active = live.LiveOperation(tmp_path, "factory", "doctor", "codex")
+        active.record(status="finished", exit_code=0)
+        assert live.live_record(active.path)["status"] == "finished"
+        assert live.live_record(previous.path)["exit_code"] == 1
+    live.LiveOperation._rotate_history(tmp_path)
+    assert not previous.path.exists()
+    (marker,) = tmp_path.glob("attention-*.json")
+    assert live.live_record(marker)["exit_code"] == 1
 
 
 def test_live_record_retries_only_short_windows_sharing_conflicts(

@@ -80,10 +80,9 @@ def bound_bytes(root: Path, binding: dict) -> bytes:
         after = path.stat()
     if len(raw) > LIMIT:
         raise RuntimeAuditError("E_REPORT_SIZE", "evidence exceeds byte budget")
-    if (before.st_ino, before.st_size, before.st_mtime_ns) != (
-        after.st_ino,
-        after.st_size,
-        after.st_mtime_ns,
+    if (
+        _full_repository_stat_identity(before)[1:]
+        != _full_repository_stat_identity(after)[1:]
     ):
         raise RuntimeAuditError("E_INPUT_CHANGED", "evidence changed during read")
     if sha256_bytes(raw) != expected:
@@ -234,19 +233,32 @@ def _git_paths(root: Path) -> list[str]:
     return sorted(tracked | (untracked - generated))
 
 
+_SHEBANG_EXECUTABLE = re.compile(
+    rb"(?P<python>python(?:[23](?:\.[0-9]+)?)?)|(?P<javascript>node(?:js)?)|"
+    rb"(?P<php>php)|(?P<ruby>ruby)|(?P<swift>swift)|(?P<kotlin>kotlinc?)|"
+    rb"(?P<powershell>(?:pwsh|powershell)(?:\.exe)?)|"
+    rb"(?P<shell>sh|bash|dash|ash|ksh|zsh)"
+)
+
+
 def _interpreter_language(first: bytes) -> str:
-    """An explicit interpreter takes precedence over passive data extensions."""
-    for language, marker in (
-        ("python", b"python"),
-        ("javascript", b"node"),
-        ("shell", b"sh"),
-    ):
-        if marker in first:
-            return language
-    parts = first.replace(b"/", b" ").split()
-    return next(
-        (name.decode() for name in (b"ruby", b"php") if name in parts), "unknown"
-    )
+    """Recognize the explicit executable in a direct or simple env shebang."""
+    directive = first[2:].removesuffix(b"\r").strip(b" \t")
+    if not directive.startswith(b"/") or b"\0" in directive or b"\r" in directive:
+        return "unknown"
+    command, *args = re.split(rb"[ \t]+", directive, maxsplit=3)
+    if command.rsplit(b"/", 1)[-1] == b"env":
+        if len(args) == 1:
+            command = args[0]
+        elif args and args[0] == b"-S":
+            command = args[1]
+        else:
+            return "unknown"
+        # env -S can change the executable through expansion, quoting or escaping.
+        if not re.fullmatch(rb"[A-Za-z0-9_./+-]+", command):
+            return "unknown"
+    match = _SHEBANG_EXECUTABLE.fullmatch(command.rsplit(b"/", 1)[-1])
+    return match.lastgroup if match else "unknown"
 
 
 def source_language(name: str, raw: bytes) -> str:
@@ -258,7 +270,8 @@ def source_language(name: str, raw: bytes) -> str:
     if base in DEPENDENCY_BASENAMES:
         return "dependency"
     if raw.startswith(b"#!"):
-        return _interpreter_language(raw.partition(b"\n")[0].lower())
+        line_end = raw.find(b"\n")
+        return _interpreter_language(raw if line_end < 0 else raw[:line_end])
     if base in {".npmrc", ".vscodeignore", "manifest.in", "env.example"}:
         return "configuration"
     if base in DATA_BASENAMES:
@@ -274,10 +287,15 @@ def _source_bytes(root: Path, name: str) -> tuple[bytes, int]:
         after = os.fstat(stream.fileno())
     current = local_file(root, name).stat()
 
-    def identity(value):
-        return value.st_ino, value.st_size, value.st_mtime_ns
-
-    if identity(before) != identity(after) or identity(after) != identity(current):
+    if (
+        len(
+            {
+                _full_repository_stat_identity(info)[1:]
+                for info in (before, after, current)
+            }
+        )
+        != 1
+    ):
         raise RuntimeAuditError("E_INPUT_CHANGED", "source changed during inventory")
     if len(raw) > SOURCE_LIMIT:
         raise RuntimeAuditError("E_SOURCE_SIZE", "source exceeds file byte budget")
@@ -929,12 +947,9 @@ def _full_repository_regular_inventory_row(root: Path, name: str) -> dict:
         after = os.fstat(stream.fileno())
     current = local_file(root, name).stat()
 
-    def identity(item):
-        return item.st_dev, item.st_ino, item.st_size, item.st_mtime_ns
-
     if (
-        identity(before) != identity(after)
-        or identity(after) != identity(current)
+        len({_full_repository_stat_identity(info) for info in (before, after, current)})
+        != 1
         or size != current.st_size
     ):
         raise RuntimeAuditError("E_INPUT_CHANGED", "source changed during inventory")
@@ -1113,24 +1128,16 @@ def _full_repository_scan_digest(
     return digest(payload)
 
 
-def _full_repository_generation(
-    root: Path, audit, context_profile="isolated-v1", defect_policy="legacy-v1"
-) -> dict:
-    root = Path(root).resolve()
-    files = audit._security_source_files(root)
-    inventory = _full_repository_inventory(root, files)
-    patterns, frame, collection_incomplete = _full_repository_profile_configuration(
-        root, audit, context_profile, files
-    )
+def _full_repository_config_identity(
+    patterns, frame, context_profile, source_retention_limit_bytes, defect_policy
+):
     config_identity = {
         "collection": patterns,
         "frame": frame,
         "tenant_reads": [],
         "oracle_context": None,
     }
-    source_retention_limit_bytes = audit.DEFAULT_ORACLE_SOURCE_RETENTION_BYTES
     if context_profile == FULL_REPOSITORY_CONTEXT_PROFILE:
-        source_retention_limit_bytes = FULL_REPOSITORY_WORKSPACE_SOURCE_RETENTION_LIMIT
         config_identity["context_profile"] = FULL_REPOSITORY_CONTEXT_PROFILE
         config_identity["context_profile_schema"] = FULL_REPOSITORY_CONTEXT_SCHEMA
         config_identity["source_retention_limit_bytes"] = source_retention_limit_bytes
@@ -1147,6 +1154,26 @@ def _full_repository_generation(
             "policy_sha256": policy["policy_sha256"],
             "finding_tier_policy_sha256": primitive.finding_tier_policy_sha256(),
         }
+    return config_identity
+
+
+def _full_repository_generation(
+    root: Path, audit, context_profile="isolated-v1", defect_policy="legacy-v1"
+) -> dict:
+    root = Path(root).resolve()
+    files = audit._security_source_files(root)
+    inventory = _full_repository_inventory(root, files)
+    patterns, frame, collection_incomplete = _full_repository_profile_configuration(
+        root, audit, context_profile, files
+    )
+    source_retention_limit_bytes = (
+        FULL_REPOSITORY_WORKSPACE_SOURCE_RETENTION_LIMIT
+        if context_profile == FULL_REPOSITORY_CONTEXT_PROFILE
+        else audit.DEFAULT_ORACLE_SOURCE_RETENTION_BYTES
+    )
+    config_identity = _full_repository_config_identity(
+        patterns, frame, context_profile, source_retention_limit_bytes, defect_policy
+    )
     configuration = digest(config_identity)
     source_configuration = digest(frame["candidates"])
     scanner, inventory_hash = _full_repository_scanner_identity(), digest(inventory)
@@ -1325,28 +1352,15 @@ def _full_repository_verify_generation(generation: dict, audit) -> None:
     patterns, frame, _collection_incomplete = _full_repository_profile_configuration(
         root, audit, generation["context_profile"], files
     )
-    config_identity = {
-        "collection": patterns,
-        "frame": frame,
-        "tenant_reads": [],
-        "oracle_context": None,
-    }
-    if generation["context_profile"] == FULL_REPOSITORY_CONTEXT_PROFILE:
-        config_identity["source_retention_limit_bytes"] = generation[
-            "source_retention_limit_bytes"
-        ]
-        config_identity["context_profile"] = FULL_REPOSITORY_CONTEXT_PROFILE
-        config_identity["context_profile_schema"] = FULL_REPOSITORY_CONTEXT_SCHEMA
-    if generation.get("defect_policy") == "trusted-core-v1":
-        from . import primitive_observation_binding as primitive
-
-        policy = primitive._trusted_core_policy_result()
-        config_identity["defect_policy"] = {
-            "policy_id": generation["defect_policy"],
-            "policy_sha256": policy["policy_sha256"],
-            "finding_tier_policy_sha256": primitive.finding_tier_policy_sha256(),
-        }
-    configuration = digest(config_identity)
+    configuration = digest(
+        _full_repository_config_identity(
+            patterns,
+            frame,
+            generation["context_profile"],
+            expected_retention_limit,
+            generation.get("defect_policy"),
+        )
+    )
     if (
         files != generation["files"]
         or inventory != generation["inventory"]
@@ -1589,15 +1603,8 @@ def full_repository_scan(
 if __name__ == "__main__":
     raise SystemExit(importlib.import_module(".deep_audit", __package__).adapter_main())
 
-_MOVED_EXPORT_MODULES = {
-    "contract": "deep_audit_contract",
-    "sarif": "deep_audit_sarif",
-    "attestation": "deep_audit_attestation",
-    "loop": "deep_audit_loop",
-    "deep_audit": "deep_audit",
-}
 _MOVED_EXPORTS = {
-    "contract": frozenset(
+    "deep_audit_contract": frozenset(
         """
         _FACTORY_CODEQL_QUERIES
         _adapter_argv_shape
@@ -1665,7 +1672,7 @@ _MOVED_EXPORTS = {
         verify_codeql_query_selection
         """.split()
     ),
-    "sarif": frozenset(
+    "deep_audit_sarif": frozenset(
         """
         _ZAP_TRACE_BOOTSTRAP
         _challenge_source_uri
@@ -1750,7 +1757,7 @@ _MOVED_EXPORTS = {
         zap_validate_source_trace
         """.split()
     ),
-    "attestation": frozenset(
+    "deep_audit_attestation": frozenset(
         """
         _atheris_challenge_retained_budget
         _attach_gitleaks_ledger
@@ -1833,7 +1840,7 @@ _MOVED_EXPORTS = {
         verify_trivy_rule_execution
         """.split()
     ),
-    "loop": frozenset(
+    "deep_audit_loop": frozenset(
         """
         _atheris_challenge_command
         _atheris_challenge_control
@@ -1986,8 +1993,6 @@ _MOVED_EXPORTS = {
 def __getattr__(name: str):
     for owner, exports in _MOVED_EXPORTS.items():
         if name in exports:
-            module = importlib.import_module(
-                f".{_MOVED_EXPORT_MODULES[owner]}", __package__
-            )
+            module = importlib.import_module(f".{owner}", __package__)
             return getattr(module, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

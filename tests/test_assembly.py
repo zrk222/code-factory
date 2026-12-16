@@ -68,14 +68,14 @@ from factoryline.verification import (
 )
 
 
-def test_stage_output_evidence_uses_first_valid_meter_and_last_ship():
+def test_stage_output_evidence_counts_duplicate_meter_once_and_uses_last_ship():
     from factoryline.assembly import _stage_output_evidence
 
     output = (
         'log {broken\n{"meter":{"tokens_in":-1}}\n'
         '{"receipt":{"meter":{"model_calls":1,"tokens_in":7,"tokens_out":1}}}\n'
         '{"shipped":false,"intent_traceable":false}\n'
-        '{"meter":{"model_calls":2,"tokens_in":99,"tokens_out":0}}\n'
+        '{"meter":{"model_calls":1,"tokens_in":7,"tokens_out":1}}\n'
         '{"shipped":true,"intent_traceable":false}\n'
         '{"shipped":true,"intent_traceable":"unverified"}'
     )
@@ -83,6 +83,18 @@ def test_stage_output_evidence_uses_first_valid_meter_and_last_ship():
     assert attribution is None
     assert meter.tokens_in == 7
     assert ship == {"shipped": True, "intent_traceable": False}
+
+
+def test_stage_output_evidence_keeps_conflicting_usage_unknown():
+    from factoryline.assembly import _stage_output_evidence
+
+    output = (
+        '{"meter":{"model_calls":1,"tokens_in":7,"tokens_out":1}}'
+        '{"receipt":{"meter":{"model_calls":2,"tokens_in":11,"tokens_out":4}}}'
+        '{"meter":{"model_calls":1,"tokens_in":7,"tokens_out":1}}'
+    )
+    _, meter, _ = _stage_output_evidence(output, ship=False)
+    assert meter is None
 
 
 def _detailed_result(output, *, ok=True, exit_code=0, cleanup=True, streams=True):
@@ -2574,6 +2586,46 @@ def test_decision_table_with_goldens_compiles_under_the_hsf_stage_id(
     assert list((tmp_path / "receipts").glob("hsf-f-compile-*.json"))
     assert _hsf_compile_matches(tmp_path, Receipt("prestige", "score", "f", True), "")
     assert (report.get("halted_at") == "hsf:compile") is different_export
+
+
+@pytest.mark.parametrize("edited_at_read", [False, True])
+def test_hsf_decision_hash_binds_the_bytes_used_to_select_goldens(
+    tmp_path, monkeypatch, edited_at_read
+):
+    from factoryline.contract import _stage_source_inputs
+
+    root = tmp_path.resolve()
+    original = b"workflow_spec: f_decisions\n"
+    digest = hashlib.sha256(original).hexdigest()
+    decision = root / "handoff" / f"f_decisions-{digest[:16]}.yaml"
+    goldens = root / "goldens" / "f_decisions" / "cases.jsonl"
+    spec = root / "specs" / "f.md"
+    for path, raw in (
+        (decision, original),
+        (goldens, b"{}\n"),
+        (spec, _TABLE_SPEC.encode()),
+    ):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(raw)
+
+    def edit_on_read(reader):
+        def read(path, *args, **kwargs):
+            if edited_at_read and path == decision:
+                path.write_bytes(original + b"# edited after export\n")
+            return reader(path, *args, **kwargs)
+
+        return read
+
+    monkeypatch.setattr(Path, "read_text", edit_on_read(Path.read_text))
+    monkeypatch.setattr(Path, "read_bytes", edit_on_read(Path.read_bytes))
+    exported = {"decision": str(decision)}
+    if edited_at_read:
+        with pytest.raises(ValueError, match="does not match .* exported bytes"):
+            _stage_source_inputs(root, "f", "hsf:compile", exported)
+    else:
+        bindings = _stage_source_inputs(root, "f", "hsf:compile", exported)
+        assert bindings["decision"]["sha256"] == digest
+        assert bindings["goldens"]["path"] == goldens.relative_to(root).as_posix()
 
 
 def test_blocked_handoff_fails_the_stage(tmp_path, monkeypatch):

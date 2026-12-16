@@ -81,6 +81,68 @@ def test_terminal_registry_checks_all_assignment_target_shapes(source, expected)
 
 
 @pytest.mark.parametrize(
+    ("source", "mode", "expected", "full_walk"),
+    [
+        ("import sys\nconsume(sys.version)", "owned", False, False),
+        ("import sys\nconsume(sys.version)", "foreign", False, True),
+        ("import sys\nconsume(sys.version)", "callback", False, True),
+        ("import sys\nconsume(sys.version)", "resolver", False, True),
+        (
+            "import sys as runtime\nruntime.modules[key] = replacement",
+            "owned",
+            True,
+            True,
+        ),
+        ("from sys import modules as registry\nconsume(registry)", "owned", True, True),
+        (
+            "import sys\nregistry = sys.modules\nregistry[unknown] = replacement",
+            "owned",
+            True,
+            True,
+        ),
+        ("import sys\nsys.modules['other'] = replacement", "owned", False, True),
+    ],
+)
+def test_terminal_registry_only_skips_complete_owned_registry_free_walks(
+    tmp_path, monkeypatch, source, mode, expected, full_walk
+):
+    from factoryline import import_context
+
+    index, paths = _snapshot(tmp_path, {"source.py": source + "\n"})
+    tree = index.snapshots[paths["source.py"]]
+    calls = []
+    original_inputs = import_context.provider_inputs
+
+    def observed_inputs(nodes):
+        calls.append(nodes)
+        return original_inputs(nodes)
+
+    monkeypatch.setattr(import_context, "provider_inputs", observed_inputs)
+    if mode == "resolver":
+        resolve = audit._resolved_ast_name
+        monkeypatch.setattr(audit, "_resolved_ast_name", lambda *args: resolve(*args))
+    memo = ClassChainMemo(index, {}, {}, audit)
+    with memo.analysis_batch() as batch:
+        callback = bool if mode == "callback" else None
+        nodes = import_context.provider_walk(index, tree, (), callback)
+        if mode == "foreign":
+            nodes = tuple(ast.walk(tree))
+        aliases = finite_capture._shell_import_aliases(
+            nodes, audit, "library.client.Base"
+        )
+        assert (
+            provider._terminal_registry_mutation(
+                nodes, aliases, audit, "library.client.Base"
+            )
+            is expected
+        )
+        assert bool(calls) is full_walk
+    assert batch.accepted
+    # A retained walk loses its shortcut as soon as the owning batch ends.
+    assert import_context.provider_registry_possible(nodes, aliases, audit, ())
+
+
+@pytest.mark.parametrize(
     "helper_name", ["_walk", "_index_source_nodes", "_references", "_provider_uses"]
 )
 @pytest.mark.parametrize("mutation", ["binding", "code"])
@@ -3268,6 +3330,38 @@ def test_query_facts_reconstructed_roots_share_events_and_name_results(
         assert set(memo.index.validated) == set(memo.index.snapshots)
         assert provider.function_bindings(statements[-1], "x", audit)
         assert provider.function_bindings(statements[-1], "different", audit) == []
+    assert batch.accepted
+
+
+def test_terminal_provider_passes_reuse_only_owned_receiver_bindings(
+    tmp_path, monkeypatch
+):
+    index, paths = _snapshot(
+        tmp_path,
+        {
+            "source.py": (
+                "import django.utils.timezone\n"
+                "def callback(django): consume(django.utils.timezone.now)\n"
+            )
+        },
+    )
+    tree = index.snapshots[paths["source.py"]]
+    queries = []
+    walk = provider._binding_occurrence_events
+
+    def record(statements, name, *, per_pass_facts=None):
+        if tuple(statements) == tuple(tree.body):
+            queries.append(name)
+        return walk(statements, name, per_pass_facts=per_pass_facts)
+
+    monkeypatch.setattr(provider, "_binding_occurrence_events", record)
+    memo = ClassChainMemo(index, {}, {}, audit)
+    with memo.analysis_batch() as batch:
+        for canonical in ("django.test.TestCase", "django.test.Client"):
+            assert provider._captured_terminal_provider_mutation(
+                index, audit, canonical
+            )
+        assert queries == ["django"]
     assert batch.accepted
 
 

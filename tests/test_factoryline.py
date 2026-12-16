@@ -1107,6 +1107,7 @@ def test_meter_labels_modeled_vs_measured(tmp_path):
     assert summ["stages_measured"] == 2
     assert summ["build_wall_ms"] == 140  # wall time is real
     assert summ["tokens_reported_by_modules"] is False  # honest: no tokens seen
+    assert summ["token_reporting"]["status"] == "unknown"
     table = summary_table(summ)
     assert "(model)" in table  # savings labeled as modeled
     assert "Nothing here is fabricated" in table
@@ -1121,6 +1122,22 @@ def test_meter_marks_explicit_zero_token_usage_as_measured(tmp_path):
     summary = summarize(tmp_path)
     assert summary["tokens_reported_by_modules"] is True
     assert summary["build_tokens"] == 0
+    assert summary["token_reporting"]["status"] == "complete"
+
+
+def test_meter_labels_partial_module_reporting(tmp_path):
+    log = MeterLog(tmp_path)
+    log.record(StageTiming("specline", "new", 40, 1, 10, 2, True, usage_reported=True))
+    log.record(StageTiming("hsf", "compile", 100, 0, 0, 0, True))
+    summary = summarize(tmp_path)
+    assert summary["build_tokens"] == 12
+    assert summary["tokens_reported_by_modules"] is True
+    assert summary["token_reporting"] == {
+        "status": "partial",
+        "reported_stages": 1,
+        "unreported_stages": 1,
+    }
+    assert "12 (partial reporting)" in summary_table(summary)
 
 
 def test_live_meter_snapshot_exposes_local_freshness(tmp_path):
