@@ -2,6 +2,13 @@
 
 ## VS Code 1.5.1
 
+[Preview the full workflow](https://github.com/zrk222/code-factory/blob/main/docs/PREVIEW.md) ·
+[Read the Prestige design review (3-page PDF)](https://github.com/zrk222/code-factory/blob/main/docs/assets/prestige-design-review.pdf)
+
+Start at the highlighted line, inspect the evidence, then recheck the
+repair. See how the companion tools connect a requirement to a challenged
+test, a compiled rule, a design review and mobile build evidence.
+
 **See the code, the finding, and the evidence together.** FactoryLine 1.5.1
 pairs with Code Factory core 0.53.0. Install the CLI separately from the
 [signed offline app bundle](https://github.com/zrk222/code-factory/releases/tag/v0.53.0)
