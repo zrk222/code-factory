@@ -890,3 +890,93 @@ def operations_control_template() -> dict[str, Any]:
             },
         },
     }
+
+
+def integration_review(receipt, *, policy=None, provenance=None):
+    """Shadow-route the exact local evidence; neither accept nor merge a change."""
+    from .pr_assurance import (
+        integration_receipt_facts,
+        integration_provenance,
+        ControlPlaneError,
+    )
+
+    try:
+        paths, qualified = integration_receipt_facts(receipt)
+    except ControlPlaneError as exc:
+        raise OperationsControlError("E_INTEGRATION_RECEIPT", str(exc)) from exc
+    if policy is None:
+        policy = dict(
+            schema="factory.integration-shadow-policy.v1",
+            policy_version="local-v1",
+            sensitive_paths=[],
+            low_risk_max_files=10,
+            require_signed=True,
+        )
+    _exact(
+        policy,
+        {
+            "schema",
+            "policy_version",
+            "sensitive_paths",
+            "low_risk_max_files",
+            "require_signed",
+        },
+        "shadow policy",
+    )
+    _identifier(policy["policy_version"], "policy version")
+    if (
+        policy["schema"] != "factory.integration-shadow-policy.v1"
+        or type(policy["require_signed"]) is not bool
+        or type(policy["low_risk_max_files"]) is not int
+        or not 1 <= policy["low_risk_max_files"] <= 128
+    ):
+        raise OperationsControlError("E_INTEGRATION_POLICY", "invalid shadow policy")
+    prefixes = [
+        path.casefold() for path in _paths(policy["sensitive_paths"], "sensitive paths")
+    ]
+    sensitive = [
+        path
+        for path in paths
+        if _under(prefixes, path.casefold())
+        or re.search(
+            r"auth|access|payment|billing|migration|alembic|dependencies|\.github/|"
+            r"(?:^|/)(?:schema\.sql|requirements[^/]*\.txt|package\.json|pyproject\.toml|go\.(?:mod|sum)|"
+            r"cargo\.toml|pom\.xml|build\.gradle(?:\.kts)?|pipfile|gemfile|composer\.json)$|\.lock$|(?:lock|shrinkwrap)\.(?:json|yaml)$",
+            path,
+            re.I,
+        )
+    ]
+    try:
+        producer = integration_provenance(receipt, policy, provenance)
+    except ControlPlaneError as exc:
+        raise OperationsControlError("E_INTEGRATION_PROVENANCE", str(exc)) from exc
+    reasons = [
+        name
+        for enabled, name in (
+            (not qualified, "incomplete_integration_proof"),
+            (policy["require_signed"], "required_signature_unverified"),
+            (bool(sensitive), "sensitive_paths"),
+            (len(paths) > policy["low_risk_max_files"], "broad_change"),
+            (producer["mode"] == "model", "provider_unattested"),
+        )
+        if enabled
+    ]
+    result = dict(
+        schema="factory.integration-review.v1",
+        evidence_qualified=qualified,
+        freshness_verified=False,
+        signature_verified=False,
+        recommendation="human_review" if reasons else "ready_for_review",
+        reasons=reasons,
+        sensitive_paths=sensitive,
+        policy_sha256=_sha(policy),
+        provenance=producer,
+        provenance_sha256=_sha(producer),
+        portfolio=dict(
+            receipt_sha256=receipt["receipt_sha256"],
+            scope_sha256=_sha(paths),
+            verdict_reuse=False,
+        ),
+        authority=dict(AUTHORITY),
+    )
+    return {**result, "receipt_sha256": _sha(result)}

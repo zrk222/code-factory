@@ -1444,3 +1444,270 @@ def test_fleet_dashboard_live_priority_and_historical_checkpoints(
     checkpoint_path.write_text('{"body": {}, "mac": "invalid"}')
     assert main([*args, "--json"]) == 1
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "E_FLEET_STATE_AUTH"
+
+
+def test_fleet_service_durable_admission_delivery_and_tenant_boundary(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import continuous_controls as controls
+    from factoryline import repo_coordination
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    key, other = tmp_path / "key", tmp_path / "other-key"
+    key.write_bytes(b"a" * 32)
+    other.write_bytes(b"b" * 32)
+    (root / "fleet.json").write_text(
+        json.dumps(
+            {
+                "schema": controls.FLEET_SCHEMA,
+                "repositories": [{"id": "app", "path": ".", "policy": "policy.json"}],
+                "service_tenants": {
+                    "one": sha256(key.read_bytes()).hexdigest(),
+                    "two": sha256(other.read_bytes()).hexdigest(),
+                },
+            }
+        )
+    )
+    current = {"input": "one"}
+    monkeypatch.setattr(controls, "_fleet_queue_runtime", lambda *_: "runtime")
+    monkeypatch.setattr(controls, "_fleet_input_digest", lambda *_: current["input"])
+    monkeypatch.setattr(
+        repo_coordination,
+        "_check_snapshot",
+        lambda *_: {"paths": [], "head": "a" * 40, "change_sha256": "b" * 64},
+    )
+    calls = []
+
+    def check(*_):
+        calls.append(1)
+        return {
+            "verdict": "NO_CHANGES",
+            "input_sha256": current["input"],
+            "private": "PRIVATE SOURCE",
+        }
+
+    monkeypatch.setattr(controls, "_fleet_check_project", check)
+    args = [
+        "controls",
+        "fleet",
+        "--root",
+        str(root),
+        "--manifest",
+        "fleet.json",
+        "--tenant",
+        "one",
+        "--state-key",
+        str(key),
+        "--json",
+    ]
+
+    def invoke(*modes, status=0):
+        assert main([*args, *modes]) == status
+        output = capsys.readouterr().out
+        assert "PRIVATE SOURCE" not in output
+        return json.loads(output)
+
+    first = invoke("--submit", "app", "--subscriber", "first")["jobs"][0]
+    assert (
+        invoke("--submit", "app", "--subscriber", "first")["jobs"][0][
+            "subscriber_count"
+        ]
+        == 1
+    )
+    assert (
+        invoke("--submit", "app", "--subscriber", "second")["jobs"][0]["id"]
+        == first["id"]
+    )
+    assert (
+        invoke("--cancel", first["id"], "--subscriber", "first")["jobs"][0]["status"]
+        == "queued"
+    )
+    assert (
+        main(
+            [
+                "controls",
+                "fleet",
+                "--root",
+                str(root),
+                "--manifest",
+                "fleet.json",
+                "--tenant",
+                "two",
+                "--state-key",
+                str(key),
+                "--service-status",
+                "--json",
+            ]
+        )
+        == 1
+    )
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "E_FLEET_TENANT"
+    from factoryline.cli_controls import fleet_service
+
+    assert (
+        fleet_service(
+            root, "fleet.json", tenant="two", state_key=other, action="status"
+        )["jobs"]
+        == []
+    )
+    assert invoke("--serve-for", "0", status=1)["verdict"] == "ERROR"
+    completed = invoke("--work-once", "--live-summary")["jobs"][0]
+    from factoryline.live_activity import live_view_snapshot
+
+    summary = live_view_snapshot(root)["fleet_snapshot"]
+    assert (
+        summary["completed"] == 1
+        and summary["blocked"] == 0
+        and "app" not in str(summary)
+    )
+    assert (
+        completed["status"] == "completed"
+        and completed["result"]["verdict"] == "NO_CHANGES"
+    )
+    assert completed["queue_ms"] >= 0 and completed["run_ms"] >= 0
+    assert invoke("--service-status")["jobs"][0] == completed
+    assert invoke("--work-once")["jobs"] == [] and len(calls) == 1
+    assert invoke("--serve-for", "1")["processed"] == 0
+    assert invoke("--submit", "app", "--subscriber", "second")["jobs"][0] == completed
+    current["input"] = "new"
+    assert (
+        invoke("--submit", "app", "--subscriber", "second")["jobs"][0]["id"]
+        != first["id"]
+    )
+    current["input"] = "drifted"
+    assert invoke("--work-once")["jobs"][0]["status"] == "retryable"
+    assert len(calls) == 1
+
+
+def test_fleet_service_expired_lease_fences_late_completion(monkeypatch):
+    from copy import deepcopy
+    from factoryline import cli_controls as service
+
+    now = [1000.0]
+    monkeypatch.setattr(service.time, "time", lambda: now[0])
+    state = {"rows": {}}
+    job = service._service_submit(
+        state, "tenant", "app", "request", ({"risk": "LOW"}, "inputs", "digest")
+    )
+    first = deepcopy(service._service_claim(state))
+    assert service._service_claim(state) is None
+    now[0] += service._SERVICE_LEASE + 1
+    second = deepcopy(service._service_claim(state))
+    assert first["lease"] != second["lease"]
+    assert (
+        service._service_finish(state, first, {"verdict": "PASS"}, 1)["status"]
+        == "running"
+    )
+    assert (
+        service._service_finish(state, second, {"verdict": "BLOCK"}, 2)["result"][
+            "verdict"
+        ]
+        == "BLOCK"
+    )
+    assert (
+        service._service_finish(state, first, {"verdict": "PASS"}, 1)["result"][
+            "verdict"
+        ]
+        == "BLOCK"
+    )
+    assert job["status"] == "completed"
+
+
+def test_fleet_service_delivery_failure_recovers_durable_claim(tmp_path, monkeypatch):
+    from factoryline import cli_controls as service, continuous_controls as controls
+
+    path = tmp_path / "queue.json"
+    key = b"x" * 32
+    queue_id = "durable-id"
+    state = controls._fleet_queue_load(path, key, queue_id)
+    job = service._service_submit(
+        state, queue_id, "app", "requester", ({"risk": "LOW"}, "inputs", "digest")
+    )
+    controls._fleet_queue_save(path, key, state)
+    save = controls._fleet_queue_save
+
+    def delivery_failure(path, key, state):
+        if state["rows"][job["id"]]["status"] == "completed":
+            raise OSError("delivery unavailable")
+        save(path, key, state)
+
+    monkeypatch.setattr(controls, "_fleet_queue_save", delivery_failure)
+    monkeypatch.setattr(
+        service, "_service_execute", lambda *_: ({"verdict": "PASS"}, 3)
+    )
+    now = [1000.0]
+    monkeypatch.setattr(service.time, "time", lambda: now[0])
+    with pytest.raises(OSError, match="delivery unavailable"):
+        service._service_work(tmp_path, "fleet.json", path, key, queue_id)
+    retained = controls._fleet_queue_load(path, key, queue_id)["rows"][job["id"]]
+    assert retained["status"] == "running" and retained["result"] is None
+    assert (
+        service._service_work(tmp_path, "fleet.json", path, key, queue_id)["jobs"] == []
+    )
+    now[0] += service._SERVICE_LEASE + 1
+    monkeypatch.setattr(controls, "_fleet_queue_save", save)
+    completed = service._service_work(tmp_path, "fleet.json", path, key, queue_id)[
+        "jobs"
+    ][0]
+    assert completed["status"] == "completed" and completed["result"] == {
+        "verdict": "PASS"
+    }
+    assert (
+        service._service_work(tmp_path, "fleet.json", path, key, queue_id)["jobs"] == []
+    )
+
+
+def test_fleet_service_backpressure_and_aging(monkeypatch):
+    from factoryline import cli_controls as service, continuous_controls as controls
+
+    now = [1000.0]
+    monkeypatch.setattr(service.time, "time", lambda: now[0])
+    state = {"rows": {}}
+    first = service._service_submit(
+        state, "tenant", "old", "caller", ({"risk": "LOW"}, "old", "input")
+    )
+    now[0] += 121
+    for index in range(15):
+        if index == 7:
+            with pytest.raises(controls.ControlsError, match="eight active"):
+                service._service_submit(
+                    state,
+                    "tenant",
+                    "ninth",
+                    "caller",
+                    ({"risk": "LOW"}, "ninth", "input"),
+                )
+        service._service_submit(
+            state,
+            "tenant",
+            f"app-{index}",
+            "caller" if index < 7 else "parallel",
+            ({"risk": "CRITICAL"}, str(index), "input"),
+        )
+    with pytest.raises(controls.ControlsError, match="capacity"):
+        service._service_submit(
+            state,
+            "tenant",
+            "overflow",
+            "caller",
+            ({"risk": "HIGH"}, "overflow", "input"),
+        )
+    assert service._service_claim(state)["id"] == first["id"]
+    assert (
+        service._service_cancel(state, first["id"], "caller")["status"] == "cancelled"
+    )
+    assert (
+        service._service_submit(
+            state,
+            "tenant",
+            "overflow",
+            "caller",
+            ({"risk": "HIGH"}, "overflow", "input"),
+        )["status"]
+        == "queued"
+    )
+    with pytest.raises(controls.ControlsError, match="capacity"):
+        service._service_submit(
+            state, "tenant", "old", "caller", ({"risk": "LOW"}, "old", "input")
+        )

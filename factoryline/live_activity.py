@@ -3285,6 +3285,45 @@ def _jev_advisory(root):
         return {"state": "UNAVAILABLE"}
 
 
+_FLEET_STATES = ("queued", "running", "completed", "retryable", "cancelled")
+
+
+def save_fleet_snapshot(root, jobs):
+    """Share bounded counts on explicit request. No worker keys, agent IDs or paths."""
+    counts = Counter(job["status"] for job in jobs)
+    blocked = sum(
+        job["status"] == "completed"
+        and (job.get("result") or {}).get("verdict") not in ("PASS", "NO_CHANGES")
+        for job in jobs
+    )
+    row = {key: counts[key] for key in _FLEET_STATES}
+    row.update(blocked=blocked, observed=int(time.time()))
+    try:
+        write_live_record(live_directory(root, create=True) / "fleet-counts.json", row)
+    except (ValueError, OSError):
+        return False
+    return True
+
+
+def _fleet_snapshot(workspace):
+    try:
+        row = live_record(_live_directory_at(workspace) / "fleet-counts.json")
+    except (ValueError, OSError):
+        return None
+    values = {key: row.get(key) for key in (*_FLEET_STATES, "blocked")}
+    stamp = row.get("observed")
+    if type(stamp) is not int or not 0 <= time.time() - stamp < 86400:
+        return None
+    if any(type(x) is not int or not 0 <= x <= 100 for x in values.values()):
+        return None
+    if (
+        values["blocked"] > values["completed"]
+        or sum(values[k] for k in _FLEET_STATES) > 100
+    ):
+        return None
+    return dict(values, observed=stamp)
+
+
 def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, Any]:
     """Project bounded state. Command arguments, logs, and source stay local."""
     workspace = root.resolve()
@@ -3309,6 +3348,7 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
             latest["retry_staged"] = True
     return {
         **summary,
+        "fleet_snapshot": _fleet_snapshot(workspace),
         "focus": _focus(activity, assembly, check),
         "jev": _jev_advisory(workspace),
         "workflow_label": _scope()[1],
