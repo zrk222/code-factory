@@ -13,6 +13,8 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.components.State
 import com.intellij.openapi.components.Storage
 import com.intellij.openapi.options.Configurable
+import com.intellij.ide.PowerSaveMode
+import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.util.Disposer
@@ -34,6 +36,7 @@ import java.nio.file.attribute.BasicFileAttributes
 import javax.swing.JComponent
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 internal object RepairApprovalInputValidation {
     private val digest = Regex("[a-f0-9]{64}")
@@ -585,6 +588,36 @@ object ForgeLineExecutable {
 }
 
 object FactoryLineRunner {
+    private val activeChecks = AtomicInteger()
+
+    /** Budget only CF children. The core also throttles for host load and available memory. */
+    internal fun workerBudget(
+        processors: Int, concurrent: Int, indexing: Boolean, powerSave: Boolean, configured: Int?,
+    ): Int {
+        if (powerSave) return 1
+        val available = (processors.coerceAtLeast(1) - 1).coerceAtLeast(1)
+        val share = if (indexing) available / 2 else available
+        val quota = configured?.takeIf { it > 0 } ?: available
+        return (minOf(share, quota) / concurrent.coerceAtLeast(1)).coerceAtLeast(1)
+    }
+
+    private fun budgetedCommand(project: Project, command: GeneralCommandLine, concurrent: Int): GeneralCommandLine {
+        val quota = workerBudget(
+            Runtime.getRuntime().availableProcessors(), concurrent, DumbService.isDumb(project),
+            PowerSaveMode.isEnabled(), System.getenv("FACTORY_CPU_QUOTA")?.toIntOrNull(),
+        )
+        return command.withEnvironment("FACTORY_CPU_QUOTA", quota.toString())
+    }
+
+    internal fun <T> withCheckSlot(run: (Int) -> T): T {
+        val concurrent = activeChecks.incrementAndGet()
+        try {
+            return run(concurrent)
+        } finally {
+            activeChecks.decrementAndGet()
+        }
+    }
+
     fun live(project: Project): CommandResult =
         execute(project, "Open Code Factory Live", listOf("live", "--host", "jetbrains", "--attach"))
 
@@ -1060,7 +1093,9 @@ object FactoryLineRunner {
             .withWorkDirectory(root.toFile())
         return try {
             val output = withPreparedExternalRead {
-                CapturingProcessHandler(commandLine).runProcess(timeoutMs)
+                withCheckSlot { concurrent ->
+                    CapturingProcessHandler(budgetedCommand(project, commandLine, concurrent)).runProcess(timeoutMs)
+                }
             }
             val combined = OutputRedactor.redact((output.stdout + output.stderr).take(FactoryLineIds.OUTPUT_LIMIT))
             CommandResult(title, listOf(executable) + arguments, output.exitCode, output.isTimeout, combined)

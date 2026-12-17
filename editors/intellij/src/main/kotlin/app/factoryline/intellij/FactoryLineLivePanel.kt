@@ -191,6 +191,8 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
             loadedUrl = activity
         }
         automaticallyOpened = true
+        watcher?.cancel(false)
+        watcher = null
         manager.setSelectedContent(content, false)
         toolWindow.show()
         return true
