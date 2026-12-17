@@ -20,6 +20,12 @@ and compare what its tests catch, how long it takes and what it costs.
 **[Watch Sidecourt go from PRD to working app in 88 seconds](https://zrk222.github.io/code-factory/sidecourt/)**
 Two players try to book the last spot. See the test that missed the bug and the fix that caught it.
 
+**[Explore the Code Factory preview](https://github.com/zrk222/code-factory/blob/main/docs/PREVIEW.md)** ·
+[Read the Prestige design review (3-page PDF)](https://github.com/zrk222/code-factory/blob/main/docs/assets/prestige-design-review.pdf)
+
+See why a page scored 93/100 while its mobile content was almost invisible
+on first capture. Compare the screenshots, strict critique and proposed fixes.
+
 [Try it in your browser](https://zrk222.github.io/code-factory/playground/#first-proof) ·
 [Run the demo and inspect its proof](docs/OVERVIEW.md#run-the-demo-yourself) ·
 [Download Code Factory](https://github.com/zrk222/code-factory/releases/latest)
@@ -108,7 +114,9 @@ installs FactoryLine and all five companions together.
 | **HSF** (Harness Software Factory) | Business rules compiled into decision tables that give the same answer every run | `hsf compile specs/<feature>.yaml` |
 | **Prestige** | Design findings ranked for reviewers, from readiness to visual proof | `prestige score smoke/<feature>.ui` |
 
-AppForge (app and mobile delivery) runs inside the core.
+**AppForge** connects mobile starters to build identity, device-test results
+and a submission checklist. **Code Factory Live** shows active work and
+handoffs. Open **Graph Ops** to inspect the evidence behind a result.
 [Install the full toolchain](docs/START_HERE.md#install-the-full-toolchain) or see
 the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
 
