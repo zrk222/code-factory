@@ -19,6 +19,29 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class FactoryLineCoreTest {
+    @Test
+    fun workerBudgetReservesEditorHeadroomWithoutIncreasingAnExistingQuota() {
+        val slots = FactoryLineRunner::workerBudget
+        assertEquals(1, slots(1, 1, false, false, null))
+        assertEquals(7, slots(8, 1, false, false, null))
+        assertEquals(3, slots(8, 1, true, false, null))
+        assertEquals(1, slots(8, 1, false, true, null))
+        assertEquals(2, slots(32, 1, false, false, 2))
+        assertEquals(3, slots(16, 2, true, false, null))
+        assertEquals(1, slots(16, 10, false, false, 2))
+        FactoryLineRunner.withCheckSlot { first ->
+            assertEquals(1, first)
+            assertFailsWith<IllegalStateException> {
+                FactoryLineRunner.withCheckSlot { second ->
+                    assertEquals(2, second)
+                    error("simulated process failure")
+                }
+            }
+            FactoryLineRunner.withCheckSlot { assertEquals(2, it) }
+        }
+        FactoryLineRunner.withCheckSlot { assertEquals(1, it) }
+    }
+
     class LegacyVfs
 
     class DelayedVfs(private val path: Path, private val events: MutableList<String>, private val failure: IOException? = null) {
@@ -853,6 +876,29 @@ class FactoryLineCoreTest {
         assertTrue(ProofReviewMarkers.EXPLICIT_SCOPE in review.markers)
         assertTrue(ProofReviewMarkers.HANDOFF_SAVED in review.markers)
         assertTrue(review.brief().contains("analysis only"))
+        assertSame(review.orderedFindings, review.orderedFindings)
+        assertEquals(3, review.focusCount)
+        assertTrue(review.focus(0).startsWith("BLOCKING"))
+        assertTrue(review.focus(2).startsWith("UNPROVEN"))
+        assertNull(review.junieBrief(0))
+        val keyed = review.copy(reviewSha256 = "a".repeat(64))
+        val brief = assertNotNull(keyed.junieBrief(0))
+        assertTrue(brief.contains("Bind the path.") && brief.contains(keyed.reviewSha256))
+        assertFalse(brief.contains("src/service.py") || brief.contains("No release claim."))
+        assertNull(keyed.junieBrief(3))
+        assertNull(keyed.junieBrief(-1))
+        assertNull(keyed.copy(unprovenClaims = listOf("x".repeat(5000))).junieBrief(2))
+    }
+
+    @Test
+    fun copyingAReviewRequiresAnExplicitClick() {
+        javax.swing.SwingUtilities.invokeAndWait {
+            var copies = 0
+            val button = briefButton("Copy") { copies++ }
+            assertEquals(0, copies)
+            button.doClick(0)
+            assertEquals(1, copies)
+        }
     }
 
     @Test

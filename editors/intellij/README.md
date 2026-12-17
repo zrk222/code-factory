@@ -23,6 +23,24 @@ critique with phone captures of the same page.
 
 A readable receipt is not automatically trusted: it remains unassessed until a verification path checks it. Missing, stale, unavailable, or unbound evidence stays incomplete. Proof Review analyzes local evidence; it does not run tests or decide whether a release is ready.
 
+## Keep the editor responsive
+
+New CLI checks reserve one logical CPU where possible. Indexing halves
+the remaining budget. Power Save Mode limits a new check to one worker.
+Overlapping checks receive a smaller share when they start. The core can
+lower this again for available memory, CPU load or configured worker limits.
+These are cooperative CF worker limits, not OS reservations. They never change
+IDE indexing settings, the JVM or an existing process.
+
+## Review one item at a time
+
+In **Proof Review → Focus**, use Previous and Next to move through the
+highest-priority findings, then unproven claims. The bar shows your reading
+position. Only the matching verified retry in Live earns repair credit.
+**Copy for Junie** copies one bounded item and its review digest. Inspect
+it before sharing. Junie does not receive the full report, run tests or make
+edits through this button. **Details** loads the original JSON on demand.
+
 ## Keep an AI repair inside scope
 
 In **Repair Sandbox**, select one native Change List to create a hash-bound Scope Passport. Copy its sealed **AI Agent Proof Mission** into Junie or another coding agent yourself, then bring the returned Change List back for review. Candidate patch paths can be checked against the sealed scope. Independent verification and the human decision to apply remain separate steps.
