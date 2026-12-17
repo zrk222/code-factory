@@ -1,6 +1,6 @@
 # security_sensors
 
-A small single-line regex scanner (PHP, TS/JS, Ruby, Go) plus an OSV
+A single-line pattern scanner plus an OSV
 dependency check. It reports known risky code patterns and known-vulnerable
 library versions. It does not test for or exploit breaches.
 
@@ -12,7 +12,11 @@ Dependencies: `python -m factoryline.security_sensors.library_breaches TARGET [-
 Self-test: `python -m factoryline.security_sensors.selftest`
 
 ## What it does and does not do
-- 24 rules in `core.py` (PHP 8, TS/JS 6, Ruby 5, Go 5). Each rule matches one line.
+- 31 rules in `core.py` (PHP 8, TS/JS 6, Ruby 5, Go 5, Kotlin 2, Rust 2,
+  shell 2, PowerShell 1). Each rule matches one line. The new checks cover
+  explicit WebView debugging, insecure Gradle transport and certificate
+  overrides in Rust clients, curl, wget and PowerShell web requests.
+  Computed settings, aliases and multi-line commands can escape these checks.
 - No data flow. `$s = $_GET['x']; eval($s);` is not detected (documented
   known miss, pinned in `tests/test_security_sensors_rules.py`).
 - Precision and recall have not been measured on CF's held-out cohorts.
@@ -21,11 +25,17 @@ Self-test: `python -m factoryline.security_sensors.selftest`
   `text/template`) and will produce false positives on safe code.
 
 ## Rust engine (`examples/security-sensors-rust`)
-Experimental and opt-in (`engine="rust"`). It carries its own copy of the rules
-and is not kept in sync with `core.RULES` (Rust's regex crate has no
-lookarounds, and the Python `unless` suppression is not ported). The two
-engines can disagree, so `auto` always uses Python. This crate was not
-rebuilt or re-tested when the Python rules were fixed.
+Python is the default. With the matching core installed, build the optional
+extension from the repository root using `python -m pip install ./examples/security-sensors-rust`
+(requires Rust). Run `python -m factoryline.security_sensors --engine rust .`
+from outside the source checkout, or set `FACTORY_SENSOR_ENGINE=rust` for
+`factory scan`. An explicitly requested but unavailable backend reports an error.
+
+Rust 0.2 selects candidate lines from the Python rule registry. Python applies
+the exact rules, exclusions and evidence binding to candidates. Both paths check
+non-ASCII lines in Python. Optional cache entries store line offsets and digests.
+Use a trusted local cache or omit `--cache` for independent comparison.
+These checks do not grant signed worker coverage.
 
 ## Capability pack
 The pack uses an Ed25519 signature over its manifest and assets. Run

@@ -6,6 +6,7 @@
 - `factory scan --fix` also offers `yaml.safe_load`, `except Exception` and argument lists for literal shell commands. A plain scan says how many safe fixes are ready. Agents can list the edits with `factory scan --fix --json`, which writes nothing.
 - See the last check in a terminal or the VS Code status bar. Track a persisted feature in VS Code and OpenCode, and use a bounded Claude Code stop check with current Polymath guidance.
 - Verify an imported RED-TEAM audit against a pinned receipt, environment and exact Git diff. Optional GitHub suggestions offer a timeout on narrowly matched added lines.
+- Offline pattern checks now cover Kotlin, Rust, shell and PowerShell. The optional Rust accelerator uses the same file selection, rules and evidence as Python. These checks generate review leads and leave signed worker coverage separate.
 
 - Open **Error replay** in Live to copy a repair brief, save an observation receipt, or request a staged recheck in assisted mode. Live links the original and retry evidence and celebrates a verified return to zero open issues.
 - Open AppForge designs from the raised gallery button beside connection status in Live.

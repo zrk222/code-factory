@@ -423,6 +423,51 @@ def test_janitor_precommit_uses_index_and_preserves_advisory_lead(
     assert specimen not in raw
 
 
+def test_janitor_signs_pattern_context_separately_from_credentials(
+    tmp_path, janitor_signers, capsys
+):
+    from factoryline import cli_ops, canonical_sha
+    from factoryline.cli import main
+    from factoryline.security_sensors.core import scan_tree
+
+    _janitor_make_repo(tmp_path)
+    path = tmp_path / "review.ps1"
+    path.write_bytes(b"Invoke-RestMethod -SkipCertificateCheck $url # PRIVATE_SAMPLE")
+    _janitor._run_git(tmp_path, "add", "review.ps1")
+    expected = canonical_sha(scan_tree(tmp_path, files=[path])["observer"])
+    path.write_bytes(b"Invoke-RestMethod $url")
+    private, public = janitor_signers["workspace"]
+    assert (
+        main(
+            [
+                "ops",
+                "janitor",
+                "guard",
+                "--ci",
+                "--staged",
+                "--root",
+                str(tmp_path),
+                "--signing-key",
+                str(private),
+            ]
+        )
+        == 0
+    )
+    output = capsys.readouterr()
+    assert "advisory patterns" in output.err
+    envelope = json.loads(output.out)
+    trust = cli_ops._janitor_trust(public)
+    body = cli_ops._janitor_verify(envelope, trust, "guard")
+    review = body["pattern_review"]
+    assert review["state"] == "OK" and review["observations_sha256"] == expected
+    assert review["lead_count"] == review["by_language"]["powershell"] == 1
+    assert not body["blocked"] and not body["leads"] and not body["findings"]
+    assert "PRIVATE_SAMPLE" not in output.out
+    review["lead_count"] = 0
+    with pytest.raises(ValueError):
+        cli_ops._janitor_verify(envelope, trust, "guard")
+
+
 def test_janitor_only_admits_supported_source_role_finding():
     from factoryline.cli_ops import _janitor_admitted
 

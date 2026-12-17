@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "factoryline/security_sensors/**"
+      - "examples/security-sensors-rust/**"
       - "factoryline/builtin_packs/security-sensors/**"
       - "tests/test_security_sensors_*.py"
       - "tests/test_library_breach_gate.py"
@@ -29,6 +30,13 @@ jobs:
           python-version: "3.12"
       - name: Install sensor and scan runtime dependencies
         run: python -m pip install --upgrade pip pytest "cryptography>=51.0.1,<52" -e .
+      - name: Build the locked Rust selector and require it in parity tests
+        run: |
+          python -m pip install 'maturin>=1.7,<2'
+          maturin build --locked -m examples/security-sensors-rust/Cargo.toml -i python --out "$RUNNER_TEMP/sensor-wheels"
+          python -m pip install --no-index --no-deps --target "$RUNNER_TEMP/sensors" "$RUNNER_TEMP"/sensor-wheels/*.whl
+          cp "$RUNNER_TEMP"/sensors/factoryline/security_sensors/sensors_rs*.so factoryline/security_sensors/
+          python -c 'from factoryline.security_sensors.sensors_rs import CompiledPatterns'
       - name: Self-test and hermetic tests (no network)
         run: |
           python -m factoryline.security_sensors.selftest

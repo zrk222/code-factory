@@ -737,6 +737,13 @@ def _check_scan(scan, staged):
         "receipt_sha256": scan["run_receipt_sha256"],
     }
     database = security.get("database_context") or {}
+    if observer := fast.get("patterns", {}).get("observer"):
+        row["pattern_review"] = {
+            "authority": "review_only",
+            "engine": fast["patterns"]["engine"],
+            "observations_sha256": compat_sha(observer),
+            "ruleset_sha256": observer["ruleset_sha256"],
+        }
     if (
         scan["state"] != "BLOCKED"
         and security["state"] == database.get("status") == "INCOMPLETE"
@@ -1319,6 +1326,11 @@ def _mission_guard(root, head, base, packet):
             findings=len(body["findings"]),
             receipt_sha256=compat_sha(sealed),
             receipt_id=body["receipt_id"],
+            **(
+                {"pattern_review": body["pattern_review"]}
+                if "pattern_review" in body
+                else {}
+            ),
         )
     )
     if not ok:
@@ -1528,9 +1540,13 @@ def _watch_package(folder, digest, deadline):
 
 def _watch_identity(root, deadline):
     """Include code, runtime, local Git config and index bytes in cache validity."""
+    import os
     from importlib.metadata import version, PackageNotFoundError
 
     digest = hashlib.sha256(sys.version.encode())
+    digest.update(
+        os.fsencode(os.environ.get("FACTORY_SENSOR_ENGINE") or "python") + b"\0"
+    )
     for name in ("cryptography", "httpx", "PyYAML", "sqlglot", "pytest"):
         try:
             installed = version(name)
@@ -2403,7 +2419,7 @@ def _adopt_workers(root, path):
     if path is None:
         if not (root / _WORKER_CONFIG).is_file():
             return dict(state="MISSING"), (
-                "No signed workers configured. Offline patterns cover PHP, JS/TS, Ruby and Go only. "
+                "No signed workers configured. Offline patterns cover PHP, JS/TS, Ruby, Go, Kotlin, Rust, shell and PowerShell. "
                 "Obtain a signed manifest, authorization and pinned trust root. Run factory adopt --verify-workers."
             )
         return dict(state="UNCHECKED"), (
@@ -2610,7 +2626,11 @@ def _scan_staged(args: Any) -> dict:
             captured, [packet["path"] for packet in packets], args.max_files or 2000
         )
         if not (args.no_fast_checks or args.sarif):
-            result["fast_checks"] = run_fast_checks(captured, deps=False)
+            result["fast_checks"] = run_fast_checks(
+                captured,
+                deps=False,
+                captured={packet["path"]: packet["sha256"] for packet in packets},
+            )
     result["text_integrity"] = integrity
     result["staged_scope"] = {
         "kind": "git_index",

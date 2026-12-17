@@ -352,7 +352,7 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
     scan.add_argument(
         "--no-fast-checks",
         action="store_true",
-        help="skip the built-in PHP/JS/TS/Ruby/Go pattern checks and the dependency check",
+        help="skip the built-in polyglot pattern checks and the dependency check",
     )
     scan.add_argument(
         "--require-complete",

@@ -1014,7 +1014,10 @@ _STATE_RE = re.compile(
 MAX_FINDINGS = 50
 CHECK_PREFIX = "Red team / "
 SENSOR_EXTENSIONS = frozenset(
-    ".php .inc .phtml .ts .tsx .mts .cts .js .jsx .mjs .cjs .rb .erb .gemspec .go".split()
+    (
+        ".php .inc .phtml .ts .tsx .mts .cts .js .jsx .mjs .cjs .rb .erb .gemspec .go "
+        ".kt .kts .rs .sh .bash .zsh .ps1 .psm1 .psd1"
+    ).split()
 )
 SEVERITY = {"error": "high", "warning": "medium", "note": "low"}
 _LEVEL_RANK = {"error": 0, "warning": 1, "note": 2}
@@ -1041,6 +1044,8 @@ FIX_HINTS = {
     "95": "Remove eval/Function; parse data with JSON.parse or a lookup table.",
     "98": "Include only files from a fixed allow-list, never a request value.",
     "295": "Keep TLS verification on; trust a CA bundle instead of disabling it.",
+    "319": "Use HTTPS for the repository and require secure transport.",
+    "489": "Disable WebView debugging in production builds.",
     "327": "Hash passwords with bcrypt, scrypt or Argon2, never md5/sha1.",
     "347": "Pin the accepted JWT algorithms and never allow 'none'.",
     "400": "Set ReadHeaderTimeout (and ReadTimeout) on the http.Server.",
@@ -1142,7 +1147,7 @@ def lane_sensors(report: object, changed: list[str]) -> tuple[dict, list[dict]]:
             *args,
             "skip",
             "no sensor languages changed",
-            "Sensors cover PHP, TS/JS, Ruby and Go.",
+            "Sensors cover PHP, TS/JS, Ruby, Go, Kotlin, Rust, shell and PowerShell.",
             applicable=False,
         ), []
     wanted = set(relevant)

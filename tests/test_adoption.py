@@ -4645,6 +4645,36 @@ def test_staged_scan_binds_git_bytes_without_scanning_worktree_edits(tmp_path, c
     assert path.read_bytes() == b"# different worktree bytes\n"
 
 
+def test_staged_pattern_review_binds_index_even_in_build_folders(tmp_path, capsys):
+    import subprocess
+    from factoryline import canonical_sha, cli_first_lap, sha256_hex
+    from factoryline.cli import main
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    code = tmp_path / "build" / "client.rs"
+    code.parent.mkdir()
+    original = (
+        b"let client = builder.danger_accept_invalid_certs(true); // PRIVATE_SAMPLE"
+    )
+    code.write_bytes(original)
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "add", "-f", "--", "build/client.rs"], check=True
+    )
+    code.write_bytes(b"unstaged")
+    main(["scan", "--staged", "--root", str(tmp_path), "--json"])
+    result = json.loads(capsys.readouterr().out)
+    review = result["fast_checks"]["patterns"]["observer"]
+    [file] = review["files"]
+    assert file["source_sha256"] == sha256_hex(original)
+    assert file["path_sha256"] == sha256_hex(b"build/client.rs")
+    assert file["leads"] == [{"line": 1, "rule_id": "RS-CERT-001", "cwe": "295"}]
+    assert "PRIVATE_SAMPLE" not in json.dumps(review)
+    daily = cli_first_lap._check_scan(result, True)
+    assert daily["pattern_review"]["observations_sha256"] == canonical_sha(review)
+    assert daily["pattern_review"]["authority"] == "review_only"
+    assert daily["leads"] == 1
+
+
 def test_first_proof_since_includes_worktree_edits_before_commit(tmp_path):
     import subprocess
     from factoryline.adoption import first_proof_changed_lines

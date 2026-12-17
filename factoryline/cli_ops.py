@@ -1734,6 +1734,8 @@ def _janitor_guard(
     if history:
         return _janitor_history(root)
 
+    from .security_sensors.fast_checks import captured_patterns
+
     head = _janitor_head(root)
     base = _janitor_commit(root, base) if base else None
     selection = _janitor_selected(root, staged=staged, base=base)
@@ -1743,6 +1745,7 @@ def _janitor_guard(
         leads = _janitor_core_guard(stage)
         sources = {row["path"]: row["sha256"] for row in packets}
         findings, classification, report = _janitor_classify(stage, leads, sources)
+        patterns = captured_patterns(stage, sources, excluded)
     if head != _janitor_head(root) or selection != _janitor_selected(
         root, staged=staged, base=base
     ):
@@ -1768,6 +1771,7 @@ def _janitor_guard(
         excluded_paths=excluded,
         leads=leads,
         lead_reviews=reviews,
+        **({"pattern_review": patterns} if patterns else {}),
         findings=findings,
         blocked=bool(findings),
         classification=classification,
@@ -3263,6 +3267,11 @@ def _janitor_ci_message(body: dict) -> str:
             else "Review the signed lead details"
         )
         return f"CI passed with advisory leads. {reason}. The gate requires supported source evidence"
+    review = body.get("pattern_review", {})
+    if review.get("state") == "INCOMPLETE":
+        return "Credential CI passed. Offline pattern coverage is incomplete"
+    if review.get("lead_count"):
+        return "Credential CI passed. Review advisory patterns with factory scan"
     return "CI passed"
 
 
@@ -3388,6 +3397,11 @@ def _janitor_summary_row(kind: str, body: dict) -> dict:
                     "Git blobs inspected": len(body.get("inputs", [])),
                     "Coverage limits": len(body.get("limitations", [])),
                 }
+            if review := body.get("pattern_review"):
+                summary["counts"]["Advisory pattern leads"] = review.get(
+                    "lead_count", 0
+                )
+                summary["counts"]["Unchecked pattern files"] = review["omitted_count"]
         case "sweep":
             summary["counts"] = {
                 "Candidates": len(body["plan"]["files"]),

@@ -11,6 +11,14 @@ from pathlib import Path
 from .core import scan_tree, to_sarif
 
 FIXTURES: dict[str, str] = {
+    "gradle.kts": "isAllowInsecureProtocol = true\n",
+    "gradle-clean.kts": "isAllowInsecureProtocol = false\n",
+    "client.rs": ".danger_accept_invalid_certs(true)\n",
+    "client-clean.rs": ".danger_accept_invalid_certs(false)\n",
+    "fetch.sh": "curl -ksS $URL\n",
+    "fetch-clean.sh": "curl -sS $URL\n",
+    "fetch.ps1": "Invoke-WebRequest -SkipCertificateCheck $url\n",
+    "fetch-clean.ps1": "Invoke-WebRequest $url\n",
     "vuln.php": """<?php
 $q = "SELECT * FROM users WHERE id=" . $_GET['id'];
 mysql_query($q);
@@ -76,6 +84,14 @@ eval($s);
 
 # Exact counts: a canary that only checks ">= n" hides false positives.
 EXPECT = {
+    "gradle.kts": 1,
+    "gradle-clean.kts": 0,
+    "client.rs": 1,
+    "client-clean.rs": 0,
+    "fetch.sh": 1,
+    "fetch-clean.ps1": 0,
+    "fetch.ps1": 1,
+    "fetch-clean.sh": 0,
     "vuln.php": 3,
     "vuln.go": 1,
     "vuln.rb": 2,
@@ -124,4 +140,6 @@ def run_selftest() -> dict:
 
 
 if __name__ == "__main__":
-    print(json.dumps(run_selftest(), indent=1))
+    report = run_selftest()
+    print(json.dumps(report, indent=1))
+    raise SystemExit(0 if report["pass"] else 1)

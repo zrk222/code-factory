@@ -246,7 +246,9 @@ evidence.
 Text and JSON scans also run two quick advisory checks, shown as `fast` and
 `deps` lines (JSON key `fast_checks`):
 
-- **Pattern leads** for PHP, JS/TS, Ruby and Go. They read one line at a time,
+- **Pattern leads** for PHP, JS/TS, Ruby, Go, Kotlin, Rust, shell and PowerShell.
+  These include explicit TLS bypasses in clients and scripts, insecure Gradle
+  repositories and Android WebView debugging. They read one line at a time,
   do not follow data between lines, and their precision has not been measured.
 - **Dependency advisories**: exactly pinned versions in `requirements*.txt`,
   `package-lock.json` and `Pipfile.lock` can be looked up on OSV.dev with `--check-deps`. This sends
@@ -260,6 +262,19 @@ recognized changed dependency file. It compares the file bytes with the input
 used for the lookup. Empty, removed, unsupported or changed manifests need
 review even if packages elsewhere came back clean. An external review alone
 cannot turn an unsupported manifest into a verified result.
+
+The scan JSON contains a review-only packet in `fast_checks.patterns.observer`.
+It records path and content digests, language, rule ID, line and CWE without
+copying source text. The daily scan lane binds the packet digest and ruleset.
+Janitor signs a separate pattern summary for staged or committed inputs.
+Its credential gate still requires supported credential evidence.
+
+For the exposed development review, run
+`python -m factoryline.security_sensors OLD_ROOT --observer OBSERVER_JSON SHA256`
+with the independently pinned output of `recall_observer.mjs --pattern-context`.
+Use the old-side source tree, preserving relative paths. Only exact matches to
+old pattern captures count. Missing inputs return exit 2. The aggregate measures
+input coverage and lead volume. It cannot qualify precision or change recall.
 
 For a release gate that fails on advisories, run
 `python -m factoryline.security_sensors.library_breaches . --fail-closed`.

@@ -1,6 +1,6 @@
 """Polyglot security sensors — lean core.
 
-One regex+context engine, four data-driven rule tables (PHP/TS-JS/Ruby/Go),
+One regex engine and one shared, data-driven rule registry,
 findings shaped for deep_audit_sarif normalization. No new frameworks: reuses
 factoryline evidence conventions (path + line + snippet + ruleId + CWE).
 Deterministic: sorted walk, no network, no subprocess.
@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from functools import lru_cache
 from itertools import chain, islice
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -90,6 +91,7 @@ RULES: dict[str, list[dict]] = {
         ),
         dict(
             rule_id="TSJS-DHI-002",
+            prefilter="dangerouslySetInnerHTML",
             severity="warning",
             cwe="79",
             message="dangerouslySetInnerHTML with non-static value",
@@ -171,6 +173,7 @@ RULES: dict[str, list[dict]] = {
         ),
         dict(
             rule_id="GO-TIMEOUT-002",
+            prefilter=r"http\.Server",
             severity="warning",
             cwe="400",
             message="http.Server without ReadHeaderTimeout (Slowloris)",
@@ -200,7 +203,78 @@ RULES: dict[str, list[dict]] = {
     ],
 }
 
+
+def _configuration_rule(rule_id, message, pattern, *, cwe="295"):
+    return dict(
+        rule_id=rule_id,
+        message=message,
+        pattern=pattern,
+        severity="warning",
+        cwe=cwe,
+        unless=r"^\s*(?://|#|/\*|\*)",
+    )
+
+
+RULES.update(
+    {
+        "kotlin": [
+            _configuration_rule(
+                "KT-WEBVIEW-001",
+                "WebView debugging explicitly enabled",
+                r"\bWebView\.setWebContentsDebuggingEnabled\(\s*true\s*\)",
+                cwe="489",
+            ),
+            _configuration_rule(
+                "KT-REPO-002",
+                "Gradle repository permits insecure transport",
+                r"\bisAllowInsecureProtocol\s*=\s*true\b",
+                cwe="319",
+            ),
+        ],
+        "rust": [
+            _configuration_rule(
+                "RS-CERT-001",
+                "HTTP client accepts invalid certificates",
+                r"\.danger_accept_invalid_certs\(\s*true\s*\)",
+            ),
+            _configuration_rule(
+                "RS-HOST-002",
+                "HTTP client accepts mismatched hostnames",
+                r"\.danger_accept_invalid_hostnames\(\s*true\s*\)",
+            ),
+        ],
+        "shell": [
+            _configuration_rule(
+                "SH-CURL-001",
+                "curl bypasses certificate verification",
+                r"^\s*(?:sudo\s+)?curl\s+(?:[^#;\n]{0,256}\s)?(?:--insecure|-[a-zA-Z]*k[a-zA-Z]*)(?:\s|$)",
+            ),
+            _configuration_rule(
+                "SH-WGET-002",
+                "wget bypasses certificate verification",
+                r"^\s*(?:sudo\s+)?wget\s+(?:[^#;\n]{0,256}\s)?--no-check-certificate(?:\s|$)",
+            ),
+        ],
+        "powershell": [
+            _configuration_rule(
+                "PS-CERT-001",
+                "PowerShell web request skips certificate checks",
+                r"(?i)^\s*(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\s+(?:[^#;\n]{0,256}\s)?-SkipCertificateCheck(?::\$true)?(?:\s|$)",
+            ),
+        ],
+    }
+)
+
 EXT_LANG = {
+    ".kt": "kotlin",
+    ".kts": "kotlin",
+    ".rs": "rust",
+    ".sh": "shell",
+    ".bash": "shell",
+    ".zsh": "shell",
+    ".ps1": "powershell",
+    ".psm1": "powershell",
+    ".psd1": "powershell",
     ".php": "php",
     ".phtml": "php",
     ".inc": "php",
@@ -275,12 +349,28 @@ def iter_source_files(
                 yield base / name
 
 
-def _scan_text(text: str, lang: str, rel: str) -> list[Finding]:
+@lru_cache(maxsize=16)
+def _compiled_filter(patterns):
+    from .sensors_rs import CompiledPatterns
+
+    return CompiledPatterns(list(patterns))
+
+
+def _scan_text(
+    text: str, lang: str, rel: str, native=None, cached=None
+) -> list[Finding]:
     findings: list[Finding] = []
     rules = RULES.get(lang, [])
     if not rules:
         return findings
-    for lineno, line in enumerate(text.splitlines(), 1):
+    lines = text.splitlines()
+    indices = cached
+    if indices is None or any(i >= len(lines) for i in indices):
+        indices = (
+            native.matching_lines(lines) if native is not None else range(len(lines))
+        )
+    for index in indices:
+        lineno, line = index + 1, lines[index]
         for rule in rules:
             if rule["_re"].search(line) and not (
                 rule["_unless"] and rule["_unless"].search(line)
@@ -315,27 +405,26 @@ def scan_file(path: Path, lang: str, root: Path | None = None) -> list[Finding]:
 
 
 def _scan_one_cached(
-    path: Path, root: Path, cache: dict | None
+    path: Path, root: Path, cache: dict | None, filters=None
 ) -> tuple[str, str, list[Finding], bool, str | None]:
     rel = path.relative_to(root).as_posix()
     try:
-        if path.is_symlink():
+        if path.is_symlink() or path.resolve() != path:
             return rel, "", [], False, "linked"
         raw = path.read_bytes()
     except OSError as exc:
         return rel, "", [], False, _read_failure(exc)
     if b"\0" in raw:
         return rel, "", [], False, "binary"
-    digest = hashlib.sha256(raw).hexdigest() if cache is not None else ""
-    hit = _matching_findings(cache, rel, digest)
-    if hit is not None:
-        return rel, digest, hit, True, None
+    digest = hashlib.sha256(raw).hexdigest()
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         return rel, "", [], False, "encoding"
-    found = _scan_text(text, EXT_LANG[path.suffix.lower()], rel)
-    return rel, digest, found, False, None
+    lang = EXT_LANG[path.suffix.lower()]
+    hit = _cached_lines(cache, rel, digest)
+    found = _scan_text(text, lang, rel, filters[lang] if filters else None, hit)
+    return rel, digest, found, hit is not None, None
 
 
 def _read_failure(exc):
@@ -346,21 +435,36 @@ def _read_failure(exc):
     return "read_error"
 
 
-def _matching_findings(cache, rel, digest):
+def _line_binding(rel, digest, indices):
+    return hashlib.sha256(json.dumps([rel, digest, indices]).encode()).hexdigest()
+
+
+def _cached_lines(cache, rel, digest):
     hit = cache.get(rel) if isinstance(cache, dict) else None
-    if not isinstance(hit, dict) or hit.get("sha256") != digest:
+    if not isinstance(hit, dict):
         return None
-    try:
-        if isinstance(hit["findings"], list):
-            return [Finding(**row) for row in hit["findings"]]
-    except (KeyError, TypeError):
-        pass
+    indices = hit.get("lines")
+    if not isinstance(indices, list) or any(
+        type(i) is not int or i < 0 for i in indices
+    ):
+        return None
+    if hit.get("binding") == _line_binding(rel, digest, indices):
+        return indices
     return None
 
 
+def _observation(rel, digest, found):
+    return {
+        "path_sha256": hashlib.sha256(rel.encode("utf8")).hexdigest(),
+        "source_sha256": digest,
+        "language": EXT_LANG[Path(rel).suffix.lower()],
+        "leads": [{"rule_id": f.rule_id, "line": f.line, "cwe": f.cwe} for f in found],
+    }
+
+
 def _scan_files_python(
-    root: Path, files: Iterable[Path], cache: dict | None
-) -> tuple[list[Finding], dict, int, int, list[dict]]:
+    root: Path, files: Iterable[Path], cache: dict | None, filters=None
+) -> tuple[list[Finding], dict, int, list[dict], list[dict]]:
     from ..worker_budget import optimal_worker_count, ordered_work
 
     source = iter(files)
@@ -372,11 +476,15 @@ def _scan_files_python(
         if len(first) == 32
         else 1
     )
-    scanned = ordered_work(
-        lambda path: _scan_one_cached(path, root, cache), chain(first, source), workers
-    )
+
+    def scan(path):
+        if filters:
+            return _scan_one_cached(path, root, cache, filters)
+        return _scan_one_cached(path, root, cache)
+
+    scanned = ordered_work(scan, chain(first, source), workers)
     findings: list[Finding] = []
-    count = 0
+    observed = []
     cached_files: dict = {}
     cache_hits = 0
     omitted = []
@@ -384,16 +492,23 @@ def _scan_files_python(
         if problem:
             omitted.append({"path": rel, "reason_code": problem})
             continue
-        count += 1
+        observed.append(_observation(rel, digest, found))
         if is_hit:
             cache_hits += 1
-        if digest:
+        if cache is not None:
+            indices = sorted({f.line - 1 for f in found})
             cached_files[rel] = {
-                "sha256": digest,
-                "findings": [asdict(f) for f in found],
+                "binding": _line_binding(rel, digest, indices),
+                "lines": indices,
             }
         findings.extend(found)
-    return findings, cached_files, cache_hits, count, omitted
+    # Git and directory walks visit identical nested files in different orders.
+    observed.sort(key=lambda row: row["path_sha256"])
+    if any(
+        a["path_sha256"] == b["path_sha256"] for a, b in zip(observed, observed[1:])
+    ):
+        raise ValueError("Duplicate sensor input path")
+    return findings, cached_files, cache_hits, observed, omitted
 
 
 def scan_tree(
@@ -404,19 +519,9 @@ def scan_tree(
     *,
     files: Iterable[Path] | None = None,
 ) -> dict:
-    """engine: 'auto' (= python) | 'python' | 'rust' (experimental, opt-in).
-    The Rust engine uses a separate copy of the rules that is NOT kept in
-    sync with RULES (no lookarounds, no `unless`), so it can disagree with
-    the Python engine. It is never selected automatically.
-    cache_path: optional JSON file of per-file results keyed by content hash;
-    unchanged files are not rescanned (Python engine only)."""
+    """Rust selects candidate lines. Both paths apply the same Python rules and guards."""
     root = root.resolve()
-    if engine == "rust":
-        from . import sensors_rs as _rs  # built wheel (sensors_rs.pyd)
-
-        report = dict(_rs.scan_tree_py(str(root), sorted(exclude) if exclude else None))
-        report["by_language"] = _by_language(report["findings"])
-        return report
+    filters = _engine_filters(engine)
     cache = _load_cache(cache_path) if cache_path else None
     unreadable = []
     source = (
@@ -424,25 +529,52 @@ def scan_tree(
         if files is not None
         else iter_source_files(root, exclude, omitted=unreadable)
     )
-    findings, cached_files, cache_hits, count, omitted = _scan_files_python(
-        root, source, cache
+    findings, cached_files, cache_hits, observed, omitted = _scan_files_python(
+        root, source, cache, filters
     )
+    fingerprint = _ruleset_fingerprint()
     if cache_path:
-        _save_cache(
-            cache_path, {"ruleset": _ruleset_fingerprint(), "files": cached_files}
-        )
+        _save_cache(cache_path, {"ruleset": fingerprint, "files": cached_files})
     findings = _dedupe_sorted(findings)
     return {
         "schema": "factory.security-sensor-findings.v1",
         "root": str(root),
-        "files_scanned": count,
+        "files_scanned": len(observed),
+        "observer": {
+            "schema": "factory.sensor-observations.v1",
+            "authority": "review_only",
+            "ruleset_sha256": fingerprint,
+            "files": observed,
+            "omitted_count": len(unreadable) + len(omitted),
+            "state": "INCOMPLETE" if unreadable or omitted else "OK",
+        },
         "omitted": unreadable + omitted,
         "cache_hits": cache_hits,
         "finding_count": len(findings),
-        "engine": "python",
+        "engine": "sensors-rs" if filters else "python",
         "by_language": _by_language(findings),
         "findings": [_finding_dict(f, root) for f in findings],
     }
+
+
+def _engine_filters(engine):
+    if engine == "auto":
+        engine = os.environ.get("FACTORY_SENSOR_ENGINE") or "python"
+    if engine == "python":
+        return None
+    if engine != "rust":
+        raise ValueError("Expected python or rust sensor engine")
+    try:
+        return {
+            lang: _compiled_filter(
+                tuple(r.get("prefilter", r["pattern"]) for r in rules)
+            )
+            for lang, rules in RULES.items()
+        }
+    except ImportError:
+        raise RuntimeError(
+            "Install the matching factoryline-sensors-rs 0.2 extension or select the Python engine."
+        ) from None
 
 
 _LEVEL_ORDER = {"error": 0, "warning": 1, "note": 2}
@@ -461,31 +593,38 @@ def _dedupe_sorted(findings: list[Finding]) -> list[Finding]:
 def _ruleset_fingerprint() -> str:
     blob = json.dumps(
         {
-            lang: [(r["rule_id"], r["pattern"], r.get("unless")) for r in rules]
+            lang: [{k: v for k, v in r.items() if not k.startswith("_")} for r in rules]
             for lang, rules in sorted(RULES.items())
         },
         sort_keys=True,
     )
-    return hashlib.sha256(b"utf8-sig-strict-v1:" + blob.encode()).hexdigest()
+    return hashlib.sha256(
+        json.dumps([2, EXT_LANG, blob], sort_keys=True).encode()
+    ).hexdigest()
 
 
 def _load_cache(cache_path: Path | None) -> dict:
     """Per-file results keyed by content hash. Any ruleset change, corrupt file
     or schema mismatch discards the whole cache (never serves stale findings)."""
-    if not cache_path:
+    if not cache_path or cache_path.is_symlink():
         return {}
     try:
+        if cache_path.stat().st_size > 16 * 1024 * 1024:
+            return {}
         data = json.loads(Path(cache_path).read_text(encoding="utf-8"))
         if data.get("ruleset") == _ruleset_fingerprint():
             return data["files"]
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         pass
     return {}
 
 
 def _save_cache(cache_path: Path, data: dict) -> None:
     try:
-        Path(cache_path).write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
+        from ..contract import write_atomic_json
+
+        if not cache_path.is_symlink():
+            write_atomic_json(cache_path, data)
     except OSError:
         pass  # a cache that cannot be written only costs speed
 
