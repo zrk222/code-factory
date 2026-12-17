@@ -678,14 +678,35 @@ def _structural_unknown_return(summary, call, path, value_type, projection_type)
     )
 
 
-def security_helper_return_tainted(call, function, requests, parameters, aliases):
+def assignment_return_reader(call, requests, aliases):
+    """Share a captured return only until the current assignment changes its inputs."""
+    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+        return None
+    _, index, path = _security_helper_source_context(call, None)
+    if index is None or path is None:
+        # The legacy reader also depends on the caller's parameter set.
+        return None
+    from functools import lru_cache
+
+    @lru_cache(maxsize=1)
+    def read(function):
+        return security_helper_return_value(call, function, requests, set(), aliases)
+
+    return read
+
+
+def security_helper_return_tainted(
+    call, function, requests, parameters, aliases, reader=None
+):
     """Boolean compatibility view of the one native helper summary."""
     return _security_flow_tainted(
-        security_helper_return_value(call, function, requests, parameters, aliases)
+        reader(function)
+        if reader is not None
+        else security_helper_return_value(call, function, requests, parameters, aliases)
     )
 
 
-def security_helper_return_kind(call, requests, aliases):
+def security_helper_return_kind(call, requests, aliases, reader=None):
     """Return the exact scalar kind only when a helper result is source-traced."""
     from . import review_integrity as flow
 
@@ -694,7 +715,11 @@ def security_helper_return_kind(call, requests, aliases):
         if isinstance(call, ast.Call)
         else None
     )
-    value = security_helper_return_value(call, function, requests, set(), aliases)
+    value = (
+        reader(function)
+        if reader is not None
+        else security_helper_return_value(call, function, requests, set(), aliases)
+    )
     return (
         value.kind if isinstance(value, _SecurityFlowValue) and value.tainted else None
     )

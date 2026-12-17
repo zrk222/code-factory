@@ -66,6 +66,7 @@ from .semantic_credential_sensor import (
 )
 
 from .finite_capture import (
+    assignment_return_reader as _assignment_return_reader,
     _security_merge_exit_states as _security_merge_exit_states,
     _security_merge_branch_states as _security_merge_branch_states,
     security_helper_return_tainted as _security_helper_return_tainted,
@@ -4330,7 +4331,9 @@ def _security_django_request_parameter(node, aliases, scope=None, flow_statement
     )
 
 
-def _security_expr_tainted(node, requests, parameters, aliases, structural=None):
+def _security_expr_tainted(
+    node, requests, parameters, aliases, structural=None, helper_reader=None
+):
     if structural is None:
         structural = _security_structural_expression(node, requests, aliases)
     if structural is not None and not structural.unknown:
@@ -4338,7 +4341,9 @@ def _security_expr_tainted(node, requests, parameters, aliases, structural=None)
     if isinstance(node, ast.Name):
         return node.id in requests or node.id in parameters
     if isinstance(node, ast.Call):
-        return _security_call_source_tainted(node, requests, parameters, aliases)
+        return _security_call_source_tainted(
+            node, requests, parameters, aliases, helper_reader
+        )
     if isinstance(node, (ast.Attribute, ast.Subscript)):
         from .semantic_credential_sensor import http_request_payload
 
@@ -4364,7 +4369,9 @@ def _security_expr_tainted(node, requests, parameters, aliases, structural=None)
     return False
 
 
-def _security_call_source_tainted(node, requests, parameters, aliases):
+def _security_call_source_tainted(
+    node, requests, parameters, aliases, helper_reader=None
+):
     from .review_audits import _name
     from .semantic_credential_sensor import (
         http_request_payload,
@@ -4405,7 +4412,7 @@ def _security_call_source_tainted(node, requests, parameters, aliases):
         )
     definition = _security_local_helper_definition(node)
     return definition is not None and _security_helper_return_tainted(
-        node, definition, requests, parameters, aliases
+        node, definition, requests, parameters, aliases, helper_reader
     )
 
 
@@ -4470,6 +4477,7 @@ def _security_flow_source_assignment(
     from .semantic_credential_sensor import request_payload_value_kind
 
     structural = _security_structural_expression(value, requests, aliases)
+    helper_reader = _assignment_return_reader(value, requests, aliases)
     value_kind = request_payload_value_kind(
         value,
         requests,
@@ -4478,6 +4486,7 @@ def _security_flow_source_assignment(
         scope,
         statement,
         fact=structural,
+        helper_reader=helper_reader,
     )
     binary_decode = _security_request_binary_decode_kind(
         value, requests, aliases, scope, statement, audit=sys.modules[__name__]
@@ -4489,13 +4498,17 @@ def _security_flow_source_assignment(
     )
     flags = (
         isinstance(value, ast.AST)
-        and _security_expr_tainted(value, requests, set(), aliases, structural),
+        and _security_expr_tainted(
+            value, requests, set(), aliases, structural, helper_reader
+        ),
         isinstance(value, ast.AST)
         and _security_password_source(
             value, password_fields, aliases, scope, statement
         ),
         isinstance(value, ast.AST)
-        and _security_expr_tainted(value, requests, parameters, aliases, structural),
+        and _security_expr_tainted(
+            value, requests, parameters, aliases, structural, helper_reader
+        ),
     )
     if binary_decode == "bytes":
         flags = (True, flags[1], True)

@@ -1058,7 +1058,6 @@ def _protocol_parameter_decorator(decorator, path, test, state):
     """Support only literal ordinary parametrization, with an intact pytest API."""
     from .context_efficiency import (
         _leftmost_name,
-        _module_import_aliases_are_closed,
         _module_import_binding_origin,
         ast,
     )
@@ -1081,15 +1080,31 @@ def _protocol_parameter_decorator(decorator, path, test, state):
                     for n in ast.walk(values)
                 )
                 and origin is not None
-                and _module_import_aliases_are_closed(
-                    record["tree"],
-                    "pytest",
-                    state["audit"],
-                    api=api,
-                    effect_nodes=_protocol_executed_nodes(record["tree"], test, state),
-                )
+                and _protocol_pytest_closed(record, test, state, api)
             )
     return False
+
+
+def _protocol_pytest_closed(record, test, state, api):
+    """Share the import proof only inside this source record. Effects vary by test."""
+    from .context_efficiency import (
+        _module_has_dynamic_capability_access,
+        _module_import_aliases_are_closed,
+    )
+
+    tree = record["tree"]
+    if "pytest_closed" not in record:
+        record["pytest_closed"] = _module_import_aliases_are_closed(
+            tree,
+            "pytest",
+            state["audit"],
+            api=api,
+            effect_nodes=_protocol_executed_nodes(tree, None, state),
+        )
+    # Keep both scopes together. A test can use an alias imported by its module.
+    return record["pytest_closed"] and not _module_has_dynamic_capability_access(
+        _protocol_executed_nodes(tree, test, state)
+    )
 
 
 def _protocol_fresh_list_append(call, scope, chain=()):
