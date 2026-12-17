@@ -128,6 +128,21 @@ test('pattern context exposes both pinned source revisions and refuses altered c
   assert.deepEqual(context.missingOld, []);
   const result = investigateRecall(paired, investigator, null, context.bound);
   assert.equal(result.strict_hits, 0);
+  const patternFile = join(root, 'patterns.json'), output = join(root, 'observer.json');
+  writeFileSync(patternFile, JSON.stringify(pattern));
+  paired.pattern_join.pattern_score_sha256 = sha256(readFileSync(patternFile));
+  const verified = loadRecallReviewContext(paired, { pattern: patternFile });
+  writeRecallObservations(output, paired, sha256(JSON.stringify(paired)), verified);
+  const digest = sha256(readFileSync(output));
+  const review = side => JSON.parse(execFileSync(process.platform === 'win32' ? 'python' : 'python3',
+    ['-B', '-m', 'factoryline.security_sensors', join(root, side), '--observer', output, digest],
+    { encoding: 'utf8', stdio: 'pipe' }));
+  const checked = review('old');
+  assert.equal(checked.authority, 'review_only');
+  assert.equal(checked.state, 'OK');
+  assert.deepEqual(checked.by_language.ts_js, { eligible: 1, checked: 1, leads: 0 });
+  assert.throws(() => review('fixed'), error => error.status === 2 && !error.stdout.includes('sample.ts'));
+  assert.equal(sha256(readFileSync(output)), digest);
   assert.deepEqual(result.observations[0].evidence.review_sources.map(({ side, local_path, state, revision }) =>
     [side, state, local_path, revision]), [
     ['old', 'pattern_capture', 'old/sample.ts', row.revisions.old],

@@ -24,9 +24,77 @@ PACK_ROOT = (
 )
 
 
+def test_captured_patterns_reject_stale_bytes_and_count_exclusions(tmp_path):
+    from factoryline import sha256_hex
+    from factoryline.security_sensors.fast_checks import captured_patterns
+
+    source = tmp_path / "fetch.sh"
+    source.write_bytes(b"curl -k $URL")
+    hashes = {source.name: sha256_hex(source.read_bytes())}
+    review = captured_patterns(tmp_path, hashes, ["large.kt"])
+    assert review["state"] == "INCOMPLETE" and review["omitted_count"] == 1
+    assert review["lead_count"] == 1
+    source.write_bytes(b"curl $URL")
+    assert captured_patterns(tmp_path, hashes, [])["state"] == "INCOMPLETE"
+    assert run_fast_checks(tmp_path, captured=hashes)["patterns"]["state"] == "ERROR"
+
+
 def test_triptych_selftest_green():
     results = run_selftest()
     assert results["pass"] is True, json.dumps(results, indent=1)
+
+
+def test_observer_review_refuses_unregistered_or_unbound_sources(tmp_path, capsys):
+    from factoryline import canonical_sha, sha256_hex
+    from factoryline.security_sensors.__main__ import main as sensors, _EXPOSED
+
+    name = "private.kt"
+    code = b"WebView.setWebContentsDebuggingEnabled(true) // PRIVATE_SAMPLE"
+    (tmp_path / name).write_bytes(code)
+    source = dict(
+        path=name,
+        sha256=sha256_hex(code),
+        sarif_sha256="7" * 64,
+        side="old",
+        state="pattern_capture",
+    )
+    pin = dict(advisory="fixture", input_sha256="2" * 64, evidence_sha256="3" * 64)
+    evidence = dict(review_sources=[source, source.copy()])
+    row = dict(
+        **pin, evidence=evidence, observation_sha256=canonical_sha([pin, evidence])
+    )
+    report = dict(
+        schema="factory.recall-observations.v1",
+        manifest_sha256=_EXPOSED,
+        pattern_context_sha256="4" * 64,
+        source_score_sha256="5" * 64,
+        review_coverage={"authority": "review_only"},
+        observations=[row],
+    )
+    target = tmp_path / "observer.json"
+
+    def review(status, digest=None):
+        target.write_text(json.dumps(report), encoding="utf8")
+        bound = digest or sha256_hex(target.read_bytes())
+        assert sensors([str(tmp_path), "--observer", str(target), bound]) == status
+        text = capsys.readouterr().out
+        assert name not in text and "PRIVATE_SAMPLE" not in text
+        return json.loads(text)
+
+    assert review(0)["by_language"]["kotlin"] == {
+        "eligible": 1,
+        "checked": 1,
+        "leads": 1,
+    }
+    assert review(2, "0" * 64)["state"] == "INCOMPLETE"
+    report["manifest_sha256"] = "0" * 64
+    assert review(2)["state"] == "INCOMPLETE"
+    report["manifest_sha256"] = _EXPOSED
+    source["side"] = "fixed"
+    assert review(2)["state"] == "INCOMPLETE"
+    source["side"] = "old"
+    (tmp_path / name).unlink()
+    assert review(2)["by_language"]["kotlin"]["checked"] == 0
 
 
 def test_pack_manifest_house_schema():

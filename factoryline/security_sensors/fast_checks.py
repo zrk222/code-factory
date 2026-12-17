@@ -11,6 +11,7 @@ api.osv.dev only when the lookup is explicitly requested and a manifest exists.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from itertools import islice
 from pathlib import Path
 import json
@@ -20,7 +21,7 @@ from typing import Any
 from ..protocol import POLYGLOT_SUFFIXES, polyglot_language
 from ..deep_audit_io import source_language
 from . import library_breaches as lb
-from .core import iter_source_files, scan_tree
+from .core import EXT_LANG, iter_source_files, scan_tree
 
 SCHEMA = "factory.fast-checks.v1"
 MAX_SENSOR_FILES = 10000
@@ -151,17 +152,40 @@ def _sensor_cache_path(root: Path) -> Path | None:
     return cache_dir / "security-sensors.v1.json"
 
 
-def _sensor_section(root: Path) -> tuple[dict, list[dict]]:
+def _captured_scan(root, files, sources):
+    from .. import sha256_hex
+
+    expected = {sha256_hex(name.encode()): sources[name] for name in files}
+    report = scan_tree(root, files=(root / name for name in files))
+    seen = set()
+    for row in report["observer"]["files"]:
+        path = row["path_sha256"]
+        if path in seen or expected.get(path) != row["source_sha256"]:
+            raise ValueError("Pattern input differs from the captured snapshot")
+        seen.add(path)
+    if len(seen) + len(report["omitted"]) != len(expected):
+        raise ValueError("Pattern input coverage differs from the captured snapshot")
+    return report
+
+
+def _sensor_section(root: Path, captured=None) -> tuple[dict, list[dict]]:
     unreadable = []
-    files = list(
-        islice(iter_source_files(root, omitted=unreadable), MAX_SENSOR_FILES + 1)
-    )
+    if captured is None:
+        files = list(
+            islice(iter_source_files(root, omitted=unreadable), MAX_SENSOR_FILES + 1)
+        )
+    else:
+        files = [name for name in captured if Path(name).suffix.lower() in EXT_LANG]
     if len(files) > MAX_SENSOR_FILES:
         return {
             "state": "SKIPPED",
             "reason": f">{MAX_SENSOR_FILES} files exceeds {MAX_SENSOR_FILES}",
         }, []
-    report = scan_tree(root, cache_path=_sensor_cache_path(root), files=files)
+    report = (
+        scan_tree(root, cache_path=_sensor_cache_path(root), files=files)
+        if captured is None
+        else _captured_scan(root, files, captured)
+    )
     rows = [
         {
             "source": "pattern",
@@ -193,6 +217,38 @@ def _sensor_section(root: Path) -> tuple[dict, list[dict]]:
         "cache_hits": report.get("cache_hits", 0),
         "finding_count": len(rows),
     }, rows
+
+
+def captured_patterns(stage, sources, excluded):
+    """Review only already captured, hash-bound Janitor bytes. No cache or network."""
+    from .. import canonical_sha
+
+    files = [name for name in sources if Path(name).suffix.lower() in EXT_LANG]
+    missed = sum(Path(name).suffix.lower() in EXT_LANG for name in excluded)
+    if not files and not missed:
+        return {}
+    try:
+        report = _captured_scan(stage, files, sources)
+        observed = report["observer"]
+    except (OSError, RuntimeError, ValueError):
+        return {
+            "authority": "review_only",
+            "state": "INCOMPLETE",
+            "reason": "sensor_input_or_engine",
+            "omitted_count": len(files) + missed,
+        }
+    missed += observed["omitted_count"]
+    return {
+        "authority": "review_only",
+        "state": "INCOMPLETE" if missed else "OK",
+        "ruleset_sha256": observed["ruleset_sha256"],
+        "observations_sha256": canonical_sha(observed),
+        "engine": report["engine"],
+        "files_scanned": report["files_scanned"],
+        "omitted_count": missed,
+        "lead_count": report["finding_count"],
+        "by_language": report["by_language"],
+    }
 
 
 def _dependency_section(root: Path) -> tuple[dict, list[dict]]:
@@ -239,7 +295,11 @@ def _run_section_safe(section, root: Path) -> tuple[dict, list[dict]]:
 
 
 def run_fast_checks(
-    root: Path, *, patterns: bool = True, deps: bool = False
+    root: Path,
+    *,
+    patterns: bool = True,
+    deps: bool = False,
+    captured: dict | None = None,
 ) -> dict[str, Any]:
     root = Path(root).resolve()
     out: dict[str, Any] = {
@@ -251,7 +311,13 @@ def run_fast_checks(
     rows: list[dict] = []
     enabled_sections = []
     for key, enabled, section in (
-        ("patterns", patterns, _sensor_section),
+        (
+            "patterns",
+            patterns,
+            _sensor_section
+            if captured is None
+            else partial(_sensor_section, captured=captured),
+        ),
         ("dependencies", deps, _dependency_section),
     ):
         if not enabled:

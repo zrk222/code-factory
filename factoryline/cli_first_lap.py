@@ -737,6 +737,13 @@ def _check_scan(scan, staged):
         "receipt_sha256": scan["run_receipt_sha256"],
     }
     database = security.get("database_context") or {}
+    if observer := fast.get("patterns", {}).get("observer"):
+        row["pattern_review"] = {
+            "authority": "review_only",
+            "engine": fast["patterns"]["engine"],
+            "observations_sha256": compat_sha(observer),
+            "ruleset_sha256": observer["ruleset_sha256"],
+        }
     if (
         scan["state"] != "BLOCKED"
         and security["state"] == database.get("status") == "INCOMPLETE"
@@ -1319,6 +1326,11 @@ def _mission_guard(root, head, base, packet):
             findings=len(body["findings"]),
             receipt_sha256=compat_sha(sealed),
             receipt_id=body["receipt_id"],
+            **(
+                {"pattern_review": body["pattern_review"]}
+                if "pattern_review" in body
+                else {}
+            ),
         )
     )
     if not ok:
@@ -2614,7 +2626,11 @@ def _scan_staged(args: Any) -> dict:
             captured, [packet["path"] for packet in packets], args.max_files or 2000
         )
         if not (args.no_fast_checks or args.sarif):
-            result["fast_checks"] = run_fast_checks(captured, deps=False)
+            result["fast_checks"] = run_fast_checks(
+                captured,
+                deps=False,
+                captured={packet["path"]: packet["sha256"] for packet in packets},
+            )
     result["text_integrity"] = integrity
     result["staged_scope"] = {
         "kind": "git_index",
