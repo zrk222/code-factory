@@ -2884,11 +2884,14 @@ def _execute_scan_request(
 
 def _review_and_scan(args, interactive, baseline):
     from .cli_coordination import _display_value
-    from .cli_review_surfaces import review_scan
+    from .cli_review_surfaces import _proposed_fixes, review_scan
 
     result, code, completed = _execute_scan_request(args, interactive, baseline)
     if completed and _scan_review_requested(args):
         try:
+            if getattr(args, "json", False):
+                fixes = _proposed_fixes(args.root, result)
+                return {**result, "proposed_fixes": fixes}, code, completed
             if review_scan(args, result):
                 return _execute_scan_request(
                     args, interactive, _scan_baseline_request(args)
@@ -2903,7 +2906,7 @@ def _review_and_scan(args, interactive, baseline):
 
 
 def _render_human_scan(args, result, code, elapsed):
-    from .cli_review_surfaces import _remember_findings
+    from .cli_review_surfaces import _print_fix_hint, _remember_findings
     from fnmatch import fnmatchcase
 
     rows = _scan_findings(result)
@@ -2930,6 +2933,8 @@ def _render_human_scan(args, result, code, elapsed):
         elapsed=elapsed,
         hidden=hidden,
     )
+    if rows and not _scan_review_requested(args):
+        _print_fix_hint(args, result)
 
 
 def _quiet_coverage(result):
