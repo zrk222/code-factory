@@ -611,6 +611,26 @@ def test_report_exit_requires_a_structured_brief(
     "arguments",
     [
         {"asset": "public.example"},
+        {"asset": "report.json"},
+        {"asset": "1.2.3"},
+        {"asset": "12:30"},
+        {"target": "report.json"},
+        {"target": "1.2.3"},
+        {"target": "12:30"},
+        {"target": "dev@example.com"},
+        {"target": {"owner": "dev@example.com"}},
+        {"target_owner": "dev@example.com"},
+        {"output": ["report.json"]},
+        {"output": "//remote.example/report.json"},
+        {"output": "https://example.com/report.json"},
+        {"output": "public.example.json"},
+        {"version": "1.2.3.4"},
+        {"when": "25:60"},
+        {"owner": "http://127.0.0.1@evil.example/"},
+        {"owner": "127.0.0.1@evil.example"},
+        {"owner": "dev@example.com:443"},
+        {"owner": "dev%40example.com"},
+        {"unknown": "dev@example.com"},
         {"scope_root": "public.example:443/path"},
         {"app": "203.0.113.1"},
         {"extra": [{"custom": ["localhost", "public.example"]}]},
@@ -648,6 +668,25 @@ def test_target_scope_precedes_transport(tmp_path, monkeypatch, arguments):
         assert "hidden" not in json.dumps(result)
     with pytest.raises(ValueError, match="local scope"):
         rb.call_tool(rb.DEFAULT_URL, "fixture", arguments)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"note": "approval"},
+        {"path": "src/app.py"},
+        {"cmd": "npm test"},
+        {"target": "http://127.0.0.1:3000"},
+        {"output": "report.json"},
+        {"version": "1.2.3"},
+        {"when": "12:30"},
+        {"when": "12:30:59"},
+        {"owner": "dev@example.com"},
+    ],
+)
+def test_report_metadata_keeps_destination_checks(fields):
+    assert rb._scope_ok(fields)
+    assert not rb._scope_ok({"metadata": fields, "asset": "example.com"})
 
 
 def test_explicit_local_scope():
