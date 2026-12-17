@@ -3807,7 +3807,15 @@ def _flask_request_body_kind(node, aliases, scope, statement, alias_reader):
 
 
 def request_payload_value_kind(
-    node, requests, aliases, alias_reader, scope=None, flow_statement=None, *, fact=None
+    node,
+    requests,
+    aliases,
+    alias_reader,
+    scope=None,
+    flow_statement=None,
+    *,
+    fact=None,
+    helper_reader=None,
 ):
     """Carry modeled request text/bytes through explicit codec operations only."""
     from .review_integrity import _security_structural_expression as project
@@ -3830,7 +3838,7 @@ def request_payload_value_kind(
         return kind
     from .finite_capture import security_helper_return_kind
 
-    return security_helper_return_kind(node, requests, aliases)
+    return security_helper_return_kind(node, requests, aliases, helper_reader)
 
 
 def _request_payload_name_kind(node, requests):
