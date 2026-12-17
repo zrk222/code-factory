@@ -658,11 +658,15 @@ def _worker_coverage(scan):
 def _print_worker_coverage(rows):
     if not rows:
         return
-    print("  Polyglot · observed sources / inventory")
+    print("  Polyglot · observed sources / inventory (native workers)")
     for row in rows:
+        local = row.get("local_checked")
+        detail = "" if local is None else f" · local policy {local}/{row['sources']}"
         print(
-            f"    {row['language']}  {row['covered']}/{row['sources']}  {row['state']}"
+            f"    {row['language']}  {row['covered']}/{row['sources']}  {row['state']}{detail}"
         )
+    if any(r.get("worker_reason") == "STATIC_ONLY" for r in rows):
+        print("  Static-only scan. Local policy checks do not run native workers.")
     if any(r["state"] != "REVIEW_REQUIRED" for r in rows):
         print(
             "  Verify the signed plan with factory adopt --verify-workers, then run factory check --since BASE --deep on a clean revision."

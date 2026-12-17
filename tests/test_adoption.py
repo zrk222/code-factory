@@ -663,7 +663,7 @@ def test_polyglot_inventory_matches_worker_suffixes_without_assuming_execution(
     tmp_path,
 ):
     from factoryline.deep_audit_io import LANGUAGES
-    from factoryline.protocol import POLYGLOT_SUFFIXES
+    from factoryline.protocol import POLYGLOT_SUFFIXES, polyglot_language
 
     groups = {"c_cpp": ("c", "cpp"), "shell": ("shell", "powershell")}
     for name, suffixes in POLYGLOT_SUFFIXES.items():
@@ -672,6 +672,7 @@ def test_polyglot_inventory_matches_worker_suffixes_without_assuming_execution(
         }
         assert set(suffixes) == expected
         for suffix in suffixes:
+            assert polyglot_language("src.v1/app" + suffix.upper()) == name
             (tmp_path / ("app" + suffix)).write_text("sample", encoding="utf-8")
     result = run_repo_scan(tmp_path, deep=False)
     rows = result["worker_coverage"]
@@ -679,6 +680,8 @@ def test_polyglot_inventory_matches_worker_suffixes_without_assuming_execution(
         name: len(suffixes) for name, suffixes in POLYGLOT_SUFFIXES.items()
     }
     assert all(r["covered"] == 0 and r["state"] == "NOT_RUN" for r in rows)
+    assert all(r["local_checked"] == r["sources"] for r in rows)
+    assert all(r["worker_reason"] == "STATIC_ONLY" for r in rows)
     assert result["deep_audit"] is None and result["state"] != "PASS"
 
 
@@ -701,6 +704,47 @@ def test_worker_coverage_rows_preserve_uncertainty_and_reject_duplicate_claims()
             dict(complete, state="INCOMPLETE")
         ]
     assert worker_coverage_rows([row, None]) == [row]
+
+
+def test_local_coverage_rejects_unverified_and_duplicate_rows(tmp_path, capsys):
+    from factoryline.cli_first_lap import _print_worker_coverage
+    from factoryline.protocol import bind_local_policy, worker_coverage_rows
+
+    row = dict(language="kotlin", sources=2, state="NOT_RUN", covered=0)
+    files = [{"path": name, "bytes": 2} for name in ("a.kt", "b.kts")]
+    good = dict(**files[0], handling="literal_policy", sha256="a" * 64)
+    other = dict(good, path=files[1]["path"])
+    for items in (
+        [good],
+        [good, good],
+        [good, dict(other, path="c.kt")],
+        [good, dict(other, bytes=8)],
+    ):
+        observed = row.copy()
+        bind_local_policy([observed], {"files": items}, files, static_only=False)
+        assert observed == row
+    for damage in (
+        {"sha256": "bad"},
+        {"reason_code": "budget"},
+        {"truncated": True},
+        {"handling": "binary"},
+        {"handling": "text_integrity"},
+    ):
+        observed = row.copy()
+        bind_local_policy(
+            [observed], {"files": [good, {**other, **damage}]}, files, static_only=True
+        )
+        assert worker_coverage_rows([observed]) == [
+            dict(row, local_checked=1, worker_reason="STATIC_ONLY")
+        ]
+    _print_worker_coverage([observed])
+    text = capsys.readouterr().out
+    assert "0/2  NOT_RUN" in text and "local policy 1/2" in text
+    assert "Static-only" in text and "a.kt" not in text
+    for bad in (-1, True, 3, 1.5, "private"):
+        assert worker_coverage_rows(
+            [dict(row, local_checked=bad, worker_reason="private")]
+        ) == [row]
 
 
 def test_polyglot_coverage_requires_unique_current_inventory():
@@ -3189,7 +3233,13 @@ def test_native_worker_executes_existing_engine_without_granting_approval(
 
     assert _worker_status(result) == "review_required"
     assert _worker_coverage(result) == [
-        {"language": "rust", "sources": 1, "covered": 1, "state": "REVIEW_REQUIRED"}
+        {
+            "language": "rust",
+            "sources": 1,
+            "covered": 1,
+            "state": "REVIEW_REQUIRED",
+            "local_checked": 1,
+        }
     ]
     domains = result["deep_audit"]["native_domains"]["domains"]
     assert len(domains) == 6

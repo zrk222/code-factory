@@ -562,6 +562,55 @@ POLYGLOT_SUFFIXES = {
 }
 
 
+_POLYGLOT_FILES = {
+    ext: name for name, exts in POLYGLOT_SUFFIXES.items() for ext in exts
+}
+
+
+def polyglot_language(path):
+    """Use the inventory's extension groups, including scripts and compound paths."""
+    _, dot, ext = path.rpartition(".")
+    return _POLYGLOT_FILES.get(dot + ext.lower())
+
+
+def _local_sources(inputs):
+    indexed = {}
+    for source in inputs:
+        lang = polyglot_language(source["path"])
+        if lang and not source.get("directory"):
+            indexed.setdefault(lang, []).append(source)
+    return indexed
+
+
+def bind_local_policy(rows, policy, inputs, *, static_only):
+    """Attach local evidence only for a one-to-one inventory. Never grant worker credit."""
+    expected, checked = _local_sources(inputs), _local_sources(policy["files"])
+    for row in rows:
+        entries = expected.get(row["language"], [])
+        items = checked.get(row["language"], [])
+        if _same_inventory(entries, items, row["sources"]):
+            row["local_checked"] = sum(map(_local_source_checked, items))
+        if static_only and row["state"] == "NOT_RUN":
+            row["worker_reason"] = "STATIC_ONLY"
+
+
+def _same_inventory(entries, items, count):
+    def paths(files):
+        return {item["path"]: item.get("bytes") for item in files}
+
+    names = paths(entries)
+    return len(names) == len(entries) == len(items) == count and names == paths(items)
+
+
+def _local_source_checked(item):
+    return (
+        item.get("handling") == "literal_policy"
+        and "reason_code" not in item
+        and not item.get("truncated")
+        and bool(re.fullmatch("[0-9a-f]{64}", str(item.get("sha256", ""))))
+    )
+
+
 def _coverage_status(state, covered, total):
     if not all(type(n) is int for n in (covered, total)) or not 0 <= covered <= total:
         return False
@@ -590,7 +639,16 @@ def worker_coverage_rows(rows):
             result[lang] = dict(
                 language=lang, state=state, covered=covered, sources=total
             )
+            _project_policy_counts(result[lang], row)
     return _bounded_language_rows(result, len(rows))
+
+
+def _project_policy_counts(target, row):
+    local = row.get("local_checked")
+    if type(local) is int and 0 <= local <= target["sources"]:
+        target["local_checked"] = local
+    if target["state"] == "NOT_RUN" and row.get("worker_reason") == "STATIC_ONLY":
+        target["worker_reason"] = "STATIC_ONLY"
 
 
 def _bounded_language_rows(result, expected):
