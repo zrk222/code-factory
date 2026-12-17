@@ -3275,7 +3275,7 @@ def _security_flow_bindings(node, aliases):
 
 
 def _security_flow_scope_snapshots(scope, aliases):
-    key = tuple(sorted(aliases.items()))
+    key = frozenset(aliases.items())
     cache = getattr(scope, "_security_flow_cache", {})
     if key not in cache:
         cache[key] = _security_flow_snapshots(scope, aliases)
