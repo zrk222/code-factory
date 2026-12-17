@@ -31,6 +31,54 @@ def fake_osv(vulnerable=()):
     return fetch
 
 
+@pytest.mark.parametrize(
+    "response",
+    [None, [], False, {"error": "partial"}, {"vulns": None}, {"vulns": [{}]}],
+)
+def test_invalid_osv_row_cannot_be_cached_as_clean(response):
+    pairs = [("PyPI", "tool", "1.0")]
+    first = lb.check_dependencies(pairs, fetch=lambda q: [response])
+    assert first["unknown_count"] == 1 and not lb.gate(first, fail_closed=True)
+    retry = fake_osv()
+    assert lb.gate(lb.check_dependencies(pairs, fetch=retry), fail_closed=True)
+    assert retry.calls == [1]
+
+
+@pytest.mark.parametrize(
+    "content", ["# empty", "-r hidden.in\nhelper==1", "helper==1\n???"]
+)
+def test_uncovered_manifest_cannot_borrow_another_result(tmp_path, content):
+    valid = tmp_path / "requirements.txt"
+    valid.write_text("example==1\n")
+    other = tmp_path / "requirements-ci.txt"
+    other.write_text(content)
+    report = lb.check_manifests([valid, other], fetch=fake_osv())
+    assert not lb.gate(report, fail_closed=True)
+    assert str(other) not in report["manifest_sha256"]
+    assert set(report["manifest_sha256"]) == {str(valid)}
+
+
+def test_missing_or_non_version_lock_entries_are_never_sent(tmp_path):
+    npm = tmp_path / "package-lock.json"
+    npm.write_text(
+        json.dumps(
+            {
+                "packages": {
+                    "node_modules/a": {},
+                    "node_modules/b": {"version": "file:private"},
+                }
+            }
+        )
+    )
+    pip = tmp_path / "Pipfile.lock"
+    pip.write_text(json.dumps({"default": {"loose": {"version": ">=1.0"}}}))
+    fetch = fake_osv()
+    report = lb.check_manifests([npm, pip], fetch=fetch)
+    assert not fetch.calls and report["unpinned_count"] == 3
+    assert not lb.gate(report, fail_closed=True)
+    assert "file:private" not in json.dumps(report)
+
+
 def test_pipfile_manifest_feeds_only_pinned_packages_to_the_advisory_lookup(tmp_path):
     manifest = tmp_path / "Pipfile.lock"
     source = '{"default":{"example":{"version":"==1.2.3"}},"develop":{"loose":{"version":""}}}'

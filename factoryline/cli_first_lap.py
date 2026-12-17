@@ -20,9 +20,16 @@ from .repo_coordination import (
     _check_git as _check_git,
     _check_snapshot,
     _index_changes,
+    _staged_blob_digests,
     _remaining,
 )
-from .cli_review_surfaces import (
+from .cli_quality import (
+    add_scan_parser as add_scan_parser,
+    _scan_review_requested as _scan_review_requested,
+    _scan_preferences as _scan_preferences,
+    _scan_baseline_request as _scan_baseline_request,
+    _print_scan_blocking_reason as _print_scan_blocking_reason,
+    _print_scan_elapsed as _print_scan_elapsed,
     _precommit_configuration as _precommit_configuration,
     _print_scan_gate as _print_scan_gate,
     _print_scan_gaps as _print_scan_gaps,
@@ -98,139 +105,6 @@ from .cli_ide import (
     _LABELS as _LABELS,
     _STYLES as _STYLES,
 )
-
-
-def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
-    """Register the same scan options for quick and full discovery."""
-    scan = sub.add_parser(
-        "scan",
-        add_help=not telemetry,
-        exit_on_error=not telemetry,
-        help="check your code and show findings, missing checks, and next steps",
-        description=(
-            "Run local checks and authorized configured workers. Use --static-only "
-            "to skip workers, --check-deps to look up pinned dependencies on OSV, "
-            "or --no-fast-checks to omit supplemental leads."
-        ),
-        epilog=(
-            "Exit 0: no blocking findings/checks (advisories may remain). Exit 1: "
-            "--fail-on found findings at or above its severity that the baseline "
-            "does not accept. Exit 2: blocked or invalid analysis, new HIGH or "
-            "CRITICAL findings without --fail-on, or an incomplete result under --strict. "
-            "Exit 3: workspace scan could not start due to quota or entitlement. "
-            "INCOMPLETE means evidence gaps remain. Base static analysis covers Python. "
-            "Supplemental leads are advisory."
-        ),
-    )
-    roots = scan.add_mutually_exclusive_group()
-    roots.add_argument(
-        "workspace", nargs="?", metavar="PATH", help="workspace (default: .)"
-    )
-    roots.add_argument(
-        "--root", metavar="PATH", help="workspace (same as positional PATH)"
-    )
-    scan.add_argument(
-        "--max-files",
-        type=int,
-        help="Python source budget and separate staged text budget, 1..2000 (default: 2000)",
-    )
-    scan.add_argument(
-        "--partition",
-        metavar="INDEX/COUNT",
-        help="scan one numbered subset of Python files with --static-only (e.g. 1/3)",
-    )
-    scan_scope = scan.add_mutually_exclusive_group()
-    scan_scope.add_argument(
-        "--deep",
-        action="store_true",
-        default=True,
-        help="use the default full local scan (retained for compatibility)",
-    )
-    scan_scope.add_argument(
-        "--static-only",
-        action="store_false",
-        dest="deep",
-        help="run Python source checks without configured workers",
-    )
-    scan_scope.add_argument(
-        "--staged",
-        action="store_true",
-        help="scan bounded regular staged Git blobs offline, excluding reserved .factory paths",
-    )
-    scan.add_argument(
-        "--worker-config",
-        help="workspace-relative signed worker configuration; otherwise discover .factory/native-worker-config.json",
-    )
-    formats = scan.add_mutually_exclusive_group()
-    for flag in ("json", "sarif", "output-contract", "pre-commit-config"):
-        formats.add_argument("--" + flag, action="store_true")
-    dependencies = scan.add_mutually_exclusive_group()
-    dependencies.add_argument(
-        "--check-deps",
-        action="store_true",
-        help="send pinned package names and versions to api.osv.dev for an advisory lookup",
-    )
-    dependencies.add_argument(
-        "--no-deps",
-        action="store_true",
-        help="keep dependency advisory lookup offline (the default)",
-    )
-    scan.add_argument(
-        "--no-fast-checks",
-        action="store_true",
-        help="skip the built-in PHP/JS/TS/Ruby/Go pattern checks and the dependency check",
-    )
-    scan.add_argument(
-        "--require-complete",
-        "--strict",
-        action="store_true",
-        help="CI policy: exit 2 unless state and verdict are both PASS; retain advisory default",
-    )
-    scan.add_argument(
-        "--fail-on",
-        type=str.lower,
-        choices=("critical", "high", "medium", "low"),
-        help="CI gate: exit 1 when a finding at or above this severity is not "
-        "accepted by the baseline (default: new HIGH or CRITICAL findings exit 2)",
-    )
-    baseline = scan.add_mutually_exclusive_group()
-    baseline.add_argument(
-        "--baseline",
-        metavar="PATH",
-        help="workspace-relative accepted-findings file "
-        "(default: .factory/scan-baseline.json when present)",
-    )
-    baseline.add_argument(
-        "--no-baseline", action="store_true", help="ignore accepted findings"
-    )
-    scan.add_argument(
-        "--update-baseline",
-        action="store_true",
-        help="accept every current finding in the baseline; needs --owner and --reason",
-    )
-    scan.add_argument(
-        "--fix",
-        action="store_true",
-        help="show safe automatic fixes as a diff and apply them when you confirm; "
-        "the exit code still describes the scan before fixing",
-    )
-    scan.add_argument(
-        "--yes", action="store_true", help="with --fix, apply without asking"
-    )
-    scan.add_argument("--owner", help="owner of findings accepted by --update-baseline")
-    scan.add_argument("--reason", help="why --update-baseline accepts these findings")
-    scan.add_argument(
-        "--expires",
-        metavar="YYYY-MM-DD",
-        help="expiry for --update-baseline (default: 90 days; at most 366)",
-    )
-    for flag, help_text in (
-        ("oracle-evidence", "workspace-relative DSSE per-test mutation attestation"),
-        ("oracle-trust-root", "workspace-relative oracle-verifier public trust root"),
-        ("oracle-trust-sha256", "operator-pinned trust root SHA-256"),
-        ("oracle-environment-sha256", "expected runner/environment contract SHA-256"),
-    ):
-        scan.add_argument("--" + flag, help=help_text)
 
 
 def add_parser(sub: Any) -> None:
@@ -601,6 +475,19 @@ def _check_options(sub: Any) -> None:
         type=int,
         help="set a shared 1-300s deadline (default 10s per staged path up to 300s, 300s PR)",
     )
+    check.add_argument(
+        "--explain", action="store_true", help="show the per-lane verdict and evidence"
+    )
+    for key, meaning in (
+        ("receipt", "imported local audit receipt"),
+        ("sha256", "expected receipt digest"),
+        ("project", "expected project ID"),
+        ("test", "expected audit ID"),
+        ("environment", "expected environment fingerprint"),
+    ):
+        check.add_argument(
+            "--redteam-" + key, help=meaning + " for an offline PR review"
+        )
     check.add_argument("--json", action="store_true")
 
 
@@ -619,6 +506,7 @@ _SECURITY_CONTROLS = {
     "dependencies": "Use --since BASE --check-deps and resolve unknown or affected packages.",
     "workers": "Use --since BASE --worker-config PATH with signed workers.",
     "agent_policy": "Run the reviewed mission with --agent and its sealed harness.",
+    "red_team": "Supply the five --redteam-* inputs from a trusted PR audit and recheck this revision.",
 }
 
 
@@ -1654,67 +1542,18 @@ def _watch_identity(root, deadline):
     return hashlib.sha256(implementation.encode() + b"\0" + git_config).hexdigest()
 
 
-def _watch_cat_file(root, deadline, mode, request):
-    import os
-    import subprocess
-
-    try:
-        result = subprocess.run(
-            [
-                "git",
-                "--no-replace-objects",
-                "-c",
-                "core.fsmonitor=false",
-                "cat-file",
-                mode,
-            ],
-            cwd=root,
-            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
-            input=request,
-            capture_output=True,
-            timeout=_remaining(deadline),
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise CheckDeadline("Git blob validation exceeded the check budget.") from exc
-    if result.returncode:
-        raise ValueError("Cannot revalidate staged Git blobs. Retry the check.")
-    return result.stdout
-
-
 def _watch_verify_blobs(root, deadline, rows, expected):
     """Reject missing or altered objects before crediting an index cache hit."""
-    from io import BytesIO
     from .cli_ops import _JANITOR_FILE_BYTES, _JANITOR_HISTORY_BYTES
 
     # Use the current snapshot's own index rows. A separate final snapshot
     # still rejects edits during validation. Charge all paths, read each blob once.
     if sorted(expected) != [path for path, _ in rows]:
         raise ValueError("Incomplete staged blob inventory. Retry the check.")
-    sizes = dict.fromkeys(oid for _, oid in rows)
-    request = "".join(f"{oid}\n" for oid in sizes).encode("ascii")
-    headers = _watch_cat_file(root, deadline, "--batch-check", request).splitlines()
-    for oid, header in zip(sizes, headers, strict=True):
-        fields = header.split()
-        if len(fields) != 3 or fields[:2] != [oid.encode("ascii"), b"blob"]:
-            raise ValueError("A staged Git blob is missing. Retry the check.")
-        sizes[oid] = int(fields[2])
-    if any(not 0 <= size <= _JANITOR_FILE_BYTES for size in sizes.values()) or (
-        sum(sizes[oid] for _, oid in rows) > _JANITOR_HISTORY_BYTES
-    ):
-        raise ValueError(
-            "Staged Git blobs exceeded the capture budget. Retry the check."
-        )
-    stream = BytesIO(_watch_cat_file(root, deadline, "--batch", request))
-    hashes = {}
-    for oid, size in sizes.items():
-        _remaining(deadline)
-        if stream.readline() != f"{oid} blob {size}\n".encode("ascii"):
-            raise ValueError("Staged Git blob metadata changed. Retry the check.")
-        data = stream.read(size)
-        if stream.read(1) != b"\n":
-            raise ValueError("Truncated Git blob. Retry the check.")
-        hashes[oid] = hashlib.sha256(data).hexdigest()
-    if stream.read(1) or any(hashes[oid] != expected[path] for path, oid in rows):
+    hashes = _staged_blob_digests(
+        root, deadline, rows, _JANITOR_FILE_BYTES, _JANITOR_HISTORY_BYTES
+    )
+    if any(hashes[oid] != expected[path] for path, oid in rows):
         raise ValueError("Staged Git blob bytes changed. Retry the check.")
 
 
@@ -1864,10 +1703,45 @@ def _daily_economy(report, root):
         report["token_economy"].update(_live_token_savings(root, int(time.time()) // 5))
 
 
-def _dependency_lane(scan, report):
+def _current_manifest(root, path, pin):
+    if root is None or not isinstance(pin, str):
+        return False
+    file = root / path
+    try:
+        if (
+            not file.is_relative_to(root)
+            or file.resolve() != file
+            or not file.is_file()
+        ):
+            return False
+        digest = hashlib.sha256()
+        with file.open("rb") as stream:
+            for block in iter(lambda: stream.read(65536), b""):
+                digest.update(block)
+        return digest.hexdigest() == pin
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _uncovered_manifests(report, root, deps):
+    from .live_activity import _dependency_input
+
+    pins = deps.get("manifest_sha256")
+    pins = pins if isinstance(pins, dict) else {}
+    return sum(
+        1
+        for path in report.get("snapshot", {}).get("paths", [])
+        if _dependency_input(Path(path).name.lower())
+        and not _current_manifest(root, path, pins.get(path))
+    )
+
+
+def _dependency_lane(scan, report, root=None):
     deps = scan["fast_checks"].get("dependencies") or {}
+    uncovered = _uncovered_manifests(report, root, deps)
     ok = (
-        deps.get("state") == "OK"
+        not uncovered
+        and deps.get("state") == "OK"
         and _positive_count(deps.get("checked_count"))
         and all(
             type(deps.get(key)) is int and deps[key] == 0
@@ -1880,8 +1754,13 @@ def _dependency_lane(scan, report):
             "state": "PASS" if ok else "BLOCK",
             "checked": deps.get("checked_count", 0),
             "advisories": deps.get("breach_count", 0),
+            "uncovered_manifests": uncovered,
         }
     )
+    if uncovered:
+        raise ValueError(
+            f"{uncovered} changed manifest(s) lack current OSV evidence. Check removed, unsupported, empty or changed inputs."
+        )
     if not ok:
         raise ValueError(
             "Pin dependencies and resolve missing OSV results or advisories with factory scan --check-deps."
@@ -1988,7 +1867,7 @@ def _daily_coverage(args, root, deadline, report, snapshot):
     report["lanes"].append(row)
     report["actions"].extend(scan_actions)
     if args.check_deps:
-        _dependency_lane(scan, report)
+        _dependency_lane(scan, report, root)
     return blocked
 
 
@@ -2000,6 +1879,9 @@ def _daily_inputs(args, root, deadline, report):
         rows = [] if identity else None
         snapshot = _check_snapshot(root, deadline, args.since, args.trust_tests, rows)
         report["snapshot"] = snapshot
+        from .cli_quality import _review_security_evidence
+
+        _review_security_evidence(args, root, report, snapshot)
         rules = _check_policy(root, deadline, snapshot)
         if identity:
             # Validate the index while the same worker still hashes the scanner.
@@ -2031,6 +1913,9 @@ def _recheck_inputs(args, root, deadline, report, snapshot):
             raise ValueError(
                 "Scanner or Git configuration changed. Restart the watcher."
             )
+        from .cli_quality import _review_security_evidence
+
+        _review_security_evidence(args, root, report, snapshot)
     finally:
         if pending:
             pending.cancel()
@@ -2071,6 +1956,10 @@ def _daily_check(args, root, deadline, report):
     report["required_security"] = sorted(
         set(_required_security(rules).get(report["scope"], []))
     )
+    if "red_team" in report["required_security"] and not any(
+        row["lane"] == "red_team" for row in report["lanes"]
+    ):
+        return "BLOCK"
     paths = snapshot["paths"]
     if not paths:
         return _empty_check(args, root, deadline, report, snapshot, rules)
@@ -2140,6 +2029,17 @@ def _scan_controls(scan):
     )
 
 
+def _audit_state(lane):
+    if (
+        lane.get("state") == "PASS"
+        and lane.get("verdict") == "passed"
+        and lane.get("authority") == "observed_external"
+        and re.fullmatch(r"[a-f0-9]{64}", str(lane.get("receipt_sha256", "")))
+    ):
+        return "checked"
+    return "attention"
+
+
 def _security_inventory(report):
     """Project scope from the same receipt. No second scan or automatic network calls."""
     lanes = {row.get("lane"): row for row in report["lanes"]}
@@ -2156,6 +2056,8 @@ def _security_inventory(report):
             and deps["advisories"] == 0
         )
         states["dependencies"] = "checked" if verified else "attention"
+    if "red_team" in lanes:
+        states["red_team"] = _audit_state(lanes["red_team"])
     if "agent_policy" in lanes:
         states["agent_policy"] = (
             "checked" if lanes["agent_policy"].get("state") == "PASS" else "attention"
@@ -2171,7 +2073,7 @@ def _apply_security_requirements(report):
         report["verdict"] = "BLOCK"
         report["actions"].extend(
             f"{k}: {_SECURITY_CONTROLS[k]}"
-            for k in gaps
+            for k in sorted(gaps, key=lambda k: k != "red_team")
             if states[k] != "review_required"
         )
 
@@ -2263,6 +2165,25 @@ def _static_repair(scan):
     return "static"
 
 
+def _security_repair(report, blocked):
+    if "red_team" in blocked:
+        return "red_team"
+    gaps = report.get("security_controls", {}).get("missing_required", [])
+    # The PR stops at this prerequisite. Other required lanes haven't run yet.
+    if "red_team" in gaps:
+        return "red_team_missing"
+    workers = blocked.get("scan", {}).get("workers")
+    if workers:
+        return "worker_review" if workers == "review_required" else "workers"
+    if blocked.get("dependencies", {}).get("uncovered_manifests"):
+        return "dependency_scope"
+    if gaps:
+        return gaps[0]
+    if "dependencies" in blocked:
+        return "dependencies"
+    return _static_repair(blocked.get("scan", {}))
+
+
 def _review_repair(report, priority):
     """Select a fixed hint without relaying lane details to Live."""
     # Later missions blocked behind a checkpoint have no diagnosis of their own.
@@ -2270,15 +2191,7 @@ def _review_repair(report, priority):
         r["lane"]: r for r in reversed(report["lanes"]) if r.get("state") != "PASS"
     }
     if priority == "security":
-        gaps = report.get("security_controls", {}).get("missing_required", [])
-        workers = blocked.get("scan", {}).get("workers")
-        if workers:
-            return "worker_review" if workers == "review_required" else "workers"
-        if gaps:
-            return gaps[0]
-        if "dependencies" in blocked:
-            return "dependencies"
-        return _static_repair(blocked.get("scan", {}))
+        return _security_repair(report, blocked)
     if (
         priority == "performance"
         and report.get("scope") == "staged"
@@ -2302,7 +2215,7 @@ def _review_check(report):
     lenses = {
         name: _review_evidence(report, name, lanes)
         for name, lanes in (
-            ("security", ("scan", "dependencies")),
+            ("security", ("scan", "dependencies", "red_team")),
             ("correctness", ("first-proof",)),
             ("ux", ("assembly",)),
             (
@@ -2453,7 +2366,19 @@ def _emit_check(args, report):
     if args.json:
         print(json.dumps(report, sort_keys=True), flush=True)
     else:
-        _print_daily_check(report)
+        if (
+            report["verdict"] == "PASS"
+            and not getattr(args, "explain", False)
+            and not args.strict
+        ):
+            print(
+                _paint(
+                    f"PASS · {report['scope']} check · {report['elapsed_ms']} ms · local scope",
+                    "green",
+                )
+            )
+        else:
+            _print_daily_check(report)
     return 2 if report["verdict"] == "BLOCK" else 0
 
 
@@ -2754,12 +2679,13 @@ def _root_from_argv(argv: list[str], fallback: Path) -> Path:
         scan_root = _scan_root_from_argv(argv)
         if scan_root is not None:
             return (fallback / scan_root).resolve()
-    for index, value in enumerate(argv[:-1]):
-        if value == "--root":
-            candidate = Path(argv[index + 1])
-            return (
-                candidate if candidate.is_absolute() else fallback / candidate
-            ).resolve()
+    for index, value in enumerate(argv):
+        if value == "--":
+            break
+        if value == "--root" and index + 1 < len(argv):
+            return (fallback / argv[index + 1]).resolve()
+        if value.startswith("--root="):
+            return (fallback / value.partition("=")[2]).resolve()
     return Path(fallback).resolve()
 
 
@@ -2850,37 +2776,6 @@ def _tty_status(message: str | None) -> None:
     sys.stderr.flush()
 
 
-def _scan_baseline_request(args: Any) -> dict | None:
-    """Validate baseline flags and load the committed baseline before any scan runs."""
-    from .adoption import load_scan_baseline, scan_baseline_expiry
-
-    update = getattr(args, "update_baseline", False)
-    if getattr(args, "fix", False) and (
-        args.json or args.sarif or args.staged or update
-    ):
-        raise ValueError(
-            "--fix prints a diff; drop --json, --sarif, --staged and --update-baseline"
-        )
-    details = [getattr(args, key, None) for key in ("owner", "reason", "expires")]
-    if not update and any(value is not None for value in details):
-        raise ValueError(
-            "--owner, --reason and --expires apply only to --update-baseline"
-        )
-    if update:
-        if not all((value or "").strip() for value in details[:2]):
-            raise ValueError(
-                "--update-baseline needs --owner and --reason so every accepted "
-                "finding has an accountable owner"
-            )
-        if args.staged or args.partition or args.no_baseline:
-            raise ValueError("--update-baseline needs a full workspace scan")
-        args.owner, args.reason = args.owner.strip(), args.reason.strip()
-        args.expires = scan_baseline_expiry(args.expires)
-    if getattr(args, "no_baseline", False):
-        return None
-    return load_scan_baseline(Path(args.root), getattr(args, "baseline", None))
-
-
 def _apply_scan_gate(result: dict, args: Any, baseline, completed: bool) -> int:
     """Attach the CI gate and return its exit code.
 
@@ -2907,7 +2802,8 @@ def _apply_scan_gate(result: dict, args: Any, baseline, completed: bool) -> int:
 
 
 def _update_scan_baseline(args: Any, result: dict, baseline, completed: bool) -> int:
-    from .adoption import accept_scan_findings, load_scan_baseline, write_scan_baseline
+    from .adoption import accept_scan_findings, load_scan_baseline
+    from .cli_review_surfaces import write_review_baseline
 
     relative = getattr(args, "baseline", None)
     try:
@@ -2916,7 +2812,7 @@ def _update_scan_baseline(args: Any, result: dict, baseline, completed: bool) ->
         document, added = accept_scan_findings(
             result, baseline, owner=args.owner, reason=args.reason, expires=args.expires
         )
-        path = write_scan_baseline(Path(args.root), relative, document)
+        path = write_review_baseline(Path(args.root), relative, document, baseline)
         baseline = load_scan_baseline(Path(args.root), relative)
     except (OSError, ValueError) as exc:
         print(f"baseline not updated: {exc}", file=sys.stderr)
@@ -2962,6 +2858,104 @@ def _execute_scan_request(
             _tty_status(None)
 
 
+def _review_and_scan(args, interactive, baseline):
+    from .cli_coordination import _display_value
+    from .cli_review_surfaces import _proposed_fixes, review_scan
+
+    result, code, completed = _execute_scan_request(args, interactive, baseline)
+    if completed and _scan_review_requested(args):
+        try:
+            if getattr(args, "json", False):
+                fixes = _proposed_fixes(args.root, result)
+                return {**result, "proposed_fixes": fixes}, code, completed
+            if review_scan(args, result):
+                return _execute_scan_request(
+                    args, interactive, _scan_baseline_request(args)
+                )
+        except (OSError, ValueError, EOFError, KeyboardInterrupt) as exc:
+            print(
+                f"Review stopped: {_display_value(exc)}. Check current files before continuing.",
+                file=sys.stderr,
+            )
+            return result, 2, completed
+    return result, code, completed
+
+
+def _render_human_scan(args, result, code, elapsed):
+    from .cli_review_surfaces import _print_fix_hint, _remember_findings
+    from fnmatch import fnmatchcase
+
+    rows = _scan_findings(result)
+    detailed = getattr(args, "explain", False) or getattr(
+        args, "require_complete", False
+    )
+    if rows:
+        _remember_findings(Path(args.root), rows, _RULE_FIXES)
+    if not detailed and _quiet_scan(args, result, code, rows):
+        return
+    hidden = set()
+    if not detailed and not code:
+        for row in rows:
+            if row.get("severity", "").upper() in ("LOW", "INFO") and any(
+                fnmatchcase(row.get("path", ""), p)
+                for p in getattr(args, "ignore_paths", [])
+            ):
+                hidden.add(id(row))
+    _print_repo_scan(
+        result,
+        code,
+        root=args.root,
+        max_files=args.max_files,
+        elapsed=elapsed,
+        hidden=hidden,
+    )
+    if rows and not _scan_review_requested(args):
+        _print_fix_hint(args, result)
+
+
+def _quiet_coverage(result):
+    security = result.get("static_security", {})
+    collection = security.get("oracle_context", {}).get("static_pytest_collection", {})
+    if collection.get("collection_state") == "UNKNOWN":
+        return None
+    coverage = security.get("audit_coverage", {})
+    return coverage.get("python_ast_security", coverage)
+
+
+def _quiet_scan(args, result, code, rows):
+    if (
+        code
+        or rows
+        or result.get("source_partition")
+        or result.get("fast_checks", {}).get("findings")
+    ):
+        return False
+    coverage = _quiet_coverage(result)
+    if (
+        not coverage
+        or (result.get("gate") or {}).get("decision") != "PASS"
+        or not coverage.get("complete")
+    ):
+        return False
+    count = coverage.get("files_audited", 0)
+    if (
+        not count
+        or getattr(args, "staged", False)
+        or result.get("text_integrity", {}).get("findings")
+    ):
+        return False
+    verdict = (
+        "Clean" if result.get("verdict") == "PASS" else "No alerts · limited coverage"
+    )
+    print(
+        _paint(
+            f"{verdict} · {_plural(count, 'Python file')} audited · --explain for scope",
+            "green" if verdict == "Clean" else "bold",
+        )
+    )
+    return True
+
+
 def _run_scan(args: Any) -> int:
     import time
 
@@ -2977,8 +2971,9 @@ def _run_scan(args: Any) -> int:
         return 0
     args.root = scan_workspace_arg(args)
     try:
+        _scan_preferences(args)
         baseline = _scan_baseline_request(args)
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         print(f"scan refused: {exc}", file=sys.stderr)
         return 2
     # Commercial metering (launch 2027-01-15): one full security scan counts
@@ -2994,7 +2989,7 @@ def _run_scan(args: Any) -> int:
     started = time.perf_counter()
     completed = False
     try:
-        result, code, completed = _execute_scan_request(args, interactive, baseline)
+        result, code, completed = _review_and_scan(args, interactive, baseline)
     finally:
         settle_scan(admission, outcome="completed" if completed else "tool_error")
     if getattr(args, "update_baseline", False):
@@ -3029,10 +3024,7 @@ def _render_scan_result(
     elif args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
-        _print_repo_scan(
-            result, code, root=args.root, max_files=args.max_files, elapsed=elapsed
-        )
-        _scan_autofix(result, args)
+        _render_human_scan(args, result, code, elapsed)
     return code
 
 
@@ -3054,14 +3046,6 @@ def _attach_fast_checks(result: dict, args: Any) -> None:
     result["fast_checks"] = run_fast_checks(
         Path(args.root).resolve(), deps=getattr(args, "check_deps", False)
     )
-
-
-def _print_scan_elapsed(result: dict, elapsed: float | None) -> None:
-    if elapsed is None:
-        return
-    cached = ((result.get("fast_checks") or {}).get("patterns") or {}).get("cache_hits")
-    suffix = f" ({cached} sensor files cached)" if cached else ""
-    print(f"elapsed  : {elapsed:.2f}s{suffix}")
 
 
 def _print_scan_summary(result: dict, code: int) -> None:
@@ -3088,6 +3072,7 @@ def _print_repo_scan(
     root: str = ".",
     max_files: int | None = None,
     elapsed: float | None = None,
+    hidden=(),
 ) -> None:
     print("factory scan\n" + "=" * 44)
     _print_scan_summary(result, code)
@@ -3136,7 +3121,7 @@ def _print_repo_scan(
     print(
         "evidence : INCOMPLETE means missing evidence or review; a clean static scan is not runtime coverage or release approval."
     )
-    finding_count = _print_scan_findings(result)
+    finding_count = _print_scan_findings(result, hidden)
     _print_oracle_hint(result)
     _print_scan_lane_blocks(result)
     _print_worker_coverage(_worker_coverage(result))
@@ -3148,50 +3133,6 @@ def _print_repo_scan(
     )
     if error:
         print(f"error    : {error}", file=sys.stderr)
-
-
-def _print_scan_blocking_reason(
-    security: dict, coverage: dict, gate: dict | None = None
-) -> None:
-    discovered = coverage.get("files_discovered", 0)
-    limit = coverage.get("limit") or discovered
-    if discovered > limit and coverage.get("files_attempted") == 0:
-        from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
-
-        print(
-            f"why      : BLOCKED: {discovered} Python files exceed the scan limit of {limit}."
-        )
-        if discovered <= MAX_SECURITY_SOURCE_FILES:
-            print(
-                f"next     : Rerun with --max-files {discovered} or scan a smaller folder."
-            )
-        else:
-            print("next     : Scan a smaller folder with factory scan --root PATH.")
-        return
-    gate = gate or {}
-    accepted = {row["finding_id"] for row in gate.get("accepted_findings", [])}
-    if accepted and gate["decision"] == "PASS":
-        return
-    blocking = [
-        row
-        for row in security.get("findings", [])
-        if row.get("finding_id") not in accepted
-        and str(row.get("severity", "")).upper() in {"CRITICAL", "HIGH"}
-    ]
-    if len(blocking) == 1:
-        finding = blocking[0]
-        kind = (
-            "credential lead"
-            if finding.get("code") == "SECURITY_HARDCODED_SECRET"
-            else "finding"
-        )
-        print(
-            f"why      : BLOCKED: 1 {finding['severity'].upper()} {kind} at {finding.get('path', '.')}:{finding.get('line', 1)}"
-        )
-    elif blocking:
-        print(
-            f"why      : BLOCKED: {len(blocking)} HIGH or CRITICAL source results. Review their locations below."
-        )
 
 
 _RULE_FIXES = {
@@ -3378,8 +3319,12 @@ def _unknown_flag_message(parser: Any, message: str) -> tuple[str, str]:
     return prog, "unrecognized arguments; see --help"
 
 
-def _print_scan_findings(result: dict) -> int:
-    displayed = _scan_findings(result)
+def _print_scan_findings(result: dict, hidden=()) -> int:
+    displayed = [r for r in _scan_findings(result) if id(r) not in hidden]
+    if hidden:
+        print(
+            f"{len(hidden)} low-priority results folded by factory.toml. Use --explain to see all."
+        )
     has_credential_leads = any(
         row.get("code") == "SECURITY_HARDCODED_SECRET" for row in displayed
     )
@@ -3397,6 +3342,8 @@ def _print_scan_findings(result: dict) -> int:
         print(
             f"  {label} {code} {row.get('path', '.')}:{row.get('line', 1)}:{row.get('column', 0)} - {row.get('message', row.get('summary', row.get('remediation', 'Review finding evidence.')))}"
         )
+        if re.fullmatch("[a-f0-9]{64}", str(fid := row.get("finding_id"))):
+            print(f"      factory explain {fid[:12]}")
         if fix := _RULE_FIXES.get(code):
             print(_paint(f"      fix: {fix}", "dim"))
     if has_credential_leads:
@@ -3405,52 +3352,6 @@ def _print_scan_findings(result: dict) -> int:
             "Janitor CI requires a supported credential finding."
         )
     return len(displayed)
-
-
-def _scan_autofix(result: dict, args: Any) -> None:
-    """Point at safe automatic fixes, or with --fix show them as a diff and apply them."""
-    from .adoption import _plan_scan_fixes, _scan_fix_report, _write_scan_fixes
-
-    plans = _plan_scan_fixes(result, Path(args.root))
-    count = sum(len(plan[4]) for plan in plans)
-    if not getattr(args, "fix", False):
-        if count:
-            verb = "has" if count == 1 else "have"
-            print(
-                f"autofix  : {_plural(count, 'finding')} {verb} a safe automatic fix; "
-                "preview them with factory scan --fix"
-            )
-        return
-    if not count:
-        print("autofix  : no findings with a safe automatic fix")
-        return
-    styles = {"+": "green", "-": "red", "@": "cyan"}
-    for line in _scan_fix_report(plans):
-        style = None if line.startswith(("+++", "---")) else styles.get(line[:1])
-        print(_paint(line, style) if style else line)
-    fixes, files = f"{count} safe fix{'es' * (count != 1)}", _plural(len(plans), "file")
-    if not _confirm_fixes(args, count):
-        print(f"Preview only: {fixes} in {files}. Apply them with --fix --yes.")
-        return
-    written, changed, skipped = _write_scan_fixes(plans)
-    for note in skipped:
-        print(f"skipped  : {note}")
-    print(
-        f"Applied {written} fix{'es' * (written != 1)} in {_plural(changed, 'file')}. "
-        "Review with git diff; rerun factory scan to confirm."
-    )
-
-
-def _confirm_fixes(args: Any, count: int) -> bool:
-    if getattr(args, "yes", False):
-        return True
-    if not getattr(sys.stdin, "isatty", lambda: False)():
-        return False
-    try:
-        answer = input(f"Apply {count} fix{'es' * (count != 1)}? [Y/n] ")
-    except EOFError:
-        return False
-    return answer.strip().lower() in ("", "y", "yes")
 
 
 def _scan_interface_error() -> int:

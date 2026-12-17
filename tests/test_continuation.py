@@ -257,6 +257,20 @@ def test_persisted_package_waits_and_resumes_exact_verified_intent(
     assert view["package_sha256"] == ready["package_sha256"]
     assert view["sequence_receipts_sha256"] == ready["sequence_receipts_sha256"]
     assert "package" not in view
+    assert (
+        main(
+            [
+                "continue",
+                "feature",
+                "--root",
+                str(tmp_path),
+                "--intent-status",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out) == view
     assert main(argv) == 0
     assert json.loads(capsys.readouterr().out) == ready
 
@@ -2105,3 +2119,174 @@ def test_persisted_package_uses_real_strict_sequence_receipts(
     assert main(argv) == 1
     assert json.loads(capsys.readouterr().out)["status"] == "BLOCKED"
     assert delivered.read_bytes() == package.read_bytes()
+
+
+def test_intent_status_and_stop_hook_never_launch_stages(tmp_path, monkeypatch, capsys):
+    import io
+    import sys
+    from factoryline.cli import main
+    from factoryline import continuation
+
+    flags = ["continue", "feature", "--root", str(tmp_path)]
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("status must not run or persist the assembly")
+
+    monkeypatch.setattr(continuation, "continue_assembly", forbidden)
+    monkeypatch.setattr(continuation, "persist_release_intent", forbidden)
+    assert continuation.intent_status(tmp_path, "feature") == {"state": "not_started"}
+    assert main([*flags, "--intent-status", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"state": "not_started"}
+    assert main([*flags, "--intent-status", "--persist-intent"]) == 2
+    capsys.readouterr()
+    assert not (tmp_path / ".factory" / "continuation" / "feature").exists()
+    directory = tmp_path / ".factory" / "continuation" / "feature"
+    directory.mkdir(parents=True)
+    assert continuation.intent_status(tmp_path, "feature") == {"state": "stale"}
+
+    def decide(active, **custom):
+        event = dict(hook_event_name="Stop", stop_hook_active=active, cwd=str(tmp_path))
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({**event, **custom})))
+        assert main([*flags, "--stop-hook"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    assert decide(False)["decision"] == "block"
+    assert decide(True) == {}
+    for status in ("WAITING_FOR_HUMAN", "LOCAL_PACKAGE_READY", "BLOCKED"):
+        monkeypatch.setattr(
+            continuation, "persisted_intent_view", lambda *args: dict(status=status)
+        )
+        response = decide(False, last_assistant_message="Not a directive")
+        assert ("decision" in response) == (status == "BLOCKED")
+        assert "Not a directive" not in str(response)
+    with pytest.raises(ValueError, match="roots must match"):
+        continuation._stop_decision(
+            {},
+            dict(hook_event_name="Stop", cwd=str(tmp_path.parent)),
+            tmp_path,
+            "feature",
+        )
+    with pytest.raises(ValueError):
+        continuation.intent_status(tmp_path, "../other")
+
+
+def test_polymath_handoff_binds_the_current_receipt_and_never_relays_user_text(
+    tmp_path, monkeypatch, capsys
+):
+    from argparse import Namespace
+    from factoryline import continuation, live_activity
+
+    report = dict(
+        receipt_sha256="a" * 64,
+        receipt_bound=True,
+        review=dict(
+            priority="reliability",
+            repair="hsf",
+            next_action="untrusted",
+            lenses={
+                name: dict(state="limited")
+                for name in (
+                    "correctness",
+                    "security",
+                    "performance",
+                    "ux",
+                    "reliability",
+                )
+            },
+        ),
+    )
+    context = dict(state="match", receipt="a" * 64)
+    monkeypatch.setattr(live_activity, "_review_context", lambda root, check: context)
+    monkeypatch.setattr(
+        live_activity, "_workspace_operations", lambda root: ([], report)
+    )
+    result = continuation._polymath_handoff(tmp_path, "sample")
+    assert "HSF" in result and "untrusted" not in result
+    report["receipt_sha256"] = "b" * 64
+    assert not continuation._polymath_handoff(tmp_path, "sample")
+    context["state"] = "changed"
+    report["receipt_sha256"] = context["receipt"]
+    assert not continuation._polymath_handoff(tmp_path, "sample")
+    args = Namespace(
+        persist_intent=False,
+        dry_run=False,
+        package=None,
+        release_contract=None,
+        usage_json=None,
+        feature="sample",
+        root=tmp_path,
+        stop_hook=False,
+    )
+    assert continuation.intent_readback(args) == 0
+    assert json.loads(capsys.readouterr().out) == {"state": "not_started"}
+
+
+@pytest.mark.parametrize(
+    ("evidence", "message"),
+    [
+        ("missing", "evidence is missing"),
+        ("unbound", "evidence is unverified"),
+        ("failed", "request an authorized retest"),
+    ],
+)
+def test_stop_hook_separates_audit_checkpoints_from_local_retries(
+    tmp_path, monkeypatch, evidence, message
+):
+    from factoryline import cli_first_lap, continuation, live_activity as live
+    from factoryline import repo_coordination as git
+
+    lane = dict(lane="red_team", state="BLOCK", notes="PRIVATE_REPORT")
+    if evidence == "failed":
+        lane.update(verdict="failed", receipt_sha256="b" * 64)
+    snapshot = dict(
+        base="a" * 40, head="b" * 40, change_sha256="c" * 64, paths=["app.py"]
+    )
+    report = cli_first_lap._seal_check(
+        dict(
+            schema="factory.check.v1",
+            task="fix",
+            scope="pr",
+            verdict="BLOCK",
+            elapsed_ms=5,
+            budget_seconds=10,
+            snapshot=snapshot,
+            security_controls=dict(missing_required=["red_team"]),
+            lanes=[] if evidence == "missing" else [lane],
+        )
+    )
+    monkeypatch.setattr(git, "_check_snapshot", lambda *_: snapshot)
+    monkeypatch.setattr(git, "_check_git", lambda *_: b"b" * 40 + b"\nmain\n")
+    with live.app_scope(live.client_app("claude")):
+        op = live.LiveOperation(
+            live.live_directory(tmp_path, create=True), "factory", "check", "claude"
+        )
+        monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+        live.record_daily_check(tmp_path, report)
+        op.record(status="finished", exit_code=2)
+    reads = []
+    original = live._workspace_operations
+
+    def read(root):
+        reads.append(root)
+        return original(root)
+
+    monkeypatch.setattr(live, "_workspace_operations", read)
+    event = dict(hook_event_name="Stop", cwd=str(tmp_path), stop_hook_active=False)
+    view = dict(status="BLOCKED")
+
+    def decide():
+        return continuation._stop_decision(view, event, tmp_path, "sample")
+
+    response = decide()
+    assert response["decision"] == "block" and message in response["reason"]
+    assert report["receipt_sha256"] in response["reason"]
+    assert "Do not start an audit" in response["reason"]
+    assert "--persist-intent" not in str(response) and "PRIVATE_REPORT" not in str(
+        response
+    )
+    assert reads == [tmp_path]
+    snapshot["change_sha256"] = "d" * 64
+    assert "RED-TEAM" not in decide()["reason"]
+    event["stop_hook_active"] = True
+    assert decide() == {}
+    assert reads == [tmp_path, tmp_path]

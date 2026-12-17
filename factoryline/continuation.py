@@ -744,6 +744,129 @@ def _resume_package(root: Path, directory: Path, intent: dict, evidence: dict) -
     return _package_receipt(root, directory, intent, report["run_id"])
 
 
+def intent_status(root: Path, feature: str) -> dict:
+    """A missing pin is different from a stale or unreadable one."""
+    if not feature or not FEATURE_PATTERN.fullmatch(feature):
+        raise ValueError("select a feature for intent readback")
+    root = Path(root).resolve(strict=True)
+    directory = _intent_directory(root, feature)
+    if not directory.exists():
+        return {"state": "not_started"}
+    current = persisted_intent_view(root, feature)
+    return current or {"state": "stale"}
+
+
+def _audit_checkpoint(check, repair):
+    """Offer local recovery only. An observed audit never authorizes another one."""
+    if repair not in ("red_team", "red_team_missing"):
+        return ""
+    audit = check.get("audit_at_check")
+    if check.get("scope") != "pr" or check.get("verdict") != "BLOCK":
+        return ""
+    if repair == "red_team_missing" and not audit:
+        action = "Required RED-TEAM evidence is missing. Request the existing audit receipt and its independent digest."
+    elif repair == "red_team" and audit and audit.get("verdict") == "failed":
+        action = (
+            "The RED-TEAM audit failed at this check. Review the bound report, "
+            "repair the affected code locally and request an authorized retest on the new revision."
+        )
+    else:
+        action = "RED-TEAM evidence is unverified. Check the receipt against its independent digest and the current revision."
+    return (
+        f"Polymath priority security. PR check SHA-256 {check['receipt_sha256']}. {action} "
+        "Match the project, test and environment before rechecking. "
+        "Do not start an audit, spend credits or resume packaging on this evidence. "
+    )
+
+
+def _polymath_handoff(root, feature):
+    """Require a verified current binding. Only local policy text can reach a hook."""
+    from .live_activity import (
+        _review_context,
+        _review_summary,
+        _workspace_operations,
+        app_scope,
+        client_app,
+    )
+
+    with app_scope(client_app("claude")):
+        _, check = _workspace_operations(root)
+        if not check or check.get("receipt_bound") is not True:
+            return ""
+        if not re.fullmatch("[a-f0-9]{64}", check.get("receipt_sha256") or ""):
+            return ""
+        guidance = _review_summary(check.get("review"))
+        if not guidance or guidance["priority"] == "continue":
+            return ""
+        context = _review_context(root, check)
+        if context.get("state") != "match" or check["receipt_sha256"] != context.get(
+            "receipt"
+        ):
+            return ""
+    if checkpoint := _audit_checkpoint(check, guidance["repair"]):
+        return checkpoint
+    return (
+        f"Polymath priority {guidance['priority']}. {guidance['next_action']} "
+        + _local_repair(feature)
+    )
+
+
+def _local_repair(feature):
+    return (
+        "Inspect the current failure, complete safe local repairs and rerun the affected checks. "
+        f"Reuse the approved intent with factory continue {feature} --persist-intent --json "
+        "only if its inputs still match. "
+    )
+
+
+def _stop_decision(view, event, root, feature):
+    """Request one further bounded turn. Never evaluate agent-supplied instructions."""
+    if not isinstance(event, dict) or event.get("hook_event_name") != "Stop":
+        raise ValueError("expected a Stop event")
+    cwd = event.get("cwd")
+    if not isinstance(cwd, str) or Path(cwd).resolve(strict=True) != root:
+        raise ValueError("hook and workspace roots must match")
+    if event.get("stop_hook_active") is not False:
+        return {}
+    if view.get("status") in (_READY, _WAITING):
+        return {}
+    if view.get("state") == "not_started":
+        # An opted-in hook never adopts a different feature or creates an intent.
+        return {}
+    guidance = _polymath_handoff(root, feature) or _local_repair(feature)
+    return {
+        "decision": "block",
+        "reason": (
+            f"Code Factory still has unfinished work for {feature}. {guidance}"
+            "Never change approval, authority or scope. If progress needs a decision, "
+            "report the exact outstanding evidence and checkpoint together."
+        ),
+    }
+
+
+def intent_readback(args):
+    """Read-only editor status or a bounded Claude Code Stop hook response."""
+    import sys
+
+    if (
+        args.persist_intent
+        or args.dry_run
+        or args.package
+        or args.release_contract
+        or args.usage_json
+    ):
+        raise ValueError("intent readback cannot run or modify a mission")
+    root = Path(args.root).resolve(strict=True)
+    view = intent_status(root, args.feature)
+    if args.stop_hook:
+        raw = sys.stdin.read(65537)
+        if len(raw) > 65536:
+            raise ValueError("oversized stop notification")
+        view = _stop_decision(view, json.loads(raw), root, args.feature)
+    print(json.dumps(view, sort_keys=True))
+    return 0
+
+
 def persisted_intent_view(root: Path, feature: str) -> dict | None:
     """Read bounded current outcome metadata without exposing workspace paths."""
     try:

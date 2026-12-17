@@ -73,7 +73,25 @@ def test_live_reports_subsets_without_double_counting_or_estimating_cost(tmp_pat
         "cached": "9"
     }  # No whole-workspace cost from one session.
     assert usage["tokens_in"] == "14" and usage["tokens_out"] == "8"
+    assert usage["recent"] == dict(
+        sessions=2, peak_tokens="11", priced_sessions=1, peak_usd="0.125"
+    )
     assert "secret" not in str(usage)
+
+
+def test_session_alerts_ignore_history_and_preserve_unknown_costs():
+    from factoryline.live_activity import _session_peaks
+
+    now = datetime.now(timezone.utc)
+    older = (999, 999, now - timedelta(seconds=301), {"usd": 999})
+    edge = (7, 8, now - timedelta(seconds=300), {})
+    assert _session_peaks([older], now) is None
+    assert _session_peaks([older, edge], now) == dict(
+        sessions=1, peak_tokens="15", priced_sessions=0, peak_usd=None
+    )
+    assert _session_peaks([older, edge, (1, 2, now, {"usd": 0})], now) == dict(
+        sessions=2, peak_tokens="15", priced_sessions=1, peak_usd="0"
+    )
 
 
 def test_live_cold_host_inventory_rechecks_replacements_and_invalid_rows(
@@ -4067,6 +4085,102 @@ def test_live_direct_ide_launches_once_without_changing_the_command(
     assert cli.main(["scan"]) == 7 and len(calls) == 5
 
 
+def test_live_studio_activation_routes_to_the_current_host_and_keeps_json_small(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import (
+        cli_bootstrap as cli,
+        cli_studio as ui,
+        live_activity as live,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_local_display", lambda env: True)
+    monkeypatch.setattr(cli, "_editor_host", lambda env: None)
+    monkeypatch.setattr(cli, "_terminal_host", lambda: "opencode")
+    monkeypatch.setenv("FACTORY_LIVE_AUTO", "auto")
+    for name in ("FACTORY_LIVE_APP", "FACTORY_LIVE_HOST", "T3CODE_THREAD_ID"):
+        monkeypatch.delenv(name, raising=False)
+    root = tmp_path / "project"
+    root.mkdir()
+    url = "http://127.0.0.1:41863/activity"
+    opened = []
+    monkeypatch.setattr(ui, "_attach_activity", lambda *_: url)
+    monkeypatch.setattr(ui, "_phone_open", opened.append)
+    args = ["studio", "--attach", "--root", str(root), "--json"]
+    for _ in range(2):
+        assert cli.main(args) == 0
+        raw = capsys.readouterr().out
+        assert len(raw) < 430 and str(root) not in raw
+        packet = json.loads(raw)
+        assert packet["url"] == url + "?view=guided&panel=1"
+        assert packet["read_only"] is True
+    assert opened == [url]
+    assert (
+        cli.main(["live", "--host", "deepseek", "--root", str(root), "--attach"]) == 0
+    )
+    assert capsys.readouterr().out.strip() == url and opened == [url, url]
+    monkeypatch.setattr(cli, "_editor_host", lambda env: "cursor")
+    assert cli.main(args) == 0
+    with live.app_scope("opencode"):
+        record = live.live_record(live.live_directory(root) / "panel.json")
+        assert record["host"] == "cursor"
+        assert (
+            record["workspace_sha256"]
+            == live.activity_identity(root)["workspace_sha256"]
+        )
+    assert not (tmp_path / ".factory").exists()
+    assert len(opened) == 2
+    monkeypatch.setattr(cli, "_run_command", lambda _: 7)
+    monkeypatch.setattr(ui, "_activity_url", lambda *_: url)
+    assert cli.main(["check", "--root", str(root)]) == 7
+    assert cli.main(["check", "--root=project"]) == 7
+    with live.app_scope("opencode"):
+        assert [
+            op["exit_code"] for op in live.live_view_snapshot(root)["operations"]
+        ] == [7, 7]
+    assert not (tmp_path / ".factory").exists()
+    monkeypatch.setenv("FACTORY_LIVE_AUTO", "popup")
+    assert cli.main([*args, "--app", "other", "--no-browser"]) == 0
+    assert len(opened) == 2
+    assert cli._auto_panel(["studio", "--check"], "terminal") is None
+    assert cli._auto_panel(["studio", "--no-browser"], "terminal") is None
+    with pytest.raises(SystemExit) as exc:
+        cli.main([*args, "--", "factory", "scan"])
+    assert exc.value.code == 2
+
+
+def test_live_piped_ide_can_present_only_on_a_local_desktop(monkeypatch):
+    from factoryline import cli_bootstrap as cli
+
+    for key in (
+        "CI",
+        "GITHUB_ACTIONS",
+        "SSH_CLIENT",
+        "SSH_TTY",
+        "SSH_CONNECTION",
+        "CODESPACES",
+        "T3CODE_THREAD_ID",
+        "PYTEST_CURRENT_TEST",
+        "VSCODE_AGENT_FOLDER",
+        "VSCODE_REMOTE_NAME",
+        "FACTORY_LIVE_OPERATION",
+        "CLAUDE_CODE_REMOTE",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("TERM", "dumb")
+    monkeypatch.setenv("FACTORY_LIVE_AUTO", "auto")
+    monkeypatch.setattr(cli, "_terminal_host", lambda: None)
+    monkeypatch.setattr(cli, "_editor_host", lambda _: None)
+    assert cli._auto_panel(["scan"], "terminal") is None
+    for host in ("opencode", "deepseek", "claude"):
+        assert cli._auto_panel(["scan"], host) == "popup"
+    assert cli._auto_panel(["check"], "vscode") == "vscode"
+    monkeypatch.setenv("SSH_CLIENT", "remote")
+    assert cli._auto_panel(["check"], "opencode") is None
+
+
 def test_live_presentation_failure_and_remote_shell_guards(tmp_path, monkeypatch):
     from factoryline import (
         cli_bootstrap as cli,
@@ -4197,6 +4311,60 @@ assert.equal(pairCLI.textContent,'');
         encoding="utf8",
     )
     subprocess.run([node, str(script)], check=True, timeout=30)
+
+
+def test_live_session_alerts_never_mix_sessions_or_change_savings(tmp_path):
+    from factoryline import live_activity as live
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    expect = api.expect
+    payload = live.live_view_snapshot(tmp_path)
+    recent = dict(sessions=2, priced_sessions=1, peak_tokens="80", peak_usd="0.08")
+    payload["host_usage"] = dict(
+        sessions=3, tokens_in="9000", tokens_out="400", action="reported", recent=recent
+    )
+    url = "http://studio.test/activity?view=guided&panel=1"
+    with api.sync_playwright() as playwright:
+        if not Path(playwright.chromium.executable_path).is_file():
+            pytest.skip("Live panel verification requires Chromium")
+        with playwright.chromium.launch() as browser:
+            page = browser.new_page(
+                viewport={"width": 360, "height": 740}, reduced_motion="reduce"
+            )
+            page.route(
+                url,
+                lambda r: r.fulfill(body=_activity_html("t"), content_type="text/html"),
+            )
+            page.route("http://studio.test/api/live", lambda r: r.fulfill(json=payload))
+            page.goto(url)
+            page.locator("#panel-meter").click()
+            warning = page.locator("#meter-warning")
+            tokens = page.get_by_label("Tokens per session")
+            usd = page.get_by_label("US$ per session")
+            expect(warning).to_be_hidden()
+            page.locator("#base-count").fill("200")
+            page.locator("#cf-count").fill("100")
+            tokens.fill("101")
+            expect(warning).to_be_hidden()
+            tokens.fill("100")
+            usd.fill("0.10")
+            expect(warning).to_contain_text("80% used · tokens + cost")
+            expect(warning).to_contain_text("Cost coverage incomplete")
+            tokens.fill("80")
+            expect(warning).to_contain_text("Limit reached · tokens")
+            usd.fill("1e4")
+            expect(usd).to_have_attribute("aria-invalid", "true")
+            expect(warning).to_contain_text("Limit reached · tokens")
+            expect(page.locator("#pair-result")).to_contain_text("100 saved")
+            expect(page.locator("#tokens-saved")).to_have_text("9,400 tokens")
+            assert page.evaluate("document.body.scrollWidth <= innerWidth")
+            page.evaluate("clearTimeout(timer); signal('offline', 'Disconnected')")
+            expect(warning).to_have_text("Alerts waiting for data")
+            page.locator("#clear-limits").press("Enter")
+            expect(warning).to_be_hidden()
+            expect(tokens).to_be_focused()
+            expect(usd).to_have_value("")
 
 
 def _assert_live_working_cards(page, snapshot, cards, expect):
@@ -5138,6 +5306,14 @@ def test_live_phone_auto_rewards_receipt_and_real_progress(tmp_path):
             )
             page.goto(url)
             expect(page.locator("#panel-nav")).to_be_visible()
+            page.route(
+                "http://studio.test/api/live/studio",
+                lambda route: route.fulfill(json={"status": "STALE"}),
+            )
+            page.locator("#panel-coach-label").click()
+            page.locator("#studio-proof").click()
+            expect(page.locator("#studio-result")).to_contain_text("Inputs changed")
+            page.locator("#panel-coach-label").click()
             expect(page.locator("#token-savings #live-progress-card")).to_be_visible()
             expect(page.locator("#live-progress-arc")).to_have_attribute(
                 "stroke-dashoffset", "50"
@@ -5306,7 +5482,169 @@ def test_live_activity_projects_concurrent_bricks_and_assembly(tmp_path):
     assert all("argv" not in row and "output" not in row for row in finished.values())
 
 
-def test_live_scope_updates_without_waiting_for_another_command(tmp_path):
+def test_staged_display_pin_falls_back_on_untrusted_inputs(tmp_path):
+    from factoryline.repo_coordination import _staged_review_pin
+
+    shared = tmp_path / ".git"
+    ref = shared / "refs/heads/topic"
+    ref.parent.mkdir(parents=True)
+    ref.write_bytes(b"1" * 40 + b"\n")
+    head = shared / "HEAD"
+    head.write_bytes(b"ref: refs/heads/topic\n")
+    index = shared / "index"
+    index.write_bytes(b"DIRC" + bytes(64))
+    paths = (index, head, shared / "packed-refs", shared / "reftable/tables.list", ref)
+    pin = _staged_review_pin(tmp_path, paths)
+    assert pin and _staged_review_pin(tmp_path, paths[:-1]) is None
+    checkout = tmp_path / "linked"
+    checkout.mkdir()
+    private = shared / "worktrees" / "linked"
+    private.mkdir(parents=True)
+    linked = (private / "index", private / "HEAD", *paths[2:])
+    linked[0].write_bytes(index.read_bytes())
+    linked[1].write_bytes(head.read_bytes())
+    (private / "commondir").write_text("../..\n")
+    gitfile = checkout / ".git"
+    gitfile.write_text("gitdir: " + private.as_posix(), encoding="utf-8")
+    assert _staged_review_pin(checkout, linked)
+    gitfile.write_text("gitdir: something-else")
+    assert _staged_review_pin(checkout, linked) is None
+    assert _staged_review_pin(tmp_path, (shared / "config", *paths[1:])) is None
+    index.write_bytes(b"DIRC" + bytes(63) + b"b")
+    assert _staged_review_pin(tmp_path, paths) != pin
+    index.write_bytes(b"DIRClink\x00shared-index")
+    assert _staged_review_pin(tmp_path, paths) is None
+    index.write_bytes(b"DIRC" + bytes(4 << 20))
+    assert _staged_review_pin(tmp_path, paths) is None
+    index.write_bytes(b"DIRC" + bytes(64))
+    head.write_bytes(b"ref: refs/heads/other\n")
+    assert _staged_review_pin(tmp_path, paths) is None
+    head.write_bytes(b"ref: refs/heads/topic\n")
+    ref.unlink()
+    assert _staged_review_pin(tmp_path, paths) is None
+
+
+def test_live_idle_refresh_rechecks_bytes_without_reopening_git(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    from types import SimpleNamespace
+    from factoryline import live_activity as live, studio
+
+    def git(*args):
+        return subprocess.check_output(
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                *args,
+            ],
+            cwd=tmp_path,
+        ).strip()
+
+    git("init", "-q", "-b", "internal-topic")
+    git("commit", "--allow-empty", "-qm", "base")
+    file = tmp_path / "private.py"
+    file.write_text("n=1\n")
+    git("add", file.name)
+    handler = object.__new__(studio._ActivityHandler)
+    handler.server = SimpleNamespace()
+    handler.headers = {}
+
+    def read():
+        return handler._shared_snapshot(tmp_path, context=True)
+
+    initial = read()
+    body = json.loads(initial[0])
+    assert body["count"] == 1 and body["state"] == "unverified"
+    assert b"internal-topic" not in initial[0] and b"private.py" not in initial[0]
+    handler.headers["If-None-Match"] = initial[1]
+    with monkeypatch.context() as guard:
+        guard.setattr(
+            subprocess, "Popen", lambda *a, **kw: pytest.fail("idle launched Git")
+        )
+        assert read() == initial
+    # A changed index with the same mtime must not reuse the old view.
+    index = tmp_path / ".git/index"
+    before = index.stat()
+    file.write_text("n=2\n")
+    git("add", file.name)
+    os.utime(index, ns=(before.st_atime_ns, before.st_mtime_ns))
+    current = read()
+    assert json.loads(current[0])["snapshot"] != body["snapshot"]
+    handler.headers["If-None-Match"] = current[1]
+    with monkeypatch.context() as guard:
+        guard.setattr(live, "_workspace_operations", lambda *_: ([], {"scope": "pr"}))
+        assert json.loads(read()[0])["state"] == "unavailable"
+    # No validator or expired validator always brings us back through Git.
+    handler.headers.clear()
+    refreshed = read()
+    handler.headers["If-None-Match"] = refreshed[1]
+    clock = studio.monotonic
+    with monkeypatch.context() as guard:
+        guard.setattr(studio, "monotonic", lambda: clock() + 70)
+        with guard.context() as check:
+            check.setattr(
+                subprocess,
+                "Popen",
+                lambda *_a, **_kw: (_ for _ in ()).throw(subprocess.SubprocessError()),
+            )
+            assert json.loads(read()[0])["state"] == "unavailable"
+
+
+def test_live_scope_invalidation_follows_only_git_metadata(tmp_path, monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+    from factoryline.studio import _ActivityHandler
+
+    def git(*args):
+        return (
+            subprocess.check_output(
+                [
+                    "git",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.org",
+                    *args,
+                ],
+                cwd=tmp_path,
+            )
+            .strip()
+            .decode()
+        )
+
+    git("init", "-q", "-b", "confidential-branch")
+    git("commit", "--allow-empty", "-qm", "base")
+    first = git("rev-parse", "HEAD")
+    second = git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "next")
+    handler = object.__new__(_ActivityHandler)
+    handler.server = SimpleNamespace()
+    assert "confidential-branch" not in str(handler._context(tmp_path))
+    with monkeypatch.context() as guard:
+        guard.setattr(
+            subprocess, "Popen", lambda *_a, **_kw: pytest.fail("frame launched Git")
+        )
+        before = handler._scope_pulse()
+        assert before and before == handler._scope_pulse()
+    git("update-ref", "HEAD", second)
+    moved = handler._scope_pulse()
+    assert moved != before
+    git("pack-refs", "--all", "--prune")
+    packed = handler._scope_pulse()
+    assert packed != moved
+    git("update-ref", "HEAD", first)
+    assert handler._scope_pulse() != packed
+    git("checkout", "-q", "--detach", first)
+    assert handler._context(tmp_path)["branch"] == "detached"
+    detached = handler._scope_pulse()
+    git("update-ref", "HEAD", second)
+    assert handler._scope_pulse() != detached
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_live_scope_updates_without_waiting_for_another_command(tmp_path, compact):
     """Real index, loopback API and browser, with a local check receipt."""
     import subprocess
     from http.server import ThreadingHTTPServer
@@ -5367,12 +5705,78 @@ def test_live_scope_updates_without_waiting_for_another_command(tmp_path):
                 page = chrome.new_page(
                     viewport={"width": 566, "height": 668}, reduced_motion="reduce"
                 )
-                page.goto("http://127.0.0.1:" + str(server.server_port) + "/activity")
+                page.add_init_script(
+                    "Object.defineProperty(navigator,'clipboard',{value:{writeText:async()=>{throw Error('denied')}}})"
+                )
+                url = "http://127.0.0.1:" + str(server.server_port) + "/activity"
+                if compact:
+                    page.set_viewport_size({"width": 390, "height": 820})
+                    url += "?panel=1"
+                page.goto(url)
+                if compact:
+                    api.expect(page.locator("#studio-state")).to_have_text(
+                        "Checks passed"
+                    )
+                    assert (
+                        page.locator("#pause").evaluate(
+                            "el=>parseFloat(getComputedStyle(el).fontSize)"
+                        )
+                        >= 12
+                    )
+                    page.locator("#panel-coach-label").press("Space")
+                    api.expect(page.locator("#scope-refresh")).to_be_visible()
                 title = page.locator("#pilot-title")
                 api.expect(title).to_have_text("Checks passed")
                 api.expect(page.locator("#pilot-next")).to_have_text(
                     "Review current evidence"
                 )
+                # Advance only the idle timer, then compare with a user refresh.
+                if not compact:
+                    page.wait_for_function(
+                        "()=>latestLive.index_pulse && !scopePending && scopeTime && scopeKey===scopeIdentity(latestLive,latestLive.index_pulse)"
+                    )
+                    stamp = page.evaluate("scopeTime")
+                    with page.expect_response("**/api/live/context") as unchanged:
+                        page.evaluate(
+                            "async()=>{scopePoll=performance.now()-13000;await refreshScope()}"
+                        )
+                    assert unchanged.value.status == 304
+                    assert page.evaluate("scopeTime") == stamp
+                    with page.expect_response("**/api/live/context") as refreshed:
+                        page.locator("#scope-refresh").click()
+                    assert refreshed.value.status == 200
+                    page.wait_for_function("time=>scopeTime>time", arg=stamp)
+                # Move only the branch tip. Neither the staged bytes nor the
+                # index metadata changes, so an index-only hint would miss it.
+                before = (tmp_path / ".git/index").stat()
+                head = report["snapshot"]["head"]
+                alternate = (
+                    subprocess.check_output(
+                        [
+                            "git",
+                            "-c",
+                            "user.name=Test",
+                            "-c",
+                            "user.email=test@example.org",
+                            "commit-tree",
+                            "HEAD^{tree}",
+                            "-p",
+                            head,
+                            "-m",
+                            "same tree",
+                        ],
+                        cwd=tmp_path,
+                    )
+                    .strip()
+                    .decode()
+                )
+                git("update-ref", "HEAD", alternate)
+                api.expect(title).to_have_text("Change updated · recheck required")
+                assert (
+                    tmp_path / ".git/index"
+                ).stat().st_mtime_ns == before.st_mtime_ns
+                git("update-ref", "HEAD", head)
+                api.expect(title).to_have_text("Checks passed")
                 page.locator("#pause").click()
                 api.expect(title).not_to_have_text("Checks passed")
                 path.write_text("n = 2\n")
@@ -5385,6 +5789,58 @@ def test_live_scope_updates_without_waiting_for_another_command(tmp_path):
                 git("reset", "-q", "HEAD", "--", path.name)
                 api.expect(title).to_have_text("Nothing staged")
                 api.expect(page.locator("#last-check")).to_contain_text("Last check")
+                # A PR receipt has a different base than the staged check.
+                (tmp_path / ".git/info/exclude").write_text(".factory/\n")
+                git("add", path.name)
+                git(
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "commit",
+                    "-qm",
+                    "candidate",
+                )
+                review = live.LiveOperation(
+                    live.live_directory(tmp_path), "factory", "check", "codex"
+                )
+                report.pop("receipt_sha256")
+                report.update(
+                    scope="pr",
+                    snapshot=_check_snapshot(
+                        tmp_path, time.monotonic() + 5, head, False
+                    ),
+                )
+                report["receipt_sha256"] = live.compat_sha(report)
+                live.record_daily_check(tmp_path, report, operation=review.path)
+                review.record(status="finished", exit_code=0)
+                api.expect(title).to_have_text("Checks passed")
+                git(
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "commit",
+                    "--allow-empty",
+                    "-qm",
+                    "new head",
+                )
+                next_step = page.locator("#pilot-next")
+                if compact:
+                    page.locator("#panel-coach-label").press("Enter")
+                    api.expect(page.locator("#studio-state")).to_have_text(
+                        "PR changed · recheck"
+                    )
+                    page.locator("#panel-coach-label").press("Enter")
+                api.expect(next_step).to_have_text("Copy PR check")
+                next_step.press("Enter")
+                command = page.locator("#pr-check-command")
+                api.expect(command).to_be_visible()
+                assert command.input_value().endswith(
+                    " -- factory check --since " + head
+                )
+                page.locator("#scope-refresh").click()
+                api.expect(command).to_be_hidden()
                 assert page.evaluate(
                     "document.documentElement.scrollWidth <= innerWidth"
                 )
@@ -5450,6 +5906,219 @@ def test_live_review_follows_the_index_and_rejects_invalid_evidence(
     live.write_live_record(path, dict(live.live_record(path), elapsed_ms=1))
     assert live.live_review_context(tmp_path)["state"] == "unverified"
     assert not live.live_view_snapshot(tmp_path)["daily_check"].get("receipt_bound")
+
+
+def test_live_audit_history_requires_a_bound_check(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+
+    directory = live.live_directory(tmp_path, create=True)
+    op = live.LiveOperation(directory, "factory", "check", "codex")
+    monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+    lane = dict(
+        lane="red_team",
+        state="BLOCK",
+        verdict="failed",
+        receipt_sha256="b" * 64,
+        location="PRIVATE_PATH",
+        message="PRIVATE_TOKEN",
+    )
+    report = dict(
+        schema="factory.check.v1",
+        task="fix",
+        scope="pr",
+        verdict="BLOCK",
+        elapsed_ms=27,
+        lanes=[lane],
+        snapshot=dict(base="a" * 40, change_sha256="c" * 64),
+    )
+    report["receipt_sha256"] = live.compat_sha(report)
+    live.record_daily_check(tmp_path, report)
+    op.record(status="finished", exit_code=2)
+    path = op.path.with_suffix(".daily")
+    assert "PRIVATE" not in str(live.live_record(path))
+    view = live.live_view_snapshot(tmp_path)["daily_check"]
+    assert view["audit_at_check"] == dict(
+        state="BLOCK", verdict="failed", receipt_sha256="b" * 64
+    )
+    assert live._audit_history(dict(lane, verdict="passed")) is None
+    assert live._audit_history(dict(lane, receipt_sha256="invalid")) is None
+    live.write_live_record(path, dict(live.live_record(path), elapsed_ms=1))
+    assert "audit_at_check" not in live.live_view_snapshot(tmp_path)["daily_check"]
+
+
+def test_live_only_projects_bounded_matching_assembly_evidence(tmp_path):
+    from factoryline import live_activity as live
+    from factoryline.contract import Meter
+
+    job = live.LiveActivity(tmp_path, "build", "feature", 3)
+    job.start()
+    event = dict(
+        sequence_run_id="build",
+        stage="hsf:compile",
+        sequence_position=1,
+        receipt_sha256="b" * 64,
+        intent_sha256="a" * 64,
+        receipt_path="PRIVATE_PATH",
+    )
+    for change in ({"sequence_run_id": "other"}, {"stage": "forge:ship"}, {}):
+        job.stage_started("hsf", "compile")
+        job.stage_finished("hsf", "compile", "failed", outcome={**event, **change})
+    rows = live.live_view_snapshot(tmp_path)["assembly"]["recent_stages"]
+    assert all("receipt_sha256" not in row for row in rows[:-1])
+    assert "tokens_in" not in rows[-1] and rows[-1]["receipt_sha256"] == "b" * 64
+    job.stage_started("hsf", "compile")
+    job.stage_finished(
+        "hsf",
+        "compile",
+        "ok",
+        outcome={**event, "sequence_position": 2, "receipt_sha256": "c" * 64},
+        meter=Meter(),
+    )
+    retry = live.live_view_snapshot(tmp_path)["assembly"]["recent_stages"][-2]
+    assert retry["resolved"] and retry["receipt_sha256"] == "b" * 64
+    assert retry["retry_receipt_sha256"] == "c" * 64
+    data = live.live_record(job.path)
+    assert "PRIVATE_PATH" not in str(data)
+    row = data["recent_stages"][-1]
+    assert row["tokens_in"] == row["tokens_out"] == row["model_calls"] == 0
+    row.update(intent_sha256="PRIVATE_TOKEN", model_calls=True)
+    live.write_live_record(job.path, data)
+    exposed = live.live_view_snapshot(tmp_path)["assembly"]["recent_stages"][-1]
+    assert not {
+        "tokens_in",
+        "model_calls",
+        "receipt_sha256",
+        "intent_sha256",
+    }.intersection(exposed)
+
+
+def test_live_brick_inspection_discloses_its_own_receipts(tmp_path):
+    from factoryline import live_activity as live
+    from factoryline.contract import Meter
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    job = live.LiveActivity(tmp_path, "build", "sample", 6)
+    job.start()
+    cards = {
+        "factory": "factoryline",
+        "specline": "specline",
+        "forge": "forgeline",
+        "hsf": "hsf",
+        "prestige": "prestige",
+        "appforge": "appforge",
+    }
+    for i, module in enumerate(cards.values(), 1):
+        job.stage_started(module, "verify")
+        event = dict(
+            sequence_run_id="build",
+            stage=f"{module}:verify",
+            sequence_position=i,
+            receipt_sha256=str(i) * 64,
+            intent_sha256="a" * 64,
+        )
+        job.stage_finished(
+            module,
+            "verify",
+            "ok",
+            outcome=event,
+            meter=Meter(1, 1, i, 0) if i != 5 else None,
+        )
+    job.finish("completed")
+    payload = live.live_view_snapshot(tmp_path)
+    payload["daily_check"] = dict(
+        scope="pr",
+        verdict="WARN",
+        receipt_sha256="c" * 64,
+        audit_at_check=dict(state="PASS", verdict="passed", receipt_sha256="b" * 64),
+    )
+    url = "http://studio.test/activity?view=guided&panel=1"
+    with api.sync_playwright() as playwright:
+        if not Path(playwright.chromium.executable_path).is_file():
+            pytest.skip("Live panel verification requires Chromium")
+        with playwright.chromium.launch() as browser:
+            page = browser.new_page(
+                viewport={"width": 375, "height": 730}, reduced_motion="reduce"
+            )
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.route(
+                url,
+                lambda route: route.fulfill(
+                    body=_activity_html("fixture"), content_type="text/html"
+                ),
+            )
+            page.route(
+                "http://studio.test/api/live", lambda route: route.fulfill(json=payload)
+            )
+            checks = []
+
+            def verify_record(route):
+                headers = route.request.headers
+                checks.append(
+                    (headers["x-factory-studio-token"], headers["x-factory-stage"])
+                )
+                route.fulfill(json={"matches": len(checks) != 2})
+
+            page.route("http://studio.test/api/live/receipt", verify_record)
+            page.goto(url)
+            page.set_default_timeout(4000)
+            for i, brick in enumerate([*cards, "redteam"], 1):
+                if i == 4:
+                    page.locator("#theme-toggle").click()
+                page.locator(f'[data-brick="{brick}"].brick').press("Enter")
+                work = page.locator("#brick-work")
+                api.expect(page.locator("#brick-evidence")).to_contain_text(
+                    "1 recorded receipt"
+                )
+                api.expect(work.locator("summary")).to_have_count(1)
+                work.locator("summary").press("Enter")
+                pin = "b" if brick == "redteam" else str(i)
+                api.expect(work.locator("code").first).to_have_text(pin * 64)
+                if i == 1:
+                    verify = work.get_by_role("button", name="Verify record")
+                    verify.press("Enter")
+                    api.expect(work).to_contain_text("Intent and receipt matched")
+                    verify.press("Enter")
+                    api.expect(work).to_contain_text("Record missing or changed")
+                    key = payload["assembly"]["recent_stages"][0]["evidence_id"]
+                    api.expect(work.locator(".run-state")).to_have_text("Unverified")
+                    verify.press("Enter")
+                    api.expect(work.locator(".run-state")).to_have_text("Complete")
+                    assert checks == [("fixture", key)] * 3
+                if brick == "redteam":
+                    api.expect(
+                        work.get_by_role("button", name="Verify record")
+                    ).to_have_count(0)
+                    api.expect(work).to_contain_text("Passed at check")
+                    api.expect(work).to_contain_text("c" * 64)
+                    daily = payload["daily_check"]
+                    pin = daily.pop("audit_at_check")
+                    daily.update(verdict="BLOCK", receipt_bound=True)
+                    notice = page.locator("#bridge-audit")
+                    for reason, label in (
+                        ("red_team_missing", "Audit required"),
+                        ("red_team", "Audit unverified"),
+                    ):
+                        daily["review"] = {"repair": reason}
+                        api.expect(work).to_contain_text(label)
+                        api.expect(notice).to_contain_text(label)
+                        api.expect(page.locator("#audit-pin")).to_have_text("")
+                        api.expect(work.locator("summary")).to_have_count(0)
+                    daily["receipt_bound"] = False
+                    api.expect(notice).to_be_hidden()
+                    api.expect(work).not_to_contain_text("Audit unverified")
+                    daily.update(receipt_bound=True, audit_at_check=pin, verdict="WARN")
+                    api.expect(work).to_contain_text("Passed at check")
+                    api.expect(notice).to_be_hidden()
+                else:
+                    api.expect(work).to_contain_text(
+                        "Tokens unknown" if i == 5 else f"{i} in · 0 out"
+                    )
+                    api.expect(work).to_contain_text("Execution intent")
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                page.locator("#back-bricks").click()
+            assert not errors
 
 
 def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypatch):
@@ -6020,8 +6689,141 @@ def test_live_wrapper_preserves_command_when_telemetry_cannot_start(
     assert "telemetry unavailable" in capsys.readouterr().err
 
 
+def test_live_failed_child_stops_waiting_and_preserves_command(
+    tmp_path, monkeypatch, capsys
+):
+    from types import SimpleNamespace
+    from factoryline import cli_studio as ui
+
+    calls = []
+    monkeypatch.setattr(ui, "_spawn_live", lambda args: SimpleNamespace(poll=lambda: 1))
+    monkeypatch.setattr(ui, "_activity_url", lambda *_: None)
+    monkeypatch.setattr(time, "sleep", lambda n: pytest.fail("slept after viewer exit"))
+    monkeypatch.setattr(
+        ui, "_run_live_operation", lambda *args: calls.append(args) or 7
+    )
+    command = ["--root", str(tmp_path), "--host", "terminal"]
+    assert ui.run_live([*command, "--attach"]) == 2
+    assert "factory doctor --strict" in capsys.readouterr().err
+    assert ui.run_live([*command, "--", "factory", "check"]) == 7
+    assert len(calls) == 1 and calls[0][2] == ["factory", "check"]
+    assert calls[0][1].is_dir() and not (calls[0][1] / "viewer.lock").exists()
+
+
+def test_live_preflight_reports_dependency_without_leaking_exception(
+    tmp_path, monkeypatch, capsys
+):
+    import builtins
+    from factoryline import cli_studio as ui
+
+    original = builtins.__import__
+
+    def missing(name, *args, **kwargs):
+        if name == "studio":
+            raise ModuleNotFoundError("private/workspace", name="yaml")
+        return original(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", missing)
+    report = ui.live_readiness()
+    assert not report["ok"] and report["state"] == "IMPORT_FAILED"
+    assert "PyYAML" in report["reason"] and "private" not in str(report)
+    assert "pip" in report["remediation"]
+    assert ui.run_live(["--root", str(tmp_path)]) == 2
+    message = capsys.readouterr().err
+    assert "PyYAML" in message and "private" not in message
+
+
+def test_live_startup_keeps_session_analysis_lazy():
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            "import sys;sys.path.insert(0,sys.argv[1]);"
+            "from factoryline.cli_studio import _live_options;"
+            "assert _live_options(['--attach'])[0].attach;"
+            "assert 'factoryline.agent_contract' not in sys.modules;"
+            "assert 'factoryline.audit_taxonomy' not in sys.modules",
+            str(Path(__file__).parents[1]),
+        ],
+        capture_output=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_live_build_identity_covers_assets_and_is_stable_per_process(
+    tmp_path, monkeypatch
+):
+    import shutil
+    from factoryline import live_activity as live
+
+    fingerprint = live.viewer_fingerprint
+    root = Path(live.__file__).parent
+    for name in live._VIEWER_INPUTS:
+        shutil.copyfile(root / name, tmp_path / name)
+    original = fingerprint()
+    monkeypatch.setattr(live, "__file__", str(tmp_path / "live_activity.py"))
+    try:
+        for name in live._VIEWER_INPUTS:
+            live._viewer_bundle.cache_clear()
+            assert fingerprint() == original
+            asset = tmp_path / name
+            before = (
+                live.viewer_template(name, "first") if name.endswith(".html") else None
+            )
+            asset.write_bytes(asset.read_bytes() + b" ")
+            assert fingerprint() == original
+            if before:
+                assert live.viewer_template(name, "first") == before
+                assert live.viewer_template(name, "second") != before
+            live._viewer_bundle.cache_clear()
+            assert fingerprint() != original
+            shutil.copyfile(root / name, asset)
+    finally:
+        live._viewer_bundle.cache_clear()
+
+
+def test_live_attach_rechecks_health_after_older_launcher_replaces_marker(
+    tmp_path, monkeypatch
+):
+    from http.server import ThreadingHTTPServer
+    from threading import Thread
+    from factoryline import cli_studio, live_activity as live, studio
+
+    directory = live.live_directory(tmp_path, create=True)
+    handler = type("TestViewer", (studio._ActivityHandler,), {"studio_root": tmp_path})
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_port
+            live.publish_viewer(directory, port)
+            old = "a" * 64
+            live.write_live_record(directory / "viewer.json", {"port": 0})
+            url = f"http://127.0.0.1:{port}/activity"
+            assert cli_studio._activity_url(tmp_path, directory) == url
+            assert cli_studio._activity_url(tmp_path / "other", directory) is None
+            send = handler._json
+            monkeypatch.setattr(
+                handler,
+                "_json",
+                lambda self, status, data: send(
+                    self, status, dict(data, viewer_sha256=old)
+                ),
+            )
+            assert cli_studio._activity_url(tmp_path, directory) is None
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def test_serve_activity_publishes_a_bounded_live_record(tmp_path, monkeypatch, capsys):
-    from factoryline import studio
+    from factoryline import live_activity as live, studio
     from factoryline.live_activity import live_directory, live_record, write_live_record
 
     state = live_directory(tmp_path, create=True)
@@ -6031,6 +6833,13 @@ def test_serve_activity_publishes_a_bounded_live_record(tmp_path, monkeypatch, c
     viewer = state / "viewer.json"
     record = live_record(viewer)
     assert 0 < record["port"] <= 65535
+    assert record["viewer_sha256"] == live.viewer_fingerprint()
+    for index in range(12):
+        monkeypatch.setattr(live, "viewer_fingerprint", lambda i=index: f"{i:064x}")
+        live.publish_viewer(state, 3000 + index)
+    assert live_record(state / "viewer-builds.json") == {
+        f"{i:064x}": 3000 + i for i in range(8, 12)
+    }
     assert (
         capsys.readouterr().out.strip() == f"http://127.0.0.1:{record['port']}/activity"
     )
@@ -6136,6 +6945,20 @@ def test_live_viewer_can_be_embedded_by_ide_panes_but_studio_cannot(tmp_path):
             assert "@media (max-width: 520px)" in body
             assert 'data-empty="true"' in body
             assert 'opencode: "OpenCode"' in body
+            assert "Review latest proof" in body
+            connection.request("GET", "/api/live/studio")
+            response = connection.getresponse()
+            assert response.status == 403
+            response.read()
+            connection.request(
+                "GET",
+                "/api/live/studio",
+                headers={"X-Factory-Studio-Token": "local-proof"},
+            )
+            response = connection.getresponse()
+            assert response.status == 200 and json.loads(response.read()) == {
+                "status": "NO_RECEIPT"
+            }
             connection.request("POST", "/api/activity/stop")
             response = connection.getresponse()
             assert response.status == 405
@@ -7130,6 +7953,11 @@ def test_live_assist_denies_arbitrary_actions(tmp_path):
         }
         path = "/api/live/recheck"
         try:
+            from factoryline.cli_studio import _activity_url
+            from factoryline.live_activity import write_live_record
+
+            write_live_record(tmp_path / "viewer.json", {"port": server.server_port})
+            assert _activity_url(tmp_path, tmp_path) is None
             for auth, expected in (({}, 403), (headers, 200)):
                 conn.request("GET", "/api/live/context", headers=auth)
                 response = conn.getresponse()
@@ -7453,7 +8281,10 @@ def test_studio_grill_plans_only_a_confirmed_independent_slice(tmp_path):
         _intake_round(tmp_path, draft, "confirm", confirmed=True)
 
 
-def test_static_scan_cli_publishes_only_explicit_scope(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("auto_panel", [True, False])
+def test_static_scan_cli_publishes_only_explicit_scope(
+    tmp_path, monkeypatch, capsys, auto_panel
+):
     from factoryline import cli_bootstrap, live_activity as live
 
     monkeypatch.chdir(tmp_path)
@@ -7463,7 +8294,14 @@ def test_static_scan_cli_publishes_only_explicit_scope(tmp_path, monkeypatch, ca
     root = tmp_path / "sample"
     root.mkdir()
     (root / "app.py").write_text("def ready(): return True\n", encoding="utf8")
-    directory = live.live_directory(tmp_path, create=True)
+    viewing = tmp_path
+    if auto_panel:
+        from factoryline import cli_studio
+
+        viewing = root
+        monkeypatch.setattr(cli_bootstrap, "_auto_panel", lambda *_: "vscode")
+        monkeypatch.setattr(cli_studio, "present_live", lambda *_: None)
+    directory = live.live_directory(viewing, create=True)
     live.write_live_record(directory / "viewer.json", {"port": 4567})
     for strict in (False, True):
         args = [
@@ -7480,7 +8318,7 @@ def test_static_scan_cli_publishes_only_explicit_scope(tmp_path, monkeypatch, ca
         result = json.loads(capsys.readouterr().out)
         assert code == (2 if strict else 0)
         assert result["verdict"] == "INCOMPLETE"
-        view = live.live_view_snapshot(tmp_path)["operations"][0]
+        view = live.live_view_snapshot(viewing)["operations"][0]
         assert view["verdict"] == ("INCOMPLETE" if strict else "STATIC_CLEAN")
 
 

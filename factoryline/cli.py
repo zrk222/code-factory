@@ -414,8 +414,8 @@ _D_CANARY = _workflow_canary
 _DEFAULT_RUN_FEATURE_CANARY = _run_feature_canary
 
 
-def _doctor_json(checks: list, strict: bool) -> int:
-    installation_ok = all(item[0].ok for item in checks)
+def _doctor_json(checks: list, strict: bool, live: dict) -> int:
+    installation_ok = live["ok"] and all(item[0].ok for item in checks)
     workflow_ok = all(item[1]["ok"] for item in checks)
     provenance_ok = all(item[1].get("provenance_ok", False) for item in checks)
     print(
@@ -425,6 +425,7 @@ def _doctor_json(checks: list, strict: bool) -> int:
                 "installation_ok": installation_ok,
                 "workflow_ok": workflow_ok,
                 "provenance_ok": provenance_ok,
+                "live": live,
                 "modules": [
                     check.__dict__
                     | {
@@ -509,16 +510,20 @@ def _print_doctor_summary(failed: list) -> None:
 
 
 def _doctor_text(
-    mods: list, checks: list, strict: bool, *, elapsed: float | None = None
+    mods: list, checks: list, strict: bool, live: dict, elapsed: float
 ) -> int:
     print("factoryline doctor - Lego assembly compatibility\n" + "=" * 48)
+    if live["ok"]:
+        print("  [       ready]  Live imports and viewer files")
+    else:
+        print(f"  [ unavailable]  {live['reason']} {live['remediation']}")
     for module, (check, workflow) in zip(mods, checks):
         _print_doctor_module(module, check, workflow)
     failed = _doctor_failures(checks)
-    _print_doctor_summary(failed)
-    if elapsed is not None:
-        print(f"checked in {elapsed:.2f}s")
-    return 1 if strict and failed else 0
+    if failed or live["ok"]:
+        _print_doctor_summary(failed)
+    print(f"checked in {elapsed:.2f}s")
+    return 1 if strict and (failed or not live["ok"]) else 0
 
 
 def _doctor(
@@ -526,10 +531,11 @@ def _doctor(
 ) -> int:
     started = time.perf_counter()
     mods, checks = _doctor_checks(no_cache=no_cache)
+    live = _lazy_import("cli_studio", "live_readiness")()
     elapsed = time.perf_counter() - started
     if as_json:
-        return _doctor_json(checks, strict)
-    return _doctor_text(mods, checks, strict, elapsed=elapsed)
+        return _doctor_json(checks, strict, live)
+    return _doctor_text(mods, checks, strict, live, elapsed)
 
 
 def _plan() -> int:
@@ -817,6 +823,17 @@ def _build_parser(
     )
     s.add_argument(
         "--package", help="workspace-relative package bound by the release Oracle"
+    )
+    readback = s.add_mutually_exclusive_group()
+    readback.add_argument(
+        "--intent-status",
+        action="store_true",
+        help="read current persisted package evidence without running any stage",
+    )
+    readback.add_argument(
+        "--stop-hook",
+        action="store_true",
+        help="check a Claude Code Stop event for an explicitly selected persisted feature",
     )
     continuation_output = s.add_mutually_exclusive_group()
     continuation_output.add_argument("--json", action="store_true")
@@ -2302,7 +2319,7 @@ _DIRECT_ROUTES = {
         ("cli_first_lap", "first-lap first-proof scan check adopt"),
         (
             "cli_review_surfaces",
-            "proof-card adoption counterexample guardrail resilience",
+            "proof-card adoption counterexample guardrail resilience explain undo config-init pulse",
         ),
         ("cli_governance_surfaces", "license combine"),
         ("cli_wrap", "wrap"),
@@ -3109,6 +3126,8 @@ def _dispatch_route_group_17(a, capture_command, p):
     if a.cmd != "continue":
         return _UNHANDLED
     try:
+        if a.intent_status or a.stop_hook:
+            return _lazy_import("continuation", "intent_readback")(a)
         usage = (
             json.loads(Path(a.usage_json).read_text(encoding="utf-8"))
             if a.usage_json

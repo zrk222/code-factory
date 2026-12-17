@@ -523,6 +523,25 @@ def test_native_flow_helper_return_reaches_primary_verdict(helper, invocation):
     assert dynamic[0]["facts"]["security_precondition"]["status"] == "SUPPORTED"
 
 
+def test_forward_scan_skips_projection_without_local_helper(monkeypatch):
+    from factoryline import finite_capture, review_integrity
+
+    call = ast.parse("provider.consume(value)", mode="eval").body
+
+    def unexpected_projection(*args):
+        pytest.fail("Forwarding cannot use a call without a source-local helper")
+
+    monkeypatch.setattr(
+        review_integrity, "_security_expr_tainted", unexpected_projection
+    )
+    assert (
+        finite_capture._security_forward_helper_candidate(
+            call, set(), {}, review_integrity
+        )
+        is None
+    )
+
+
 @pytest.mark.parametrize(
     "body, invocation",
     [

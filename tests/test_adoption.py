@@ -2262,7 +2262,7 @@ def test_daily_scan_human_output_explains_findings_and_exit(
     tmp_path, capsys, source, code, finding
 ):
     (tmp_path / "test_app.py").write_text(source, encoding="utf-8")
-    assert main(["scan", "--static-only", "--root", str(tmp_path)]) == code
+    assert main(["scan", "--static-only", "--explain", "--root", str(tmp_path)]) == code
     output = capsys.readouterr().out
     assert finding in output
     assert "Python audited 1/1, limit 2000" in output
@@ -2646,6 +2646,9 @@ def test_scan_evidence_command_keeps_scope_and_incomplete_exit(tmp_path, capsys)
     assert f"factory scan --root '{root}' --deep --max-files 9" in command
     assert "state    : INCOMPLETE" in output
     assert main(["scan", str(root), "--deep"]) == 0
+    concise = capsys.readouterr().out.splitlines()
+    assert len(concise) == 1 and "limited coverage" in concise[0]
+    assert main(["scan", str(root), "--deep", "--explain"]) == 0
     output = capsys.readouterr().out
     assert "state    : INCOMPLETE" in output
     assert (
@@ -5786,6 +5789,9 @@ def test_scan_leads_with_a_plain_result_and_says_how_to_fix_each_finding(
 
     (tmp_path / "ship.py").write_text("def ship(order):\n    return order\n")
     assert main(["scan", "--root", str(tmp_path), "--static-only"]) == 0
+    concise = capsys.readouterr().out.splitlines()
+    assert len(concise) == 1 and "1 Python file audited" in concise[0]
+    assert main(["scan", "--root", str(tmp_path), "--static-only", "--explain"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[2] == (
         "result   : No problems found in 1 Python file (static checks; coverage below)."
@@ -5868,43 +5874,54 @@ def test_safe_fix_source_rewrites_only_mechanical_findings():
         assert safe_fix_source(source, rows) == (source, [])
 
 
-def test_scan_fix_previews_then_applies_safe_rewrites(tmp_path, monkeypatch, capsys):
-    import io
-
+def test_scan_fix_reviews_mechanical_rewrites_through_one_writer(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli_review_surfaces as review
     from factoryline.cli import main
-
-    target = tmp_path / "demo.py"
-    target.write_text(_AUTOFIX_SOURCE, encoding="utf-8")
-    assert main(["scan", "--root", str(tmp_path), "--static-only"]) == 2
-    assert (
-        "autofix  : 3 findings have a safe automatic fix; "
-        "preview them with factory scan --fix" in capsys.readouterr().out
-    )
-
-    monkeypatch.setattr("sys.stdin", io.StringIO(""))
-    assert main(["scan", "--root", str(tmp_path), "--static-only", "--fix"]) == 2
-    out = capsys.readouterr().out
-    assert "-        return yaml.load(handle, Loader=yaml.FullLoader)" in out
-    assert "+        return yaml.safe_load(handle)" in out
-    assert "+    except Exception:" in out
-    assert "Preview only: 3 safe fixes in 1 file. Apply them with --fix --yes." in out
-    assert target.read_text(encoding="utf-8") == _AUTOFIX_SOURCE
-
-    assert (
-        main(["scan", "--root", str(tmp_path), "--static-only", "--fix", "--yes"]) == 2
-    )
-    out = capsys.readouterr().out
-    assert "Applied 3 fixes in 1 file. Review with git diff" in out
-    assert target.read_text(encoding="utf-8") == _AUTOFIXED_SOURCE
-
-    assert main(["scan", "--root", str(tmp_path), "--static-only", "--json"]) == 2
-    result = json.loads(capsys.readouterr().out)
     from factoryline.protocol import _scan_findings
 
-    assert [row["code"] for row in _scan_findings(result)] == ["SECURITY_SHELL_COMMAND"]
+    monkeypatch.setattr(review.Path, "home", lambda: tmp_path / "user")
+    root = tmp_path / "code"
+    root.mkdir()
+    target = root / "demo.py"
+    target.write_text(_AUTOFIX_SOURCE, encoding="utf-8")
+    original = target.read_bytes()
+    flags = ["scan", "--root", str(root), "--static-only"]
 
-    assert main(["scan", "--root", str(tmp_path), "--fix", "--json"]) == 2
-    assert "--fix prints a diff; drop --json" in capsys.readouterr().err
+    assert main(flags) == 2
+    assert (
+        "fixes    : 3 safe fixes ready; review them with factory scan --fix"
+        in capsys.readouterr().out
+    )
+
+    # Agents get the same reviewed edits as data, and nothing is written.
+    assert main(flags + ["--fix", "--json"]) == 2
+    proposed = json.loads(capsys.readouterr().out)["proposed_fixes"]
+    assert sorted((row["line"], row["rule"]) for row in proposed) == [
+        (8, "SECURITY_UNSAFE_YAML"),
+        (12, "SECURITY_SHELL_COMMAND"),
+        (22, "QUALITY_BARE_EXCEPT"),
+    ]
+    assert all(row["finding_id"] and row["source_sha256"] for row in proposed)
+    assert target.read_bytes() == original
+
+    # Writing stays with a person at a terminal, after Enter, and undo restores it.
+    assert main(flags + ["--fix"]) == 2
+    assert "require an interactive terminal" in capsys.readouterr().err
+    monkeypatch.setattr(review.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(review.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(review, "_review_key", lambda: "\r")
+    assert main(flags + ["--fix"]) == 2
+    out = capsys.readouterr().out
+    assert "yaml.safe_load(handle)" in out
+    assert "except Exception no longer catches KeyboardInterrupt" in out
+    assert target.read_text(encoding="utf-8") == _AUTOFIXED_SOURCE
+    assert main(flags + ["--json"]) == 2
+    rows = _scan_findings(json.loads(capsys.readouterr().out))
+    assert [row["code"] for row in rows] == ["SECURITY_SHELL_COMMAND"]
+    assert main(["undo", "--root", str(root)]) == 0
+    assert target.read_bytes() == original
 
 
 def test_scan_result_line_leaves_out_findings_a_baseline_accepted():
@@ -6089,3 +6106,336 @@ def test_scan_human_baseline_distinguishes_raw_findings_from_gate(tmp_path, caps
     out = capsys.readouterr().out
     assert "could not check everything" in out and "gate     : BLOCKED" in out
     assert "2 Python files exceed the scan limit" in out
+
+
+def test_daily_repair_and_undo_with_recheck(tmp_path, monkeypatch, capsys):
+    from factoryline import cli_review_surfaces as review
+
+    user = tmp_path / "profile"
+    root = tmp_path / "service"
+    root.mkdir()
+    monkeypatch.setattr(review.Path, "home", lambda: user)
+    file = root / "client.py"
+    source = b'import subprocess\r\nimport requests\r\nsubprocess.run(["whoami"], shell=True)\r\nresponse = requests.get(url)\r\n'
+    file.write_bytes(source)
+    argv = ["scan", "--root", str(root), "--static-only"]
+    assert main(argv) == 2
+    capsys.readouterr()
+    assert main(["explain", "SECURITY_SHELL_COMMAND", "--root", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert (
+        "client.py:3" in out and "subprocess.run" in out and "owner and reason" in out
+    )
+    assert main(argv + ["--fix"]) == 2
+    assert "interactive" in capsys.readouterr().err
+    assert file.read_bytes() == source
+    monkeypatch.setattr(review.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(review.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(review, "_review_key", lambda: "\r")
+    assert main(argv + ["--fix"]) == 0
+    out = capsys.readouterr().out
+    assert "- subprocess.run" in out and "Rechecking" in out and "timeout=10" in out
+    assert file.read_bytes() == source.replace(b"True", b"False").replace(
+        b"(url)", b"(url, timeout=10)"
+    )
+    undo = ["undo", "--root", str(root)]
+    after = file.read_bytes()
+    file.write_bytes(after + b"# user edit\r\n")
+    assert main(undo) == 2
+    assert file.read_bytes().endswith(b"# user edit\r\n")
+    file.write_bytes(after)
+    assert main(undo) == 0
+    assert file.read_bytes() == source
+    assert main(undo) == 2
+
+
+def test_daily_review_refuses_ambiguous_or_drifted_source(tmp_path):
+    from factoryline import cli_coordination as coordination
+    from factoryline import cli_review_surfaces as review
+    import hashlib
+
+    path = tmp_path / "a.py"
+    raw = b'import requests\nimport subprocess\nrequests = client\nrequests.get(url)\nsubprocess.run(["echo","hi"],shell=True)\n'
+    path.write_bytes(raw)
+    source = dict(path="a.py", sha256=hashlib.sha256(raw).hexdigest())
+    assert list(review._source_edits(tmp_path, source, {})) == []
+    path.write_bytes(raw + b"# drift")
+    with pytest.raises(ValueError, match="stale"):
+        list(review._source_edits(tmp_path, source, {}))
+    with pytest.raises(ValueError):
+        coordination._review_target(tmp_path, "../other.py")
+    with pytest.raises(ValueError):
+        review._apply_reviewed(tmp_path, [dict(path="a.py", sha=source["sha256"])])
+    assert path.read_bytes() == raw + b"# drift"
+
+
+def test_daily_review_policy_and_history(tmp_path, monkeypatch, capsys):
+    from factoryline import cli_review_surfaces as review
+
+    monkeypatch.setattr(review.Path, "home", lambda: tmp_path / "user")
+    root = tmp_path / "repo"
+    root.mkdir()
+    flags = ["--root", str(root)]
+    assert main(["config-init", *flags]) == 0
+    assert main(["config-init", *flags]) == 2
+    target = root / "factory.toml"
+    assert target.exists()
+    assert main(["undo", *flags]) == 0
+    assert not target.exists()
+    target.write_text(
+        '[scan]\nfail_on="medium"\nignore_paths=["generated/**"]\n', encoding="utf-8"
+    )
+    (root / "source.py").write_text("value=1\n", encoding="utf-8")
+    capsys.readouterr()
+    argv = ["scan", "--static-only", *flags]
+    assert main(argv + ["--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["gate"]["threshold"] == "MEDIUM"
+    assert main(argv + ["--fail-on", "low", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["gate"]["threshold"] == "LOW"
+    assert main(argv) == 0
+    assert len(capsys.readouterr().out.strip().splitlines()) == 1
+    assert main(argv + ["--explain"]) == 0
+    assert "Python audited" in capsys.readouterr().out
+    (root / "source.py").write_text(_GATE_SOURCE, encoding="utf-8")
+    target.write_text('[scan]\nfail_on="critical"\n', encoding="utf-8")
+    assert main(argv + ["--json"]) == 2
+    captured = capsys.readouterr()
+    gate = json.loads(captured.out)["gate"]
+    assert (gate["threshold"], gate["decision"]) == ("HIGH", "FAIL")
+    assert "--fail-on critical" in captured.err
+    assert main(argv + ["--fail-on", "critical", "--json"]) == 0
+    captured = capsys.readouterr()
+    gate = json.loads(captured.out)["gate"]
+    assert (gate["threshold"], gate["decision"]) == ("CRITICAL", "PASS")
+    assert "cannot raise" not in captured.err
+    target.write_text('[scan]\nfail_on="off"\n', encoding="utf-8")
+    assert main(argv) == 2
+    assert "factory.toml" in capsys.readouterr().err
+
+
+def test_daily_review_terminal_output_sanitizes_untrusted_text(
+    tmp_path, monkeypatch, capsys
+):
+    from argparse import Namespace
+
+    from factoryline import cli_first_lap, cli_review_surfaces as review
+
+    monkeypatch.setattr(review.Path, "home", lambda: tmp_path / "user")
+    path = "foo\x1b[2J\u202e.py"
+    finding = {"severity": "HIGH", "code": "RULE", "path": path}
+    cli_first_lap._print_scan_blocking_reason({"findings": [finding]}, {})
+    review._remember_findings(tmp_path, [finding], {})
+    review._explain_review(Namespace(report=None, finding="RULE"), tmp_path)
+
+    def refusal(*_args):
+        raise OSError(path)
+
+    monkeypatch.setattr(review, "review_scan", refusal)
+    monkeypatch.setattr(
+        cli_first_lap, "_execute_scan_request", lambda *_args: ({}, 0, True)
+    )
+    assert cli_first_lap._review_and_scan(Namespace(fix=True), True, None)[1] == 2
+    output = capsys.readouterr()
+    assert output.out.count("foo?[2J?.py") == 2
+    assert "foo?[2J?.py" in output.err
+    assert not any(char in output.out + output.err for char in "\x1b\u202e")
+
+
+def test_daily_triage_accepts_only_selected_row_and_undo(tmp_path, monkeypatch, capsys):
+    from factoryline import cli_review_surfaces as review
+
+    monkeypatch.setattr(review.Path, "home", lambda: tmp_path / "user")
+    root = tmp_path / "code"
+    root.mkdir()
+    file = root / "run.py"
+    file.write_text(
+        'import subprocess\nsubprocess.run(["whoami"], shell=True)\nsubprocess.run(["date"], shell=True)\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(review.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(review.sys.stdout, "isatty", lambda: True)
+    keys = iter(["down", "up", "a", "s", "\r"])
+    replies = iter(["owner", "legacy reviewed", ""])
+    monkeypatch.setattr(review, "_review_key", lambda: next(keys))
+    monkeypatch.setattr("builtins.input", lambda _: next(replies))
+    flags = ["--root", str(root)]
+    assert main(["scan", "--static-only", "--triage", *flags]) == 2
+    target = root / ".factory/scan-baseline.json"
+    rows = json.loads(target.read_bytes())["entries"]
+    assert (
+        len(rows) == 1
+        and rows[0]["owner"] == "owner"
+        and rows[0]["reason"] == "legacy reviewed"
+    )
+    assert main(["undo", *flags]) == 0
+    assert not target.exists()
+
+
+def test_daily_pulse_limits_and_week(tmp_path, monkeypatch, capsys):
+    from factoryline import live_activity as live
+
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+    with live.app_scope("qa"):
+        folder = live.live_directory(tmp_path, create=True)
+        op = live.LiveOperation(folder, "factory", "scan", "vscode")
+        assert live.live_pulse(tmp_path)["latest"]["state"] == "running"
+        op.record(status="finished", exit_code=2)
+        view = live.live_pulse(tmp_path)
+        assert view["latest"]["state"] == "red"
+        assert set(view["latest"]) == {
+            "action",
+            "id",
+            "elapsed_ms",
+            "state",
+            "started_ms",
+        }
+        op = live.LiveOperation(folder, "factory", "scan", "vscode")
+        op.record(status="finished", exit_code=0)
+        assert live.live_pulse(tmp_path)["latest"]["state"] != "green"
+    for flag in ([], ["--week"]):
+        assert main(["pulse", "--app", "qa", "--root", str(tmp_path), *flag]) == 0
+        assert len(capsys.readouterr().out.strip().splitlines()) == 1
+
+
+def test_review_scan_keeps_existing_file_on_cancel_and_invalid_baseline(
+    tmp_path, monkeypatch
+):
+    from argparse import Namespace
+    from factoryline import cli_review_surfaces as review
+    from factoryline.first_lap import SCAN_BASELINE_SCHEMA
+
+    monkeypatch.setattr(review.Path, "home", lambda: tmp_path / "settings")
+    current = tmp_path / "app.py"
+    raw = b"import requests\nrequests.get(url)\n"
+    current.write_bytes(raw)
+    result = dict(
+        static_security=dict(
+            findings=[], sources=[dict(path="app.py", sha256=review._edit_digest(raw))]
+        )
+    )
+    monkeypatch.setattr(review, "_review_key", lambda: "n")
+    assert review.review_scan(Namespace(root=tmp_path, triage=False), result) is False
+    assert current.read_bytes() == raw
+    baseline = tmp_path / "review.json"
+    document = {"schema": SCAN_BASELINE_SCHEMA, "entries": []}
+    assert (
+        review.write_review_baseline(tmp_path, "review.json", document, None)
+        == baseline
+    )
+    saved = baseline.read_bytes()
+    with pytest.raises(ValueError, match="changed"):
+        review.write_review_baseline(tmp_path, "review.json", document, None)
+    assert saved == baseline.read_bytes()
+
+
+def test_daily_review_rolls_back_partial_batch_and_recovers(tmp_path, monkeypatch):
+    from factoryline import cli_coordination as review
+
+    root = tmp_path / "project"
+    root.mkdir()
+    monkeypatch.setattr(review.Path, "home", lambda: tmp_path / "home")
+    for name in ("one.py", "two.py"):
+        (root / name).write_bytes(b"a\n")
+    review._write_reviewed(root, "factory.toml", None, b"[scan]\n")
+    writes = [(f, b"a\n", b"b\n") for f in ("one.py", "two.py")]
+    replace = review._replace_review
+
+    def interrupt(root, name, before, after):
+        if name == "two.py":
+            raise OSError("test save failure")
+        return replace(root, name, before, after)
+
+    monkeypatch.setattr(review, "_replace_review", interrupt)
+    with pytest.raises(OSError, match="save failure"):
+        review._write_batch(root, writes)
+    assert all((root / name).read_bytes() == b"a\n" for name, _, _ in writes)
+    review._undo_review(root)
+    assert not (root / "factory.toml").exists()
+    monkeypatch.setattr(review, "_replace_review", replace)
+    review._write_batch(root, writes)
+    review._undo_review(root)
+    assert all((root / name).read_bytes() == b"a\n" for name, _, _ in writes)
+    assert review._display_value("\x1b\u202efile.py") == "??file.py"
+
+
+def test_review_approval_requires_current_scan_and_denies_links(tmp_path, monkeypatch):
+    from factoryline import cli_coordination as coordination
+    from factoryline import cli_review_surfaces as review
+    from argparse import Namespace
+    from factoryline.adoption import run_repo_scan
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    path = root / "run.py"
+    path.write_bytes(b'import subprocess\nsubprocess.run(["whoami"],shell=True)\n')
+    result = run_repo_scan(root, deep=False)
+    row = result["static_security"]["findings"][0]
+    path.write_bytes(b"changed=True\n")
+    replies = iter(["owner", "reason", ""])
+    monkeypatch.setattr("builtins.input", lambda _: next(replies))
+    with pytest.raises(ValueError, match="changed"):
+        review._accept_selected(
+            root,
+            Namespace(no_baseline=False, baseline=None),
+            result,
+            {row["finding_id"]},
+        )
+    assert not (root / ".factory/scan-baseline.json").exists()
+    alias = root / "alias.py"
+    alias.hardlink_to(path)
+    with pytest.raises(ValueError, match="single regular"):
+        coordination._review_target(root, "alias.py")
+
+
+def test_review_parent_binding_and_file_permissions(tmp_path, monkeypatch):
+    from factoryline import cli_coordination as review
+    import os
+    import stat
+
+    root = tmp_path.resolve()
+    path = root / "app.py"
+    path.write_bytes(b"a=1\n")
+    path.chmod(0o640)
+    mode = stat.S_IMODE(path.stat().st_mode)
+    review._replace_review(root, path.name, b"a=1\n", b"a=2\n")
+    assert stat.S_IMODE(path.stat().st_mode) == mode
+    with pytest.raises(ValueError, match="changed"):
+        review._replace_review(root, path.name, b"a=1\n", b"a=3\n")
+    assert path.read_bytes() == b"a=2\n"
+    if os.name != "nt":
+        other = root / "moved"
+        other.mkdir()
+        (other / path.name).write_bytes(path.read_bytes())
+        fd = os.open(other, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with pytest.raises(ValueError, match="directory changed"):
+                review._pinned_preimage(path, fd, path.read_bytes())
+        finally:
+            os.close(fd)
+        path.chmod(0o4750)
+        with pytest.raises(ValueError, match="permissions"):
+            review._replace_review(root, path.name, path.read_bytes(), b"a=3\n")
+        assert not list(root.glob(".cf-review-*"))
+
+
+def test_review_rechecks_acceptance_inside_locked_batch(tmp_path, monkeypatch):
+    from factoryline import cli_coordination as review
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    monkeypatch.setattr(review.Path, "home", lambda: tmp_path / "user")
+    source = root / "changed.py"
+    source.write_bytes(b"accepted")
+    expected = {source.name: review._edit_digest(source.read_bytes())}
+    original = review._private_replace
+
+    def drift(*args):
+        original(*args)
+        source.write_bytes(b"edited after review")
+
+    monkeypatch.setattr(review, "_private_replace", drift)
+    with pytest.raises(ValueError, match="accepted source changed"):
+        review._write_batch(root, [("baseline.json", None, b"{}")], expected)
+    assert not (root / "baseline.json").exists()
+    assert source.read_bytes() == b"edited after review"

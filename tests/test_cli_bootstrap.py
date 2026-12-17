@@ -3424,13 +3424,13 @@ def test_daily_watch_reads_identical_blobs_once_but_verifies_every_path(
     git("add", "copy.py")
     monkeypatch.setattr(daily, "_watch_identity", lambda *_: "scanner")
     requests = []
-    original = daily._watch_cat_file
+    original = repo_coordination._blob_responses
     diffs = []
     checked_git = repo_coordination._check_git
 
-    def cat(root, deadline, mode, request):
-        requests.append((mode, len(request.splitlines())))
-        return original(root, deadline, mode, request)
+    def cat(proc, sizes, action, deadline):
+        requests.append((action, len(sizes)))
+        return original(proc, sizes, action, deadline)
 
     def count(root, deadline, *argv):
         if argv == daily._INDEX_DIFF:
@@ -3439,13 +3439,123 @@ def test_daily_watch_reads_identical_blobs_once_but_verifies_every_path(
 
     with daily.staged_session(tmp_path) as run:
         assert run("prepare")["state"] == "READY"
-        monkeypatch.setattr(daily, "_watch_cat_file", cat)
+        monkeypatch.setattr(repo_coordination, "_blob_responses", cat)
         monkeypatch.setattr(repo_coordination, "_check_git", count)
         assert run("check")["reused_scan"]
         assert len(diffs) == 2
-        assert requests == [("--batch-check", 1), ("--batch", 1)]
+        assert requests == [("info", 1), ("contents", 1)]
         monkeypatch.setattr(cli_ops, "_JANITOR_HISTORY_BYTES", len(value))
         assert run("check")["verdict"] == "BLOCK"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_daily_watch_bounded_groups_and_old_git(tmp_path, monkeypatch, legacy):
+    import hashlib
+    import time
+    from factoryline import cli_first_lap as daily, repo_coordination as repos
+
+    subprocess.run(["git", "init", "-q", "--template=", str(tmp_path)], check=True)
+    expected = {}
+    for i in range(66):
+        data = b"\0\n" * (131073 if i == 65 else i)
+        path = f"file{i}.bin"
+        (tmp_path / path).write_bytes(data)
+        expected[path] = hashlib.sha256(data).hexdigest()
+    git = ["git", "-C", str(tmp_path), "-c", "core.autocrlf=false"]
+    subprocess.run([*git, "add", "-f", "."], check=True)
+    rows = daily._index_changes(subprocess.check_output([*git, *daily._INDEX_DIFF]))[1]
+    original = repos.subprocess.Popen
+    seen = []
+
+    def command(argv, **kwargs):
+        assert kwargs["env"]["GIT_NO_LAZY_FETCH"] == "1"
+        seen.append(argv[-1])
+        if legacy and argv[-1] == "--batch-command":
+            proc = original([*argv[:-1], "--unsupported-cf-option"], **kwargs)
+            assert proc.wait(timeout=5) == 129  # Exercise an already closed stdin pipe.
+            proc.args = argv
+            return proc
+        return original(argv, **kwargs)
+
+    monkeypatch.setattr(repos.subprocess, "Popen", command)
+    daily._watch_verify_blobs(tmp_path, time.monotonic() + 10, rows, expected)
+    assert seen == ["--batch-command"] + (
+        ["--batch-check", "--batch"] if legacy else []
+    )
+    expected[rows[-1][0]] = "0" * 64
+    with pytest.raises(ValueError, match="bytes changed"):
+        daily._watch_verify_blobs(tmp_path, time.monotonic() + 10, rows, expected)
+
+
+@pytest.mark.parametrize(
+    ("reply", "code", "reason"),
+    [
+        (b"H", 0, "metadata changed"),
+        (b"HO blob 4\nabc\n", 0, "metadata changed"),
+        (b"O tree 3\n", 0, "missing"),
+        (b"O blob -3\n", 0, "missing"),
+        (b"O blob 2000001\n", 0, "exceeded"),
+        (b"HHab", 0, "Truncated"),
+        (b"HHabc!", 0, "terminator"),
+        (b"HHabc\nextra", 0, "Cannot revalidate"),
+        (b"HHabc\n", 129, "Cannot revalidate"),
+        (b"", 1, "missing"),
+    ],
+)
+def test_daily_watch_rejects_invalid_blob_stream(
+    tmp_path, monkeypatch, reply, code, reason
+):
+    import io
+    import time
+    from contextlib import nullcontext
+    from factoryline import repo_coordination as repos
+
+    oid = "a" * 40
+    stream = reply.replace(b"H", b"O blob 3\n").replace(b"O", oid.encode())
+    proc = SimpleNamespace(
+        stdin=io.BytesIO(),
+        stdout=io.BytesIO(stream),
+        args=["--batch-command"],
+        wait=lambda **_: code,
+        poll=lambda: code,
+        kill=lambda: None,
+    )
+    calls = []
+
+    def launch(argv, **kwargs):
+        calls.append(argv[-1])
+        return nullcontext(proc)
+
+    monkeypatch.setattr(repos.subprocess, "Popen", launch)
+    with pytest.raises(ValueError, match=reason):
+        repos._staged_blob_digests(
+            tmp_path, time.monotonic() + 5, [("item", oid)], 2000000, 96000000
+        )
+    assert calls == ["--batch-command"]
+    if reason == "exceeded":
+        assert b"contents" not in proc.stdin.getvalue()
+
+
+def test_daily_watch_stalled_git_is_reaped_under_deadline(tmp_path, monkeypatch):
+    import time
+    from factoryline import repo_coordination as repos
+
+    original = repos.subprocess.Popen
+    children = []
+
+    def stalled(argv, **kwargs):
+        child = original(
+            [sys.executable, "-I", "-c", "import time; time.sleep(30)"], **kwargs
+        )
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(repos.subprocess, "Popen", stalled)
+    with pytest.raises(repos.CheckDeadline):
+        repos._staged_blob_digests(
+            tmp_path, time.monotonic() + 0.5, [("x", "f" * 40)], 100, 100
+        )
+    assert len(children) == 1 and children[0].poll() is not None
 
 
 def test_daily_watch_rejects_missing_staged_blob(tmp_path, monkeypatch):
@@ -4504,7 +4614,12 @@ def test_daily_check_security_policy_ignores_candidate_override(
     policy.parent.mkdir()
     policy.write_text(
         json.dumps(
-            {"required_security": {"staged": ["patterns"], "pr": ["dependencies"]}}
+            {
+                "required_security": {
+                    "staged": ["patterns"],
+                    "pr": ["dependencies", "red_team"],
+                }
+            }
         ),
         encoding="utf8",
     )
@@ -4529,8 +4644,70 @@ def test_daily_check_security_policy_ignores_candidate_override(
     assert staged["verdict"] == "BLOCK"
     commit("override")
     result = _daily_verdict(tmp_path, capsys, "--since", "HEAD~1")
-    assert result["security_controls"]["missing_required"] == ["dependencies"]
+    assert result["security_controls"]["missing_required"] == [
+        "dependencies",
+        "red_team",
+    ]
     assert result["verdict"] == "BLOCK"
+    assert not result["lanes"]
+    assert result["actions"][0].startswith("red_team:")
+    assert "--redteam-" in result["actions"][0]
+    assert result["review"]["repair"] == "red_team_missing"
+    assert "independent digest" in result["review"]["next_action"]
+    assert any(a.startswith("dependencies:") for a in result["actions"])
+
+
+def test_daily_dependency_receipt_reconciles_changed_inputs(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline.live_activity import _change_impact
+    from factoryline.security_sensors import fast_checks, library_breaches as lb
+
+    _, git, scan = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(lb, "_CACHE", {})
+    monkeypatch.setattr(lb, "_http_fetch", lambda queries: [{} for _ in queries])
+
+    def commit(label):
+        git("add", "-A")
+        git(
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            label,
+        )
+
+    (tmp_path / "requirements.txt").write_text("common==1.0\n")
+    commit("base")
+    private = tmp_path / "private"
+    private.mkdir()
+    manifest = private / "requirements-dev.txt"
+    manifest.write_text("helper==2.0\n")
+    commit("new manifest")
+    scan["fast_checks"]["dependencies"] = fast_checks._dependency_section(tmp_path)[0]
+    flags = ("--since", "HEAD~1", "--check-deps")
+    checked = _daily_verdict(tmp_path, capsys, *flags)
+    assert checked["security_controls"]["states"]["dependencies"] == "checked"
+    assert len(checked["lanes"][0]["advisory_sha256"]) == 64
+    manifest.write_text("helper==3.0\n")
+    (private / "go.sum").write_text("sample\n")
+    commit("changed input and unsupported ecosystem")
+    partial = _daily_verdict(tmp_path, capsys, *flags)
+    assert partial["verdict"] == "BLOCK"
+    assert partial["review"]["repair"] == "dependency_scope"
+    assert "private" not in partial["review"]["next_action"]
+    assert partial["security_controls"]["states"]["dependencies"] == "attention"
+    assert partial["lanes"][-1]["uncovered_manifests"] == 2
+    assert _change_impact(partial["snapshot"]["paths"]) == {"dependencies": 2}
+    scan["fast_checks"]["dependencies"] = fast_checks._dependency_section(tmp_path)[0]
+    fresh = _daily_verdict(tmp_path, capsys, *flags)
+    assert fresh["lanes"][-1]["uncovered_manifests"] == 1
+    assert (
+        fresh["lanes"][0]["advisory_sha256"] != checked["lanes"][0]["advisory_sha256"]
+    )
+    assert fresh["verdict"] == "BLOCK"
 
 
 def test_daily_check_dependency_failure_has_printable_scan_row(
@@ -4642,6 +4819,7 @@ def test_daily_check_security_policy_rejects_unknown_scopes_and_controls():
 
     for bad in (
         {"staged": ["workers"]},
+        {"staged": ["red_team"]},
         {"pr": ["typo"]},
         {"pr": "static"},
         {"all": []},
@@ -4707,3 +4885,26 @@ def test_check_staged_text_skips_unavailable_parser_and_budgeted_paths(
     assert result["coverage"]["json"]["checked"] == 1
     assert result["coverage"]["markdown"]["checked"] == 0
     assert result["findings"] == []
+
+
+def test_assisted_panel_receives_launch_policy_before_workspace_access(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli_studio, cli_bootstrap, repo_coordination
+
+    calls = []
+
+    def stop_at_index(*args):
+        calls.append("index")
+        raise ValueError("fixture ends before index")
+
+    monkeypatch.setattr(repo_coordination, "_check_git", stop_at_index)
+    monkeypatch.setattr(
+        cli_bootstrap, "apply_launch_default_mode", lambda: calls.append("policy")
+    )
+    args = ["--root", str(tmp_path), "--assist"]
+    assert cli_studio.run_live(args) == 2
+    assert "launch policy" in capsys.readouterr().err
+    assert not calls
+    assert cli_bootstrap.main(["live", *args]) == 2
+    assert calls == ["policy", "index"]

@@ -20,6 +20,7 @@ jobs:
     permissions:
       actions: read
       checks: write
+      contents: read
       pull-requests: write
     steps:
       - name: Bind the exact attempt and current pull request
@@ -66,6 +67,7 @@ jobs:
           PR_NUMBER: ${{ steps.bind.outputs.pr }}
           BLOCKING: ${{ vars.FACTORY_REDTEAM_BLOCKING }}
           STRICT: ${{ vars.FACTORY_REDTEAM_STRICT }}
+          INLINE_SUGGESTIONS: ${{ vars.FACTORY_INLINE_SUGGESTIONS }}
         with:
           script: |
             const {workflow_run: run,repository} = context.payload;
@@ -121,6 +123,135 @@ jobs:
               await github.rest.checks.create({owner,repo,name,head_sha:run.head_sha,status:'completed',conclusion,
                 details_url:url,output:{title,summary:body.split('<!-- factory-redteam-state:')[0] + '\n[Full report](' + url + ')'}});
             }
-            if (old?.body === body) return;
-            if (old) await github.rest.issues.updateComment({owner,repo,comment_id:old.id,body});
-            else await github.rest.issues.createComment({owner,repo,issue_number:number,body});
+            if (old?.body !== body) {
+              if (old) await github.rest.issues.updateComment({owner,repo,comment_id:old.id,body});
+              else await github.rest.issues.createComment({owner,repo,issue_number:number,body});
+            }
+            if (!proof || process.env.INLINE_SUGGESTIONS !== 'true' || pr.draft ||
+                !/^[0-9a-f]{40}$/.test(pr.base.sha) || !Number.isSafeInteger(pr.changed_files) ||
+                pr.changed_files < 1 || pr.changed_files > 100) return;
+
+            // The artifact supplies no inline locations or content. Use only GitHub's live diff and blob.
+            const request = {timeout:5000};
+            const args = {owner,repo,pull_number:number,per_page:100,request};
+            const {data: files} = await github.rest.pulls.listFiles(args);
+            if (files.length !== pr.changed_files) return;
+            const candidatesByFile = files.flatMap(file => {
+              const candidates = addedTimeoutCandidates(file);
+              return candidates.length ? [{file,candidates}] : [];
+            }).slice(0,10);
+            if (!candidatesByFile.length) return;
+            const {data: commit} = await github.rest.git.getCommit({owner,repo,commit_sha:run.head_sha,request});
+            if (commit.sha !== run.head_sha || !/^[0-9a-f]{40}$/.test(commit.tree?.sha)) return;
+            const {data: tree} = await github.rest.git.getTree({owner,repo,tree_sha:commit.tree.sha,recursive:'1',request});
+            if (tree.sha !== commit.tree.sha || tree.truncated !== false || tree.tree.length > 20000 ||
+                tree.tree.some(entry => /(?:^|\/)requests(?:$|\.pyc?$|[.\w-]*\.(?:so|pyd)$)/i.test(entry.path))) return;
+            const entries = new Map(tree.tree.map(entry => [entry.path,entry]));
+            const suggestions = [];
+            for (const {file,candidates} of candidatesByFile) {
+              const entry = entries.get(file.filename);
+              if (entry?.sha !== file.sha || entry.type !== 'blob' || !['100644','100755'].includes(entry.mode) ||
+                  !Number.isSafeInteger(entry.size) || entry.size < 1 || entry.size > 131072) continue;
+              const {data: blob} = await github.rest.git.getBlob({owner,repo,file_sha:file.sha,request});
+              if (blob.sha !== entry.sha || blob.encoding !== 'base64' || blob.size !== entry.size ||
+                  typeof blob.content !== 'string' || blob.content.length > 180000) continue;
+              const source = Buffer.from(blob.content,'base64');
+              if (source.length !== blob.size) continue;
+              const calls = requestCallLines(source);
+              const lines = source.toString('utf8').split(/\r?\n/);
+              for (const candidate of candidates) {
+                if (!calls.has(candidate.line) || lines[candidate.line - 1] !== candidate.original) continue;
+                const fence = String.fromCharCode(96).repeat(3);
+                suggestions.push({path:file.filename,line:candidate.line,side:'RIGHT',
+                  body:'Set a timeout so the request can fail instead of waiting indefinitely.\n\n' +
+                    fence + 'suggestion\n' + candidate.replacement + '\n' + fence});
+                if (suggestions.length === 3) break;
+              }
+              if (suggestions.length === 3) break;
+            }
+            if (!suggestions.length) return;
+            const reviewMarker = '<!-- factory-inline-suggestions:' + run.head_sha + ' -->';
+            for (let page = 1; page <= 5; page++) {
+              const {data: reviews} = await github.rest.pulls.listReviews({...args,page});
+              if (reviews.some(review => review.user?.login === 'github-actions[bot]' &&
+                  review.commit_id === run.head_sha && review.body?.startsWith(reviewMarker + '\n'))) return;
+              if (reviews.length < args.per_page) break;
+              if (page === 5) return;
+            }
+            const {data: latestRun} = await github.rest.actions.getWorkflowRun({owner,repo,run_id:run.id});
+            const {data: latestPR} = await github.rest.pulls.get({owner,repo,pull_number:number});
+            if (latestRun.run_attempt !== run.run_attempt || latestRun.status !== 'completed' ||
+                latestPR.state !== 'open' || latestPR.draft || latestPR.head.sha !== run.head_sha ||
+                latestPR.head.ref !== run.head_branch || latestPR.head.repo?.id !== repository.id ||
+                latestPR.base.repo?.id !== repository.id || latestPR.base.ref !== repository.default_branch ||
+                latestPR.base.sha !== pr.base.sha) return;
+            await github.rest.pulls.createReview({owner,repo,pull_number:number,commit_id:run.head_sha,
+              event:'COMMENT',body:reviewMarker + '\nOptional request timeouts for added lines.',comments:suggestions});
+
+            function addedTimeoutCandidates(file) {
+              if (!['added','modified'].includes(file.status) || !/^(?:[\w.-]+\/)*[\w.-]+\.py$/.test(file.filename) ||
+                  file.filename.length > 240 || file.filename.split('/').some(part => part === '.' || part === '..') ||
+                  !/^[0-9a-f]{40}$/.test(file.sha) || typeof file.patch !== 'string' || file.patch.length > 65536) return [];
+              const matches = [];
+              let seen = false, left = 0, right = 0, line = 0, additions = 0, deletions = 0;
+              for (const row of file.patch.replace(/\n$/, '').split('\n')) {
+                const hunk = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(row);
+                if (hunk) {
+                  if (left || right) return [];
+                  seen = true;
+                  left = Number(hunk[1] ?? 1);
+                  line = Number(hunk[2]);
+                  right = Number(hunk[3] ?? 1);
+                  continue;
+                }
+                if (row === '\\ No newline at end of file') continue;
+                if (!seen || ![' ','-','+'].includes(row[0])) return [];
+                if (row[0] !== '+') left--;
+                if (row[0] !== '-') right--;
+                if (left < 0 || right < 0) return [];
+                if (row[0] === '-') {
+                  deletions++;
+                  continue;
+                }
+                if (row[0] === '+') {
+                  additions++;
+                  const prefix = /^\+([ ]{0,80}(?:response = |return )?)requests\.get\(url\)$/.exec(row)?.[1];
+                  if (prefix !== undefined && line > 0 && Number.isSafeInteger(line))
+                    matches.push({line,original:row.slice(1),replacement:prefix + 'requests.get(url, timeout=10)'});
+                }
+                line++;
+              }
+              return left || right || additions !== file.additions || deletions !== file.deletions ? [] : matches;
+            }
+
+            function requestCallLines(source) {
+              // Parse bytes as data. Isolated Python never imports repository files or the requests library.
+              const script = [
+                'import ast, symtable, sys',
+                'source = sys.stdin.buffer.read()',
+                'tree = ast.parse(source)',
+                'nodes = list(ast.walk(tree))',
+                'def request_name(node):',
+                '    return isinstance(node, ast.Name) and node.id == "requests"',
+                'def ambiguous(scope, root=False):',
+                '    for symbol in scope.get_symbols():',
+                '        if symbol.get_name() == "requests" and (symbol.is_assigned() or symbol.is_parameter() or symbol.is_declared_global() or (not root and symbol.is_imported())):',
+                '            return True',
+                '    return any(ambiguous(child) for child in scope.get_children())',
+                'public_import = [a for n in tree.body if isinstance(n, ast.Import) for a in n.names if a.name == "requests" and a.asname is None]',
+                'bindings = [a for n in nodes if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names if (a.asname or a.name.split(".")[0]) in {"requests", "*"}]',
+                'if len(public_import) != 1 or bindings != public_import or ambiguous(symtable.symtable(source, "<source>", "exec"), True):',
+                '    sys.exit(0)',
+                'attribute_reads = {n.value for n in nodes if isinstance(n, ast.Attribute) and request_name(n.value) and isinstance(n.ctx, ast.Load) and not n.attr.startswith("__")}',
+                'if any(request_name(n) and n not in attribute_reads for n in nodes):',
+                '    sys.exit(0)',
+                'for n in nodes:',
+                '    if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "get" and request_name(n.func.value):',
+                '        print(n.lineno)',
+              ].join('\n');
+              const python = process.platform === 'win32' ? 'python.exe' : '/usr/bin/python3';
+              const {status,stdout} = require('node:child_process').spawnSync(python,
+                ['-I','-S','-c',script],{input:source,encoding:'utf8',timeout:2000,maxBuffer:65536,
+                  env:{PATH:process.env.PATH,SystemRoot:process.env.SystemRoot}});
+              return new Set(status === 0 ? stdout.trim().split('\n').map(Number) : []);
+            }

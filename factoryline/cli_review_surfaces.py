@@ -7,9 +7,43 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .cli_coordination import (
+    _display_value,
+    _edit_digest,
+    _private_replace,
+    _read_current,
+    _review_dir,
+    _undo_review,
+    _verify_accepted,
+    _write_batch,
+    _write_reviewed,
+)
+
 
 def add_parser(sub: Any) -> None:
     """Register bounded review and evidence-surface command families."""
+    explain = sub.add_parser(
+        "explain", help="explain one scan finding by rule or unique ID prefix"
+    )
+    explain.add_argument("finding")
+    explain.add_argument(
+        "--report", help="read a saved scan JSON report instead of local history"
+    )
+    undo = sub.add_parser(
+        "undo", help="restore the last review edit if its bytes still match"
+    )
+    config = sub.add_parser(
+        "config-init",
+        help="create a reviewable factory.toml without overwriting a file",
+    )
+    pulse = sub.add_parser(
+        "pulse", help="print the last local check or seven-day verified recap"
+    )
+    pulse.add_argument("--week", action="store_true")
+    pulse.add_argument("--host", default="terminal")
+    pulse.add_argument("--app")
+    for parser in (explain, undo, config, pulse):
+        parser.add_argument("--root", default=".")
     proof_card = sub.add_parser(
         "proof-card",
         help="create a privacy-safe share card from one verified local E2E receipt",
@@ -456,335 +490,476 @@ def run(args: Any) -> int:
         "counterexample": _handle_counterexample,
         "guardrail": _handle_guardrail,
     }
+    if args.cmd in ("explain", "undo", "config-init", "pulse"):
+        return _review_command(args)
     handler = handlers.get(args.cmd, _handle_resilience)
     return handler(args)
 
 
-def _print_file_policy(policy):
-    if not policy:
-        return
-    print(
-        f"File policy · {policy['total']} entries · {len(policy['leads'])} leads · {policy['gaps']} limited or skipped"
-    )
-    if checked := sum(row.get("records_checked", 0) for row in policy["files"]):
-        print(f"  Data review · {checked} records checked locally · values omitted")
-    for lead in policy["leads"][:8]:
-        location = f" line {lead['line']}" if lead.get("line") else ""
-        print(f"  Review {ascii(lead['path'])}{location} · {lead['message']}")
-    if len(policy["leads"]) > 8:
-        print("  Use --json for the complete list of review leads.")
-    groups = {}
-    for row in policy["files"]:
-        if "reason_code" in row and row["handling"] != "python_lane":
-            groups.setdefault(row["reason"], []).append(ascii(row["path"]))
-    for reason, paths in groups.items():
-        extra = f" (+{len(paths) - 4} more in --json)" if len(paths) > 4 else ""
-        print(f"  {', '.join(paths[:4])}{extra} · {reason}")
-
-
-def _print_staged_scope(result: dict) -> None:
-    if scope := result.get("staged_scope"):
-        print(
-            f"Git index: {len(scope['captured'])} captured, {len(scope['excluded'])} excluded by size, "
-            f"{len(scope.get('excluded_factory_paths', []))} reserved .factory paths skipped, "
-            f"{len(scope['deleted_or_nonregular'])} deleted or nonregular; offline source checks."
-        )
-    _print_text_integrity(result.get("text_integrity"))
-
-
-def _print_text_integrity(integrity):
-    if not integrity:
-        return
-    counts = ", ".join(
-        f"{kind} {row['checked']}/{row['matched']} checked, {row['failed']} failed"
-        for kind, row in integrity["coverage"].items()
-        if row["matched"]
-    )
-    if counts:
-        print(f"integrity: {counts}. Syntax and text integrity only.")
-    if integrity["unsupported_extensions"]:
-        suffixes = ", ".join(map(ascii, integrity["unsupported_extensions"]))
-        print(f"outside staged syntax checks: {suffixes}")
-    if integrity["omitted_count"]:
-        for gap in integrity.get("omitted", []):
-            print(f"  {ascii(gap['path'])} · {gap['reason']}")
-
-
-def _read_input(path: str | Path) -> Any:
-    return json.loads(Path(path).read_text(encoding="utf-8"))
-
-
-def _first_lap_init(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    result = first_lap.initialize_first_lap(
-        workspace,
-        mission=args.mission,
-        journeys=args.journeys,
-        holdouts=args.holdouts,
-        overwrite=args.force,
-    )
-    return result, 0
-
-
-def _first_lap_status(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    result = first_lap.first_lap_status(workspace)
-    code = 0 if result.get("state") in {"INITIALIZED", "NOT_INITIALIZED"} else 1
-    return result, code
-
-
-def _first_lap_calibrate(
-    args: Any, workspace: Path, first_lap: Any
-) -> tuple[dict, int]:
-    result = first_lap.verify_verifier_calibration(
-        workspace, _read_input(args.input), strict=args.strict
-    )
-    code = 0 if result.get("state") == "CALIBRATED" else 1
-    return result, code
-
-
-def _first_lap_incident(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    payload = _read_input(args.input)
-    result = first_lap.record_incident(workspace, payload)
-    if args.promote:
-        result = {
-            "recorded": result,
-            "promoted": first_lap.promote_incident(workspace, payload),
-        }
-    return result, 0
-
-
-def _first_lap_promote(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    return first_lap.promote_incident(workspace, _read_input(args.input)), 0
-
-
-def _first_lap_holdout(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    result = first_lap.verify_holdout_boundary(
-        workspace, _read_input(args.input), strict=args.strict
-    )
-    code = 0 if result.get("state") == "VERIFIED" else 1
-    return result, code
-
-
-def _first_lap_observe(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    result = first_lap.verify_observed_first_lap(
-        _read_input(args.input), strict=args.strict
-    )
-    code = 0 if result.get("state") == "OBSERVED" else 1
-    return result, code
-
-
-def _first_lap_failure(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    return (
-        first_lap.classify_failure(
-            args.kind,
-            provider=args.provider,
-            retry_after_seconds=args.retry_after,
-            strict=args.strict,
-        ),
-        0,
+def _describe_row(row, fixes):
+    code = row.get("code") or row.get("rule_id") or "review"
+    fid = row.get("finding_id", "")
+    site = f"{row.get('path', '.')}" + f":{row.get('line', 1)}"
+    call = (row.get("facts") or {}).get("call")
+    hops = [row.get("enclosing_symbol"), call]
+    return dict(
+        id=fid,
+        rule=code,
+        site=site,
+        path=" → ".join(str(v)[:100] for v in hops if v) or "No recorded call path",
+        why=str(
+            row.get("message") or row.get("summary") or "Review the bound evidence."
+        )[:300],
+        fix=fixes.get(code, "Inspect the reported line and rerun the same scan."),
     )
 
 
-def _first_lap_verify(args: Any, workspace: Path, first_lap: Any) -> tuple[dict, int]:
-    result = first_lap.verify_activation(
-        workspace,
-        calibration=_read_input(args.calibration),
-        holdout=_read_input(args.holdout),
-        observed=_read_input(args.observed),
-        strict=args.strict,
-        persist=args.persist,
-    )
-    code = 0 if result.get("state") == "READY" else 1
-    return result, code
+def _explain_review(args, root):
+    if args.report:
+        from .protocol import _scan_findings
 
-
-def _execute_first_lap_command(
-    args: Any, workspace: Path, first_lap: Any
-) -> tuple[dict, int]:
-    handlers = {
-        "init": _first_lap_init,
-        "status": _first_lap_status,
-        "calibrate": _first_lap_calibrate,
-        "incident": _first_lap_incident,
-        "promote": _first_lap_promote,
-        "holdout": _first_lap_holdout,
-        "observe": _first_lap_observe,
-        "failure": _first_lap_failure,
-    }
-    handler = handlers.get(args.first_lap_cmd, _first_lap_verify)
-    return handler(args, workspace, first_lap)
-
-
-def _first_lap_error(exc: Exception) -> dict[str, Any]:
-    return {
-        "schema": "factory.first-lap.error.v1",
-        "marker": "FIRST_LAP_BLOCKED",
-        "code": getattr(exc, "code", "E_FIRST_LAP_INPUT"),
-        "message": str(exc),
-        "authority": "none",
-    }
-
-
-def _render_first_lap_success(result: dict[str, Any]) -> None:
-    print(f"first lap: {result.get('marker', result.get('state', 'READY'))}")
-    if result.get("paths"):
-        for name, path in result["paths"].items():
-            print(f"  {name}: {path}")
-    if result.get("retry_allowed") is not None:
-        print(f"retry allowed: {result['retry_allowed']}")
-
-
-def _render_first_lap_result(args: Any, result: dict[str, Any], code: int) -> None:
-    if args.json:
-        print(json.dumps(result, indent=2, sort_keys=True))
-    elif code == 0:
-        _render_first_lap_success(result)
+        report = json.loads(Path(args.report).read_bytes())
+        rows = [_describe_row(r, {}) for r in _scan_findings(report)]
     else:
-        print(json.dumps(result, indent=2, sort_keys=True), file=sys.stderr)
-
-
-def _print_oracle_hint(result: dict) -> None:
-    """Tests scan cannot judge statically can be settled by running first-proof."""
-    findings = (result.get("static_security") or {}).get("findings") or []
-    unknown = [f for f in findings if f.get("code") == "QUALITY_UNKNOWN_TEST_ORACLE"]
-    if not unknown:
-        return
-    first = unknown[0]
-    print(
-        f"tests    : {len(unknown)} with no assertion scan can recognize (QUALITY_UNKNOWN_TEST_ORACLE)."
-        f" Prove whether {first.get('path', 'one')} (line {first.get('line', '?')}) can fail:"
-        f" factory first-proof --test {first.get('path', '')}"
-    )
-
-
-def _print_scan_lane_blocks(result: dict) -> None:
-    if result.get("fast_checks"):
-        from .security_sensors.fast_checks import format_fast_checks
-
-        for line in format_fast_checks(result["fast_checks"]):
-            print(line)
-    labels = {
-        "python_ast_security": "Python security checks",
-        "native_worker_execution": "Configured workers",
-        "runtime_coverage": "Runtime coverage",
-        "dependencies_and_supply_chain": "Dependencies and supply chain",
-    }
-    for lane in (result.get("deep_audit") or {}).get("lanes", []):
-        if lane.get("state") == "BLOCKED":
-            label = labels.get(lane["measurement_id"], lane["measurement_id"])
-            print(
-                f"blocking : {label}: {lane.get('next_action', 'Review this check.')}"
-            )
-
-
-_EVIDENCE_PURPOSES = {
-    "candidate_inventory": "establish the source files in scope",
-    "python_ast_security": "assess Python source",
-    "native_worker_execution": "measure coverage with signed workers",
-    "runtime_coverage": "measure executed statements and branches",
-    "dependencies_and_supply_chain": "assess the declared dependencies",
-    "non_python_security": "measure coverage for other languages",
-    "pattern_and_guard_path_audit": "check required patterns and guard paths",
-    "requirement_to_test_coverage": "link requirements to non-hollow tests",
-    "documentation_integrity": "verify documentation against project evidence",
-    "workflow_integrity": "verify the declared CI workflow",
-}
-
-
-def _print_scan_gaps(result: dict) -> None:
-    """Explain missing evidence without implying that a rerun alone proves coverage."""
-    deep = result.get("deep_audit")
-    if not deep:
-        print("not cov. : Test coverage receipt needed to measure executed code.")
-        print(
-            "not cov. : Worker receipts needed to establish language-specific coverage."
+        rows = json.loads((_review_dir(root) / "findings.json").read_bytes())
+    token = args.finding
+    hits = [
+        r
+        for r in rows
+        if r["rule"] == token or (len(token) >= 8 and r["id"].startswith(token))
+    ]
+    if len(hits) != 1:
+        raise ValueError(
+            "use a unique finding ID from scan, or provide --report SCAN.json"
         )
-        return
-    for lane in deep.get("lanes", []):
-        if lane.get("applicability_state") == "NOT_APPLICABLE":
-            continue
-        state = lane.get("measurement_state", lane.get("state"))
-        if state not in {"NOT_MEASURED", "NOT_RUN", "INCOMPLETE", "REVIEW_REQUIRED"}:
-            continue
-        name = lane["measurement_id"]
-        purpose = _EVIDENCE_PURPOSES.get(name, "verify " + name.replace("_", " "))
-        need = "review" if state == "REVIEW_REQUIRED" else "evidence"
-        print(f"not cov. : {name} needs {need} to {purpose}.")
-
-
-def _print_scan_evidence_command(
-    result: dict, root: str, max_files: int | None
-) -> None:
-    import os
-    import shlex
-
-    if result.get("staged_scope"):
-        return
-    deep = result.get("deep_audit")
-    quoted_root = (
-        "'" + root.replace("'", "''") + "'" if os.name == "nt" else shlex.quote(root)
-    )
-    command = f"factory scan --root {quoted_root} --deep"
-    if max_files is not None:
-        command += f" --max-files {max_files}"
-    if deep is None:
-        print(f"next     : Run applicable local evidence checks: {command}")
-    elif any(
-        lane.get("measurement_id") == "native_worker_execution"
-        and lane.get("state") == "NOT_RUN"
-        for lane in deep.get("lanes", [])
+    row = hits[0]
+    for label, key in (
+        ("Where", "site"),
+        ("Rule", "rule"),
+        ("Why", "why"),
+        ("Trace", "path"),
+        ("Fix", "fix"),
     ):
+        print(label, _display_value(row[key]))
+    print(
+        "To accept this finding, run factory scan --triage, press a and supply an owner and reason."
+    )
+
+
+def _remember_findings(root, rows, fixes):
+    try:
+        path = _review_dir(root) / "findings.json"
+        summary = [_describe_row(row, fixes) for row in rows[:1000]]
+        _private_replace(path, json.dumps(summary).encode())
+    except (OSError, ValueError):
         print(
-            f"next     : After configuring signed workers, run: {command} --worker-config .factory/native-worker-config.json"
+            "Could not save local explanations. Use factory explain with --report.",
+            file=sys.stderr,
         )
 
 
-def _print_scan_next_actions(
-    result: dict, finding_count: int, root: str, max_files: int | None
-) -> None:
-    if result["state"] == "INCOMPLETE":
-        _print_scan_evidence_command(result, root, max_files)
-        print("next     : Use --strict if automation requires complete evidence.")
-    for action in result.get("next_actions", []):
-        if not finding_count:
-            action = action.replace(
-                "Review every finding and unmeasured lane", "Review unmeasured lanes"
+def _review_command(args):
+    root = Path(args.root).resolve()
+    try:
+        if args.cmd == "undo":
+            _undo_review(root)
+        elif args.cmd == "explain":
+            _explain_review(args, root)
+        elif args.cmd == "pulse":
+            _terminal_pulse(args, root)
+        else:
+            _write_reviewed(
+                root,
+                "factory.toml",
+                None,
+                b'[scan]\nfail_on = "high"\nignore_paths = []\n# baseline = ".factory/scan-baseline.json"\n',
             )
-            action = action.replace(
-                "Review findings and worker coverage/challenge gaps",
-                "Review worker coverage/challenge gaps",
+            print("Created factory.toml. Use factory undo to reverse this change.")
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        IndexError,
+        TypeError,
+        RecursionError,
+    ) as exc:
+        print(f"{args.cmd} refused: {_display_value(exc)}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _terminal_pulse(args, root):
+    import time
+    from .live_activity import app_scope, client_app, live_pulse, _weekly_view
+
+    with app_scope(args.app or client_app(args.host)):
+        if args.week:
+            result = _weekly_view(root, int(time.time()) // 5)
+            delta = result.get("saved_ms")
+            saved = (
+                f"{delta / 60000:+.1f} min saved"
+                if delta is not None
+                else "no paired timings"
             )
-        print(f"next     : {action}")
+            print(
+                f"7 days · {result['passes']} verified passes · {result['repairs']} repairs · {result['reused']} reused checks · {saved}"
+            )
+            return
+        latest = live_pulse(root)["latest"]
+        if (
+            not latest
+            or time.time() * 1000 - latest["started_ms"] - latest["elapsed_ms"] > 120000
+        ):
+            print("○ CF idle")
+            return
+        state = latest["state"]
+        icon = {"red": "🔴", "green": "🟢", "amber": "🟠", "running": "◉"}.get(
+            state, "○"
+        )
+        print(f"{icon} CF {latest['action']} · {state}")
 
 
-def _precommit_configuration() -> str:
-    return (
-        "repos:\n  - repo: local\n    hooks:\n"
-        "      - id: code-factory-scan\n        name: Code Factory staged scan (unmetered)\n"
-        "        entry: factory scan --staged --sarif\n"
-        "        language: system\n        pass_filenames: false\n"
-        "        require_serial: true\n        types_or: [python]\n"
-        "        stages: [pre-commit]\n"
-        "      - id: factory-janitor-guard\n"
-        "        name: The Janitor staged credential review\n"
-        "        entry: factory ops janitor guard --staged --pre-commit\n"
-        "        language: system\n"
-        "        pass_filenames: false\n"
-        "        require_serial: true\n"
-        "        stages: [pre-commit]\n"
-    )
+def _module_imported(tree, module):
+    import ast
+
+    names = list(ast.walk(tree))
+    imports = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.Import)
+        and any(a.name == module and a.asname is None for a in n.names)
+    ]
+    return len(imports) == 1 and not any(_rebinds(n, module) for n in names)
 
 
-def _print_scan_gate(gate: dict | None) -> None:
-    if not gate:
+def _rebinds(node, name):
+    import ast
+
+    if isinstance(node, ast.Name):
+        return node.id == name and not isinstance(node.ctx, ast.Load)
+    if isinstance(node, ast.alias):
+        return node.name == "*" or node.asname == name
+    if isinstance(node, ast.ImportFrom):
+        return any(a.name == name for a in node.names)
+    return name in (getattr(node, "name", None), getattr(node, "arg", None))
+
+
+def _mechanical_change(call, lines, imports):
+    """Single-line direct calls. Never interpret a command or evaluate user code."""
+    import ast
+    import re
+
+    if not isinstance(call, ast.Call) or call.lineno != call.end_lineno:
         return
-    why = f" ({', '.join(gate['reasons'])})" if gate["reasons"] else ""
-    accepted = (
-        f"; {gate['accepted']} accepted by {gate['baseline']['path']}"
-        if gate["baseline"]
-        else ""
-    )
-    expired = f", {gate['expired']} expired" if gate["expired"] else ""
+    line = lines[call.lineno - 1]
+    if not line.isascii() or len(line) > 180 or not line.expandtabs().isprintable():
+        return
+    raw = line.encode()[call.col_offset : call.end_col_offset].decode()
+    if line.strip() != raw and not re.fullmatch(
+        r"(?:return |[a-zA-Z_]\w* *= *)" + re.escape(raw), line.strip()
+    ):
+        return
+    if "requests" in imports and re.fullmatch(r"requests\.get\(url\)", raw):
+        return ("REQUEST_TIMEOUT", line, line.replace(raw, raw[:-1] + ", timeout=10)"))
+    if "subprocess" in imports and re.fullmatch(
+        r"""subprocess\.run\(\[(['"])[a-zA-Z0-9_.-]{1,40}\1\], *shell *= *True\)""", raw
+    ):
+        return ("SECURITY_SHELL_COMMAND", line, line.replace("True)", "False)"))
+
+
+def _source_edits(root, source, matching):
+    import ast
+
+    name = source.get("path", "")
+    if not name.endswith(".py") or source.get("bytes", 0) > 1048576:
+        return
+    raw = _read_current(root, name)
+    if raw is None or _edit_digest(raw) != source.get("sha256"):
+        raise ValueError(f"stale scan for {_display_value(name)}")
+    if b"shell" not in raw and b"requests.get" not in raw:
+        return
+    text = raw.decode("utf-8-sig")
+    tree = ast.parse(text)
+    imports = {
+        m
+        for m in ("requests", "subprocess")
+        if _module_imported(tree, m)
+        and not any(
+            (base / entry).exists()
+            for base in (root, (root / name).parent)
+            for entry in (m, m + ".py")
+        )
+    }
+    lines = text.splitlines()
+    for node in ast.walk(tree):
+        patch = _mechanical_change(node, lines, imports)
+        if not patch:
+            continue
+        rule, old, new = patch
+        fid = matching.get((name, node.lineno, rule))
+        if fid or rule == "REQUEST_TIMEOUT":
+            yield dict(
+                path=name,
+                line=node.lineno,
+                rule=rule,
+                old=old,
+                new=new,
+                fid=fid,
+                sha=source["sha256"],
+            )
+
+
+def _proposals(root, result):
+    static = result.get("static_security") or {}
+    hits = {
+        (r["path"], r["line"], r.get("code")): r.get("finding_id")
+        for r in static.get("findings", [])
+        if type(r.get("line")) is int and r.get("path")
+    }
+    flagged: dict[str, list] = {}
+    for row in static.get("findings", []):
+        flagged.setdefault(row.get("path"), []).append(row)
+    for source in static.get("sources", []):
+        try:
+            found = list(_source_edits(root, source, hits))
+            found += _rewrite_edits(root, source, flagged, found)
+        except (SyntaxError, UnicodeError, RecursionError):
+            continue
+        yield from found
+
+
+def _rewrite_edits(root, source, flagged, found):
+    """yaml.safe_load, except Exception and argument lists, as reviewed line edits."""
+    from .adoption import _FIXABLE_RULES, _line_fixes
+
+    name = source.get("path", "")
+    rows = [r for r in flagged.get(name, []) if r.get("code") in _FIXABLE_RULES]
+    if not rows or not name.endswith(".py") or source.get("bytes", 0) > 1048576:
+        return []
+    raw = _read_current(root, name)
+    if raw is None or _edit_digest(raw) != source.get("sha256"):
+        raise ValueError(f"stale scan for {_display_value(name)}")
+    taken = {change["line"] for change in found}
+    return [
+        dict(path=name, sha=source["sha256"], **fix)
+        for fix in _line_fixes(raw, rows)
+        if fix["line"] not in taken
+    ]
+
+
+def _proposed_fixes(root, result):
+    """The edits --fix would offer, as data for agents and scripts. Writes nothing."""
+    return [
+        {
+            "path": change["path"],
+            "line": change["line"],
+            "rule": change["rule"],
+            "finding_id": change["fid"],
+            "old": change["old"],
+            "new": change["new"],
+            "source_sha256": change["sha"],
+        }
+        for change in _proposals(Path(root).resolve(), result)
+    ]
+
+
+def _print_fix_hint(args, result):
+    """Say how many safe fixes a plain scan found and how to review them."""
+    try:
+        count = len(_proposed_fixes(args.root, result))
+    except (OSError, ValueError):
+        return
+    if count:
+        noun = "fix" if count == 1 else "fixes"
+        print(
+            f"fixes    : {count} safe {noun} ready; review them with factory scan --fix "
+            "(agents: --fix --json lists them without writing)"
+        )
+
+
+def _show_patch(change):
     print(
-        f"gate     : {gate['decision']}{why}; {gate['failing']} new finding(s) at "
-        f"{gate['threshold']} or above{accepted}{expired}"
+        f"@@ {_display_value(change['path'])}:{change['line']} · {_display_value(change['rule'])} @@"
     )
+    if change["rule"] == "SECURITY_SHELL_COMMAND":
+        print(
+            "Review executable lookup and behavior without the shell before applying."
+        )
+    if change["rule"] == "QUALITY_BARE_EXCEPT":
+        print("except Exception no longer catches KeyboardInterrupt or SystemExit.")
+    print("-", change["old"])
+    print("+", change["new"])
+
+
+def _apply_reviewed(root, changes, baseline=None):
+    """Group line changes so each file has one validated preimage."""
+    import ast
+    from collections import defaultdict
+
+    plans = defaultdict(list)
+    for change in changes:
+        plans[change["path"]].append(change)
+    writes = []
+    for name, edits in plans.items():
+        raw = _read_current(root, name)
+        if _edit_digest(raw) != edits[0]["sha"]:
+            raise ValueError(f"{_display_value(name)} changed after preview")
+        lines = raw.splitlines(keepends=True)
+        for edit in edits:
+            i = edit["line"] - 1
+            if lines[i].rstrip(b"\r\n").decode("utf-8-sig") != edit["old"]:
+                raise ValueError("edit no longer matches")
+            lines[i] = lines[i].replace(edit["old"].encode(), edit["new"].encode(), 1)
+        output = b"".join(lines)
+        ast.parse(output.decode("utf-8-sig"))
+        writes.append((name, raw, output))
+    accepted = None
+    if baseline:
+        change, accepted = baseline
+        writes.append(change)
+    if writes:
+        _write_batch(root, writes, accepted)
+    return bool(writes)
+
+
+def _review_key():
+    if sys.platform == "win32":
+        import msvcrt
+
+        key = msvcrt.getwch()
+        if key in ("\x00", "\xe0"):
+            return {"H": "up", "P": "down"}.get(msvcrt.getwch(), "")
+        return key.lower()
+    import tty
+    import termios
+    import select
+
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd)
+        key = sys.stdin.read(1)
+        if key == "\x1b" and select.select([fd], [], [], 0.1)[0]:
+            return {"[A": "up", "[B": "down"}.get(sys.stdin.read(2), "")
+        return key.lower()
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+
+
+def _accept_selected(root, args, result, selected):
+    from .adoption import accept_scan_findings, load_scan_baseline, scan_baseline_expiry
+
+    if args.no_baseline:
+        raise ValueError("cannot accept findings with --no-baseline")
+    owner = input("Owner: ").strip()
+    reason = input("Reason for these acceptances: ").strip()
+    if not owner or not reason:
+        raise ValueError("owner and reason are required")
+    expiry = scan_baseline_expiry(
+        input("Expiry (YYYY-MM-DD, Enter for default): ").strip() or None
+    )
+    current = load_scan_baseline(root, args.baseline)
+    doc, _ = accept_scan_findings(
+        result, current, owner=owner, reason=reason, expires=expiry
+    )
+    prior = {r["finding_id"]: r for r in (current or {}).get("entries", [])}
+    approved = [r for r in doc["entries"] if r["finding_id"] in selected]
+    if len(approved) != len(selected):
+        raise ValueError("only uniquely identified static findings can be accepted")
+    prior.update({r["finding_id"]: r for r in approved})
+    doc["entries"] = list(prior.values())
+    doc["rename_sha256"] = {
+        **(current or {}).get("rename_sha256", {}),
+        **{k: v for k, v in doc.get("rename_sha256", {}).items() if k in selected},
+    }
+    expected = (result.get("gate", {}).get("baseline") or {}).get("sha256")
+    if expected != (current or {}).get("sha256"):
+        raise ValueError("baseline changed during triage")
+    sources = {
+        item["path"]: item["sha256"] for item in result["static_security"]["sources"]
+    }
+    accepted = {row["path"]: sources[row["path"]] for row in approved}
+    _verify_accepted(root, accepted)
+    return _prepare_baseline(root, args.baseline, doc, current), accepted
+
+
+def write_review_baseline(root, relative, document, current):
+    """Validate the current baseline preimage and retain a reversible edit."""
+    change = _prepare_baseline(root, relative, document, current)
+    _write_reviewed(root, *change)
+    return root / change[0]
+
+
+def _prepare_baseline(root, relative, document, current):
+    from .first_lap import SCAN_BASELINE_PATH, _baseline_entries, _utc_today
+
+    name = relative or SCAN_BASELINE_PATH
+    old = _read_current(root, name)
+    if _edit_digest(old.replace(b"\r\n", b"\n") if old is not None else None) != (
+        current or {}
+    ).get("sha256"):
+        raise ValueError("baseline changed, scan again")
+    data = (json.dumps(document, indent=2, sort_keys=True) + "\n").encode()
+    _baseline_entries(data, _utc_today())
+    return name, old, data
+
+
+def _triage_rows(rows, edits):
+    approved = set()
+    accepted = set()
+    cursor = 0
+    while cursor < len(rows):
+        row = rows[cursor]
+        fid = row.get("finding_id")
+        print(
+            f"{cursor + 1}/{len(rows)} {_display_value(row.get('code'))} {_display_value(row.get('path'))}:{row.get('line')}  ↑↓  f fix  a accept  s skip  q finish"
+        )
+        if fid in edits:
+            _show_patch(edits[fid])
+        key = _review_key()
+        if key in ("q", ""):
+            break
+        if key == "up":
+            cursor = max(0, cursor - 1)
+            continue
+        if key == "f" and fid not in edits:
+            print("Manual repair required.")
+            continue
+        if key not in ("down", "s", "f", "a"):
+            continue
+        if key != "down":
+            approved.discard(fid)
+            accepted.discard(fid)
+            if key == "f":
+                approved.add(fid)
+            if key == "a":
+                accepted.add(fid)
+        cursor += 1
+    return [edits[k] for k in approved], accepted
+
+
+def review_scan(args, result):
+    """Only run in an explicit human terminal. No staged writes or test execution."""
+    root = Path(args.root).resolve()
+    changes = list(_proposals(root, result))
+    selected = set()
+    if args.triage:
+        rows = [r for r in result["static_security"]["findings"] if r.get("finding_id")]
+        changes, selected = _triage_rows(
+            rows, {p["fid"]: p for p in changes if p["fid"]}
+        )
+    else:
+        for change in changes:
+            _show_patch(change)
+    if not changes and not selected:
+        print("No mechanical changes selected.")
+        return False
+    print(
+        f"{len(changes)} edits · {len(selected)} acceptances. Enter to apply and recheck, any other key cancels."
+    )
+    if _review_key() not in ("\r", "\n"):
+        return False
+    baseline = _accept_selected(root, args, result, selected) if selected else None
+    _apply_reviewed(root, changes, baseline)
+    print("Rechecking. Use factory undo to restore the whole edit.")
+    return True

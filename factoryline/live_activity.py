@@ -26,7 +26,7 @@ from statistics import median
 import tempfile
 import time
 from typing import Any
-from . import compat_sha, utc_iso as _now
+from . import __version__, compat_sha, utc_iso as _now
 
 
 ACTIVITY_SCHEMA = "factory.live-activity.v1"
@@ -232,7 +232,14 @@ class LiveActivity:
         self._write()
 
     def stage_finished(
-        self, module: str, stage: str, status: str, *, wall_ms: int | None = None
+        self,
+        module: str,
+        stage: str,
+        status: str,
+        *,
+        wall_ms: int | None = None,
+        outcome: dict | None = None,
+        meter: Any = None,
     ) -> None:
         """Record a bounded finished-stage summary in the live projection.
 
@@ -249,6 +256,14 @@ class LiveActivity:
         }
         if wall_ms is not None:
             row["wall_ms"] = wall_ms
+        if (
+            outcome
+            and outcome.get("sequence_run_id") == self.run_id
+            and outcome.get("stage") == f"{module}:{stage}"
+        ):
+            row.update(_stage_pins(outcome))
+        if meter is not None:
+            row.update(_stage_usage(vars(meter)))
         recent = list(self._state.get("recent_stages", []))[-11:]
         recent.append(row)
         self._state["recent_stages"] = recent
@@ -579,7 +594,12 @@ def _local_directory(path: Path, *, create: bool = False) -> Path:
 
 def live_directory(root: Path, *, create: bool = False) -> Path:
     """Keep ephemeral state in its workspace, including on Windows junctions."""
-    state = _local_directory(root.resolve(strict=True) / ".factory", create=create)
+    return _live_directory_at(root.resolve(strict=True), create=create)
+
+
+def _live_directory_at(workspace: Path, *, create: bool = False) -> Path:
+    """Share only a frame's resolved root. Recheck links on every directory access."""
+    state = _local_directory(workspace / ".factory", create=create)
     return _local_directory(state / ("live" + _scope()[0]), create=create)
 
 
@@ -685,14 +705,14 @@ def _sample_files(record: Path, active: dict) -> None:
 
 
 @lru_cache(maxsize=1)
-def _file_channel(operation: str, pid: int) -> dict | None:
+def _file_channel(operation: str, pid: int, directory=None) -> dict | None:
     """Each wrapped process, including forked workers, owns its sampling thread."""
     from threading import Thread
 
     if not _OPERATION_FILE.fullmatch(operation):
         return None
     try:
-        record = live_directory(Path.cwd()) / operation
+        record = (directory or live_directory(Path.cwd())) / operation
         if live_record(record).get("status") != "running":
             return None
         active = {}
@@ -705,11 +725,12 @@ def _file_channel(operation: str, pid: int) -> dict | None:
 @contextmanager
 def processing_file(path):
     """Report a file only during its actual work, independently of proof state."""
-    operation = _DIRECT.get() or os.environ.get("FACTORY_LIVE_OPERATION")
+    direct = _DIRECT.get()
+    operation = direct.name if direct else os.environ.get("FACTORY_LIVE_OPERATION")
     if not operation:
         yield
         return
-    active = _file_channel(operation, os.getpid())
+    active = _file_channel(operation, os.getpid(), direct.parent if direct else None)
     key = object()
     if active is not None:
         active[key] = _display_file(Path(path).name)
@@ -997,13 +1018,24 @@ def _refresh_direct(operation, done):
 
 
 def observe_client(
-    host, brick, action, run, *, arguments=(), scan_scope=None, panel=None
+    host,
+    brick,
+    action,
+    run,
+    *,
+    arguments=(),
+    scan_scope=None,
+    panel=None,
+    workspace=None,
 ):
     """Start recording before first paint. A viewer failure must never replay work."""
     from threading import Event, Thread
 
     try:
-        directory = live_directory(Path.cwd(), create=bool(panel))
+        root = Path.cwd()
+        if workspace:
+            root = workspace(arguments, root)
+        directory = live_directory(root, create=bool(panel))
         if not panel and not live_record(directory / "viewer.json").get("port"):
             directory = None
     except (OSError, ValueError):
@@ -1021,8 +1053,8 @@ def observe_client(
     except (OSError, RuntimeError):
         return run()
     if panel:
-        panel(Path.cwd(), directory)
-    token = _DIRECT.set(operation.path.name)
+        panel(root, directory)
+    token = _DIRECT.set(operation.path)
     result = None
     try:
         result = run()
@@ -1223,21 +1255,95 @@ def _activity_labels(record: object, fields: tuple[str, ...]) -> dict:
     }
 
 
+def _stage_pins(row):
+    """A display reference to an already recorded decision, never a fresh verification."""
+    position = row.get("sequence_position")
+    if type(position) is not int or not 0 < position <= 2**31:
+        return {}
+    if not all(_weekly_digest(row.get(k)) for k in ("receipt_sha256", "intent_sha256")):
+        return {}
+    return {k: row[k] for k in ("sequence_position", "intent_sha256", "receipt_sha256")}
+
+
+def _stage_usage(row):
+    fields = ("model_calls", "tokens_in", "tokens_out")
+    if not all(type(row.get(k)) is int and 0 <= row[k] <= 2**53 - 1 for k in fields):
+        return {}
+    return {k: row[k] for k in fields}
+
+
+def _stage_view(row):
+    view = _activity_labels(
+        row, ("module", "stage", "status", "finished_at", "wall_ms")
+    )
+    if view.get("status") in ("ok", "failed"):
+        view.update(_stage_pins(row))
+        view.update(_stage_usage(row))
+    return view
+
+
+def _recent_stages(current):
+    for entry in current.get("recent_stages", [])[-12:]:
+        row = _stage_view(entry)
+        if "receipt_sha256" in row:
+            row["evidence_id"] = compat_sha([current.get("run_id"), row])
+        yield row
+
+
+def _same_live_stage(state, latest, evidence_id):
+    return (
+        state.get("feature") == latest.get("feature")
+        and latest.get("schema") == ACTIVITY_SCHEMA
+        and any(row.get("evidence_id") == evidence_id for row in _recent_stages(latest))
+    )
+
+
+def check_live_stage(root, evidence_id):
+    """The client selects a displayed entry, never a path, command or feature."""
+    from .verification import stage_record_matches
+
+    try:
+        if _weekly_digest(evidence_id):
+            _local_directory(root / ".factory")
+            state = live_record(_assembly_path(root))
+            if state.get("schema") == ACTIVITY_SCHEMA:
+                for row in _recent_stages(state):
+                    if row.get("evidence_id") == evidence_id:
+                        match = stage_record_matches(
+                            root, state["feature"], state["run_id"], row
+                        )
+                        latest = live_record(_assembly_path(root))
+                        return {
+                            "matches": match
+                            and _same_live_stage(state, latest, evidence_id)
+                        }
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        IndexError,
+        AttributeError,
+        RecursionError,
+    ):
+        pass
+    return {"matches": False}
+
+
 def _stage_outcomes(current: dict) -> dict:
     """Recover only failed attempts followed by success in the same assembly."""
-    stages = [
-        _activity_labels(row, ("module", "stage", "status", "finished_at", "wall_ms"))
-        for row in current.get("recent_stages", [])[-12:]
-    ]
-    passed = set()
+    stages = list(_recent_stages(current))
+    passed = {}
     for stage in reversed(stages):
         key = stage.get("module"), stage.get("stage")
         if not all(key):
             continue
         if stage.get("status") == "ok":
-            passed.add(key)
+            passed[key] = stage.get("receipt_sha256")
         elif stage.get("status") == "failed":
             stage["resolved"] = key in passed
+            if retry := passed.get(key):
+                stage["retry_receipt_sha256"] = retry
     return {
         "recent_stages": stages,
         "resolved_stages": sum(row.get("resolved", False) for row in stages),
@@ -1586,6 +1692,20 @@ def _detail_totals(rows):
     }
 
 
+def _session_peaks(rows, now):
+    """Independent highs across recent sessions, without exposing session identities."""
+    recent = [r for r in rows if 0 <= (now - r[2]).total_seconds() <= 300]
+    if not recent:
+        return None
+    costs = [r[3]["usd"] for r in recent if "usd" in r[3]]
+    return dict(
+        sessions=len(recent),
+        peak_tokens=str(max(r[0] + r[1] for r in recent)),
+        priced_sessions=len(costs),
+        peak_usd=str(max(costs)) if costs else None,
+    )
+
+
 def _live_host_usage(root):
     """Keep host totals separate from Factory execution and paired savings."""
     empty = dict(sessions=0, tokens_in=None, tokens_out=None, updated_at=None)
@@ -1599,14 +1719,15 @@ def _live_host_usage(root):
     if not rows:
         return dict(empty, action="connect")
     latest = max(r[2] for r in rows)
-    age = (datetime.now(timezone.utc) - latest).total_seconds()
+    recent = _session_peaks(rows, datetime.now(timezone.utc))
     return dict(
         sessions=len(rows),
         tokens_in=str(sum(r[0] for r in rows)),
         tokens_out=str(sum(r[1] for r in rows)),
         updated_at=latest.isoformat(),
         detail=_detail_totals(rows),
-        action="reported" if age <= 300 else "stale",
+        recent=recent,
+        action="reported" if recent else "stale",
     )
 
 
@@ -1695,9 +1816,9 @@ def observe_bridge_report(root: Path, result: dict) -> None:
     )
 
 
-def _bridge_report(root: Path) -> dict | None:
+def _bridge_report(root: Path, *, locate=live_directory) -> dict | None:
     try:
-        row = live_record(live_directory(root) / "bridge-report.json")
+        row = live_record(locate(root) / "bridge-report.json")
     except (OSError, ValueError):
         return None
     when = _live_timestamp(row.get("received_at"))
@@ -1756,6 +1877,8 @@ REVIEW_ACTIONS = {
 
 
 REPAIR_ACTIONS = {
+    "red_team_missing": "Supply the imported RED-TEAM receipt, independent digest, project, test and environment. Recheck this revision.",
+    "red_team": "Check the RED-TEAM receipt and scope. For a failed audit, fix the issue and verify a retest.",
     "snapshot_changed": "Git changed during the check. Review the new diff and rerun the same check before committing.",
     "staged_latency": "Retry the same check with --budget 300. Keep all coverage flags. For repeated staged checks use factory check --staged --watch --json.",
     "specline": "Refresh the SpecLine intent and acceptance evidence before Assembly.",
@@ -1768,6 +1891,7 @@ REPAIR_ACTIONS = {
     "workers": "Check the signed worker configuration and rerun with --worker-config PATH.",
     "worker_review": "Obtain independent review of the signed worker analysis.",
     "polyglot": "Verify the signed language plan with factory adopt --verify-workers. On a clean revision, run factory check --since BASE --deep.",
+    "dependency_scope": "Review changed manifests. Verify unsupported formats separately and recheck the current pinned files with --check-deps.",
     "dependencies": "Resolve unpinned packages or missing advisory results and rerun with --check-deps.",
     "static": "Review Python findings and omitted files in factory scan --static-only.",
     "database_dialect": "Database reference detected. Check for actual database use. Confirm the dialect (postgres or sqlite) in factory.database.json within the scanned snapshot. For unchanged config, run factory scan --static-only.",
@@ -1836,14 +1960,12 @@ def _daily_milestone(report):
 
 def _result_path(root: Path, action: str, operation: Path | None = None) -> Path | None:
     """Bind a readback to the running command. Nested scans never own a check."""
-    name = (
-        operation.name
-        if operation is not None
-        else _DIRECT.get() or os.environ.get("FACTORY_LIVE_OPERATION", "")
-    )
+    direct = _DIRECT.get() if operation is None else None
+    operation = operation or direct
+    name = operation.name if operation else os.environ.get("FACTORY_LIVE_OPERATION", "")
     if not _OPERATION_FILE.fullmatch(name):
         return None
-    path = live_directory(root) / name
+    path = direct if direct and action == "scan" else live_directory(root) / name
     if operation is not None and operation != path:
         return None
     record = live_record(path)
@@ -1982,6 +2104,30 @@ def _daily_policy_counts(lanes):
     )
 
 
+def _audit_history(lane):
+    """Expose only the observation recorded at check time, never the report body."""
+    if not isinstance(lane, dict):
+        return None
+    pin = lane.get("receipt_sha256")
+    if not isinstance(pin, str) or not re.fullmatch("[a-f0-9]{64}", pin):
+        return None
+    if (lane.get("state"), lane.get("verdict")) not in (
+        ("PASS", "passed"),
+        ("BLOCK", "failed"),
+    ):
+        return None
+    return {key: lane[key] for key in ("state", "verdict", "receipt_sha256")}
+
+
+def _daily_lanes(view, lanes):
+    for lane in lanes:
+        if lane.get("lane") == "scan":
+            _language_summary(view, lane.get("worker_coverage"))
+        if lane.get("lane") == "red_team":
+            view["audit_at_check"] = _audit_history(lane)
+    _policy_gap_summary(view, _daily_policy_counts(lanes))
+
+
 def record_daily_check(
     root: Path, report: dict, *, operation: Path | None = None
 ) -> None:
@@ -1997,14 +2143,11 @@ def record_daily_check(
         if os.environ.get("T3CODE_THREAD_ID") and (snapshot := report.get("snapshot")):
             view["snapshot_sha256"] = compat_sha(snapshot)
             view["base_commit"] = snapshot["base"]
-            view["view_sha256"] = activity_identity(root)["workspace_sha256"]
+            view["view_sha256"] = _workspace_hash(root)
         view["lanes"] = len(report["lanes"])
         view["milestone"] = _daily_milestone(report)
         view["review"] = _review_summary(report.get("review"))
-        for lane in report["lanes"]:
-            if lane.get("lane") == "scan":
-                _language_summary(view, lane.get("worker_coverage"))
-        _policy_gap_summary(view, _daily_policy_counts(report["lanes"]))
+        _daily_lanes(view, report["lanes"])
         if weekly := _weekly_check_evidence(report, view):
             view["weekly"] = weekly
             if weekly["snapshot"] and not report.get("snapshot_changed"):
@@ -2016,7 +2159,7 @@ def record_daily_check(
                     ),
                     None,
                 )
-                view["view_sha256"] = activity_identity(root)["workspace_sha256"]
+                view["view_sha256"] = _workspace_hash(root)
                 view["snapshot_sha256"] = weekly["snapshot"]
                 view["base_commit"] = report["snapshot"].get("base")
                 view["summary_sha256"] = compat_sha(view)
@@ -2079,6 +2222,8 @@ def _daily_binding(view, data, row):
     _copy_check_binding(view, data, row)
     if "binding" in view:
         view["receipt_bound"] = True
+        if audit := _audit_history(data.get("audit_at_check")):
+            view["audit_at_check"] = audit
         view["reused_scan"] = data["weekly"].get("reused") is True
         state = data.get("dependency_check")
         view["dependency_check"] = state if state in ("PASS", "BLOCK") else "not_run"
@@ -2099,6 +2244,21 @@ def _copy_check_binding(view, data, row):
     }
 
 
+_DEPENDENCY_NAMES = frozenset(
+    "pyproject.toml package.json go.mod go.sum cargo.toml pnpm-lock.yaml "
+    "pom.xml build.gradle build.gradle.kts packages.config packages.lock.json "
+    "directory.packages.props composer.json gemfile pipfile npm-shrinkwrap.json".split()
+)
+
+
+def _dependency_input(key):
+    return (
+        key in _DEPENDENCY_NAMES
+        or key.endswith((".lock", "-lock.json", ".csproj", ".fsproj"))
+        or (key.startswith("requirements") and key.endswith(".txt"))
+    )
+
+
 def _change_impact(paths):
     """Aggregate review surfaces. Neither path names nor source leave the worktree."""
     from collections import Counter
@@ -2106,13 +2266,7 @@ def _change_impact(paths):
     groups = Counter()
     for path in paths:
         key = Path(path).name.lower()
-        if key.endswith((".lock", "-lock.json")) or key in {
-            "pyproject.toml",
-            "package.json",
-            "requirements.txt",
-            "go.mod",
-            "cargo.toml",
-        }:
+        if _dependency_input(key):
             groups["dependencies"] += 1
         elif path.startswith(".github/workflows/"):
             groups["automation"] += 1
@@ -2133,9 +2287,8 @@ def _scope_verdict(root, check, snapshot):
     pin = check.get("binding") or {}
     if not snapshot["paths"]:
         return "empty"
-    if (
-        not check.get("receipt_bound")
-        or pin.get("view_sha256") != activity_identity(root)["workspace_sha256"]
+    if not check.get("receipt_bound") or pin.get("view_sha256") != _workspace_hash(
+        root
     ):
         return "unverified"
     return "match" if pin["snapshot_sha256"] == compat_sha(snapshot) else "changed"
@@ -2150,16 +2303,19 @@ def _branch_label(raw):
 
 def live_review_context(root: Path) -> dict:
     """Re-read Git on demand, outside the frame loop. Never confer release authority."""
+    _, daily = _workspace_operations(root)
+    return _review_context(root, daily or {})
+
+
+def _review_context(root, check):
     from .repo_coordination import _check_git, _check_snapshot
 
-    _, daily = _workspace_operations(root)
-    check = daily or {}
     scope = check.get("scope", "staged")
     context = dict(
         scope=scope,
         state="unavailable",
         receipt=check.get("receipt_sha256"),
-        workspace=activity_identity(root)["workspace_sha256"][:10],
+        workspace=_workspace_hash(root)[:10],
     )
     pin = check.get("binding") or {}
     base = pin.get("base_commit") if scope == "pr" else None
@@ -2394,11 +2550,11 @@ def _weekly_pair_delta(row, today):
     return None
 
 
-def _weekly_view(root, window):
+def _weekly_view(root, window, *, locate=live_directory):
     today = datetime.now(timezone.utc).date()
     directory = stamp = None
     try:
-        directory = _local_directory(live_directory(root) / "checks")
+        directory = _local_directory(locate(root) / "checks")
         stamp = directory.stat().st_mtime_ns
     except (OSError, ValueError):
         pass
@@ -2498,10 +2654,10 @@ def _project_counters(paths, project, cache, *, batch_size=1):
     )
 
 
-def _workspace_operations(root: Path):
+def _workspace_operations(root: Path, *, locate=live_directory):
     """Load scoped actions and the last daily check in the same snapshot."""
     try:
-        directory = live_directory(root)
+        directory = locate(root)
         paths = _display_inputs(directory)
     except (OSError, ValueError):
         paths = []
@@ -2680,10 +2836,10 @@ def _last_gates(operations):
 
 def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, Any]:
     """Project bounded state. Command arguments, logs, and source stay local."""
-    operations, check = _workspace_operations(root)
+    workspace = root.resolve()
+    operations, check = _workspace_operations(workspace, locate=_live_directory_at)
     activity = _command_activity(operations)
     window = int(time.monotonic()) // 5
-    workspace = root.resolve()
     assembly = _assembly_view(workspace)
     summary = {
         **activity,
@@ -2706,13 +2862,13 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
         "workflow_label": _scope()[1],
         "operations": operations[:24],
         "last_gate_by_brick": _last_gates(operations),
-        "weekly": _weekly_view(workspace, window),
+        "weekly": _weekly_view(workspace, window, locate=_live_directory_at),
         "redteam": {
             "wired": _wired_reports(workspace, window),
             "latest": next(
                 (row for row in operations if row["brick"] == "redteam"), None
             ),
-            "brief": _bridge_report(workspace),
+            "brief": _bridge_report(workspace, locate=_live_directory_at),
         },
         "issue_history": [
             row
@@ -2895,7 +3051,7 @@ def _thread_check(root, row, checkpoint, verified_head):
         return None
     pin = row.get("binding")
     stale = {"state": "recheck", "advisory": True}
-    if not pin or pin["view_sha256"] != activity_identity(root)["workspace_sha256"]:
+    if not pin or pin["view_sha256"] != _workspace_hash(root):
         return stale
     base = pin["base_commit"] if row["scope"] == "pr" else None
     # The mission reader pins HEAD before and after this one index read.
@@ -2949,13 +3105,128 @@ def workspace_activity(root: Path, *, checkpoint=None, verified_head=None) -> di
         return {}
 
 
+def _pulse_color(path, row):
+    if row["status"] == "running":
+        return "running"
+    if row["status"] != "finished" or row["exit_code"] is None:
+        return "unknown"
+    if row["exit_code"]:
+        return "red"
+    report = _daily_summary(path, row) if row["action"] == "check" else row
+    verdict = (report or {}).get("verdict")
+    if verdict == "BLOCK":
+        return "red"
+    if verdict in ("WARN", "INCOMPLETE", "STATIC_CLEAN"):
+        return "amber"
+    if verdict == "PASS" and (row["action"] == "scan" or report.get("receipt_bound")):
+        return "green"
+    return "unknown"
+
+
+def _pulse_sample(path, now):
+    if not _OPERATION_FILE.fullmatch(path.name):
+        return None
+    row = _operation_view(str(path), path.stat().st_mtime_ns, int(now.timestamp()), now)
+    if not row or row["action"] not in ("check", "scan"):
+        return None
+    started = _parse_time(row["started_at"])
+    elapsed = row.get("elapsed_ms")
+    if not started or elapsed is None or not 0 <= elapsed <= 2**31:
+        return None
+    return dict(
+        id=path.stem,
+        action=row["action"],
+        state=_pulse_color(path, row),
+        started_ms=int(started.timestamp() * 1000),
+        elapsed_ms=elapsed,
+    )
+
+
+_VIEWER_INPUTS = (
+    "studio_live.html",
+    "appforge_gallery.html",
+    "studio.py",
+    "live_activity.py",
+    "cli_studio.py",
+    "repo_coordination.py",
+)
+
+
+@lru_cache(maxsize=1)
+def _viewer_bundle() -> tuple[str, dict[str, str]]:
+    """Pin exactly the UI served by this process. Normalize Git and wheel newlines."""
+    package = Path(__file__).parent
+    inputs = {}
+    templates = {}
+    for name in _VIEWER_INPUTS:
+        data = (package / name).read_bytes().replace(b"\r\n", b"\n")
+        inputs[name] = sha256(data).hexdigest()
+        if name.endswith(".html"):
+            templates[name] = data.decode("utf-8")
+    return compat_sha([__version__, inputs]), templates
+
+
+def viewer_fingerprint() -> str:
+    """Return the viewer build digest for CLI and editor handshakes."""
+    return _viewer_bundle()[0]
+
+
+def viewer_template(name: str, token: str) -> str:
+    """Insert the session token into the pinned HTML only when rendering."""
+    return _viewer_bundle()[1][name].replace("__FACTORY_TOKEN__", json.dumps(token))
+
+
+def publish_viewer(directory: Path, port: int) -> None:
+    """Keep at most four builds per app, even when an older CLI rewrites viewer.json."""
+    build = viewer_fingerprint()
+    registry = directory / "viewer-builds.json"
+    peers = {
+        key: value
+        for key, value in live_record(registry).items()
+        if key != build
+        and re.fullmatch("[a-f0-9]{64}", key)
+        and type(value) is int
+        and 0 < value <= 65535
+    }
+    write_live_record(registry, {**dict(list(peers.items())[-3:]), build: port})
+    write_live_record(directory / "viewer.json", dict(port=port, viewer_sha256=build))
+
+
+def live_pulse(root):
+    """Small local last-run indicator. Never a new gate or an approval."""
+    packet = dict(
+        schema="factory.live-pulse.v1",
+        viewer_sha256=viewer_fingerprint(),
+        workspace_sha256=_workspace_hash(root),
+        latest=None,
+    )
+    try:
+        now = datetime.now(timezone.utc)
+        for path in _operation_paths(live_directory(root))[:12]:
+            if sample := _pulse_sample(path, now):
+                packet["latest"] = sample
+                break
+    except (OSError, ValueError, OverflowError, TypeError):
+        pass
+    return packet
+
+
+def _workspace_hash(root: Path) -> str:
+    return sha256((str(root.resolve()) + _scope()[0]).encode("utf-8")).hexdigest()
+
+
 def activity_identity(root: Path) -> dict:
     """Identify a local viewer by workspace hash without exposing its path."""
-    identity = sha256((str(root.resolve()) + _scope()[0]).encode("utf-8")).hexdigest()
     return {
         "schema": "factory.live-view.v1",
-        "workspace_sha256": identity,
+        "viewer_sha256": viewer_fingerprint(),
+        "workspace_sha256": _workspace_hash(root),
         "reporting": "read-only.v1",
         "handoffs": "replay.v1",
         "motion": "events.v5",
+        "studio": "review.v1",
+        "stage_records": "local.v1",
+        "audit_guidance": "bound.v1",
+        "revision_pulse": "git.v2",
+        "pulse": "last-run.v1",
     }

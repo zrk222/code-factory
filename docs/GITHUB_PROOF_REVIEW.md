@@ -1,5 +1,14 @@
 # GitHub Proof Review
 
+## Inline suggestions
+
+To enable review suggestions, set the repository Actions variable
+`FACTORY_INLINE_SUGGESTIONS` to `true` after the updated publisher reaches
+the default branch. The publisher checks the current commit, added lines and
+unshadowed Python import. It offers at most three timeout suggestions in a
+non-approving review. It never runs pull request code with the write token.
+Review timeout semantics before committing a suggestion.
+
 ## Check your tests on every pull request
 
 `factory first-proof --since <base>` runs the [first proof](FIRST_USE.md) on

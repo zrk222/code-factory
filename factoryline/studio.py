@@ -29,7 +29,16 @@ from .graph_authorization import (
     run_authorized_reality_check,
 )
 from .graph_ops import graph_ops_html, graph_ops_snapshot
-from .live_activity import activity_snapshot, live_view_snapshot, request_stop
+from .live_activity import (
+    activity_identity,
+    activity_snapshot,
+    live_app,
+    live_pulse,
+    live_view_snapshot,
+    publish_viewer,
+    request_stop,
+    viewer_template,
+)
 from .meter import MeterLog, live_snapshot
 from .product_missions import (
     ProductMissionError,
@@ -3504,18 +3513,14 @@ class _StudioHandler(BaseHTTPRequestHandler):
 
 
 def _appforge_gallery_html(token: str) -> str:
-    asset = (
-        Path(__file__).with_name("appforge_gallery.html").read_text(encoding="utf-8")
-    )
-    return asset.replace("__FACTORY_TOKEN__", json.dumps(token))
+    return viewer_template("appforge_gallery.html", token)
 
 
 _MEDIA_ID = re.compile(r"[A-Za-z0-9._-]{1,120}")
 
 
 def _activity_html(token: str) -> str:
-    asset = Path(__file__).with_name("studio_live.html").read_text(encoding="utf-8")
-    return asset.replace("__FACTORY_TOKEN__", json.dumps(token))
+    return viewer_template("studio_live.html", token)
 
 
 # The activity viewer is read-only (POST is refused), so IDE and agent panes
@@ -3541,33 +3546,62 @@ class _ActivityHandler(_StudioHandler):
             super().handle()
 
     def _scope_pulse(self):
-        """Cheap invalidation hint only. No Git subprocess on the frame path."""
-        index = getattr(self.server, "review_index", None)
-        if index is None:
+        """A local invalidation hint. Only a fresh Git comparison can confirm scope."""
+        from .repo_coordination import _review_marker
+
+        paths = getattr(self.server, "review_paths", ())
+        if not paths:
             return None
-        try:
-            info = index.stat()
-        except OSError:
+        stamps = tuple(map(_review_marker, paths))
+        return hashlib.sha256(str(stamps).encode()).hexdigest()[:16]
+
+    def _staged_pin(self, root, daily):
+        from .repo_coordination import _staged_review_pin
+
+        if daily.get("scope", "staged") != "staged":
             return None
-        stamp = info.st_mtime_ns, info.st_size, info.st_ino
-        return hashlib.sha256(str(stamp).encode()).hexdigest()[:16]
+        pin = _staged_review_pin(root, self.server.review_paths)
+        return (pin, self._scope_pulse(), daily) if pin else None
+
+    def _conditional_scope(self, root):
+        from .live_activity import _workspace_operations
+
+        saved = getattr(self.server, "staged_view", None)
+        if not saved or monotonic() >= saved[0]:
+            return None
+        _, pin, response = saved
+        if self.headers.get("If-None-Match") != response[1]:
+            return None
+        _, daily = _workspace_operations(root)
+        if (
+            pin == self._staged_pin(root, daily or {})
+            and saved is self.server.staged_view
+        ):
+            return response
+        return None
 
     def _context(self, root):
-        from .live_activity import live_review_context
-        from .repo_coordination import _check_git
+        from .live_activity import _review_context, _workspace_operations
+        from .repo_coordination import _review_git_paths
 
-        if not hasattr(self.server, "review_index"):
-            try:
-                raw = _check_git(
-                    root, monotonic() + 0.8, "rev-parse", "--git-path", "index"
-                )
-                self.server.review_index = root / os.fsdecode(raw.rstrip(b"\r\n"))
-            except (OSError, ValueError):
-                self.server.review_index = None
+        self.server.staged_view = self._verified_pin = None
+        try:
+            self.server.review_paths = _review_git_paths(root, monotonic() + 0.8)
+        except (OSError, ValueError):
+            self.server.review_paths = ()
+        _, daily = _workspace_operations(root)
         start = self._scope_pulse()
-        view = live_review_context(root)
-        if start != self._scope_pulse():
+        pin = self._staged_pin(root, daily or {})
+        view = _review_context(root, daily or {})
+        if start != self._scope_pulse() or (
+            pin and pin != self._staged_pin(root, daily or {})
+        ):
             view["state"] = "changed"
+        elif start is None and view["state"] == "match":
+            view["state"] = "unavailable"
+        elif view.get("snapshot"):
+            self._verified_pin = pin
+        view["index_pulse"] = start
         return view
 
     def _snapshot(self, root):
@@ -3584,9 +3618,11 @@ class _ActivityHandler(_StudioHandler):
         return data
 
     def _shared_snapshot(self, root, *, context=False):
-        """Join overlapping, authenticated reads on this server. Never reuse a past frame."""
+        """Join simultaneous frame reads. Only validate explicitly tagged, unchanged staged views."""
         from concurrent.futures import Future
 
+        if context and (unchanged := self._conditional_scope(root)):
+            return unchanged
         slot = "review_frame" if context else "live_frame"
         with _FRAME_LOCK:
             pending = getattr(self.server, slot, None)
@@ -3599,6 +3635,8 @@ class _ActivityHandler(_StudioHandler):
             data = self._context(root) if context else self._snapshot(root)
             body = json.dumps(data, sort_keys=True).encode("utf-8")
             result = body, f'"{hashlib.sha256(body).hexdigest()}"'
+            if context and self._verified_pin:
+                self.server.staged_view = (monotonic() + 60, self._verified_pin, result)
         except BaseException as exc:
             frame.set_exception(exc)
             raise
@@ -3679,14 +3717,19 @@ class _ActivityHandler(_StudioHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:
-        from .live_activity import activity_identity
-
         if not self._has_local_host():
             self._error(403, "ORIGIN_REJECTED", "Use the local activity URL")
             return
         self.server.last_view = monotonic()
-        if self.path == "/api/live/health":
-            self._json(200, activity_identity(self.studio_root))
+        if self.path in ("/api/live/health", "/api/live/pulse"):
+            read = {
+                "/api/live/health": activity_identity,
+                "/api/live/pulse": live_pulse,
+            }
+            data = read[self.path](self.studio_root)
+            if getattr(self, "assistant", None) is not None:
+                data["schema"] = "factory.live-assisted.v1"
+            self._json(200, data)
         elif self.path.partition("?")[0] in {"/", "/activity"}:
             self._serve_html(_activity_html)
         elif self.path in ("/api/live/reporting", "/api/live/reporting/summary"):
@@ -3700,12 +3743,25 @@ class _ActivityHandler(_StudioHandler):
                 )
             except TimeoutError:
                 self._error(503, "BUSY", "Activity refresh is busy. Retry shortly.")
-        elif self.path == "/api/live/package":
-            self._serve_token_json(self._package_status)
+        elif self.path in (
+            "/api/live/studio",
+            "/api/live/receipt",
+            "/api/live/package",
+        ):
+            self._serve_token_json(self._read_evidence)
         elif self.path == "/favicon.ico":
             self._serve_favicon()
         else:
             self._activity_gallery()
+
+    def _read_evidence(self, root):
+        if self.path == "/api/live/receipt":
+            from .live_activity import check_live_stage
+
+            return check_live_stage(root, self.headers.get("X-Factory-Stage"))
+        if self.path == "/api/live/studio":
+            return {"status": _latest_reviewed_proof(self.studio_root)["status"]}
+        return self._package_status(root)
 
     def _activity_gallery(self):
         if self.path.partition("?")[0] == "/appforge":
@@ -3757,8 +3813,6 @@ def serve_activity(
     root: Path, directory: Path, port: int, *, background: bool, assistant=None
 ) -> None:
     """Serve local activity. Only foreground assisted sessions permit staged checks."""
-    from .live_activity import live_app, write_live_record
-
     if background and assistant is not None:
         raise ValueError("Assisted checking requires a foreground session")
     base = _AssistedActivityHandler if assistant is not None else _ActivityHandler
@@ -3778,9 +3832,7 @@ def serve_activity(
         print(f"http://{LOOPBACK_HOST}:{server.server_port}/activity", flush=True)
         try:
             if background:
-                write_live_record(
-                    directory / "viewer.json", {"port": server.server_port}
-                )
+                publish_viewer(directory, server.server_port)
                 server.timeout = 1
                 while monotonic() - server.last_view < 600:
                     server.handle_request()

@@ -2014,6 +2014,35 @@ def test_cli_version_has_machine_readable_provenance(capsys):
     assert payload["build_hash"]
 
 
+def test_doctor_requires_live_even_when_all_companions_pass(capsys, monkeypatch):
+    import factoryline.cli as cli
+    from factoryline import live_activity
+
+    monkeypatch.setattr(cli, "_doctor_checks", lambda **_: ([], []))
+    assert cli.main(["doctor", "--strict", "--json"]) == 0
+    ready = json.loads(capsys.readouterr().out)
+    assert ready["live"]["ok"]
+    assert ready["live"]["viewer_sha256"] == live_activity.viewer_fingerprint()
+
+    def broken(*args):
+        raise FileNotFoundError("private/template/path")
+
+    monkeypatch.setattr(live_activity, "viewer_template", broken)
+    for strict in (True, False):
+        flags = ["--strict"] if strict else []
+        assert cli.main(["doctor", *flags, "--json"]) == int(strict)
+        raw = capsys.readouterr().out
+        assert "private/template/path" not in raw
+        report = json.loads(raw)
+        assert not report["ok"] and not report["installation_ok"]
+        assert report["workflow_ok"] and report["provenance_ok"]
+        assert report["live"]["state"] == "INVALID_ASSETS"
+        assert cli.main(["doctor", *flags]) == int(strict)
+        text = capsys.readouterr().out
+        assert report["live"]["remediation"] in text and "Live" in text
+        assert "private/template/path" not in text and "satisfy" not in text
+
+
 def test_doctor_separates_installation_from_workflow_status(capsys, monkeypatch):
     import factoryline.cli as cli
 

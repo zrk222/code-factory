@@ -61,7 +61,7 @@
       transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease, box-shadow 150ms ease;
     }
     button:hover { background-color: var(--panel-2); border-color: var(--border-strong); }
-    button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .pill {
       display: inline-flex; align-items: center; gap: 8px;
       padding: 5px 12px; border: 1px solid var(--border); border-radius: 99px;
@@ -493,6 +493,10 @@
     .run .run-meta {line-height:1.5;font-size:.9rem}
     .run details {grid-column:1/-1;min-width:0}
     .run summary {width:fit-content;cursor:pointer;font-size:.85rem;color:var(--muted);padding:6px 0;font-weight:600}
+    .record-review {display:flex;align-items:center;gap:10px;margin:10px 0;line-height:1.5}
+    .record-review button {flex:none;min-height:40px}
+    .record-review span {font-size:.87rem}
+    .record-review[data-gap="true"] span {color:var(--warm);font-weight:650}
     .run summary:hover {color:var(--text)}
     .run summary:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
     .run code {display:block;white-space:normal;overflow-wrap:anywhere;font-size:.82rem;background:var(--panel-2);padding:8px;border-radius:6px;user-select:all}
@@ -707,6 +711,11 @@
     #pair-cli { display: block; white-space: pre-wrap; overflow-wrap:anywhere; margin: 10px 0; }
     #token-lab [hidden] { display: none; }
     #token-lab :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    #session-alerts { min-width:0; margin:14px 0; padding:12px; border:1px solid var(--border); border-radius:12px; }
+    #session-alerts legend { font-weight:700; }
+    #session-status { display:block; margin:10px 0; font-size:.9rem; overflow-wrap:anywhere; }
+    #meter-warning { color:var(--warm); font-weight:700; }
+    #meter-warning[data-level="limit"] { color:var(--danger); }
     .access-note summary {cursor:pointer;color:var(--muted);font-size:.82rem;margin-top:8px}
     #report-switch {position:absolute;right:5px;top:8px;width:46px;height:44px;display:grid;place-items:center;background:transparent;padding:2px 0;border:0;z-index:2;font-size:.72rem;line-height:1.5;letter-spacing:.03em;color:var(--muted)}
     .brick[data-brick="redteam"] .glyph {width:calc(100% - 36px)}
@@ -832,8 +841,8 @@
     [data-panel="true"] .subtitle,
     [data-panel="true"] :is(.live-flow-tag,.brick-head .kbd) {display:none}
     [data-panel="true"] .controls {width:100%;gap:5px}
-    [data-panel="true"] .controls button,
-    [data-panel="true"] #theme-toggle {gap:4px;font-size:0}
+    [data-panel="true"] .controls button {font-size:.8rem;min-height:44px}
+    [data-panel="true"] #theme-toggle {gap:4px;font-size:0;min-width:44px}
     [data-panel="true"] #theme-toggle svg {width:14px;height:14px}
     [data-panel="true"] #theme-toggle .report-track {flex:none}
     [data-panel="true"] .controls .pill {padding:4px 7px;font-size:.74rem;gap:5px}
@@ -854,6 +863,15 @@
     [data-panel="true"] #token-savings :is(.stat-sub,.token-readout) {font-size:.72rem;overflow-wrap:anywhere}
     [data-panel="true"] .pilot {margin:8px 0;border-radius:11px}
     .panel-coach {display:contents}
+    #studio-review {display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;grid-column:1/-1;padding:6px 12px;border-bottom:1px solid var(--border)}
+    #studio-review strong {font-size:.88rem}
+    #studio-result,#studio-state {font-size:.79rem;color:var(--muted);overflow-wrap:anywhere}
+    #studio-state {margin-left:6px;font-weight:600}
+    .panel-coach:has(#review-scope:not([hidden])[data-state=PASS]) #studio-state {color:var(--accent)}
+    .panel-coach:has(#review-scope:not([hidden])[data-state=BLOCK]) #studio-state {color:var(--danger)}
+    #studio-proof {min-height:36px;padding:4px 10px;font-size:.81rem}
+    [data-panel="true"] #studio-review strong {display:none}
+    [data-panel="true"] #studio-proof {min-height:44px}
     [data-panel="true"] .panel-coach {display:block;margin:8px 0}
     [data-panel="true"] .panel-coach > summary:not([hidden]) {cursor:pointer;padding:10px 8px;min-height:44px;font-size:.82rem;font-weight:680}
     [data-panel="true"] .pilot-head {padding:4px 5px}
@@ -1016,8 +1034,13 @@
     </header>
 
     <details class="panel-coach" open>
-    <summary id="panel-coach-label" hidden>Workspace coach</summary>
+    <summary id="panel-coach-label" hidden>Factory Studio <span id="studio-state">Workspace review</span></summary>
     <section class="pilot" aria-label="Workspace coach">
+      <div id="studio-review">
+        <strong>Factory Studio</strong>
+        <button type="button" id="studio-proof" aria-controls="studio-result">Review latest proof</button>
+        <span id="studio-result" role="status">Native and TypeScript receipts · read only</span>
+      </div>
       <div class="pilot-head">
         <strong><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m16 8-2.8 5.2L8 16l2.8-5.2Z" fill="currentColor"/></svg>Next move</strong>
         <div role="group" aria-label="Workspace view" class="modes">
@@ -1031,6 +1054,7 @@
           <button id="scope-refresh" type="button" aria-label="Refresh change scope">Refresh</button>
         </div>
         <div id="review-extra"></div>
+        <textarea id="pr-check-command" class="search" style="width:100%;resize:vertical;overflow-wrap:anywhere" rows="4" readonly spellcheck="false" aria-label="PR recheck command" hidden></textarea>
         <div id="scope-lenses" aria-label="Review coverage" hidden></div>
       </div>
       <div class="pilot-actions">
@@ -1074,6 +1098,7 @@
         <span class="stat-sub" id="token-pairs">Waiting for a measured pair</span>
         <span class="stat-sub" id="token-totals" hidden></span>
         <span class="token-readout" id="token-usage">Waiting for counters</span>
+        <span class="stat-sub" role="status" id="meter-warning" hidden></span>
         <button id="meter-open" type="button" aria-controls="token-lab">View meter</button>
         </div>
         <section id="live-progress-card" aria-label="Live run progress" data-state="idle">
@@ -1267,7 +1292,9 @@
         <ul id="limit-reasons"></ul>
         <p class="details">Paths stay local. See the scan receipt under <code>file_policy.files</code> for the reason recorded against each path.</p>
       </details>
-      <details><summary>Receipt digest</summary><code id="review-pin"></code></details>
+      <details><summary>Receipt digest</summary><code id="review-pin"></code>
+        <code id="audit-pin" hidden style="overflow-wrap:anywhere;user-select:all"></code>
+      </details>
     </section>
     <div class="grid-2">
       <section id="brick-detail" class="panel" hidden aria-labelledby="brick-detail-title">
@@ -1277,6 +1304,7 @@
           <button id="copy-brick-cmd" type="button" class="copy-cmd">Copy command</button>
         </div>
         <input id="copy-fallback" class="search" type="text" readonly aria-label="Command to copy" hidden>
+        <p id="brick-evidence" class="details" hidden></p>
         <p id="brick-remedy" class="details" hidden></p>
         <button type="button" class="chip" id="brick-retry" hidden>Recheck staged files</button>
         <ul id="brick-work" class="timeline"></ul>
@@ -1309,6 +1337,7 @@
 
         </div>
       </section>
+      <p id="bridge-audit" class="report" role="status" hidden></p>
       <p id="bridge-report" class="report" hidden></p>
       <p class="details" id="bridge-offer">Free basic audit and two free deep reports per agent key. Pro adds repair guidance and retests beyond the trial.</p>
       <p id="report-purpose" class="details">Configured local keys show existing jobs automatically. Monitoring starts no scan and uses no free report.</p>
@@ -1332,10 +1361,20 @@
       <p id="meter-detail"></p>
       <p id="meter-subsets" hidden></p>
       <p id="meter-route"></p>
+      <fieldset id="session-alerts" aria-describedby="alert-help">
+        <legend>Session alerts</legend>
+        <p id="alert-help">This tab warns at 80% and 100% of either limit. Each workspace session is checked separately. Alerts never stop work or change billing.</p>
+        <div class="pair-inputs">
+          <label>Tokens per session<input class="search" id="limit-tokens" inputmode="numeric" autocomplete="off"></label>
+          <label>US$ per session<input class="search" id="limit-usd" inputmode="decimal" autocomplete="off"></label>
+        </div>
+        <output id="session-status" aria-live="off"></output>
+        <button type="button" class="chip" id="clear-limits">Clear limits</button>
+      </fieldset>
       <p id="meter-help">Connect a counter stream to see host usage. Forward filtered cumulative token events only. Never send prompts or transcripts.</p>
       <a href="https://github.com/zrk222/code-factory/blob/main/docs/AI_CLIENTS.md#compare-token-usage" target="_blank" rel="noopener noreferrer">Host connections and measurements</a>
       <p>Compare the same task with and without Code Factory. Counts stay in this tab. A preview never changes your measured savings.</p>
-      <div class="pair-inputs">
+      <div class="pair-inputs" id="pair-counts">
         <label>Without CF · tokens<input class="search" id="base-count" inputmode="numeric" maxlength="18" autocomplete="off"></label>
         <label>With CF · tokens<input class="search" id="cf-count" inputmode="numeric" maxlength="18" autocomplete="off"></label>
         <label>Without CF · milliseconds<input class="search" id="base-ms" inputmode="numeric" maxlength="12" autocomplete="off"></label>
@@ -1588,7 +1627,7 @@
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName) || event.target?.isContentEditable) return;
       if (event.key === "/") { event.preventDefault(); searchInput.focus(); return; }
       if (event.key === " ") {
-        if (/^(BUTTON|A)$/.test(event.target?.tagName)) return;
+        if (/^(BUTTON|A|SUMMARY)$/.test(event.target?.tagName)) return;
         event.preventDefault(); pause.click(); return;
       }
       const idx = Number(event.key) - 1;
@@ -1733,6 +1772,7 @@
     }
     function signal(state, label) {
       if (state === "offline") focusStep.hidden = true;
+      if (state === "offline" || state === "paused") { sessionUsage=null; showSessionAlerts(); }
       connection.dataset.state = state;
       if (connection.textContent !== label) connection.textContent = label;
     }
@@ -1747,6 +1787,7 @@
       };
     const actionName = row => row.brick === "redteam" ? bridgeNames[row.action] || "Reporting" : row.action;
     const outcome = row => row.resolved ? "Resolved"
+      : row.external ? (row.status==="ok" ? "Passed at check" : "Failed at check")
       : row.assembly && row.status !== "running" ? stageSummary(row.status)
       : row.verdict === "NO_CHANGES" ? "No staged changes"
       : row.verdict === "STATIC_CLEAN" && row.exit_code===0 ? "Static checks clean"
@@ -1834,13 +1875,62 @@
       }
       body.append(actions); details.append(body);
     }
+    const inspectedStages=new Map();
+    function paintInspection(button,item) {
+      const observation=inspectedStages.get(button.dataset.stageCheck);
+      const missing=observation?.matched===false;
+      const badge=item.querySelector(".run-state");
+      badge.dataset.original ||= badge.textContent;
+      item.dataset.originalTone ||= item.dataset.tone;
+      const uncertain=missing && item.dataset.originalTone==="good";
+      item.dataset.tone=uncertain?"review":item.dataset.originalTone;
+      badge.textContent=uncertain?"Unverified":badge.dataset.original;
+      button.disabled=observation?.pending===true;
+      button.textContent=button.disabled?"Checking…":"Verify record";
+      button.parentElement.dataset.gap=String(missing);
+      button.nextElementSibling.textContent=observation?.text||"Read the saved intent and receipt locally.";
+    }
+    function stageInspector(details,id,item) {
+      const tools=document.createElement("div"), hint=document.createElement("span");
+      tools.className="record-review";
+      hint.setAttribute("role","status");
+      const button=replayAction(tools,"Verify record",async()=>{
+        const previous=inspectedStages.get(id);
+        if (previous?.pending) return;
+        if (!previous && inspectedStages.size>=12) inspectedStages.delete(inspectedStages.keys().next().value);
+        inspectedStages.set(id,{...previous,pending:true,text:"Reading the local record…"});
+        paintInspection(button,item);
+        let result={matched:false,text:"Could not read this record. Reconnect and retry."};
+        try {
+          const reply=await fetch("/api/live/receipt",{headers:{"X-Factory-Studio-Token":token,
+            "X-Factory-Stage":id},cache:"no-store",signal:AbortSignal.timeout(4000)});
+          if (reply.ok) result=(await reply.json()).matches===true
+            ? {matched:true,text:"Intent and receipt matched at "+new Date().toLocaleTimeString()+"."}
+            : {matched:false,text:"Record missing or changed. Run the stage again."};
+        } catch {}
+        inspectedStages.set(id,result);
+        for(const current of document.querySelectorAll('[data-stage-check="'+id+'"]'))
+          paintInspection(current,current.closest(".run"));
+      });
+      button.className="chip";
+      button.dataset.stageCheck=id;
+      tools.append(hint);
+      details.append(tools);
+      paintInspection(button,item);
+    }
     function commandLine(name, row) {
       const item=line(name, row.recovered ? "Resolved" : outcome(row), "run-state");
       item.className="run";
       item.dataset.tone=resultTone(row);
       const meta=document.createElement("span");
       meta.className="run-meta";
-      const parts=[row.assembly ? "Assembly" : host[row.host] || "Local",row.current_file];
+      const parts=[row.external ? "PR history" : row.assembly ? "Assembly" : host[row.host] || "Local",row.current_file];
+      if (row.sequence_position) parts.push("Step "+row.sequence_position);
+      if (row.assembly && !row.external && ["ok","failed"].includes(row.status)) {
+        parts.push(Number.isSafeInteger(row.tokens_in)
+          ? "Tokens · "+countFormat.format(row.tokens_in)+" in · "+countFormat.format(row.tokens_out)+" out"
+          : "Tokens unknown");
+      }
       if (Number.isFinite(row.elapsed_ms)) parts.push(elapsed(row.elapsed_ms));
       if (row.verdict==="STATIC_CLEAN") parts.push("Static only · deep verification pending");
       if (Number.isInteger(row.observations)) parts.push(row.observations
@@ -1854,13 +1944,22 @@
       if (row.attempts && row.target_sha256) parts.push("scope "+row.target_sha256.slice(0,8));
       meta.textContent=parts.filter(Boolean).join(" · ");
       item.append(meta);
-      const pins=[["Receipt",row.receipt_sha256],["Scope",row.target_sha256],["Retry",row.retry_receipt_sha256]].filter(([,v])=>/^[a-f0-9]{64}$/.test(v || ""));
+      const pins=[[row.external?"Audit receipt":"Receipt",row.receipt_sha256],["Execution intent",row.intent_sha256],
+        ["PR check",row.check_sha256],["Scope",row.target_sha256],["Retry",row.retry_receipt_sha256]].filter(([,v])=>/^[a-f0-9]{64}$/.test(v || ""));
       const replayable=needsReview(row) && !row.assembly && row.status!=="stale";
       if (pins.length || replayable) {
         const details=document.createElement("details"), summary=document.createElement("summary");
         details.dataset.pin=JSON.stringify([row.brick,row.action,row.started_at,...pins]);
         summary.textContent=[replayable?"Error replay":"",pins.length?pins[0][0]+" · "+pins[0][1].slice(0,10):""].filter(Boolean).join(" · ");
         details.append(summary);
+        if (row.assembly) {
+          const basis=document.createElement("p");
+          basis.textContent=row.external ? "Imported audit at the last PR check. Recheck after a retest."
+            : "Recorded outcome · "+outcome(row)+". Recheck after changes.";
+          if (Number.isSafeInteger(row.model_calls)) basis.textContent+=" Model calls · "+countFormat.format(row.model_calls);
+          details.append(basis);
+          if (/^[a-f0-9]{64}$/.test(row.evidence_id || "")) stageInspector(details,row.evidence_id,item);
+        }
         if (replayable) details.addEventListener("toggle",()=>{
           if(details.open && !details.querySelector(".replay-body")) errorReplay(details,row);
         });
@@ -1915,32 +2014,49 @@
       remedy.hidden=!issue || issue.history_only || issue.resolved || !needsReview(issue);
       if (!remedy.hidden) remedy.textContent=recoveryHint(issue,latestLive?.daily_check);
       paintRetry();
-      const key = JSON.stringify([selected,rows,live,issues,latest[selected],active[selected]]);
-      if (selected!=="redteam" && !detail.hidden && key===lastDetail) return;
+      const current = currentStage(live);
+      const working = current && brickOf(current.module) === selected;
+      const stages=(live?.recent_stages || []).filter(stage=>brickOf(stage.module)===selected);
+      const belongs=row=>row?.brick===selected;
+      const recent=[active[selected],latest[selected],...rows.filter(belongs),...issues.filter(belongs)].filter(Boolean);
+      const audit=selected==="redteam" ? latestLive?.daily_check?.audit_at_check : null;
+      const reports=selected==="redteam" ? [
+        ["Evidence", document.getElementById("bridge-audit")],
+        ["Report", document.getElementById("bridge-report")],
+        ["Live reports",controls.hidden?null:health],
+        ["Summary",summary]
+      ].filter(([,node])=>node && !node.hidden).map(([name,node])=>[name,node.textContent]) : [];
+      const key=JSON.stringify([selected,live?.run_sha256,working && current,stages,recent,
+        reports,audit,audit && latestLive.daily_check.receipt_sha256]);
+      if (!working && !detail.hidden && key===lastDetail) return;
       lastDetail=key;
       const entries = [];
-      const current = currentStage(live);
-      if (current && brickOf(current.module) === selected) {
+      const pins=new Set();
+      const record=(name,row)=>{
+        if (row.receipt_sha256) pins.add(row.receipt_sha256);
+        entries.push(commandLine(name,row));
+      };
+      if (working) {
         entries.push(commandLine(current.stage, {...stageEntry(current,true),elapsed_ms:Date.now()-Date.parse(current.started_at)}));
       }
-      for (const stg of (live?.recent_stages || []).slice().reverse()) {
-        if (brickOf(stg.module) !== selected) continue;
-        entries.push(commandLine(stg.stage, stageEntry(stg)));
-      }
-      const recent = rows.filter(row => row.brick === selected);
+      for (const stg of stages.reverse()) record(stg.stage,stageEntry(stg));
+      if (audit) record("Imported audit", {external:true,assembly:true,brick:selected,action:"audit",
+        status:audit.state==="PASS"?"ok":"failed",receipt_sha256:audit.receipt_sha256,
+        check_sha256:latestLive.daily_check.receipt_sha256});
       const seen = new Set();
-      for (const row of [active[selected], latest[selected], ...recent, ...issues]) {
-        if (!row || row.brick !== selected) continue;
+      for (const row of recent) {
+        if (!belongs(row)) continue;
         const key = [row.action, row.started_at, row.host, row.target_sha256, row.exit_code].join("|");
         if (seen.has(key)) continue;
         seen.add(key);
-        entries.push(commandLine(actionName(row), row));
+        record(actionName(row),row);
       }
+      const evidence=pilotNode("brick-evidence");
+      evidence.hidden=!entries.length;
+      evidence.textContent=pins.size ? pins.size+(pins.size===1?" recorded receipt":" recorded receipts")+" · Expand to inspect"
+        : "Activity only · No receipt attached";
       if (selected === "redteam") {
-        const report = document.getElementById("bridge-report");
-        if (!report.hidden) entries.push(line("Report", report.textContent));
-        if (!controls.hidden) entries.push(line("Live reports", health.textContent));
-        if (!summary.hidden) entries.push(line("Summary", summary.textContent));
+        for (const [name,text] of reports) entries.push(line(name,text));
         if (!entries.length) entries.push(line("Reporting off", "Use the switch on brick 7 to follow existing reports."));
       }
       if (!entries.length) entries.push(line("Idle", "Waiting for work in this workspace"));
@@ -2160,7 +2276,7 @@
     const pairCLI = document.getElementById("pair-cli");
     const pairCopy = document.getElementById("copy-pair");
     function updatePair() {
-      const [base, cf, elapsed, duration] = [...pairLab.querySelectorAll("input[inputmode]")].map(el => el.value.trim());
+      const [base, cf, elapsed, duration] = [...pairLab.querySelectorAll("#pair-counts input")].map(el => el.value.trim());
       const counts = [base, cf].every(v => /^\d{1,18}$/.test(v));
       const files = !base && !cf;
       const times = [elapsed, duration].every(v => /^[1-9]\d{0,11}$/.test(v));
@@ -2177,7 +2293,7 @@
       pairCLI.textContent = ready ? "factory savings record pair-" + Date.now() + " --baseline-elapsed-ms " + elapsed
         + " --factory-elapsed-ms " + duration + " " + sources + " --equivalent-outcome --evidence comparison.txt" : "";
     }
-    pairLab.addEventListener("input", updatePair);
+    pairLab.addEventListener("input", event => { if (!event.target.closest("#session-alerts")) updatePair(); });
     pairCopy.addEventListener("click", async () => {
       if (!pairCLI.textContent) return;
       try {
@@ -2189,6 +2305,8 @@
       }
     });
     function paintTokenSavings(savings, usage, host, local) {
+      sessionUsage = host?.action === "reported" ? host.recent : null;
+      showSessionAlerts();
       const paired = savings?.pairs > 0 && /^-?\d+$/.test(savings.saved_tokens);
       const total = paired ? BigInt(savings.saved_tokens) : 0n;
       const has = row => [row?.tokens_in,row?.tokens_out].every(x=>typeof x==="string" && /^\d+$/.test(x));
@@ -2235,6 +2353,55 @@
         ? "Host counts can include work outside Code Factory. Only matched runs measure savings."
         : help+". Forward filtered totals to factory live --root . --host codex --usage-stdin (or --host claude). Never send prompts or transcripts.";
     }
+    const tokenLimit = document.getElementById("limit-tokens");
+    const costLimit = document.getElementById("limit-usd");
+    const warning = document.getElementById("meter-warning");
+    let sessionUsage;
+    function showSessionAlerts() {
+      const tokens = tokenLimit.value.trim(), usd = costLimit.value.trim();
+      const validTokens = /^[1-9]\d{0,17}$/.test(tokens);
+      const validCost = /^\d{1,9}(\.\d{1,2})?$/.test(usd) && Number(usd)>0;
+      const details = [], near = [], reached = [];
+      const recent = sessionUsage;
+      tokenLimit.setAttribute("aria-invalid", String(!!tokens && !validTokens));
+      costLimit.setAttribute("aria-invalid", String(!!usd && !validCost));
+      if (tokens && !validTokens) details.push("Enter a positive whole token limit up to 18 digits.");
+      if (usd && !validCost) details.push("Enter US$0.01 to US$999999999.99 with up to two decimal places.");
+      if (recent) {
+        const used = BigInt(recent.peak_tokens);
+        details.push("Highest totals across sessions updated in the last 5 minutes · "+countFormat.format(used)+" tokens · "+
+          (recent.peak_usd==null ? "cost unknown" : "US$"+recent.peak_usd)+
+          " · "+recent.priced_sessions+"/"+recent.sessions+" reported cost.");
+        if (validTokens) {
+          const cap = BigInt(tokens);
+          if (used>=cap) reached.push("tokens");
+          else if (used*5n>=cap*4n) near.push("tokens");
+        }
+        if (validCost && recent.peak_usd!=null) {
+          const cents = Math.round(Number(usd)*100), cost = Number(recent.peak_usd);
+          if (cost>=cents/100) reached.push("cost");
+          else if (cost>=cents/125) near.push("cost");
+        }
+      } else details.push("No current session totals. Alerts need a fresh host report.");
+      const notes = [];
+      if (reached.length) notes.push("Limit reached · "+reached.join(" + "));
+      if (near.length) notes.push("At least 80% used · "+near.join(" + "));
+      if ((validTokens || validCost) && !recent) notes.push("Alerts waiting for data");
+      else if (validCost && recent && recent.priced_sessions<recent.sessions) notes.push("Cost coverage incomplete");
+      const notice = notes.join(" · ");
+      if (warning.textContent!==notice) warning.textContent = notice;
+      warning.hidden = !notice;
+      warning.dataset.level = reached.length ? "limit" : "notice";
+      if (notice) details.push(notice+".");
+      if (reached.length || near.length) details.push("Run local checks first. Review only unresolved items before spending more.");
+      document.getElementById("session-status").textContent = details.join(" ");
+    }
+    document.getElementById("session-alerts").addEventListener("input", showSessionAlerts);
+    document.getElementById("clear-limits").addEventListener("click", () => {
+      tokenLimit.value = costLimit.value = "";
+      showSessionAlerts();
+      tokenLimit.focus();
+    });
     let meterSource;
     function openMeter(event) {
       meterSource = event.currentTarget;
@@ -2273,23 +2440,26 @@
     const celebrated = new Set();
     let lastLevel;
     const firstCommand = document.getElementById("first-command");
-    function starterCommand(label) {
+    function starterCommand(label,base) {
       const app = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(label || "") ? " --app "+label : "";
-      return "factory live --root ."+app+" -- factory check --staged";
+      const scope = base ? "--since "+base : "--staged";
+      return "factory live --root ."+app+" -- factory check "+scope;
     }
-    async function copyStaged() {
-        const cmd = starterCommand(latestLive?.workflow_label);
-        firstCommand.value=cmd;
-        firstCommand.hidden=false;
-        firstCommand.focus();
-        firstCommand.select();
+    async function copyCheck(base) {
+        if (base !== undefined && !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(base)) return;
+        const cmd = starterCommand(latestLive?.workflow_label,base);
+        const field = base ? pilotNode("pr-check-command") : firstCommand;
+        field.value=cmd;
+        field.hidden=false;
+        field.focus();
+        field.select();
         try {
           await navigator.clipboard.writeText(cmd);
-          announce("Copied. Paste in this workspace after staging a change.");
+          announce(base ? "PR check copied. Run in the clean worktree." : "Copied. Paste in this workspace after staging a change.");
         } catch { announce("Command selected. Copy it into this workspace terminal."); }
     }
     objective.addEventListener("click", () => {
-      if (objective.dataset.target==="first-command") return copyStaged();
+      if (objective.dataset.target==="first-command") return copyCheck();
       if (objective.dataset.target === "focus-step") return focusStep.click();
       const target = document.getElementById(objective.dataset.target);
       if (!target) return;
@@ -2440,7 +2610,11 @@
     function stageEntry(row,running=false) {
       return {assembly:true, brick:brickOf(row.module), action:row.stage,
         status:running?"running":row.status, resolved:row.resolved,
-        started_at:row.started_at || row.finished_at, elapsed_ms:row.wall_ms};
+        started_at:row.started_at || row.finished_at, elapsed_ms:row.wall_ms,
+        evidence_id:row.evidence_id,sequence_position:row.sequence_position,
+        receipt_sha256:row.receipt_sha256,intent_sha256:row.intent_sha256,
+        retry_receipt_sha256:row.retry_receipt_sha256,
+        model_calls:row.model_calls,tokens_in:row.tokens_in,tokens_out:row.tokens_out};
     }
     function timelineRows(rows) {
       const [,live,issues,,active]=lastPaint;
@@ -2765,6 +2939,12 @@
     });
     refreshJobs.addEventListener("click", () => checkReports());
     readBrief.addEventListener("click", () => checkReports(true));
+    function auditGap(daily) {
+      if (daily?.scope !== "pr" || daily.verdict !== "BLOCK" || daily.receipt_bound !== true || daily.audit_at_check) return "";
+      if (daily.review?.repair === "red_team_missing") return "Audit required. Supply the receipt, independent digest, project, test and environment before rechecking.";
+      if (daily.review?.repair === "red_team") return "Audit unverified. Check the receipt digest, revision and environment before rechecking.";
+      return "";
+    }
     let lastBridge = "";
     function paintBridge({ latest, brief } = {}) {
       const signature = JSON.stringify([latest?.action, latest?.status, latest?.exit_code, brief]);
@@ -2975,15 +3155,20 @@
     // Keep the index probe off the telemetry path. Scope is an observation at a point in time.
     const reviewPanel = pilotNode("review-scope");
     let scopeSequence=0, scopeKey, scopeData, scopeTime=0, scopePending=false;
+    let scopeTag=null, scopePoll=0;
     function resetScope() {
       ++scopeSequence;
+      scopeTag=null;
+      scopePoll=0;
       scopeData=null;
       scopePending=false;
       scopeTime=0;
       reviewPanel.hidden=true;
+      pilotNode("pr-check-command").hidden=true;
       pilotNode("last-check").dataset.fresh="false";
       pilotNode("scope-status").textContent="History only · awaiting scope refresh";
       pilotNode("pilot-title").textContent="Waiting for a current check";
+      if (compactPanel) pilotNode("studio-state").textContent=paused?"Paused":"Awaiting refresh";
     }
     function scopeHeading(data, context) {
       if (!context) return "Checking change scope…";
@@ -3002,7 +3187,7 @@
       const busy=isActive || ["CHECKING","PREPARING"].includes(data.assistant?.state);
       const priority=busy || data.assembly?.status==="waiting_for_human" || Number(attentionCount.textContent)>0;
       const evidence=match && !busy;
-      const area=ctx?.scope==="pr"?"PR":"Staged";
+      const area=(ctx?.scope || check?.scope)==="pr"?"PR":"Staged";
       const meta=ctx?.head ? [area+" · "+ctx.count+(ctx.count===1?" file":" files"),ctx.branch,
         ctx.head.slice(0,8),check?.task,data.assembly?.feature].filter(Boolean).join(" / ") : "Workspace";
       reviewPanel.hidden=false;
@@ -3055,44 +3240,83 @@
           ctx?.impact?.automation?"Workflow change · review permissions and run the affected jobs.":
           "Only a check of this exact scope can verify it.";
         pilotNode("prepare-note").textContent=gap;
-        if (area==="Staged" && pilotCheck.hidden) {
+        if (area==="PR" && ctx?.state==="changed" && check?.receipt_bound && ctx.receipt===check.receipt_sha256 && check.binding?.base_commit) {
+          pilotCheck.hidden=true;
+          pilotNext.dataset.target="pr";
+          pilotNext.textContent="Copy PR check";
+        } else if (area==="Staged" && pilotCheck.hidden) {
           pilotNext.dataset.target="stage";
           pilotNext.textContent="Copy staged check";
         }
       }
+      if (compactPanel) pilotNode("studio-state").textContent=ctx?.state==="changed" ?
+        (area==="PR"?"PR changed":"Index changed")+" · recheck" : pilotNode("pilot-title").textContent;
+    }
+    function scopeIdentity(data, pulse) {
+      return JSON.stringify([data.daily_check?.receipt_sha256,data.daily_check?.receipt_bound,pulse,
+        data.assistant?.state,data.operations?.[0]?.started_at,isActive]);
     }
     async function refreshScope(force=false) {
       const data=latestLive;
       if (!data?.review_context || paused || document.hidden || failures) return;
       const receipt=data.daily_check?.receipt_sha256||null;
-      const key=JSON.stringify([receipt,data.index_pulse,data.assistant?.state,data.operations?.[0]?.started_at,isActive]);
-      if (scopeKey!==key) {
+      const key=scopeIdentity(data,data.index_pulse);
+      if (force || scopeKey!==key) {
         scopeKey=key;
         resetScope();
         paintCoach(data);
       }
-      if (scopePending || (!force && scopeTime && Date.now()-scopeTime<12000)) return;
+      if (scopePending || (!force && scopePoll && performance.now()-scopePoll<12000)) return;
       scopePending=true;
       const seq=++scopeSequence;
-      drawScope(data);
+      const headers={"X-Factory-Studio-Token":token};
+      const conditional=scopeTag && scopeData?.scope==="staged" && Date.now()-scopeTime<60000;
+      if (conditional) headers["If-None-Match"]=scopeTag;
+      else drawScope(data);
+      let unchanged=false;
       try {
-        const reply=await fetch("/api/live/context",{headers:{"X-Factory-Studio-Token":token},signal:pollSignal(),cache:"no-store"});
+        const reply=await fetch("/api/live/context",{headers,signal:pollSignal(),cache:"no-store"});
+        if (conditional && reply.status===304 && reply.headers.get("ETag")===scopeTag) {
+          unchanged=true;
+          return;
+        }
         if (!reply.ok) throw new Error();
         const ctx=await reply.json();
         if (seq!==scopeSequence) return;
+        scopeTag=reply.headers.get("ETag");
         scopeData=ctx.receipt===receipt ? ctx : {state:"unverified"};
+        if (ctx.index_pulse) scopeKey=scopeIdentity(data,ctx.index_pulse);
       } catch {
         if (seq===scopeSequence) scopeData={state:"unavailable"};
       } finally {
         if (seq===scopeSequence) {
           scopePending=false;
-          scopeTime=Date.now();
-          paintCoach(latestLive);
-          drawScope(latestLive);
+          scopePoll=performance.now();
+          if (unchanged && pilotNode("scope-refresh").disabled) drawScope(latestLive);
+          if (!unchanged) {
+            scopeTime=Date.now();
+            paintCoach(latestLive);
+            drawScope(latestLive);
+          }
         }
       }
     }
     pilotNode("scope-refresh").addEventListener("click",()=>refreshScope(true));
+    pilotNode("studio-proof").addEventListener("click",async event=>{
+      const button=event.currentTarget, result=pilotNode("studio-result");
+      button.disabled=true;
+      result.textContent="Checking the latest receipt…";
+      try {
+        const response=await fetch("/api/live/studio",{headers:{"X-Factory-Studio-Token":token},cache:"no-store",signal:pollSignal()});
+        if (!response.ok) throw new Error();
+        const {status}=await response.json();
+        const labels={NO_RECEIPT:"No reviewed native or TypeScript receipt.",STALE:"Inputs changed. Run First Proof again.",
+          CAUGHT:"Test caught the change.",MISSED:"Test missed the change. Strengthen the assertion.",
+          BLOCKED:"Proof blocked. Check the inputs.",INCOMPLETE:"Evidence incomplete. Check the receipt."};
+        result.textContent=Object.hasOwn(labels,status) ? labels[status]+" · "+new Date().toLocaleTimeString() : "Receipt unavailable. Check First Proof.";
+      } catch { result.textContent="Review unavailable. Reconnect and retry."; }
+      finally { button.disabled=false; }
+    });
     function paintCoach(data) {
       paintWeek(data.weekly,data.token_savings,data.proof_outcomes);
       if (checkedMission!==missionKey(data)) packageProgress.hidden=true;
@@ -3101,6 +3325,7 @@
       const waiting=data.assembly?.status==="waiting_for_human";
       const issue=Number(attentionCount.textContent)>0;
       const running=isActive || busy;
+      if (compactPanel) pilotNode("studio-state").textContent=waiting?"Approval needed":issue?"Review issues":running?"Working":"Workspace review";
       pilotCheck.hidden=!state;
       pilotCheck.disabled=state==="CHECKING" || state==="EMPTY" || waiting || paused || Boolean(data.active_by_brick?.factory && !data.active_by_brick.factory.preparing);
       pilotCheck.textContent=state==="CHECKING"?"Checking…":state==="PREPARING"?"Queue recheck":"Recheck staged";
@@ -3134,7 +3359,8 @@
     }
     pilotNext.addEventListener("click",()=>{
       const target=pilotNext.dataset.target;
-      if(target==="stage") return copyStaged();
+      if(target==="stage") return copyCheck();
+      if(target==="pr") return copyCheck(latestLive?.daily_check?.binding?.base_commit || null);
       if(target==="current") {
         const check=pilotNode("last-check");
         check.tabIndex=-1;
@@ -3255,7 +3481,10 @@
       const daily = data.daily_check;
       const check = document.getElementById("last-check");
       check.hidden = !daily;
-      if (daily && (!daily.receipt_sha256 || check.dataset.pin !== daily.receipt_sha256)) {
+      const gap = auditGap(daily);
+      const auditKey = daily?.audit_at_check?.receipt_sha256 || gap;
+      if (daily && (!daily.receipt_sha256 || check.dataset.pin !== daily.receipt_sha256 || check.dataset.audit !== auditKey)) {
+        check.dataset.audit = auditKey;
         const emptyStage = daily.verdict === "NO_CHANGES";
         const next = emptyStage ? "Stage a change to check it. No proof was recorded." : daily.verdict === "BLOCK" ? "Fix the blocked checks and retry."
           : daily.verdict === "WARN" ? "Review warnings in the terminal." : daily.review?.repair==="staged_latency" ? "Scan timed out. Retry the same check with --budget 300." : "Recheck after changes.";
@@ -3265,7 +3494,8 @@
         document.getElementById("check-meta").textContent=[
           daily.scope==="pr"?"Pull request":daily.scope==="staged"?"Staged files":daily.scope,daily.task,
           !emptyStage && Number.isInteger(daily.lanes) ? daily.lanes+(daily.lanes===1?" check":" checks") : "",
-          Number.isFinite(daily.elapsed_ms) ? elapsed(daily.elapsed_ms) : ""
+          Number.isFinite(daily.elapsed_ms) ? elapsed(daily.elapsed_ms) : "",
+          daily.audit_at_check ? "RED-TEAM at check · " + daily.audit_at_check.verdict : ""
         ].filter(Boolean).join(" · ");
         const labels = {correctness:"Correctness",security:"Security",performance:"Check time",ux:"UX",reliability:"Reliability"};
         const chips = Object.entries(daily.review?.lenses || {}).map(([name, item]) => {
@@ -3279,6 +3509,9 @@
         const pin=document.getElementById("review-pin");
         pin.textContent=daily.receipt_sha256 || "";
         pin.parentElement.hidden=!pin.textContent;
+        const auditPin=document.getElementById("audit-pin");
+        auditPin.hidden=!daily.audit_at_check;
+        auditPin.textContent=daily.audit_at_check ? "RED-TEAM · " + daily.audit_at_check.receipt_sha256 : "";
         paintFileLimits(daily,check.dataset.pin!==pin.textContent);
         if(check.dataset.pin!==pin.textContent)pin.parentElement.open=false;
         check.dataset.pin=pin.textContent;
@@ -3290,6 +3523,10 @@
         setReporting(wired);
         lastBridge = "";
       }
+      const auditNotice = document.getElementById("bridge-audit");
+      const notice = gap ? "Last PR check · " + gap : "";
+      if (auditNotice.textContent !== notice) auditNotice.textContent = notice;
+      auditNotice.hidden = !gap;
       paintBridge(data.redteam);
       if (!controls.hidden && Date.now() >= nextCheck) checkReports();
       const {operations: rows, assembly: live, token_savings: savings} = data;
@@ -3436,6 +3673,8 @@
       clearTimeout(timer);
       if (document.hidden) {
         resetScope();
+        sessionUsage=null;
+        showSessionAlerts();
         if (replayTimer !== null) replay.click();
         seenCommands = undefined;
         dispatch = null;

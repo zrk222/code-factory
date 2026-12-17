@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 
+from contextlib import contextmanager, suppress
 import hashlib
 import json
 import os
@@ -66,6 +67,257 @@ def _check_git(root, deadline, *args):
             "Check the Git root, base revision and remaining time budget."
         ) from exc
     return result.stdout
+
+
+class _BatchCommandUnavailable(Exception):
+    """Git before 2.36 rejects --batch-command before replying."""
+
+
+@contextmanager
+def _blob_reader(root, deadline, mode):
+    """Bound even a blocked pipe read on Windows. Never fetch missing objects."""
+    from threading import Timer
+
+    _remaining(deadline)
+    args = [
+        "git",
+        "--no-replace-objects",
+        "-c",
+        "core.fsmonitor=false",
+        "cat-file",
+        *(["--buffer"] if mode == "--batch-command" else []),
+        mode,
+    ]
+    with subprocess.Popen(
+        args,
+        cwd=root,
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as proc:
+        timer = None
+        try:
+            timer = Timer(_remaining(deadline), proc.kill)
+            timer.daemon = True
+            timer.start()
+            yield proc
+            proc.stdin.close()
+            if proc.stdout.read(1) or proc.wait(timeout=_remaining(deadline)):
+                raise ValueError("Cannot revalidate staged Git blobs. Retry the check.")
+            _remaining(deadline)
+        except subprocess.TimeoutExpired as exc:
+            raise CheckDeadline(
+                "Git blob validation exceeded the check budget."
+            ) from exc
+        finally:
+            if timer:
+                timer.cancel()
+            if proc.poll() is None:
+                proc.kill()
+            _remaining(deadline)
+
+
+def _send_blob_requests(proc, commands, first):
+    try:
+        proc.stdin.write(commands)
+        proc.stdin.flush()
+        header = proc.stdout.readline(128)
+    except OSError as exc:
+        # Git can exit before the first write (EPIPE, or EINVAL on Windows).
+        # Close once so Popen.__exit__ cannot flush the rejected batch again.
+        with suppress(OSError):
+            proc.stdin.close()
+        if first and proc.wait() == 129:
+            raise _BatchCommandUnavailable from exc
+        raise
+    # An option rejection can also arrive as EOF after a successful write.
+    if first and not header and proc.wait() == 129:
+        raise _BatchCommandUnavailable
+    return header
+
+
+def _blob_responses(proc, sizes, action, deadline):
+    # Buffered Git reads up to each flush before it writes any data. Bound
+    # pending requests and drain the corresponding replies before the next group.
+    modern = proc.args[-1] == "--batch-command"
+    width = 64 if modern else 1
+    keys = tuple(sizes)
+    for start in range(0, len(keys), width):
+        _remaining(deadline)
+        group = keys[start : start + width]
+        request = (
+            "".join(f"{action} {oid}\n" for oid in group) + "flush\n"
+            if modern
+            else group[0] + "\n"
+        )
+        first = modern and action == "info" and start == 0
+        header = _send_blob_requests(proc, request.encode("ascii"), first)
+        yield group[0], header
+        for oid in group[1:]:
+            yield oid, proc.stdout.readline(128)
+
+
+def _blob_sizes(proc, rows, deadline, file_limit, total_limit):
+    sizes = dict.fromkeys(oid for _, oid in rows)
+    if not all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) for oid in sizes):
+        raise ValueError("Invalid staged Git blob identity.")
+    for oid, header in _blob_responses(proc, sizes, "info", deadline):
+        match = re.fullmatch(rb"([a-f0-9]+) blob (0|[1-9]\d*)\n", header)
+        if not match or match[1] != oid.encode("ascii"):
+            raise ValueError("A staged Git blob is missing. Retry the check.")
+        sizes[oid] = int(match[2])
+    if any(size > file_limit for size in sizes.values()) or (
+        sum(sizes[oid] for _, oid in rows) > total_limit
+    ):
+        raise ValueError(
+            "Staged Git blobs exceeded the capture budget. Retry the check."
+        )
+    return sizes
+
+
+def _blob_hash(stream, size, deadline):
+    digest = hashlib.sha256()
+    while size:
+        _remaining(deadline)
+        chunk = stream.read(min(128 * 1024, size))
+        if not chunk:
+            raise ValueError("Truncated Git blob. Retry the check.")
+        digest.update(chunk)
+        size -= len(chunk)
+    if stream.read(1) != b"\n":
+        raise ValueError("Invalid Git blob terminator. Retry the check.")
+    return digest.hexdigest()
+
+
+def _blob_digests(proc, sizes, deadline):
+    hashes = {}
+    for oid, header in _blob_responses(proc, sizes, "contents", deadline):
+        size = sizes[oid]
+        if header != f"{oid} blob {size}\n".encode("ascii"):
+            raise ValueError("Staged Git blob metadata changed. Retry the check.")
+        hashes[oid] = _blob_hash(proc.stdout, size, deadline)
+    return hashes
+
+
+def _staged_blob_digests(root, deadline, rows, file_limit, total_limit):
+    """Preflight the entire inventory before streaming each unique blob once."""
+    args = rows, deadline, file_limit, total_limit
+    try:
+        with _blob_reader(root, deadline, "--batch-command") as proc:
+            sizes = _blob_sizes(proc, *args)
+            return _blob_digests(proc, sizes, deadline)
+    except _BatchCommandUnavailable:
+        with _blob_reader(root, deadline, "--batch-check") as proc:
+            sizes = _blob_sizes(proc, *args)
+        with _blob_reader(root, deadline, "--batch") as proc:
+            return _blob_digests(proc, sizes, deadline)
+
+
+def _review_git_paths(root, deadline):
+    """Discover private revision markers only during a scope review, never a frame."""
+    raw = _check_git(
+        root,
+        deadline,
+        "rev-parse",
+        "--git-path",
+        "index",
+        "--git-path",
+        "HEAD",
+        "--git-common-dir",
+        "--symbolic-full-name",
+        "--revs-only",
+        "HEAD",
+    )
+    index, head, common, *refs = [os.fsdecode(item) for item in raw.splitlines()]
+    shared = root / common
+    paths = [
+        root / index,
+        root / head,
+        shared / "packed-refs",
+        shared / "reftable/tables.list",
+    ]
+    # A linked worktree has a private HEAD but shares its branch with the main checkout.
+    if len(refs) == 1 and refs[0].startswith("refs/heads/"):
+        if (
+            any(part in ("", ".", "..") for part in refs[0].split("/"))
+            or "\\" in refs[0]
+            or ":" in refs[0]
+        ):
+            raise ValueError("Invalid branch reference.")
+        paths.append(shared / refs[0])
+    return tuple(paths)
+
+
+def _review_marker(path):
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        return ("missing", exc.errno)
+    return info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_ino
+
+
+def _review_bytes(shared, path, limit):
+    """Only read bounded, regular Git metadata below the discovered common dir."""
+    workspace_path_without_links(shared, path)
+    if not path.is_file() or path.stat().st_size > limit:
+        raise ValueError("Unsupported review input")
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("Review input grew")
+    return data
+
+
+def _ordinary_review_files(root, index, head, shared):
+    private = index.parent
+    if index.name != "index" or head != private / "HEAD":
+        return False
+    if private == shared:
+        return shared == root / ".git"
+    if private.parent != shared / "worktrees":
+        return False
+    # A linked checkout can be retargeted without touching its old index.
+    gitfile = _review_bytes(root, root / ".git", 4096).strip()
+    return (
+        gitfile == b"gitdir: " + os.fsencode(private.as_posix())
+        and _review_bytes(shared, private / "commondir", 4096).strip() == b"../.."
+    )
+
+
+def _staged_review_pin(root, paths):
+    """A display-only shortcut for a regular index and a direct, loose branch."""
+    if len(paths) != 5:
+        return None
+    index, head, packed, tables, ref = paths
+    shared = packed.parent
+    try:
+        if shared.name != ".git" or is_workspace_link(shared) or tables.exists():
+            return None
+        if not _ordinary_review_files(root, index, head, shared):
+            return None
+        pointer = _review_bytes(shared, head, 4096).strip()
+        if pointer != b"ref: " + os.fsencode(ref.relative_to(shared).as_posix()):
+            return None
+        oid = _review_bytes(shared, ref, 128).strip()
+        if not re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid):
+            return None
+        data = _review_bytes(shared, index, 4 << 20)
+        if not data.startswith(b"DIRC") or b"link\x00" in data:
+            return None
+        extra = (
+            root / ".git",
+            shared / "config",
+            index.parent / "commondir",
+            index.parent / "config.worktree",
+        )
+        return (
+            hashlib.sha256(data).digest(),
+            hashlib.sha256(pointer + b"\0" + oid).digest(),
+            tuple(map(_review_marker, extra)),
+        )
+    except (OSError, ValueError):
+        return None
 
 
 def _check_dirty(git, since):

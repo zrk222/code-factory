@@ -377,3 +377,332 @@ def run(args: Any) -> int:
         "repair-loop": _run_repair,
         "repo-coordinate": _run_coordinate,
     }[args.cmd](args)
+
+
+# Human-directed changes are recorded outside the worktree. The editor and
+# repository cannot mint undo records by planting files below .factory.
+def _review_dir(root):
+    from hashlib import sha256
+
+    key = sha256(str(root.resolve()).encode()).hexdigest()
+    path = Path.home() / ".factoryline" / "review" / key
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.is_symlink() or path.resolve() != path:
+        raise ValueError("unsafe review directory")
+    return path
+
+
+def _review_target(root, name):
+    import os
+
+    part = Path(name)
+    if not part.parts or part.anchor or ".." in part.parts or ":" in str(name):
+        raise ValueError("expected a relative project file")
+    from .repo_coordination import workspace_path_without_links
+
+    path = workspace_path_without_links(root.resolve(), part, missing=True)
+    if path.resolve() != path or path.is_symlink():
+        raise ValueError("linked paths cannot be edited")
+    if path.exists():
+        stat = path.stat()
+        if not path.is_file() or stat.st_nlink != 1 or stat.st_size > 2_097_152:
+            raise ValueError("expected a single regular file up to 2 MiB")
+        if os.name == "nt" and getattr(stat, "st_file_attributes", 0) & 0x400:
+            raise ValueError("unsafe file link")
+    return path
+
+
+def _private_replace(path, data, mode=0o600):
+    import os
+    import tempfile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        tmp = Path(out.name)
+        try:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+            out.close()
+            tmp.chmod(mode)
+            os.replace(tmp, path)
+        finally:
+            out.close()
+            tmp.unlink(missing_ok=True)
+
+
+def _edit_digest(raw):
+    from hashlib import sha256
+
+    return sha256(raw).hexdigest() if raw is not None else None
+
+
+def _read_current(root, relative):
+    path = _review_target(root, relative)
+    return path.read_bytes() if path.exists() else None
+
+
+def _inverse_edit(relative, before, after):
+    """Keep only changed lines for source files, never a backup of unrelated code."""
+    import base64
+
+    if before is None:
+        return {}
+    if not str(relative).endswith(".py"):
+        return {"original": base64.b64encode(before).decode()}
+    return {
+        "lines": [
+            (i, base64.b64encode(a).decode())
+            for i, (a, b) in enumerate(
+                zip(
+                    before.splitlines(keepends=True),
+                    after.splitlines(keepends=True),
+                    strict=True,
+                )
+            )
+            if a != b
+        ]
+    }
+
+
+def _restore_edit(entry, current):
+    import base64
+
+    if "lines" in entry:
+        lines = current.splitlines(keepends=True)
+        for index, data in entry["lines"]:
+            lines[index] = base64.b64decode(data, validate=True)
+        return b"".join(lines)
+    if "original" in entry:
+        return base64.b64decode(entry["original"], validate=True)
+    return None
+
+
+def _display_value(value):
+    import unicodedata
+
+    return "".join(
+        c if c.isprintable() and unicodedata.category(c) != "Cf" else "?"
+        for c in str(value)
+    )[:500]
+
+
+def _pin_parent(path, held):
+    """Keep a directory handle during replacement, including Windows rename guards."""
+    import os
+
+    if os.name != "nt":
+        from .cli_ops import _janitor_posix_parent
+
+        return _janitor_posix_parent(path, held)
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    acquire = kernel.CreateFileW
+    acquire.restype = wintypes.HANDLE
+    acquire.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    handle = acquire(str(path.parent), 0, 3, None, 3, 0x02200000, None)
+    if handle in (None, ctypes.c_void_p(-1).value):
+        raise OSError("cannot pin the project directory")
+    held.callback(kernel.CloseHandle, wintypes.HANDLE(handle))
+    return None
+
+
+def _pinned_preimage(path, parent, before):
+    """Read through the same directory used by rename, including after a parent swap."""
+    import os
+    import stat
+
+    if parent is not None and not os.path.samestat(
+        os.fstat(parent), path.parent.lstat()
+    ):
+        raise ValueError("review directory changed")
+    target = path if parent is None else path.name
+    try:
+        info = os.stat(target, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        if before is None:
+            return None
+        raise ValueError("reviewed file disappeared") from None
+    if before is None or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("reviewed path changed")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(target, flags | getattr(os, "O_NONBLOCK", 0), dir_fd=parent)
+    with os.fdopen(fd, "rb") as stream:
+        if (
+            not os.path.samestat(info, os.fstat(fd))
+            or stream.read(len(before) + 1) != before
+        ):
+            raise ValueError("file changed after preview")
+        if parent is not None and hasattr(os, "listxattr") and os.listxattr(fd):
+            raise ValueError("review files with extended attributes manually")
+    return info
+
+
+def _review_mode(fd, info):
+    """Do not transfer ownership or discard special permissions during replacement."""
+    import os
+    import stat
+
+    if info is None or os.name == "nt":
+        return
+    tmp = os.fstat(fd)
+    if info.st_uid != tmp.st_uid or stat.S_IMODE(info.st_mode) & ~0o777:
+        raise ValueError("review ownership or special permissions manually")
+    if tmp.st_gid != info.st_gid:
+        os.fchown(fd, -1, info.st_gid)
+    os.fchmod(fd, stat.S_IMODE(info.st_mode))
+
+
+def _publish_review(temp, target, parent, info):
+    import os
+
+    if parent is None and info is not None:
+        # Keep NTFS ACLs. Never opt out of metadata merge errors.
+        import ctypes
+
+        replace = ctypes.WinDLL("kernel32", use_last_error=True).ReplaceFileW
+        if not replace(str(target), str(temp), None, 0, None, None):
+            raise ctypes.WinError(ctypes.get_last_error())
+    else:
+        os.replace(temp, target, src_dir_fd=parent, dst_dir_fd=parent)
+
+
+def _replace_review(root, name, before, after):
+    import os
+    import secrets
+    from contextlib import ExitStack
+
+    path = _review_target(root, name)
+    if not path.parent.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as held:
+        parent = _pin_parent(path, held)
+        target = path.name if parent is not None else path
+        info = _pinned_preimage(path, parent, before)
+        if after is None:
+            os.unlink(target, dir_fd=parent)
+            return
+        if len(after) > 2097152:
+            raise ValueError("edit exceeds 2 MiB")
+        tmp = path.with_name(".cf-review-" + secrets.token_hex(12))
+        temp = tmp.name if parent is not None else tmp
+        fd = os.open(
+            temp,
+            os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0),
+            0o600,
+            dir_fd=parent,
+        )
+        try:
+            with os.fdopen(fd, "wb") as out:
+                out.write(after)
+                out.flush()
+                _review_mode(fd, info)
+                os.fsync(fd)
+                staged = os.fstat(fd)
+            latest = _pinned_preimage(path, parent, before)
+            if (
+                info is not None and not os.path.samestat(info, latest)
+            ) or not os.path.samestat(
+                staged, os.stat(temp, dir_fd=parent, follow_symlinks=False)
+            ):
+                raise ValueError("file changed while preparing the edit")
+            _publish_review(temp, target, parent, info)
+        finally:
+            try:
+                os.unlink(temp, dir_fd=parent)
+            except FileNotFoundError:
+                pass
+
+
+def _verify_accepted(root, sources):
+    if any(
+        _edit_digest(_read_current(root, path)) != expected
+        for path, expected in sources.items()
+    ):
+        raise ValueError("accepted source changed during triage")
+
+
+def _apply_batch(root, writes, accepted=None):
+    done = []
+    try:
+        for index, (name, before, after) in enumerate(writes):
+            if accepted and index == len(writes) - 1:
+                # The baseline is last. Include any approved repairs in its preconditions.
+                expected = {
+                    p: _edit_digest(data) for p, _, data in writes[:-1] if p in accepted
+                }
+                _verify_accepted(root, {**accepted, **expected})
+            _replace_review(root, name, before, after)
+            done.append((name, after, before))
+    except (OSError, ValueError, KeyboardInterrupt):
+        for entry in reversed(done):
+            _replace_review(root, *entry)
+        raise
+
+
+def _write_reviewed(root, relative, before, after):
+    return _write_batch(root, [(relative, before, after)])
+
+
+def _write_batch(root, writes, accepted=None):
+    import time
+    from .integrations import _issue_file_lock
+
+    folder = _review_dir(root)
+    with _issue_file_lock(folder / "writing.lock", "another edit is in progress"):
+        if len({str(row[0]) for row in writes}) != len(writes):
+            raise ValueError("ambiguous edit target")
+        _verify_accepted(root, accepted or {})
+        records = []
+        for name, before, after in writes:
+            if _read_current(root, name) != before:
+                raise ValueError("file changed since review, rerun the scan")
+            records.append(
+                dict(
+                    path=str(name),
+                    before=_edit_digest(before),
+                    after=_edit_digest(after),
+                    **_inverse_edit(name, before, after),
+                )
+            )
+        journal = folder / f"edit-{time.time_ns()}.json"
+        _private_replace(journal, json.dumps(records).encode())
+        _apply_batch(root, writes, accepted)
+
+
+def _undo_review(root):
+    from .integrations import _issue_file_lock
+
+    folder = _review_dir(root)
+    with _issue_file_lock(folder / "writing.lock", "another edit is in progress"):
+        for journal in sorted(folder.glob("edit-*.json"), reverse=True):
+            restore = []
+            for entry in json.loads(journal.read_bytes()):
+                name = entry["path"]
+                current = _read_current(root, name)
+                if _edit_digest(current) == entry["before"]:
+                    continue
+                if _edit_digest(current) != entry["after"]:
+                    raise ValueError("content has changed, undo refused")
+                original = _restore_edit(entry, current)
+                if _edit_digest(original) != entry["before"]:
+                    raise ValueError("damaged journal, undo refused")
+                restore.append((name, current, original))
+            _apply_batch(root, restore)
+            journal.unlink()
+            if restore:
+                print(
+                    f"Restored {len(restore)} files. Recheck before relying on the earlier result."
+                )
+                return
+    raise ValueError("no saved local edit to undo")

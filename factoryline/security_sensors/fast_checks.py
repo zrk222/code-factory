@@ -205,7 +205,14 @@ def _dependency_section(root: Path) -> tuple[dict, list[dict]]:
         for b in report["breaches"]
     ]
     return {
-        "state": "OK" if not report["unknown_count"] else "PARTIAL",
+        "state": "OK"
+        if not report["unknown_count"]
+        and len(report["manifest_sha256"]) == len(manifests)
+        else "PARTIAL",
+        "manifest_sha256": {
+            Path(p).relative_to(root).as_posix(): pin
+            for p, pin in report["manifest_sha256"].items()
+        },
         "manifests": [Path(m).relative_to(root).as_posix() for m in manifests],
         "checked_count": report["checked_count"],
         "breach_count": len(report["breaches"]),
@@ -272,6 +279,12 @@ def format_dependency_checks(dependencies: dict) -> str:
             f"{dependencies['breach_count']} with known advisories, {dependencies['unknown_count']} unknown, "
             f"{dependencies['unpinned_count']} unpinned"
             + (" (OSV unreachable for some)" if dependencies["unknown_count"] else "")
+            + (
+                " (manifest coverage incomplete)"
+                if len(dependencies.get("manifest_sha256", dependencies["manifests"]))
+                != len(dependencies["manifests"])
+                else ""
+            )
         )
     if state == "NO_MANIFESTS":
         return "deps     : no requirements or lockfiles found"

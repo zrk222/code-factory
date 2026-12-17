@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import { escapeHtml, receiptHtml, summarizeReceipt } from "../receipt";
-import { factoryExecutable, factoryStudioUrl, isFeatureName } from "../runner";
+import { factoryExecutable, factoryStudioUrl, isFeatureName, persistedIntentStatus, validIntentPath } from "../runner";
 import { meterHtml, savingsHtml } from "../meter";
 import { createUnapprovedRequirementProofDraft, findRequirementEvidence, isRequirementId, MAX_TEST_DECLARATIONS_PER_DOCUMENT, MAX_TEST_PROOF_MANIFEST_BYTES, readTestProofManifest, requirementIds, requirementProofManifestPath, testDeclarations, testProofId } from "../requirement";
 import { scanCompleted, scanDiagnosticSpecs, singleFileScanArgs } from "../scan";
@@ -39,6 +39,20 @@ assert.equal(isFeatureName("editor-layer_1"), true);
 assert.equal(isFeatureName("editor layer; rm"), false);
 assert.equal(factoryStudioUrl("marker: STUDIO_STARTED\nFactory Studio: http://127.0.0.1:43117/\n"), "http://127.0.0.1:43117/");
 assert.equal(factoryStudioUrl("Factory Studio: http://0.0.0.0:43117/"), undefined);
+test("persisted intent status binds the requested feature and fails closed on stale or invalid readback", () => {
+  const result = { schema: "factory.continuation-package-result.v1", feature: "editor-layer",
+    status: "LOCAL_PACKAGE_READY", state_sha256: "a".repeat(64), intent_sha256: "b".repeat(64) };
+  assert.equal(persistedIntentStatus(JSON.stringify(result), "editor-layer").label, "Local package ready");
+  assert.equal(persistedIntentStatus(JSON.stringify(result), "elsewhere").label, "Status unavailable");
+  assert.equal(persistedIntentStatus('{"state":"stale"}', "editor-layer").label, "Stale");
+  assert.equal(persistedIntentStatus('{"state":"not_started"}', "editor-layer").label, "Not started");
+  const waiting = { ...result, status: "WAITING_FOR_HUMAN", checkpoint: "architecture_approval" };
+  assert.match(persistedIntentStatus(JSON.stringify(waiting), "editor-layer").detail ?? "", /architecture approval/);
+  assert.equal(validIntentPath("contracts/local release.json"), true);
+  for (const invalid of ["", "C:\\release.json", "../manifest.json", "out/../package.zip", "/tmp/package", "out:file"]) {
+    assert.equal(validIntentPath(invalid), false);
+  }
+});
 assert.deepEqual(requirementIds("FR-101 maps to NFR-A11Y and FR-101."), ["FR-101", "NFR-A11Y"]);
 assert.deepEqual(testDeclarations("def test_one():\nasync def test_two():\n", "python"), [
   { line: 0, name: "test_one" }, { line: 1, name: "test_two" },
@@ -180,6 +194,12 @@ let workspaceRoot = path.resolve(os.tmpdir(), "cf-evidence");
 let acceptDraft = false;
 let openedDocuments = 0;
 let disposedResources = 0;
+let intentFixture = false;
+let intentChoice = "status";
+let intentConfirm = false;
+let remoteIntentHost: string | undefined;
+let intentConfigReads = 0;
+const intentAnswers: string[] = [];
 const disposable = { dispose() { disposedResources += 1; } };
 async function waitForDiagnostics(uri: string): Promise<void> {
   const deadline = Date.now() + 2000;
@@ -187,7 +207,7 @@ async function waitForDiagnostics(uri: string): Promise<void> {
     await new Promise(resolve => setTimeout(resolve, 10));
   }
 }
-const outputChannel = { dispose() { disposedResources += 1; } };
+const outputChannel = { clear() {}, append() {}, appendLine() {}, show() {}, dispose() { disposedResources += 1; } };
 class FakeEventEmitter {
   event = () => disposable;
   fire() {}
@@ -200,7 +220,10 @@ const fakeWatcher = {
 };
 const fakeVscode = {
   EventEmitter: FakeEventEmitter,
+  env: { get remoteName() { return remoteIntentHost; } },
   ViewColumn: { Beside: -2 },
+  StatusBarAlignment: { Left: 1 },
+  ProgressLocation: { Notification: 15 },
   workspace: {
     createFileSystemWatcher: () => fakeWatcher,
     onDidChangeTextDocument: (handler: (event: any) => void) => { workspaceEvents.set("change", handler); return disposable; },
@@ -208,7 +231,13 @@ const fakeVscode = {
     onDidOpenTextDocument: (handler: (document: any) => void) => { workspaceEvents.set("open", handler); return disposable; },
     onDidCloseTextDocument: (handler: (document: any) => void) => { workspaceEvents.set("close", handler); return disposable; },
     onDidSaveTextDocument: (handler: (document: any) => void) => { workspaceEvents.set("save", handler); return disposable; },
-    getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback }),
+    getConfiguration: () => ({
+      get: (key: string, fallback: unknown) => intentFixture && key === "command" ? "untrusted-project-command.exe" : fallback,
+      inspect: () => {
+        intentConfigReads += 1;
+        return { globalValue: process.execPath, workspaceValue: "untrusted-project-command.exe" };
+      },
+    }),
     onDidGrantWorkspaceTrust: (handler: () => void) => { workspaceEvents.set("trust", handler); return disposable; },
     textDocuments: [],
     openTextDocument: async (uri: unknown) => uri === activeDocument?.uri ? activeDocument : { uri },
@@ -218,8 +247,15 @@ const fakeVscode = {
   window: {
     createOutputChannel: () => outputChannel,
     registerTreeDataProvider: (id: string) => { registeredProviders.push(id); return disposable; },
-    showWarningMessage: async (message: string) => { warningMessages.push(message); return acceptDraft ? "Open proof draft" : undefined; },
-    showQuickPick: async (items: unknown[]) => items[0],
+    showWarningMessage: async (message: string) => {
+      warningMessages.push(message);
+      return intentFixture ? (intentConfirm ? "Continue locally" : undefined) : acceptDraft ? "Open proof draft" : undefined;
+    },
+    showQuickPick: async (items: { value?: string }[]) => intentFixture ? items.find(item => item.value === intentChoice) : items[0],
+    showInputBox: async () => intentAnswers.shift(),
+    showInformationMessage: async () => undefined,
+    withProgress: async (_options: unknown, task: (...args: unknown[]) => unknown) =>
+      task(undefined, { onCancellationRequested: () => disposable }),
     showTextDocument: async () => { openedDocuments += 1; },
     get activeTextEditor() { return activeDocument ? { document: activeDocument } : undefined; },
   },
@@ -290,10 +326,12 @@ void (async () => {
     const doc = { uri: docUri, languageId: "python", version: 1, getText: () => "def test_lifecycle():\n    pass\n", lineAt: () => ({ text: "def test_lifecycle():" }) };
     (fakeVscode.workspace.textDocuments as unknown[]).push(doc);
     activeDocument = doc;
-    const context = { subscriptions: [] as unknown[] };
+    const workspaceState = new Map();
+    const context = { subscriptions: [] as unknown[], workspaceState };
     activate(context);
     assert.ok(registeredProviders.includes("factorylineEvidence"));
     assert.ok(registeredCommands.has("factoryline.assemble"));
+    assert.ok(registeredCommands.has("factoryline.continuePersisted"));
     assert.ok(registeredCommands.has("factoryline.openRequirementEvidence"));
     assert.ok(registeredCommands.has("factoryline.draftTestProof"));
     assert.ok(registeredCommands.has("factoryline.scanCurrentFile"));
@@ -337,7 +375,68 @@ void (async () => {
       await draftCommand(activeDocument.uri, 0, "test_lifecycle");
       assert.equal(await fs.readFile(manifest, "utf8"), original);
       assert.equal(openedDocuments, 2, "each click opens the same local proof beside the test");
+      const manageIntent = registeredCommands.get("factoryline.continuePersisted");
+      assert.ok(manageIntent);
+      const transcript = path.join(proofRoot, "intent-calls.jsonl");
+      await fs.writeFile(path.join(proofRoot, "continue"), [
+        'const fs = require("node:fs");',
+        'const args = process.argv.slice(2);',
+        'fs.appendFileSync("intent-calls.jsonl", JSON.stringify(args) + "\\n");',
+        'process.stdout.write(JSON.stringify({state: "not_started"}));',
+      ].join("\n"));
+      Object.assign(workspaceState, { update: async (key: string, value: unknown) => workspaceState.set(key, value) });
+      intentFixture = true;
+      intentChoice = "setup";
+      intentAnswers.push("editor-layer", "contract.json", "dist/local.zip");
+      await manageIntent();
+      const calls = async () => (await fs.readFile(transcript, "utf8")).trim().split("\n").map(line => JSON.parse(line) as string[]);
+      assert.equal((await calls()).some(args => args.includes("--persist-intent")), false);
+      assert.deepEqual(workspaceState.get(`factoryline.continuation:${proofRoot}`), {
+        feature: "editor-layer", snapshot: { label: "Not started" },
+      });
+      intentConfirm = true;
+      intentAnswers.push("editor-layer", "contract.json", "dist/local.zip");
+      await manageIntent();
+      assert.ok((await calls()).some(args => args.includes("--release-contract=contract.json") && args.includes("--package=dist/local.zip")));
+      intentChoice = "resume";
+      intentAnswers.push("editor-layer");
+      await manageIntent();
+      assert.ok((await calls()).some(args => args.includes("--persist-intent") && !args.some(arg => arg.startsWith("--package"))));
+      const loader = 'fs.appendFileSync("intent-calls.jsonl", JSON.stringify(process.argv.slice(2)) + "\\n");';
+      const waiting = { schema: "factory.continuation-package-result.v1", feature: "editor-layer", status: "WAITING_FOR_HUMAN",
+        state_sha256: "a".repeat(64), intent_sha256: "b".repeat(64), checkpoint: "architecture_approval" };
+      await fs.writeFile(path.join(proofRoot, "continue"),
+        `const fs = require("node:fs"); ${loader} process.stdout.write(${JSON.stringify(JSON.stringify(waiting))});`);
+      intentChoice = "status";
+      intentAnswers.push("editor-layer");
+      await manageIntent();
+      const beforeReload = (await calls()).length;
+      const configBeforeReload = intentConfigReads;
+      const intentStatus = { text: "", tooltip: "", visible: false,
+        show() { this.visible = true; }, hide() { this.visible = false; }, dispose() {} };
+      Object.assign(fakeVscode.window, { createStatusBarItem: (_alignment: unknown, priority: number) =>
+        priority === 24 ? intentStatus : undefined });
+      activate({ subscriptions: [], workspaceState } as typeof context);
+      assert.match(intentStatus.text, /editor-layer.*Last checked: Review required/);
+      assert.match(intentStatus.tooltip, /architecture approval/);
+      assert.equal(intentConfigReads, configBeforeReload);
+      assert.equal((await calls()).length, beforeReload);
+      await fs.writeFile(path.join(proofRoot, "continue"),
+        `const fs = require("node:fs"); ${loader} process.stdout.write('{"state":"stale"}');`);
+      intentAnswers.push("editor-layer");
+      await registeredCommands.get("factoryline.continuePersisted")!();
+      assert.match(intentStatus.text, /Last checked: Stale$/);
+      assert.doesNotMatch(intentStatus.text, /ready/i);
+      remoteIntentHost = "ssh-remote";
+      activate({ subscriptions: [], workspaceState } as typeof context);
+      assert.equal(intentStatus.visible, false);
+      const beforeRemote = (await calls()).length;
+      await registeredCommands.get("factoryline.continuePersisted")!();
+      assert.equal((await calls()).length, beforeRemote);
+      assert.match(warningMessages.at(-1) ?? "", /local editor window/);
     } finally {
+      intentFixture = false;
+      remoteIntentHost = undefined;
       await fs.rm(proofRoot, { recursive: true, force: true });
     }
     const beforeDeactivate = disposedResources;

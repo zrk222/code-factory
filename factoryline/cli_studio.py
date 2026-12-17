@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
+import time
 from pathlib import Path
 
 from .continuous_proof import (
@@ -34,7 +37,11 @@ from .studio_evidence import (
 
 def add_parser(sub) -> None:
     """Register the local Studio status and server commands."""
-    studio = sub.add_parser("studio", help="run the loopback-only local target builder")
+    studio = sub.add_parser(
+        "studio",
+        help="run the loopback-only local target builder",
+        epilog="Use factory studio --attach [--root PATH] [--json] [--no-browser] for the read-only IDE pane.",
+    )
     studio.add_argument(
         "--root", default=".", help="directory beneath which Studio may create targets"
     )
@@ -354,7 +361,6 @@ def _compile_decision(root: Path, source: Path, executable: str, compiler: str) 
 def _run_decisions(root: Path, base: str | None, selected: str | None = None) -> int:
     import shutil
     import subprocess
-    import sys
     from .studio_evidence import StudioRequestError, _guided_path
 
     try:
@@ -618,7 +624,6 @@ def run(a) -> int:
 
 def _run_intent_check(root: Path, feature: str, base: str | None) -> int:
     import subprocess
-    import sys
 
     from .change_review import review_specline_diff
 
@@ -638,8 +643,6 @@ def _run_intent_check(root: Path, feature: str, base: str | None) -> int:
 
 
 def _run_prestige(args) -> int:
-    import sys
-
     from .full_stack_ux_harness import FullStackUXHarnessError
     from .studio import StudioRequestError, scaffold_prestige, verify_prestige_design
 
@@ -668,7 +671,10 @@ def _activity_url(root: Path, directory: Path) -> str | None:
     import http.client
     from .live_activity import activity_identity, live_record
 
-    port = live_record(directory / "viewer.json").get("port")
+    expected = activity_identity(root)
+    port = live_record(directory / "viewer-builds.json").get(expected["viewer_sha256"])
+    if port is None:
+        port = live_record(directory / "viewer.json").get("port")
     if type(port) is not int or not 0 < port <= 65535:
         return None
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=0.25)
@@ -676,9 +682,9 @@ def _activity_url(root: Path, directory: Path) -> str | None:
         connection.request("GET", "/api/live/health")
         response = connection.getresponse()
         health = json.loads(response.read(2048))
-        if response.status == 200 and health == activity_identity(root):
+        if response.status == 200 and health == expected:
             return f"http://127.0.0.1:{port}/activity"
-    except (OSError, ValueError, http.client.HTTPException):
+    except (OSError, ValueError, RecursionError, http.client.HTTPException):
         pass
     finally:
         connection.close()
@@ -687,9 +693,7 @@ def _activity_url(root: Path, directory: Path) -> str | None:
 
 def _live_argv(brick: str, arguments: list[str]) -> list[str] | None:
     """Keep built-in commands on Live's package. Resolve standalone bricks as before."""
-    import os
     import shutil
-    import sys
 
     if brick in {"factory", "appforge"}:
         selector = ["appforge"] if brick == "appforge" else []
@@ -715,7 +719,6 @@ def _live_argv(brick: str, arguments: list[str]) -> list[str] | None:
 
 def _spawn_live(args):
     """Detach the UI from stdin, stdout and the lifetime of the terminal command."""
-    import os
     import subprocess
 
     return subprocess.Popen(
@@ -732,8 +735,6 @@ def _spawn_live(args):
 
 def _phone_browser():
     """Prefer an installed app-window browser, never search the repository PATH."""
-    import sys
-    import os
 
     if sys.platform == "win32":
         for base in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
@@ -768,7 +769,6 @@ def _phone_browser():
 
 def _phone_geometry():
     """Place the companion beside the terminal inside the usable desktop."""
-    import sys
 
     if sys.platform == "win32":
         import ctypes
@@ -786,9 +786,6 @@ def _phone_geometry():
 
 
 def _phone_open(url):
-    import os
-    import sys
-
     target = url + "?view=guided&panel=1"
     if browser := _phone_browser():
         _spawn_live([str(browser), "--app=" + target, *_phone_geometry()])
@@ -803,9 +800,7 @@ def _phone_open(url):
         )
 
 
-def _show_live(root, directory, destination, url, *, explicit=False):
-    import os
-    import time
+def _show_live(root, directory, destination, url, *, explicit=False, trigger=None):
     from urllib.parse import urlsplit
     from .live_activity import activity_identity, write_live_record
 
@@ -813,13 +808,16 @@ def _show_live(root, directory, destination, url, *, explicit=False):
     if not port or url != f"http://127.0.0.1:{port}/activity":
         raise ValueError("A verified loopback activity URL is required")
     if destination != "popup":
+        identity = activity_identity(root)
         write_live_record(
             directory / "panel.json",
             dict(
                 schema="factory.live-panel.v1",
+                **({"trigger": trigger} if trigger in ("scan", "check") else {}),
                 host=destination,
                 port=port,
-                workspace_sha256=activity_identity(root)["workspace_sha256"],
+                workspace_sha256=identity["workspace_sha256"],
+                viewer_sha256=identity["viewer_sha256"],
                 started_ms=time.time_ns() // 1_000_000,
             ),
         )
@@ -838,12 +836,12 @@ def _show_live(root, directory, destination, url, *, explicit=False):
         raise
 
 
-def present_live(root, directory, destination, url=None):
+def present_live(root, directory, destination, url=None, trigger=None):
     """Never wait for a cold browser or let presentation change the CLI verdict."""
     try:
         url = url or _activity_url(root, directory)
         if url:
-            _show_live(root, directory, destination, url)
+            _show_live(root, directory, destination, url, trigger=trigger)
         else:
             _spawn_live(
                 _live_argv(
@@ -854,6 +852,11 @@ def present_live(root, directory, destination, url=None):
                         str(root.resolve()),
                         "--present",
                         destination,
+                        *(
+                            ["--trigger", trigger]
+                            if trigger in ("scan", "check")
+                            else []
+                        ),
                     ],
                 )
             )
@@ -861,10 +864,67 @@ def present_live(root, directory, destination, url=None):
         pass
 
 
-def _attach_activity(root: Path, directory: Path) -> str:
-    import os
-    import time
+class _ViewerUnavailable(OSError):
+    """A safe startup diagnostic shared by doctor and the actual Live launcher."""
 
+    def __init__(self, reason, state="UNREACHABLE"):
+        from . import __version__
+
+        action = "Run factory doctor --strict and retry in the same workspace."
+        if state != "UNREACHABLE":
+            action = (
+                "Repair the environment that runs Factory. For a pip installation, run "
+                f'python -m pip install --force-reinstall "factoryline-code-factory=={__version__}", '
+                "then factory doctor --strict."
+            )
+        self.report = dict(ok=False, state=state, reason=reason, remediation=action)
+        super().__init__(f"{reason} {action}")
+
+
+def _viewer_server():
+    """Check imports and token slots without binding a port or opening a browser."""
+    try:
+        from .studio import serve_activity
+        from .live_activity import viewer_fingerprint, viewer_template
+
+        if not callable(serve_activity):
+            raise ImportError
+        for name in ("studio_live.html", "appforge_gallery.html"):
+            if '"cf-probe"' not in viewer_template(name, "cf-probe"):
+                raise ValueError
+        return serve_activity, viewer_fingerprint()
+    except ImportError as error:
+        reason = (
+            "Live could not load PyYAML."
+            if error.name == "yaml"
+            else "Live could not load a required module."
+        )
+        raise _ViewerUnavailable(reason, "IMPORT_FAILED") from None
+    except (OSError, ValueError, KeyError):
+        raise _ViewerUnavailable(
+            "Live viewer files are missing or invalid.", "INVALID_ASSETS"
+        ) from None
+
+
+def live_readiness() -> dict:
+    """Check local Live dependencies and templates using the viewer's startup path."""
+    try:
+        _, digest = _viewer_server()
+    except _ViewerUnavailable as error:
+        return error.report
+    return dict(ok=True, state="READY", viewer_sha256=digest)
+
+
+def _attach_activity(root: Path, directory: Path) -> str:
+    try:
+        return _reuse_or_start(root, directory)
+    except (OSError, ValueError):
+        # Diagnose only on failure. Successful reuse never imports the server.
+        _viewer_server()
+        raise _ViewerUnavailable("Cannot reach the local viewer.") from None
+
+
+def _reuse_or_start(root: Path, directory: Path) -> str:
     lock = directory / "viewer.lock"
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
@@ -882,11 +942,14 @@ def _attach_activity(root: Path, directory: Path) -> str:
             continue
         os.close(fd)
         try:
-            if not _activity_url(root, directory):
-                _spawn_live(
-                    _live_argv("factory", ["live", "--root", str(root), "--background"])
-                )
+            if url := _activity_url(root, directory):
+                return url
+            child = _spawn_live(
+                _live_argv("factory", ["live", "--root", str(root), "--background"])
+            )
             while time.monotonic() < deadline:
+                if child.poll() is not None:
+                    raise OSError("Viewer process stopped during startup")
                 if url := _activity_url(root, directory):
                     return url
                 time.sleep(0.1)
@@ -940,7 +1003,6 @@ def _live_action(arguments: list[str]) -> str:
 
 def _live_env(operation):
     """Bind only this invocation, never a parent command's activity."""
-    import os
 
     env = os.environ.copy()
     from .live_activity import live_app
@@ -957,7 +1019,6 @@ def _run_live_operation(
     root: Path, directory: Path | None, command: list[str], host: str
 ) -> int:
     import subprocess
-    import sys
     from .live_activity import LiveOperation, live_input_file, retry_target
 
     brick, *arguments = command
@@ -1066,6 +1127,7 @@ def _live_options(values: list[str]):
         choices=("popup", "vscode", "cursor", "jetbrains", "junie"),
         help=argparse.SUPPRESS,
     )
+    parser.add_argument("--trigger", choices=("scan", "check"), help=argparse.SUPPRESS)
     mode.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
     mode.add_argument(
         "--usage-stdin",
@@ -1117,10 +1179,7 @@ def _panel_lines(panel, frame, width):
 
 
 def _terminal_view(root, directory):
-    import os
     import shutil
-    import sys
-    import time
     from .live_activity import operations_panel
 
     interactive = sys.stdout.isatty() and os.environ.get("TERM") != "dumb"
@@ -1266,15 +1325,16 @@ class LiveAssistant:
 
 def _assisted_live(root, directory, options):
     """Serve one foreground workspace with a fixed, offline staged action."""
-    import os
     from concurrent.futures import ThreadPoolExecutor
     from time import monotonic
-    from .cli_bootstrap import apply_launch_default_mode
     from .cli_first_lap import staged_session
     from .repo_coordination import _check_git
-    from .studio import serve_activity
 
-    apply_launch_default_mode()
+    serve_activity, _ = _viewer_server()
+
+    if options.launch_policy is None:
+        raise ValueError("Assisted mode requires the CLI launch policy.")
+    options.launch_policy()
     index = _check_git(root, monotonic() + 3, "rev-parse", "--git-path", "index")
     with staged_session(root) as request, ThreadPoolExecutor(max_workers=1) as pool:
         assistant = LiveAssistant(
@@ -1292,8 +1352,6 @@ def _assisted_live(root, directory, options):
 
 
 def _announce_live(root, directory, options, command):
-    import sys
-
     try:
         url = _attach_activity(root, directory)
     except OSError as error:
@@ -1304,7 +1362,9 @@ def _announce_live(root, directory, options, command):
     if options.page == "appforge":
         url = url.rsplit("/", 1)[0] + "/appforge"
     elif options.destination:
-        present_live(root, directory, options.destination, url)
+        present_live(
+            root, directory, options.destination, url, _live_action(command[1:])
+        )
     print(url, file=sys.stderr if command else sys.stdout, flush=True)
 
 
@@ -1320,7 +1380,12 @@ def _live_target(root: Path, directory: Path, options, command: list[str]) -> in
         if options.popup:
             print(url + "?view=guided&panel=1", flush=True)
         _show_live(
-            root, directory, options.present or "popup", url, explicit=options.popup
+            root,
+            directory,
+            options.present or "popup",
+            url,
+            explicit=options.popup,
+            trigger=options.trigger,
         )
         return 0
     if command or options.attach:
@@ -1330,14 +1395,13 @@ def _live_target(root: Path, directory: Path, options, command: list[str]) -> in
             if command
             else 0
         )
-    from .studio import serve_activity
+    serve_activity, _ = _viewer_server()
 
     serve_activity(root, directory, options.port, background=options.background)
     return 0
 
 
 def _record_live_usage(options, command):
-    import sys
     from .live_activity import record_host_usage
 
     if command or options.host not in ("codex", "claude"):
@@ -1363,39 +1427,87 @@ def _record_live_usage(options, command):
     return 0
 
 
-def run_live(values: list[str], *, panel_selector=None, shell_host=None) -> int:
+def attach_studio(values, panel_selector, shell_host):
+    """Return a private, reusable Studio pane without starting a write server."""
+    import argparse
+    from .live_activity import (
+        HOSTS,
+        activity_identity,
+        app_scope,
+        client_app,
+        live_directory,
+    )
+
+    parser = argparse.ArgumentParser(prog="factory studio", allow_abbrev=False)
+    parser.add_argument("--attach", required=True, action="store_true")
+    parser.add_argument("--root", type=Path, default=Path.cwd())
+    parser.add_argument("--host", choices=HOSTS)
+    parser.add_argument("--app")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--no-browser", action="store_true")
+    args = parser.parse_args(values)
+    host = args.host or _popup_host(shell_host)
+    destination = None if args.no_browser else panel_selector(["attach"], host)
+    with app_scope(args.app or client_app(host)):
+        try:
+            root = args.root.resolve(strict=True)
+            directory = live_directory(root, create=True)
+            url = _attach_activity(root, directory)
+            if destination:
+                present_live(root, directory, destination, url)
+            identity = activity_identity(root)
+            packet = {
+                "schema": "factory.studio.attach.v1",
+                "url": url + "?view=guided&panel=1",
+                "workspace_sha256": identity["workspace_sha256"],
+                "viewer_sha256": identity["viewer_sha256"],
+                "presentation_requested": destination,
+                "read_only": True,
+            }
+        except _ViewerUnavailable as error:
+            parser.error(str(error))
+        except (OSError, RuntimeError, ValueError):
+            parser.error(
+                "Cannot open a verified local viewer. Check the workspace and retry."
+            )
+    print(json.dumps(packet) if args.json else packet["url"])
+    return 0
+
+
+def run_live(
+    values: list[str], *, panel_selector=None, shell_host=None, launch_policy=None
+) -> int:
     """Launch the read-only pane or wrap a real brick invocation."""
 
     from .live_activity import app_scope, client_app
 
     options, command = _live_options(values)
+    options.launch_policy = launch_policy
     if options.usage_stdin:
         return _record_live_usage(options, command)
-    options.destination = (
-        panel_selector(command[1:] or command, options.host)
-        if command and panel_selector
-        else None
-    )
     _select_live_mode(options, command, shell_host)
+    signal = command[1:] or command
+    if options.attach and options.host != "terminal" and options.page == "activity":
+        signal = ["attach"]
+    options.destination = (
+        panel_selector(signal, options.host) if signal and panel_selector else None
+    )
     with app_scope(options.app or client_app(options.host)):
         return _run_live_scope(options, command)
 
 
 def _select_live_mode(options, command, shell_host):
-    if options.popup and options.host == "terminal":
+    if options.host == "terminal" and (options.popup or command or options.attach):
         options.host = _popup_host(shell_host)
     if options.app and not command and not options.background and not options.assist:
         options.attach = True
 
 
 def _popup_host(shell_host):
-    import os
-
     return os.environ.get("FACTORY_LIVE_HOST") or shell_host or "terminal"
 
 
 def _run_live_scope(options, command):
-    import sys
     from .live_activity import live_directory, live_app
 
     try:

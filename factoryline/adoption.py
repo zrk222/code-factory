@@ -75,7 +75,7 @@ from .run_metrics import (
     record_adoption_event as record_adoption_event,
 )
 from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
-from .protocol import POLYGLOT_SUFFIXES, _scan_findings
+from .protocol import POLYGLOT_SUFFIXES
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _sha
 
@@ -5131,90 +5131,37 @@ def _splice_edits(encoded: bytes, edits: list) -> str | None:
     return b"".join(pieces + [encoded[cursor:]]).decode("utf-8")
 
 
-def _plan_scan_fixes(result: dict, root: Path) -> list[tuple]:
-    by_path: dict[str, list] = {}
-    for row in _scan_findings(result):
-        relative = str(row.get("path") or "")
-        if row.get("code") in _FIXABLE_RULES and relative.endswith(".py"):
-            by_path.setdefault(relative, []).append(row)
-    root, plans = root.resolve(), []
-    for relative, rows in sorted(by_path.items()):
-        candidate = root / relative
-        path = candidate.resolve()
-        if (
-            candidate.is_symlink()
-            or not path.is_relative_to(root)
-            or not path.is_file()
-        ):
-            continue
-        try:
-            before = path.read_bytes().decode("utf-8")
-        except (OSError, UnicodeError):
-            continue
-        after, applied = safe_fix_source(before, rows)
-        if applied:
-            plans.append((relative, path, before, after, applied))
-    return plans
+def _line_fixes(raw: bytes, rows: list[dict]) -> list[dict]:
+    """Turn safe rewrites into single-line edits for the reviewed --fix writer.
 
+    Each finding is rewritten on its own. A rewrite is kept only when it changes
+    exactly the flagged line, so the writer can check the line it replaces.
+    """
 
-def _scan_fix_report(plans: list[tuple]) -> list[str]:
-    """Return a unified diff of the planned fixes, then a note for each changed behaviour."""
-    import difflib
+    def lines(data: bytes) -> list[str]:
+        return [
+            line.rstrip(b"\r\n").decode("utf-8-sig")
+            for line in data.splitlines(keepends=True)
+        ]
 
-    lines: list[str] = []
-    for relative, _, before, after, _ in plans:
-        lines += difflib.unified_diff(
-            before.splitlines(),
-            after.splitlines(),
-            f"a/{relative}",
-            f"b/{relative}",
-            n=1,
-            lineterm="",
-        )
-    codes = {row.get("code") for plan in plans for row in plan[4]}
-    if "SECURITY_SHELL_COMMAND" in codes:
-        lines.append(
-            "note     : the program now starts without a shell: it must be on PATH, "
-            "and a missing program raises FileNotFoundError instead of exit code 127"
-        )
-    if "QUALITY_BARE_EXCEPT" in codes:
-        lines.append(
-            "note     : except Exception no longer catches KeyboardInterrupt or SystemExit"
-        )
-    return lines
-
-
-def _write_scan_fixes(plans: list[tuple]) -> tuple[int, int, list[str]]:
-    """Write planned fixes; return fixes written, files changed and skip notes."""
-    written, changed, skipped = 0, 0, []
-    for relative, path, before, after, applied in plans:
-        # Skip a file that changed after the diff was shown.
-        if path.read_bytes() != before.encode("utf-8"):
-            skipped.append(f"{relative} changed since the scan; nothing written")
-            continue
-        try:
-            _replace_file(path, after.encode("utf-8"))
-        except OSError as exc:
-            skipped.append(f"{relative} could not be written ({exc.strerror or exc})")
-            continue
-        written, changed = written + len(applied), changed + 1
-    return written, changed, skipped
-
-
-def _replace_file(path: Path, data: bytes) -> None:
-    """Write beside the file, keep its permissions, then swap it in one step."""
-    import os
-    import shutil
-    import tempfile
-
-    handle, temporary = tempfile.mkstemp(
-        dir=path.parent, prefix=f".{path.name}.", suffix=".fix"
-    )
     try:
-        with os.fdopen(handle, "wb") as stream:
-            stream.write(data)
-        shutil.copymode(path, temporary)
-        os.replace(temporary, path)
-    except OSError:
-        Path(temporary).unlink(missing_ok=True)
-        raise
+        source = raw.decode("utf-8-sig")
+    except UnicodeError:
+        return []
+    before, fixes = lines(raw), []
+    for row in rows:
+        fixed, applied = safe_fix_source(source, [row])
+        after = lines(fixed.encode("utf-8")) if applied else []
+        changed = [i for i, pair in enumerate(zip(before, after)) if pair[0] != pair[1]]
+        if len(after) != len(before) or changed != [row["line"] - 1]:
+            continue
+        fixes.append(
+            {
+                "line": row["line"],
+                "rule": row["code"],
+                "fid": row.get("finding_id"),
+                "old": before[row["line"] - 1],
+                "new": after[row["line"] - 1],
+            }
+        )
+    return fixes

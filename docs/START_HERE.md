@@ -74,7 +74,15 @@ stage the files to review and run `factory live -- factory check --staged`.
 doesn't change the index. Staging different bytes, moving HEAD or switching
 workspaces invalidates a match. PR checks also require a clean tree. Live
 shows a short workspace ID and masks custom branch names. The time beside
-the snapshot tells you when Git was checked.
+the snapshot tells you when Git was checked. Live watches the index, HEAD
+and branch metadata between checks. A change requests a fresh Git comparison.
+For an idle staged view, Live rechecks the index bytes, HEAD, branch tip and
+receipt every 12 seconds. A match keeps the original timestamp. Live asks Git
+again after one minute or on **Refresh**. PR reviews and unsupported layouts
+always use Git. This shortcut applies only to the display.
+For a changed PR, **Copy PR check** keeps the original base commit. Paste
+the command into a clean worktree. It does not run project tests or contact
+an advisory service. Review any additional evidence the policy requires.
 
 - **Guided** shows the next action. A dependency change without an advisory
   check stays visible. Review the disclosure before opting into OSV.
@@ -84,6 +92,18 @@ the snapshot tells you when Git was checked.
   recurring review priorities and the package evidence check. Only a human
   can approve a checkpoint. A passing retry can resolve an issue without
   earning repair XP.
+
+Select a brick to see its work. Expand a recorded stage to compare the
+receipt and execution-intent digests from Assembly. Choose **Verify record**
+to check that stage’s saved intent, outcome and native receipt against each
+other. The check is local and read-only. A matching record can document a
+failed stage. It does not establish whole-run coverage or current source
+freshness. A resolved attempt links to the matching retry digest when
+available. Token counts are
+per stage. A measured zero is different from **Tokens unknown**. A
+command with only a scope ID has no attached receipt. RED-TEAM shows
+the imported audit and its PR check separately from live reports.
+These are historical observations. Recheck after changing inputs.
 
 The token meter separates host usage from Assembly. Cache reads, cache
 writes and reasoning tokens are subsets. A subtotal or USD figure is shown
@@ -228,8 +248,13 @@ Text and JSON scans also run two quick advisory checks, shown as `fast` and
 
 They never change the scan state, verdict or exit code and are not part of the
 run receipt. Dependency lookup is off by default. `--no-fast-checks`
-skips both. `--sarif` output and the pre-commit hook do not run them. For a
-release gate that fails on advisories, run
+skips both. `--sarif` output and the pre-commit hook do not run them. For PRs, `factory check --since BASE --check-deps` requires coverage for each
+recognized changed dependency file. It compares the file bytes with the input
+used for the lookup. Empty, removed, unsupported or changed manifests need
+review even if packages elsewhere came back clean. An external review alone
+cannot turn an unsupported manifest into a verified result.
+
+For a release gate that fails on advisories, run
 `python -m factoryline.security_sensors.library_breaches . --fail-closed`.
 
 `--deep` explicitly selects the default mode. Deep scan includes available
@@ -352,7 +377,14 @@ The dry run shows which brick runs each stage, and its `first_run` block names
 the missing bricks, the missing input files (for example
 `specs/<feature>.ssat.yaml` for ForgeLine), and the one next step.
 
-`factory doctor --strict --json` checks setup. `factory --help-all` lists advanced
+`factory doctor --strict --json` checks setup. Its `live` section checks the
+viewer imports and both packaged HTML templates without starting a server.
+If it reports `IMPORT_FAILED` or `INVALID_ASSETS`, follow `live.remediation`
+in the environment that runs Factory. Then run `factory live --attach` to
+verify that a loopback port is reachable. If the pane cannot start, a wrapped
+command still runs once and keeps its own exit code.
+
+`factory --help-all` lists advanced
 commands. In interactive terminals an optional version notice uses a daily PyPI
 check; set `FACTORY_DISABLE_UPDATE_CHECK=1` to disable it.
 

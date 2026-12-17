@@ -22,7 +22,55 @@ The directory must already exist. Keep the path explicit when the client may
 open more than one workspace; this prevents an agent from silently inspecting
 the wrong checkout.
 
+## Persist an approved feature
+
+Use the updated CLI in a trusted workspace. An IDE needs no built-in goal
+feature. Choose a reviewed release contract and its exact local package once.
+
+```sh
+factory continue checkout --persist-intent --release-contract contracts/checkout.json --package dist/checkout.zip --json
+factory continue checkout --intent-status --json
+factory continue checkout --persist-intent --json
+```
+
+The first command binds an intent and may run local stages. The second reads
+the current evidence. The third resumes the same intent after a repair or
+approval. A stale binding needs review. Completed stages are reused only
+while their evidence matches. No command here publishes the package.
+
+**Claude Code** can invoke `factory continue checkout --stop-hook` as a
+project-specific [Stop hook](https://code.claude.com/docs/en/hooks#stop) from
+the trusted project root. Use an absolute trusted Factory executable and a
+fixed feature ID. The hook accepts the host event on standard input. An open
+problem requests one further turn. A matching Polymath review selects the
+first repair from security, correctness, reliability, performance and UX.
+The hook permits an explicit human checkpoint, an already active stop hook,
+or a finished or unselected intent. It never creates approvals or restarts
+a stopped host.
+
+When a current PR check blocks on [RED-TEAM evidence](EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge),
+the hook names the PR check by its SHA-256 and gives one next step.
+Missing evidence calls for the existing receipt
+and an independent digest. Unverified evidence needs a scope and digest check. A
+recorded failure calls for local repair and an authorized retest. The hook never
+starts a paid audit or tells the agent to resume packaging from a blocked audit.
+It uses the local check summary and current Git snapshot, without copying the
+private report into the agent prompt. A new check must verify the actual artifacts.
+
+**OpenCode** can read progress via `cf_progress`. In the trusted host
+environment set `CODE_FACTORY_OPENCODE_PROGRESS_ROOT` to the exact workspace,
+`CODE_FACTORY_OPENCODE_PROGRESS_FEATURE` to the chosen feature and
+`CODE_FACTORY_OPENCODE_PROGRESS_FACTORY` to an absolute Factory executable
+outside that workspace. A permitted manual read enables deduplicated idle
+updates for the session. Compaction carries the last observation.
+
 ## Follow work while you code
+
+**Factory Studio opens in the activity pane.** Expand **Factory Studio** in a compact pane to review the current scope and check the newest native or TypeScript First Proof receipt. The check reads local evidence on request. Use `factory studio` separately for actions that can change the project.
+
+For a hosted IDE, run `factory studio --attach --root . --no-browser --json` in the project. Open the returned loopback `url` through the IDE’s private preview on that same host. A presentation request does not prove that a window opened. Keep the viewer private. The existing `factory studio --check` command only describes the server configuration.
+
+After an update, run the attach command from the same environment as the CLI you use for checks. If it returns a different URL, reopen the pane there. Live remembers up to four viewer builds per workspace and app. A read-only pane must return `factory.live-view.v1` from `/api/live/health`, with matching `workspace_sha256` and `viewer_sha256`. These identify the project context and viewer files. They do not authenticate the host or prove the code passed. An assisted session stays separate.
 
 Run a local `factory check` in a trusted worktree. With the matching FactoryLine extension installed, VS Code, Cursor and JetBrains can open Live beside your editor. Trust the project first. The extension checks the local address, workspace identity and freshness of the activity signal before displaying it. A closed panel stays closed until you open **FactoryLine: Open Live Activity** or use the JetBrains Live action.
 
@@ -367,7 +415,7 @@ Live shows reported Assembly usage before any comparison. It also reads the
 latest 128 completed stage rows within the last 256 KiB of the local meter.
 Only an explicit exact report can show zero. A missing report stays unknown.
 
-For host usage, route **only cumulative token counters for the selected
+For host usage, route **only cumulative counters for the selected
 workspace** to one of these commands, one UTF-8 JSON object per line (64 KiB
 maximum). Keep the pipe open for updates. A host name alone supplies no counts.
 
@@ -384,15 +432,26 @@ factory live --root . --host claude --usage-stdin
   project each `type: result` into `type`, `session_id` and `modelUsage` with
   only `inputTokens`, `cacheReadInputTokens`, `cacheCreationInputTokens` and
   `outputTokens` per model. Per-turn usage and context-window snapshots cannot
-  supply session totals. Never forward transcripts, costs or the full event stream.
+  supply session totals. Optionally include the session's cumulative
+  `total_cost_usd` when the host reports it and local policy permits it.
+  Never forward prompts, credentials, transcripts or the full event stream.
 
-The local store under `.factory/live-usage/` keeps only a hashed session key,
-two counts and the time they advanced. Each host session contributes once
+The local store under `.factory/live-usage/` keeps a hashed session key,
+totals, reported subsets and optional USD, and the time they advanced.
+Each host session contributes once
 across workspace tabs. Repeated snapshots do not refresh the clock. Reports
 older than five minutes show as stale. Invalid counters or more than 4,096
 local session records withhold the aggregate. A session may include other
 work. Never add host totals to Assembly or stage usage, or infer savings from
 a single run.
+
+Open **Token meter → Session alerts** to set a token limit, a US dollar
+limit or both. The limits stay in this tab until cleared or reloaded.
+Live warns at 80% and 100% per session across this workspace. It checks
+only sessions updated in the last five minutes. The highest token count
+and highest reported cost may come from different sessions. A partial cost
+report can trigger an alert, but cannot establish a total for the workspace.
+Alerts are advisory. They neither stop requests nor enforce a billing cap.
 
 ### Compare token usage
 

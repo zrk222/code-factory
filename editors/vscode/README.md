@@ -19,6 +19,12 @@ and evidence state before deciding what to accept. Missing or unbound evidence
 stays incomplete; these bounded checks do not claim exhaustive detection or
 measured accuracy.
 
+In a trusted local workspace, a verified blocked scan or check can open
+**Factory Live Activity** beside your code. If the editor misses a finish
+notification, it briefly rechecks the existing local result. This never
+starts a scan. Closing the pane keeps it closed for that app. Use
+**FactoryLine: Open Live Activity** to reopen it.
+
 Use FactoryLine when you want to turn an outcome into a buildable starting
 point or review AI and teammate changes with evidence. Open **Graph Ops** for
 the local evidence path, use **PRD Grill** with
