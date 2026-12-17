@@ -3390,7 +3390,7 @@
       return JSON.stringify([data.daily_check?.receipt_sha256,data.daily_check?.receipt_bound,pulse,
         data.assistant?.state,data.operations?.[0]?.started_at,isActive]);
     }
-    async function refreshScope(force=false) {
+    async function refreshScope(force=false, retry=true) {
       const data=latestLive;
       if (!data?.review_context || paused || document.hidden || failures) return;
       const receipt=data.daily_check?.receipt_sha256||null;
@@ -3417,8 +3417,16 @@
         if (!reply.ok) throw new Error();
         const ctx=await reply.json();
         if (seq!==scopeSequence) return;
+        if (ctx.receipt!==receipt) {
+          // The server can coalesce this read with an older in-flight snapshot.
+          // Drop its validator and retry once against the current frame.
+          scopeTag=null;
+          scopeData={state:"unverified"};
+          if (retry) return refreshScope(true, false);
+          return;
+        }
         scopeTag=reply.headers.get("ETag");
-        scopeData=ctx.receipt===receipt ? ctx : {state:"unverified"};
+        scopeData=ctx;
         if (ctx.index_pulse) scopeKey=scopeIdentity(data,ctx.index_pulse);
       } catch {
         if (seq===scopeSequence) scopeData={state:"unavailable"};

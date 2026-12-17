@@ -5887,6 +5887,34 @@ def test_live_scope_updates_without_waiting_for_another_command(tmp_path, compac
                 api.expect(page.locator("#pilot-next")).to_have_text(
                     "Review current evidence"
                 )
+                # A concurrent viewer can receive a shared context computed
+                # before the latest daily receipt. Never cache its validator.
+                assert page.evaluate(
+                    """async () => {
+                      const native = window.fetch, current = scopeData, tag = scopeTag;
+                      let calls = 0, stale = true;
+                      window.fetch = (url, opts) => {
+                        if (url !== "/api/live/context") return native(url, opts);
+                        ++calls;
+                        if (!stale && calls === 2) {
+                          return Promise.resolve(new Response(JSON.stringify(current),
+                            {headers: {ETag:tag}}));
+                        }
+                        return Promise.resolve(new Response(
+                          JSON.stringify({receipt:"old",state:"match",scope:"staged"}),
+                          {headers: {ETag:'"old"'}}
+                        ));
+                      };
+                      try {
+                        await refreshScope(true);
+                        const rejected = [calls, scopeTag, scopeData?.state, agentView().verdict];
+                        calls = 0;
+                        stale = false;
+                        await refreshScope(true);
+                        return [...rejected, calls, scopeData?.state];
+                      } finally { window.fetch = native; }
+                    }"""
+                ) == [2, None, "unverified", None, 2, "match"]
                 # Advance only the idle timer, then compare with a user refresh.
                 if not compact:
                     page.wait_for_function(
