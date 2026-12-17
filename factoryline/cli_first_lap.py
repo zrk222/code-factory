@@ -139,8 +139,25 @@ def _add_first_proof(sub):
     first_proof = sub.add_parser(
         "first-proof",
         help="see a test pass even after its example feature is broken",
+        allow_abbrev=False,
     )
     first_proof.add_argument("--root", default=".")
+    first_proof.add_argument(
+        "--auto-accept",
+        action="store_true",
+        help="apply one sealed, verified test assertion or leave the test unchanged",
+    )
+    first_proof.add_argument(
+        "--trust-tests",
+        action="store_true",
+        help="permit local test execution for assertion repair",
+    )
+    first_proof.add_argument(
+        "--repair-oracle", type=Path, help="approved contract with expected-results"
+    )
+    first_proof.add_argument(
+        "--intent-sha256", help="independently retained contract digest"
+    )
     first_proof.add_argument("--out-dir", help="workspace-contained output directory")
     first_proof.add_argument("--json", action="store_true")
     first_proof.add_argument(
@@ -2583,6 +2600,13 @@ def run(args: Any) -> int:
     if args.cmd == "check":
         return _run_check(args)
     if args.cmd == "first-proof":
+        if any(
+            getattr(args, k, None)
+            for k in ("auto_accept", "trust_tests", "repair_oracle", "intent_sha256")
+        ):
+            from .cli_coordination import run_assertion_repair
+
+            return run_assertion_repair(args, _check_child, _reprove_once)
         return _run_first_proof(args)
     if args.cmd == "scan":
         return _run_scan(args)

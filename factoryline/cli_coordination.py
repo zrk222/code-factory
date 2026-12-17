@@ -450,6 +450,24 @@ def _inverse_edit(relative, before, after):
         return {}
     if not str(relative).endswith(".py"):
         return {"original": base64.b64encode(before).decode()}
+    old, new = before.splitlines(True), after.splitlines(True)
+    if len(old) != len(new):
+        # Assertion strengthening replaces one statement with up to three.
+        index = next((i for i, (a, b) in enumerate(zip(old, new)) if a != b), len(old))
+        extra = len(new) - len(old)
+        replaced = int(old[index:] != new[index + extra :])
+        if (
+            not 1 <= extra <= 2
+            or old[index + replaced :] != new[index + extra + replaced :]
+        ):
+            raise ValueError("unexpected assertion edit")
+        return {
+            "splice": [
+                index,
+                extra + replaced,
+                base64.b64encode(b"".join(old[index : index + replaced])).decode(),
+            ]
+        }
     return {
         "lines": [
             (i, base64.b64encode(a).decode())
@@ -468,6 +486,11 @@ def _inverse_edit(relative, before, after):
 def _restore_edit(entry, current):
     import base64
 
+    if "splice" in entry:
+        index, count, data = entry["splice"]
+        lines = current.splitlines(True)
+        lines[index : index + count] = [base64.b64decode(data, validate=True)]
+        return b"".join(lines)
     if "lines" in entry:
         lines = current.splitlines(keepends=True)
         for index, data in entry["lines"]:
@@ -706,3 +729,230 @@ def _undo_review(root):
                 )
                 return
     raise ValueError("no saved local edit to undo")
+
+
+def _assertion_options(args):
+    if not all(
+        (
+            args.auto_accept,
+            args.test,
+            args.trust_tests,
+            args.repair_oracle,
+            args.intent_sha256,
+        )
+    ):
+        raise ValueError(
+            "Use --auto-accept with --test FILE::TEST, --trust-tests, --repair-oracle and --intent-sha256."
+        )
+    if any(
+        getattr(args, flag, None)
+        for flag in (
+            "discover",
+            "since",
+            "print_hooks",
+            "t3_checkpoint",
+            "checkpoint_status",
+            "checkpoint_store",
+            "checkpoint_mission",
+            "current_mission",
+            "require_strict_spec",
+            "native_manifest",
+            "typescript_manifest",
+            "out_dir",
+            "comment_out",
+        )
+    ):
+        raise ValueError("Run assertion repair separately on one local pytest test.")
+    filename, _, name = args.test.partition("::")
+    if (
+        not name.isidentifier()
+        or not name.startswith("test")
+        or not filename.endswith(".py")
+        or not (
+            Path(filename).name.startswith("test_") or filename.endswith("_test.py")
+        )
+    ):
+        raise ValueError("Select a single Python test function.")
+
+
+def _accepted_assertion_bytes(root, subject, contract, candidate):
+    from .repair_loop import _repair_assertion, _repair_target
+
+    path, name, module, function, expected = _repair_target(subject, contract)
+    if (
+        path == module
+        or path != candidate["test_path"]
+        or module != candidate["module_path"]
+    ):
+        raise ValueError(
+            "The test and source must be distinct and match the rehearsal."
+        )
+    before = _read_current(root, path)
+    if _edit_digest(before) != candidate["before_sha256"]:
+        raise ValueError("Test changed during the rehearsal.")
+    after = _repair_assertion(before.decode("utf8"), name, function, expected).encode()
+    if _edit_digest(after) != candidate["after_sha256"]:
+        raise ValueError("The approved assertion differs from the rehearsal.")
+    return path, before, after
+
+
+def _accept_test_edit(root, change, verify):
+    import time
+    from .integrations import _issue_file_lock
+
+    name, before, after = change
+    folder = _review_dir(root)
+    with _issue_file_lock(folder / "writing.lock", "another edit is in progress"):
+        record = dict(
+            path=name,
+            before=_edit_digest(before),
+            after=_edit_digest(after),
+            **_inverse_edit(name, before, after),
+        )
+        journal = folder / f"edit-{time.time_ns()}.json"
+        _private_replace(journal, json.dumps([record]).encode())
+        _replace_review(root, name, before, after)
+        try:
+            receipt = verify()
+            _private_replace(
+                folder / ("assertion-" + receipt["receipt_sha256"] + ".json"),
+                json.dumps(receipt, sort_keys=True).encode(),
+            )
+            return receipt
+        except BaseException:
+            # Revert only the exact bytes this invocation installed.
+            _replace_review(root, name, after, before)
+            journal.unlink(missing_ok=True)
+            raise
+
+
+def _assertion_inputs(root, deadline, args, git):
+    from .repair_loop import checked_expectations, _repair_target, _repair_file_digest
+
+    intent = checked_expectations(root, args.repair_oracle, args.intent_sha256)
+    binding = intent["values"].get(args.test)
+    if not isinstance(binding, dict) or not isinstance(binding.get("function"), str):
+        raise ValueError("No approved expectation for this test.")
+    subject = {"test": args.test, "function": binding["function"]}
+    path, _, module, _, _ = _repair_target(subject, intent)
+    if path == module or git(root, deadline, "diff", "--cached", "--name-only", "-z"):
+        raise ValueError("Use a separate tracked test on a clean index.")
+    git(
+        root,
+        deadline,
+        "--literal-pathspecs",
+        "ls-files",
+        "--error-unmatch",
+        "--",
+        path,
+        module,
+    )
+    return intent, (_repair_file_digest(root, path), _repair_file_digest(root, module))
+
+
+def _auto_assertion(args, child, rehearse):
+    import time
+    from . import compat_sha
+    from .repair_loop import (
+        checked_expectations,
+        verified_regression,
+        _repair_candidate_files,
+    )
+    from .repo_coordination import _check_snapshot, _check_git
+
+    _assertion_options(args)
+    root = Path(args.root).resolve()
+    deadline = time.monotonic() + 300
+    snapshot = _check_snapshot(root, deadline, "HEAD", True)
+    intent, preimage = _assertion_inputs(root, deadline, args, _check_git)
+
+    def prove():
+        flags = ["--python", str(Path(args.python).absolute())] if args.python else []
+        return child(root, deadline, "first-proof", "--test", args.test, *flags)[
+            "activation"
+        ]
+
+    original = prove()
+    if (
+        original["subject"]["test"] != args.test
+        or original["marker"] != "HOLLOW_TEST_DETECTED"
+    ):
+        raise ValueError("No matching missed mutation. No edit needed or justified.")
+    candidate = rehearse(root, deadline, args, original)
+    if preimage != (candidate["before_sha256"], candidate["module_sha256"]):
+        raise ValueError("Source or test drifted during proof.")
+    change = _accepted_assertion_bytes(root, original["subject"], intent, candidate)
+    if snapshot != _check_snapshot(root, deadline, "HEAD", True):
+        raise ValueError("The worktree changed during rehearsal.")
+    if _assertion_inputs(root, deadline, args, _check_git) != (intent, preimage):
+        raise ValueError("Repair inputs drifted after rehearsal.")
+
+    def verify():
+        activation = prove()
+        regression = verified_regression(candidate, activation)
+        checked_expectations(root, args.repair_oracle, args.intent_sha256)
+        _repair_candidate_files(root, candidate)
+        _check_edited_snapshot(root, deadline, snapshot["head"], change[0], _check_git)
+        receipt = dict(
+            schema="factory.assertion-repair.v1",
+            state="APPLIED_VERIFIED",
+            head=snapshot["head"],
+            test=args.test,
+            before_sha256=candidate["before_sha256"],
+            before_proof=candidate["before_proof"],
+            after_proof=candidate["after_proof"],
+            expected_results_sha256=intent["source_sha256"],
+            regression=regression,
+            attempts=1,
+            applied=True,
+            staged=False,
+            merge=False,
+            release_approval=False,
+        )
+        return {**receipt, "receipt_sha256": compat_sha(receipt)}
+
+    return _accept_test_edit(root, change, verify)
+
+
+def _check_edited_snapshot(root, deadline, head, path, git):
+    if (
+        git(root, deadline, "rev-parse", "HEAD").decode().strip() != head
+        or git(root, deadline, "diff", "--cached", "--name-only", "-z")
+        or git(
+            root,
+            deadline,
+            "diff",
+            "--name-only",
+            "--no-ext-diff",
+            "--no-textconv",
+            "-z",
+        )
+        != path.encode() + b"\0"
+    ):
+        raise ValueError(
+            "The revision, index or working changes drifted during verification."
+        )
+
+
+def run_assertion_repair(args, child, rehearse):
+    """Apply a single approved assertion only after paired First Proof verification."""
+    try:
+        result = _auto_assertion(args, child, rehearse)
+    except (ValueError, OSError, KeyError, TypeError, RuntimeError) as exc:
+        message = (
+            str(exc)
+            if type(exc) is ValueError
+            else "Unable to verify the repair. Inspect the test and run git diff."
+        )
+        print(
+            json.dumps({"state": "BLOCKED", "reason": message})
+            if args.json
+            else message
+        )
+        return 2
+    print(
+        json.dumps(result, sort_keys=True)
+        if args.json
+        else "Verified one assertion against the original break. Review with git diff or reverse with factory undo."
+    )
+    return 0

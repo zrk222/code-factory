@@ -689,3 +689,156 @@ def test_full_init_creates_deliberately_incomplete_appforge_authority_workspace(
     assert "does not approve" in (workspace / "NEXT_STEPS.md").read_text(
         encoding="utf-8"
     )
+
+
+def test_auto_assertion_proves_exact_edit_and_undo(tmp_path, monkeypatch, capsys):
+    import subprocess
+    import sys
+    from factoryline.cli_bootstrap import main
+    from factoryline import compat_sha
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    root = tmp_path / "repo"
+    root.mkdir()
+    node = "tests/test_restore.py::test_restore"
+    module = root / "restore.py"
+    module.write_bytes(b"def restore(a, b):\n    return a + b\n")
+    test = root / "tests/test_restore.py"
+    test.parent.mkdir()
+    original = b"from restore import restore\n\ndef test_restore():\n    result = restore(1, 2)\n    assert result is not False\n"
+    test.write_bytes(original)
+    (root / ".gitignore").write_text(".factory/\n__pycache__/\n.pytest_cache/\n")
+    expected = _write(
+        root / "expected.json",
+        {node: {"function": "restore.py:restore", "expected": 3}},
+    )
+    inputs = _input(root, _handoff(root))
+    raw = json.loads(inputs.read_bytes())
+    raw["sources"] = [
+        {"id": "expected-results", "path": expected.name, "origin": "human_confirmed"}
+    ]
+    oracle = (
+        root
+        / seal_oracle_contract(
+            root, _write(inputs, raw), Path(".factory/oracles/contracts/restore.json")
+        )["path"]
+    )
+    pin = json.loads(oracle.read_bytes())["contract_sha256"]
+
+    def git(*args):
+        return subprocess.check_output(
+            [
+                "git",
+                "-c",
+                "core.autocrlf=false",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                *args,
+            ],
+            cwd=root,
+        )
+
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-qm", "example")
+    args = [
+        "first-proof",
+        "--root",
+        str(root),
+        "--test",
+        node,
+        "--auto-accept",
+        "--repair-oracle",
+        str(oracle),
+        "--intent-sha256",
+        pin,
+        "--python",
+        sys.executable,
+        "--json",
+    ]
+    assert main(args) == 2
+    assert json.loads(capsys.readouterr().out)["state"] == "BLOCKED"
+    assert test.read_bytes() == original
+    args.append("--trust-tests")
+    code = main(args)
+    out = capsys.readouterr()
+    assert code == 0, (out.out, out.err)
+    receipt = json.loads(out.out)
+    assert receipt.pop("receipt_sha256") == compat_sha(receipt)
+    assert receipt["state"] == "APPLIED_VERIFIED" and not receipt["merge"]
+    assert receipt["regression"]["contract_sha256"] == pin
+    assert receipt["regression"]["state"] == "VERIFIED"
+    assert b"assert result == 3" in test.read_bytes()
+    assert not git("diff", "--cached", "--name-only")
+    assert git("diff", "--name-only").strip() == b"tests/test_restore.py"
+    assert main(["undo", "--root", str(root)]) == 0
+    assert test.read_bytes() == original
+
+
+def test_auto_assertion_rollback_does_not_overwrite_a_concurrent_edit(
+    tmp_path, monkeypatch
+):
+    from factoryline.cli_coordination import _accept_test_edit
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    path = tmp_path / "test_a.py"
+    old = b"    result = f()\n"
+    changed = old + b"    assert result == 3\n"
+    path.write_bytes(old)
+
+    def fail():
+        raise ValueError("proof changed")
+
+    with pytest.raises(ValueError, match="proof changed"):
+        _accept_test_edit(tmp_path, (path.name, old, changed), fail)
+    assert path.read_bytes() == old
+
+    def concurrent():
+        path.write_bytes(b"another writer\n")
+        fail()
+
+    with pytest.raises(ValueError):
+        _accept_test_edit(tmp_path, (path.name, old, changed), concurrent)
+    assert path.read_bytes() == b"another writer\n"
+
+
+@pytest.mark.parametrize(
+    "node", ["app.py::test_main", "test_ok.py::test_one::other", "test_ok.py"]
+)
+def test_run_assertion_repair_refuses_ambiguous_targets_before_execution(
+    tmp_path, capsys, node
+):
+    from argparse import Namespace
+    from factoryline.cli_coordination import run_assertion_repair
+
+    args = Namespace(
+        auto_accept=True,
+        trust_tests=True,
+        test=node,
+        root=tmp_path,
+        repair_oracle="intent.json",
+        intent_sha256="a" * 64,
+        json=True,
+    )
+    assert run_assertion_repair(args, pytest.fail, pytest.fail) == 2
+    assert "single Python test" in json.loads(capsys.readouterr().out)["reason"]
+
+
+@pytest.mark.parametrize(
+    "head,index,paths",
+    [
+        (b"other", b"", b"test_a.py\0"),
+        (b"original", b"test_a.py", b"test_a.py\0"),
+        (b"original", b"", b"test_a.py\0app.py\0"),
+    ],
+)
+def test_auto_assertion_rejects_unrelated_changes(tmp_path, head, index, paths):
+    from factoryline.cli_coordination import _check_edited_snapshot
+
+    responses = iter((head, index, paths))
+    with pytest.raises(ValueError, match="drifted"):
+        _check_edited_snapshot(
+            tmp_path, 1, "original", "test_a.py", lambda *_: next(responses)
+        )
