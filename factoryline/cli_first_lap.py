@@ -727,12 +727,7 @@ def _check_scan(scan, staged):
         "pattern_state": fast.get("patterns", {}).get("state"),
         "pattern_matches": fast.get("patterns", {}).get("files_matched"),
         "advisory_sha256": compat_sha(fast),
-        **({"file_policy": scan["file_policy"]} if "file_policy" in scan else {}),
-        **(
-            {"text_integrity": scan["text_integrity"]}
-            if "text_integrity" in scan
-            else {}
-        ),
+        **{k: scan[k] for k in ("file_policy", "text_integrity") if k in scan},
         "leads": len(fast.get("findings", [])),
         "receipt_sha256": scan["run_receipt_sha256"],
     }
@@ -1590,6 +1585,8 @@ def _daily_scan_lane(args, root, deadline, report, snapshot):
         return _check_child(root, deadline, "scan", *flags)
     identity = report["scanner_sha256"]
     if report["reused_scan"]:
+        if _non_python_suffixes(snapshot["paths"]):
+            _check_digest(cache["scan"], "run_receipt_sha256")
         return cache["scan"]
     cache.clear()
     scan = _check_child(root, deadline, "scan", "--staged")
@@ -1654,6 +1651,26 @@ def staged_session(root: Path):
         yield request
 
 
+def _watch_reusable(report):
+    """Reuse scan inputs only. Mixed paths always add their own coverage action."""
+    if report["verdict"] != "WARN":
+        return report["verdict"] == "PASS"
+    if len(report["actions"]) != 1 or len(report["lanes"]) != 1:
+        return False
+    row = report["lanes"][0]
+    paths = report["snapshot"]["paths"]
+    policy = row.get("file_policy", {})
+    return (
+        row["lane"] == "scan"
+        and policy.get("state") == "OBSERVED"
+        and policy.get("total") == len(paths)
+        and row.get("text_integrity", {}).get("omitted_count") == 0
+        and not row["leads"]
+        and row["audited"] == sum(Path(p).suffix == ".py" for p in paths)
+        and bool(_non_python_suffixes(paths))
+    )
+
+
 @contextmanager
 def _watch_session(args):
     from concurrent.futures import ThreadPoolExecutor
@@ -1668,7 +1685,7 @@ def _watch_session(args):
                 raise ValueError("Send prepare, check or quit.")
             try:
                 report = _evaluate_check(args, preparing=verb == "prepare")
-                if report["verdict"] != "PASS":
+                if not _watch_reusable(report):
                     args._warm.clear()
                     if "reused_scan" in report:
                         report["reused_scan"] = False
@@ -2001,7 +2018,7 @@ def _daily_check(args, root, deadline, report, *, preparing=False):
     paths = snapshot["paths"]
     if not paths:
         return _empty_check(args, root, deadline, report, snapshot, rules)
-    # The coverage warning in _check_scan_actions prevents PASS-only reuse.
+    # Keep mixed scans on demand. A recheck can reuse the verified scan lane.
     if preparing and _non_python_suffixes(paths):
         report["actions"].append(
             "Run check to scan all staged files. This scope includes non-Python paths."

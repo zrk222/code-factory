@@ -114,7 +114,12 @@ only when every included session supplied it. Costs cannot be attributed to
 a particular repair from workspace totals. Savings require matched runs.
 
 For a local performance check, time a fresh staged change, then repeat it
-in the same assisted session. Check the reuse marker and receipt. The
+in the same assisted session. Check the reuse marker and receipt.
+For mixed changes, the first check runs on demand. If the only warning
+is that Python analysis excludes other file types, a repeat check can
+reuse the offline scan after verifying the staged bytes, Git state and
+scanner. The warning stays visible. Run the matching language checks
+before relying on those files. Changed inputs require a new scan. The
 engineering targets are under 100 ms for UI feedback and warm session setup,
 2 s from staging to display, 10 s per typical staged check, 250 ms for
 evidence lookup and 5 s for a cached recheck. Track idle CPU below 1% and
