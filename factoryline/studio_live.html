@@ -3462,12 +3462,17 @@
       if (pilotCheck.disabled || pilotCheck.hidden || paused || failures) return;
       pilotCheck.disabled=true;
       paintRetry();
+      if (!agentEpoch) return;
+      agentEpoch=null;
+      agentFrameAt=null;
+      paintAgent();
       try {
         const reply=await fetch("/api/live/recheck",{method:"POST",headers:{"X-Factory-Studio-Token":token},signal:pollSignal()});
         if(!reply.ok && reply.status!==409) throw new Error();
         announce("Checking staged changes");
       } catch { announce("Could not request the check. Inspect activity before retrying."); }
       idleTag=null;
+      agentEpoch={};
       clearTimeout(timer);
       poll();
     });
@@ -3694,6 +3699,11 @@
     const agentCopy=pilotNode("agent-copy"),agentResult=pilotNode("agent-result");
     const agentGo=pilotNode("agent-go");
     let agentFrameAt = null, agentRevision = "", agentBody = "";
+    // A response from a poll started before a recheck can still carry the old PASS.
+    let agentEpoch={};
+    function bindAgentFrame(epoch) {
+      agentFrameAt=epoch && epoch===agentEpoch ? performance.now() : null;
+    }
     function workPending(data) {
       return isActive || ["CHECKING","PREPARING"].includes(data.assistant?.state);
     }
@@ -3816,9 +3826,10 @@
       try {
         const headers = {"X-Factory-Studio-Token": token};
         if (idleTag && !isActive) headers["If-None-Match"] = idleTag;
+        const epoch=agentEpoch;
         const response = await fetch("/api/live", {headers, signal: pollSignal()});
         if (response.status === 304 && headers["If-None-Match"]) {
-          agentFrameAt=performance.now();
+          bindAgentFrame(epoch);
           refreshScope();
           paintAgent();
           if (!controls.hidden && Date.now() >= nextCheck) checkReports();
@@ -3829,7 +3840,7 @@
         failures = 0;
         if (!paused && !document.hidden) {
           paint(data);
-          agentFrameAt=performance.now();
+          bindAgentFrame(epoch);
           refreshScope();
           paintAgent();
           idleTag = isActive ? null : response.headers.get("ETag");

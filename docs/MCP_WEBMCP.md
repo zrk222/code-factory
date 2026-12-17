@@ -61,8 +61,10 @@ through this tool. It never starts a scan or contacts a model.
 
 The first call takes `{}`. Pass the returned opaque revision as
 `{"since":"<revision>"}` to get a short `UNCHANGED` answer until the
-visible state changes. Reads reuse the page's existing refresh. A paused,
-hidden, disconnected or stale pane returns `UNAVAILABLE`. A null verdict
+visible state changes. Reads reuse the page's existing refresh. Starting a
+recheck immediately disables **Copy brief** and returns `UNAVAILABLE` until
+a fresh poll starts after the request finishes and returns a valid frame.
+A paused, hidden, disconnected or stale pane also returns `UNAVAILABLE`. A null verdict
 means no current, matched check is available. A revision is only a local
 change indicator. It does not authenticate a receipt or approve a release.
 

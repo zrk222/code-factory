@@ -374,6 +374,11 @@ def test_live_webmcp_read_only_revisions_and_freshness():
             '    agentGo.addEventListener("click"'
         )
     ]
+    block += source[
+        source.index('    pilotCheck.addEventListener("click"') : source.index(
+            "    function paintRunProgress"
+        )
+    ]
     assert webmcp_manifest()["live_tools"][0]["name"] == "factory.live_status"
     script = (
         r"""
@@ -385,6 +390,10 @@ for (const brick of ['specline','forge','prestige','appforge','redteam']) cards.
 let latestLive={daily_check:{verdict:"PASS",receipt_bound:true,receipt_sha256:"a".repeat(64)},jev:{state:"INCOMPLETE",actionable:1,other:2,unresolved:1,source:"private"}};
 let scopeData={receipt:"a".repeat(64),state:"match"};
 const agentPanel={open:false}, agentStatus={},agentSummary={},agentCopy={},agentResult={};
+let submit, finish, requestingCheck=false, checkGeneration=0, idleTag, timer;
+const pilotCheck={addEventListener:(_,fn)=>submit=fn}, token='fixture';
+const paintRetry=()=>{},pollSignal=()=>{},announce=()=>{},poll=()=>{};
+const fetch=()=>new Promise(resolve=>finish=resolve);
 const recorded=[];
 window.toolManager={registerTool:async tool=>recorded.push(tool)};
 """
@@ -406,6 +415,23 @@ window.toolManager={registerTool:async tool=>recorded.push(tool)};
  cards[1].dataset.openError="false";cards[1].dataset.state="complete";
  assert.equal((await tool.execute({})).verdict,'PASS');
  assert.equal((await tool.execute({since:first.revision})).next,'REVIEW_JEV');
+ const beforeRetry=await tool.execute({});
+ const earlyPoll=agentEpoch;
+ const pending=submit();
+ const concurrentPoll=agentEpoch;
+ assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ bindAgentFrame(earlyPoll);
+ assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ finish({status:409});
+ await pending;
+ bindAgentFrame(concurrentPoll);
+ assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ bindAgentFrame(earlyPoll);
+ assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ bindAgentFrame(agentEpoch);
+ const afterRetry=await tool.execute({since:beforeRetry.revision});
+ assert.equal(afterRetry.verdict,'PASS');
+ assert.notEqual(afterRetry.revision,beforeRetry.revision);
  scopeData.impact={dependencies:1};
  latestLive.daily_check.binding={base_commit:"b".repeat(40)};
  const deps=await tool.execute({});
