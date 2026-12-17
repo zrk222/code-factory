@@ -597,13 +597,16 @@ def _uncached_structural_ast_fingerprint(tree):
 
 def _structural_ast_leaf_digest(value):
     """Use the compact stdlib encoding only for a bounded syntax subtree."""
-    from itertools import islice
-
-    if (
-        not isinstance(value, ast.AST)
-        or len(tuple(islice(_iter_ast_nodes(value), 129))) > 128
-    ):
+    if not isinstance(value, ast.AST):
         return None
+    pending = [value]
+    remaining = 127  # The root consumes one slot. Count children before queuing.
+    while pending:
+        for child in ast.iter_child_nodes(pending.pop()):
+            if not remaining:
+                return None
+            remaining -= 1
+            pending.append(child)
     dump = ast.dump(value, include_attributes=True, **_AST_DUMP_OPTIONS)
     return hashlib.sha256(
         b"BOUNDED_DUMP\0" + dump.encode("utf-8", "surrogatepass")
@@ -2983,12 +2986,17 @@ def _binding_name(node: ast.AST) -> str | None:
 
 
 def _bound_names(statement: ast.AST) -> set[str]:
-    facts = _owned_ast_query_facts(_FINGERPRINT_EPOCH.get(), (statement,))
+    epoch = _FINGERPRINT_EPOCH.get()
+    if epoch is not None and epoch.active and epoch.query_facts is not None:
+        cached = epoch.query_facts.bound_names.get(id(statement))
+        if cached is not None and cached[0] is statement:
+            return set(cached[1])
+    facts = _owned_ast_query_facts(epoch, (statement,))
     if facts is None:
         return _bound_names_uncached(statement)
-    if statement not in facts.bound_names:
-        facts.bound_names[statement] = frozenset(_bound_names_uncached(statement))
-    return set(facts.bound_names[statement])
+    names = _bound_names_uncached(statement)
+    facts.bound_names[id(statement)] = (statement, frozenset(names))
+    return names
 
 
 def _bound_names_uncached(statement: ast.AST) -> set[str]:

@@ -6874,6 +6874,25 @@ def test_streaming_ast_fingerprint_keeps_structure_locations_and_ignores_sidecar
     assert _audit_refactor._oracle_tree_fingerprint(tree) != original
 
 
+def test_structural_leaf_probe_stops_at_first_excess_node(monkeypatch):
+    from factoryline import import_context as context
+
+    body = [ast.Pass() for _ in range(127)]
+    tree = ast.Module(body=body, type_ignores=[])
+    assert context._structural_ast_leaf_digest(tree) is not None
+    children = ast.iter_child_nodes
+
+    def counted(node):
+        for index, child in enumerate(children(node)):
+            if node is tree:
+                assert index < 128, "leaf probe enumerated a rejected subtree"
+            yield child
+
+    monkeypatch.setattr(ast, "iter_child_nodes", counted)
+    body.extend([ast.Pass(), ast.Pass()])
+    assert context._structural_ast_leaf_digest(tree) is None
+
+
 def test_streaming_ast_fingerprint_bounds_wide_and_deep_trees():
     wide = ast.Module(
         body=[ast.Expr(value=ast.Constant(i)) for i in range(10000)], type_ignores=[]
