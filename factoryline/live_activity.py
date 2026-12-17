@@ -10,11 +10,12 @@ Missing observations remain unknown.
 
 from __future__ import annotations
 
+import copy
 from contextlib import contextmanager
 from contextvars import ContextVar
 from hashlib import sha256
 from datetime import datetime, timezone
-from collections import Counter
+from collections import Counter, deque
 import os
 import re
 import stat
@@ -24,6 +25,7 @@ import json
 from pathlib import Path
 from statistics import median
 import tempfile
+import threading
 import time
 from typing import Any
 from . import __version__, compat_sha, utc_iso as _now
@@ -618,6 +620,31 @@ def live_record(path: Path) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+_LIVE_EVENT_COND = threading.Condition()
+_LIVE_WRITE_GEN = 0
+
+
+def live_generation() -> int:
+    """Monotonic in-process telemetry write generation for instant SSE push notifications."""
+    return _LIVE_WRITE_GEN
+
+
+def _notify_live_change() -> int:
+    global _LIVE_WRITE_GEN
+    with _LIVE_EVENT_COND:
+        _LIVE_WRITE_GEN += 1
+        _LIVE_EVENT_COND.notify_all()
+        return _LIVE_WRITE_GEN
+
+
+def wait_for_live_change(since_gen: int, timeout: float = 15.0) -> int:
+    """Block until telemetry generation advances or timeout expires."""
+    with _LIVE_EVENT_COND:
+        if _LIVE_WRITE_GEN == since_gen:
+            _LIVE_EVENT_COND.wait(timeout=timeout)
+        return _LIVE_WRITE_GEN
+
+
 def write_live_record(path: Path, payload: dict) -> None:
     """Replace a telemetry record atomically so readers never see partial JSON."""
     data = json.dumps(payload, separators=(",", ":")).encode()
@@ -637,6 +664,7 @@ def write_live_record(path: Path, payload: dict) -> None:
                 if not delay or getattr(exc, "winerror", None) not in (5, 32, 33):
                     raise
                 time.sleep(delay)
+        _notify_live_change()
     except BaseException:
         Path(name).unlink(missing_ok=True)
         raise
@@ -929,6 +957,32 @@ def _rotate_attention(old, row, marker):
             marker.unlink(missing_ok=True)
 
 
+def _retire_if_finished(old):
+    previous = live_record(old)
+    if previous.get("schema") != OPERATION_SCHEMA:
+        return True
+    heartbeat = _parse_time(previous.get("heartbeat_at"))
+    expired = (
+        heartbeat and time.time() - heartbeat.timestamp() > STALE_RETENTION_SECONDS
+    )
+    if not expired and previous.get("status") not in {"finished", "interrupted"}:
+        return False
+    try:
+        _retire_operation(old, previous)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        if getattr(exc, "winerror", None) not in (5, 32, 33):
+            raise
+        return False
+    return True
+
+
+_ROTATE_RING_LOCK = threading.Lock()
+_LIVE_OP_RINGS: dict[str, deque[Path]] = {}
+_LIVE_OP_RINGS_MAX = 64
+
+
 class LiveOperation:
     """Measure an actual local subprocess without retaining arguments or output."""
 
@@ -963,7 +1017,37 @@ class LiveOperation:
         if target:
             self._bind_target(target, scan_scope)
         self.record()
-        self._rotate_history(directory)
+        self._rotate_history_fast(directory, self.path)
+
+    @classmethod
+    def _rotate_history_fast(cls, directory: Path, new_path: Path) -> None:
+        """O(1) amortized ring rotation preserving exact OPERATION_LIMIT retention on disk."""
+        dir_key = str(directory)
+        to_retire: list[Path] = []
+        with _ROTATE_RING_LOCK:
+            ring = _LIVE_OP_RINGS.get(dir_key)
+            if ring is None or len(ring) > OPERATION_LIMIT * 2:
+                existing = _operation_paths(directory)
+                ring = deque(reversed(existing))
+                if not ring or ring[-1] != new_path:
+                    ring.append(new_path)
+                _LIVE_OP_RINGS[dir_key] = ring
+                while len(_LIVE_OP_RINGS) > _LIVE_OP_RINGS_MAX:
+                    _LIVE_OP_RINGS.pop(next(iter(_LIVE_OP_RINGS)))
+            else:
+                ring.append(new_path)
+            limit = max(0, int(OPERATION_LIMIT))
+            while len(ring) > limit:
+                to_retire.append(ring.popleft())
+        if not to_retire:
+            return
+        keep_back = [old for old in to_retire if not _retire_if_finished(old)]
+        if keep_back:
+            with _ROTATE_RING_LOCK:
+                ring = _LIVE_OP_RINGS.get(dir_key)
+                if ring is not None:
+                    for item in reversed(keep_back):
+                        ring.appendleft(item)
 
     def _bind_target(self, target, scan_scope):
         self.state["target_sha256"] = compat_sha(target)
@@ -976,23 +1060,7 @@ class LiveOperation:
     @staticmethod
     def _rotate_history(directory):
         for old in reversed(_operation_paths(directory)[OPERATION_LIMIT:]):
-            previous = live_record(old)
-            if previous.get("schema") != OPERATION_SCHEMA:
-                continue
-            heartbeat = _parse_time(previous.get("heartbeat_at"))
-            expired = (
-                heartbeat is not None
-                and time.time() - heartbeat.timestamp() > STALE_RETENTION_SECONDS
-            )
-            if expired or previous.get("status") in {"finished", "interrupted"}:
-                try:
-                    _retire_operation(old, previous)
-                except FileNotFoundError:
-                    pass  # Another writer already rotated this record.
-                except OSError as exc:
-                    if getattr(exc, "winerror", None) not in (5, 32, 33):
-                        raise
-                    # A Windows reader temporarily owns this record. Retry at next rotation.
+            _retire_if_finished(old)
 
     def record(self, *, status: str = "running", exit_code: int | None = None) -> None:
         """Refresh the heartbeat or record the final subprocess status."""
@@ -1108,12 +1176,34 @@ def _legacy_handoffs(activity: dict) -> list[dict]:
     ]
 
 
-def _display_inputs(directory):
-    """Bound the two inventories independently, newest retained failures first."""
+def _display_inputs_with_meta(directory):
+    """Bound the two inventories independently while capturing daily sidecars and dir signature."""
     operations, failures = [], []
+    daily_stems: set[str] = set()
+    sig_parts: list[tuple] = []
     with os.scandir(directory) as entries:
         for entry in entries:
             name = entry.name
+            if name.endswith(".daily") and name.startswith("operation-"):
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISREG(info.st_mode) and not (
+                    getattr(info, "st_file_attributes", 0) & 0x400
+                ):
+                    daily_stems.add(name[:-6])
+                    sig_parts.append(
+                        (
+                            name,
+                            info.st_mtime_ns,
+                            info.st_ctime_ns,
+                            info.st_size,
+                            info.st_dev,
+                            info.st_ino,
+                        )
+                    )
+                continue
             if not name.startswith(("operation-", "attention-")) or not name.endswith(
                 ".json"
             ):
@@ -1134,12 +1224,30 @@ def _display_inputs(directory):
                 info.st_dev,
                 info.st_ino,
             )
+            sig_parts.append(
+                (
+                    name,
+                    info.st_mtime_ns,
+                    info.st_ctime_ns,
+                    info.st_size,
+                    info.st_dev,
+                    info.st_ino,
+                )
+            )
             (operations if name.startswith("operation-") else failures).append(
                 (entry.path, identity, name.startswith("attention-"))
             )
-    return nlargest(OPERATION_LIMIT * 2, operations) + nlargest(
+    sig_parts.sort()
+    paths = nlargest(OPERATION_LIMIT * 2, operations) + nlargest(
         OPERATION_LIMIT, failures, key=lambda pair: pair[1]
     )
+    return paths, daily_stems, tuple(sig_parts)
+
+
+def _display_inputs(directory):
+    """Bound the two inventories independently, newest retained failures first."""
+    paths, _, _ = _display_inputs_with_meta(directory)
+    return paths
 
 
 @lru_cache(maxsize=512)
@@ -2837,11 +2945,25 @@ def _project_counters(paths, project, cache, *, batch_size=1):
     )
 
 
+_WORKSPACE_OPS_LOCK = threading.Lock()
+_WORKSPACE_OPS_CACHE: dict[
+    tuple, tuple[list[dict[str, Any]], dict[str, Any] | None]
+] = {}
+_WORKSPACE_OPS_MAX = 16
+
+
 def _workspace_operations(root: Path, *, locate=live_directory):
     """Load scoped actions and the last daily check in the same snapshot."""
+    key = None
     try:
         directory = locate(root)
-        paths = _display_inputs(directory)
+        paths, _, signature = _display_inputs_with_meta(directory)
+        if not os.getenv("T3CODE_THREAD_ID"):
+            key = (str(directory), _scope()[0], signature, int(time.monotonic() // 30))
+            with _WORKSPACE_OPS_LOCK:
+                cached = _WORKSPACE_OPS_CACHE.get(key)
+            if cached is not None:
+                return copy.deepcopy(cached)
     except (OSError, ValueError):
         paths = []
     now = datetime.now(timezone.utc)
@@ -2866,7 +2988,23 @@ def _workspace_operations(root: Path, *, locate=live_directory):
             if daily:
                 _bind_display_check(row, daily)
         operations.append(row)
-    return _display_bricks(operations, check, t3, first_proof)
+    result = _display_bricks(operations, check, t3, first_proof)
+    _remember_finished(key, paths, result)
+    return result
+
+
+def _remember_finished(key, paths, result):
+    operations, check = result
+    if (
+        key
+        and check is None
+        and len(operations) == len(paths)
+        and all(row["status"] == "finished" for row in operations)
+    ):
+        with _WORKSPACE_OPS_LOCK:
+            if len(_WORKSPACE_OPS_CACHE) >= _WORKSPACE_OPS_MAX:
+                _WORKSPACE_OPS_CACHE.pop(next(iter(_WORKSPACE_OPS_CACHE)))
+            _WORKSPACE_OPS_CACHE[key] = copy.deepcopy(result)
 
 
 def _display_bricks(operations, check, t3, first_proof):
@@ -3559,3 +3697,205 @@ def activity_identity(root: Path) -> dict:
         "revision_pulse": "git.v2",
         "pulse": "last-run.v1",
     }
+
+
+_LIVE_SSE_LOCK = threading.Lock()
+_LIVE_SSE_CLIENTS = 0
+_LIVE_SSE_MAX_SECONDS = 55.0
+_LIVE_SSE_KEEPALIVE_SECONDS = 15.0
+
+
+def _package_view(root, persisted_intent_view):
+    """Check only the selected Assembly on explicit request, never on a poll."""
+
+    from . import compat_sha
+
+    assembly = _assembly_view(root) or {}
+    feature = assembly.get("feature")
+    if not isinstance(feature, str) or not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", feature
+    ):
+        return {"status": "NO_MISSION"}
+    view = persisted_intent_view(root, feature)
+    if (
+        not view
+        or not view.get("run_id")
+        or compat_sha(view["run_id"]) != assembly.get("run_sha256")
+        or (
+            view["status"] == "LOCAL_PACKAGE_READY"
+            and assembly.get("status") != "completed"
+        )
+        or (
+            view["status"] == "WAITING_FOR_HUMAN"
+            and assembly.get("status") != "waiting_for_human"
+        )
+    ):
+        return {"status": "UNVERIFIED"}
+    return {
+        "status": view["status"],
+        "feature": feature,
+        "receipt": view["state_sha256"],
+        "run_sha256": assembly["run_sha256"],
+        **({"checkpoint": view["checkpoint"]} if "checkpoint" in view else {}),
+    }
+
+
+class _LiveTransport:
+    """Live reads and opt-in policy changes on a token-checked Studio handler."""
+
+    def _serve_reporting(self):
+        if (
+            not self._has_local_host()
+            or not self._has_valid_token()
+            or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
+        ):
+            self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+            return
+        self._json(
+            200,
+            reporting_snapshot(self.studio_root, read=self.path.endswith("/summary")),
+        )
+
+    def _serve_ops_health(self) -> None:
+        from time import monotonic as _real_monotonic
+
+        if (
+            not self._has_local_host()
+            or not self._has_valid_token()
+            or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
+        ):
+            self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+            return
+        t0 = _real_monotonic()
+        try:
+            janitor = self._janitor_payload(self.studio_root)
+        except Exception:
+            janitor = {"state": "UNAVAILABLE"}
+        with _LIVE_SSE_LOCK:
+            clients = _LIVE_SSE_CLIENTS
+        payload = {
+            "schema": "factory.live-ops-health.v1",
+            "janitor": janitor,
+            "scan_cache": self._scan_cache_stats(),
+            "live_stream": {
+                "transport": "sse",
+                "active_clients": clients,
+                "generation": live_generation(),
+            },
+            "forbidden_actions": sorted(self._forbidden_actions),
+            "assisted": getattr(self, "assistant", None) is not None,
+            "query_ms": round((_real_monotonic() - t0) * 1000, 2),
+        }
+        self._json(200, payload)
+
+    def _serve_live_stream(self) -> None:
+        """Loopback token-authenticated Server-Sent Events push for instant Brick updates."""
+        global _LIVE_SSE_CLIENTS
+        from time import monotonic as _real_monotonic
+
+        if (
+            not self._has_local_host()
+            or not self._has_valid_token()
+            or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
+        ):
+            self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+            return
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Connection", "close")
+        self.send_header(
+            "Content-Security-Policy",
+            f"default-src 'none'; frame-ancestors {self.frame_ancestors}",
+        )
+        self.end_headers()
+        with _LIVE_SSE_LOCK:
+            _LIVE_SSE_CLIENTS += 1
+        started = _real_monotonic()
+        last_sent = started
+        last_etag: str | None = None
+        last_gen = live_generation()
+        try:
+            while _real_monotonic() - started < _LIVE_SSE_MAX_SECONDS:
+                try:
+                    body, etag = self._shared_snapshot(self.studio_root, context=False)
+                except TimeoutError:
+                    self.wfile.write(b": busy\n\n")
+                    self.wfile.flush()
+                    last_gen = wait_for_live_change(last_gen, timeout=0.5)
+                    continue
+                if etag != last_etag:
+                    clean_id = etag.strip('"')
+                    frame_bytes = (
+                        f"event: frame\nid: {clean_id}\ndata: ".encode("utf-8")
+                        + body
+                        + b"\n\n"
+                    )
+                    self.wfile.write(frame_bytes)
+                    self.wfile.flush()
+                    last_etag = etag
+                    last_sent = _real_monotonic()
+                elif _real_monotonic() - last_sent >= _LIVE_SSE_KEEPALIVE_SECONDS:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+                    last_sent = _real_monotonic()
+                remaining = _LIVE_SSE_MAX_SECONDS - (_real_monotonic() - started)
+                if remaining <= 0:
+                    break
+                last_gen = wait_for_live_change(last_gen, timeout=min(1.5, remaining))
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+        finally:
+            with _LIVE_SSE_LOCK:
+                _LIVE_SSE_CLIENTS = max(0, _LIVE_SSE_CLIENTS - 1)
+
+    def _post_ops(self) -> None:
+        set_policy = getattr(self.assistant, "set_policy", None)
+        if not callable(set_policy):
+            return self._reject_post(405, "READ_ONLY", "Ops controls are unavailable.")
+        if not (
+            self._has_local_host()
+            and self.headers.get_all("Origin") == ["http://" + self.headers["Host"]]
+            and self.headers.get_all("Sec-Fetch-Site") == ["same-origin"]
+            and "Transfer-Encoding" not in self.headers
+            and self._has_valid_token()
+        ):
+            self._reject_post(403, "REFUSED", "Use the local assisted tab.")
+            return
+        length = self._content_length()
+        if length is None:
+            return
+        if length <= 0 or length > 1024:
+            self._drain_rejected_body(length)
+            self._error(413, "BODY_LIMIT", "Ops request body must be 1-1024 bytes")
+            return
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            self._error(400, "INVALID_JSON", "Expected a JSON object")
+            return
+        if not isinstance(payload, dict) or not payload:
+            self._error(400, "INVALID_PAYLOAD", "Expected a non-empty JSON object")
+            return
+        allowed_keys = {"resolution_mode", "paused", "reset_breaker"}
+        unknown = set(payload) - allowed_keys
+        if unknown:
+            self._error(
+                403,
+                "FORBIDDEN_FIELD",
+                "Only bounded local ops policy fields are accepted.",
+            )
+            return
+        try:
+            updated = set_policy(
+                resolution_mode=payload.get("resolution_mode"),
+                paused=payload.get("paused"),
+                reset_breaker=payload.get("reset_breaker", False),
+            )
+        except ValueError as exc:
+            self._error(400, "INVALID_POLICY", str(exc))
+            return
+        self._json(200, updated)

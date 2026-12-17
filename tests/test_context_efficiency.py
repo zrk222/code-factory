@@ -7561,3 +7561,128 @@ def test_local_index_runs_the_capture_predicate_on_every_assignment():
         nodes, {"r": "requests"}, review_audits, parents, capture_predicate=capture
     )
     assert seen == ["a", "s", "b"] and ("requests", "*") in facts
+
+
+def test_static_scan_cache_cross_process_invalidation_and_tamper_rejection(
+    tmp_path, monkeypatch
+):
+    """Verify disk cache hits across processes, invalidates on edit, rejects tamper, and keeps workspace clean."""
+    from factoryline import audit_action_refs as aar
+    from factoryline import review_audits as audit
+
+    repo = tmp_path / "repo"
+    cache_dir = tmp_path / "ext-cache"
+    repo.mkdir()
+    target = repo / "app.py"
+    target.write_text(
+        "import subprocess\n\ndef run(user_input: str):\n    return subprocess.run(user_input, shell=True)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(cache_dir))
+    monkeypatch.setattr(aar, "_STATIC_SCAN_DISK_DISABLED_AFTER_CLEAR", False)
+    aar.static_scan_cache_clear(disable_disk=False)
+
+    cold = audit.security_scan(repo)
+    assert cold["state"] == "BLOCKED"
+    assert len(list(repo.iterdir())) == 1
+    cache_files = list(cache_dir.glob("*.json"))
+    assert len(cache_files) == 1
+
+    assert audit.security_scan(repo) == cold
+
+    aar.static_scan_cache_clear(disable_disk=False)
+    before_disk_hits = aar.static_scan_cache_stats()["disk_hits"]
+    assert audit.security_scan(repo) == cold
+    assert aar.static_scan_cache_stats()["disk_hits"] == before_disk_hits + 1
+
+    doc = json.loads(cache_files[0].read_text(encoding="utf-8"))
+    assert doc["payload"] == {"audit_sha256": cold["audit_sha256"]}
+    doc["payload"]["state"] = "CLEAN"
+    # A writer able to recompute the unkeyed checksum still cannot supply a verdict.
+    import hashlib
+
+    doc["payload_sha256"] = hashlib.sha256(
+        json.dumps(doc["payload"], sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    cache_files[0].write_text(json.dumps(doc), encoding="utf-8")
+    aar.static_scan_cache_clear(disable_disk=False)
+    assert audit.security_scan(repo) == cold
+
+    assert json.loads(cache_files[0].read_bytes())["payload"] == {
+        "audit_sha256": cold["audit_sha256"]
+    }
+
+    target.write_text("def safe(x: int) -> int:\n    return x + 1\n", encoding="utf-8")
+    updated = audit.security_scan(repo)
+    assert updated["state"] != "BLOCKED"
+    assert updated["audit_sha256"] != cold["audit_sha256"]
+
+
+def test_provider_batch_rechecks_filename_for_unchanged_bytes():
+    import ast
+    from factoryline import (
+        audit_action_refs as refs,
+        finite_capture as fc,
+        review_audits,
+    )
+
+    tree = ast.parse("")
+    tree._security_oracle_context = {
+        "_security_provider_mutation_cache": {},
+        "_security_provider_batch_index": {},
+    }
+    sources = {"example.txt": b"unclosed("}
+
+    def collect():
+        return refs.foreign_provider_batch_aggregate(
+            fc,
+            tree,
+            sources,
+            "current",
+            review_audits,
+            {"a": "package.submodule"},
+            review_audits._security_aliases,
+            None,
+            None,
+            None,
+            (),
+        )
+
+    assert collect() == set()
+    sources["example.py"] = sources.pop("example.txt")
+    assert collect() == {("package", "*")}
+    sources["example.txt"] = sources.pop("example.py")
+    assert collect() == set()
+
+
+def test_unbound_readers_do_not_reuse_source_models(monkeypatch):
+    import ast
+    from factoryline import finite_capture
+    from factoryline.credential_role_constructor_provider import ClassChainMemo
+
+    tree = ast.parse("value = obj.read()")
+    assert finite_capture.assignment_return_reader(tree.body[0].value, {}, {}) is None
+    memo = object.__new__(ClassChainMemo)
+    memo.index = memo.imports = memo.classes = memo.audit = None
+    monkeypatch.setattr(memo, "defers_validation", lambda *_: False)
+
+    def calls(root):
+        return [n.func.attr for n in ast.walk(root) if isinstance(n, ast.Call)]
+
+    assert memo.receiver_calls("unit.py", tree, calls, None) == ["read"]
+    tree.body[0].value.func.attr = "refresh"
+    assert memo.receiver_calls("unit.py", tree, calls, None) == ["refresh"]
+
+
+def test_scan_cache_prunes_only_owned_entries(tmp_path, monkeypatch):
+    from factoryline import repo_coordination as cache
+
+    other = [tmp_path / name for name in ("project.json", "cf-scan-not-owned.json")]
+    for path in other:
+        path.write_bytes(b"untouched")
+    monkeypatch.setattr(cache, "_STATIC_SCAN_DISK_MAX_ENTRIES", 1)
+    for key in ("a", "b"):
+        (tmp_path / f"cf-scan-{key * 64}.json").write_bytes(b"{}")
+    cache._static_scan_disk_prune(tmp_path)
+    assert len(list(cache._scan_cache_files(tmp_path))) == 1
+    assert all(path.read_bytes() == b"untouched" for path in other)

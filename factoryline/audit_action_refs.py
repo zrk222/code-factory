@@ -17,6 +17,13 @@ from typing import Any
 from pathlib import Path
 
 from .runtime_audit_common import canonical_bytes
+from .repo_coordination import (
+    _STATIC_SCAN_DISK_MAX_ENTRIES,
+    _static_scan_cache_dir,
+    _read_scan_cache,
+    _write_scan_cache,
+    _scan_cache_files,
+)
 
 from .audit_taxonomy import _canonical
 from .agent_contract import (
@@ -2756,6 +2763,134 @@ def _collect_security_scan_inputs(audit, transaction, runtime_requested):
     )
 
 
+_STATIC_SCAN_MEM_CACHE_LOCK = threading.Lock()
+_STATIC_SCAN_MEM_CACHE: dict[str, dict[str, Any]] = {}
+_STATIC_SCAN_MEM_MAX = 32
+_STATIC_SCAN_ENGINE_DIGEST: str | None = None
+_STATIC_SCAN_CACHE_STATS: dict[str, int] = {
+    "mem_hits": 0,
+    "disk_hits": 0,
+    "misses": 0,
+    "stores": 0,
+}
+_STATIC_SCAN_DISK_DISABLED_AFTER_CLEAR = False
+
+
+def static_scan_cache_clear(*, disable_disk: bool = False) -> None:
+    """Clear in-memory static scan cache (and optionally bypass disk cache for deterministic tests)."""
+    global _STATIC_SCAN_DISK_DISABLED_AFTER_CLEAR
+    with _STATIC_SCAN_MEM_CACHE_LOCK:
+        _STATIC_SCAN_MEM_CACHE.clear()
+        _STATIC_SCAN_DISK_DISABLED_AFTER_CLEAR = disable_disk
+
+
+def static_scan_cache_stats() -> dict[str, Any]:
+    """Return real bounded counters for the static security scan cache."""
+    cache_dir = _static_scan_cache_dir()
+    disk_entries = 0
+    if cache_dir is not None and cache_dir.is_dir():
+        try:
+            disk_entries = sum(1 for _ in _scan_cache_files(cache_dir))
+        except OSError:
+            disk_entries = 0
+    with _STATIC_SCAN_MEM_CACHE_LOCK:
+        return {
+            "mem_entries": len(_STATIC_SCAN_MEM_CACHE),
+            "mem_capacity": _STATIC_SCAN_MEM_MAX,
+            "disk_entries": disk_entries,
+            "disk_capacity": _STATIC_SCAN_DISK_MAX_ENTRIES,
+            "mem_hits": _STATIC_SCAN_CACHE_STATS["mem_hits"],
+            "disk_hits": _STATIC_SCAN_CACHE_STATS["disk_hits"],
+            "misses": _STATIC_SCAN_CACHE_STATS["misses"],
+            "stores": _STATIC_SCAN_CACHE_STATS["stores"],
+            "engine_sha256_prefix": _static_scan_engine_digest()[:12],
+        }
+
+
+def _static_scan_engine_digest() -> str:
+    """Content digest of core scanner modules so any rule/code change invalidates disk cache."""
+    global _STATIC_SCAN_ENGINE_DIGEST
+    if _STATIC_SCAN_ENGINE_DIGEST is not None:
+        return _STATIC_SCAN_ENGINE_DIGEST
+    pkg_dir = Path(__file__).resolve().parent
+    h = hashlib.sha256(b"cf.static-scan-engine.v1\0")
+    for name in (
+        "adoption.py",
+        "audit_action_refs.py",
+        "audit_log_flow.py",
+        "captured_security_audit.py",
+        "context_efficiency.py",
+        "credential_endpoint_admission.py",
+        "credential_identity_audit.py",
+        "credential_role_constructor_provider.py",
+        "credential_role_identity_effects.py",
+        "credential_role_method_use_getter_audit.py",
+        "credential_role_paths.py",
+        "finite_capture.py",
+        "import_context.py",
+        "intent_quality.py",
+        "pickle_model_audit.py",
+        "primitive_observation_binding.py",
+        "review_audits.py",
+        "review_integrity.py",
+        "runtime_audit_common.py",
+        "runtime_audit_integrity.py",
+        "security_configuration.py",
+        "semantic_credential_sensor.py",
+        "source_provenance.py",
+    ):
+        fp = pkg_dir / name
+        if fp.is_file():
+            h.update(name.encode("utf-8") + b"\0")
+            h.update(hashlib.sha256(fp.read_bytes()).digest())
+    _STATIC_SCAN_ENGINE_DIGEST = h.hexdigest()
+    return _STATIC_SCAN_ENGINE_DIGEST
+
+
+def _record_static_match(report):
+    """Deduplicate verified fingerprints only. A stored match never supplies a verdict."""
+    digest = report.get("audit_sha256")
+    if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
+        return
+    key = hashlib.sha256((_static_scan_engine_digest() + digest).encode()).hexdigest()
+    payload = {"audit_sha256": digest}
+    with _STATIC_SCAN_MEM_CACHE_LOCK:
+        if key in _STATIC_SCAN_MEM_CACHE:
+            _STATIC_SCAN_CACHE_STATS["mem_hits"] += 1
+            return
+        disk_allowed = not _STATIC_SCAN_DISK_DISABLED_AFTER_CLEAR
+    matched = disk_allowed and _read_scan_cache(key) == payload
+    with _STATIC_SCAN_MEM_CACHE_LOCK:
+        _STATIC_SCAN_CACHE_STATS["disk_hits" if matched else "misses"] += 1
+        _STATIC_SCAN_MEM_CACHE[key] = payload
+        if len(_STATIC_SCAN_MEM_CACHE) > _STATIC_SCAN_MEM_MAX:
+            _STATIC_SCAN_MEM_CACHE.pop(next(iter(_STATIC_SCAN_MEM_CACHE)))
+        if not matched:
+            _STATIC_SCAN_CACHE_STATS["stores"] += 1
+    if disk_allowed and not matched:
+        _write_scan_cache(key, canonical_bytes(payload), payload)
+
+
+def _scan_profile(
+    evidence, source_partition, bind_collection_receipt, analysis_profile, defect_policy
+):
+    runtime_requested = any(value is not None for value in evidence)
+    evidence_profile = (
+        runtime_requested,
+        bool(bind_collection_receipt),
+        analysis_profile,
+        defect_policy,
+    )
+    if source_partition is not None and evidence_profile != (
+        False,
+        False,
+        "source-closed-v1",
+        "legacy-v1",
+    ):
+        raise ValueError("Partitioned scans support local static evidence only.")
+    return runtime_requested
+
+
 def security_scan(
     audit,
     root: Path,
@@ -2785,20 +2920,13 @@ def security_scan(
         oracle_trust_sha256,
         oracle_environment_sha256,
     )
-    runtime_requested = any(value is not None for value in evidence)
-    evidence_profile = (
-        runtime_requested,
-        bool(bind_collection_receipt),
+    runtime_requested = _scan_profile(
+        evidence,
+        source_partition,
+        bind_collection_receipt,
         analysis_profile,
         defect_policy,
     )
-    if source_partition is not None and evidence_profile != (
-        False,
-        False,
-        "source-closed-v1",
-        "legacy-v1",
-    ):
-        raise ValueError("Partitioned scans support local static evidence only.")
     with _security_scan_context(
         audit, security_only, evidence, tenant_read_configuration
     ):
@@ -2831,7 +2959,14 @@ def security_scan(
         tenant_read_bindings = transaction.tenant_read_bindings
         files = transaction.files
         (
-            (bindings, findings, counts, outcomes, oracle_edges, oracle_configuration),
+            (
+                bindings,
+                findings,
+                counts,
+                outcomes,
+                oracle_edges,
+                oracle_configuration,
+            ),
             database_context,
             primitive_source_bytes,
             producer_source_model,
@@ -2882,7 +3017,7 @@ def security_scan(
             producer_source_model,
             tenant_read_configuration,
         )
-        return _finish_security_scan_collection_receipt(
+        final_result = _finish_security_scan_collection_receipt(
             audit,
             workspace,
             result,
@@ -2893,6 +3028,9 @@ def security_scan(
             producer_source_model,
             enabled=bind_collection_receipt,
         )
+        if transaction.cache_enabled and not runtime_requested:
+            _record_static_match(final_result)
+        return final_result
 
 
 def _finish_security_scan_collection_receipt(
@@ -3439,3 +3577,193 @@ def _valid_owned_roots(query_facts, roots) -> bool:
     if all(type(node).__eq__ is object.__eq__ for node in roots):
         valid_roots.add(roots)
     return True
+
+
+def _pure_argument_predicate_token(argument_predicate):
+    if argument_predicate is None:
+        return None
+    token = getattr(argument_predicate, "_pure_provider_predicate", None)
+    if token is None:
+        return None
+    return (
+        token,
+        argument_predicate,
+        getattr(argument_predicate, "__code__", None),
+        id(getattr(argument_predicate, "__defaults__", None)),
+    )
+
+
+def _foreign_batch_file_facts(
+    fc,
+    module,
+    data,
+    source_hash,
+    audit,
+    alias_reader,
+    argument_predicate,
+    inventory_projector,
+):
+    try:
+        nodes_f, foreign_aliases, parents_f, bindings_f = fc._foreign_provider_inputs(
+            module, data, source_hash, alias_reader
+        )
+    except (SyntaxError, UnicodeError, AttributeError, TypeError, ValueError):
+        return None
+    nodes_f, bindings_f = fc._project_provider_inventory(
+        nodes_f, foreign_aliases, parents_f, bindings_f, inventory_projector
+    )
+    if inventory_projector is None:
+        nodes_f = fc._local_provider_events(
+            nodes_f, parents_f, foreign_aliases, audit, None, argument_predicate
+        )[0]
+    file_facts = set()
+    fc._provider_mutation_facts(
+        nodes_f,
+        foreign_aliases,
+        audit,
+        parents_f,
+        bindings_f,
+        file_facts,
+        None,
+        argument_predicate,
+    )
+    return frozenset(file_facts)
+
+
+def _build_foreign_provider_batch_entry(
+    fc, module, sources, audit, alias_reader, argument_predicate, inventory_projector
+):
+    from collections import defaultdict
+    from . import import_context
+
+    by_hash, fact_counts, error_hashes = {}, defaultdict(int), set()
+    wildcard_for_all, total = False, 0
+    for source_path, source in sources.items():
+        if not str(source_path).lower().endswith(".py"):
+            continue
+        data = fc._foreign_provider_source_bytes(source)
+        if data is None:
+            wildcard_for_all = True
+            continue
+        total += len(data)
+        if total > 64 * 1024 * 1024:
+            wildcard_for_all = True
+            break
+        source_hash = import_context._provider_source_digest(module, data)
+        if source_hash in by_hash or source_hash in error_hashes:
+            continue
+        file_facts = _foreign_batch_file_facts(
+            fc,
+            module,
+            data,
+            source_hash,
+            audit,
+            alias_reader,
+            argument_predicate,
+            inventory_projector,
+        )
+        if file_facts is None:
+            error_hashes.add(source_hash)
+            continue
+        by_hash[source_hash] = file_facts
+        for fact in file_facts:
+            fact_counts[fact] += 1
+    return (
+        by_hash,
+        dict(fact_counts),
+        frozenset(fact_counts.keys()),
+        wildcard_for_all,
+        frozenset(error_hashes),
+    )
+
+
+def _provider_batch_index(module, sources, capture_predicate):
+    if capture_predicate is not None or len(sources) > 2048:
+        return None
+    context = getattr(module, "_security_oracle_context", None)
+    return (
+        context.get("_security_provider_batch_index")
+        if isinstance(context, dict)
+        else None
+    )
+
+
+def foreign_provider_batch_aggregate(
+    fc,
+    module,
+    sources,
+    current_hash,
+    audit,
+    aliases,
+    alias_reader,
+    capture_predicate,
+    argument_predicate,
+    inventory_projector,
+    inventory_dependencies,
+):
+    """Share foreign facts while the source paths, bytes and resolver identity match."""
+    batch_index = _provider_batch_index(module, sources, capture_predicate)
+    if not isinstance(batch_index, dict):
+        return None
+    arg_token = _pure_argument_predicate_token(argument_predicate)
+    if argument_predicate is not None and arg_token is None:
+        return None
+    cache, base_key = fc._foreign_provider_mutation_cache(
+        module,
+        "",
+        audit,
+        alias_reader,
+        None,
+        None,
+        inventory_projector,
+        inventory_dependencies,
+    )
+    if cache is None or base_key is None:
+        return None
+    agg_key = _provider_batch_key(sources, base_key, arg_token)
+    val_snapshot = tuple(sources.items())
+    cached = batch_index.get(agg_key)
+    if cached is not None and cached[0] == val_snapshot:
+        entry = cached[1]
+    else:
+        entry = _build_foreign_provider_batch_entry(
+            fc,
+            module,
+            sources,
+            audit,
+            alias_reader,
+            argument_predicate,
+            inventory_projector,
+        )
+        if len(batch_index) < 512:
+            batch_index[agg_key] = (val_snapshot, entry)
+
+    return _other_provider_facts(entry, current_hash, aliases)
+
+
+def _provider_batch_key(sources, base_key, arg_token):
+    from . import review_audits
+
+    resolver = review_audits._resolved_ast_name if arg_token is not None else None
+    return (
+        id(sources),
+        base_key,
+        arg_token,
+        resolver,
+        getattr(resolver, "__code__", None),
+    )
+
+
+def _other_provider_facts(entry, current_hash, aliases):
+    by_hash, fact_counts, all_facts, wildcard_for_all, error_hashes = entry
+    my_facts = by_hash.get(current_hash)
+    facts = (
+        set(all_facts)
+        if not my_facts
+        else {
+            fact for fact in all_facts if fact not in my_facts or fact_counts[fact] > 1
+        }
+    )
+    if wildcard_for_all or any(h != current_hash for h in error_hashes):
+        facts.update((path.partition(".")[0], "*") for path in aliases.values())
+    return facts

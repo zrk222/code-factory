@@ -8,6 +8,8 @@ process which escapes that unit does not exist.
 
 from __future__ import annotations
 
+import atexit
+import json
 import ctypes
 import errno
 import os
@@ -744,8 +746,8 @@ def _finish_and_close(child, unit, readers, outputs, reason):
         unit.close()
 
 
-def _wait_briefly(child, readers, quantum: float = 0.05) -> None:
-    """Return as soon as the child exits or its output drains, instead of sleeping a fixed 50 ms."""
+def _wait_briefly(child, readers, quantum: float = 0.01) -> None:
+    """Return as soon as the child exits or its output drains, using a tight 10 ms quantum."""
     if child.poll() is None:
         try:
             child.wait(timeout=quantum)
@@ -1001,3 +1003,188 @@ def _finish_result(
         "reason": reason or None,
         "exit_code": child.returncode,
     }
+
+
+_STAGED_WORKER_SCRIPT = (
+    "import argparse,contextlib,io,json,sys\n"
+    "sys.path.insert(0,sys.argv.pop(1))\n"
+    "from factoryline.cli_first_lap import add_scan_parser,_run_scan\n"
+    "real_out=sys.stdout\n"
+    "parser=argparse.ArgumentParser()\n"
+    "add_scan_parser(parser.add_subparsers(dest='cmd'))\n"
+    "for line in sys.stdin:\n"
+    " req=json.loads(line);out=io.StringIO();err=io.StringIO();rc=0\n"
+    " try:\n"
+    "  with contextlib.redirect_stdout(out),contextlib.redirect_stderr(err):\n"
+    "   args=parser.parse_args(['scan','--root',req['root'],'--json','--staged'])\n"
+    "   rc=int(_run_scan(args) or 0)\n"
+    " except SystemExit as exc:\n"
+    "  rc=int(exc.code) if isinstance(exc.code,int) else 1\n"
+    " except Exception as exc:\n"
+    "  rc=1;err.write(f'{type(exc).__name__}: {exc}\\n')\n"
+    " real_out.write(json.dumps({'exit_code':rc,'stdout':out.getvalue(),'stderr':err.getvalue()})+'\\n')\n"
+    " real_out.flush()\n"
+)
+
+
+class _StagedScanWorker:
+    """Persistent isolated -I child worker for fixed offline `scan --staged` calls."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+        self._key: tuple[str, str, str, str] | None = None
+
+    def close(self) -> None:
+        with self._lock:
+            self._kill_locked()
+
+    def _kill_locked(self) -> None:
+        proc = self._proc
+        self._proc = None
+        self._key = None
+        if proc is None:
+            return
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.terminate()
+            proc.wait(timeout=0.5)
+        except Exception:
+            try:
+                proc.kill()
+                proc.wait(timeout=0.5)
+            except Exception:
+                pass
+
+    def run_staged(
+        self, root: Path, package: Path, deadline: float
+    ) -> dict[str, Any] | None:
+        from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+
+        key = (
+            sys.executable,
+            str(package),
+            os.environ.get("FACTORY_SENSOR_ENGINE", ""),
+            os.environ.get("FACTORY_SCAN_CACHE_DIR", ""),
+        )
+        with self._lock:
+            if self._proc is None or self._proc.poll() is not None or self._key != key:
+                self._kill_locked()
+                try:
+                    self._proc = subprocess.Popen(
+                        [
+                            sys.executable,
+                            "-I",
+                            "-c",
+                            _STAGED_WORKER_SCRIPT,
+                            str(package),
+                        ],
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        cwd=str(package),
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        bufsize=1,
+                    )
+                    self._key = key
+                except OSError:
+                    self._proc = None
+                    return None
+            proc = self._proc
+            from .repo_coordination import _remaining
+
+            remaining = _remaining(deadline)
+            payload = json.dumps({"root": str(root)}, separators=(",", ":")) + "\n"
+            try:
+                reader_pipe = proc.stdout
+                if proc.stdin is None or reader_pipe is None:
+                    raise OSError("worker pipes unavailable")
+                proc.stdin.write(payload)
+                proc.stdin.flush()
+            except OSError:
+                self._kill_locked()
+                return None
+
+            with ThreadPoolExecutor(max_workers=1) as reader:
+                fut = reader.submit(reader_pipe.readline, 16 * 1024 * 1024 + 4096)
+                try:
+                    line = fut.result(timeout=remaining)
+                except FutureTimeout:
+                    self._kill_locked()
+                    return {
+                        "reason": "stage timed out",
+                        "cleanup_confirmed": True,
+                        "exit_code": None,
+                        "stdout": "",
+                        "stderr": "",
+                    }
+            if (
+                not line
+                or len(line.encode("utf-8", errors="replace")) > 16 * 1024 * 1024 + 1024
+            ):
+                self._kill_locked()
+                return None
+            try:
+                reply = json.loads(line)
+            except ValueError:
+                self._kill_locked()
+                return None
+            return {
+                "reason": "",
+                "cleanup_confirmed": True,
+                "exit_code": int(reply.get("exit_code", 1)),
+                "stdout": str(reply.get("stdout", "")),
+                "stderr": str(reply.get("stderr", "")),
+            }
+
+
+_STAGED_SCAN_WORKER = _StagedScanWorker()
+atexit.register(_STAGED_SCAN_WORKER.close)
+
+
+def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed):
+    from .repo_coordination import _remaining
+
+    if (
+        command == "scan"
+        and flags == ("--staged",)
+        and getattr(run_cli_detailed, "__module__", None)
+        == "factoryline.assembly_process"
+    ):
+        child = _STAGED_SCAN_WORKER.run_staged(root, package, deadline)
+        if child is not None:
+            return child
+    launch = "import sys;sys.path.insert(0,sys.argv.pop(1));"
+    if command == "scan" and flags == ("--staged",):
+        # The outer check records the operation. Avoid constructing the entire CLI
+        # a second time for a fixed, offline request. Keep normal scan admission.
+        launch += (
+            "import argparse;from factoryline.cli_first_lap import add_scan_parser,_run_scan;"
+            "p=argparse.ArgumentParser();add_scan_parser(p.add_subparsers(dest='cmd'));"
+            "sys.exit(_run_scan(p.parse_args()))"
+        )
+    else:
+        launch += "from factoryline.cli_bootstrap import main;sys.exit(main())"
+    return run_cli_detailed(
+        sys.executable,
+        [
+            "-I",
+            "-c",
+            launch,
+            str(package),
+            command,
+            "--root",
+            str(root),
+            "--json",
+            *flags,
+        ],
+        package,
+        timeout=_remaining(deadline),
+        max_stream_bytes=16 * 1024 * 1024,
+    )

@@ -131,6 +131,9 @@ def _oracle_context_cache_clear() -> None:
         _ORACLE_CONTEXT_CACHE_BYTES = 0
         _ORACLE_CONTEXT_CACHE_HITS = 0
         _ORACLE_CONTEXT_CACHE_MISSES = 0
+    from .audit_action_refs import static_scan_cache_clear
+
+    static_scan_cache_clear(disable_disk=True)
 
 
 def _oracle_context_cache_info() -> dict[str, int]:

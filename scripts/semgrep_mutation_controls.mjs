@@ -15,10 +15,26 @@ export function* mutationReports(archive, ruleIds) {
   }
 }
 
+export function verifyMutationBatch(baseline, archive, receipt, save) {
+  const records = receipt.detector_mutations = [];
+  for (const { ruleId, raw } of mutationReports(archive, receipt.native_rule_ids)) {
+    const record = { ...save(ruleId, raw, records.length), disabled_rule_id: ruleId };
+    try {
+      Object.assign(record, verifyRuleMutation(baseline, JSON.parse(raw), ruleId));
+    } catch (error) {
+      record.state = 'BLOCKED';
+      record.error = error instanceof SyntaxError ? 'Invalid SARIF JSON' : error.message;
+    }
+    records.push(record);
+  }
+  const failed = records.find(item => item.state !== 'PASS');
+  if (failed) throw new Error(`${failed.disabled_rule_id}: ${failed.error} (${failed.native_sarif_sha256})`);
+}
+
 export function findingKeys(report) {
   const run = validatedRun(report);
   const keys = run.results.map(findingKey).sort();
-  requireUniqueFindings(keys);
+  if (keys.some((key, i) => key === keys[i - 1])) throw new Error('Duplicate native findings');
   return keys;
 }
 
@@ -64,10 +80,6 @@ function findingKey(result) {
   return [rule, uri, line, ...(span ?? [])].join('|');
 }
 
-function requireUniqueFindings(keys) {
-  if (new Set(keys).size !== keys.length) throw new Error('Duplicate native findings');
-}
-
 export function verifyRuleMutation(baseline, mutated, ruleId) {
   if (typeof ruleId !== 'string' || !ruleId || ruleId.includes('|')) {
     throw new Error('Invalid disabled rule ID');
@@ -77,8 +89,10 @@ export function verifyRuleMutation(baseline, mutated, ruleId) {
   const target = before.filter(key => key.startsWith(`${ruleId}|`));
   if (!target.length) throw new Error('Disabled detector has no positive control');
   const expected = before.filter(key => !key.startsWith(`${ruleId}|`));
-  if (JSON.stringify(expected) !== JSON.stringify(after)) {
-    throw new Error('Mutation did not remove exactly the target detector findings');
+  if (expected.length !== after.length || expected.some((key, i) => key !== after[i])) {
+    const retained = new Set(after);
+    const missing = expected.filter(key => !retained.has(key)).length;
+    throw new Error(`Mutation drift: missing=${missing}, unexpected=${after.length - expected.length + missing}`);
   }
   return { state: 'PASS', disabled_rule_id: ruleId, removed_findings: target.length,
     retained_findings: after.length, target_finding_keys: target };

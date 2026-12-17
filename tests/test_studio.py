@@ -5055,6 +5055,15 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 url, lambda route: route.fulfill(content_type="text/html", body=html)
             )
             page.route("http://studio.test/api/live", live_response)
+            # Exercise polling fallback explicitly. No request leaves this fixture.
+            page.route(
+                "http://studio.test/api/live/stream",
+                lambda route: route.fulfill(status=404),
+            )
+            page.route(
+                "http://studio.test/api/live/ops-health",
+                lambda route: route.fulfill(status=404),
+            )
             reports = []
 
             def monitor(route):
@@ -5887,6 +5896,34 @@ def test_live_scope_updates_without_waiting_for_another_command(tmp_path, compac
                 api.expect(page.locator("#pilot-next")).to_have_text(
                     "Review current evidence"
                 )
+                # A concurrent viewer can receive a shared context computed
+                # before the latest daily receipt. Never cache its validator.
+                assert page.evaluate(
+                    """async () => {
+                      const native = window.fetch, current = scopeData, tag = scopeTag;
+                      let calls = 0, stale = true;
+                      window.fetch = (url, opts) => {
+                        if (url !== "/api/live/context") return native(url, opts);
+                        ++calls;
+                        if (!stale && calls === 2) {
+                          return Promise.resolve(new Response(JSON.stringify(current),
+                            {headers: {ETag:tag}}));
+                        }
+                        return Promise.resolve(new Response(
+                          JSON.stringify({receipt:"old",state:"match",scope:"staged"}),
+                          {headers: {ETag:'"old"'}}
+                        ));
+                      };
+                      try {
+                        await refreshScope(true);
+                        const rejected = [calls, scopeTag, scopeData?.state, agentView().verdict];
+                        calls = 0;
+                        stale = false;
+                        await refreshScope(true);
+                        return [...rejected, calls, scopeData?.state];
+                      } finally { window.fetch = native; }
+                    }"""
+                ) == [2, None, "unverified", None, 2, "match"]
                 # Advance only the idle timer, then compare with a user refresh.
                 if not compact:
                     page.wait_for_function(
@@ -8614,3 +8651,319 @@ def test_live_completed_review_supersedes_only_exact_staged_scan_timeout(
     history = live.live_view_snapshot(tmp_path)
     assert history["focus"]["situation"] == "ATTENTION"
     assert any(r["verdict"] == "BLOCK" for r in history["issue_history"])
+
+
+def test_live_repair_replacing_same_size_and_mtime_invalidates_cached_failure(tmp_path):
+    import os
+
+    from factoryline import live_activity as live
+
+    directory = live.live_directory(tmp_path, create=True)
+    operation = live.LiveOperation(directory, "factory", "scan", "codex")
+    operation.record(status="finished", exit_code=1)
+    assert (
+        live.live_view_snapshot(tmp_path)["latest_by_brick"]["factory"]["exit_code"]
+        == 1
+    )
+
+    path = operation.path
+    stamp = path.stat()
+    record = live.live_record(path)
+    record["exit_code"] = 0
+    replacement = directory / "replacement"
+    live.write_live_record(replacement, record)
+    os.utime(replacement, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    os.replace(replacement, path)
+    assert path.stat().st_size == stamp.st_size
+    assert path.stat().st_mtime_ns == stamp.st_mtime_ns
+    assert (
+        live.live_view_snapshot(tmp_path)["latest_by_brick"]["factory"]["exit_code"]
+        == 0
+    )
+
+
+def test_live_operation_ring_rotation_and_snapshot_freshness(tmp_path, monkeypatch):
+    """Verify O(1) ring rotation enforces OPERATION_LIMIT and snapshot sees live transitions."""
+    from factoryline import live_activity as live
+
+    monkeypatch.setattr(live, "OPERATION_LIMIT", 6)
+    directory = live.live_directory(tmp_path, create=True)
+    for i in range(18):
+        op = live.LiveOperation(directory, "factory", "check", "codex")
+        op.record(status="finished", exit_code=(1 if i == 17 else 0))
+
+    on_disk = [
+        p
+        for p in directory.iterdir()
+        if p.name.startswith("operation-") and p.name.endswith(".json")
+    ]
+    assert len(on_disk) == 6
+    assert (
+        live.live_view_snapshot(tmp_path)["latest_by_brick"]["factory"]["exit_code"]
+        == 1
+    )
+    assert (
+        live.live_view_snapshot(tmp_path)["latest_by_brick"]["factory"]["exit_code"]
+        == 1
+    )
+
+    running = live.LiveOperation(directory, "forge", "verify", "codex")
+    try:
+        snap = live.live_view_snapshot(tmp_path)
+        assert snap["active_by_brick"]["forge"]["status"] == "running"
+    finally:
+        running.record(status="finished", exit_code=0)
+
+
+def _read_sse_json_event(stream) -> dict:
+    data_lines = []
+    while True:
+        raw = stream.readline()
+        if not raw:
+            break
+        line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+        if line == "" and data_lines:
+            return json.loads("\n".join(data_lines))
+        if line.startswith("data:"):
+            data_lines.append(line[5:].lstrip())
+    raise AssertionError("Stream ended before event arrived")
+
+
+def test_live_sse_stream_auth_and_instant_push(tmp_path):
+    """Verify /api/live/stream enforces token + same-origin and pushes updates immediately."""
+    import http.client
+    import time
+    from http.server import ThreadingHTTPServer
+    from factoryline.live_activity import LiveOperation, live_directory
+    from factoryline.studio import _ActivityHandler
+
+    directory = live_directory(tmp_path, create=True)
+    handler = type(
+        "StreamActivity",
+        (_ActivityHandler,),
+        {"studio_root": tmp_path, "studio_token": "sse-secret"},
+    )
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        server.daemon_threads = True
+        server.last_view = time.monotonic()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for bad_headers in (
+                {},
+                {"X-Factory-Studio-Token": "wrong"},
+                {
+                    "X-Factory-Studio-Token": "sse-secret",
+                    "Sec-Fetch-Site": "cross-site",
+                },
+            ):
+                conn = http.client.HTTPConnection(*server.server_address, timeout=3)
+                conn.request("GET", "/api/live/stream", headers=bad_headers)
+                resp = conn.getresponse()
+                assert resp.status == 403
+                resp.read()
+                conn.close()
+
+            conn = http.client.HTTPConnection(*server.server_address, timeout=4)
+            conn.request(
+                "GET",
+                "/api/live/stream",
+                headers={
+                    "X-Factory-Studio-Token": "sse-secret",
+                    "Sec-Fetch-Site": "same-origin",
+                },
+            )
+            resp = conn.getresponse()
+            assert resp.status == 200
+            assert "text/event-stream" in (resp.getheader("Content-Type") or "")
+            first = _read_sse_json_event(resp)
+            assert "forge" not in first["active_by_brick"]
+
+            t0 = time.monotonic()
+            op = LiveOperation(directory, "forge", "verify", "codex")
+            try:
+                second = _read_sse_json_event(resp)
+                assert "forge" in second["active_by_brick"]
+                assert (time.monotonic() - t0) * 1000 < 1000
+            finally:
+                op.record(status="finished", exit_code=0)
+                conn.close()
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
+
+
+def _ops_http(addr, method, path, headers=None, body=None):
+    import http.client
+
+    conn = http.client.HTTPConnection(*addr, timeout=3)
+    conn.request(method, path, body=body, headers=headers or {})
+    resp = conn.getresponse()
+    raw = resp.read()
+    conn.close()
+    return resp.status, json.loads(raw) if raw else {}
+
+
+def test_live_ops_health_and_semi_autonomous_circuit_breaker(tmp_path):
+    """Verify /api/live/ops-health, /api/live/ops policy validation, and circuit breaker."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from http.server import ThreadingHTTPServer
+    from factoryline import compat_sha
+    from factoryline.cli_studio import LiveAssistant
+    from factoryline.live_activity import live_directory
+    from factoryline.studio import _AssistedActivityHandler
+
+    directory = live_directory(tmp_path, create=True)
+    index = tmp_path / "index"
+    index.write_bytes(b"v1")
+    verdicts = ["BLOCK", "BLOCK", "BLOCK", "PASS"]
+
+    def request(verb: str) -> dict:
+        if verb == "prepare":
+            return {"state": "READY"}
+        base = {
+            "schema": "factory.check.v1",
+            "verdict": verdicts.pop(0) if verdicts else "PASS",
+            "scope": "staged",
+            "task": None,
+            "elapsed_ms": 5,
+            "lanes": [],
+            "snapshot": {"change_sha256": "b" * 64},
+            "release_approval": False,
+        }
+        return {**base, "receipt_sha256": compat_sha(base)}
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        assistant = LiveAssistant(tmp_path, directory, "terminal", request, pool, index)
+        assert assistant.ops_status()["resolution_mode"] == "human_approval"
+        handler = type(
+            "AssistedOps",
+            (_AssistedActivityHandler,),
+            {
+                "studio_root": tmp_path,
+                "studio_token": "ops-tok",
+                "assistant": assistant,
+            },
+        )
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+            server.daemon_threads = True
+            server.last_view = time.monotonic()
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            addr = server.server_address
+            auth = {
+                "Origin": f"http://127.0.0.1:{server.server_port}",
+                "Sec-Fetch-Site": "same-origin",
+                "X-Factory-Studio-Token": "ops-tok",
+                "Content-Type": "application/json",
+            }
+            try:
+                assert _ops_http(addr, "GET", "/api/live/ops-health")[0] == 403
+                st, health = _ops_http(
+                    addr,
+                    "GET",
+                    "/api/live/ops-health",
+                    {"X-Factory-Studio-Token": "ops-tok"},
+                )
+                assert st == 200 and health["schema"] == "factory.live-ops-health.v1"
+                assert "deploy" in health["forbidden_actions"] and health["assisted"]
+
+                for bad, code in (
+                    ({"deploy": True}, 403),
+                    ({"resolution_mode": "auto_deploy"}, 400),
+                    ({"paused": "yes"}, 400),
+                ):
+                    assert (
+                        _ops_http(addr, "POST", "/api/live/ops", auth, json.dumps(bad))[
+                            0
+                        ]
+                        == code
+                    )
+
+                st, ops = _ops_http(
+                    addr,
+                    "POST",
+                    "/api/live/ops",
+                    auth,
+                    json.dumps({"resolution_mode": "auto_resolve_safe"}),
+                )
+                assert st == 200 and ops["resolution_mode"] == "auto_resolve_safe"
+                assert ops["authority"]["deploy"] is False
+
+                for idx_num in range(1, 4):
+                    index.write_bytes(f"v{idx_num + 1}".encode())
+                    assistant.status(now=10**12 + idx_num * 10)
+                    assistant.status(now=10**12 + idx_num * 10 + 2)
+                    if assistant.pending is not None:
+                        assistant.pending.result(timeout=4)
+                    assistant.status(now=10**12 + idx_num * 10 + 3)
+                    if assistant.pending is not None:
+                        assistant.pending.result(timeout=4)
+                    assistant.status(now=10**12 + idx_num * 10 + 4)
+
+                ops_after = assistant.ops_status()
+                assert ops_after["circuit_breaker"]["open"] is True
+                assert ops_after["auto_rechecks_triggered"] == 3
+
+                index.write_bytes(b"v5")
+                assistant.status(now=10**12 + 100)
+                assistant.status(now=10**12 + 102)
+                if assistant.pending is not None:
+                    assistant.pending.result(timeout=4)
+                assistant.status(now=10**12 + 103)
+                assert assistant.ops_status()["auto_rechecks_triggered"] == 3
+
+                st, reset_ops = _ops_http(
+                    addr,
+                    "POST",
+                    "/api/live/ops",
+                    auth,
+                    json.dumps({"reset_breaker": True, "paused": False}),
+                )
+                assert st == 200 and reset_ops["circuit_breaker"]["open"] is False
+            finally:
+                server.shutdown()
+                thread.join(timeout=2)
+
+
+def test_live_stream_policy_refuses_invalid_updates_and_wakes_only_on_write(tmp_path):
+    from factoryline.cli_studio import LiveAssistant
+    from factoryline import live_activity as live
+
+    assistant = LiveAssistant(tmp_path, tmp_path, "codex", None, None, None)
+    before = assistant.ops_status()
+    for invalid in (
+        dict(paused=1),
+        dict(resolution_mode="automatic"),
+        dict(reset_breaker="true"),
+    ):
+        with pytest.raises(ValueError):
+            assistant.set_policy(**invalid)
+    assert assistant.ops_status() == before
+    generation = live.live_generation()
+    assert live.wait_for_live_change(generation, timeout=0) == generation
+    live.write_live_record(tmp_path / "a.json", {"status": "finished"})
+    assert live.wait_for_live_change(generation, timeout=0) > generation
+
+
+def test_stage_receipt_refuses_an_unrelated_run_manifest(tmp_path):
+    from factoryline import verification
+
+    directory = verification._directory(tmp_path, "proof", "first")
+    directory.mkdir(parents=True)
+    (directory / "manifest.json").write_text(
+        json.dumps(
+            {
+                "schema": verification.SEQUENCE_SCHEMA,
+                "feature": "proof",
+                "run_id": "other",
+                "stages": ["forge:build"],
+            }
+        ),
+        encoding="utf8",
+    )
+    with pytest.raises(ValueError, match="identity"):
+        verification.stage_record_matches(
+            tmp_path, "proof", "first", {"sequence_position": 1}
+        )

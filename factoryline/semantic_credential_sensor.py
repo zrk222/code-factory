@@ -4237,18 +4237,41 @@ def security_precondition_providers_stable(tree, aliases, nodes):
     )
 
 
+_LOG_SCALAR_LEVELS = frozenset(
+    "logging." + level
+    for level in (
+        "DEBUG",
+        "INFO",
+        "WARNING",
+        "WARN",
+        "ERROR",
+        "CRITICAL",
+        "FATAL",
+        "NOTSET",
+    )
+)
+
+
+def _is_non_scalar_log_argument(node, names, _):
+    from .review_audits import _resolved_ast_name
+
+    return _resolved_ast_name(node, names) not in _LOG_SCALAR_LEVELS
+
+
+_is_non_scalar_log_argument._pure_provider_predicate = (
+    "factoryline.semantic_credential_sensor._is_non_scalar_log_argument",
+    _LOG_SCALAR_LEVELS,
+)
+
+
 def log_security_provider_stable(tree, aliases, nodes):
     """Keep scalar level reads distinct from logging provider escapes and writes."""
-    from .review_audits import _resolved_ast_name as resolve
-
-    levels = "DEBUG INFO WARNING WARN ERROR CRITICAL FATAL NOTSET".split()
-    levels = {"logging." + level for level in levels}
     return not _provider_identity_uncertain(
         tree,
         aliases,
         roots=("logging",),
         nodes=nodes,
-        argument_predicate=lambda node, names, _: resolve(node, names) not in levels,
+        argument_predicate=_is_non_scalar_log_argument,
     )
 
 

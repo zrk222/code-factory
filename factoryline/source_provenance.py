@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 from collections import defaultdict
+from functools import lru_cache
 from pathlib import Path
 
 from .finite_capture import (
@@ -45,14 +46,51 @@ def _ast_pair_matches(parsed, captured, pending, missing):
     return True
 
 
+@lru_cache(maxsize=512)
+def _reference_ast_for_bytes(raw: bytes):
+    """Read-only reference AST parse cached strictly by immutable source bytes."""
+    return ast.parse(raw)
+
+
+def _ast_pair_step(parsed, captured, pending, missing) -> bool:
+    if parsed is captured:
+        return True
+    kind = type(parsed)
+    if kind is not type(captured):
+        return False
+    if isinstance(parsed, ast.AST):
+        fields, attrs = parsed._fields, parsed._attributes
+        if fields != captured._fields or attrs != captured._attributes:
+            return False
+        p_dict, c_dict = parsed.__dict__, captured.__dict__
+        pending.extend(
+            (p_dict.get(name, missing), c_dict.get(name, missing))
+            for name in (*fields, *attrs)
+        )
+        return True
+    if kind is list:
+        if len(parsed) != len(captured):
+            return False
+        pending.extend(zip(parsed, captured))
+        return True
+    if kind is float or kind is complex:
+        return repr(parsed) == repr(captured)
+    return parsed == captured
+
+
 def _ast_matches_source(raw, tree):
     """Compare the parsed snapshot without serializing either AST."""
     try:
-        pending = [(ast.parse(raw), tree)]
+        parsed_root = (
+            _reference_ast_for_bytes(raw)
+            if isinstance(raw, bytes) and len(raw) <= 1_000_000
+            else ast.parse(raw)
+        )
+        pending = [(parsed_root, tree)]
         missing = object()
         while pending:
             parsed, captured = pending.pop()
-            if not _ast_pair_matches(parsed, captured, pending, missing):
+            if not _ast_pair_step(parsed, captured, pending, missing):
                 return False
         return True
     except (SyntaxError, ValueError, TypeError, RecursionError, MemoryError):

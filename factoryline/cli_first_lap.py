@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
-import argparse
+import os
 import re
 import sys
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -571,36 +573,11 @@ def _check_lane_error(command, stderr):
 
 
 def _check_child(root, deadline, command, *flags):
-    from .assembly_process import run_cli_detailed
+    from .assembly_process import _spawn_check_child, run_cli_detailed
 
     package = Path(__file__).resolve().parents[1]
-    launch = "import sys;sys.path.insert(0,sys.argv.pop(1));"
-    if command == "scan" and flags == ("--staged",):
-        # The outer check records the operation. Avoid constructing the entire CLI
-        # a second time for a fixed, offline request. Keep normal scan admission.
-        launch += (
-            "import argparse;from factoryline.cli_first_lap import add_scan_parser,_run_scan;"
-            "p=argparse.ArgumentParser();add_scan_parser(p.add_subparsers(dest='cmd'));"
-            "sys.exit(_run_scan(p.parse_args()))"
-        )
-    else:
-        launch += "from factoryline.cli_bootstrap import main;sys.exit(main())"
-    child = run_cli_detailed(
-        sys.executable,
-        [
-            "-I",
-            "-c",
-            launch,
-            str(package),
-            command,
-            "--root",
-            str(root),
-            "--json",
-            *flags,
-        ],
-        package,
-        timeout=_remaining(deadline),
-        max_stream_bytes=16 * 1024 * 1024,
+    child = _spawn_check_child(
+        root, deadline, command, flags, package, run_cli_detailed
     )
     if child["reason"] == "stage timed out" and child["cleanup_confirmed"]:
         timeout = CheckDeadline(f"{command} ran out of time before a verdict.")
@@ -1508,31 +1485,49 @@ def _brick_packet(
     return packet
 
 
-def _watch_package(folder, digest, deadline):
-    import os
+_WATCH_FILE_HASH_LOCK = threading.Lock()
+_WATCH_FILE_HASH_CACHE: dict[str, tuple[int, int, bytes]] = {}
 
+
+def _watch_package(folder, digest, deadline):
     with os.scandir(folder) as entries:
         for item in sorted(entries, key=lambda e: e.name):
             if item.name == "__pycache__":
                 continue
             _remaining(deadline)
-            if (
-                item.is_symlink()
-                or getattr(item.stat(follow_symlinks=False), "st_file_attributes", 0)
-                & 0x400
-            ):
+            info = item.stat(follow_symlinks=False)
+            if item.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
                 raise ValueError("Cannot reuse a scan with linked package files.")
             digest.update(os.fsencode(item.name) + b"\0")
             if item.is_dir():
                 _watch_package(item.path, digest, deadline)
                 digest.update(b"\0")
             elif item.is_file():
-                with open(item.path, "rb") as stream:
-                    file_hash = hashlib.sha256()
-                    while block := stream.read(131072):
-                        _remaining(deadline)
-                        file_hash.update(block)
-                    digest.update(file_hash.digest())
+                cached_digest = None
+                with _WATCH_FILE_HASH_LOCK:
+                    hit = _WATCH_FILE_HASH_CACHE.get(item.path)
+                    if (
+                        hit is not None
+                        and hit[0] == info.st_mtime_ns
+                        and hit[1] == info.st_size
+                    ):
+                        cached_digest = hit[2]
+                if cached_digest is None:
+                    with open(item.path, "rb") as stream:
+                        file_hash = hashlib.sha256()
+                        while block := stream.read(131072):
+                            _remaining(deadline)
+                            file_hash.update(block)
+                        cached_digest = file_hash.digest()
+                    with _WATCH_FILE_HASH_LOCK:
+                        if len(_WATCH_FILE_HASH_CACHE) >= 1024:
+                            _WATCH_FILE_HASH_CACHE.clear()
+                        _WATCH_FILE_HASH_CACHE[item.path] = (
+                            info.st_mtime_ns,
+                            info.st_size,
+                            cached_digest,
+                        )
+                digest.update(cached_digest)
             else:
                 raise ValueError("Unsupported entry in scanner package.")
 

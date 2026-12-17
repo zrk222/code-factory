@@ -2775,8 +2775,47 @@ def decode_structural_context(payload):
     }
 
 
+def _bind_security_parents(tree: ast.AST, nodes=None) -> None:
+    _AST, _list = ast.AST, list
+    if nodes is None:
+        stack = [tree]
+        while stack:
+            parent = stack.pop()
+            for child in _direct_ast_children(parent, _AST, _list):
+                child.__dict__["_security_parent"] = parent
+                stack.append(child)
+        return
+    for parent in nodes:
+        for child in _direct_ast_children(parent, _AST, _list):
+            child.__dict__["_security_parent"] = parent
+
+
+def _direct_ast_children(node: ast.AST, ast_cls=ast.AST, list_cls=list):
+    ndict = node.__dict__
+    for field in node._fields:
+        val = ndict.get(field)
+        if type(val) is list_cls:
+            for child in val:
+                if isinstance(child, ast_cls):
+                    yield child
+        elif isinstance(val, ast_cls):
+            yield val
+
+
 def bind_security_call_scopes(tree: ast.AST, nodes=None) -> None:
     """Retain lexical parameter shadowing for nested security call readers."""
+    source_sha = getattr(tree, "_oracle_source_sha256", None)
+    if (
+        source_sha
+        and getattr(tree, "_security_scopes_bound_sha256", None) == source_sha
+        and getattr(tree, "_security_scope_kind", None) == "module"
+    ):
+        vars(tree).update(
+            _security_sanitizer_provider_cache={},
+            _security_builtin_identity_cache={},
+            _security_tree_index=None,
+        )
+        return
     vars(tree).update(
         _security_sanitizer_provider_cache={},
         _security_builtin_identity_cache={},
@@ -2787,10 +2826,10 @@ def bind_security_call_scopes(tree: ast.AST, nodes=None) -> None:
         _security_nonlocal_names=set(),
         _security_calls_by_statement={},
     )
-    for parent in ast.walk(tree) if nodes is None else nodes:
-        for child in ast.iter_child_nodes(parent):
-            vars(child)["_security_parent"] = parent
+    _bind_security_parents(tree, nodes)
     _bind_security_scope_node(tree, tree, set(), tree)
+    if source_sha:
+        tree._security_scopes_bound_sha256 = source_sha
 
 
 def _security_ast_span_contains(node, container):
@@ -2803,28 +2842,37 @@ def _security_ast_span_contains(node, container):
     )
 
 
+def _record_security_scope_call(node, scope, shadowed, flow_statement) -> None:
+    node._security_shadowed_names = shadowed
+    node._security_lexical_scope = scope
+    node._security_flow_statement = flow_statement
+    calls = getattr(scope, "_security_calls_by_statement", None)
+    if calls is None:
+        calls = {}
+        scope._security_calls_by_statement = calls
+    calls.setdefault(id(flow_statement), []).append(node)
+
+
 def _bind_security_scope_node(node, scope, shadowed, tree, flow_statement=None):
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+    kind = type(node)
+    if kind is ast.FunctionDef or kind is ast.AsyncFunctionDef or kind is ast.Lambda:
         _bind_security_function(node, scope, shadowed, tree, flow_statement)
         return
-    if isinstance(node, ast.ClassDef):
+    if kind is ast.ClassDef:
         _bind_security_class(node, scope, shadowed, tree, flow_statement)
         return
-    if isinstance(node, ast.Call):
-        node._security_shadowed_names = shadowed
-        node._security_lexical_scope = scope
-        node._security_flow_statement = flow_statement
-        calls = getattr(scope, "_security_calls_by_statement", {})
-        calls.setdefault(id(flow_statement), []).append(node)
-        scope._security_calls_by_statement = calls
+    if kind is ast.Call:
+        _record_security_scope_call(node, scope, shadowed, flow_statement)
     if isinstance(node, (ast.Assign, ast.AnnAssign, ast.expr)):
         node._security_lexical_scope = scope
-    if isinstance(node, ast.Attribute):
+    if kind is ast.Attribute:
         node._security_lexical_scope = scope
         node._security_flow_statement = flow_statement
-    for child in ast.iter_child_nodes(node):
-        direct = child if node is scope else flow_statement
-        _bind_security_scope_node(child, scope, shadowed, tree, direct)
+    is_scope = node is scope
+    for child in _direct_ast_children(node):
+        _bind_security_scope_node(
+            child, scope, shadowed, tree, child if is_scope else flow_statement
+        )
 
 
 def _bind_security_function(node, scope, shadowed, tree, flow_statement):
@@ -2861,11 +2909,12 @@ def _bind_security_function(node, scope, shadowed, tree, flow_statement):
         ]
     }
     node._security_parameter_names = arguments_names
-    node._security_local_names = _security_scope_local_names(node)
-    node._security_nonlocal_names = _security_scope_nonlocal_names(node)
+    local_names, nonlocal_names = _security_scope_local_and_nonlocal_names(node)
+    node._security_local_names = local_names
+    node._security_nonlocal_names = nonlocal_names
     node._security_scope_kind = "function"
     node._security_calls_by_statement = {}
-    child_shadowed = shadowed | arguments_names | node._security_local_names
+    child_shadowed = shadowed | arguments_names | local_names
     for child in body:
         _bind_security_scope_node(child, node, child_shadowed, tree, child)
 
@@ -2879,8 +2928,9 @@ def _bind_security_class(node, scope, shadowed, tree, flow_statement):
         )
     node._security_parent_scope = scope
     node._security_scope_kind = "class"
-    node._security_local_names = _security_scope_local_names(node)
-    node._security_nonlocal_names = _security_scope_nonlocal_names(node)
+    local_names, nonlocal_names = _security_scope_local_and_nonlocal_names(node)
+    node._security_local_names = local_names
+    node._security_nonlocal_names = nonlocal_names
     node._security_calls_by_statement = {}
     for child in node.body:
         _bind_security_scope_node(child, node, shadowed, tree, child)
@@ -2897,19 +2947,33 @@ def _function_annotations(node):
     return [value for value in values if value is not None]
 
 
-def _security_scope_local_names(scope):
-    names = set()
+def _security_scope_local_and_nonlocal_names(scope):
+    """Collect local and nonlocal bindings in a single walk of the lexical scope."""
     body = getattr(scope, "body", [])
     statements = body if isinstance(body, list) else [body]
-    for statement in statements:
-        if not isinstance(statement, ast.AST):
+    bound = set()
+    globals_declared = set()
+    nonlocals_declared = set()
+    nested = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+    pending = [s for s in statements if isinstance(s, ast.AST)]
+    for statement in pending:
+        bound.update(_bound_names(statement))
+    stack = list(pending)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, nested):
             continue
-        names.update(_bound_names(statement))
-    return (
-        names
-        - _security_scope_declared_names(scope, ast.Global)
-        - (_security_scope_declared_names(scope, ast.Nonlocal))
-    )
+        if isinstance(node, ast.Global):
+            globals_declared.update(node.names)
+        elif isinstance(node, ast.Nonlocal):
+            nonlocals_declared.update(node.names)
+        else:
+            stack.extend(ast.iter_child_nodes(node))
+    return bound - globals_declared - nonlocals_declared, nonlocals_declared
+
+
+def _security_scope_local_names(scope):
+    return _security_scope_local_and_nonlocal_names(scope)[0]
 
 
 def _security_scope_nonlocal_names(scope):
@@ -3357,6 +3421,11 @@ def _security_fixpoint_loop_findings(
 
 
 def _db_python_symbols(tree):
+    source_sha = getattr(tree, "_oracle_source_sha256", None)
+    if source_sha:
+        cached = getattr(tree, "_db_python_symbols_cache", None)
+        if cached is not None and cached[0] == source_sha:
+            return dict(cached[1]), set(cached[2])
     nodes = tuple(ast.walk(tree))
     symbols, seen, import_counts = _db_python_initial_symbols(tree, nodes)
     bound = set()
@@ -3392,11 +3461,14 @@ def _db_python_symbols(tree):
             if module in mutated_modules
         }
     )
-    return symbols, (
+    mutated = (
         bound
         | {name for name, count in seen.items() if count > 1}
         | {name for name, count in import_counts.items() if count > 1}
     ) & symbols.keys()
+    if source_sha:
+        tree._db_python_symbols_cache = (source_sha, dict(symbols), frozenset(mutated))
+    return symbols, mutated
 
 
 def _db_python_initial_symbols(tree, nodes):

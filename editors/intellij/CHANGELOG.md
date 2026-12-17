@@ -1,5 +1,11 @@
 # FactoryLine for IntelliJ Changelog
 
+## Unreleased
+
+- Adapt new CF checks to CPU availability, indexing, Power Save Mode and overlapping runs.
+- Navigate findings and unproven claims one at a time and copy a focused Junie brief. Defer raw JSON rendering and batch path updates.
+- Restore copy buttons for Proof Review, Intent Ledger and Engineering Judgment. Stop checking for the Live panel once it opens.
+
 ## 1.5.1 - 2026-12-13
 
 - Open Code Factory Live from the tool window after confirming the workspace. The plugin opens the local activity page in your browser.

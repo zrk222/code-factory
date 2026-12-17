@@ -30,6 +30,7 @@ from .graph_authorization import (
 )
 from .graph_ops import graph_ops_html, graph_ops_snapshot
 from .live_activity import (
+    _LiveTransport,
     activity_identity,
     activity_snapshot,
     live_app,
@@ -3535,7 +3536,22 @@ ACTIVITY_FRAME_ANCESTORS = (
 _FRAME_LOCK = threading.Lock()
 
 
-class _ActivityHandler(_StudioHandler):
+class _ActivityHandler(_LiveTransport, _StudioHandler):
+    _forbidden_actions = FORBIDDEN_ACTIONS
+
+    def _package_status(self, root):
+        from .continuation import persisted_intent_view
+
+        from .live_activity import _package_view
+
+        return _package_view(root, persisted_intent_view)
+
+    @staticmethod
+    def _scan_cache_stats():
+        from .audit_action_refs import static_scan_cache_stats
+
+        return static_scan_cache_stats()
+
     frame_ancestors = ACTIVITY_FRAME_ANCESTORS
     image_sources = "'self' blob:"
 
@@ -3647,57 +3663,6 @@ class _ActivityHandler(_StudioHandler):
             with _FRAME_LOCK:
                 setattr(self.server, slot, None)
 
-    def _serve_reporting(self):
-        from .live_activity import reporting_snapshot
-
-        if (
-            not self._has_local_host()
-            or not self._has_valid_token()
-            or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
-        ):
-            self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
-            return
-        self._json(
-            200,
-            reporting_snapshot(self.studio_root, read=self.path.endswith("/summary")),
-        )
-
-    def _package_status(self, root):
-        """Check only the selected Assembly on explicit request, never on a poll."""
-        from .continuation import persisted_intent_view
-        from .live_activity import _assembly_view
-
-        from . import compat_sha
-
-        assembly = _assembly_view(root) or {}
-        feature = assembly.get("feature")
-        if not isinstance(feature, str) or not re.fullmatch(
-            r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", feature
-        ):
-            return {"status": "NO_MISSION"}
-        view = persisted_intent_view(root, feature)
-        if (
-            not view
-            or not view.get("run_id")
-            or compat_sha(view["run_id"]) != assembly.get("run_sha256")
-            or (
-                view["status"] == "LOCAL_PACKAGE_READY"
-                and assembly.get("status") != "completed"
-            )
-            or (
-                view["status"] == "WAITING_FOR_HUMAN"
-                and assembly.get("status") != "waiting_for_human"
-            )
-        ):
-            return {"status": "UNVERIFIED"}
-        return {
-            "status": view["status"],
-            "feature": feature,
-            "receipt": view["state_sha256"],
-            "run_sha256": assembly["run_sha256"],
-            **({"checkpoint": view["checkpoint"]} if "checkpoint" in view else {}),
-        }
-
     def _serve_appforge_media(self, capture_id: str) -> None:
         from .appforge_design import appforge_gallery_media
 
@@ -3716,11 +3681,7 @@ class _ActivityHandler(_StudioHandler):
         self._headers(200, content_type, len(body))
         self.wfile.write(body)
 
-    def do_GET(self) -> None:
-        if not self._has_local_host():
-            self._error(403, "ORIGIN_REJECTED", "Use the local activity URL")
-            return
-        self.server.last_view = monotonic()
+    def _serve_live_get(self) -> bool:
         if self.path in ("/api/live/health", "/api/live/pulse"):
             read = {
                 "/api/live/health": activity_identity,
@@ -3730,11 +3691,29 @@ class _ActivityHandler(_StudioHandler):
             if getattr(self, "assistant", None) is not None:
                 data["schema"] = "factory.live-assisted.v1"
             self._json(200, data)
-        elif self.path.partition("?")[0] in {"/", "/activity"}:
+            return True
+        if self.path.partition("?")[0] in {"/", "/activity"}:
             self._serve_html(_activity_html)
-        elif self.path in ("/api/live/reporting", "/api/live/reporting/summary"):
+            return True
+        if self.path in ("/api/live/reporting", "/api/live/reporting/summary"):
             self._serve_reporting()
-        elif self.path in ("/api/live", "/api/live/context"):
+            return True
+        if self.path == "/api/live/stream":
+            self._serve_live_stream()
+            return True
+        if self.path == "/api/live/ops-health":
+            self._serve_ops_health()
+            return True
+        return False
+
+    def do_GET(self) -> None:
+        if not self._has_local_host():
+            self._error(403, "ORIGIN_REJECTED", "Use the local activity URL")
+            return
+        self.server.last_view = monotonic()
+        if self._serve_live_get():
+            return
+        if self.path in ("/api/live", "/api/live/context"):
             try:
                 self._serve_token_json(
                     lambda root: self._shared_snapshot(
@@ -3789,10 +3768,15 @@ class _AssistedActivityHandler(_ActivityHandler):
         command = frame["active_by_brick"].get("factory", {})
         busy = command.get("action") in ("scan", "check")
         frame["assistant"] = self.assistant.status(foreground=busy)
+        ops_fn = getattr(self.assistant, "ops_status", None)
+        if callable(ops_fn):
+            frame["ops"] = ops_fn()
         return frame
 
     def do_POST(self) -> None:
         self.close_connection = True
+        if self.path == "/api/live/ops":
+            return self._post_ops()
         if self.path != "/api/live/recheck":
             return super().do_POST()
         if not (
