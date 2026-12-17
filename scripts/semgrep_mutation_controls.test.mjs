@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findingKeys, mutationReports, verifyRuleMutation, verifySourceSinkFlows, verifyFlowControlMatrix, verifyFindingCountMatrix,
+import { findingKeys, verifyMutationBatch, mutationReports, verifyRuleMutation, verifySourceSinkFlows, verifyFlowControlMatrix, verifyFindingCountMatrix,
   verifyNativeControlFindings,
   fixedReviewedFindingCounts, javascriptControlManifest, verifyJavascriptControlMatrix,
   tsxQualificationSuffix, appendExtensionControls, typescriptExtensionEndpoints } from './semgrep_mutation_controls.mjs';
@@ -32,6 +32,21 @@ test('mutationReports restores exact report bytes and rejects missing, reordered
   const reports = unpack(rows.join('\n'));
   assert.deepEqual(reports, [{ ruleId: 'target', raw: first }, { ruleId: 'other', raw: second }]);
   for (const { ruleId, raw } of reports) assert.equal(verifyRuleMutation(baseline, JSON.parse(raw), ruleId).state, 'PASS');
+  const receipt = { native_rule_ids: rules };
+  const saved = [];
+  const save = (id, raw, i) => {
+    saved[i] = raw;
+    return { native_sarif_sha256: 'digest-' + i };
+  };
+  verifyMutationBatch(baseline, rows.join('\n'), receipt, save);
+  assert.deepEqual(receipt.detector_mutations.map(item => item.state), ['PASS', 'PASS']);
+  for (const bad of [Buffer.from('private invalid body'), Buffer.from(JSON.stringify(baseline))]) {
+    saved.length = 0;
+    assert.throws(() => verifyMutationBatch(baseline, [line('target', bad), rows[1]].join('\n'), receipt, save),
+      /^Error: target: (Invalid SARIF JSON|Mutation drift: missing=0, unexpected=1) \(digest-0\)$/);
+    assert.deepEqual(saved, [bad, second]);
+    assert.deepEqual(receipt.detector_mutations.map(item => item.state), ['BLOCKED', 'PASS']);
+  }
   assert.throws(() => unpack(rows[0]), /Incomplete native mutation batch/);
   assert.throws(() => unpack([...rows].reverse().join('\n')), /batch rule identity differs/);
   assert.throws(() => unpack([rows[0], JSON.stringify(['other', 'bad'])].join('\n')));
@@ -44,6 +59,17 @@ for (const [name, mutated] of [
   ['additional finding', report([finding('other', 2), finding('new', 4)])],
   ['duplicate finding', report([finding('other', 2), finding('other', 2)])],
 ]) test(name, () => assert.throws(() => verifyRuleMutation(baseline, mutated, 'target')));
+
+test('mutation drift counts changed spans even at equal cardinality without leaking paths', () => {
+  for (const [results, missing, unexpected] of [
+    [[], 1, 0],
+    [[finding('other', 3)], 1, 1],
+    [[finding('target'), finding('other', 2)], 0, 1],
+  ]) {
+    assert.throws(() => verifyRuleMutation(baseline, report(results), 'target'),
+      { message: `Mutation drift: missing=${missing}, unexpected=${unexpected}` });
+  }
+});
 
 test('missing positive detector control is rejected', () => {
   assert.throws(() => verifyRuleMutation(baseline, baseline, 'unknown'));

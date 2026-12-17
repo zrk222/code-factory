@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, copyFileSync, readFileSync, writeFileSync, mkdirSync, chmodSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve, join, dirname } from 'node:path';
-import { mutationReports, verifyRuleMutation, verifySourceSinkFlows, verifyFlowControlMatrix, verifyNativeControlFindings,
+import { verifyMutationBatch, verifySourceSinkFlows, verifyFlowControlMatrix, verifyNativeControlFindings,
   javascriptControlManifest, verifyJavascriptControlMatrix, tsxQualificationSuffix,
   appendExtensionControls } from './semgrep_mutation_controls.mjs';
 
@@ -388,14 +388,13 @@ try {
   if (hash(Buffer.from(bundledRules)) !== profile.ruleset_sha256) throw new Error('Image rules differ from candidate');
   fixtureManifest = buildFixtures(temp);
   receipt.fixture_manifest = fixtureManifest;
-  // mkdtempSync defaults to 0700. The hardened image runs Semgrep as a
-  // non-root user, so make only these synthetic, read-only test inputs
-  // traversable before mounting the directory with Docker's readonly option.
+  // Make just the synthetic inputs readable by the non-root image.
   chmodSync(temp, 0o755);
   for (const name of readdirSync(temp)) chmodSync(join(temp, name), 0o644);
-  const controls = docker([...base, '--mount', `type=bind,source=${temp},target=/src,readonly`,
-    '--entrypoint', profile.commands[0].argv[0], id, '--test', '--json', '--disable-version-check', '--disable-nosem', '/src']);
-  receipt.controls = JSON.parse(controls);
+  const mounted = [...base, '--mount', `type=bind,source=${temp},target=/src,readonly`, '--entrypoint'];
+  const [engine, ...argv] = profile.commands[0].argv;
+  const scan = args => docker([...mounted, engine, id, ...args, '/src']);
+  receipt.controls = JSON.parse(scan(['--test', '--json', '--disable-version-check', '--disable-nosem']));
   const tested = Object.values(receipt.controls.results ?? {}).flatMap(result => Object.entries(result.checks ?? {}));
   if (tested.length !== expectedRules.length || tested.some(([, check]) => check.passed !== true || check.errors?.length)) {
     throw new Error('Incomplete or failing rule controls');
@@ -434,12 +433,9 @@ try {
     annotated.push(`opt.factory.rules.${extension === 'py' ? 'python' : extension === 'php' ? 'php' : 'javascript'}.request-command-injection|semgrep-pattern-limited.${extension}|${line}`);
     writeFileSync(fixture, suppressed);
   }
-  const argv = profile.commands[0].argv.slice(1);
-  const reportIndex = argv.indexOf('--sarif-output');
-  if (reportIndex < 0 || argv[reportIndex + 1] !== '{report}') throw new Error('Unexpected SARIF profile');
-  argv.splice(reportIndex, 2, '--sarif');
-  const native = docker([...base, '--mount', `type=bind,source=${temp},target=/src,readonly`,
-    '--entrypoint', profile.commands[0].argv[0], id, ...argv.map(value => value === '{source}' ? '/src' : value)]);
+  if (argv.splice(-3).join(' ') !== '--sarif-output {report} {source}') throw new Error('Unexpected SARIF profile');
+  argv.push('--sarif', '--jobs=1');
+  const native = scan(argv);
   const sarif = JSON.parse(native);
   const driver = sarif.runs?.[0]?.tool?.driver;
   const expectedDriver = { '1.15.0': 'Opengrep OSS', '2.1.0': 'Opengrep' }[receipt.tool_version];
@@ -458,9 +454,7 @@ try {
     throw new Error('Disabled suppression omitted an annotated control finding');
   }
   if (!argv.includes('--disable-nosem')) throw new Error('Production profile must disable inline suppression');
-  const enabled = docker([...base, '--mount', `type=bind,source=${temp},target=/src,readonly`,
-    '--entrypoint', profile.commands[0].argv[0], id,
-    ...argv.filter(value => value !== '--disable-nosem').map(value => value === '{source}' ? '/src' : value)]);
+  const enabled = scan(argv.filter(value => value !== '--disable-nosem'));
   writeFileSync(`${output}.suppression-enabled.sarif`, enabled);
   const manifestKey = item => `${item.rule}|${item.path}|${item.line}`;
   const enabledReport = JSON.parse(enabled);
@@ -526,8 +520,7 @@ print(json.dumps(normalized))
   writeFileSync(`${output}.normalized.json`, `${JSON.stringify(normalized, null, 2)}\n`);
   receipt.normalized_trace_sha256 = hash(Buffer.from(roundtrip.stdout));
   // Exercise the shipped Python/per-rule transport, not just the tool's SARIF.
-  const execution = docker([...base, '--mount', `type=bind,source=${temp},target=/src,readonly`,
-    '--entrypoint', '/usr/local/bin/python', id, '-I', '-c', `
+  const execution = docker([...mounted, '/usr/local/bin/python', id, '-I', '-c', `
 import base64, json, tempfile, time
 from pathlib import Path
 from factoryline.deep_audit_io import _semgrep_rule_inventory, _semgrep_rule_runs, verify_semgrep_rule_execution
@@ -568,11 +561,9 @@ with tempfile.TemporaryDirectory(prefix='factory-native-') as scratch:
   receipt.native_dataflow_findings = findings.filter(result => result.codeFlows?.length).length;
   receipt.dataflow_trace_state = receipt.native_dataflow_findings > 0 ? 'OBSERVED' : 'NOT_MEASURED';
   if (receipt.native_rule_ids.length !== expectedRules.length) throw new Error('Native profile omitted rules');
-  receipt.detector_mutations = [];
   const mutationStarted = performance.now();
-  const mutationArgs = [...argv.filter(value => value !== '{source}'), '--jobs=1'];
-  const batch = docker([...base, '--mount', `type=bind,source=${temp},target=/src,readonly`,
-    '--entrypoint', '/usr/local/bin/python', id, '-I', '-c', `
+  rmSync(join(temp, 'native-control.sarif')); // Keep generated evidence out of the scan inputs.
+  const batch = docker([...mounted, '/usr/local/bin/python', id, '-I', '-c', `
 from concurrent.futures import ThreadPoolExecutor
 import base64, gzip, json, os, resource, subprocess, sys, tempfile
 engine, common, rules = json.loads(sys.argv[1])
@@ -590,19 +581,13 @@ def scan(rule):
 with ThreadPoolExecutor(max_workers=2) as executor:
     for report in executor.map(scan, rules):
         print(report, flush=True)
-`, JSON.stringify([profile.commands[0].argv[0], mutationArgs, receipt.native_rule_ids])], 12 * 60 * 1000);
-  for (const { ruleId, raw } of mutationReports(batch, receipt.native_rule_ids)) {
-    const mutationArgv = [...mutationArgs, '--exclude-rule', ruleId, '/src'];
-    const control = verifyRuleMutation(sarif, JSON.parse(raw.toString('utf8')), ruleId);
-    const path = `${output}.mutation-${receipt.detector_mutations.length}.sarif`;
-    writeFileSync(path, raw);
-    receipt.detector_mutations.push({ ...control, report: path,
-      native_sarif_sha256: hash(raw),
-      argv_sha256: hash(Buffer.from(JSON.stringify(mutationArgv))) });
-  }
-  if (receipt.detector_mutations.length !== receipt.native_rule_ids.length) {
-    throw new Error('Enabled rule mutation controls incomplete');
-  }
+`, JSON.stringify([engine, argv, receipt.native_rule_ids])], 12 * 60 * 1000);
+  verifyMutationBatch(sarif, batch, receipt, (ruleId, raw, index) => {
+    const report = `${output}.mutation-${index}.sarif`;
+    writeFileSync(report, raw);
+    return { report, native_sarif_sha256: hash(raw),
+      argv_sha256: hash(Buffer.from(JSON.stringify([...argv, '--exclude-rule', ruleId, '/src']))) };
+  });
   receipt.mutation_duration_ms = Math.round(performance.now() - mutationStarted);
   receipt.state = 'PASS';
 } catch (error) {
