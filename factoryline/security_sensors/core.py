@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from functools import lru_cache
 from itertools import chain, islice
 from dataclasses import asdict, dataclass
@@ -19,8 +20,7 @@ from typing import Iterable, Iterator
 
 # Each rule: rule_id, severity, cwe, message, pattern; optional `unless` is a
 # regex that suppresses the finding when it matches the same line (e.g. an
-# integer cast on the input). Single-line regex only: no data flow, so input
-# assigned to a variable first is outside this rule's coverage.
+# integer cast on the input). Configuration rules use lexical context below.
 RULES: dict[str, list[dict]] = {
     "php": [
         dict(
@@ -204,14 +204,25 @@ RULES: dict[str, list[dict]] = {
 }
 
 
-def _configuration_rule(rule_id, message, pattern, *, cwe="295"):
+def _configuration_rule(rule_id, message, anchor, pattern, *, cwe="295"):
     return dict(
         rule_id=rule_id,
         message=message,
+        prefilter=anchor,
         pattern=pattern,
         severity="warning",
         cwe=cwe,
-        unless=r"^\s*(?://|#|/\*|\*)",
+        unless=r"^\s*(?://|#)",
+    )
+
+
+def _shell_command(tool, option):
+    # Stop at a command boundary. A single required separator avoids
+    # backtracking over long runs of whitespace in generated scripts.
+    return (
+        r"(?m)(?:^|(?<=[;|&({]))[ \t]*(?:(?:if|then|do|!|sudo|command)[ \t]+)*"
+        rf"(?:/[^ \t\n;|&()]*/)?{tool}[ \t](?:[^;|&()\n]*?[ \t])?"
+        rf"(?:{option})(?=[ \t;|&)\n]|$)"
     )
 
 
@@ -221,13 +232,15 @@ RULES.update(
             _configuration_rule(
                 "KT-WEBVIEW-001",
                 "WebView debugging explicitly enabled",
-                r"\bWebView\.setWebContentsDebuggingEnabled\(\s*true\s*\)",
+                "WebView",
+                r"\bWebView\s*\.\s*setWebContentsDebuggingEnabled\s*\(\s*true\s*(?:,\s*)?\)",
                 cwe="489",
             ),
             _configuration_rule(
                 "KT-REPO-002",
                 "Gradle repository permits insecure transport",
-                r"\bisAllowInsecureProtocol\s*=\s*true\b",
+                "isAllowInsecureProtocol",
+                r"\bisAllowInsecureProtocol\s*=\s*true[ \t]*(?=[;\n}]|$)",
                 cwe="319",
             ),
         ],
@@ -235,31 +248,39 @@ RULES.update(
             _configuration_rule(
                 "RS-CERT-001",
                 "HTTP client accepts invalid certificates",
-                r"\.danger_accept_invalid_certs\(\s*true\s*\)",
+                r"\.",
+                r"\.\s*danger_accept_invalid_certs\s*\(\s*true\s*(?:,\s*)?\)",
             ),
             _configuration_rule(
                 "RS-HOST-002",
                 "HTTP client accepts mismatched hostnames",
-                r"\.danger_accept_invalid_hostnames\(\s*true\s*\)",
+                r"\.",
+                r"\.\s*danger_accept_invalid_hostnames\s*\(\s*true\s*(?:,\s*)?\)",
             ),
         ],
         "shell": [
             _configuration_rule(
                 "SH-CURL-001",
                 "curl bypasses certificate verification",
-                r"^\s*(?:sudo\s+)?curl\s+(?:[^#;\n]{0,256}\s)?(?:--insecure|-[a-zA-Z]*k[a-zA-Z]*)(?:\s|$)",
+                "curl",
+                _shell_command("curl", r"--insecure|-[a-jl-zA-Z]*k[a-zA-Z]*"),
             ),
             _configuration_rule(
                 "SH-WGET-002",
                 "wget bypasses certificate verification",
-                r"^\s*(?:sudo\s+)?wget\s+(?:[^#;\n]{0,256}\s)?--no-check-certificate(?:\s|$)",
+                "wget",
+                _shell_command("wget", r"--no-check-certificate"),
             ),
         ],
         "powershell": [
             _configuration_rule(
                 "PS-CERT-001",
                 "PowerShell web request skips certificate checks",
-                r"(?i)^\s*(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\s+(?:[^#;\n]{0,256}\s)?-SkipCertificateCheck(?::\$true)?(?:\s|$)",
+                r"(?i)invoke-|iwr|irm|\[",
+                r"(?im)(?:(?:^|(?<=[=;|({]))[ \t]*(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm)"
+                r"[ \t](?:[^;|\n]*?[ \t])?-SkipCertificateCheck(?::\$true)?(?=[ \t;|)\n]|$)"
+                r"|\[(?:System\.)?Net\.ServicePointManager\]\s*::\s*ServerCertificateValidationCallback"
+                r"\s*=\s*\{\s*(?:return\s+)?\$true\s*(?:;\s*)?\})",
             ),
         ],
     }
@@ -356,6 +377,150 @@ def _compiled_filter(patterns):
     return CompiledPatterns(list(patterns))
 
 
+_C_TOKEN = re.compile(
+    r'//[^\n]*|/\*|"""[\s\S]*?(?:"""|\Z)|\br(?P<raw>#{0,255})"[\s\S]*?(?:"(?P=raw)|\Z)'
+    r"""|"(?:\\[\s\S]|[^"\\])*(?:"|\Z)|'(?:\\.|[^'\\\n])'"""
+)
+_BLOCK = re.compile(r"/\*|\*/")
+_SH_TOKEN = re.compile(r"""(?<!\S)#[^\n]*|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[^\n]""")
+_PS_TOKEN = re.compile(
+    r"""(?m)<#[\s\S]*?(?:#>|\Z)|#[^\n]*|@(?P<q>['"])[ \t]*\n[\s\S]*?(?:^(?P=q)@|\Z)"""
+    r"""|'(?:''|[^'])*'|"(?:`[\s\S]|[^"`])*"|`[^\n]"""
+)
+
+
+def _block_end(text, start):
+    depth = 1
+    for mark in _BLOCK.finditer(text, start):
+        depth += 1 if mark[0] == "/*" else -1
+        if not depth:
+            return mark.end()
+    return len(text)
+
+
+def _mask_config(text, lang):
+    """Keep physical line numbers. A literal is an operand, never whitespace."""
+    token = {"shell": _SH_TOKEN, "powershell": _PS_TOKEN}.get(lang, _C_TOKEN)
+    parts, offset = [], 0
+    while match := token.search(text, offset):
+        parts.append(text[offset : match.start()])
+        value = match[0]
+        offset = _block_end(text, match.end()) if value == "/*" else match.end()
+        if (
+            lang == "shell"
+            and value[0] in "'\""
+            and re.fullmatch(
+                r"--insecure|--no-check-certificate|-[a-zA-Z]+", value[1:-1]
+            )
+        ):
+            parts.append(value[1:-1])
+        else:
+            parts.append(" " if value.startswith(("//", "/*", "#", "<#")) else " _ ")
+        parts.append("\n" * text.count("\n", match.start(), offset))
+    parts.append(text[offset:])
+    return "".join(parts)
+
+
+def _join_commands(lines, marker):
+    """Join explicit continuations only. Keep the command's original row."""
+    start, pending = 0, []
+    for index, line in enumerate(lines):
+        if not pending:
+            start = index
+        if line.endswith(marker):
+            pending.append(line[:-1])
+        elif pending:
+            lines[start] = "".join(pending) + line
+            pending.clear()
+        else:
+            continue
+        lines[index] = ""
+    if pending:
+        lines[start] = "".join(pending)
+
+
+_PS_TABLE = re.compile(r"(?im)^[ \t]*\$(\w+)\s*=\s*@\{([^{}]*)\}")
+_PS_SKIP = re.compile(
+    r"(?im)(?:^|;)[ \t]*SkipCertificateCheck\s*=\s*\$true[ \t]*(?=;|$)"
+)
+_PS_USE = re.compile(r"(?i)@(\w+)\b")
+_PS_WRITE = re.compile(r"(?i)\$(\w+)(?:\.\w+|\[[^\]\n]*\])?\s*[+]?=")
+
+
+def _expand_literal_switches(lines):
+    """Only follow a simple local hashtable into an explicit request command."""
+    tables = {}
+    text = "\n".join(lines)
+    line, pos = 0, 0
+    for match in _PS_TABLE.finditer(text):
+        line += text.count("\n", pos, match.end())
+        pos = match.end()
+        if _PS_SKIP.search(match[2]):
+            tables[line] = match[1].casefold()
+    active = set()
+    for i, value in enumerate(lines):
+        for write in _PS_WRITE.finditer(value):
+            active.discard(write[1].casefold())
+        if active and "@" in value:
+            lines[i] = _PS_USE.sub(
+                lambda m: "-SkipCertificateCheck"
+                if m[1].casefold() in active
+                else m[0],
+                value,
+            )
+        if i in tables:
+            active.add(tables[i])
+        if value.strip() == "}" and i not in tables:
+            active.clear()
+
+
+def _config_rows(lines, lang):
+    visible = _mask_config("\n".join(lines), lang).split("\n")
+    if lang == "shell":
+        _join_commands(visible, "\\")
+        visible = [re.sub(r"(?<!\S)--[ \t]+[^;|&\n]*", " ", row) for row in visible]
+    elif lang == "powershell":
+        _join_commands(visible, "`")
+        _expand_literal_switches(visible)
+    return visible
+
+
+def _config_hits(lines, lang, rules, native, cached):
+    # A cached hit identifies the anchor only. Always reconstruct its context.
+    visible = _config_rows(lines, lang)
+    if cached is None and native is not None:
+        cached = native.matching_lines(visible)
+    if cached == []:
+        return
+    allowed = set(cached) if cached is not None else None
+    code = "\n".join(visible)
+    for rule in rules:
+        index, offset, prior = 0, 0, -1
+        for hit in rule["_re"].finditer(code):
+            index += code.count("\n", offset, hit.start())
+            offset = hit.start()
+            if index == prior or (allowed is not None and index not in allowed):
+                continue
+            if not rule["_unless"].search(visible[index]):
+                yield index, rule
+                prior = index
+
+
+def _line_hits(lines, rules, native, cached):
+    indices = cached
+    if indices is None:
+        indices = (
+            native.matching_lines(lines) if native is not None else range(len(lines))
+        )
+    for index in indices:
+        line = lines[index]
+        for rule in rules:
+            if rule["_re"].search(line) and not (
+                rule["_unless"] and rule["_unless"].search(line)
+            ):
+                yield index, rule
+
+
 def _scan_text(
     text: str, lang: str, rel: str, native=None, cached=None
 ) -> list[Finding]:
@@ -364,30 +529,29 @@ def _scan_text(
     if not rules:
         return findings
     lines = text.splitlines()
-    indices = cached
-    if indices is None or any(i >= len(lines) for i in indices):
-        indices = (
-            native.matching_lines(lines) if native is not None else range(len(lines))
+    if cached is not None and any(i >= len(lines) for i in cached):
+        cached = None
+    if cached == []:
+        return findings
+    if lang in {"kotlin", "rust", "shell", "powershell"}:
+        hits = sorted(
+            _config_hits(lines, lang, rules, native, cached), key=lambda hit: hit[0]
         )
-    for index in indices:
-        lineno, line = index + 1, lines[index]
-        for rule in rules:
-            if rule["_re"].search(line) and not (
-                rule["_unless"] and rule["_unless"].search(line)
-            ):
-                snippet = line.strip()[:240]
-                f = Finding(
-                    rule_id=rule["rule_id"],
-                    level=rule["severity"],
-                    cwe=rule["cwe"],
-                    message=rule["message"],
-                    uri=rel,
-                    line=lineno,
-                    snippet=snippet,
-                    sha256="",
-                )
-                f.sha256 = f.evidence_digest()
-                findings.append(f)
+    else:
+        hits = _line_hits(lines, rules, native, cached)
+    for index, rule in hits:
+        f = Finding(
+            rule_id=rule["rule_id"],
+            level=rule["severity"],
+            cwe=rule["cwe"],
+            message=rule["message"],
+            uri=rel,
+            line=index + 1,
+            snippet=lines[index].strip()[:240],
+            sha256="",
+        )
+        f.sha256 = f.evidence_digest()
+        findings.append(f)
     return findings
 
 
@@ -599,7 +763,7 @@ def _ruleset_fingerprint() -> str:
         sort_keys=True,
     )
     return hashlib.sha256(
-        json.dumps([2, EXT_LANG, blob], sort_keys=True).encode()
+        json.dumps([3, EXT_LANG, blob], sort_keys=True).encode()
     ).hexdigest()
 
 
@@ -701,8 +865,6 @@ def to_sarif(report: dict) -> dict:
 
 def compile_patterns() -> None:
     """Called once at import by callers; keeps RULES declarative."""
-    import re
-
     for rules in RULES.values():
         for r in rules:
             r["_re"] = re.compile(r["pattern"])

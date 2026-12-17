@@ -149,6 +149,108 @@ def test_configuration_patterns_bind_only_explicit_unsafe_values(
     assert partial["findings"] == [finding]
 
 
+@pytest.mark.parametrize(
+    "extension,body,rule,line",
+    [
+        (
+            "kt",
+            'val hint = """\nWebView.setWebContentsDebuggingEnabled(true)\n"""\nWebView\n .setWebContentsDebuggingEnabled(\n true,\n )',
+            "KT-WEBVIEW-001",
+            4,
+        ),
+        (
+            "kts",
+            'println("isAllowInsecureProtocol=true")\nisAllowInsecureProtocol = // opt in\n true',
+            "KT-REPO-002",
+            2,
+        ),
+        (
+            "rs",
+            'let s = r#".danger_accept_invalid_certs(true)"#;\nbuilder\n .danger_accept_invalid_certs(\n /* explicit */ true,\n )',
+            "RS-CERT-001",
+            3,
+        ),
+        (
+            "rs",
+            "/* .danger_accept_invalid_hostnames(true) */\nclient.danger_accept_invalid_hostnames(\n true\n)",
+            "RS-HOST-002",
+            2,
+        ),
+        (
+            "sh",
+            'echo "curl -k"\nresult=$(curl \\\n -sfk \\\n "$uri")',
+            "SH-CURL-001",
+            2,
+        ),
+        (
+            "sh",
+            'if ! wget \\\n -q \\\n --no-check-certificate "$uri"; then\n exit 1\nfi',
+            "SH-WGET-002",
+            1,
+        ),
+        (
+            "ps1",
+            "<#\niwr -SkipCertificateCheck\n#>\n$x = Invoke-WebRequest `\n -Uri $uri `\n -SkipCertificateCheck:$true",
+            "PS-CERT-001",
+            4,
+        ),
+        (
+            "ps1",
+            "$options = @{\n SkipCertificateCheck = $true\n}\nirm @Options",
+            "PS-CERT-001",
+            4,
+        ),
+        (
+            "ps1",
+            "[Net.ServicePointManager]::ServerCertificateValidationCallback = {\n return $true\n}",
+            "PS-CERT-001",
+            1,
+        ),
+    ],
+)
+def test_config_context_keeps_anchor_on_cold_and_warm_scans(
+    tmp_path, extension, body, rule, line
+):
+    import importlib.util
+
+    path = tmp_path / f"case.{extension}"
+    path.write_text(body, encoding="utf8")
+    expected = scan_tree(tmp_path, engine="python")
+    [finding] = expected["findings"]
+    assert (finding["rule_id"], finding["line"]) == (rule, line)
+    assert finding["snippet"] == body.splitlines()[line - 1].strip()
+    if importlib.util.find_spec("factoryline.security_sensors.sensors_rs") is not None:
+        assert scan_tree(tmp_path, engine="rust")["observer"] == expected["observer"]
+    cache = tmp_path / "offsets.json"
+    assert scan_tree(tmp_path, cache_path=cache) == expected
+    warm = scan_tree(tmp_path, cache_path=cache)
+    assert warm["cache_hits"] == 1 and warm["observer"] == expected["observer"]
+
+
+@pytest.mark.parametrize(
+    "suffix,body",
+    [
+        ("kt", 'val notice = "WebView.setWebContentsDebuggingEnabled(true)"'),
+        ("rs", 'let msg = ".danger_accept_invalid_hostnames(true)";'),
+        ("kts", "isAllowInsecureProtocol =\n true && enabled"),
+        ("rs", "/* outer /* nested */ .danger_accept_invalid_certs(true) */"),
+        ("sh", 'curl "$uri"\necho --insecure\ncurl -H "X-Debug: -k yes" "$uri"'),
+        ("sh", 'curl -- "$uri" -k\n# wget \\\n --no-check-certificate'),
+        ("ps1", '$doc = @"\nirm -SkipCertificateCheck\n"@'),
+        ("ps1", "$o=@{SkipCertificateCheck=$true}\n$o=@{}\nirm @o"),
+        ("ps1", "$o=@{SkipCertificateCheck=$true}\nirm @other"),
+        ("ps1", "irm `\n -SkipCertificateCheck:$false"),
+        (
+            "ps1",
+            "[Net.ServicePointManager]::ServerCertificateValidationCallback = { $true -and $valid }",
+        ),
+    ],
+)
+def test_config_context_rejects_inert_or_conditional_examples(tmp_path, suffix, body):
+    (tmp_path / f"case.{suffix}").write_text(body, encoding="utf8")
+    assert not scan_tree(tmp_path)["findings"]
+
+
 def test_observer_identity_is_independent_of_git_or_directory_order(tmp_path):
     from factoryline import canonical_sha
 

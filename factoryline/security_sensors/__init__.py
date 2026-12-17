@@ -1,4 +1,4 @@
-"""Polyglot security sensors for advisory, single-line checks.
+"""Polyglot security sensors for advisory pattern and configuration checks.
 
 Doctrine: lean core (factoryline/security_sensors/core.py), data-driven rule
 tables, triptych canaries, SARIF via deep_audit_sarif seam. Pack identity
