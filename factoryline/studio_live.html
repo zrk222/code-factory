@@ -827,7 +827,7 @@
     #weekly.win #week-prize {animation:crest-rise .65s ease-out}
     @media(max-width:590px) {
       .modes {width:100%;flex-wrap:nowrap}
-      .modes button {flex:auto;padding:5px 7px;min-height:40px}
+      .modes button {flex:auto;min-width:0;white-space:normal;padding:5px;min-height:40px}
       .pilot-head {padding:9px 10px}
       .pilot-actions>*:is(button) {flex-grow:1}
       #week-head {display:block;margin:2px 0 0 15px}
@@ -1046,8 +1046,8 @@
       <div class="pilot-head">
         <strong><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m16 8-2.8 5.2L8 16l2.8-5.2Z" fill="currentColor"/></svg>Next move</strong>
         <div role="group" aria-label="Workspace view" class="modes">
-          <button type="button" data-mode="guided" aria-pressed="true">Guided</button>
-          <button type="button" data-mode="pro" aria-pressed="false">Pro</button>
+          <button type="button" data-mode="guided" aria-pressed="true">Focused</button>
+          <button type="button" data-mode="pro" aria-pressed="false">Professional</button>
           <button type="button" aria-controls="pilot-info weekly" data-mode="mission" aria-pressed="false">Mission control</button>
         </div>
       </div>
@@ -1664,6 +1664,12 @@
     });
     const focusStep = document.getElementById("focus-step");
     focusStep.addEventListener("click", () => {
+      if (focusStep.hidden) return;
+      if (focusStep.dataset.earlier==="true") {
+        document.querySelector('.stat-jump[data-show="open"]').click();
+        sourceTile=focusStep;
+        return;
+      }
       selectBrick(focusStep.dataset.brick);
       paintDetail(...lastPaint);
       const title = document.getElementById("brick-detail-title");
@@ -1738,13 +1744,24 @@
       }));
     }
     function paintFocus(data) {
-      const focus = data.focus;
+      let focus = data.focus;
+      // Match the brick cards. A newer gate on another scope never proves a repair.
+      if (["REVIEW_FAILURE","CHECK_RUN_STATE"].includes(focus?.next_action)) {
+        const open = row => row && !row.history_only && !row.resolved && needsReview(row);
+        const current = Object.values(data.latest_by_brick).find(r => open(r) && !earlierBricks.has(r.brick));
+        if (current && current.brick!==focus.focus_brick) {
+          focus={focus_brick:current.brick,situation:"ATTENTION",
+            next_action:current.status==="finished"?"REVIEW_FAILURE":"CHECK_RUN_STATE"};
+        } else if (!open(data.latest_by_brick[focus.focus_brick])) focus=null;
+      }
       const row = data.latest_by_brick[focus?.focus_brick];
-      if ((focus?.next_action==="INSPECT_LAST_CHECK" && data.daily_check) ||
-          (row?.history_only && ['REVIEW_FAILURE','CHECK_RUN_STATE'].includes(focus.next_action))) {
+      const earlier = focus?.next_action==="REVIEW_FAILURE" && earlierBricks.has(focus.focus_brick);
+      focusStep.dataset.earlier=String(earlier);
+      focusStep.setAttribute("aria-controls",earlier?"operations":"brick-detail");
+      if (focus?.next_action==="INSPECT_LAST_CHECK" && data.daily_check) {
         focusStep.hidden = true;
         delete focusStep.dataset.brick;
-        return;
+        return focus;
       }
       const message = {
         ASK_HUMAN:"Review the human checkpoint before resuming",
@@ -1755,12 +1772,12 @@
         INSPECT_LAST_CHECK:"Review gaps in the last check before continuing"
       }[focus?.next_action];
       focusStep.hidden = !message;
-      if (!message) { delete focusStep.dataset.brick; return; }
+      if (!message) { delete focusStep.dataset.brick; return focus; }
       focusStep.dataset.brick = focus.focus_brick;
-      const earlier = focus.next_action==="REVIEW_FAILURE" && laterCheck(row);
       focusStep.dataset.attention = String(!earlier && !limitedScan(row) && focus.situation !== "RUNNING" && focus.situation !== "RETRYING");
-      const label = names[focus.focus_brick] + (earlier ? " · Earlier issue · " : " · ") + message + "  →";
+      const label = names[focus.focus_brick] + " · " + (earlier ? "Earlier issue · "+actionName(row)+" · View open history" : message) + "  →";
       if (focusStep.textContent !== label) focusStep.textContent = label;
+      return earlier ? null : focus;
     }
     function recovery(row, daily) {
       if (!row) return "Inspect the failed operation";
@@ -2028,7 +2045,7 @@
       if (!selected) return;
       const issue=latest[selected];
       const remedy=pilotNode("brick-remedy");
-      remedy.hidden=!issue || issue.history_only || issue.resolved || !needsReview(issue);
+      remedy.hidden=!issue || issue.history_only || issue.resolved || earlierBricks.has(selected) || !needsReview(issue);
       if (!remedy.hidden) remedy.textContent=recoveryHint(issue,latestLive?.daily_check);
       paintRetry();
       const current = currentStage(live);
@@ -2772,11 +2789,12 @@
         }
       }
     }
+    const earlierBricks=new Set();
     function paintBricks(latestCommands, activeCommands, live, current) {
       const activeBrick = current && brickOf(current.module);
       const nativeStages = latestAssemblyStages(live);
       let attention = 0, reviews = 0;
-      const older = new Set();
+      earlierBricks.clear();
       const errors = new Set((latestLive?.issue_history || []).filter(row=>
         !row.resolved && !row.history_only && needsReview(row) && !limitedScan(row)).map(row=>row.brick));
       for (const card of cards) {
@@ -2799,7 +2817,7 @@
         const recent = !newerStage && laterCheck(latest);
         const review = recent ? limitedScan(recent) : !newerStage && !historyOnly && commandNeedsReview && limitedScan(latest) && !errors.has(brick);
         // Count the current result once. Other scopes remain inspectable and earn no recovery credit.
-        if (recent && !review) older.add(brick);
+        if (recent && !review) earlierBricks.add(brick);
         if (review) reviews++;
         const currentError = needsAttention && !historyOnly && !recent && !review;
         const state = working ? "running" : historyOnly ? "idle" : review ? "review" : currentError ? "error" : recent || result === "ok" ? "complete" : "idle";
@@ -2833,8 +2851,8 @@
         attentionCount.setAttribute("aria-label", label);
       }
       const limited = reviews>0 && reviews===attention;
-      const retained = older.size && groupAttempts((latestLive?.issue_history || []).filter(row =>
-        older.has(row.brick) && !row.history_only && !row.resolved && needsReview(row))).length;
+      const retained = earlierBricks.size && groupAttempts((latestLive?.issue_history || []).filter(row =>
+        earlierBricks.has(row.brick) && !row.history_only && !row.resolved && needsReview(row))).length;
       attentionCard.dataset.alert = limited ? "review" : String(attention > 0);
       attentionCard.querySelector('[data-show="open"]').textContent = limited ? "Review coverage" : "Need attention";
       const earlier = (latestLive?.issue_history || []).filter(row => row.history_only && !row.resolved).length;
@@ -3062,7 +3080,8 @@
     const retryCheck = pilotNode("brick-retry");
     function paintRetry() {
       const row=latestLive?.latest_by_brick?.factory;
-      retryCheck.hidden=selected!=="factory" || pilotCheck.hidden || !row?.retry_staged || !needsReview(row) || !!row.resolved;
+      retryCheck.hidden=selected!=="factory" || pilotCheck.hidden || !row?.retry_staged || !needsReview(row) ||
+        !!row.resolved || !!row.history_only || earlierBricks.has(selected);
       retryCheck.disabled=pilotCheck.disabled || paused || !!failures;
     }
     retryCheck.addEventListener("click",()=>{
@@ -3185,6 +3204,11 @@
       pilotNode("last-check").dataset.fresh="false";
       pilotNode("scope-status").textContent="History only · awaiting scope refresh";
       pilotNode("pilot-title").textContent="Waiting for a current check";
+      pilotNext.disabled=true;
+      pilotNext.dataset.target="";
+      pilotNext.textContent="Awaiting refresh";
+      pilotNode("prepare-note").textContent="";
+      pilotNode("pilot-help").textContent="";
       if (compactPanel) pilotNode("studio-state").textContent=paused?"Paused":"Awaiting refresh";
     }
     function scopeHeading(data, context) {
@@ -3335,6 +3359,7 @@
       finally { button.disabled=false; }
     });
     function paintCoach(data) {
+      pilotNext.disabled=paused || document.hidden || !!failures;
       paintWeek(data.weekly,data.token_savings,data.proof_outcomes);
       if (checkedMission!==missionKey(data)) packageProgress.hidden=true;
       const state = data.assistant?.state;
@@ -3548,9 +3573,7 @@
       if (!controls.hidden && Date.now() >= nextCheck) checkReports();
       const {operations: rows, assembly: live, token_savings: savings} = data;
       paintTokenSavings(savings, data.token_usage, data.host_usage, data.local_usage);
-      paintMilestones(daily,data.proof_outcomes,live,savings,data.focus,data.weekly,data.issue_history);
       paintEvidence(rows,data.issue_history);
-      paintFocus(data);
       lastPaint = [rows, live, data.issue_history || rows, data.latest_by_brick, data.active_by_brick];
       const running = Object.values(data.active_by_brick);
       const completed = rows.filter(completedRow).length;
@@ -3577,6 +3600,8 @@
       if (!selected && firstWork) selectBrick(firstWork);
       signal(isActive ? "active" : "idle", isActive ? "Connected" : "Idle");
       paintBricks(data.latest_by_brick, data.active_by_brick, live, current);
+      const focus=paintFocus(data);
+      paintMilestones(daily,data.proof_outcomes,live,savings,focus,data.weekly,data.issue_history);
       paintRunProgress(live, current, running, rows);
       paintWork(rows, running);
       assembly.hidden = !live?.available;
