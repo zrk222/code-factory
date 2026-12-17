@@ -346,26 +346,17 @@ def _home(
         payload["today"] = _lazy_import("cli_first_lap", "daily_view")(root)
         print(json.dumps(payload, indent=2))
     else:
-        print(f"action: {daily_action['primary_action']['label']}")
-        print(
-            f"state: {daily_action['evidence_state']} / {daily_action['audit_state']}"
+        action = {
+            **daily_action,
+            "primary_action": {
+                **daily_action["primary_action"],
+                "command": next_command,
+            },
+        }
+        lines = _lazy_import("mission_control_status", "_daily_action_lines")(
+            action, root, (installed, len(modules)), counts
         )
-        print(f"scope: {payload['root']}")
-        if daily_action["blockers"]:
-            print(f"blockers: {daily_action['blockers']}")
-        print(f"bin: {payload['bin']}")
-        print(f"description: {payload['description']}")
-        print(f"bricks: {installed} of {len(modules)} installed")
-        print("proof:")
-        for name, count in counts.items():
-            print(f"  {name}: {count}")
-        print("next:")
-        for command in payload["next"]:
-            print(f"  - {command}")
-        print(
-            "If Factoryline, ForgeLine, or SpecLine helps your work, "
-            "we'd appreciate a star on GitHub: https://github.com/zrk222/code-factory"
-        )
+        print("\n".join(lines))
     return int("INCOMPLETE" in daily_action.values())
 
 

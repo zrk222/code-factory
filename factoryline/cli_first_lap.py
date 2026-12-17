@@ -2905,6 +2905,7 @@ def _render_human_scan(args, result, code, elapsed):
         max_files=args.max_files,
         elapsed=elapsed,
         hidden=hidden,
+        detailed=detailed,
     )
 
 
@@ -3043,7 +3044,8 @@ def _attach_fast_checks(result: dict, args: Any) -> None:
     )
 
 
-def _print_scan_summary(result: dict, code: int) -> None:
+def _print_scan_summary(result: dict, code: int, findings=lambda: 0) -> int:
+    """Print the result, then the findings, then the gate and state lines."""
     gate = result.get("gate") or {}
     text, style = _scan_result_line(result)
     if code and gate.get("decision") == "PASS":
@@ -3052,12 +3054,41 @@ def _print_scan_summary(result: dict, code: int) -> None:
             "red",
         )
     print("result   : " + _paint(text, style))
+    count = findings()
     _print_scan_gate(gate)
     if gate.get("accepted"):
         print(f"before baseline: state {result['state']}, verdict {result['verdict']}")
     else:
         print(f"state    : {result['state']}")
         print(f"verdict  : {result['verdict']}")
+    return count
+
+
+def _print_collection_state(security: dict) -> None:
+    collection = security.get("oracle_context", {}).get("static_pytest_collection", {})
+    if collection.get("collection_state") == "UNKNOWN":
+        print(
+            f"collection: UNKNOWN ({collection.get('path') or 'collection hooks'}; {collection.get('reason', 'unmodeled collection')}); source findings retained; test behavior has not been verified."
+        )
+    elif collection.get("collection_state") == "DISCOVERY_ONLY":
+        print(
+            f"collection: {len(collection['static_test_sources'])} test modules and "
+            f"{len(collection['static_doctest_sources'])} Python doctest modules matched static discovery; "
+            "imports and test behavior have not been verified."
+        )
+
+
+def _print_scan_exit(code: int, detailed: bool) -> None:
+    if not detailed:
+        print(f"exit     : {code}")
+        return
+    print(
+        "scope    : Python static checks. JS/shell and other languages need applicable workers for measured coverage."
+    )
+    print(
+        f"exit     : {code}; 0=no blocking findings/checks (advisories may remain), "
+        "1=--fail-on met by new findings, 2=blocked/invalid or --strict policy unmet."
+    )
 
 
 def _print_repo_scan(
@@ -3068,9 +3099,12 @@ def _print_repo_scan(
     max_files: int | None = None,
     elapsed: float | None = None,
     hidden=(),
+    detailed: bool = True,
 ) -> None:
     print("factory scan\n" + "=" * 44)
-    _print_scan_summary(result, code)
+    finding_count = _print_scan_summary(
+        result, code, lambda: _print_scan_findings(result, hidden)
+    )
     _print_scan_elapsed(result, elapsed)
     _print_staged_scope(result)
     _print_file_policy(result.get("file_policy"))
@@ -3090,33 +3124,17 @@ def _print_repo_scan(
     )
     if result["state"] == "BLOCKED":
         _print_scan_blocking_reason(security, coverage, result.get("gate") or {})
-    collection = security.get("oracle_context", {}).get("static_pytest_collection", {})
-    if collection.get("collection_state") == "UNKNOWN":
-        print(
-            f"collection: UNKNOWN ({collection.get('path') or 'collection hooks'}; {collection.get('reason', 'unmodeled collection')}); source findings retained; test behavior has not been verified."
-        )
-    elif collection.get("collection_state") == "DISCOVERY_ONLY":
-        print(
-            f"collection: {len(collection['static_test_sources'])} test modules and "
-            f"{len(collection['static_doctest_sources'])} Python doctest modules matched static discovery; "
-            "imports and test behavior have not been verified."
-        )
-    print(
-        "scope    : Python static checks. JS/shell and other languages need applicable workers for measured coverage."
-    )
-    print(
-        f"exit     : {code}; 0=no blocking findings/checks (advisories may remain), "
-        "1=--fail-on met by new findings, 2=blocked/invalid or --strict policy unmet."
-    )
+    _print_collection_state(security)
+    _print_scan_exit(code, detailed)
     if result.get("state") in {"INCOMPLETE", "BLOCKED"}:
         audited_n = coverage.get("files_audited", 0)
         disc_n = coverage.get("files_discovered", 0)
         print(f"covered  : Python static checks ({audited_n}/{disc_n} files)")
         _print_scan_gaps(result)
-    print(
-        "evidence : INCOMPLETE means missing evidence or review; a clean static scan is not runtime coverage or release approval."
-    )
-    finding_count = _print_scan_findings(result, hidden)
+    if detailed:
+        print(
+            "evidence : INCOMPLETE means missing evidence or review; a clean static scan is not runtime coverage or release approval."
+        )
     _print_oracle_hint(result)
     _print_scan_lane_blocks(result)
     _print_worker_coverage(_worker_coverage(result))
@@ -3128,6 +3146,11 @@ def _print_repo_scan(
     )
     if error:
         print(f"error    : {error}", file=sys.stderr)
+    if not detailed:
+        print(
+            "details  : factory scan --explain adds the coverage scope, "
+            "exit-code legend and evidence notes"
+        )
 
 
 _RULE_FIXES = {
@@ -3314,6 +3337,23 @@ def _unknown_flag_message(parser: Any, message: str) -> tuple[str, str]:
     return prog, "unrecognized arguments; see --help"
 
 
+_SEVERITY_ORDER = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
+
+
+def _severity_breakdown(rows: list) -> str:
+    """' (2 HIGH, 1 MEDIUM)' so the heading agrees with the result line."""
+    counts: dict[str, int] = {}
+    for row in rows:
+        label = str(row.get("severity") or "INFO").upper()
+        counts[label] = counts.get(label, 0) + 1
+    order = sorted(
+        counts,
+        key=lambda s: _SEVERITY_ORDER.index(s) if s in _SEVERITY_ORDER else 9,
+    )
+    parts = [f"{counts[label]} {label}" for label in order]
+    return f" ({', '.join(parts)})" if parts else ""
+
+
 def _print_scan_findings(result: dict, hidden=()) -> int:
     displayed = [r for r in _scan_findings(result) if id(r) not in hidden]
     if hidden:
@@ -3323,7 +3363,10 @@ def _print_scan_findings(result: dict, hidden=()) -> int:
     has_credential_leads = any(
         row.get("code") == "SECURITY_HARDCODED_SECRET" for row in displayed
     )
-    print(f"{'results ' if has_credential_leads else 'findings'} : {len(displayed)}")
+    print(
+        f"{'results ' if has_credential_leads else 'findings'} : {len(displayed)}"
+        + _severity_breakdown(displayed)
+    )
     for row in displayed:
         code = row.get("code", row.get("rule_id", row.get("finding_id", "FINDING")))
         label = row.get("severity", "INFO")

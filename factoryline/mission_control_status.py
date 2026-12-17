@@ -220,6 +220,38 @@ def read_daily_action(root: Path, schedule: str | None = None) -> dict[str, Any]
         return incomplete_daily_action(root)
 
 
+def _daily_action_lines(
+    action: dict[str, Any], root: Path, bricks: tuple[int, int], proof: dict[str, int]
+) -> list[str]:
+    """Plain start-screen lines for scripts and agents, without internal paths."""
+
+    def words(value: Any) -> str:
+        return str(value or "unknown").replace("_", " ").lower()
+
+    primary = action.get("primary_action") or {}
+    lines = [
+        f"Code Factory: {Path(root).resolve().name}",
+        f"next     : {primary.get('label') or 'Review the latest evidence'}",
+    ]
+    if primary.get("command"):
+        lines.append(f"run      : {primary['command']}")
+    evidence = words(action.get("evidence_state")).removeprefix("evidence ")
+    lines.append(
+        f"state    : evidence {evidence}; audit {words(action.get('audit_state'))}"
+    )
+    if blockers := action.get("blockers"):
+        listed = ", ".join(f"{count} {words(name)}" for name, count in blockers.items())
+        lines.append(f"blockers : {listed}")
+    lines.append(
+        f"bricks   : {bricks[0]} of {bricks[1]} installed; factory doctor checks their versions"
+    )
+    lines.append(
+        "proof    : "
+        + ", ".join(f"{count} {words(name)}" for name, count in proof.items())
+    )
+    return lines
+
+
 def daily_schedule_plan(root: Path, supplied_path: str | Path) -> dict[str, Any]:
     """Load an explicitly selected, workspace-contained manifest and plan only."""
     from .proof_reuse import plan_incremental, validate_schedule_manifest

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `factory scan` lists findings right after the result line, with a severity breakdown that matches it. The coverage scope, exit-code legend and evidence notes move behind `--explain`. Bare `factory` in a script or agent prints plain next-step, state, brick and proof lines instead of internal names, paths and a star request.
 - Review Python repairs with `factory scan --fix`, triage individual findings, explain a finding ID, and undo a reviewed edit. Set shared scan defaults in `factory.toml`.
 - See the last check in a terminal or the VS Code status bar. Track a persisted feature in VS Code and OpenCode, and use a bounded Claude Code stop check with current Polymath guidance.
 - Verify an imported RED-TEAM audit against a pinned receipt, environment and exact Git diff. Optional GitHub suggestions offer a timeout on narrowly matched added lines.
