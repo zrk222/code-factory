@@ -7,6 +7,14 @@ before deciding what to apply. FactoryLine keeps that decision with you.
 
 Catch AI-generated tests that could never fail — before review. FactoryLine keeps local review evidence beside your code: see what changed, which evidence is available, what remains unproven, and the next review step.
 
+**[Explore the Code Factory preview](https://github.com/zrk222/code-factory/blob/main/docs/PREVIEW.md)** ·
+[Read the Prestige design review (3-page PDF)](https://github.com/zrk222/code-factory/blob/main/docs/assets/prestige-design-review.pdf)
+
+Use the tool window to follow a change from its diff to a local receipt.
+The preview shows what the companion tools add, from acceptance checks
+and compiled rules to mobile build evidence. The PDF pairs a strict
+critique with phone captures of the same page.
+
 ## Review the change in front of you
 
 1. Open **Tools > FactoryLine > Run First Proof** and confirm the workspace. This is a local setup demonstration, not a repository assessment.
@@ -45,8 +53,8 @@ workspace against subsequent edits. See the [JetBrains VFS persistence guidance]
 
 ## Install
 
-FactoryLine 1.5.1 pairs with Code Factory 0.52.10. Install the local CLI from
-PyPI or the [signed offline app bundle](https://github.com/zrk222/code-factory/releases/tag/v0.52.10),
+Install the local CLI from PyPI or the
+[Code Factory 0.53.0 release](https://github.com/zrk222/code-factory/releases/tag/v0.53.0),
 then configure the workers your project needs.
 
 In the Junie panel, preview the updated project manifest before installing it.
