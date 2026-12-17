@@ -32,11 +32,17 @@ import json
 import os
 import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+
+
+def _urllib_modules():
+    import urllib.error
+    import urllib.request
+
+    return urllib.request, urllib.error
+
 
 SCHEMA = "factory.redteam-bridge.v2"
 FREE_FULL_PASSES = 2
@@ -313,9 +319,14 @@ def status(workspace: Path) -> dict[str, Any]:
     }
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
-        return None
+def _no_redirect_handler():
+    urllib_request, _ = _urllib_modules()
+
+    class _NoRedirect(urllib_request.HTTPRedirectHandler):
+        def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+            return None
+
+    return _NoRedirect
 
 
 def _sse_or_json_payload(raw: str, content_type: str = "") -> dict[str, Any]:
@@ -383,15 +394,17 @@ def _mcp_post(
     }
     if key:
         headers["authorization"] = f"Bearer {key}"
+    urllib_request, _ = _urllib_modules()
+    no_redirect = _no_redirect_handler()
     body = json.dumps(payload).encode("utf-8")
-    request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    request = urllib_request.Request(url, data=body, headers=headers, method="POST")
     # A loopback agent key must never follow the host's HTTP proxy.
     handlers = (
-        [urllib.request.ProxyHandler({}), _NoRedirect]
+        [urllib_request.ProxyHandler({}), no_redirect]
         if url == DEFAULT_URL
-        else [_NoRedirect]
+        else [no_redirect]
     )
-    with urllib.request.build_opener(*handlers).open(request, timeout=timeout) as r:
+    with urllib_request.build_opener(*handlers).open(request, timeout=timeout) as r:
         raw = r.read(2_000_000).decode("utf-8", "replace")
         return raw, r.headers.get("content-type", "")
 
@@ -549,7 +562,8 @@ def call_tool(
 
 
 def _transport_error_report(target: str, exc: Exception) -> dict[str, Any]:
-    if isinstance(exc, urllib.error.HTTPError) and exc.code in (401, 403):
+    _, urllib_error = _urllib_modules()
+    if isinstance(exc, urllib_error.HTTPError) and exc.code in (401, 403):
         return {
             "schema": SCHEMA,
             "url": target or None,
@@ -612,9 +626,10 @@ def doctor(
     report = _doctor_refusal(target, allow_remote)
     if report is not None:
         return report
+    _, urllib_error = _urllib_modules()
     try:
         live = fetch(target, key, timeout)
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib_error.URLError, OSError, ValueError) as exc:
         return _transport_error_report(target, exc)
     return _doctor_surface_report({"schema": SCHEMA, "url": target}, live)
 
@@ -643,9 +658,10 @@ def invoke(
             "state": "REFUSED_SCOPE",
             "detail": "Use a loopback or private IP destination. Server access does not authorize a target.",
         }
+    _, urllib_error = _urllib_modules()
     try:
         reply = caller(target, tool, arguments or {}, key, timeout)
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib_error.URLError, OSError, ValueError) as exc:
         return {**_transport_error_report(target, exc), "tool": tool}
     state = "TOOL_ERROR" if reply.get("is_error") else "OK"
     return {

@@ -1218,6 +1218,9 @@ def _terminal_view(root, directory):
 class LiveAssistant:
     """Serialize a single staged worker. Index metadata is a hint, never evidence."""
 
+    ALLOWED_RESOLUTION_MODES = frozenset({"human_approval", "auto_resolve_safe"})
+    DEFAULT_BREAKER_THRESHOLD = 3
+
     def __init__(self, root, directory, host, request, pool, index):
         from threading import Lock
         from .live_activity import live_app
@@ -1229,6 +1232,45 @@ class LiveAssistant:
         self.stamp = self.pending = None
         self.mode = "WAITING"
         self.after = 0.0
+        # Semi-autonomous ops controls (default fail-closed: human_approval).
+        self.resolution_mode = "human_approval"
+        self.ops_paused = False
+        self.max_consecutive_failures = self.DEFAULT_BREAKER_THRESHOLD
+        self.consecutive_failures = 0
+        self.breaker_open = False
+        self.breaker_reason: str | None = None
+        self.last_verdict: str | None = None
+        self.last_receipt_sha256: str | None = None
+        self.last_auto_stamp = None
+        self.auto_rechecks_triggered = 0
+        self.history: list[dict] = []
+
+    def _notify(self) -> None:
+        from .live_activity import _notify_live_change
+
+        _notify_live_change()
+
+    def _record_event_locked(
+        self,
+        action: str,
+        state: str,
+        *,
+        verdict: str | None = None,
+        elapsed_ms: int | None = None,
+    ) -> None:
+        from . import utc_iso
+
+        self.history.append(
+            {
+                "at": utc_iso(),
+                "action": action,
+                "state": state,
+                **({"verdict": verdict} if verdict is not None else {}),
+                **({"elapsed_ms": elapsed_ms} if elapsed_ms is not None else {}),
+            }
+        )
+        if len(self.history) > 12:
+            del self.history[:-12]
 
     def _index_stamp(self):
         try:
@@ -1245,7 +1287,15 @@ class LiveAssistant:
         except Exception:
             # Never disclose child output. The user can run the CLI for diagnostics.
             self.mode = "UNAVAILABLE"
+            self.consecutive_failures += 1
+            if (
+                self.resolution_mode == "auto_resolve_safe"
+                and self.consecutive_failures >= self.max_consecutive_failures
+            ):
+                self.breaker_open = True
+                self.breaker_reason = f"Auto-recheck paused after {self.consecutive_failures} consecutive check failures."
         self.pending = None
+        self._notify()
 
     def status(self, *, now=None, foreground=False):
         """Defer speculative work when a foreground scan already owns the index."""
@@ -1259,11 +1309,34 @@ class LiveAssistant:
                 if foreground:
                     # The terminal owns this attempt. Never infer or cache its outcome.
                     self.mode = "DEFERRED"
-                elif now >= self.after:
+                elif now >= self.after and not self.ops_paused:
                     self.mode = "PREPARING"
                     self.started = time.monotonic()
                     self.pending = self.pool.submit(self._prepare)
+                    self._notify()
+            self._maybe_recheck(stamp, foreground)
             return self._progress()
+
+    def _maybe_recheck(self, stamp, foreground):
+        # Opt-in safe auto-recheck: triggers at most once per distinct staged index
+        # stamp after prepare settles, strictly offline, halted by circuit breaker.
+        if (
+            self.resolution_mode == "auto_resolve_safe"
+            and not self.ops_paused
+            and not self.breaker_open
+            and not foreground
+            and self.pending is None
+            and stamp is not None
+            and stamp != self.last_auto_stamp
+            and self.mode in ("READY", "UNAVAILABLE")
+        ):
+            self.last_auto_stamp = stamp
+            self.auto_rechecks_triggered += 1
+            self.stamp, self.mode = stamp, "CHECKING"
+            self.started = time.monotonic()
+            self._record_event_locked("auto_recheck", "CHECKING")
+            self.pending = self.pool.submit(self._run)
+            self._notify()
 
     def _progress(self):
         """Report time since submission while holding the assistant lock."""
@@ -1277,13 +1350,89 @@ class LiveAssistant:
             and not self.pending.done(),
         }
 
+    def ops_status(self) -> dict:
+        """Return bounded semi-autonomous ops posture without mutating status()."""
+        with self.lock:
+            self._settle()
+            return {
+                "resolution_mode": self.resolution_mode,
+                "allowed_modes": ["human_approval", "auto_resolve_safe"],
+                "paused": self.ops_paused,
+                "circuit_breaker": {
+                    "open": self.breaker_open,
+                    "consecutive_failures": self.consecutive_failures,
+                    "threshold": self.max_consecutive_failures,
+                    "reason": self.breaker_reason,
+                },
+                "auto_rechecks_triggered": self.auto_rechecks_triggered,
+                "last_verdict": self.last_verdict,
+                "last_receipt_sha256": self.last_receipt_sha256,
+                "recent_events": list(self.history[-8:]),
+                "authority": {
+                    "offline_staged_recheck": True,
+                    "deploy": False,
+                    "publish": False,
+                    "sign": False,
+                    "external_message": False,
+                    "credential": False,
+                    "connector_grant": False,
+                },
+            }
+
+    def _validate_policy(self, resolution_mode, paused, reset_breaker):
+        if resolution_mode is not None:
+            if (
+                not isinstance(resolution_mode, str)
+                or resolution_mode not in self.ALLOWED_RESOLUTION_MODES
+            ):
+                raise ValueError(
+                    "resolution_mode must be human_approval or auto_resolve_safe"
+                )
+        if paused is not None and not isinstance(paused, bool):
+            raise ValueError("paused must be a boolean")
+        if not isinstance(reset_breaker, bool):
+            raise ValueError("reset_breaker must be a boolean")
+
+    def set_policy(
+        self,
+        *,
+        resolution_mode: str | None = None,
+        paused: bool | None = None,
+        reset_breaker: bool = False,
+    ) -> dict:
+        """Update bounded local ops policy; never grants external or publish authority."""
+        self._validate_policy(resolution_mode, paused, reset_breaker)
+        with self.lock:
+            if resolution_mode is not None:
+                self.resolution_mode = resolution_mode
+                if resolution_mode == "human_approval":
+                    self.breaker_open = False
+                    self.breaker_reason = None
+            if paused is not None:
+                self.ops_paused = paused
+            if reset_breaker:
+                self.consecutive_failures = 0
+                self.breaker_open = False
+                self.breaker_reason = None
+                self.last_auto_stamp = None
+            self._record_event_locked("policy_update", self.resolution_mode)
+        self._notify()
+        return self.ops_status()
+
     def _prepare(self):
         from .live_activity import app_scope
 
+        t0 = time.monotonic()
         with app_scope(self.app):
             stamp = self._index_stamp()
             result = self.request("prepare")
-            return stamp, ("EMPTY" if result.get("no_changes") else result["state"])
+            state = "EMPTY" if result.get("no_changes") else result["state"]
+            with self.lock:
+                self._record_event_locked(
+                    "prepare", state, elapsed_ms=int((time.monotonic() - t0) * 1000)
+                )
+            self._notify()
+            return stamp, state
 
     def recheck(self):
         """One click during preparation queues a check. More clicks are coalesced."""
@@ -1293,8 +1442,10 @@ class LiveAssistant:
                 return False
             self.stamp, self.mode = self._index_stamp(), "CHECKING"
             self.started = time.monotonic()
+            self._record_event_locked("recheck", "CHECKING")
             self.pending = self.pool.submit(self._run)
-            return True
+        self._notify()
+        return True
 
     def _run(self):
         from threading import Event, Thread
@@ -1307,6 +1458,7 @@ class LiveAssistant:
             retry_target,
         )
 
+        t0 = time.monotonic()
         with app_scope(self.app):
             if live_directory(self.root) != self.directory:
                 raise ValueError("Activity scope changed")
@@ -1318,14 +1470,42 @@ class LiveAssistant:
             heartbeat = Thread(target=_refresh_direct, args=(op, done), daemon=True)
             heartbeat.start()
             code = None
+            verdict = None
+            receipt_sha = None
             try:
                 checked_stamp = self._index_stamp()
                 report = self.request("check")
                 record_daily_check(self.root, report, operation=op.path)
-                code = 2 if report["verdict"] == "BLOCK" else 0
-                return checked_stamp, (
-                    "EMPTY" if report["verdict"] == "NO_CHANGES" else "CHECKED"
-                )
+                verdict = report.get("verdict")
+                receipt_sha = report.get("receipt_sha256")
+                code = 2 if verdict == "BLOCK" else 0
+                next_state = "EMPTY" if verdict == "NO_CHANGES" else "CHECKED"
+                with self.lock:
+                    self.last_verdict = verdict
+                    self.last_receipt_sha256 = receipt_sha
+                    if verdict in ("PASS", "NO_CHANGES"):
+                        self.consecutive_failures = 0
+                        self.breaker_open = False
+                        self.breaker_reason = None
+                    elif verdict in ("BLOCK", "INCOMPLETE"):
+                        self.consecutive_failures += 1
+                        if (
+                            self.resolution_mode == "auto_resolve_safe"
+                            and self.consecutive_failures
+                            >= self.max_consecutive_failures
+                        ):
+                            self.breaker_open = True
+                            self.breaker_reason = (
+                                f"Auto-recheck paused after {self.consecutive_failures} "
+                                f"consecutive {verdict} outcomes."
+                            )
+                    self._record_event_locked(
+                        "check",
+                        next_state,
+                        verdict=verdict,
+                        elapsed_ms=int((time.monotonic() - t0) * 1000),
+                    )
+                return checked_stamp, next_state
             finally:
                 done.set()
                 heartbeat.join()
@@ -1333,6 +1513,7 @@ class LiveAssistant:
                     status="finished" if code is not None else "interrupted",
                     exit_code=code,
                 )
+                self._notify()
 
 
 def _assisted_live(root, directory, options):

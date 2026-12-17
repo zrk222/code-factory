@@ -4331,6 +4331,36 @@ def _local_provider_events(nodes, parents, aliases, audit, capture=None, argumen
     )
 
 
+def _foreign_provider_batch_aggregate(
+    module,
+    sources,
+    current_hash,
+    audit,
+    aliases,
+    alias_reader,
+    capture_predicate,
+    argument_predicate,
+    inventory_projector,
+    inventory_dependencies,
+):
+    import sys
+    from .audit_action_refs import foreign_provider_batch_aggregate
+
+    return foreign_provider_batch_aggregate(
+        sys.modules[__name__],
+        module,
+        sources,
+        current_hash,
+        audit,
+        aliases,
+        alias_reader,
+        capture_predicate,
+        argument_predicate,
+        inventory_projector,
+        inventory_dependencies,
+    )
+
+
 def _foreign_provider_mutation_facts(
     nodes,
     aliases,
@@ -4349,6 +4379,20 @@ def _foreign_provider_mutation_facts(
         if isinstance(sources, dict):
             from .review_audits import _security_aliases
 
+            fast = _foreign_provider_batch_aggregate(
+                module,
+                sources,
+                current_hash,
+                audit,
+                aliases,
+                _security_aliases,
+                capture_predicate,
+                argument_predicate,
+                inventory_projector,
+                inventory_dependencies,
+            )
+            if fast is not None:
+                return fast
             if len(sources) > 2048:
                 facts.update((path.partition(".")[0], "*") for path in aliases.values())
             total = 0

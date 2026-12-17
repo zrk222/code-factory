@@ -395,6 +395,29 @@ def _check_snapshot(root, deadline, since, trust, staged_rows=None):
     from functools import partial
 
     git = partial(_check_git, root, deadline)
+    if not since and not trust:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            rev_fut = pool.submit(
+                git, "rev-parse", "--show-prefix", "--revs-only", "HEAD"
+            )
+            diff_fut = pool.submit(git, *_INDEX_DIFF)
+            rev_out = rev_fut.result()
+            raw = diff_fut.result()
+        prefix, _, head_bytes = rev_out.partition(b"\n")
+        if prefix.strip():
+            raise ValueError("Use --root with the Git repository root.")
+        head = head_bytes.decode().strip()
+        names, rows = _index_changes(raw)
+        if staged_rows is not None:
+            staged_rows.extend(rows)
+        return {
+            "head": head,
+            "base": head,
+            "change_sha256": hashlib.sha256(raw).hexdigest(),
+            "paths": names,
+        }
     prefix, _, head_bytes = git(
         "rev-parse", "--show-prefix", "--revs-only", "HEAD"
     ).partition(b"\n")

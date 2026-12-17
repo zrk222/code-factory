@@ -131,6 +131,16 @@ def _oracle_context_cache_clear() -> None:
         _ORACLE_CONTEXT_CACHE_BYTES = 0
         _ORACLE_CONTEXT_CACHE_HITS = 0
         _ORACLE_CONTEXT_CACHE_MISSES = 0
+    from .audit_action_refs import static_scan_cache_clear
+
+    static_scan_cache_clear(disable_disk=True)
+
+
+def _oracle_context_cache_record_hit() -> None:
+    """Account for a warm full-report hit that reused this process's oracle context."""
+    global _ORACLE_CONTEXT_CACHE_HITS
+    with _ORACLE_CONTEXT_CACHE_LOCK:
+        _ORACLE_CONTEXT_CACHE_HITS += 1
 
 
 def _oracle_context_cache_info() -> dict[str, int]:
@@ -3336,6 +3346,11 @@ def _oracle_imports(
     return imports
 
 
+_PRELOADED_ORACLE_INPUTS: ContextVar[dict | None] = ContextVar(
+    "factory_preloaded_oracle_inputs", default=None
+)
+
+
 def _oracle_source_inputs(
     root: Path,
     files: list[Path],
@@ -3343,6 +3358,12 @@ def _oracle_source_inputs(
     retention_limit: int = DEFAULT_ORACLE_SOURCE_RETENTION_BYTES,
 ) -> tuple[dict, list, list, bool]:
     retention_limit = _validate_oracle_source_retention_limit(retention_limit)
+    preloaded = _PRELOADED_ORACLE_INPUTS.get()
+    if isinstance(preloaded, dict):
+        key = (root, tuple(files), retention_limit)
+        hit = preloaded.pop(key, None)
+        if hit is not None:
+            return hit
     return contracts._oracle_source_inputs(
         root,
         files,

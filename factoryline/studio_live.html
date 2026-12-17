@@ -1020,6 +1020,77 @@
     }
     @media(max-width:499px) {header.bar {position:static}}
     @media(max-width:400px) {.controls {justify-content:space-between;width:100%}}
+    /* Semi-autonomous Ops strip & Ops/Janitor Health Drawer */
+    .ops-strip {
+      grid-column: 1 / -1;
+      border-top: 1px solid var(--border);
+      padding: 8px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 12px;
+      background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 6%, transparent), color-mix(in srgb, var(--cyan) 4%, transparent));
+      font-size: .82rem;
+    }
+    .ops-strip-group { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+    .ops-badge {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 9px; border-radius: 99px; font-size: .74rem; font-weight: 700;
+      border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+    }
+    .ops-badge[data-tone="safe"] { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+    .ops-badge[data-tone="locked"] { color: var(--cyan); border-color: color-mix(in srgb, var(--cyan) 35%, transparent); }
+    .ops-badge[data-tone="warn"] { color: var(--warm); border-color: color-mix(in srgb, var(--warm) 50%, transparent); }
+    .ops-badge[data-tone="danger"] { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 55%, transparent); background: color-mix(in srgb, var(--danger) 10%, var(--surface)); }
+    .ops-mode-switch {
+      display: inline-flex; align-items: center; gap: 3px; padding: 2px;
+      border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
+    }
+    .ops-mode-switch button {
+      min-height: 30px; padding: 3px 9px; border-radius: 8px; border: 1px solid transparent;
+      background: transparent; color: var(--muted); font-size: .76rem; font-weight: 650;
+    }
+    .ops-mode-switch button[aria-pressed="true"] {
+      color: var(--text); background: var(--panel-2); border-color: var(--border-strong);
+    }
+    .ops-breaker-banner {
+      grid-column: 1 / -1;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 8px 14px; border-top: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+      background: color-mix(in srgb, var(--danger) 12%, var(--panel));
+      color: var(--text); font-size: .83rem;
+    }
+    .ops-breaker-banner[hidden] { display: none; }
+    .ops-breaker-banner strong { color: var(--danger); }
+    #ops-events-wrap { grid-column: 1 / -1; border-top: 1px solid var(--border); padding: 6px 14px; font-size: .8rem; }
+    #ops-events-wrap[hidden] { display: none; }
+    #ops-events-wrap summary { cursor: pointer; font-weight: 650; color: var(--muted); padding: 4px 0; }
+    #ops-events-list { margin: 6px 0 4px; padding: 0; list-style: none; display: grid; gap: 5px; }
+    #ops-events-list li {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;
+      padding: 5px 9px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface);
+      font-variant-numeric: tabular-nums;
+    }
+    #ops-drawer {
+      margin-top: 14px; border: 1px solid var(--border-strong); border-radius: 16px;
+      background: linear-gradient(180deg, var(--panel), var(--surface));
+      padding: 14px 16px; box-shadow: 0 12px 28px rgba(0, 0, 0, 0.22);
+    }
+    #ops-drawer[hidden] { display: none; }
+    .ops-health-grid {
+      display: grid; gap: 10px; margin-top: 10px;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+    }
+    .ops-health-card {
+      padding: 11px 13px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface);
+      display: flex; flex-direction: column; gap: 4px; font-size: .82rem; font-variant-numeric: tabular-nums;
+    }
+    .ops-health-card strong { font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+    .ops-health-card .ops-metric { font-size: 1.05rem; font-weight: 750; color: var(--text); }
+    #stream-badge { font-size: .72rem; padding: 3px 8px; }
+    [data-theme="light"] #ops-drawer { box-shadow: 0 8px 20px rgba(24, 44, 64, 0.1); }
+    [data-panel="true"] .ops-strip { padding: 6px 8px; font-size: .75rem; }
   </style>
 </head>
 <body>
@@ -1038,6 +1109,8 @@
       </div>
       <div class="controls">
         <span id="connection" class="pill" data-state="idle" role="status">Connecting</span>
+        <span id="stream-badge" class="ops-badge" data-tone="locked" title="Live update transport">Polling</span>
+        <button id="ops-drawer-btn" type="button" aria-expanded="false" aria-controls="ops-drawer" title="Ops health, scan cache & Workspace Janitor (J)">Ops &amp; Janitor</button>
         <a id="appforge-gallery" class="pill" href="/appforge" aria-label="AppForge designs">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
             <rect x="1" y="1" width="5.5" height="5.5" rx="1.2"/><rect x="9.5" y="1" width="5.5" height="5.5" rx="1.2"/>
@@ -1112,8 +1185,63 @@
         <button type="button" id="agent-copy" disabled>Copy brief</button>
         <span id="agent-result" role="status"></span>
       </details>
+      <div id="ops-strip" class="ops-strip" aria-label="Semi-autonomous operations policy">
+        <div class="ops-strip-group">
+          <span class="ops-badge" id="ops-mode-badge" data-tone="safe">Human approval</span>
+          <div id="ops-mode-controls" class="ops-mode-switch" role="group" aria-label="Resolution mode" hidden>
+            <button type="button" id="ops-mode-human" data-ops-mode="human_approval" aria-pressed="true">Human approval</button>
+            <button type="button" id="ops-mode-auto" data-ops-mode="auto_resolve_safe" aria-pressed="false">Auto-recheck safe</button>
+          </div>
+          <button type="button" id="ops-pause-btn" class="chip" hidden>Pause auto-ops</button>
+        </div>
+        <div class="ops-strip-group">
+          <span class="ops-badge" id="ops-auth-allowed" data-tone="safe">Offline staged checks: Allowed</span>
+          <span class="ops-badge" id="ops-auth-locked" data-tone="locked">Deploy · Publish · Sign · Credentials: Locked</span>
+        </div>
+      </div>
+      <div id="ops-breaker" class="ops-breaker-banner" role="alert" hidden>
+        <div><strong>Circuit breaker open</strong> · <span id="ops-breaker-reason"></span></div>
+        <button type="button" id="ops-breaker-reset" class="chip">Reset breaker &amp; resume</button>
+      </div>
+      <details id="ops-events-wrap" hidden>
+        <summary>Assisted queue &amp; recovery lineage <span id="ops-events-count"></span></summary>
+        <ul id="ops-events-list"></ul>
+      </details>
     </section>
     </details>
+
+    <section id="ops-drawer" aria-labelledby="ops-drawer-title" hidden>
+      <div class="panel-head">
+        <h2 id="ops-drawer-title">Ops Health &amp; Workspace Janitor</h2>
+        <div class="ops-strip-group">
+          <button type="button" id="ops-health-refresh" class="chip">Refresh</button>
+          <button type="button" id="ops-drawer-close" class="chip" aria-label="Close Ops drawer">Close (Esc)</button>
+        </div>
+      </div>
+      <p id="ops-health-status" class="details" role="status">Loading local cache, push stream, and Janitor status…</p>
+      <div class="ops-health-grid">
+        <article class="ops-health-card">
+          <strong>Static Scan Cache</strong>
+          <span class="ops-metric" id="ops-cache-hits">—</span>
+          <span class="details" id="ops-cache-detail">Content-addressed fail-closed cache</span>
+        </article>
+        <article class="ops-health-card">
+          <strong>Live Push Transport</strong>
+          <span class="ops-metric" id="ops-stream-detail">—</span>
+          <span class="details" id="ops-stream-meta">Loopback token-bound SSE</span>
+        </article>
+        <article class="ops-health-card">
+          <strong>Workspace Janitor</strong>
+          <span class="ops-metric" id="ops-janitor-state">—</span>
+          <span class="details" id="ops-janitor-detail">Read-only workspace hygiene check</span>
+        </article>
+        <article class="ops-health-card">
+          <strong>Authority Boundary</strong>
+          <span class="ops-metric" id="ops-boundary-state">Fail-closed</span>
+          <span class="details" id="ops-boundary-detail">Deploy, publish, sign, credentials, connectors locked</span>
+        </article>
+      </div>
+    </section>
 
     <section id="summary" class="summary" aria-label="Local activity statistics">
       <article class="stat-card stat-running">
@@ -1172,7 +1300,7 @@
       <div class="pipeline-header">
         <h2 id="pipeline-title" tabindex="-1">Assembly pipeline</h2>
         <span id="work-signal" role="status" hidden></span>
-        <span class="live-flow-tag">Keys <span class="kbd">1</span>–<span class="kbd">7</span> inspect · <span class="kbd">Space</span> pause · <span class="kbd">/</span> filter</span>
+        <span class="live-flow-tag">Keys <span class="kbd">1</span>–<span class="kbd">7</span> inspect · <span class="kbd">R</span> recheck · <span class="kbd">J</span> ops · <span class="kbd">Space</span> pause · <span class="kbd">/</span> filter</span>
       </div>
       <button type="button" id="focus-step" hidden aria-controls="brick-detail">Inspect the next action</button>
       <div id="live-handoff-banner" class="handoff-banner" data-active="false" role="status">
@@ -1471,7 +1599,7 @@
     </section>
 
     <footer class="bar">
-      <p>Local telemetry · adaptive 350ms active refresh · command output stays in the terminal · works in IDE and agent browser panes</p>
+      <p>Local telemetry · real-time SSE push with adaptive fallback · command output stays in the terminal · works in IDE and agent browser panes</p>
       <div class="cf-support">
         <span><svg aria-hidden="true" width="24" height="24" viewBox="0 0 480 480"><rect width="480" height="480" rx="90" fill="#0f172a"/><circle cx="240" cy="240" r="180" fill="#2563eb" stroke="#152646" stroke-width="28"/><path fill="#dbeafe" d="M135 155h210v170H135z"/><path d="m175 242 50 46 87-95" fill="none" stroke="#166534" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/></svg>Like Code Factory?</span>
         <a id="github-star" href="https://github.com/zrk222/code-factory" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Star on GitHub</a>
@@ -1681,7 +1809,19 @@
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName) || event.target?.isContentEditable) return;
+      if (event.key === "Escape") {
+        const drawer = document.getElementById("ops-drawer");
+        if (drawer && !drawer.hidden) { event.preventDefault(); toggleOpsDrawer(false); return; }
+      }
       if (event.key === "/") { event.preventDefault(); searchInput.focus(); return; }
+      if (event.key === "j" || event.key === "J") {
+        event.preventDefault(); toggleOpsDrawer(); return;
+      }
+      if (event.key === "r" || event.key === "R") {
+        if (!pilotCheck.hidden && !pilotCheck.disabled && !paused && !failures) {
+          event.preventDefault(); pilotCheck.click(); return;
+        }
+      }
       if (event.key === " ") {
         if (/^(BUTTON|A|SUMMARY)$/.test(event.target?.tagName)) return;
         event.preventDefault(); pause.click(); return;
@@ -1710,12 +1850,14 @@
       pause.textContent = compactPanel ? (paused ? "Resume" : "Pause") : (paused ? "Resume updates" : "Pause updates");
       if (paused) {
         clearTimeout(timer);
+        stopStream();
         seenCommands = undefined;
         dispatch = null;
         signal("paused", "Paused");
       } else {
         signal("idle", "Connecting");
         poll();
+        startStream();
       }
     });
     const focusStep = document.getElementById("focus-step");
@@ -3528,7 +3670,9 @@
       pilotCheck.textContent="Requesting…";
       paintRetry();
       if (!agentEpoch) return;
+      ++checkGeneration;
       agentEpoch=null;
+      stopStream();
       agentFrameAt=null;
       paintAgent();
       try {
@@ -3542,6 +3686,7 @@
       agentEpoch={};
       clearTimeout(timer);
       poll();
+      startStream();
     });
     function paintRunProgress(live, current, running, rows) {
       const node = name => document.getElementById("live-progress-"+name);
@@ -3748,15 +3893,253 @@
       paintHandoffs(live);
       paintOperations(rows);
       paintCoach(data);
+      paintOps(data);
       drawScope(data);
+    }
+    const streamBadge = document.getElementById("stream-badge");
+    const opsDrawer = document.getElementById("ops-drawer");
+    const opsDrawerBtn = document.getElementById("ops-drawer-btn");
+    const opsModeBadge = document.getElementById("ops-mode-badge");
+    const opsModeControls = document.getElementById("ops-mode-controls");
+    const opsModeHuman = document.getElementById("ops-mode-human");
+    const opsModeAuto = document.getElementById("ops-mode-auto");
+    const opsPauseBtn = document.getElementById("ops-pause-btn");
+    const opsBreaker = document.getElementById("ops-breaker");
+    const opsBreakerReason = document.getElementById("ops-breaker-reason");
+    const opsBreakerReset = document.getElementById("ops-breaker-reset");
+    const opsEventsWrap = document.getElementById("ops-events-wrap");
+    const opsEventsCount = document.getElementById("ops-events-count");
+    const opsEventsList = document.getElementById("ops-events-list");
+    let opsBusy = false;
+    function paintOps(data) {
+      const ops = data?.ops;
+      if (!ops) {
+        opsModeControls.hidden = true;
+        opsPauseBtn.hidden = true;
+        opsBreaker.hidden = true;
+        opsEventsWrap.hidden = true;
+        opsModeBadge.textContent = data?.assistant ? "Assisted · Human approval" : "Read-only viewer";
+        opsModeBadge.dataset.tone = data?.assistant ? "safe" : "locked";
+        return;
+      }
+      const mode = ops.resolution_mode || "human_approval";
+      const isAuto = mode === "auto_resolve_safe";
+      const breaker = ops.circuit_breaker || {};
+      opsModeControls.hidden = false;
+      opsPauseBtn.hidden = false;
+      opsModeHuman.setAttribute("aria-pressed", String(!isAuto));
+      opsModeAuto.setAttribute("aria-pressed", String(isAuto));
+      opsModeHuman.disabled = opsBusy || paused || Boolean(failures);
+      opsModeAuto.disabled = opsBusy || paused || Boolean(failures);
+      opsPauseBtn.disabled = opsBusy || paused || Boolean(failures);
+      opsPauseBtn.textContent = ops.paused ? "Resume auto-ops" : "Pause auto-ops";
+      if (breaker.open) {
+        opsModeBadge.textContent = "Breaker open (" + (breaker.consecutive_failures || 0) + "/" + (breaker.threshold || 3) + ")";
+        opsModeBadge.dataset.tone = "danger";
+      } else if (ops.paused) {
+        opsModeBadge.textContent = "Auto-ops paused";
+        opsModeBadge.dataset.tone = "warn";
+      } else if (isAuto) {
+        opsModeBadge.textContent = "Auto-recheck safe · " + (ops.auto_rechecks_triggered || 0) + " auto";
+        opsModeBadge.dataset.tone = "safe";
+      } else {
+        opsModeBadge.textContent = "Human approval";
+        opsModeBadge.dataset.tone = "safe";
+      }
+      opsBreaker.hidden = !breaker.open;
+      if (breaker.open) {
+        opsBreakerReason.textContent = breaker.reason || "Paused after consecutive failures.";
+      }
+      const events = Array.isArray(ops.recent_events) ? ops.recent_events : [];
+      opsEventsWrap.hidden = events.length === 0;
+      opsEventsCount.textContent = events.length ? "· " + events.length + " recent" : "";
+      opsEventsList.replaceChildren(...events.slice().reverse().map(ev => {
+        const li = document.createElement("li");
+        const left = document.createElement("span");
+        left.textContent = [ev.action, ev.state, ev.verdict].filter(Boolean).join(" · ");
+        const right = document.createElement("span");
+        right.className = "details";
+        right.textContent = Number.isFinite(ev.elapsed_ms) ? elapsed(ev.elapsed_ms) : (ev.at ? ev.at.slice(11, 19) + "Z" : "");
+        li.append(left, right);
+        return li;
+      }));
+    }
+    async function postOpsPolicy(payload) {
+      if (opsBusy || paused || failures) return;
+      opsBusy = true;
+      try {
+        const res = await fetch("/api/live/ops", {
+          method: "POST",
+          headers: {"Content-Type": "application/json", "X-Factory-Studio-Token": token},
+          body: JSON.stringify(payload),
+          signal: pollSignal(),
+        });
+        if (!res.ok) throw new Error("Ops policy rejected");
+        const updated = await res.json();
+        if (latestLive) {
+          latestLive = {...latestLive, ops: updated};
+          paintOps(latestLive);
+        }
+        announce("Ops policy updated: " + (updated.resolution_mode || "updated"));
+      } catch {
+        announce("Could not update ops policy. Ensure assisted mode is active.");
+      } finally {
+        opsBusy = false;
+        if (latestLive) paintOps(latestLive);
+      }
+    }
+    opsModeHuman.addEventListener("click", () => postOpsPolicy({resolution_mode: "human_approval"}));
+    opsModeAuto.addEventListener("click", () => postOpsPolicy({resolution_mode: "auto_resolve_safe"}));
+    opsPauseBtn.addEventListener("click", () => postOpsPolicy({paused: !latestLive?.ops?.paused}));
+    opsBreakerReset.addEventListener("click", () => postOpsPolicy({reset_breaker: true, paused: false}));
+    async function refreshOpsHealth() {
+      const statusEl = document.getElementById("ops-health-status");
+      statusEl.textContent = "Refreshing local telemetry & Janitor posture…";
+      try {
+        const res = await fetch("/api/live/ops-health", {
+          headers: {"X-Factory-Studio-Token": token},
+          signal: pollSignal(),
+        });
+        if (!res.ok) throw new Error("unavailable");
+        const h = await res.json();
+        const c = h.scan_cache || {};
+        document.getElementById("ops-cache-hits").textContent =
+          (c.mem_hits || 0) + " mem · " + (c.disk_hits || 0) + " disk hits";
+        document.getElementById("ops-cache-detail").textContent =
+          (c.mem_entries || 0) + "/" + (c.mem_capacity || 32) + " mem · " +
+          (c.disk_entries || 0) + "/" + (c.disk_capacity || 64) + " disk · misses " + (c.misses || 0) +
+          (c.engine_sha256_prefix ? " · engine " + c.engine_sha256_prefix : "");
+        const s = h.live_stream || {};
+        document.getElementById("ops-stream-detail").textContent =
+          streamActive ? "SSE Push active" : "Adaptive polling";
+        document.getElementById("ops-stream-meta").textContent =
+          "Clients " + (s.active_clients ?? 0) + " · gen #" + (s.generation ?? 0) + " · query " + (h.query_ms ?? "—") + "ms";
+        const j = h.janitor || {};
+        const jState = j.state || j.status || (j.blocked ? "BLOCKED" : "OBSERVED");
+        document.getElementById("ops-janitor-state").textContent = String(jState);
+        document.getElementById("ops-janitor-detail").textContent =
+          j.summary || (Number.isInteger(j.findings_count) ? j.findings_count + " findings" : "Read-only local Janitor check");
+        const forbidden = Array.isArray(h.forbidden_actions) ? h.forbidden_actions.join(", ") : "deploy, publish, sign";
+        document.getElementById("ops-boundary-detail").textContent = "Locked: " + forbidden;
+        statusEl.textContent = "Local snapshot refreshed · read-only health view.";
+      } catch {
+        statusEl.textContent = "Ops health endpoint unavailable in this session.";
+      }
+    }
+    function toggleOpsDrawer(force) {
+      const nextOpen = typeof force === "boolean" ? force : opsDrawer.hidden;
+      opsDrawer.hidden = !nextOpen;
+      opsDrawerBtn.setAttribute("aria-expanded", String(nextOpen));
+      if (nextOpen) refreshOpsHealth();
+    }
+    opsDrawerBtn.addEventListener("click", () => toggleOpsDrawer());
+    document.getElementById("ops-drawer-close").addEventListener("click", () => toggleOpsDrawer(false));
+    document.getElementById("ops-health-refresh").addEventListener("click", () => refreshOpsHealth());
+    let streamRevision = 0;
+    let streamController = null;
+    let streamActive = false;
+    let streamDisabled = false;
+    let streamReconnectTimer = null;
+    function setStreamState(active) {
+      streamActive = active;
+      streamBadge.textContent = active ? "SSE Push" : "Polling";
+      streamBadge.dataset.tone = active ? "safe" : "locked";
+    }
+    function stopStream() {
+      clearTimeout(streamReconnectTimer);
+      streamReconnectTimer = null;
+      if (streamController) {
+        streamController.abort();
+        streamController = null;
+      }
+      setStreamState(false);
+    }
+    async function startStream() {
+      if (streamDisabled || streamController || paused || document.hidden || !agentEpoch) return;
+      const epoch = agentEpoch, generation = checkGeneration;
+      const controller = new AbortController();
+      streamController = controller;
+      const current = () => streamController === controller && epoch === agentEpoch &&
+        generation === checkGeneration && !paused && !document.hidden;
+      let idle = setTimeout(() => controller.abort(), 3500);
+      try {
+        const response = await fetch("/api/live/stream", {
+          headers: {"X-Factory-Studio-Token": token, "Accept": "text/event-stream"},
+          signal: controller.signal,
+        });
+        if (!current()) return;
+        const isStream = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() === "text/event-stream";
+        if (!response.ok || !response.body || !isStream) {
+          if (response.ok || response.status === 404 || response.status === 405) streamDisabled = true;
+          throw new Error("stream unavailable");
+        }
+        // Polling remains authoritative until a complete frame arrives.
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (current()) {
+          const {value, done} = await reader.read();
+          if (done || !current() || controller.signal.aborted) break;
+          clearTimeout(idle);
+          idle = setTimeout(() => controller.abort(), 20000);
+          buffer += decoder.decode(value, {stream: true});
+          let sep;
+          while ((sep = buffer.indexOf("\n\n")) !== -1) {
+            const chunk = buffer.slice(0, sep);
+            buffer = buffer.slice(sep + 2);
+            const dataLines = [];
+            for (const line of chunk.split("\n")) {
+              if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+            }
+            if (!dataLines.length) continue;
+            try {
+              const frame = JSON.parse(dataLines.join("\n"));
+              failures = 0;
+              reconnect.hidden = true;
+              if (current()) {
+                paint(frame);
+                ++streamRevision;
+                setStreamState(true);
+                clearTimeout(timer);
+                idleTag = null;
+                bindAgentFrame(epoch);
+                refreshScope();
+                paintAgent();
+              }
+            } catch { throw new Error("Invalid live frame"); }
+          }
+        }
+      } catch {
+        // Fall back silently to adaptive polling.
+      } finally {
+        clearTimeout(idle);
+        controller.abort();
+        if (streamController !== controller) return;
+        streamController = null;
+        const resume = streamActive;
+        setStreamState(false);
+        if (!paused && !document.hidden) {
+          // A failed handshake never took ownership of the polling timer.
+          if (resume) {
+            clearTimeout(timer);
+            timer = setTimeout(poll, isActive ? 350 : 750);
+          }
+          if (!streamDisabled) {
+            streamReconnectTimer = setTimeout(startStream, 1500);
+          }
+        }
+      }
     }
     let failures = 0;
     const reconnect = document.getElementById("reconnect");
     reconnect.addEventListener("click", () => {
       failures = 0;
+      streamDisabled = false;
       clearTimeout(timer);
+      stopStream();
       signal("idle", "Connecting");
       poll();
+      startStream();
     });
     function pollSignal() {
       if (typeof AbortSignal.timeout === "function") return AbortSignal.timeout(3500);
@@ -4090,7 +4473,8 @@
     });
     registerLiveAgent();
     async function poll() {
-      if (inFlight || paused || document.hidden) return;
+      if (inFlight || streamActive || paused || document.hidden || !agentEpoch) return;
+      const readRevision = streamRevision;
       const generation=checkGeneration;
       inFlight = true;
       try {
@@ -4098,7 +4482,7 @@
         if (idleTag && !isActive) headers["If-None-Match"] = idleTag;
         const epoch=agentEpoch;
         const response = await fetch("/api/live", {headers, signal: pollSignal()});
-        if (generation!==checkGeneration) return;
+        if (generation!==checkGeneration || readRevision!==streamRevision || streamActive) return;
         if (response.status === 304 && headers["If-None-Match"]) {
           bindAgentFrame(epoch);
           refreshScope();
@@ -4108,7 +4492,7 @@
         }
         if (!response.ok) throw new Error("Activity unavailable");
         const data = await response.json();
-        if (generation!==checkGeneration) return;
+        if (generation!==checkGeneration || readRevision!==streamRevision || streamActive) return;
         failures = 0;
         if (!paused && !document.hidden) {
           paint(data);
@@ -4119,7 +4503,7 @@
         }
         reconnect.hidden = true;
       } catch {
-        if (generation!==checkGeneration) return;
+        if (generation!==checkGeneration || readRevision!==streamRevision || streamActive) return;
         idleTag = null;
         if (!paused && !document.hidden) {
           isActive = false;
@@ -4161,7 +4545,7 @@
       } finally {
         inFlight = false;
         const retry = failures ? Math.min(15000, 1800 * 2 ** (failures - 1)) : isActive ? 350 : 750;
-        if (!paused && !document.hidden) timer = setTimeout(poll, retry);
+        if (!paused && !document.hidden && !streamActive) timer = setTimeout(poll, retry);
       }
     }
     setInterval(() => {
@@ -4173,6 +4557,7 @@
       idleTag = null;
       clearTimeout(timer);
       if (document.hidden) {
+        stopStream();
         resetScope();
         sessionUsage=null;
         showSessionAlerts();
@@ -4181,9 +4566,10 @@
         seenCommands = undefined;
         dispatch = null;
       }
-      if (!document.hidden) { traceRoute(); poll(); }
+      if (!document.hidden) { traceRoute(); poll(); startStream(); }
     });
     poll();
+    startStream();
   </script>
 </body>
 </html>
