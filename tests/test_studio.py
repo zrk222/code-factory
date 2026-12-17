@@ -5405,6 +5405,33 @@ def test_live_phone_auto_rewards_receipt_and_real_progress(tmp_path):
             page.locator("#panel-coach-label").click()
             page.locator("#studio-proof").click()
             expect(page.locator("#studio-result")).to_contain_text("Inputs changed")
+            result = page.locator("#studio-result")
+            proof = page.locator("#studio-proof")
+            page.evaluate("""() => {
+                const original = window.fetch;
+                window.fetch = (url, options) => {
+                    if (url !== "/api/live/studio") return original(url, options);
+                    window.fetch = original;
+                    return new Promise(resolve => {
+                        window.finishReview = () => resolve(Response.json({status: "CAUGHT"}));
+                    });
+                };
+            }""")
+            proof.press("Enter")
+            expect(result).to_contain_text("Checking")
+            page.locator("#pause").click()
+            expect(proof).to_be_disabled()
+            expect(result).not_to_contain_text("Checking")
+            page.locator("#pause").click()
+            expect(proof).to_be_enabled()
+            proof.click()
+            expect(result).to_contain_text("Inputs changed")
+            page.evaluate(
+                "() => { finishReview(); return new Promise(requestAnimationFrame); }"
+            )
+            expect(result).to_contain_text("Inputs changed")
+            page.evaluate("resetScope()")
+            expect(result).not_to_contain_text("Inputs changed")
             page.locator("#panel-coach-label").click()
             expect(page.locator("#token-savings #live-progress-card")).to_be_visible()
             expect(page.locator("#live-progress-arc")).to_have_attribute(

@@ -1041,7 +1041,7 @@
     <section class="pilot" aria-label="Workspace coach">
       <div id="studio-review">
         <strong>Factory Studio</strong>
-        <button type="button" id="studio-proof" aria-controls="studio-result">Review latest proof</button>
+        <button type="button" id="studio-proof" aria-controls="studio-result" disabled>Review latest proof</button>
         <span id="studio-result" role="status">Native and TypeScript receipts · read only</span>
       </div>
       <div class="pilot-head">
@@ -3207,8 +3207,14 @@
     const reviewPanel = pilotNode("review-scope");
     let scopeSequence=0, scopeKey, scopeData, scopeTime=0, scopePending=false;
     let scopeTag=null, scopePoll=0;
+    const proofButton=pilotNode("studio-proof"), proofResult=pilotNode("studio-result");
+    const proofPrompt=proofResult.textContent;
+    let proofRequest=null;
     function resetScope() {
       ++scopeSequence;
+      proofRequest=null;
+      proofButton.disabled=paused || document.hidden || !!failures;
+      if (proofResult.textContent!==proofPrompt) proofResult.textContent=proofPrompt;
       scopeTag=null;
       scopePoll=0;
       scopeData=null;
@@ -3358,20 +3364,25 @@
       }
     }
     pilotNode("scope-refresh").addEventListener("click",()=>refreshScope(true));
-    pilotNode("studio-proof").addEventListener("click",async event=>{
-      const button=event.currentTarget, result=pilotNode("studio-result");
-      button.disabled=true;
-      result.textContent="Checking the latest receipt…";
+    proofButton.addEventListener("click",async()=>{
+      if (proofButton.disabled || paused || document.hidden || failures) return;
+      const request=proofRequest=Symbol();
+      proofButton.disabled=true;
+      proofResult.textContent="Checking the latest receipt…";
       try {
         const response=await fetch("/api/live/studio",{headers:{"X-Factory-Studio-Token":token},cache:"no-store",signal:pollSignal()});
         if (!response.ok) throw new Error();
         const {status}=await response.json();
+        if (request!==proofRequest) return;
         const labels={NO_RECEIPT:"No reviewed native or TypeScript receipt.",STALE:"Inputs changed. Run First Proof again.",
           CAUGHT:"Test caught the change.",MISSED:"Test missed the change. Strengthen the assertion.",
           BLOCKED:"Proof blocked. Check the inputs.",INCOMPLETE:"Evidence incomplete. Check the receipt."};
-        result.textContent=Object.hasOwn(labels,status) ? labels[status]+" · "+new Date().toLocaleTimeString() : "Receipt unavailable. Check First Proof.";
-      } catch { result.textContent="Review unavailable. Reconnect and retry."; }
-      finally { button.disabled=false; }
+        proofResult.textContent=Object.hasOwn(labels,status) ? labels[status]+" · "+new Date().toLocaleTimeString() : "Receipt unavailable. Check First Proof.";
+      } catch {
+        if (request===proofRequest) proofResult.textContent="Review unavailable. Reconnect and retry.";
+      } finally {
+        if (request===proofRequest) { proofRequest=null; proofButton.disabled=false; }
+      }
     });
     function paintCoach(data) {
       pilotNext.disabled=paused || document.hidden || !!failures;
@@ -3534,6 +3545,7 @@
         data={...data,active_by_brick:{...data.active_by_brick,factory}};
       }
       latestLive = data;
+      if (!proofRequest && proofButton.disabled) proofButton.disabled=false;
       paintPolyglot(data);
       const daily = data.daily_check;
       const check = document.getElementById("last-check");
