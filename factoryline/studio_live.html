@@ -1223,7 +1223,7 @@
         <article class="ops-health-card">
           <strong>Static Scan Cache</strong>
           <span class="ops-metric" id="ops-cache-hits">—</span>
-          <span class="details" id="ops-cache-detail">Content-addressed fail-closed cache</span>
+          <span class="details" id="ops-cache-detail">Matches reverified scan digests only</span>
         </article>
         <article class="ops-health-card">
           <strong>Live Push Transport</strong>
@@ -4004,7 +4004,7 @@
         const h = await res.json();
         const c = h.scan_cache || {};
         document.getElementById("ops-cache-hits").textContent =
-          (c.mem_hits || 0) + " mem · " + (c.disk_hits || 0) + " disk hits";
+          (c.mem_hits || 0) + " mem · " + (c.disk_hits || 0) + " disk matches · reverified";
         document.getElementById("ops-cache-detail").textContent =
           (c.mem_entries || 0) + "/" + (c.mem_capacity || 32) + " mem · " +
           (c.disk_entries || 0) + "/" + (c.disk_capacity || 64) + " disk · misses " + (c.misses || 0) +

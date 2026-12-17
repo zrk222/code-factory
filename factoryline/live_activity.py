@@ -3697,3 +3697,204 @@ def activity_identity(root: Path) -> dict:
         "revision_pulse": "git.v2",
         "pulse": "last-run.v1",
     }
+
+
+_LIVE_SSE_LOCK = threading.Lock()
+_LIVE_SSE_CLIENTS = 0
+_LIVE_SSE_MAX_SECONDS = 55.0
+_LIVE_SSE_KEEPALIVE_SECONDS = 15.0
+
+
+class _LiveTransport:
+    """Live reads and opt-in policy changes on a token-checked Studio handler."""
+
+    def _serve_reporting(self):
+        if (
+            not self._has_local_host()
+            or not self._has_valid_token()
+            or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
+        ):
+            self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+            return
+        self._json(
+            200,
+            reporting_snapshot(self.studio_root, read=self.path.endswith("/summary")),
+        )
+
+    def _package_status(self, root):
+        """Check only the selected Assembly on explicit request, never on a poll."""
+
+        from . import compat_sha
+
+        assembly = _assembly_view(root) or {}
+        feature = assembly.get("feature")
+        if not isinstance(feature, str) or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", feature
+        ):
+            return {"status": "NO_MISSION"}
+        view = self._persisted_intent(root, feature)
+        if (
+            not view
+            or not view.get("run_id")
+            or compat_sha(view["run_id"]) != assembly.get("run_sha256")
+            or (
+                view["status"] == "LOCAL_PACKAGE_READY"
+                and assembly.get("status") != "completed"
+            )
+            or (
+                view["status"] == "WAITING_FOR_HUMAN"
+                and assembly.get("status") != "waiting_for_human"
+            )
+        ):
+            return {"status": "UNVERIFIED"}
+        return {
+            "status": view["status"],
+            "feature": feature,
+            "receipt": view["state_sha256"],
+            "run_sha256": assembly["run_sha256"],
+            **({"checkpoint": view["checkpoint"]} if "checkpoint" in view else {}),
+        }
+
+    def _serve_ops_health(self) -> None:
+        from time import monotonic as _real_monotonic
+
+        if (
+            not self._has_local_host()
+            or not self._has_valid_token()
+            or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
+        ):
+            self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+            return
+        t0 = _real_monotonic()
+        try:
+            janitor = self._janitor_payload(self.studio_root)
+        except Exception:
+            janitor = {"state": "UNAVAILABLE"}
+        with _LIVE_SSE_LOCK:
+            clients = _LIVE_SSE_CLIENTS
+        payload = {
+            "schema": "factory.live-ops-health.v1",
+            "janitor": janitor,
+            "scan_cache": self._scan_cache_stats(),
+            "live_stream": {
+                "transport": "sse",
+                "active_clients": clients,
+                "generation": live_generation(),
+            },
+            "forbidden_actions": sorted(self._forbidden_actions),
+            "assisted": getattr(self, "assistant", None) is not None,
+            "query_ms": round((_real_monotonic() - t0) * 1000, 2),
+        }
+        self._json(200, payload)
+
+    def _serve_live_stream(self) -> None:
+        """Loopback token-authenticated Server-Sent Events push for instant Brick updates."""
+        global _LIVE_SSE_CLIENTS
+        from time import monotonic as _real_monotonic
+
+        if (
+            not self._has_local_host()
+            or not self._has_valid_token()
+            or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
+        ):
+            self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+            return
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Connection", "close")
+        self.send_header(
+            "Content-Security-Policy",
+            f"default-src 'none'; frame-ancestors {self.frame_ancestors}",
+        )
+        self.end_headers()
+        with _LIVE_SSE_LOCK:
+            _LIVE_SSE_CLIENTS += 1
+        started = _real_monotonic()
+        last_sent = started
+        last_etag: str | None = None
+        last_gen = live_generation()
+        try:
+            while _real_monotonic() - started < _LIVE_SSE_MAX_SECONDS:
+                try:
+                    body, etag = self._shared_snapshot(self.studio_root, context=False)
+                except TimeoutError:
+                    self.wfile.write(b": busy\n\n")
+                    self.wfile.flush()
+                    last_gen = wait_for_live_change(last_gen, timeout=0.5)
+                    continue
+                if etag != last_etag:
+                    clean_id = etag.strip('"')
+                    frame_bytes = (
+                        f"event: frame\nid: {clean_id}\ndata: ".encode("utf-8")
+                        + body
+                        + b"\n\n"
+                    )
+                    self.wfile.write(frame_bytes)
+                    self.wfile.flush()
+                    last_etag = etag
+                    last_sent = _real_monotonic()
+                elif _real_monotonic() - last_sent >= _LIVE_SSE_KEEPALIVE_SECONDS:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+                    last_sent = _real_monotonic()
+                remaining = _LIVE_SSE_MAX_SECONDS - (_real_monotonic() - started)
+                if remaining <= 0:
+                    break
+                last_gen = wait_for_live_change(last_gen, timeout=min(1.5, remaining))
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+        finally:
+            with _LIVE_SSE_LOCK:
+                _LIVE_SSE_CLIENTS = max(0, _LIVE_SSE_CLIENTS - 1)
+
+    def _post_ops(self) -> None:
+        set_policy = getattr(self.assistant, "set_policy", None)
+        if not callable(set_policy):
+            return self._reject_post(405, "READ_ONLY", "Ops controls are unavailable.")
+        if not (
+            self._has_local_host()
+            and self.headers.get_all("Origin") == ["http://" + self.headers["Host"]]
+            and self.headers.get_all("Sec-Fetch-Site") == ["same-origin"]
+            and "Transfer-Encoding" not in self.headers
+            and self._has_valid_token()
+        ):
+            self._reject_post(403, "REFUSED", "Use the local assisted tab.")
+            return
+        length = self._content_length()
+        if length is None:
+            return
+        if length <= 0 or length > 1024:
+            self._drain_rejected_body(length)
+            self._error(413, "BODY_LIMIT", "Ops request body must be 1-1024 bytes")
+            return
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            self._error(400, "INVALID_JSON", "Expected a JSON object")
+            return
+        if not isinstance(payload, dict) or not payload:
+            self._error(400, "INVALID_PAYLOAD", "Expected a non-empty JSON object")
+            return
+        allowed_keys = {"resolution_mode", "paused", "reset_breaker"}
+        unknown = set(payload) - allowed_keys
+        if unknown:
+            self._error(
+                403,
+                "FORBIDDEN_FIELD",
+                "Only bounded local ops policy fields are accepted.",
+            )
+            return
+        try:
+            updated = set_policy(
+                resolution_mode=payload.get("resolution_mode"),
+                paused=payload.get("paused"),
+                reset_breaker=payload.get("reset_breaker", False),
+            )
+        except ValueError as exc:
+            self._error(400, "INVALID_POLICY", str(exc))
+            return
+        self._json(200, updated)

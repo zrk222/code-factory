@@ -864,3 +864,107 @@ def _janitor_blob(entry: bytes, staged: bool) -> tuple[str, str] | None:
     if fields[0] not in {"100644", "100755"} or (staged and fields[2] != "0"):
         return None
     return path.decode("utf-8"), fields[1 if staged else 2]
+
+
+_STATIC_SCAN_DISK_MAX_ENTRIES = 64
+_STATIC_SCAN_DISK_MAX_BYTES = 1024
+
+
+def _static_scan_cache_dir() -> Path | None:
+    import os
+
+    raw = os.environ.get("FACTORY_SCAN_CACHE_DIR")
+    if raw is not None and raw.strip() in {"0", "false", "off", "none"}:
+        return None
+    base = (
+        Path(raw.strip())
+        if raw and raw.strip()
+        else Path.home() / ".cache" / "factoryline" / "scan-v2"
+    )
+    return None if not base.is_absolute() or base.is_symlink() else base
+
+
+def _read_scan_cache(disk_cache_key):
+    cache_dir = _static_scan_cache_dir()
+    if cache_dir is None:
+        return None
+    entry_path = cache_dir / f"cf-scan-{disk_cache_key}.json"
+    try:
+        if (
+            entry_path.is_symlink()
+            or not entry_path.is_file()
+            or entry_path.stat().st_size > _STATIC_SCAN_DISK_MAX_BYTES
+        ):
+            return None
+        with entry_path.open("rb") as handle:
+            raw = handle.read(_STATIC_SCAN_DISK_MAX_BYTES + 1)
+        if len(raw) > _STATIC_SCAN_DISK_MAX_BYTES:
+            return None
+        doc = json.loads(raw.decode("utf-8"))
+        if (
+            not isinstance(doc, dict)
+            or doc.get("schema") != "cf.static-scan-cache-entry.v1"
+            or doc.get("key") != disk_cache_key
+            or not isinstance(doc.get("payload"), dict)
+        ):
+            return None
+        expected_sha = hashlib.sha256(
+            json.dumps(doc["payload"], sort_keys=True, separators=(",", ":")).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        if doc.get("payload_sha256") != expected_sha:
+            return None
+        return doc["payload"]
+    except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
+        return None
+
+
+def _scan_cache_files(cache_dir):
+    return (
+        p
+        for p in cache_dir.glob("cf-scan-*.json")
+        if re.fullmatch(r"cf-scan-[a-f0-9]{64}\.json", p.name)
+        and not p.is_symlink()
+        and p.is_file()
+    )
+
+
+def _static_scan_disk_prune(cache_dir: Path) -> None:
+    entries = list(_scan_cache_files(cache_dir))
+    if len(entries) <= _STATIC_SCAN_DISK_MAX_ENTRIES:
+        return
+    entries.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in entries[_STATIC_SCAN_DISK_MAX_ENTRIES:]:
+        old.unlink(missing_ok=True)
+
+
+def _write_scan_cache(disk_cache_key, encoded_payload, payload_copy):
+    import tempfile
+
+    cache_dir = _static_scan_cache_dir()
+    if cache_dir is None:
+        return
+    try:
+        cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        entry = {
+            "schema": "cf.static-scan-cache-entry.v1",
+            "key": disk_cache_key,
+            "payload_sha256": hashlib.sha256(encoded_payload).hexdigest(),
+            "payload": payload_copy,
+        }
+        raw = json.dumps(entry, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        if len(raw) > _STATIC_SCAN_DISK_MAX_BYTES:
+            return
+        dest = cache_dir / f"cf-scan-{disk_cache_key}.json"
+        fd, tmp_name = tempfile.mkstemp(dir=cache_dir, prefix=".scan-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+            os.replace(tmp_name, dest)
+        except BaseException:
+            Path(tmp_name).unlink(missing_ok=True)
+            raise
+        _static_scan_disk_prune(cache_dir)
+    except OSError:
+        return

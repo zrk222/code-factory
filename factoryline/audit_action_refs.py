@@ -17,6 +17,13 @@ from typing import Any
 from pathlib import Path
 
 from .runtime_audit_common import canonical_bytes
+from .repo_coordination import (
+    _STATIC_SCAN_DISK_MAX_ENTRIES,
+    _static_scan_cache_dir,
+    _read_scan_cache,
+    _write_scan_cache,
+    _scan_cache_files,
+)
 
 from .audit_taxonomy import _canonical
 from .agent_contract import (
@@ -2759,8 +2766,6 @@ def _collect_security_scan_inputs(audit, transaction, runtime_requested):
 _STATIC_SCAN_MEM_CACHE_LOCK = threading.Lock()
 _STATIC_SCAN_MEM_CACHE: dict[str, dict[str, Any]] = {}
 _STATIC_SCAN_MEM_MAX = 32
-_STATIC_SCAN_DISK_MAX_ENTRIES = 64
-_STATIC_SCAN_DISK_MAX_BYTES = 4 * 1024 * 1024
 _STATIC_SCAN_ENGINE_DIGEST: str | None = None
 _STATIC_SCAN_CACHE_STATS: dict[str, int] = {
     "mem_hits": 0,
@@ -2776,8 +2781,7 @@ def static_scan_cache_clear(*, disable_disk: bool = False) -> None:
     global _STATIC_SCAN_DISK_DISABLED_AFTER_CLEAR
     with _STATIC_SCAN_MEM_CACHE_LOCK:
         _STATIC_SCAN_MEM_CACHE.clear()
-        if disable_disk:
-            _STATIC_SCAN_DISK_DISABLED_AFTER_CLEAR = True
+        _STATIC_SCAN_DISK_DISABLED_AFTER_CLEAR = disable_disk
 
 
 def static_scan_cache_stats() -> dict[str, Any]:
@@ -2786,9 +2790,7 @@ def static_scan_cache_stats() -> dict[str, Any]:
     disk_entries = 0
     if cache_dir is not None and cache_dir.is_dir():
         try:
-            disk_entries = sum(
-                1 for p in cache_dir.iterdir() if p.name.endswith(".json")
-            )
+            disk_entries = sum(1 for _ in _scan_cache_files(cache_dir))
         except OSError:
             disk_entries = 0
     with _STATIC_SCAN_MEM_CACHE_LOCK:
@@ -2845,300 +2847,28 @@ def _static_scan_engine_digest() -> str:
     return _STATIC_SCAN_ENGINE_DIGEST
 
 
-def _static_scan_cache_dir() -> Path | None:
-    import os
-    import tempfile
-
-    raw = os.environ.get("FACTORY_SCAN_CACHE_DIR")
-    if raw is not None and raw.strip() in {"0", "false", "off", "none"}:
-        return None
-    base = (
-        Path(raw.strip())
-        if raw and raw.strip()
-        else Path(tempfile.gettempdir()) / "factoryline-scan-cache-v1"
-    )
-    return base
-
-
-def _static_scan_helpers_unpatched(audit) -> bool:
-    """Bypass full-report cache whenever tests monkeypatch core scan hooks."""
-    from . import finite_capture
-
-    checks = (
-        (getattr(audit, "_security_scan_tree", None), "factoryline.review_audits"),
-        (getattr(audit, "_security_scan_file", None), "factoryline.review_audits"),
-        (
-            getattr(audit, "_security_scan_file_snapshot", None),
-            "factoryline.review_audits",
-        ),
-        (getattr(audit, "_security_source_bytes", None), "factoryline.review_audits"),
-        (
-            getattr(audit, "_verify_security_bindings", None),
-            "factoryline.review_audits",
-        ),
-        (getattr(audit, "local_file", None), "factoryline.runtime_audit_common"),
-        (
-            getattr(finite_capture, "_foreign_provider_mutation_cache", None),
-            "factoryline.finite_capture",
-        ),
-    )
-    return all(
-        fn is not None and getattr(fn, "__module__", None) == mod for fn, mod in checks
-    )
-
-
-def _static_scan_disk_read(
-    disk_cache_key: str, mem_cache_key: str
-) -> dict[str, Any] | None:
-    import copy
-
-    cache_dir = _static_scan_cache_dir()
-    if cache_dir is None:
-        return None
-    entry_path = cache_dir / f"{disk_cache_key[:32]}.json"
-    try:
-        if (
-            not entry_path.is_file()
-            or entry_path.stat().st_size > _STATIC_SCAN_DISK_MAX_BYTES
-        ):
-            return None
-        doc = json.loads(entry_path.read_bytes().decode("utf-8"))
-        if (
-            not isinstance(doc, dict)
-            or doc.get("schema") != "cf.static-scan-cache-entry.v1"
-            or doc.get("key") != disk_cache_key
-            or not isinstance(doc.get("payload"), dict)
-        ):
-            return None
-        expected_sha = hashlib.sha256(
-            json.dumps(doc["payload"], sort_keys=True, separators=(",", ":")).encode(
-                "utf-8"
-            )
-        ).hexdigest()
-        if doc.get("payload_sha256") != expected_sha:
-            return None
-        with _STATIC_SCAN_MEM_CACHE_LOCK:
-            _STATIC_SCAN_CACHE_STATS["disk_hits"] += 1
-            _STATIC_SCAN_MEM_CACHE[mem_cache_key] = copy.deepcopy(doc["payload"])
-            while len(_STATIC_SCAN_MEM_CACHE) > _STATIC_SCAN_MEM_MAX:
-                _STATIC_SCAN_MEM_CACHE.pop(next(iter(_STATIC_SCAN_MEM_CACHE)))
-        return doc["payload"]
-    except (OSError, UnicodeError, ValueError, TypeError):
-        return None
-
-
-def _static_scan_cache_keys(
-    audit,
-    transaction,
-    *,
-    security_only: bool,
-    tenant_read_scopes,
-    tenant_policy_applies: bool,
-    tenant_read_configuration,
-    analysis_profile: str,
-    provider_contracts,
-    selected_policy: str,
-    max_files,
-):
-    import sys
-
-    workspace, files = transaction.workspace, transaction.files
-    source_bytes, source_bindings, manifest, source_cacheable = (
-        audit._oracle_source_inputs(workspace, files)
-    )
-    preloaded = {
-        (workspace, tuple(files), audit.DEFAULT_ORACLE_SOURCE_RETENTION_BYTES): (
-            source_bytes,
-            source_bindings,
-            manifest,
-            source_cacheable,
-        )
-    }
-    if not source_cacheable:
-        return None, preloaded
-    _, collection_identity = audit._pytest_collection_config(
-        workspace, files, allow_unknown=security_only
-    )
-    _, _, config_identity, config_cacheable, _ = audit.integrity.oracle_configuration(
-        workspace,
-        files,
-        audit._declared_typecheck_sources,
-        audit._security_source_bytes,
-        audit.MAX_BYTES,
-    )
-    if not config_cacheable:
-        return None, preloaded
-    config_identity = audit.contracts.import_configuration(
-        config_identity, collection_identity, len(files)
-    )
-    oracle_key = audit._oracle_context_cache_key(Path("."), manifest, config_identity)
-    key_payload = {
-        "schema": "cf.static-scan-cache.v1",
-        "oracle_key": oracle_key,
-        "engine_sha256": _static_scan_engine_digest(),
-        "tenant_read_calls": list(transaction.tenant_read_calls),
-        "tenant_read_bindings": {
-            k: list(v) for k, v in sorted(transaction.tenant_read_bindings.items())
-        },
-        "tenant_read_scopes": tenant_read_scopes,
-        "tenant_policy_applies": bool(tenant_policy_applies),
-        "tenant_read_configuration": tenant_read_configuration,
-        "analysis_profile": analysis_profile,
-        "provider_contracts": list(provider_contracts or ()),
-        "selected_policy": selected_policy,
-        "security_only": bool(security_only),
-        "max_files": max_files,
-    }
-    mem_cache_key = hashlib.sha256(
-        json.dumps(key_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
-    disk_payload = {
-        **{k: v for k, v in key_payload.items() if k != "oracle_key"},
-        "python_mm": list(sys.version_info[:2]),
-        "manifest": manifest,
-        "config_identity": config_identity,
-    }
-    disk_cache_key = hashlib.sha256(
-        json.dumps(disk_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
-    return (mem_cache_key, disk_cache_key), preloaded
-
-
-def _static_scan_cache_lookup(
-    audit,
-    transaction,
-    *,
-    runtime_requested: bool,
-    bind_collection_receipt: bool,
-    source_partition,
-    tenant_read_scopes,
-    tenant_policy_applies: bool,
-    tenant_read_configuration,
-    analysis_profile: str,
-    provider_contracts,
-    selected_policy: str,
-    max_files,
-):
-    """Fail-closed content-bound cache lookup; returns (cache_key, hit_report, preloaded_map)."""
-    import copy
-
-    if (
-        not transaction.cache_enabled
-        or runtime_requested
-        or transaction.profile.get("conditional")
-        or bind_collection_receipt
-        or source_partition is not None
-        or not _static_scan_helpers_unpatched(audit)
-    ):
-        return None, None, None
-    security_only = audit._SECURITY_ONLY_SCAN.get() is True
-    try:
-        cache_key, preloaded = _static_scan_cache_keys(
-            audit,
-            transaction,
-            security_only=security_only,
-            tenant_read_scopes=tenant_read_scopes,
-            tenant_policy_applies=tenant_policy_applies,
-            tenant_read_configuration=tenant_read_configuration,
-            analysis_profile=analysis_profile,
-            provider_contracts=provider_contracts,
-            selected_policy=selected_policy,
-            max_files=max_files,
-        )
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
-        return None, None, None
-    if cache_key is None:
-        return None, None, preloaded
-
-    mem_cache_key, disk_cache_key = cache_key
+def _record_static_match(report):
+    """Deduplicate verified fingerprints only. A stored match never supplies a verdict."""
+    digest = report.get("audit_sha256")
+    if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
+        return
+    key = hashlib.sha256((_static_scan_engine_digest() + digest).encode()).hexdigest()
+    payload = {"audit_sha256": digest}
     with _STATIC_SCAN_MEM_CACHE_LOCK:
-        mem_hit = _STATIC_SCAN_MEM_CACHE.get(mem_cache_key)
-        if mem_hit is not None:
+        if key in _STATIC_SCAN_MEM_CACHE:
             _STATIC_SCAN_CACHE_STATS["mem_hits"] += 1
-            record_hit = getattr(audit, "_oracle_context_cache_record_hit", None)
-            if callable(record_hit):
-                record_hit()
-            return cache_key, copy.deepcopy(mem_hit), preloaded
+            return
         disk_allowed = not _STATIC_SCAN_DISK_DISABLED_AFTER_CLEAR
-
-    if disk_allowed:
-        disk_hit = _static_scan_disk_read(disk_cache_key, mem_cache_key)
-        if disk_hit is not None:
-            return cache_key, disk_hit, preloaded
+    matched = disk_allowed and _read_scan_cache(key) == payload
     with _STATIC_SCAN_MEM_CACHE_LOCK:
-        _STATIC_SCAN_CACHE_STATS["misses"] += 1
-    return cache_key, None, preloaded
-
-
-def _static_scan_disk_prune(cache_dir: Path) -> None:
-    entries = list(cache_dir.glob("*.json"))
-    if len(entries) <= _STATIC_SCAN_DISK_MAX_ENTRIES:
-        return
-    entries.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    for old in entries[_STATIC_SCAN_DISK_MAX_ENTRIES:]:
-        old.unlink(missing_ok=True)
-
-
-def _static_scan_cache_store(cache_key, report: dict[str, Any]) -> None:
-    if not cache_key or not isinstance(report, dict):
-        return
-    mem_cache_key, disk_cache_key = cache_key
-    import copy
-    import os
-    import tempfile
-
-    try:
-        encoded_payload = json.dumps(
-            report, sort_keys=True, separators=(",", ":")
-        ).encode("utf-8")
-        if len(encoded_payload) > _STATIC_SCAN_DISK_MAX_BYTES:
-            return
-        payload_copy = json.loads(encoded_payload.decode("utf-8"))
-    except (TypeError, ValueError):
-        return
-
-    with _STATIC_SCAN_MEM_CACHE_LOCK:
-        _STATIC_SCAN_CACHE_STATS["stores"] += 1
-        _STATIC_SCAN_MEM_CACHE[mem_cache_key] = copy.deepcopy(payload_copy)
-        while len(_STATIC_SCAN_MEM_CACHE) > _STATIC_SCAN_MEM_MAX:
+        _STATIC_SCAN_CACHE_STATS["disk_hits" if matched else "misses"] += 1
+        _STATIC_SCAN_MEM_CACHE[key] = payload
+        if len(_STATIC_SCAN_MEM_CACHE) > _STATIC_SCAN_MEM_MAX:
             _STATIC_SCAN_MEM_CACHE.pop(next(iter(_STATIC_SCAN_MEM_CACHE)))
-
-    cache_dir = _static_scan_cache_dir()
-    if cache_dir is None:
-        return
-    try:
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        entry = {
-            "schema": "cf.static-scan-cache-entry.v1",
-            "key": disk_cache_key,
-            "payload_sha256": hashlib.sha256(encoded_payload).hexdigest(),
-            "payload": payload_copy,
-        }
-        raw = json.dumps(entry, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        if len(raw) > _STATIC_SCAN_DISK_MAX_BYTES:
-            return
-        dest = cache_dir / f"{disk_cache_key[:32]}.json"
-        fd, tmp_name = tempfile.mkstemp(dir=cache_dir, prefix=".scan-", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(raw)
-            os.replace(tmp_name, dest)
-        except BaseException:
-            Path(tmp_name).unlink(missing_ok=True)
-            raise
-        _static_scan_disk_prune(cache_dir)
-    except OSError:
-        return
-
-
-def _collect_preloaded(audit, transaction, runtime_requested, inputs):
-    if inputs is None:
-        return _collect_security_scan_inputs(audit, transaction, runtime_requested)
-    token = audit._PRELOADED_ORACLE_INPUTS.set(inputs)
-    try:
-        return _collect_security_scan_inputs(audit, transaction, runtime_requested)
-    finally:
-        audit._PRELOADED_ORACLE_INPUTS.reset(token)
+        if not matched:
+            _STATIC_SCAN_CACHE_STATS["stores"] += 1
+    if disk_allowed and not matched:
+        _write_scan_cache(key, canonical_bytes(payload), payload)
 
 
 def _scan_profile(
@@ -3228,22 +2958,6 @@ def security_scan(
         tenant_read_calls = transaction.tenant_read_calls
         tenant_read_bindings = transaction.tenant_read_bindings
         files = transaction.files
-        static_cache_key, cached_report, preloaded_inputs = _static_scan_cache_lookup(
-            audit,
-            transaction,
-            runtime_requested=runtime_requested,
-            bind_collection_receipt=bind_collection_receipt,
-            source_partition=source_partition,
-            tenant_read_scopes=tenant_read_scopes,
-            tenant_policy_applies=tenant_policy_applies,
-            tenant_read_configuration=tenant_read_configuration,
-            analysis_profile=analysis_profile,
-            provider_contracts=provider_contracts,
-            selected_policy=selected_policy,
-            max_files=max_files,
-        )
-        if cached_report is not None:
-            return cached_report
         (
             (
                 bindings,
@@ -3257,7 +2971,7 @@ def security_scan(
             primitive_source_bytes,
             producer_source_model,
             collection_identity,
-        ) = _collect_preloaded(audit, transaction, runtime_requested, preloaded_inputs)
+        ) = _collect_security_scan_inputs(audit, transaction, runtime_requested)
         receipt_observation = None
         if bind_collection_receipt:
             receipt_after = _capture_security_scan_collection(
@@ -3314,8 +3028,8 @@ def security_scan(
             producer_source_model,
             enabled=bind_collection_receipt,
         )
-        if static_cache_key is not None:
-            _static_scan_cache_store(static_cache_key, final_result)
+        if transaction.cache_enabled and not runtime_requested:
+            _record_static_match(final_result)
         return final_result
 
 

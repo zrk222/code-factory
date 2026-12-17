@@ -7596,10 +7596,21 @@ def test_static_scan_cache_cross_process_invalidation_and_tamper_rejection(
     assert aar.static_scan_cache_stats()["disk_hits"] == before_disk_hits + 1
 
     doc = json.loads(cache_files[0].read_text(encoding="utf-8"))
+    assert doc["payload"] == {"audit_sha256": cold["audit_sha256"]}
     doc["payload"]["state"] = "CLEAN"
+    # A writer able to recompute the unkeyed checksum still cannot supply a verdict.
+    import hashlib
+
+    doc["payload_sha256"] = hashlib.sha256(
+        json.dumps(doc["payload"], sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
     cache_files[0].write_text(json.dumps(doc), encoding="utf-8")
     aar.static_scan_cache_clear(disable_disk=False)
     assert audit.security_scan(repo) == cold
+
+    assert json.loads(cache_files[0].read_bytes())["payload"] == {
+        "audit_sha256": cold["audit_sha256"]
+    }
 
     target.write_text("def safe(x: int) -> int:\n    return x + 1\n", encoding="utf-8")
     updated = audit.security_scan(repo)
@@ -7661,3 +7672,17 @@ def test_unbound_readers_do_not_reuse_source_models(monkeypatch):
     assert memo.receiver_calls("unit.py", tree, calls, None) == ["read"]
     tree.body[0].value.func.attr = "refresh"
     assert memo.receiver_calls("unit.py", tree, calls, None) == ["refresh"]
+
+
+def test_scan_cache_prunes_only_owned_entries(tmp_path, monkeypatch):
+    from factoryline import repo_coordination as cache
+
+    other = [tmp_path / name for name in ("project.json", "cf-scan-not-owned.json")]
+    for path in other:
+        path.write_bytes(b"untouched")
+    monkeypatch.setattr(cache, "_STATIC_SCAN_DISK_MAX_ENTRIES", 1)
+    for key in ("a", "b"):
+        (tmp_path / f"cf-scan-{key * 64}.json").write_bytes(b"{}")
+    cache._static_scan_disk_prune(tmp_path)
+    assert len(list(cache._scan_cache_files(tmp_path))) == 1
+    assert all(path.read_bytes() == b"untouched" for path in other)

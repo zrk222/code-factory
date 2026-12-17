@@ -825,21 +825,6 @@ def _scan_missing_security_snapshot(
     )
 
 
-def _dedupe_source_bindings(bindings, error_type, operation):
-    unique, seen = [], {}
-    for binding in bindings:
-        rel = binding["path"]
-        sig = (binding["bytes"], binding["sha256"])
-        prev = seen.get(rel)
-        if prev is not None:
-            if prev != sig:
-                raise error_type(f"Evidence changed during {operation}: {rel}")
-            continue
-        seen[rel] = sig
-        unique.append(binding)
-    return unique
-
-
 def _verify_source_bindings(
     workspace,
     bindings,
@@ -853,13 +838,17 @@ def _verify_source_bindings(
     captured_out=None,
 ):
     """Reject any source binding whose bounded bytes changed before receipt creation."""
-    unique = _dedupe_source_bindings(bindings, error_type, operation)
+    # Separate observations of the same path must each survive a fresh read.
+    observations = tuple(bindings)
 
     def _verify_one(binding):
         rel = binding["path"]
         try:
+            current = workspace / rel
+            if current.stat().st_size > max_bytes:
+                raise error_type(f"Evidence changed during {operation}: {rel}")
             data = source_reader(workspace, rel)
-            if len(data) > max_bytes:
+            if len(data) > max_bytes or current.stat().st_size > max_bytes:
                 raise error_type(f"Evidence changed during {operation}: {rel}")
         except (OSError, UnicodeError, runtime_error) as exc:
             raise error_type(f"Evidence changed during {operation}: {rel}") from exc
@@ -869,8 +858,12 @@ def _verify_source_bindings(
 
     from .worker_budget import optimal_worker_count, ordered_work
 
-    workers = optimal_worker_count(items=len(unique), cap=8) if len(unique) >= 16 else 1
-    verified = ordered_work(_verify_one, unique, workers, batch_size=4)
+    workers = (
+        optimal_worker_count(items=len(observations), cap=8)
+        if len(observations) >= 16
+        else 1
+    )
+    verified = ordered_work(_verify_one, observations, workers, batch_size=4)
     if captured_out is not None:
         captured_out.update(dict(verified))
     else:
