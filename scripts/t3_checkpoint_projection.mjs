@@ -103,7 +103,7 @@ function exactCheckpoint(checkpoints, scope, ordinal) {
   const matches = checkpoints.filter((cp) => cp.scopeId === scope.id && cp.ordinalWithinScope === ordinal);
   const cp = matches[0];
   if (matches.length !== 1 || cp.threadId !== scope.threadId || cp.status !== "ready"
-    || !identifier(cp.id) || cp.ref !== checkpointRef(scope.id, ordinal)) {
+    || cp.conversationOnly !== undefined || !identifier(cp.id) || cp.ref !== checkpointRef(scope.id, ordinal)) {
     blocked("required checkpoint missing, stale, or ambiguous");
   }
   return cp;
@@ -157,7 +157,7 @@ async function readLocalSnapshot(address, sessionFile, registration) {
   };
   // Pin the first-party v2 contract before loading or sending any session credential.
   const descriptor = await read("/.well-known/t3/environment");
-  if (descriptor.serverVersion !== "0.1.14" || descriptor.orchestrationProtocolVersion !== 2
+  if (!["0.1.14", "0.1.16"].includes(descriptor.serverVersion) || descriptor.orchestrationProtocolVersion !== 2
     || descriptor.environmentId !== registration.environmentId) blocked("T3 environment or version mismatch");
 
   const session = await canonicalPath(sessionFile);
@@ -265,26 +265,24 @@ async function notifyOnce(args, registration, record, result, line) {
 }
 export const pollDelay = (prior, unchanged, remaining) =>
   Math.max(0, Math.min(remaining, unchanged ? Math.min(6000, prior * 2) : 1500));
-async function followCheckpoint(args, registration) {
+async function followCheckpoint(args, registration, firstSnapshot) {
   const seconds = Number(args.watch);
   if (!args.url || !Number.isSafeInteger(seconds) || seconds < 1 || seconds > 3600) {
     blocked("watch requires live loopback intake and an integer duration of 1 to 3600 seconds");
   }
   const deadline = Date.now() + seconds * 1000;
-  let previous = "";
-  let completedGeneration = "";
+  let previous = "", completedGeneration = "";
   let initialGeneration, lastGeneration, interval = 1500;
   do {
     let line, generation;
     try {
-      const value = await readLocalSnapshot(args.url, args["session-file"], registration);
+      const value = firstSnapshot ?? await readLocalSnapshot(args.url, args["session-file"], registration);
+      firstSnapshot = undefined;
       const record = await resolveCheckpoint(value, registration);
       initialGeneration ??= record.generation;
       generation = record.generation;
-      const result = await proofResult(
-        { ...args, status: args.status || completedGeneration === record.generation },
-        registration, record,
-      );
+      const status = args.status || completedGeneration === record.generation;
+      const result = await proofResult({ ...args, status }, registration, record);
       if (["CAUGHT", "MISSED", "SKIPPED"].includes(result.status)) {
         completedGeneration = record.generation;
       }
@@ -366,23 +364,24 @@ async function main() {
     registration.projectId = initialSnapshot?.projection?.thread?.projectId;
     registeredProjection(initialSnapshot, registration);
   }
-  if (args.watch !== undefined) return followCheckpoint(args, registration);
+  if (args.watch !== undefined) return followCheckpoint(args, registration, initialSnapshot);
   const snapshot = args.snapshot
     ? JSON.parse(await readFile(args.snapshot, "utf8"))
     : initialSnapshot ?? await readLocalSnapshot(args.url, args["session-file"], registration);
   const record = await resolveCheckpoint(snapshot, registration);
-  if (args.url) {
+  // proofResult revalidates after reading. Preflight writes and standalone exports too.
+  const readOnly = (args.mission || args.status) && !args.proof && args["bind-mission"] === undefined;
+  if (args.url && !readOnly) {
     const current = await resolveCheckpoint(
       await readLocalSnapshot(args.url, args["session-file"], registration), registration,
     );
     if (current.generation !== record.generation) blocked("checkpoint changed during resolution");
   }
+  const result = wantsMission || args.proof || args.status ? await proofResult(args, registration, record) : record;
   if (wantsMission) {
-    const mission = await proofResult(args, registration, record);
-    if (args.summary && typeof mission.operator_summary !== "string") blocked("mission summary requires a compatible FactoryLine");
-    process.stdout.write(`${args.summary ? mission.operator_summary : JSON.stringify(mission)}\n`);
+    if (args.summary && typeof result.operator_summary !== "string") blocked("mission summary requires a compatible FactoryLine");
+    process.stdout.write(`${args.summary ? result.operator_summary : JSON.stringify(result)}\n`);
   } else if (args.proof || args.status) {
-    const result = await proofResult(args, registration, record);
     process.stdout.write(`${feedbackLine(record, result)}\n`);
   } else {
     process.stdout.write(`${JSON.stringify(record)}\n`);

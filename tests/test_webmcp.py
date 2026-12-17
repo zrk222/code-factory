@@ -232,6 +232,8 @@ def test_live_jev_report_is_advisory_bounded_and_invalidated(tmp_path, monkeypat
             dict(prediction=None, advisory_label="INSUFFICIENT_EVIDENCE"),
         ],
     )
+    # An existing report can have distinct creation and change times on Windows.
+    path.write_text("pending")
     path.write_text(json.dumps(trial))
     result = snapshot()
     assert result == {
@@ -368,7 +370,9 @@ def test_live_studio_jev_handoff_resumes_only_the_same_app_and_thread(
 
 
 def test_live_webmcp_read_only_revisions_and_freshness():
-    source = (ROOT / "factoryline/studio_live.html").read_text(encoding="utf-8")
+    from factoryline.live_activity import viewer_template
+
+    source = viewer_template("studio_live.html", "fixture")
     block = source[
         source.index("    let agentFrameAt") : source.index(
             '    agentGo.addEventListener("click"'
@@ -379,6 +383,7 @@ def test_live_webmcp_read_only_revisions_and_freshness():
             "    function paintRunProgress"
         )
     ]
+    card = (ROOT / "docs/assets/first-proof-demo-proof-card.json").read_text("utf-8")
     assert webmcp_manifest()["live_tools"][0]["name"] == "factory.live_status"
     script = (
         r"""
@@ -402,6 +407,7 @@ window.toolManager={registerTool:async tool=>recorded.push(tool)};
 (async()=>{
  await registerLiveAgent();
  const [tool]=recorded;
+ const read=async(name,args={})=>recorded.find(t=>t.name==="factory."+name).execute(args);
  assert.equal(tool.name,'factory.live_status');
  assert(tool.naturalLanguageProperties.annotations.readOnlyHint);
  assert.equal((await tool.execute({})).state,'UNAVAILABLE');
@@ -416,6 +422,66 @@ window.toolManager={registerTool:async tool=>recorded.push(tool)};
  assert.equal((await tool.execute({})).verdict,'PASS');
  assert.equal((await tool.execute({since:first.revision})).next,'REVIEW_JEV');
  const beforeRetry=await tool.execute({});
+ const cap=()=>read("capabilities");
+ const q=async(name,args={})=>read(name,{ticket:(await cap()).ticket,...args});
+ const rights=await cap();
+ assert.equal(rights.tools.length,8);
+ assert(rights.tools.every(t=>pinOK(t.schema_sha256)));
+ assert(Object.values(rights.grants).every(v=>!v));
+ const ticket=rights.ticket;
+ const check=latestLive.daily_check;
+ check.evidence={total:2,files:4,omitted:0,items:[
+   {severity:"HIGH",lane:"static",baseline:"accepted",reviewable_fix:true},
+   {severity:"HIGH",lane:"pattern",baseline:"unknown",reviewable_fix:null}],
+   gaps:[{file:3,reason:"Missing evidence"}]};
+ const list=await read("findings",{ticket,severity:"HIGH",lane:"static",baseline:"accepted"});
+ assert.equal(list.rows.length,1);
+ assert.equal(list.rows[0].reviewable_fix,true);
+ assert.equal((await read("coverage",{ticket})).state,"STALE_TICKET");
+ assert.equal((await q("coverage")).rows[0].file,3);
+ assert.equal((await q("prepare",{kind:"waiver"})).human_required,true);
+ await assert.rejects(read("findings",{ticket,execute:true}));
+ await assert.rejects(read("findings",{ticket,offset:-1}));
+ const oldEvidence=await cap();
+ check.evidence_revision="c".repeat(64);
+ assert.equal((await read("coverage",{ticket:oldEvidence.ticket})).state,"STALE_TICKET");
+ const recordedReads=readJournal.length;
+ const originalHash=hashRead;
+ const cancel=new AbortController();
+ hashRead=async value=>{cancel.abort();return originalHash(value)};
+ await assert.rejects(tool.execute({}, {signal:cancel.signal}));
+ assert.equal(readJournal.length,recordedReads);
+ hashRead=async value=>{check.evidence_revision="d".repeat(64);return originalHash(value)};
+ assert.equal((await tool.execute({})).state,"UNAVAILABLE");
+ assert.equal(readJournal.length,recordedReads);
+ hashRead=async value=>{permissionEpoch+=2;return originalHash(value)};
+ assert.equal((await tool.execute({})).state,"UNAVAILABLE");
+ assert.equal(readJournal.length,recordedReads);
+ hashRead=originalHash;
+ const stale=await cap();
+ check.thread_state="match";check.thread_checkpoint="e".repeat(64);
+ assert.equal((await read("coverage",{ticket:stale.ticket})).state,"STALE_TICKET");
+ assert.equal((await tool.execute({})).checkpoint_sha256,check.thread_checkpoint);
+ check.thread_state="unverified";
+ assert.equal((await tool.execute({})).verdict,null);
+ assert.equal((await q("coverage")).state,"UNAVAILABLE");
+ delete check.thread_state;delete check.thread_checkpoint;
+ latestLive.operations=[{brick:"factory",action:"check",verdict:"BLOCK",receipt_sha256:"d".repeat(64),
+    retry_receipt_sha256:"a".repeat(64),resolved:true},{brick:"factory",action:"check",verdict:"PASS",receipt_sha256:"b".repeat(64)}];
+ assert.equal((await q("timeline")).events[0].retry,"a".repeat(64));
+ assert.equal((await q("scan.delta")).previous,"b".repeat(64));
+ const card=__OFFLINE_CARD__;
+ assert.equal((await q("proof.verify",{card})).integrity,"MATCH");
+ assert.equal((await q("proof.verify",{card:{...card,headline:"changed"}})).integrity,"INVALID");
+ assert(!JSON.stringify(readJournal).includes(card.headline));
+ assert.equal(readJournal.at(-1).previous,readJournal.at(-2).sha256);
+ enabledReads.delete("factory.findings");
+ assert.equal((await q("findings")).state,"UNAVAILABLE");
+ enabledReads.add("factory.findings");
+ globalThis.location={protocol:"https:",hostname:"outside.invalid"};
+ assert.equal((await tool.execute()).state,"UNAVAILABLE");
+ delete globalThis.location;
+ assert.equal(finish,undefined);
  const earlyPoll=agentEpoch;
  const pending=submit();
  const concurrentPoll=agentEpoch;
@@ -483,10 +549,14 @@ window.toolManager={registerTool:async tool=>recorded.push(tool)};
  delete window.toolManager;
  document.modelContext={registerTool:async tool=>recorded.push(tool)};
  await registerLiveAgent();
- assert.equal(recorded[1].annotations.readOnlyHint,true);
+ assert.equal(recorded.length,liveReads.length*2);
+ allowance=0;
+ assert.equal((await tool.execute()).state,"LIMIT");
+ assert(recorded.slice(liveReads.length).every(t=>t.annotations.readOnlyHint));
 })().catch(error=>{console.error(error);process.exitCode=1});
 """
     )
+    script = script.replace("__OFFLINE_CARD__", card)
     result = subprocess.run(
         ["node", "-"], input=script, text=True, capture_output=True, timeout=12
     )
@@ -502,3 +572,138 @@ def test_review_convergence_webmcp_is_registered_as_read_only_snapshot_tool() ->
     assert '"factory.audit_convergence_status":boundedReviewConvergenceStatus' in html
     assert "WEBMCP_TOOL_NAMES.length+1" in html
     assert "no message was sent" in html
+
+
+def test_webmcp_index_keeps_hints_and_drops_untrusted_fields(tmp_path):
+    from factoryline.webmcp import compact_review, read_review, scan_index
+
+    secret = "private-value"
+    fid = "b" * 64
+    row = dict(
+        severity="HIGH",
+        finding_id=fid,
+        code="SECURITY_UNSAFE_YAML",
+        path=secret,
+        summary=secret,
+    )
+    scan = dict(
+        static_security=dict(findings=[row], sources=[dict(path=secret, bytes=12)]),
+        fast_checks=dict(findings=[dict(row, finding_id="d" * 64)]),
+        gate=dict(
+            baseline={"path": secret},
+            accepted_findings=[dict(finding_id=fid, reason=secret)],
+        ),
+    )
+    index = scan_index(scan, tmp_path, lambda *_: [{"fid": fid}])
+    compact = compact_review(
+        dict(
+            review_index=index,
+            file_policy=dict(files=[dict(path=secret, reason_code="limit")]),
+        )
+    )
+    result = read_review(compact, {"limit": "Too large"})
+    assert secret not in str(result) and secret not in str(index)
+    first, second = result["items"]
+    assert (
+        first["baseline"] == "accepted"
+        and first["reviewable_fix"]
+        and "safe_load" in first["fix_hint"]
+    )
+    assert second["baseline"] == "unknown" and second["evidence_class"] == "heuristic"
+    assert result["gaps"] == [{"file": 1, "reason": "Too large"}]
+    compact["items"][0][0] = secret
+    assert read_review(compact, {"limit": "Too large"}) is None
+
+
+def test_live_t3_rewind_removes_queryable_check(tmp_path, monkeypatch):
+    from factoryline import live_activity as live, compat_sha
+
+    monkeypatch.setenv("T3CODE_THREAD_ID", "private-thread")
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+    monkeypatch.setattr(live, "_DIRECT", type(live._DIRECT)("test", default=None))
+    directory = live.live_directory(tmp_path, create=True)
+
+    def start(action):
+        op = live.LiveOperation(directory, "factory", action, "terminal")
+        op.record(status="running")
+        monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+        return op
+
+    def observe(generation):
+        op = start("first-proof")
+        live.record_live_checkpoint(
+            tmp_path,
+            dict(
+                thread_id="private-thread",
+                generation=generation,
+                candidate_commit="a" * 40,
+            ),
+        )
+        op.record(status="finished", exit_code=0)
+
+    observe("before")
+    op = start("check")
+    report = dict(
+        schema="factory.check.v1",
+        scope="staged",
+        task=None,
+        verdict="PASS",
+        elapsed_ms=1,
+        lanes=[dict(lane="scan", review_index={"items": [], "total": 0})],
+        snapshot=dict(base="a" * 40, change_sha256="b" * 64),
+    )
+    report["receipt_sha256"] = compat_sha(report)
+    live.record_daily_check(tmp_path, report)
+    op.record(status="finished", exit_code=0)
+
+    def read():
+        return live.live_view_snapshot(tmp_path)["daily_check"]
+
+    assert read()["thread_state"] == "match" and read()["evidence"]["total"] == 0
+    assert "private-thread" not in str(read())
+    pending = start("first-proof")
+    cp = dict(
+        thread_id="private-thread", generation="before", candidate_commit="a" * 40
+    )
+    live.record_live_checkpoint(tmp_path, cp)
+    assert (
+        read()["thread_state"] == "unverified"
+        and live._latest_checkpoint(directory) is None
+    )
+    pending.record(status="finished", exit_code=2)
+    assert (
+        read()["thread_state"] == "unverified"
+        and live._latest_checkpoint(directory) is None
+    )
+    observe("before")
+    assert read()["thread_state"] == "match"
+    observe("after")
+    assert read()["thread_state"] == "unverified" and "evidence" not in read()
+
+
+def test_webmcp_unknown_fix_and_malformed_coverage_do_not_claim_success(tmp_path):
+    from factoryline.webmcp import compact_review, read_review, scan_index
+
+    def unavailable(*args):
+        raise OSError("private detail")
+
+    empty = scan_index({}, tmp_path, unavailable)
+    assert empty == {"total": 0, "items": []}
+    assert compact_review({}) is None
+    static = dict(findings=[dict(finding_id="e" * 64, path="file.py")])
+    for size in (40, 262145):
+        static["sources"] = [dict(path="file.py", bytes=size)]
+        data = scan_index({"static_security": static}, tmp_path, unavailable)
+        compact = compact_review({"review_index": data})
+        entry = read_review(compact, {})["items"][0]
+        assert entry["reviewable_fix"] is None and entry["baseline"] == "unknown"
+        assert "private" not in str(entry)
+    for invalid in (
+        None,
+        dict(compact, files=True),
+        dict(compact, total=3),
+        dict(compact, gaps={"limit": [1]}),
+    ):
+        assert read_review(invalid, {"limit": "bounded"}) is None
+    compact["items"][0][2] = "secret"
+    assert read_review(compact, {}) is None

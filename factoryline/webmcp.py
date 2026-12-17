@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
+
+from .protocol import _RULE_FIXES, _scan_findings
 
 
 WEBMCP_SPEC_STATUS = "draft-community-group-report"
@@ -148,19 +151,7 @@ def webmcp_manifest() -> dict[str, Any]:
         "spec_status": WEBMCP_SPEC_STATUS,
         "transport": "window.toolManager",
         "fallback_transport": "document.modelContext",
-        "live_tools": [
-            {
-                "name": "factory.live_status",
-                "description": "Read active bricks, current evidence and the last workspace Jev advisory. Never executes work.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {"since": {"type": "string", "maxLength": 64}},
-                    "additionalProperties": False,
-                },
-                "outputSchema": {"type": "object"},
-                "annotations": {"readOnlyHint": True, "untrustedContentHint": True},
-            }
-        ],
+        "live_tools": [_live_contract(name, desc) for name, desc in LIVE_READS.items()],
         "tools": [
             {
                 **tool,
@@ -185,3 +176,193 @@ def webmcp_manifest() -> dict[str, Any]:
         },
         "claim_boundary": "Read-only page snapshots. Live shows the last workspace Jev trial separately from current checks. Unsupported browsers retain the normal UI.",
     }
+
+
+LIVE_READS = {
+    "factory.live_status": "Read the current seven bricks and advisory Jev state.",
+    "factory.capabilities": "Read available tools and issue one single-use detail ticket.",
+    "factory.findings": "Filter stable observations and reviewable proposals.",
+    "factory.coverage": "Read numbered coverage gaps and reasons.",
+    "factory.timeline": "Read recorded repair pairs from local history.",
+    "factory.scan.delta": "Compare current evidence with the last observed pass.",
+    "factory.proof.verify": "Verify the integrity of a pasted local proof card.",
+    "factory.prepare": "Prepare a review draft without submitting it.",
+}
+_FILTERS = {
+    "severity": ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", "UNKNOWN"),
+    "lane": ("static", "text", "native", "pattern"),
+    "baseline": ("new", "accepted", "unknown"),
+}
+_LIMIT = 96
+
+
+def _live_contract(name, description):
+    props = {}
+    required = []
+    if name == "factory.live_status":
+        props["since"] = {"type": "string", "maxLength": 64}
+    elif name != "factory.capabilities":
+        props["ticket"] = {"type": "string", "maxLength": 64}
+        required.append("ticket")
+    if name == "factory.findings":
+        props.update(
+            {k: {"type": "string", "enum": list(v)} for k, v in _FILTERS.items()}
+        )
+    if name in ("factory.findings", "factory.coverage"):
+        props["offset"] = {"type": "integer", "minimum": 0, "maximum": 100000}
+    if name == "factory.proof.verify":
+        props["card"] = {"type": "object"}
+        required.append("card")
+    if name == "factory.prepare":
+        props["kind"] = {"type": "string", "enum": ["recheck", "baseline", "waiver"]}
+        required.append("kind")
+    return {
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": props,
+            "required": required,
+            "additionalProperties": False,
+        },
+        "outputSchema": {"type": "object"},
+        "annotations": {"readOnlyHint": True, "untrustedContentHint": True},
+    }
+
+
+def _available_fixes(root, scan, proposals):
+    # Never re-scan or walk the repo. Check at most eight already hashed sources.
+    static = scan.get("static_security") or {}
+    targets = {
+        r.get("path")
+        for r in static.get("findings", [])[:_LIMIT]
+        if r.get("finding_id")
+    }
+    if not targets:
+        return set()
+    sources = [s for s in static.get("sources", []) if s.get("path") in targets]
+    if len(sources) > 8 or sum(s.get("bytes", 0) for s in sources) > 262144:
+        return None
+
+    try:
+        return {
+            e["fid"]
+            for e in proposals(
+                root, {"static_security": {**static, "sources": sources}}
+            )
+        }
+    except (OSError, TypeError, KeyError, ValueError):
+        return None
+
+
+def _lane_ids(scan):
+    return {
+        id(row): lane
+        for key, lane in (
+            ("static_security", "static"),
+            ("text_integrity", "text"),
+            ("fast_checks", "pattern"),
+        )
+        for row in (scan.get(key) or {}).get("findings", [])
+    }
+
+
+def _index_item(row, lane, accepted, fixes):
+    fid = row.get("finding_id")
+    known = isinstance(fid, str) and re.fullmatch("[a-f0-9]{64}", fid)
+    compared = known and accepted is not None and lane != "pattern"
+    return [
+        fid if known else None,
+        row.get("severity"),
+        lane,
+        ("accepted" if fid in accepted else "new") if compared else "unknown",
+        row.get("code") if row.get("code") in _RULE_FIXES else None,
+        fid in fixes if known and fixes is not None and lane == "static" else None,
+    ]
+
+
+def scan_index(scan, root, proposals):
+    """Read existing evidence once, never copy excerpts or acceptance rationales."""
+    gate = scan.get("gate") or {}
+    accepted = (
+        {r.get("finding_id") for r in gate.get("accepted_findings", [])}
+        if gate.get("baseline")
+        else None
+    )
+    rows = _scan_findings(scan) + list(
+        (scan.get("fast_checks") or {}).get("findings", [])
+    )
+    lanes = _lane_ids(scan)
+    fixes = _available_fixes(root, scan, proposals)
+    items = [
+        _index_item(row, lanes.get(id(row), "native"), accepted, fixes)
+        for row in rows[:_LIMIT]
+    ]
+    return {"total": len(rows), "items": items}
+
+
+def compact_review(lane):
+    """Group file ordinals by reason to fit the bounded local telemetry record."""
+    index = lane.get("review_index")
+    if not isinstance(index, dict):
+        return None
+    groups = {}
+    files = (lane.get("file_policy") or {}).get("files", [])
+    for i, row in enumerate(files, 1):
+        code = row.get("reason_code")
+        if code and code != "python_lane":
+            groups.setdefault(code, []).append(i)
+    return {
+        **index,
+        "gaps": groups,
+        "files": len(files),
+        "omitted": lane.get("omitted", 0),
+    }
+
+
+def _safe_observation(item):
+    fid, level, lane, status, code, fix = item
+    if fid is not None and not re.fullmatch("[a-f0-9]{64}", fid):
+        raise ValueError
+    if lane not in _FILTERS["lane"] or status not in _FILTERS["baseline"]:
+        raise ValueError
+    return dict(
+        finding_id=fid,
+        severity=level if level in _FILTERS["severity"] else "UNKNOWN",
+        lane=lane,
+        baseline=status,
+        fix_hint=_RULE_FIXES.get(code),
+        reviewable_fix=fix if type(fix) is bool else None,
+        evidence_class="heuristic" if lane == "pattern" else "deterministic",
+    )
+
+
+def read_review(index, reasons):
+    """Revalidate the allowlist even for a locally rehashed summary."""
+
+    try:
+        if not isinstance(index, dict):
+            return None
+        total, count, omitted = index["total"], index["files"], index["omitted"]
+        if not all(
+            type(n) is int and 0 <= n <= 100000 for n in (total, count, omitted)
+        ):
+            return None
+        if len(index["items"]) != min(total, _LIMIT):
+            return None
+        gaps = [
+            {"file": i, "reason": reasons[code]}
+            for code, ids in index["gaps"].items()
+            for i in ids
+        ]
+        if not all(type(g["file"]) is int and 1 <= g["file"] <= count for g in gaps):
+            return None
+        return {
+            "total": total,
+            "items": [_safe_observation(r) for r in index["items"]],
+            "files": count,
+            "gaps": gaps,
+            "omitted": omitted,
+        }
+    except (TypeError, KeyError, ValueError, AttributeError):
+        return None

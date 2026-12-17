@@ -529,6 +529,12 @@
     #agent-handoff summary {cursor:pointer;font-weight:650;padding:10px 0}
     #agent-status {display:inline-block;border-radius:12px;padding:2px 8px;font-size:.77rem;color:var(--muted);background:var(--panel-2)}
     #agent-summary {white-space:pre-line;line-height:1.6;padding:9px 12px;border-radius:8px;background:var(--panel-2)}
+    #agent-tools {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));gap:6px;margin:8px 0}
+    #agent-tools label {display:flex;gap:8px;align-items:center;min-height:34px;cursor:pointer}
+    #agent-tools input {accent-color:var(--accent)}
+    #agent-handoff textarea {display:block;font:inherit;width:100%;resize:vertical;border:1px solid var(--border);background:var(--panel-2);color:inherit;border-radius:8px;padding:8px}
+    #agent-handoff label, #agent-draft strong {display:block;margin:6px 0}
+    #agent-reads, #agent-draft {overflow-wrap:anywhere}
     #agent-handoff button {margin:8px 4px 12px 0}
 
     /* Host-friendly chrome: sticky frosted header, texture, reconnect */
@@ -1155,7 +1161,25 @@
       </div>
       <details id="agent-handoff">
         <summary>Agent handoff <span id="agent-status">Manual copy</span></summary>
+        <strong>Read only · No provider work</strong>
         <p id="agent-summary"></p>
+        <p id="agent-reads" class="details" role="status"></p>
+        <button type="button" id="agent-options" aria-expanded="false" aria-controls="agent-permissions">Browser permissions</button>
+        <div id="agent-permissions" hidden>
+          <div id="agent-tools"></div>
+          <p class="details">Each detail request needs a fresh ticket. This page keeps up to 256 local read receipts until you close or reload it.</p>
+          <button type="button" id="agent-log">Copy read receipts</button>
+        </div>
+        <div id="agent-draft" hidden>
+          <strong id="agent-draft-title"></strong>
+          <label for="agent-reason">Your review note (stays in this tab)</label>
+          <textarea id="agent-reason" maxlength="480" rows="2" autocomplete="off"></textarea>
+          <button id="agent-draft-copy" type="button">Copy for review</button>
+        </div>
+        <label for="agent-card">Verify a shared proof card locally</label>
+        <textarea id="agent-card" rows="2" maxlength="8192" placeholder="Paste proof card JSON"></textarea>
+        <button type="button" id="agent-verify">Check integrity</button>
+        <span id="agent-integrity" role="status"></span>
         <p class="details">Jev reviews are advisory and may cover older code. This brief excludes source, file paths and prompts.</p>
         <button type="button" id="agent-go" hidden>View evidence</button>
         <button type="button" id="agent-copy" disabled>Copy brief</button>
@@ -4107,7 +4131,7 @@
       return isActive || ["CHECKING","PREPARING"].includes(data.assistant?.state);
     }
     function currentScope(check) {
-      return !scopePending && scopePoll>0 && performance.now()-scopePoll<15000 &&
+      return (!check?.thread_state || (check.thread_state==="match" && pinOK(check.thread_checkpoint))) && !scopePending && scopePoll>0 && performance.now()-scopePoll<15000 &&
         scopeData?.state==="match" && check?.receipt_bound===true &&
         /^[a-f0-9]{64}$/.test(check.receipt_sha256) && scopeData.receipt===check.receipt_sha256;
     }
@@ -4124,13 +4148,14 @@
       const {state,actionable,other,unresolved}=value;
       if (!["ADVISORY_REVIEW","MEASURED_TRIAL","INCOMPLETE"].includes(state) ||
           ![actionable,other,unresolved].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=1048576)) return {state:"UNAVAILABLE"};
-      return {state,actionable,other,unresolved};
+      return {state,actionable,other,unresolved,evidence_class:"heuristic"};
     }
     function agentView(since) {
       const now=performance.now();
       if (!agentFrameAt || paused || failures || document.hidden || !latestLive || now-agentFrameAt>5000) {
         agentBody="";
-        return {state:"UNAVAILABLE",authority:"none"};
+        revokeDetails();
+        return {state:"UNAVAILABLE",authority:"none",evidence_class:"deterministic"};
       }
       const check=latestLive.daily_check;
       const bricks={}, attention=[];
@@ -4150,36 +4175,204 @@
       const next=waiting?"HUMAN_CHECKPOINT":attention.length?"REVIEW_ISSUES":busy?"WAIT":deps?"REVIEW_DEPENDENCIES":
         !verdict?"CHECK_SCOPE":verdict!=="PASS"?"REVIEW_CHECK":
         jev && (jev.unresolved || jev.actionable || ["INCOMPLETE","UNAVAILABLE"].includes(jev.state))?"REVIEW_JEV":"REVIEW_PROOF";
-      const body={bricks,attention,verdict,next,jev,jev_scope:"workspace_history",authority:"none"};
-      const key=JSON.stringify([body,check?.receipt_sha256,scopeData?.snapshot]);
+      const check_sha256=complete && !busy && !waiting && currentScope(check)?check.receipt_sha256:null;
+      const body={bricks,attention,verdict,next,check_sha256,
+        checkpoint_sha256:check_sha256 && check.thread_state==="match"?check.thread_checkpoint:null,
+        next_action:evidenceAction(next,check_sha256),
+        jev,jev_scope:"workspace_history",evidence_class:"deterministic",authority:"none"};
+      const key=JSON.stringify([body,check?.receipt_sha256,check?.evidence_revision,scopeData?.snapshot,receiptPins()]);
       if (key!==agentBody) {
+        revokeDetails();
         agentBody=key;
         agentRevision=globalThis.crypto.randomUUID();
       }
       if (since===agentRevision) return {state:"UNCHANGED",revision:agentRevision,authority:"none"};
       return {state:"READY",revision:agentRevision,...body};
     }
+    const liveReads=/*__LIVE_READ_CONTRACTS__*/[];
+    const pinOK=x=>typeof x==="string" && /^[a-f0-9]{64}$/.test(x);
+    const receiptPins=()=> (latestLive.operations||[]).slice(0,24)
+      .filter(r=>r.brick==="factory" && r.action==="check" && pinOK(r.receipt_sha256))
+      .map(r=>({receipt:r.receipt_sha256,verdict:["PASS","BLOCK","WARN","INCOMPLETE"].includes(r.verdict)?r.verdict:null,
+        retry:r.resolved===true && pinOK(r.retry_receipt_sha256)?r.retry_receipt_sha256:null}));
+    function evidenceAction(next,digest) {
+      const why={WAIT:"Work is still running",HUMAN_CHECKPOINT:"Approval required",REVIEW_ISSUES:"Inspect open issues",
+        REVIEW_CHECK:"Inspect this check",REVIEW_DEPENDENCIES:"Dependency evidence is missing or blocked",
+        CHECK_SCOPE:"No current check",REVIEW_JEV:"Review advisory evidence",REVIEW_PROOF:"Check the evidence before release"};
+      return {action:next,why:why[next],exact_command:next==="CHECK_SCOPE"?"factory check --staged":null,
+        expected_receipt:next==="CHECK_SCOPE"?"factory.check.v1":null,
+        blocking_evidence:["WAIT","REVIEW_PROOF"].includes(next)?[]:[digest||"NO_CURRENT_PROOF"]};
+    }
+    const canonical=value=>Array.isArray(value)?value.map(canonical):
+      value && typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
+    async function hashRead(data) {
+      const bytes=new TextEncoder().encode(JSON.stringify(canonical(data)));
+      const hash=await globalThis.crypto.subtle.digest("SHA-256",bytes);
+      return Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,"0")).join("");
+    }
+    const cardFields=["authority","card_sha256","evidence_schema","headline","hollow_test_detected","marker",
+      "negative_case_rejected","outcome","positive_check_passed","privacy","schema","scope_limit","source_receipt_sha256"];
+    function exactFlags(value,fields,yes) {
+      return value && typeof value==="object" && !Array.isArray(value) && Object.keys(value).length===fields.length &&
+        fields.every(k=>Object.hasOwn(value,k)&&value[k]===(k===yes));
+    }
+    async function verifyLocalCard(card) {
+      const invalid={integrity:"INVALID",scope:"card_only"};
+      if (Object.keys(card).length!==cardFields.length || !cardFields.every(k=>Object.hasOwn(card,k)) ||
+          card.schema!=="factory.proof-card.v1" || card.evidence_schema!=="factory.e2e_proof_receipt.v1" ||
+          !pinOK(card.source_receipt_sha256) || !pinOK(card.card_sha256) ||
+          !["positive_check_passed","negative_case_rejected","hollow_test_detected"].every(k=>typeof card[k]==="boolean") ||
+          !["marker","outcome","headline","scope_limit"].every(k=>typeof card[k]==="string" && card[k].length<2048) ||
+          !exactFlags(card.authority,["approval","deployment","merge","publication","share"],"share") ||
+          !exactFlags(card.privacy,["contains_commands","contains_paths","contains_prompts_or_logs","contains_repository_name","contains_user_identity"])) return invalid;
+      const {card_sha256,...facts}=card;
+      if (await hashRead(facts)!==card_sha256) return invalid;
+      return {integrity:"MATCH",scope:"card_only",card_sha256,source_receipt_sha256:card.source_receipt_sha256,
+        source_verified:false,identity_verified:false};
+    }
+    function readArgs(schema,input) {
+      if (!input || typeof input!=="object" || Array.isArray(input) || !schema.required.every(k=>Object.hasOwn(input,k))) return false;
+      return Object.entries(input).every(([k,v])=>{
+        if (!Object.hasOwn(schema.properties,k)) return false;
+        const rule=schema.properties[k];
+        if (rule.type==="object") return v!==null && typeof v==="object" && !Array.isArray(v);
+        if (rule.type==="integer") return Number.isSafeInteger(v) && v>=rule.minimum && v<=rule.maximum;
+        return typeof v==="string" && (rule.enum?rule.enum.includes(v):v.length<=rule.maxLength);
+      });
+    }
+    function queryPage(name,input,frame) {
+      const evidence=latestLive.daily_check?.evidence;
+      if (!frame.check_sha256 || !evidence) return {state:"UNAVAILABLE"};
+      const findings=name==="factory.findings";
+      const rows=findings?evidence.items.filter(row=>["lane","severity","baseline"].every(k=>!input[k]||input[k]===row[k])):evidence.gaps;
+      const pos=input.offset||0,more=rows.length>pos+20?pos+20:null;
+      return {rows:rows.slice(pos,pos+20),matched:rows.length,next_offset:more,
+        ...(findings?{unindexed:evidence.total-evidence.items.length}:{files:evidence.files,omitted:evidence.omitted})};
+    }
+    function reviewHistory(name,frame) {
+      const events=receiptPins();
+      if (name==="factory.timeline") return {scope:"recent_workspace_checks",events};
+      const prior=events.find(r=>r.verdict==="PASS" && r.receipt!==frame.check_sha256);
+      if (!prior || !frame.check_sha256) return {state:"UNAVAILABLE"};
+      return {scope:"workspace_verdict_only",previous:prior.receipt,previous_verdict:"PASS",current:frame.check_sha256,
+        current_verdict:frame.verdict,changed:frame.verdict===null?null:frame.verdict!=="PASS"};
+    }
+    const readTimes=[],readJournal=[],enabledReads=new Set(liveReads.map(t=>t.name));
+    let schemaHashes, permissionEpoch=0;
+    let allowance=256, ticket=null, previousRead=null, readChain=Promise.resolve(), draftRevision="";
+    const readScope=()=>typeof location==="undefined" || (window.top===window.self &&
+      ["127.0.0.1","[::1]","localhost"].includes(location.hostname) && location.protocol==="http:");
+    function revokeDetails() {
+      ticket=null;
+      draftRevision="";
+      const draft=document.getElementById?.("agent-draft");
+      if (draft && !draft.hidden) {draft.hidden=true;pilotNode("agent-reason").value="";}
+    }
+    function bindRead(entry) {
+      const node=document.getElementById?.("agent-reads");
+      if (!node) return;
+      const times=[...readTimes].sort((a,b)=>a-b);
+      node.textContent=entry.tool+" · "+entry.state+" · "+allowance+" reads left · p95 "+Math.ceil(times[Math.ceil(.95*times.length)-1])+" ms";
+    }
+    async function prepareReadReceipt(tool,result) {
+      const record={tool,reader:"local_browser_session",at:new Date().toISOString(),state:result.state,
+        check_sha256:result.check_sha256||null,revision:result.revision||null,result_sha256:await hashRead(result),previous:previousRead};
+      return {...record,sha256:await hashRead(record)};
+    }
+    function journalRead(record,result,start) {
+      previousRead=record.sha256;
+      readJournal.push(record);
+      readTimes.push(performance.now()-start);
+      bindRead(record);
+      return {...result,read_receipt:readJournal.at(-1)};
+    }
+    async function queryEvidence(name,input,frame) {
+      if (name==="factory.live_status") return frame;
+      if (name==="factory.capabilities") {
+        schemaHashes??=Promise.all(liveReads.map(t=>hashRead(t)));
+        const hashes=await schemaHashes;
+        const tools=liveReads.map((t,i)=>({name:t.name,schema_sha256:hashes[i],enabled:enabledReads.has(t.name)}));
+        ticket={value:globalThis.crypto.randomUUID(),revision:frame.revision,until:performance.now()+30000};
+        return {schema:"factory.live.read.v1",tools,ticket:ticket.value,remaining:allowance,
+          grants:{execution:false,approval:false,signing:false,publication:false,provider:false}};
+      }
+      if (!ticket || ticket.value!==input.ticket || ticket.revision!==frame.revision || performance.now()>=ticket.until) return {state:"STALE_TICKET"};
+      ticket=null;
+      if (name==="factory.proof.verify") return verifyLocalCard(input.card);
+      if (name==="factory.prepare") {
+        if (!frame.check_sha256) return {state:"UNAVAILABLE"};
+        return {kind:input.kind,receipt:frame.check_sha256,human_required:true};
+      }
+      if (name==="factory.timeline" || name==="factory.scan.delta") return reviewHistory(name,frame);
+      return queryPage(name,input,frame);
+    }
+    async function performRead(tool,input,signal) {
+      const start=performance.now(),name=tool.name;
+      const base={state:"UNAVAILABLE",authority:"none",evidence_class:"deterministic"};
+      if (signal?.aborted) throw signal.reason;
+      if (tool.epoch!==permissionEpoch || !enabledReads.has(name) || !readScope()) return base;
+      const frame=agentView(name==="factory.live_status"?input.since:null);
+      const data=frame.state==="READY"?await queryEvidence(name,input,frame):frame;
+      if (data.rows || data.events) data.details_sha256=await hashRead(data.rows||data.events);
+      const result={...base,state:"READY",revision:frame.revision,check_sha256:frame.check_sha256,
+        checkpoint_sha256:frame.checkpoint_sha256,...data};
+      const receipt=await prepareReadReceipt(name,result);
+      if (signal?.aborted) {revokeDetails();throw signal.reason;}
+      if (tool.epoch!==permissionEpoch || !readScope() || !enabledReads.has(name) || (frame.revision && agentView().revision!==frame.revision)) {
+        revokeDetails();
+        return base;
+      }
+      if (name==="factory.prepare" && result.state==="READY") showDraft(result);
+      return journalRead(receipt,result,start);
+    }
+    function showDraft(result) {
+      const target=document.getElementById?.("agent-draft");
+      if (!target) return;
+      draftRevision=result.revision;
+      pilotNode("agent-reason").value="";
+      pilotNode("agent-draft-title").textContent="Draft only · "+result.kind+" · "+result.receipt.slice(0,12)+
+        (result.kind==="recheck"?" · Review the staged scope before requesting a recheck.":" · Add your own reason and expiry in the terminal before accepting anything.");
+      target.hidden=false;
+    }
+    function installReadControls() {
+      const controls=document.getElementById?.("agent-tools");
+      if (!controls || controls.childElementCount) return;
+      for (const {name} of liveReads) {
+        const label=document.createElement("label"),box=document.createElement("input");
+        box.type="checkbox";box.checked=true;
+        box.addEventListener("change",()=>{
+          permissionEpoch++;
+          if (box.checked) enabledReads.add(name);else enabledReads.delete(name);
+          revokeDetails();
+        });
+        label.append(box," "+name);controls.append(label);
+      }
+    }
     async function registerLiveAgent() {
       try {
         const manager=window.toolManager;
         const context=typeof manager?.registerTool==="function"?manager:document.modelContext;
-        if (typeof context?.registerTool!=="function") return;
-        const name="factory.live_status";
-        const info={title:"Code Factory Live",description:"Read active bricks, current evidence and the last workspace Jev advisory. Never executes work.",
-          inputSchema:{type:"object",properties:{since:{type:"string",maxLength:64}},additionalProperties:false},
-          outputSchema:{type:"object"},annotations:{readOnlyHint:true,untrustedContentHint:true}};
-        const execute=async(input={}, {signal}={})=>{
-          if (signal?.aborted) throw signal.reason;
-          if (!input || typeof input!=="object" || Array.isArray(input) || Object.keys(input).some(k=>k!=="since") ||
-              (input.since!==undefined && (typeof input.since!=="string" || input.since.length>64))) throw new TypeError("Expected an optional revision");
-          return agentView(input.since);
-        };
-        await context.registerTool(context===manager?{name,naturalLanguageProperties:info,execute}:{name,...info,execute});
+        if (typeof context?.registerTool!=="function" || !readScope()) return;
+        installReadControls();
+        for (const {name,...info} of liveReads) {
+          const execute=async(input={}, {signal}={})=>{
+            if (signal?.aborted) throw signal.reason;
+            if (!readArgs(info.inputSchema,input)) throw new TypeError("Invalid read parameters");
+            if (allowance<=0) return {state:"LIMIT",authority:"none",evidence_class:"deterministic"};
+            allowance--;
+            const epoch=permissionEpoch;
+            const run=readChain.then(()=>performRead({name,epoch},input,signal));
+            readChain=run.catch(()=>{});
+            return run;
+          };
+          await context.registerTool(context===manager?{name,naturalLanguageProperties:{title:name,...info},execute}:{name,title:name,...info,execute});
+        }
         agentStatus.textContent="WebMCP ready";
       } catch { agentStatus.textContent="WebMCP unavailable"; }
     }
     function paintAgent() {
-      if (!agentFrameAt) agentBody="";
+      if (!agentFrameAt) {agentBody="";revokeDetails();}
+      if (draftRevision) agentView();
       if (!agentPanel.open) return;
       const frame=agentView();
       const j=frame.jev;
@@ -4187,6 +4380,7 @@
         WAIT:"Work in progress",CHECK_SCOPE:"Refresh the change scope",REVIEW_CHECK:"Review check evidence",REVIEW_DEPENDENCIES:"Review dependencies",
         REVIEW_JEV:"Review the last Jev report",REVIEW_PROOF:"Inspect the proof"};
       const line=frame.state!=="READY"?"Waiting for a fresh Live update.":
+        (frame.checkpoint_sha256?"T3 checkpoint · "+frame.checkpoint_sha256.slice(0,12)+"\n":"")+
         guidance[frame.next]+" · "+(frame.verdict||"No current verdict")+
         (frame.attention.length?"\nNeeds attention · "+frame.attention.map(b=>names[b]).join(", "):"")+
         "\nLast Jev report · "+(!j?"No workspace report":j.state==="NOT_RUN"?"Dry run only":j.state==="UNAVAILABLE"?"Unreadable or invalid":
@@ -4214,9 +4408,39 @@
       const frame=agentView();
       if (frame.state!=="READY") return paintAgent();
       try {
-        await navigator.clipboard.writeText(JSON.stringify(frame));
+        const brief_sha256=await hashRead(frame);
+        if (agentView().revision!==frame.revision) return paintAgent();
+        await navigator.clipboard.writeText(JSON.stringify({...frame,brief_sha256}));
         agentResult.textContent="Snapshot copied";
       } catch { agentResult.textContent="Clipboard unavailable. Select the summary above."; }
+    });
+    pilotNode("agent-verify").addEventListener("click",async()=>{
+      const box=pilotNode("agent-card"),label=pilotNode("agent-integrity");
+      const raw=box.value;
+      let valid=false;
+      try { valid=(await verifyLocalCard(JSON.parse(raw))).integrity==="MATCH"; } catch {}
+      if (box.value===raw) label.textContent=valid?"Card hash matches · Source and identity unverified":"Invalid card or digest mismatch";
+    });
+    pilotNode("agent-card").addEventListener("input",()=>{pilotNode("agent-integrity").textContent="";});
+    pilotNode("agent-draft-copy").addEventListener("click",async()=>{
+      const frame=agentView();
+      if (!draftRevision || draftRevision!==frame.revision) return revokeDetails();
+      const draft={draft:pilotNode("agent-draft-title").textContent,reason:pilotNode("agent-reason").value,check_sha256:frame.check_sha256,authority:"none"};
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(draft));
+        agentResult.textContent="Draft copied · Nothing submitted";
+      } catch { agentResult.textContent="Clipboard unavailable."; }
+    });
+    pilotNode("agent-options").addEventListener("click",event=>{
+      const permissions=pilotNode("agent-permissions");
+      permissions.hidden=!permissions.hidden;
+      event.currentTarget.setAttribute("aria-expanded",String(!permissions.hidden));
+    });
+    pilotNode("agent-log").addEventListener("click",async()=>{
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(readJournal));
+        agentResult.textContent="Local read receipts copied";
+      } catch { agentResult.textContent="Clipboard unavailable."; }
     });
     registerLiveAgent();
     async function poll() {

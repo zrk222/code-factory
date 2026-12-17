@@ -2347,10 +2347,60 @@ def _audit_history(lane):
 def _daily_lanes(view, lanes):
     for lane in lanes:
         if lane.get("lane") == "scan":
+            from .webmcp import compact_review
+
             _language_summary(view, lane.get("worker_coverage"))
+            if index := compact_review(lane):
+                view["review_index"] = index
         if lane.get("lane") == "red_team":
             view["audit_at_check"] = _audit_history(lane)
     _policy_gap_summary(view, _daily_policy_counts(lanes))
+
+
+def _checkpoint_key(root, checkpoint):
+    if not checkpoint.get("generation") or os.getenv(
+        "T3CODE_THREAD_ID"
+    ) != checkpoint.get("thread_id"):
+        return None
+    return compat_sha(
+        [
+            _workspace_hash(root),
+            _scope()[0],
+            checkpoint["generation"],
+            checkpoint["candidate_commit"],
+        ]
+    )
+
+
+def record_live_checkpoint(root, checkpoint):
+    """Pin a wrapped T3 observation without storing the thread, paths or prompt."""
+    if not os.getenv("T3CODE_THREAD_ID"):
+        return
+    try:
+        if operation := _result_path(root, "first-proof"):
+            write_live_record(
+                operation.with_suffix(".checkpoint"),
+                {"key": _checkpoint_key(root, checkpoint)},
+            )
+    except (OSError, ValueError):
+        return
+
+
+def _completed_checkpoint(name, row):
+    if row.get("status") != "finished" or row.get("exit_code") != 0:
+        return {}
+    key = live_record(Path(name).with_suffix(".checkpoint")).get("key")
+    return {"key": key} if _weekly_digest(key) else {}
+
+
+def _latest_checkpoint(directory):
+    for name, _, archived in _display_inputs(directory):
+        if (
+            not archived
+            and (row := live_record(Path(name))).get("action") == "first-proof"
+        ):
+            return _completed_checkpoint(name, row).get("key")
+    return None
 
 
 def record_daily_check(
@@ -2366,6 +2416,7 @@ def record_daily_check(
             for key in ("scope", "task", "verdict", "elapsed_ms", "receipt_sha256")
         }
         if os.environ.get("T3CODE_THREAD_ID") and (snapshot := report.get("snapshot")):
+            view["thread_checkpoint"] = _latest_checkpoint(path.parent)
             view["snapshot_sha256"] = compat_sha(snapshot)
             view["base_commit"] = snapshot["base"]
             view["view_sha256"] = _workspace_hash(root)
@@ -2393,7 +2444,7 @@ def record_daily_check(
         return
 
 
-def _daily_summary(path: Path, row: dict) -> dict | None:
+def _daily_summary(path: Path, row: dict, *, details=False) -> dict | None:
     """Project bounded enums and counts only. This is history, never a current pass."""
     if row["status"] != "finished":
         return None
@@ -2435,6 +2486,12 @@ def _daily_summary(path: Path, row: dict) -> dict | None:
     _policy_gap_summary(view, data.get("policy_gaps"))
     _expand_policy_gaps(view)
     _daily_binding(view, data, row)
+    if details and view.get("receipt_bound") and data.get("review_index"):
+        from .security_sensors.fast_checks import _POLICY_REASONS
+        from .webmcp import read_review
+
+        if index := read_review(data["review_index"], _POLICY_REASONS):
+            view["evidence"] = index
     return view
 
 
@@ -2447,6 +2504,10 @@ def _daily_binding(view, data, row):
     _copy_check_binding(view, data, row)
     if "binding" in view:
         view["receipt_bound"] = True
+        if "review_index" in data:
+            view["evidence_revision"] = seal
+        if _weekly_digest(data.get("thread_checkpoint")):
+            view["thread_checkpoint"] = data["thread_checkpoint"]
         if _weekly_digest(link := data["weekly"].get("proposal")):
             view["proposal_sha256"] = compat_sha([data["view_sha256"], link])
         if audit := _audit_history(data.get("audit_at_check")):
@@ -2952,16 +3013,23 @@ _WORKSPACE_OPS_CACHE: dict[
 _WORKSPACE_OPS_MAX = 16
 
 
-def _collect_workspace_operations(paths, daily_stems, now):
-    operations, check, has_running = [], None, False
+def _collect_workspace_operations(paths, daily_stems, now, t3):
+    operations, check, first_proof, has_running = [], None, None, False
     for name, row, archived in _project_operations(paths, now):
         if row is None:
             continue
         has_running = has_running or row.get("status") == "running"
+        if (
+            t3
+            and not archived
+            and first_proof is None
+            and row["action"] == "first-proof"
+        ):
+            first_proof = _completed_checkpoint(name, row)
         if not archived and row["action"] == "check":
             path_obj = Path(name)
             daily = (
-                (_daily_summary(path_obj, row) or {})
+                (_daily_summary(path_obj, row, details=check is None) or {})
                 if daily_stems is None or path_obj.stem in daily_stems
                 else {}
             )
@@ -2970,30 +3038,49 @@ def _collect_workspace_operations(paths, daily_stems, now):
             if daily:
                 _bind_display_check(row, daily)
         operations.append(row)
+    operations, check = _display_bricks(operations, check, t3, first_proof)
+    return operations, check, has_running
+
+
+def _display_bricks(operations, check, t3, first_proof):
+    if t3 and check:
+        pin = check.get("thread_checkpoint")
+        check["thread_state"] = (
+            "match" if pin and pin == (first_proof or {}).get("key") else "unverified"
+        )
+        if check["thread_state"] != "match":
+            check.pop("evidence", None)
     operations.sort(key=lambda row: row["status"] != "running")
     for row in operations:
         if row["brick"] == "factory" and row["action"] in BRIDGE_ACTIONS:
             row["brick"] = "redteam"
             row.pop("current_file", None)
-    return operations, check, has_running
+    return operations, check
 
 
 def _workspace_operations(root: Path, *, locate=live_directory):
     """Load scoped actions and the last daily check in the same snapshot."""
+    t3 = bool(os.getenv("T3CODE_THREAD_ID"))
     cache_key = None
     daily_stems: set[str] | None = None
     try:
         directory = locate(root)
         paths, daily_stems, dir_sig = _display_inputs_with_meta(directory)
-        cache_key = (str(directory), _scope()[0], dir_sig, int(time.monotonic() // 30))
-        with _WORKSPACE_OPS_LOCK:
-            cached = _WORKSPACE_OPS_CACHE.get(cache_key)
-        if cached is not None:
-            return copy.deepcopy(cached[0]), copy.deepcopy(cached[1])
+        if not t3:
+            cache_key = (
+                str(directory),
+                _scope()[0],
+                dir_sig,
+                int(time.monotonic() // 30),
+            )
+            with _WORKSPACE_OPS_LOCK:
+                cached = _WORKSPACE_OPS_CACHE.get(cache_key)
+            if cached is not None:
+                return copy.deepcopy(cached[0]), copy.deepcopy(cached[1])
     except (OSError, ValueError):
         paths = []
     operations, check, has_running = _collect_workspace_operations(
-        paths, daily_stems, datetime.now(timezone.utc)
+        paths, daily_stems, datetime.now(timezone.utc), t3
     )
     if cache_key is not None and not has_running:
         with _WORKSPACE_OPS_LOCK:
@@ -3251,7 +3338,16 @@ def _jev_advisory(root):
             _local_directory(_local_directory(root / ".factory") / "jev")
             / jev_report_name()
         )
-        return _jev_file(path, _jev_stamp(path.lstat())).copy()
+        stamp = _jev_stamp(path.lstat())
+        if os.name == "nt":
+            # On 3.12 Windows lstat reports creation time as ctime, fstat
+            # reports change time. Bind the cache to the handle's change time.
+            with path.open("rb") as stream:
+                opened = _jev_stamp(os.fstat(stream.fileno()))
+                if opened[:3] != stamp[:3] or opened[-1] != stamp[-1]:
+                    raise ValueError
+                stamp = opened
+        return _jev_file(path, stamp).copy()
     except FileNotFoundError:
         return None
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
@@ -3476,6 +3572,15 @@ def _thread_check(root, row, checkpoint, verified_head):
         return None
     pin = row.get("binding")
     stale = {"state": "recheck", "advisory": True}
+    if (
+        checkpoint.get("generation")
+        and row.get("receipt_bound")
+        and (
+            row.get("thread_checkpoint") != _checkpoint_key(root, checkpoint)
+            or row.get("thread_state") != "match"
+        )
+    ):
+        return stale
     if not pin or pin["view_sha256"] != _workspace_hash(root):
         return stale
     base = pin["base_commit"] if row["scope"] == "pr" else None
@@ -3569,6 +3674,7 @@ def _pulse_sample(path, now):
 
 _VIEWER_INPUTS = (
     "studio_live.html",
+    "webmcp.py",
     "appforge_gallery.html",
     "studio.py",
     "live_activity.py",
@@ -3588,6 +3694,11 @@ def _viewer_bundle() -> tuple[str, dict[str, str]]:
         inputs[name] = sha256(data).hexdigest()
         if name.endswith(".html"):
             templates[name] = data.decode("utf-8")
+    from .webmcp import webmcp_manifest
+
+    templates["studio_live.html"] = templates["studio_live.html"].replace(
+        "/*__LIVE_READ_CONTRACTS__*/[]", json.dumps(webmcp_manifest()["live_tools"])
+    )
     return compat_sha([__version__, inputs]), templates
 
 

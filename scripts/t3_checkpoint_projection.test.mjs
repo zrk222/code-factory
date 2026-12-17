@@ -126,12 +126,13 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
   await reject((p) => { p.checkpoints[1].ref = p.checkpoints[0].ref; }, /missing, stale, or ambiguous/);
   await reject((p) => { p.checkpoints[1].runId = "run:other"; }, /does not belong/);
   await reject((p) => { p.runs.push({ ...run, ordinal: 2, status: "running" }); }, /latest run/);
+  await reject((p) => { p.checkpoints[0].conversationOnly = true; }, /missing, stale, or ambiguous/);
   let snapshotReads = 0;
   let projectAfterFirstRead = projectId;
   const preview = createServer((request, response) => {
     response.setHeader("Content-Type", "application/json");
     if (request.url === "/.well-known/t3/environment") {
-      response.end(JSON.stringify({ serverVersion: "0.1.14", orchestrationProtocolVersion: 2,
+      response.end(JSON.stringify({ serverVersion: "0.1.16", orchestrationProtocolVersion: 2,
         environmentId: "environment" }));
       return;
     }
@@ -184,6 +185,7 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
   ], { cwd: folder, timeout: 15000 });
   const { stdout } = await runReader(["--url", origin, "--session-file", session]);
   const mission = JSON.parse(stdout);
+  assert.equal(snapshotReads, 2, "one initial snapshot and one after the read");
   assert.equal(mission.generation, receipt.generation);
   assert.equal(mission.thread_id, threadId);
   assert.equal(mission.feedback.status, "NO_CURRENT_PROOF");
@@ -202,8 +204,10 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
   assert.deepEqual(JSON.parse((await runCurrent(worktree)).stdout), receipt);
   const currentMission = await runCurrent(worktree, ["--mission", "--factory", process.execPath]);
   assert.deepEqual(JSON.parse(currentMission.stdout), mission);
+  snapshotReads = 0;
   const native = await runCurrent(worktree, ["--proof", "--factory", process.execPath, "--native-manifest", "native.json"]);
   assert.match(native.stdout, /MISSED/);
+  assert.equal(snapshotReads, 3, "executing tests retains the extra admission check");
   const watch = await runCurrent(worktree, [
     "--watch", "1", "--factory", process.execPath, "--notify-home", join(folder, "forbidden-notify"),
   ]);
@@ -221,6 +225,9 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
   snapshotReads = 0;
   projectAfterFirstRead = "project:changed";
   await assert.rejects(runCurrent(worktree), refused(/full snapshot for the registered thread/));
+  snapshotReads = 0;
+  await assert.rejects(runCurrent(worktree, ["--mission", "--factory", process.execPath]),
+    refused(/full snapshot for the registered thread/));
 
   git(worktree, "update-ref", "-d", snapshot.projection.checkpoints[1].ref);
   await assert.rejects(resolveCheckpoint(snapshot, registration));
