@@ -257,6 +257,69 @@ def _review_marker(path):
     return info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_ino
 
 
+def _review_bytes(shared, path, limit):
+    """Only read bounded, regular Git metadata below the discovered common dir."""
+    workspace_path_without_links(shared, path)
+    if not path.is_file() or path.stat().st_size > limit:
+        raise ValueError("Unsupported review input")
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("Review input grew")
+    return data
+
+
+def _ordinary_review_files(root, index, head, shared):
+    private = index.parent
+    if index.name != "index" or head != private / "HEAD":
+        return False
+    if private == shared:
+        return shared == root / ".git"
+    if private.parent != shared / "worktrees":
+        return False
+    # A linked checkout can be retargeted without touching its old index.
+    gitfile = _review_bytes(root, root / ".git", 4096).strip()
+    return (
+        gitfile == b"gitdir: " + os.fsencode(private.as_posix())
+        and _review_bytes(shared, private / "commondir", 4096).strip() == b"../.."
+    )
+
+
+def _staged_review_pin(root, paths):
+    """A display-only shortcut for a regular index and a direct, loose branch."""
+    if len(paths) != 5:
+        return None
+    index, head, packed, tables, ref = paths
+    shared = packed.parent
+    try:
+        if shared.name != ".git" or is_workspace_link(shared) or tables.exists():
+            return None
+        if not _ordinary_review_files(root, index, head, shared):
+            return None
+        pointer = _review_bytes(shared, head, 4096).strip()
+        if pointer != b"ref: " + os.fsencode(ref.relative_to(shared).as_posix()):
+            return None
+        oid = _review_bytes(shared, ref, 128).strip()
+        if not re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid):
+            return None
+        data = _review_bytes(shared, index, 4 << 20)
+        if not data.startswith(b"DIRC") or b"link\x00" in data:
+            return None
+        extra = (
+            root / ".git",
+            shared / "config",
+            index.parent / "commondir",
+            index.parent / "config.worktree",
+        )
+        return (
+            hashlib.sha256(data).digest(),
+            hashlib.sha256(pointer + b"\0" + oid).digest(),
+            tuple(map(_review_marker, extra)),
+        )
+    except (OSError, ValueError):
+        return None
+
+
 def _check_dirty(git, since):
     # Never exempt tracked edits, even under CF-owned output directories.
     tracked = (

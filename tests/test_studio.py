@@ -5410,6 +5410,117 @@ def test_live_activity_projects_concurrent_bricks_and_assembly(tmp_path):
     assert all("argv" not in row and "output" not in row for row in finished.values())
 
 
+def test_staged_display_pin_falls_back_on_untrusted_inputs(tmp_path):
+    from factoryline.repo_coordination import _staged_review_pin
+
+    shared = tmp_path / ".git"
+    ref = shared / "refs/heads/topic"
+    ref.parent.mkdir(parents=True)
+    ref.write_bytes(b"1" * 40 + b"\n")
+    head = shared / "HEAD"
+    head.write_bytes(b"ref: refs/heads/topic\n")
+    index = shared / "index"
+    index.write_bytes(b"DIRC" + bytes(64))
+    paths = (index, head, shared / "packed-refs", shared / "reftable/tables.list", ref)
+    pin = _staged_review_pin(tmp_path, paths)
+    assert pin and _staged_review_pin(tmp_path, paths[:-1]) is None
+    checkout = tmp_path / "linked"
+    checkout.mkdir()
+    private = shared / "worktrees" / "linked"
+    private.mkdir(parents=True)
+    linked = (private / "index", private / "HEAD", *paths[2:])
+    linked[0].write_bytes(index.read_bytes())
+    linked[1].write_bytes(head.read_bytes())
+    (private / "commondir").write_text("../..\n")
+    gitfile = checkout / ".git"
+    gitfile.write_text("gitdir: " + private.as_posix(), encoding="utf-8")
+    assert _staged_review_pin(checkout, linked)
+    gitfile.write_text("gitdir: something-else")
+    assert _staged_review_pin(checkout, linked) is None
+    assert _staged_review_pin(tmp_path, (shared / "config", *paths[1:])) is None
+    index.write_bytes(b"DIRC" + bytes(63) + b"b")
+    assert _staged_review_pin(tmp_path, paths) != pin
+    index.write_bytes(b"DIRClink\x00shared-index")
+    assert _staged_review_pin(tmp_path, paths) is None
+    index.write_bytes(b"DIRC" + bytes(4 << 20))
+    assert _staged_review_pin(tmp_path, paths) is None
+    index.write_bytes(b"DIRC" + bytes(64))
+    head.write_bytes(b"ref: refs/heads/other\n")
+    assert _staged_review_pin(tmp_path, paths) is None
+    head.write_bytes(b"ref: refs/heads/topic\n")
+    ref.unlink()
+    assert _staged_review_pin(tmp_path, paths) is None
+
+
+def test_live_idle_refresh_rechecks_bytes_without_reopening_git(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    from types import SimpleNamespace
+    from factoryline import live_activity as live, studio
+
+    def git(*args):
+        return subprocess.check_output(
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                *args,
+            ],
+            cwd=tmp_path,
+        ).strip()
+
+    git("init", "-q", "-b", "internal-topic")
+    git("commit", "--allow-empty", "-qm", "base")
+    file = tmp_path / "private.py"
+    file.write_text("n=1\n")
+    git("add", file.name)
+    handler = object.__new__(studio._ActivityHandler)
+    handler.server = SimpleNamespace()
+    handler.headers = {}
+
+    def read():
+        return handler._shared_snapshot(tmp_path, context=True)
+
+    initial = read()
+    body = json.loads(initial[0])
+    assert body["count"] == 1 and body["state"] == "unverified"
+    assert b"internal-topic" not in initial[0] and b"private.py" not in initial[0]
+    handler.headers["If-None-Match"] = initial[1]
+    with monkeypatch.context() as guard:
+        guard.setattr(
+            subprocess, "Popen", lambda *a, **kw: pytest.fail("idle launched Git")
+        )
+        assert read() == initial
+    # A changed index with the same mtime must not reuse the old view.
+    index = tmp_path / ".git/index"
+    before = index.stat()
+    file.write_text("n=2\n")
+    git("add", file.name)
+    os.utime(index, ns=(before.st_atime_ns, before.st_mtime_ns))
+    current = read()
+    assert json.loads(current[0])["snapshot"] != body["snapshot"]
+    handler.headers["If-None-Match"] = current[1]
+    with monkeypatch.context() as guard:
+        guard.setattr(live, "_workspace_operations", lambda *_: ([], {"scope": "pr"}))
+        assert json.loads(read()[0])["state"] == "unavailable"
+    # No validator or expired validator always brings us back through Git.
+    handler.headers.clear()
+    refreshed = read()
+    handler.headers["If-None-Match"] = refreshed[1]
+    clock = studio.monotonic
+    with monkeypatch.context() as guard:
+        guard.setattr(studio, "monotonic", lambda: clock() + 70)
+        with guard.context() as check:
+            check.setattr(
+                subprocess,
+                "Popen",
+                lambda *_a, **_kw: (_ for _ in ()).throw(subprocess.SubprocessError()),
+            )
+            assert json.loads(read()[0])["state"] == "unavailable"
+
+
 def test_live_scope_invalidation_follows_only_git_metadata(tmp_path, monkeypatch):
     import subprocess
     from types import SimpleNamespace
@@ -5547,6 +5658,22 @@ def test_live_scope_updates_without_waiting_for_another_command(tmp_path, compac
                 api.expect(page.locator("#pilot-next")).to_have_text(
                     "Review current evidence"
                 )
+                # Advance only the idle timer, then compare with a user refresh.
+                if not compact:
+                    page.wait_for_function(
+                        "()=>latestLive.index_pulse && !scopePending && scopeTime && scopeKey===scopeIdentity(latestLive,latestLive.index_pulse)"
+                    )
+                    stamp = page.evaluate("scopeTime")
+                    with page.expect_response("**/api/live/context") as unchanged:
+                        page.evaluate(
+                            "async()=>{scopePoll=performance.now()-13000;await refreshScope()}"
+                        )
+                    assert unchanged.value.status == 304
+                    assert page.evaluate("scopeTime") == stamp
+                    with page.expect_response("**/api/live/context") as refreshed:
+                        page.locator("#scope-refresh").click()
+                    assert refreshed.value.status == 200
+                    page.wait_for_function("time=>scopeTime>time", arg=stamp)
                 # Move only the branch tip. Neither the staged bytes nor the
                 # index metadata changes, so an index-only hint would miss it.
                 before = (tmp_path / ".git/index").stat()

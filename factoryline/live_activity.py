@@ -594,7 +594,12 @@ def _local_directory(path: Path, *, create: bool = False) -> Path:
 
 def live_directory(root: Path, *, create: bool = False) -> Path:
     """Keep ephemeral state in its workspace, including on Windows junctions."""
-    state = _local_directory(root.resolve(strict=True) / ".factory", create=create)
+    return _live_directory_at(root.resolve(strict=True), create=create)
+
+
+def _live_directory_at(workspace: Path, *, create: bool = False) -> Path:
+    """Share only a frame's resolved root. Recheck links on every directory access."""
+    state = _local_directory(workspace / ".factory", create=create)
     return _local_directory(state / ("live" + _scope()[0]), create=create)
 
 
@@ -1796,9 +1801,9 @@ def observe_bridge_report(root: Path, result: dict) -> None:
     )
 
 
-def _bridge_report(root: Path) -> dict | None:
+def _bridge_report(root: Path, *, locate=live_directory) -> dict | None:
     try:
-        row = live_record(live_directory(root) / "bridge-report.json")
+        row = live_record(locate(root) / "bridge-report.json")
     except (OSError, ValueError):
         return None
     when = _live_timestamp(row.get("received_at"))
@@ -2284,10 +2289,13 @@ def _branch_label(raw):
 
 def live_review_context(root: Path) -> dict:
     """Re-read Git on demand, outside the frame loop. Never confer release authority."""
+    _, daily = _workspace_operations(root)
+    return _review_context(root, daily or {})
+
+
+def _review_context(root, check):
     from .repo_coordination import _check_git, _check_snapshot
 
-    _, daily = _workspace_operations(root)
-    check = daily or {}
     scope = check.get("scope", "staged")
     context = dict(
         scope=scope,
@@ -2528,11 +2536,11 @@ def _weekly_pair_delta(row, today):
     return None
 
 
-def _weekly_view(root, window):
+def _weekly_view(root, window, *, locate=live_directory):
     today = datetime.now(timezone.utc).date()
     directory = stamp = None
     try:
-        directory = _local_directory(live_directory(root) / "checks")
+        directory = _local_directory(locate(root) / "checks")
         stamp = directory.stat().st_mtime_ns
     except (OSError, ValueError):
         pass
@@ -2632,10 +2640,10 @@ def _project_counters(paths, project, cache, *, batch_size=1):
     )
 
 
-def _workspace_operations(root: Path):
+def _workspace_operations(root: Path, *, locate=live_directory):
     """Load scoped actions and the last daily check in the same snapshot."""
     try:
-        directory = live_directory(root)
+        directory = locate(root)
         paths = _display_inputs(directory)
     except (OSError, ValueError):
         paths = []
@@ -2814,10 +2822,10 @@ def _last_gates(operations):
 
 def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, Any]:
     """Project bounded state. Command arguments, logs, and source stay local."""
-    operations, check = _workspace_operations(root)
+    workspace = root.resolve()
+    operations, check = _workspace_operations(workspace, locate=_live_directory_at)
     activity = _command_activity(operations)
     window = int(time.monotonic()) // 5
-    workspace = root.resolve()
     assembly = _assembly_view(workspace)
     summary = {
         **activity,
@@ -2840,13 +2848,13 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
         "workflow_label": _scope()[1],
         "operations": operations[:24],
         "last_gate_by_brick": _last_gates(operations),
-        "weekly": _weekly_view(workspace, window),
+        "weekly": _weekly_view(workspace, window, locate=_live_directory_at),
         "redteam": {
             "wired": _wired_reports(workspace, window),
             "latest": next(
                 (row for row in operations if row["brick"] == "redteam"), None
             ),
-            "brief": _bridge_report(workspace),
+            "brief": _bridge_report(workspace, locate=_live_directory_at),
         },
         "issue_history": [
             row
@@ -3150,6 +3158,6 @@ def activity_identity(root: Path) -> dict:
         "studio": "review.v1",
         "stage_records": "local.v1",
         "audit_guidance": "bound.v1",
-        "revision_pulse": "git.v1",
+        "revision_pulse": "git.v2",
         "pulse": "last-run.v1",
     }
