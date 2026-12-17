@@ -10,6 +10,19 @@ import { readinessReport } from '../mcp/readiness.mjs';
 
 const server = fileURLToPath(new URL('../mcp/server.mjs', import.meta.url));
 
+test('Muse advertises the installed edition and six distinct local operations', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../.muse-plugin/plugin.json', import.meta.url)));
+  const input = ['initialize', 'tools/list'].map((method, id) =>
+    JSON.stringify({jsonrpc:'2.0',id,method})).join('\n') + '\n';
+  const run = spawnSync(process.execPath, [server], {input,encoding:'utf8',timeout:5000});
+  assert.equal(run.status, 0, run.stderr);
+  const [hello, list] = run.stdout.trim().split('\n').map(line => JSON.parse(line).result);
+  assert.equal(hello.serverInfo.version, pkg.version);
+  assert.equal(list.tools.length, 6);
+  assert.equal(new Set(list.tools.map(t => t.description)).size, 6);
+  assert.match(list.tools.find(t => t.name === 'cf_pr_review_brief').description, /coverage/i);
+});
+
 test('ping bypasses queued tool work and closed input drains replies', () => {
   const input = [
     { jsonrpc:'2.0', id:1, method:'tools/call', params:{name:'cf_readiness', arguments:{workspace:'relative'}} },

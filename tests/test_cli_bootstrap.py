@@ -3368,6 +3368,68 @@ def test_mixed_prepare_defers_only_speculation(tmp_path, monkeypatch, extra):
         assert calls == [("scan", "--staged")] * 4
 
 
+def test_daily_mixed_recheck_keeps_coverage_warning_and_revalidates(
+    tmp_path, monkeypatch
+):
+    from factoryline import compat_sha
+
+    daily, git, scan = _daily_fixture(tmp_path, monkeypatch)
+    identity = ["scanner"]
+    monkeypatch.setattr(daily, "_watch_identity", lambda *_: identity[0])
+    guide = tmp_path / "guide.md"
+    guide.write_text("one")
+    git("add", "guide.md")
+    scan["file_policy"] = dict(state="OBSERVED", total=2, leads=[], gaps=0)
+    scan["text_integrity"] = dict(omitted_count=0, findings=[])
+    scan["fast_checks"]["patterns"]["files_scanned"] = 0
+    capture = daily._check_child
+    calls = []
+
+    def sealed(*args):
+        result = capture(*args)
+        result.pop("run_receipt_sha256")
+        result["run_receipt_sha256"] = compat_sha(result)
+        calls.append(result["run_receipt_sha256"])
+        return result
+
+    monkeypatch.setattr(daily, "_check_child", sealed)
+    with daily.staged_session(tmp_path) as request:
+        assert request("prepare")["state"] == "UNAVAILABLE" and not calls
+        first, second = request("check"), request("check")
+        assert second["reused_scan"] and not first["reused_scan"]
+        assert first["lanes"] == second["lanes"] and len(calls) == 1
+        for report in (first, second):
+            assert report["verdict"] == "WARN" and not report["release_approval"]
+            assert report["actions"] == [
+                "Python static coverage excludes .md. Run the matching language checks."
+            ]
+            assert report.pop("receipt_sha256") == compat_sha(report)
+        guide.write_text("two")
+        git("add", "guide.md")
+        assert not request("check")["reused_scan"]
+        identity[0] = "updated"
+        assert not request("check")["reused_scan"]
+        assert len(calls) == 3 and calls[0] != calls[1]
+        scan["file_policy"]["total"] = 1
+        assert request("check")["verdict"] == "BLOCK"
+        assert not request("check")["reused_scan"]
+        assert not request("check")["reused_scan"]
+        scan["file_policy"].update(total=2, gaps=1)
+        assert request("check")["verdict"] == "WARN"
+        scan["file_policy"]["gaps"] = 0
+        scan["fast_checks"]["findings"] = [{"path": "guide.md"}]
+        monkeypatch.setattr(daily, "_check_policy", lambda *_: {"*": "observe"})
+        assert not request("check")["reused_scan"]
+        scan["fast_checks"]["findings"].clear()
+        assert not request("check")["reused_scan"]
+        monkeypatch.setattr(daily, "_check_policy", lambda *_: {"*": "block"})
+        assert request("check")["verdict"] == "BLOCK"
+        scan["static_security"]["state"] = "BLOCKED"
+        blocked = request("check")
+        assert blocked["verdict"] == "BLOCK" and not blocked["reused_scan"]
+        assert blocked["lanes"][0]["static_state"] == "BLOCKED"
+
+
 def test_daily_staged_session_invalidates_prepare_without_recording(
     tmp_path, monkeypatch, capsys
 ):

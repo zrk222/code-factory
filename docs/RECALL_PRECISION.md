@@ -229,6 +229,10 @@ re-asked once, as registered. v4 was written on earlier cohorts; Q15 is its only
 held-out test, from a single run of one model family. Following the registered
 decision, v4 is now the shipped verifier and falsifier.
 
+### Q16 status at 0.53.1
+
+**Unscored.** No blinded pairs were scored. Q15 results and synthetic checks do not count toward Q16. There is no new held-out recall or precision estimate.
+
 ### Q15 label sensitivity
 
 The [16 December recount](https://github.com/zrk222/code-factory/pull/715#issuecomment-7766618277)

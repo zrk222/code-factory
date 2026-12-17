@@ -45,6 +45,7 @@ from .cli_quality import (
     _render_first_lap_result as _render_first_lap_result,
 )
 from .protocol import (
+    _RULE_FIXES,
     _scan_findings as _scan_findings,
     _scan_sarif as _render_sarif,
     _scan_execution_successful as _scan_execution_successful,
@@ -727,12 +728,7 @@ def _check_scan(scan, staged):
         "pattern_state": fast.get("patterns", {}).get("state"),
         "pattern_matches": fast.get("patterns", {}).get("files_matched"),
         "advisory_sha256": compat_sha(fast),
-        **({"file_policy": scan["file_policy"]} if "file_policy" in scan else {}),
-        **(
-            {"text_integrity": scan["text_integrity"]}
-            if "text_integrity" in scan
-            else {}
-        ),
+        **{k: scan[k] for k in ("file_policy", "text_integrity") if k in scan},
         "leads": len(fast.get("findings", [])),
         "receipt_sha256": scan["run_receipt_sha256"],
     }
@@ -1591,6 +1587,8 @@ def _daily_scan_lane(args, root, deadline, report, snapshot):
         return _check_child(root, deadline, "scan", *flags)
     identity = report["scanner_sha256"]
     if report["reused_scan"]:
+        if _non_python_suffixes(snapshot["paths"]):
+            _check_digest(cache["scan"], "run_receipt_sha256")
         return cache["scan"]
     cache.clear()
     scan = _check_child(root, deadline, "scan", "--staged")
@@ -1655,6 +1653,26 @@ def staged_session(root: Path):
         yield request
 
 
+def _watch_reusable(report):
+    """Reuse scan inputs only. Mixed paths always add their own coverage action."""
+    if report["verdict"] != "WARN":
+        return report["verdict"] == "PASS"
+    if len(report["actions"]) != 1 or len(report["lanes"]) != 1:
+        return False
+    row = report["lanes"][0]
+    paths = report["snapshot"]["paths"]
+    policy = row.get("file_policy", {})
+    return (
+        row["lane"] == "scan"
+        and policy.get("state") == "OBSERVED"
+        and policy.get("total") == len(paths)
+        and row.get("text_integrity", {}).get("omitted_count") == 0
+        and not row["leads"]
+        and row["audited"] == sum(Path(p).suffix == ".py" for p in paths)
+        and bool(_non_python_suffixes(paths))
+    )
+
+
 @contextmanager
 def _watch_session(args):
     from concurrent.futures import ThreadPoolExecutor
@@ -1669,7 +1687,7 @@ def _watch_session(args):
                 raise ValueError("Send prepare, check or quit.")
             try:
                 report = _evaluate_check(args, preparing=verb == "prepare")
-                if report["verdict"] != "PASS":
+                if not _watch_reusable(report):
                     args._warm.clear()
                     if "reused_scan" in report:
                         report["reused_scan"] = False
@@ -1874,6 +1892,10 @@ def _daily_coverage(args, root, deadline, report, snapshot):
     ):
         report["snapshot_changed"] = True
         raise ValueError("Git snapshot changed during capture. Retry the check.")
+    from .cli_review_surfaces import _proposals
+    from .webmcp import scan_index
+
+    row["review_index"] = scan_index(scan, root, _proposals)
     scan_actions = _check_scan_actions(row, scan, paths, report["policy"])
     blocked = "BLOCKED" in (row["full_scan_state"], row["static_state"])
     if coverage := _worker_coverage(scan):
@@ -2002,7 +2024,7 @@ def _daily_check(args, root, deadline, report, *, preparing=False):
     paths = snapshot["paths"]
     if not paths:
         return _empty_check(args, root, deadline, report, snapshot, rules)
-    # The coverage warning in _check_scan_actions prevents PASS-only reuse.
+    # Keep mixed scans on demand. A recheck can reuse the verified scan lane.
     if preparing and _non_python_suffixes(paths):
         report["actions"].append(
             "Run check to scan all staged files. This scope includes non-Python paths."
@@ -3198,32 +3220,6 @@ def _print_repo_scan(
         )
 
 
-_RULE_FIXES = {
-    "SECURITY_HARDCODED_SECRET": "move the value to an environment variable or secret store, then rotate it",
-    "SECURITY_DYNAMIC_EXECUTION": "replace eval/exec with explicit parsing, such as ast.literal_eval or a lookup table",
-    "SECURITY_PATH_TRAVERSAL": "resolve the path and check it stays inside the allowed folder before using it",
-    "SECURITY_OS_COMMAND": "call subprocess with a list of arguments instead of os.system or os.popen",
-    "SECURITY_UNSAFE_DESERIALIZATION": "use json for untrusted data; never unpickle input you did not create",
-    "SECURITY_SHELL_COMMAND": "pass the command as a list of arguments and drop shell=True",
-    "SECURITY_LOG_INJECTION": "log user values as parameters (logger.info('%s', value)) and strip newlines",
-    "SECURITY_UNSAFE_YAML": "use yaml.safe_load instead of yaml.load",
-    "SECURITY_TLS_VERIFY_DISABLED": "remove verify=False; point verify at a CA bundle for private certificates",
-    "SECURITY_SQL_INJECTION": "pass values as query parameters (cursor.execute(sql, params)), not in the SQL string",
-    "SECURITY_SSRF": "allow-list the hosts this request may reach before sending it",
-    "SECURITY_LITERAL_HTTP_CREDENTIAL": "load the credential from the environment, not from the URL or source",
-    "SECURITY_XML_ENTITY_RESOLUTION": "parse untrusted XML with defusedxml or turn entity resolution off",
-    "SECURITY_WEAK_HASH": "use hashlib.sha256, or pass usedforsecurity=False when it is not for security",
-    "SECURITY_OPEN_REDIRECT": "redirect only to relative paths or an allow-listed host",
-    "SECURITY_JINJA_AUTOESCAPE_DISABLED": "turn autoescape on, for example autoescape=select_autoescape()",
-    "QUALITY_UNKNOWN_TEST_ORACLE": "assert on the result; factory first-proof --test <test> shows whether it can fail",
-    "QUALITY_HOLLOW_TEST": "assert on what the code returns or changes, not only that it runs",
-    "QUALITY_WEAK_TEST_ORACLE": "compare the actual value, not only its type or truthiness",
-    "QUALITY_BARE_EXCEPT": "catch the exception you expect and handle or re-raise it",
-    "QUALITY_UNAWAITED_COROUTINE": "await the call, or schedule it with asyncio.create_task",
-    "QUALITY_SYNTAX_ERROR": "fix the syntax error so the file can be parsed and checked",
-    "QUALITY_SHADOWED_TEST": "rename one test; the later definition hides the earlier one",
-    "QUALITY_EMPTY_PARAMETER_SET": "give the parametrize list at least one case, or remove it",
-}
 _BLOCKING_SEVERITIES = ("CRITICAL", "HIGH")
 # Findings that mean "could not check", not "found a problem".
 _UNJUDGED_RULES = {

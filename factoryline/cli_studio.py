@@ -1249,9 +1249,7 @@ class LiveAssistant:
 
     def status(self, *, now=None, foreground=False):
         """Defer speculative work when a foreground scan already owns the index."""
-        from time import monotonic
-
-        now = monotonic() if now is None else now
+        now = time.monotonic() if now is None else now
         with self.lock:
             self._settle()
             stamp = self._index_stamp()
@@ -1263,8 +1261,21 @@ class LiveAssistant:
                     self.mode = "DEFERRED"
                 elif now >= self.after:
                     self.mode = "PREPARING"
+                    self.started = time.monotonic()
                     self.pending = self.pool.submit(self._prepare)
+            return self._progress()
+
+    def _progress(self):
+        """Report time since submission while holding the assistant lock."""
+        if self.pending is None:
             return {"state": self.mode}
+        return {
+            "state": self.mode,
+            "elapsed_ms": int((time.monotonic() - self.started) * 1000),
+            "queued": self.mode == "CHECKING"
+            and not self.pending.running()
+            and not self.pending.done(),
+        }
 
     def _prepare(self):
         from .live_activity import app_scope
@@ -1281,6 +1292,7 @@ class LiveAssistant:
             if self.mode == "CHECKING":
                 return False
             self.stamp, self.mode = self._index_stamp(), "CHECKING"
+            self.started = time.monotonic()
             self.pending = self.pool.submit(self._run)
             return True
 

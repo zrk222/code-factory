@@ -3,7 +3,7 @@
 Install Code Factory and its bricks on the T3 Code environment that owns the
 project. Run `factory doctor --strict` there to check the active installation.
 
-1. Open the project in T3 Code v0.1.14. Import this repository’s actions from
+1. Open the project in T3 Code v0.1.16 or v0.1.14. Import this repository’s actions from
    `t3.json` in **Settings → Projects → Actions**. The installed wheel ships
    that action file beside the watcher under `share/code-factory/t3`.
 2. Choose one of the worktree actions and press its Run button. **First Proof on
@@ -80,6 +80,31 @@ behaviour, certify accessibility or approve App Review.
 Compile a design first with
 `factory appforge design --brief brief.json --out-dir .factory/appforge/design`.
 
+## Work across T3 windows
+
+[T3 v0.1.16](https://github.com/pingdotgg/t3code/releases/tag/v0.1.16)
+adds thread groups and separate thread windows. Open a mission per linked
+worktree and thread. Group membership never shares credentials or evidence.
+A read-only mission checks the projection before and after reading the local
+receipt. Code execution retains the additional preflight. The watcher uses
+the already validated opening snapshot on its first tick. A conversation-only
+checkpoint cannot establish a code change. The adapter targets protocol 2
+on the two pinned versions. Loopback contract tests use local fixtures.
+
+## Use Live evidence with the current T3 thread
+
+Open the current mission from the linked worktree, then run a wrapped
+daily check. The Live **Agent handoff** brief includes an opaque checkpoint
+digest when both the current Git scope and the latest observed T3 generation
+match. The digest changes with the app, thread, worktree or generation.
+Reopening a rewound mission withdraws the previous verdict. A missing
+checkpoint requires a fresh mission read and recheck. No subscription turn
+is started. This tracks locally observed checkpoints only.
+
+[Query Live evidence](MCP_WEBMCP.md#inspect-evidence-in-live) in a supported
+top-level browser or copy the same brief from an embedded pane. A brief is
+advisory and cannot approve a change.
+
 ## Open the current mission in T3
 
 Set these host environment variables once for the installed wheel and Node.
@@ -150,7 +175,7 @@ produces advisory leads from existing captures.
 
 ## Review each completed turn
 
-Start the checkpoint watcher on the same machine as T3 Code v0.1.14 and the
+Start the checkpoint watcher on the same machine as T3 Code v0.1.16 or v0.1.14 and the
 linked worktree. Use a local T3 browser session file stored outside the project.
 Keep that file private. First Proof runs the project's tests, so register only
 worktrees where you trust the test code.

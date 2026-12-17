@@ -1112,6 +1112,10 @@ def test_monthly_cap_receipt_flag_rejects_wrong_tag(
             "0.53.0",
             "Approve the v0.53.0 core-only cadence exception for GitHub and PyPI",
         ),
+        (
+            "0.53.1",
+            "Approve the v0.53.1 core-only exception",
+        ),
     ],
 )
 def test_core_cadence_exception_is_owner_source_and_run_bound(
@@ -1183,7 +1187,7 @@ def test_core_cadence_exception_is_owner_source_and_run_bound(
     with pytest.raises(ValueError, match="candidate identity"):
         load(sha="d" * 40)
     with pytest.raises(ValueError, match="exact approved"):
-        load(version="0.53.1")
+        load(version="0.53.2")
     monkeypatch.setenv("GITHUB_ACTOR", "other")
     with pytest.raises(ValueError, match="owner dispatch"):
         load()

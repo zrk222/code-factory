@@ -773,6 +773,34 @@ def _sarif_result(row: dict) -> dict:
     return result
 
 
+_RULE_FIXES = {
+    "SECURITY_HARDCODED_SECRET": "move the value to an environment variable or secret store, then rotate it",
+    "SECURITY_DYNAMIC_EXECUTION": "replace eval/exec with explicit parsing, such as ast.literal_eval or a lookup table",
+    "SECURITY_PATH_TRAVERSAL": "resolve the path and check it stays inside the allowed folder before using it",
+    "SECURITY_OS_COMMAND": "call subprocess with a list of arguments instead of os.system or os.popen",
+    "SECURITY_UNSAFE_DESERIALIZATION": "use json for untrusted data; never unpickle input you did not create",
+    "SECURITY_SHELL_COMMAND": "pass the command as a list of arguments and drop shell=True",
+    "SECURITY_LOG_INJECTION": "log user values as parameters (logger.info('%s', value)) and strip newlines",
+    "SECURITY_UNSAFE_YAML": "use yaml.safe_load instead of yaml.load",
+    "SECURITY_TLS_VERIFY_DISABLED": "remove verify=False; point verify at a CA bundle for private certificates",
+    "SECURITY_SQL_INJECTION": "pass values as query parameters (cursor.execute(sql, params)), not in the SQL string",
+    "SECURITY_SSRF": "allow-list the hosts this request may reach before sending it",
+    "SECURITY_LITERAL_HTTP_CREDENTIAL": "load the credential from the environment, not from the URL or source",
+    "SECURITY_XML_ENTITY_RESOLUTION": "parse untrusted XML with defusedxml or turn entity resolution off",
+    "SECURITY_WEAK_HASH": "use hashlib.sha256, or pass usedforsecurity=False when it is not for security",
+    "SECURITY_OPEN_REDIRECT": "redirect only to relative paths or an allow-listed host",
+    "SECURITY_JINJA_AUTOESCAPE_DISABLED": "turn autoescape on, for example autoescape=select_autoescape()",
+    "QUALITY_UNKNOWN_TEST_ORACLE": "assert on the result; factory first-proof --test <test> shows whether it can fail",
+    "QUALITY_HOLLOW_TEST": "assert on what the code returns or changes, not only that it runs",
+    "QUALITY_WEAK_TEST_ORACLE": "compare the actual value, not only its type or truthiness",
+    "QUALITY_BARE_EXCEPT": "catch the exception you expect and handle or re-raise it",
+    "QUALITY_UNAWAITED_COROUTINE": "await the call, or schedule it with asyncio.create_task",
+    "QUALITY_SYNTAX_ERROR": "fix the syntax error so the file can be parsed and checked",
+    "QUALITY_SHADOWED_TEST": "rename one test; the later definition hides the earlier one",
+    "QUALITY_EMPTY_PARAMETER_SET": "give the parametrize list at least one case, or remove it",
+}
+
+
 def _scan_findings(result: dict) -> list:
     findings = list(result.get("static_security", {}).get("findings", []))
     findings.extend(result.get("text_integrity", {}).get("findings", []))

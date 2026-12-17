@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "name": "code-factory-build-audit",
   "displayName": "Code Factory Build Audit",
-  "version": "0.3.0",
-  "description": "Check your workspace and review source-bound audit evidence in Muse. Optional RED-TEAM bridge via CLI. Private 25-tool MCP security suite to limit misuse. Authorized reviews only. Free basic audit and two free deep reports per agent key.",
+  "version": "0.53.1",
+  "description": "Review a change in Muse with findings, coverage gaps and the next check tied to the Git snapshot. Optional RED-TEAM bridge via CLI. The private 25-tool MCP security suite restricts access to limit misuse. Authorized reviews only. Free basic audit and two free deep reports per agent key.",
   "compat": {
     "source": "native",
     "manifestDir": ".muse-plugin"
@@ -29,21 +29,21 @@
         "event": "PostToolUse",
         "command": ["node", "hooks/post-tool-use.mjs"],
         "timeoutMs": 240000,
-        "statusMessage": "Running bounded Code Factory and ForgeLine checks; full-depth penetration remains incomplete"
+        "statusMessage": "Checking changed code and test coverage. Full-depth review stays incomplete."
       },
       {
         "id": "failed-build-audit",
         "event": "PostToolUseFailure",
         "command": ["node", "hooks/post-tool-use-failure.mjs"],
         "timeoutMs": 240000,
-        "statusMessage": "Checking bounded audit results and actionable resolutions after a failed build"
+        "statusMessage": "Reviewing the failed build and identifying what to recheck"
       },
       {
         "id": "build-summary",
         "event": "Stop",
         "command": ["node", "hooks/stop.mjs"],
         "timeoutMs": 10000,
-        "statusMessage": "Checking final audit outcomes and required next actions"
+        "statusMessage": "Preparing the review brief with coverage gaps and next steps"
       }
     ],
     "mcpServers": [

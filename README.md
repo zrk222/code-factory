@@ -420,12 +420,13 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.53.0**
+**Code Factory 0.53.1**
 
-- **See what still needs work.** Live tracks seven bricks beside your editor, shows where a check stopped and clears a warning after the matching repair passes.
-- **Focus on new findings.** Compare scans with a reviewed baseline, read a fix hint in the terminal and see which languages and files had limited coverage.
-- **Check a teammate's proof.** Verify a [shared proof card](docs/PROOF_CONTINUITY_LEDGER.md) offline with Python. The import cycle limit is now 40 modules.
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.53.0)
+- **Fix a finding in place.** Run `factory scan --fix` to review supported Python changes before applying them. Undo a change if needed.
+- **Know what was checked.** Offline configuration checks flag leads in Kotlin, Rust, shell and PowerShell. Signed worker coverage is reported separately.
+- **Verify recovery.** Queue a staged recheck in Live and compare the two receipts. Reused results retain warnings. WebMCP and Jev share review context without a second scan.
+- **Q16 remains unscored.** This release makes no new held-out recall or precision claim.
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.53.1)
 
 ## Reference
 

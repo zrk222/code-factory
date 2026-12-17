@@ -7400,6 +7400,69 @@ def test_batch_bridge_rejects_a_stale_worker_and_merges_validated_paths():
         absorb([(False, {})])
 
 
+def test_tree_index_enumerates_each_occurrence_once(monkeypatch):
+    tree = ast.parse("first = obj.value\nsecond = fn(obj)\n")
+    tree.body[1].value.args.append(tree.body[0].value)
+    expected = tuple(ast.walk(tree))
+    parents = {
+        id(child): node for node in expected for child in ast.iter_child_nodes(node)
+    }
+    visits = []
+    children = ast.iter_child_nodes
+
+    def counted(node):
+        visits.append(node)
+        return children(node)
+
+    monkeypatch.setattr(ast, "iter_child_nodes", counted)
+    index = tree_index(tree)
+    assert index == (expected, parents)
+    assert tree_index(tree) is index
+    assert tuple(visits) == expected
+
+
+def test_syntax_readers_ignore_stale_parent_and_node_caches():
+    from factoryline import finite_capture, semantic_credential_sensor as sensor
+
+    tree = ast.parse("module.attr()")
+    tree_index(tree)
+    assert not finite_capture._fixed_eval_module_alias_escape(tree, {"module"})
+    assert sensor._security_builtin_identity_proof(tree, {}, {"open"}, None)
+    tree.body.extend(ast.parse("saved = module\nopen = other").body)
+    assert finite_capture._fixed_eval_module_alias_escape(tree, {"module"})
+    assert not sensor._security_builtin_identity_proof(tree, {}, {"open"}, None)
+
+    tree = ast.parse("cursor.execute(query)")
+    call = tree.body[0].value
+    call._security_lexical_scope = tree
+    tree_index(tree)
+    assert sensor._security_sql_receiver_closed(call)
+    tree.body.extend(ast.parse("saved = cursor.close").body)
+    assert not sensor._security_sql_receiver_closed(call)
+
+
+def test_empty_mutation_environment_skips_only_plain_empty_dicts(monkeypatch):
+    from factoryline import credential_role_identity_effects as effects
+
+    class Falsey(dict):
+        def __bool__(self):
+            return False
+
+    statement = ast.parse("x = 1").body[0]
+    visits = []
+    fresh = effects._fresh_tree_index
+
+    def counted(node):
+        visits.append(node)
+        return fresh(node)
+
+    monkeypatch.setattr(effects, "_fresh_tree_index", counted)
+    assert not effects.invalidate_structural_statement(statement, {})
+    assert not visits
+    assert not effects.invalidate_structural_statement(statement, Falsey(x=1))
+    assert visits == [statement]
+
+
 def test_provider_event_roots_follow_the_paths_the_index_reads():
     def node(source):
         return ast.parse(source).body[0]

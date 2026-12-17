@@ -72,7 +72,7 @@ def test_marketplace_entry_and_docs_expose_all_supported_coding_agent_installs()
     assert plugins[2] == {
         "name": "code-factory-build-audit",
         "source": "./plugins/muse-code-factory-audit",
-        "description": "Muse Code audit hooks and on-demand MCP tools for Code Factory, ForgeLine, PRD/spec-driven AppForge and SaaS proof routing.",
+        "description": "Turn a code change into a review brief in Muse. See which checks ran, what they missed and which repair to verify next.",
         "author": {"name": "Richard Katz", "email": "rkatz22@gmail.com"},
     }
 
@@ -1093,7 +1093,8 @@ def test_muse_audit_mcp_handles_protocol_errors_without_hanging() -> None:
 
     assert len(replies) == 5
     assert replies[0]["result"]["protocolVersion"] == "2025-03-26"
-    assert replies[0]["result"]["serverInfo"]["version"] == "0.3.0"
+    manifest = _json(server.parents[1] / ".muse-plugin" / "plugin.json")
+    assert replies[0]["result"]["serverInfo"]["version"] == manifest["version"]
     assert [item["name"] for item in replies[1]["result"]["tools"]] == [
         "cf_audit_run",
         "cf_audit_status",
@@ -1201,6 +1202,11 @@ def test_muse_audit_mcp_reads_current_receipt_and_rejects_changed_workspace(
     )
     assert status["status"] == "current"
     assert status["outcomes"]["deepPenetration"] == "incomplete"
+    assert brief["receipt_sha256"] == status["receipt_sha256"]
+    assert brief["findingCount"] == status["findingCount"]
+    assert brief["coverageLimits"] == coverage["coverageLimits"]
+    assert brief["nextTool"] == "cf_audit_findings"
+    assert brief["releaseApproval"] is False
     assert first_page["status"] == "current"
     assert first_page["pagination"]["reported"] == 7
     assert first_page["pagination"]["captured"] == 7

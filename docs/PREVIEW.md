@@ -42,6 +42,20 @@ The PDF combines tool output and reviewer analysis of one HTML page.
 | Which build ran on the device? | **AppForge** links a starter project, build identity, device evidence and a submission checklist. |
 | What changed after a security repair? | The optional **RED-TEAM** bridge retrieves authorized reports from a private service for before-and-after review. |
 
+## What does Muse give the reviewer?
+
+[Open the Code Factory for Muse preview](https://cf.wizeme.app/meta-connector/) ·
+[Install the native plugin](MCP_REGISTRY.md#code-factory-in-muse)
+
+Ask **“Can I rely on this check for the change I’m reviewing?”** In Muse Code,
+run `/verify-work`. One brief brings together the Git revision, receipt digest,
+expiry, findings, missing checks and next action. Reuse a matching result.
+After a change, verify the updated files before relying on the old result.
+
+In the linked Meta connector, ask for the latest submitted audit and compare
+its commit with your branch. You can inspect findings, coverage and repair
+steps without giving the connector access to your checkout.
+
 ## Follow the work in your editor
 
 Open **Code Factory Live** to follow active files, handoffs and outstanding

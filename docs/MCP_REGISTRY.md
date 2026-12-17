@@ -2,7 +2,7 @@
 
 Code Factory is published to the Official MCP Registry as
 `io.github.zrk222/code-factory`. The current source descriptor binds
-`factoryline-code-factory==0.53.0` and starts the existing
+`factoryline-code-factory==0.53.1` and starts the existing
 local stdio adapter through `uvx`:
 
 **Use it to give an AI coding client read-only facts about declared intent,
@@ -10,7 +10,7 @@ test challenges, Graph Ops, and review evidence—without handing that client
 write or release authority.**
 
 ```text
-uvx --from factoryline-code-factory==0.53.0 factory mcp serve
+uvx --from factoryline-code-factory==0.53.1 factory mcp serve
 ```
 
 Compare the [active public registry entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.zrk222%2Fcode-factory/versions/latest)
@@ -53,6 +53,30 @@ service, add write authority, or access credentials.
 
 ## Muse Code plugin catalog
 
+### Code Factory in Muse
+
+[See the Muse preview](https://cf.wizeme.app/meta-connector/). The native
+`code-factory-build-audit` plugin has its own version. Edition **0.53.1**
+updates the review brief. Installing it leaves the core CLI version unchanged.
+
+From the checkout, run `muse plugins validate plugins/muse-code-factory-audit`,
+then `muse plugins install plugins/muse-code-factory-audit --scope user`.
+Inspect with `muse plugins inspect code-factory-build-audit` and review the
+hooks and MCP permissions before enabling them. In a new Muse Code session
+use `/verify-work` in a trusted Git workspace.
+
+| User question | Local tool and result |
+| --- | --- |
+| What needs my attention? | `cf_readiness` reports the worker state and next action without scanning. |
+| What changed since review? | `cf_audit_status` checks the receipt against the commit, workspace and policy. |
+| What can I trust? | `cf_pr_review_brief` gives the receipt digest, expiry, recorded outcomes, counts, coverage limits and next tool in one read. |
+| Which checks are missing? | `cf_audit_coverage` lists recorded limits. |
+| What needs repair? | `cf_audit_findings` pages through retained findings and shows any truncation. |
+| How do I refresh the result? | `cf_audit_run` runs the bounded local checks and returns the brief. |
+
+Reuse a current brief. If a later page reports a different digest, refresh
+before comparing results. A current receipt can still contain failed checks.
+
 The repository's [Claude-compatible plugin catalog](../.claude-plugin/marketplace.json)
 also includes `expertise-agent-workflows` and `code-factory-build-audit`. Muse
 Code's marketplace importer accepts Claude catalogs and reads the packages'
@@ -69,14 +93,16 @@ installation flow is:
 ```text
 muse plugins marketplace add code-factory https://github.com/zrk222/code-factory
 muse plugins list --available
+muse plugins install code-factory-build-audit@code-factory
+muse plugins inspect code-factory-build-audit
 muse plugins install expertise-agent-workflows@code-factory
 muse plugins inspect expertise-agent-workflows
 muse plugins approve expertise-agent-workflows
 ```
 
-This machine's Muse Code 1.3.0 build reports that plugin-management commands are
-unavailable. Its supported standalone extension points remain usable. Install
-the same two skills, post-build hooks, and Expertise MCP tools with:
+For older builds without plugin management, the standalone installer provides
+the two skills, post-build hooks and MCP servers. Choose one installation path
+to avoid duplicate hooks.
 
 ```text
 node scripts/install_muse_extensions.mjs
@@ -94,7 +120,7 @@ can install and review the native packages from the catalog above.
 The `code-factory-build-audit` package defines automatic bounded checks for
 relevant build, test, lint, edit, and patch events. Its local stdio server
 provides `cf_audit_run`, `cf_audit_status`, `cf_audit_findings`,
-`cf_audit_coverage`, and `cf_pr_review_brief`. The tools do not modify project
+`cf_audit_coverage`, `cf_readiness` and `cf_pr_review_brief`. The tools do not modify project
 source; receipts bind to the Git head, worktree digest, and audit-policy digest.
 Receipts expire after 24 hours and old state is eligible for cleanup after
 seven days. State is kept under `MUSE_PLUGIN_DATA_DIR` when set, or the OS temp
@@ -107,11 +133,8 @@ and `forge qa --repo-wide` is inventory-only. Full-depth penetration remains
 MCP stdio accepts single messages and JSON-RPC batches. Each newline-delimited
 message is limited to 32 KiB before it is buffered; invalid JSON receives a
 JSON-RPC parse error, oversized messages receive an invalid-request error, and
-notification-only messages receive no response. The installed Muse Code 1.3.0
-build does not expose `muse plugins`; the current local installation therefore
-uses supported user hooks, skills, and MCP settings.
-Its installed MCP server has been smoke-tested directly, but an interactive
-Muse session and native plugin validator have not been exercised here.
+notification-only messages receive no response. Muse Code 1.4.28 supports
+native validation and installation.
 
 This is a team-hosted Muse Code plugin catalog, not an entry in the Official
 MCP Registry and not Meta approval or a listing in the consumer Muse connector

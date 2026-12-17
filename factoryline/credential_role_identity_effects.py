@@ -7,6 +7,7 @@ from itertools import islice
 from collections.abc import Callable, Mapping
 
 from dataclasses import dataclass, field as _dataclass_field
+from . import _fresh_tree_index
 from .credential_role_constructor_provider import (
     SourceSnapshotIndex,
     binding_occurrences,
@@ -1059,13 +1060,12 @@ def _joined_identity_value(selected, roots, classes, items):
 
 def invalidate_structural_statement(statement, environment):
     """Invalidate every source-visible mutable alias touched or escaped by a statement."""
-    if not isinstance(environment, dict):
+    if not isinstance(environment, dict) or (
+        type(environment) is dict and not environment
+    ):
         return False
 
-    nodes = tuple(ast.walk(statement))
-    parents = {
-        id(child): parent for parent in nodes for child in ast.iter_child_nodes(parent)
-    }
+    nodes, parents = _fresh_tree_index(statement)
     changed_values = _structural_mutation_facts(statement, environment, parents, nodes)
     if not any(changed_values):
         return False

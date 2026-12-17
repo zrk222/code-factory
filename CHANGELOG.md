@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.53.1 (2026-12-17)
+
+- **Fix a finding in place.** Run `factory scan --fix` to review supported Python changes before applying them. Undo a change if needed.
+- **Know what was checked.** Offline configuration checks flag leads in Kotlin, Rust, shell and PowerShell. Signed worker coverage is reported separately.
+- **Verify recovery.** Queue a staged recheck in Live and compare the two receipts. Reused results retain warnings. WebMCP and Jev share review context without a second scan.
+- **Q16 remains unscored.** This release makes no new held-out recall or precision claim.
+
+- Support T3 v0.1.16 alongside v0.1.14. Reuse the opening watcher snapshot and reject conversation-only checkpoints as code evidence.
+- Query findings, coverage and repair history through read-only Live WebMCP tools. Verify shared card integrity offline and prepare review drafts. T3 handoffs withhold stale checkpoint evidence. Fix Jev report reads on Windows Python 3.12.
+- Queue one staged recheck in Live, compare both receipts and count only a matching repair toward recovery (#773, #778).
+- Share the current review with WebMCP and Jev. Muse Code 0.53.1 shows the evidence and next check in one brief (#775, #779).
+- Reuse verified mixed-file scans without dropping warnings and build syntax inventories and parent maps in one pass (#776, #777).
 
 - Require current evidence for each changed dependency manifest in `factory check` (#754).
 - Show recent session token and cost warnings separately from measured savings in Live (#759).
