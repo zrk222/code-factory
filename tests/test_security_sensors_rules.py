@@ -132,6 +132,7 @@ def test_configuration_patterns_bind_only_explicit_unsafe_values(
     src.write_text(f"{safe}\n# {unsafe}\n// {unsafe}\n{unsafe}\n", encoding="utf-8-sig")
     report = scan_tree(tmp_path)
     assert report["files_scanned"] == 1 and not report["omitted"]
+    assert report["observer"]["state"] == "OK"
     [finding] = report["findings"]
     assert (finding["rule_id"], finding["uri"], finding["line"]) == (
         rule_id,
@@ -140,6 +141,28 @@ def test_configuration_patterns_bind_only_explicit_unsafe_values(
     )
     [row] = to_sarif(report)["runs"][0]["results"]
     assert row["ruleId"] == rule_id
+    # A positive on one file must survive a lost input, without crediting full coverage.
+    (tmp_path / f"lost.{suffix}").write_bytes(b"\xff")
+    partial = scan_tree(tmp_path)
+    assert partial["observer"]["state"] == "INCOMPLETE"
+    assert partial["observer"]["omitted_count"] == 1
+    assert partial["findings"] == [finding]
+
+
+def test_observer_identity_is_independent_of_git_or_directory_order(tmp_path):
+    from factoryline import canonical_sha
+
+    (tmp_path / "a").mkdir()
+    paths = [tmp_path / "a" / "client.rs", tmp_path / "z.kt"]
+    paths[0].write_text(".danger_accept_invalid_certs(true)", encoding="utf8")
+    paths[1].write_text("WebView.setWebContentsDebuggingEnabled(true)", encoding="utf8")
+    baseline = scan_tree(tmp_path)["observer"]
+    for order in (paths, reversed(paths)):
+        assert canonical_sha(
+            scan_tree(tmp_path, files=order)["observer"]
+        ) == canonical_sha(baseline)
+    with pytest.raises(ValueError, match="Duplicate sensor input"):
+        scan_tree(tmp_path, files=paths + [paths[0]])
 
 
 def test_sensor_cache_binds_offsets_without_preserving_source(tmp_path):
@@ -289,6 +312,8 @@ def test_sensor_discovery_does_not_silently_drop_an_unreadable_directory(
     report = core.scan_tree(tmp_path)
     assert report["files_scanned"] == 1
     assert report["omitted"] == [{"path": "denied", "reason_code": "permission"}]
+    assert report["observer"]["state"] == "INCOMPLETE"
+    assert report["observer"]["omitted_count"] == 1
     patterns = fast_checks.run_fast_checks(tmp_path)["patterns"]
     assert patterns["state"] == "INCOMPLETE"
     assert patterns["omitted"][0]["path"] == "denied"

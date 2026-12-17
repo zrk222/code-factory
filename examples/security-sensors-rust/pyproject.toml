@@ -4,6 +4,8 @@ build-backend = "maturin"
 
 [project]
 name = "factoryline-sensors-rs"
+description = "Optional candidate-line accelerator for Code Factory offline security sensors"
+readme = { text = "Install alongside the matching Code Factory core. Rust selects candidate lines. Python applies the shared advisory rules and evidence checks. This extension provides no signed worker coverage.", content-type = "text/plain" }
 dynamic = ["version"]
 requires-python = ">=3.10"
 

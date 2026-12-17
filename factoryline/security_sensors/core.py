@@ -502,6 +502,12 @@ def _scan_files_python(
                 "lines": indices,
             }
         findings.extend(found)
+    # Git and directory walks visit identical nested files in different orders.
+    observed.sort(key=lambda row: row["path_sha256"])
+    if any(
+        a["path_sha256"] == b["path_sha256"] for a, b in zip(observed, observed[1:])
+    ):
+        raise ValueError("Duplicate sensor input path")
     return findings, cached_files, cache_hits, observed, omitted
 
 
