@@ -2217,11 +2217,20 @@ def record_live_checkpoint(root, checkpoint):
         return
 
 
+def _completed_checkpoint(name, row):
+    if row.get("status") != "finished" or row.get("exit_code") != 0:
+        return {}
+    key = live_record(Path(name).with_suffix(".checkpoint")).get("key")
+    return {"key": key} if _weekly_digest(key) else {}
+
+
 def _latest_checkpoint(directory):
     for name, _, archived in _display_inputs(directory):
-        if not archived and live_record(Path(name)).get("action") == "first-proof":
-            key = live_record(Path(name).with_suffix(".checkpoint")).get("key")
-            return key if _weekly_digest(key) else None
+        if (
+            not archived
+            and (row := live_record(Path(name))).get("action") == "first-proof"
+        ):
+            return _completed_checkpoint(name, row).get("key")
     return None
 
 
@@ -2326,6 +2335,8 @@ def _daily_binding(view, data, row):
     _copy_check_binding(view, data, row)
     if "binding" in view:
         view["receipt_bound"] = True
+        if "review_index" in data:
+            view["evidence_revision"] = seal
         if _weekly_digest(data.get("thread_checkpoint")):
             view["thread_checkpoint"] = data["thread_checkpoint"]
         if _weekly_digest(link := data["weekly"].get("proposal")):
@@ -2847,7 +2858,7 @@ def _workspace_operations(root: Path, *, locate=live_directory):
             and first_proof is None
             and row["action"] == "first-proof"
         ):
-            first_proof = live_record(Path(name).with_suffix(".checkpoint"))
+            first_proof = _completed_checkpoint(name, row)
         if not archived and row["action"] == "check":
             daily = _daily_summary(Path(name), row, details=check is None) or {}
             if check is None:

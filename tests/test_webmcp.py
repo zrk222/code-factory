@@ -442,6 +442,22 @@ window.toolManager={registerTool:async tool=>recorded.push(tool)};
  assert.equal((await q("prepare",{kind:"waiver"})).human_required,true);
  await assert.rejects(read("findings",{ticket,execute:true}));
  await assert.rejects(read("findings",{ticket,offset:-1}));
+ const oldEvidence=await cap();
+ check.evidence_revision="c".repeat(64);
+ assert.equal((await read("coverage",{ticket:oldEvidence.ticket})).state,"STALE_TICKET");
+ const recordedReads=readJournal.length;
+ const originalHash=hashRead;
+ const cancel=new AbortController();
+ hashRead=async value=>{cancel.abort();return originalHash(value)};
+ await assert.rejects(tool.execute({}, {signal:cancel.signal}));
+ assert.equal(readJournal.length,recordedReads);
+ hashRead=async value=>{check.evidence_revision="d".repeat(64);return originalHash(value)};
+ assert.equal((await tool.execute({})).state,"UNAVAILABLE");
+ assert.equal(readJournal.length,recordedReads);
+ hashRead=async value=>{permissionEpoch+=2;return originalHash(value)};
+ assert.equal((await tool.execute({})).state,"UNAVAILABLE");
+ assert.equal(readJournal.length,recordedReads);
+ hashRead=originalHash;
  const stale=await cap();
  check.thread_state="match";check.thread_checkpoint="e".repeat(64);
  assert.equal((await read("coverage",{ticket:stale.ticket})).state,"STALE_TICKET");
@@ -645,5 +661,49 @@ def test_live_t3_rewind_removes_queryable_check(tmp_path, monkeypatch):
 
     assert read()["thread_state"] == "match" and read()["evidence"]["total"] == 0
     assert "private-thread" not in str(read())
+    pending = start("first-proof")
+    cp = dict(
+        thread_id="private-thread", generation="before", candidate_commit="a" * 40
+    )
+    live.record_live_checkpoint(tmp_path, cp)
+    assert (
+        read()["thread_state"] == "unverified"
+        and live._latest_checkpoint(directory) is None
+    )
+    pending.record(status="finished", exit_code=2)
+    assert (
+        read()["thread_state"] == "unverified"
+        and live._latest_checkpoint(directory) is None
+    )
+    observe("before")
+    assert read()["thread_state"] == "match"
     observe("after")
     assert read()["thread_state"] == "unverified" and "evidence" not in read()
+
+
+def test_webmcp_unknown_fix_and_malformed_coverage_do_not_claim_success(tmp_path):
+    from factoryline.webmcp import compact_review, read_review, scan_index
+
+    def unavailable(*args):
+        raise OSError("private detail")
+
+    empty = scan_index({}, tmp_path, unavailable)
+    assert empty == {"total": 0, "items": []}
+    assert compact_review({}) is None
+    static = dict(findings=[dict(finding_id="e" * 64, path="file.py")])
+    for size in (40, 262145):
+        static["sources"] = [dict(path="file.py", bytes=size)]
+        data = scan_index({"static_security": static}, tmp_path, unavailable)
+        compact = compact_review({"review_index": data})
+        entry = read_review(compact, {})["items"][0]
+        assert entry["reviewable_fix"] is None and entry["baseline"] == "unknown"
+        assert "private" not in str(entry)
+    for invalid in (
+        None,
+        dict(compact, files=True),
+        dict(compact, total=3),
+        dict(compact, gaps={"limit": [1]}),
+    ):
+        assert read_review(invalid, {"limit": "bounded"}) is None
+    compact["items"][0][2] = "secret"
+    assert read_review(compact, {}) is None

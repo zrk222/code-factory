@@ -3818,7 +3818,7 @@
         checkpoint_sha256:check_sha256 && check.thread_state==="match"?check.thread_checkpoint:null,
         next_action:evidenceAction(next,check_sha256),
         jev,jev_scope:"workspace_history",evidence_class:"deterministic",authority:"none"};
-      const key=JSON.stringify([body,check?.receipt_sha256,scopeData?.snapshot,receiptPins()]);
+      const key=JSON.stringify([body,check?.receipt_sha256,check?.evidence_revision,scopeData?.snapshot,receiptPins()]);
       if (key!==agentBody) {
         revokeDetails();
         agentBody=key;
@@ -3896,6 +3896,7 @@
         current_verdict:frame.verdict,changed:frame.verdict===null?null:frame.verdict!=="PASS"};
     }
     const readTimes=[],readJournal=[],enabledReads=new Set(liveReads.map(t=>t.name));
+    let schemaHashes, permissionEpoch=0;
     let allowance=256, ticket=null, previousRead=null, readChain=Promise.resolve(), draftRevision="";
     const readScope=()=>typeof location==="undefined" || (window.top===window.self &&
       ["127.0.0.1","[::1]","localhost"].includes(location.hostname) && location.protocol==="http:");
@@ -3911,11 +3912,14 @@
       const times=[...readTimes].sort((a,b)=>a-b);
       node.textContent=entry.tool+" · "+entry.state+" · "+allowance+" reads left · p95 "+Math.ceil(times[Math.ceil(.95*times.length)-1])+" ms";
     }
-    async function journalRead(tool,result,start) {
+    async function prepareReadReceipt(tool,result) {
       const record={tool,reader:"local_browser_session",at:new Date().toISOString(),state:result.state,
         check_sha256:result.check_sha256||null,revision:result.revision||null,result_sha256:await hashRead(result),previous:previousRead};
-      previousRead=await hashRead(record);
-      readJournal.push({...record,sha256:previousRead});
+      return {...record,sha256:await hashRead(record)};
+    }
+    function journalRead(record,result,start) {
+      previousRead=record.sha256;
+      readJournal.push(record);
       readTimes.push(performance.now()-start);
       bindRead(record);
       return {...result,read_receipt:readJournal.at(-1)};
@@ -3923,7 +3927,9 @@
     async function queryEvidence(name,input,frame) {
       if (name==="factory.live_status") return frame;
       if (name==="factory.capabilities") {
-        const tools=await Promise.all(liveReads.map(async t=>({name:t.name,schema_sha256:await hashRead(t),enabled:enabledReads.has(t.name)})));
+        schemaHashes??=Promise.all(liveReads.map(t=>hashRead(t)));
+        const hashes=await schemaHashes;
+        const tools=liveReads.map((t,i)=>({name:t.name,schema_sha256:hashes[i],enabled:enabledReads.has(t.name)}));
         ticket={value:globalThis.crypto.randomUUID(),revision:frame.revision,until:performance.now()+30000};
         return {schema:"factory.live.read.v1",tools,ticket:ticket.value,remaining:allowance,
           grants:{execution:false,approval:false,signing:false,publication:false,provider:false}};
@@ -3942,19 +3948,20 @@
       const start=performance.now(),name=tool.name;
       const base={state:"UNAVAILABLE",authority:"none",evidence_class:"deterministic"};
       if (signal?.aborted) throw signal.reason;
-      if (!enabledReads.has(name) || !readScope()) return base;
+      if (tool.epoch!==permissionEpoch || !enabledReads.has(name) || !readScope()) return base;
       const frame=agentView(name==="factory.live_status"?input.since:null);
       const data=frame.state==="READY"?await queryEvidence(name,input,frame):frame;
       if (data.rows || data.events) data.details_sha256=await hashRead(data.rows||data.events);
-      const result=await journalRead(name,{...base,state:"READY",revision:frame.revision,check_sha256:frame.check_sha256,
-        checkpoint_sha256:frame.checkpoint_sha256,...data},start);
-      if (signal?.aborted) throw signal.reason;
-      if (!readScope() || !enabledReads.has(name) || (frame.revision && agentView().revision!==frame.revision)) {
+      const result={...base,state:"READY",revision:frame.revision,check_sha256:frame.check_sha256,
+        checkpoint_sha256:frame.checkpoint_sha256,...data};
+      const receipt=await prepareReadReceipt(name,result);
+      if (signal?.aborted) {revokeDetails();throw signal.reason;}
+      if (tool.epoch!==permissionEpoch || !readScope() || !enabledReads.has(name) || (frame.revision && agentView().revision!==frame.revision)) {
         revokeDetails();
         return base;
       }
       if (name==="factory.prepare" && result.state==="READY") showDraft(result);
-      return result;
+      return journalRead(receipt,result,start);
     }
     function showDraft(result) {
       const target=document.getElementById?.("agent-draft");
@@ -3972,6 +3979,7 @@
         const label=document.createElement("label"),box=document.createElement("input");
         box.type="checkbox";box.checked=true;
         box.addEventListener("change",()=>{
+          permissionEpoch++;
           if (box.checked) enabledReads.add(name);else enabledReads.delete(name);
           revokeDetails();
         });
@@ -3990,7 +3998,8 @@
             if (!readArgs(info.inputSchema,input)) throw new TypeError("Invalid read parameters");
             if (allowance<=0) return {state:"LIMIT",authority:"none",evidence_class:"deterministic"};
             allowance--;
-            const run=readChain.then(()=>performRead({name},input,signal));
+            const epoch=permissionEpoch;
+            const run=readChain.then(()=>performRead({name,epoch},input,signal));
             readChain=run.catch(()=>{});
             return run;
           };
