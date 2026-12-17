@@ -5852,6 +5852,248 @@ def test_scan_leads_with_a_plain_result_and_says_how_to_fix_each_finding(
     assert lines[2] == "result   : The scan could not check everything; see why below."
 
 
+_AUTOFIX_SOURCE = (
+    "import subprocess\n\nimport yaml\n\n\n"
+    "def load(path):\n"
+    "    with open(path) as handle:\n"
+    "        return yaml.load(handle, Loader=yaml.FullLoader)\n\n\n"
+    "def listing():\n"
+    '    return subprocess.run("ls -l", shell=True, check=True)\n\n\n'
+    "def ship(order):\n"
+    '    return subprocess.call("ship " + order, shell=True)\n\n\n'
+    "def risky():\n"
+    "    try:\n"
+    "        return 1 / 0\n"
+    "    except:\n"
+    "        return None\n"
+)
+_AUTOFIXED_SOURCE = (
+    _AUTOFIX_SOURCE.replace(
+        "yaml.load(handle, Loader=yaml.FullLoader)", "yaml.safe_load(handle)"
+    )
+    .replace('run("ls -l", shell=True, check=True)', "run(['ls', '-l'], check=True)")
+    .replace("    except:\n", "    except Exception:\n")
+)
+_AUTOFIX_FINDINGS = [
+    {"code": "SECURITY_UNSAFE_YAML", "line": 8, "column": 15},
+    {"code": "SECURITY_SHELL_COMMAND", "line": 12, "column": 11},
+    {"code": "SECURITY_SHELL_COMMAND", "line": 16, "column": 11},
+    {"code": "QUALITY_BARE_EXCEPT", "line": 22, "column": 4},
+]
+
+
+def test_safe_fix_source_rewrites_only_mechanical_findings():
+    from factoryline.adoption import safe_fix_source
+
+    fixed, applied = safe_fix_source(_AUTOFIX_SOURCE, _AUTOFIX_FINDINGS)
+    assert fixed == _AUTOFIXED_SOURCE
+    assert [row["line"] for row in applied] == [8, 12, 22]
+
+    crlf = _AUTOFIX_SOURCE.replace("\n", "\r\n")
+    fixed, applied = safe_fix_source(crlf, _AUTOFIX_FINDINGS)
+    assert fixed == _AUTOFIXED_SOURCE.replace("\n", "\r\n") and len(applied) == 3
+
+    # Shell builtins, shell syntax, extra arguments and stale lines stay as they are.
+    for source, finding in (
+        ('subprocess.run("echo hi", shell=True)\n', ("SECURITY_SHELL_COMMAND", 1, 0)),
+        ('subprocess.run("npm ci", shell=True)\n', ("SECURITY_SHELL_COMMAND", 1, 0)),
+        ('subprocess.run("ls *.py", shell=True)\n', ("SECURITY_SHELL_COMMAND", 1, 0)),
+        ("subprocess.run(cmd, shell=True)\n", ("SECURITY_SHELL_COMMAND", 1, 0)),
+        (
+            'subprocess.run("ls", shell=True, **extra)\n',
+            ("SECURITY_SHELL_COMMAND", 1, 0),
+        ),
+        ("yaml.load(a, b)\n", ("SECURITY_UNSAFE_YAML", 1, 0)),
+        ("yaml.load(a, Loader=L, extra=1)\n", ("SECURITY_UNSAFE_YAML", 1, 0)),
+        ("yaml.load(a)\n", ("SECURITY_UNSAFE_YAML", 2, 0)),
+        ("x = (\n", ("QUALITY_BARE_EXCEPT", 1, 0)),
+        ("d = y.load(s)\n", ("SECURITY_UNSAFE_YAML", 1, 4)),
+        ("yaml.load(a, Loader=MyLoader)\n", ("SECURITY_UNSAFE_YAML", 1, 0)),
+        ("yaml.load(a, Loader=yaml.BaseLoader)\n", ("SECURITY_UNSAFE_YAML", 1, 0)),
+        ("yaml.load(a, Loader=get_loader())\n", ("SECURITY_UNSAFE_YAML", 1, 0)),
+        (
+            'run("mkdir out", shell=True, executable="/bin/bash")\n',
+            ("SECURITY_SHELL_COMMAND", 1, 0),
+        ),
+        ('subprocess.run(". env.sh", shell=True)\n', ("SECURITY_SHELL_COMMAND", 1, 0)),
+        ('subprocess.run("mkdir out", shell=True)\n', ("SECURITY_SHELL_COMMAND", 1, 0)),
+        ('subprocess.run("ls\\xa0-l", shell=True)\n', ("SECURITY_SHELL_COMMAND", 1, 0)),
+    ):
+        code, line, column = finding
+        rows = [{"code": code, "line": line, "column": column}]
+        assert safe_fix_source(source, rows) == (source, [])
+
+
+@pytest.mark.parametrize(
+    "prefix, statement, code, column",
+    [
+        ("", "yaml.load(data, Loader=yaml.Loader)", "SECURITY_UNSAFE_YAML", 0),
+        (
+            "import yaml\nyaml = other\n",
+            "yaml.load(data, Loader=yaml.Loader)",
+            "SECURITY_UNSAFE_YAML",
+            0,
+        ),
+        (
+            "import yaml\nyaml.load = custom\n",
+            "yaml.load(data, Loader=yaml.Loader)",
+            "SECURITY_UNSAFE_YAML",
+            0,
+        ),
+        (
+            "import yaml\nsetattr(yaml, 'load', custom)\n",
+            "yaml.load(data, Loader=yaml.Loader)",
+            "SECURITY_UNSAFE_YAML",
+            0,
+        ),
+        ("import yaml\n", "yaml.load(*data)", "SECURITY_UNSAFE_YAML", 0),
+        (
+            "import yaml\n",
+            "yaml.load(data, Loader=yaml.Loader, other=True)",
+            "SECURITY_UNSAFE_YAML",
+            0,
+        ),
+        ("import yaml\n", "yaml.load(data, Loader=custom)", "SECURITY_UNSAFE_YAML", 0),
+        (
+            "import subprocess\nsubprocess = other\n",
+            'subprocess.run("ls -l", shell=True)',
+            "SECURITY_SHELL_COMMAND",
+            0,
+        ),
+        (
+            "import subprocess\nsubprocess.run = custom\n",
+            'subprocess.run("ls -l", shell=True)',
+            "SECURITY_SHELL_COMMAND",
+            0,
+        ),
+        (
+            "import subprocess\n",
+            'other.run("ls -l", shell=True)',
+            "SECURITY_SHELL_COMMAND",
+            0,
+        ),
+        (
+            "import subprocess\n",
+            'subprocess.run("ls -l", shell=True, executable="custom")',
+            "SECURITY_SHELL_COMMAND",
+            0,
+        ),
+        (
+            "import subprocess\n",
+            'subprocess.run("command.cmd arg", shell=True)',
+            "SECURITY_SHELL_COMMAND",
+            0,
+        ),
+        (
+            "import subprocess\n",
+            'subprocess.run(["echo"], shell=True)',
+            "SECURITY_SHELL_COMMAND",
+            0,
+        ),
+        (
+            "import subprocess\n",
+            'subprocess.run("bash -c command", shell=True)',
+            "SECURITY_SHELL_COMMAND",
+            0,
+        ),
+        (
+            "Exception = other\ntry:\n    work()\n",
+            "except:\n    pass",
+            "QUALITY_BARE_EXCEPT",
+            0,
+        ),
+        (
+            "from custom import Exception\ntry:\n    work()\n",
+            "except:\n    pass",
+            "QUALITY_BARE_EXCEPT",
+            0,
+        ),
+        (
+            "def work(Exception):\n    try:\n        run()\n",
+            "    except:\n        pass",
+            "QUALITY_BARE_EXCEPT",
+            4,
+        ),
+    ],
+)
+def test_safe_fix_source_refuses_ambiguous_bindings(prefix, statement, code, column):
+    from factoryline.adoption import safe_fix_source
+
+    source = prefix + statement + "\n"
+    finding = {"code": code, "line": prefix.count("\n") + 1, "column": column}
+    assert safe_fix_source(source, [finding]) == (source, [])
+
+
+def test_scan_fix_batches_unique_lines_and_refuses_ambiguous_edits(monkeypatch):
+    from factoryline import repair_loop as review
+
+    original, calls = review.safe_fix_source, []
+
+    def trace(source, rows):
+        calls.append(len(rows))
+        return original(source, rows)
+
+    monkeypatch.setattr(review, "safe_fix_source", trace)
+    rows = [*_AUTOFIX_FINDINGS, _AUTOFIX_FINDINGS[0]]
+    changes = review._line_fixes(_AUTOFIX_SOURCE.encode(), rows)
+    assert calls == [3]
+    assert [r["line"] for r in changes] == [12, 22]
+
+
+def test_scan_fix_reviews_mechanical_rewrites_through_one_writer(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli_review_surfaces as review
+    from factoryline.cli import main
+    from factoryline.protocol import _scan_findings
+
+    monkeypatch.setattr(review.Path, "home", lambda: tmp_path / "user")
+    root = tmp_path / "code"
+    root.mkdir()
+    target = root / "demo.py"
+    target.write_text(_AUTOFIX_SOURCE, encoding="utf-8")
+    original = target.read_bytes()
+    flags = ["scan", "--root", str(root), "--static-only"]
+
+    assert main(flags) == 2
+    assert (
+        "fixes    : 3 safe fixes ready; review them with factory scan --fix"
+        in capsys.readouterr().out
+    )
+
+    # Agents get the same reviewed edits as data, and nothing is written.
+    assert main(flags + ["--fix", "--json"]) == 2
+    proposed = json.loads(capsys.readouterr().out)["proposed_fixes"]
+    assert sorted((row["line"], row["rule"]) for row in proposed) == [
+        (8, "SECURITY_UNSAFE_YAML"),
+        (12, "SECURITY_SHELL_COMMAND"),
+        (22, "QUALITY_BARE_EXCEPT"),
+    ]
+    assert all(row["finding_id"] and row["source_sha256"] for row in proposed)
+    assert target.read_bytes() == original
+
+    # Writing stays with a person at a terminal, after Enter, and undo restores it.
+    assert main(flags + ["--fix"]) == 2
+    assert "require an interactive terminal" in capsys.readouterr().err
+    monkeypatch.setattr(review.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(review.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(review, "_review_key", lambda: "q")
+    assert main(flags + ["--fix"]) == 2
+    assert target.read_bytes() == original
+    capsys.readouterr()
+    monkeypatch.setattr(review, "_review_key", lambda: "\r")
+    assert main(flags + ["--fix"]) == 2
+    out = capsys.readouterr().out
+    assert "yaml.safe_load(handle)" in out
+    assert "except Exception no longer catches KeyboardInterrupt" in out
+    assert target.read_text(encoding="utf-8") == _AUTOFIXED_SOURCE
+    assert main(flags + ["--json"]) == 2
+    rows = _scan_findings(json.loads(capsys.readouterr().out))
+    assert [row["code"] for row in rows] == ["SECURITY_SHELL_COMMAND"]
+    assert main(["undo", "--root", str(root)]) == 0
+    assert target.read_bytes() == original
+
+
 def test_scan_result_line_leaves_out_findings_a_baseline_accepted():
     from factoryline.cli_first_lap import _scan_result_line
 

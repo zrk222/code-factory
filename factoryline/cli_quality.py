@@ -376,7 +376,8 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
     review.add_argument(
         "--fix",
         action="store_true",
-        help="preview bounded Python changes and press Enter to apply and recheck",
+        help="preview bounded Python changes and press Enter to apply and recheck; "
+        "with --json, list them without writing",
     )
     review.add_argument(
         "--triage",
@@ -447,12 +448,14 @@ def _scan_preferences(args):
     _project_scan_options(args)
     if not _scan_review_requested(args):
         return
+    # --fix --json lists the proposed edits for agents and writes nothing.
+    listing = bool(getattr(args, "fix", False) and getattr(args, "json", False))
     if any(
         getattr(args, name, False)
         for name in (
             "staged",
             "partition",
-            "json",
+            *(() if listing else ("json",)),
             "sarif",
             "update_baseline",
             "worker_config",
@@ -462,8 +465,11 @@ def _scan_preferences(args):
         raise ValueError(
             "--fix and --triage require a local, unpartitioned workspace scan"
         )
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        raise ValueError("--fix and --triage require an interactive terminal")
+    if not listing and not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise ValueError(
+            "--fix and --triage require an interactive terminal; "
+            "use --fix --json to list the proposed edits"
+        )
 
 
 def _print_scan_elapsed(result: dict, elapsed: float | None) -> None:

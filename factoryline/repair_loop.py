@@ -1107,3 +1107,296 @@ def verify_assertion_candidate(original, rerun, candidate, copied, *, deadline):
         "applied": False,
         "merge": False,
     }
+
+
+def _module_imported(tree, module):
+    import ast
+
+    names = list(ast.walk(tree))
+    imports = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.Import)
+        and any(a.name == module and a.asname is None for a in n.names)
+    ]
+    return len(imports) == 1 and not any(_rebinds(n, module) for n in names)
+
+
+def _rebinds(node, name):
+    import ast
+
+    if isinstance(node, ast.Name):
+        return node.id == name and not isinstance(node.ctx, ast.Load)
+    if isinstance(node, ast.Attribute):
+        return (
+            isinstance(node.value, ast.Name)
+            and node.value.id == name
+            and not isinstance(node.ctx, ast.Load)
+        )
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        if node.func.id in {"setattr", "delattr"} and node.args:
+            target = node.args[0]
+            return isinstance(target, ast.Name) and target.id == name
+    if isinstance(node, ast.alias):
+        return node.name == "*" or node.asname == name
+    if isinstance(node, ast.ImportFrom):
+        return any(a.name == name for a in node.names)
+    return name in (
+        getattr(node, "name", None),
+        getattr(node, "arg", None),
+        getattr(node, "rest", None),
+    )
+
+
+# Rules whose fix is a mechanical rewrite of the flagged node. Every other
+# rule keeps its text hint because the right fix needs a person's judgment.
+_FIXABLE_RULES = frozenset(
+    ("SECURITY_UNSAFE_YAML", "SECURITY_SHELL_COMMAND", "QUALITY_BARE_EXCEPT")
+)
+# Shell builtins (POSIX and cmd.exe) and Windows .cmd launchers stop working
+# without shell=True, so their commands keep the shell.
+_SHELL_BUILTINS = frozenset(
+    "cd echo set export source alias type exit dir cls copy del move ren rd md "
+    "mkdir rmdir ver vol title date time path start pushd popd call ulimit umask "
+    "read eval exec true false test command unset trap wait printf pwd hash getopts "
+    "shift times jobs fg bg kill return break continue umask builtin enable help "
+    "sh bash dash zsh ksh fish cmd cmd.exe powershell powershell.exe pwsh pwsh.exe "
+    "npm npx yarn pnpm mvn gradle code".split()
+)
+# A command is rewritten only when it is plain words: a program name, then
+# arguments made of these ASCII characters, separated by single spaces.
+_PLAIN_COMMAND = re.compile(r"[A-Za-z][A-Za-z0-9_.+/-]*( [A-Za-z0-9_.,:+/=@-]+)*")
+# yaml loaders whose replacement by safe_load is the intended security fix.
+_REPLACEABLE_LOADERS = frozenset(
+    "Loader FullLoader UnsafeLoader SafeLoader CLoader CFullLoader CUnsafeLoader "
+    "CSafeLoader".split()
+)
+
+
+def safe_fix_source(source: str, findings: list[dict]) -> tuple[str, list[dict]]:
+    """Apply the mechanical fixes for these findings; return the source and the rows fixed.
+
+    A finding is fixed only when its line and column still point at the
+    flagged node and the rewrite is behaviour-preserving apart from the risk.
+    The result must parse, or the source comes back unchanged.
+    """
+    import ast
+
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return source, []
+    nodes = {
+        (type(node), node.lineno, node.col_offset): node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Call, ast.ExceptHandler))
+    }
+    encoded = source.encode("utf-8")
+    starts = [0]
+    for line in encoded.splitlines(keepends=True):
+        starts.append(starts[-1] + len(line))
+    rules = _eligible_fix_rules(tree)
+    edits, applied = [], []
+    for finding in findings:
+        if finding.get("code") not in rules:
+            continue
+        if edit := _finding_edit(source, encoded, nodes, starts, finding):
+            edits.append(edit)
+            applied.append(finding)
+    fixed = _splice_edits(encoded, edits)
+    try:
+        ast.parse(fixed or "(")
+    except SyntaxError:
+        return source, []
+    return fixed, applied
+
+
+def _eligible_fix_rules(tree):
+    import ast
+
+    rules = {
+        rule
+        for rule, module in (
+            ("SECURITY_UNSAFE_YAML", "yaml"),
+            ("SECURITY_SHELL_COMMAND", "subprocess"),
+        )
+        if _module_imported(tree, module)
+    }
+    if not any(
+        _rebinds(node, "Exception")
+        or isinstance(node, ast.alias)
+        and node.name.split(".")[0] == "Exception"
+        for node in ast.walk(tree)
+    ):
+        rules.add("QUALITY_BARE_EXCEPT")
+    return rules
+
+
+def _finding_edit(source, encoded, nodes, starts, finding):
+    import ast
+
+    code, line, column = (finding.get(k) for k in ("code", "line", "column"))
+    if code not in _FIXABLE_RULES or type(line) is not int or line < 1:
+        return None
+    if line >= len(starts) or type(column) is not int or column < 0:
+        return None
+    if code == "QUALITY_BARE_EXCEPT":
+        handler = nodes.get((ast.ExceptHandler, line, column))
+        start = starts[line - 1] + column + len(b"except")
+        if handler is None or handler.type is not None:
+            return None
+        return (
+            (start, start, b" Exception")
+            if encoded[start - 6 : start] == b"except"
+            else None
+        )
+    call = nodes.get((ast.Call, line, column))
+    if call is None or call.end_lineno != line:
+        return None
+    build = _yaml_fix if code == "SECURITY_UNSAFE_YAML" else _shell_fix
+    text = build(source, call)
+    if text is None:
+        return None
+    start = starts[call.lineno - 1] + call.col_offset
+    return (start, starts[call.end_lineno - 1] + call.end_col_offset, text.encode())
+
+
+def _yaml_fix(source, call):
+    import ast
+
+    func = call.func
+    if (
+        not isinstance(func, ast.Attribute)
+        or func.attr != "load"
+        or len(call.args) != 1
+        or not isinstance(call.args[0], ast.Name)
+        or len(call.keywords) > 1
+    ):
+        return None
+    # Only the yaml module: other loaders (such as ruamel's YAML().load) have no safe_load.
+    if not (isinstance(func.value, ast.Name) and func.value.id == "yaml"):
+        return None
+    if not all(_replaceable_loader(keyword) for keyword in call.keywords):
+        return None
+    return f"yaml.safe_load({ast.get_source_segment(source, call.args[0])})"
+
+
+def _replaceable_loader(keyword) -> bool:
+    import ast
+
+    value = keyword.value
+    return (
+        keyword.arg == "Loader"
+        and isinstance(value, ast.Attribute)
+        and isinstance(value.value, ast.Name)
+        and value.value.id == "yaml"
+        and value.attr in _REPLACEABLE_LOADERS
+    )
+
+
+def _shell_fix(source, call):
+    import ast
+
+    func = call.func
+    if not (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "subprocess"
+        and func.attr == "run"
+        and len(call.args) == 1
+    ):
+        return None
+    shell = [k for k in call.keywords if k.arg == "shell"]
+    kept = [k for k in call.keywords if k.arg != "shell"]
+    if len(shell) != 1 or not _is_true(shell[0].value):
+        return None
+    if any(
+        keyword.arg
+        not in {"check", "timeout", "capture_output", "text", "encoding", "errors"}
+        for keyword in kept
+    ):
+        return None
+    command = call.args[0]
+    if isinstance(command, ast.List) and len(command.elts) == 1 and not kept:
+        element = command.elts[0]
+        if _literal_program(element):
+            return f"subprocess.run({ast.get_source_segment(source, command)}, shell=False)"
+        return None
+    if not (isinstance(command, ast.Constant) and isinstance(command.value, str)):
+        return None
+    if not _PLAIN_COMMAND.fullmatch(command.value):
+        return None
+    argv = command.value.split(" ")
+    if not _program_name(argv[0]):
+        return None
+    parts = [repr(argv)] + [ast.get_source_segment(source, k) for k in kept]
+    return f"subprocess.run({', '.join(parts)})"
+
+
+def _program_name(value):
+    return (
+        re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,39}", value)
+        and value.lower() not in _SHELL_BUILTINS
+        and not value.lower().endswith((".cmd", ".bat", ".ps1"))
+    )
+
+
+def _literal_program(node):
+    import ast
+
+    return (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and _program_name(node.value)
+    )
+
+
+def _is_true(node) -> bool:
+    import ast
+
+    return isinstance(node, ast.Constant) and node.value is True
+
+
+def _splice_edits(encoded: bytes, edits: list) -> str | None:
+    pieces, cursor = [], 0
+    for start, end, text in sorted(edits):
+        if start < cursor:
+            return None
+        pieces += [encoded[cursor:start], text]
+        cursor = end
+    return b"".join(pieces + [encoded[cursor:]]).decode("utf-8")
+
+
+def _line_fixes(raw: bytes, rows: list[dict]) -> list[dict]:
+    """Parse once per file. A line with competing suggestions stays untouched."""
+    from collections import Counter
+
+    def lines(data: bytes) -> list[str]:
+        return [
+            line.rstrip(b"\r\n").decode("utf-8-sig")
+            for line in data.splitlines(keepends=True)
+        ]
+
+    try:
+        source = raw.decode("utf-8-sig")
+    except UnicodeError:
+        return []
+    counts = Counter(r["line"] for r in rows if type(r.get("line")) is int)
+    unique = [r for r in rows if type(r.get("line")) is int and counts[r["line"]] == 1]
+    fixed, applied = safe_fix_source(source, unique)
+    before, after = lines(raw), lines(fixed.encode("utf-8"))
+    if len(before) != len(after):
+        return []
+    changed = {i for i, (a, b) in enumerate(zip(before, after), 1) if a != b}
+    if changed != {row["line"] for row in applied}:
+        return []
+    return [
+        dict(
+            line=r["line"],
+            rule=r["code"],
+            fid=r.get("finding_id"),
+            old=before[r["line"] - 1],
+            new=after[r["line"] - 1],
+        )
+        for r in applied
+    ]

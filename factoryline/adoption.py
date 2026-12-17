@@ -4984,3 +4984,10 @@ def t3_current_mission(
         "graph_command": ["factory", "graph", "ops", "--root", "."],
         "authority": "advisory",
     }
+
+
+def safe_fix_source(source: str, findings: list[dict]) -> tuple[str, list[dict]]:
+    """Compatibility entry point for the reviewed source-repair engine."""
+    from .repair_loop import safe_fix_source as reviewed_fix_source
+
+    return reviewed_fix_source(source, findings)

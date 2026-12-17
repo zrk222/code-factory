@@ -12,6 +12,7 @@ A limited scan still says so. JSON, SARIF and strict exit rules stay intact.
 | Action | Command |
 | --- | --- |
 | Review the exact changes before writing | `factory scan --fix` |
+| List the same changes for an agent without writing | `factory scan --fix --json` |
 | Work through individual findings | `factory scan --triage` |
 | Read the latest recorded reason, location and available call context | `factory explain ID_PREFIX` |
 | Restore the last group of reviewed changes | `factory undo` |
