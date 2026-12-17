@@ -330,6 +330,43 @@ def test_live_jev_cli_isolates_app_and_thread_reports(tmp_path, monkeypatch):
         assert target() == root / args.out
 
 
+def test_live_studio_jev_handoff_resumes_only_the_same_app_and_thread(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli_studio, live_activity
+
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+    observed = []
+
+    def discover(root, directory):
+        assert root == tmp_path.resolve()
+        name = live_activity.jev_report_name()
+        assert name == f"actionability-report{directory.name.removeprefix('live')}.json"
+        observed.append(name)
+        return "http://127.0.0.1:4321/activity"
+
+    monkeypatch.setattr(cli_studio, "_attach_activity", discover)
+    before = live_activity.jev_report_name()
+    assert before == "actionability-report.json"
+    keys = []
+    for app, thread in (("one", "a"), ("two", "a"), ("one", "b"), ("one", "a")):
+        monkeypatch.setenv("T3CODE_THREAD_ID", "private-thread-" + thread)
+        outer = live_activity.jev_report_name()
+        argv = ["--attach", "--root", str(tmp_path), "--json", "--no-browser"]
+        assert (
+            cli_studio.attach_studio([*argv, "--app", "private-" + app], None, "codex")
+            == 0
+        )
+        assert live_activity.jev_report_name() == outer != before
+        packet = json.loads(capsys.readouterr().out)
+        assert packet["read_only"] and packet["presentation_requested"] is None
+        assert "private-" not in json.dumps(packet) + observed[-1]
+        keys.append((packet["workspace_sha256"], observed[-1]))
+    for ids in zip(*keys):
+        assert len(set(ids)) == 3 and ids[0] == ids[-1]
+
+
 def test_live_webmcp_read_only_revisions_and_freshness():
     source = (ROOT / "factoryline/studio_live.html").read_text(encoding="utf-8")
     block = source[
