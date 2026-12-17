@@ -48,6 +48,15 @@ The hook permits an explicit human checkpoint, an already active stop hook,
 or a finished or unselected intent. It never creates approvals or restarts
 a stopped host.
 
+When a current PR check blocks on [RED-TEAM evidence](EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge),
+the hook names the PR check by its SHA-256 and gives one next step.
+Missing evidence calls for the existing receipt
+and an independent digest. Unverified evidence needs a scope and digest check. A
+recorded failure calls for local repair and an authorized retest. The hook never
+starts a paid audit or tells the agent to resume packaging from a blocked audit.
+It uses the local check summary and current Git snapshot, without copying the
+private report into the agent prompt. A new check must verify the actual artifacts.
+
 **OpenCode** can read progress via `cf_progress`. In the trusted host
 environment set `CODE_FACTORY_OPENCODE_PROGRESS_ROOT` to the exact workspace,
 `CODE_FACTORY_OPENCODE_PROGRESS_FEATURE` to the chosen feature and

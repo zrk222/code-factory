@@ -756,27 +756,67 @@ def intent_status(root: Path, feature: str) -> dict:
     return current or {"state": "stale"}
 
 
-def _polymath_handoff(root):
+def _audit_checkpoint(check, repair):
+    """Offer local recovery only. An observed audit never authorizes another one."""
+    if repair not in ("red_team", "red_team_missing"):
+        return ""
+    audit = check.get("audit_at_check")
+    if check.get("scope") != "pr" or check.get("verdict") != "BLOCK":
+        return ""
+    if repair == "red_team_missing" and not audit:
+        action = "Required RED-TEAM evidence is missing. Request the existing audit receipt and its independent digest."
+    elif repair == "red_team" and audit and audit.get("verdict") == "failed":
+        action = (
+            "The RED-TEAM audit failed at this check. Review the bound report, "
+            "repair the affected code locally and request an authorized retest on the new revision."
+        )
+    else:
+        action = "RED-TEAM evidence is unverified. Check the receipt against its independent digest and the current revision."
+    return (
+        f"Polymath priority security. PR check SHA-256 {check['receipt_sha256']}. {action} "
+        "Match the project, test and environment before rechecking. "
+        "Do not start an audit, spend credits or resume packaging on this evidence. "
+    )
+
+
+def _polymath_handoff(root, feature):
     """Require a verified current binding. Only local policy text can reach a hook."""
     from .live_activity import (
+        _review_context,
         _review_summary,
         _workspace_operations,
         app_scope,
         client_app,
-        live_review_context,
     )
 
     with app_scope(client_app("claude")):
-        context = live_review_context(root)
-        if context.get("state") != "match":
-            return ""
         _, check = _workspace_operations(root)
-        if not check or check.get("receipt_sha256") != context.get("receipt"):
+        if not check or check.get("receipt_bound") is not True:
+            return ""
+        if not re.fullmatch("[a-f0-9]{64}", check.get("receipt_sha256") or ""):
             return ""
         guidance = _review_summary(check.get("review"))
-    if not guidance or guidance["priority"] == "continue":
-        return ""
-    return f"Polymath priority {guidance['priority']}. {guidance['next_action']} "
+        if not guidance or guidance["priority"] == "continue":
+            return ""
+        context = _review_context(root, check)
+        if context.get("state") != "match" or check["receipt_sha256"] != context.get(
+            "receipt"
+        ):
+            return ""
+    if checkpoint := _audit_checkpoint(check, guidance["repair"]):
+        return checkpoint
+    return (
+        f"Polymath priority {guidance['priority']}. {guidance['next_action']} "
+        + _local_repair(feature)
+    )
+
+
+def _local_repair(feature):
+    return (
+        "Inspect the current failure, complete safe local repairs and rerun the affected checks. "
+        f"Reuse the approved intent with factory continue {feature} --persist-intent --json "
+        "only if its inputs still match. "
+    )
 
 
 def _stop_decision(view, event, root, feature):
@@ -793,12 +833,11 @@ def _stop_decision(view, event, root, feature):
     if view.get("state") == "not_started":
         # An opted-in hook never adopts a different feature or creates an intent.
         return {}
+    guidance = _polymath_handoff(root, feature) or _local_repair(feature)
     return {
         "decision": "block",
         "reason": (
-            f"Code Factory still has unfinished work for {feature}. {_polymath_handoff(root)}Inspect the current failure, "
-            "complete safe local repairs and rerun the affected checks. Reuse the approved intent "
-            f"with factory continue {feature} --persist-intent --json only if its inputs still match. "
+            f"Code Factory still has unfinished work for {feature}. {guidance}"
             "Never change approval, authority or scope. If progress needs a decision, "
             "report the exact outstanding evidence and checkpoint together."
         ),
