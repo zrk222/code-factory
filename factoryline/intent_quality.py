@@ -3526,6 +3526,40 @@ def _mock_scope_binding(nodes, name, endpoint, aliases):
     )
 
 
+def _read_oracle_input_row(
+    root,
+    path,
+    source_reader,
+    safe_local_file,
+    measure_hash,
+    hash_bytes,
+    runtime_error,
+    max_bytes,
+):
+    relative = path.relative_to(root).as_posix()
+    try:
+        if path.is_symlink():
+            return path, relative, "symlink", None, None, None
+        resolved = safe_local_file(root, relative)
+        initial = os.lstat(resolved)
+        if initial.st_size > max_bytes:
+            return (
+                path,
+                relative,
+                "oversized_init",
+                int(initial.st_size),
+                int(initial.st_mtime_ns),
+                None,
+            )
+        data = source_reader(root, relative)
+        if len(data) > max_bytes:
+            return path, relative, "oversized_read", len(data), None, None
+        digest = measure_hash("source_hash", hash_bytes, data)
+        return path, relative, "read", len(data), digest, data
+    except (OSError, SyntaxError, UnicodeError, runtime_error):
+        return path, relative, "unreadable", None, None, None
+
+
 def _oracle_source_inputs(
     root,
     files,
@@ -3538,51 +3572,63 @@ def _oracle_source_inputs(
     retention_limit,
 ):
     """Read and bind a bounded oracle manifest through caller-owned safe I/O."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _read_one(path):
+        return _read_oracle_input_row(
+            root,
+            path,
+            source_reader,
+            safe_local_file,
+            measure_hash,
+            hash_bytes,
+            runtime_error,
+            max_bytes,
+        )
+
+    if len(files) >= 16:
+        workers = min(8, os.cpu_count() or 4, len(files))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            rows = list(pool.map(_read_one, files))
+    else:
+        rows = [_read_one(path) for path in files]
+
     source_bytes, bindings, manifest = {}, [], []
     cacheable, retained_bytes, retain_source_bytes = True, 0, True
-    for path in files:
-        relative = path.relative_to(root).as_posix()
-        try:
-            if path.is_symlink():
-                manifest.append({"path": relative, "state": "symlink"})
-                cacheable = False
-                continue
-            initial = safe_local_file(root, relative).stat()
-            if initial.st_size > max_bytes:
-                manifest.append(
-                    {
-                        "path": relative,
-                        "state": "oversized",
-                        "bytes": int(initial.st_size),
-                        "mtime_ns": int(initial.st_mtime_ns),
-                    }
-                )
-                cacheable = False
-                continue
-            data = source_reader(root, relative)
-            if len(data) > max_bytes:
-                manifest.append(
-                    {"path": relative, "state": "oversized", "bytes": len(data)}
-                )
-                cacheable = False
-                continue
-            digest = measure_hash("source_hash", hash_bytes, data)
+    for path, relative, state, size_val, extra, data in rows:
+        if state == "symlink":
+            manifest.append({"path": relative, "state": "symlink"})
+            cacheable = False
+        elif state == "oversized_init":
+            manifest.append(
+                {
+                    "path": relative,
+                    "state": "oversized",
+                    "bytes": size_val,
+                    "mtime_ns": extra,
+                }
+            )
+            cacheable = False
+        elif state == "oversized_read":
+            manifest.append({"path": relative, "state": "oversized", "bytes": size_val})
+            cacheable = False
+        elif state == "read":
             manifest.append(
                 {
                     "path": relative,
                     "state": "read",
-                    "bytes": len(data),
-                    "sha256": digest,
+                    "bytes": size_val,
+                    "sha256": extra,
                 }
             )
-            bindings.append({"path": relative, "sha256": digest, "bytes": len(data)})
-            if retain_source_bytes and retained_bytes + len(data) <= retention_limit:
+            bindings.append({"path": relative, "sha256": extra, "bytes": size_val})
+            if retain_source_bytes and retained_bytes + size_val <= retention_limit:
                 source_bytes[path] = data
-                retained_bytes += len(data)
+                retained_bytes += size_val
             else:
                 source_bytes.clear()
                 retain_source_bytes = False
-        except (OSError, SyntaxError, UnicodeError, runtime_error):
+        else:
             manifest.append({"path": relative, "state": "unreadable"})
             cacheable = False
     manifest.sort(key=lambda item: item["path"])
@@ -3798,6 +3844,10 @@ def _db_load_parser():
     return sqlglot, exp, sqlglot.__version__
 
 
+_DB_CODE_IDENTITY_CACHE: dict[tuple, str] = {}
+_DB_CODE_IDENTITY_LOCK = threading.Lock()
+
+
 def _db_code_identity(inspect, digest_fn):
     from . import (
         _bind_source_call,
@@ -3962,11 +4012,27 @@ def _db_code_identity(inspect, digest_fn):
                 "_bind_source_call",
             }:
                 bound[fn] = None
+    key = (
+        id(inspect),
+        id(digest_fn),
+        id(database_structure),
+        getattr(database_structure, "__code__", None),
+        tuple((id(fn), getattr(fn, "__code__", None)) for fn in bound),
+    )
+    with _DB_CODE_IDENTITY_LOCK:
+        cached = _DB_CODE_IDENTITY_CACHE.get(key)
+    if cached is not None:
+        return cached
     source = "".join(inspect.getsource(fn) for fn in bound)
     source += _db_python_http_stdlib_digest() or "stdlib_handler_unavailable"
-    return digest_fn(
+    result = digest_fn(
         (inspect.getsource(database_structure) + source).encode()
     ).hexdigest()
+    with _DB_CODE_IDENTITY_LOCK:
+        if len(_DB_CODE_IDENTITY_CACHE) >= 8:
+            _DB_CODE_IDENTITY_CACHE.clear()
+        _DB_CODE_IDENTITY_CACHE[key] = result
+    return result
 
 
 def _db_cache_key(

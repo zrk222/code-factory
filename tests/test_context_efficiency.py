@@ -7561,3 +7561,47 @@ def test_local_index_runs_the_capture_predicate_on_every_assignment():
         nodes, {"r": "requests"}, review_audits, parents, capture_predicate=capture
     )
     assert seen == ["a", "s", "b"] and ("requests", "*") in facts
+
+
+def test_static_scan_cache_cross_process_invalidation_and_tamper_rejection(
+    tmp_path, monkeypatch
+):
+    """Verify disk cache hits across processes, invalidates on edit, rejects tamper, and keeps workspace clean."""
+    from factoryline import audit_action_refs as aar
+    from factoryline import review_audits as audit
+
+    repo = tmp_path / "repo"
+    cache_dir = tmp_path / "ext-cache"
+    repo.mkdir()
+    target = repo / "app.py"
+    target.write_text(
+        "import subprocess\n\ndef run(user_input: str):\n    return subprocess.run(user_input, shell=True)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(cache_dir))
+    monkeypatch.setattr(aar, "_STATIC_SCAN_DISK_DISABLED_AFTER_CLEAR", False)
+    aar.static_scan_cache_clear(disable_disk=False)
+
+    cold = audit.security_scan(repo)
+    assert cold["state"] == "BLOCKED"
+    assert len(list(repo.iterdir())) == 1
+    cache_files = list(cache_dir.glob("*.json"))
+    assert len(cache_files) == 1
+
+    assert audit.security_scan(repo) == cold
+
+    aar.static_scan_cache_clear(disable_disk=False)
+    before_disk_hits = aar.static_scan_cache_stats()["disk_hits"]
+    assert audit.security_scan(repo) == cold
+    assert aar.static_scan_cache_stats()["disk_hits"] == before_disk_hits + 1
+
+    doc = json.loads(cache_files[0].read_text(encoding="utf-8"))
+    doc["payload"]["state"] = "CLEAN"
+    cache_files[0].write_text(json.dumps(doc), encoding="utf-8")
+    aar.static_scan_cache_clear(disable_disk=False)
+    assert audit.security_scan(repo) == cold
+
+    target.write_text("def safe(x: int) -> int:\n    return x + 1\n", encoding="utf-8")
+    updated = audit.security_scan(repo)
+    assert updated["state"] != "BLOCKED"
+    assert updated["audit_sha256"] != cold["audit_sha256"]

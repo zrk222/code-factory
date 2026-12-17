@@ -10,11 +10,13 @@ Missing observations remain unknown.
 
 from __future__ import annotations
 
+import copy
 from contextlib import contextmanager
 from contextvars import ContextVar
 from hashlib import sha256
 from datetime import datetime, timezone
-from collections import Counter
+from collections import Counter, deque
+from itertools import count as _iter_count
 import os
 import re
 import stat
@@ -24,6 +26,7 @@ import json
 from pathlib import Path
 from statistics import median
 import tempfile
+import threading
 import time
 from typing import Any
 from . import __version__, compat_sha, utc_iso as _now
@@ -618,15 +621,73 @@ def live_record(path: Path) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+_LIVE_EVENT_COND = threading.Condition()
+_LIVE_WRITE_GEN = 0
+
+
+def live_generation() -> int:
+    """Monotonic in-process telemetry write generation for instant SSE push notifications."""
+    return _LIVE_WRITE_GEN
+
+
+def _notify_live_change() -> int:
+    global _LIVE_WRITE_GEN
+    with _LIVE_EVENT_COND:
+        _LIVE_WRITE_GEN += 1
+        _LIVE_EVENT_COND.notify_all()
+        return _LIVE_WRITE_GEN
+
+
+def wait_for_live_change(since_gen: int, timeout: float = 15.0) -> int:
+    """Block until telemetry generation advances or timeout expires."""
+    with _LIVE_EVENT_COND:
+        if _LIVE_WRITE_GEN == since_gen:
+            _LIVE_EVENT_COND.wait(timeout=timeout)
+        return _LIVE_WRITE_GEN
+
+
+_LIVE_TMP_SEQ = _iter_count(1)
+_LIVE_RECORD_META_LOCK = threading.Lock()
+_LIVE_RECORD_META: dict[str, tuple[int, int, dict[str, Any]]] = {}
+_LIVE_RECORD_META_MAX = 512
+
+
+def _open_live_temp(parent: Path) -> tuple[int, str]:
+    pid = os.getpid()
+    tid = threading.get_ident() & 0xFFFF
+    while True:
+        name = str(parent / f".tmp-{pid}-{tid}-{next(_LIVE_TMP_SEQ):x}")
+        try:
+            return os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), name
+        except FileExistsError:
+            continue
+
+
+def _record_live_meta(path: Path, payload: dict) -> None:
+    if payload.get("schema") != OPERATION_SCHEMA:
+        return
+    try:
+        st = os.lstat(path)
+        with _LIVE_RECORD_META_LOCK:
+            if len(_LIVE_RECORD_META) >= _LIVE_RECORD_META_MAX:
+                _LIVE_RECORD_META.pop(next(iter(_LIVE_RECORD_META)))
+            _LIVE_RECORD_META[str(path)] = (st.st_mtime_ns, st.st_size, dict(payload))
+    except OSError:
+        pass
+
+
 def write_live_record(path: Path, payload: dict) -> None:
     """Replace a telemetry record atomically so readers never see partial JSON."""
     data = json.dumps(payload, separators=(",", ":")).encode()
-    fd, name = tempfile.mkstemp(dir=path.parent)
+    fd, name = _open_live_temp(path.parent)
     try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
-        # A viewer can hold the destination open during a terminal update.
-        # A dropped heartbeat heals on the next tick. A dropped exit never does.
+        try:
+            view = memoryview(data)
+            written = 0
+            while written < len(view):
+                written += os.write(fd, view[written:])
+        finally:
+            os.close(fd)
         final = payload.get("status") in ("finished", "interrupted")
         delays = (0.003, 0.012, 0.035, 0.075, 0.125, 0) if final else (0.003, 0.012, 0)
         for delay in delays:
@@ -637,6 +698,8 @@ def write_live_record(path: Path, payload: dict) -> None:
                 if not delay or getattr(exc, "winerror", None) not in (5, 32, 33):
                     raise
                 time.sleep(delay)
+        _record_live_meta(path, payload)
+        _notify_live_change()
     except BaseException:
         Path(name).unlink(missing_ok=True)
         raise
@@ -929,6 +992,11 @@ def _rotate_attention(old, row, marker):
             marker.unlink(missing_ok=True)
 
 
+_ROTATE_RING_LOCK = threading.Lock()
+_LIVE_OP_RINGS: dict[str, deque[Path]] = {}
+_LIVE_OP_RINGS_MAX = 64
+
+
 class LiveOperation:
     """Measure an actual local subprocess without retaining arguments or output."""
 
@@ -963,7 +1031,86 @@ class LiveOperation:
         if target:
             self._bind_target(target, scan_scope)
         self.record()
-        self._rotate_history(directory)
+        self._rotate_history_fast(directory, self.path)
+
+    @staticmethod
+    def _cached_or_read_operation(old: Path) -> dict[str, Any]:
+        old_key = str(old)
+        try:
+            info = old.lstat()
+            if (
+                stat.S_ISREG(info.st_mode)
+                and not stat.S_ISLNK(info.st_mode)
+                and not (getattr(info, "st_file_attributes", 0) & 0x400)
+            ):
+                with _LIVE_RECORD_META_LOCK:
+                    cached = _LIVE_RECORD_META.get(old_key)
+                if (
+                    cached is not None
+                    and cached[0] == info.st_mtime_ns
+                    and cached[1] == info.st_size
+                ):
+                    return cached[2]
+        except OSError:
+            return {}
+        return live_record(old)
+
+    @classmethod
+    def _try_retire_one(cls, old: Path) -> bool:
+        """Return True if old must be kept back in the ring, False if retired/discarded."""
+        old_key = str(old)
+        previous = cls._cached_or_read_operation(old)
+        if previous.get("schema") != OPERATION_SCHEMA:
+            with _LIVE_RECORD_META_LOCK:
+                _LIVE_RECORD_META.pop(old_key, None)
+            return False
+        heartbeat = _parse_time(previous.get("heartbeat_at"))
+        expired = (
+            heartbeat is not None
+            and time.time() - heartbeat.timestamp() > STALE_RETENTION_SECONDS
+        )
+        if not (expired or previous.get("status") in {"finished", "interrupted"}):
+            return True
+        try:
+            _retire_operation(old, previous)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32, 33):
+                raise
+            return True
+        with _LIVE_RECORD_META_LOCK:
+            _LIVE_RECORD_META.pop(old_key, None)
+        return False
+
+    @classmethod
+    def _rotate_history_fast(cls, directory: Path, new_path: Path) -> None:
+        """O(1) amortized ring rotation preserving exact OPERATION_LIMIT retention on disk."""
+        dir_key = str(directory)
+        to_retire: list[Path] = []
+        with _ROTATE_RING_LOCK:
+            ring = _LIVE_OP_RINGS.get(dir_key)
+            if ring is None:
+                ring = deque(reversed(_operation_paths(directory)))
+                if not ring or ring[-1] != new_path:
+                    ring.append(new_path)
+                _LIVE_OP_RINGS[dir_key] = ring
+                while len(_LIVE_OP_RINGS) > _LIVE_OP_RINGS_MAX:
+                    _LIVE_OP_RINGS.pop(next(iter(_LIVE_OP_RINGS)))
+            else:
+                ring.append(new_path)
+            limit = max(0, int(OPERATION_LIMIT))
+            while len(ring) > limit:
+                to_retire.append(ring.popleft())
+        if not to_retire:
+            return
+        keep_back = [old for old in to_retire if cls._try_retire_one(old)]
+        if keep_back:
+            with _ROTATE_RING_LOCK:
+                ring = _LIVE_OP_RINGS.get(dir_key)
+                if ring is not None:
+                    for item in reversed(keep_back):
+                        ring.appendleft(item)
 
     def _bind_target(self, target, scan_scope):
         self.state["target_sha256"] = compat_sha(target)
@@ -1108,12 +1255,25 @@ def _legacy_handoffs(activity: dict) -> list[dict]:
     ]
 
 
-def _display_inputs(directory):
-    """Bound the two inventories independently, newest retained failures first."""
+def _display_inputs_with_meta(directory):
+    """Bound the two inventories independently while capturing daily sidecars and dir signature."""
     operations, failures = [], []
+    daily_stems: set[str] = set()
+    sig_parts: list[tuple[str, int, int]] = []
     with os.scandir(directory) as entries:
         for entry in entries:
             name = entry.name
+            if name.endswith(".daily") and name.startswith("operation-"):
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISREG(info.st_mode) and not (
+                    getattr(info, "st_file_attributes", 0) & 0x400
+                ):
+                    daily_stems.add(name[:-6])
+                    sig_parts.append((name, info.st_mtime_ns, info.st_size))
+                continue
             if not name.startswith(("operation-", "attention-")) or not name.endswith(
                 ".json"
             ):
@@ -1134,12 +1294,21 @@ def _display_inputs(directory):
                 info.st_dev,
                 info.st_ino,
             )
+            sig_parts.append((name, info.st_mtime_ns, info.st_size))
             (operations if name.startswith("operation-") else failures).append(
                 (entry.path, identity, name.startswith("attention-"))
             )
-    return nlargest(OPERATION_LIMIT * 2, operations) + nlargest(
+    sig_parts.sort()
+    paths = nlargest(OPERATION_LIMIT * 2, operations) + nlargest(
         OPERATION_LIMIT, failures, key=lambda pair: pair[1]
     )
+    return paths, daily_stems, tuple(sig_parts)
+
+
+def _display_inputs(directory):
+    """Bound the two inventories independently, newest retained failures first."""
+    paths, _, _ = _display_inputs_with_meta(directory)
+    return paths
 
 
 @lru_cache(maxsize=512)
@@ -2776,32 +2945,64 @@ def _project_counters(paths, project, cache, *, batch_size=1):
     )
 
 
-def _workspace_operations(root: Path, *, locate=live_directory):
-    """Load scoped actions and the last daily check in the same snapshot."""
-    try:
-        directory = locate(root)
-        paths = _display_inputs(directory)
-    except (OSError, ValueError):
-        paths = []
-    now = datetime.now(timezone.utc)
-    operations = []
-    check = None
+_WORKSPACE_OPS_LOCK = threading.Lock()
+_WORKSPACE_OPS_CACHE: dict[
+    tuple, tuple[list[dict[str, Any]], dict[str, Any] | None]
+] = {}
+_WORKSPACE_OPS_MAX = 16
+
+
+def _collect_workspace_operations(paths, daily_stems, now):
+    operations, check, has_running = [], None, False
     for name, row, archived in _project_operations(paths, now):
         if row is None:
             continue
+        has_running = has_running or row.get("status") == "running"
         if not archived and row["action"] == "check":
-            daily = _daily_summary(Path(name), row) or {}
+            path_obj = Path(name)
+            daily = (
+                (_daily_summary(path_obj, row) or {})
+                if daily_stems is None or path_obj.stem in daily_stems
+                else {}
+            )
             if check is None:
                 check = daily
             if daily:
                 _bind_display_check(row, daily)
         operations.append(row)
     operations.sort(key=lambda row: row["status"] != "running")
-    # Split the reporting lane for display only. It is never a launchable binary.
     for row in operations:
         if row["brick"] == "factory" and row["action"] in BRIDGE_ACTIONS:
             row["brick"] = "redteam"
             row.pop("current_file", None)
+    return operations, check, has_running
+
+
+def _workspace_operations(root: Path, *, locate=live_directory):
+    """Load scoped actions and the last daily check in the same snapshot."""
+    cache_key = None
+    daily_stems: set[str] | None = None
+    try:
+        directory = locate(root)
+        paths, daily_stems, dir_sig = _display_inputs_with_meta(directory)
+        cache_key = (str(directory), _scope()[0], dir_sig, int(time.monotonic() // 30))
+        with _WORKSPACE_OPS_LOCK:
+            cached = _WORKSPACE_OPS_CACHE.get(cache_key)
+        if cached is not None:
+            return copy.deepcopy(cached[0]), copy.deepcopy(cached[1])
+    except (OSError, ValueError):
+        paths = []
+    operations, check, has_running = _collect_workspace_operations(
+        paths, daily_stems, datetime.now(timezone.utc)
+    )
+    if cache_key is not None and not has_running:
+        with _WORKSPACE_OPS_LOCK:
+            if len(_WORKSPACE_OPS_CACHE) >= _WORKSPACE_OPS_MAX:
+                _WORKSPACE_OPS_CACHE.pop(next(iter(_WORKSPACE_OPS_CACHE)))
+            _WORKSPACE_OPS_CACHE[cache_key] = (
+                copy.deepcopy(operations),
+                copy.deepcopy(check),
+            )
     return operations, check
 
 

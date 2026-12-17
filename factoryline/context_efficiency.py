@@ -688,15 +688,28 @@ def provider_context_cache_helpers(contracts):
 @_measured_source_read
 def _read_bounded_workspace_source(workspace, relative, max_bytes, path_resolver):
     """Read one bounded regular workspace file without following linked entries."""
+    from .runtime_audit_common import _linked_entry, local_file as _default_local_file
+
     path = path_resolver(workspace, relative)
+    fast_stat = path_resolver is _default_local_file
     descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     with os.fdopen(descriptor, "rb") as stream:
         opened = os.fstat(stream.fileno())
-        checked = path_resolver(workspace, relative).stat()
+        if fast_stat:
+            checked = os.lstat(path)
+            if _linked_entry(checked):
+                raise OSError("linked evidence is not supported")
+        else:
+            checked = path_resolver(workspace, relative).stat()
         if (opened.st_dev, opened.st_ino) != (checked.st_dev, checked.st_ino):
             raise OSError("source changed before read")
         data = stream.read(max_bytes + 1)
-        after = path_resolver(workspace, relative).stat()
+        if fast_stat:
+            after = os.lstat(path)
+            if _linked_entry(after):
+                raise OSError("linked evidence is not supported")
+        else:
+            after = path_resolver(workspace, relative).stat()
         if (opened.st_ino, opened.st_size, opened.st_mtime_ns) != (
             after.st_ino,
             after.st_size,
@@ -733,6 +746,7 @@ def _consume_security_snapshots(
 
     security_only = audit._SECURITY_ONLY_SCAN.get() is True
     provider_mutations = {}
+    provider_batch_index = {}
     scopes = scoped_reads or {}
     try:
         with prepared_security_snapshot_batch(
@@ -758,6 +772,7 @@ def _consume_security_snapshots(
                         "configuration_bytes", {}
                     ),
                     "_security_provider_mutation_cache": provider_mutations,
+                    "_security_provider_batch_index": provider_batch_index,
                     "_security_source_model": (source_model_out or {}).get("source"),
                 }
                 if not security_only:
@@ -810,6 +825,21 @@ def _scan_missing_security_snapshot(
     )
 
 
+def _dedupe_source_bindings(bindings, error_type, operation):
+    unique, seen = [], {}
+    for binding in bindings:
+        rel = binding["path"]
+        sig = (binding["bytes"], binding["sha256"])
+        prev = seen.get(rel)
+        if prev is not None:
+            if prev != sig:
+                raise error_type(f"Evidence changed during {operation}: {rel}")
+            continue
+        seen[rel] = sig
+        unique.append(binding)
+    return unique
+
+
 def _verify_source_bindings(
     workspace,
     bindings,
@@ -823,26 +853,30 @@ def _verify_source_bindings(
     captured_out=None,
 ):
     """Reject any source binding whose bounded bytes changed before receipt creation."""
-    for binding in bindings:
-        current = workspace / binding["path"]
+    unique = _dedupe_source_bindings(bindings, error_type, operation)
+
+    def _verify_one(binding):
+        rel = binding["path"]
         try:
-            if current.stat().st_size > max_bytes:
-                raise error_type(
-                    f"Evidence changed during {operation}: {binding['path']}"
-                )
-            data = source_reader(workspace, binding["path"])
-            if len(data) > max_bytes or current.stat().st_size > max_bytes:
-                raise error_type(
-                    f"Evidence changed during {operation}: {binding['path']}"
-                )
+            data = source_reader(workspace, rel)
+            if len(data) > max_bytes:
+                raise error_type(f"Evidence changed during {operation}: {rel}")
         except (OSError, UnicodeError, runtime_error) as exc:
-            raise error_type(
-                f"Evidence changed during {operation}: {binding['path']}"
-            ) from exc
+            raise error_type(f"Evidence changed during {operation}: {rel}") from exc
         if len(data) != binding["bytes"] or hash_source(data) != binding["sha256"]:
-            raise error_type(f"Evidence changed during {operation}: {binding['path']}")
-        if captured_out is not None:
-            captured_out[binding["path"]] = data
+            raise error_type(f"Evidence changed during {operation}: {rel}")
+        return rel, data
+
+    if len(unique) >= 16:
+        from concurrent.futures import ThreadPoolExecutor
+
+        workers = min(8, os.cpu_count() or 4, len(unique))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            verified = list(pool.map(_verify_one, unique))
+    else:
+        verified = [_verify_one(binding) for binding in unique]
+    if captured_out is not None:
+        captured_out.update(verified)
 
 
 def _security_source_failure(
@@ -900,7 +934,8 @@ def _scan_security_source(
     relative = path.relative_to(workspace).as_posix()
     binding = None
     try:
-        initial_size = audit.local_file(workspace, relative).stat().st_size
+        resolved = audit.local_file(workspace, relative)
+        initial_size = os.lstat(resolved).st_size
         if initial_size > audit.MAX_BYTES:
             return _security_source_failure(
                 audit,
@@ -915,7 +950,9 @@ def _scan_security_source(
         data = source_data
         if data is None:
             data = audit._security_source_bytes(workspace, relative)
-        final_size = audit.local_file(workspace, relative).stat().st_size
+            final_size = os.lstat(resolved).st_size
+        else:
+            final_size = initial_size
         if len(data) > audit.MAX_BYTES or final_size > audit.MAX_BYTES:
             return _security_source_failure(
                 audit,

@@ -744,8 +744,8 @@ def _finish_and_close(child, unit, readers, outputs, reason):
         unit.close()
 
 
-def _wait_briefly(child, readers, quantum: float = 0.05) -> None:
-    """Return as soon as the child exits or its output drains, instead of sleeping a fixed 50 ms."""
+def _wait_briefly(child, readers, quantum: float = 0.01) -> None:
+    """Return as soon as the child exits or its output drains, using a tight 10 ms quantum."""
     if child.poll() is None:
         try:
             child.wait(timeout=quantum)

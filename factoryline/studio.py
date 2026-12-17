@@ -3533,6 +3533,10 @@ ACTIVITY_FRAME_ANCESTORS = (
 
 
 _FRAME_LOCK = threading.Lock()
+_LIVE_SSE_LOCK = threading.Lock()
+_LIVE_SSE_CLIENTS = 0
+_LIVE_SSE_MAX_SECONDS = 55.0
+_LIVE_SSE_KEEPALIVE_SECONDS = 15.0
 
 
 class _ActivityHandler(_StudioHandler):
@@ -3716,11 +3720,7 @@ class _ActivityHandler(_StudioHandler):
         self._headers(200, content_type, len(body))
         self.wfile.write(body)
 
-    def do_GET(self) -> None:
-        if not self._has_local_host():
-            self._error(403, "ORIGIN_REJECTED", "Use the local activity URL")
-            return
-        self.server.last_view = monotonic()
+    def _serve_live_get(self) -> bool:
         if self.path in ("/api/live/health", "/api/live/pulse"):
             read = {
                 "/api/live/health": activity_identity,
@@ -3730,11 +3730,29 @@ class _ActivityHandler(_StudioHandler):
             if getattr(self, "assistant", None) is not None:
                 data["schema"] = "factory.live-assisted.v1"
             self._json(200, data)
-        elif self.path.partition("?")[0] in {"/", "/activity"}:
+            return True
+        if self.path.partition("?")[0] in {"/", "/activity"}:
             self._serve_html(_activity_html)
-        elif self.path in ("/api/live/reporting", "/api/live/reporting/summary"):
+            return True
+        if self.path in ("/api/live/reporting", "/api/live/reporting/summary"):
             self._serve_reporting()
-        elif self.path in ("/api/live", "/api/live/context"):
+            return True
+        if self.path == "/api/live/stream":
+            self._serve_live_stream()
+            return True
+        if self.path == "/api/live/ops-health":
+            self._serve_ops_health()
+            return True
+        return False
+
+    def do_GET(self) -> None:
+        if not self._has_local_host():
+            self._error(403, "ORIGIN_REJECTED", "Use the local activity URL")
+            return
+        self.server.last_view = monotonic()
+        if self._serve_live_get():
+            return
+        if self.path in ("/api/live", "/api/live/context"):
             try:
                 self._serve_token_json(
                     lambda root: self._shared_snapshot(
@@ -3753,6 +3771,105 @@ class _ActivityHandler(_StudioHandler):
             self._serve_favicon()
         else:
             self._activity_gallery()
+
+    def _serve_ops_health(self) -> None:
+        from time import monotonic as _real_monotonic
+        from .audit_action_refs import static_scan_cache_stats
+        from .live_activity import live_generation
+
+        if (
+            not self._has_local_host()
+            or not self._has_valid_token()
+            or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
+        ):
+            self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+            return
+        t0 = _real_monotonic()
+        try:
+            janitor = self._janitor_payload(self.studio_root)
+        except Exception:
+            janitor = {"state": "UNAVAILABLE"}
+        with _LIVE_SSE_LOCK:
+            clients = _LIVE_SSE_CLIENTS
+        payload = {
+            "schema": "factory.live-ops-health.v1",
+            "janitor": janitor,
+            "scan_cache": static_scan_cache_stats(),
+            "live_stream": {
+                "transport": "sse",
+                "active_clients": clients,
+                "generation": live_generation(),
+            },
+            "forbidden_actions": sorted(FORBIDDEN_ACTIONS),
+            "assisted": getattr(self, "assistant", None) is not None,
+            "query_ms": round((_real_monotonic() - t0) * 1000, 2),
+        }
+        self._json(200, payload)
+
+    def _serve_live_stream(self) -> None:
+        """Loopback token-authenticated Server-Sent Events push for instant Brick updates."""
+        global _LIVE_SSE_CLIENTS
+        from time import monotonic as _real_monotonic
+        from .live_activity import live_generation, wait_for_live_change
+
+        if (
+            not self._has_local_host()
+            or not self._has_valid_token()
+            or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
+        ):
+            self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+            return
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Connection", "close")
+        self.send_header(
+            "Content-Security-Policy",
+            f"default-src 'none'; frame-ancestors {self.frame_ancestors}",
+        )
+        self.end_headers()
+        with _LIVE_SSE_LOCK:
+            _LIVE_SSE_CLIENTS += 1
+        started = _real_monotonic()
+        last_sent = started
+        last_etag: str | None = None
+        last_gen = live_generation()
+        try:
+            while _real_monotonic() - started < _LIVE_SSE_MAX_SECONDS:
+                try:
+                    body, etag = self._shared_snapshot(self.studio_root, context=False)
+                except TimeoutError:
+                    self.wfile.write(b": busy\n\n")
+                    self.wfile.flush()
+                    last_gen = wait_for_live_change(last_gen, timeout=0.5)
+                    continue
+                if etag != last_etag:
+                    clean_id = etag.strip('"')
+                    frame_bytes = (
+                        f"event: frame\nid: {clean_id}\ndata: ".encode("utf-8")
+                        + body
+                        + b"\n\n"
+                    )
+                    self.wfile.write(frame_bytes)
+                    self.wfile.flush()
+                    last_etag = etag
+                    last_sent = _real_monotonic()
+                elif _real_monotonic() - last_sent >= _LIVE_SSE_KEEPALIVE_SECONDS:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+                    last_sent = _real_monotonic()
+                remaining = _LIVE_SSE_MAX_SECONDS - (_real_monotonic() - started)
+                if remaining <= 0:
+                    break
+                last_gen = wait_for_live_change(last_gen, timeout=min(1.5, remaining))
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+        finally:
+            with _LIVE_SSE_LOCK:
+                _LIVE_SSE_CLIENTS = max(0, _LIVE_SSE_CLIENTS - 1)
 
     def _read_evidence(self, root):
         if self.path == "/api/live/receipt":
@@ -3789,10 +3906,15 @@ class _AssistedActivityHandler(_ActivityHandler):
         command = frame["active_by_brick"].get("factory", {})
         busy = command.get("action") in ("scan", "check")
         frame["assistant"] = self.assistant.status(foreground=busy)
+        ops_fn = getattr(self.assistant, "ops_status", None)
+        if callable(ops_fn):
+            frame["ops"] = ops_fn()
         return frame
 
     def do_POST(self) -> None:
         self.close_connection = True
+        if self.path == "/api/live/ops":
+            return self._post_ops()
         if self.path != "/api/live/recheck":
             return super().do_POST()
         if not (
@@ -3807,6 +3929,54 @@ class _AssistedActivityHandler(_ActivityHandler):
             return
         accepted = self.assistant.recheck()
         self._json(202 if accepted else 409, {"accepted": accepted})
+
+    def _post_ops(self) -> None:
+        set_policy = getattr(self.assistant, "set_policy", None)
+        if not callable(set_policy):
+            return self._reject_post(405, "READ_ONLY", "Ops controls are unavailable.")
+        if not (
+            self._has_local_host()
+            and self.headers.get_all("Origin") == ["http://" + self.headers["Host"]]
+            and self.headers.get_all("Sec-Fetch-Site") == ["same-origin"]
+            and "Transfer-Encoding" not in self.headers
+            and self._has_valid_token()
+        ):
+            self._reject_post(403, "REFUSED", "Use the local assisted tab.")
+            return
+        length = self._content_length()
+        if length is None:
+            return
+        if length <= 0 or length > 1024:
+            self._drain_rejected_body(length)
+            self._error(413, "BODY_LIMIT", "Ops request body must be 1-1024 bytes")
+            return
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            self._error(400, "INVALID_JSON", "Expected a JSON object")
+            return
+        if not isinstance(payload, dict) or not payload:
+            self._error(400, "INVALID_PAYLOAD", "Expected a non-empty JSON object")
+            return
+        allowed_keys = {"resolution_mode", "paused", "reset_breaker"}
+        unknown = set(payload) - allowed_keys
+        if unknown:
+            self._error(
+                403,
+                "FORBIDDEN_FIELD",
+                "Only bounded local ops policy fields are accepted.",
+            )
+            return
+        try:
+            updated = set_policy(
+                resolution_mode=payload.get("resolution_mode"),
+                paused=payload.get("paused"),
+                reset_breaker=payload.get("reset_breaker", False),
+            )
+        except ValueError as exc:
+            self._error(400, "INVALID_POLICY", str(exc))
+            return
+        self._json(200, updated)
 
 
 def serve_activity(
