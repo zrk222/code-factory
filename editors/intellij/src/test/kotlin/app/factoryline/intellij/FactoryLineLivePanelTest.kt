@@ -27,6 +27,26 @@ class FactoryLineLivePanelTest {
     }
 
     @Test
+    fun liveSignalsBindBuildAndProjectIncludingAppScope() {
+        val build = "c".repeat(64)
+        val scope = "live-" + "a".repeat(24)
+        val root = "/sample"
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest((root + scope.removePrefix("live")).toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        val json = marker().replace(workspace, hash).dropLast(1) + ""","viewer_sha256":"$build"}"""
+        val signal = assertNotNull(LivePanelSignal.parse(json, now))
+        val health = """{"schema":"factory.live-view.v1","workspace_sha256":"$hash","viewer_sha256":"$build"}"""
+        assertTrue(signal.matchesProject(root, scope))
+        assertFalse(signal.matchesProject(root, "live"))
+        assertFalse(signal.matchesProject("/elsewhere", scope))
+        assertTrue(signal.matchesHealth(health))
+        assertFalse(signal.matchesHealth(health.replace(build, workspace)))
+        assertFalse(signal.matchesHealth("""{"schema":"factory.live-view.v1","workspace_sha256":"$hash"}"""))
+        assertNull(LivePanelSignal.parse(json.replace(build, "invalid"), now))
+    }
+
+    @Test
     fun onlyMatchingWorkspaceHealthAndExactLoopbackOriginAreAccepted() {
         val signal = assertNotNull(LivePanelSignal.parse(marker(), now))
         assertTrue(signal.matchesHealth("""{"schema":"factory.live-view.v1","workspace_sha256":"$workspace"}"""))

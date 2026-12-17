@@ -22,6 +22,7 @@ type LiveMarker = {
   host: string;
   port: number;
   workspace_sha256: string;
+  viewer_sha256?: string;
   started_ms: number;
   trigger?: "check" | "scan";
 };
@@ -75,13 +76,16 @@ async function readMarker(root: string, file: string, host: string, known?: Live
     if (!marker || marker.schema !== "factory.live-panel.v1" || marker.host !== host ||
       !Number.isInteger(marker.port) || marker.port < 1 || marker.port > 65535 ||
       typeof marker.workspace_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(marker.workspace_sha256) ||
+      (marker.viewer_sha256 !== undefined && (typeof marker.viewer_sha256 !== "string" ||
+        !/^[a-f0-9]{64}$/.test(marker.viewer_sha256))) ||
       !Number.isSafeInteger(marker.started_ms) || marker.started_ms <= 0) return;
     const suffix = path.basename(path.dirname(relative)).slice("live".length);
     const expected = createHash("sha256").update(resolvedRoot + suffix).digest("hex");
     if (marker.workspace_sha256 !== expected) return;
     const age = Date.now() - marker.started_ms;
     const continuing = known?.started_ms === marker.started_ms && known.port === marker.port &&
-      known.workspace_sha256 === marker.workspace_sha256 && known.trigger === marker.trigger;
+      known.workspace_sha256 === marker.workspace_sha256 && known.viewer_sha256 === marker.viewer_sha256 &&
+      known.trigger === marker.trigger;
     if (age < 0 || (age > 30_000 && !continuing) ||
       (marker.trigger !== undefined && marker.trigger !== "check" && marker.trigger !== "scan")) return;
     return marker;
@@ -110,7 +114,8 @@ function readViewer(marker: LiveMarker, endpoint: "health" | "pulse", timeout: n
       response.on("end", () => {
         try {
           const view = JSON.parse(body);
-          resolve(view?.workspace_sha256 === marker.workspace_sha256 ? view : undefined);
+          resolve(view?.workspace_sha256 === marker.workspace_sha256 &&
+            view.viewer_sha256 === marker.viewer_sha256 ? view : undefined);
         } catch {
           resolve(undefined);
         }
@@ -252,8 +257,8 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
     if (automatic) pending.add(key);
     try {
       const previousMarker = prior.get(key);
-      const marker = await readMarker(root.fsPath, uri.fsPath, host, reason === "operation" ? previousMarker : undefined)
-        ?? (automatic ? undefined : previousMarker);
+      const marker = await readMarker(root.fsPath, uri.fsPath, host,
+        !automatic || reason === "operation" ? previousMarker : undefined);
       if (!marker || (reason === "operation" && !marker.trigger && !pulses.has(key))) return false;
       const muted = () => automatic && (!autoAllowed() || dismissed.has(marker.workspace_sha256));
       const selected = activeRoot()?.uri.fsPath === root.fsPath;
@@ -287,7 +292,8 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
       prior.set(key, marker);
       const existing = panels.get(key);
       if (existing) {
-        if (existing.marker.port !== marker.port || existing.marker.workspace_sha256 !== marker.workspace_sha256) {
+        if (existing.marker.port !== marker.port || existing.marker.workspace_sha256 !== marker.workspace_sha256 ||
+          existing.marker.viewer_sha256 !== marker.viewer_sha256) {
           existing.marker = marker;
           existing.panel.webview.html = panelHtml(marker.port);
         }

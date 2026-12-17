@@ -672,7 +672,10 @@ def _activity_url(root: Path, directory: Path) -> str | None:
     import http.client
     from .live_activity import activity_identity, live_record
 
-    port = live_record(directory / "viewer.json").get("port")
+    expected = activity_identity(root)
+    port = live_record(directory / "viewer-builds.json").get(expected["viewer_sha256"])
+    if port is None:
+        port = live_record(directory / "viewer.json").get("port")
     if type(port) is not int or not 0 < port <= 65535:
         return None
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=0.25)
@@ -680,9 +683,9 @@ def _activity_url(root: Path, directory: Path) -> str | None:
         connection.request("GET", "/api/live/health")
         response = connection.getresponse()
         health = json.loads(response.read(2048))
-        if response.status == 200 and health == activity_identity(root):
+        if response.status == 200 and health == expected:
             return f"http://127.0.0.1:{port}/activity"
-    except (OSError, ValueError, http.client.HTTPException):
+    except (OSError, ValueError, RecursionError, http.client.HTTPException):
         pass
     finally:
         connection.close()
@@ -817,6 +820,7 @@ def _show_live(root, directory, destination, url, *, explicit=False, trigger=Non
     if not port or url != f"http://127.0.0.1:{port}/activity":
         raise ValueError("A verified loopback activity URL is required")
     if destination != "popup":
+        identity = activity_identity(root)
         write_live_record(
             directory / "panel.json",
             dict(
@@ -824,7 +828,8 @@ def _show_live(root, directory, destination, url, *, explicit=False, trigger=Non
                 **({"trigger": trigger} if trigger in ("scan", "check") else {}),
                 host=destination,
                 port=port,
-                workspace_sha256=activity_identity(root)["workspace_sha256"],
+                workspace_sha256=identity["workspace_sha256"],
+                viewer_sha256=identity["viewer_sha256"],
                 started_ms=time.time_ns() // 1_000_000,
             ),
         )
@@ -1410,10 +1415,12 @@ def attach_studio(values, panel_selector, shell_host):
             url = _attach_activity(root, directory)
             if destination:
                 present_live(root, directory, destination, url)
+            identity = activity_identity(root)
             packet = {
                 "schema": "factory.studio.attach.v1",
                 "url": url + "?view=guided&panel=1",
-                "workspace_sha256": activity_identity(root)["workspace_sha256"],
+                "workspace_sha256": identity["workspace_sha256"],
+                "viewer_sha256": identity["viewer_sha256"],
                 "presentation_requested": destination,
                 "read_only": True,
             }
