@@ -204,6 +204,8 @@
     #polyglot-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr));gap:10px;margin:14px 0;padding:0;list-style:none}
     #polyglot-list li {border:1px solid var(--border);background:var(--surface);padding:12px;border-radius:12px;display:grid;grid-template-columns:1fr auto;gap:6px;font-size:.91rem;font-variant-numeric:tabular-nums}
     #polyglot-list progress {grid-column:1/-1;width:100%;height:7px;accent-color:var(--accent)}
+    #polyglot-list .local-policy {grid-column:1/-1;font-size:.86rem;font-weight:600}
+    #polyglot-list .local-policy progress {display:block;margin-top:6px;accent-color:var(--accent)}
     #polyglot-list small {grid-column:1/-1;color:var(--warm);font-weight:600}
     #polyglot-list li[data-state="BLOCKED"] small {color:var(--danger)}
     #polyglot .details {overflow-wrap:anywhere;line-height:1.5}
@@ -1684,23 +1686,38 @@
       const total=rows.reduce((n,r)=>n+r.sources,0);
       const unverified=rows.filter(r=>r.state!=="REVIEW_REQUIRED");
       const coverage=missing ? missing+" unverified" : unverified.length ? "Evidence incomplete" : "All files observed · review required";
-      document.getElementById("polyglot-meta").textContent=(scan?"Last scan":"Last check")+" · "+(total-missing)+"/"+total+" polyglot files · "+coverage+" · "+report.receipt_sha256.slice(0,10);
+      const hasLocal=r=>Number.isInteger(r.local_checked)&&r.local_checked>=0&&r.local_checked<=r.sources;
+      const local=rows.every(hasLocal)?rows.reduce((n,r)=>n+r.local_checked,0):null;
+      const localSummary=local===null?"":"Local policy "+local+"/"+total+" · ";
+      const offline=rows.every(r=>r.state==="NOT_RUN"&&r.worker_reason==="STATIC_ONLY");
+      document.getElementById("polyglot-meta").textContent=(scan?"Last scan":"Last check")+" · "+localSummary+"Native workers "+(total-missing)+"/"+total+" polyglot files · "+coverage+" · "+report.receipt_sha256.slice(0,10);
       document.getElementById("polyglot-list").replaceChildren(...rows.map(r=>{
         const item=document.createElement("li"), name=document.createElement("strong"), count=document.createElement("span");
         const bar=document.createElement("progress"), label=document.createElement("small");
         name.textContent=languageNames[r.language];item.dataset.state=r.state;
-        count.textContent=r.covered+"/"+r.sources;
+        count.textContent=hasLocal(r)?"":r.covered+"/"+r.sources;
         label.textContent=states[r.state]+(r.covered<r.sources?" · "+(r.sources-r.covered)+" unverified":"");
         bar.max=r.sources;bar.value=r.covered;bar.setAttribute("aria-label",name.textContent+" sources observed");
-        item.append(name,count,bar,label);return item;
+        item.append(name,count);
+        if(hasLocal(r)){
+          const summary=document.createElement("span"), localBar=document.createElement("progress");
+          summary.className="local-policy";summary.textContent="Local policy "+r.local_checked+"/"+r.sources;
+          localBar.max=r.sources;localBar.value=r.local_checked;localBar.setAttribute("aria-label",name.textContent+" local policy checks");
+          summary.append(localBar);item.append(summary);
+          label.textContent="Native "+r.covered+"/"+r.sources+" · "+states[r.state];
+        }
+        if(!hasLocal(r)||r.state!=="NOT_RUN")item.append(bar);
+        item.append(label);return item;
       }));
       const next=document.getElementById("polyglot-action");
       next.textContent="Observed files still need independent review.";
       if(unverified.length){
         const plan=document.createElement("code"), run=document.createElement("code");
         plan.textContent="factory adopt --verify-workers";run.textContent="factory check --since BASE --deep";
-        next.replaceChildren("Verify the signed plan with ",plan,". On a clean revision, replace BASE with your comparison branch and run ",run,". Independent review is still required.");
+        const why=offline?"This static-only scan skipped native workers. ":"";
+        next.replaceChildren(why,"Verify the signed plan with ",plan,". On a clean revision, replace BASE with your comparison branch and run ",run,". Independent review is still required.");
       }
+      if(local!==null)next.append(" Local checks inspect literals and file integrity. Neither count measures detection accuracy.");
     }
     function paintFileLimits(daily,changed) {
       const box=document.getElementById("file-limits");

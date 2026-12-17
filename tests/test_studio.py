@@ -5191,6 +5191,18 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             expect(panel).to_contain_text("Review required")
             expect(panel).to_contain_text("All files observed · review required")
             expect(panel).not_to_contain_text("Rust")
+            page.evaluate("""() => paintPolyglot({operations:[{
+                brick:"factory",action:"scan",status:"finished",receipt_sha256:"c".repeat(64),
+                worker_coverage:[{language:"kotlin",covered:0,sources:21,state:"NOT_RUN",
+                  local_checked:21,worker_reason:"STATIC_ONLY"}]
+            }]})""")
+            expect(panel).to_contain_text("Local policy 21/21")
+            expect(panel).to_contain_text("Native workers 0/21")
+            expect(panel).to_contain_text("static-only scan skipped native workers")
+            expect(panel).not_to_contain_text("All files observed")
+            expect(
+                panel.get_by_role("progressbar", name="Kotlin local policy checks")
+            ).to_have_attribute("value", "21")
             page.evaluate("() => paintPolyglot({operations:[]})")
             expect(panel).to_be_hidden()
             caption = page.locator("#file-limits summary")

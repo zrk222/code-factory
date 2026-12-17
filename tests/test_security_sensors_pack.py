@@ -405,6 +405,24 @@ def test_file_policy_receipt_and_index_policy_explain_omissions(tmp_path, monkey
     assert limited["files"][-1]["reason_code"] == "budget"
 
 
+def test_source_policy_survives_report_pressure_within_limits(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    inputs = []
+    for name in ("a.json", "z.js", "z.kt", "z.rs"):
+        (tmp_path / name).write_bytes(b"{}")
+        inputs.append(dict(path=name, bytes=2))
+    receipt = check_file_policy(tmp_path, inputs, 2)
+    assert receipt == check_file_policy(tmp_path, inputs[::-1], 2)
+    assert [(r["path"], r["handling"]) for r in receipt["files"]] == [
+        ("a.json", "budget"),
+        ("z.js", "literal_policy"),
+        ("z.kt", "literal_policy"),
+        ("z.rs", "budget"),
+    ]
+    assert receipt["gaps"] == 2 and receipt["state"] == "INCOMPLETE"
+
+
 def test_file_policy_workspace_and_cli_keep_native_approval_separate(tmp_path, capsys):
     (tmp_path / "policy.ts").write_text(
         "const options = {rejectUnauthorized: false};", encoding="utf8"

@@ -17,7 +17,7 @@ import json
 import re
 from typing import Any
 
-from ..protocol import POLYGLOT_SUFFIXES
+from ..protocol import POLYGLOT_SUFFIXES, polyglot_language
 from ..deep_audit_io import source_language
 from . import library_breaches as lb
 from .core import iter_source_files, scan_tree
@@ -1086,7 +1086,12 @@ def check_file_policy(
 def _policy_rows(
     root, inputs, remaining, byte_limit, files, leads, *, records_required=False
 ):
-    for src in sorted(inputs, key=lambda r: r["path"]):
+    # Keep the same file and byte ceilings. Generated reports must not starve
+    # source checks merely because their directory sorts before the code.
+    ordered = sorted(
+        inputs, key=lambda r: (not polyglot_language(r["path"]), r["path"])
+    )
+    for src in ordered:
         row = dict(src)
         files.append(row)
         if reason := _policy_skip(row, remaining, byte_limit):
