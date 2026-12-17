@@ -5,6 +5,21 @@ what their tests and release gates actually check. Start with one test, then
 carry reviewable evidence from the original requirement through the build,
 design and delivery.
 
+[Watch an app go from brief to build in 88 seconds](https://zrk222.github.io/code-factory/sidecourt/) ·
+[Preview the tools](PREVIEW.md) · [Read the Prestige design review (PDF, 3 pages)](assets/prestige-design-review.pdf)
+
+## What you get from a change
+
+- **Before coding**, turn a requirement into an acceptance check with SpecLine.
+  Ask ForgeLine to challenge a patch against that scope. For business rules,
+  HSF records the source table, compiled artifact and tested boundary cases.
+- **During review**, use FactoryLine to scan the diff and challenge a passing
+  test. Track active files and handoffs in Live. Trace a changed result to
+  its inputs in Graph Ops before deciding whether to accept a repair.
+- **Before delivery**, compare Prestige findings with what a person can
+  actually see and operate. AppForge collects evidence for the build and
+  device under review. A missing test or device run stays visible.
+
 [![First Proof demo. A broken checkout passes the Boolean check and fails the free-shipping assertion.](assets/first-proof-live-demo.gif)](#run-the-demo-yourself)
 
 [Try the checkout in your browser](https://zrk222.github.io/code-factory/playground/#first-proof) ·
@@ -19,11 +34,11 @@ return a Boolean, so the weak test passes. The test that asserts free shipping
 for that order fails on the broken version.
 
 ```sh
-uvx --python 3.11 --from factoryline-code-factory==0.52.6 factory first-proof
+uvx --python 3.11 --from factoryline-code-factory==0.53.0 factory first-proof
 ```
 
 This command runs the bundled example locally and writes a proof card under
-`.factory/`. The animation uses results from this release's demo.
+`.factory/`. The animation preserves the recorded 0.52.6 demonstration.
 [Inspect the shareable demo card](assets/first-proof-demo-proof-card.json).
 
 In your own trusted Python project with pytest, run
@@ -64,7 +79,7 @@ Passport that collects the results.
 From the repository root, with [uv](https://docs.astral.sh/uv/) installed:
 
 ```sh
-uv run --isolated --no-project --python 3.11 --with 'factoryline-code-factory[factory]==0.52.6' python -I scripts/prooflab_e2e.py
+uv run --isolated --no-project --python 3.11 --with 'factoryline-code-factory[factory]==0.53.0' python -I scripts/prooflab_e2e.py
 ```
 
 Look for `"verified": true`, `"cases_passed": 5` and the reported decision
@@ -82,6 +97,15 @@ workspace. [Inspect the runner](../scripts/prooflab_e2e.py).
 Use **AppForge** inside FactoryLine when the target is an app release. It
 collects build, device and store evidence for review. The [AppForge guide](APPFORGE_SUBMISSION_ASSURANCE.md)
 shows that separate release workflow.
+
+### Prestige in practice
+
+The [design review](assets/prestige-design-review.pdf) compares two phone
+captures of one page. Its source audit scored 93/100, while strict critique
+failed on three deterministic issues. The reviewer also checked whether
+keyboard users could open each finding and whether a score change altered
+the rendered example. Page three turns these observations into proposed
+acceptance tests. [Explore the design workflow](PRESTIGE_DESIGN.md).
 
 ### RED-TEAM · 25-tool MCP security suite
 

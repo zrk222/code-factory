@@ -361,6 +361,43 @@ def test_github_discovery_assets_and_community_drafts_are_reviewable_only():
     assert "Code Factory does not submit, vote on, or coordinate votes" in guide
 
 
+def test_prestige_review_is_the_same_example_across_public_previews():
+    from xml.etree import ElementTree
+
+    report = "docs/assets/prestige-design-review.pdf"
+    preview = "docs/PREVIEW.md"
+    assert (ROOT / report).read_bytes().startswith(b"%PDF-")
+    for path in ("docs/OVERVIEW.md", preview):
+        page = (ROOT / path).read_text(encoding="utf-8")
+        assert f"]({report.removeprefix('docs/')})" in page
+        for name in (
+            "FactoryLine",
+            "ForgeLine",
+            "SpecLine",
+            "HSF",
+            "Prestige",
+            "AppForge",
+            "RED-TEAM",
+        ):
+            assert name in page
+    base = "https://github.com/zrk222/code-factory/blob/main/"
+    plugin = ROOT / "editors/intellij/src/main/resources/META-INF/plugin.xml"
+    surfaces = [ElementTree.parse(plugin).findtext("description")]
+    surfaces.extend(
+        (ROOT / path).read_text(encoding="utf-8")
+        for path in (
+            "README.md",
+            "deploy/huggingface/README.md",
+            "deploy/huggingface/index.html",
+            "editors/intellij/README.md",
+            "editors/vscode/README.md",
+        )
+    )
+    for surface in surfaces:
+        assert base + report in surface
+        assert base + preview in surface
+
+
 def test_github_demo_pages_link_the_same_playable_image_and_verified_proof_card():
     from factoryline.adoption import verify_proof_card
 
