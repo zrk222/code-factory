@@ -3298,6 +3298,12 @@ def save_fleet_snapshot(root, jobs):
     )
     row = {key: counts[key] for key in _FLEET_STATES}
     row.update(blocked=blocked, observed=int(time.time()))
+    if counts["running"]:
+        row["leases"] = sorted(
+            int(job["lease"]["expires_at"])
+            for job in jobs
+            if job["status"] == "running"
+        )
     try:
         write_live_record(live_directory(root, create=True) / "fleet-counts.json", row)
     except (ValueError, OSError):
@@ -3321,7 +3327,20 @@ def _fleet_snapshot(workspace):
         or sum(values[k] for k in _FLEET_STATES) > 100
     ):
         return None
-    return dict(values, observed=stamp)
+    leases = row.get("leases", [])
+    if not _valid_fleet_leases(leases, values["running"], stamp):
+        return None
+    expired = sum(expiry <= time.time() for expiry in leases)
+    values["running"] -= expired
+    return dict(values, observed=stamp, expired=expired)
+
+
+def _valid_fleet_leases(leases, count, stamp):
+    return (
+        isinstance(leases, list)
+        and len(leases) == count
+        and all(type(expiry) is int and 0 <= expiry <= stamp + 61 for expiry in leases)
+    )
 
 
 def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, Any]:

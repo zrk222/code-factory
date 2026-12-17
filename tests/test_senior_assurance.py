@@ -1438,3 +1438,27 @@ def test_save_fleet_snapshot_is_counts_only_and_expires(tmp_path, monkeypatch):
     assert live.live_view_snapshot(tmp_path)["fleet_snapshot"] is None
     live.write_live_record(path, dict(summary, observed=1))
     assert live.live_view_snapshot(tmp_path)["fleet_snapshot"] is None
+
+
+def test_fleet_live_lease_never_stays_running_after_worker_death(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+
+    now = [1234567]
+    monkeypatch.setattr(live.time, "time", lambda: now[0])
+    job = {
+        "status": "running",
+        "lease": {"expires_at": now[0] + 60, "token": "private"},
+    }
+    assert live.save_fleet_snapshot(tmp_path, [job])
+    row = live.live_view_snapshot(tmp_path)["fleet_snapshot"]
+    assert row["running"] == 1 and row["expired"] == 0
+    assert (
+        "private"
+        not in (live.live_directory(tmp_path) / "fleet-counts.json").read_text()
+    )
+    now[0] += 60
+    row = live.live_view_snapshot(tmp_path)["fleet_snapshot"]
+    assert row["running"] == 0 and row["expired"] == 1
+    job["lease"]["expires_at"] += 1000
+    assert live.save_fleet_snapshot(tmp_path, [job])
+    assert live.live_view_snapshot(tmp_path)["fleet_snapshot"] is None

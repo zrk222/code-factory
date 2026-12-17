@@ -73,7 +73,8 @@ The operator can run the second command in a separate terminal. Use
 `--work-once` for a single claim. A worker finishes its last claim after the
 admission deadline. The service serializes workers on this host. Each job
 uses a 30-second check budget and a 60-second lease. Expired leases can be
-reclaimed. Late completions are discarded. An INCOMPLETE result needs a new
+reclaimed. Live moves an expired running lease into review even if the worker
+never reports an exit. Late completions are discarded. An INCOMPLETE result needs a new
 submission. Compare the retained input digest before relying on a prior result.
 A successful queue operation can return a blocked check. Inspect each job's
 `result.verdict`.

@@ -417,9 +417,8 @@ def _fleet_service(root, args, api):
         repository=args.submit,
         subscriber=args.subscriber,
         job_id=args.cancel,
+        live_summary=args.live_summary,
     )
-    if args.live_summary:
-        _service_totals(root, args)
     return result, 0
 
 
@@ -615,18 +614,11 @@ def _service_inputs(workspace, fleet_path, repository, deadline):
     return project, _sha([identity, digest]), digest
 
 
-def _service_totals(root, args):
-    from .live_activity import save_fleet_snapshot
+def _service_live(root, state, enabled):
+    if enabled:
+        from .live_activity import save_fleet_snapshot
 
-    rows = fleet_service(
-        root,
-        args.manifest,
-        tenant=args.tenant,
-        state_key=args.state_key,
-        action="status",
-    )
-    save_fleet_snapshot(root, rows["jobs"])
-    return rows
+        save_fleet_snapshot(root, list(_service_jobs(state).values()))
 
 
 def _serve_for(root, args, api):
@@ -643,11 +635,10 @@ def _serve_for(root, args, api):
             tenant=args.tenant,
             state_key=args.state_key,
             action="work-once",
+            live_summary=args.live_summary,
         )["jobs"]
         if jobs:
             count += 1
-        if args.live_summary:
-            _service_totals(root, args)
         if not jobs:
             time.sleep(max(0, min(2, deadline - time.monotonic())))
     rows = fleet_service(
@@ -656,6 +647,7 @@ def _serve_for(root, args, api):
         tenant=args.tenant,
         state_key=args.state_key,
         action="status",
+        live_summary=args.live_summary,
     )
     return dict(rows, processed=count)
 
@@ -665,6 +657,8 @@ def _service_jobs(state):
 
 
 def _service_job_view(job):
+    if job["status"] == "running" and job["lease"]["expires_at"] <= time.time():
+        job = dict(job, status="lease_expired")
     return {
         key: job[key]
         for key in (
@@ -838,7 +832,7 @@ def _service_finish(state, claim, result, run_ms):
     return job
 
 
-def _service_work(workspace, fleet_path, path, key, queue_id):
+def _service_work(workspace, fleet_path, path, key, queue_id, live_summary=False):
     from .continuous_controls import (
         _fleet_queue_load,
         _fleet_queue_lock,
@@ -853,11 +847,13 @@ def _service_work(workspace, fleet_path, path, key, queue_id):
             if claim is None:
                 return _service_result([])
             _fleet_queue_save(path, key, state)
+            _service_live(workspace, state, live_summary)
         result, run_ms = _service_execute(workspace, fleet_path, claim)
         with _fleet_queue_lock(path.with_suffix(".lock")):
             state = _fleet_queue_load(path, key, queue_id)
             job = _service_finish(state, claim, result, run_ms)
             _fleet_queue_save(path, key, state)
+            _service_live(workspace, state, live_summary)
             return _service_result([job])
 
 
@@ -871,6 +867,7 @@ def fleet_service(
     repository=None,
     subscriber=None,
     job_id=None,
+    live_summary=False,
 ):
     """Local operator-key-scoped queue. Job records contain only bounded verification metadata."""
     from .continuous_controls import (
@@ -883,7 +880,7 @@ def fleet_service(
     _require(state_key is not None, "E_FLEET_STATE", "external operator key required")
     workspace, path, key, queue_id = _service_scope(root, fleet_path, tenant, state_key)
     if action == "work-once":
-        return _service_work(workspace, fleet_path, path, key, queue_id)
+        return _service_work(workspace, fleet_path, path, key, queue_id, live_summary)
     inputs = (
         _service_inputs(
             workspace, fleet_path, repository, time.monotonic() + _SERVICE_BUDGET
@@ -894,6 +891,7 @@ def fleet_service(
     with _fleet_queue_lock(path.with_suffix(".lock")):
         state = _fleet_queue_load(path, key, queue_id)
         if action == "status":
+            _service_live(workspace, state, live_summary)
             jobs = _service_jobs(state).values()
             if subscriber:
                 _service_subscriber(subscriber)
@@ -905,6 +903,7 @@ def fleet_service(
             _require(action == "cancel", "E_FLEET_ACTION", "unknown service action")
             job = _service_cancel(state, job_id, subscriber)
         _fleet_queue_save(path, key, state)
+        _service_live(workspace, state, live_summary)
         return _service_result([job])
 
 

@@ -3620,7 +3620,7 @@
       if (!panel) return;
       panel.hidden=!row;
       if (!row) return;
-      const review=row.retryable+row.blocked;
+      const review=row.retryable+row.blocked+(row.expired||0);
       const counts=row.queued+" queued · "+row.running+" running · "+review+" for review";
       const target=document.getElementById("fleet-counts");
       if(target.textContent!==counts) target.textContent=counts;
@@ -3629,7 +3629,7 @@
       const stamp=document.getElementById("fleet-observed");
       if(stamp.textContent!==detail) stamp.textContent=detail;
       const action=document.getElementById("fleet-action");
-      const next=review?"Inspect the tenant’s service status and resubmit changed inputs.":row.queued?"Run the fleet worker on the operator host.":"No action recorded for this snapshot.";
+      const next=row.expired?"Worker lease expired. Run the worker again to reclaim unverified jobs.":review?"Inspect the tenant’s service status and resubmit changed inputs.":row.queued?"Run the fleet worker on the operator host.":"No action recorded for this snapshot.";
       if(action.textContent!==next) action.textContent=next;
     }
     function paintCoach(data) {

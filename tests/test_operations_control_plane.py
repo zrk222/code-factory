@@ -1480,6 +1480,9 @@ def test_fleet_service_durable_admission_delivery_and_tenant_boundary(
     calls = []
 
     def check(*_):
+        from factoryline.live_activity import live_view_snapshot
+
+        assert live_view_snapshot(root)["fleet_snapshot"]["running"] == 1
         calls.append(1)
         return {
             "verdict": "NO_CHANGES",
@@ -1593,6 +1596,7 @@ def test_fleet_service_expired_lease_fences_late_completion(monkeypatch):
     first = deepcopy(service._service_claim(state))
     assert service._service_claim(state) is None
     now[0] += service._SERVICE_LEASE + 1
+    assert service._service_job_view(first)["status"] == "lease_expired"
     second = deepcopy(service._service_claim(state))
     assert first["lease"] != second["lease"]
     assert (

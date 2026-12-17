@@ -510,6 +510,7 @@
         "tests/test_senior_assurance.py::test_integration_window_proves_pinned_combination",
         "tests/test_senior_assurance.py::test_integration_window_isolates_combined_failure",
         "tests/test_senior_assurance.py::test_save_fleet_snapshot_is_counts_only_and_expires",
+        "tests/test_senior_assurance.py::test_fleet_live_lease_never_stays_running_after_worker_death",
         "tests/test_cli_bootstrap.py::test_daily_checkpoint_stops_later_missions_and_preserves_first_failure",
         "tests/test_adoption.py::test_command_and_flag_typos_suggest_the_closest_match",
         "tests/test_adoption.py::test_friendly_parse_error_and_factory_parser_name_the_closest_match",
