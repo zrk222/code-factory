@@ -1102,19 +1102,17 @@ class _StagedScanWorker:
             remaining = _remaining(deadline)
             payload = json.dumps({"root": str(root)}, separators=(",", ":")) + "\n"
             try:
-                assert proc.stdin is not None and proc.stdout is not None
+                reader_pipe = proc.stdout
+                if proc.stdin is None or reader_pipe is None:
+                    raise OSError("worker pipes unavailable")
                 proc.stdin.write(payload)
                 proc.stdin.flush()
             except OSError:
                 self._kill_locked()
                 return None
 
-            def _read_reply() -> str:
-                assert proc.stdout is not None
-                return proc.stdout.readline(16 * 1024 * 1024 + 4096)
-
             with ThreadPoolExecutor(max_workers=1) as reader:
-                fut = reader.submit(_read_reply)
+                fut = reader.submit(reader_pipe.readline, 16 * 1024 * 1024 + 4096)
                 try:
                     line = fut.result(timeout=remaining)
                 except FutureTimeout:

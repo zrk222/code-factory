@@ -1010,7 +1010,9 @@ def test_ci_preserves_all_protected_status_identities():
         assert jobs(workflow)[identity].get("name", identity) == identity
 
 
-def _run_ci_verdict(step, variables, tmp_path):
+def _run_ci_verdicts(step, rows, tmp_path):
+    """One Bash startup per job, one isolated subshell per case."""
+    import shlex
     import shutil
     import subprocess
 
@@ -1019,16 +1021,27 @@ def _run_ci_verdict(step, variables, tmp_path):
         git_exec = subprocess.check_output(["git", "--exec-path"], text=True).strip()
         bash = str(Path(git_exec).parents[2] / "bin" / "bash.exe")
     assert bash is not None
-    env = {**os.environ, **dict.fromkeys(step["env"], ""), **variables}
-    return subprocess.run(
-        [bash, "-c", step["run"]],
+    commands = []
+    for row in rows:
+        assert row.keys() == step["env"].keys()
+        values = shlex.join([f"{k}={v}" for k, v in row.items()])
+        commands.append(
+            f"(\nexport {values}\n{step['run']}\n)\n" + r"""printf '\0%s\0' "$?" """
+        )
+    result = subprocess.run(
+        [bash, "--noprofile", "--norc", "-s"],
         cwd=tmp_path,
-        env=env,
-        text=True,
+        env={**os.environ, **dict.fromkeys(step["env"], "")},
+        input="\n".join(commands).replace("\r\n", "\n").encode(),
         capture_output=True,
-        check=False,
+        check=True,
         timeout=10,
     )
+    fields = result.stdout.decode().split("\0")
+    assert len(fields) == 2 * len(rows) + 1 and not fields[-1], result.stderr
+    return [
+        (int(fields[i + 1]), fields[i].strip()) for i in range(0, len(fields) - 1, 2)
+    ]
 
 
 @pytest.mark.parametrize("job_name", ["ubuntu-test", "windows-test", "macos-test"])
@@ -1076,27 +1089,18 @@ def test_ci_requires_same_run_scope_and_shard_verdicts(tmp_path, job_name):
         ),
     }
     omitted, rejected = messages[job_name]
-    for (scope_result, scope, shard_result), passed in cases.items():
-        result = _run_ci_verdict(
-            step,
-            {
-                "SCOPE_RESULT": scope_result,
-                "TEST_SCOPE": scope,
-                "SHARD_RESULT": shard_result,
-            },
-            tmp_path,
-        )
-        assert result.returncode == (0 if passed else 1), (
-            scope_result,
-            scope,
-            shard_result,
-            result.stdout,
-            result.stderr,
-        )
+    rows = [
+        dict(SCOPE_RESULT=result, TEST_SCOPE=scope, SHARD_RESULT=shard)
+        for result, scope, shard in cases
+    ]
+    results = _run_ci_verdicts(step, rows, tmp_path)
+    for (case, passed), (code, output) in zip(cases.items(), results, strict=True):
+        scope = case[1]
+        assert code == (0 if passed else 1), (case, output)
         expected_output = (
             (omitted if scope == "docs-only" else "") if passed else rejected
         )
-        assert result.stdout.strip() == expected_output
+        assert output == expected_output
 
 
 def test_ci_parallel_quality_retains_signed_janitor_and_recall_verdict(tmp_path):
@@ -1125,7 +1129,7 @@ def test_ci_parallel_quality_retains_signed_janitor_and_recall_verdict(tmp_path)
         "REPLAY": "${{ needs.registered-recall-scope.outputs.replay }}",
         "RETENTION_RESULT": "${{ needs.registered-recall-retention.result }}",
     }
-    for quality, scope, replay, retention, passed in (
+    cases = (
         ("success", "success", "false", "skipped", True),
         ("success", "success", "true", "success", True),
         ("success", "success", "true", "skipped", False),
@@ -1137,11 +1141,13 @@ def test_ci_parallel_quality_retains_signed_janitor_and_recall_verdict(tmp_path)
         ("failure", "success", "false", "skipped", False),
         ("cancelled", "success", "false", "skipped", False),
         ("", "success", "false", "skipped", False),
-    ):
-        states = dict(zip(step["env"], (quality, scope, replay, retention)))
-        result = _run_ci_verdict(step, states, tmp_path)
-        assert result.returncode == (0 if passed else 1), (states, result.stderr)
-        assert result.stdout.strip() == (
+    )
+    rows = [dict(zip(step["env"], case[:-1], strict=True)) for case in cases]
+    results = _run_ci_verdicts(step, rows, tmp_path)
+    for case, (code, output) in zip(cases, results, strict=True):
+        passed = case[-1]
+        assert code == (0 if passed else 1), (case, output)
+        assert output == (
             ""
             if passed
             else "Candidate quality or registered recall retention did not pass."

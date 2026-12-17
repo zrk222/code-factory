@@ -3539,11 +3539,12 @@ _FRAME_LOCK = threading.Lock()
 class _ActivityHandler(_LiveTransport, _StudioHandler):
     _forbidden_actions = FORBIDDEN_ACTIONS
 
-    @staticmethod
-    def _persisted_intent(root, feature):
+    def _package_status(self, root):
         from .continuation import persisted_intent_view
 
-        return persisted_intent_view(root, feature)
+        from .live_activity import _package_view
+
+        return _package_view(root, persisted_intent_view)
 
     @staticmethod
     def _scan_cache_stats():
