@@ -40,12 +40,48 @@ Run `factory mcp serve --root .` from the workspace and connect the stdio proces
 
 Every tool has a strict JSON input schema, a deterministic name, and read-only annotations. Provider credentials and external writes stay outside the server.
 
+## Inspect evidence in Live
+
+Open **Next move → Agent handoff**. Start with `factory.live_status` and use
+**Copy brief** when browser tools are unavailable. The brief includes the
+current check digest where verified, a structured next step and a SHA-256
+over the canonical JSON before the brief digest was added. Commands are
+fixed suggestions only. Paused or stale pages cannot return current evidence.
+
+Each detail read needs a new `factory.capabilities` ticket, scoped to this tab
+and revision for up to 30 seconds. Example in agent pseudocode:
+
+```js
+const {ticket} = await read("factory.capabilities", {});
+await read("factory.findings", {ticket, severity:"HIGH", baseline:"new"});
+```
+
+| Tool | What the result establishes |
+| --- | --- |
+| factory.findings | Up to 20 matching records per page from the first 96 observations. Filter by severity, lane or baseline. Check unindexed before drawing conclusions. Unknown baseline or null fix availability means unassessed. Pattern leads stay heuristic. |
+| factory.coverage | File numbers within the policy inventory and their recorded reasons. Omitted files outside that inventory are counted separately. |
+| factory.timeline | Recent local check receipts and matching retry hashes where present, drawn from the last 24 operations. |
+| factory.scan.delta | Workspace verdict change since the previous visible passing check. No claim of identical input or an authenticated history. |
+| factory.proof.verify | A pasted card's schema, privacy flags and digest. It cannot authenticate a person or prove that a command ran. |
+| factory.prepare | A recheck, baseline or waiver draft. A user may add a note and copy it. No execution, waiver or submission. |
+
+**Browser permissions** toggles individual tools. The local read log reports
+the tool, session-level reader type, timing, evidence pins and chained
+digests. It never stores card text. The session allows 256 calls and resets
+on reload. Read receipts are unsigned. The ticket prevents replay of a
+detail request and does not authenticate the caller. Only a top-level
+loopback page offers tools. Embedded IDE panes retain the copy fallback.
+
+Reproduce the adapter, scope, privacy, replay and no-dispatch checks offline
+with `python -m pytest -q tests/test_webmcp.py` and Node installed. These
+tests use injected adapters and do not measure any model's behavior.
+
 ## Live agent handoff
 
 Open **Agent handoff** under **Next move** in Code Factory Live. Ask your
 browser agent to read `factory.live_status`, or choose **Copy brief** for
 an editor without WebMCP. You can inspect the same read-only summary before
-you share it. The viewer sends no source, commands, file names or credentials
+you share it. The viewer sends no source, captured commands, file names or credentials
 through this tool. It never starts a scan or contacts a model.
 
 | You see | What to do |

@@ -4182,6 +4182,9 @@ def _t3_checkpoint_identity(root: Path, path: Path) -> dict[str, str]:
         for key in ("base_commit", "candidate_commit")
     ):
         raise ValueError("Checkpoint commits must be exact Git object IDs")
+    from .live_activity import record_live_checkpoint
+
+    record_live_checkpoint(root, record)
     return record
 
 
