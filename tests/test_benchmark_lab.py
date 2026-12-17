@@ -522,7 +522,7 @@ def test_frozen_selection_evaluation_binds_roster_key_and_outputs(tmp_path):
     key_path, key_sha = save("key.json", key)
     pin = dict(
         provider="fixture",
-        model="fixture",
+        model="fixture-2026-12-14",
         revision="2026-12-14",
         prompt_sha256="f" * 64,
     )
@@ -615,7 +615,10 @@ def test_prospective_study_pins_require_observed_roles():
         "adjudicator",
     )
     pin = dict(
-        provider="test", model="fixture", revision="2026-12-14", prompt_sha256="a" * 64
+        provider="test",
+        model="fixture-2026-12-14",
+        revision="2026-12-14",
+        prompt_sha256="a" * 64,
     )
     registered = {arm: {role: dict(pin) for role in roles} for arm in ("v2", "v4")}
     plan = dict(schema="factory.recall-heldout-plan.v2", registered_roles=registered)
@@ -801,7 +804,7 @@ def test_study_role_pins_and_artifacts(tmp_path):
     plan = {
         k: dict(
             provider="test",
-            model="fixture",
+            model="fixture-2026-12-01",
             revision="2026-12-01",
             prompt_sha256="a" * 64,
         )
@@ -813,6 +816,11 @@ def test_study_role_pins_and_artifacts(tmp_path):
         observed["verify"][key] = "f" * 64
         with pytest.raises(ValueError):
             _gain["verify_study_roles"](plan, observed)
+    for model in ("fixture", "fixture-2026-12-02"):
+        unpinned = copy.deepcopy(plan)
+        unpinned["verify"]["model"] = model
+        with pytest.raises(ValueError, match="Model ID differs from pinned snapshot"):
+            _gain["verify_study_roles"](unpinned, unpinned)
     plan["caller"]["revision"] = "latest"
     with pytest.raises(ValueError):
         _gain["verify_study_roles"](plan, plan)

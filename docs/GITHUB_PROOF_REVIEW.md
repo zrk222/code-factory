@@ -183,6 +183,17 @@ pull request it:
 3. creates or updates one marker comment; and
 4. creates one neutral GitHub Check tied to the same head SHA.
 
+### What blocks a merge
+
+Require both GitHub Actions checks, `advisory-proof-review` and `Proof receipt freshness`.
+The first produces a review. The second independently recomputes the exact binary
+diff from the unique merge base, checks the current PR head and base, and verifies
+the recorded paths and receipt hashes. Editing bytes in the same file invalidates
+old evidence. After a rebase or new commit, run the full proof workflow on the
+new revision. A missing or skipped producer fails the freshness check. A maintainer
+must review fork changes and put them on a trusted repository branch first.
+Freshness establishes which change was reviewed. It does not certify correctness.
+
 ### Publish from a trusted workflow
 
 The proof review and scoreboard run PR code with read-only permissions.

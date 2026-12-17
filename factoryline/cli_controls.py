@@ -137,6 +137,11 @@ def add_parser(sub: Any) -> None:
         action="store_true",
         help="read authenticated fleet throughput history",
     )
+    fleet_mode.add_argument(
+        "--dashboard",
+        action="store_true",
+        help="read cross-repository activity and ranked next actions",
+    )
     fleet.add_argument(
         "--resume",
         action="store_true",
@@ -300,6 +305,12 @@ def _controls_dossier(root: Path, args: Any, api: Any) -> tuple[dict[str, Any], 
 
 
 def _controls_fleet(root: Path, args: Any, api: Any) -> tuple[dict[str, Any], int]:
+    if args.dashboard:
+        if args.resume or args.budget is not None or args.workers is not None:
+            raise api.ControlsError(
+                "E_FLEET_STATE", "--dashboard accepts no execution options"
+            )
+        return api.fleet_dashboard(root, args.manifest, state_key=args.state_key), 0
     if args.history:
         if (
             not args.state_key
@@ -365,6 +376,8 @@ def _controls_summary(args: Any, result: dict[str, Any]) -> str:
     if args.controls_cmd == "dossier":
         return f"controls dossier: {result['directory']}"
     if args.controls_cmd == "fleet":
+        if args.dashboard:
+            return _fleet_dashboard_summary(result)
         if args.history:
             return "\n".join(
                 [
@@ -376,6 +389,20 @@ def _controls_summary(args: Any, result: dict[str, Any]) -> str:
             return _fleet_check_summary(result)
         return f"fleet coverage: {len(result['repositories'])} repositories"
     return f"controls projection: {result['evaluation_count']} evaluations"
+
+
+def _fleet_dashboard_summary(result: dict[str, Any]) -> str:
+    lines = [
+        f"Fleet dashboard ({result['repository_count']} repositories)",
+        f"Observed live bricks: {result['running_bricks_observed']} running, {result['attention_bricks_observed']} need attention",
+        f"Activity unavailable: {result['activity_unavailable']} repositories",
+        f"Historical checkpoints: {result['checkpoint_source']}",
+    ]
+    for row in result["repositories"]:
+        lines.append(
+            f"  {row['risk']:<8} {row['id']}: {row['next_action']} (last checkpoint: {row['last_checkpoint_verdict'] or 'unknown'})"
+        )
+    return "\n".join(lines)
 
 
 def _fleet_check_summary(result: dict[str, Any]) -> str:

@@ -1224,6 +1224,89 @@ def fleet_coverage(
     }
 
 
+FLEET_DASHBOARD_SCHEMA = "factory.control-fleet-dashboard.v1"
+
+
+def _dashboard_coverage(directory, project, baseline):
+    try:
+        pack = load_policy_pack(directory, project["policy"])
+        ids = {control["id"] for control in pack["controls"]}
+        return {
+            "status": pack["status"],
+            "missing_baseline_count": len(set(baseline) - ids),
+        }
+    except (ValueError, OSError, TypeError, KeyError, AttributeError):
+        return {"status": "UNAVAILABLE", "missing_baseline_count": None}
+
+
+def _dashboard_row(workspace, project, baseline, checkpoints):
+    from .live_activity import workspace_activity
+
+    directory = _rooted(workspace, project["path"])
+    activity = workspace_activity(directory)
+    checkpoint = checkpoints.get(project["id"], {})
+    return {
+        "id": project["id"],
+        "risk": project["risk"],
+        "policy": _dashboard_coverage(directory, project, baseline),
+        "running_bricks": activity.get("running_bricks"),
+        "attention_bricks": activity.get("attention_bricks"),
+        "last_checkpoint_verdict": checkpoint.get("verdict"),
+    }
+
+
+def _dashboard_action(row):
+    verdict = row["last_checkpoint_verdict"]
+    policy = row["policy"]
+    if row["attention_bricks"]:
+        return "REVIEW_LIVE_FAILURE", 0
+    if verdict and verdict not in _FLEET_REUSABLE:
+        return "REVIEW_CHECKPOINT_FAILURE", 1
+    if policy["status"] != "ENFORCED" or policy["missing_baseline_count"]:
+        return "REVIEW_POLICY_COVERAGE", 2
+    if row["running_bricks"]:
+        return "WAIT_FOR_RESULT", 3
+    if row["running_bricks"] is None:
+        return "INSPECT_ACTIVITY_SOURCE", 4
+    return "CHECK_STAGED_CHANGES", 5
+
+
+def fleet_dashboard(root, fleet_path="controls/fleet.json", *, state_key=None):
+    """Inspect registered repositories without scheduling checks or changing evidence."""
+    workspace = Path(root).resolve()
+    baseline, projects, manifest_sha = _fleet_manifest(workspace, fleet_path)
+    checkpoints = {}
+    source = "authenticated_historical" if state_key else "not_requested"
+    if state_key:
+        path, key, queue_id = _fleet_queue_paths(workspace, fleet_path, state_key)
+        state = _fleet_queue_load(path, key, queue_id)
+        if state.get("manifest_sha256") == manifest_sha:
+            checkpoints = state["rows"]
+        else:
+            source = "stale_or_missing"
+    rows = [
+        _dashboard_row(workspace, project, baseline, checkpoints)
+        for project in projects
+    ]
+    for row in rows:
+        row["next_action"], row["priority"] = _dashboard_action(row)
+    rows.sort(key=lambda row: (row["priority"], -SEVERITIES[row["risk"]], row["id"]))
+    _check_fleet_manifest(workspace, fleet_path, manifest_sha)
+    result = {
+        "schema": FLEET_DASHBOARD_SCHEMA,
+        "manifest_sha256": manifest_sha,
+        "repository_count": len(rows),
+        "activity_unavailable": sum(row["running_bricks"] is None for row in rows),
+        "running_bricks_observed": sum(row["running_bricks"] or 0 for row in rows),
+        "attention_bricks_observed": sum(row["attention_bricks"] or 0 for row in rows),
+        "checkpoint_source": source,
+        "repositories": rows,
+        "release_approval": False,
+    }
+    result["report_sha256"] = _sha(result)
+    return result
+
+
 def _fleet_isolated_child(launch, deadline, *args, max_stream_bytes):
     from .assembly_process import run_cli_detailed
     from .repo_coordination import _remaining
@@ -1611,6 +1694,7 @@ def _fleet_run_queue(
         state = _fleet_queue_load(path, key, queue_id)
         if state["identity"] != identity:
             state.update(identity=identity, rows={})
+        state["manifest_sha256"] = manifest_sha
         rows = list(
             _fleet_queue_rows(workspace, deadline, projects, count, state, path, key)
         )

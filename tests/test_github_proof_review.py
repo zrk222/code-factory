@@ -142,8 +142,17 @@ def test_receipt_freshness_runs_in_isolation_and_rejects_drift(
         (ROOT / ".github/workflows/factory-pr-proof-review.yml").read_bytes()
     )
     job = workflow["jobs"]["receipt-freshness"]
+    assert job["name"] == "Proof receipt freshness"
+    assert job["if"] == "${{ always() }}"
     assert job["needs"] == "advisory-proof-review"
     checkout, download, check, publish = job["steps"]
+    assert (
+        checkout["if"]
+        == download["if"]
+        == "needs.advisory-proof-review.result == 'success'"
+    )
+    assert "if" not in check and "continue-on-error" not in check
+    assert "continue-on-error" not in job
     assert checkout["uses"].startswith("actions/checkout@")
     assert checkout["with"] == {
         "ref": "${{ github.event.pull_request.head.sha }}",

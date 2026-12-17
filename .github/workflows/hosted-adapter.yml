@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -41,4 +42,31 @@ jobs:
       - name: Install hosted adapter
         run: python -m pip install -e ".[dev,hosted]"
       - name: Run hostile and PostgreSQL integration tests
-        run: python -m pytest -q tests/test_hosted_adapter.py tests/test_hosted_control.py tests/test_hosted_postgres.py
+        env:
+          FACTORY_META_TEST_DATABASE: postgresql://postgres:postgres@127.0.0.1:5432/factory
+        run: python -m pytest -q tests/test_hosted_adapter.py tests/test_hosted_control.py tests/test_hosted_postgres.py tests/test_meta_connector_api.py
+
+  hosted-access-contract:
+    if: github.repository == 'zrk222/code-factory' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ".[dev,hosted]"
+      - name: Verify public access contract without credentials
+        env:
+          CF_VERIFY_PUBLISHED_MUSE: "1"
+        run: python -m pytest -q tests/test_meta_connector_api.py::test_published_connector_contract
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: hosted-boundary
+          path: .factory/hosted-boundary.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 30

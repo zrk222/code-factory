@@ -1453,3 +1453,76 @@ def test_postgres_persists_across_instances_and_unlink_removes_rows():
     status, blocked = call(make_app(), "GET", "/v1/audits")
     assert status == "401 Unauthorized"
     assert blocked["error"]["code"] == "ACCOUNT_REVOKED"
+
+
+def _hosted_boundary(client):
+    """Fixed public reads only. Never retain response bodies, IDs or credentials."""
+    ready = client.get("/api/ready")
+    caps = client.get("/api/v1/capabilities")
+    rpc = client.post(
+        "/api/mcp",
+        headers={"Accept": "application/json, text/event-stream"},
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+    )
+    return {
+        "ready": ready.status_code == 200 and ready.json().get("ok") is True,
+        "receipt_backed": caps.status_code == 200
+        and caps.json().get("mode") == "receipt-backed",
+        "anonymous_denied": rpc.status_code == 401
+        and rpc.headers.get("www-authenticate", "").lower().startswith("bearer ")
+        and rpc.json().get("error", {}).get("code") == "AUTH_REQUIRED"
+        and "result" not in rpc.json(),
+    }
+
+
+@pytest.mark.parametrize("status", [200, 302, 401, 403, 500])
+def test_hosted_boundary_requires_auth_challenge(status):
+    import httpx
+
+    def response(request):
+        assert "authorization" not in request.headers
+        if request.url.path == "/api/mcp":
+            return httpx.Response(
+                status,
+                headers={"www-authenticate": 'Bearer realm="test"'},
+                json={"error": {"code": "AUTH_REQUIRED"}},
+            )
+        return httpx.Response(200, json={"ok": True, "mode": "receipt-backed"})
+
+    with httpx.Client(
+        transport=httpx.MockTransport(response), base_url="https://test.invalid"
+    ) as client:
+        result = _hosted_boundary(client)
+    assert result == {
+        "ready": True,
+        "receipt_backed": True,
+        "anonymous_denied": status == 401,
+    }
+
+
+@pytest.mark.skipif(
+    os.environ.get("CF_VERIFY_PUBLISHED_MUSE") != "1",
+    reason="explicit hosted check only",
+)
+def test_published_connector_contract():
+    import httpx
+
+    with httpx.Client(
+        base_url="https://cf.wizeme.app",
+        timeout=15,
+        trust_env=False,
+        follow_redirects=False,
+    ) as client:
+        checks = _hosted_boundary(client)
+    receipt = {
+        "schema": "factory.muse.hosted-boundary.v1",
+        "host": "cf.wizeme.app",
+        "observed_at": datetime.now(timezone.utc).isoformat(),
+        "observer_commit": os.environ.get("GITHUB_SHA"),
+        "checks": checks,
+        "limits": "Public access contract only. No tenant or penetration-test claim.",
+    }
+    path = Path(".factory/hosted-boundary.json")
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(receipt, sort_keys=True) + "\n", encoding="utf-8")
+    assert all(checks.values()), checks
