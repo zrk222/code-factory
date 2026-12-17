@@ -1521,6 +1521,22 @@ def test_security_flow_cache_preserves_per_call_alias_state(monkeypatch):
     assert len(visits) == len(set(visits)) == 2
 
 
+def test_flow_cache_reuses_equal_bindings_and_detects_in_place_edits():
+    import ast
+
+    from factoryline.review_integrity import _security_flow_scope_snapshots
+
+    scope = ast.parse("pass")
+    aliases = {"one": "first", "two": "second"}
+    first = _security_flow_scope_snapshots(scope, aliases)
+    reordered = dict(reversed(aliases.items()))
+    assert _security_flow_scope_snapshots(scope, reordered) is first
+    aliases["one"] = "changed"
+    assert _security_flow_scope_snapshots(scope, aliases) is not first
+    assert _security_flow_scope_snapshots(scope, reordered) is first
+    assert _security_flow_scope_snapshots(ast.parse("pass"), reordered) is not first
+
+
 @pytest.mark.parametrize(
     "source,expected",
     [
@@ -6994,6 +7010,30 @@ def test_oracle_builder_summarizes_imported_helpers_once_per_snapshot(
         ("second.py", "other_alias.assert_expected", "strong"),
         ("second.py", "other_alias.assert_present", "weak"),
     }
+
+
+def test_strong_helper_stops_only_after_a_usable_assertion(monkeypatch):
+    import ast
+
+    import factoryline.review_audits as audit
+
+    function = ast.parse(
+        "def helper(value):\n"
+        "    assert True\n"
+        "    assert value is not None\n"
+        "    assert value == 42\n"
+        "    assert value == 43\n"
+    ).body[0]
+    examined = []
+    original = audit._weak_assertion_reason
+
+    def record(expression, aliases):
+        examined.append(expression.lineno)
+        return original(expression, aliases)
+
+    monkeypatch.setattr(audit, "_weak_assertion_reason", record)
+    assert audit._strong_local_assertion(function, {})
+    assert examined == [3, 4]
 
 
 def test_local_weak_helper_uses_supplied_strong_summary_without_recomputing(
