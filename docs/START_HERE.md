@@ -49,6 +49,24 @@ your project to a hosted provider.
    tests. Include retries and review time. [Record actual usage](ASSEMBLY_CONTINUE.md)
    for both runs. Escalate unresolved work to a reviewer or a stronger model.
 
+### Automatically strengthen one missed assertion
+
+Run this only in a clean Git checkout whose tests you trust. The approved
+Oracle contract must include a `human_confirmed` source named `expected-results`.
+Its JSON maps the exact pytest node to a function and a Boolean, integer or string
+expectation, for example `{"tests/test_fee.py::test_fee":{"function":"fees.py:fee","expected":3}}`.
+
+```sh
+factory first-proof --test tests/test_fee.py::test_fee --trust-tests --auto-accept --repair-oracle .factory/oracles/fees.json --intent-sha256 "$APPROVED_DIGEST" --json
+```
+
+First Proof reproduces the miss and rehearses a single assertion in a disposable
+copy. It only applies the matching test bytes after the original code passes
+and the same mutation fails by assertion. A fresh proof on the edited checkout
+must match. Failure restores the original unless another writer changed the
+file. Review `git diff` or run `factory undo`. Nothing is staged or committed.
+The receipt covers one test and mutation. Run the rest of your checks before shipping.
+
 These checks work independently of the author. Model choice can still change
 the cost, number of attempts and quality of the patch.
 
