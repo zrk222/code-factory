@@ -2855,6 +2855,10 @@ def _workspace_operations(root: Path, *, locate=live_directory):
             if daily:
                 _bind_display_check(row, daily)
         operations.append(row)
+    return _display_bricks(operations, check, t3, first_proof)
+
+
+def _display_bricks(operations, check, t3, first_proof):
     if t3 and check:
         pin = check.get("thread_checkpoint")
         check["thread_state"] = (
