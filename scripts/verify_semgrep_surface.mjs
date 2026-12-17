@@ -394,7 +394,8 @@ try {
   const mounted = [...base, '--mount', `type=bind,source=${temp},target=/src,readonly`, '--entrypoint'];
   const [engine, ...argv] = profile.commands[0].argv;
   const scan = args => docker([...mounted, engine, id, ...args, '/src']);
-  receipt.controls = JSON.parse(scan(['--test', '--json', '--disable-version-check', '--disable-nosem']));
+  const controls = scan(['--test', '--json', '--disable-version-check', '--disable-nosem']);
+  receipt.controls = JSON.parse(controls);
   const tested = Object.values(receipt.controls.results ?? {}).flatMap(result => Object.entries(result.checks ?? {}));
   if (tested.length !== expectedRules.length || tested.some(([, check]) => check.passed !== true || check.errors?.length)) {
     throw new Error('Incomplete or failing rule controls');
