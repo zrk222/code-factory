@@ -1,5 +1,6 @@
 """Rule behaviour: known false positives stay silent, known detections fire."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -73,6 +74,107 @@ def test_known_limitation_no_data_flow(tmp_path):
     f = tmp_path / "t.php"
     f.write_text("$s = $_GET['x'];\neval($s);\n", encoding="utf-8")
     assert scan_file(f, "php", root=tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "suffix,unsafe,safe,rule_id",
+    [
+        (
+            "kt",
+            "WebView.setWebContentsDebuggingEnabled(true)",
+            "WebView.setWebContentsDebuggingEnabled(false)",
+            "KT-WEBVIEW-001",
+        ),
+        (
+            "kts",
+            "isAllowInsecureProtocol = true",
+            "isAllowInsecureProtocol = false",
+            "KT-REPO-002",
+        ),
+        (
+            "rs",
+            ".danger_accept_invalid_certs(true)",
+            ".danger_accept_invalid_certs(false)",
+            "RS-CERT-001",
+        ),
+        (
+            "rs",
+            ".danger_accept_invalid_hostnames(true)",
+            ".danger_accept_invalid_hostnames(false)",
+            "RS-HOST-002",
+        ),
+        ("sh", "curl -fsSk $URL", "curl -fsS $URL", "SH-CURL-001"),
+        (
+            "bash",
+            "sudo curl --insecure $URL",
+            "curl --cacert ca.pem $URL",
+            "SH-CURL-001",
+        ),
+        ("zsh", "wget -q --no-check-certificate $URL", "wget -q $URL", "SH-WGET-002"),
+        (
+            "ps1",
+            "Invoke-RestMethod -Uri $url -SkipCertificateCheck",
+            "Invoke-RestMethod -Uri $url",
+            "PS-CERT-001",
+        ),
+        (
+            "PSM1",
+            "IWR -skipcertificatecheck:$true $url",
+            "iwr -SkipCertificateCheck:$false $url",
+            "PS-CERT-001",
+        ),
+    ],
+)
+def test_configuration_patterns_bind_only_explicit_unsafe_values(
+    tmp_path, suffix, unsafe, safe, rule_id
+):
+    src = tmp_path / f"source.{suffix}"
+    src.write_text(f"{safe}\n# {unsafe}\n// {unsafe}\n{unsafe}\n", encoding="utf-8-sig")
+    report = scan_tree(tmp_path)
+    assert report["files_scanned"] == 1 and not report["omitted"]
+    [finding] = report["findings"]
+    assert (finding["rule_id"], finding["uri"], finding["line"]) == (
+        rule_id,
+        src.name,
+        4,
+    )
+    [row] = to_sarif(report)["runs"][0]["results"]
+    assert row["ruleId"] == rule_id
+
+
+def test_sensor_cache_binds_offsets_without_preserving_source(tmp_path):
+    src = tmp_path / "app.kt"
+    src.write_text(
+        "WebView.setWebContentsDebuggingEnabled(true) // PRIVATE_TEXT", encoding="utf8"
+    )
+    cache = tmp_path / "proof.json"
+    first = scan_tree(tmp_path, cache_path=cache)
+    raw = cache.read_text(encoding="utf8")
+    assert "PRIVATE_TEXT" not in raw
+    data = json.loads(raw)
+    data["files"][src.name]["lines"] = []
+    cache.write_text(json.dumps(data), encoding="utf8")
+    assert scan_tree(tmp_path, cache_path=cache) == first
+    warm = scan_tree(tmp_path, cache_path=cache)
+    assert warm["cache_hits"] == 1 and warm["findings"] == first["findings"]
+
+
+def test_requested_sensor_backend_never_silently_downgrades(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline.security_sensors import core, fast_checks
+    from factoryline.security_sensors.__main__ import main
+
+    def missing(_):
+        raise ImportError("private-path")
+
+    monkeypatch.setenv("FACTORY_SENSOR_ENGINE", "rust")
+    monkeypatch.setattr(core, "_compiled_filter", missing)
+    assert fast_checks.run_fast_checks(tmp_path)["patterns"]["state"] == "ERROR"
+    assert main([str(tmp_path)]) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["state"] == "INCOMPLETE" and "private-path" not in result["error"]
+    assert scan_tree(tmp_path, engine="python")["engine"] == "python"
 
 
 def test_selftest_passes_with_exact_counts():

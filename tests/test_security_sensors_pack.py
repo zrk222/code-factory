@@ -81,6 +81,65 @@ def test_rust_backend_optional_parity_smoke(tmp_path):
     assert {f["sha256"] for f in r_rust["findings"]} == {
         f["sha256"] for f in r_py["findings"]
     }
+    from factoryline.security_sensors.selftest import FIXTURES
+
+    paths = [tmp_path / "truncated.ts"]
+    for name, text in {
+        **FIXTURES,
+        "one.go": "http.Server{ReadHeaderTimeout: 5}\nhttp.Server{Addr: addr}",
+        "view.jsx": "dangerouslySetInnerHTML={{__html:html}}\neval(text); deepMerge(x, y);\neval('é');",
+        "sample.kt": "WebView.setWebContentsDebuggingEnabled(true)",
+        "client2.rs": ".danger_accept_invalid_hostnames(true)",
+        "download.zsh": "wget --no-check-certificate $URL",
+    }.items():
+        path = tmp_path / name
+        path.write_text(text, encoding="utf-8-sig")
+        paths.append(path)
+    rust = scan_tree(tmp_path, engine="rust", files=iter(paths))
+    python = scan_tree(tmp_path, engine="python", files=iter(paths))
+    assert rust["engine"] == "sensors-rs"
+    assert {**rust, "engine": "python"} == python
+    assert rust["files_scanned"] == len(paths) - 1
+    assert all(row["uri"] != "v.php" for row in rust["findings"])
+    assert all(row["source_sha256"] for row in rust["observer"]["files"])
+    assert rust["observer"]["omitted_count"] == 1
+    assert rust["observer"]["state"] == "INCOMPLETE"
+
+
+def test_new_languages_cross_fast_checks_and_scoreboard(tmp_path):
+    from factoryline.redteam_bridge import FIX_HINTS, lane_sensors
+    from factoryline.security_sensors.core import scan_tree
+    from factoryline.security_sensors.selftest import FIXTURES
+
+    names = ["gradle.kts", "client.rs", "fetch.sh", "fetch.ps1"]
+    for name in names:
+        (tmp_path / name).write_text(FIXTURES[name], encoding="utf8")
+    fast = run_fast_checks(tmp_path)
+    assert fast["authority"] == "advisory" and not fast["receipt_bound"]
+    assert fast["patterns"]["files_scanned"] == fast["patterns"]["finding_count"] == 4
+    assert all(
+        row["cwe"] in FIX_HINTS and "snippet" not in row for row in fast["findings"]
+    )
+    lane, rows = lane_sensors(scan_tree(tmp_path), names)
+    assert len(rows) == 4
+    assert lane["verdict"] == "fail"
+    packet = fast["patterns"]["observer"]
+    assert packet["authority"] == "review_only" and packet["state"] == "OK"
+    assert {r["language"] for r in packet["files"]} == {
+        "kotlin",
+        "rust",
+        "shell",
+        "powershell",
+    }
+    assert all(
+        set(r) == {"path_sha256", "source_sha256", "language", "leads"}
+        for r in packet["files"]
+    )
+    assert all(
+        set(lead) == {"rule_id", "line", "cwe"}
+        for r in packet["files"]
+        for lead in r["leads"]
+    )
 
 
 FAKE_SCAN = {

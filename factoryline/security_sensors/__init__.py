@@ -1,4 +1,4 @@
-"""Polyglot security sensors (PHP/TS-JS/Ruby/Go) — evidence-bound findings.
+"""Polyglot security sensors for advisory, single-line checks.
 
 Doctrine: lean core (factoryline/security_sensors/core.py), data-driven rule
 tables, triptych canaries, SARIF via deep_audit_sarif seam. Pack identity

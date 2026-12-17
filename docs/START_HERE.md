@@ -246,7 +246,9 @@ evidence.
 Text and JSON scans also run two quick advisory checks, shown as `fast` and
 `deps` lines (JSON key `fast_checks`):
 
-- **Pattern leads** for PHP, JS/TS, Ruby and Go. They read one line at a time,
+- **Pattern leads** for PHP, JS/TS, Ruby, Go, Kotlin, Rust, shell and PowerShell.
+  These include explicit TLS bypasses in clients and scripts, insecure Gradle
+  repositories and Android WebView debugging. They read one line at a time,
   do not follow data between lines, and their precision has not been measured.
 - **Dependency advisories**: exactly pinned versions in `requirements*.txt`,
   `package-lock.json` and `Pipfile.lock` can be looked up on OSV.dev with `--check-deps`. This sends

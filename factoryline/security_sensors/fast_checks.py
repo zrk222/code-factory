@@ -27,7 +27,7 @@ MAX_SENSOR_FILES = 10000
 _ORDER = {"error": 0, "warning": 1, "note": 2}
 LIMITS = [
     "Advisory: these checks do not change the scan state, verdict or exit code and are not covered by the run receipt.",
-    "Pattern checks read one line at a time (PHP, JS/TS, Ruby, Go). They do not follow data between lines, and their precision has not been measured. Treat them as leads.",
+    "Pattern checks read one line at a time (PHP, JS/TS, Ruby, Go, Kotlin, Rust, shell, PowerShell). They do not follow data between lines, and their precision has not been measured. Treat them as leads.",
     "The dependency check finds known advisories for exactly pinned versions. Unpinned requirements are listed, not judged. It does not check your own code.",
 ]
 
@@ -143,8 +143,10 @@ def _sensor_cache_path(root: Path) -> Path | None:
         return None
     cache_dir = factory_dir / "cache"
     try:
+        if cache_dir.resolve() != cache_dir:
+            return None
         cache_dir.mkdir(parents=True, exist_ok=True)
-    except OSError:
+    except (OSError, RuntimeError):
         return None
     return cache_dir / "security-sensors.v1.json"
 
@@ -176,10 +178,17 @@ def _sensor_section(root: Path) -> tuple[dict, list[dict]]:
         {**item, "reason": _POLICY_REASONS[item["reason_code"]]}
         for item in unreadable + report.get("omitted", [])
     ]
+    state = "INCOMPLETE" if omitted else "OK"
     return {
-        "state": "INCOMPLETE" if omitted else "OK",
+        "state": state,
+        "observer": {
+            **report["observer"],
+            "state": state,
+            "omitted_count": len(omitted),
+        },
         "omitted": omitted,
         "files_matched": len(files),
+        "engine": report["engine"],
         "files_scanned": report["files_scanned"],
         "cache_hits": report.get("cache_hits", 0),
         "finding_count": len(rows),
@@ -298,7 +307,7 @@ def _pattern_summary(patterns, limit):
     state = patterns.get("state")
     if state == "OK":
         lines.append(
-            f"fast     : {patterns['finding_count']} pattern leads in {patterns['files_scanned']} PHP/JS/TS/Ruby/Go files (single-line checks, precision not measured)"
+            f"fast     : {patterns['finding_count']} pattern leads in {patterns['files_scanned']} files (single-line checks, precision not measured)"
         )
     elif state == "INCOMPLETE":
         lines.append(

@@ -33,17 +33,23 @@ def main(argv: list[str] | None = None) -> int:
         metavar="FILE",
         help="JSON cache file: skip files whose content hash is unchanged",
     )
+    ap.add_argument("--engine", choices=["auto", "python", "rust"], default="auto")
     args = ap.parse_args(argv)
 
     root = Path(args.target).resolve()
     if not root.is_dir():
         print(json.dumps({"error": f"not a directory: {root}"}))
         return 2
-    report = scan_tree(
-        root,
-        exclude=set(args.exclude) or None,
-        cache_path=Path(args.cache) if args.cache else None,
-    )
+    try:
+        report = scan_tree(
+            root,
+            engine=args.engine,
+            exclude=set(args.exclude) or None,
+            cache_path=Path(args.cache) if args.cache else None,
+        )
+    except (RuntimeError, ValueError) as exc:
+        print(json.dumps({"error": str(exc), "state": "INCOMPLETE"}))
+        return 2
     if args.sarif:
         try:
             from ..deep_audit_sarif import normalize_sarif  # house seam

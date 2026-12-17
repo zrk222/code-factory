@@ -1528,9 +1528,13 @@ def _watch_package(folder, digest, deadline):
 
 def _watch_identity(root, deadline):
     """Include code, runtime, local Git config and index bytes in cache validity."""
+    import os
     from importlib.metadata import version, PackageNotFoundError
 
     digest = hashlib.sha256(sys.version.encode())
+    digest.update(
+        os.fsencode(os.environ.get("FACTORY_SENSOR_ENGINE") or "python") + b"\0"
+    )
     for name in ("cryptography", "httpx", "PyYAML", "sqlglot", "pytest"):
         try:
             installed = version(name)
@@ -2403,7 +2407,7 @@ def _adopt_workers(root, path):
     if path is None:
         if not (root / _WORKER_CONFIG).is_file():
             return dict(state="MISSING"), (
-                "No signed workers configured. Offline patterns cover PHP, JS/TS, Ruby and Go only. "
+                "No signed workers configured. Offline patterns cover PHP, JS/TS, Ruby, Go, Kotlin, Rust, shell and PowerShell. "
                 "Obtain a signed manifest, authorization and pinned trust root. Run factory adopt --verify-workers."
             )
         return dict(state="UNCHECKED"), (
