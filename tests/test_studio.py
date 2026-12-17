@@ -6617,6 +6617,73 @@ def test_live_wrapper_preserves_command_when_telemetry_cannot_start(
     assert "telemetry unavailable" in capsys.readouterr().err
 
 
+def test_live_failed_child_stops_waiting_and_preserves_command(
+    tmp_path, monkeypatch, capsys
+):
+    from types import SimpleNamespace
+    from factoryline import cli_studio as ui
+
+    calls = []
+    monkeypatch.setattr(ui, "_spawn_live", lambda args: SimpleNamespace(poll=lambda: 1))
+    monkeypatch.setattr(ui, "_activity_url", lambda *_: None)
+    monkeypatch.setattr(time, "sleep", lambda n: pytest.fail("slept after viewer exit"))
+    monkeypatch.setattr(
+        ui, "_run_live_operation", lambda *args: calls.append(args) or 7
+    )
+    command = ["--root", str(tmp_path), "--host", "terminal"]
+    assert ui.run_live([*command, "--attach"]) == 2
+    assert "factory doctor --strict" in capsys.readouterr().err
+    assert ui.run_live([*command, "--", "factory", "check"]) == 7
+    assert len(calls) == 1 and calls[0][2] == ["factory", "check"]
+    assert calls[0][1].is_dir() and not (calls[0][1] / "viewer.lock").exists()
+
+
+def test_live_preflight_reports_dependency_without_leaking_exception(
+    tmp_path, monkeypatch, capsys
+):
+    import builtins
+    from factoryline import cli_studio as ui
+
+    original = builtins.__import__
+
+    def missing(name, *args, **kwargs):
+        if name == "studio":
+            raise ModuleNotFoundError("private/workspace", name="yaml")
+        return original(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", missing)
+    report = ui.live_readiness()
+    assert not report["ok"] and report["state"] == "IMPORT_FAILED"
+    assert "PyYAML" in report["reason"] and "private" not in str(report)
+    assert "pip" in report["remediation"]
+    assert ui.run_live(["--root", str(tmp_path)]) == 2
+    message = capsys.readouterr().err
+    assert "PyYAML" in message and "private" not in message
+
+
+def test_live_startup_keeps_session_analysis_lazy():
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            "import sys;sys.path.insert(0,sys.argv[1]);"
+            "from factoryline.cli_studio import _live_options;"
+            "assert _live_options(['--attach'])[0].attach;"
+            "assert 'factoryline.agent_contract' not in sys.modules;"
+            "assert 'factoryline.audit_taxonomy' not in sys.modules",
+            str(Path(__file__).parents[1]),
+        ],
+        capture_output=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_live_build_identity_covers_assets_and_is_stable_per_process(
     tmp_path, monkeypatch
 ):

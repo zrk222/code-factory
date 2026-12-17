@@ -8,7 +8,7 @@ approval authority.
 
 from __future__ import annotations
 
-from . import canonical_json_bytes as _canonical
+from . import canonical_json_bytes as _canonical, sha256_hex
 
 from collections import Counter
 from datetime import datetime, timezone
@@ -35,7 +35,6 @@ from .studio_evidence import (
     _shadow_receipt_path,
     verify_hsf_decision,
 )
-from .agent_contract import session_evidence, inside_session_scope
 
 
 CONTINUOUS_PROOF_SCHEMA = "factory.continuous-proof.v1"
@@ -228,6 +227,8 @@ def _session_evidence(workspace: Path, session_path: Path | None) -> dict[str, A
     path, relative = _workspace_file(
         workspace, session_path, "observed-session receipt"
     )
+    from .agent_contract import session_evidence
+
     verification, value, digest = session_evidence(workspace, path)
     failures = value.get("failure_classes")
     if not isinstance(failures, list) or not all(
@@ -403,6 +404,8 @@ def _session_matches_candidate(workspace, session, paths):
         return False
     if not all(isinstance(scope, str) for scope in inputs["scopes"]):
         return False
+    from .agent_contract import inside_session_scope
+
     return all(
         inside_session_scope(path, inputs["scopes"]) for path in paths
     ) and _repair_paths_match(workspace, paths, after)
@@ -964,7 +967,6 @@ def _shadow_current_result(root: Path, active: dict, receipt: dict) -> dict:
 
 def decision_shadow_readback(root: Path, active_receipt: Path) -> dict | None:
     """Read only the indexed local review and verify its current evidence pins."""
-    from . import canonical_sha, sha256_hex
 
     try:
         relative = active_receipt.relative_to(root).as_posix()
@@ -981,7 +983,7 @@ def decision_shadow_readback(root: Path, active_receipt: Path) -> dict | None:
         declared = receipt.pop("receipt_sha256")
         if (
             receipt["schema"] != "factory.hsf-shadow-receipt.v1"
-            or declared != canonical_sha(receipt)
+            or declared != _sha(receipt)
             or pointer["path"] != _shadow_receipt_path(declared)
             or receipt["active"]["receipt"] != {"path": relative, "sha256": digest}
         ):

@@ -377,7 +377,14 @@ The dry run shows which brick runs each stage, and its `first_run` block names
 the missing bricks, the missing input files (for example
 `specs/<feature>.ssat.yaml` for ForgeLine), and the one next step.
 
-`factory doctor --strict --json` checks setup. `factory --help-all` lists advanced
+`factory doctor --strict --json` checks setup. Its `live` section checks the
+viewer imports and both packaged HTML templates without starting a server.
+If it reports `IMPORT_FAILED` or `INVALID_ASSETS`, follow `live.remediation`
+in the environment that runs Factory. Then run `factory live --attach` to
+verify that a loopback port is reachable. If the pane cannot start, a wrapped
+command still runs once and keeps its own exit code.
+
+`factory --help-all` lists advanced
 commands. In interactive terminals an optional version notice uses a daily PyPI
 check; set `FACTORY_DISABLE_UPDATE_CHECK=1` to disable it.
 
