@@ -1,5 +1,14 @@
 # Current product visuals
 
+[Open the product preview](PREVIEW.md) · [See what each brick delivers](OVERVIEW.md)
+
+## Prestige design review
+
+[View the three-page PDF](assets/prestige-design-review.pdf) for a side-by-side
+mobile capture, a control that changed the score without changing the sample,
+and proposed acceptance tests. This is a reviewer-authored example using
+Prestige 0.9.1. The recommendations on page three describe proposed work.
+
 Use actual product results for public previews. The First Proof animation
 reformats output from the released CLI. The operational proof loop illustrates
 how the tools work together.
