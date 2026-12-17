@@ -4631,6 +4631,14 @@ def _assert_live_productivity(page, expect):
     expect(page.locator('[data-brick="factory"] .brick-state')).to_have_text(
         "Preparing staged scan"
     )
+    page.evaluate("""() => paint({...baseFrame, active_by_brick:{}, assembly:null,
+        assistant:{state:"CHECKING",queued:true,elapsed_ms:12000}})""")
+    expect(page.locator("#pilot-check")).to_have_text("Recheck queued")
+    expect(page.locator("#pilot-check")).to_be_disabled()
+    expect(page.locator("#live-progress-state")).to_have_text("Queued")
+    expect(page.locator("#live-progress-elapsed")).to_have_text("Elapsed 12 s")
+    expect(page.locator("#live-progress-percent")).to_be_hidden()
+    expect(page.locator("#prepare-note")).to_contain_text("after preparation")
     page.evaluate("""() => {
       const missing={brick:"factory",action:"check",status:"finished",exit_code:2};
       paint({...baseFrame,active_by_brick:{},latest_by_brick:{factory:missing},issue_history:[missing],
@@ -4952,8 +4960,28 @@ def test_live_error_replay_is_read_only_until_explicit_staged_retry(tmp_path):
             page.evaluate("clearTimeout(timer);poll()")
             api.expect(button).to_be_visible()
             assert posts == []
+            page.evaluate("""() => {
+                const original = window.fetch;
+                window.fetch = (url, options) => {
+                    if (url !== "/api/live/recheck") return original(url, options);
+                    window.fetch = original;
+                    return new Promise(resolve => {
+                        window.finishPost = () => resolve(original(url, options));
+                    });
+                };
+            }""")
+            button.click()
+            assert page.evaluate(
+                """frame => {
+                paint(frame);
+                const disabled = pilotCheck.disabled && retryCheck.disabled;
+                pilotCheck.click();
+                return disabled;
+            }""",
+                frame,
+            )
             with page.expect_response("https://studio.test/api/live/recheck"):
-                button.click()
+                page.evaluate("finishPost()")
             assert posts == [
                 ("https://studio.test/api/live/recheck", "test-token", None)
             ]
@@ -8026,14 +8054,20 @@ def test_live_assist_single_flight_no_prepare_credit(tmp_path):
         pilot.status()
         pilot.status(now=10**12)
         assert ready.wait(3)
+        preparing = pilot.status()
+        assert preparing["state"] == "PREPARING" and preparing["queued"] is False
+        assert preparing["elapsed_ms"] >= 0
         assert live_view_snapshot(tmp_path)["daily_check"] is None
         assert pilot.recheck()
         assert not pilot.recheck()
+        queued = pilot.status()
         index.write_bytes(b"queued while the index changed")
         release.set()
         pilot.pending.result(timeout=4)
+        assert queued["state"] == "CHECKING" and queued["queued"] is True
+        assert queued["elapsed_ms"] >= 0
         assert calls == ["prepare", "check"]
-        assert pilot.status()["state"] == "CHECKED"
+        assert pilot.status() == {"state": "CHECKED"}
         assert live_view_snapshot(tmp_path)["daily_check"]["verdict"] == "PASS"
         index.write_bytes(b"changed")
         assert pilot.status()["state"] == "WAITING"
