@@ -65,6 +65,9 @@ staged files** for a matching staged failure. The button requests a fresh
 check of the current index. Other commands must be rerun in the terminal.
 The card celebrates when the last visible issue has a matching successful
 retry. Lost connections and stale activity earn no credit.
+If a newer check covers different work, **Earlier issue** opens the unresolved
+history. Press **Escape** to return. The current brick and proof trail follow
+the newer result. An unrelated pass never marks the earlier issue resolved.
 
 ### Read the current change in Live
 
@@ -84,9 +87,9 @@ For a changed PR, **Copy PR check** keeps the original base commit. Paste
 the command into a clean worktree. It does not run project tests or contact
 an advisory service. Review any additional evidence the policy requires.
 
-- **Guided** shows the next action. A dependency change without an advisory
+- **Focused** shows the next action. A dependency change without an advisory
   check stays visible. Review the disclosure before opting into OSV.
-- **Pro** keeps the command history and replay details close. Compare the
+- **Professional** keeps the command history and replay details close. Compare the
   original and retry receipt IDs before handing a repair back to an agent.
 - **Mission control** shows the worker budget, recent verified outcomes,
   recurring review priorities and the package evidence check. Only a human

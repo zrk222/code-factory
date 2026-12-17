@@ -4553,11 +4553,11 @@ def _assert_live_productivity(page, expect):
     expect(page.locator("#week-chart i")).to_have_count(7)
     expect(page.locator("#capacity")).to_contain_text("768 MiB")
     expect(page.locator("#capacity")).to_contain_text("0 model tokens")
-    page.get_by_role("button", name="Guided", exact=True).click()
+    page.get_by_role("button", name="Focused", exact=True).click()
     expect(page.locator("#pilot-help")).to_be_visible()
     page.set_viewport_size({"width": 360, "height": 820})
     assert page.evaluate("document.body.scrollWidth <= innerWidth")
-    page.get_by_role("button", name="Pro", exact=True).click()
+    page.get_by_role("button", name="Professional", exact=True).click()
     page.evaluate("""() => {
       paint({...baseFrame, assistant:{state:"CHECKING"}});
     }""")
@@ -4640,6 +4640,14 @@ def _assert_live_pending_checks(page, expect):
     expect(card).to_have_attribute("data-open-error", "false")
     expect(card).to_contain_text("architecture complete")
     expect(page.locator("#focus-step")).to_contain_text("Earlier issue")
+    expect(page.locator("#brick-remedy")).to_be_hidden()
+    expect(page.locator("#trail-step")).not_to_contain_text("open issue")
+    expect(page.locator("#pilot-next")).not_to_contain_text("open issue")
+    page.locator("#focus-step").press("Enter")
+    expect(page.locator("#operations-title")).to_be_focused()
+    expect(page.locator("#operations")).to_contain_text("verify-workers")
+    page.keyboard.press("Escape")
+    expect(page.locator("#focus-step")).to_be_focused()
     expect(page.locator("#attention-count")).to_have_text("0")
     expect(page.locator("#attention-card")).to_have_attribute("data-alert", "false")
     expect(page.locator("#attention-summary")).to_contain_text(
@@ -4687,10 +4695,21 @@ def _assert_live_pending_checks(page, expect):
     )
     expect(page.locator("#resolved-count")).to_have_text("1")
     page.evaluate("""() => {
+      const current={...afterFix.latest_by_brick.factory,brick:"forge",action:"qa"};
+      paint({...afterFix,latest_by_brick:{...afterFix.latest_by_brick,forge:current},
+        issue_history:[current,...afterFix.issue_history]});
+    }""")
+    expect(page.locator("#attention-count")).to_have_text("1")
+    expect(page.locator("#focus-step")).to_contain_text("ForgeLine")
+    expect(page.locator("#focus-step")).to_have_attribute("data-attention", "true")
+    expect(page.locator("#trail-step")).to_contain_text("open issue")
+    page.evaluate("""() => {
       const pass=afterFix.last_gate_by_brick.factory;
-      paint({...afterFix,focus:null,latest_by_brick:{factory:pass},resolved_commands:2,
+      paint({...afterFix,latest_by_brick:{factory:pass},resolved_commands:2,
         issue_history:afterFix.issue_history.map(row=>({...row,resolved:true}))});
     }""")
+    expect(page.locator("#focus-step")).to_be_hidden()
+    expect(page.locator("#trail-step")).not_to_contain_text("open issue")
     expect(page.locator("#attention-summary")).to_have_text("No open issues")
     expect(page.locator("#attention-badge")).to_have_text("Clear")
     expect(page.locator("#attention-count")).to_have_text("0")
@@ -5791,10 +5810,15 @@ def test_live_scope_updates_without_waiting_for_another_command(tmp_path, compac
                 api.expect(title).to_have_text("Checks passed")
                 page.locator("#pause").click()
                 api.expect(title).not_to_have_text("Checks passed")
+                api.expect(page.locator("#pilot-next")).to_be_disabled()
+                api.expect(page.locator("#pilot-next")).not_to_have_text(
+                    "Review current evidence"
+                )
                 path.write_text("n = 2\n")
                 git("add", path.name)
                 page.locator("#pause").click()
                 api.expect(title).to_have_text("Change updated · recheck required")
+                api.expect(page.locator("#pilot-next")).to_be_enabled()
                 api.expect(page.locator("#pilot-next")).to_have_text(
                     "Copy staged check"
                 )
