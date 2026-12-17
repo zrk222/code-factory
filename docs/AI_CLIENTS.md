@@ -406,7 +406,7 @@ Live shows reported Assembly usage before any comparison. It also reads the
 latest 128 completed stage rows within the last 256 KiB of the local meter.
 Only an explicit exact report can show zero. A missing report stays unknown.
 
-For host usage, route **only cumulative token counters for the selected
+For host usage, route **only cumulative counters for the selected
 workspace** to one of these commands, one UTF-8 JSON object per line (64 KiB
 maximum). Keep the pipe open for updates. A host name alone supplies no counts.
 
@@ -423,15 +423,26 @@ factory live --root . --host claude --usage-stdin
   project each `type: result` into `type`, `session_id` and `modelUsage` with
   only `inputTokens`, `cacheReadInputTokens`, `cacheCreationInputTokens` and
   `outputTokens` per model. Per-turn usage and context-window snapshots cannot
-  supply session totals. Never forward transcripts, costs or the full event stream.
+  supply session totals. Optionally include the session's cumulative
+  `total_cost_usd` when the host reports it and local policy permits it.
+  Never forward prompts, credentials, transcripts or the full event stream.
 
-The local store under `.factory/live-usage/` keeps only a hashed session key,
-two counts and the time they advanced. Each host session contributes once
+The local store under `.factory/live-usage/` keeps a hashed session key,
+totals, reported subsets and optional USD, and the time they advanced.
+Each host session contributes once
 across workspace tabs. Repeated snapshots do not refresh the clock. Reports
 older than five minutes show as stale. Invalid counters or more than 4,096
 local session records withhold the aggregate. A session may include other
 work. Never add host totals to Assembly or stage usage, or infer savings from
 a single run.
+
+Open **Token meter → Session alerts** to set a token limit, a US dollar
+limit or both. The limits stay in this tab until cleared or reloaded.
+Live warns at 80% and 100% per session across this workspace. It checks
+only sessions updated in the last five minutes. The highest token count
+and highest reported cost may come from different sessions. A partial cost
+report can trigger an alert, but cannot establish a total for the workspace.
+Alerts are advisory. They neither stop requests nor enforce a billing cap.
 
 ### Compare token usage
 

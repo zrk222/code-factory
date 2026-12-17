@@ -711,6 +711,11 @@
     #pair-cli { display: block; white-space: pre-wrap; overflow-wrap:anywhere; margin: 10px 0; }
     #token-lab [hidden] { display: none; }
     #token-lab :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    #session-alerts { min-width:0; margin:14px 0; padding:12px; border:1px solid var(--border); border-radius:12px; }
+    #session-alerts legend { font-weight:700; }
+    #session-status { display:block; margin:10px 0; font-size:.9rem; overflow-wrap:anywhere; }
+    #meter-warning { color:var(--warm); font-weight:700; }
+    #meter-warning[data-level="limit"] { color:var(--danger); }
     .access-note summary {cursor:pointer;color:var(--muted);font-size:.82rem;margin-top:8px}
     #report-switch {position:absolute;right:5px;top:8px;width:46px;height:44px;display:grid;place-items:center;background:transparent;padding:2px 0;border:0;z-index:2;font-size:.72rem;line-height:1.5;letter-spacing:.03em;color:var(--muted)}
     .brick[data-brick="redteam"] .glyph {width:calc(100% - 36px)}
@@ -1093,6 +1098,7 @@
         <span class="stat-sub" id="token-pairs">Waiting for a measured pair</span>
         <span class="stat-sub" id="token-totals" hidden></span>
         <span class="token-readout" id="token-usage">Waiting for counters</span>
+        <span class="stat-sub" role="status" id="meter-warning" hidden></span>
         <button id="meter-open" type="button" aria-controls="token-lab">View meter</button>
         </div>
         <section id="live-progress-card" aria-label="Live run progress" data-state="idle">
@@ -1355,10 +1361,20 @@
       <p id="meter-detail"></p>
       <p id="meter-subsets" hidden></p>
       <p id="meter-route"></p>
+      <fieldset id="session-alerts" aria-describedby="alert-help">
+        <legend>Session alerts</legend>
+        <p id="alert-help">This tab warns at 80% and 100% of either limit. Each workspace session is checked separately. Alerts never stop work or change billing.</p>
+        <div class="pair-inputs">
+          <label>Tokens per session<input class="search" id="limit-tokens" inputmode="numeric" autocomplete="off"></label>
+          <label>US$ per session<input class="search" id="limit-usd" inputmode="decimal" autocomplete="off"></label>
+        </div>
+        <output id="session-status" aria-live="off"></output>
+        <button type="button" class="chip" id="clear-limits">Clear limits</button>
+      </fieldset>
       <p id="meter-help">Connect a counter stream to see host usage. Forward filtered cumulative token events only. Never send prompts or transcripts.</p>
       <a href="https://github.com/zrk222/code-factory/blob/main/docs/AI_CLIENTS.md#compare-token-usage" target="_blank" rel="noopener noreferrer">Host connections and measurements</a>
       <p>Compare the same task with and without Code Factory. Counts stay in this tab. A preview never changes your measured savings.</p>
-      <div class="pair-inputs">
+      <div class="pair-inputs" id="pair-counts">
         <label>Without CF · tokens<input class="search" id="base-count" inputmode="numeric" maxlength="18" autocomplete="off"></label>
         <label>With CF · tokens<input class="search" id="cf-count" inputmode="numeric" maxlength="18" autocomplete="off"></label>
         <label>Without CF · milliseconds<input class="search" id="base-ms" inputmode="numeric" maxlength="12" autocomplete="off"></label>
@@ -1756,6 +1772,7 @@
     }
     function signal(state, label) {
       if (state === "offline") focusStep.hidden = true;
+      if (state === "offline" || state === "paused") { sessionUsage=null; showSessionAlerts(); }
       connection.dataset.state = state;
       if (connection.textContent !== label) connection.textContent = label;
     }
@@ -2259,7 +2276,7 @@
     const pairCLI = document.getElementById("pair-cli");
     const pairCopy = document.getElementById("copy-pair");
     function updatePair() {
-      const [base, cf, elapsed, duration] = [...pairLab.querySelectorAll("input[inputmode]")].map(el => el.value.trim());
+      const [base, cf, elapsed, duration] = [...pairLab.querySelectorAll("#pair-counts input")].map(el => el.value.trim());
       const counts = [base, cf].every(v => /^\d{1,18}$/.test(v));
       const files = !base && !cf;
       const times = [elapsed, duration].every(v => /^[1-9]\d{0,11}$/.test(v));
@@ -2276,7 +2293,7 @@
       pairCLI.textContent = ready ? "factory savings record pair-" + Date.now() + " --baseline-elapsed-ms " + elapsed
         + " --factory-elapsed-ms " + duration + " " + sources + " --equivalent-outcome --evidence comparison.txt" : "";
     }
-    pairLab.addEventListener("input", updatePair);
+    pairLab.addEventListener("input", event => { if (!event.target.closest("#session-alerts")) updatePair(); });
     pairCopy.addEventListener("click", async () => {
       if (!pairCLI.textContent) return;
       try {
@@ -2288,6 +2305,8 @@
       }
     });
     function paintTokenSavings(savings, usage, host, local) {
+      sessionUsage = host?.action === "reported" ? host.recent : null;
+      showSessionAlerts();
       const paired = savings?.pairs > 0 && /^-?\d+$/.test(savings.saved_tokens);
       const total = paired ? BigInt(savings.saved_tokens) : 0n;
       const has = row => [row?.tokens_in,row?.tokens_out].every(x=>typeof x==="string" && /^\d+$/.test(x));
@@ -2334,6 +2353,55 @@
         ? "Host counts can include work outside Code Factory. Only matched runs measure savings."
         : help+". Forward filtered totals to factory live --root . --host codex --usage-stdin (or --host claude). Never send prompts or transcripts.";
     }
+    const tokenLimit = document.getElementById("limit-tokens");
+    const costLimit = document.getElementById("limit-usd");
+    const warning = document.getElementById("meter-warning");
+    let sessionUsage;
+    function showSessionAlerts() {
+      const tokens = tokenLimit.value.trim(), usd = costLimit.value.trim();
+      const validTokens = /^[1-9]\d{0,17}$/.test(tokens);
+      const validCost = /^\d{1,9}(\.\d{1,2})?$/.test(usd) && Number(usd)>0;
+      const details = [], near = [], reached = [];
+      const recent = sessionUsage;
+      tokenLimit.setAttribute("aria-invalid", String(!!tokens && !validTokens));
+      costLimit.setAttribute("aria-invalid", String(!!usd && !validCost));
+      if (tokens && !validTokens) details.push("Enter a positive whole token limit up to 18 digits.");
+      if (usd && !validCost) details.push("Enter US$0.01 to US$999999999.99 with up to two decimal places.");
+      if (recent) {
+        const used = BigInt(recent.peak_tokens);
+        details.push("Highest totals across sessions updated in the last 5 minutes · "+countFormat.format(used)+" tokens · "+
+          (recent.peak_usd==null ? "cost unknown" : "US$"+recent.peak_usd)+
+          " · "+recent.priced_sessions+"/"+recent.sessions+" reported cost.");
+        if (validTokens) {
+          const cap = BigInt(tokens);
+          if (used>=cap) reached.push("tokens");
+          else if (used*5n>=cap*4n) near.push("tokens");
+        }
+        if (validCost && recent.peak_usd!=null) {
+          const cents = Math.round(Number(usd)*100), cost = Number(recent.peak_usd);
+          if (cost>=cents/100) reached.push("cost");
+          else if (cost>=cents/125) near.push("cost");
+        }
+      } else details.push("No current session totals. Alerts need a fresh host report.");
+      const notes = [];
+      if (reached.length) notes.push("Limit reached · "+reached.join(" + "));
+      if (near.length) notes.push("At least 80% used · "+near.join(" + "));
+      if ((validTokens || validCost) && !recent) notes.push("Alerts waiting for data");
+      else if (validCost && recent && recent.priced_sessions<recent.sessions) notes.push("Cost coverage incomplete");
+      const notice = notes.join(" · ");
+      if (warning.textContent!==notice) warning.textContent = notice;
+      warning.hidden = !notice;
+      warning.dataset.level = reached.length ? "limit" : "notice";
+      if (notice) details.push(notice+".");
+      if (reached.length || near.length) details.push("Run local checks first. Review only unresolved items before spending more.");
+      document.getElementById("session-status").textContent = details.join(" ");
+    }
+    document.getElementById("session-alerts").addEventListener("input", showSessionAlerts);
+    document.getElementById("clear-limits").addEventListener("click", () => {
+      tokenLimit.value = costLimit.value = "";
+      showSessionAlerts();
+      tokenLimit.focus();
+    });
     let meterSource;
     function openMeter(event) {
       meterSource = event.currentTarget;
@@ -3605,6 +3673,8 @@
       clearTimeout(timer);
       if (document.hidden) {
         resetScope();
+        sessionUsage=null;
+        showSessionAlerts();
         if (replayTimer !== null) replay.click();
         seenCommands = undefined;
         dispatch = null;
