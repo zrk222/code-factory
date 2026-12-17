@@ -2883,6 +2883,93 @@ def _last_gates(operations):
     return gates
 
 
+def _jev_counts(report):
+    if (
+        report["schema"] != "factory.jev-experimental-trial.v1"
+        or report["model"] != "typesafe-ai/jev"
+    ):
+        raise ValueError
+    flags = report["authority"]
+    if any(
+        flags[key] is not False for key in ("release", "approval", "scanner_override")
+    ):
+        raise ValueError
+    if report["mode"] == "dry_run" and report["state"] == "NOT_RUN":
+        return {"state": "NOT_RUN"}
+    if report["mode"] != "live" or not isinstance(report["results"], list):
+        raise ValueError
+    counts = {"actionable": 0, "other": 0, "unresolved": 0}
+    for row in report["results"]:
+        label, key = _jev_label(row["prediction"])
+        if row["advisory_label"] != label:
+            raise ValueError
+        counts[key] += 1
+    return _jev_summary(report, counts)
+
+
+def _jev_label(prediction):
+    if prediction is True:
+        return "ACTIONABLE", "actionable"
+    if prediction is False:
+        return "NOT_ACTIONABLE", "other"
+    if prediction is None:
+        return "INSUFFICIENT_EVIDENCE", "unresolved"
+    raise ValueError
+
+
+def _jev_summary(report, counts):
+    metrics, state = report["metrics"], report["state"]
+    total, unresolved = sum(counts.values()), counts["unresolved"]
+    expected = dict(total=total, unresolved=unresolved, decided=total - unresolved)
+    if not total or any(
+        type(metrics[k]) is not int or metrics[k] != v for k, v in expected.items()
+    ):
+        raise ValueError
+    if state not in ("INCOMPLETE", "MEASURED_TRIAL", "ADVISORY_REVIEW") or (
+        unresolved and state != "INCOMPLETE"
+    ):
+        raise ValueError
+    return {"state": state, **counts}
+
+
+@lru_cache(maxsize=16)
+def _jev_file(path, stamp):
+    with path.open("rb") as stream:
+        if _jev_stamp(os.fstat(stream.fileno())) != stamp:
+            raise ValueError
+        raw = stream.read(1048577)
+        if len(raw) != stamp[-1] or _jev_stamp(os.fstat(stream.fileno())) != stamp:
+            raise ValueError
+    try:
+        return _jev_counts(json.loads(raw))
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return {"state": "UNAVAILABLE"}
+
+
+def _jev_stamp(info):
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or getattr(info, "st_file_attributes", 0) & 0x400
+        or info.st_size > 1048576
+    ):
+        raise ValueError
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
+
+
+def _jev_advisory(root):
+    """Expose only counts from the last local trial, never a judgement of current bytes."""
+    try:
+        path = (
+            _local_directory(_local_directory(root / ".factory") / "jev")
+            / "actionability-report.json"
+        )
+        return _jev_file(path, _jev_stamp(path.lstat())).copy()
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return {"state": "UNAVAILABLE"}
+
+
 def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, Any]:
     """Project bounded state. Command arguments, logs, and source stay local."""
     workspace = root.resolve()
@@ -2908,6 +2995,7 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
     return {
         **summary,
         "focus": _focus(activity, assembly, check),
+        "jev": _jev_advisory(workspace),
         "workflow_label": _scope()[1],
         "operations": operations[:24],
         "last_gate_by_brick": _last_gates(operations),

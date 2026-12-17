@@ -525,6 +525,11 @@
     .cf-support a { display:inline-flex; align-items:center; min-height:36px; color:var(--accent, var(--active)); text-decoration:underline; text-underline-offset:3px; }
     .cf-support a:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
     footer { margin-top: 18px; font-size: .82rem; color: var(--muted); }
+    #agent-handoff {grid-column:1/-1;border-top:1px solid var(--border);margin-top:8px;padding:0 14px;font-size:.88rem}
+    #agent-handoff summary {cursor:pointer;font-weight:650;padding:10px 0}
+    #agent-status {display:inline-block;border-radius:12px;padding:2px 8px;font-size:.77rem;color:var(--muted);background:var(--panel-2)}
+    #agent-summary {white-space:pre-line;line-height:1.6;padding:9px 12px;border-radius:8px;background:var(--panel-2)}
+    #agent-handoff button {margin:8px 4px 12px 0}
 
     /* Host-friendly chrome: sticky frosted header, texture, reconnect */
     body::before {
@@ -1069,6 +1074,14 @@
         <button id="pilot-check" type="button" hidden>Recheck staged</button>
         <button id="pilot-next" type="button" class="chip">Show next step</button>
       </div>
+      <details id="agent-handoff">
+        <summary>Agent handoff <span id="agent-status">Manual copy</span></summary>
+        <p id="agent-summary"></p>
+        <p class="details">Jev reviews are advisory and may cover older code. This brief excludes source, file paths and prompts.</p>
+        <button type="button" id="agent-go" hidden>View evidence</button>
+        <button type="button" id="agent-copy" disabled>Copy brief</button>
+        <span id="agent-result" role="status"></span>
+      </details>
     </section>
     </details>
 
@@ -1649,6 +1662,8 @@
       if (replayTimer !== null) replay.click();
       idleTag = null;
       paused = !paused;
+      agentFrameAt=null;
+      paintAgent();
       if (paused) {pilotCheck.disabled=true; resetScope();}
       paintRetry();
       replay.disabled = paused;
@@ -3354,6 +3369,7 @@
         if (seq===scopeSequence) {
           scopePending=false;
           scopePoll=performance.now();
+          paintAgent();
           if (unchanged && pilotNode("scope-refresh").disabled) drawScope(latestLive);
           if (!unchanged) {
             scopeTime=Date.now();
@@ -3670,6 +3686,105 @@
       setTimeout(() => controller.abort(), 3500);
       return controller.signal;
     }
+    const agentPanel=pilotNode("agent-handoff"),agentSummary=pilotNode("agent-summary"),agentStatus=pilotNode("agent-status");
+    const agentCopy=pilotNode("agent-copy"),agentResult=pilotNode("agent-result");
+    const agentGo=pilotNode("agent-go");
+    let agentFrameAt = null, agentRevision = "", agentBody = "";
+    function liveJev(value) {
+      if (!value) return null;
+      if (value.state==="NOT_RUN") return {state:"NOT_RUN"};
+      const {state,actionable,other,unresolved}=value;
+      if (!["ADVISORY_REVIEW","MEASURED_TRIAL","INCOMPLETE"].includes(state) ||
+          ![actionable,other,unresolved].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=1048576)) return {state:"UNAVAILABLE"};
+      return {state,actionable,other,unresolved};
+    }
+    function agentView(since) {
+      const now=performance.now();
+      if (!agentFrameAt || paused || failures || document.hidden || !latestLive || now-agentFrameAt>5000)
+        return {state:"UNAVAILABLE",authority:"none"};
+      const check=latestLive.daily_check;
+      const bricks={}, attention=[];
+      for (const {dataset:{brick,state,openError}} of cards) {
+        if (!["factory","specline","forge","hsf","prestige","appforge","redteam"].includes(brick)) continue;
+        bricks[brick]=["running","error","review","complete","idle"].includes(state)?state:"unknown";
+        if (openError==="true" || ["error","review"].includes(state)) attention.push(brick);
+      }
+      const busy=isActive || Object.values(bricks).includes("running");
+      const waiting=latestLive.assembly?.status==="waiting_for_human";
+      const matched=!busy && !waiting && !attention.length && !scopePending && scopePoll>0 && now-scopePoll<15000 && scopeData?.state==="match" &&
+        check?.receipt_bound===true && !!check.receipt_sha256 && scopeData.receipt===check.receipt_sha256;
+      const verdict=matched && ["PASS","BLOCK","WARN","INCOMPLETE"].includes(check.verdict) ? check.verdict : null;
+      const jev=liveJev(latestLive.jev);
+      const next=attention.length?"REVIEW_ISSUES":waiting?"HUMAN_CHECKPOINT":busy?"WAIT":
+        !verdict?"CHECK_SCOPE":verdict!=="PASS"?"REVIEW_CHECK":
+        jev && (jev.unresolved || jev.actionable || ["INCOMPLETE","UNAVAILABLE"].includes(jev.state))?"REVIEW_JEV":"REVIEW_PROOF";
+      const body={bricks,attention,verdict,next,jev,jev_scope:"workspace_history",authority:"none"};
+      const key=JSON.stringify([body,check?.receipt_sha256]);
+      if (key!==agentBody) {
+        agentBody=key;
+        agentRevision=globalThis.crypto.randomUUID();
+      }
+      if (since===agentRevision) return {state:"UNCHANGED",revision:agentRevision,authority:"none"};
+      return {state:"READY",revision:agentRevision,...body};
+    }
+    async function registerLiveAgent() {
+      try {
+        const manager=window.toolManager;
+        const context=typeof manager?.registerTool==="function"?manager:document.modelContext;
+        if (typeof context?.registerTool!=="function") return;
+        const name="factory.live_status";
+        const info={title:"Code Factory Live",description:"Read active bricks, current evidence and the last workspace Jev advisory. Never executes work.",
+          inputSchema:{type:"object",properties:{since:{type:"string",maxLength:64}},additionalProperties:false},
+          outputSchema:{type:"object"},annotations:{readOnlyHint:true,untrustedContentHint:true}};
+        const execute=async(input={}, {signal}={})=>{
+          if (signal?.aborted) throw signal.reason;
+          if (!input || typeof input!=="object" || Array.isArray(input) || Object.keys(input).some(k=>k!=="since") ||
+              (input.since!==undefined && (typeof input.since!=="string" || input.since.length>64))) throw new TypeError("Expected an optional revision");
+          return agentView(input.since);
+        };
+        await context.registerTool(context===manager?{name,naturalLanguageProperties:info,execute}:{name,...info,execute});
+        agentStatus.textContent="WebMCP ready";
+      } catch { agentStatus.textContent="WebMCP unavailable"; }
+    }
+    function paintAgent() {
+      if (!agentPanel.open) return;
+      const frame=agentView();
+      const j=frame.jev;
+      const guidance={REVIEW_ISSUES:"Inspect outstanding checks",HUMAN_CHECKPOINT:"Waiting for human review",
+        WAIT:"Work in progress",CHECK_SCOPE:"Refresh the change scope",REVIEW_CHECK:"Review check evidence",
+        REVIEW_JEV:"Review the last Jev report",REVIEW_PROOF:"Inspect the proof"};
+      const line=frame.state!=="READY"?"Waiting for a fresh Live update.":
+        guidance[frame.next]+" · "+(frame.verdict||"No current verdict")+
+        (frame.attention.length?"\nNeeds attention · "+frame.attention.map(b=>names[b]).join(", "):"")+
+        "\nLast Jev report · "+(!j?"No workspace report":j.state==="NOT_RUN"?"Dry run only":j.state==="UNAVAILABLE"?"Unreadable or invalid":
+          (j.state==="INCOMPLETE"?"Incomplete · ":"")+j.actionable+" actionable · "+j.other+" other · "+j.unresolved+" unresolved");
+      if (agentSummary.textContent!==line) {
+        agentSummary.textContent=line;
+        agentResult.textContent="";
+      }
+      agentGo.hidden=!["REVIEW_ISSUES","REVIEW_CHECK","REVIEW_PROOF","CHECK_SCOPE"].includes(frame.next);
+      if (!agentGo.hidden && agentGo.textContent!==guidance[frame.next]) agentGo.textContent=guidance[frame.next];
+      agentCopy.disabled=frame.state!=="READY";
+    }
+    agentGo.addEventListener("click",()=>{
+      const {next}=agentView();
+      if (next==="REVIEW_ISSUES") return document.querySelector('.stat-jump[data-show="open"]').click();
+      if (next==="CHECK_SCOPE") return refreshScope(true);
+      if (next!=="REVIEW_PROOF" && next!=="REVIEW_CHECK") return paintAgent();
+      const target=pilotNode("last-check");
+      target.tabIndex=-1;
+      target.focus();
+    });
+    agentPanel.addEventListener("toggle",paintAgent);
+    agentCopy.addEventListener("click",async()=>{
+      const frame=agentView();
+      if (frame.state!=="READY") return paintAgent();
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(frame));
+        agentResult.textContent="Snapshot copied";
+      } catch { agentResult.textContent="Clipboard unavailable. Select the summary above."; }
+    });
+    registerLiveAgent();
     async function poll() {
       if (inFlight || paused || document.hidden) return;
       inFlight = true;
@@ -3678,7 +3793,9 @@
         if (idleTag && !isActive) headers["If-None-Match"] = idleTag;
         const response = await fetch("/api/live", {headers, signal: pollSignal()});
         if (response.status === 304 && headers["If-None-Match"]) {
+          agentFrameAt=performance.now();
           refreshScope();
+          paintAgent();
           if (!controls.hidden && Date.now() >= nextCheck) checkReports();
           return;
         }
@@ -3687,7 +3804,9 @@
         failures = 0;
         if (!paused && !document.hidden) {
           paint(data);
+          agentFrameAt=performance.now();
           refreshScope();
+          paintAgent();
           idleTag = isActive ? null : response.headers.get("ETag");
         }
         reconnect.hidden = true;
@@ -3696,6 +3815,8 @@
         if (!paused && !document.hidden) {
           isActive = false;
           failures++;
+          agentFrameAt=null;
+          paintAgent();
           resetScope();
           workSignal.hidden = true;
           seenCommands = undefined;
@@ -3738,6 +3859,8 @@
       if (paused || document.hidden) fetch("/api/live/health", {signal: pollSignal()}).catch(() => {});
     }, 60000);
     document.addEventListener("visibilitychange", () => {
+      agentFrameAt=null;
+      paintAgent();
       idleTag = null;
       clearTimeout(timer);
       if (document.hidden) {

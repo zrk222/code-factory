@@ -40,13 +40,47 @@ Run `factory mcp serve --root .` from the workspace and connect the stdio proces
 
 Every tool has a strict JSON input schema, a deterministic name, and read-only annotations. Provider credentials and external writes stay outside the server.
 
+## Live agent handoff
+
+Open **Agent handoff** under **Next move** in Code Factory Live. Ask your
+browser agent to read `factory.live_status`, or choose **Copy brief** for
+an editor without WebMCP. You can inspect the same read-only summary before
+you share it. The viewer sends no source, commands, file names or credentials
+through this tool. It never starts a scan or contacts a model.
+
+| You see | What to do |
+| --- | --- |
+| REVIEW_ISSUES | Open the flagged brick and inspect the failed check or missing coverage. |
+| HUMAN_CHECKPOINT | Inspect the waiting stage. Only its authorized reviewer can continue. |
+| WAIT | Work is in flight. Keep the last result out of the current verdict. |
+| CHECK_SCOPE | Refresh the scope or run a check against the changed files. |
+| REVIEW_CHECK | Read the warning, block or incomplete evidence before making another change. |
+| REVIEW_JEV | Inspect the last workspace trial for outstanding questions. |
+| REVIEW_PROOF | Check the bound receipt and decide whether it covers the intended change. |
+
+The first call takes `{}`. Pass the returned opaque revision as
+`{"since":"<revision>"}` to get a short `UNCHANGED` answer until the
+visible state changes. Reads reuse the page's existing refresh. A paused,
+hidden, disconnected or stale pane returns `UNAVAILABLE`. A null verdict
+means no current, matched check is available. A revision is only a local
+change indicator. It does not authenticate a receipt or approve a release.
+
+**Jev is optional.** The default workspace report lives at
+`.factory/jev/actionability-report.json`. Live reads the previous trial's
+aggregate advisory counts separately from the active check. A dry run has no
+decisions. Invalid, linked or oversized reports (over 1 MiB) are unavailable.
+An abstention remains unresolved. These counts do not measure accuracy or
+prove the current code. The operator controls any provider call and budget
+through the separate CLI. See `factory audit actionability --help`.
+
 ## Graph Ops WebMCP
 
-Graph Ops progressively registers the following browser tools through
-`document.modelContext` when the browser supports the current WebMCP draft:
+Graph Ops and Live support the [draft registration API](https://webmachinelearning.github.io/webmcp/)
+on `window.toolManager` and the [Chromium preview](https://developer.chrome.com/docs/ai/webmcp/updates)
+on `document.modelContext`. Graph Ops registers the following tools:
 
 1. `factory.graph_summary`
-2. `factory.agui_review_events`
+2. `factory.audit_convergence_status`
 3. `factory.next_action`
 4. `factory.revenue_status`
 5. `factory.appforge_status`
@@ -57,25 +91,27 @@ Graph Ops progressively registers the following browser tools through
 10. `factory.appforge_native_surface_status`
 11. `factory.appforge_surface_matrix_status`
 12. `factory.appforge_storefront_story_status`
-13. `factory.first_lap_status`
-14. `factory.deep_audit_status`
-15. `factory.runtime_audit_status`
-16. `factory.semantic_authority_status`
-17. `factory.saas_status`
-18. `factory.jetbrains_handshake_status`
-19. `factory.appforge_mobile_evidence_status` (registered separately)
+13. `factory.deep_audit_status`
+14. `factory.runtime_audit_status`
+15. `factory.semantic_authority_status`
+16. `factory.saas_status`
+17. `factory.jetbrains_handshake_status`
+18. `factory.appforge_mobile_evidence_status` (registered separately)
 
 The two audit status tools read only the currently loaded page's deep-audit
 and runtime-assurance projections. They expose bounded state, finding, chain
 and lane counts, plus available receipt identities. Missing counts remain
 unavailable. Absolute receipt paths, source bodies and repair commands are excluded; no scanner, test,
-repair or provider operation runs. These source additions require an updated
-local installation and page reload; they are not yet in the immutable public
-`0.48.1` package.
+test, or provider operation runs.
+
+## Related local MCP tools
+
+The local MCP catalogue includes capabilities beyond the loaded browser page.
+Inspect the tools registered on each surface before calling them.
 
 `factory.first_lap_status` is the recommended first discovery call for a new
 agent. It exposes only the local First Lap initialization and generated-file
-integrity projection already loaded by the page. It never executes journeys,
+integrity projection. It never executes journeys,
 opens verifier holdouts, changes a mission, or grants approval. The CLI parity
 command is `factory first-lap status --root .`.
 

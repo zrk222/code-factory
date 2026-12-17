@@ -146,7 +146,21 @@ def webmcp_manifest() -> dict[str, Any]:
         "schema": "factory.webmcp.manifest.v1",
         "marker": "FACTORY_WEBMCP_PROGRESSIVE_READ_ONLY",
         "spec_status": WEBMCP_SPEC_STATUS,
-        "transport": "document.modelContext",
+        "transport": "window.toolManager",
+        "fallback_transport": "document.modelContext",
+        "live_tools": [
+            {
+                "name": "factory.live_status",
+                "description": "Read active bricks, current evidence and the last workspace Jev advisory. Never executes work.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"since": {"type": "string", "maxLength": 64}},
+                    "additionalProperties": False,
+                },
+                "outputSchema": {"type": "object"},
+                "annotations": {"readOnlyHint": True, "untrustedContentHint": True},
+            }
+        ],
         "tools": [
             {
                 **tool,
@@ -169,5 +183,5 @@ def webmcp_manifest() -> dict[str, Any]:
             "credential": False,
             "connector": False,
         },
-        "claim_boundary": "progressive browser tool discovery over the currently loaded local Graph Ops snapshot; unsupported browsers retain the normal UI",
+        "claim_boundary": "Read-only page snapshots. Live shows the last workspace Jev trial separately from current checks. Unsupported browsers retain the normal UI.",
     }
