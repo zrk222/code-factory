@@ -1065,6 +1065,7 @@ def _visual_capture(browser, root, output, contract, case, index):
     import time
 
     settings = contract["browser"]
+    setup = time.monotonic()
     context = browser.new_context(
         viewport={key: settings[key] for key in ("width", "height")},
         device_scale_factor=1,
@@ -1073,14 +1074,21 @@ def _visual_capture(browser, root, output, contract, case, index):
         timezone_id="UTC",
         service_workers="block",
     )
-    started = time.monotonic()
-    deadline = started + case["timeout_ms"] / 1000
+    # Cold renderer startup belongs to the bounded worker. Deny traffic until
+    # the blank page is ready, then charge every target request to this case.
+    deadline = 0.0
     context.route(
         "**/*", lambda route: _visual_route(route, contract["target"], deadline)
     )
     context.route_web_socket("**/*", lambda socket: socket.close())
     page = context.new_page()
-    observed = {"id": case["id"], "artifacts": []}
+    started = time.monotonic()
+    deadline = started + case["timeout_ms"] / 1000
+    observed = {
+        "id": case["id"],
+        "artifacts": [],
+        "setup_ms": int((started - setup) * 1000),
+    }
     stage = "navigation"
     responses = []
     try:

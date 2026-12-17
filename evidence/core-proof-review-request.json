@@ -610,6 +610,7 @@
         "factoryline/cli_artifacts.py",
         "factoryline/cli_pr.py",
         "factoryline/context_efficiency.py",
+        "factoryline/full_stack_ux_harness.py",
         "factoryline/graph_forensics.py",
         "factoryline/graph_lineage.py",
         "factoryline/graph_ops.py",
