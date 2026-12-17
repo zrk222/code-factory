@@ -268,8 +268,9 @@ inline. They do not control other processes or charge a model account.
 For an editor using `check --watch --json`, send `prepare` on its own line
 to warm the staged scan. Then send `check` to request a decision.
 Only an unchanged, complete, passing staged scan can be reused. CF rechecks
-the policy, staged bytes, Git configuration and scanner identity. Preparing
-a change you never check uses extra work.
+the policy, staged bytes, Git configuration and scanner identity. If any
+staged path is non-Python, `prepare` returns `UNAVAILABLE` before scanning.
+Send `check` to scan the full staged change and see any coverage warnings.
 
 ```sh
 factory check --autopilot checkout --since origin/main --trust-tests

@@ -785,6 +785,10 @@ def _check_static_actions(row, scan):
     return actions
 
 
+def _non_python_suffixes(paths):
+    return sorted({Path(p).suffix.lower() or "(no extension)" for p in paths} - {".py"})
+
+
 def _check_scan_actions(row, scan, paths, policy):
     gaps = _check_static_actions(row, scan)
     policy_report = row.get("file_policy", {})
@@ -802,9 +806,7 @@ def _check_scan_actions(row, scan, paths, policy):
         gaps.append(
             "Inspect offline pattern coverage and advisory leads with factory scan."
         )
-    other = sorted(
-        {Path(p).suffix.lower() or "(no extension)" for p in paths} - {".py"}
-    )
+    other = _non_python_suffixes(paths)
     if other:
         gaps.append(
             "Python static coverage excludes "
@@ -1665,7 +1667,7 @@ def _watch_session(args):
                 args._warm.clear()
                 raise ValueError("Send prepare, check or quit.")
             try:
-                report = _evaluate_check(args)
+                report = _evaluate_check(args, preparing=verb == "prepare")
                 if report["verdict"] != "PASS":
                     args._warm.clear()
                     if "reused_scan" in report:
@@ -1966,7 +1968,7 @@ def _empty_check(args, root, deadline, report, snapshot, rules):
     return "NO_CHANGES"
 
 
-def _daily_check(args, root, deadline, report):
+def _daily_check(args, root, deadline, report, *, preparing=False):
     snapshot, rules = _daily_inputs(args, root, deadline, report)
     if args.budget is None and not args.since:
         # Extend the original clock once. No new Git reads or second scan.
@@ -1983,6 +1985,12 @@ def _daily_check(args, root, deadline, report):
     paths = snapshot["paths"]
     if not paths:
         return _empty_check(args, root, deadline, report, snapshot, rules)
+    # The coverage warning in _check_scan_actions prevents PASS-only reuse.
+    if preparing and _non_python_suffixes(paths):
+        report["actions"].append(
+            "Run check to scan all staged files. This scope includes non-Python paths."
+        )
+        return "UNAVAILABLE"
     levels = {rules.get(Path(p).suffix.lower(), rules.get("*", "warn")) for p in paths}
     strict = args.strict or args.agent or bool(args.task) or "block" in levels
     report["policy"] = "block" if strict else "warn" if "warn" in levels else "observe"
@@ -2327,7 +2335,7 @@ def _run_check(args):
     return _emit_check(args, _seal_check(_evaluate_check(args)))
 
 
-def _evaluate_check(args):
+def _evaluate_check(args, *, preparing=False):
     import time
 
     start = time.monotonic()
@@ -2345,7 +2353,7 @@ def _evaluate_check(args):
         _validate_check_args(args, budget, 300)
         report["task"] = args.task
         report["verdict"] = _daily_check(
-            args, Path(args.root).resolve(), start + budget, report
+            args, Path(args.root).resolve(), start + budget, report, preparing=preparing
         )
     except CheckDeadline as exc:
         if lane := getattr(exc, "lane", None):
