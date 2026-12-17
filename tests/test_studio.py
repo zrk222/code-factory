@@ -5913,6 +5913,39 @@ def test_live_scope_updates_without_waiting_for_another_command(tmp_path, compac
                 git("reset", "-q", "HEAD", "--", path.name)
                 api.expect(title).to_have_text("Nothing staged")
                 api.expect(page.locator("#last-check")).to_contain_text("Last check")
+                # A local PASS can leave dependency review outstanding. Both the
+                # visible action and the agent brief must respect that boundary.
+                manifest = tmp_path / "package-lock.json"
+                manifest.write_text("{}\n")
+                git("add", manifest.name)
+                dependency = live.LiveOperation(
+                    live.live_directory(tmp_path), "factory", "check", "codex"
+                )
+                changed = {
+                    **report,
+                    "snapshot": _check_snapshot(
+                        tmp_path, time.monotonic() + 5, None, False
+                    ),
+                }
+                changed.pop("receipt_sha256")
+                changed["receipt_sha256"] = live.compat_sha(changed)
+                live.record_daily_check(tmp_path, changed, operation=dependency.path)
+                dependency.record(status="finished", exit_code=0)
+                api.expect(title).to_have_text("Dependency review outstanding")
+                api.expect(page.locator("#review-extra")).to_contain_text("1 manifest")
+                assert page.evaluate("agentView().verdict") is None
+                assert page.evaluate("agentView().next") == "REVIEW_DEPENDENCIES"
+                api.expect(page.locator("#prepare-note")).to_contain_text("OSV")
+                step = page.locator("#pilot-next")
+                api.expect(step).to_have_text("Copy dependency check")
+                step.press("Enter")
+                cmd = page.locator("#pr-check-command")
+                api.expect(cmd).to_be_visible()
+                assert cmd.input_value().endswith(f"--since {head} --check-deps")
+                git("reset", "-q", "HEAD", "--", manifest.name)
+                manifest.unlink()
+                api.expect(title).to_have_text("Nothing staged")
+                api.expect(cmd).to_be_hidden()
                 # A PR receipt has a different base than the staged check.
                 (tmp_path / ".git/info/exclude").write_text(".factory/\n")
                 git("add", path.name)

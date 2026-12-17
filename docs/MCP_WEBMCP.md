@@ -54,6 +54,7 @@ through this tool. It never starts a scan or contacts a model.
 | HUMAN_CHECKPOINT | Inspect the waiting stage. Only its authorized reviewer can continue. |
 | WAIT | Work is in flight. Keep the last result out of the current verdict. |
 | CHECK_SCOPE | Refresh the scope or run a check against the changed files. |
+| REVIEW_DEPENDENCIES | Inspect the changed manifests. **Copy dependency check** prepares a command pinned to the original base. Commit staged work first. Run only in a clean checkout if you approve sending package names and versions to OSV. |
 | REVIEW_CHECK | Read the warning, block or incomplete evidence before making another change. |
 | REVIEW_JEV | Inspect the last workspace trial for outstanding questions. |
 | REVIEW_PROOF | Check the bound receipt and decide whether it covers the intended change. |

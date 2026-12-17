@@ -2509,9 +2509,10 @@
       const scope = base ? "--since "+base : "--staged";
       return "factory live --root ."+app+" -- factory check "+scope;
     }
-    async function copyCheck(base) {
+    async function copyCheck(base, dependencies=false) {
         if (base !== undefined && !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(base)) return;
-        const cmd = starterCommand(latestLive?.workflow_label,base);
+        if (dependencies && (!base || agentView().next!=="REVIEW_DEPENDENCIES")) return;
+        const cmd = starterCommand(latestLive?.workflow_label,base)+(dependencies?" --check-deps":"");
         const field = base ? pilotNode("pr-check-command") : firstCommand;
         field.value=cmd;
         field.hidden=false;
@@ -2519,7 +2520,8 @@
         field.select();
         try {
           await navigator.clipboard.writeText(cmd);
-          announce(base ? "PR check copied. Run in the clean worktree." : "Copied. Paste in this workspace after staging a change.");
+          announce(dependencies ? "Copied only. Running this command shares package names and versions with OSV." :
+            base ? "PR check copied. Run in the clean worktree." : "Copied. Paste in this workspace after staging a change.");
         } catch { announce("Command selected. Copy it into this workspace terminal."); }
     }
     objective.addEventListener("click", () => {
@@ -3260,23 +3262,25 @@
     function drawScope(data) {
       if (!data?.review_context || paused || document.hidden || failures) return;
       const check=data.daily_check, ctx=scopeData;
-      const match=ctx?.state==="match" && check?.receipt_bound===true && ctx.receipt===check.receipt_sha256;
-      const busy=isActive || ["CHECKING","PREPARING"].includes(data.assistant?.state);
+      const match=currentScope(check);
+      const busy=workPending(data);
       const priority=busy || data.assembly?.status==="waiting_for_human" || Number(attentionCount.textContent)>0;
-      const evidence=match && !busy;
+      const evidence=match && !priority;
+      const deps=evidence && dependencyGap(check);
       const area=(ctx?.scope || check?.scope)==="pr"?"PR":"Staged";
       const meta=ctx?.head ? [area+" · "+ctx.count+(ctx.count===1?" file":" files"),ctx.branch,
         ctx.head.slice(0,8),check?.task,data.assembly?.feature].filter(Boolean).join(" / ") : "Workspace";
       reviewPanel.hidden=false;
-      reviewPanel.dataset.state=evidence && !priority ? check.verdict : "pending";
+      reviewPanel.dataset.state=deps ? (check.dependency_check==="BLOCK"?"BLOCK":"pending") : evidence ? check.verdict : "pending";
       pilotNode("review-meta").textContent=meta;
       pilotNode("scope-refresh").disabled=scopePending;
       pilotNode("scope-refresh").textContent=scopePending?"Checking…":"Refresh";
       const extra=pilotNode("review-extra");
-      pilotNode("scope-status").textContent=match ? "Receipt matches this snapshot" :
+      pilotNode("scope-status").textContent=deps ? "Local check only · dependency review required" : evidence ? "Receipt matches this snapshot" :
         check?"History only · recheck current scope":"";
-      pilotNode("last-check").dataset.fresh=String(!!match);
-      const impact=Object.entries(ctx?.impact||{}).map(([key,n])=>n+" "+key);
+      pilotNode("last-check").dataset.fresh=String(!!evidence && !deps);
+      const kinds={dependencies:"manifest",automation:"workflow",tests:"test file",docs:"document",other:"other file"};
+      const impact=Object.entries(ctx?.impact||{}).map(([key,n])=>n+" "+(kinds[key]||"file")+(n===1?"":"s"));
       if (evidence && check.reused_scan) impact.push("scan reused");
       const summary=ctx?.head ? ["Workspace "+ctx.workspace,"snapshot "+ctx.snapshot,
         ...impact,"as of "+new Date(scopeTime).toLocaleTimeString()].join(" · ") : "";
@@ -3298,18 +3302,17 @@
       if (priority) return;
       pilotNode("pilot-help").textContent=evidence ? "Local evidence only. Release requires separate approval." :
         ctx?.state==="empty"?"": "A previous pass stays in history until you check again.";
-      pilotNode("pilot-title").textContent=scopeHeading(data,ctx);
+      pilotNode("pilot-title").textContent=scopeHeading(data,ctx?.state==="match"&&!match ? null : ctx);
       if (evidence) {
-        const deps=ctx.impact?.dependencies && check.dependency_check==="not_run";
-        if (deps && check.verdict==="PASS") {
-          reviewPanel.dataset.state="pending";
-          pilotNode("pilot-title").textContent="Dependency review outstanding";
+        if (deps) {
+          pilotNode("pilot-title").textContent=check.dependency_check==="BLOCK"?"Dependency review blocked":"Dependency review outstanding";
+          pilotNode("prepare-note").textContent=(area==="Staged"?"After committing, run from a clean worktree. ":"Run from a clean worktree. ")+
+            "Copying stays local. Running shares package names and versions with OSV.";
         }
-        pilotNode("prepare-note").textContent=deps && check.verdict==="PASS" ?
-          "Local checks passed. Confirm before sending dependency names and versions to OSV." :
-          check.review?.next_action || "Review the local receipt and any missing checks.";
-        pilotNext.dataset.target="current";
-        pilotNext.textContent="Review current evidence";
+        else pilotNode("prepare-note").textContent=check.review?.next_action || "Review the local receipt and any missing checks.";
+        const canCopy=deps && dependencyBase(check);
+        pilotNext.dataset.target=canCopy?"dependencies":"current";
+        pilotNext.textContent=canCopy?"Copy dependency check":"Review current evidence";
       } else {
         const gap=ctx?.state==="empty"?"Stage the next change to start a review.":
           ctx?.state==="unavailable"?"Check the Git root and working tree. Previous receipts are historical.":
@@ -3444,6 +3447,7 @@
     pilotNext.addEventListener("click",()=>{
       const target=pilotNext.dataset.target;
       if(target==="stage") return copyCheck();
+      if(target==="dependencies") return copyCheck(dependencyBase(latestLive?.daily_check),true);
       if(target==="pr") return copyCheck(latestLive?.daily_check?.binding?.base_commit || null);
       if(target==="current") {
         const check=pilotNode("last-check");
@@ -3690,6 +3694,21 @@
     const agentCopy=pilotNode("agent-copy"),agentResult=pilotNode("agent-result");
     const agentGo=pilotNode("agent-go");
     let agentFrameAt = null, agentRevision = "", agentBody = "";
+    function workPending(data) {
+      return isActive || ["CHECKING","PREPARING"].includes(data.assistant?.state);
+    }
+    function currentScope(check) {
+      return !scopePending && scopePoll>0 && performance.now()-scopePoll<15000 &&
+        scopeData?.state==="match" && check?.receipt_bound===true &&
+        /^[a-f0-9]{64}$/.test(check.receipt_sha256) && scopeData.receipt===check.receipt_sha256;
+    }
+    function dependencyGap(check) {
+      return check?.verdict==="PASS" && scopeData?.impact?.dependencies>0 && check.dependency_check!=="PASS";
+    }
+    function dependencyBase(check) {
+      const base=check?.binding?.base_commit;
+      return typeof base==="string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(base)?base:null;
+    }
     function liveJev(value) {
       if (!value) return null;
       if (value.state==="NOT_RUN") return {state:"NOT_RUN"};
@@ -3711,18 +3730,19 @@
         bricks[brick]=["running","error","review","complete","idle"].includes(state)?state:"unknown";
         if (openError==="true" || ["error","review"].includes(state)) attention.push(brick);
       }
-      const busy=isActive || Object.values(bricks).includes("running");
+      const busy=workPending(latestLive) || Object.values(bricks).includes("running");
       const waiting=latestLive.assembly?.status==="waiting_for_human";
       const complete=cards.length===7 && Object.keys(bricks).length===7 && !Object.values(bricks).includes("unknown");
-      const matched=complete && !busy && !waiting && !attention.length && !scopePending && scopePoll>0 && now-scopePoll<15000 && scopeData?.state==="match" &&
-        check?.receipt_bound===true && /^[a-f0-9]{64}$/.test(check.receipt_sha256) && scopeData.receipt===check.receipt_sha256;
-      const verdict=matched && ["PASS","BLOCK","WARN","INCOMPLETE"].includes(check.verdict) ? check.verdict : null;
+      const matched=complete && !busy && !waiting && !attention.length && currentScope(check);
+      const deps=matched && dependencyGap(check);
+      const verdict=deps ? (check.dependency_check==="BLOCK"?"BLOCK":null) :
+        matched && ["PASS","BLOCK","WARN","INCOMPLETE"].includes(check.verdict) ? check.verdict : null;
       const jev=liveJev(latestLive.jev);
-      const next=attention.length?"REVIEW_ISSUES":waiting?"HUMAN_CHECKPOINT":busy?"WAIT":
+      const next=waiting?"HUMAN_CHECKPOINT":attention.length?"REVIEW_ISSUES":busy?"WAIT":deps?"REVIEW_DEPENDENCIES":
         !verdict?"CHECK_SCOPE":verdict!=="PASS"?"REVIEW_CHECK":
         jev && (jev.unresolved || jev.actionable || ["INCOMPLETE","UNAVAILABLE"].includes(jev.state))?"REVIEW_JEV":"REVIEW_PROOF";
       const body={bricks,attention,verdict,next,jev,jev_scope:"workspace_history",authority:"none"};
-      const key=JSON.stringify([body,check?.receipt_sha256]);
+      const key=JSON.stringify([body,check?.receipt_sha256,scopeData?.snapshot]);
       if (key!==agentBody) {
         agentBody=key;
         agentRevision=globalThis.crypto.randomUUID();
@@ -3755,7 +3775,7 @@
       const frame=agentView();
       const j=frame.jev;
       const guidance={REVIEW_ISSUES:"Inspect outstanding checks",HUMAN_CHECKPOINT:"Waiting for human review",
-        WAIT:"Work in progress",CHECK_SCOPE:"Refresh the change scope",REVIEW_CHECK:"Review check evidence",
+        WAIT:"Work in progress",CHECK_SCOPE:"Refresh the change scope",REVIEW_CHECK:"Review check evidence",REVIEW_DEPENDENCIES:"Review dependencies",
         REVIEW_JEV:"Review the last Jev report",REVIEW_PROOF:"Inspect the proof"};
       const line=frame.state!=="READY"?"Waiting for a fresh Live update.":
         guidance[frame.next]+" · "+(frame.verdict||"No current verdict")+
@@ -3766,7 +3786,7 @@
         agentSummary.textContent=line;
         agentResult.textContent="";
       }
-      agentGo.hidden=!["REVIEW_ISSUES","REVIEW_CHECK","REVIEW_PROOF","CHECK_SCOPE"].includes(frame.next);
+      agentGo.hidden=!["REVIEW_ISSUES","REVIEW_CHECK","REVIEW_PROOF","CHECK_SCOPE","REVIEW_DEPENDENCIES"].includes(frame.next);
       if (!agentGo.hidden && agentGo.textContent!==guidance[frame.next]) agentGo.textContent=guidance[frame.next];
       agentCopy.disabled=frame.state!=="READY";
     }
@@ -3774,6 +3794,7 @@
       const {next}=agentView();
       if (next==="REVIEW_ISSUES") return document.querySelector('.stat-jump[data-show="open"]').click();
       if (next==="CHECK_SCOPE") return refreshScope(true);
+      if (next==="REVIEW_DEPENDENCIES") return pilotNext.focus();
       if (next!=="REVIEW_PROOF" && next!=="REVIEW_CHECK") return paintAgent();
       const target=pilotNode("last-check");
       target.tabIndex=-1;
