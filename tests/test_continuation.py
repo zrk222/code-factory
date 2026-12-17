@@ -2178,6 +2178,7 @@ def test_polymath_handoff_binds_the_current_receipt_and_never_relays_user_text(
 
     report = dict(
         receipt_sha256="a" * 64,
+        receipt_bound=True,
         review=dict(
             priority="reliability",
             repair="hsf",
@@ -2195,16 +2196,17 @@ def test_polymath_handoff_binds_the_current_receipt_and_never_relays_user_text(
         ),
     )
     context = dict(state="match", receipt="a" * 64)
-    monkeypatch.setattr(live_activity, "live_review_context", lambda root: context)
+    monkeypatch.setattr(live_activity, "_review_context", lambda root, check: context)
     monkeypatch.setattr(
         live_activity, "_workspace_operations", lambda root: ([], report)
     )
-    result = continuation._polymath_handoff(tmp_path)
+    result = continuation._polymath_handoff(tmp_path, "sample")
     assert "HSF" in result and "untrusted" not in result
     report["receipt_sha256"] = "b" * 64
-    assert not continuation._polymath_handoff(tmp_path)
+    assert not continuation._polymath_handoff(tmp_path, "sample")
     context["state"] = "changed"
-    assert not continuation._polymath_handoff(tmp_path)
+    report["receipt_sha256"] = context["receipt"]
+    assert not continuation._polymath_handoff(tmp_path, "sample")
     args = Namespace(
         persist_intent=False,
         dry_run=False,
@@ -2217,3 +2219,74 @@ def test_polymath_handoff_binds_the_current_receipt_and_never_relays_user_text(
     )
     assert continuation.intent_readback(args) == 0
     assert json.loads(capsys.readouterr().out) == {"state": "not_started"}
+
+
+@pytest.mark.parametrize(
+    ("evidence", "message"),
+    [
+        ("missing", "evidence is missing"),
+        ("unbound", "evidence is unverified"),
+        ("failed", "request an authorized retest"),
+    ],
+)
+def test_stop_hook_separates_audit_checkpoints_from_local_retries(
+    tmp_path, monkeypatch, evidence, message
+):
+    from factoryline import cli_first_lap, continuation, live_activity as live
+    from factoryline import repo_coordination as git
+
+    lane = dict(lane="red_team", state="BLOCK", notes="PRIVATE_REPORT")
+    if evidence == "failed":
+        lane.update(verdict="failed", receipt_sha256="b" * 64)
+    snapshot = dict(
+        base="a" * 40, head="b" * 40, change_sha256="c" * 64, paths=["app.py"]
+    )
+    report = cli_first_lap._seal_check(
+        dict(
+            schema="factory.check.v1",
+            task="fix",
+            scope="pr",
+            verdict="BLOCK",
+            elapsed_ms=5,
+            budget_seconds=10,
+            snapshot=snapshot,
+            security_controls=dict(missing_required=["red_team"]),
+            lanes=[] if evidence == "missing" else [lane],
+        )
+    )
+    monkeypatch.setattr(git, "_check_snapshot", lambda *_: snapshot)
+    monkeypatch.setattr(git, "_check_git", lambda *_: b"b" * 40 + b"\nmain\n")
+    with live.app_scope(live.client_app("claude")):
+        op = live.LiveOperation(
+            live.live_directory(tmp_path, create=True), "factory", "check", "claude"
+        )
+        monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+        live.record_daily_check(tmp_path, report)
+        op.record(status="finished", exit_code=2)
+    reads = []
+    original = live._workspace_operations
+
+    def read(root):
+        reads.append(root)
+        return original(root)
+
+    monkeypatch.setattr(live, "_workspace_operations", read)
+    event = dict(hook_event_name="Stop", cwd=str(tmp_path), stop_hook_active=False)
+    view = dict(status="BLOCKED")
+
+    def decide():
+        return continuation._stop_decision(view, event, tmp_path, "sample")
+
+    response = decide()
+    assert response["decision"] == "block" and message in response["reason"]
+    assert report["receipt_sha256"] in response["reason"]
+    assert "Do not start an audit" in response["reason"]
+    assert "--persist-intent" not in str(response) and "PRIVATE_REPORT" not in str(
+        response
+    )
+    assert reads == [tmp_path]
+    snapshot["change_sha256"] = "d" * 64
+    assert "RED-TEAM" not in decide()["reason"]
+    event["stop_hook_active"] = True
+    assert decide() == {}
+    assert reads == [tmp_path, tmp_path]
