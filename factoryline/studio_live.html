@@ -3087,8 +3087,11 @@
     // Keep the index probe off the telemetry path. Scope is an observation at a point in time.
     const reviewPanel = pilotNode("review-scope");
     let scopeSequence=0, scopeKey, scopeData, scopeTime=0, scopePending=false;
+    let scopeTag=null, scopePoll=0;
     function resetScope() {
       ++scopeSequence;
+      scopeTag=null;
+      scopePoll=0;
       scopeData=null;
       scopePending=false;
       scopeTime=0;
@@ -3195,15 +3198,24 @@
         resetScope();
         paintCoach(data);
       }
-      if (scopePending || (!force && scopeTime && Date.now()-scopeTime<12000)) return;
+      if (scopePending || (!force && scopePoll && performance.now()-scopePoll<12000)) return;
       scopePending=true;
       const seq=++scopeSequence;
-      drawScope(data);
+      const headers={"X-Factory-Studio-Token":token};
+      const conditional=scopeTag && scopeData?.scope==="staged" && Date.now()-scopeTime<60000;
+      if (conditional) headers["If-None-Match"]=scopeTag;
+      else drawScope(data);
+      let unchanged=false;
       try {
-        const reply=await fetch("/api/live/context",{headers:{"X-Factory-Studio-Token":token},signal:pollSignal(),cache:"no-store"});
+        const reply=await fetch("/api/live/context",{headers,signal:pollSignal(),cache:"no-store"});
+        if (conditional && reply.status===304 && reply.headers.get("ETag")===scopeTag) {
+          unchanged=true;
+          return;
+        }
         if (!reply.ok) throw new Error();
         const ctx=await reply.json();
         if (seq!==scopeSequence) return;
+        scopeTag=reply.headers.get("ETag");
         scopeData=ctx.receipt===receipt ? ctx : {state:"unverified"};
         if (ctx.index_pulse) scopeKey=scopeIdentity(data,ctx.index_pulse);
       } catch {
@@ -3211,9 +3223,13 @@
       } finally {
         if (seq===scopeSequence) {
           scopePending=false;
-          scopeTime=Date.now();
-          paintCoach(latestLive);
-          drawScope(latestLive);
+          scopePoll=performance.now();
+          if (unchanged && pilotNode("scope-refresh").disabled) drawScope(latestLive);
+          if (!unchanged) {
+            scopeTime=Date.now();
+            paintCoach(latestLive);
+            drawScope(latestLive);
+          }
         }
       }
     }

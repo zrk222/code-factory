@@ -3550,20 +3550,52 @@ class _ActivityHandler(_StudioHandler):
         stamps = tuple(map(_review_marker, paths))
         return hashlib.sha256(str(stamps).encode()).hexdigest()[:16]
 
+    def _staged_pin(self, root, daily):
+        from .repo_coordination import _staged_review_pin
+
+        if daily.get("scope", "staged") != "staged":
+            return None
+        pin = _staged_review_pin(root, self.server.review_paths)
+        return (pin, self._scope_pulse(), daily) if pin else None
+
+    def _conditional_scope(self, root):
+        from .live_activity import _workspace_operations
+
+        saved = getattr(self.server, "staged_view", None)
+        if not saved or monotonic() >= saved[0]:
+            return None
+        _, pin, response = saved
+        if self.headers.get("If-None-Match") != response[1]:
+            return None
+        _, daily = _workspace_operations(root)
+        if (
+            pin == self._staged_pin(root, daily or {})
+            and saved is self.server.staged_view
+        ):
+            return response
+        return None
+
     def _context(self, root):
-        from .live_activity import live_review_context
+        from .live_activity import _review_context, _workspace_operations
         from .repo_coordination import _review_git_paths
 
+        self.server.staged_view = self._verified_pin = None
         try:
             self.server.review_paths = _review_git_paths(root, monotonic() + 0.8)
         except (OSError, ValueError):
             self.server.review_paths = ()
+        _, daily = _workspace_operations(root)
         start = self._scope_pulse()
-        view = live_review_context(root)
-        if start != self._scope_pulse():
+        pin = self._staged_pin(root, daily or {})
+        view = _review_context(root, daily or {})
+        if start != self._scope_pulse() or (
+            pin and pin != self._staged_pin(root, daily or {})
+        ):
             view["state"] = "changed"
         elif start is None and view["state"] == "match":
             view["state"] = "unavailable"
+        elif view.get("snapshot"):
+            self._verified_pin = pin
         view["index_pulse"] = start
         return view
 
@@ -3581,9 +3613,11 @@ class _ActivityHandler(_StudioHandler):
         return data
 
     def _shared_snapshot(self, root, *, context=False):
-        """Join overlapping, authenticated reads on this server. Never reuse a past frame."""
+        """Join simultaneous frame reads. Only validate explicitly tagged, unchanged staged views."""
         from concurrent.futures import Future
 
+        if context and (unchanged := self._conditional_scope(root)):
+            return unchanged
         slot = "review_frame" if context else "live_frame"
         with _FRAME_LOCK:
             pending = getattr(self.server, slot, None)
@@ -3596,6 +3630,8 @@ class _ActivityHandler(_StudioHandler):
             data = self._context(root) if context else self._snapshot(root)
             body = json.dumps(data, sort_keys=True).encode("utf-8")
             result = body, f'"{hashlib.sha256(body).hexdigest()}"'
+            if context and self._verified_pin:
+                self.server.staged_view = (monotonic() + 60, self._verified_pin, result)
         except BaseException as exc:
             frame.set_exception(exc)
             raise
