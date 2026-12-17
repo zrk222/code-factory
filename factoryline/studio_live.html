@@ -2849,6 +2849,7 @@
         paintFile(card, reporting ? active && actionName(active) : active?.current_file);
         const label = card.querySelector(".brick-state");
         label.textContent = keyActive ? keyJobs + " active on key"
+          : active?.queued ? "Recheck queued"
           : active?.preparing ? "Preparing staged scan"
           : reporting && active ? "Running · " + elapsed(active.elapsed_ms)
           : active ? "Running · " + active.action + " · " + elapsed(active.elapsed_ms)
@@ -3093,6 +3094,7 @@
     const weekly = pilotNode("weekly"), pilotCheck = pilotNode("pilot-check");
     const pilotNext = pilotNode("pilot-next");
     const retryCheck = pilotNode("brick-retry");
+    let requestingCheck=false, checkGeneration=0;
     function paintRetry() {
       const row=latestLive?.latest_by_brick?.factory;
       retryCheck.hidden=selected!=="factory" || pilotCheck.hidden || !row?.retry_staged || !needsReview(row) ||
@@ -3395,8 +3397,9 @@
       const running=isActive || busy;
       if (compactPanel) pilotNode("studio-state").textContent=waiting?"Approval needed":issue?"Review issues":running?"Working":"Workspace review";
       pilotCheck.hidden=!state;
-      pilotCheck.disabled=state==="CHECKING" || state==="EMPTY" || waiting || paused || Boolean(data.active_by_brick?.factory && !data.active_by_brick.factory.preparing);
-      pilotCheck.textContent=state==="CHECKING"?"Checking…":state==="PREPARING"?"Queue recheck":"Recheck staged";
+      const queued=state==="CHECKING" && data.assistant.queued===true;
+      pilotCheck.disabled=requestingCheck || state==="CHECKING" || state==="EMPTY" || waiting || paused || Boolean(data.active_by_brick?.factory && !data.active_by_brick.factory.preparing);
+      pilotCheck.textContent=requestingCheck?"Requesting…":queued?"Recheck queued":state==="CHECKING"?"Checking…":state==="PREPARING"?"Queue recheck":"Recheck staged";
       paintRetry();
       const coverage=attentionCard.dataset.alert==="review";
       const label=waiting?"Human checkpoint":running?"Follow work in progress":coverage?"Review scan coverage":issue?"Review open issues"
@@ -3404,7 +3407,7 @@
       pilotNode("pilot-title").textContent=label;
       const note={WAITING:"Watching the Git index.",PREPARING:"Preparing offline. No credit until you check.",
         DEFERRED:"Background scan skipped to give your terminal check priority. Recheck to verify again.",
-        READY:"Scan prepared. Recheck verifies the current bytes.",CHECKING:"Validating the index and scanner.",
+        READY:"Scan prepared. Recheck verifies the current bytes.",CHECKING:queued?"Recheck starts after preparation. It will use the current index.":"Validating the index and scanner.",
         EMPTY:"No staged changes. Stage a file to check it.",CHECKED:"See the latest verdict below.",UNAVAILABLE:"No reusable scan. You can still run the staged check."};
       pilotNode("prepare-note").textContent=waiting?"Confirm the requested decision in your terminal.":
         isActive && state==="EMPTY"?"See which bricks are running and how long each step takes.":
@@ -3440,13 +3443,17 @@
     });
     pilotCheck.addEventListener("click",async()=>{
       if (pilotCheck.disabled || pilotCheck.hidden || paused || failures) return;
+      requestingCheck=true;
       pilotCheck.disabled=true;
+      pilotCheck.textContent="Requesting…";
       paintRetry();
       try {
         const reply=await fetch("/api/live/recheck",{method:"POST",headers:{"X-Factory-Studio-Token":token},signal:pollSignal()});
         if(!reply.ok && reply.status!==409) throw new Error();
-        announce("Checking staged changes");
+        announce(reply.status===409?"Recheck already requested":"Recheck requested");
       } catch { announce("Could not request the check. Inspect activity before retrying."); }
+      requestingCheck=false;
+      ++checkGeneration;
       idleTag=null;
       clearTimeout(timer);
       poll();
@@ -3485,7 +3492,7 @@
       const closed = passed + failed + skipped;
       const status = useAssembly
         ? ({active:"running",waiting_for_human:"paused",halted:"failed",stale:"stale",completed:"completed"})[live.status] || "unmeasured"
-        : command.preparing ? "preparing" : command.status === "running" ? "running" : command.status === "interrupted" ? "stale"
+        : command.queued ? "queued" : command.preparing ? "preparing" : command.status === "running" ? "running" : command.status === "interrupted" ? "stale"
           : command.verdict==="BLOCK" ? "failed" : ["WARN","INCOMPLETE","STATIC_CLEAN"].includes(command.verdict) ? "limited"
           : command.exit_code === 0 ? "completed" : Number.isInteger(command.exit_code) ? "failed" : "unmeasured";
       const validTotal = total > 0 && integer(live.completed_stages) && integer(live.failed_stages) && integer(live.skipped_stages) && closed <= total;
@@ -3502,17 +3509,17 @@
         && (stageTime === null || stageTime < average) ? average*remaining-(stageTime ?? 0) : null;
       card.dataset.state = status;
       node("title").textContent = useAssembly ? "Assembly" : "Progress";
-      const active = status==="running" || status==="preparing";
+      const active = status==="running" || status==="preparing" || status==="queued";
       card.dataset.unknown=String(active && percent===null);
       node("arc").setAttribute("stroke-dashoffset",String(percent===null ? (active?74:status==="completed"?0:100) : 100-percent));
       node("mark").hidden=percent!==null;
-      node("mark").textContent=({completed:"✓",failed:"!",limited:"!",paused:"Ⅱ",running:"…",preparing:"…"})[status] || "–";
+      node("mark").textContent=({completed:"✓",failed:"!",limited:"!",paused:"Ⅱ",running:"…",preparing:"…",queued:"…"})[status] || "–";
       node("label").textContent = useAssembly
         ? [current?.stage || live.feature, validTotal ? passed+"/"+total+" stages passed" : "Stage total unmeasured",
           failed ? failed+" failed" : "", skipped ? skipped+" skipped or previewed" : ""].filter(Boolean).join(" · ")
         : [names[command.brick], actionName(command)].filter(Boolean).join(" · ");
       node("state").textContent = ({running:"Running",paused:"Paused for review",failed:"Failed",limited:"Review coverage",stale:"Updates stopped",
-        completed:useAssembly && skipped ? "Finished with skips or previews" : "Finished",preparing:"Preparing",
+        completed:useAssembly && skipped ? "Finished with skips or previews" : "Finished",preparing:"Preparing",queued:"Queued",
         unmeasured:"Status unmeasured"})[status];
       node("elapsed").textContent = time === null ? "Elapsed unmeasured" : (useAssembly ? "Run elapsed " : "Elapsed ")+runTime(time);
       node("eta").textContent = eta === null
@@ -3540,8 +3547,10 @@
       }
     }
     function paint(data) {
-      if (data.assistant?.state==="PREPARING" && !data.active_by_brick.factory) {
-        const factory={brick:"factory",action:"Prepare staged scan",status:"running",host:"terminal",preparing:true};
+      const queued=data.assistant?.state==="CHECKING" && data.assistant.queued===true;
+      if ((queued || data.assistant?.state==="PREPARING") && !data.active_by_brick.factory) {
+        const factory={brick:"factory",action:queued?"Recheck staged":"Prepare staged scan",status:"running",
+          host:"terminal",preparing:true,queued,elapsed_ms:data.assistant.elapsed_ms};
         data={...data,active_by_brick:{...data.active_by_brick,factory}};
       }
       latestLive = data;
@@ -3672,11 +3681,13 @@
     }
     async function poll() {
       if (inFlight || paused || document.hidden) return;
+      const generation=checkGeneration;
       inFlight = true;
       try {
         const headers = {"X-Factory-Studio-Token": token};
         if (idleTag && !isActive) headers["If-None-Match"] = idleTag;
         const response = await fetch("/api/live", {headers, signal: pollSignal()});
+        if (generation!==checkGeneration) return;
         if (response.status === 304 && headers["If-None-Match"]) {
           refreshScope();
           if (!controls.hidden && Date.now() >= nextCheck) checkReports();
@@ -3684,6 +3695,7 @@
         }
         if (!response.ok) throw new Error("Activity unavailable");
         const data = await response.json();
+        if (generation!==checkGeneration) return;
         failures = 0;
         if (!paused && !document.hidden) {
           paint(data);
@@ -3692,6 +3704,7 @@
         }
         reconnect.hidden = true;
       } catch {
+        if (generation!==checkGeneration) return;
         idleTag = null;
         if (!paused && !document.hidden) {
           isActive = false;
