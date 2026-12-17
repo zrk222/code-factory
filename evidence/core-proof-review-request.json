@@ -1457,6 +1457,8 @@
         "tests/test_studio.py::test_live_assist_single_flight_no_prepare_credit",
         "tests/test_studio.py::test_live_assist_denies_arbitrary_actions",
         "tests/test_assembly.py::test_live_weekly_checks_count_distinct_receipts_and_survive_rotation",
+        "tests/test_assembly.py::test_live_recovery_memory_needs_matching_verified_retries",
+        "tests/test_assembly.py::test_live_recheck_only_closes_the_pinned_proposal",
         "tests/test_assembly.py::test_live_weekly_savings_measures_only_equivalent_pairs",
         "tests/test_adoption.py::test_worker_budget_splits_shared_capacity",
         "tests/test_adoption.py::test_worker_budget_uses_valid_counter_pairs",

@@ -96,6 +96,14 @@ an advisory service. Review any additional evidence the policy requires.
   can approve a checkpoint. A passing retry can resolve an issue without
   earning repair XP.
 
+In **Mission control → Last 7 days**, expand **Last verified retry** to
+compare the last unsuccessful check with its verified repair. Select either
+SHA-256 digest to copy it. The earlier guidance shows what CF recommended
+at the time. Attempts must be sequential and in the same workspace and
+session scope. Changing the command or snapshot starts a new comparison
+unless `--recheck-repair` verifies the exact original receipt, approved
+intent, patch and rehearsal. A historical repair never approves today's work.
+
 Select a brick to see its work. Expand a recorded stage to compare the
 receipt and execution-intent digests from Assembly. Choose **Verify record**
 to check that stage’s saved intent, outcome and native receipt against each
