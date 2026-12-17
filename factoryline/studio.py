@@ -29,7 +29,16 @@ from .graph_authorization import (
     run_authorized_reality_check,
 )
 from .graph_ops import graph_ops_html, graph_ops_snapshot
-from .live_activity import activity_snapshot, live_view_snapshot, request_stop
+from .live_activity import (
+    activity_identity,
+    activity_snapshot,
+    live_app,
+    live_pulse,
+    live_view_snapshot,
+    publish_viewer,
+    request_stop,
+    viewer_template,
+)
 from .meter import MeterLog, live_snapshot
 from .product_missions import (
     ProductMissionError,
@@ -3504,18 +3513,14 @@ class _StudioHandler(BaseHTTPRequestHandler):
 
 
 def _appforge_gallery_html(token: str) -> str:
-    asset = (
-        Path(__file__).with_name("appforge_gallery.html").read_text(encoding="utf-8")
-    )
-    return asset.replace("__FACTORY_TOKEN__", json.dumps(token))
+    return viewer_template("appforge_gallery.html", token)
 
 
 _MEDIA_ID = re.compile(r"[A-Za-z0-9._-]{1,120}")
 
 
 def _activity_html(token: str) -> str:
-    asset = Path(__file__).with_name("studio_live.html").read_text(encoding="utf-8")
-    return asset.replace("__FACTORY_TOKEN__", json.dumps(token))
+    return viewer_template("studio_live.html", token)
 
 
 # The activity viewer is read-only (POST is refused), so IDE and agent panes
@@ -3712,20 +3717,19 @@ class _ActivityHandler(_StudioHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:
-        from .live_activity import activity_identity
-
         if not self._has_local_host():
             self._error(403, "ORIGIN_REJECTED", "Use the local activity URL")
             return
         self.server.last_view = monotonic()
         if self.path in ("/api/live/health", "/api/live/pulse"):
-            from .live_activity import live_pulse
-
             read = {
                 "/api/live/health": activity_identity,
                 "/api/live/pulse": live_pulse,
             }
-            self._json(200, read[self.path](self.studio_root))
+            data = read[self.path](self.studio_root)
+            if getattr(self, "assistant", None) is not None:
+                data["schema"] = "factory.live-assisted.v1"
+            self._json(200, data)
         elif self.path.partition("?")[0] in {"/", "/activity"}:
             self._serve_html(_activity_html)
         elif self.path in ("/api/live/reporting", "/api/live/reporting/summary"):
@@ -3809,8 +3813,6 @@ def serve_activity(
     root: Path, directory: Path, port: int, *, background: bool, assistant=None
 ) -> None:
     """Serve local activity. Only foreground assisted sessions permit staged checks."""
-    from .live_activity import live_app, write_live_record
-
     if background and assistant is not None:
         raise ValueError("Assisted checking requires a foreground session")
     base = _AssistedActivityHandler if assistant is not None else _ActivityHandler
@@ -3830,9 +3832,7 @@ def serve_activity(
         print(f"http://{LOOPBACK_HOST}:{server.server_port}/activity", flush=True)
         try:
             if background:
-                write_live_record(
-                    directory / "viewer.json", {"port": server.server_port}
-                )
+                publish_viewer(directory, server.server_port)
                 server.timeout = 1
                 while monotonic() - server.last_view < 600:
                     server.handle_request()

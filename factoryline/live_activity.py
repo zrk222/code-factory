@@ -26,7 +26,7 @@ from statistics import median
 import tempfile
 import time
 from typing import Any
-from . import compat_sha, utc_iso as _now
+from . import __version__, compat_sha, utc_iso as _now
 
 
 ACTIVITY_SCHEMA = "factory.live-activity.v1"
@@ -2128,7 +2128,7 @@ def record_daily_check(
         if os.environ.get("T3CODE_THREAD_ID") and (snapshot := report.get("snapshot")):
             view["snapshot_sha256"] = compat_sha(snapshot)
             view["base_commit"] = snapshot["base"]
-            view["view_sha256"] = activity_identity(root)["workspace_sha256"]
+            view["view_sha256"] = _workspace_hash(root)
         view["lanes"] = len(report["lanes"])
         view["milestone"] = _daily_milestone(report)
         view["review"] = _review_summary(report.get("review"))
@@ -2144,7 +2144,7 @@ def record_daily_check(
                     ),
                     None,
                 )
-                view["view_sha256"] = activity_identity(root)["workspace_sha256"]
+                view["view_sha256"] = _workspace_hash(root)
                 view["snapshot_sha256"] = weekly["snapshot"]
                 view["base_commit"] = report["snapshot"].get("base")
                 view["summary_sha256"] = compat_sha(view)
@@ -2272,9 +2272,8 @@ def _scope_verdict(root, check, snapshot):
     pin = check.get("binding") or {}
     if not snapshot["paths"]:
         return "empty"
-    if (
-        not check.get("receipt_bound")
-        or pin.get("view_sha256") != activity_identity(root)["workspace_sha256"]
+    if not check.get("receipt_bound") or pin.get("view_sha256") != _workspace_hash(
+        root
     ):
         return "unverified"
     return "match" if pin["snapshot_sha256"] == compat_sha(snapshot) else "changed"
@@ -2301,7 +2300,7 @@ def _review_context(root, check):
         scope=scope,
         state="unavailable",
         receipt=check.get("receipt_sha256"),
-        workspace=activity_identity(root)["workspace_sha256"][:10],
+        workspace=_workspace_hash(root)[:10],
     )
     pin = check.get("binding") or {}
     base = pin.get("base_commit") if scope == "pr" else None
@@ -3037,7 +3036,7 @@ def _thread_check(root, row, checkpoint, verified_head):
         return None
     pin = row.get("binding")
     stale = {"state": "recheck", "advisory": True}
-    if not pin or pin["view_sha256"] != activity_identity(root)["workspace_sha256"]:
+    if not pin or pin["view_sha256"] != _workspace_hash(root):
         return stale
     base = pin["base_commit"] if row["scope"] == "pr" else None
     # The mission reader pins HEAD before and after this one index read.
@@ -3128,11 +3127,62 @@ def _pulse_sample(path, now):
     )
 
 
+_VIEWER_INPUTS = (
+    "studio_live.html",
+    "appforge_gallery.html",
+    "studio.py",
+    "live_activity.py",
+    "cli_studio.py",
+    "repo_coordination.py",
+)
+
+
+@lru_cache(maxsize=1)
+def _viewer_bundle() -> tuple[str, dict[str, str]]:
+    """Pin exactly the UI served by this process. Normalize Git and wheel newlines."""
+    package = Path(__file__).parent
+    inputs = {}
+    templates = {}
+    for name in _VIEWER_INPUTS:
+        data = (package / name).read_bytes().replace(b"\r\n", b"\n")
+        inputs[name] = sha256(data).hexdigest()
+        if name.endswith(".html"):
+            templates[name] = data.decode("utf-8")
+    return compat_sha([__version__, inputs]), templates
+
+
+def viewer_fingerprint() -> str:
+    """Return the viewer build digest for CLI and editor handshakes."""
+    return _viewer_bundle()[0]
+
+
+def viewer_template(name: str, token: str) -> str:
+    """Insert the session token into the pinned HTML only when rendering."""
+    return _viewer_bundle()[1][name].replace("__FACTORY_TOKEN__", json.dumps(token))
+
+
+def publish_viewer(directory: Path, port: int) -> None:
+    """Keep at most four builds per app, even when an older CLI rewrites viewer.json."""
+    build = viewer_fingerprint()
+    registry = directory / "viewer-builds.json"
+    peers = {
+        key: value
+        for key, value in live_record(registry).items()
+        if key != build
+        and re.fullmatch("[a-f0-9]{64}", key)
+        and type(value) is int
+        and 0 < value <= 65535
+    }
+    write_live_record(registry, {**dict(list(peers.items())[-3:]), build: port})
+    write_live_record(directory / "viewer.json", dict(port=port, viewer_sha256=build))
+
+
 def live_pulse(root):
     """Small local last-run indicator. Never a new gate or an approval."""
     packet = dict(
         schema="factory.live-pulse.v1",
-        workspace_sha256=activity_identity(root)["workspace_sha256"],
+        viewer_sha256=viewer_fingerprint(),
+        workspace_sha256=_workspace_hash(root),
         latest=None,
     )
     try:
@@ -3146,12 +3196,16 @@ def live_pulse(root):
     return packet
 
 
+def _workspace_hash(root: Path) -> str:
+    return sha256((str(root.resolve()) + _scope()[0]).encode("utf-8")).hexdigest()
+
+
 def activity_identity(root: Path) -> dict:
     """Identify a local viewer by workspace hash without exposing its path."""
-    identity = sha256((str(root.resolve()) + _scope()[0]).encode("utf-8")).hexdigest()
     return {
         "schema": "factory.live-view.v1",
-        "workspace_sha256": identity,
+        "viewer_sha256": viewer_fingerprint(),
+        "workspace_sha256": _workspace_hash(root),
         "reporting": "read-only.v1",
         "handoffs": "replay.v1",
         "motion": "events.v5",

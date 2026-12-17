@@ -6617,8 +6617,74 @@ def test_live_wrapper_preserves_command_when_telemetry_cannot_start(
     assert "telemetry unavailable" in capsys.readouterr().err
 
 
+def test_live_build_identity_covers_assets_and_is_stable_per_process(
+    tmp_path, monkeypatch
+):
+    import shutil
+    from factoryline import live_activity as live
+
+    fingerprint = live.viewer_fingerprint
+    root = Path(live.__file__).parent
+    for name in live._VIEWER_INPUTS:
+        shutil.copyfile(root / name, tmp_path / name)
+    original = fingerprint()
+    monkeypatch.setattr(live, "__file__", str(tmp_path / "live_activity.py"))
+    try:
+        for name in live._VIEWER_INPUTS:
+            live._viewer_bundle.cache_clear()
+            assert fingerprint() == original
+            asset = tmp_path / name
+            before = (
+                live.viewer_template(name, "first") if name.endswith(".html") else None
+            )
+            asset.write_bytes(asset.read_bytes() + b" ")
+            assert fingerprint() == original
+            if before:
+                assert live.viewer_template(name, "first") == before
+                assert live.viewer_template(name, "second") != before
+            live._viewer_bundle.cache_clear()
+            assert fingerprint() != original
+            shutil.copyfile(root / name, asset)
+    finally:
+        live._viewer_bundle.cache_clear()
+
+
+def test_live_attach_rechecks_health_after_older_launcher_replaces_marker(
+    tmp_path, monkeypatch
+):
+    from http.server import ThreadingHTTPServer
+    from threading import Thread
+    from factoryline import cli_studio, live_activity as live, studio
+
+    directory = live.live_directory(tmp_path, create=True)
+    handler = type("TestViewer", (studio._ActivityHandler,), {"studio_root": tmp_path})
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_port
+            live.publish_viewer(directory, port)
+            old = "a" * 64
+            live.write_live_record(directory / "viewer.json", {"port": 0})
+            url = f"http://127.0.0.1:{port}/activity"
+            assert cli_studio._activity_url(tmp_path, directory) == url
+            assert cli_studio._activity_url(tmp_path / "other", directory) is None
+            send = handler._json
+            monkeypatch.setattr(
+                handler,
+                "_json",
+                lambda self, status, data: send(
+                    self, status, dict(data, viewer_sha256=old)
+                ),
+            )
+            assert cli_studio._activity_url(tmp_path, directory) is None
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def test_serve_activity_publishes_a_bounded_live_record(tmp_path, monkeypatch, capsys):
-    from factoryline import studio
+    from factoryline import live_activity as live, studio
     from factoryline.live_activity import live_directory, live_record, write_live_record
 
     state = live_directory(tmp_path, create=True)
@@ -6628,6 +6694,13 @@ def test_serve_activity_publishes_a_bounded_live_record(tmp_path, monkeypatch, c
     viewer = state / "viewer.json"
     record = live_record(viewer)
     assert 0 < record["port"] <= 65535
+    assert record["viewer_sha256"] == live.viewer_fingerprint()
+    for index in range(12):
+        monkeypatch.setattr(live, "viewer_fingerprint", lambda i=index: f"{i:064x}")
+        live.publish_viewer(state, 3000 + index)
+    assert live_record(state / "viewer-builds.json") == {
+        f"{i:064x}": 3000 + i for i in range(8, 12)
+    }
     assert (
         capsys.readouterr().out.strip() == f"http://127.0.0.1:{record['port']}/activity"
     )
@@ -7741,6 +7814,11 @@ def test_live_assist_denies_arbitrary_actions(tmp_path):
         }
         path = "/api/live/recheck"
         try:
+            from factoryline.cli_studio import _activity_url
+            from factoryline.live_activity import write_live_record
+
+            write_live_record(tmp_path / "viewer.json", {"port": server.server_port})
+            assert _activity_url(tmp_path, tmp_path) is None
             for auth, expected in (({}, 403), (headers, 200)):
                 conn.request("GET", "/api/live/context", headers=auth)
                 response = conn.getresponse()

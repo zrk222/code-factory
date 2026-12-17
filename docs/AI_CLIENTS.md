@@ -59,7 +59,9 @@ updates for the session. Compaction carries the last observation.
 
 **Factory Studio opens in the activity pane.** Expand **Factory Studio** in a compact pane to review the current scope and check the newest native or TypeScript First Proof receipt. The check reads local evidence on request. Use `factory studio` separately for actions that can change the project.
 
-For a hosted IDE, run `factory studio --attach --root . --no-browser --json` in the project. Open the returned loopback `url` through the IDE’s private preview on that same host. Compare `workspace_sha256` with the viewer health response before reusing a pane. A presentation request does not prove that a window opened. Keep the viewer private. The existing `factory studio --check` command only describes the server configuration.
+For a hosted IDE, run `factory studio --attach --root . --no-browser --json` in the project. Open the returned loopback `url` through the IDE’s private preview on that same host. A presentation request does not prove that a window opened. Keep the viewer private. The existing `factory studio --check` command only describes the server configuration.
+
+After an update, run the attach command from the same environment as the CLI you use for checks. If it returns a different URL, reopen the pane there. Live remembers up to four viewer builds per workspace and app. A read-only pane must return `factory.live-view.v1` from `/api/live/health`, with matching `workspace_sha256` and `viewer_sha256`. These identify the project context and viewer files. They do not authenticate the host or prove the code passed. An assisted session stays separate.
 
 Run a local `factory check` in a trusted worktree. With the matching FactoryLine extension installed, VS Code, Cursor and JetBrains can open Live beside your editor. Trust the project first. The extension checks the local address, workspace identity and freshness of the activity signal before displaying it. A closed panel stays closed until you open **FactoryLine: Open Live Activity** or use the JetBrains Live action.
 

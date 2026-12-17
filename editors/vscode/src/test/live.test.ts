@@ -18,6 +18,8 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
   const resolvedRoot = await fs.realpath(root);
   const scopedHash = (letter: string) => createHash("sha256").update(resolvedRoot + "-" + letter.repeat(24)).digest("hex");
   const workspaceId = scopedHash("a");
+  const build = "7".repeat(64);
+  let observedBuild: string | undefined;
   let requests = 0;
   let pulseRequests = 0;
   let latest: Record<string, unknown> | null = null;
@@ -25,12 +27,12 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
   const server = http.createServer((request, response) => {
     if (request.url === "/api/live/pulse") {
       pulseRequests += 1;
-      response.end(JSON.stringify({ schema: "factory.live-pulse.v1", workspace_sha256: observedHash, latest }));
+      response.end(JSON.stringify({ schema: "factory.live-pulse.v1", workspace_sha256: observedHash, viewer_sha256: observedBuild, latest }));
       return;
     }
     requests += 1;
     assert.equal(request.url, "/api/live/health");
-    response.end(JSON.stringify({ schema: "factory.live-view.v1", workspace_sha256: observedHash }));
+    response.end(JSON.stringify({ schema: "factory.live-view.v1", workspace_sha256: observedHash, viewer_sha256: observedBuild }));
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -185,7 +187,8 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
     await delay(30);
     assert.equal(requests, 0);
 
-    for (const fields of [{ host: "vscode" }, { started_ms: Date.now() - 31_000 }, { workspace_sha256: scopedHash("b") }]) {
+    for (const fields of [{ host: "vscode" }, { started_ms: Date.now() - 31_000 }, { workspace_sha256: scopedHash("b") },
+      { viewer_sha256: null }, { viewer_sha256: "invalid" }]) {
       await write(fields);
       onMarker(markerUri);
       await delay(60);
@@ -199,20 +202,32 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
     assert.equal(panels.length, 0);
 
     observedHash = workspaceId;
+    await write({ viewer_sha256: build });
+    for (const wrong of [undefined, "d".repeat(64)]) {
+      observedBuild = wrong;
+      const before = requests;
+      onMarker(markerUri);
+      await until(() => requests > before);
+      await delay(20);
+      assert.equal(panels.length, 0, "a new marker must not attach to an older viewer");
+    }
+    observedBuild = build;
     onMarker(markerUri);
     await until(() => panels.length === 1);
     const html = panels[0].webview.html;
     assert.match(html, /127\.0\.0\.1:\d+\/activity\?view=guided&amp;panel=1/);
     assert.deepEqual(focus, [true]);
     onMarker(markerUri);
-    await until(() => requests === 3);
+    await until(() => requests === 5);
     assert.equal(panels.length, 1);
+    observedBuild = undefined;
+    await write();
 
     panels[0].dispose();
     assert.deepEqual(dismissed, [workspaceId]);
     onMarker(markerUri);
     await delay(30);
-    assert.equal(requests, 3);
+    assert.equal(requests, 5);
     const second = { scheme: "file", fsPath: path.join(root, ".factory", "live-" + "b".repeat(24), "panel.json") };
     await fs.mkdir(path.dirname(second.fsPath));
     observedHash = scopedHash("b");
@@ -222,6 +237,13 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
     observedHash = workspaceId;
     visibleFiles = [second, markerUri];
     process.env.FACTORY_LIVE_AUTO = "off";
+    await write({ viewer_sha256: "broken" });
+    observedBuild = build;
+    await openLive();
+    assert.equal(panels.length, 2, "manual reopen must not fall back to a cached marker after drift");
+    assert.match(messages.pop()!, /reconnect/);
+    observedBuild = undefined;
+    await write();
     await openLive();
     assert(picked);
     assert.equal(panels.length, 3);
@@ -248,11 +270,19 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
     }));
     latest = {
       id: "operation-" + "0".repeat(20) + "-" + "a".repeat(32),
-      action: "check", state: "red", started_ms: issued - 2_000, elapsed_ms: 1_000,
+      action: "check", state: "red", started_ms: issued, elapsed_ms: 1,
     };
     const before = pulseRequests;
+    observedBuild = build;
     onMarker(third);
     await until(() => pulseRequests > before);
+    await delay(30);
+    assert.match(status.text, /Unknown$/);
+    assert.equal(panels.length, 3, "a different build cannot open the pane with a blocked verdict");
+    observedBuild = undefined;
+    latest = { ...latest, started_ms: issued - 2_000, elapsed_ms: 1_000 };
+    onMarker(third);
+    await until(() => pulseRequests > before + 1);
     assert.equal(panels.length, 3);
     assert.match(status.text, /Unknown$/);
 

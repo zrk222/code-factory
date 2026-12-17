@@ -24,19 +24,27 @@ import java.net.URI
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.security.MessageDigest
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
-internal data class LivePanelSignal(val port: Int, val workspace: String, val started: Long) {
+internal data class LivePanelSignal(val port: Int, val workspace: String, val started: Long, val viewer: String?) {
     val origin get() = "http://127.0.0.1:$port"
     val activity get() = "$origin/activity?view=guided&panel=1"
 
     fun isFresh(now: Long) = started in (now - 30_000)..now
 
+    fun matchesProject(root: String, directory: String): Boolean =
+        MessageDigest.getInstance("SHA-256")
+            .digest((root + directory.removePrefix("live")).toByteArray())
+            .joinToString("") { "%02x".format(it) } == workspace
+
     fun matchesHealth(json: String): Boolean = runCatching {
         val health = JsonParser.parseString(json).asJsonObject
+        val build = health.getAsJsonPrimitive("viewer_sha256")
         health.get("schema")?.asString == "factory.live-view.v1" &&
-            health.get("workspace_sha256")?.asString == workspace
+            health.get("workspace_sha256")?.asString == workspace &&
+            (build == null || build.isString) && build?.asString == viewer
     }.getOrDefault(false)
 
     companion object {
@@ -52,7 +60,11 @@ internal data class LivePanelSignal(val port: Int, val workspace: String, val st
             val started = marker.getAsJsonPrimitive("started_ms").takeIf { it.isNumber }
                 ?.asString?.toLongOrNull() ?: return null
             val workspace = marker.get("workspace_sha256")?.asString ?: return null
-            LivePanelSignal(port, workspace, started).takeIf {
+            val viewer = marker.getAsJsonPrimitive("viewer_sha256")?.let {
+                if (!it.isString || !digest.matches(it.asString)) return null
+                it.asString
+            }
+            LivePanelSignal(port, workspace, started, viewer).takeIf {
                 port in 1..65_535 && digest.matches(workspace) && it.isFresh(now)
             }
         }.getOrNull()
@@ -125,6 +137,7 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
         Files.newInputStream(marker, NOFOLLOW_LINKS).use { input ->
             val bytes = input.readNBytes(4_097)
             if (bytes.size > 4_096) null else LivePanelSignal.parse(bytes.toString(Charsets.UTF_8), now)
+                ?.takeIf { it.matchesProject(directory.parent.parent.toString(), directory.fileName.toString()) }
         }
     }.getOrNull()
 
