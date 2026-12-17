@@ -73,7 +73,25 @@ def test_live_reports_subsets_without_double_counting_or_estimating_cost(tmp_pat
         "cached": "9"
     }  # No whole-workspace cost from one session.
     assert usage["tokens_in"] == "14" and usage["tokens_out"] == "8"
+    assert usage["recent"] == dict(
+        sessions=2, peak_tokens="11", priced_sessions=1, peak_usd="0.125"
+    )
     assert "secret" not in str(usage)
+
+
+def test_session_alerts_ignore_history_and_preserve_unknown_costs():
+    from factoryline.live_activity import _session_peaks
+
+    now = datetime.now(timezone.utc)
+    older = (999, 999, now - timedelta(seconds=301), {"usd": 999})
+    edge = (7, 8, now - timedelta(seconds=300), {})
+    assert _session_peaks([older], now) is None
+    assert _session_peaks([older, edge], now) == dict(
+        sessions=1, peak_tokens="15", priced_sessions=0, peak_usd=None
+    )
+    assert _session_peaks([older, edge, (1, 2, now, {"usd": 0})], now) == dict(
+        sessions=2, peak_tokens="15", priced_sessions=1, peak_usd="0"
+    )
 
 
 def test_live_cold_host_inventory_rechecks_replacements_and_invalid_rows(
@@ -4293,6 +4311,60 @@ assert.equal(pairCLI.textContent,'');
         encoding="utf8",
     )
     subprocess.run([node, str(script)], check=True, timeout=30)
+
+
+def test_live_session_alerts_never_mix_sessions_or_change_savings(tmp_path):
+    from factoryline import live_activity as live
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    expect = api.expect
+    payload = live.live_view_snapshot(tmp_path)
+    recent = dict(sessions=2, priced_sessions=1, peak_tokens="80", peak_usd="0.08")
+    payload["host_usage"] = dict(
+        sessions=3, tokens_in="9000", tokens_out="400", action="reported", recent=recent
+    )
+    url = "http://studio.test/activity?view=guided&panel=1"
+    with api.sync_playwright() as playwright:
+        if not Path(playwright.chromium.executable_path).is_file():
+            pytest.skip("Live panel verification requires Chromium")
+        with playwright.chromium.launch() as browser:
+            page = browser.new_page(
+                viewport={"width": 360, "height": 740}, reduced_motion="reduce"
+            )
+            page.route(
+                url,
+                lambda r: r.fulfill(body=_activity_html("t"), content_type="text/html"),
+            )
+            page.route("http://studio.test/api/live", lambda r: r.fulfill(json=payload))
+            page.goto(url)
+            page.locator("#panel-meter").click()
+            warning = page.locator("#meter-warning")
+            tokens = page.get_by_label("Tokens per session")
+            usd = page.get_by_label("US$ per session")
+            expect(warning).to_be_hidden()
+            page.locator("#base-count").fill("200")
+            page.locator("#cf-count").fill("100")
+            tokens.fill("101")
+            expect(warning).to_be_hidden()
+            tokens.fill("100")
+            usd.fill("0.10")
+            expect(warning).to_contain_text("80% used · tokens + cost")
+            expect(warning).to_contain_text("Cost coverage incomplete")
+            tokens.fill("80")
+            expect(warning).to_contain_text("Limit reached · tokens")
+            usd.fill("1e4")
+            expect(usd).to_have_attribute("aria-invalid", "true")
+            expect(warning).to_contain_text("Limit reached · tokens")
+            expect(page.locator("#pair-result")).to_contain_text("100 saved")
+            expect(page.locator("#tokens-saved")).to_have_text("9,400 tokens")
+            assert page.evaluate("document.body.scrollWidth <= innerWidth")
+            page.evaluate("clearTimeout(timer); signal('offline', 'Disconnected')")
+            expect(warning).to_have_text("Alerts waiting for data")
+            page.locator("#clear-limits").press("Enter")
+            expect(warning).to_be_hidden()
+            expect(tokens).to_be_focused()
+            expect(usd).to_have_value("")
 
 
 def _assert_live_working_cards(page, snapshot, cards, expect):

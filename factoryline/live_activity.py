@@ -1692,6 +1692,20 @@ def _detail_totals(rows):
     }
 
 
+def _session_peaks(rows, now):
+    """Independent highs across recent sessions, without exposing session identities."""
+    recent = [r for r in rows if 0 <= (now - r[2]).total_seconds() <= 300]
+    if not recent:
+        return None
+    costs = [r[3]["usd"] for r in recent if "usd" in r[3]]
+    return dict(
+        sessions=len(recent),
+        peak_tokens=str(max(r[0] + r[1] for r in recent)),
+        priced_sessions=len(costs),
+        peak_usd=str(max(costs)) if costs else None,
+    )
+
+
 def _live_host_usage(root):
     """Keep host totals separate from Factory execution and paired savings."""
     empty = dict(sessions=0, tokens_in=None, tokens_out=None, updated_at=None)
@@ -1705,14 +1719,15 @@ def _live_host_usage(root):
     if not rows:
         return dict(empty, action="connect")
     latest = max(r[2] for r in rows)
-    age = (datetime.now(timezone.utc) - latest).total_seconds()
+    recent = _session_peaks(rows, datetime.now(timezone.utc))
     return dict(
         sessions=len(rows),
         tokens_in=str(sum(r[0] for r in rows)),
         tokens_out=str(sum(r[1] for r in rows)),
         updated_at=latest.isoformat(),
         detail=_detail_totals(rows),
-        action="reported" if age <= 300 else "stale",
+        recent=recent,
+        action="reported" if recent else "stale",
     )
 
 
