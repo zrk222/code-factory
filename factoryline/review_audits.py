@@ -2451,7 +2451,7 @@ def _benchmark_fixture_use(node: ast.AST) -> bool:
     )
 
 
-def _local_assertion_nodes(
+def _has_local_assertion(
     node: ast.AST,
     aliases: dict[str, str],
     helper_names: set[str] | None = None,
@@ -2459,12 +2459,12 @@ def _local_assertion_nodes(
     unittest_context: bool = False,
     strong: bool = False,
     nodes: list[ast.AST] | None = None,
-) -> list[ast.AST]:
+) -> bool:
+    """Stop at one witness. The diagnostic pass still collects every weak oracle."""
     nodes = _test_oracle_body_nodes(node, aliases) if nodes is None else nodes
     vacuous = _direct_test_vacuous_assertions(
         node, _scope_security_aliases(aliases, node)
     )
-    result = []
     for child in nodes:
         if not isinstance(child, (ast.Assert, ast.Call)) or not _effective_assertion(
             child, aliases
@@ -2483,8 +2483,8 @@ def _local_assertion_nodes(
         else:
             continue
         if not strong or _weak_assertion_reason(expression, aliases) is None:
-            result.append(child)
-    return result
+            return True
+    return False
 
 
 def _vacuous_unittest_call(node: ast.Call) -> bool:
@@ -2524,10 +2524,8 @@ def _meaningful_local_assertion(
     *,
     unittest_context: bool = False,
 ) -> bool:
-    return bool(
-        _local_assertion_nodes(
-            node, aliases, helper_names, unittest_context=unittest_context
-        )
+    return _has_local_assertion(
+        node, aliases, helper_names, unittest_context=unittest_context
     ) or _has_manual_failure(node, aliases)
 
 
@@ -2539,10 +2537,8 @@ def _strong_local_assertion(
     unittest_context: bool = False,
 ) -> bool:
     """Return true only when a helper carries a non-weak oracle."""
-    return bool(
-        _local_assertion_nodes(
-            node, aliases, helper_names, unittest_context=unittest_context, strong=True
-        )
+    return _has_local_assertion(
+        node, aliases, helper_names, unittest_context=unittest_context, strong=True
     ) or _has_manual_failure(node, aliases)
 
 
@@ -4325,15 +4321,13 @@ def _weak_test_oracle_finding(
     if uninvoked is not None:
         weak.append(uninvoked)
     weak = [(child, reason) for child, reason in weak if reason]
-    strong = bool(
-        _local_assertion_nodes(
-            node,
-            aliases,
-            helper_names,
-            unittest_context=unittest_context,
-            strong=True,
-            nodes=nodes,
-        )
+    strong = _has_local_assertion(
+        node,
+        aliases,
+        helper_names,
+        unittest_context=unittest_context,
+        strong=True,
+        nodes=nodes,
     )
     if strong:
         weak = oracle_misuse.retain_local_oracle_diagnostics(weak) + [
