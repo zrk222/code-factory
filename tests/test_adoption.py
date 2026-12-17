@@ -5874,6 +5874,122 @@ def test_safe_fix_source_rewrites_only_mechanical_findings():
         assert safe_fix_source(source, rows) == (source, [])
 
 
+@pytest.mark.parametrize(
+    "prefix, statement, code, column",
+    [
+        ("", "yaml.load(data, Loader=yaml.Loader)", "SECURITY_UNSAFE_YAML", 0),
+        (
+            "import yaml\nyaml = other\n",
+            "yaml.load(data, Loader=yaml.Loader)",
+            "SECURITY_UNSAFE_YAML",
+            0,
+        ),
+        (
+            "import yaml\nyaml.load = custom\n",
+            "yaml.load(data, Loader=yaml.Loader)",
+            "SECURITY_UNSAFE_YAML",
+            0,
+        ),
+        (
+            "import yaml\nsetattr(yaml, 'load', custom)\n",
+            "yaml.load(data, Loader=yaml.Loader)",
+            "SECURITY_UNSAFE_YAML",
+            0,
+        ),
+        ("import yaml\n", "yaml.load(*data)", "SECURITY_UNSAFE_YAML", 0),
+        (
+            "import yaml\n",
+            "yaml.load(data, Loader=yaml.Loader, other=True)",
+            "SECURITY_UNSAFE_YAML",
+            0,
+        ),
+        ("import yaml\n", "yaml.load(data, Loader=custom)", "SECURITY_UNSAFE_YAML", 0),
+        (
+            "import subprocess\nsubprocess = other\n",
+            'subprocess.run("ls -l", shell=True)',
+            "SECURITY_SHELL_COMMAND",
+            0,
+        ),
+        (
+            "import subprocess\nsubprocess.run = custom\n",
+            'subprocess.run("ls -l", shell=True)',
+            "SECURITY_SHELL_COMMAND",
+            0,
+        ),
+        (
+            "import subprocess\n",
+            'other.run("ls -l", shell=True)',
+            "SECURITY_SHELL_COMMAND",
+            0,
+        ),
+        (
+            "import subprocess\n",
+            'subprocess.run("ls -l", shell=True, executable="custom")',
+            "SECURITY_SHELL_COMMAND",
+            0,
+        ),
+        (
+            "import subprocess\n",
+            'subprocess.run("command.cmd arg", shell=True)',
+            "SECURITY_SHELL_COMMAND",
+            0,
+        ),
+        (
+            "import subprocess\n",
+            'subprocess.run(["echo"], shell=True)',
+            "SECURITY_SHELL_COMMAND",
+            0,
+        ),
+        (
+            "import subprocess\n",
+            'subprocess.run("bash -c command", shell=True)',
+            "SECURITY_SHELL_COMMAND",
+            0,
+        ),
+        (
+            "Exception = other\ntry:\n    work()\n",
+            "except:\n    pass",
+            "QUALITY_BARE_EXCEPT",
+            0,
+        ),
+        (
+            "from custom import Exception\ntry:\n    work()\n",
+            "except:\n    pass",
+            "QUALITY_BARE_EXCEPT",
+            0,
+        ),
+        (
+            "def work(Exception):\n    try:\n        run()\n",
+            "    except:\n        pass",
+            "QUALITY_BARE_EXCEPT",
+            4,
+        ),
+    ],
+)
+def test_safe_fix_source_refuses_ambiguous_bindings(prefix, statement, code, column):
+    from factoryline.adoption import safe_fix_source
+
+    source = prefix + statement + "\n"
+    finding = {"code": code, "line": prefix.count("\n") + 1, "column": column}
+    assert safe_fix_source(source, [finding]) == (source, [])
+
+
+def test_scan_fix_batches_unique_lines_and_refuses_ambiguous_edits(monkeypatch):
+    from factoryline import repair_loop as review
+
+    original, calls = review.safe_fix_source, []
+
+    def trace(source, rows):
+        calls.append(len(rows))
+        return original(source, rows)
+
+    monkeypatch.setattr(review, "safe_fix_source", trace)
+    rows = [*_AUTOFIX_FINDINGS, _AUTOFIX_FINDINGS[0]]
+    changes = review._line_fixes(_AUTOFIX_SOURCE.encode(), rows)
+    assert calls == [3]
+    assert [r["line"] for r in changes] == [12, 22]
+
+
 def test_scan_fix_reviews_mechanical_rewrites_through_one_writer(
     tmp_path, monkeypatch, capsys
 ):
@@ -5911,6 +6027,10 @@ def test_scan_fix_reviews_mechanical_rewrites_through_one_writer(
     assert "require an interactive terminal" in capsys.readouterr().err
     monkeypatch.setattr(review.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(review.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(review, "_review_key", lambda: "q")
+    assert main(flags + ["--fix"]) == 2
+    assert target.read_bytes() == original
+    capsys.readouterr()
     monkeypatch.setattr(review, "_review_key", lambda: "\r")
     assert main(flags + ["--fix"]) == 2
     out = capsys.readouterr().out

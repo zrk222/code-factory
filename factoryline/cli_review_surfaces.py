@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -619,35 +620,9 @@ def _terminal_pulse(args, root):
         print(f"{icon} CF {latest['action']} · {state}")
 
 
-def _module_imported(tree, module):
-    import ast
-
-    names = list(ast.walk(tree))
-    imports = [
-        n
-        for n in tree.body
-        if isinstance(n, ast.Import)
-        and any(a.name == module and a.asname is None for a in n.names)
-    ]
-    return len(imports) == 1 and not any(_rebinds(n, module) for n in names)
-
-
-def _rebinds(node, name):
-    import ast
-
-    if isinstance(node, ast.Name):
-        return node.id == name and not isinstance(node.ctx, ast.Load)
-    if isinstance(node, ast.alias):
-        return node.name == "*" or node.asname == name
-    if isinstance(node, ast.ImportFrom):
-        return any(a.name == name for a in node.names)
-    return name in (getattr(node, "name", None), getattr(node, "arg", None))
-
-
 def _mechanical_change(call, lines, imports):
     """Single-line direct calls. Never interpret a command or evaluate user code."""
     import ast
-    import re
 
     if not isinstance(call, ast.Call) or call.lineno != call.end_lineno:
         return
@@ -661,14 +636,19 @@ def _mechanical_change(call, lines, imports):
         return
     if "requests" in imports and re.fullmatch(r"requests\.get\(url\)", raw):
         return ("REQUEST_TIMEOUT", line, line.replace(raw, raw[:-1] + ", timeout=10)"))
-    if "subprocess" in imports and re.fullmatch(
-        r"""subprocess\.run\(\[(['"])[a-zA-Z0-9_.-]{1,40}\1\], *shell *= *True\)""", raw
-    ):
-        return ("SECURITY_SHELL_COMMAND", line, line.replace("True)", "False)"))
+
+
+def _local_module_shadow(root, name, module):
+    return any(
+        (base / entry).exists()
+        for base in (root, (root / name).parent)
+        for entry in (module, module + ".py")
+    )
 
 
 def _source_edits(root, source, matching):
     import ast
+    from .repair_loop import _module_imported
 
     name = source.get("path", "")
     if not name.endswith(".py") or source.get("bytes", 0) > 1048576:
@@ -676,19 +656,14 @@ def _source_edits(root, source, matching):
     raw = _read_current(root, name)
     if raw is None or _edit_digest(raw) != source.get("sha256"):
         raise ValueError(f"stale scan for {_display_value(name)}")
-    if b"shell" not in raw and b"requests.get" not in raw:
+    if b"requests.get" not in raw:
         return
     text = raw.decode("utf-8-sig")
     tree = ast.parse(text)
     imports = {
         m
-        for m in ("requests", "subprocess")
-        if _module_imported(tree, m)
-        and not any(
-            (base / entry).exists()
-            for base in (root, (root / name).parent)
-            for entry in (m, m + ".py")
-        )
+        for m in ("requests",)
+        if _module_imported(tree, m) and not _local_module_shadow(root, name, m)
     }
     lines = text.splitlines()
     for node in ast.walk(tree):
@@ -730,11 +705,27 @@ def _proposals(root, result):
 
 def _rewrite_edits(root, source, flagged, found):
     """yaml.safe_load, except Exception and argument lists, as reviewed line edits."""
-    from .adoption import _FIXABLE_RULES, _line_fixes
+    from .repair_loop import _FIXABLE_RULES, _line_fixes
 
     name = source.get("path", "")
-    rows = [r for r in flagged.get(name, []) if r.get("code") in _FIXABLE_RULES]
-    if not rows or not name.endswith(".py") or source.get("bytes", 0) > 1048576:
+    if (
+        name not in flagged
+        or not name.endswith(".py")
+        or source.get("bytes", 0) > 1048576
+    ):
+        return []
+    blocked = {
+        rule
+        for rule, module in (
+            ("SECURITY_UNSAFE_YAML", "yaml"),
+            ("SECURITY_SHELL_COMMAND", "subprocess"),
+        )
+        if _local_module_shadow(root, name, module)
+    }
+    rows = [
+        r for r in flagged.get(name, []) if r.get("code") in _FIXABLE_RULES - blocked
+    ]
+    if not rows:
         return []
     raw = _read_current(root, name)
     if raw is None or _edit_digest(raw) != source.get("sha256"):
@@ -787,6 +778,8 @@ def _show_patch(change):
         )
     if change["rule"] == "QUALITY_BARE_EXCEPT":
         print("except Exception no longer catches KeyboardInterrupt or SystemExit.")
+    if change["rule"] == "SECURITY_UNSAFE_YAML":
+        print("Safe loading rejects custom objects. Check the expected input format.")
     print("-", change["old"])
     print("+", change["new"])
 
