@@ -79,6 +79,56 @@ def test_live_reports_subsets_without_double_counting_or_estimating_cost(tmp_pat
     assert "secret" not in str(usage)
 
 
+def test_live_model_mix_is_bounded_private_and_deduplicated(tmp_path):
+    from factoryline import live_activity as live
+
+    def report(key, tokens):
+        return {
+            key: dict(
+                inputTokens=tokens,
+                cacheReadInputTokens=2,
+                cacheCreationInputTokens=1,
+                outputTokens=3,
+            )
+        }
+
+    event = dict(
+        type="result",
+        session_id="private",
+        modelUsage=report("claude-sonnet-4-5-20250929", 10)
+        | report("claude-sonnet-4-6", 2)
+        | report("claude-haiku-4-5", 1)
+        | report("private-claude-opus-4", 0),
+    )
+    raw = json.dumps(event).encode()
+    live.record_host_usage(tmp_path, "claude", raw)
+    usage = live._live_host_usage(tmp_path)
+    assert usage["recent"]["model_tokens"] == {
+        "sonnet": "24",
+        "haiku": "7",
+        "unknown": "6",
+    }
+    assert usage["detail"] == {"cached": "8", "written": "4"}
+    live.record_host_usage(tmp_path, "claude", raw)
+    assert live._live_host_usage(tmp_path) == usage
+    path = next((tmp_path / ".factory/live-usage").glob("*.json"))
+    data = live.live_record(path)
+    assert "private" not in str(data) and "20250929" not in str(data)
+    now = datetime.now(timezone.utc)
+    mixed = live._session_peaks([(0, 9, now, {}), (31, 6, now, data)], now)
+    assert mixed["model_tokens"]["unknown"] == "15"
+    expired = (now - timedelta(minutes=6)).isoformat()
+    live.write_live_record(path, dict(data, updated_at=expired))
+    live.record_host_usage(
+        tmp_path, "claude", json.dumps(dict(event, total_cost_usd=0.3)).encode()
+    )
+    stale = live._live_host_usage(tmp_path)
+    assert stale["recent"] is None and stale["detail"]["usd"] == "0.3"
+    assert stale["updated_at"] == expired
+    live.write_live_record(path, dict(data, model_opus=7))
+    assert live._live_host_usage(tmp_path)["action"] == "invalid"
+
+
 def test_session_alerts_ignore_history_and_preserve_unknown_costs():
     from factoryline.live_activity import _session_peaks
 
@@ -4320,7 +4370,13 @@ def test_live_session_alerts_never_mix_sessions_or_change_savings(tmp_path):
     api = pytest.importorskip("playwright.sync_api")
     expect = api.expect
     payload = live.live_view_snapshot(tmp_path)
-    recent = dict(sessions=2, priced_sessions=1, peak_tokens="80", peak_usd="0.08")
+    recent = dict(
+        sessions=2,
+        priced_sessions=1,
+        peak_tokens="80",
+        peak_usd="0.08",
+        model_tokens={"sonnet": "72", "unknown": "8"},
+    )
     payload["host_usage"] = dict(
         sessions=3, tokens_in="9000", tokens_out="400", action="reported", recent=recent
     )
@@ -4340,6 +4396,8 @@ def test_live_session_alerts_never_mix_sessions_or_change_savings(tmp_path):
             page.goto(url)
             page.locator("#panel-meter").click()
             warning = page.locator("#meter-warning")
+            models = page.locator("#meter-models")
+            expect(models).to_contain_text("Sonnet 72 · Unattributed 8")
             tokens = page.get_by_label("Tokens per session")
             usd = page.get_by_label("US$ per session")
             expect(warning).to_be_hidden()
@@ -4359,8 +4417,11 @@ def test_live_session_alerts_never_mix_sessions_or_change_savings(tmp_path):
             expect(page.locator("#pair-result")).to_contain_text("100 saved")
             expect(page.locator("#tokens-saved")).to_have_text("9,400 tokens")
             assert page.evaluate("document.body.scrollWidth <= innerWidth")
+            page.evaluate("clearTimeout(timer); sessionUsage = {}; showRecentModels()")
+            expect(models).to_contain_text("Model family unavailable")
             page.evaluate("clearTimeout(timer); signal('offline', 'Disconnected')")
             expect(warning).to_have_text("Alerts waiting for data")
+            expect(models).to_be_hidden()
             page.locator("#clear-limits").press("Enter")
             expect(warning).to_be_hidden()
             expect(tokens).to_be_focused()
@@ -5344,6 +5405,33 @@ def test_live_phone_auto_rewards_receipt_and_real_progress(tmp_path):
             page.locator("#panel-coach-label").click()
             page.locator("#studio-proof").click()
             expect(page.locator("#studio-result")).to_contain_text("Inputs changed")
+            result = page.locator("#studio-result")
+            proof = page.locator("#studio-proof")
+            page.evaluate("""() => {
+                const original = window.fetch;
+                window.fetch = (url, options) => {
+                    if (url !== "/api/live/studio") return original(url, options);
+                    window.fetch = original;
+                    return new Promise(resolve => {
+                        window.finishReview = () => resolve(Response.json({status: "CAUGHT"}));
+                    });
+                };
+            }""")
+            proof.press("Enter")
+            expect(result).to_contain_text("Checking")
+            page.locator("#pause").click()
+            expect(proof).to_be_disabled()
+            expect(result).not_to_contain_text("Checking")
+            page.locator("#pause").click()
+            expect(proof).to_be_enabled()
+            proof.click()
+            expect(result).to_contain_text("Inputs changed")
+            page.evaluate(
+                "() => { finishReview(); return new Promise(requestAnimationFrame); }"
+            )
+            expect(result).to_contain_text("Inputs changed")
+            page.evaluate("resetScope()")
+            expect(result).not_to_contain_text("Inputs changed")
             page.locator("#panel-coach-label").click()
             expect(page.locator("#token-savings #live-progress-card")).to_be_visible()
             expect(page.locator("#live-progress-arc")).to_have_attribute(

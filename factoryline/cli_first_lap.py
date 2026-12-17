@@ -785,6 +785,10 @@ def _check_static_actions(row, scan):
     return actions
 
 
+def _non_python_suffixes(paths):
+    return sorted({Path(p).suffix.lower() or "(no extension)" for p in paths} - {".py"})
+
+
 def _check_scan_actions(row, scan, paths, policy):
     gaps = _check_static_actions(row, scan)
     policy_report = row.get("file_policy", {})
@@ -802,9 +806,7 @@ def _check_scan_actions(row, scan, paths, policy):
         gaps.append(
             "Inspect offline pattern coverage and advisory leads with factory scan."
         )
-    other = sorted(
-        {Path(p).suffix.lower() or "(no extension)" for p in paths} - {".py"}
-    )
+    other = _non_python_suffixes(paths)
     if other:
         gaps.append(
             "Python static coverage excludes "
@@ -1665,7 +1667,7 @@ def _watch_session(args):
                 args._warm.clear()
                 raise ValueError("Send prepare, check or quit.")
             try:
-                report = _evaluate_check(args)
+                report = _evaluate_check(args, preparing=verb == "prepare")
                 if report["verdict"] != "PASS":
                     args._warm.clear()
                     if "reused_scan" in report:
@@ -1966,7 +1968,23 @@ def _empty_check(args, root, deadline, report, snapshot, rules):
     return "NO_CHANGES"
 
 
-def _daily_check(args, root, deadline, report):
+def _daily_proof(args, root, deadline, report, snapshot, blocked):
+    if args.agent and not args.since:
+        raise ValueError(
+            "Verify the agent policy on a clean revision with --since BASE --trust-tests."
+        )
+    if blocked:
+        return True
+    if args.trust_tests:
+        return _check_proof(root, deadline, snapshot["base"], report, args)
+    if args.since or args.agent:
+        report["actions"].append(
+            "First Proof skipped. Review project tests before enabling --trust-tests."
+        )
+    return False
+
+
+def _daily_check(args, root, deadline, report, *, preparing=False):
     snapshot, rules = _daily_inputs(args, root, deadline, report)
     if args.budget is None and not args.since:
         # Extend the original clock once. No new Git reads or second scan.
@@ -1983,6 +2001,12 @@ def _daily_check(args, root, deadline, report):
     paths = snapshot["paths"]
     if not paths:
         return _empty_check(args, root, deadline, report, snapshot, rules)
+    # The coverage warning in _check_scan_actions prevents PASS-only reuse.
+    if preparing and _non_python_suffixes(paths):
+        report["actions"].append(
+            "Run check to scan all staged files. This scope includes non-Python paths."
+        )
+        return "UNAVAILABLE"
     levels = {rules.get(Path(p).suffix.lower(), rules.get("*", "warn")) for p in paths}
     strict = args.strict or args.agent or bool(args.task) or "block" in levels
     report["policy"] = "block" if strict else "warn" if "warn" in levels else "observe"
@@ -1997,16 +2021,7 @@ def _daily_check(args, root, deadline, report):
     if args.since and required_block:
         return "BLOCK"
     blocked = _daily_coverage(args, root, deadline, report, snapshot)
-    if args.agent and not args.since:
-        raise ValueError(
-            "Verify the agent policy on a clean revision with --since BASE --trust-tests."
-        )
-    if args.trust_tests and not blocked:
-        blocked = _check_proof(root, deadline, snapshot["base"], report, args)
-    elif (args.since or args.agent) and not blocked:
-        report["actions"].append(
-            "First Proof skipped. Review project tests before enabling --trust-tests."
-        )
+    blocked = _daily_proof(args, root, deadline, report, snapshot, blocked)
 
     _recheck_inputs(args, root, deadline, report, snapshot)
     _daily_economy(report, root)
@@ -2327,7 +2342,7 @@ def _run_check(args):
     return _emit_check(args, _seal_check(_evaluate_check(args)))
 
 
-def _evaluate_check(args):
+def _evaluate_check(args, *, preparing=False):
     import time
 
     start = time.monotonic()
@@ -2345,7 +2360,7 @@ def _evaluate_check(args):
         _validate_check_args(args, budget, 300)
         report["task"] = args.task
         report["verdict"] = _daily_check(
-            args, Path(args.root).resolve(), start + budget, report
+            args, Path(args.root).resolve(), start + budget, report, preparing=preparing
         )
     except CheckDeadline as exc:
         if lane := getattr(exc, "lane", None):
@@ -2932,6 +2947,7 @@ def _render_human_scan(args, result, code, elapsed):
         max_files=args.max_files,
         elapsed=elapsed,
         hidden=hidden,
+        detailed=detailed,
     )
     if rows and not _scan_review_requested(args):
         _print_fix_hint(args, result)
@@ -3072,7 +3088,8 @@ def _attach_fast_checks(result: dict, args: Any) -> None:
     )
 
 
-def _print_scan_summary(result: dict, code: int) -> None:
+def _print_scan_summary(result: dict, code: int, findings=lambda: 0) -> int:
+    """Print the result, then the findings, then the gate and state lines."""
     gate = result.get("gate") or {}
     text, style = _scan_result_line(result)
     if code and gate.get("decision") == "PASS":
@@ -3081,12 +3098,41 @@ def _print_scan_summary(result: dict, code: int) -> None:
             "red",
         )
     print("result   : " + _paint(text, style))
+    count = findings()
     _print_scan_gate(gate)
     if gate.get("accepted"):
         print(f"before baseline: state {result['state']}, verdict {result['verdict']}")
     else:
         print(f"state    : {result['state']}")
         print(f"verdict  : {result['verdict']}")
+    return count
+
+
+def _print_collection_state(security: dict) -> None:
+    collection = security.get("oracle_context", {}).get("static_pytest_collection", {})
+    if collection.get("collection_state") == "UNKNOWN":
+        print(
+            f"collection: UNKNOWN ({collection.get('path') or 'collection hooks'}; {collection.get('reason', 'unmodeled collection')}); source findings retained; test behavior has not been verified."
+        )
+    elif collection.get("collection_state") == "DISCOVERY_ONLY":
+        print(
+            f"collection: {len(collection['static_test_sources'])} test modules and "
+            f"{len(collection['static_doctest_sources'])} Python doctest modules matched static discovery; "
+            "imports and test behavior have not been verified."
+        )
+
+
+def _print_scan_exit(code: int, detailed: bool) -> None:
+    if not detailed:
+        print(f"exit     : {code}")
+        return
+    print(
+        "scope    : Python static checks. JS/shell and other languages need applicable workers for measured coverage."
+    )
+    print(
+        f"exit     : {code}; 0=no blocking findings/checks (advisories may remain), "
+        "1=--fail-on met by new findings, 2=blocked/invalid or --strict policy unmet."
+    )
 
 
 def _print_repo_scan(
@@ -3097,9 +3143,12 @@ def _print_repo_scan(
     max_files: int | None = None,
     elapsed: float | None = None,
     hidden=(),
+    detailed: bool = True,
 ) -> None:
     print("factory scan\n" + "=" * 44)
-    _print_scan_summary(result, code)
+    finding_count = _print_scan_summary(
+        result, code, lambda: _print_scan_findings(result, hidden)
+    )
     _print_scan_elapsed(result, elapsed)
     _print_staged_scope(result)
     _print_file_policy(result.get("file_policy"))
@@ -3119,33 +3168,17 @@ def _print_repo_scan(
     )
     if result["state"] == "BLOCKED":
         _print_scan_blocking_reason(security, coverage, result.get("gate") or {})
-    collection = security.get("oracle_context", {}).get("static_pytest_collection", {})
-    if collection.get("collection_state") == "UNKNOWN":
-        print(
-            f"collection: UNKNOWN ({collection.get('path') or 'collection hooks'}; {collection.get('reason', 'unmodeled collection')}); source findings retained; test behavior has not been verified."
-        )
-    elif collection.get("collection_state") == "DISCOVERY_ONLY":
-        print(
-            f"collection: {len(collection['static_test_sources'])} test modules and "
-            f"{len(collection['static_doctest_sources'])} Python doctest modules matched static discovery; "
-            "imports and test behavior have not been verified."
-        )
-    print(
-        "scope    : Python static checks. JS/shell and other languages need applicable workers for measured coverage."
-    )
-    print(
-        f"exit     : {code}; 0=no blocking findings/checks (advisories may remain), "
-        "1=--fail-on met by new findings, 2=blocked/invalid or --strict policy unmet."
-    )
+    _print_collection_state(security)
+    _print_scan_exit(code, detailed)
     if result.get("state") in {"INCOMPLETE", "BLOCKED"}:
         audited_n = coverage.get("files_audited", 0)
         disc_n = coverage.get("files_discovered", 0)
         print(f"covered  : Python static checks ({audited_n}/{disc_n} files)")
         _print_scan_gaps(result)
-    print(
-        "evidence : INCOMPLETE means missing evidence or review; a clean static scan is not runtime coverage or release approval."
-    )
-    finding_count = _print_scan_findings(result, hidden)
+    if detailed:
+        print(
+            "evidence : INCOMPLETE means missing evidence or review; a clean static scan is not runtime coverage or release approval."
+        )
     _print_oracle_hint(result)
     _print_scan_lane_blocks(result)
     _print_worker_coverage(_worker_coverage(result))
@@ -3157,6 +3190,11 @@ def _print_repo_scan(
     )
     if error:
         print(f"error    : {error}", file=sys.stderr)
+    if not detailed:
+        print(
+            "details  : factory scan --explain adds the coverage scope, "
+            "exit-code legend and evidence notes"
+        )
 
 
 _RULE_FIXES = {
@@ -3343,6 +3381,23 @@ def _unknown_flag_message(parser: Any, message: str) -> tuple[str, str]:
     return prog, "unrecognized arguments; see --help"
 
 
+_SEVERITY_ORDER = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
+
+
+def _severity_breakdown(rows: list) -> str:
+    """' (2 HIGH, 1 MEDIUM)' so the heading agrees with the result line."""
+    counts: dict[str, int] = {}
+    for row in rows:
+        label = str(row.get("severity") or "INFO").upper()
+        counts[label] = counts.get(label, 0) + 1
+    order = sorted(
+        counts,
+        key=lambda s: _SEVERITY_ORDER.index(s) if s in _SEVERITY_ORDER else 9,
+    )
+    parts = [f"{counts[label]} {label}" for label in order]
+    return f" ({', '.join(parts)})" if parts else ""
+
+
 def _print_scan_findings(result: dict, hidden=()) -> int:
     displayed = [r for r in _scan_findings(result) if id(r) not in hidden]
     if hidden:
@@ -3352,7 +3407,10 @@ def _print_scan_findings(result: dict, hidden=()) -> int:
     has_credential_leads = any(
         row.get("code") == "SECURITY_HARDCODED_SECRET" for row in displayed
     )
-    print(f"{'results ' if has_credential_leads else 'findings'} : {len(displayed)}")
+    print(
+        f"{'results ' if has_credential_leads else 'findings'} : {len(displayed)}"
+        + _severity_breakdown(displayed)
+    )
     for row in displayed:
         code = row.get("code", row.get("rule_id", row.get("finding_id", "FINDING")))
         label = row.get("severity", "INFO")

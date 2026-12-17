@@ -2095,11 +2095,16 @@ def test_cli_no_args_returns_agent_home_with_definitive_empty_states(
     monkeypatch.chdir(tmp_path)
     assert main([]) == 0
     out = capsys.readouterr().out
-    assert "description: Local code audit and next action" in out
-    assert "receipts: 0" in out
-    assert "passports: 0" in out
-    assert "loop_passports: 0" in out
-    assert "action: Inspect evidence gaps\n" in out
+    lines = out.splitlines()
+    assert lines[0] == f"Code Factory: {tmp_path.name}"
+    assert "next     : Inspect evidence gaps" in lines
+    assert (
+        "proof    : 0 receipts, 0 traces, 0 challenges, 0 passports, 0 loop passports"
+        in lines
+    )
+    assert any(line.startswith("run      : factory ") for line in lines)
+    # Plain words for agents: no internal paths, raw state names or star request.
+    assert "bin:" not in out and "NOT_REQUESTED" not in out and "star" not in out
     assert not (tmp_path / ".factory").exists()
 
 

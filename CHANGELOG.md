@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Require current evidence for each changed dependency manifest in `factory check` (#754).
+- Show recent session token and cost warnings separately from measured savings in Live (#759).
+- Bind IDE handoffs to the workspace and viewer build. Detect broken installations and stop waiting when a viewer exits (#757, #758).
+- Recover verified scan verdicts in VS Code when the editor drops a file event (#756).
+- Keep fleet deadlines within budget, recheck Git references and tie PR recovery to its comparison base (#752, #753).
+- Stream staged Git objects in bounded batches and avoid launching Git on every idle Live refresh (#751, #755).
+- Give Claude Code one scoped RED-TEAM review checkpoint before packaging when a PR check requires it (#760).
+- Recognize report filenames, versions, times and owner emails in their named metadata fields while retaining local destination checks.
+
+- `factory scan` lists findings right after the result line, with a severity breakdown that matches it. The coverage scope, exit-code legend and evidence notes move behind `--explain`. Bare `factory` in a script or agent prints plain next-step, state, brick and proof lines instead of internal names, paths and a star request.
 - Review Python repairs with `factory scan --fix`, triage individual findings, explain a finding ID, and undo a reviewed edit. Set shared scan defaults in `factory.toml`.
 - `factory scan --fix` also offers `yaml.safe_load`, `except Exception` and argument lists for literal shell commands. A plain scan says how many safe fixes are ready. Agents can list the edits with `factory scan --fix --json`, which writes nothing.
 - See the last check in a terminal or the VS Code status bar. Track a persisted feature in VS Code and OpenCode, and use a bounded Claude Code stop check with current Polymath guidance.
