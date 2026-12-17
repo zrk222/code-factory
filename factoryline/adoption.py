@@ -2924,6 +2924,15 @@ def _seal_repo_scan_result(
     if not source_partition and (
         rows := _polyglot_coverage(result, security_error, file_inputs)
     ):
+        from .protocol import bind_local_policy
+
+        if not result["assessment"]["files_truncated"]:
+            bind_local_policy(
+                rows,
+                result["file_policy"],
+                file_inputs,
+                static_only=result.get("deep_audit") is None and not security_error,
+            )
         result["worker_coverage"] = rows
     if source_partition:
         index, count = source_partition

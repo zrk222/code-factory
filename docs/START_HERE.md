@@ -208,6 +208,13 @@ On a clean revision, run `factory check --since origin/main --deep`.
 The staged check stays offline.
 
 Read the Polyglot panel in Live or `worker_coverage` in the scan receipt.
+**Local policy** (`local_checked`) counts source files that completed bounded
+literal and integrity checks. The scanner checks polyglot source before other
+files within the same file and byte limits. The receipt lists each omission.
+**Native workers** (`covered`) counts independently tracked worker observations.
+With `--static-only` or a staged check the workers stay off. An older receipt
+without a local count leaves it unknown. Neither count is detection accuracy.
+
 For example, **Rust 1/2** means the worker observed one of two inventoried
 files. A signature alone covers zero files. A missing worker stays unmeasured,
 and a partial run stays incomplete. Full file counts still require independent
