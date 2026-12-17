@@ -499,6 +499,7 @@
         "tests/test_review_audits.py::test_reported_canary_fixture_and_mutation_are_newline_portable",
         "tests/test_review_audits.py::test_reported_canary_test_mutations_keep_finding_after_admission",
         "tests/test_review_audits.py::test_reported_canary_consumer_mutations_keep_finding_after_admission",
+        "tests/test_operations_control_plane.py::test_fleet_dashboard_live_priority_and_historical_checkpoints",
         "tests/test_cli_bootstrap.py::test_daily_checkpoint_stops_later_missions_and_preserves_first_failure",
         "tests/test_adoption.py::test_command_and_flag_typos_suggest_the_closest_match",
         "tests/test_adoption.py::test_friendly_parse_error_and_factory_parser_name_the_closest_match",
@@ -529,6 +530,7 @@
         "factoryline/cli.py",
         "factoryline/cli_bootstrap.py",
         "factoryline/cli_controls.py",
+        "docs/CONTINUOUS_CONTROLS.md",
         "factoryline/continuous_controls.py",
         "factoryline/repair_loop.py",
         "tests/test_repair_sandbox.py",
@@ -1432,6 +1434,7 @@
         "pytest",
         "-q",
         "--junitxml=.factory/github-proof-review/muse-signed-read-scope.xml",
+        "tests/test_meta_connector_api.py::test_hosted_boundary_requires_auth_challenge",
         "tests/test_meta_connector_api.py::test_muse_signed_read_bound_to_scope_account_payload_and_expiry",
         "tests/test_meta_connector_api.py::test_muse_denied_excluded_and_unconfigured_reads_do_not_receive_proof",
         "tests/test_meta_connector_api.py::test_muse_signer_rejects_non_read_and_unbound_targets",
@@ -1441,6 +1444,8 @@
         "tests/test_deep_audit.py::test_worker_images_ship_entrypoint_import_closure_and_detect_omissions"
       ],
       "inputs": [
+        "SECURITY.md",
+        ".github/workflows/hosted-adapter.yml",
         "api/index.py",
         "context/PROGRESS.md",
         "evidence/core-proof-review-request.json",
@@ -1833,6 +1838,7 @@
         "tests/test_deep_audit.py::test_worker_images_ship_entrypoint_import_closure_and_detect_omissions",
         "tests/test_enterprise_receipts.py::test_require_commercial_issuer_binds_nested_content_not_key_order",
         "tests/test_product_missions.py::test_analyze_product_source_keeps_one_snapshot_for_strict_and_preview_intake",
+        "tests/test_benchmark_lab.py::test_study_role_pins_and_artifacts",
         "tests/test_benchmark_lab.py::test_study_runner_manifest_freezes_full_policy"
       ],
       "inputs": [

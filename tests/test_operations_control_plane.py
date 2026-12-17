@@ -1341,3 +1341,106 @@ def test_metrics_and_telemetry_share_atomic_writer_and_schema(tmp_path, monkeypa
         ops_telemetry._atomic_json(target, {"version": 2})
     assert target.read_bytes() == before
     assert list(tmp_path.iterdir()) == [target]
+
+
+def test_fleet_dashboard_live_priority_and_historical_checkpoints(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import continuous_controls as controls, live_activity
+
+    root = tmp_path / "fleet"
+    root.mkdir()
+    for name in ("active", "broken", "unknown"):
+        (root / name).mkdir()
+    manifest = root / "fleet.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema": controls.FLEET_SCHEMA,
+                "repositories": [
+                    {
+                        "id": "active",
+                        "path": "active",
+                        "policy": "private-policy.json",
+                        "risk": "CRITICAL",
+                    },
+                    {
+                        "id": "broken",
+                        "path": "broken",
+                        "policy": "private-policy.json",
+                        "risk": "LOW",
+                    },
+                    {
+                        "id": "unknown",
+                        "path": "unknown",
+                        "policy": "private-policy.json",
+                        "risk": "HIGH",
+                    },
+                ],
+            }
+        )
+    )
+    key = tmp_path / "state-key"
+    key.write_bytes(b"k" * 32)
+    checkpoint_path, secret, queue_id = controls._fleet_queue_paths(
+        root, "fleet.json", key
+    )
+    state = controls._fleet_queue_load(checkpoint_path, secret, queue_id)
+    state["manifest_sha256"] = controls._sha_bytes(manifest.read_bytes())
+    state["rows"]["active"] = {"verdict": "PASS", "private": "PRIVATE-PAYLOAD"}
+    controls._fleet_queue_save(checkpoint_path, secret, state)
+    monkeypatch.setattr(
+        live_activity,
+        "workspace_activity",
+        lambda root: {
+            "active": {"running_bricks": 2, "attention_bricks": 0},
+            "broken": {"running_bricks": 0, "attention_bricks": 1},
+            "unknown": {},
+        }[root.name],
+    )
+    monkeypatch.setattr(
+        controls, "load_policy_pack", lambda *_: {"controls": [], "status": "ENFORCED"}
+    )
+    before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    controls.fleet_dashboard(root, "fleet.json", state_key=str(key))
+    assert {p: p.read_bytes() for p in root.rglob("*") if p.is_file()} == before
+    args = [
+        "controls",
+        "fleet",
+        "--root",
+        str(root),
+        "--manifest",
+        "fleet.json",
+        "--dashboard",
+        "--state-key",
+        str(key),
+    ]
+    assert main([*args, "--json"]) == 0
+    output = capsys.readouterr().out
+    result = json.loads(output)
+    assert result["running_bricks_observed"] == 2
+    assert result["attention_bricks_observed"] == 1
+    assert result["activity_unavailable"] == 1
+    assert result["checkpoint_source"] == "authenticated_historical"
+    assert [row["id"] for row in result["repositories"]] == [
+        "broken",
+        "active",
+        "unknown",
+    ]
+    assert result["repositories"][1]["last_checkpoint_verdict"] == "PASS"
+    assert result["release_approval"] is False
+    assert "PRIVATE-PAYLOAD" not in output and "private-policy" not in output
+    assert str(root) not in output
+    assert main(args) == 0
+    assert "REVIEW_LIVE_FAILURE" in capsys.readouterr().out
+    assert all(path.read_bytes() == contents for path, contents in before.items())
+    manifest.write_bytes(manifest.read_bytes() + b"\n")
+    stale = controls.fleet_dashboard(root, "fleet.json", state_key=str(key))
+    assert stale["checkpoint_source"] == "stale_or_missing"
+    assert all(row["last_checkpoint_verdict"] is None for row in stale["repositories"])
+    assert main([*args, "--workers", "2"]) != 0
+    assert main([*args, "--workers", "2", "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["verdict"] == "ERROR"
+    checkpoint_path.write_text('{"body": {}, "mac": "invalid"}')
+    assert main([*args, "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "E_FLEET_STATE_AUTH"

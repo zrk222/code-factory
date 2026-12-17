@@ -307,16 +307,18 @@ jobs:
   receipt-freshness:
     name: Proof receipt freshness
     needs: advisory-proof-review
-    if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: needs.advisory-proof-review.result == 'success'
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.advisory-proof-review.result == 'success'
         with:
           name: cf-proof-candidate-${{ github.run_attempt }}
           path: ${{ runner.temp }}/review
@@ -329,7 +331,10 @@ jobs:
           PRODUCER: ${{ needs.advisory-proof-review.result }}
         run: |
           set -euo pipefail
-          test "$PRODUCER" = success
+          test "$PRODUCER" = success || {
+            echo "::error::A successful same-repository proof is required. Review fork changes on a trusted branch."
+            exit 1
+          }
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.state,.head.sha,.base.sha]' > "$RUNNER_TEMP/revisions.json"
           python -I - <<'PY'
           import hashlib, json, os, re, subprocess

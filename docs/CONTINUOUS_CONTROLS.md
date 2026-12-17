@@ -38,6 +38,19 @@ writes a content-addressed evaluation. `dossier` emits JSON, Markdown, and
 Mermaid files suitable for a PR comment or IDE Mission Control. `fleet` reports
 which repositories inherit the baseline and which controls are missing.
 
+## Cross-repository dashboard
+
+Run `factory controls fleet --dashboard --root . --manifest controls/fleet.json`
+from a workspace containing the registered repositories. Add `--json` for the
+machine-readable view. The dashboard ranks active failures, prior unsuccessful
+checks and policy gaps before routine work, then orders by risk. Missing activity
+is shown separately. No checks are launched.
+
+Use `--state-key` with the same external key as the resumable queue to show
+authenticated **historical** verdicts. A changed manifest hides old verdicts.
+For a current result, run `factory controls fleet --check` on the same manifest.
+The CLI still records its own local command history.
+
 ## Fail-closed guarantees
 
 - Parent packs are workspace-contained and SHA-256 bound. Deleted controls,

@@ -397,6 +397,8 @@ Dropping the case flagged for identity leakage as a sensitivity check gives
 `hunter`, `verify`, `caller`, `falsify`, `labeller_a`, `labeller_b` and
 `adjudicator`. Each role pins `provider`, `model`, `revision` (date or commit
 digest) and `prompt_sha256`. The receipt's `observed_roles` must match.
+For a date pin the model ID must end in that exact snapshot date, including
+its separators. Matching aliases in both records still fail.
 This checks recorded declarations. It cannot authenticate a model provider
 or retroactively pin historical v1 studies.
 

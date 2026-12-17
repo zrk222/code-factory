@@ -25,6 +25,18 @@ The fixes retain required metadata and exact host, origin, and bearer checks.
 The review covered the local transport. Hosted runtime coverage was unavailable.
 
 
+## Hosted connector verification (December 17, 2026)
+
+On the public 0.53.1 deployment, readiness returned HTTP 200, capabilities
+reported receipt-backed operation, and an anonymous MCP tools-list request
+returned HTTP 401 with a Bearer challenge. The hosted adapter workflow repeats
+these read-only checks from main and stores the results in `hosted-boundary`.
+No credentials or response bodies enter the receipt.
+
+The isolated suite exercises tenant separation, account revocation and
+PostgreSQL persistence. These tests do not establish live cross-tenant isolation.
+A full independent hosted red-team assessment remains outstanding.
+
 ## Historical red-team report (November 19, 2026)
 
 The following attributed report is retained from the original PR, with invalid

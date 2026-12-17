@@ -4097,6 +4097,10 @@ def verify_study_roles(plan, observed):
                 if len(revision) == 10
                 else f"{revision[:4]}-{revision[4:6]}-{revision[6:]}"
             )
+            _check_study(
+                pin["model"].endswith("-" + revision),
+                "Model ID differs from pinned snapshot",
+            )
         _check_study(_hash(pin["prompt_sha256"]), "Invalid prompt digest")
     return dict(
         schema="factory.role-comparison.v1", matched=roles, provider_attested=False
