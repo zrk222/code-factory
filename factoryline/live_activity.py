@@ -1550,6 +1550,28 @@ def _host_counts(host, event):
     raise ValueError("Expected a cumulative host usage event")
 
 
+_MODEL_COUNTERS = ("model_sonnet", "model_opus", "model_haiku")
+
+
+def _model_counts(models):
+    """Project validated cumulative usage onto fixed buckets. Drop all host keys."""
+    fields = (
+        "inputTokens",
+        "cacheReadInputTokens",
+        "cacheCreationInputTokens",
+        "outputTokens",
+    )
+    totals = {}
+    for name, row in models.items():
+        match = re.fullmatch(
+            r"claude-(opus|sonnet|haiku)-[0-9](?:-[0-9]{1,2})?(?:-[0-9]{8})?", name
+        )
+        if match:
+            key = "model_" + match[1]
+            totals[key] = totals.get(key, 0) + sum(row[k] for k in fields)
+    return totals
+
+
 def _host_detail(host, event):
     """Only cumulative subsets and reported USD. Never infer charges from token counts."""
     if host == "codex":
@@ -1564,6 +1586,7 @@ def _host_detail(host, event):
             row["cacheCreationInputTokens"] for row in event["modelUsage"].values()
         ),
         usd=event.get("total_cost_usd"),
+        **_model_counts(event["modelUsage"]),
     )
 
 
@@ -1582,7 +1605,17 @@ def _counter_detail(row, incoming, outgoing):
     cost = row.get("usd")
     if type(cost) in (int, float) and 0 <= cost <= 10**9:
         detail["usd"] = cost
-    return detail
+    return detail | _validated_models(row, incoming + outgoing)
+
+
+def _validated_models(row, total):
+    models = {key: row[key] for key in _MODEL_COUNTERS if key in row}
+    if (
+        any(type(n) is not int or n < 0 for n in models.values())
+        or sum(models.values()) > total
+    ):
+        raise ValueError("Invalid model subtotals")
+    return models
 
 
 def _host_record(path):
@@ -1627,21 +1660,23 @@ def record_host_usage(root, host, raw):
 
 
 def _update_host_record(path, incoming, outgoing, detail):
+    reported = None
     if path.exists():
-        before_in, before_out, _, old = _host_record(path)
+        before_in, before_out, previous, old = _host_record(path)
         if incoming < before_in or outgoing < before_out:
             raise ValueError("Out-of-order host totals")
         if any(detail[k] < old[k] for k in detail.keys() & old.keys()):
             raise ValueError("Out-of-order host detail")
         if (incoming, outgoing) == (before_in, before_out):
-            detail = old | detail
+            detail = _counter_detail(old | detail, incoming, outgoing)
             if detail == old:
                 return
+            reported = previous.isoformat()
     write_live_record(
         path,
         dict(
             session_sha256=path.stem,
-            updated_at=_now(),
+            updated_at=reported or _now(),
             tokens_in=incoming,
             tokens_out=outgoing,
             **detail,
@@ -1686,10 +1721,23 @@ def _host_rows(store):
 def _detail_totals(rows):
     from decimal import Decimal
 
-    keys = set.intersection(*(set(row[3]) for row in rows))
+    keys = set.intersection(*(set(row[3]) for row in rows)).difference(_MODEL_COUNTERS)
     return {
         key: str(sum(Decimal(str(row[3][key])) for row in rows)) for key in sorted(keys)
     }
+
+
+def _recent_models(recent):
+    totals = {}
+    for key in _MODEL_COUNTERS:
+        if count := sum(row[3].get(key, 0) for row in recent):
+            totals[key.removeprefix("model_")] = count
+    if not totals:
+        return {}
+    remainder = sum(r[0] + r[1] for r in recent) - sum(totals.values())
+    if remainder:
+        totals["unknown"] = remainder
+    return {"model_tokens": {k: str(v) for k, v in totals.items()}}
 
 
 def _session_peaks(rows, now):
@@ -1703,6 +1751,7 @@ def _session_peaks(rows, now):
         peak_tokens=str(max(r[0] + r[1] for r in recent)),
         priced_sessions=len(costs),
         peak_usd=str(max(costs)) if costs else None,
+        **_recent_models(recent),
     )
 
 
