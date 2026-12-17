@@ -521,7 +521,7 @@ def _print_scan_blocking_reason(
         )
     elif blocking:
         print(
-            f"why      : BLOCKED: {len(blocking)} HIGH or CRITICAL source results. Review their locations below."
+            f"why      : BLOCKED: {len(blocking)} HIGH or CRITICAL source results, listed above."
         )
 
 

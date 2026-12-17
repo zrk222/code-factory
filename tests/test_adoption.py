@@ -5866,6 +5866,18 @@ def test_scan_leads_with_a_plain_result_and_says_how_to_fix_each_finding(
     lines = out.splitlines()
     assert lines[2] == "result   : 1 problem to fix before release (1 HIGH)."
     assert "fix: pass the command as a list of arguments and drop shell=True" in out
+    # Findings come straight after the result; the fixed legends wait for --explain.
+    assert lines[3] == "findings : 1 (1 HIGH)"
+    assert out.index("findings :") < out.index("gate     :") < out.index("inventory:")
+    assert "exit     : 2\n" in out and "evidence :" not in out
+    assert lines[-1] == (
+        "details  : factory scan --explain adds the coverage scope, "
+        "exit-code legend and evidence notes"
+    )
+    assert main(["scan", "--root", str(tmp_path), "--static-only", "--explain"]) == 2
+    out = capsys.readouterr().out
+    assert "evidence : INCOMPLETE means" in out and "1=--fail-on met" in out
+    assert "details  :" not in out
 
     (tmp_path / "ship.py").write_text("def ship(order):\n    return order\n")
     assert main(["scan", "--root", str(tmp_path), "--static-only"]) == 0
