@@ -3369,6 +3369,7 @@ def test_live_weekly_checks_count_distinct_receipts_and_survive_rotation(tmp_pat
         report["receipt_sha256"] = compat_sha(report) if sealed else "a" * 64
         live.record_daily_check(tmp_path, report, operation=operation.path)
         operation.record(status="finished", exit_code=code)
+        return report["receipt_sha256"]
 
     run("1", "PASS", 100)
     run("1", "PASS", 10, reused=True)
@@ -3376,8 +3377,8 @@ def test_live_weekly_checks_count_distinct_receipts_and_survive_rotation(tmp_pat
     run("3", "PASS", 2, sealed=False)
     run("3", "PASS", 2, code=1)
     run("2", "BLOCK", 50, code=2)
-    run("2", "INCOMPLETE", 50)
-    run("2", "PASS", 20, repair=True)
+    before = run("2", "INCOMPLETE", 50)
+    after = run("2", "PASS", 20, repair=True)
     run("2", "PASS", 20, repair=True)
 
     for path in directory.glob("operation-*"):
@@ -3392,6 +3393,17 @@ def test_live_weekly_checks_count_distinct_receipts_and_survive_rotation(tmp_pat
     )
     live._weekly_checks.cache_clear()
     weekly = live.live_view_snapshot(tmp_path)["weekly"]
+    recovery = weekly.pop("last_recovery")
+    assert recovery == dict(
+        pinned_proposal=False,
+        attempts=2,
+        before=before,
+        after=after,
+        verdict="INCOMPLETE",
+        before_ms=50,
+        after_ms=20,
+        guidance=live.REPAIR_ACTIONS["static"],
+    )
     assert weekly == dict(
         checks=5,
         passes=2,
@@ -3415,6 +3427,127 @@ def test_live_weekly_checks_count_distinct_receipts_and_survive_rotation(tmp_pat
         assert live.live_view_snapshot(tmp_path)["weekly"]["checks"] == 0
     shutil.rmtree(checks)
     assert live.live_view_snapshot(tmp_path)["weekly"]["checks"] == 0
+
+
+@pytest.mark.parametrize(
+    "change", ["snapshot", "target", "overlap", "tampered", "pass"]
+)
+def test_live_recovery_memory_needs_matching_verified_retries(tmp_path, change):
+    from factoryline import compat_sha, live_activity as live
+
+    directory = live.live_directory(tmp_path, create=True)
+
+    def start(label, value, passed=False):
+        op = live.LiveOperation(directory, "factory", "check", "terminal", target=label)
+        report = dict(
+            schema="factory.check.v1",
+            task="fix",
+            scope="staged",
+            verdict="PASS" if passed else "BLOCK",
+            lanes=[],
+            elapsed_ms=value,
+            snapshot={
+                "change_sha256": ("a" if change == "snapshot" and passed else "b") * 64
+            },
+        )
+        if passed and change != "pass":
+            report["regression"] = dict(
+                state="VERIFIED",
+                patch_sha256="a" * 64,
+                proof_sha256="b" * 64,
+                rehearsal_sha256="c" * 64,
+                contract_sha256="d" * 64,
+            )
+        report["receipt_sha256"] = compat_sha(report)
+        live.record_daily_check(tmp_path, report, operation=op.path)
+        return op
+
+    ok = start("one", 30, True) if change == "overlap" else None
+    for elapsed in (10, 20):
+        op = start("one", elapsed)
+        if change == "tampered":
+            path = op.path.with_suffix(".daily")
+            data = live.live_record(path)
+            data["elapsed_ms"] += 100
+            live.write_live_record(path, data)
+        op.record(status="finished", exit_code=2)
+    ok = ok or start("two" if change == "target" else "one", 30, True)
+    ok.record(status="finished", exit_code=0)
+    weekly = live.live_view_snapshot(tmp_path)["weekly"]
+    assert weekly["repairs"] == (change != "pass")
+    assert weekly["boss_wins"] == 0
+    assert "last_recovery" not in weekly
+
+
+@pytest.mark.parametrize(
+    "drift", [None, "prior", "contract", "patch", "rehearsal", "base"]
+)
+def test_live_recheck_only_closes_the_pinned_proposal(tmp_path, drift):
+    from factoryline import compat_sha, live_activity as live
+
+    directory = live.live_directory(tmp_path, create=True)
+
+    paths = []
+
+    def record(verdict, **fields):
+        passed = verdict == "PASS"
+        op = live.LiveOperation(
+            directory, "factory", "check", "terminal", target=verdict
+        )
+        report = dict(
+            schema="factory.check.v1",
+            scope="pr",
+            task="fix",
+            verdict=verdict,
+            elapsed_ms=30,
+            lanes=[],
+            **fields,
+            snapshot={"base": "e" * 40, "change_sha256": ("b" if passed else "a") * 64},
+        )
+        if passed and drift == "base":
+            report["snapshot"]["base"] = "f" * 40
+        report["receipt_sha256"] = compat_sha(report)
+        live.record_daily_check(tmp_path, report, operation=op.path)
+        op.record(status="finished", exit_code=0 if passed else 2)
+        paths.append(op.path)
+        return report["receipt_sha256"]
+
+    prior = record(
+        "BLOCK",
+        repair=dict(
+            state="ACCEPTED_CANDIDATE",
+            contract_sha256="a" * 64,
+            patch_sha256="b" * 64,
+            negative_control={"receipt_sha256": "c" * 64},
+        ),
+    )
+    proof = dict(
+        state="VERIFIED",
+        prior_receipt_sha256=prior,
+        contract_sha256="a" * 64,
+        patch_sha256="b" * 64,
+        rehearsal_sha256="c" * 64,
+        proof_sha256="d" * 64,
+    )
+    if drift and drift != "base":
+        proof["prior_receipt_sha256" if drift == "prior" else drift + "_sha256"] = (
+            "f" * 64
+        )
+    after = record("PASS", regression=proof)
+    frame = live.live_view_snapshot(tmp_path)
+    assert frame["issue_history"][0]["resolved"] is (drift is None)
+    if not drift:
+        assert frame["issue_history"][0]["retry_receipt_sha256"] == after
+        replay = frame["weekly"]["last_recovery"]
+        assert replay["before"] == prior and replay["after"] == after
+        assert replay["pinned_proposal"] is True
+    else:
+        assert "last_recovery" not in frame["weekly"]
+    for path in paths:
+        live._retire_operation(path, live.live_record(path))
+    archived = live.live_view_snapshot(tmp_path)
+    assert bool(archived["issue_history"]) is bool(drift)
+    assert archived["weekly"] == frame["weekly"]
 
 
 def test_live_weekly_savings_measures_only_equivalent_pairs(tmp_path):

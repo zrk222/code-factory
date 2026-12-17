@@ -876,13 +876,20 @@ def _staged_attempt(row, daily):
     return None
 
 
+def _bind_display_check(row, summary):
+    row["verdict"] = summary["verdict"]
+    row["receipt_sha256"] = summary["receipt_sha256"]
+    if link := summary.get("proposal_sha256"):
+        row["target_sha256"] = link
+    if attempt := _staged_attempt(row, summary):
+        row["staged_attempt"] = attempt
+
+
 def _retire_operation(old, row):
     """Carry the last unresolved exit per target past the rolling history limit."""
+    if row.get("action") == "check" and (summary := _daily_summary(old, row)):
+        _bind_display_check(row, summary)
     marker = old.with_name("attention-" + compat_sha(_retry_key(row)) + ".json")
-    if row.get("action") == "check":
-        summary = _daily_summary(old, row)
-        row["verdict"] = summary.get("verdict") if summary else None
-        row["staged_attempt"] = _staged_attempt(row, summary)
     _rotate_attention(old, row, marker)
     if alias := _format_retry(row):
         previous = old.with_name("attention-" + compat_sha(alias) + ".json")
@@ -2271,6 +2278,8 @@ def _daily_binding(view, data, row):
     _copy_check_binding(view, data, row)
     if "binding" in view:
         view["receipt_bound"] = True
+        if _weekly_digest(link := data["weekly"].get("proposal")):
+            view["proposal_sha256"] = compat_sha([data["view_sha256"], link])
         if audit := _audit_history(data.get("audit_at_check")):
             view["audit_at_check"] = audit
         view["reused_scan"] = data["weekly"].get("reused") is True
@@ -2396,6 +2405,33 @@ def _review_context(root, check):
     )
 
 
+def _proposal_link(report, view):
+    """A verified recheck changes both the command and the Git snapshot."""
+    if view["milestone"] == "repair":
+        item = report["regression"]
+        pin = item.get("prior_receipt_sha256")
+        rehearsal = item.get("rehearsal_sha256")
+    else:
+        item = report.get("repair")
+        if (
+            view["verdict"] != "BLOCK"
+            or not isinstance(item, dict)
+            or item.get("state") != "ACCEPTED_CANDIDATE"
+        ):
+            return None
+        pin = view["receipt_sha256"]
+        control = item.get("negative_control")
+        rehearsal = control.get("receipt_sha256") if isinstance(control, dict) else None
+    pins = [pin, item.get("contract_sha256"), item.get("patch_sha256"), rehearsal]
+    snapshot = report.get("snapshot")
+    base = snapshot.get("base") if isinstance(snapshot, dict) else None
+    if all(map(_weekly_digest, pins)) and re.fullmatch(
+        "[a-f0-9]{40}(?:[a-f0-9]{24})?", str(base)
+    ):
+        return compat_sha([view["scope"], base, *pins])
+    return None
+
+
 def _weekly_check_evidence(report, view):
     if report.get("schema") != "factory.check.v1":
         return None
@@ -2413,6 +2449,7 @@ def _weekly_check_evidence(report, view):
         proof=report["regression"]["contract_sha256"]
         if view["milestone"] == "repair"
         else None,
+        proposal=_proposal_link(report, view),
         reused=report.get("reused_scan") is True,
         priority=review.get("priority"),
         repair=review.get("repair"),
@@ -2431,8 +2468,8 @@ def _keep_weekly_check(path, operation):
             return
         if operation.get("exit_code") != (2 if summary["verdict"] == "BLOCK" else 0):
             return
-        # Retained history can have a valid snapshot digest but no replayable base.
-        if summary["verdict"] == "PASS" and (
+        # Both sides of a recovery need an intact summary for the same snapshot.
+        if (summary["verdict"] == "PASS" or evidence.get("snapshot")) and (
             not evidence.get("snapshot")
             or data.pop("summary_sha256", None) != compat_sha(data)
         ):
@@ -2441,6 +2478,8 @@ def _keep_weekly_check(path, operation):
         row = {
             **evidence,
             **{k: summary[k] for k in ("verdict", "elapsed_ms", "receipt_sha256")},
+            "started_at": operation["started_at"],
+            "view": data.get("view_sha256"),
             "finished_at": operation["heartbeat_at"],
             "target": operation.get("target_sha256"),
         }
@@ -2485,7 +2524,7 @@ def _valid_weekly_row(row):
         and (verdict != "PASS" or _weekly_digest(row.get("snapshot")))
         and all(
             row.get(key) is None or _weekly_digest(row[key])
-            for key in ("proof", "target")
+            for key in ("proof", "target", "snapshot", "view", "proposal")
         )
         and row.get("priority") in (None, *REVIEW_ACTIONS)
         and row.get("repair") in (None, *REPAIR_ACTIONS)
@@ -2495,10 +2534,13 @@ def _valid_weekly_row(row):
             "verdict",
             "elapsed_ms",
             "receipt_sha256",
+            "started_at",
             "finished_at",
+            "view",
             "target",
             "snapshot",
             "proof",
+            "proposal",
             "reused",
             "priority",
             "repair",
@@ -2506,12 +2548,14 @@ def _valid_weekly_row(row):
     )
 
 
-def _weekly_rows(directory, today):
+def _weekly_rows(directory, today, view):
     rows = {}
-    for path in _weekly_paths(directory, OPERATION_LIMIT):
+    for path in reversed(_weekly_paths(directory, OPERATION_LIMIT)):
         entry = live_record(path)
         row = entry.get("row")
         if not isinstance(row, dict) or not _valid_weekly_row(row):
+            continue
+        if row.get("view") not in (None, view):
             continue
         day = _weekly_day(row.get("finished_at"), today)
         if 0 <= day <= 6 and entry.get("sha256") == compat_sha(row):
@@ -2521,7 +2565,25 @@ def _weekly_rows(directory, today):
     return sorted(rows.values(), key=lambda item: item[1]["finished_at"])
 
 
-def _scored_pass(row, day, metrics, passing, streak, failures, proofs):
+def _weekly_retries(row, failures):
+    """Never infer a retry from command shape alone or from overlapping checks."""
+    proposal, target = row.get("proposal"), row.get("target")
+    start, end = _parse_time(row.get("started_at")), _parse_time(row["finished_at"])
+    if (
+        not all((proposal or target, row.get("view"), row.get("snapshot"), start))
+        or start > end
+    ):
+        return None, 0
+    key = proposal or (target, row["snapshot"])
+    previous, count = failures.pop(key, (None, 0))
+    if previous and _parse_time(previous["finished_at"]) > start:
+        previous, count = None, 0
+    if row["verdict"] != "PASS":
+        failures[key] = row, count + 1
+    return previous, count
+
+
+def _scored_pass(row, day, metrics, passing, streak, retries, proofs):
     snapshot = row["snapshot"]
     streak.add(snapshot)
     if snapshot not in passing:
@@ -2531,17 +2593,29 @@ def _scored_pass(row, day, metrics, passing, streak, failures, proofs):
     metrics["best_ms"] = (
         elapsed if metrics["best_ms"] is None else min(metrics["best_ms"], elapsed)
     )
-    key = row.get("target")
     proof = row.get("proof")
     if proof and proof not in proofs:
         proofs.add(proof)
         metrics["repairs"] += 1
-        metrics["boss_wins"] += int(key is not None and failures[key] >= 2)
-    failures.pop(key, None)
+        prior, count = retries
+        if prior:
+            metrics["boss_wins"] += int(count >= 2)
+            metrics["last_recovery"] = dict(
+                pinned_proposal=bool(row.get("proposal")),
+                attempts=count,
+                before=prior["receipt_sha256"],
+                after=row["receipt_sha256"],
+                verdict=prior["verdict"],
+                before_ms=prior["elapsed_ms"],
+                after_ms=row["elapsed_ms"],
+                guidance=REPAIR_ACTIONS.get(
+                    prior.get("repair"), REVIEW_ACTIONS.get(prior.get("priority"))
+                ),
+            )
 
 
 @lru_cache(maxsize=16)
-def _weekly_checks(directory, stamp, today):
+def _weekly_checks(directory, stamp, today, root):
     metrics = dict(
         checks=0,
         passes=0,
@@ -2560,16 +2634,15 @@ def _weekly_checks(directory, stamp, today):
     if stamp is None:
         return metrics
     passing, streak, proofs = set(), set(), set()
-    failures, priorities = Counter(), Counter()
-    for day, row in _weekly_rows(directory, today):
+    failures, priorities = {}, Counter()
+    for day, row in _weekly_rows(directory, today, _workspace_hash(root)):
         metrics["checks"] += 1
         metrics["reused"] += int(row.get("reused") is True)
+        retries = _weekly_retries(row, failures)
         if row["verdict"] == "PASS":
-            _scored_pass(row, day, metrics, passing, streak, failures, proofs)
+            _scored_pass(row, day, metrics, passing, streak, retries, proofs)
             continue
         streak.clear()
-        if target := row.get("target"):
-            failures[target] += 1
         priority, repair = row.get("priority"), row.get("repair")
         if priority in REVIEW_ACTIONS and priority != "continue":
             priorities[priority, repair if repair in REPAIR_ACTIONS else None] += 1
@@ -2608,7 +2681,7 @@ def _weekly_view(root, window, *, locate=live_directory):
     except (OSError, ValueError):
         pass
     return {
-        **_weekly_checks(directory, stamp, today),
+        **_weekly_checks(directory, stamp, today, root),
         **_live_savings(root, today, window)[1],
     }
 
@@ -2721,10 +2794,7 @@ def _workspace_operations(root: Path, *, locate=live_directory):
             if check is None:
                 check = daily
             if daily:
-                row["verdict"] = daily["verdict"]
-                row["receipt_sha256"] = daily["receipt_sha256"]
-                if attempt := _staged_attempt(row, daily):
-                    row["staged_attempt"] = attempt
+                _bind_display_check(row, daily)
         operations.append(row)
     operations.sort(key=lambda row: row["status"] != "running")
     # Split the reporting lane for display only. It is never a launchable binary.

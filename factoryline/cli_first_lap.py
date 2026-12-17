@@ -1041,6 +1041,7 @@ def _check_proof(root, deadline, base, report, args):
         checked_expectations(root, args.repair_oracle, args.intent_sha256)
         _proof_selection(args, root)
         report["regression"] = verified_regression(prior, activation)
+        report["regression"]["prior_receipt_sha256"] = args.prior_sha256
         return False
     if marker == "HOLLOW_TEST_DETECTED" and args.repair_oracle:
         report["repair"] = _reprove_once(root, deadline, args, activation)

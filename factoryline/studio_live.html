@@ -824,6 +824,12 @@
     #week-chart i.empty {background:var(--border)}
     .week-results {flex:4 1 245px;overflow-wrap:anywhere}
     #weekly .details {padding-bottom:6px}
+    #week-recovery {border-block-start:1px solid var(--border);margin-block:4px 8px}
+    #week-recovery summary span {color:var(--accent)}
+    #week-recovery .retry-pair {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:8px}
+    #week-recovery .retry-pair div {border:1px solid var(--border);border-radius:10px;padding:10px;min-width:0}
+    #week-recovery .retry-pair div:last-child {border-inline-start:3px solid var(--accent)}
+    #week-recovery code {display:block;user-select:all;overflow-wrap:anywhere;font-size:.76rem;margin-top:6px;color:var(--muted)}
     #week-prize {color:var(--accent);font-weight:700}
     #weekly.win #week-prize {animation:crest-rise .65s ease-out}
     @media(max-width:590px) {
@@ -1276,6 +1282,15 @@
             <p id="habit" class="details"></p>
           </div>
         </div>
+        <details id="week-recovery" hidden>
+          <summary>Last verified retry · <span id="retry-outcome"></span></summary>
+          <p class="details" id="retry-guidance"></p>
+          <div class="retry-pair" aria-label="Check receipt digests">
+            <div><strong id="retry-before"></strong><code id="retry-source"></code></div>
+            <div><strong id="retry-after"></strong><code id="retry-result"></code></div>
+          </div>
+          <p class="details"><span id="retry-binding"></span> · Receipt SHA-256 · Historical evidence only</p>
+        </details>
         <p class="details">UTC days · Up to 128 local check receipts. Distinct passing changes count once. Savings use matched project runs.</p>
       </details>
     </section>
@@ -3151,11 +3166,24 @@
       } catch { packageProgress.textContent="Package evidence unavailable. Check the mission in the terminal."; }
       finally { packageCheck.disabled=false; }
     });
+    function paintRecovery(row) {
+      const panel=pilotNode("week-recovery");
+      panel.hidden=!row;
+      if (!row) panel.open=false;
+      pilotNode("retry-outcome").textContent=row ? row.verdict+" → PASS" : "";
+      pilotNode("retry-guidance").textContent=row?.guidance ? "Earlier guidance · "+row.guidance : "";
+      pilotNode("retry-before").textContent=row ? "Attempt "+row.attempts+" · "+row.verdict+" · "+elapsed(row.before_ms) : "";
+      pilotNode("retry-after").textContent=row ? "Verified · PASS · "+elapsed(row.after_ms) : "";
+      pilotNode("retry-source").textContent=row?.before || "";
+      pilotNode("retry-result").textContent=row?.after || "";
+      pilotNode("retry-binding").textContent=row?.pinned_proposal?"Matched approved intent, patch and rehearsal":"Same command and snapshot";
+    }
     let weeklyKey, lastWins;
     function paintWeek(w, savings, proofs) {
       const key = JSON.stringify([new Date().toISOString().slice(0,10),w,savings?.saved_tokens,savings?.pairs,proofs?.caught]);
       if (weeklyKey===key) return;
       weeklyKey=key;
+      paintRecovery(w?.last_recovery);
       const count = w?.checks || 0;
       const streak = w?.streak || 0;
       const wins = w?.boss_wins || 0;

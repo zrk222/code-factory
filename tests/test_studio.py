@@ -4599,6 +4599,8 @@ def _assert_live_productivity(page, expect):
       window.baseFrame = latestLive;
       paint({...latestLive, weekly:{passes:4,checks:8,streak:3,best_ms:812,reused:2,
         repairs:1,boss_wins:1,repeat_priority:"correctness",repeat_count:2,days:[1,0,0,1,1,0,1],
+        last_recovery:{attempts:2,verdict:"BLOCK",before:"a".repeat(64),after:"b".repeat(64),
+          before_ms:730,after_ms:420,guidance:"Review Python findings."},
         pairs:2,saved_ms:-1200}, assistant:{state:"READY"},resources:{active_bricks:2,
         cpu_workers_per_brick:1,memory_mib_per_brick:768,model_tokens_per_brick:0}});
     }""")
@@ -4611,6 +4613,13 @@ def _assert_live_productivity(page, expect):
     expect(page.locator("#personal-records")).to_contain_text("812 ms")
     expect(page.locator("#week-cost")).to_contain_text("slower")
     expect(page.locator("#habit")).to_contain_text("Correctness")
+    replay = page.locator("#week-recovery")
+    expect(replay).to_be_visible()
+    replay.locator("summary").press("Enter")
+    expect(replay).to_contain_text("Review Python findings.")
+    expect(replay).to_contain_text("730 ms")
+    expect(replay).to_contain_text("420 ms")
+    expect(replay.locator("code")).to_have_text(["a" * 64, "b" * 64])
     expect(page.locator("#week-chart i")).to_have_count(7)
     expect(page.locator("#capacity")).to_contain_text("768 MiB")
     expect(page.locator("#capacity")).to_contain_text("0 model tokens")
@@ -4623,6 +4632,7 @@ def _assert_live_productivity(page, expect):
       paint({...baseFrame, assistant:{state:"CHECKING"}});
     }""")
     expect(page.locator("#pilot-check")).to_be_disabled()
+    expect(replay).to_be_hidden()
     page.evaluate(
         """() => paint({...baseFrame, active_by_brick:{},assistant:{state:"PREPARING"}})"""
     )
