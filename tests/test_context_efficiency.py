@@ -3482,6 +3482,39 @@ def format(text):
 """
 
 
+def test_protocol_parametrize_reuses_one_import_proof_but_rechecks_each_test(
+    tmp_path, monkeypatch
+):
+    from factoryline import context_efficiency as ctx
+
+    original = ctx._module_import_aliases_are_closed
+    checked = []
+
+    def observe(tree, target, *args, **kwargs):
+        if target == "pytest":
+            checked.append(tree)
+        return original(tree, target, *args, **kwargs)
+
+    monkeypatch.setattr(ctx, "_module_import_aliases_are_closed", observe)
+    header = "import pkg\nimport pytest\nfrom builtins import getattr as lookup\n"
+    case = (
+        "@pytest.mark.parametrize('num', [1, 2])\n"
+        "def test_{}(num):\n    pkg.parse('data')\n    pkg.parse('more')\n"
+    )
+    valid = case.format("clean")
+    dynamic = case.format("dynamic") + "    lookup(pkg, 'x')\n"
+
+    def evidence(body):
+        rows = _protocol_source_case(tmp_path, header + body, _DEMAND_PRODUCT)
+        return [(r["test"], r["status"]) for r in rows["summaries"]]
+
+    expected = [("test_clean", "WEAK_PROTOCOL")] * 2
+    assert evidence(valid + dynamic) == expected
+    assert evidence(dynamic + valid) == expected
+    assert evidence(valid + "pytest = other\n") == []
+    assert len(checked) == len(set(checked)) == 3
+
+
 @pytest.mark.parametrize("consumer", ["tuple", "list", "''.join"])
 def test_protocol_context_demand_consumed_unconsumed_twin(tmp_path, consumer):
     source = (

@@ -2787,6 +2787,52 @@ def _shared_security_helper_index(tmp_path, source):
     return path, tree, index, helper, caller, call
 
 
+def test_assignment_helper_reuses_only_bound_projection(tmp_path, monkeypatch):
+    from factoryline.credential_role_identity_effects import _Value
+
+    _, tree, _, helper, caller, call = _shared_security_helper_index(
+        tmp_path,
+        "def helper(value):\n    return value\n\ndef caller(payload):\n    result = helper(payload)\n",
+    )
+    statement = caller.body[0]
+    statement._security_lexical_scope = caller
+    requests = review_integrity._SecurityFlowState()
+    original = finite.security_helper_return_value
+    reads = []
+
+    def track(node, definition, state, parameters, aliases, **kwargs):
+        if node is call and definition is helper:
+            reads.append(set(parameters))
+        return original(node, definition, state, parameters, aliases, **kwargs)
+
+    monkeypatch.setattr(finite, "security_helper_return_value", track)
+    # A missing expression fact exercises the kind and both taint projections.
+    monkeypatch.setattr(
+        review_integrity,
+        "_security_structural_expression",
+        lambda *_: _Value(unknown=True),
+    )
+
+    def assign():
+        review_integrity._security_flow_source_assignment(
+            statement, {}, requests, set(), {"payload"}, set(), set(), {}
+        )
+
+    requests.values["payload"] = _Value(
+        roots=frozenset({"request-body"}), scalar_kind="bytes"
+    )
+    assign()
+    assert reads == [set()]
+    assert "result" in requests and ("request-type:bytes", "result") in requests
+    requests.values["payload"] = _Value()
+    assign()
+    assert len(reads) == 2
+    assert "result" not in requests and ("request-type:bytes", "result") not in requests
+    del tree._security_source_model
+    assign()
+    assert reads[2:] == [set(), set(), {"payload"}]
+
+
 @pytest.mark.parametrize(
     "signature",
     [
