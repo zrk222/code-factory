@@ -552,7 +552,8 @@
     .stat-tokens .stat-label {flex-wrap:wrap;gap:4px}
     #meter-open {background:none;border:0;color:var(--accent);cursor:pointer;text-decoration:underline;text-underline-offset:3px;font-size:.86rem;padding:2px 0;text-align:left;align-self:flex-start}
     #meter-open:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
-    #meter-detail {overflow-wrap:anywhere}
+    #meter-detail, #meter-models {overflow-wrap:anywhere}
+    #meter-models {font-variant-numeric:tabular-nums}
     .achievements {display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin:12px 0 0;font-size:.88rem;color:var(--muted)}
     .achievements strong {color:var(--text)}
     .trail {position:relative;display:grid;grid-template-columns:auto 1fr auto;gap:8px 13px;
@@ -1362,6 +1363,7 @@
       <button id="back-meter" type="button" class="panel-only chip" hidden>Back to overview</button>
       <p id="meter-detail"></p>
       <p id="meter-subsets" hidden></p>
+      <p id="meter-models" hidden></p>
       <p id="meter-route"></p>
       <fieldset id="session-alerts" aria-describedby="alert-help">
         <legend>Session alerts</legend>
@@ -1806,7 +1808,7 @@
     }
     function signal(state, label) {
       if (state === "offline") focusStep.hidden = true;
-      if (state === "offline" || state === "paused") { sessionUsage=null; showSessionAlerts(); }
+      if (state === "offline" || state === "paused") { sessionUsage=null; showSessionAlerts(); showRecentModels(); }
       connection.dataset.state = state;
       if (connection.textContent !== label) connection.textContent = label;
     }
@@ -2338,8 +2340,21 @@
         pairCopy.textContent = "Copy selected command";
       }
     });
+    function showRecentModels() {
+      const line=document.getElementById("meter-models"), counts=sessionUsage?.model_tokens;
+      const hidden=!sessionUsage;
+      if (line.hidden!==hidden) line.hidden=hidden;
+      const labels=[["sonnet","Sonnet"],["opus","Opus"],["haiku","Haiku"],["unknown","Unattributed"]];
+      const parts=labels.filter(([key])=>/^\d+$/.test(counts?.[key]))
+        .map(([key,label])=>label+"\u00a0"+countFormat.format(BigInt(counts[key])));
+      const text=!sessionUsage ? "" : parts.length ?
+        "Tokens by family · "+parts.join(" · ")+". Session totals updated in the last 5 minutes." :
+        "Model family unavailable for recent sessions.";
+      if (line.textContent!==text) line.textContent=text;
+    }
     function paintTokenSavings(savings, usage, host, local) {
       sessionUsage = host?.action === "reported" ? host.recent : null;
+      showRecentModels();
       showSessionAlerts();
       const paired = savings?.pairs > 0 && /^-?\d+$/.test(savings.saved_tokens);
       const total = paired ? BigInt(savings.saved_tokens) : 0n;
@@ -3717,6 +3732,7 @@
         resetScope();
         sessionUsage=null;
         showSessionAlerts();
+        showRecentModels();
         if (replayTimer !== null) replay.click();
         seenCommands = undefined;
         dispatch = null;

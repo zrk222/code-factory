@@ -437,7 +437,13 @@ factory live --root . --host claude --usage-stdin
   Never forward prompts, credentials, transcripts or the full event stream.
 
 The local store under `.factory/live-usage/` keeps a hashed session key,
-totals, reported subsets and optional USD, and the time they advanced.
+totals, reported subsets, optional USD and the time they advanced.
+Live groups Claude counters under Sonnet, Opus or Haiku when it recognizes
+the model family. It discards raw model identifiers. The breakdown uses
+**cumulative** totals for sessions updated in the last five minutes. If some
+tokens cannot be attributed, including Codex totals without a model, they
+appear as **Unattributed**. If no family is known, Live says so.
+These counts are already included in host usage.
 Each host session contributes once
 across workspace tabs. Repeated snapshots do not refresh the clock. Reports
 older than five minutes show as stale. Invalid counters or more than 4,096
