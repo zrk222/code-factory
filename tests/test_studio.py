@@ -4599,6 +4599,8 @@ def _assert_live_productivity(page, expect):
       window.baseFrame = latestLive;
       paint({...latestLive, weekly:{passes:4,checks:8,streak:3,best_ms:812,reused:2,
         repairs:1,boss_wins:1,repeat_priority:"correctness",repeat_count:2,days:[1,0,0,1,1,0,1],
+        last_recovery:{attempts:2,verdict:"BLOCK",before:"a".repeat(64),after:"b".repeat(64),
+          before_ms:730,after_ms:420,guidance:"Review Python findings."},
         pairs:2,saved_ms:-1200}, assistant:{state:"READY"},resources:{active_bricks:2,
         cpu_workers_per_brick:1,memory_mib_per_brick:768,model_tokens_per_brick:0}});
     }""")
@@ -4611,6 +4613,13 @@ def _assert_live_productivity(page, expect):
     expect(page.locator("#personal-records")).to_contain_text("812 ms")
     expect(page.locator("#week-cost")).to_contain_text("slower")
     expect(page.locator("#habit")).to_contain_text("Correctness")
+    replay = page.locator("#week-recovery")
+    expect(replay).to_be_visible()
+    replay.locator("summary").press("Enter")
+    expect(replay).to_contain_text("Review Python findings.")
+    expect(replay).to_contain_text("730 ms")
+    expect(replay).to_contain_text("420 ms")
+    expect(replay.locator("code")).to_have_text(["a" * 64, "b" * 64])
     expect(page.locator("#week-chart i")).to_have_count(7)
     expect(page.locator("#capacity")).to_contain_text("768 MiB")
     expect(page.locator("#capacity")).to_contain_text("0 model tokens")
@@ -4623,6 +4632,7 @@ def _assert_live_productivity(page, expect):
       paint({...baseFrame, assistant:{state:"CHECKING"}});
     }""")
     expect(page.locator("#pilot-check")).to_be_disabled()
+    expect(replay).to_be_hidden()
     page.evaluate(
         """() => paint({...baseFrame, active_by_brick:{},assistant:{state:"PREPARING"}})"""
     )
@@ -4631,6 +4641,14 @@ def _assert_live_productivity(page, expect):
     expect(page.locator('[data-brick="factory"] .brick-state')).to_have_text(
         "Preparing staged scan"
     )
+    page.evaluate("""() => paint({...baseFrame, active_by_brick:{}, assembly:null,
+        assistant:{state:"CHECKING",queued:true,elapsed_ms:12000}})""")
+    expect(page.locator("#pilot-check")).to_have_text("Recheck queued")
+    expect(page.locator("#pilot-check")).to_be_disabled()
+    expect(page.locator("#live-progress-state")).to_have_text("Queued")
+    expect(page.locator("#live-progress-elapsed")).to_have_text("Elapsed 12 s")
+    expect(page.locator("#live-progress-percent")).to_be_hidden()
+    expect(page.locator("#prepare-note")).to_contain_text("after preparation")
     page.evaluate("""() => {
       const missing={brick:"factory",action:"check",status:"finished",exit_code:2};
       paint({...baseFrame,active_by_brick:{},latest_by_brick:{factory:missing},issue_history:[missing],
@@ -4952,8 +4970,28 @@ def test_live_error_replay_is_read_only_until_explicit_staged_retry(tmp_path):
             page.evaluate("clearTimeout(timer);poll()")
             api.expect(button).to_be_visible()
             assert posts == []
+            page.evaluate("""() => {
+                const original = window.fetch;
+                window.fetch = (url, options) => {
+                    if (url !== "/api/live/recheck") return original(url, options);
+                    window.fetch = original;
+                    return new Promise(resolve => {
+                        window.finishPost = () => resolve(original(url, options));
+                    });
+                };
+            }""")
+            button.click()
+            assert page.evaluate(
+                """frame => {
+                paint(frame);
+                const disabled = pilotCheck.disabled && retryCheck.disabled;
+                pilotCheck.click();
+                return disabled;
+            }""",
+                frame,
+            )
             with page.expect_response("https://studio.test/api/live/recheck"):
-                button.click()
+                page.evaluate("finishPost()")
             assert posts == [
                 ("https://studio.test/api/live/recheck", "test-token", None)
             ]
@@ -5913,6 +5951,39 @@ def test_live_scope_updates_without_waiting_for_another_command(tmp_path, compac
                 git("reset", "-q", "HEAD", "--", path.name)
                 api.expect(title).to_have_text("Nothing staged")
                 api.expect(page.locator("#last-check")).to_contain_text("Last check")
+                # A local PASS can leave dependency review outstanding. Both the
+                # visible action and the agent brief must respect that boundary.
+                manifest = tmp_path / "package-lock.json"
+                manifest.write_text("{}\n")
+                git("add", manifest.name)
+                dependency = live.LiveOperation(
+                    live.live_directory(tmp_path), "factory", "check", "codex"
+                )
+                changed = {
+                    **report,
+                    "snapshot": _check_snapshot(
+                        tmp_path, time.monotonic() + 5, None, False
+                    ),
+                }
+                changed.pop("receipt_sha256")
+                changed["receipt_sha256"] = live.compat_sha(changed)
+                live.record_daily_check(tmp_path, changed, operation=dependency.path)
+                dependency.record(status="finished", exit_code=0)
+                api.expect(title).to_have_text("Dependency review outstanding")
+                api.expect(page.locator("#review-extra")).to_contain_text("1 manifest")
+                assert page.evaluate("agentView().verdict") is None
+                assert page.evaluate("agentView().next") == "REVIEW_DEPENDENCIES"
+                api.expect(page.locator("#prepare-note")).to_contain_text("OSV")
+                step = page.locator("#pilot-next")
+                api.expect(step).to_have_text("Copy dependency check")
+                step.press("Enter")
+                cmd = page.locator("#pr-check-command")
+                api.expect(cmd).to_be_visible()
+                assert cmd.input_value().endswith(f"--since {head} --check-deps")
+                git("reset", "-q", "HEAD", "--", manifest.name)
+                manifest.unlink()
+                api.expect(title).to_have_text("Nothing staged")
+                api.expect(cmd).to_be_hidden()
                 # A PR receipt has a different base than the staged check.
                 (tmp_path / ".git/info/exclude").write_text(".factory/\n")
                 git("add", path.name)
@@ -8026,14 +8097,20 @@ def test_live_assist_single_flight_no_prepare_credit(tmp_path):
         pilot.status()
         pilot.status(now=10**12)
         assert ready.wait(3)
+        preparing = pilot.status()
+        assert preparing["state"] == "PREPARING" and preparing["queued"] is False
+        assert preparing["elapsed_ms"] >= 0
         assert live_view_snapshot(tmp_path)["daily_check"] is None
         assert pilot.recheck()
         assert not pilot.recheck()
+        queued = pilot.status()
         index.write_bytes(b"queued while the index changed")
         release.set()
         pilot.pending.result(timeout=4)
+        assert queued["state"] == "CHECKING" and queued["queued"] is True
+        assert queued["elapsed_ms"] >= 0
         assert calls == ["prepare", "check"]
-        assert pilot.status()["state"] == "CHECKED"
+        assert pilot.status() == {"state": "CHECKED"}
         assert live_view_snapshot(tmp_path)["daily_check"]["verdict"] == "PASS"
         index.write_bytes(b"changed")
         assert pilot.status()["state"] == "WAITING"

@@ -5,7 +5,7 @@ import ast
 from .import_context import (
     security_literal_branch_blocks as security_literal_branch_blocks,
 )
-from . import import_context
+from . import _fresh_tree_index, import_context
 from .import_context import _SecurityFlowState as _SecurityFlowState
 import copy
 import hashlib
@@ -5004,12 +5004,8 @@ def _fixed_eval_dynamic_import_risk(node, importlib_aliases, importer_aliases):
 def _fixed_eval_module_alias_escape(tree, aliases):
     if not aliases:
         return False
-    parents = {
-        id(child): node
-        for node in ast.walk(tree)
-        for child in ast.iter_child_nodes(node)
-    }
-    for node in ast.walk(tree):
+    nodes, parents = _fresh_tree_index(tree)
+    for node in nodes:
         if not (
             isinstance(node, ast.Name)
             and node.id in aliases

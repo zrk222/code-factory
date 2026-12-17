@@ -146,15 +146,23 @@ def windows_reserved_segment(part: str) -> bool:
     return stem.upper() in _WINDOWS_RESERVED_NAMES
 
 
+def _fresh_tree_index(tree):
+    """Read syntax once in breadth-first order, ignoring any analysis sidecars."""
+    nodes, parents = [tree], {}
+    # The growing list is also the queue. Keep repeated occurrences and the
+    # last parent for shared nodes, as in the original ast.walk projection.
+    for parent in nodes:
+        for child in ast.iter_child_nodes(parent):
+            nodes.append(child)
+            parents[id(child)] = parent
+    return tuple(nodes), parents
+
+
 def tree_index(tree):
     """Cached (nodes, parents-by-id) for a scope-bound tree; rebinding resets the index."""
     index = getattr(tree, "_security_tree_index", None)
     if index is None:
-        nodes = tuple(ast.walk(tree))
-        parents = {
-            id(child): node for node in nodes for child in ast.iter_child_nodes(node)
-        }
-        index = (nodes, parents)
+        index = _fresh_tree_index(tree)
         tree._security_tree_index = index
     return index
 

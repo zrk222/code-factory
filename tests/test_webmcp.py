@@ -166,6 +166,14 @@ const checks = {json.dumps(names)} + '\\n' + {json.dumps(source)} + '\\n' + `(as
   renderControlPlane(latestGraphOpsPayload);
   assert.strictEqual(ui['control-plane-next'], 'old human action');
   assert.strictEqual(boundedNextAction().recommendation, 'legacy');
+  const modern=[];
+  globalThis.toolManager={{registerTool:async tool=>modern.push(tool)}};
+  await registerFactoryWebMcp();
+  assert.deepStrictEqual(modern.map(t=>t.name),WEBMCP_TOOL_NAMES);
+  assert(modern.every(t=>t.naturalLanguageProperties.outputSchema.type==="object"));
+  await assert.rejects(modern[0].execute({{path:"private"}}));
+  latestGraphOpsPayload=null;
+  assert.strictEqual((await modern[0].execute({{}})).marker,"FACTORY_WEBMCP_DATA_UNAVAILABLE");
   globalThis.testOutcome = {{registered: registered.length, projections: 2, unavailable: 8, all_authority_false: true}};
 }})()`;
 (async () => {{ await vm.runInNewContext(checks, context, {{timeout: 5000}}); console.log(JSON.stringify(context.testOutcome)); }})()
@@ -196,6 +204,293 @@ const checks = {json.dumps(names)} + '\\n' + {json.dumps(source)} + '\\n' + `(as
         "unavailable": 8,
         "all_authority_false": True,
     }
+
+
+def test_live_jev_report_is_advisory_bounded_and_invalidated(tmp_path, monkeypatch):
+    from factoryline.live_activity import live_view_snapshot
+
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+
+    def snapshot():
+        return live_view_snapshot(tmp_path)["jev"]
+
+    assert snapshot() is None
+    path = tmp_path / ".factory/jev/actionability-report.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    trial = dict(
+        schema="factory.jev-experimental-trial.v1",
+        model="typesafe-ai/jev",
+        mode="live",
+        state="INCOMPLETE",
+        authority=dict(
+            experimental=True, release=False, approval=False, scanner_override=False
+        ),
+        metrics=dict(total=2, decided=1, unresolved=1),
+        results=[
+            dict(prediction=True, advisory_label="ACTIONABLE", source="private"),
+            dict(prediction=None, advisory_label="INSUFFICIENT_EVIDENCE"),
+        ],
+    )
+    path.write_text(json.dumps(trial))
+    result = snapshot()
+    assert result == {
+        "state": "INCOMPLETE",
+        "actionable": 1,
+        "other": 0,
+        "unresolved": 1,
+    }
+    assert snapshot() == result
+    link = tmp_path / "second-name.json"
+    link.hardlink_to(path)
+    assert snapshot() == {"state": "UNAVAILABLE"}
+    link.unlink()
+    assert snapshot() == result
+    path.write_text(json.dumps({**trial, "mode": "dry_run", "state": "NOT_RUN"}))
+    assert snapshot() == {"state": "UNAVAILABLE"}
+    dry = dict(
+        trial,
+        mode="dry_run",
+        state="NOT_RUN",
+        metrics=dict(total=1, decided=0, unresolved=1),
+        results=[
+            dict(
+                status="not_run",
+                admission="not_run",
+                prediction=None,
+                advisory_label="INSUFFICIENT_EVIDENCE",
+            )
+        ],
+    )
+    path.write_text(json.dumps(dry))
+    assert snapshot() == {"state": "NOT_RUN"}
+    for bad in (
+        {"state": "MEASURED_TRIAL"},
+        {"authority": {"approval": True}},
+        {"metrics": {}},
+        {"results": [{}]},
+        {"mode": "dry_run"},
+        {"model": "private"},
+    ):
+        path.write_text(json.dumps({**trial, **bad}))
+        assert snapshot() == {"state": "UNAVAILABLE"}
+    trial["results"][1].update(prediction=False, advisory_label="NOT_ACTIONABLE")
+    trial["metrics"].update(decided=2, unresolved=0)
+    trial.update(state="ADVISORY_REVIEW")
+    path.write_text(json.dumps(trial))
+    assert snapshot() == {
+        "state": "ADVISORY_REVIEW",
+        "actionable": 1,
+        "other": 1,
+        "unresolved": 0,
+    }
+    path.write_text("[" * 1100)
+    assert snapshot() == {"state": "UNAVAILABLE"}
+    path.write_text(" " * 1048577)
+    assert snapshot() == {"state": "UNAVAILABLE"}
+    path.unlink()
+    assert snapshot() is None
+
+
+def test_live_jev_cli_isolates_app_and_thread_reports(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from factoryline import cli_audit, live_activity
+
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+    monkeypatch.setattr(cli_audit, "_jev_node", lambda: "node")
+    root = tmp_path.resolve()
+    (root / "cases.json").write_text("[]")
+    args = SimpleNamespace(cases="cases.json", out=None, timeout_ms=1000, live=False)
+
+    def target():
+        argv = cli_audit._jev_review_command(args, root)["argv"]
+        return Path(argv[argv.index("--out") + 1])
+
+    shared = target()
+    assert shared == root / ".factory/jev/actionability-report.json"
+    shared.parent.mkdir(parents=True)
+    shared.write_text("{}")
+    with live_activity.app_scope("project-private"):
+        assert live_activity._jev_advisory(root) is None
+        app = target()
+        app.write_text("{}")
+        assert live_activity._jev_advisory(root) == {"state": "UNAVAILABLE"}
+        monkeypatch.setenv("T3CODE_THREAD_ID", "thread-private")
+        first = target()
+        assert live_activity._jev_advisory(root) is None
+        first.write_text("{}")
+        monkeypatch.setenv("T3CODE_THREAD_ID", "other-private")
+        assert live_activity._jev_advisory(root) is None
+        paths = {shared, app, first, target()}
+        assert len(paths) == 4 and all(p.parent == shared.parent for p in paths)
+        assert all("private" not in p.name for p in paths)
+        args.out = "custom.json"
+        assert target() == root / args.out
+
+
+def test_live_studio_jev_handoff_resumes_only_the_same_app_and_thread(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli_studio, live_activity
+
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+    observed = []
+
+    def discover(root, directory):
+        assert root == tmp_path.resolve()
+        name = live_activity.jev_report_name()
+        assert name == f"actionability-report{directory.name.removeprefix('live')}.json"
+        observed.append(name)
+        return "http://127.0.0.1:4321/activity"
+
+    monkeypatch.setattr(cli_studio, "_attach_activity", discover)
+    before = live_activity.jev_report_name()
+    assert before == "actionability-report.json"
+    keys = []
+    for app, thread in (("one", "a"), ("two", "a"), ("one", "b"), ("one", "a")):
+        monkeypatch.setenv("T3CODE_THREAD_ID", "private-thread-" + thread)
+        outer = live_activity.jev_report_name()
+        argv = ["--attach", "--root", str(tmp_path), "--json", "--no-browser"]
+        assert (
+            cli_studio.attach_studio([*argv, "--app", "private-" + app], None, "codex")
+            == 0
+        )
+        assert live_activity.jev_report_name() == outer != before
+        packet = json.loads(capsys.readouterr().out)
+        assert packet["read_only"] and packet["presentation_requested"] is None
+        assert "private-" not in json.dumps(packet) + observed[-1]
+        keys.append((packet["workspace_sha256"], observed[-1]))
+    for ids in zip(*keys):
+        assert len(set(ids)) == 3 and ids[0] == ids[-1]
+
+
+def test_live_webmcp_read_only_revisions_and_freshness():
+    source = (ROOT / "factoryline/studio_live.html").read_text(encoding="utf-8")
+    block = source[
+        source.index("    let agentFrameAt") : source.index(
+            '    agentGo.addEventListener("click"'
+        )
+    ]
+    block += source[
+        source.index('    pilotCheck.addEventListener("click"') : source.index(
+            "    function paintRunProgress"
+        )
+    ]
+    assert webmcp_manifest()["live_tools"][0]["name"] == "factory.live_status"
+    script = (
+        r"""
+const assert=require('node:assert/strict');
+let now=50, hidden=false, paused=false, failures=0, scopePending=false, isActive=false, scopePoll=50;
+const performance={now:()=>now}, document={get hidden(){return hidden}}, window={};
+const cards=[{dataset:{brick:"hsf",state:"complete"}},{dataset:{brick:"factory",state:"running",openError:"true"}}];
+for (const brick of ['specline','forge','prestige','appforge','redteam']) cards.push({dataset:{brick,state:"idle"}});
+let latestLive={daily_check:{verdict:"PASS",receipt_bound:true,receipt_sha256:"a".repeat(64)},jev:{state:"INCOMPLETE",actionable:1,other:2,unresolved:1,source:"private"}};
+let scopeData={receipt:"a".repeat(64),state:"match"};
+const agentPanel={open:false}, agentStatus={},agentSummary={},agentCopy={},agentResult={};
+let submit, finish, requestingCheck=false, checkGeneration=0, idleTag, timer;
+const pilotCheck={addEventListener:(_,fn)=>submit=fn}, token='fixture';
+const paintRetry=()=>{},pollSignal=()=>{},announce=()=>{},poll=()=>{};
+const fetch=()=>new Promise(resolve=>finish=resolve);
+const recorded=[];
+window.toolManager={registerTool:async tool=>recorded.push(tool)};
+"""
+        + block
+        + r"""
+(async()=>{
+ await registerLiveAgent();
+ const [tool]=recorded;
+ assert.equal(tool.name,'factory.live_status');
+ assert(tool.naturalLanguageProperties.annotations.readOnlyHint);
+ assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ agentFrameAt=now;
+ const first=await tool.execute({});
+ assert.equal(first.verdict,null);
+ assert.equal(first.next,'REVIEW_ISSUES');
+ assert.equal(first.jev.unresolved,1);
+ assert(!JSON.stringify(first).includes("private"));
+ assert.equal((await tool.execute({since:first.revision})).state,'UNCHANGED');
+ cards[1].dataset.openError="false";cards[1].dataset.state="complete";
+ assert.equal((await tool.execute({})).verdict,'PASS');
+ assert.equal((await tool.execute({since:first.revision})).next,'REVIEW_JEV');
+ const beforeRetry=await tool.execute({});
+ const earlyPoll=agentEpoch;
+ const pending=submit();
+ const concurrentPoll=agentEpoch;
+ assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ bindAgentFrame(earlyPoll);
+ assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ finish({status:409});
+ await pending;
+ bindAgentFrame(concurrentPoll);
+ assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ bindAgentFrame(earlyPoll);
+ assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ bindAgentFrame(agentEpoch);
+ const afterRetry=await tool.execute({since:beforeRetry.revision});
+ assert.equal(afterRetry.verdict,'PASS');
+ assert.notEqual(afterRetry.revision,beforeRetry.revision);
+ scopeData.impact={dependencies:1};
+ latestLive.daily_check.binding={base_commit:"b".repeat(40)};
+ const deps=await tool.execute({});
+ assert.equal(deps.next,"REVIEW_DEPENDENCIES");
+ assert.equal(deps.verdict,null);
+ assert(!JSON.stringify(deps).includes("b".repeat(40)));
+ latestLive.daily_check.dependency_check="BLOCK";
+ assert.equal((await tool.execute({})).verdict,"BLOCK");
+ latestLive.daily_check.dependency_check="PASS";
+ assert.equal((await tool.execute({})).verdict,"PASS");
+ latestLive.assistant={state:"CHECKING"};
+ assert.equal((await tool.execute({})).next,"WAIT");
+ latestLive.assistant=null;
+ scopePoll=now-16000;
+ assert.equal((await tool.execute({})).verdict,null);
+ scopePoll=now;
+ scopeData.impact={};
+ const spare=cards.pop();
+ assert.equal((await tool.execute({})).verdict,null);
+ cards.push(spare);spare.dataset.state="unrecognized";
+ assert.equal((await tool.execute({})).verdict,null);
+ spare.dataset.state="idle";
+ scopeData.receipt=latestLive.daily_check.receipt_sha256="invalid";
+ assert.equal((await tool.execute({})).verdict,null);
+ scopeData.receipt=latestLive.daily_check.receipt_sha256="a".repeat(64);
+ latestLive.assembly={status:"waiting_for_human"};
+ assert.equal((await tool.execute({})).next,'HUMAN_CHECKPOINT');
+ latestLive.assembly=null;
+ latestLive.daily_check.verdict="BLOCK";
+ assert.equal((await tool.execute({})).next,'REVIEW_CHECK');
+ latestLive.jev=null;
+ latestLive.daily_check.verdict="PASS";
+ assert.equal((await tool.execute({})).next,'REVIEW_PROOF');
+ isActive=true;
+ assert.equal((await tool.execute({})).next,'WAIT');
+ isActive=false;
+ scopeData.state="changed";
+ assert.equal((await tool.execute({})).verdict,null);
+ latestLive.daily_check.verdict="private";
+ assert(!JSON.stringify(await tool.execute({})).includes("private"));
+ await assert.rejects(tool.execute({write:true}));
+ await assert.rejects(tool.execute({}, {signal:AbortSignal.abort()}));
+ const beforePause=await tool.execute({});
+ paused=true;assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ paused=false;assert.equal((await tool.execute({since:beforePause.revision})).state,'READY');
+ paused=false; hidden=true;assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ hidden=false; failures=1;assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ failures=0;now+=6000;assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ delete window.toolManager;
+ document.modelContext={registerTool:async tool=>recorded.push(tool)};
+ await registerLiveAgent();
+ assert.equal(recorded[1].annotations.readOnlyHint,true);
+})().catch(error=>{console.error(error);process.exitCode=1});
+"""
+    )
+    result = subprocess.run(
+        ["node", "-"], input=script, text=True, capture_output=True, timeout=12
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_review_convergence_webmcp_is_registered_as_read_only_snapshot_tool() -> None:

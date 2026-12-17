@@ -1,9 +1,16 @@
 ---
 name: cf-fl-build-audit
-description: Interpret the automatic Code Factory and ForgeLine build checks and state exact outcomes.
+description: Review a change in Muse, identify missing evidence and give the next verification step with a receipt.
 ---
 
 # Code Factory and ForgeLine build audit
+
+For a review, check readiness and open `cf_pr_review_brief` first. A current
+receipt can still have failed or incomplete lanes. Summarize the decision,
+one specific risk and one next check. Quote its digest and expiration.
+Only request another page when the summary leaves a question open. Keep
+results from different receipts separate. Never approve a change or send
+project data to a hosted connector as part of a local review.
 
 Before choosing audit lanes, read `factory.audit_taxonomy` from the local
 Code Factory MCP server, or use `factory audit taxonomy --json` when MCP is

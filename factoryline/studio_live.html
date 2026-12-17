@@ -525,6 +525,11 @@
     .cf-support a { display:inline-flex; align-items:center; min-height:36px; color:var(--accent, var(--active)); text-decoration:underline; text-underline-offset:3px; }
     .cf-support a:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
     footer { margin-top: 18px; font-size: .82rem; color: var(--muted); }
+    #agent-handoff {grid-column:1/-1;border-top:1px solid var(--border);margin-top:8px;padding:0 14px;font-size:.88rem}
+    #agent-handoff summary {cursor:pointer;font-weight:650;padding:10px 0}
+    #agent-status {display:inline-block;border-radius:12px;padding:2px 8px;font-size:.77rem;color:var(--muted);background:var(--panel-2)}
+    #agent-summary {white-space:pre-line;line-height:1.6;padding:9px 12px;border-radius:8px;background:var(--panel-2)}
+    #agent-handoff button {margin:8px 4px 12px 0}
 
     /* Host-friendly chrome: sticky frosted header, texture, reconnect */
     body::before {
@@ -824,6 +829,12 @@
     #week-chart i.empty {background:var(--border)}
     .week-results {flex:4 1 245px;overflow-wrap:anywhere}
     #weekly .details {padding-bottom:6px}
+    #week-recovery {border-block-start:1px solid var(--border);margin-block:4px 8px}
+    #week-recovery summary span {color:var(--accent)}
+    #week-recovery .retry-pair {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:8px}
+    #week-recovery .retry-pair div {border:1px solid var(--border);border-radius:10px;padding:10px;min-width:0}
+    #week-recovery .retry-pair div:last-child {border-inline-start:3px solid var(--accent)}
+    #week-recovery code {display:block;user-select:all;overflow-wrap:anywhere;font-size:.76rem;margin-top:6px;color:var(--muted)}
     #week-prize {color:var(--accent);font-weight:700}
     #weekly.win #week-prize {animation:crest-rise .65s ease-out}
     @media(max-width:590px) {
@@ -1069,6 +1080,14 @@
         <button id="pilot-check" type="button" hidden>Recheck staged</button>
         <button id="pilot-next" type="button" class="chip">Show next step</button>
       </div>
+      <details id="agent-handoff">
+        <summary>Agent handoff <span id="agent-status">Manual copy</span></summary>
+        <p id="agent-summary"></p>
+        <p class="details">Jev reviews are advisory and may cover older code. This brief excludes source, file paths and prompts.</p>
+        <button type="button" id="agent-go" hidden>View evidence</button>
+        <button type="button" id="agent-copy" disabled>Copy brief</button>
+        <span id="agent-result" role="status"></span>
+      </details>
     </section>
     </details>
 
@@ -1276,6 +1295,15 @@
             <p id="habit" class="details"></p>
           </div>
         </div>
+        <details id="week-recovery" hidden>
+          <summary>Last verified retry · <span id="retry-outcome"></span></summary>
+          <p class="details" id="retry-guidance"></p>
+          <div class="retry-pair" aria-label="Check receipt digests">
+            <div><strong id="retry-before"></strong><code id="retry-source"></code></div>
+            <div><strong id="retry-after"></strong><code id="retry-result"></code></div>
+          </div>
+          <p class="details"><span id="retry-binding"></span> · Receipt SHA-256 · Historical evidence only</p>
+        </details>
         <p class="details">UTC days · Up to 128 local check receipts. Distinct passing changes count once. Savings use matched project runs.</p>
       </details>
     </section>
@@ -1649,6 +1677,8 @@
       if (replayTimer !== null) replay.click();
       idleTag = null;
       paused = !paused;
+      agentFrameAt=null;
+      paintAgent();
       if (paused) {pilotCheck.disabled=true; resetScope();}
       paintRetry();
       replay.disabled = paused;
@@ -2494,9 +2524,10 @@
       const scope = base ? "--since "+base : "--staged";
       return "factory live --root ."+app+" -- factory check "+scope;
     }
-    async function copyCheck(base) {
+    async function copyCheck(base, dependencies=false) {
         if (base !== undefined && !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(base)) return;
-        const cmd = starterCommand(latestLive?.workflow_label,base);
+        if (dependencies && (!base || agentView().next!=="REVIEW_DEPENDENCIES")) return;
+        const cmd = starterCommand(latestLive?.workflow_label,base)+(dependencies?" --check-deps":"");
         const field = base ? pilotNode("pr-check-command") : firstCommand;
         field.value=cmd;
         field.hidden=false;
@@ -2504,7 +2535,8 @@
         field.select();
         try {
           await navigator.clipboard.writeText(cmd);
-          announce(base ? "PR check copied. Run in the clean worktree." : "Copied. Paste in this workspace after staging a change.");
+          announce(dependencies ? "Copied only. Running this command shares package names and versions with OSV." :
+            base ? "PR check copied. Run in the clean worktree." : "Copied. Paste in this workspace after staging a change.");
         } catch { announce("Command selected. Copy it into this workspace terminal."); }
     }
     objective.addEventListener("click", () => {
@@ -2849,6 +2881,7 @@
         paintFile(card, reporting ? active && actionName(active) : active?.current_file);
         const label = card.querySelector(".brick-state");
         label.textContent = keyActive ? keyJobs + " active on key"
+          : active?.queued ? "Recheck queued"
           : active?.preparing ? "Preparing staged scan"
           : reporting && active ? "Running · " + elapsed(active.elapsed_ms)
           : active ? "Running · " + active.action + " · " + elapsed(active.elapsed_ms)
@@ -3093,6 +3126,7 @@
     const weekly = pilotNode("weekly"), pilotCheck = pilotNode("pilot-check");
     const pilotNext = pilotNode("pilot-next");
     const retryCheck = pilotNode("brick-retry");
+    let requestingCheck=false, checkGeneration=0;
     function paintRetry() {
       const row=latestLive?.latest_by_brick?.factory;
       retryCheck.hidden=selected!=="factory" || pilotCheck.hidden || !row?.retry_staged || !needsReview(row) ||
@@ -3151,11 +3185,24 @@
       } catch { packageProgress.textContent="Package evidence unavailable. Check the mission in the terminal."; }
       finally { packageCheck.disabled=false; }
     });
+    function paintRecovery(row) {
+      const panel=pilotNode("week-recovery");
+      panel.hidden=!row;
+      if (!row) panel.open=false;
+      pilotNode("retry-outcome").textContent=row ? row.verdict+" → PASS" : "";
+      pilotNode("retry-guidance").textContent=row?.guidance ? "Earlier guidance · "+row.guidance : "";
+      pilotNode("retry-before").textContent=row ? "Attempt "+row.attempts+" · "+row.verdict+" · "+elapsed(row.before_ms) : "";
+      pilotNode("retry-after").textContent=row ? "Verified · PASS · "+elapsed(row.after_ms) : "";
+      pilotNode("retry-source").textContent=row?.before || "";
+      pilotNode("retry-result").textContent=row?.after || "";
+      pilotNode("retry-binding").textContent=row?.pinned_proposal?"Matched approved intent, patch and rehearsal":"Same command and snapshot";
+    }
     let weeklyKey, lastWins;
     function paintWeek(w, savings, proofs) {
       const key = JSON.stringify([new Date().toISOString().slice(0,10),w,savings?.saved_tokens,savings?.pairs,proofs?.caught]);
       if (weeklyKey===key) return;
       weeklyKey=key;
+      paintRecovery(w?.last_recovery);
       const count = w?.checks || 0;
       const streak = w?.streak || 0;
       const wins = w?.boss_wins || 0;
@@ -3245,23 +3292,25 @@
     function drawScope(data) {
       if (!data?.review_context || paused || document.hidden || failures) return;
       const check=data.daily_check, ctx=scopeData;
-      const match=ctx?.state==="match" && check?.receipt_bound===true && ctx.receipt===check.receipt_sha256;
-      const busy=isActive || ["CHECKING","PREPARING"].includes(data.assistant?.state);
+      const match=currentScope(check);
+      const busy=workPending(data);
       const priority=busy || data.assembly?.status==="waiting_for_human" || Number(attentionCount.textContent)>0;
-      const evidence=match && !busy;
+      const evidence=match && !priority;
+      const deps=evidence && dependencyGap(check);
       const area=(ctx?.scope || check?.scope)==="pr"?"PR":"Staged";
       const meta=ctx?.head ? [area+" · "+ctx.count+(ctx.count===1?" file":" files"),ctx.branch,
         ctx.head.slice(0,8),check?.task,data.assembly?.feature].filter(Boolean).join(" / ") : "Workspace";
       reviewPanel.hidden=false;
-      reviewPanel.dataset.state=evidence && !priority ? check.verdict : "pending";
+      reviewPanel.dataset.state=deps ? (check.dependency_check==="BLOCK"?"BLOCK":"pending") : evidence ? check.verdict : "pending";
       pilotNode("review-meta").textContent=meta;
       pilotNode("scope-refresh").disabled=scopePending;
       pilotNode("scope-refresh").textContent=scopePending?"Checking…":"Refresh";
       const extra=pilotNode("review-extra");
-      pilotNode("scope-status").textContent=match ? "Receipt matches this snapshot" :
+      pilotNode("scope-status").textContent=deps ? "Local check only · dependency review required" : evidence ? "Receipt matches this snapshot" :
         check?"History only · recheck current scope":"";
-      pilotNode("last-check").dataset.fresh=String(!!match);
-      const impact=Object.entries(ctx?.impact||{}).map(([key,n])=>n+" "+key);
+      pilotNode("last-check").dataset.fresh=String(!!evidence && !deps);
+      const kinds={dependencies:"manifest",automation:"workflow",tests:"test file",docs:"document",other:"other file"};
+      const impact=Object.entries(ctx?.impact||{}).map(([key,n])=>n+" "+(kinds[key]||"file")+(n===1?"":"s"));
       if (evidence && check.reused_scan) impact.push("scan reused");
       const summary=ctx?.head ? ["Workspace "+ctx.workspace,"snapshot "+ctx.snapshot,
         ...impact,"as of "+new Date(scopeTime).toLocaleTimeString()].join(" · ") : "";
@@ -3283,18 +3332,17 @@
       if (priority) return;
       pilotNode("pilot-help").textContent=evidence ? "Local evidence only. Release requires separate approval." :
         ctx?.state==="empty"?"": "A previous pass stays in history until you check again.";
-      pilotNode("pilot-title").textContent=scopeHeading(data,ctx);
+      pilotNode("pilot-title").textContent=scopeHeading(data,ctx?.state==="match"&&!match ? null : ctx);
       if (evidence) {
-        const deps=ctx.impact?.dependencies && check.dependency_check==="not_run";
-        if (deps && check.verdict==="PASS") {
-          reviewPanel.dataset.state="pending";
-          pilotNode("pilot-title").textContent="Dependency review outstanding";
+        if (deps) {
+          pilotNode("pilot-title").textContent=check.dependency_check==="BLOCK"?"Dependency review blocked":"Dependency review outstanding";
+          pilotNode("prepare-note").textContent=(area==="Staged"?"After committing, run from a clean worktree. ":"Run from a clean worktree. ")+
+            "Copying stays local. Running shares package names and versions with OSV.";
         }
-        pilotNode("prepare-note").textContent=deps && check.verdict==="PASS" ?
-          "Local checks passed. Confirm before sending dependency names and versions to OSV." :
-          check.review?.next_action || "Review the local receipt and any missing checks.";
-        pilotNext.dataset.target="current";
-        pilotNext.textContent="Review current evidence";
+        else pilotNode("prepare-note").textContent=check.review?.next_action || "Review the local receipt and any missing checks.";
+        const canCopy=deps && dependencyBase(check);
+        pilotNext.dataset.target=canCopy?"dependencies":"current";
+        pilotNext.textContent=canCopy?"Copy dependency check":"Review current evidence";
       } else {
         const gap=ctx?.state==="empty"?"Stage the next change to start a review.":
           ctx?.state==="unavailable"?"Check the Git root and working tree. Previous receipts are historical.":
@@ -3354,6 +3402,7 @@
         if (seq===scopeSequence) {
           scopePending=false;
           scopePoll=performance.now();
+          paintAgent();
           if (unchanged && pilotNode("scope-refresh").disabled) drawScope(latestLive);
           if (!unchanged) {
             scopeTime=Date.now();
@@ -3395,8 +3444,9 @@
       const running=isActive || busy;
       if (compactPanel) pilotNode("studio-state").textContent=waiting?"Approval needed":issue?"Review issues":running?"Working":"Workspace review";
       pilotCheck.hidden=!state;
-      pilotCheck.disabled=state==="CHECKING" || state==="EMPTY" || waiting || paused || Boolean(data.active_by_brick?.factory && !data.active_by_brick.factory.preparing);
-      pilotCheck.textContent=state==="CHECKING"?"Checking…":state==="PREPARING"?"Queue recheck":"Recheck staged";
+      const queued=state==="CHECKING" && data.assistant.queued===true;
+      pilotCheck.disabled=requestingCheck || state==="CHECKING" || state==="EMPTY" || waiting || paused || Boolean(data.active_by_brick?.factory && !data.active_by_brick.factory.preparing);
+      pilotCheck.textContent=requestingCheck?"Requesting…":queued?"Recheck queued":state==="CHECKING"?"Checking…":state==="PREPARING"?"Queue recheck":"Recheck staged";
       paintRetry();
       const coverage=attentionCard.dataset.alert==="review";
       const label=waiting?"Human checkpoint":running?"Follow work in progress":coverage?"Review scan coverage":issue?"Review open issues"
@@ -3404,7 +3454,7 @@
       pilotNode("pilot-title").textContent=label;
       const note={WAITING:"Watching the Git index.",PREPARING:"Preparing offline. No credit until you check.",
         DEFERRED:"Background scan skipped to give your terminal check priority. Recheck to verify again.",
-        READY:"Scan prepared. Recheck verifies the current bytes.",CHECKING:"Validating the index and scanner.",
+        READY:"Scan prepared. Recheck verifies the current bytes.",CHECKING:queued?"Recheck starts after preparation. It will use the current index.":"Validating the index and scanner.",
         EMPTY:"No staged changes. Stage a file to check it.",CHECKED:"See the latest verdict below.",UNAVAILABLE:"No reusable scan. You can still run the staged check."};
       pilotNode("prepare-note").textContent=waiting?"Confirm the requested decision in your terminal.":
         isActive && state==="EMPTY"?"See which bricks are running and how long each step takes.":
@@ -3428,6 +3478,7 @@
     pilotNext.addEventListener("click",()=>{
       const target=pilotNext.dataset.target;
       if(target==="stage") return copyCheck();
+      if(target==="dependencies") return copyCheck(dependencyBase(latestLive?.daily_check),true);
       if(target==="pr") return copyCheck(latestLive?.daily_check?.binding?.base_commit || null);
       if(target==="current") {
         const check=pilotNode("last-check");
@@ -3440,14 +3491,23 @@
     });
     pilotCheck.addEventListener("click",async()=>{
       if (pilotCheck.disabled || pilotCheck.hidden || paused || failures) return;
+      requestingCheck=true;
       pilotCheck.disabled=true;
+      pilotCheck.textContent="Requesting…";
       paintRetry();
+      if (!agentEpoch) return;
+      agentEpoch=null;
+      agentFrameAt=null;
+      paintAgent();
       try {
         const reply=await fetch("/api/live/recheck",{method:"POST",headers:{"X-Factory-Studio-Token":token},signal:pollSignal()});
         if(!reply.ok && reply.status!==409) throw new Error();
-        announce("Checking staged changes");
+        announce(reply.status===409?"Recheck already requested":"Recheck requested");
       } catch { announce("Could not request the check. Inspect activity before retrying."); }
+      requestingCheck=false;
+      ++checkGeneration;
       idleTag=null;
+      agentEpoch={};
       clearTimeout(timer);
       poll();
     });
@@ -3485,7 +3545,7 @@
       const closed = passed + failed + skipped;
       const status = useAssembly
         ? ({active:"running",waiting_for_human:"paused",halted:"failed",stale:"stale",completed:"completed"})[live.status] || "unmeasured"
-        : command.preparing ? "preparing" : command.status === "running" ? "running" : command.status === "interrupted" ? "stale"
+        : command.queued ? "queued" : command.preparing ? "preparing" : command.status === "running" ? "running" : command.status === "interrupted" ? "stale"
           : command.verdict==="BLOCK" ? "failed" : ["WARN","INCOMPLETE","STATIC_CLEAN"].includes(command.verdict) ? "limited"
           : command.exit_code === 0 ? "completed" : Number.isInteger(command.exit_code) ? "failed" : "unmeasured";
       const validTotal = total > 0 && integer(live.completed_stages) && integer(live.failed_stages) && integer(live.skipped_stages) && closed <= total;
@@ -3502,17 +3562,17 @@
         && (stageTime === null || stageTime < average) ? average*remaining-(stageTime ?? 0) : null;
       card.dataset.state = status;
       node("title").textContent = useAssembly ? "Assembly" : "Progress";
-      const active = status==="running" || status==="preparing";
+      const active = status==="running" || status==="preparing" || status==="queued";
       card.dataset.unknown=String(active && percent===null);
       node("arc").setAttribute("stroke-dashoffset",String(percent===null ? (active?74:status==="completed"?0:100) : 100-percent));
       node("mark").hidden=percent!==null;
-      node("mark").textContent=({completed:"✓",failed:"!",limited:"!",paused:"Ⅱ",running:"…",preparing:"…"})[status] || "–";
+      node("mark").textContent=({completed:"✓",failed:"!",limited:"!",paused:"Ⅱ",running:"…",preparing:"…",queued:"…"})[status] || "–";
       node("label").textContent = useAssembly
         ? [current?.stage || live.feature, validTotal ? passed+"/"+total+" stages passed" : "Stage total unmeasured",
           failed ? failed+" failed" : "", skipped ? skipped+" skipped or previewed" : ""].filter(Boolean).join(" · ")
         : [names[command.brick], actionName(command)].filter(Boolean).join(" · ");
       node("state").textContent = ({running:"Running",paused:"Paused for review",failed:"Failed",limited:"Review coverage",stale:"Updates stopped",
-        completed:useAssembly && skipped ? "Finished with skips or previews" : "Finished",preparing:"Preparing",
+        completed:useAssembly && skipped ? "Finished with skips or previews" : "Finished",preparing:"Preparing",queued:"Queued",
         unmeasured:"Status unmeasured"})[status];
       node("elapsed").textContent = time === null ? "Elapsed unmeasured" : (useAssembly ? "Run elapsed " : "Elapsed ")+runTime(time);
       node("eta").textContent = eta === null
@@ -3540,8 +3600,10 @@
       }
     }
     function paint(data) {
-      if (data.assistant?.state==="PREPARING" && !data.active_by_brick.factory) {
-        const factory={brick:"factory",action:"Prepare staged scan",status:"running",host:"terminal",preparing:true};
+      const queued=data.assistant?.state==="CHECKING" && data.assistant.queued===true;
+      if ((queued || data.assistant?.state==="PREPARING") && !data.active_by_brick.factory) {
+        const factory={brick:"factory",action:queued?"Recheck staged":"Prepare staged scan",status:"running",
+          host:"terminal",preparing:true,queued,elapsed_ms:data.assistant.elapsed_ms};
         data={...data,active_by_brick:{...data.active_by_brick,factory}};
       }
       latestLive = data;
@@ -3670,32 +3732,168 @@
       setTimeout(() => controller.abort(), 3500);
       return controller.signal;
     }
+    const agentPanel=pilotNode("agent-handoff"),agentSummary=pilotNode("agent-summary"),agentStatus=pilotNode("agent-status");
+    const agentCopy=pilotNode("agent-copy"),agentResult=pilotNode("agent-result");
+    const agentGo=pilotNode("agent-go");
+    let agentFrameAt = null, agentRevision = "", agentBody = "";
+    // A response from a poll started before a recheck can still carry the old PASS.
+    let agentEpoch={};
+    function bindAgentFrame(epoch) {
+      agentFrameAt=epoch && epoch===agentEpoch ? performance.now() : null;
+    }
+    function workPending(data) {
+      return isActive || ["CHECKING","PREPARING"].includes(data.assistant?.state);
+    }
+    function currentScope(check) {
+      return !scopePending && scopePoll>0 && performance.now()-scopePoll<15000 &&
+        scopeData?.state==="match" && check?.receipt_bound===true &&
+        /^[a-f0-9]{64}$/.test(check.receipt_sha256) && scopeData.receipt===check.receipt_sha256;
+    }
+    function dependencyGap(check) {
+      return check?.verdict==="PASS" && scopeData?.impact?.dependencies>0 && check.dependency_check!=="PASS";
+    }
+    function dependencyBase(check) {
+      const base=check?.binding?.base_commit;
+      return typeof base==="string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(base)?base:null;
+    }
+    function liveJev(value) {
+      if (!value) return null;
+      if (value.state==="NOT_RUN") return {state:"NOT_RUN"};
+      const {state,actionable,other,unresolved}=value;
+      if (!["ADVISORY_REVIEW","MEASURED_TRIAL","INCOMPLETE"].includes(state) ||
+          ![actionable,other,unresolved].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=1048576)) return {state:"UNAVAILABLE"};
+      return {state,actionable,other,unresolved};
+    }
+    function agentView(since) {
+      const now=performance.now();
+      if (!agentFrameAt || paused || failures || document.hidden || !latestLive || now-agentFrameAt>5000) {
+        agentBody="";
+        return {state:"UNAVAILABLE",authority:"none"};
+      }
+      const check=latestLive.daily_check;
+      const bricks={}, attention=[];
+      for (const {dataset:{brick,state,openError}} of cards) {
+        if (!["factory","specline","forge","hsf","prestige","appforge","redteam"].includes(brick)) continue;
+        bricks[brick]=["running","error","review","complete","idle"].includes(state)?state:"unknown";
+        if (openError==="true" || ["error","review"].includes(state)) attention.push(brick);
+      }
+      const busy=workPending(latestLive) || Object.values(bricks).includes("running");
+      const waiting=latestLive.assembly?.status==="waiting_for_human";
+      const complete=cards.length===7 && Object.keys(bricks).length===7 && !Object.values(bricks).includes("unknown");
+      const matched=complete && !busy && !waiting && !attention.length && currentScope(check);
+      const deps=matched && dependencyGap(check);
+      const verdict=deps ? (check.dependency_check==="BLOCK"?"BLOCK":null) :
+        matched && ["PASS","BLOCK","WARN","INCOMPLETE"].includes(check.verdict) ? check.verdict : null;
+      const jev=liveJev(latestLive.jev);
+      const next=waiting?"HUMAN_CHECKPOINT":attention.length?"REVIEW_ISSUES":busy?"WAIT":deps?"REVIEW_DEPENDENCIES":
+        !verdict?"CHECK_SCOPE":verdict!=="PASS"?"REVIEW_CHECK":
+        jev && (jev.unresolved || jev.actionable || ["INCOMPLETE","UNAVAILABLE"].includes(jev.state))?"REVIEW_JEV":"REVIEW_PROOF";
+      const body={bricks,attention,verdict,next,jev,jev_scope:"workspace_history",authority:"none"};
+      const key=JSON.stringify([body,check?.receipt_sha256,scopeData?.snapshot]);
+      if (key!==agentBody) {
+        agentBody=key;
+        agentRevision=globalThis.crypto.randomUUID();
+      }
+      if (since===agentRevision) return {state:"UNCHANGED",revision:agentRevision,authority:"none"};
+      return {state:"READY",revision:agentRevision,...body};
+    }
+    async function registerLiveAgent() {
+      try {
+        const manager=window.toolManager;
+        const context=typeof manager?.registerTool==="function"?manager:document.modelContext;
+        if (typeof context?.registerTool!=="function") return;
+        const name="factory.live_status";
+        const info={title:"Code Factory Live",description:"Read active bricks, current evidence and the last workspace Jev advisory. Never executes work.",
+          inputSchema:{type:"object",properties:{since:{type:"string",maxLength:64}},additionalProperties:false},
+          outputSchema:{type:"object"},annotations:{readOnlyHint:true,untrustedContentHint:true}};
+        const execute=async(input={}, {signal}={})=>{
+          if (signal?.aborted) throw signal.reason;
+          if (!input || typeof input!=="object" || Array.isArray(input) || Object.keys(input).some(k=>k!=="since") ||
+              (input.since!==undefined && (typeof input.since!=="string" || input.since.length>64))) throw new TypeError("Expected an optional revision");
+          return agentView(input.since);
+        };
+        await context.registerTool(context===manager?{name,naturalLanguageProperties:info,execute}:{name,...info,execute});
+        agentStatus.textContent="WebMCP ready";
+      } catch { agentStatus.textContent="WebMCP unavailable"; }
+    }
+    function paintAgent() {
+      if (!agentFrameAt) agentBody="";
+      if (!agentPanel.open) return;
+      const frame=agentView();
+      const j=frame.jev;
+      const guidance={REVIEW_ISSUES:"Inspect outstanding checks",HUMAN_CHECKPOINT:"Waiting for human review",
+        WAIT:"Work in progress",CHECK_SCOPE:"Refresh the change scope",REVIEW_CHECK:"Review check evidence",REVIEW_DEPENDENCIES:"Review dependencies",
+        REVIEW_JEV:"Review the last Jev report",REVIEW_PROOF:"Inspect the proof"};
+      const line=frame.state!=="READY"?"Waiting for a fresh Live update.":
+        guidance[frame.next]+" · "+(frame.verdict||"No current verdict")+
+        (frame.attention.length?"\nNeeds attention · "+frame.attention.map(b=>names[b]).join(", "):"")+
+        "\nLast Jev report · "+(!j?"No workspace report":j.state==="NOT_RUN"?"Dry run only":j.state==="UNAVAILABLE"?"Unreadable or invalid":
+          (j.state==="INCOMPLETE"?"Incomplete · ":"")+j.actionable+" actionable · "+j.other+" other · "+j.unresolved+" unresolved");
+      if (agentSummary.textContent!==line) {
+        agentSummary.textContent=line;
+        agentResult.textContent="";
+      }
+      agentGo.hidden=!["REVIEW_ISSUES","REVIEW_CHECK","REVIEW_PROOF","CHECK_SCOPE","REVIEW_DEPENDENCIES"].includes(frame.next);
+      if (!agentGo.hidden && agentGo.textContent!==guidance[frame.next]) agentGo.textContent=guidance[frame.next];
+      agentCopy.disabled=frame.state!=="READY";
+    }
+    agentGo.addEventListener("click",()=>{
+      const {next}=agentView();
+      if (next==="REVIEW_ISSUES") return document.querySelector('.stat-jump[data-show="open"]').click();
+      if (next==="CHECK_SCOPE") return refreshScope(true);
+      if (next==="REVIEW_DEPENDENCIES") return pilotNext.focus();
+      if (next!=="REVIEW_PROOF" && next!=="REVIEW_CHECK") return paintAgent();
+      const target=pilotNode("last-check");
+      target.tabIndex=-1;
+      target.focus();
+    });
+    agentPanel.addEventListener("toggle",paintAgent);
+    agentCopy.addEventListener("click",async()=>{
+      const frame=agentView();
+      if (frame.state!=="READY") return paintAgent();
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(frame));
+        agentResult.textContent="Snapshot copied";
+      } catch { agentResult.textContent="Clipboard unavailable. Select the summary above."; }
+    });
+    registerLiveAgent();
     async function poll() {
       if (inFlight || paused || document.hidden) return;
+      const generation=checkGeneration;
       inFlight = true;
       try {
         const headers = {"X-Factory-Studio-Token": token};
         if (idleTag && !isActive) headers["If-None-Match"] = idleTag;
+        const epoch=agentEpoch;
         const response = await fetch("/api/live", {headers, signal: pollSignal()});
+        if (generation!==checkGeneration) return;
         if (response.status === 304 && headers["If-None-Match"]) {
+          bindAgentFrame(epoch);
           refreshScope();
+          paintAgent();
           if (!controls.hidden && Date.now() >= nextCheck) checkReports();
           return;
         }
         if (!response.ok) throw new Error("Activity unavailable");
         const data = await response.json();
+        if (generation!==checkGeneration) return;
         failures = 0;
         if (!paused && !document.hidden) {
           paint(data);
+          bindAgentFrame(epoch);
           refreshScope();
+          paintAgent();
           idleTag = isActive ? null : response.headers.get("ETag");
         }
         reconnect.hidden = true;
       } catch {
+        if (generation!==checkGeneration) return;
         idleTag = null;
         if (!paused && !document.hidden) {
           isActive = false;
           failures++;
+          agentFrameAt=null;
+          paintAgent();
           resetScope();
           workSignal.hidden = true;
           seenCommands = undefined;
@@ -3738,6 +3936,8 @@
       if (paused || document.hidden) fetch("/api/live/health", {signal: pollSignal()}).catch(() => {});
     }, 60000);
     document.addEventListener("visibilitychange", () => {
+      agentFrameAt=null;
+      paintAgent();
       idleTag = null;
       clearTimeout(timer);
       if (document.hidden) {

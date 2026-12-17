@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 import re
 from . import (
+    _fresh_tree_index,
     security_configuration as _configuration,
     security_effect_audit as _effects,
 )
@@ -5023,9 +5024,7 @@ def _security_builtin_identity_proof(module, aliases, names, readonly_reflection
         | {"builtins"}
         | {name for name, value in aliases.items() if value == "builtins"}
     )
-    parents = {
-        child: node for node in ast.walk(module) for child in ast.iter_child_nodes(node)
-    }
+    nodes, parents = _fresh_tree_index(module)
     reflectors = {
         "exec",
         "eval",
@@ -5036,7 +5035,8 @@ def _security_builtin_identity_proof(module, aliases, names, readonly_reflection
         "setattr",
         "delattr",
     }
-    for node in ast.walk(module):
+    # Preserve lazy traversal when an external reflection predicate can run.
+    for node in nodes if readonly_reflection is None else ast.walk(module):
         if (
             isinstance(node, ast.Name)
             and node.id in protected
@@ -5063,7 +5063,7 @@ def _security_builtin_identity_proof(module, aliases, names, readonly_reflection
         ):
             canonical = _resolve(node, aliases).removeprefix("builtins.")
             if canonical in reflectors:
-                parent = parents.get(node)
+                parent = parents.get(id(node))
                 direct_attribute_write = (
                     canonical in {"setattr", "delattr"}
                     and isinstance(parent, ast.Call)
@@ -5130,17 +5130,15 @@ def _security_sql_receiver_closed(call):
     if not isinstance(receiver, ast.Name):
         return False
     module = _security_module_scope(getattr(call, "_security_lexical_scope", None))
-    parents = {
-        child: node for node in ast.walk(module) for child in ast.iter_child_nodes(node)
-    }
-    for node in ast.walk(module):
+    nodes, parents = _fresh_tree_index(module)
+    for node in nodes:
         if (
             not isinstance(node, ast.Name)
             or node.id != receiver.id
             or not isinstance(node.ctx, ast.Load)
         ):
             continue
-        parent = parents.get(node)
+        parent = parents.get(id(node))
         if not (
             isinstance(parent, ast.Attribute)
             and isinstance(parent.ctx, ast.Load)
@@ -5154,8 +5152,8 @@ def _security_sql_receiver_closed(call):
                 "rollback",
                 "close",
             }
-            and isinstance(parents.get(parent), ast.Call)
-            and parents[parent].func is parent
+            and isinstance(parents.get(id(parent)), ast.Call)
+            and parents[id(parent)].func is parent
         ):
             return False
     return True

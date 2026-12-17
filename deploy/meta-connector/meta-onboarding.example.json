@@ -2,7 +2,8 @@
   "note": "Operator mapping for Meta's guided onboarding; this is not an official Meta manifest schema.",
   "name": "Code Factory Audit Evidence",
   "icon_path": "deploy/meta-connector/icon-512.svg",
-  "description": "Read the latest account-linked audit summary, coverage gaps, findings, and repair steps for a named repository. Results are advisory and may include uploader assertions.",
+  "description": "Ask Muse what passed, what remains unverified and which repair to check next. Compare the commit in your linked Code Factory audit with the change under review. Reads submitted summaries only. No repository execution or release approval.",
+  "preview_url": "https://cf.wizeme.app/meta-connector/",
   "api_base_url": "https://connector.example.com",
   "openapi_url": "https://connector.example.com/openapi.json",
   "account_linking": {
@@ -28,8 +29,8 @@
     "post_v1_account_relink"
   ],
   "examples": [
-    "What did Code Factory verify for owner/repo on commit SHA?",
-    "Which audit lanes are incomplete and why?",
-    "Show the highest severity findings and exact rerun steps."
+    "Find the latest submitted audit for this repository. Which commit does it cover?",
+    "Which checks were skipped or incomplete, and how does that affect the result?",
+    "Show the highest severity finding, its proposed repair and the check to rerun."
   ]
 }

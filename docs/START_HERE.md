@@ -96,6 +96,14 @@ an advisory service. Review any additional evidence the policy requires.
   can approve a checkpoint. A passing retry can resolve an issue without
   earning repair XP.
 
+In **Mission control → Last 7 days**, expand **Last verified retry** to
+compare the last unsuccessful check with its verified repair. Select either
+SHA-256 digest to copy it. The earlier guidance shows what CF recommended
+at the time. Attempts must be sequential and in the same workspace and
+session scope. Changing the command or snapshot starts a new comparison
+unless `--recheck-repair` verifies the exact original receipt, approved
+intent, patch and rehearsal. A historical repair never approves today's work.
+
 Select a brick to see its work. Expand a recorded stage to compare the
 receipt and execution-intent digests from Assembly. Choose **Verify record**
 to check that stage’s saved intent, outcome and native receipt against each
@@ -114,7 +122,12 @@ only when every included session supplied it. Costs cannot be attributed to
 a particular repair from workspace totals. Savings require matched runs.
 
 For a local performance check, time a fresh staged change, then repeat it
-in the same assisted session. Check the reuse marker and receipt. The
+in the same assisted session. Check the reuse marker and receipt.
+For mixed changes, the first check runs on demand. If the only warning
+is that Python analysis excludes other file types, a repeat check can
+reuse the offline scan after verifying the staged bytes, Git state and
+scanner. The warning stays visible. Run the matching language checks
+before relying on those files. Changed inputs require a new scan. The
 engineering targets are under 100 ms for UI feedback and warm session setup,
 2 s from staging to display, 10 s per typical staged check, 250 ms for
 evidence lookup and 5 s for a cached recheck. Track idle CPU below 1% and
