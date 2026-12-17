@@ -204,10 +204,10 @@ def _jev_workspace_path(root, value, *, required=False):
 def _jev_review_command(args, root):
     import os
 
+    from .live_activity import jev_report_name
+
     cases = _jev_workspace_path(root, args.cases, required=True)
-    output = _jev_workspace_path(
-        root, args.out or ".factory/jev/actionability-report.json"
-    )
+    output = _jev_workspace_path(root, args.out or f".factory/jev/{jev_report_name()}")
     if not 1 <= args.timeout_ms <= 60000:
         raise ValueError("JEV timeout must be 1..60000 milliseconds.")
     argv = [
@@ -242,6 +242,7 @@ def _jev_review_command(args, root):
     runner, rubric = _jev_evaluation_assets()
     return {
         "node": _jev_node(),
+        "output": output,
         "argv": [str(runner), "--rubric", str(rubric), *argv],
         "deadline_seconds": deadline,
     }
@@ -254,10 +255,7 @@ def _run_actionability(args: Any) -> int:
     try:
         root = Path(args.root).resolve(strict=True)
         command = _jev_review_command(args, root)
-        output = _jev_workspace_path(
-            root, args.out or ".factory/jev/actionability-report.json"
-        )
-        output.parent.mkdir(parents=True, exist_ok=True)
+        command["output"].parent.mkdir(parents=True, exist_ok=True)
         result = _run_cli_bounded(
             command["node"], command["argv"], root, timeout=command["deadline_seconds"]
         )

@@ -206,8 +206,11 @@ const checks = {json.dumps(names)} + '\\n' + {json.dumps(source)} + '\\n' + `(as
     }
 
 
-def test_live_jev_report_is_advisory_bounded_and_invalidated(tmp_path):
+def test_live_jev_report_is_advisory_bounded_and_invalidated(tmp_path, monkeypatch):
     from factoryline.live_activity import live_view_snapshot
+
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
 
     def snapshot():
         return live_view_snapshot(tmp_path)["jev"]
@@ -237,6 +240,11 @@ def test_live_jev_report_is_advisory_bounded_and_invalidated(tmp_path):
         "other": 0,
         "unresolved": 1,
     }
+    assert snapshot() == result
+    link = tmp_path / "second-name.json"
+    link.hardlink_to(path)
+    assert snapshot() == {"state": "UNAVAILABLE"}
+    link.unlink()
     assert snapshot() == result
     path.write_text(json.dumps({**trial, "mode": "dry_run", "state": "NOT_RUN"}))
     assert snapshot() == {"state": "UNAVAILABLE"}
@@ -282,6 +290,44 @@ def test_live_jev_report_is_advisory_bounded_and_invalidated(tmp_path):
     assert snapshot() == {"state": "UNAVAILABLE"}
     path.unlink()
     assert snapshot() is None
+
+
+def test_live_jev_cli_isolates_app_and_thread_reports(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from factoryline import cli_audit, live_activity
+
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+    monkeypatch.setattr(cli_audit, "_jev_node", lambda: "node")
+    root = tmp_path.resolve()
+    (root / "cases.json").write_text("[]")
+    args = SimpleNamespace(cases="cases.json", out=None, timeout_ms=1000, live=False)
+
+    def target():
+        argv = cli_audit._jev_review_command(args, root)["argv"]
+        return Path(argv[argv.index("--out") + 1])
+
+    shared = target()
+    assert shared == root / ".factory/jev/actionability-report.json"
+    shared.parent.mkdir(parents=True)
+    shared.write_text("{}")
+    with live_activity.app_scope("project-private"):
+        assert live_activity._jev_advisory(root) is None
+        app = target()
+        app.write_text("{}")
+        assert live_activity._jev_advisory(root) == {"state": "UNAVAILABLE"}
+        monkeypatch.setenv("T3CODE_THREAD_ID", "thread-private")
+        first = target()
+        assert live_activity._jev_advisory(root) is None
+        first.write_text("{}")
+        monkeypatch.setenv("T3CODE_THREAD_ID", "other-private")
+        assert live_activity._jev_advisory(root) is None
+        paths = {shared, app, first, target()}
+        assert len(paths) == 4 and all(p.parent == shared.parent for p in paths)
+        assert all("private" not in p.name for p in paths)
+        args.out = "custom.json"
+        assert target() == root / args.out
 
 
 def test_live_webmcp_read_only_revisions_and_freshness():

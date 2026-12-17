@@ -67,7 +67,11 @@ means no current, matched check is available. A revision is only a local
 change indicator. It does not authenticate a receipt or approve a release.
 
 **Jev is optional.** The default workspace report lives at
-`.factory/jev/actionability-report.json`. Live reads the previous trial's
+`.factory/jev/actionability-report.json`. For a named app or T3 thread,
+the CLI and Live use the same opaque suffix on that filename. Open the
+pane in the same session to see its report. Scoped panes never fall back
+to another session or the unscoped report. An explicit `--out` elsewhere
+stays outside the pane. Live rejects hard links and reads the previous trial's
 aggregate advisory counts separately from the active check. A dry run has no
 decisions. Invalid, linked or oversized reports (over 1 MiB) are unavailable.
 An abstention remains unresolved. These counts do not measure accuracy or

@@ -824,6 +824,7 @@
         "tests/test_import_context_profiles.py::test_indexed_schedule_matches_segment_comparison_and_refuses_partial_batches",
         "tests/test_mcp.py::test_mcp_revenue_appforge_saas_and_memory_tools_are_read_only",
         "tests/test_webmcp.py::test_live_jev_report_is_advisory_bounded_and_invalidated",
+        "tests/test_webmcp.py::test_live_jev_cli_isolates_app_and_thread_reports",
         "tests/test_webmcp.py::test_live_webmcp_read_only_revisions_and_freshness",
         "tests/test_webmcp.py::test_audit_webmcp_registration_and_projection_in_node_vm",
         "tests/test_cli_bootstrap.py::test_jev_actionability_cli_reuses_bounded_gateway_runner",

@@ -2960,6 +2960,7 @@ def _jev_file(path, stamp):
 def _jev_stamp(info):
     if (
         not stat.S_ISREG(info.st_mode)
+        or info.st_nlink != 1
         or getattr(info, "st_file_attributes", 0) & 0x400
         or info.st_size > 1048576
     ):
@@ -2967,12 +2968,17 @@ def _jev_stamp(info):
     return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
 
 
+def jev_report_name():
+    """Keep each Live app and T3 thread separate without exposing their names."""
+    return f"actionability-report{_scope()[0]}.json"
+
+
 def _jev_advisory(root):
     """Expose only counts from the last local trial, never a judgement of current bytes."""
     try:
         path = (
             _local_directory(_local_directory(root / ".factory") / "jev")
-            / "actionability-report.json"
+            / jev_report_name()
         )
         return _jev_file(path, _jev_stamp(path.lstat())).copy()
     except FileNotFoundError:
