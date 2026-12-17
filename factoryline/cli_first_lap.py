@@ -1968,6 +1968,22 @@ def _empty_check(args, root, deadline, report, snapshot, rules):
     return "NO_CHANGES"
 
 
+def _daily_proof(args, root, deadline, report, snapshot, blocked):
+    if args.agent and not args.since:
+        raise ValueError(
+            "Verify the agent policy on a clean revision with --since BASE --trust-tests."
+        )
+    if blocked:
+        return True
+    if args.trust_tests:
+        return _check_proof(root, deadline, snapshot["base"], report, args)
+    if args.since or args.agent:
+        report["actions"].append(
+            "First Proof skipped. Review project tests before enabling --trust-tests."
+        )
+    return False
+
+
 def _daily_check(args, root, deadline, report, *, preparing=False):
     snapshot, rules = _daily_inputs(args, root, deadline, report)
     if args.budget is None and not args.since:
@@ -2005,16 +2021,7 @@ def _daily_check(args, root, deadline, report, *, preparing=False):
     if args.since and required_block:
         return "BLOCK"
     blocked = _daily_coverage(args, root, deadline, report, snapshot)
-    if args.agent and not args.since:
-        raise ValueError(
-            "Verify the agent policy on a clean revision with --since BASE --trust-tests."
-        )
-    if args.trust_tests and not blocked:
-        blocked = _check_proof(root, deadline, snapshot["base"], report, args)
-    elif (args.since or args.agent) and not blocked:
-        report["actions"].append(
-            "First Proof skipped. Review project tests before enabling --trust-tests."
-        )
+    blocked = _daily_proof(args, root, deadline, report, snapshot, blocked)
 
     _recheck_inputs(args, root, deadline, report, snapshot)
     _daily_economy(report, root)
