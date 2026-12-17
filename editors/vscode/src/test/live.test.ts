@@ -293,6 +293,45 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
     const after = pulseRequests;
     await delay(200);
     assert.equal(pulseRequests, after);
+
+    // Coalesced watcher events can leave only the operation create event.
+    const fourth = { scheme: "file", fsPath: path.join(root, ".factory", "live-" + "d".repeat(24), "panel.json") };
+    await fs.mkdir(path.dirname(fourth.fsPath));
+    observedHash = scopedHash("d");
+    const stamp = Date.now();
+    const runningId = "operation-" + "3".repeat(20) + "-" + "a".repeat(32);
+    const fourthOp = { ...operation, fsPath: path.join(path.dirname(fourth.fsPath), runningId + ".json") };
+    await fs.writeFile(fourth.fsPath, JSON.stringify({
+      ...record, workspace_sha256: observedHash, started_ms: stamp, trigger: "scan",
+    }));
+    latest = { id: runningId, action: "scan", state: "running", started_ms: stamp, elapsed_ms: 0 };
+    onOperation(fourthOp);
+    await until(() => /Running$/.test(status.text));
+    assert.equal(panels.length, 4);
+    // The final atomic rename has no notification. No user gesture or launch.
+    latest = { ...latest, state: "red", elapsed_ms: Date.now() - stamp };
+    await until(() => panels.length === 5);
+    assert.match(status.text, /Blocked$/);
+    assert.deepEqual(launches, ["cursor"]);
+    panels[4].dispose();
+    onOperation(fourthOp);
+    const repair = "operation-" + "4".repeat(20) + "-" + "a".repeat(32);
+    latest = { id: repair, action: "scan", state: "running", started_ms: Date.now(), elapsed_ms: 0 };
+    onOperation({ ...fourthOp, fsPath: path.join(path.dirname(fourth.fsPath), repair + ".json") });
+    await until(() => /Running$/.test(status.text));
+    latest = { ...latest, state: "green" };
+    await until(() => /Clean$/.test(status.text));
+    assert.equal(panels.length, 5);
+    const settled = pulseRequests;
+    await delay(900);
+    assert.equal(pulseRequests, settled, "finished checks must stop polling");
+
+    // A malformed replacement must never fall back to the previous endpoint.
+    await fs.writeFile(fourth.fsPath, JSON.stringify({ ...record, host: "vscode", started_ms: Date.now() }));
+    onOperation(fourthOp);
+    await delay(150);
+    assert.equal(pulseRequests, settled);
+    assert.equal(panels.length, 5);
   } finally {
     if (previousHost === undefined) delete process.env.FACTORY_LIVE_HOST;
     else process.env.FACTORY_LIVE_HOST = previousHost;

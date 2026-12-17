@@ -9,6 +9,7 @@ import { factoryExecutable } from "./runner";
 const markerPattern = ".factory/{live,live-*}/panel.json";
 const operationPattern = ".factory/{live,live-*}/operation-*.json";
 const markerPath = /^\.factory[/\\]live(?:-[a-f0-9]{24})?[/\\]panel\.json$/;
+const operationId = /^operation-[0-9]{20}-(?:[a-f0-9]{16}-)?[a-f0-9]{32}$/;
 const markerLimit = 65536;
 const responseLimit = 2048;
 const longCheckMs = 15_000;
@@ -47,7 +48,7 @@ export function nativeLiveHost(): "vscode" | "cursor" | undefined {
   if (liveMode() === "auto" || liveMode() === "popup") return editorLiveHost();
 }
 
-async function readMarker(root: string, file: string, host: string): Promise<LiveMarker | undefined> {
+async function readMarker(root: string, file: string, host: string, known?: LiveMarker): Promise<LiveMarker | undefined> {
   const relative = path.relative(root, file);
   if (!markerPath.test(relative)) return;
   const workspace = await fs.lstat(root);
@@ -79,7 +80,9 @@ async function readMarker(root: string, file: string, host: string): Promise<Liv
     const expected = createHash("sha256").update(resolvedRoot + suffix).digest("hex");
     if (marker.workspace_sha256 !== expected) return;
     const age = Date.now() - marker.started_ms;
-    if (age < 0 || age > 30_000 ||
+    const continuing = known?.started_ms === marker.started_ms && known.port === marker.port &&
+      known.workspace_sha256 === marker.workspace_sha256 && known.trigger === marker.trigger;
+    if (age < 0 || (age > 30_000 && !continuing) ||
       (marker.trigger !== undefined && marker.trigger !== "check" && marker.trigger !== "scan")) return;
     return marker;
   } finally {
@@ -123,7 +126,7 @@ function readViewer(marker: LiveMarker, endpoint: "health" | "pulse", timeout: n
 function parsePulse(latest: unknown): LivePulse | undefined {
   if (!latest || typeof latest !== "object") return;
   const pulse = latest as LivePulse;
-  if (typeof pulse.id !== "string" || !/^operation-[0-9]{20}-(?:[a-f0-9]{16}-)?[a-f0-9]{32}$/.test(pulse.id) ||
+  if (typeof pulse.id !== "string" || !operationId.test(pulse.id) ||
     (pulse.action !== "check" && pulse.action !== "scan") ||
     !["green", "amber", "red", "running", "unknown"].includes(pulse.state) ||
     !Number.isSafeInteger(pulse.started_ms) || pulse.started_ms <= 0 || pulse.started_ms > Date.now() ||
@@ -155,6 +158,7 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
   const panels = new Map<string, { panel: vscode.WebviewPanel; marker: LiveMarker }>();
   const prior = new Map<string, LiveMarker>();
   const pending = new Set<string>();
+  const settling = new Map<string, ReturnType<typeof setTimeout>>();
   const refresh = new Map<string, "marker" | "operation">();
   const pulses = new Map<string, { pulse: LivePulse; expires: number; root: string }>();
   const notified = new Map<string, string>();
@@ -220,7 +224,19 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
     return verified;
   }
 
-  async function show(uri: vscode.Uri, automatic: boolean, reason: "marker" | "operation" = "marker"): Promise<boolean> {
+  // Atomic renames can coalesce on Windows. Wait only for an observed local
+  // operation, with one timer per pane and a fixed deadline per real event.
+  function settle(uri: vscode.Uri, until: number): void {
+    const key = uri.fsPath;
+    if (!available() || !autoAllowed() || Date.now() + 750 > until || settling.size >= 128) return;
+    settling.set(key, setTimeout(() => {
+      settling.delete(key);
+      if (!pending.has(key)) void show(uri, true, "operation", until);
+    }, 750));
+  }
+
+  async function show(uri: vscode.Uri, automatic: boolean, reason: "marker" | "operation" = "marker",
+    until = Date.now() + runningExpiryMs): Promise<boolean> {
     if (!available() || uri.scheme !== "file" || (automatic && !autoAllowed())) return false;
     const root = vscode.workspace.getWorkspaceFolder(uri)?.uri;
     if (!root || root.scheme !== "file") return false;
@@ -231,13 +247,15 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
       if (reason === "marker" || !refresh.has(key)) refresh.set(key, reason);
       return false;
     }
+    clearTimeout(settling.get(key));
+    settling.delete(key);
     if (automatic) pending.add(key);
     try {
-      const usablePrior = !automatic || reason === "operation";
-      const marker = await readMarker(root.fsPath, uri.fsPath, host) ?? (usablePrior ? prior.get(key) : undefined);
-      if (!marker) return false;
-      const muted = () => automatic && (!autoAllowed() || dismissed.has(marker.workspace_sha256));
       const previousMarker = prior.get(key);
+      const marker = await readMarker(root.fsPath, uri.fsPath, host, reason === "operation" ? previousMarker : undefined)
+        ?? (automatic ? undefined : previousMarker);
+      if (!marker || (reason === "operation" && !marker.trigger && !pulses.has(key))) return false;
+      const muted = () => automatic && (!autoAllowed() || dismissed.has(marker.workspace_sha256));
       const selected = activeRoot()?.uri.fsPath === root.fsPath;
       const isQuietOperation = automatic && (marker.trigger !== undefined || reason === "operation");
       if (previousMarker && automatic && previousMarker.started_ms > marker.started_ms) return false;
@@ -247,6 +265,9 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
         if (isQuietOperation) {
           const sample = pulses.get(key);
           const pulse = sample?.pulse;
+          if (verified && marker.trigger && (!pulse || pulse.state === "running" || pulse.action !== marker.trigger)) {
+            settle(uri, until);
+          }
           if (!verified || !sample || sample.expires <= Date.now() || pulse?.state !== "red" ||
             (marker.trigger && (pulse.action !== marker.trigger || pulse.started_ms + pulse.elapsed_ms < marker.started_ms)) ||
             prompted.get(key) === pulse.id || muted()) return false;
@@ -354,10 +375,10 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
   function onOperation(uri: vscode.Uri): void {
     const folder = uri.scheme === "file" ? vscode.workspace.getWorkspaceFolder(uri) : undefined;
     if (!folder || activeRoot()?.uri.fsPath !== folder.uri.fsPath || !autoAllowed()) return;
+    // The operation event may be the first notification for this app.
+    if (!operationId.test(path.basename(uri.fsPath, ".json"))) return;
     const key = path.join(path.dirname(uri.fsPath), "panel.json");
-    if (prior.get(key)?.trigger || pulses.has(key) || pending.has(key)) {
-      void show(vscode.Uri.file(key), true, "operation");
-    }
+    void show(vscode.Uri.file(key), true, "operation");
   }
   const activeEditor = vscode.window.onDidChangeActiveTextEditor?.(() => {
     paintStatus();
@@ -380,6 +401,8 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
     { dispose() {
       disposed = true;
       clearTimeout(expiration);
+      for (const timer of settling.values()) clearTimeout(timer);
+      settling.clear();
       for (const { panel } of panels.values()) panel.dispose();
       panels.clear();
     } },
