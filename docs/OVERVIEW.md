@@ -26,6 +26,21 @@ design and delivery.
 [Download Code Factory](https://github.com/zrk222/code-factory/releases/latest) ·
 [Browse the source and star the repo](https://github.com/zrk222/code-factory)
 
+## From a local check to a decision in Muse
+
+**Muse Code** brings six local tools to the workspace. Start with
+`/verify-work` to see the current receipt, finding counts, gaps and next
+step. A green test can still miss a broken rule. Follow up with First Proof
+in the trusted checkout to challenge that test.
+
+**Meta’s hosted connector** reads summaries you have chosen to share.
+Ask which commit was audited, which checks were missing and what to
+verify after a repair. A read receipt records the response. Your team
+keeps authority over changes and releases.
+
+[Explore the seven outcomes](https://cf.wizeme.app/meta-connector/#outcomes) ·
+[Set up Muse Code](MCP_REGISTRY.md#code-factory-in-muse)
+
 ## Run the demo yourself
 
 The original checkout gives a $60 order free shipping. Code Factory swaps in

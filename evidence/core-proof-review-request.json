@@ -1428,6 +1428,8 @@
         "factoryline/enterprise_receipts.py",
         "factoryline/meta_connector_api.py",
         "factoryline/release_contract.py",
+        "deploy/meta-connector/meta-onboarding.example.json",
+        "public/meta-connector/index.html",
         "public/meta-connector/privacy.html",
         "specs/meta-connector-rest-v1.md",
         "tests/test_cli_bootstrap.py",
