@@ -100,7 +100,12 @@ def test_publish_reuses_only_matching_signed_python_profile(
         ("v0.53.0", "other-user", "v0.53.0", "true", False),
         ("v0.53.0", "zrk222", "", "true", False),
         ("v0.53.1", "zrk222", "v0.53.0", "true", False),
-        ("v0.53.1", "zrk222", "v0.53.1", "true", False),
+        ("v0.53.1", "zrk222", "v0.53.1", "true", True),
+        ("v0.53.1", "zrk222", "v0.53.1", "false", False),
+        ("v0.53.1", "other-user", "v0.53.1", "true", False),
+        ("v0.53.1", "zrk222", "", "true", False),
+        ("v0.53.2", "zrk222", "v0.53.1", "true", False),
+        ("v0.53.2", "zrk222", "v0.53.2", "true", False),
         ("v0.52.13", "zrk222", "v0.52.13", "true", False),
         ("v0.52.3", "zrk222", "v0.52.3", "true", False),
         ("v0.52.4", "zrk222", "v0.52.4", "true", False),
@@ -278,6 +283,7 @@ def test_publish_0496_guard_keeps_cooldown_cap_and_exact_owner(
         "0.52.11",
         "0.52.12",
         "0.53.0",
+        "0.53.1",
     ],
 )
 def test_publish_core_exception_record_binds_request_and_candidate_sha(
@@ -333,6 +339,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
         "0.52.11",
         "0.52.12",
         "0.53.0",
+        "0.53.1",
     }:
         expected_requests = {
             "0.52.5": "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES",
@@ -343,6 +350,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
             "0.52.11": "Approve the v0.52.11 core-only exception",
             "0.52.12": "Publish 0.52.12 with a one-time core-only cadence exception, keeping all tests and signing",
             "0.53.0": "Approve the v0.53.0 core-only cadence exception for GitHub and PyPI",
+            "0.53.1": "Approve the v0.53.1 core-only exception",
         }
         assert record["request"] == expected_requests[version]
         assert record["scope"] == [f"core {version}"]
