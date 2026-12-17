@@ -239,6 +239,22 @@ def test_live_jev_report_is_advisory_bounded_and_invalidated(tmp_path):
     }
     assert snapshot() == result
     path.write_text(json.dumps({**trial, "mode": "dry_run", "state": "NOT_RUN"}))
+    assert snapshot() == {"state": "UNAVAILABLE"}
+    dry = dict(
+        trial,
+        mode="dry_run",
+        state="NOT_RUN",
+        metrics=dict(total=1, decided=0, unresolved=1),
+        results=[
+            dict(
+                status="not_run",
+                admission="not_run",
+                prediction=None,
+                advisory_label="INSUFFICIENT_EVIDENCE",
+            )
+        ],
+    )
+    path.write_text(json.dumps(dry))
     assert snapshot() == {"state": "NOT_RUN"}
     for bad in (
         {"state": "MEASURED_TRIAL"},
@@ -282,8 +298,9 @@ const assert=require('node:assert/strict');
 let now=50, hidden=false, paused=false, failures=0, scopePending=false, isActive=false, scopePoll=50;
 const performance={now:()=>now}, document={get hidden(){return hidden}}, window={};
 const cards=[{dataset:{brick:"hsf",state:"complete"}},{dataset:{brick:"factory",state:"running",openError:"true"}}];
-let latestLive={daily_check:{verdict:"PASS",receipt_bound:true,receipt_sha256:"private"},jev:{state:"INCOMPLETE",actionable:1,other:2,unresolved:1,source:"private"}};
-let scopeData={receipt:"private",state:"match"};
+for (const brick of ['specline','forge','prestige','appforge','redteam']) cards.push({dataset:{brick,state:"idle"}});
+let latestLive={daily_check:{verdict:"PASS",receipt_bound:true,receipt_sha256:"a".repeat(64)},jev:{state:"INCOMPLETE",actionable:1,other:2,unresolved:1,source:"private"}};
+let scopeData={receipt:"a".repeat(64),state:"match"};
 const agentPanel={open:false}, agentStatus={},agentSummary={},agentCopy={},agentResult={};
 const recorded=[];
 window.toolManager={registerTool:async tool=>recorded.push(tool)};
@@ -306,6 +323,14 @@ window.toolManager={registerTool:async tool=>recorded.push(tool)};
  cards[1].dataset.openError="false";cards[1].dataset.state="complete";
  assert.equal((await tool.execute({})).verdict,'PASS');
  assert.equal((await tool.execute({since:first.revision})).next,'REVIEW_JEV');
+ const spare=cards.pop();
+ assert.equal((await tool.execute({})).verdict,null);
+ cards.push(spare);spare.dataset.state="unrecognized";
+ assert.equal((await tool.execute({})).verdict,null);
+ spare.dataset.state="idle";
+ scopeData.receipt=latestLive.daily_check.receipt_sha256="invalid";
+ assert.equal((await tool.execute({})).verdict,null);
+ scopeData.receipt=latestLive.daily_check.receipt_sha256="a".repeat(64);
  latestLive.assembly={status:"waiting_for_human"};
  assert.equal((await tool.execute({})).next,'HUMAN_CHECKPOINT');
  latestLive.assembly=null;
@@ -323,7 +348,9 @@ window.toolManager={registerTool:async tool=>recorded.push(tool)};
  assert(!JSON.stringify(await tool.execute({})).includes("private"));
  await assert.rejects(tool.execute({write:true}));
  await assert.rejects(tool.execute({}, {signal:AbortSignal.abort()}));
+ const beforePause=await tool.execute({});
  paused=true;assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ paused=false;assert.equal((await tool.execute({since:beforePause.revision})).state,'READY');
  paused=false; hidden=true;assert.equal((await tool.execute({})).state,'UNAVAILABLE');
  hidden=false; failures=1;assert.equal((await tool.execute({})).state,'UNAVAILABLE');
  failures=0;now+=6000;assert.equal((await tool.execute({})).state,'UNAVAILABLE');

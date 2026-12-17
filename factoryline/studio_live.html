@@ -3700,8 +3700,10 @@
     }
     function agentView(since) {
       const now=performance.now();
-      if (!agentFrameAt || paused || failures || document.hidden || !latestLive || now-agentFrameAt>5000)
+      if (!agentFrameAt || paused || failures || document.hidden || !latestLive || now-agentFrameAt>5000) {
+        agentBody="";
         return {state:"UNAVAILABLE",authority:"none"};
+      }
       const check=latestLive.daily_check;
       const bricks={}, attention=[];
       for (const {dataset:{brick,state,openError}} of cards) {
@@ -3711,8 +3713,9 @@
       }
       const busy=isActive || Object.values(bricks).includes("running");
       const waiting=latestLive.assembly?.status==="waiting_for_human";
-      const matched=!busy && !waiting && !attention.length && !scopePending && scopePoll>0 && now-scopePoll<15000 && scopeData?.state==="match" &&
-        check?.receipt_bound===true && !!check.receipt_sha256 && scopeData.receipt===check.receipt_sha256;
+      const complete=cards.length===7 && Object.keys(bricks).length===7 && !Object.values(bricks).includes("unknown");
+      const matched=complete && !busy && !waiting && !attention.length && !scopePending && scopePoll>0 && now-scopePoll<15000 && scopeData?.state==="match" &&
+        check?.receipt_bound===true && /^[a-f0-9]{64}$/.test(check.receipt_sha256) && scopeData.receipt===check.receipt_sha256;
       const verdict=matched && ["PASS","BLOCK","WARN","INCOMPLETE"].includes(check.verdict) ? check.verdict : null;
       const jev=liveJev(latestLive.jev);
       const next=attention.length?"REVIEW_ISSUES":waiting?"HUMAN_CHECKPOINT":busy?"WAIT":
@@ -3747,6 +3750,7 @@
       } catch { agentStatus.textContent="WebMCP unavailable"; }
     }
     function paintAgent() {
+      if (!agentFrameAt) agentBody="";
       if (!agentPanel.open) return;
       const frame=agentView();
       const j=frame.jev;

@@ -2894,9 +2894,9 @@ def _jev_counts(report):
         flags[key] is not False for key in ("release", "approval", "scanner_override")
     ):
         raise ValueError
-    if report["mode"] == "dry_run" and report["state"] == "NOT_RUN":
-        return {"state": "NOT_RUN"}
-    if report["mode"] != "live" or not isinstance(report["results"], list):
+    if report["mode"] not in ("live", "dry_run") or not isinstance(
+        report["results"], list
+    ):
         raise ValueError
     counts = {"actionable": 0, "other": 0, "unresolved": 0}
     for row in report["results"]:
@@ -2925,6 +2925,17 @@ def _jev_summary(report, counts):
         type(metrics[k]) is not int or metrics[k] != v for k, v in expected.items()
     ):
         raise ValueError
+    if report["mode"] == "dry_run":
+        if (
+            state != "NOT_RUN"
+            or unresolved != total
+            or any(
+                row["status"] != "not_run" or row["admission"] != "not_run"
+                for row in report["results"]
+            )
+        ):
+            raise ValueError
+        return {"state": "NOT_RUN"}
     if state not in ("INCOMPLETE", "MEASURED_TRIAL", "ADVISORY_REVIEW") or (
         unresolved and state != "INCOMPLETE"
     ):

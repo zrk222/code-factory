@@ -73,6 +73,36 @@ An abstention remains unresolved. These counts do not measure accuracy or
 prove the current code. The operator controls any provider call and budget
 through the separate CLI. See `factory audit actionability --help`.
 
+### One review, many readers
+
+Use one workspace and one journal directory for a review. Submit the
+complete evidence packet once. The live Jev actionability CLI reserves a
+journal using the original inputs, rubric, tool, model, budget policy and
+configuration hashes. Identical trials in that directory cannot dispatch
+twice, even across processes. Duplicate serialized states within the same
+live packet fail before dispatch. Different requirements remain separate
+decisions. Dry runs consume no live reservation.
+
+If the trial was interrupted, inspect its journal and reconcile any
+outstanding provider usage before approving another attempt. A reservation
+alone proves no outcome. The CLI keeps existing output files intact.
+Changes to inputs or settings create a different trial. This is local
+deduplication and does not cover separate archives or machines.
+
+### Where to look next
+
+| When Live shows | Ask a browser agent to inspect | Decision that stays with you |
+| --- | --- | --- |
+| SpecLine or ForgeLine is waiting | The current scope and Graph Ops next action | Approve the requirement or ask for the missing test |
+| HSF needs attention | Which rule changed and which boundary test needs a new receipt | Accept or reject the business rule |
+| Prestige needs review | The strict critique alongside the screen capture | Decide whether the change fixes the user task |
+| AppForge is ready for review | Device and release rehearsal summaries on Graph Ops | Choose the build and approve submission |
+| FactoryLine or RED-TEAM needs review | Coverage gaps and the last Jev counts separately | Check unresolved evidence before retrying |
+
+Live shares state and next steps. Detailed reports stay in their own
+views. A browser agent cannot start provider work, apply a patch or approve
+a release through these tools.
+
 ## Graph Ops WebMCP
 
 Graph Ops and Live support the [draft registration API](https://webmachinelearning.github.io/webmcp/)
