@@ -3332,6 +3332,42 @@ def test_daily_check_prepare_reuses_scan_without_issuing_proof(
     assert checked.pop("receipt_sha256") == compat_sha(checked)
 
 
+@pytest.mark.parametrize("extra", ["guide.md", "Makefile", "index.HTML"])
+def test_mixed_prepare_defers_only_speculation(tmp_path, monkeypatch, extra):
+    from factoryline import compat_sha
+
+    daily, git, scan = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_watch_identity", lambda *_: "scanner")
+    calls = []
+    capture = daily._check_child
+
+    def counted(*args):
+        calls.append(args[2:])
+        return capture(*args)
+
+    monkeypatch.setattr(daily, "_check_child", counted)
+    with daily.staged_session(tmp_path) as request:
+        assert request("prepare")["state"] == "READY"
+        (tmp_path / extra).write_text("example", encoding="utf8")
+        git("add", "--", extra)
+        prepared = request("prepare")
+        assert prepared["state"] == "UNAVAILABLE"
+        assert "Run check" in prepared["actions"][0]
+        assert "receipt_sha256" not in prepared and "verdict" not in prepared
+        assert len(calls) == 1
+        git("rm", "-q", "--cached", "--", extra)
+        assert request("check")["reused_scan"] is False
+        git("add", "--", extra)
+        assert request("prepare")["state"] == "UNAVAILABLE"
+        checked = request("check")
+        assert checked["verdict"] == "WARN" and checked["reused_scan"] is False
+        assert set(checked["snapshot"]["paths"]) == {"value.py", extra}
+        assert checked.pop("receipt_sha256") == compat_sha(checked)
+        scan["static_security"]["state"] = "BLOCKED"
+        assert request("check")["verdict"] == "BLOCK"
+        assert calls == [("scan", "--staged")] * 4
+
+
 def test_daily_staged_session_invalidates_prepare_without_recording(
     tmp_path, monkeypatch, capsys
 ):
@@ -3588,7 +3624,8 @@ def test_daily_check_autopilot_uses_explicit_feature_mission(
         == "BLOCK"
     )
 
-    def check(args, root, deadline, report):
+    def check(args, root, deadline, report, *, preparing):
+        assert preparing is False
         assert (args.task, args.feature, args.run_bricks) == ("feature", "write", True)
         assert args.since == "BASE" and args.trust_tests is True
         return "PASS"
