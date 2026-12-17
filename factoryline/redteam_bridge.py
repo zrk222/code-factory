@@ -472,12 +472,39 @@ def _looks_like_destination(value: str) -> bool:
     )
 
 
+# Only these scalar field/value pairs carry metadata. Destination fields, lists,
+# aliases and unknown fields always retain the normal authority checks.
+_REPORT_FIELDS = {
+    "output": re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}\.(?:json|sarif|txt|csv|md)"),
+    "version": re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}"),
+    "when": re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?"),
+    "owner": re.compile(
+        r"[A-Za-z][A-Za-z0-9_+-]{0,63}@"
+        r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}"
+    ),
+}
+
+
+def _field_in_scope(key, value):
+    if not isinstance(key, str):
+        return False
+    if _destination_key(key):
+        return _scope_ok(value, True)
+    pattern = _REPORT_FIELDS.get(key)
+    if (
+        pattern
+        and isinstance(value, str)
+        and len(value) <= 254
+        and pattern.fullmatch(value)
+    ):
+        return True
+    return _scope_ok(value)
+
+
 def _scope_ok(value: Any, destination: bool = False) -> bool:
     """Inspect nested argument values before dispatch, without network access."""
     if isinstance(value, dict):
-        return not destination and all(
-            _scope_ok(v, _destination_key(k)) for k, v in value.items()
-        )
+        return not destination and all(_field_in_scope(k, v) for k, v in value.items())
     if isinstance(value, (list, tuple)):
         return (bool(value) or not destination) and all(
             _scope_ok(v, destination) for v in value

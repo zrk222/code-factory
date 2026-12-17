@@ -24,6 +24,7 @@
         "tests/test_mcp.py::test_devin_setup_and_native_plugin_are_copy_only_and_workspace_explicit",
         "tests/test_mcp.py::test_t3_mcp_install_preserves_settings_and_pins_the_worktree",
         "tests/test_redteam_bridge.py::test_target_scope_precedes_transport",
+        "tests/test_redteam_bridge.py::test_report_metadata_keeps_destination_checks",
         "tests/test_redteam_bridge.py::test_explicit_local_scope",
         "tests/test_redteam_bridge.py::test_report_exit_requires_a_structured_brief"
       ],
