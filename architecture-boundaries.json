@@ -9,6 +9,7 @@
       "factoryline/app_review_gate.py"
     ],
     "graph_ops": [
+      "factoryline/graph_lineage.py",
       "factoryline/graph*.py",
       "factoryline/mission_graph.py"
     ],
@@ -32,6 +33,9 @@
       "factoryline/cli_*.py"
     ],
     "verification": [
+      "factoryline/source_provenance.py",
+      "factoryline/database_context_audit.py",
+      "factoryline/security_effect_audit.py",
       "factoryline/*proof*.py",
       "factoryline/*audit*.py",
       "factoryline/architecture_guard.py",

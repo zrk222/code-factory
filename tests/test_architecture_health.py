@@ -1750,3 +1750,42 @@ def test_read_only_evidence_does_not_import_its_executors():
         path = root / f"{name}.py"
         edges, _ = _parse_module_imports(path.read_bytes(), path, "factoryline")
         assert edges and not edges.intersection(forbidden), (name, edges & forbidden)
+
+
+def test_architecture_summary_and_d_share_budget(tmp_path, capsys):
+    package = tmp_path / "factoryline"
+    package.mkdir()
+    (package / "large.py").write_text("# line\n" * 4001, encoding="utf-8")
+    path = _policy(tmp_path / "architecture-policy.json")
+    policy = json.loads(path.read_bytes())
+    policy["budgets"].update(max_d_module_ratio=0.142, max_core_modules=1)
+    path.write_text(json.dumps(policy), encoding="utf-8")
+    argv = ["architecture", "health", "--root", str(tmp_path), "--strict"]
+    assert main(argv) == 1
+    text = capsys.readouterr().out
+    assert "Budget decision BLOCKED" in text and "Package grade D" in text
+    assert "A 0  B 0  C 0  D 1  F 0" in text and "large  lines=4001" in text
+    assert "core_modules  1/1  AT LIMIT" in text
+    assert main([*argv, "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["metrics"]["d_module_ratio"] == 1
+    assert "max_core_modules" in report["metrics"]["at_capacity"]
+    assert "E_ARCH_D_MODULE_RATIO" in {i["code"] for i in report["regressions"]}
+
+
+def test_repository_evidence_specialists_have_owned_contracts():
+    root = Path(__file__).resolve().parents[1]
+    manifest = json.loads((root / "architecture-boundaries.json").read_bytes())
+    expected = {
+        "source_provenance": "verification",
+        "database_context_audit": "verification",
+        "security_effect_audit": "verification",
+        "graph_lineage": "graph_ops",
+    }
+    paths = {f"factoryline/{name}.py": domain for name, domain in expected.items()}
+    counts, assignments = architecture_health._module_classification(root, list(paths))
+    assert assignments == paths and not counts["core"]
+    assert all(
+        (root / path).is_file() and manifest["owners"][domain]
+        for path, domain in paths.items()
+    )

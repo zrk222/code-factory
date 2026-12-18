@@ -211,27 +211,43 @@ _FENCE = re.compile(r"^(`{3,}|~{3,})(.*)$")
 _Sections = list[tuple[str, list[tuple[int, str]]]]
 
 
-def _prd_lines(text: str) -> Iterable[tuple[str, str | None]]:
-    """Preserve line offsets. Only closed Gherkin fences contribute scenarios."""
-    lines = iter(text.splitlines())
-    for line in lines:
+def _closes_fence(text: str, fence: str, language: str) -> bool:
+    match = _FENCE.match(text.strip())
+    if not match or not match[1].startswith(fence):
+        return False
+    suffix = match[2].strip().lower()
+    return not suffix or suffix == language and language in {"gherkin", "feature"}
+
+
+def _prd_lines(
+    text: str, diagnostics: dict[str, int]
+) -> Iterable[tuple[str, str | None]]:
+    """Keep original offsets. Only closed, explicitly marked scenarios count."""
+    lines = enumerate(text.splitlines(), 1)
+    for number, line in lines:
         marker = _FENCE.match(line.strip())
         if not marker:
             yield line, line
             continue
         fence, info = marker.groups()
-        scenario = info.strip().lower() in {"gherkin", "feature"}
+        language = info.strip().lower()
+        scenario = language in {"gherkin", "feature"}
         yield "", None
         block = []
-        for body in lines:
-            close = _FENCE.match(body.strip())
-            if close and close[1].startswith(fence) and not close[2].strip():
+        for _, body in lines:
+            if _closes_fence(body, fence, language):
                 break
-            block.append(body if scenario else "")
+            block.append(body)
         else:
+            diagnostics["unclosed"] = number
             return
+        if not scenario and any(
+            re.match(r"^\s*(?:Scenario(?: Outline)?:|Given\s+)", row, re.I)
+            for row in block
+        ):
+            diagnostics.setdefault("skipped", number)
         for body in block:
-            yield "", body
+            yield "", body if scenario else None
         yield "", None
 
 
@@ -244,6 +260,7 @@ class _ParsedPrd:
     scenarios: list[str | None]
     sections: _Sections
     non_goals: list[str]
+    fences: dict[str, int]
 
 
 def _parse_prd(text: str) -> _ParsedPrd:
@@ -251,7 +268,8 @@ def _parse_prd(text: str) -> _ParsedPrd:
     excluded: dict[str, None] = {}
     excluded_depth = 0
     prose, scenarios = [], []
-    for number, (line, scenario) in enumerate(_prd_lines(text), 1):
+    fences: dict[str, int] = {}
+    for number, (line, scenario) in enumerate(_prd_lines(text, fences), 1):
         heading = re.match(r"^(#{1,6})\s+(.+?)\s*$", line)
         if heading and (not excluded_depth or len(heading[1]) <= excluded_depth):
             title = heading[2].strip()
@@ -265,7 +283,7 @@ def _parse_prd(text: str) -> _ParsedPrd:
                 excluded[bullet] = None
             else:
                 sections[-1][1].append((number, bullet))
-    return _ParsedPrd("\n".join(prose), scenarios, sections, list(excluded))
+    return _ParsedPrd("\n".join(prose), scenarios, sections, list(excluded), fences)
 
 
 def _clean_bullet(line: str) -> str | None:
@@ -751,6 +769,20 @@ def analyze_product_source(
     unknowns = _bullets_in_sections(sections, ("unknown", "question", "open issue"))
     ux_states = _ux_audit(text, requirements)
     gaps = _product_gaps(requirements, acceptance, actors, outcomes, ux_states, facts)
+    if not acceptance and (skipped := parsed.fences.get("skipped")):
+        gap = next(item for item in gaps if item["code"] == "ACCEPTANCE_MISSING")
+        gap["message"] += (
+            f" Skipped fence at line {skipped}. Mark the opening fence `gherkin` or `feature`."
+        )
+    if unclosed := parsed.fences.get("unclosed"):
+        gaps.insert(
+            0,
+            {
+                "code": "PRD_FENCE_UNCLOSED",
+                "severity": "blocking",
+                "message": f"Close the fence opened at line {unclosed} before continuing.",
+            },
+        )
     gaps.extend(_intent_returns(requirements, acceptance))
     source_sha = _sha(source_bytes)
     core = {
@@ -791,6 +823,7 @@ def analyze_product_source(
 PRD_GRILL_SCHEMA = "factory.prd_grill.v1"
 MAX_QUESTIONS = {"quick": 3, "deep": 5}
 _QUICK_CODES = {
+    "PRD_FENCE_UNCLOSED",
     "REQUIREMENTS_MISSING",
     "ACCEPTANCE_MISSING",
     "ACTORS_MISSING",
@@ -801,6 +834,15 @@ _QUICK_CODES = {
     "SUCCESS_EVENTS_MISSING",
 }
 _QUESTION_SPECS = {
+    "PRD_FENCE_UNCLOSED": {
+        "id": "Q-FENCE",
+        "order": 1,
+        "section": "Source",
+        "title": "Where does this block end?",
+        "prompt": "Close the block.",
+        "recommendation": "Use the same fence character and at least the opening length.",
+        "depends_on": [],
+    },
     "REQUIREMENTS_MISSING": {
         "id": "Q-REQUIREMENTS",
         "order": 10,
@@ -1141,6 +1183,10 @@ def _question(code: str, gap: dict[str, str]) -> dict[str, Any]:
         )
     return {
         **spec,
+        "prompt": gap["message"]
+        if code == "PRD_FENCE_UNCLOSED"
+        or (code == "ACCEPTANCE_MISSING" and "Skipped fence" in gap["message"])
+        else spec["prompt"],
         "gap_code": code,
         "severity": gap["severity"],
         "evidence": gap["message"],

@@ -1040,6 +1040,17 @@ class Policy:
         return self.paid_monthly_workflows if paid else self.free_monthly_workflows
 
 
+def commercial_policy_revision(value: dict[str, Any]) -> str:
+    """Bind all declared terms, including future fields, to a portable identifier."""
+    try:
+        body = canonical_json({k: v for k, v in value.items() if k != "revision"})
+    except EnterpriseReceiptError as exc:
+        raise CommercialPolicyError(
+            "E_POLICY_FIELD", "policy must contain finite JSON values"
+        ) from exc
+    return "sha256:" + hashlib.sha256(body).hexdigest()
+
+
 def parse_policy(value: Any) -> Policy:
     """Validate one policy document or raise CommercialPolicyError fail closed."""
     _commercial_require(
@@ -1085,8 +1096,16 @@ def parse_policy(value: Any) -> Policy:
     _commercial_require(
         isinstance(allowances, dict), "E_POLICY_FIELD", "allowances block is required"
     )
+    revision = commercial_policy_revision(value)
+    supplied = value["revision"].strip()
+    # Legacy labels remain readable but cannot identify the effective terms.
+    _commercial_require(
+        not supplied.lower().startswith("sha256:") or supplied == revision,
+        "E_POLICY_REVISION",
+        "Policy terms changed. Review the terms and regenerate the revision digest.",
+    )
     return Policy(
-        revision=value["revision"].strip(),
+        revision=revision,
         activation=value["activation"],
         prelaunch_free_until=_parse_date(
             value.get("prelaunch_free_until"), "prelaunch_free_until"
@@ -1138,7 +1157,7 @@ def load_policy(path: str | Path) -> Policy:
 
 DEFAULT_POLICY: dict[str, Any] = {
     "schema": COMMERCIAL_POLICY_SCHEMA,
-    "revision": "2026-12-12-annual-seat",
+    "revision": "sha256:695f5baba7ac507bc7c9114f1cb49f14a8c35bf83bbb0ca1d2c901a59632f377",
     "activation": True,
     "prelaunch_free_until": "2027-01-15",
     "pricing": {
@@ -1165,6 +1184,14 @@ DEFAULT_POLICY: dict[str, Any] = {
         "internal_tool_errors",
     ],
     "overage": "none_hard_stop",
+    "notes": [
+        "Code Factory core is free through January 14, 2027 UTC. Stripe billing and Code Factory allowance enforcement start January 15, 2027 UTC. Full Suite costs USD 12.95 per seat per month through April 30, 2027. Monthly pricing may change afterward. USD 139.95 paid annually locks the price for the prepaid year.",
+        "Basic stays free: 5 proof workflows plus 2 full security scans per person per UTC calendar month.",
+        "Paid seat: 100 proof workflows and 100 full security scans per seat per month.",
+        "Paid access is a signed DSSE Ed25519 entitlement issued by the entitlement service from a Stripe subscription; the free tier is a local ledger and is soft enforcement (factory commercial reset --yes clears it).",
+        "first-proof is unmetered (top-of-funnel check, one mutation against one test). Reading and exporting results is free.",
+        "No retroactive license change is made or implied.",
+    ],
 }
 
 

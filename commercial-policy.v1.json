@@ -1,6 +1,6 @@
 {
   "schema": "factory.commercial.policy.v1",
-  "revision": "2026-12-12-annual-seat",
+  "revision": "sha256:695f5baba7ac507bc7c9114f1cb49f14a8c35bf83bbb0ca1d2c901a59632f377",
   "activation": true,
   "prelaunch_free_until": "2027-01-15",
   "pricing": {
