@@ -889,7 +889,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     macos_shards = jobs["macos-shards"]
     assert macos_shards["runs-on"] == "macos-26"
     assert macos_shards["timeout-minutes"] == 25
-    assert macos_shards["strategy"]["matrix"] == {"shard": [1, 2]}
+    assert macos_shards["strategy"]["matrix"] == {"shard": [1, 2, 3, 4]}
     assert macos_shards["strategy"]["fail-fast"] is False
     macos_tests = [
         step
@@ -898,7 +898,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     ]
     assert len(macos_tests) == 1
     assert macos_tests[0]["run"] == (
-        "python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/2 "
+        "python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/4 "
         "--factory-ci-shard-seed=35 --junitxml=pytest-results.xml --durations=20"
     )
     assert jobs["native-process-parity"]["runs-on"] == runner
@@ -908,8 +908,10 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     assert "--junitxml=native-process-parity.junit.xml" in workflow
 
 
-@pytest.mark.parametrize("present", [(1, 2), (1,)])
-def test_macos_shard_report_requires_both_artifacts(tmp_path, present):
+@pytest.mark.parametrize(
+    "present", [(1, 2, 3, 4), (1, 2), (1, 2, 3), (2, 3, 4), (1, 3, 4), (1, 2, 4)]
+)
+def test_macos_shard_report_requires_all_artifacts(tmp_path, present):
     import subprocess
     import sys
     from xml.etree import ElementTree
@@ -947,11 +949,11 @@ def test_macos_shard_report_requires_both_artifacts(tmp_path, present):
     )
 
     report = tmp_path / "pytest-results.xml"
-    if len(present) == 2:
+    if len(present) == 4:
         assert result.returncode == 0, result.stderr
         assert [
             case.get("name") for case in ElementTree.parse(report).iter("testcase")
-        ] == ["case-1", "case-2"]
+        ] == ["case-1", "case-2", "case-3", "case-4"]
     else:
         assert result.returncode != 0
         assert not report.exists()
@@ -1203,7 +1205,7 @@ def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) ->
 
 
 @pytest.mark.parametrize(
-    ("count", "seed"), [(2, ""), (4, ""), (4, "87"), (2, "35"), (2, "27"), (4, "99")]
+    ("count", "seed"), [(2, ""), (4, ""), (4, "87"), (4, "35"), (2, "27"), (4, "99")]
 )
 def test_ci_shards_assign_every_node_exactly_once(count, seed) -> None:
     from types import SimpleNamespace

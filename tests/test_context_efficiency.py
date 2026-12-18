@@ -7985,3 +7985,206 @@ def test_native_rust_accelerator_and_fail_closed_python_fallback(tmp_path, monke
     fallback_hashes = wb.fast_sha256_files(files)
     assert fallback_hashes == hashes
     assert wb._NATIVE_ACCEL_FAILED == "RuntimeError"
+
+
+@pytest.mark.parametrize("stats", [False, True])
+@pytest.mark.parametrize(
+    "defect",
+    ["truncated", "duplicate", "foreign", "malformed", "missing", "wrong_type"],
+)
+def test_native_batch_rejects_partial_or_unbound_rows(
+    tmp_path, monkeypatch, stats, defect
+):
+    import hashlib
+    from types import SimpleNamespace
+    from factoryline import worker_budget as wb
+
+    files = [tmp_path / f"case{i}" for i in range(8)]
+    for file in files:
+        file.write_bytes(b"fixture\n")
+    digest = hashlib.sha256(b"fixture\n").hexdigest()
+    expected = (1, digest) if stats else digest
+    rows = [(str(f), expected) for f in files]
+    bad = {
+        "truncated": rows[:-1],
+        "duplicate": [rows[0], *rows[:-1]],
+        "foreign": [*rows[:-1], ("elsewhere", expected)],
+        "malformed": [*rows[:-1], (str(files[-1]), (-1, digest) if stats else "0")],
+        "missing": [*rows[:-1], (str(files[-1]), None)],
+        "wrong_type": [
+            *rows[:-1],
+            (str(files[-1]), [1, digest] if stats else digest.encode()),
+        ],
+    }
+
+    def batch(paths):
+        return bad[defect]
+
+    monkeypatch.setattr(wb, "_NATIVE_ACCEL_FAILED", None)
+    monkeypatch.setitem(
+        sys.modules,
+        "_cf_fast",
+        SimpleNamespace(sha256_files_parallel=batch, python_file_stats_parallel=batch),
+    )
+    run = wb.fast_python_file_stats if stats else wb.fast_sha256_files
+    assert run(files) == {str(f): expected for f in files}
+    assert wb.native_accelerator_status()["backend"] == "python"
+    assert wb._NATIVE_ACCEL_FAILED == "ValueError"
+
+
+def test_bounded_subtrees_are_memoized_only_inside_one_fingerprint(monkeypatch):
+    from factoryline import import_context as context
+
+    leaf = ast.parse("total = 1").body[0]
+    tree = ast.Module(body=[leaf] * 150, type_ignores=[])
+    original = context._bounded_dump_digest
+    calls = []
+
+    def counted(node):
+        calls.append(node)
+        return original(node)
+
+    monkeypatch.setattr(context, "_bounded_dump_digest", counted)
+    first = context._uncached_structural_ast_fingerprint(tree)
+    leaf.value.value = 2
+    second = context._uncached_structural_ast_fingerprint(tree)
+    assert first != second
+    assert calls == [leaf, leaf]
+
+
+def test_native_file_parity_receipt(tmp_path, monkeypatch):
+    """Exercise both real batch paths. CI requires a compiled extension and records raw timings."""
+    import hashlib
+    import os
+    import platform
+    from time import perf_counter_ns
+    from factoryline import worker_budget as wb
+
+    root = Path(__file__).resolve().parents[1]
+    target = os.environ.get("CF_NATIVE_PARITY_OUT")
+    paths = sorted((root / "factoryline").rglob("*.py"))
+    assert len(paths) >= 8
+    for i, data in enumerate((b"", b"a\n", b"a\r\nb", b"\xff\n")):
+        path = tmp_path / f"boundary-{i}.py"
+        path.write_bytes(data)
+        paths.append(path)
+    native = wb._native_mod()
+    if target:
+        assert native is not None, (
+            "Native parity requires a compiled _cf_fast extension"
+        )
+        assert Path(native.__file__).suffix in {".so", ".pyd"}
+    samples = {"python": [], "rust": []}
+
+    def measure(backend):
+        with monkeypatch.context() as patch:
+            if backend == "python":
+                patch.setattr(wb, "_native_mod", lambda: None)
+            start = perf_counter_ns()
+            hashes = wb.fast_sha256_files(paths)
+            stats = wb.fast_python_file_stats(paths)
+            samples[backend].append(perf_counter_ns() - start)
+            assert set(stats) == set(hashes) == {str(p) for p in paths}
+            assert hashes == {k: v[1] for k, v in stats.items()}
+            assert wb.native_accelerator_status()["backend"] == backend
+            return stats
+
+    expected = measure("python")
+    if not native:
+        return
+    assert callable(native.sha256_files_parallel) and callable(
+        native.python_file_stats_parallel
+    )
+    for sequence in (("rust", "python"), ("python", "rust"), ("rust", "python")):
+        for backend in sequence:
+            assert measure(backend) == expected
+    with monkeypatch.context() as patch:
+
+        def fail(_paths):
+            raise RuntimeError("simulated native failure")
+
+        patch.setattr(wb, "_NATIVE_ACCEL_FAILED", None)
+        patch.setattr(native, "python_file_stats_parallel", fail)
+        assert wb.fast_python_file_stats(paths) == expected
+        assert wb.native_accelerator_status()["fallback_reason"] == "RuntimeError"
+    if target:
+        entries = [
+            (p.relative_to(root).as_posix(), expected[str(p)]) for p in paths[:-4]
+        ]
+        receipt = dict(
+            schema="factory.native-file-parity.v1",
+            source=os.environ.get("GITHUB_SHA"),
+            runtime=platform.python_version(),
+            platform=platform.system(),
+            modules=len(entries),
+            rust_version=native.version(),
+            module_stats_sha256=hashlib.sha256(
+                json.dumps(entries).encode()
+            ).hexdigest(),
+            extension_sha256=hashlib.sha256(
+                Path(native.__file__).read_bytes()
+            ).hexdigest(),
+            boundary_files=4,
+            fallback_verified=True,
+            parity=True,
+            paired_hash_and_stats_ns={k: v[-3:] for k, v in samples.items()},
+        )
+        Path(target).write_text(
+            json.dumps(receipt, sort_keys=True) + "\n", encoding="utf-8"
+        )
+
+
+def test_provider_analysis_walks_one_snapshot_per_invocation(monkeypatch):
+    from factoryline import finite_capture
+
+    tree = ast.parse("def total(x):\n    return x + 1\n")
+    walk = ast.walk
+    roots = []
+
+    def count(node):
+        if node is tree:
+            roots.append(node)
+        return walk(node)
+
+    monkeypatch.setattr(ast, "walk", count)
+    assert finite_capture._fixed_eval_builtin_provider_risk(tree) is False
+    assert roots == [tree]
+    tree.body.extend(ast.parse("eval(data)").body)
+    assert finite_capture._fixed_eval_builtin_provider_risk(tree) is True
+    assert len(roots) >= 2
+
+
+def test_fast_ast_nodes_matches_python_for_derived_lists_and_shared_nodes():
+    from factoryline import fast_ast_nodes, import_context as context
+
+    class Body(list):
+        pass
+
+    tree = ast.parse("a = 1\nb = 2\n" * 20)
+    tree.body.append(tree.body[0])
+    expected = list(ast.walk(tree))
+    fingerprint = context.structural_ast_fingerprint(tree)
+    tree.body = Body(tree.body)
+    assert fast_ast_nodes(tree) == expected
+    nodes, parents = tree_index(tree)
+    assert list(nodes) == expected
+    assert parents[id(tree.body[-1])] is tree
+    assert list(context._direct_ast_children(tree)) == tree.body
+    assert context._subtree_ast_sizes(tree)[id(tree)] == 129
+    assert context._structural_ast_leaf_digest(tree) is None
+    assert context.structural_ast_fingerprint(tree) == fingerprint
+    tree.body[-1].value.value = 42
+    assert context.structural_ast_fingerprint(tree) != fingerprint
+
+
+def test_fast_ast_nodes_respects_instrumented_python_walk(monkeypatch):
+    from factoryline import fast_ast_nodes
+
+    tree = ast.parse("x = 1")
+    with monkeypatch.context() as patch:
+        patch.setattr(ast, "iter_child_nodes", lambda node: iter(()))
+        children = fast_ast_nodes(tree)
+        patch.setattr(ast, "walk", lambda node: iter((node, node)))
+        walked = fast_ast_nodes(tree)
+    assert children == [tree]
+    assert walked == [tree, tree]

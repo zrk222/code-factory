@@ -473,59 +473,62 @@ def native_accelerator_status() -> dict[str, Any]:
     }
 
 
-def _py_sha256_file(path: Path) -> str | None:
+def _batch_value(value, stats):
+    if stats:
+        if type(value) is not tuple or len(value) != 2:
+            raise ValueError("Invalid native file statistics")
+        lines, digest = value
+        if type(lines) is not int or lines < 0:
+            raise ValueError("Invalid native line count")
+    else:
+        digest = value
+    if (
+        not isinstance(digest, str)
+        or len(digest) != 64
+        or bytes.fromhex(digest).hex() != digest
+    ):
+        raise ValueError("Invalid native file digest")
+    return value
+
+
+def _file_batch(paths, *, stats):
+    """Require one ordered result per input. Recompute the entire batch on failure."""
+    global _NATIVE_ACCEL_FAILED
     import hashlib
 
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
-        return None
+    names = list(dict.fromkeys(str(Path(p)) for p in paths))
+    method = "python_file_stats_parallel" if stats else "sha256_files_parallel"
+    fn = getattr(_native_mod(), method, None) if len(names) >= 8 else None
+    if callable(fn):
+        try:
+            result = {}
+            for expected, (path, value) in zip(names, fn(names.copy()), strict=True):
+                if path != expected or value is None:
+                    raise ValueError("Incomplete or out-of-order native batch")
+                result[path] = _batch_value(value, stats)
+            return result
+        except Exception as exc:
+            _NATIVE_ACCEL_FAILED = type(exc).__name__
+    result = {}
+    for name in names:
+        try:
+            data = Path(name).read_bytes()
+        except OSError:
+            continue
+        digest = hashlib.sha256(data).hexdigest()
+        result[name] = (
+            (data.count(b"\n") + int(bool(data) and not data.endswith(b"\n")), digest)
+            if stats
+            else digest
+        )
+    return result
 
 
 def fast_sha256_files(paths) -> dict[str, str]:
     """Hash files via optional Rust Rayon `_cf_fast` with fail-closed pure-Python fallback."""
-    global _NATIVE_ACCEL_FAILED
-    items = [Path(p) for p in paths]
-    if not items:
-        return {}
-    mod = _native_mod()
-    fn = getattr(mod, "sha256_files_parallel", None) if mod is not None else None
-    if callable(fn) and len(items) >= 8:
-        try:
-            raw = fn([str(p) for p in items])
-            return {p: digest for p, digest in raw if isinstance(digest, str)}
-        except Exception as exc:
-            _NATIVE_ACCEL_FAILED = f"{type(exc).__name__}"
-    out: dict[str, str] = {}
-    for p in items:
-        digest = _py_sha256_file(p)
-        if digest is not None:
-            out[str(p)] = digest
-    return out
+    return _file_batch(paths, stats=False)
 
 
 def fast_python_file_stats(paths) -> dict[str, tuple[int, str]]:
     """Compute (line_count, sha256) via optional Rust Rayon `_cf_fast` with Python fallback."""
-    global _NATIVE_ACCEL_FAILED
-    import hashlib
-
-    items = [Path(p) for p in paths]
-    if not items:
-        return {}
-    mod = _native_mod()
-    fn = getattr(mod, "python_file_stats_parallel", None) if mod is not None else None
-    if callable(fn) and len(items) >= 8:
-        try:
-            raw = fn([str(p) for p in items])
-            return {p: pair for p, pair in raw if pair is not None}
-        except Exception as exc:
-            _NATIVE_ACCEL_FAILED = f"{type(exc).__name__}"
-    out: dict[str, tuple[int, str]] = {}
-    for p in items:
-        try:
-            data = p.read_bytes()
-        except OSError:
-            continue
-        nl = data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
-        out[str(p)] = (nl, hashlib.sha256(data).hexdigest())
-    return out
+    return _file_batch(paths, stats=True)

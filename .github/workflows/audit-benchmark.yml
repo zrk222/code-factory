@@ -31,6 +31,28 @@ jobs:
           name: public-seeded-benchmark-receipt
           path: public-benchmark-receipt.json
 
+  native-file-parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e ".[dev]"
+      - name: Build pinned accelerator and require native execution
+        run: |
+          PYO3_PYTHON="$(command -v python)" cargo build --locked --release --manifest-path deploy/cf-fast/Cargo.toml
+          cp deploy/cf-fast/target/release/lib_cf_fast.so "$RUNNER_TEMP/_cf_fast.so"
+          PYTHONPATH="$RUNNER_TEMP" CF_NATIVE_PARITY_OUT=native-speed-parity-receipt.json python -m pytest -q tests/test_context_efficiency.py -k 'native_file_parity_receipt or native_batch_rejects'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-speed-parity
+          path: native-speed-parity-receipt.json
+          if-no-files-found: error
+
   cold-scan:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
