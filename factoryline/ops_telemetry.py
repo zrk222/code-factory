@@ -17,7 +17,7 @@ import sqlite3
 import time
 import uuid
 from collections import OrderedDict
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from functools import lru_cache, wraps
 from threading import RLock
@@ -381,7 +381,7 @@ _LOCAL_STATE = (
     "/adoption/events/*.json\n"
     "/adoption/first-proof/first-proof-*/\n"
     "/live*/operation-*.json\n"
-    "/live*/operation-*.daily\n"
+    "/live*/operation-*.daily\n/live*/recheck.lock\n/live/telemetry.sqlite3*\n"
 ).encode("ascii")
 _LOCAL_POLICIES = {
     ".factory/.gitignore": _LOCAL_STATE,
@@ -666,51 +666,78 @@ _SAFE_AGENT_RE = re.compile(r"^[A-Za-z0-9._:@/-]{1,80}$")
 _SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 
 
-def _telemetry_db_path(root: Path) -> Path:
-    workspace = Path(root).resolve()
-    live_dir = workspace / ".factory" / "live"
-    if live_dir.is_symlink():
-        raise ValueError("refusing symlinked .factory/live directory")
-    live_dir.mkdir(parents=True, exist_ok=True)
-    db_path = live_dir / "telemetry.sqlite3"
-    if db_path.is_symlink():
-        raise ValueError("refusing symlinked telemetry.sqlite3")
-    return db_path
+def _telemetry_db_path(root: Path, *, create: bool = True) -> Path:
+    folder = Path(root).resolve(strict=True)
+    for name in (".factory", "live"):
+        folder /= name
+        if create:
+            folder.mkdir(exist_ok=True)
+        info = folder.lstat()
+        if folder.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise ValueError("Linked telemetry directory")
+    db = folder / "telemetry.sqlite3"
+    for suffix in ("", "-shm", "-wal", "-journal"):
+        path = db.with_name(db.name + suffix)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if (
+            path.is_symlink()
+            or info.st_nlink != 1
+            or getattr(info, "st_file_attributes", 0) & 0x400
+        ):
+            raise ValueError("Linked telemetry file")
+    return db
 
 
-def _open_telemetry_db(root: Path) -> sqlite3.Connection:
-    db_path = _telemetry_db_path(root)
-    conn = sqlite3.connect(str(db_path), timeout=3.0)
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute("PRAGMA busy_timeout=3000")
-    conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS ops_policy (
-            key TEXT PRIMARY KEY,
-            value_json TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS agent_leases (
-            lease_id TEXT PRIMARY KEY,
-            agent_id TEXT NOT NULL,
-            host TEXT NOT NULL,
-            paths_json TEXT NOT NULL,
-            acquired_at REAL NOT NULL,
-            expires_at REAL NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS ops_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            recorded_at TEXT NOT NULL,
-            brick TEXT NOT NULL,
-            action TEXT NOT NULL,
-            status TEXT NOT NULL,
-            elapsed_ms INTEGER,
-            receipt_sha256 TEXT
-        );
-        """
-    )
+def _telemetry_reader(root: Path) -> sqlite3.Connection:
+    path = _telemetry_db_path(root, create=False)
+    if not path.is_file():
+        raise FileNotFoundError
+    conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.1)
+    conn.execute("PRAGMA trusted_schema=OFF")
+    conn.execute("PRAGMA query_only=ON")
+    if hasattr(conn, "setlimit"):
+        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 131072)
     return conn
+
+
+@contextmanager
+def _open_telemetry_db(root: Path):
+    db_path = _telemetry_db_path(root)
+    with closing(sqlite3.connect(str(db_path), timeout=3.0)) as conn, conn:
+        conn.execute("PRAGMA trusted_schema=OFF")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA busy_timeout=3000")
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS ops_policy (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS agent_leases (
+                lease_id TEXT PRIMARY KEY,
+                agent_id TEXT NOT NULL,
+                host TEXT NOT NULL,
+                paths_json TEXT NOT NULL,
+                acquired_at REAL NOT NULL,
+                expires_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS ops_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                recorded_at TEXT NOT NULL,
+                brick TEXT NOT NULL,
+                action TEXT NOT NULL,
+                status TEXT NOT NULL,
+                elapsed_ms INTEGER,
+                receipt_sha256 TEXT
+            );
+            """
+        )
+        yield conn
 
 
 def save_ops_policy(root: Path, policy: dict[str, Any]) -> dict[str, Any]:
@@ -729,10 +756,7 @@ def save_ops_policy(root: Path, policy: dict[str, Any]) -> dict[str, Any]:
 def load_ops_policy(root: Path) -> dict[str, Any] | None:
     """Load persisted LiveAssistant ops policy from SQLite WAL if present."""
     try:
-        db_path = Path(root).resolve() / ".factory" / "live" / "telemetry.sqlite3"
-        if not db_path.is_file() or db_path.is_symlink():
-            return None
-        with _open_telemetry_db(root) as conn:
+        with closing(_telemetry_reader(root)) as conn:
             row = conn.execute(
                 "SELECT value_json FROM ops_policy WHERE key = ?",
                 ("live_ops_policy",),
@@ -779,17 +803,22 @@ def _strip_dot_slash(value: Any) -> str:
 
 
 def _normalize_lease_paths(paths: Sequence[str]) -> list[str]:
+    if not isinstance(paths, (list, tuple)) or not 1 <= len(paths) <= 64:
+        raise ValueError("expected between 1 and 64 lease paths")
     clean: list[str] = []
     for raw in paths:
         if not isinstance(raw, str):
             raise ValueError("lease paths must be strings")
         norm = _strip_dot_slash(raw)
-        if not norm or norm.startswith("/") or ".." in norm.split("/"):
+        if (
+            len(norm) > 512
+            or ":" in norm
+            or any(part in ("", ".", "..") for part in norm.split("/"))
+        ):
             raise ValueError(f"invalid workspace-relative lease path: {raw!r}")
+        norm = os.path.normcase(norm).replace("\\", "/")
         if norm not in clean:
             clean.append(norm)
-    if not clean or len(clean) > 64:
-        raise ValueError("paths must contain between 1 and 64 relative paths")
     return clean
 
 
@@ -902,26 +931,38 @@ def active_workspace_leases(
 ) -> dict[str, Any]:
     """Return all currently unexpired cooperative multi-agent workspace leases."""
     now = float(time.time() if now_ts is None else now_ts)
+    empty = {"schema": LEASE_SCHEMA, "active_count": 0, "leases": []}
     try:
-        db_path = Path(root).resolve() / ".factory" / "live" / "telemetry.sqlite3"
-        if not db_path.is_file() or db_path.is_symlink():
-            return {"schema": LEASE_SCHEMA, "active_count": 0, "leases": []}
-        with _open_telemetry_db(root) as conn:
-            conn.execute("DELETE FROM agent_leases WHERE expires_at <= ?", (now,))
+        with closing(_telemetry_reader(root)) as conn:
             rows = conn.execute(
-                "SELECT lease_id, agent_id, host, paths_json, acquired_at, expires_at "
-                "FROM agent_leases ORDER BY acquired_at DESC"
+                "SELECT lease_id, agent_id, host, paths_json, expires_at FROM agent_leases "
+                "WHERE expires_at > ? ORDER BY expires_at DESC LIMIT 65",
+                (now,),
             ).fetchall()
-    except (OSError, ValueError, sqlite3.Error):
-        return {"schema": LEASE_SCHEMA, "active_count": 0, "leases": []}
-    leases = [
-        {
-            "lease_id": lid,
-            "agent_id": owner,
-            "host": host,
-            "paths": json.loads(paths_json),
-            "expires_in_seconds": max(0, round(exp - now)),
-        }
-        for lid, owner, host, paths_json, _acq, exp in rows
-    ]
-    return {"schema": LEASE_SCHEMA, "active_count": len(leases), "leases": leases}
+        leases = [
+            {
+                "lease_id": lid,
+                "agent_id": owner,
+                "host": host,
+                "paths": _normalize_lease_paths(json.loads(paths)),
+                "expires_in_seconds": max(0, round(exp - now)),
+            }
+            for lid, owner, host, paths, exp in rows[:64]
+        ]
+    except FileNotFoundError:
+        return empty
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        OverflowError,
+        RecursionError,
+        sqlite3.Error,
+    ):
+        return {**empty, "state": "UNAVAILABLE", "active_count": None}
+    return {
+        **empty,
+        "active_count": len(leases),
+        "leases": leases,
+        "truncated": len(rows) > 64,
+    }

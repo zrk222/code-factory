@@ -20,6 +20,7 @@ from factoryline.enterprise_receipts import (  # noqa: E402
     sign_policy_bundle,
     sign_revocations,
     verify_receipt_v2,
+    verify_receipt_v2_envelope,
 )
 
 
@@ -902,3 +903,15 @@ def test_mcp_receipt_uses_host_trust_root(tmp_path, monkeypatch):
     envelope["signatures"][0]["sig"] = "A" * 86
     path.write_text(json.dumps(envelope), encoding="utf-8")
     assert verify_workspace_receipt(tmp_path, path.name)["status"] == "INVALID"
+
+
+def test_verify_receipt_v2_envelope_rechecks_already_read_bytes(tmp_path):
+    path, keys = _seal(tmp_path)
+    trust = Path(keys["trust_root"])
+    expected = verify_receipt_v2(path, trust_root_path=trust)
+    envelope = json.loads(path.read_text(encoding="utf-8"))
+    path.unlink()
+    assert verify_receipt_v2_envelope(envelope, trust) == expected
+    envelope["signatures"][0]["sig"] = "A" * 86
+    with pytest.raises(EnterpriseReceiptError):
+        verify_receipt_v2_envelope(envelope, trust)

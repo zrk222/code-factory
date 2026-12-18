@@ -399,6 +399,29 @@ def _t3_settings(target: Path) -> tuple[bytes | None, dict]:
     return current, config
 
 
+def _replace_t3_settings(temporary: Path, target: Path, original: bytes | None) -> None:
+    """Retry transient Windows sharing conflicts only while settings are unchanged."""
+    from time import sleep
+
+    for delay in (0.003, 0.012, 0.035, 0.075, 0.125, 0):
+        if target.is_symlink() or _t3_settings(target)[0] != original:
+            raise McpSetupError(
+                "T3 settings changed during installation. Retry.", "MCP_SETUP_CONFLICT"
+            )
+        try:
+            temporary.replace(target)
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32, 33):
+                raise
+            if not delay:
+                raise McpSetupError(
+                    "T3 settings remain locked. Close the settings editor and retry.",
+                    "MCP_SETUP_CONFLICT",
+                ) from exc
+            sleep(delay)
+
+
 def _install_t3_config(
     workspace: Path, home: Path | None, project_id: str | None
 ) -> dict:
@@ -442,12 +465,7 @@ def _install_t3_config(
                 )
             )
         try:
-            if _t3_settings(target)[0] != original:
-                raise McpSetupError(
-                    "T3 settings changed during installation. Retry.",
-                    "MCP_SETUP_CONFLICT",
-                )
-            temporary.replace(target)
+            _replace_t3_settings(temporary, target, original)
         finally:
             temporary.unlink(missing_ok=True)
     return {

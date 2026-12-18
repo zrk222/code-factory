@@ -2601,3 +2601,82 @@ def test_pr_cockpit_treats_input_as_text():
     assert "@owner" not in markdown and "https://" not in markdown
     assert "<script>" not in markdown and "\n## heading" not in markdown
     assert "&#124;" in markdown and "&#96;" in markdown
+
+
+def test_lease_status_is_read_only_even_when_expired(tmp_path):
+    import sqlite3
+    from factoryline.ops_telemetry import (
+        acquire_workspace_lease,
+        active_workspace_leases,
+    )
+
+    db = tmp_path / ".factory/live/telemetry.sqlite3"
+    assert active_workspace_leases(tmp_path)["active_count"] == 0
+    assert not db.parent.exists()
+    assert acquire_workspace_lease(
+        tmp_path, "ide", ["./src"], now_ts=1, ttl_seconds=10
+    )["acquired"]
+    assert active_workspace_leases(tmp_path, now_ts=11)["active_count"] == 0
+    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as reader:
+        assert reader.execute("SELECT COUNT(*) FROM agent_leases").fetchone() == (1,)
+    assert active_workspace_leases(tmp_path, now_ts=9)["active_count"] == 1
+
+
+def test_lease_status_rejects_linked_state_and_invalid_paths(tmp_path):
+    import os
+    from factoryline.ops_telemetry import (
+        acquire_workspace_lease,
+        active_workspace_leases,
+    )
+
+    for unsafe in (["C:/other"], ["src//x"], ["src/./a"], ["../a"], ["/home"], "abc"):
+        with pytest.raises(ValueError):
+            acquire_workspace_lease(tmp_path, "ide", unsafe)
+    db = tmp_path / ".factory/live/telemetry.sqlite3"
+    db.parent.mkdir(parents=True)
+    other = tmp_path / "external"
+    other.write_bytes(b"never read")
+    os.link(other, db)
+    assert active_workspace_leases(tmp_path)["state"] == "UNAVAILABLE"
+    with pytest.raises(ValueError):
+        acquire_workspace_lease(tmp_path, "ide", ["src"])
+    assert other.read_bytes() == b"never read"
+
+
+@pytest.mark.parametrize("scenario", ["short", "conflicting", "persistent", "other"])
+def test_replace_t3_settings_preserves_newer_edits(tmp_path, monkeypatch, scenario):
+    from factoryline.mcp_setup import _replace_t3_settings
+
+    target = tmp_path / "settings.json"
+    target.write_bytes(b"{}")
+    temp = tmp_path / "pending"
+    temp.write_bytes(b'{"new":true}')
+    replace = type(target).replace
+    delays = []
+    attempts = []
+
+    def locked(src, dst):
+        attempts.append(dst)
+        if scenario == "short" and len(attempts) > 1:
+            return replace(src, dst)
+        if scenario == "conflicting":
+            target.write_bytes(b'{"operator":true}')
+        error = PermissionError("test lock")
+        error.winerror = {"short": 5, "persistent": 32, "conflicting": 33, "other": 87}[
+            scenario
+        ]
+        raise error
+
+    monkeypatch.setattr(type(target), "replace", locked)
+    monkeypatch.setattr("time.sleep", delays.append)
+    if scenario == "short":
+        _replace_t3_settings(temp, target, b"{}")
+        assert target.read_bytes() == b'{"new":true}' and len(attempts) == 2
+    else:
+        with pytest.raises(PermissionError if scenario == "other" else McpSetupError):
+            _replace_t3_settings(temp, target, b"{}")
+        assert len(attempts) == (6 if scenario == "persistent" else 1)
+        assert target.read_bytes() == (
+            b'{"operator":true}' if scenario == "conflicting" else b"{}"
+        )
+    assert sum(delays) <= 0.25

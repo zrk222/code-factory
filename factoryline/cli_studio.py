@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from contextlib import contextmanager
 import time
 from pathlib import Path
 
@@ -1215,6 +1216,37 @@ def _terminal_view(root, directory):
             print("\033[?25h\033[?1049l", end="", flush=True)
 
 
+@contextmanager
+def _claim_staged_check(directory):
+    """Hold a kernel lock for the check, even when a session outlives a lease TTL."""
+    import errno
+    import stat
+
+    path = directory / "recheck.lock"
+    if path.is_symlink():
+        raise ValueError("Linked recheck lock")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "r+b"):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("Invalid recheck lock")
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
+            yield False
+        else:
+            yield True
+
+
 class LiveAssistant:
     """Serialize a single staged worker. Index metadata is a hint, never evidence."""
 
@@ -1307,6 +1339,7 @@ class LiveAssistant:
             self.foreground = foreground
             stamp = self._index_stamp()
             if self.pending is None and stamp != self.stamp:
+                self.last_verdict = self.last_receipt_sha256 = None
                 self.mode, self.after, self.stamp = "WAITING", now + 0.65, stamp
             if stamp and self.mode == "WAITING":
                 if foreground:
@@ -1341,6 +1374,9 @@ class LiveAssistant:
             self._notify()
 
     def _approved_recheck(self, stamp, revision):
+        return self._run((stamp, revision))
+
+    def _admit_auto(self, stamp, revision):
         """A queued job cannot outlive the operator's grant or its prepared inputs."""
         with self.lock:
             if (
@@ -1352,11 +1388,11 @@ class LiveAssistant:
                 or stamp != self._index_stamp()
             ):
                 self._record_event_locked("preflight", "DEFERRED")
-                return stamp, "READY"
+                return False
             self.last_auto_stamp = stamp
             self.auto_rechecks_triggered += 1
             self._record_event_locked("auto_recheck", "CHECKING")
-        return self._run()
+        return True
 
     def _progress(self):
         """Report time since submission while holding the assistant lock."""
@@ -1466,73 +1502,85 @@ class LiveAssistant:
         self._notify()
         return True
 
-    def _run(self):
+    def _run(self, grant=None):
+        from .live_activity import app_scope, live_directory
+
+        with app_scope(self.app):
+            if live_directory(self.root) != self.directory:
+                raise ValueError("Activity scope changed")
+            with _claim_staged_check(self.directory) as acquired:
+                if not acquired:
+                    with self.lock:
+                        self._record_event_locked("recheck", "DEFERRED")
+                    return self.stamp, "DEFERRED"
+                if grant is not None and not self._admit_auto(*grant):
+                    return grant[0], "READY"
+                return self._execute_check()
+
+    def _execute_check(self):
         from threading import Event, Thread
         from .live_activity import (
             LiveOperation,
             _refresh_direct,
-            app_scope,
-            live_directory,
             record_daily_check,
             retry_target,
         )
 
         t0 = time.monotonic()
-        with app_scope(self.app):
-            if live_directory(self.root) != self.directory:
-                raise ValueError("Activity scope changed")
-            target = retry_target(self.root, "factory", "check", ["check", "--staged"])
-            op = LiveOperation(
-                self.directory, "factory", "check", self.host, target=target
-            )
-            done = Event()
-            heartbeat = Thread(target=_refresh_direct, args=(op, done), daemon=True)
-            heartbeat.start()
-            code = None
-            verdict = None
-            receipt_sha = None
-            try:
-                checked_stamp = self._index_stamp()
-                report = self.request("check")
-                record_daily_check(self.root, report, operation=op.path)
-                verdict = report.get("verdict")
-                receipt_sha = report.get("receipt_sha256")
-                code = 2 if verdict == "BLOCK" else 0
-                next_state = "EMPTY" if verdict == "NO_CHANGES" else "CHECKED"
+        target = retry_target(self.root, "factory", "check", ["check", "--staged"])
+        op = LiveOperation(self.directory, "factory", "check", self.host, target=target)
+        done = Event()
+        heartbeat = Thread(target=_refresh_direct, args=(op, done), daemon=True)
+        heartbeat.start()
+        code = None
+        verdict = None
+        receipt_sha = None
+        try:
+            checked_stamp = self._index_stamp()
+            report = self.request("check")
+            if checked_stamp != self._index_stamp() or report.get("snapshot_changed"):
                 with self.lock:
-                    self.last_verdict = verdict
-                    self.last_receipt_sha256 = receipt_sha
-                    if verdict in ("PASS", "NO_CHANGES"):
-                        self.consecutive_failures = 0
-                        self.breaker_open = False
-                        self.breaker_reason = None
-                    elif verdict in ("BLOCK", "INCOMPLETE"):
-                        self.consecutive_failures += 1
-                        if (
-                            self.resolution_mode == "auto_resolve_safe"
-                            and self.consecutive_failures
-                            >= self.max_consecutive_failures
-                        ):
-                            self.breaker_open = True
-                            self.breaker_reason = (
-                                f"Auto-recheck paused after {self.consecutive_failures} "
-                                f"consecutive {verdict} outcomes."
-                            )
-                    self._record_event_locked(
-                        "check",
-                        next_state,
-                        verdict=verdict,
-                        elapsed_ms=int((time.monotonic() - t0) * 1000),
-                    )
-                return checked_stamp, next_state
-            finally:
-                done.set()
-                heartbeat.join()
-                op.record(
-                    status="finished" if code is not None else "interrupted",
-                    exit_code=code,
+                    self.last_verdict = self.last_receipt_sha256 = None
+                    self._record_event_locked("check", "STALE")
+                return checked_stamp, "STALE"
+            record_daily_check(self.root, report, operation=op.path)
+            verdict = report.get("verdict")
+            receipt_sha = report.get("receipt_sha256")
+            code = 2 if verdict in ("BLOCK", "INCOMPLETE") else 0
+            next_state = "EMPTY" if verdict == "NO_CHANGES" else "CHECKED"
+            with self.lock:
+                self.last_verdict = verdict
+                self.last_receipt_sha256 = receipt_sha
+                if verdict in ("PASS", "NO_CHANGES"):
+                    self.consecutive_failures = 0
+                    self.breaker_open = False
+                    self.breaker_reason = None
+                elif verdict in ("BLOCK", "INCOMPLETE"):
+                    self.consecutive_failures += 1
+                    if (
+                        self.resolution_mode == "auto_resolve_safe"
+                        and self.consecutive_failures >= self.max_consecutive_failures
+                    ):
+                        self.breaker_open = True
+                        self.breaker_reason = (
+                            f"Auto-recheck paused after {self.consecutive_failures} "
+                            f"consecutive {verdict} outcomes."
+                        )
+                self._record_event_locked(
+                    "check",
+                    next_state,
+                    verdict=verdict,
+                    elapsed_ms=int((time.monotonic() - t0) * 1000),
                 )
-                self._notify()
+            return checked_stamp, next_state
+        finally:
+            done.set()
+            heartbeat.join()
+            op.record(
+                status="finished" if code is not None else "interrupted",
+                exit_code=code,
+            )
+            self._notify()
 
 
 def _assisted_live(root, directory, options):

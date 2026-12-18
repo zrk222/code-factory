@@ -193,6 +193,10 @@ def verify_workspace_receipt(
         }
     if doc.get("schema") == DSSE_SCHEMA:
         return {**result, **_verify_workspace_signature(doc)}
+    return _unsigned_integrity(doc, result)
+
+
+def _unsigned_integrity(doc: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
     try:
         field, matches = _verify_embedded_receipt_digest(doc)
     except (ValueError, RecursionError):
