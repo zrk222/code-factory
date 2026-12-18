@@ -345,6 +345,16 @@ def _effects_mod():
     return eff
 
 
+def _normalize_structural_env(environment, value_cls):
+    return {
+        name: value
+        if type(value) is value_cls
+        else _structural_compat_value(value, name)
+        for name, value in environment.items()
+        if isinstance(name, str)
+    }
+
+
 def security_structural_value(
     expression, environment, aliases=None, *, request_aliases=None
 ):
@@ -365,11 +375,7 @@ def security_structural_value(
     request_aliases = dict(
         request_aliases if request_aliases is not None else aliases or {}
     )
-    aliases = {
-        name: _structural_compat_value(value, name)
-        for name, value in environment.items()
-        if isinstance(name, str)
-    }
+    aliases = _normalize_structural_env(environment, _Value)
     builtin = _security_structural_builtin_value(expression, aliases, request_aliases)
     if builtin is not None:
         return builtin
@@ -386,6 +392,13 @@ def security_structural_value(
     return _security_structural_receiver_value(expression, aliases, value)
 
 
+def _getter_mod():
+    mod = sys.modules.get("factoryline.credential_role_method_use_getter_audit")
+    if mod is None:
+        from . import credential_role_method_use_getter_audit as mod
+    return mod
+
+
 def _security_structural_receiver_value(expression, aliases, value):
     """Preserve proven values; bind receiver fields only for uncertain expressions."""
     scope = getattr(expression, "_security_lexical_scope", None)
@@ -394,30 +407,51 @@ def _security_structural_receiver_value(expression, aliases, value):
         or getattr(scope, "_security_class_scope", None) is None
     ):
         return value
-    from .credential_role_identity_effects import identity_value
-    from .credential_role_method_use_getter_audit import selected_receiver_field_value
-
-    for field in ast.walk(expression):
+    identity_value = _effects_mod().identity_value
+    selected_receiver_field_value = _getter_mod().selected_receiver_field_value
+    ast_cls, list_cls = ast.AST, list
+    pending = [expression]
+    while pending:
+        field = pending.pop()
         if isinstance(field, ast.Attribute) and isinstance(field.ctx, ast.Load):
             _module, index, path = _security_helper_source_context(field, None)
             projected = selected_receiver_field_value(field, index, path)
             if projected is not None:
                 aliases[("expression", id(field))] = projected
+        ndict = field.__dict__
+        for fname in field._fields:
+            val = ndict.get(fname)
+            if type(val) is list_cls:
+                for item in val:
+                    if isinstance(item, ast_cls):
+                        pending.append(item)
+            elif isinstance(val, ast_cls):
+                pending.append(val)
     return identity_value(expression, aliases, strict_calls=True, material_values=True)
+
+
+def _builtin_child_exprs(expression):
+    ndict = expression.__dict__
+    for fname in expression._fields:
+        raw = ndict.get(fname)
+        for child in raw if type(raw) is list else (raw,):
+            if isinstance(child, ast.FormattedValue):
+                child = child.value
+            if isinstance(child, ast.expr):
+                yield child
 
 
 def _security_structural_builtin_value(expression, environment, request_aliases):
     """Share proven scalar composition and codecs without bypassing source guards."""
-    from .credential_role_identity_effects import _Value, identity_value
+    eff = _effects_mod()
+    _Value, identity_value = eff._Value, eff.identity_value
 
     if isinstance(expression, (ast.BinOp, ast.JoinedStr)):
         values = dict(environment)
-        for child in ast.iter_child_nodes(expression):
-            child = child.value if isinstance(child, ast.FormattedValue) else child
-            if isinstance(child, ast.expr):
-                values[("expression", id(child))] = security_structural_value(
-                    child, environment, request_aliases
-                )
+        for child in _builtin_child_exprs(expression):
+            values[("expression", id(child))] = security_structural_value(
+                child, environment, request_aliases
+            )
         return identity_value(
             expression, values, strict_calls=True, material_values=True
         )
@@ -521,7 +555,7 @@ def _security_summary_value(summary, value_type):
 
 
 def _structural_compat_value(value, name):
-    from .credential_role_identity_effects import _Value
+    _Value = _effects_mod()._Value
 
     if isinstance(value, _Value):
         return value

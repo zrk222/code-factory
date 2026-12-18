@@ -64,6 +64,43 @@ def _ast_scalar_or_list_match(parsed, captured, pending) -> bool:
     return parsed == captured
 
 
+def _ast_values_match(pv, cv, pending, ast_cls, list_cls) -> bool:
+    if pv is cv:
+        return True
+    pk = type(pv)
+    if pk is not type(cv):
+        return False
+    if pk is list_cls:
+        if len(pv) != len(cv):
+            return False
+        pending.extend(zip(pv, cv))
+        return True
+    if isinstance(pv, ast_cls):
+        pending.append((pv, cv))
+        return True
+    if pk is float or pk is complex:
+        return repr(pv) == repr(cv)
+    return pv == cv
+
+
+def _ast_node_fields_match(
+    parsed, captured, pending, missing, ast_cls, list_cls
+) -> bool:
+    fields, attrs = parsed._fields, parsed._attributes
+    if fields != captured._fields or attrs != captured._attributes:
+        return False
+    p_dict, c_dict = parsed.__dict__, captured.__dict__
+    for name in fields:
+        pv, cv = p_dict.get(name, missing), c_dict.get(name, missing)
+        if pv is not cv and not _ast_values_match(pv, cv, pending, ast_cls, list_cls):
+            return False
+    for name in attrs:
+        pv, cv = p_dict.get(name, missing), c_dict.get(name, missing)
+        if pv != cv or type(pv) is not type(cv):
+            return False
+    return True
+
+
 def _ast_matches_source(raw, tree):
     """Compare the parsed snapshot without serializing either AST."""
     try:
@@ -72,9 +109,12 @@ def _ast_matches_source(raw, tree):
             if isinstance(raw, bytes) and len(raw) <= 1_000_000
             else ast.parse(raw)
         )
-        pending = [(parsed_root, tree)]
-        missing = object()
-        ast_cls = ast.AST
+        pending, missing, ast_cls, list_cls = (
+            [(parsed_root, tree)],
+            object(),
+            ast.AST,
+            list,
+        )
         while pending:
             parsed, captured = pending.pop()
             if parsed is captured:
@@ -82,18 +122,10 @@ def _ast_matches_source(raw, tree):
             if type(parsed) is not type(captured):
                 return False
             if isinstance(parsed, ast_cls):
-                fields, attrs = parsed._fields, parsed._attributes
-                if fields != captured._fields or attrs != captured._attributes:
+                if not _ast_node_fields_match(
+                    parsed, captured, pending, missing, ast_cls, list_cls
+                ):
                     return False
-                p_dict, c_dict = parsed.__dict__, captured.__dict__
-                for name in fields:
-                    pending.append(
-                        (p_dict.get(name, missing), c_dict.get(name, missing))
-                    )
-                for name in attrs:
-                    pending.append(
-                        (p_dict.get(name, missing), c_dict.get(name, missing))
-                    )
             elif not _ast_scalar_or_list_match(parsed, captured, pending):
                 return False
         return True
@@ -3128,15 +3160,23 @@ class _LiteralConsumers(_FiniteInputCapture):
         ]
 
     def _walk(self, node):
-        for child in ast.walk(node):
-            # These singleton marker leaves are read through their parent fields
-            # (for example Name.ctx and Compare.ops) and do not carry bindings,
-            # references, or consumers of their own. Keep the original AST intact
-            # for validation while indexing only semantic nodes.
-            if isinstance(
-                child,
-                (ast.expr_context, ast.operator, ast.unaryop, ast.boolop, ast.cmpop),
-            ):
+        from collections import deque
+
+        skip = (ast.expr_context, ast.operator, ast.unaryop, ast.boolop, ast.cmpop)
+        ast_cls, list_cls = ast.AST, list
+        todo = deque([node])
+        while todo:
+            child = todo.popleft()
+            ndict = child.__dict__
+            for field in child._fields:
+                val = ndict.get(field)
+                if type(val) is list_cls:
+                    for item in val:
+                        if isinstance(item, ast_cls) and not isinstance(item, skip):
+                            todo.append(item)
+                elif isinstance(val, ast_cls) and not isinstance(val, skip):
+                    todo.append(val)
+            if isinstance(child, skip):
                 continue
             if not self._tick():
                 return

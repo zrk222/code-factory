@@ -44,3 +44,4 @@ release-bundle/
 /nf.log
 /nf2.log
 /s627.log
+rust/cf_fast/target/

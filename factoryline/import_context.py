@@ -563,12 +563,77 @@ def epoch_binding_occurrences(statements, name, per_pass_facts):
     return roots, names[name]
 
 
+def _bounded_dump_digest(value):
+    dump = ast.dump(value, include_attributes=True, **_AST_DUMP_OPTIONS)
+    return hashlib.sha256(
+        b"BOUNDED_DUMP\0" + dump.encode("utf-8", "surrogatepass")
+    ).digest()
+
+
+def _node_subtree_total(node, sizes: dict[int, int]) -> int:
+    total = 1
+    ast_cls, list_cls = ast.AST, list
+    ndict = node.__dict__
+    for field in node._fields:
+        val = ndict.get(field)
+        if type(val) is list_cls:
+            for item in val:
+                if isinstance(item, ast_cls):
+                    total += sizes[id(item)]
+                    if total > 128:
+                        return 129
+        elif isinstance(val, ast_cls):
+            total += sizes[id(val)]
+            if total > 128:
+                return 129
+    return total
+
+
+def _queue_unmeasured_children(node, sizes: dict[int, int], stack: list) -> None:
+    ast_cls, list_cls = ast.AST, list
+    ndict = node.__dict__
+    for field in node._fields:
+        val = ndict.get(field)
+        if type(val) is list_cls:
+            for item in val:
+                if isinstance(item, ast_cls) and id(item) not in sizes:
+                    stack.append((item, False))
+        elif isinstance(val, ast_cls) and id(val) not in sizes:
+            stack.append((val, False))
+
+
+def _subtree_ast_sizes(root) -> dict[int, int]:
+    """Single-pass O(N) DAG-safe bottom-up AST node counts capped at 129."""
+    if not isinstance(root, ast.AST):
+        return {}
+    sizes: dict[int, int] = {}
+    active: set[int] = set()
+    stack: list[tuple[ast.AST, bool]] = [(root, False)]
+    while stack:
+        node, done = stack.pop()
+        nid = id(node)
+        if done:
+            active.discard(nid)
+            sizes[nid] = _node_subtree_total(node, sizes)
+            continue
+        if nid in sizes:
+            continue
+        if nid in active:
+            return {}
+        active.add(nid)
+        stack.append((node, True))
+        _queue_unmeasured_children(node, sizes, stack)
+    return sizes
+
+
 def _uncached_structural_ast_fingerprint(tree):
     """Hash declared syntax with bounded per-call reuse, excluding sidecars."""
     memo, active = OrderedDict(), set()
+    sizes = _subtree_ast_sizes(tree)
     frames = [
         (iter((tree,)), hashlib.sha256(b"factory.structural-ast-digest.v3\0"), None)
     ]
+    ast_cls, list_cls = ast.AST, list
     while frames:
         children, digest, identity = frames[-1]
         value = next(children, StopIteration)
@@ -582,23 +647,19 @@ def _uncached_structural_ast_fingerprint(tree):
             if frames:
                 frames[-1][1].update(result)
             continue
-        if isinstance(value, (ast.AST, list)):
+        is_ast = isinstance(value, ast_cls)
+        if is_ast or type(value) is list_cls:
             identity = id(value)
             if identity in memo:
                 digest.update(memo[identity])
                 continue
             if identity in active:
                 raise ValueError("cyclic AST structural fields")
-            leaf = _structural_ast_leaf_digest(value)
-            if leaf is not None:
-                digest.update(leaf)
+            if is_ast and sizes.get(identity, 129) <= 128:
+                digest.update(_bounded_dump_digest(value))
                 continue
             active.add(identity)
-            children = (
-                _structural_ast_fields(value)
-                if isinstance(value, ast.AST)
-                else iter(value)
-            )
+            children = _structural_ast_fields(value) if is_ast else iter(value)
             frames.append(
                 (
                     children,
@@ -620,28 +681,38 @@ def _uncached_structural_ast_fingerprint(tree):
 
 def _structural_ast_leaf_digest(value):
     """Use the compact stdlib encoding only for a bounded syntax subtree."""
-    if not isinstance(value, ast.AST):
+    ast_cls, list_cls = ast.AST, list
+    if not isinstance(value, ast_cls):
         return None
     pending = [value]
     remaining = 127  # The root consumes one slot. Count children before queuing.
     while pending:
-        for child in ast.iter_child_nodes(pending.pop()):
-            if not remaining:
-                return None
-            remaining -= 1
-            pending.append(child)
-    dump = ast.dump(value, include_attributes=True, **_AST_DUMP_OPTIONS)
-    return hashlib.sha256(
-        b"BOUNDED_DUMP\0" + dump.encode("utf-8", "surrogatepass")
-    ).digest()
+        node = pending.pop()
+        ndict = node.__dict__
+        for field in node._fields:
+            child = ndict.get(field)
+            if type(child) is list_cls:
+                for item in child:
+                    if isinstance(item, ast_cls):
+                        if not remaining:
+                            return None
+                        remaining -= 1
+                        pending.append(item)
+            elif isinstance(child, ast_cls):
+                if not remaining:
+                    return None
+                remaining -= 1
+                pending.append(child)
+    return _bounded_dump_digest(value)
 
 
 def _structural_ast_fields(node):
     """Enumerate canonical syntax fields, excluding mutable scanner sidecars."""
+    ndict = node.__dict__
     for name in (*node._fields, *node._attributes):
-        if hasattr(node, name):
+        if name in ndict:
             yield name
-            yield getattr(node, name)
+            yield ndict[name]
 
 
 def _shell_import_aliases(nodes, audit, provider, *, package=None):

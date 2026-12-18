@@ -7948,3 +7948,40 @@ def test_spawn_scan_chunks_lpt_balance_and_deterministic_merge_order(tmp_path):
     order = {p: idx for idx, (p, *_) in enumerate(jobs)}
     merged = scan_pool._merge_spawned_chunks({}, parts, order=order)
     assert [p for p, _ in merged] == [p_big1, p_big2, p_s1, p_s2]
+
+
+def test_native_rust_accelerator_and_fail_closed_python_fallback(tmp_path, monkeypatch):
+    import hashlib
+    from types import SimpleNamespace
+    from factoryline import worker_budget as wb
+
+    files = []
+    for idx in range(10):
+        f = tmp_path / f"mod_{idx}.py"
+        f.write_text(f"x = {idx}\ny = {idx + 1}\n", encoding="utf-8")
+        files.append(f)
+
+    status = wb.native_accelerator_status()
+    assert status["schema"] == "factory.native-accelerator.v1"
+    assert status["fail_closed_fallback"] is True
+
+    hashes = wb.fast_sha256_files(files)
+    stats = wb.fast_python_file_stats(files)
+    for f in files:
+        expected = hashlib.sha256(f.read_bytes()).hexdigest()
+        assert hashes[str(f)] == expected
+        assert stats[str(f)] == (2, expected)
+
+    # Verify fail-closed resilience when native extension raises an unexpected error
+    broken = SimpleNamespace(
+        version=lambda: "0.0.0-broken",
+        sha256_files_parallel=lambda _p: (_ for _ in ()).throw(RuntimeError("boom")),
+        python_file_stats_parallel=lambda _p: (_ for _ in ()).throw(
+            RuntimeError("boom")
+        ),
+    )
+    monkeypatch.setattr(wb, "_NATIVE_ACCEL_FAILED", None)
+    monkeypatch.setattr(wb, "_native_mod", lambda: broken)
+    fallback_hashes = wb.fast_sha256_files(files)
+    assert fallback_hashes == hashes
+    assert wb._NATIVE_ACCEL_FAILED == "RuntimeError"

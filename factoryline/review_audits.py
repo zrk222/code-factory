@@ -5271,7 +5271,9 @@ def _security_scan_tree(
         or (type(context_security_only) is bool and context_security_only is True)
         or _SECURITY_ONLY_SCAN.get() is True
     )
-    nodes = list(ast.walk(tree))
+    from . import fast_ast_nodes
+
+    nodes = fast_ast_nodes(tree)
     aliases = _security_aliases(nodes)
     for node in nodes:
         if isinstance(node, ast.Call):

@@ -513,9 +513,18 @@ def _flush_import_disk_cache() -> None:
 
 
 def _module_imports_and_locals(
-    path: Path, pkg: str, source: bytes | None = None
+    path: Path,
+    pkg: str,
+    source: bytes | None = None,
+    digest: bytes | None = None,
 ) -> tuple[frozenset[str], int]:
     global _DISK_CACHE_DIRTY
+    if digest is not None:
+        key = (pkg, digest)
+        with _IMPORT_LOCK:
+            if key in _IMPORT_CACHE:
+                _IMPORT_CACHE.move_to_end(key)
+                return _IMPORT_CACHE[key]
     if source is None:
         source = path.read_bytes()
     key = (pkg, hashlib.sha256(source).digest())
@@ -607,21 +616,29 @@ def measure_import_coupling(
     package_root: Path, *, report: dict | None = None
 ) -> dict[str, int]:
     """Measure intra-package cycle size and function-local import count."""
+    from .worker_budget import fast_python_file_stats
+
     _load_import_disk_cache()
     root = Path(package_root).resolve()
     modules = {p.stem: p for p in sorted(root.glob("*.py")) if p.stem != "__init__"}
+    fast_stats = fast_python_file_stats(modules.values())
     graph: dict[str, set[str]] = {}
     local_imports = 0
     rows = {}
     sizes: dict[str, int] = {}
     for name, path in modules.items():
-        raw = path.read_bytes()
-        edges, locals_n = _module_imports_and_locals(path, root.name, raw)
+        cached_stat = fast_stats.get(str(path))
+        if cached_stat is not None:
+            line_count, hex_digest = cached_stat
+            edges, locals_n = _module_imports_and_locals(
+                path, root.name, digest=bytes.fromhex(hex_digest)
+            )
+        else:
+            raw = path.read_bytes()
+            edges, locals_n = _module_imports_and_locals(path, root.name, raw)
+            line_count = raw.count(b"\n") + int(bool(raw) and not raw.endswith(b"\n"))
         if report is not None:
-            rows[name] = {
-                "lines": raw.count(b"\n") + int(bool(raw) and not raw.endswith(b"\n")),
-                "local_imports": locals_n,
-            }
+            rows[name] = {"lines": line_count, "local_imports": locals_n}
         graph[name] = {e for e in edges if e in modules and e != name}
         local_imports += locals_n
     _flush_import_disk_cache()
