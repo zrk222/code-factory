@@ -14,8 +14,16 @@ from pathlib import Path
 from typing import Any, Sequence
 import hashlib
 import json
-import tomllib
+import sys
 from . import CodedMessageError
+
+try:
+    import tomllib as _tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
+    try:
+        import tomli as _tomllib  # type: ignore[no-redef]
+    except ModuleNotFoundError:
+        _tomllib = None
 
 
 POLICY_SCHEMA = "factory.policy.v1"
@@ -361,6 +369,49 @@ _REQUIRED_WAIVER_FIELDS = (
 )
 
 
+def _parse_toml_scalar(raw: str) -> Any:
+    val = raw.strip()
+    if val in {"true", "false"}:
+        return val == "true"
+    if (val.startswith('"') and val.endswith('"')) or (
+        val.startswith("'") and val.endswith("'")
+    ):
+        return json.loads(val) if val.startswith('"') else val[1:-1]
+    if val.startswith("[") and val.endswith("]"):
+        return json.loads(val)
+    return int(val)
+
+
+def _fallback_parse_toml(text: str) -> dict[str, Any]:
+    """Minimal fail-closed TOML parser for Python 3.10 when tomllib/tomli are absent."""
+    root: dict[str, Any] = {}
+    current: dict[str, Any] = root
+    for raw_line in text.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("[[") and line.endswith("]]"):
+            parts = [p.strip() for p in line[2:-2].split(".") if p.strip()]
+            node = root
+            for p in parts[:-1]:
+                node = node.setdefault(p, {})
+            arr = node.setdefault(parts[-1], [])
+            current = {}
+            arr.append(current)
+        elif line.startswith("[") and line.endswith("]"):
+            parts = [p.strip() for p in line[1:-1].split(".") if p.strip()]
+            node = root
+            for p in parts:
+                node = node.setdefault(p, {})
+            current = node
+        elif "=" in line:
+            key, val = line.split("=", 1)
+            current[key.strip()] = _parse_toml_scalar(val)
+        else:
+            raise ValueError(f"unsupported TOML line: {line}")
+    return root
+
+
 def load_policy_toml(path: Path) -> dict[str, Any]:
     """Load an enterprise policy/waiver document from TOML or JSON (fail-closed)."""
     target = Path(path)
@@ -371,11 +422,14 @@ def load_policy_toml(path: Path) -> dict[str, Any]:
             "E_POLICY_INPUT_INVALID", f"unable to read policy file: {exc}"
         ) from exc
     try:
+        text = raw.decode("utf-8")
         if target.suffix.lower() == ".json":
-            parsed = json.loads(raw.decode("utf-8"))
+            parsed = json.loads(text)
+        elif _tomllib is not None:
+            parsed = _tomllib.loads(text)
         else:
-            parsed = tomllib.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, tomllib.TOMLDecodeError) as exc:
+            parsed = _fallback_parse_toml(text)
+    except Exception as exc:
         raise PolicyCompileError(
             "E_POLICY_PARSE_ERROR", f"malformed policy file {target.name}: {exc}"
         ) from exc
@@ -753,4 +807,52 @@ def run_doctor_fix_cli(root: Path, *, apply: bool, as_json: bool) -> int:
     print("  Snippets:")
     for label, cmd in plan["integration_snippets"].items():
         print(f"    {label}: {cmd}")
+    return 0
+
+
+def apply_scan_waivers_and_sarif(args: Any, result: dict[str, Any]) -> int:
+    """Apply optional --policy-waivers and --sarif-out on `factory scan` results."""
+    waiver_file = getattr(args, "policy_waivers", None)
+    sarif_out = getattr(args, "sarif_out", None)
+    if not waiver_file and not sarif_out:
+        return 0
+    root = Path(args.root).resolve()
+    waiver_eval: dict[str, Any] | None = None
+    try:
+        if waiver_file:
+            policy_doc = load_policy_toml(
+                Path(waiver_file)
+                if Path(waiver_file).is_absolute()
+                else root / waiver_file
+            )
+            waiver_section = policy_doc.get("waivers")
+            entries = (
+                waiver_section.get("entries", [])
+                if isinstance(waiver_section, dict)
+                else []
+            )
+            max_days = (
+                int(waiver_section.get("max_days", MAX_WAIVER_DAYS))
+                if isinstance(waiver_section, dict)
+                else MAX_WAIVER_DAYS
+            )
+            findings = result.get("findings")
+            if not isinstance(findings, list):
+                static = result.get("static_security")
+                findings = (
+                    static.get("findings", []) if isinstance(static, dict) else []
+                )
+            waiver_eval = evaluate_time_bounded_waivers(
+                findings,
+                entries if isinstance(entries, list) else [],
+                max_days=min(max_days, MAX_WAIVER_DAYS),
+            )
+            result["waiver_evaluation"] = waiver_eval
+        if sarif_out:
+            result["sarif_export"] = write_sarif_report(
+                root, result, Path(sarif_out), waiver_evaluation=waiver_eval
+            )
+    except (PolicyCompileError, ValueError, TypeError) as exc:
+        print(f"scan policy/sarif error: {exc}", file=sys.stderr)
+        return 2
     return 0

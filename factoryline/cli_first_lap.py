@@ -3085,67 +3085,14 @@ def _run_scan(args: Any) -> int:
             result,
             static_only=not (args.deep or args.staged or args.require_complete or code),
         )
-    waiver_rc = _apply_scan_waivers_and_sarif(args, result)
-    if waiver_rc != 0:
-        return waiver_rc
+    if getattr(args, "policy_waivers", None) or getattr(args, "sarif_out", None):
+        from .policy_compiler import apply_scan_waivers_and_sarif
+
+        if (waiver_rc := apply_scan_waivers_and_sarif(args, result)) != 0:
+            return waiver_rc
     return _render_scan_result(
         result, args, code, elapsed=time.perf_counter() - started
     )
-
-
-def _apply_scan_waivers_and_sarif(args: Any, result: dict[str, Any]) -> int:
-    waiver_file = getattr(args, "policy_waivers", None)
-    sarif_out = getattr(args, "sarif_out", None)
-    if not waiver_file and not sarif_out:
-        return 0
-    from .policy_compiler import (
-        MAX_WAIVER_DAYS,
-        PolicyCompileError,
-        evaluate_time_bounded_waivers,
-        load_policy_toml,
-        write_sarif_report,
-    )
-
-    root = Path(args.root).resolve()
-    waiver_eval: dict[str, Any] | None = None
-    try:
-        if waiver_file:
-            policy_doc = load_policy_toml(
-                Path(waiver_file)
-                if Path(waiver_file).is_absolute()
-                else root / waiver_file
-            )
-            waiver_section = policy_doc.get("waivers")
-            entries = (
-                waiver_section.get("entries", [])
-                if isinstance(waiver_section, dict)
-                else []
-            )
-            max_days = (
-                int(waiver_section.get("max_days", MAX_WAIVER_DAYS))
-                if isinstance(waiver_section, dict)
-                else MAX_WAIVER_DAYS
-            )
-            findings = result.get("findings")
-            if not isinstance(findings, list):
-                static = result.get("static_security")
-                findings = (
-                    static.get("findings", []) if isinstance(static, dict) else []
-                )
-            waiver_eval = evaluate_time_bounded_waivers(
-                findings,
-                entries if isinstance(entries, list) else [],
-                max_days=min(max_days, MAX_WAIVER_DAYS),
-            )
-            result["waiver_evaluation"] = waiver_eval
-        if sarif_out:
-            result["sarif_export"] = write_sarif_report(
-                root, result, Path(sarif_out), waiver_evaluation=waiver_eval
-            )
-    except (PolicyCompileError, ValueError, TypeError) as exc:
-        print(f"scan policy/sarif error: {exc}", file=sys.stderr)
-        return 2
-    return 0
 
 
 def _scan_sarif(result: dict, code: int) -> dict:
