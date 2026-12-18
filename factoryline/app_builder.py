@@ -834,10 +834,81 @@ def serve_studio_preview_asset(
     *,
     max_bytes: int = _STUDIO_MAX_PREVIEW,
 ) -> dict:
-    """Return a declared current candidate asset with restricted preview policy."""
-    from .studio import serve_studio_preview_asset as implementation
-
-    return implementation(root, binding_path, owner, relative_path, max_bytes=max_bytes)
+    """Read one current, declared regular-file preview asset from the candidate."""
+    root = Path(root).resolve(strict=True)
+    binding_given = Path(binding_path)
+    binding_path = _studio_file(
+        binding_given if binding_given.is_absolute() else root / binding_given,
+        root,
+        1_048_576,
+    )
+    verification = verify_mission_candidate(binding_path, root, owner=owner)
+    binding = json.loads(binding_path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(relative_path, str)
+        or relative_path not in binding["declaration"]["paths"]
+    ):
+        raise ValueError("preview asset is not declared by the current candidate")
+    candidate = Path(binding["workspace"]).resolve(strict=True)
+    path = _studio_file(
+        candidate / relative_path, candidate, min(max_bytes, _STUDIO_MAX_PREVIEW)
+    )
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("preview asset must be a bounded regular candidate file")
+    content = path.read_bytes()
+    _studio_bound_preview_bytes(binding, relative_path, content)
+    after = verify_mission_candidate(binding_path, root, owner=owner)
+    if after["candidate_sha256"] != verification["candidate_sha256"]:
+        raise ProductMissionError(
+            "MISSION_CANDIDATE_INVALID", "candidate changed while reading preview"
+        )
+    text_extensions = {".html", ".htm", ".css", ".js", ".json", ".svg", ".txt", ".md"}
+    if path.suffix.lower() not in text_extensions:
+        raise ValueError("binary preview assets are not returned as text")
+    try:
+        text = content.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as error:
+        raise ValueError("preview asset must be UTF-8 text") from error
+    media = {
+        ".html": "text/html; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".js": "text/javascript; charset=utf-8",
+        ".json": "application/json",
+        ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+    }
+    csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"
+    if path.suffix.lower() in {".html", ".htm"}:
+        meta = f'<meta http-equiv="Content-Security-Policy" content="{csp}">'
+        referrer = '<meta name="referrer" content="no-referrer">'
+        text = re.sub(
+            r"<head\b[^>]*>",
+            lambda match: match.group(0) + meta,
+            text,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+        text = re.sub(
+            r"<head\b[^>]*>",
+            lambda match: match.group(0) + referrer,
+            text,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+        if meta not in text:
+            text = f"<!doctype html><html><head>{meta}{referrer}</head><body>{text}</body></html>"
+    return {
+        "candidate_sha256": verification["candidate_sha256"],
+        "path": relative_path,
+        "content_type": media.get(path.suffix.lower(), "text/plain; charset=utf-8"),
+        "content": text,
+        "sandbox": "allow-scripts",
+        "parent_origin_access": False,
+        "csp": csp,
+    }
 
 
 def studio_journey(root: Path, payload: dict) -> dict:
