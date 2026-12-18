@@ -1255,3 +1255,20 @@ def test_launch_check_warns_about_any_staged_env_file(tmp_path):
         "staged" in rows[0]["message"] and "git rm --cached .env" in rows[0]["message"]
     )
     assert _launch(root)[1] == []
+
+
+@pytest.mark.parametrize("schema", ["db/schema.sql", "supabase/schema.sql"])
+def test_launch_check_keeps_schema_files_after_an_alter_only_migration(
+    tmp_path, schema
+):
+    migration = "supabase/migrations/20991231000000_factory_enable_rls.sql"
+    root = _tree(
+        tmp_path,
+        {
+            "package.json": '{"dependencies": {"@supabase/supabase-js": "2"}}',
+            schema: "create table public.orders (id int);\n"
+            "create table public.payments (id int);\n",
+            migration: 'alter table public."orders" enable row level security;\n',
+        },
+    )
+    assert _launch(root)[1] == [("LAUNCH-RLS-001", schema, 2)]

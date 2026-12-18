@@ -404,12 +404,20 @@ def _sql_table(name: str) -> str:
     return ".".join(parts if len(parts) == 2 else ["public", *parts])
 
 
+def _creates_table(text: str) -> bool:
+    clean = _SQL_COMMENT.sub("", text)
+    return any(match[1] for match in _SQL_TABLE.finditer(clean))
+
+
 def _rls_rows(sql_files: list[tuple[str, str]]) -> tuple[list[dict], int]:
     """Track each public table across migrations in path order."""
     tables: dict[str, list] = {}
     created: set[str] = set()
     migrations = [f for f in sql_files if "supabase/migrations/" in f"/{f[0]}"]
-    for rel, text in migrations or sql_files:
+    others = [f for f in sql_files if f not in migrations]
+    # Migrations that create tables are the history; alter-only ones are later steps.
+    history = any(_creates_table(text) for _rel, text in migrations)
+    for rel, text in migrations if history else others + migrations:
         clean = _SQL_COMMENT.sub(lambda m: "\n" * m[0].count("\n"), text)
         line, position = 1, 0
         for match in _SQL_TABLE.finditer(clean):
