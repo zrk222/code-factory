@@ -1713,7 +1713,7 @@ def _contrast_ratio(hex_a: str, hex_b: str) -> float | None:
         return None
     la, lb = _relative_luminance(rgb_a), _relative_luminance(rgb_b)
     hi, lo = max(la, lb), min(la, lb)
-    return round((hi + 0.05) / (lo + 0.05), 2)
+    return (hi + 0.05) / (lo + 0.05)
 
 
 def _wcag_grade(ratio: float) -> str:
@@ -1747,15 +1747,15 @@ def _wcag_palette_audit(palette: dict[str, Any] | None) -> dict[str, Any]:
             {
                 "token": str(name),
                 "hex": raw.strip(),
-                "contrast_light": on_light,
-                "contrast_dark": on_dark,
-                "best_ratio": best,
+                "contrast_light": round(on_light, 2) if on_light is not None else None,
+                "contrast_dark": round(on_dark, 2) if on_dark is not None else None,
+                "best_ratio": round(best, 2),
                 "grade": _wcag_grade(best),
             }
         )
     return {
         "checked": len(entries),
-        "passing_aa": sum(e["best_ratio"] >= 4.5 for e in entries),
+        "passing_aa": sum(e["grade"] in {"AA", "AAA"} for e in entries),
         "tokens": entries,
     }
 

@@ -944,6 +944,12 @@ def test_appforge_gallery_snapshot_includes_readiness_state_matrix_and_wcag_audi
     assert by_token["high_contrast"]["grade"] == "AAA"
     assert by_token["brand_ink"]["contrast_light"] >= 4.5
     assert by_token["brand_ink"]["grade"] in {"AA", "AAA"}
+    near_threshold = _wcag_palette_audit(
+        {"surface_light": "#fff", "surface_dark": "#fff", "tokens": {"text": "#76767f"}}
+    )
+    assert near_threshold["tokens"][0]["best_ratio"] == 4.5
+    assert near_threshold["tokens"][0]["grade"] == "AA-Large"
+    assert near_threshold["passing_aa"] == 0
 
     matrix = _state_completeness_matrix(
         [
