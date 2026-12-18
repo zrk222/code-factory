@@ -23,6 +23,28 @@ from .semantic_credential_sensor import (
     _canonical_http_call,
     _provider_identity_uncertain,
 )
+import os
+import re
+from .credential_role_constructor_provider import (
+    binding_statements,
+    declaration_fact,
+    import_is_stable,
+    instance_receiver,
+    module_literal_binding,
+)
+from .semantic_credential_sensor import (
+    _SECURITY_EFFECT_CONTRACTS_BASELINE,
+    _SecurityFlowValue,
+    _http_url_argument,
+    _security_flow_step,
+    security_precondition_path_possible,
+    supported_security_precondition,
+)
+from collections.abc import Mapping
+from copy import deepcopy
+from pathlib import Path, PurePosixPath
+from string import Formatter
+from urllib.parse import urlsplit
 
 
 def useful_body(function):
@@ -236,7 +258,6 @@ def _consumer_binding_stable(path, decorator, owner, index, imports):
         return False
     if not _consumer_module_binding_stable(path, decorator.id, index, imports):
         return False
-    from .credential_role_constructor_provider import binding_occurrences
 
     return not binding_occurrences(owner.body, decorator.id)
 
@@ -248,7 +269,6 @@ def _consumer_module_binding_stable(path, name, index, imports):
     tree = index.snapshots.get(path)
     if not isinstance(tree, ast.Module):
         return False
-    from .credential_role_constructor_provider import binding_occurrences
 
     bindings = binding_occurrences(tree.body, name)
     if len(bindings) != 1 or not isinstance(bindings[0], ast.ImportFrom):
@@ -294,7 +314,6 @@ def _source_function(imported, index):
     if len(rows) != 1:
         return target_path, None
     function = rows[0]
-    from .credential_role_constructor_provider import binding_occurrences
 
     if len(binding_occurrences(tree.body, target_name)) != 1:
         return target_path, None
@@ -378,7 +397,6 @@ def _returns_wrapper(statement, wrapper):
 def _try_forward(attempt, function, wrapper):
     if len(attempt.body) != 1 or not isinstance(attempt.body[0], ast.Return):
         return False
-    from .credential_role_constructor_provider import binding_occurrences
 
     if any(
         binding_occurrences(wrapper.body, name)
@@ -408,7 +426,6 @@ def _wraps_func(path, decorator, index):
     tree = index.snapshots[path]
     aliases = _module_security_aliases(tree)
     from .review_integrity import _security_flow_bindings
-    from .semantic_credential_sensor import _provider_identity_uncertain
 
     lexical, _ = _security_flow_bindings(decorator, aliases)
     if _provider_identity_uncertain(tree, lexical, roots=("functools",)):
@@ -434,7 +451,6 @@ def enclosing_function(node, index, path):
 
 def is_parameter(function, name):
     """Confirm a name is a formal parameter with no competing binding in the function body."""
-    from .credential_role_constructor_provider import binding_occurrences
 
     args = function.args
     parameters = [*args.posonlyargs, *args.args, *args.kwonlyargs]
@@ -533,7 +549,6 @@ def format_receiver(expression):
 
 def verified_instance_receiver(node, function, owner, index, path, verified):
     """Validate an instance receiver directly, or require a proven decorated method with an unshadowed self parameter."""
-    from .credential_role_constructor_provider import instance_receiver
 
     if not function.decorator_list:
         return instance_receiver(node, function, owner, index, path)
@@ -541,8 +556,6 @@ def verified_instance_receiver(node, function, owner, index, path, verified):
 
 
 def _verified_decorated_receiver(node, function, owner, index, path, verified):
-    from .credential_role_constructor_provider import binding_occurrences
-
     if (
         not verified
         or owner is None
@@ -577,7 +590,6 @@ def alias_value(expression, function):
     """Return a unique direct local assignment RHS and its source statement."""
     if not isinstance(expression, ast.Name):
         return None
-    from .credential_role_constructor_provider import binding_occurrences
 
     rows = []
     for statement in function.body:
@@ -897,7 +909,6 @@ def upload_join_effect(
         argument, aliases, requests, scope, flow_statement, candidate, seen
     ) or not candidate.get("raw_filename"):
         return
-    import os
 
     root = os.path.normpath(os.path.join(os.sep, "__cf_intended_upload_base__"))
     outside = os.path.normpath(os.path.join(root, "..", "__cf_outside_upload__"))
@@ -955,7 +966,6 @@ def upload_concat_effect(
         or "source_span" not in candidate
     ):
         return
-    import os
 
     root = os.path.normpath(os.path.join(os.sep, "__cf_intended_upload_base__"))
     outside = os.path.normpath(os.path.join(root, "..", "__cf_outside_upload__"))
@@ -1146,7 +1156,6 @@ def _domain_corridor(body, sink, classify, facts=frozenset(), aliases=None):
 
 
 def _upload_domain(test, names, aliases):
-    import re
     from .review_integrity import security_call_name
 
     finite = _literal_domain(
@@ -1274,7 +1283,6 @@ def _logging_plain_source(name, reader, call):
 
 def logging_domain_guarded(value, call, reader, tainted):
     """Prove every dynamic log interpolation without changing its input trace."""
-    from .semantic_credential_sensor import security_precondition_path_possible
 
     nodes = (value,) if isinstance(value, ast.Name) else tuple(ast.walk(value))
     if not security_precondition_path_possible(call) or any(
@@ -1313,12 +1321,6 @@ def bind_upload_sink_precondition(finding, call, aliases, requests, module):
     )
 
     from .finite_capture import security_input_value_flow
-
-    from .semantic_credential_sensor import (
-        _SECURITY_EFFECT_CONTRACTS_BASELINE,
-        _provider_identity_uncertain,
-        supported_security_precondition,
-    )
 
     if _provider_identity_uncertain(
         module, aliases, roots=("werkzeug", "os.path.join")
@@ -1456,7 +1458,6 @@ def bind_upload_sink_precondition(finding, call, aliases, requests, module):
 
 def request_url_destination_control(argument, tainted, aliases, is_tainted):
     """Classify clear request URL authority control without narrowing raw findings."""
-    from urllib.parse import urlsplit
 
     if isinstance(argument, ast.Name):
         # Coarse taint cannot distinguish an assigned URL suffix from authority.
@@ -1589,17 +1590,12 @@ def bind_request_sink_precondition(
 
 def bind_staged_command_activation_precondition(finding, call, aliases):
     """Bind an ORM-backed crontab write to the exact later crontab activation call."""
-    import ast
     from .review_integrity import _bound_names
 
     if finding.get("code") != "SECURITY_OS_COMMAND":
         return
     from .finite_capture import _security_helper_source_context
     from .review_integrity import security_call_name
-    from .semantic_credential_sensor import (
-        security_precondition_path_possible,
-        supported_security_precondition,
-    )
 
     module, index, source_path = _security_helper_source_context(call, None)
     scope = getattr(call, "_security_lexical_scope", None)
@@ -1744,7 +1740,6 @@ def bind_staged_command_activation_precondition(finding, call, aliases):
 
 def _staged_provider_identity_uncertain(source_index, roots):
     from .review_audits import _security_aliases
-    from .semantic_credential_sensor import _provider_identity_uncertain
 
     for tree in source_index.snapshots.values():
         aliases = _security_aliases(list(ast.walk(tree)))
@@ -1756,8 +1751,6 @@ def _staged_provider_identity_uncertain(source_index, roots):
 
 
 def _staged_written_name(expression):
-    import ast
-
     if isinstance(expression, ast.Name):
         return expression.id
     if not isinstance(expression, ast.BinOp) or not isinstance(expression.op, ast.Add):
@@ -1780,7 +1773,6 @@ def _staged_written_name(expression):
 def _staged_file_written_again(
     scope, selected, aliases, root, basename, body, sink_index
 ):
-    import ast
     from .review_integrity import security_call_name
 
     selected_statement = getattr(selected, "_security_flow_statement", None)
@@ -1853,9 +1845,6 @@ def _staged_configuration_root_is_mutated(source_index, module, expression):
 
 
 def _staged_settings_binding_is_unique(tree, local_name):
-    import ast
-    from .credential_role_constructor_provider import binding_occurrences
-
     occurrences = binding_occurrences(tree.body, local_name)
     expected = []
     for occurrence in occurrences:
@@ -1884,8 +1873,6 @@ def _security_aliases_for_staged_source(tree):
 
 
 def _staged_command_file_path(expression):
-    import ast
-
     if not (
         isinstance(expression, ast.BinOp)
         and isinstance(expression.op, ast.Mod)
@@ -1906,8 +1893,6 @@ def _staged_command_file_path(expression):
 
 
 def _crontab_write_root(expression, basename):
-    import ast
-
     return (
         expression.left
         if isinstance(expression, ast.BinOp)
@@ -1921,9 +1906,6 @@ def _crontab_write_root(expression, basename):
 def _staged_model_activation_source(
     value, source_path, model_tree, parents, source_index
 ):
-    import ast
-    from .credential_role_constructor_provider import binding_occurrences
-
     model_path = source_index.relative(source_path)
     if not isinstance(model_path, str) or not source_index.validate(
         source_index.root / model_path
@@ -2050,9 +2032,6 @@ def _staged_model_activation_source(
 
 
 def _staged_external_symbol(tree, local_name, module_name):
-    import ast
-    from .credential_role_constructor_provider import binding_occurrences
-
     occurrences = binding_occurrences(tree.body, local_name)
     if len(occurrences) != 1 or not isinstance(occurrences[0], ast.ImportFrom):
         return None
@@ -2076,9 +2055,6 @@ def _staged_external_symbol(tree, local_name, module_name):
 
 
 def _staged_class_binding_is_final(tree, class_name, model_class):
-    import ast
-    from .credential_role_constructor_provider import binding_occurrences
-
     occurrences = binding_occurrences(tree.body, class_name)
     if model_class not in occurrences:
         return False
@@ -2091,8 +2067,6 @@ def _staged_class_binding_is_final(tree, class_name, model_class):
 
 
 def _staged_string_contains_raw_field(expression, row_name, field_name):
-    import ast
-
     def direct(node):
         return (
             isinstance(node, ast.Attribute)
@@ -2142,8 +2116,6 @@ def _staged_string_contains_raw_field(expression, row_name, field_name):
 
 
 def _staged_model_identity_mutated(source_index, model_name, field_name):
-    import ast
-
     for tree in source_index.snapshots.values():
         if any(
             isinstance(node, ast.Attribute)
@@ -2158,7 +2130,6 @@ def _staged_model_identity_mutated(source_index, model_name, field_name):
 
 
 def _staged_admin_registration(source_index, model_path, model_name):
-    import ast
     from .review_integrity import security_call_name
 
     for path, tree in source_index.snapshots.items():
@@ -2199,9 +2170,6 @@ def _staged_admin_registration(source_index, model_path, model_name):
 def _staged_import_binds_exact_model(
     tree, admin_path, source_index, model_path, model_name, local_name
 ):
-    from pathlib import PurePosixPath
-    from .credential_role_constructor_provider import binding_occurrences
-
     admin_module = PurePosixPath(source_index.relative(admin_path)).with_suffix("")
     target_module = (
         PurePosixPath(model_path).with_suffix("").as_posix().replace("/", ".")
@@ -2226,7 +2194,6 @@ def _staged_import_binds_exact_model(
 
 def _conditional_https_url_binding(sink, url):
     """Return True/False for conditional URL bindings, or None when none exist."""
-    from .semantic_credential_sensor import security_precondition_path_possible
 
     if not isinstance(url, ast.Name):
         return None
@@ -2308,13 +2275,6 @@ def _conditional_https_url_binding(sink, url):
 def tls_security_finding(call, relative, node, aliases=None):
     """Preserve request TLS findings and add conditional legacy client findings."""
     from .captured_security_audit import tls_transport_relation, bind_urllib_tls_context
-    from .semantic_credential_sensor import (
-        _SECURITY_EFFECT_CONTRACTS_BASELINE,
-        _http_url_argument,
-        supported_security_precondition,
-        security_precondition_path_possible,
-        _provider_identity_uncertain,
-    )
     from .review_audits import _security_finding
     from .review_integrity import (
         _security_module_scope,
@@ -2416,7 +2376,6 @@ def tls_security_finding(call, relative, node, aliases=None):
 
 def regenerate_security_source_model(sources, bindings):
     """Build a verifier-owned graph once from the complete hash-checked Python set."""
-    from pathlib import Path
     from .primitive_observation_binding import _jwt_bound_source_inventory
 
     if not isinstance(sources, dict) or not isinstance(bindings, dict):
@@ -2433,7 +2392,6 @@ def regenerate_security_source_model(sources, bindings):
         or sum(map(len, captured.values())) > 32_000_000
     ):
         return None
-    from .credential_role_constructor_provider import SourceSnapshotIndex
 
     try:
         trees = {
@@ -2455,8 +2413,6 @@ def regenerate_security_source_model(sources, bindings):
 
 def matches_regenerated_security_precondition(finding, native_rows, regenerated_proof):
     """Copy only a source-verified proof whose complete stable claims still match."""
-    from copy import deepcopy
-    from collections.abc import Mapping
     from .primitive_observation_binding import _same_rule_span
 
     match finding:
@@ -2577,7 +2533,6 @@ def security_effect_fact_matches(
     key, value, expected, *, allow_missing_activation=False
 ):
     """Check shared evidence value shapes; this grants no source authority."""
-    from pathlib import PurePosixPath
     from .primitive_observation_binding import valid_source_span
 
     if allow_missing_activation:
@@ -2618,7 +2573,6 @@ def _precondition_end_span_matches(sink_span, finding):
 
 def valid_security_precondition(premise, finding, *, require_effect_witness=False):
     """Validate the stable schema, roles, spans, and effect facts of a precondition."""
-    from collections.abc import Mapping
     from .primitive_observation_binding import valid_source_span
 
     match (premise, finding):
@@ -3517,7 +3471,6 @@ def _logging_filter_provider_uncertain(index, paths, aliases_factory, providers)
         name == "django" or name.startswith("django.") for name in module_paths
     ):
         return True
-    from .semantic_credential_sensor import _provider_identity_uncertain
 
     roots = tuple(sorted(providers))
     checked = next(
@@ -3658,7 +3611,6 @@ def logging_security_effect_witness(
     index, source_path, module, call, provider_id, input_flow, aliases
 ):
     """Build a typed log effect only from a captured request source and active route."""
-    from collections.abc import Mapping
     from . import semantic_credential_sensor as sensors
 
     match input_flow:
@@ -3742,7 +3694,6 @@ def logging_security_effect_witness(
 
 def logging_input_value_trace(node, tainted, operation):
     """Carry one marked request source through the LOG reader's local flow."""
-    from .semantic_credential_sensor import _SecurityFlowValue, _security_flow_step
 
     match node, tainted:
         case ast.AST(), dict() as tainted:
@@ -3795,7 +3746,6 @@ def logging_input_value_trace(node, tainted, operation):
 
 def logging_merge_log_flow(states):
     """Keep trace authority only when every branch carries the same trace."""
-    from .semantic_credential_sensor import _SecurityFlowValue
 
     merged = {}
     for name in set().union(*states):
@@ -3955,7 +3905,6 @@ def _settings_bridge_return(tree, hook, assignment):
         return None
     if len(returns) != 1 or not _hook_return(returns[0].value):
         return None
-    from .credential_role_constructor_provider import binding_occurrences
 
     if binding_occurrences(tree.body, "getattr"):
         return None
@@ -3964,7 +3913,6 @@ def _settings_bridge_return(tree, hook, assignment):
 
 def module_binding(tree, name, kind):
     """Return the unique top-level binding statement of the requested kind, or None when absent or ambiguous."""
-    from .credential_role_constructor_provider import binding_statements
 
     rows = binding_statements(tree.body, name)
     return rows[0] if len(rows) == 1 and isinstance(rows[0], kind) else None
@@ -4144,7 +4092,6 @@ def _lookup_attempt(loop):
 
 def trace_call(flow, expression, function, path, seen, depth, bindings=None):
     """Trace values through verified typing casts, declared setting defaults, or return-call flow, adding source hops only along a bounded path."""
-    from .semantic_credential_sensor import _provider_identity_uncertain
 
     casted = cast_value(expression, path, flow.aliases)
     if casted is not None:
@@ -4182,7 +4129,6 @@ def trace_return(
     callee_bindings=None,
 ):
     """Trace returned method values through a bound caller parameter or the accepted string-format receiver path."""
-    from .credential_role_constructor_provider import scope_class
 
     returned = row.value
     parameter_name, aliases = returned_parameter(function, returned)
@@ -4816,7 +4762,6 @@ def _returns(function):
 
 def _get_adapter(path, tree, aliases, imports, expected_settings_path):
     from .security_configuration import _canonical
-    from .credential_role_constructor_provider import binding_statements
 
     bindings = binding_statements(tree.body, "get_adapter")
     if len(bindings) != 1 or not isinstance(bindings[0], ast.FunctionDef):
@@ -5196,7 +5141,6 @@ def method_url_hops(
 ):
     """Trace URL arguments through source-defined self-method returns/calls."""
     from .security_configuration import _keyword
-    from .semantic_credential_sensor import _canonical_http_call
 
     if sink_path not in aliases or _canonical_http_call(
         call, aliases[sink_path]
@@ -5272,7 +5216,6 @@ def method_url_hop_paths(
 ):
     """Return distinct caller/branch paths; status concerns enumeration only."""
     from .security_configuration import _keyword
-    from .semantic_credential_sensor import _canonical_http_call
 
     if sink_path not in aliases or _canonical_http_call(
         call, aliases[sink_path]
@@ -5309,8 +5252,6 @@ def method_url_hop_paths(
 
 
 def _chain(fact, source_path, index, imports, classes, audit):
-    from .credential_role_constructor_provider import class_chain
-
     if not source_current(index, source_path):
         return None
     chain = class_chain(index, source_path, fact.owner, imports, classes, audit)
@@ -5881,7 +5822,6 @@ def _presentation_local_api_url_format_successor(
 def _presentation_local_api_url_format_accepts(
     role_index, path, function, node, arguments, template
 ):
-    from string import Formatter
     from .finite_capture import captured_call_scalar
 
     try:
@@ -5907,12 +5847,6 @@ def _presentation_local_api_url_format_accepts(
 
 
 def _presentation_local_api_url_template(role_index, path, function, call):
-    from .credential_role_constructor_provider import (
-        declaration_fact,
-        import_is_stable,
-        module_literal_binding,
-    )
-
     source, receiver = role_index.source, call.func.value
     if not isinstance(receiver, ast.Name):
         return None

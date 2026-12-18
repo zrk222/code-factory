@@ -81,6 +81,18 @@ from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
 from .protocol import POLYGLOT_SUFFIXES
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _sha
+import importlib.util
+import shutil
+import stat
+import subprocess
+import time
+from .e2e_proof import run_supervised_command
+from .repo_coordination import workspace_path_without_links as _janitor_inside
+from .runtime_audit_common import RuntimeAuditError, _linked_entry
+from itertools import islice
+from subprocess import SubprocessError
+from tempfile import TemporaryDirectory
+from unicodedata import category
 
 
 FIRST_PROOF_SCHEMA = "factory.first-proof.v1"
@@ -163,9 +175,6 @@ _INVENTORY_IGNORED_DIRS = frozenset(
 
 
 def _inventory_policy_entry(path, relative):
-    import stat
-    from .runtime_audit_common import _linked_entry
-
     try:
         info = path.lstat()
     except OSError as exc:
@@ -184,8 +193,6 @@ def _inventory_failure(exc):
 
 
 def _inventory_dirs(base, workspace, dirs, policy):
-    from .runtime_audit_common import _linked_entry
-
     selected = []
     for name in sorted(dirs):
         path = base / name
@@ -355,7 +362,6 @@ def run_first_proof_typescript(
     root: Path, manifest_path: Path, *, out_dir: Path | None = None
 ) -> dict[str, Any]:
     """Run one reviewed ForgeLine proof using its disposable workspace."""
-    from tempfile import TemporaryDirectory
 
     from .contract import write_atomic_json
 
@@ -1418,7 +1424,6 @@ def inspect_worker_config(
     """Check the signed plan offline. Do not launch tools or grant coverage."""
     from .deep_audit_contract import load_execution_manifest
     from .deep_audit_attestation import verify_execution_authorization
-    from .runtime_audit_common import RuntimeAuditError
 
     report = dict(
         executed=False, coverage_verified=False, independent_review_required=True
@@ -3547,7 +3552,6 @@ def _first_proof_other_tests(root: Path) -> dict[str, int]:
 
 def first_proof_changed_lines(root: Path, since: str) -> dict[str, set[int]]:
     """Compare the merge base with current tracked bytes, including index edits."""
-    import subprocess
 
     def git(*args: str):
         return subprocess.run(
@@ -3674,8 +3678,6 @@ def _first_proof_own_python(path: Path) -> bool:
 
 
 def _first_proof_own_lacks_pytest() -> bool:
-    import importlib.util
-
     return importlib.util.find_spec("pytest") is None
 
 
@@ -3684,7 +3686,6 @@ def _first_proof_path_python() -> str | None:
 
     The first python on PATH can be another tool's runtime that lacks pytest.
     """
-    import shutil
 
     found = []
     for folder in os.environ.get("PATH", "").split(os.pathsep):
@@ -3697,8 +3698,6 @@ def _first_proof_path_python() -> str | None:
 
 
 def _first_proof_has_pytest(python: str) -> bool:
-    import subprocess
-
     try:
         return (
             subprocess.run(
@@ -3792,8 +3791,6 @@ def _first_proof_trace(
     index: int,
     candidate: dict[str, Any],
 ) -> tuple[str | None, set[int]]:
-    from .e2e_proof import run_supervised_command
-
     marker_path = destination / f"trace-{index}.json"
     facts = run_supervised_command(
         _first_proof_argv(setup, candidate, setup["original"], marker_path, "trace"),
@@ -3915,7 +3912,6 @@ def _first_proof_not_runnable(
 
 def _first_proof_stop(tried: list, chosen: object, started: float) -> bool:
     """Stop after five tries, or once a result exists and the time budget is spent."""
-    import time
 
     spent = time.monotonic() - started
     return len(tried) >= FIRST_PROOF_MAX_TRIES or (
@@ -3973,10 +3969,6 @@ def _first_proof_search(
     setup: dict[str, Any],
     candidates: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], tuple[dict[str, Any], dict[str, Any]] | None]:
-    import shutil
-
-    import time
-
     tried: list[dict[str, Any]] = []
     chosen: tuple[dict[str, Any], dict[str, Any]] | None = None
     started = time.monotonic()
@@ -4043,8 +4035,6 @@ _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _first_proof_changed_names(root: Path, changed: dict[str, set[int]]) -> list:
-    import ast
-
     names = []
     for rel, lines in sorted(changed.items()):
         parts = Path(rel).parts
@@ -4334,8 +4324,6 @@ def _t3_git_normalizes_eol(root: Path, names: list[str], env: dict[str, str]) ->
 
 
 def _t3_checkpoint_fresh(root: Path, packets: list[dict]) -> bool:
-    from .repo_coordination import workspace_path_without_links as _janitor_inside
-
     env = _t3_git_environment()
     names = {item["path"] for item in packets}
     files = _janitor_git(
@@ -4372,8 +4360,6 @@ def _t3_checkpoint_proof(
     python: str | None,
     selection: dict[str, str],
 ) -> tuple[str, dict | None, list[dict]]:
-    from tempfile import TemporaryDirectory
-
     with TemporaryDirectory(prefix="factory-t3-proof-") as directory:
         snapshot = Path(directory)
         changed, packets = _t3_checkpoint_sources(root, checkpoint, snapshot)
@@ -4623,7 +4609,6 @@ def _t3_mission_binding(path: Path, mission_id: str, feature: str | None) -> str
 
 
 def _t3_mission_stages(root: Path, feature: str) -> list[dict]:
-    from itertools import islice
     from .cli_ops import _janitor_inside
     from .contract import LAYOUT, Receipt
 
@@ -4738,7 +4723,6 @@ def _t3_matching_decision_inputs(
     root: Path, head: str, bindings: dict[str, str]
 ) -> bool:
     """Match current table inputs to their exact checkpoint commit."""
-    from subprocess import SubprocessError
 
     from .cli_ops import _janitor_inside, _janitor_private_git
 
@@ -4814,7 +4798,6 @@ def _t3_mission_decision(
 
 def _t3_delivery_candidate(root: Path) -> dict | None:
     """Use the latest initialized AppForge project, including nested kit paths."""
-    from itertools import islice
     from .appforge_evidence_kit import _candidate_input, appforge_init_projection
     from .revenue_evidence import receipt_paths, receipts_by_age
 
@@ -4869,8 +4852,6 @@ def _t3_mission_delivery(root: Path, head: str, checkpoint_commit: str) -> dict 
 
 
 def _t3_summary_text(value: object) -> str:
-    from unicodedata import category
-
     if not isinstance(value, str):
         return ""
     return "".join(" " if category(ch) in {"Cc", "Cf"} else ch for ch in value).strip()[

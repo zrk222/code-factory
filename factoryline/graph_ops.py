@@ -2927,18 +2927,37 @@ def _append_agent_summary(
     _append_agent_receipt(state, summary, checked["receipt"])
 
 
-def _append_agent_invalid(state: dict[str, Any], path: object) -> None:
+def _append_invalid_receipt_node(
+    state: dict[str, Any],
+    path: object,
+    authority: object,
+    *,
+    prefix: str,
+    kind: str,
+    label: str,
+) -> None:
     if isinstance(path, str):
-        invalid_id = hashlib.sha256(path.encode("utf-8")).hexdigest()[:24]
+        digest = hashlib.sha256(path.encode("utf-8")).hexdigest()[:24]
         _node(
             state,
-            node_id=f"agent-invalid:{invalid_id}",
-            kind="agent_receipt",
-            label="Agent proof receipt invalid",
+            node_id=f"{prefix}:{digest}",
+            kind=kind,
+            label=label,
             source=path,
             status="invalid",
-            facts={"authority": _AUTHORITY, "execution": False},
+            facts={"authority": authority, "execution": False},
         )
+
+
+def _append_agent_invalid(state: dict[str, Any], path: object) -> None:
+    _append_invalid_receipt_node(
+        state,
+        path,
+        _AUTHORITY,
+        prefix="agent-invalid",
+        kind="agent_receipt",
+        label="Agent proof receipt invalid",
+    )
 
 
 def _append_agent_proof_bridge(state: dict[str, Any], root: Path) -> dict[str, Any]:
@@ -3076,17 +3095,14 @@ def _append_operations_receipt(
 def _append_invalid_operations_receipt(
     state: dict[str, Any], path: object, authority: object
 ) -> None:
-    if isinstance(path, str):
-        digest = hashlib.sha256(path.encode("utf-8")).hexdigest()[:24]
-        _node(
-            state,
-            node_id=f"operations-invalid:{digest}",
-            kind="operations_control",
-            label="Operations control receipt invalid",
-            source=path,
-            status="invalid",
-            facts={"authority": authority, "execution": False},
-        )
+    _append_invalid_receipt_node(
+        state,
+        path,
+        authority,
+        prefix="operations-invalid",
+        kind="operations_control",
+        label="Operations control receipt invalid",
+    )
 
 
 def _append_operations_controls(
@@ -3195,17 +3211,14 @@ def _append_lifecycle_run(
 def _append_invalid_lifecycle_receipt(
     state: dict[str, Any], path: object, authority: object
 ) -> None:
-    if isinstance(path, str):
-        digest = hashlib.sha256(path.encode("utf-8")).hexdigest()[:24]
-        _node(
-            state,
-            node_id=f"lifecycle-invalid:{digest}",
-            kind="lifecycle_run",
-            label="Lifecycle receipt invalid",
-            source=path,
-            status="invalid",
-            facts={"authority": authority, "execution": False},
-        )
+    _append_invalid_receipt_node(
+        state,
+        path,
+        authority,
+        prefix="lifecycle-invalid",
+        kind="lifecycle_run",
+        label="Lifecycle receipt invalid",
+    )
 
 
 def _append_lifecycle_events(
@@ -3346,17 +3359,14 @@ def _append_repair_loop_receipt(
 def _append_invalid_repair_loop(
     state: dict[str, Any], path: object, authority: object
 ) -> None:
-    if isinstance(path, str):
-        digest = hashlib.sha256(path.encode("utf-8")).hexdigest()[:24]
-        _node(
-            state,
-            node_id=f"repair-loop-invalid:{digest}",
-            kind="repair_loop",
-            label="Repair loop receipt invalid",
-            source=path,
-            status="invalid",
-            facts={"authority": authority, "execution": False},
-        )
+    _append_invalid_receipt_node(
+        state,
+        path,
+        authority,
+        prefix="repair-loop-invalid",
+        kind="repair_loop",
+        label="Repair loop receipt invalid",
+    )
 
 
 def _append_repair_loops(
@@ -4241,263 +4251,256 @@ def _external_runtime_triage(facts: dict[str, int]) -> tuple[str, str] | None:
     return None
 
 
-def _recommendation_priority_1(facts: dict) -> tuple[str, str] | None:
-    if facts.get("oracle_blocked_drift_count", 0) > 0:
-        return (
-            "review_oracle_weakening",
-            "A proposed gate, scenario, threshold, test, or exception weakens the sealed definition of done. Keep work paused until a named human reviews a separately sealed successor contract.",
-        )
-    if facts.get("oracle_invalid_count", 0) > 0:
-        return (
-            "repair_oracle_integrity",
-            "An Oracle Firewall artifact is invalid or stale. Do not rely on autonomous admission or AppForge authority until its exact source binding is current.",
-        )
-    if (
-        facts.get("senior_engineering_invalid_count", 0) > 0
-        or facts.get("senior_engineering_shadow_mismatch_count", 0) > 0
-    ):
-        return (
-            "review_senior_engineering_evidence",
-            "A senior-engineering receipt is invalid or its incremental plan differs from the full obligation set; keep the release review-bound until the supplied evidence is repaired.",
-        )
-    if facts.get("senior_engineering_blocked_count", 0) > 0:
-        return (
-            "review_senior_engineering_block",
-            "A supplied benchmark or incremental plan is blocked; inspect the bounded failure evidence before relying on the result.",
-        )
-    if facts.get("release_decision_workflow_blocked", 0) > 0:
-        return (
-            "repair_release_workflow",
-            "A declared local release-workflow boundary failed. Repair its named local check before evaluating feature evidence or inspecting an external provider.",
-        )
-    if facts.get("supply_chain_blocked", 0) > 0:
-        return (
-            "repair_supply_chain_attestation",
-            "The local supply-chain receipt is blocked or integrity-invalid. Reconcile source, dependency, vulnerability, licence, reproducible-build, and artifact evidence before release review.",
-        )
-    return None
+_RECOMMENDATION_RULES: tuple[tuple[str, str, str], ...] = (
+    (
+        "oracle_blocked_drift_count",
+        "review_oracle_weakening",
+        "A proposed gate, scenario, threshold, test, or exception weakens the sealed definition of done. Keep work paused until a named human reviews a separately sealed successor contract.",
+    ),
+    (
+        "oracle_invalid_count",
+        "repair_oracle_integrity",
+        "An Oracle Firewall artifact is invalid or stale. Do not rely on autonomous admission or AppForge authority until its exact source binding is current.",
+    ),
+    (
+        "senior_engineering_invalid_count",
+        "review_senior_engineering_evidence",
+        "A senior-engineering receipt is invalid or its incremental plan differs from the full obligation set; keep the release review-bound until the supplied evidence is repaired.",
+    ),
+    (
+        "senior_engineering_shadow_mismatch_count",
+        "review_senior_engineering_evidence",
+        "A senior-engineering receipt is invalid or its incremental plan differs from the full obligation set; keep the release review-bound until the supplied evidence is repaired.",
+    ),
+    (
+        "senior_engineering_blocked_count",
+        "review_senior_engineering_block",
+        "A supplied benchmark or incremental plan is blocked; inspect the bounded failure evidence before relying on the result.",
+    ),
+    (
+        "release_decision_workflow_blocked",
+        "repair_release_workflow",
+        "A declared local release-workflow boundary failed. Repair its named local check before evaluating feature evidence or inspecting an external provider.",
+    ),
+    (
+        "supply_chain_blocked",
+        "repair_supply_chain_attestation",
+        "The local supply-chain receipt is blocked or integrity-invalid. Reconcile source, dependency, vulnerability, licence, reproducible-build, and artifact evidence before release review.",
+    ),
+    (
+        "context_efficiency_blocked",
+        "repair_context_efficiency_packet",
+        "A cached context packet is malformed or invalid. Rebuild it from the sealed request and current source digests before handing context to an agent.",
+    ),
+    (
+        "intake_parameters_blocked",
+        "repair_intake_parameters",
+        "An intake parameter envelope is invalid, expired, or drifted. Repair the source-bound envelope before any agent receives operating parameters.",
+    ),
+    (
+        "intake_parameters_review_required",
+        "review_intake_parameters",
+        "An intake parameter envelope contains advisory agent or production values. A named human must promote them before they can influence a blocking or release decision.",
+    ),
+    (
+        "semantic_authority_expired_lease_count",
+        "renew_semantic_authority",
+        "An agent lease expired. Keep the handoff constrained and obtain a fresh named approval rather than extending or replaying the prior lease.",
+    ),
+    (
+        "semantic_authority_invalid_count",
+        "repair_semantic_authority",
+        "A semantic handoff, lease, or decision receipt is invalid. Do not rely on it for a runner admission until the sealed Oracle binding is repaired.",
+    ),
+    (
+        "external_runtime_invalid_count",
+        "refresh_external_runtime_evidence",
+        "An imported external runtime receipt is stale or invalid; re-import the bounded runner bundle before relying on its observations.",
+    ),
+    (
+        "intent_trace_binding_mismatch_count",
+        "repair_intent_trace_binding",
+        "A Factoryline intent adapter no longer matches the exact Forge ship line it claims to observe; review the bounded receipt pair before relying on traceability.",
+    ),
+    (
+        "intent_trace_unbound_count",
+        "refresh_intent_trace_adapter",
+        "A Factoryline intent adapter cannot be bound to a readable Forge ship line; rerun the supervised assembly or repair the local evidence source.",
+    ),
+    (
+        "==0:operational_node_count",
+        "initialize_graph",
+        "No readable local Factory graph artifacts were found.",
+    ),
+    (
+        "agent_incident_count",
+        "review_agent_demotion",
+        "A governed agent result triggered automatic demotion. Inspect the bound incident capsule and collect fresh independent evidence before expanding autonomy.",
+    ),
+    (
+        "judgment_invalid_count",
+        "repair_judgment_store",
+        "A tracked engineering-decision store is malformed. Do not infer or replace a decision; repair the reviewed store before relying on its contracts.",
+    ),
+    (
+        "judgment_review_due_count",
+        "review_judgment_capsule",
+        "At least one active engineering decision reached its stated review date. Reconsider it with a named successor proposal or independently renew its evidence.",
+    ),
+    (
+        "judgment_proposed_count",
+        "review_judgment_promotion",
+        "At least one proposed engineering decision awaits an independent human promotion before it can govern a Change Safety Case.",
+    ),
+    (
+        "agent_license_human_controlled_count",
+        "collect_governed_agent_evidence",
+        "At least one declared agent is human-controlled because its current governed evidence is insufficient or was demoted. Keep approval explicit.",
+    ),
+    (
+        "proof_delta_halted_count",
+        "review_no_evidence_gain",
+        "A proposed retry adds no new hash-bound evidence. Keep the mission paused or revise its evidence packet.",
+    ),
+    (
+        "intake_invalid_count",
+        "refresh_intake_confirmation",
+        "A Product Graph points at an invalid or drifted intake confirmation. Reconfirm framework, intent, acceptance evidence, and external-effects scope before mission work.",
+    ),
+    (
+        "continuity_expired_count",
+        "refresh_expired_continuity",
+        "At least one local continuity record is expired and is withheld from future recall.",
+    ),
+    (
+        "continuity_draft_count",
+        "review_continuity_promotion",
+        "At least one evidence-bound continuity record awaits an independent human promotion.",
+    ),
+    (
+        "counterexample_hollow_count",
+        "restore_negative_proof_coverage",
+        "A counterexample plan is missing a declared negative proof obligation; restore coverage before trusting its result.",
+    ),
+    (
+        "counterexample_invalid_count",
+        "refresh_counterexample_plan",
+        "A counterexample plan is stale or invalid; recompile it from its current bounded requirement source.",
+    ),
+    (
+        "resilience_invalid_count",
+        "refresh_temporal_resilience_plan",
+        "A temporal resilience plan is stale, incomplete, or invalid; recompile it from verified current lineage.",
+    ),
+    ("@external_runtime_triage", "", ""),
+    (
+        "guardrail_withheld_count",
+        "review_guardrail_withheld",
+        "At least one scoped guardrail lacks independently promoted current continuity evidence.",
+    ),
+    (
+        "assurance_unresolved_high_count",
+        "resolve_policy_drift",
+        "A supplied GitHub policy snapshot has unexceptioned high-severity drift; a human must resolve it before a merge decision.",
+    ),
+    (
+        "assurance_review_required_count",
+        "record_policy_baseline",
+        "A merge-evidence dossier has no comparable baseline; record one before relying on policy alignment.",
+    ),
+    (
+        "runtime_unattested_session_count",
+        "collect_independent_verifier_evidence",
+        "A verifier session is bound, but no Code Factory runtime isolation has been proven.",
+    ),
+    (
+        "forensic_anomaly_count",
+        "review_graph_anomaly",
+        "Verified lineage exposes at least one state or concurrency anomaly.",
+    ),
+    (
+        "reality_check_blocked_count",
+        "repair_reality_check",
+        "A declared user behavior is blocked or hollow; inspect its local proof card before trusting the feature.",
+    ),
+    (
+        "gauntlet_hollow_count",
+        "repair_hollow_sabotage",
+        "At least one declared sabotage still exits zero. Treat its promise as unproven and repair the negative proof before trusting the feature.",
+    ),
+    (
+        "gauntlet_blocked_count",
+        "resolve_blocked_gauntlet",
+        "At least one admitted sabotage batch was blocked. Inspect its public Survival Card and the bound local E2E receipt.",
+    ),
+    (
+        "proof_delta_advance_count",
+        "review_proof_delta_retry",
+        "A retry packet has a new candidate diff and new hash-bound evidence. A named owner must still admit the retry, then an independent validator must check the outcome.",
+    ),
+    (
+        "evidence_frontier_ready_count",
+        "review_evidence_frontier",
+        "A sealed Evidence Frontier ranks the next supplied experiment that separates viable repair candidates; execution remains human-owned.",
+    ),
+    (
+        "@proofsearch_no_winner",
+        "repair_candidate_evidence",
+        "ProofSearch has no eligible candidate; repair the exact rejected evidence.",
+    ),
+    (
+        "proofsearch_winner_count",
+        "review_verified_repair",
+        "ProofSearch selected one hash-bound candidate; human approval is still required before apply.",
+    ),
+    (
+        "forensic_divergence_count",
+        "review_counterfactual_fork",
+        "Two verified graph runs diverge; review the bounded recovery preview.",
+    ),
+    (
+        "stale_proof_count",
+        "rerun_invalid_proof",
+        "At least one recorded proof is stale.",
+    ),
+    (
+        "blocked_gate_count",
+        "resolve_blocked_gate",
+        "At least one declared proof gate is blocked.",
+    ),
+    (
+        "run_gate_count",
+        "run_required_validation",
+        "At least one declared proof gate requires validation.",
+    ),
+    (
+        "unevidenced_requirement_count",
+        "collect_completion_evidence",
+        "At least one declared requirement lacks a valid completion receipt.",
+    ),
+)
 
 
-def _recommendation_priority_2(facts: dict) -> tuple[str, str] | None:
-    if facts.get("context_efficiency_blocked", 0) > 0:
-        return (
-            "repair_context_efficiency_packet",
-            "A cached context packet is malformed or invalid. Rebuild it from the sealed request and current source digests before handing context to an agent.",
-        )
-    if facts.get("intake_parameters_blocked", 0) > 0:
-        return (
-            "repair_intake_parameters",
-            "An intake parameter envelope is invalid, expired, or drifted. Repair the source-bound envelope before any agent receives operating parameters.",
-        )
-    if facts.get("intake_parameters_review_required", 0) > 0:
-        return (
-            "review_intake_parameters",
-            "An intake parameter envelope contains advisory agent or production values. A named human must promote them before they can influence a blocking or release decision.",
-        )
-    if facts.get("semantic_authority_expired_lease_count", 0) > 0:
-        return (
-            "renew_semantic_authority",
-            "An agent lease expired. Keep the handoff constrained and obtain a fresh named approval rather than extending or replaying the prior lease.",
-        )
-    if facts.get("semantic_authority_invalid_count", 0) > 0:
-        return (
-            "repair_semantic_authority",
-            "A semantic handoff, lease, or decision receipt is invalid. Do not rely on it for a runner admission until the sealed Oracle binding is repaired.",
-        )
-    if facts["external_runtime_invalid_count"] > 0:
-        return (
-            "refresh_external_runtime_evidence",
-            "An imported external runtime receipt is stale or invalid; re-import the bounded runner bundle before relying on its observations.",
-        )
-    if facts.get("intent_trace_binding_mismatch_count", 0) > 0:
-        return (
-            "repair_intent_trace_binding",
-            "A Factoryline intent adapter no longer matches the exact Forge ship line it claims to observe; review the bounded receipt pair before relying on traceability.",
-        )
-    if facts.get("intent_trace_unbound_count", 0) > 0:
-        return (
-            "refresh_intent_trace_adapter",
-            "A Factoryline intent adapter cannot be bound to a readable Forge ship line; rerun the supervised assembly or repair the local evidence source.",
-        )
-    return None
-
-
-def _recommendation_priority_3(facts: dict) -> tuple[str, str] | None:
-    if facts["operational_node_count"] == 0:
-        return (
-            "initialize_graph",
-            "No readable local Factory graph artifacts were found.",
-        )
-    if facts["agent_incident_count"] > 0:
-        return (
-            "review_agent_demotion",
-            "A governed agent result triggered automatic demotion. Inspect the bound incident capsule and collect fresh independent evidence before expanding autonomy.",
-        )
-    if facts["judgment_invalid_count"] > 0:
-        return (
-            "repair_judgment_store",
-            "A tracked engineering-decision store is malformed. Do not infer or replace a decision; repair the reviewed store before relying on its contracts.",
-        )
-    if facts["judgment_review_due_count"] > 0:
-        return (
-            "review_judgment_capsule",
-            "At least one active engineering decision reached its stated review date. Reconsider it with a named successor proposal or independently renew its evidence.",
-        )
-    if facts["judgment_proposed_count"] > 0:
-        return (
-            "review_judgment_promotion",
-            "At least one proposed engineering decision awaits an independent human promotion before it can govern a Change Safety Case.",
-        )
-    if facts["agent_license_human_controlled_count"] > 0:
-        return (
-            "collect_governed_agent_evidence",
-            "At least one declared agent is human-controlled because its current governed evidence is insufficient or was demoted. Keep approval explicit.",
-        )
-    if facts["proof_delta_halted_count"] > 0:
-        return (
-            "review_no_evidence_gain",
-            "A proposed retry adds no new hash-bound evidence. Keep the mission paused or revise its evidence packet.",
-        )
-    if facts["intake_invalid_count"] > 0:
-        return (
-            "refresh_intake_confirmation",
-            "A Product Graph points at an invalid or drifted intake confirmation. Reconfirm framework, intent, acceptance evidence, and external-effects scope before mission work.",
-        )
-    if facts["continuity_expired_count"] > 0:
-        return (
-            "refresh_expired_continuity",
-            "At least one local continuity record is expired and is withheld from future recall.",
-        )
-    return None
-
-
-def _recommendation_priority_4(facts: dict) -> tuple[str, str] | None:
-    if facts["continuity_draft_count"] > 0:
-        return (
-            "review_continuity_promotion",
-            "At least one evidence-bound continuity record awaits an independent human promotion.",
-        )
-    if facts["counterexample_hollow_count"] > 0:
-        return (
-            "restore_negative_proof_coverage",
-            "A counterexample plan is missing a declared negative proof obligation; restore coverage before trusting its result.",
-        )
-    if facts["counterexample_invalid_count"] > 0:
-        return (
-            "refresh_counterexample_plan",
-            "A counterexample plan is stale or invalid; recompile it from its current bounded requirement source.",
-        )
-    if facts["resilience_invalid_count"] > 0:
-        return (
-            "refresh_temporal_resilience_plan",
-            "A temporal resilience plan is stale, incomplete, or invalid; recompile it from verified current lineage.",
-        )
-    external_triage = _external_runtime_triage(facts)
-    if external_triage is not None:
-        return external_triage
-    if facts["guardrail_withheld_count"] > 0:
-        return (
-            "review_guardrail_withheld",
-            "At least one scoped guardrail lacks independently promoted current continuity evidence.",
-        )
-    if facts["assurance_unresolved_high_count"] > 0:
-        return (
-            "resolve_policy_drift",
-            "A supplied GitHub policy snapshot has unexceptioned high-severity drift; a human must resolve it before a merge decision.",
-        )
-    if facts["assurance_review_required_count"] > 0:
-        return (
-            "record_policy_baseline",
-            "A merge-evidence dossier has no comparable baseline; record one before relying on policy alignment.",
-        )
-    if facts["runtime_unattested_session_count"] > 0:
-        return (
-            "collect_independent_verifier_evidence",
-            "A verifier session is bound, but no Code Factory runtime isolation has been proven.",
-        )
-    return None
-
-
-def _recommendation_priority_5(facts: dict) -> tuple[str, str] | None:
-    if facts["forensic_anomaly_count"] > 0:
-        return (
-            "review_graph_anomaly",
-            "Verified lineage exposes at least one state or concurrency anomaly.",
-        )
-    if facts["reality_check_blocked_count"] > 0:
-        return (
-            "repair_reality_check",
-            "A declared user behavior is blocked or hollow; inspect its local proof card before trusting the feature.",
-        )
-    if facts["gauntlet_hollow_count"] > 0:
-        return (
-            "repair_hollow_sabotage",
-            "At least one declared sabotage still exits zero. Treat its promise as unproven and repair the negative proof before trusting the feature.",
-        )
-    if facts["gauntlet_blocked_count"] > 0:
-        return (
-            "resolve_blocked_gauntlet",
-            "At least one admitted sabotage batch was blocked. Inspect its public Survival Card and the bound local E2E receipt.",
-        )
-    if facts["proof_delta_advance_count"] > 0:
-        return (
-            "review_proof_delta_retry",
-            "A retry packet has a new candidate diff and new hash-bound evidence. A named owner must still admit the retry, then an independent validator must check the outcome.",
-        )
-    if facts["evidence_frontier_ready_count"] > 0:
-        return (
-            "review_evidence_frontier",
-            "A sealed Evidence Frontier ranks the next supplied experiment that separates viable repair candidates; execution remains human-owned.",
-        )
-    if (
-        facts["proofsearch_evaluation_count"] > 0
-        and facts["proofsearch_winner_count"] == 0
-    ):
-        return (
-            "repair_candidate_evidence",
-            "ProofSearch has no eligible candidate; repair the exact rejected evidence.",
-        )
-    if facts["proofsearch_winner_count"] > 0:
-        return (
-            "review_verified_repair",
-            "ProofSearch selected one hash-bound candidate; human approval is still required before apply.",
-        )
-    return None
-
-
-def _recommendation_priority_6(facts: dict) -> tuple[str, str] | None:
-    if facts["forensic_divergence_count"] > 0:
-        return (
-            "review_counterfactual_fork",
-            "Two verified graph runs diverge; review the bounded recovery preview.",
-        )
-    if facts["stale_proof_count"] > 0:
-        return ("rerun_invalid_proof", "At least one recorded proof is stale.")
-    if facts["blocked_gate_count"] > 0:
-        return ("resolve_blocked_gate", "At least one declared proof gate is blocked.")
-    if facts["run_gate_count"] > 0:
-        return (
-            "run_required_validation",
-            "At least one declared proof gate requires validation.",
-        )
-    if facts["unevidenced_requirement_count"] > 0:
-        return (
-            "collect_completion_evidence",
-            "At least one declared requirement lacks a valid completion receipt.",
-        )
-    return None
+def _match_recommendation_rule(
+    facts: dict[str, int], key: str, code: str, message: str
+) -> tuple[str, str] | None:
+    if key == "@external_runtime_triage":
+        return _external_runtime_triage(facts)
+    if key == "@proofsearch_no_winner":
+        if (
+            facts["proofsearch_evaluation_count"] > 0
+            and facts["proofsearch_winner_count"] == 0
+        ):
+            return (code, message)
+        return None
+    if key.startswith("==0:"):
+        return (code, message) if facts[key[4:]] == 0 else None
+    return (code, message) if facts.get(key, 0) > 0 else None
 
 
 def _recommendation(facts: dict[str, int]) -> tuple[str, str]:
-    for resolver in (
-        _recommendation_priority_1,
-        _recommendation_priority_2,
-        _recommendation_priority_3,
-        _recommendation_priority_4,
-        _recommendation_priority_5,
-        _recommendation_priority_6,
-    ):
-        result = resolver(facts)
+    for key, code, message in _RECOMMENDATION_RULES:
+        result = _match_recommendation_rule(facts, key, code, message)
         if result is not None:
             return result
     return (

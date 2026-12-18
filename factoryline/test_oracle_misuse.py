@@ -5,6 +5,8 @@ from __future__ import annotations
 import ast
 
 from . import review_integrity as ri, test_callback_closure as callbacks
+from hashlib import sha256
+from pathlib import Path
 
 _BUILTIN_RANGE_CALL = object()
 
@@ -972,8 +974,6 @@ def _module_mock_imports(module):
 
 
 def _captured_mock_owner_is_exclusive(module):
-    from hashlib import sha256
-
     context = getattr(module, "_security_oracle_context", {})
     capability_paths = context.get("mock_provider_capability_paths")
     root, sources = module._security_source_context
@@ -2278,8 +2278,6 @@ def inert_test_body(node):
 
 
 def _source_profile_tree(profile, context):
-    from pathlib import Path
-
     captured = context.get("_security_source_context")
     if not isinstance(captured, tuple) or len(captured) != 2:
         return None
@@ -2669,9 +2667,6 @@ def source_callback_snapshot_state(snapshots, fingerprints):
 
 
 def _source_profile_import_bound(node, local, profile):
-    from pathlib import Path
-    from hashlib import sha256
-
     if profile.get("call_method") != "__call__":
         return False
     module = getattr(node, "_oracle_module", None)
@@ -2900,7 +2895,6 @@ def _source_class_methods(node, allowed):
 
 def source_callback_snapshot_context(captured_imports, root, index, summaries=None):
     """Rebuild callback context using the captured in-workspace imports."""
-    from pathlib import Path
 
     root = Path(root).resolve()
     imports = {}
@@ -2980,7 +2974,6 @@ def _source_virtual_call_binds(call, target, caller, audit):
 
 
 def _source_profile_identity_closed(tree, raw, snapshot_fingerprint, profile):
-    from hashlib import sha256
     from .import_context import structural_ast_fingerprint
 
     digest = structural_ast_fingerprint(tree)

@@ -30,6 +30,9 @@ from . import (
     credential_role_constructor_provider as _constructor_provider,
     finite_capture as _finite_capture,
 )
+import json
+from .finite_capture import _provider_call_argument, _provider_paths
+from importlib import import_module
 
 DYNAMIC_HOOKS = set(
     "__getattr__ __getattribute__ __setattr__ __delattr__ __dict__ __mro__ __bases__".split()
@@ -2903,7 +2906,6 @@ def _terminal_namespace_import_prefix(bindings, name, canonical):
 
 def _terminal_registry_mutation(nodes, aliases, audit, canonical):
     from .import_context import provider_inputs, provider_registry_possible
-    from .finite_capture import _provider_paths
 
     if not provider_registry_possible(nodes, aliases, audit, _REGISTRY_PATH_HELPERS):
         return False
@@ -3127,8 +3129,6 @@ def _terminal_registry_target(target, aliases, audit, bindings, canonical):
 
 
 def _terminal_registry_target_paths(target, aliases, audit, bindings, canonical):
-    from .finite_capture import _provider_paths
-
     target_paths, _ = _provider_paths(target, aliases, audit, bindings)
     if isinstance(target, ast.Attribute) and _terminal_registry_paths(target_paths):
         return True
@@ -3153,8 +3153,6 @@ def _terminal_registry_paths(paths):
 
 
 def _terminal_registry_call(call, aliases, audit, bindings, canonical):
-    from .finite_capture import _provider_paths
-
     if not isinstance(call.func, ast.Attribute):
         return False
     paths, unresolved = _provider_paths(call.func.value, aliases, audit, bindings)
@@ -3221,8 +3219,6 @@ def _terminal_registry_update_items(call):
 
 
 def _terminal_registry_values_escape(values, aliases, audit, bindings, canonical):
-    from .finite_capture import _provider_paths
-
     for value in values:
         for item in ast.walk(value):
             if not isinstance(item, (ast.Name, ast.Attribute)):
@@ -4194,8 +4190,6 @@ def constructor_provider_bindings_inert(chain, index, imports):
 def _captured_mutations_inert(
     index, roots, aliases_by_path, filtered, shared, field_aliases, consumers
 ):
-    from .review_audits import _resolved_ast_name
-
     audit = SimpleNamespace(_resolved_ast_name=_resolved_ast_name)
     for path, tree in index.snapshots.items():
         aliases = aliases_by_path[path]
@@ -4264,8 +4258,6 @@ def _source_module(path):
 
 
 def _resolved_name(node, aliases):
-    from .review_audits import _resolved_ast_name
-
     return _resolved_ast_name(node, aliases)
 
 
@@ -4332,14 +4324,10 @@ def constructor_provider_helper_epoch():
     from .mock_fixture_provenance import _django_import_rows
     from .runtime_audit_integrity import _conditional_module_name
     from .finite_capture import _provider_alias_bindings
-    from .finite_capture import _provider_paths
     from .import_context import import_source_bases, provider_registry_possible
     from .finite_capture import _provider_mutation_for_node
-    from .finite_capture import _provider_call_argument
-    from .review_audits import _resolved_ast_name
     from .review_audits import _module_security_aliases
     from .review_audits import _security_aliases
-    from .review_audits import _name
 
     model_helpers = constructor_provider_model_helper_epoch()
     source_workspace_helpers = (
@@ -4563,8 +4551,6 @@ def _owner_call_argument(
     ordinary_type,
     aliases_by_path,
 ):
-    from .finite_capture import _provider_call_argument
-
     if (
         owner_path(node, aliases, fields) not in owners
         or not _provider_call_argument(node, parents)
@@ -4644,7 +4630,6 @@ def _safe_isinstance_type(node, tree, parents, builtin_stable, ordinary_type=Non
 
 def constructor_provider_model(selected, index, imports, source_aliases, capture_guard):
     """Construct the provider model only when every source snapshot and selector, inheritance, alias, and capture guard is complete."""
-    from .review_audits import _resolved_ast_name
 
     roots, owners, shared = set(selected), set(), set()
     filtered, aliases_by_path, field_aliases, consumers = {}, {}, {}, set()
@@ -4794,7 +4779,6 @@ def _instance_aliases(
 
 def constructor_provider_model_helper_epoch():
     """Return the helper functions that determine constructor-provider model cache epochs."""
-    from .review_audits import _resolved_ast_name
 
     return (
         constructor_provider_model,
@@ -4827,8 +4811,6 @@ def constructor_bindings_inert(chain, index, imports):
 
 
 def _constructor_provider_epoch():
-    from importlib import import_module
-
     modules = (
         _finite_capture,
         *(
@@ -5500,7 +5482,6 @@ def _db_python_model_field_rows(source_index, parsed, exports, path_lookup, cont
 
 def _db_python_flask_contract_classes(source_index):
     from . import intent_quality as iq
-    from types import SimpleNamespace
     from .review_audits import (
         _module_security_aliases,
         _security_aliases,
@@ -5607,8 +5588,6 @@ def _db_python_model(
     *,
     model_bases,
 ):
-    import json
-
     """Project a source-owned ORM class, its model identity, and declared fields."""
     from .intent_quality import (
         _db_empty_table,

@@ -24,6 +24,10 @@ from .runtime_audit_common import (
     require_int,
     require_str,
 )
+import xml.etree.ElementTree as ET
+import base64
+import copy
+import json
 
 _NATIVE_REPORT_ROLES = {
     "codeql": "sarif_report",
@@ -2256,8 +2260,6 @@ def _codeql_query_inventory_artifact_matches(execution, evidence, baseline, lane
 
 
 def _trivy_challenge_artifacts_match(execution, evidence):
-    import base64
-
     artifacts = {item["kind"]: item for item in execution["native_artifacts"]}
     roles = {"sarif": "sarif_report", "json": "policy_inventory"}
     for observation in evidence["observations"]:
@@ -2916,7 +2918,6 @@ def _sarif_message(value, field, *, remaining, gaps):
 
 def _sarif_explanation(result, rule, sources):
     """Bound native display data separately from source/flow identity and authority."""
-    from functools import partial
 
     gaps = []
     message = partial(_sarif_message, remaining=[8192], gaps=gaps)
@@ -3183,7 +3184,6 @@ def normalize_sarif(
 
 def _native_sarif_metadata(report: dict, profile: dict, invocations: list) -> dict:
     """Supplement absent metadata from measured execution; preserve native bytes hash."""
-    import copy
 
     report = copy.deepcopy(report)
     runs = report.get("runs")
@@ -3224,8 +3224,6 @@ def _native_junit(
 
 
 def _parse_runtime_junit(junit: bytes, sources: dict) -> tuple:
-    import xml.etree.ElementTree as ET
-
     if (
         len(junit) > _deep_audit_io.LIMIT
         or b"<!DOCTYPE" in junit.upper()
@@ -3439,8 +3437,6 @@ def _native_report(
     output: _deep_audit_io.Path,
     invocations: list,
 ) -> dict:
-    import copy
-
     sources = {item["path"]: item["sha256"] for item in contract["inventory"]["files"]}
     if profile["report_format"] == "sarif":
         report = _deep_audit_io._native_sarif_metadata(raw, profile, invocations)
@@ -3761,7 +3757,6 @@ def _trivy_full_source_execution(
     timeout,
     scratch,
 ):
-    import base64
     from .runtime_audit_process import run_bounded_command
 
     remaining = int(timeout - (_deep_audit_io.time.monotonic() - started))
@@ -3821,8 +3816,6 @@ def _trivy_read_raw(path):
 
 
 def _trivy_observation(report_format, argv, facts, raw):
-    import base64
-
     return {
         "format": report_format,
         "argv": argv,
@@ -3859,9 +3852,6 @@ def _trivy_source_bytes(root, sources):
 
 
 def _trivy_module_sources(raw, path):
-    import re
-    import json
-
     text = raw.decode("utf-8", errors="strict")
     if path.lower().endswith(".tf.json"):
         try:
@@ -4291,8 +4281,6 @@ def _trivy_target_name(value):
 
 
 def _trivy_decode_source_bytes(evidence, sources):
-    import base64
-
     encoded = evidence.get("source_bytes_base64")
     if not isinstance(encoded, dict) or set(encoded) != set(sources):
         raise _deep_audit_io.RuntimeAuditError(
@@ -4382,8 +4370,6 @@ def _trivy_match_failure_rows(rows, report):
 
 
 def _trivy_observation_bytes(item):
-    import base64
-
     fields = {"format", "argv", "execution", "raw_report_base64", "raw_report_sha256"}
     if not isinstance(item, dict) or set(item) != fields:
         raise _deep_audit_io.RuntimeAuditError(
@@ -4483,8 +4469,6 @@ def _trivy_closed_argv(argv):
 
 
 def _trivy_sarif_failures(report, sources, source_root=None):
-    import copy
-
     if not isinstance(report, dict) or not isinstance(report.get("runs"), list):
         raise _deep_audit_io.RuntimeAuditError(
             "E_TRIVY_REPORT", "Trivy SARIF is malformed"

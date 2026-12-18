@@ -20,6 +20,13 @@ from .fixture_scope_value_audit import (
     _fixture_test_invocation_closed,
     captured_makefile_names as captured_makefile_names,
 )
+import json
+from .fixture_scope_value_audit import (
+    _HASH_PYTEST_NORECURSEDIRS,
+    _hash_fixture_collection_path_clear,
+    _reference_local_export,
+)
+from urllib.parse import urlsplit
 
 try:
     import tomllib
@@ -1311,8 +1318,6 @@ def _captured_configuration_identities_valid(configuration_bytes, identities):
 
 
 def _captured_invocation_source_row(name, raw, source, identities):
-    from pathlib import PurePosixPath
-
     path = PurePosixPath(name)
     if (
         not isinstance(raw, bytes)
@@ -1377,8 +1382,6 @@ def _captured_workflow_projection(
 
 
 def _captured_unittest_sources_closed(workflows, source):
-    from pathlib import PurePosixPath
-
     roots = {
         row["runner"]["start_directory"]
         for row in workflows
@@ -1408,8 +1411,6 @@ def _captured_unittest_sources_closed(workflows, source):
 def _captured_workflow_rows(
     name, raw, invocation_sources, identities, index, source, django_imports
 ):
-    from pathlib import PurePosixPath
-
     document = yaml.compose(raw.decode("utf-8"))
     jobs = _captured_yaml_mapping_value(document, "jobs")
     if not isinstance(jobs, yaml.MappingNode):
@@ -2275,7 +2276,6 @@ def _captured_invocation_row(
 
 def _captured_unittest_selection(argv, cwd):
     """Return default discovery only for a captured, static repository start directory."""
-    from pathlib import PurePosixPath
 
     match argv:
         case ["python", "-m", "unittest", "discover", "-s", directory, *flags] if (
@@ -2348,8 +2348,6 @@ def _captured_yaml_mapping_value(node, key):
 
 
 def _captured_repository_relative(value):
-    from pathlib import PurePosixPath
-
     return bool(
         isinstance(value, str)
         and value
@@ -4893,7 +4891,6 @@ def _marker_negative_assertions(statements, marker, response):
 
 def _marker_source_export(context, name):
     from .credential_role_constructor_provider import binding_occurrences
-    from .fixture_scope_value_audit import _reference_local_export
 
     if not isinstance(name, str) or "." not in name:
         return None
@@ -5131,7 +5128,6 @@ def _marker_evidence(index, path, item):
 def validation_marker_proof_helpers():
     """Bind callable lookup slots for the retained validation-context witness."""
     from .credential_role_constructor_provider import binding_occurrences
-    from .fixture_scope_value_audit import _reference_local_export
     from .mock_fixture_provenance import _app_expression_name
 
     return (
@@ -5184,8 +5180,6 @@ def captured_http_fixture_token_proof(index, path, node):
 
 
 def _http_fixture_context(index, path):
-    from .fixture_scope_value_audit import _hash_fixture_collection_path_clear
-
     if not index.validate(path):
         return None
     tree = index.snapshots[path]
@@ -5431,8 +5425,6 @@ def _http_fixture_registration_options(keywords, data):
 
 
 def _http_fixture_json_field(fixture, key):
-    import json
-
     try:
         json.dumps(ast.literal_eval(fixture), allow_nan=False)
     except (TypeError, ValueError, OverflowError):
@@ -5743,8 +5735,6 @@ def _http_fixture_transport_url(
 
 
 def _http_fixture_fixed_url(context, path, owner, endpoint):
-    from urllib.parse import urlsplit
-
     if not isinstance(endpoint, (ast.Name, ast.Constant)):
         return None
     projection = _http_fixture_url_parts(context, path, owner, endpoint, {})
@@ -5910,10 +5900,6 @@ def http_fixture_token_proof_helpers():
     from .credential_role_constructor_provider import (
         _presentation_provider_facts,
         binding_occurrences,
-    )
-    from .fixture_scope_value_audit import (
-        _HASH_PYTEST_NORECURSEDIRS,
-        _hash_fixture_collection_path_clear,
     )
     from .mock_fixture_provenance import (
         _app_expression_name,

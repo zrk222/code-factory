@@ -83,6 +83,10 @@ from .finite_capture import (
 from .source_provenance import _LiteralConsumers as _LiteralConsumers
 from . import node_span as _source_span
 from . import node_span as _source_eval_span
+import json
+import keyword
+from itertools import islice
+from pathlib import PurePosixPath
 
 
 def _full_repository_workspace_store_prefix(
@@ -138,7 +142,6 @@ def _closed_declaration_program(node, call_name):
         or node.args[2].value is not None
     ):
         return None
-    import keyword
 
     match = re.fullmatch(r"type ([A-Za-z][A-Za-z0-9_]*) = int", node.args[0].value)
     if not match or keyword.iskeyword(match[1]) or match[1] in {"type", "int"}:
@@ -801,7 +804,6 @@ def source_generated_eval_input_witness(
     if captured is None:
         return {}
     call, comprehension, rows, programs = captured
-    import json
 
     return {
         "schema": "factory.finite-eval-input.v1",
@@ -1723,8 +1725,6 @@ def closed_literal_pickle_witness(relative, node, aliases):
 
 def _closed_pickle_inventory(root, sources, audit):
     """Reject captured provider shadowing and mutation before granting a witness."""
-    import json
-    from itertools import islice
 
     if not isinstance(sources, dict) or len(sources) > 2000:
         return None
@@ -4389,8 +4389,6 @@ def _conditional_registry_path(node, audit, aliases):
 
 
 def _conditional_module_name(path):
-    from pathlib import PurePosixPath
-
     parts = PurePosixPath(path).with_suffix("").parts
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
