@@ -3415,7 +3415,11 @@ def _run_spawned_scan_chunk(payload):
     snapshots, fingerprints = _spawn_snapshots(audit, retained, parse, precomputed)
     model = None
     if model_paths is not None:
+        if len(snapshots) != len(model_paths):
+            return None
         model = security_snapshot_model(workspace, snapshots, retained, fingerprints)
+        if model is None:
+            return None
     model_out = {"source": model, "configuration_bytes": configs}
     shared = {
         "_security_source_context": (workspace, retained),
@@ -3489,7 +3493,7 @@ def _merge_spawned_chunks(source_model_out, parts, order=None):
 
 def _spawn_precomputed_fingerprints(source):
     """Extract (path, sha256) -> structural_ast_fingerprint pairs from a verified model."""
-    fps = getattr(source, "fingerprints", None)
+    fps = getattr(source, "producer_fingerprints", None)
     if not fps:
         return None
     inv = getattr(source, "inventory", {})
@@ -3527,7 +3531,7 @@ def map_scan_jobs_spawned(jobs, workspace, retained, patterns, security_only, mo
         retire_spawn_pool(f"{type(exc).__name__}: {exc}"[:200])
         return note_scan_dispatch(fallback=spawn_pool_failure())
     if any(part is None for part in parts):
-        return note_scan_dispatch(fallback="worker lacked a parsed tree")
+        return note_scan_dispatch(fallback="worker could not verify the full snapshot")
     note_scan_dispatch(mode="spawn", workers=len(chunks), fallback=None)
     order = {job[0]: idx for idx, job in enumerate(jobs)}
     return _merge_spawned_chunks(model, parts, order=order)

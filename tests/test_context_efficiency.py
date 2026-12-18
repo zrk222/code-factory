@@ -7773,6 +7773,49 @@ def test_spawned_scan_chain_across_chunks_matches_serial(
     assert pooled["findings"] == serial["findings"]
 
 
+def test_spawned_provider_fingerprint_transfer(tmp_path, monkeypatch):
+    from factoryline import review_audits as audit
+    from factoryline.credential_role_constructor_provider import security_snapshot_model
+
+    path = tmp_path / "app.py"
+    retained = {path: b"value = 1\n"}
+    trees, fingerprints = scan_pool._spawn_snapshots(audit, retained, (path,))
+    source = security_snapshot_model(tmp_path, trees, retained, fingerprints)
+    known = scan_pool._spawn_precomputed_fingerprints(source)
+    assert known == {(path, source.inventory[path]): fingerprints[path]}
+    calls = []
+    original = audit._oracle_tree_fingerprint
+
+    def observe(tree):
+        calls.append(tree)
+        return original(tree)
+
+    monkeypatch.setattr(audit, "_oracle_tree_fingerprint", observe)
+    fresh, reused = scan_pool._spawn_snapshots(audit, retained, (path,), known)
+    assert fresh[path] is not trees[path] and reused == fingerprints and not calls
+    changed = {path: b"value = 2\n"}
+    after, recomputed = scan_pool._spawn_snapshots(audit, changed, (path,), known)
+    assert calls == [after[path]] and recomputed != fingerprints
+    assert security_snapshot_model(tmp_path, fresh, retained, reused) is not None
+    assert calls[-1] is fresh[path]
+
+
+def test_spawned_provider_rejects_incomplete_or_mismatched_model(tmp_path):
+    import hashlib
+
+    path = tmp_path / "input.py"
+    data = b"result = 1\n"
+    payload = (tmp_path, {path: data}, set(), True, {})
+    wrong = {(path, hashlib.sha256(data).hexdigest()): "a" * 64}
+    assert scan_pool._run_spawned_scan_chunk((*payload, (path,), [], wrong)) is None
+    assert (
+        scan_pool._run_spawned_scan_chunk(
+            (*payload, (path, tmp_path / "missing.py"), [])
+        )
+        is None
+    )
+
+
 def test_spawned_scan_chunk_models_every_retained_source(tmp_path, monkeypatch):
     """A chunk holding only the caller still resolves the transitive shell sink."""
     from factoryline import credential_role_constructor_provider as provider
