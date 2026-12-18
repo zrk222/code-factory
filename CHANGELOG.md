@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Basic remains free. Core metering starts February 2, 2027 UTC. Added a separate Solo entitlement for one named user with 25 workflows and 25 scans per month. Solo checkout remains in testing. RED-TEAM Pro stays separate.
+
 - Fixed `scan --dispute` and `--update-baseline` copying a new approver or ticket onto unrelated findings in the baseline and SARIF. If you used 0.54.0, compare those fields with your last reviewed baseline before relying on older approvals. Existing records are not rewritten.
 
 ## 0.54.0 (2026-12-18)

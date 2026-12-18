@@ -2223,7 +2223,7 @@ def test_full_suite_checkout_terms_are_distinct_from_tips_and_pro():
         )
         assert "Subscriptions bill immediately and renew automatically" in text
         assert (
-            "January 15" in text
+            "February 2" in text
             and "Live licence redemption has not yet been verified" in text
         )
     assert (

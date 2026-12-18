@@ -138,11 +138,15 @@ lanes, denominators and limits.
 
 ## Full Suite seats
 
-**Code Factory core is free through January 14, 2027.** From January 15 UTC, Basic includes five workflows and two scans each month. Full Suite includes **100 workflows and 100 scans per named seat each month**. The US$12.95 monthly promotion runs through April 30, 2027. The rate may change afterward. Pay **US$139.95 annually** to lock in 12 months, US$15.45 less than twelve payments at the promotional price. Applicable taxes are extra. [Plan details](https://github.com/zrk222/code-factory/blob/main/docs/commercial-model.md).
+**Basic stays free for everyone.** Core use is unmetered through February 1, 2027. Starting February 2 UTC, Basic includes five workflows and two scans each month. First Proof stays unmetered. No subscription is required.
+
+**Solo** is an optional plan for one person. It includes 25 workflows and 25 scans each month for US$6.95/month or US$49.95/year. Checkout is in testing. Solo billing will start no earlier than February 2, 2027. RED-TEAM Pro is a separate add-on.
+
+**Full Suite** includes **100 workflows and 100 scans per named seat each month**. The US$12.95 monthly promotion runs through April 30, 2027. The rate may change afterward. Pay **US$139.95 annually** to lock in 12 months, US$15.45 less than twelve payments at the promotional price. Applicable taxes are extra. [Plan details](https://github.com/zrk222/code-factory/blob/main/docs/commercial-model.md).
 
 [Subscribe monthly · US$12.95](https://buy.stripe.com/6oUaERfadgAldjG54p5Ne01) · [Subscribe annually · US$139.95](https://buy.stripe.com/5kQ5kxgeh3Nzbby0O95Ne02)
 
-Subscriptions bill immediately and renew automatically. You can wait until January 15 to subscribe. Live licence redemption has not yet been verified. If delivery fails, [contact support](mailto:rick@sudhi.app) with your receipt before paying again.
+Subscriptions bill immediately and renew automatically. You can wait until February 2 to subscribe. Live licence redemption has not yet been verified. If delivery fails, [contact support](mailto:rick@sudhi.app) with your receipt before paying again.
 
 ### RED-TEAM · 25-tool MCP security suite
 

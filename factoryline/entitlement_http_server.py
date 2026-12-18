@@ -103,6 +103,7 @@ class ServiceConfig:
     hosted_prices: dict[str, str] = field(default_factory=dict)
     # Only an isolated test harness can opt in. Hosted configuration is always live.
     sandbox: bool = False
+    solo_terms: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_env(cls) -> "ServiceConfig":
@@ -671,6 +672,7 @@ def _subscription_issue_context(
         "period_start": period[0],
         "period_end": period[1],
         "seats": seats,
+        "solo": _stripe_price_id(item) in config.solo_terms,
     }, None
 
 
@@ -715,7 +717,7 @@ def _handle_subscription_changed(
     if rejection is not None:
         return rejection
     assert context is not None
-    from .enterprise_receipts import PRODUCT, sign_entitlement
+    from .enterprise_receipts import PRODUCT, SOLO_PRODUCT, sign_entitlement
 
     period_start, period_end = context["period_start"], context["period_end"]
     subscription_id, customer_id = context["subscription_id"], context["customer_id"]
@@ -723,7 +725,7 @@ def _handle_subscription_changed(
         "schema": "factory.commercial.entitlement.v1",
         "entitlement_id": f"ent-{subscription_id}-{period_start}",
         "subject": context["subject"],
-        "product": PRODUCT,
+        "product": SOLO_PRODUCT if context["solo"] else PRODUCT,
         "covered_versions": {"min": config.covered_min, "max": config.covered_max},
         "seats": context["seats"],
         "not_before": _iso(period_start),
@@ -954,6 +956,23 @@ class _PostgresState(ServiceState):
         )
 
 
+_SOLO_CENTS = {"month": 695, "year": 4995}
+
+
+def _solo_prices(prices):
+    terms = {}
+    for prefix, term in (("SOLO", "month"), ("SOLO_ANNUAL", "year")):
+        link = os.getenv(prefix + "_LINK_ID")
+        price = os.getenv(prefix + "_PRICE_ID")
+        if link is None and price is None:
+            continue
+        if not link or not price or link in prices or price in prices.values():
+            raise RuntimeError("Invalid Solo billing configuration")
+        prices[link] = price
+        terms[price] = term
+    return terms
+
+
 def _billing_config_for(folder):
     """Install the deployment's signing key only for this request."""
     monthly = os.environ["FULL_SUITE_LINK_ID"]
@@ -964,6 +983,7 @@ def _billing_config_for(folder):
         if not annual or not price or annual in prices or price in prices.values():
             raise RuntimeError("Invalid annual billing configuration")
         prices[annual] = price
+    solo_terms = _solo_prices(prices)
     if any(
         not re.fullmatch(r"plink_[a-zA-Z0-9]+", link)
         or not re.fullmatch(r"price_[a-zA-Z0-9]+", price_id)
@@ -978,12 +998,13 @@ def _billing_config_for(folder):
         identity="code-factory-entitlements",
         issuer="https://code-factory-entitlements.vercel.app",
         covered_min="0.52.7",
-        covered_max="0.53.0",
+        covered_max="0.54.0",
         state_path=Path(folder) / "unused",
         webhook_secret=os.environ["STRIPE_WEBHOOK_SECRET"],
         stripe_payment_link=monthly,
         stripe_price_ids=frozenset(prices.values()),
         hosted_prices=prices,
+        solo_terms=solo_terms,
     )
 
 
@@ -1003,7 +1024,12 @@ def _billing_reconcile(state, config, event):
         ):
             return False
         invoices = state._data.setdefault("paid_invoices", {})
-        invoices[invoice] = sub
+        invoices[invoice] = {
+            "subscription": sub,
+            "amount": obj["amount_paid"],
+            "currency": obj.get("currency"),
+            "customer": _customer_id(obj.get("customer")),
+        }
     elif kind in {
         "customer.subscription.created",
         "customer.subscription.updated",
@@ -1077,7 +1103,7 @@ def _billing_stage_subscription(state, config, event, sub):
         or not invoice
         or (
             price != config.hosted_prices[config.stripe_payment_link]
-            and not _annual_seat_price(item.get("price"))
+            and not _seat_price_matches(item.get("price"), config.solo_terms.get(price))
         )
     ):
         # A later ineligible update supersedes any unpaid snapshot.
@@ -1101,17 +1127,32 @@ def _billing_stage_subscription(state, config, event, sub):
     return True
 
 
-def _annual_seat_price(price):
+def _seat_price_matches(price, solo_term):
     if not isinstance(price, dict):
         return False
     recurring = price.get("recurring") or {}
     return (
         isinstance(recurring, dict)
         and price.get("currency") == "usd"
-        and price.get("unit_amount") == 13995
-        and recurring.get("interval") == "year"
+        and type(price.get("unit_amount")) is int
+        and price.get("unit_amount") == (_SOLO_CENTS[solo_term] if solo_term else 13995)
+        and recurring.get("interval") == (solo_term or "year")
         and type(recurring.get("interval_count")) is int
         and recurring.get("interval_count") == 1
+    )
+
+
+def _paid_for_seat(invoice, sub, entry, term):
+    if not isinstance(invoice, dict):
+        return term is None and invoice == sub  # legacy Full Suite records
+    if invoice["subscription"] != sub or invoice["customer"] != entry["customer"]:
+        return False
+    if term is None:
+        return True
+    return (
+        invoice["currency"] == "usd"
+        and type(invoice["amount"]) is int
+        and invoice["amount"] >= _SOLO_CENTS[term]
     )
 
 
@@ -1126,7 +1167,8 @@ def _billing_issue_if_ready(state, config, sub):
         return
     if not state.checkout_subject(entry["customer"], sub):
         return
-    if state._data.get("paid_invoices", {}).get(entry["invoice"]) != sub:
+    invoice = state._data.get("paid_invoices", {}).get(entry["invoice"])
+    if not _paid_for_seat(invoice, sub, entry, config.solo_terms.get(entry["price"])):
         return
     start, end = entry["period"]
     item = {

@@ -14,7 +14,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from .protocol import normalize_agent_identity
 from .enterprise_receipts import (
     EnterpriseReceiptError,
@@ -33,6 +33,7 @@ from .enterprise_ops import (
 )
 from .enterprise_receipts import (
     PRODUCT,
+    SOLO_PRODUCT,
     CommercialEntitlementError,
     covering_entitlement,
     expired_entitlement_for,
@@ -937,7 +938,7 @@ deterministic admission decisions:
 - Basic (free): 5 complete proof workflows plus 2 full security scans per
   person per calendar month (UTC).
 - Full suite (paid): 100 proof workflows and 100 full security scans per
-  named human seat per month at USD 12.95 per seat, starting 2027-01-15.
+  named human seat per month at USD 12.95 per seat, starting 2027-02-02.
   Everything before that date is PRELAUNCH_FREE.
 - Each workflow includes 2 repair reruns for the same change within 7 days.
   Scans have no reruns: each scan run counts.
@@ -951,7 +952,7 @@ deterministic admission decisions:
   tier is a local ledger and is soft enforcement.
 
 The bundled DEFAULT_POLICY is the launch policy (activation=True), so the
-gate enforces from the launch date. Before 2027-01-15 every run is
+gate enforces from the launch date. Before 2027-02-02 every run is
 PRELAUNCH_FREE. The CLI entry point defaults FACTORY_COMMERCIAL_MODE to
 enforce from the launch date (see factoryline.cli_bootstrap); library
 callers that construct CommercialGate directly keep the old default (off
@@ -1035,9 +1036,18 @@ class Policy:
     seat_annual_price: float | None = None
     promotion_end: date | None = None
 
-    def monthly_limit(self, paid: bool) -> int:
+    solo_monthly_workflows: int = 25
+    solo_monthly_scans: int = 25
+    solo_monthly_price: float = 6.95
+    solo_annual_price: float = 49.95
+
+    def monthly_limit(self, paid: bool | Literal["solo"]) -> int:
         """Return the configured monthly limit for the selected tier."""
-        return self.paid_monthly_workflows if paid else self.free_monthly_workflows
+        if paid == "solo":
+            return self.solo_monthly_workflows
+        return (
+            self.paid_monthly_workflows if paid is True else self.free_monthly_workflows
+        )
 
 
 def commercial_policy_revision(value: dict[str, Any]) -> str:
@@ -1049,6 +1059,16 @@ def commercial_policy_revision(value: dict[str, Any]) -> str:
             "E_POLICY_FIELD", "policy must contain finite JSON values"
         ) from exc
     return "sha256:" + hashlib.sha256(body).hexdigest()
+
+
+def _solo_price(pricing, key, default):
+    amount = pricing.get(key, default)
+    _commercial_require(
+        type(amount) in (int, float) and 0 < amount < float("inf"),
+        "E_POLICY_FIELD",
+        f"pricing.{key} must be a positive finite price",
+    )
+    return float(amount)
 
 
 def parse_policy(value: Any) -> Policy:
@@ -1138,6 +1158,14 @@ def parse_policy(value: Any) -> Policy:
         free_monthly_scans=_require_int(
             allowances.get("free_monthly_scans", 2), "free_monthly_scans", 0
         ),
+        solo_monthly_workflows=_require_int(
+            allowances.get("solo_monthly_workflows", 25), "solo_monthly_workflows", 1
+        ),
+        solo_monthly_scans=_require_int(
+            allowances.get("solo_monthly_scans", 25), "solo_monthly_scans", 1
+        ),
+        solo_monthly_price=_solo_price(pricing, "solo_monthly", 6.95),
+        solo_annual_price=_solo_price(pricing, "solo_annual", 49.95),
         paid_monthly_scans=_require_int(
             allowances.get("paid_monthly_scans", 100), "paid_monthly_scans", 1
         ),
@@ -1157,14 +1185,16 @@ def load_policy(path: str | Path) -> Policy:
 
 DEFAULT_POLICY: dict[str, Any] = {
     "schema": COMMERCIAL_POLICY_SCHEMA,
-    "revision": "sha256:695f5baba7ac507bc7c9114f1cb49f14a8c35bf83bbb0ca1d2c901a59632f377",
+    "revision": "sha256:35921ee29449bee7df2a2f242e65e9d343199bef3f8ed93b1a59d5d6014c4f9e",
     "activation": True,
-    "prelaunch_free_until": "2027-01-15",
+    "prelaunch_free_until": "2027-02-02",
     "pricing": {
         "currency": "USD",
         "seat_monthly": 12.95,
         "seat_annual": 139.95,
-        "effective_from": "2027-01-15",
+        "solo_monthly": 6.95,
+        "solo_annual": 49.95,
+        "effective_from": "2027-02-02",
         "payment_provider": "stripe",
         "promotion_end": "2027-04-30",
     },
@@ -1173,6 +1203,8 @@ DEFAULT_POLICY: dict[str, Any] = {
         "paid_monthly_workflows": 100,
         "free_monthly_scans": 2,
         "paid_monthly_scans": 100,
+        "solo_monthly_workflows": 25,
+        "solo_monthly_scans": 25,
         "repair_reruns_per_workflow": 2,
         "repair_rerun_window_days": 7,
     },
@@ -1185,9 +1217,10 @@ DEFAULT_POLICY: dict[str, Any] = {
     ],
     "overage": "none_hard_stop",
     "notes": [
-        "Code Factory core is free through January 14, 2027 UTC. Stripe billing and Code Factory allowance enforcement start January 15, 2027 UTC. Full Suite costs USD 12.95 per seat per month through April 30, 2027. Monthly pricing may change afterward. USD 139.95 paid annually locks the price for the prepaid year.",
+        "Code Factory core is free through February 1, 2027 UTC. Metering starts February 2, 2027 UTC. Full Suite subscriptions bill immediately. Full Suite costs USD 12.95 per seat per month through April 30, 2027. Monthly pricing may change afterward. USD 139.95 paid annually locks the price for the prepaid year.",
         "Basic stays free: 5 proof workflows plus 2 full security scans per person per UTC calendar month.",
-        "Paid seat: 100 proof workflows and 100 full security scans per seat per month.",
+        "Optional Solo seat: 25 workflows and 25 scans per month for one named user at USD 6.95 monthly or USD 49.95 annually. No billing before February 2, 2027 UTC. RED-TEAM is separate.",
+        "Full Suite seat: 100 proof workflows and 100 full security scans per seat per month.",
         "Paid access is a signed DSSE Ed25519 entitlement issued by the entitlement service from a Stripe subscription; the free tier is a local ledger and is soft enforcement (factory commercial reset --yes clears it).",
         "first-proof is unmetered (top-of-funnel check, one mutation against one test). Reading and exporting results is free.",
         "No retroactive license change is made or implied.",
@@ -1251,7 +1284,7 @@ def decide(
     *,
     now: datetime,
     used: int,
-    entitlement_valid: bool,
+    entitlement_valid: bool | Literal["solo"],
     entitlement_invalid_reason: str | None = None,
     rerun: RerunView | None = None,
 ) -> Decision:
@@ -1341,7 +1374,7 @@ Modes (FACTORY_COMMERCIAL_MODE):
 
 The `factory` CLI entry point derives the effective mode from the bundled
 policy when FACTORY_COMMERCIAL_MODE is unset: enforce from the launch date
-(2027-01-15), off before it (see factoryline.cli_bootstrap). An explicit
+(2027-02-02), off before it (see factoryline.cli_bootstrap). An explicit
 FACTORY_COMMERCIAL_MODE always wins.
 
 Invariants enforced here and by the wiring in runtime_audit:
@@ -1669,7 +1702,7 @@ class CommercialGate:
         presented_envelope: dict[str, Any],
         presented_trust_root: dict[str, Any] | None,
         effective_now: datetime,
-    ) -> tuple[bool, str | None]:
+    ) -> tuple[bool | Literal["solo"], str | None]:
         try:
             if presented_trust_root is None:
                 raise CommercialEntitlementError(
@@ -1680,50 +1713,56 @@ class CommercialGate:
             presented = verify_entitlement_envelope(
                 presented_envelope, trust_root=presented_trust_root
             )
-            valid = presented.covers(
-                subject=subject, product=PRODUCT, version=version, now=effective_now
+            valid = presented.product in (PRODUCT, SOLO_PRODUCT) and presented.covers(
+                subject=subject,
+                product=presented.product,
+                version=version,
+                now=effective_now,
             )
             reason = (
                 None
                 if valid
                 else "entitlement does not cover this subject, product, version or date"
             )
-            return valid, reason
+            return (
+                "solo" if valid and presented.product == SOLO_PRODUCT else valid
+            ), reason
         except CommercialEntitlementError as exc:
             return False, f"{exc.code}: {exc.message}"
 
     def _resolve_imported_entitlement(
         self, *, subject: str, version: str, effective_now: datetime
-    ) -> tuple[bool, str | None]:
+    ) -> tuple[bool | Literal["solo"], str | None]:
+        def resolve(entries):
+            for product in (PRODUCT, SOLO_PRODUCT):
+                if covering_entitlement(
+                    entries,
+                    subject=subject,
+                    product=product,
+                    version=version,
+                    now=effective_now,
+                ):
+                    return True if product == PRODUCT else "solo"
+            return False
+
         entitlements = load_entitlements(self.home)
-        covering = covering_entitlement(
-            entitlements,
-            subject=subject,
-            product=PRODUCT,
-            version=version,
-            now=effective_now,
-        )
-        if covering is not None:
-            return True, None
+        tier = resolve(entitlements)
+        if tier:
+            return tier, None
         try:
             expired = expired_entitlement_for(
                 entitlements, subject=subject, product=PRODUCT, version=version
+            ) or expired_entitlement_for(
+                entitlements, subject=subject, product=SOLO_PRODUCT, version=version
             )
         except CommercialEntitlementError:
             expired = None
         if expired is None:
-            # Never-paid keeps reason None: callers must surface UPGRADE_REQUIRED.
             return False, None
         if self._try_auto_refresh_entitlement():
-            covering = covering_entitlement(
-                load_entitlements(self.home),
-                subject=subject,
-                product=PRODUCT,
-                version=version,
-                now=effective_now,
-            )
-            if covering is not None:
-                return True, None
+            tier = resolve(load_entitlements(self.home))
+            if tier:
+                return tier, None
         return False, self._expired_entitlement_message(expired.not_after.isoformat())
 
     def _entitlement_status(
@@ -1735,7 +1774,7 @@ class CommercialGate:
         presented_trust_root: dict[str, Any] | None,
         state,
         now: datetime,
-    ) -> tuple[bool, str | None]:
+    ) -> tuple[bool | Literal["solo"], str | None]:
         """Resolve offline entitlement coverage without changing admission state."""
         effective_now = state.effective_now(now)
         if presented_envelope is not None:
@@ -1939,6 +1978,7 @@ def scan_policy(policy: Policy | None = None) -> Policy:
         base,
         free_monthly_workflows=base.free_monthly_scans,
         paid_monthly_workflows=base.paid_monthly_scans,
+        solo_monthly_workflows=base.solo_monthly_scans,
         repair_reruns_per_workflow=0,
     )
 

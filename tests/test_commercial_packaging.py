@@ -235,10 +235,14 @@ def test_add_commercial_parser_and_run_commercial_plan_usage_json(
     assert plan["payment_provider"] == "stripe"
     assert plan["checkout_url"] is None  # no checkout advertised by default
     assert plan["price"]["monthly_promotion_through"] == "2027-04-30"
-    assert plan["prelaunch_free_until"] == "2027-01-15"
-    assert plan["price"]["effective_from"] == "2027-01-15"
-    assert "2027-01-15 UTC" in plan["note"]
+    assert plan["prelaunch_free_until"] == "2027-02-02"
+    assert plan["price"]["effective_from"] == "2027-02-02"
+    assert "2027-02-02 UTC" in plan["note"]
     assert plan["price"]["seat_annual"] == 139.95
+    assert plan["price"]["solo_monthly"] == 6.95
+    assert plan["price"]["solo_annual"] == 49.95
+    assert plan["allowances"]["solo_monthly_workflows"] == 25
+    assert plan["allowances"]["solo_monthly_scans"] == 25
     assert plan["allowances"]["free_monthly_workflows"] == 5
     assert plan["allowances"]["free_monthly_scans"] == 2
     assert plan["allowances"]["paid_monthly_scans"] == 100
@@ -485,7 +489,7 @@ def test_repo_policy_document_is_launch_policy_and_valid():
     raw = json.loads((ROOT / "commercial-policy.v1.json").read_text(encoding="utf-8"))
     policy = cp.parse_policy(raw)
     assert policy.activation is True
-    assert policy.prelaunch_free_until.isoformat() == "2027-01-15"
+    assert policy.prelaunch_free_until.isoformat() == "2027-02-02"
     assert policy.seat_monthly_price == pytest.approx(12.95)
     assert policy.currency == "USD"
     assert policy.free_monthly_workflows == 5
@@ -500,14 +504,14 @@ def test_repo_policy_document_is_launch_policy_and_valid():
     ("utc_instant", "local_instant", "mode", "outcome"),
     [
         (
-            "2027-01-14T23:59:59.999999Z",
-            "2027-01-15T00:59:59.999999+01:00",
+            "2027-02-01T23:59:59.999999Z",
+            "2027-02-02T00:59:59.999999+01:00",
             "off",
             cp.PRELAUNCH_FREE,
         ),
         (
-            "2027-01-15T00:00:00Z",
-            "2027-01-14T19:00:00-05:00",
+            "2027-02-02T00:00:00Z",
+            "2027-02-01T19:00:00-05:00",
             "enforce",
             cp.UPGRADE_REQUIRED,
         ),
@@ -1583,7 +1587,7 @@ def test_launch_policy_document_is_valid_and_priced():
     assert raw == cp.DEFAULT_POLICY
     assert policy.revision == cp.commercial_policy_revision(raw)
     assert policy.activation is True
-    assert policy.prelaunch_free_until.isoformat() == "2027-01-15"
+    assert policy.prelaunch_free_until.isoformat() == "2027-02-02"
     assert policy.seat_monthly_price == pytest.approx(12.95)
     assert raw["pricing"]["payment_provider"] == "stripe"
     assert policy == cp.default_policy()
@@ -2808,6 +2812,135 @@ def test_hosted_billing_binds_paid_seat_to_term(hosted_billing, term, order):
     assert state.entitlement_for("cus_1") is None
 
 
+@pytest.fixture
+def solo_billing(hosted_billing, tmp_path, monkeypatch):
+    from factoryline import entitlement_http_server as billing
+
+    for suffix, term in [("", "month"), ("_ANNUAL", "year")]:
+        monkeypatch.setenv(f"SOLO{suffix}_LINK_ID", f"plink_solo{term}")
+        monkeypatch.setenv(f"SOLO{suffix}_PRICE_ID", f"price_solo{term}")
+    return billing, hosted_billing[0], billing._billing_config_for(tmp_path)
+
+
+def _solo_events(term):
+    checkout, active, paid = _seat_events(term)
+    checkout["data"]["object"]["payment_link"] = f"plink_solo{term}"
+    item = active["data"]["object"]["items"]["data"][0]
+    start = int(COMMERCIAL_GATE_T0.timestamp())
+    amount = 695 if term == "month" else 4995
+    item.update(
+        current_period_start=start,
+        current_period_end=start + (30 if term == "month" else 365) * 86400,
+    )
+    item["price"].update(
+        id=f"price_solo{term}",
+        currency="usd",
+        unit_amount=amount,
+        recurring={"interval": term, "interval_count": 1},
+    )
+    paid["data"]["object"].update(amount_paid=amount, currency="usd")
+    return checkout, active, paid
+
+
+@pytest.mark.parametrize("term", ["month", "year"])
+def test_solo_signed_seat_preserves_basic_and_full_limits(
+    solo_billing, term, tmp_path, monkeypatch
+):
+    from factoryline import enterprise_receipts as receipts
+
+    billing, state, config = solo_billing
+    checkout, active, paid = _solo_events(term)
+    for event in (paid, active, checkout):
+        assert state.entitlement_for("cus_1") is None
+        assert billing._billing_reconcile(state, config, event)
+    root = config.effective_trust_root()
+    envelope = state.entitlement_for("cus_1")
+    seat = receipts.verify_entitlement_envelope(envelope, trust_root=root)
+    assert (seat.product, seat.seats) == ("code-factory-solo", 1)
+    assert not seat.covers(
+        subject=seat.subject,
+        product=receipts.PRODUCT,
+        version="0.54.0",
+        now=COMMERCIAL_GATE_T0,
+    )
+    monkeypatch.setattr(
+        receipts,
+        "PINNED_COMMERCIAL_TRUST_DIGEST",
+        receipts._canonical_root_digest(root),
+    )
+    for name, policy, free in [
+        ("scans", scan_policy(), 2),
+        ("workflows", cp.default_policy(), 5),
+    ]:
+        gate = _commercial_gate_gate(tmp_path / name, policy=policy)
+        assert policy.monthly_limit(False) == free and policy.monthly_limit(True) == 100
+        options = dict(
+            subject=seat.subject,
+            version="0.54.0",
+            presented_envelope=envelope,
+            presented_trust_root=root,
+        )
+        for n in range(25):
+            assert _commercial_gate_admit(gate, n=n, **options).decision.limit == 25
+        with pytest.raises(CommercialAdmissionError):
+            _commercial_gate_admit(gate, n=25, **options)
+    monkeypatch.setattr(cp, "load_entitlements", lambda home: [seat])
+    assert (
+        _commercial_gate_admit(
+            _commercial_gate_gate(tmp_path / "import", policy=cp.default_policy()),
+            subject=seat.subject,
+            version="0.54.0",
+        ).decision.limit
+        == 25
+    )
+    assert billing._billing_reconcile(
+        state, config, dict(active, type="customer.subscription.deleted")
+    )
+    assert state.entitlement_for("cus_1") is None
+
+
+@pytest.mark.parametrize(
+    "bad", ["currency", "interval", "quantity", "amount", "link", "price", "invoice"]
+)
+def test_solo_rejects_mismatched_seats(solo_billing, bad):
+    billing, state, config = solo_billing
+    checkout, active, paid = _solo_events("year")
+    item = active["data"]["object"]["items"]["data"][0]
+    if bad == "currency":
+        item["price"]["currency"] = "cad"
+    elif bad == "interval":
+        item["price"]["recurring"]["interval"] = "month"
+    elif bad == "quantity":
+        item["quantity"] = 2
+    elif bad == "amount":
+        item["price"]["unit_amount"] = 695
+    elif bad == "link":
+        checkout["data"]["object"]["payment_link"] = "plink_year"
+    elif bad == "invoice":
+        paid["data"]["object"]["amount_paid"] = 1
+    else:
+        item["price"]["id"] = "price_month"
+    for event in (checkout, active, paid):
+        billing._billing_reconcile(state, config, event)
+    assert state.entitlement_for("cus_1") is None
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("SOLO_LINK_ID", "plink_month"),
+        ("SOLO_ANNUAL_PRICE_ID", "price_solomonth"),
+        ("SOLO_PRICE_ID", ""),
+    ],
+)
+def test_solo_rejects_overlapping_configuration(
+    solo_billing, tmp_path, monkeypatch, key, value
+):
+    monkeypatch.setenv(key, value)
+    with pytest.raises(RuntimeError):
+        solo_billing[0]._billing_config_for(tmp_path)
+
+
 def test_hosted_billing_legacy_monthly_checkout(hosted_billing, monkeypatch, tmp_path):
     from factoryline import entitlement_http_server as billing
 
@@ -3372,7 +3505,9 @@ def test_commerce_redemption_harness_and_consumer_delivery_copy():
     script = (ROOT / "deploy/entitlements/public/delivery.js").read_text(
         encoding="utf-8"
     )
-    assert "Check free, pay to launch safe" in html
+    assert "Basic stays free" in html
+    assert "Solo" in html and "Full Suite" in html
+    assert "unlimited" not in html.lower()
     assert "response.status === 429" in script
     assert "response.status === 503" in script
 

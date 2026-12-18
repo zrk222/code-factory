@@ -515,6 +515,8 @@ def _commercial_plan_payload(args: Any, policy_mod: Any, commercial_mode: Any) -
         "price": {
             "currency": policy.currency,
             "seat_monthly": policy.seat_monthly_price,
+            "solo_monthly": policy.solo_monthly_price,
+            "solo_annual": policy.solo_annual_price,
             "seat_annual": policy.seat_annual_price,
             "monthly_promotion_through": (
                 policy.promotion_end.isoformat() if policy.promotion_end else None
@@ -523,6 +525,8 @@ def _commercial_plan_payload(args: Any, policy_mod: Any, commercial_mode: Any) -
         },
         "allowances": {
             "free_monthly_workflows": policy.free_monthly_workflows,
+            "solo_monthly_workflows": policy.solo_monthly_workflows,
+            "solo_monthly_scans": policy.solo_monthly_scans,
             "paid_monthly_workflows": policy.paid_monthly_workflows,
             "free_monthly_scans": policy.free_monthly_scans,
             "paid_monthly_scans": policy.paid_monthly_scans,
@@ -531,7 +535,7 @@ def _commercial_plan_payload(args: Any, policy_mod: Any, commercial_mode: Any) -
         },
         "note": (
             "reading plans and results is always free; "
-            f"nothing is charged before {policy.price_effective_from.isoformat()} UTC, "
+            f"Basic stays free. Allowances start {policy.prelaunch_free_until.isoformat()} UTC, "
             "and over allowance is a hard stop with an upgrade path, never a bill"
         ),
     }
@@ -541,7 +545,11 @@ def _commercial_entitlements_payload(
     args: Any, now: datetime, product: str, load_entitlements: Any
 ) -> dict:
     from .enterprise_receipts import resolve_commercial_subject_info
-    from .enterprise_receipts import entitlement_lifecycle, load_activation_binding
+    from .enterprise_receipts import (
+        SOLO_PRODUCT,
+        entitlement_lifecycle,
+        load_activation_binding,
+    )
 
     rows = []
     for entitlement in load_entitlements():
@@ -552,7 +560,9 @@ def _commercial_entitlements_payload(
         if args.subject:
             row["covers_subject_now"] = entitlement.covers(
                 subject=args.subject,
-                product=product,
+                product=SOLO_PRODUCT
+                if entitlement.product == SOLO_PRODUCT
+                else product,
                 version=args.version,
                 now=now,
             )
