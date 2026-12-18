@@ -380,16 +380,13 @@ def _launch_names(root: Path):
 
 def _launch_inputs(root: Path, names) -> tuple[dict, int, bool]:
     relevant = sorted(
-        islice(
-            (n for n in names if _launch_kind(n))
-            if names is not None
-            else _launch_names(root),
-            MAX_SENSOR_FILES,
-        )
+        (n for n in names if _launch_kind(n))
+        if names is not None
+        else _launch_names(root)
     )
     files: dict[str, list[tuple[str, str]]] = {"sql": [], "env": [], "client": []}
-    omitted = 0
-    for rel in relevant:
+    omitted = max(0, len(relevant) - MAX_SENSOR_FILES)
+    for rel in relevant[:MAX_SENSOR_FILES]:
         text = _launch_text(root / rel)
         if text is None:
             omitted += 1
@@ -412,7 +409,8 @@ def _rls_rows(sql_files: list[tuple[str, str]]) -> tuple[list[dict], int]:
     """Track each public table across migrations in path order."""
     tables: dict[str, list] = {}
     created: set[str] = set()
-    for rel, text in sql_files:
+    migrations = [f for f in sql_files if "supabase/migrations/" in f"/{f[0]}"]
+    for rel, text in migrations or sql_files:
         clean = _SQL_COMMENT.sub(lambda m: "\n" * m[0].count("\n"), text)
         line, position = 1, 0
         for match in _SQL_TABLE.finditer(clean):
@@ -511,20 +509,42 @@ def _client_rows(rel: str, text: str) -> list[dict]:
     ]
 
 
+def _ignore_rule(line: str) -> tuple[bool, bool, bool, str]:
+    negate = line.startswith("!")
+    pattern = line[negate:]
+    directory = pattern.endswith("/")
+    pattern = pattern.rstrip("/")
+    return negate, "/" in pattern, directory, pattern.lstrip("/")
+
+
+def _ignore_match(rel: str, rule: tuple[bool, bool, bool, str]) -> bool:
+    """Git semantics for the root .gitignore: anchors, globs, directory rules."""
+    _negate, anchored, directory, pattern = rule
+    parts = rel.split("/")
+    if anchored:
+        prefixes = ["/".join(parts[:end]) for end in range(1, len(parts) + 1)]
+        return any(
+            fnmatchcase(prefix, pattern)
+            for prefix in (prefixes[:-1] if directory else prefixes)
+        )
+    names = parts[:-1] if directory else parts
+    return any(fnmatchcase(name, pattern) for name in names)
+
+
 def _gitignored(root: Path):
     text = _launch_text(root / ".gitignore") or ""
-    patterns = [
-        line.strip().lstrip("/").rstrip("/")
+    rules = [
+        _ignore_rule(line.strip())
         for line in text.splitlines()
-        if line.strip() and not line.lstrip().startswith(("#", "!"))
+        if line.strip() and not line.lstrip().startswith("#")
     ]
 
     def ignored(rel: str) -> bool:
-        base = rel.rsplit("/", 1)[-1]
-        return any(
-            fnmatchcase(rel, p) or fnmatchcase(base, p) or fnmatchcase(rel, p + "/*")
-            for p in patterns
-        )
+        state = False
+        for rule in rules:
+            if _ignore_match(rel, rule):
+                state = not rule[0]
+        return state
 
     return ignored
 

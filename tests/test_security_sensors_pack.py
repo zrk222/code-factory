@@ -1144,3 +1144,55 @@ def test_launch_check_reads_only_captured_files_in_staged_mode(tmp_path):
     assert fc["launch"]["files_checked"] == 1 and fc["launch"]["supabase"] is False
     full = _launch(tmp_path)[1]
     assert ("LAUNCH-RLS-001", "supabase/schema.sql", 1) in full
+
+
+def _tree(root: Path, files: dict[str, str]) -> Path:
+    for name, content in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(content, encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize(
+    ("ignore", "env", "flagged"),
+    [
+        (".env\n!.env\n", ".env", True),
+        ("!.env\n.env\n", ".env", False),
+        ("/.env\n", "apps/.env", True),
+        ("/.env\n", ".env", False),
+        (".env\n", "apps/.env", False),
+        ("apps/\n", "apps/.env", False),
+        ("apps/.env\n", "web/apps/.env", True),
+        ("*.local\n.env*\n!.env.production\n", ".env.production", True),
+    ],
+)
+def test_launch_check_follows_gitignore_order_negation_and_anchors(
+    tmp_path, ignore, env, flagged
+):
+    root = _tree(tmp_path, {".gitignore": ignore, env: "SERVER_KEY=fixture\n"})
+    expected = [("LAUNCH-ENV-003", env, 1)] if flagged else []
+    assert _launch(root)[1] == expected
+
+
+def test_launch_check_trusts_only_migrations_when_they_exist(tmp_path):
+    migration = "supabase/migrations/20260101000000_app.sql"
+    root = _tree(
+        tmp_path,
+        {
+            migration: "create table public.orders (id int);\n",
+            "z-example.sql": "alter table public.orders enable row level security;\n",
+            "supabase/seed.sql": "alter table orders enable row level security;\n",
+        },
+    )
+    assert _launch(root)[1] == [("LAUNCH-RLS-001", migration, 1)]
+
+
+def test_launch_check_reports_files_past_the_cap(tmp_path, monkeypatch):
+    from factoryline.security_sensors import fast_checks
+
+    monkeypatch.setattr(fast_checks, "MAX_SENSOR_FILES", 1)
+    root = _tree(tmp_path, {"a.sql": "select 1;\n", "b.sql": "select 2;\n"})
+    status, _rows = fast_checks._launch_section(root)
+    assert (status["state"], status["omitted_count"]) == ("INCOMPLETE", 1)
+    lines = fast_checks.format_fast_checks(fast_checks.run_fast_checks(root))
+    assert any("1 file(s)" in line for line in lines)
