@@ -715,6 +715,7 @@ def _release_cadence_status(
     candidate_tag: str | None = None,
     channel: str = "core",
     tracked_paths: list[Path] | None = None,
+    relative_paths: list[str] | None = None,
 ) -> dict[str, Any]:
     root = Path(root).resolve()
     tag_prefixes = {"core": "v", "vscode": "vscode-v", "jetbrains": "jetbrains-v"}
@@ -740,7 +741,11 @@ def _release_cadence_status(
 
         if commit(f"refs/tags/{candidate_tag}^{{commit}}") != commit("HEAD"):
             raise ValueError("candidate tag must identify the checked-out commit")
-    relative = _relative_tracked_paths(root, tracked_paths)
+    relative = (
+        relative_paths
+        if relative_paths is not None
+        else _relative_tracked_paths(root, tracked_paths)
+    )
     train = _release_train(root, relative)
     cadence = train.get("cadence", {})
     if train.get("status") != "valid":
@@ -859,7 +864,9 @@ def _collect_architecture_health(root: Path, files: list[Path]) -> dict[str, Any
         )
     ratio = round(len(markdown) / len(python), 4) if python else None
     release_train = _release_train(root, relative)
-    cadence = _release_cadence_status(root, tracked_paths=files)
+    cadence = _release_cadence_status(
+        root, tracked_paths=files, relative_paths=relative
+    )
     return {
         "schema": "factory.architecture-health.v1",
         "root": str(root),

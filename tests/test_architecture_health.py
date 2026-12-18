@@ -1789,3 +1789,36 @@ def test_repository_evidence_specialists_have_owned_contracts():
         (root / path).is_file() and manifest["owners"][domain]
         for path, domain in paths.items()
     )
+
+
+def test_import_coupling_disk_cache_reuses_and_invalidates_on_edit(
+    tmp_path, monkeypatch
+):
+    from factoryline import architecture_guard as ag
+
+    pkg = tmp_path / "demo_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "alpha.py").write_text("from . import beta\n", encoding="utf-8")
+    (pkg / "beta.py").write_text("X = 1\n", encoding="utf-8")
+    cache_file = tmp_path / "imports-cache.json"
+    monkeypatch.setattr(ag, "_import_disk_cache_path", lambda: cache_file)
+    monkeypatch.setattr(ag, "_DISK_CACHE_LOADED", False)
+    monkeypatch.setattr(ag, "_DISK_CACHE_DIRTY", False)
+    with ag._IMPORT_LOCK:
+        ag._IMPORT_CACHE.clear()
+
+    first = ag.measure_import_coupling(pkg)
+    assert first["largest_import_cycle"] == 1 and cache_file.is_file()
+
+    # Simulate fresh process reading from disk cache without re-parsing unchanged files.
+    monkeypatch.setattr(ag, "_DISK_CACHE_LOADED", False)
+    with ag._IMPORT_LOCK:
+        ag._IMPORT_CACHE.clear()
+    second = ag.measure_import_coupling(pkg)
+    assert second == first
+
+    # Editing 1 byte to form a cycle must invalidate by SHA-256 and detect cycle_size == 2.
+    (pkg / "beta.py").write_text("from . import alpha\n", encoding="utf-8")
+    third = ag.measure_import_coupling(pkg)
+    assert third["largest_import_cycle"] == 2

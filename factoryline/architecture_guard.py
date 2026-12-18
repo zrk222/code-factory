@@ -5,6 +5,9 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
+import sys
+import tempfile
 from collections import OrderedDict
 from pathlib import Path, PurePosixPath
 from threading import Lock
@@ -426,11 +429,93 @@ _IMPORT_CACHE: OrderedDict[tuple[str, bytes], tuple[frozenset[str], int]] = (
     OrderedDict()
 )
 _IMPORT_LOCK = Lock()
+_DISK_CACHE_LOADED = False
+_DISK_CACHE_DIRTY = False
+_DISK_CACHE_SCHEMA = f"cf.arch-imports.v1.py{sys.version_info[0]}.{sys.version_info[1]}"
+
+
+def _import_disk_cache_path() -> Path:
+    return Path(tempfile.gettempdir()) / "factoryline-arch-import-cache-v1.json"
+
+
+def _parse_disk_import_entry(
+    hex_key: object, pair: object
+) -> tuple[tuple[str, bytes], tuple[frozenset[str], int]] | None:
+    if not (
+        isinstance(hex_key, str)
+        and ":" in hex_key
+        and isinstance(pair, list)
+        and len(pair) == 2
+    ):
+        return None
+    pkg, digest_hex = hex_key.split(":", 1)
+    edges, locals_n = pair
+    if not (isinstance(edges, list) and isinstance(locals_n, int)):
+        return None
+    try:
+        return (pkg, bytes.fromhex(digest_hex)), (frozenset(map(str, edges)), locals_n)
+    except ValueError:
+        return None
+
+
+def _load_import_disk_cache() -> None:
+    global _DISK_CACHE_LOADED
+    with _IMPORT_LOCK:
+        if _DISK_CACHE_LOADED:
+            return
+        _DISK_CACHE_LOADED = True
+    path = _import_disk_cache_path()
+    if not path.is_file() or path.is_symlink():
+        return
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        entries = (
+            doc.get("entries")
+            if isinstance(doc, dict) and doc.get("schema") == _DISK_CACHE_SCHEMA
+            else None
+        )
+    except (OSError, ValueError, TypeError):
+        return
+    if not isinstance(entries, dict):
+        return
+    with _IMPORT_LOCK:
+        for hex_key, pair in entries.items():
+            parsed = _parse_disk_import_entry(hex_key, pair)
+            if parsed is not None:
+                _IMPORT_CACHE[parsed[0]] = parsed[1]
+            if len(_IMPORT_CACHE) >= _IMPORT_CACHE_LIMIT:
+                break
+
+
+def _flush_import_disk_cache() -> None:
+    global _DISK_CACHE_DIRTY
+    with _IMPORT_LOCK:
+        if not _DISK_CACHE_DIRTY:
+            return
+        _DISK_CACHE_DIRTY = False
+        snapshot = {
+            f"{pkg}:{digest.hex()}": [sorted(edges), locals_n]
+            for (pkg, digest), (edges, locals_n) in _IMPORT_CACHE.items()
+        }
+    target = _import_disk_cache_path()
+    payload = json.dumps(
+        {"schema": _DISK_CACHE_SCHEMA, "entries": snapshot}, separators=(",", ":")
+    )
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, target)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _module_imports_and_locals(
     path: Path, pkg: str, source: bytes | None = None
 ) -> tuple[frozenset[str], int]:
+    global _DISK_CACHE_DIRTY
     if source is None:
         source = path.read_bytes()
     key = (pkg, hashlib.sha256(source).digest())
@@ -443,6 +528,7 @@ def _module_imports_and_locals(
     result = _parse_module_imports(source, path, pkg)
     with _IMPORT_LOCK:
         _IMPORT_CACHE[key] = result
+        _DISK_CACHE_DIRTY = True
         if len(_IMPORT_CACHE) > _IMPORT_CACHE_LIMIT:
             _IMPORT_CACHE.popitem(last=False)
     return result
@@ -521,6 +607,7 @@ def measure_import_coupling(
     package_root: Path, *, report: dict | None = None
 ) -> dict[str, int]:
     """Measure intra-package cycle size and function-local import count."""
+    _load_import_disk_cache()
     root = Path(package_root).resolve()
     modules = {p.stem: p for p in sorted(root.glob("*.py")) if p.stem != "__init__"}
     graph: dict[str, set[str]] = {}
@@ -537,6 +624,7 @@ def measure_import_coupling(
             }
         graph[name] = {e for e in edges if e in modules and e != name}
         local_imports += locals_n
+    _flush_import_disk_cache()
     largest = _tarjan_largest_scc(graph, sizes if report is not None else None)
     if report is not None:
         report.update(_score_modules(rows, graph, sizes))
