@@ -78,8 +78,12 @@ def run_launch_benchmark():
         )
     counts = dict(tp=0, fp=0, tn=0, fn=0)
     rows = []
+    # Only emit names from the pinned corpus. Unknown scanner values still fail the gate.
+    names = {rule: rule for case in cases for rule in case["expected"]}
     for case in cases:
-        observed = _launch_case_findings(case)
+        observed = [
+            names.get(rule, "unexpected_rule") for rule in _launch_case_findings(case)
+        ]
         expected = case["expected"]
         if expected:
             counts["tp" if expected[0] in observed else "fn"] += 1

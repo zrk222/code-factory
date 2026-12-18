@@ -4676,6 +4676,8 @@ def test_launch_regression_receipt_and_mutations(monkeypatch):
     assert failed["decision"] == "BLOCKED"
     assert failed["metrics"]["fp"] and failed["metrics"]["fn"]
     assert failed["corpus_sha256"] == receipt["corpus_sha256"]
+    assert "unrelated" not in json.dumps(failed)
+    assert any("unexpected_rule" in row["observed"] for row in failed["cases"])
 
 
 @pytest.mark.parametrize(
