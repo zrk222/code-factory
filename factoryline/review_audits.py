@@ -18,6 +18,7 @@ from .import_context import (
     _iter_ast_nodes as _iter_ast_nodes,
     _binding_name as _binding_name,
     _bound_names as _bound_names,
+    provider_imports,
 )
 from collections import OrderedDict
 from contextlib import contextmanager, nullcontext
@@ -718,7 +719,7 @@ def _call_name(node: ast.Call) -> str:
 def _security_aliases(nodes: list[ast.AST]) -> dict[str, str]:
     """Resolve common import aliases before applying security rules."""
     aliases: dict[str, str] = {}
-    for node in nodes:
+    for node in provider_imports(nodes):
         if isinstance(node, ast.Import):
             for item in node.names:
                 if item.asname:
