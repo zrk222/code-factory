@@ -3398,14 +3398,11 @@ def _spawn_snapshots(audit, retained, model_paths):
 
 def _run_spawned_scan_chunk(payload):
     """Scan one chunk in a spawned worker; return its rows and batch settle state."""
-    import pickle
-
     from . import review_audits as audit
     from .credential_role_constructor_provider import security_snapshot_model
     from .import_context import prepared_security_snapshot_batch
 
-    workspace, blob, patterns, security_only, configs, model_paths, items = payload
-    retained = pickle.loads(blob)
+    workspace, retained, patterns, security_only, configs, model_paths, items = payload
     parse = model_paths if model_paths is not None else [item[0] for item in items]
     snapshots, fingerprints = _spawn_snapshots(audit, retained, parse)
     model = None
@@ -3450,9 +3447,7 @@ _SPAWN_LOCAL_KEYS = frozenset(
 
 
 def _spawn_scan_chunks(jobs, workers, workspace, retained, *settings):
-    """Pickle the sources once; every chunk needs them all (see _spawn_snapshots)."""
-    import pickle
-
+    """Snapshot the bounded source map once. The process pool handles transfer."""
     if len(retained) > 1024 or sum(map(len, retained.values())) > 8 * 1024 * 1024:
         return None
     cleaned = []
@@ -3461,9 +3456,8 @@ def _spawn_scan_chunks(jobs, workers, workspace, retained, *settings):
             return None
         kept = {k: v for k, v in ctx.items() if k not in _SPAWN_LOCAL_KEYS}
         cleaned.append((path, calls, bindings, kept))
-    blob = pickle.dumps(retained, protocol=pickle.HIGHEST_PROTOCOL)
     size = -(-len(cleaned) // workers)
-    head = (workspace, blob, *settings)
+    head = (workspace, dict(retained), *settings)
     return [(*head, cleaned[i : i + size]) for i in range(0, len(cleaned), size)]
 
 

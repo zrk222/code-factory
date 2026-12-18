@@ -7793,6 +7793,10 @@ def test_spawned_scan_chunk_models_every_retained_source(tmp_path, monkeypatch):
     chunks = scan_pool._spawn_scan_chunks(
         jobs, 1, tmp_path, retained, set(), True, {}, tuple(retained)
     )
+    # A plain snapshot is transferred by the pool without a second object decoder.
+    transferred = chunks[0][1]
+    assert type(transferred) is dict and transferred == retained
+    assert transferred is not retained
     rows, settle = scan_pool._run_spawned_scan_chunk(chunks[0])
     assert [path for path, _ in rows] == [caller]
     assert seen == [set(retained)]
