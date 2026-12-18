@@ -3032,7 +3032,7 @@ def _iter_ast_nodes(node: ast.AST):
     while pending:
         child = pending.pop()
         yield child
-        pending.extend(ast.iter_child_nodes(child))
+        pending.extend(_direct_ast_children(child))
 
 
 def _binding_name(node: ast.AST) -> str | None:
@@ -3063,6 +3063,24 @@ def _bound_names(statement: ast.AST) -> set[str]:
     return names
 
 
+def _collect_comp_targets(node: ast.AST, targets: set[int]) -> None:
+    for generator in node.generators:
+        for target in _iter_ast_nodes(generator.target):
+            if isinstance(target, ast.Name):
+                targets.add(id(target))
+
+
+def _collect_import_bound_names(node: ast.AST, names: set[str]) -> None:
+    is_import = isinstance(node, ast.Import)
+    for item in node.names:
+        if item.name == "*":
+            names.add("*")
+        else:
+            names.add(
+                item.asname or (item.name.split(".")[0] if is_import else item.name)
+            )
+
+
 def _bound_names_uncached(statement: ast.AST) -> set[str]:
     if isinstance(statement, (*_FUNCTION_NODES, ast.ClassDef, ast.Lambda)):
         return {statement.name} if hasattr(statement, "name") else set()
@@ -3072,41 +3090,21 @@ def _bound_names_uncached(statement: ast.AST) -> set[str]:
         and (cached := getattr(statement, "_scan_bound_names", None)) is not None
     ):
         return set(cached)
-    comprehension_targets = {
-        id(target)
-        for child in _iter_ast_nodes(statement)
-        if isinstance(
-            child, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
-        )
-        for generator in child.generators
-        for target in _iter_ast_nodes(generator.target)
-        if isinstance(target, ast.Name)
-    }
+    comprehension_targets: set[int] = set()
     names: set[str] = set()
     pending = [statement]
+    comp_types = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
     while pending:
         child = pending.pop()
         if isinstance(child, (*_FUNCTION_NODES, ast.ClassDef, ast.Lambda)):
             continue
-        pending.extend(ast.iter_child_nodes(child))
+        if isinstance(child, comp_types):
+            _collect_comp_targets(child, comprehension_targets)
+        pending.extend(_direct_ast_children(child))
         if isinstance(child, (ast.Import, ast.ImportFrom)):
-            if any(item.name == "*" for item in child.names):
-                names.add("*")
-            names.update(
-                item.asname
-                or (
-                    item.name.split(".")[0]
-                    if isinstance(child, ast.Import)
-                    else item.name
-                )
-                for item in child.names
-                if item.name != "*"
-            )
+            _collect_import_bound_names(child, names)
             continue
-        if id(child) in comprehension_targets:
-            continue
-        name = _binding_name(child)
-        if name:
+        if id(child) not in comprehension_targets and (name := _binding_name(child)):
             names.add(name)
     if sidecars and hasattr(statement, "_scan_bound_names"):
         statement._scan_bound_names = frozenset(names)

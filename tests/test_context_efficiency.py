@@ -7686,3 +7686,164 @@ def test_scan_cache_prunes_only_owned_entries(tmp_path, monkeypatch):
     cache._static_scan_disk_prune(tmp_path)
     assert len(list(cache._scan_cache_files(tmp_path))) == 1
     assert all(path.read_bytes() == b"untouched" for path in other)
+
+
+def _spawn_scan_corpus(root, extra=68):
+    for i in range(extra):
+        (root / f"n_fill_{i:02d}.py").write_text(
+            f"import json\ndef f_{i}(raw):\n    return json.loads(raw).get('k', {i})\n",
+            encoding="utf-8",
+        )
+
+
+def _spawn_chain_corpus(root):
+    (root / "a_caller.py").write_text(
+        "import m_middle\ndef handle(request):\n"
+        "    return m_middle.relay(request.args['cmd'])\n",
+        encoding="utf-8",
+    )
+    (root / "m_middle.py").write_text(
+        "import z_sink\ndef relay(value):\n    return z_sink.run_shell(value)\n",
+        encoding="utf-8",
+    )
+    (root / "z_sink.py").write_text(
+        "import subprocess\ndef run_shell(command):\n"
+        "    return subprocess.run(command, shell=True)\n",
+        encoding="utf-8",
+    )
+    _spawn_scan_corpus(root)
+
+
+@pytest.fixture
+def spawn_pool_state(monkeypatch):
+    from factoryline import worker_budget
+
+    monkeypatch.setattr(worker_budget, "_SPAWN_POOL_FAILURE", None)
+    yield worker_budget
+    worker_budget.retire_spawn_pool()
+
+
+def _scan_with_workers(audit, root, monkeypatch, workers):
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: workers)
+    return audit.security_scan(root)
+
+
+def test_spawned_scan_workers_match_serial_audit_digest_exactly(
+    tmp_path, monkeypatch, spawn_pool_state
+):
+    """The spawn pool must run and match the serial digest and findings exactly."""
+    from factoryline import review_audits as audit
+
+    (tmp_path / "provider_mod.py").write_text(
+        "import logging\nlogger = logging.getLogger(__name__)\n"
+        "def emit_secret(token):\n    logger.info('tok=%s', token)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "vuln_patterns.py").write_text(
+        "import subprocess\ndef run_cmd(user_input):\n"
+        "    return subprocess.run(f'echo {user_input}', shell=True)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "mutator_mod.py").write_text(
+        "import provider_mod\ndef override_logger(new_log):\n"
+        "    provider_mod.logger = new_log\n",
+        encoding="utf-8",
+    )
+    _spawn_scan_corpus(tmp_path, 65)
+    serial = _scan_with_workers(audit, tmp_path, monkeypatch, 1)
+    assert serial["state"] == "BLOCKED"
+    assert scan_pool.last_scan_dispatch()["mode"] in ("serial", "fork")
+    pooled = _scan_with_workers(audit, tmp_path, monkeypatch, 2)
+    assert pooled.scan_dispatch == {"mode": "spawn", "workers": 2, "fallback": None}
+    assert pooled["audit_sha256"] == serial["audit_sha256"]
+    assert pooled["findings"] == serial["findings"]
+    assert "scan_dispatch" not in pooled
+
+
+def test_spawned_scan_chain_across_chunks_matches_serial(
+    tmp_path, monkeypatch, spawn_pool_state
+):
+    from factoryline import review_audits as audit
+
+    _spawn_chain_corpus(tmp_path)
+    serial = _scan_with_workers(audit, tmp_path, monkeypatch, 1)
+    pooled = _scan_with_workers(audit, tmp_path, monkeypatch, 3)
+    assert scan_pool.last_scan_dispatch()["mode"] == "spawn"
+    assert pooled["audit_sha256"] == serial["audit_sha256"]
+    assert pooled["findings"] == serial["findings"]
+
+
+def test_spawned_scan_chunk_models_every_retained_source(tmp_path, monkeypatch):
+    """A chunk holding only the caller still resolves the transitive shell sink."""
+    from factoryline import credential_role_constructor_provider as provider
+
+    _spawn_chain_corpus(tmp_path)
+    jobs, retained = [], {}
+    for path in sorted(tmp_path.glob("*.py")):
+        retained[path] = path.read_bytes()
+    caller = tmp_path / "a_caller.py"
+    seen, original = [], provider.security_snapshot_model
+
+    def record(root, snapshots, *rest, **kwargs):
+        seen.append(set(snapshots))
+        return original(root, snapshots, *rest, **kwargs)
+
+    monkeypatch.setattr(provider, "security_snapshot_model", record)
+    jobs.append((caller, (), {}, {}, None))
+    chunks = scan_pool._spawn_scan_chunks(
+        jobs, 1, tmp_path, retained, set(), True, {}, tuple(retained)
+    )
+    rows, settle = scan_pool._run_spawned_scan_chunk(chunks[0])
+    assert [path for path, _ in rows] == [caller]
+    assert seen == [set(retained)]
+    assert settle is None or settle[0] is True
+
+
+def test_spawned_scan_absorbs_chunk_settle_state(monkeypatch):
+    from factoryline.runtime_audit_common import RuntimeAuditError
+
+    absorbed = []
+    monkeypatch.setattr(
+        scan_pool, "_batch_absorb", lambda model, states: absorbed.append(states)
+    )
+    parts = [([("a", 1)], (True, {"a": True})), ([("b", 2)], None)]
+    assert scan_pool._merge_spawned_chunks({}, parts) == [("a", 1), ("b", 2)]
+    assert absorbed == [[(True, {"a": True}), None]]
+    monkeypatch.undo()
+    with pytest.raises(RuntimeAuditError, match="E_INPUT_CHANGED"):
+        scan_pool._merge_spawned_chunks({}, [([], (False, {}))])
+
+
+def test_spawned_scan_failure_is_recorded_and_not_retried(
+    tmp_path, monkeypatch, spawn_pool_state
+):
+    from factoryline import review_audits as audit
+
+    _spawn_scan_corpus(tmp_path)
+    starts = []
+
+    def broken_pool(workers):
+        starts.append(workers)
+        raise OSError("spawn unavailable")
+
+    monkeypatch.setattr(spawn_pool_state, "persistent_spawn_pool", broken_pool)
+    first = _scan_with_workers(audit, tmp_path, monkeypatch, 2)
+    first_dispatch = scan_pool.last_scan_dispatch()
+    second = _scan_with_workers(audit, tmp_path, monkeypatch, 2)
+    second_dispatch = scan_pool.last_scan_dispatch()
+    assert starts == [2]
+    assert first_dispatch["fallback"] == "OSError: spawn unavailable"
+    assert second_dispatch["fallback"].startswith("pool disabled")
+    assert {first_dispatch["mode"], second_dispatch["mode"]} <= {"serial", "fork"}
+    assert first["audit_sha256"] == second["audit_sha256"]
+    assert "scan_dispatch" not in first
+
+
+def test_spawn_scan_pool_waits_for_measured_break_even(monkeypatch):
+    from factoryline import worker_budget
+
+    monkeypatch.setattr(worker_budget, "spawn_pool_running", lambda: False)
+    assert scan_pool.spawn_scan_workers(500, 255 * 1024) == 1
+    monkeypatch.setattr(worker_budget, "spawn_pool_running", lambda: True)
+    assert scan_pool.spawn_scan_workers(500, 63 * 1024) == 1
+    assert scan_pool.spawn_scan_workers(1, 10**7) == 1

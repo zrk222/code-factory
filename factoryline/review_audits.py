@@ -263,6 +263,8 @@ def _name(node: ast.AST) -> str:
 
 def _body_nodes(node: ast.AST):
     """Nested functions/classes/lambdas are not calls in the inspected body."""
+    from .import_context import _direct_ast_children
+
     stack = [node]
     skip = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
     while stack:
@@ -270,7 +272,7 @@ def _body_nodes(node: ast.AST):
         yield current
         if isinstance(current, skip):
             continue
-        children = list(ast.iter_child_nodes(current))
+        children = list(_direct_ast_children(current))
         if children:
             children.reverse()
             stack.extend(children)

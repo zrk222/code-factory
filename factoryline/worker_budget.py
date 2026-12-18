@@ -387,3 +387,53 @@ def _worker_results(run, items, workers, kind):
             if not pending:
                 break
             yield pending.popleft().result()
+
+
+_SPAWN_POOL_LOCK = Lock()
+_SPAWN_POOL: tuple[Any, int] | None = None
+_SPAWN_POOL_FAILURE: str | None = None
+_SPAWN_POOL_SIZE = 4
+
+
+def spawn_pool_failure() -> str | None:
+    """Why a spawn pool failed in this process. Later work then stays serial."""
+    return _SPAWN_POOL_FAILURE
+
+
+def spawn_pool_running() -> bool:
+    """A running pool has paid its process start-up already."""
+    return _SPAWN_POOL is not None
+
+
+def persistent_spawn_pool(workers: int):
+    """Reuse one spawn pool. Non-fork pools start processes only as work arrives."""
+    import atexit
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    global _SPAWN_POOL
+    with _SPAWN_POOL_LOCK:
+        current = _SPAWN_POOL
+        if current is not None and current[1] >= workers:
+            return current[0]
+        size = max(workers, _SPAWN_POOL_SIZE)
+        context = multiprocessing.get_context("spawn")
+        _SPAWN_POOL = ProcessPoolExecutor(size, mp_context=context), size
+        pool = _SPAWN_POOL[0]
+    if current is None:
+        atexit.unregister(retire_spawn_pool)
+        atexit.register(retire_spawn_pool)
+    else:
+        current[0].shutdown(wait=False, cancel_futures=True)
+    return pool
+
+
+def retire_spawn_pool(reason: str | None = None) -> None:
+    """Stop the pool. A reason keeps spawn pools off for the rest of the process."""
+    global _SPAWN_POOL, _SPAWN_POOL_FAILURE
+    with _SPAWN_POOL_LOCK:
+        current, _SPAWN_POOL = _SPAWN_POOL, None
+        if reason is not None:
+            _SPAWN_POOL_FAILURE = reason
+    if current is not None:
+        current[0].shutdown(wait=False, cancel_futures=True)
