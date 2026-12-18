@@ -206,9 +206,12 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
     if (!status) return;
     const root = activeRoot()?.uri.fsPath;
     const now = Date.now();
-    const activeSamples = [...pulses.values()].filter(sample => sample.expires > now && isActiveWorkspace(sample.root));
-    const scoped = root ? activeSamples.filter(sample => sample.root === root) : activeSamples;
-    const latest = scoped.sort((a, b) => b.pulse.started_ms - a.pulse.started_ms)[0];
+    // Never attribute a neighbour's result to an unselected workspace.
+    let latest: { pulse: LivePulse; expires: number; root: string } | undefined;
+    for (const [key, sample] of pulses) {
+      if (sample.expires <= now) pulses.delete(key);
+      else if (sample.root === root && (!latest || sample.pulse.started_ms > latest.pulse.started_ms)) latest = sample;
+    }
     const state = latest?.pulse.state ?? "unknown";
     const label = { green: "Clean", amber: "Limited coverage", red: "Blocked", running: "Running", unknown: "Unknown" }[state];
     const hue = { green: "charts.green", amber: "charts.yellow", red: "charts.red", running: "charts.yellow", unknown: "descriptionForeground" }[state];
@@ -366,10 +369,22 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
         return;
       }
     }
-    for (const file of files) {
-      if (await show(file, automatic) && !automatic) return;
+    if (automatic) {
+      // Bound concurrent loopback reads so a dead marker cannot stall every workspace.
+      const queue = files.values();
+      const discoverNext = async () => {
+        for (const file of queue) {
+          if (!available() || !autoAllowed()) return;
+          await show(file, true);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(3, files.length) }, discoverNext));
+      return;
     }
-    if (automatic || !available()) return;
+    for (const file of files) {
+      if (await show(file, false)) return;
+    }
+    if (!available()) return;
     // Only a user command can start a process. Never trust a URL from stdout.
     if (launch && folder && await start(folder.uri.fsPath, host).catch(() => false)) {
       return discover(false, false, folder);

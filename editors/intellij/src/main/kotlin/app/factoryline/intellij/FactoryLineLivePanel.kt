@@ -91,10 +91,12 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
     @Volatile private var userDismissed = false
     @Volatile private var pending = false
     private var browser: JBCefBrowser? = null
-    private var loadedUrl: String? = null
+    @Volatile private var loadedUrl: String? = null
     @Volatile private var allowedPort = 0
 
+    @Synchronized
     fun start() {
+        if (watcher != null || project.isDisposed) return
         watcher = AppExecutorUtil.getAppScheduledExecutorService().scheduleWithFixedDelay({
             if (!userDismissed && !pending && canOpenAutomatically()) {
                 val signal = runCatching { currentSignal() }.getOrNull()
@@ -128,7 +130,9 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
                 .filter { liveDirectoryName.matches(it.fileName.toString()) }
                 .mapNotNull { readSignal(it, now) }
                 .sortedByDescending { it.started }
-                .firstOrNull(::healthy)
+                // An attached pane checks its own stream. Never replace it with an
+                // older marker merely because a newer workspace is starting up.
+                .firstOrNull { it.activity == loadedUrl || healthy(it) }
         }
     }
 

@@ -486,10 +486,10 @@ test("multi-workspace sessions open and keep one Live UI panel per active worksp
     loader._load = origLoad;
     live.registerLivePanel(context as unknown as import("vscode").ExtensionContext);
     await until(() => created.length === 2);
-    assert.deepEqual(created.map(p => p.title), ["Factory Live · alpha", "Factory Live · beta"]);
+    assert.deepEqual(created.map(p => p.title).sort(), ["Factory Live · alpha", "Factory Live · beta"]);
 
     // Closing alpha dismisses ONLY alpha; beta stays open, and gamma added later still opens automatically.
-    created[0].dispose();
+    created.find(p => p.title === "Factory Live · alpha")!.dispose();
     assert.deepEqual(dismissed, [hashA]);
     onMarker(markerA);
     await delay(40);
