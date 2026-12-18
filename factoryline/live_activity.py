@@ -2545,8 +2545,8 @@ def live_review_context(root: Path) -> dict:
     return _review_context(root, daily or {})
 
 
-def _review_context(root, check):
-    from .repo_coordination import _check_git, _check_snapshot
+def _review_context(root, check, *, initial_head=None):
+    from .repo_coordination import _check_git, _check_snapshot, _staged_snapshot
 
     scope = check.get("scope", "staged")
     context = dict(
@@ -2561,7 +2561,11 @@ def _review_context(root, check):
         return context
     deadline = time.monotonic() + 1.6
     try:
-        snapshot = _check_snapshot(root, deadline, base, False)
+        snapshot = (
+            _staged_snapshot(root, deadline, initial_head)
+            if scope == "staged" and initial_head
+            else _check_snapshot(root, deadline, base, False)
+        )
         # Re-read HEAD after the diff. Get its display label in the same Git process.
         raw_head, ref = _check_git(
             root, deadline, "rev-parse", "HEAD", "--abbrev-ref", "HEAD"
