@@ -480,6 +480,7 @@ def _require_cadence_exceptions_enabled(
     version = identity["version"]
     owner_scopes = {
         "1.5.1": ["VS Code/Open VSX 1.5.1", "JetBrains 1.5.1"],
+        "2.0.0": ["VS Code/Open VSX 2.0.0", "JetBrains 2.0.0"],
         **dict.fromkeys(
             ("0.49.6", "1.3.3", "1.3.4"),
             ["core 0.49.6", "VS Code/Open VSX 1.3.3", "JetBrains 1.3.4"],
@@ -505,12 +506,14 @@ def _require_cadence_exceptions_enabled(
         "0.52.12": ["core 0.52.12"],
         "0.53.0": ["core 0.53.0"],
         "0.53.1": ["core 0.53.1"],
+        "0.54.0": ["core 0.54.0"],
     }
     if version in owner_scopes:
         request = value.get("owner_request_record")
         expected_scope = owner_scopes[version]
         expected_request = {
             "1.5.1": "Publish 1.5.1 now with a one-time editor cadence exception",
+            "2.0.0": "Publish 2.0.0 now with a one-time editor cadence exception",
             "0.50.1": "apply to this one",
             "0.51.0": "bypass cadence and publish",
             "0.52.0": "package and release for GH and pypi now",
@@ -528,6 +531,7 @@ def _require_cadence_exceptions_enabled(
             "0.52.12": "Publish 0.52.12 with a one-time core-only cadence exception, keeping all tests and signing",
             "0.53.0": "Approve the v0.53.0 core-only cadence exception for GitHub and PyPI",
             "0.53.1": "Approve the v0.53.1 core-only exception",
+            "0.54.0": "Approve the v0.54.0 core-only exception",
         }.get(version, "published now")
         try:
             recorded_at = datetime.fromisoformat(
@@ -551,7 +555,7 @@ def _require_cadence_exceptions_enabled(
             )
     opted_in = value.get("one_time_version_opt_in")
     if enabled:
-        return opted_in if version == "1.5.1" else None
+        return opted_in if version in {"1.5.1", "2.0.0"} else None
     approved = {
         ("core", "0.52.0", "v0.52.0", "pypi"),
         ("core", "0.52.1", "v0.52.1", "pypi"),
@@ -568,6 +572,7 @@ def _require_cadence_exceptions_enabled(
         ("core", "0.52.12", "v0.52.12", "pypi"),
         ("core", "0.53.0", "v0.53.0", "pypi"),
         ("core", "0.53.1", "v0.53.1", "pypi"),
+        ("core", "0.54.0", "v0.54.0", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
@@ -605,21 +610,22 @@ def _require_cadence_exceptions_enabled(
 def _exception_environments(root: Path, identity: dict, value: dict) -> set[str]:
     """Restrict each signed-off editor exception to its publisher and immutable tag."""
     channel, candidate_tag = identity["channel"], identity["candidate_tag"]
-    if identity["version"] == "1.5.1":
-        expected = (channel, "1.5.1", candidate_tag, value.get("environment"))
+    version = identity["version"]
+    if version in {"1.5.1", "2.0.0"}:
+        expected = (channel, version, candidate_tag, value.get("environment"))
         allowed = _manifest_allowed(root) & {
-            ("vscode", "1.5.1", "vscode-v1.5.1", "openvsx"),
-            ("vscode", "1.5.1", "vscode-v1.5.1", "vscode-marketplace"),
-            ("jetbrains", "1.5.1", "jetbrains-v1.5.1", "jetbrains-marketplace"),
+            ("vscode", version, f"vscode-v{version}", "openvsx"),
+            ("vscode", version, f"vscode-v{version}", "vscode-marketplace"),
+            ("jetbrains", version, f"jetbrains-v{version}", "jetbrains-marketplace"),
         }
         if (
             expected not in allowed
-            or value.get("one_time_version_opt_in") != "1.5.1"
+            or value.get("one_time_version_opt_in") != version
             or identity["requesting_actor"] != "zrk222"
             or os.environ.get("GITHUB_ACTOR") != "zrk222"
         ):
             raise ValueError(
-                "editor 1.5.1 requires the registered environment and owner dispatch"
+                f"editor {version} requires the registered environment and owner dispatch"
             )
         return {expected[-1]}
     allowed = {
@@ -638,6 +644,7 @@ def _exception_environments(root: Path, identity: dict, value: dict) -> set[str]
         ("core", "0.52.12", "v0.52.12", "pypi"),
         ("core", "0.53.0", "v0.53.0", "pypi"),
         ("core", "0.53.1", "v0.53.1", "pypi"),
+        ("core", "0.54.0", "v0.54.0", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
@@ -739,6 +746,7 @@ def _cadence_exception_payload(
         ("core", "0.52.12", "v0.52.12", "pypi"),
         ("core", "0.53.0", "v0.53.0", "pypi"),
         ("core", "0.53.1", "v0.53.1", "pypi"),
+        ("core", "0.54.0", "v0.54.0", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
@@ -888,6 +896,7 @@ def _cadence_admission(
                 ("core", "0.52.12", "v0.52.12"),
                 ("core", "0.53.0", "v0.53.0"),
                 ("core", "0.53.1", "v0.53.1"),
+                ("core", "0.54.0", "v0.54.0"),
                 ("core", "0.51.0", "v0.51.0"),
                 ("core", "0.50.1", "v0.50.1"),
                 ("core", "0.50.0", "v0.50.0"),

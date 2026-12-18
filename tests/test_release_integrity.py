@@ -104,7 +104,19 @@ def test_publish_reuses_only_matching_signed_python_profile(
         ("v0.53.1", "zrk222", "v0.53.1", "false", False),
         ("v0.53.1", "other-user", "v0.53.1", "true", False),
         ("v0.53.1", "zrk222", "", "true", False),
+        ("v0.54.0", "zrk222", "v0.53.1", "true", False),
+        ("v0.54.0", "zrk222", "v0.54.0", "true", True),
+        ("v0.54.0", "zrk222", "v0.54.0", "false", False),
+        ("v0.54.0", "other-user", "v0.54.0", "true", False),
+        ("v0.54.0", "zrk222", "", "true", False),
+        ("v0.54.1", "zrk222", "v0.54.0", "true", False),
         ("v0.53.2", "zrk222", "v0.53.1", "true", False),
+        ("v0.54.0", "zrk222", "v0.53.1", "true", False),
+        ("v0.54.0", "zrk222", "v0.54.0", "true", True),
+        ("v0.54.0", "zrk222", "v0.54.0", "false", False),
+        ("v0.54.0", "other-user", "v0.54.0", "true", False),
+        ("v0.54.0", "zrk222", "", "true", False),
+        ("v0.54.1", "zrk222", "v0.54.0", "true", False),
         ("v0.53.2", "zrk222", "v0.53.2", "true", False),
         ("v0.52.13", "zrk222", "v0.52.13", "true", False),
         ("v0.52.3", "zrk222", "v0.52.3", "true", False),
@@ -284,6 +296,7 @@ def test_publish_0496_guard_keeps_cooldown_cap_and_exact_owner(
         "0.52.12",
         "0.53.0",
         "0.53.1",
+        "0.54.0",
     ],
 )
 def test_publish_core_exception_record_binds_request_and_candidate_sha(
@@ -340,6 +353,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
         "0.52.12",
         "0.53.0",
         "0.53.1",
+        "0.54.0",
     }:
         expected_requests = {
             "0.52.5": "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES",
@@ -351,6 +365,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
             "0.52.12": "Publish 0.52.12 with a one-time core-only cadence exception, keeping all tests and signing",
             "0.53.0": "Approve the v0.53.0 core-only cadence exception for GitHub and PyPI",
             "0.53.1": "Approve the v0.53.1 core-only exception",
+            "0.54.0": "Approve the v0.54.0 core-only exception",
         }
         assert record["request"] == expected_requests[version]
         assert record["scope"] == [f"core {version}"]
@@ -381,7 +396,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
         ("jetbrains-marketplace", "jetbrains", "jetbrains-marketplace"),
     ],
 )
-@pytest.mark.parametrize("version", ["1.3.6", "1.5.1"])
+@pytest.mark.parametrize("version", ["1.3.6", "1.5.1", "2.0.0"])
 def test_editor_dispatch_receipt_matches_runtime_policy(
     tmp_path, monkeypatch, workflow_name, channel, environment, version
 ):
@@ -394,7 +409,7 @@ def test_editor_dispatch_receipt_matches_runtime_policy(
     Path("release-train.json").write_text(
         json.dumps({"cadence": {"exceptions_enabled": False}})
     )
-    if version == "1.5.1":
+    if version in {"1.5.1", "2.0.0"}:
         Path("release-train.json").write_bytes(
             (WORKFLOW.parents[2] / "release-train.json").read_bytes()
         )
@@ -428,7 +443,7 @@ def test_editor_dispatch_receipt_matches_runtime_policy(
     assert result["one_time_version_opt_in"] == version
     assert result["source_commit"] == "d" * 40
 
-    if version == "1.5.1":
+    if version in {"1.5.1", "2.0.0"}:
         assert result["monthly_cap_exception"] is False
         cooldown = dict(
             release_train_status="valid",

@@ -1,6 +1,6 @@
 # FactoryLine for VS Code
 
-## VS Code 1.5.1
+## VS Code 2.0.0
 
 [Preview the full workflow](https://github.com/zrk222/code-factory/blob/main/docs/PREVIEW.md) ·
 [Read the Prestige design review (3-page PDF)](https://github.com/zrk222/code-factory/blob/main/docs/assets/prestige-design-review.pdf)
@@ -9,9 +9,9 @@ Start at the highlighted line, inspect the evidence, then recheck the
 repair. See how the companion tools connect a requirement to a challenged
 test, a compiled rule, a design review and mobile build evidence.
 
-**See the code, the finding, and the evidence together.** FactoryLine 1.5.1
-pairs with Code Factory core 0.53.1. Install the CLI separately from the
-[signed offline app bundle](https://github.com/zrk222/code-factory/releases/tag/v0.53.1)
+**See the code, the finding, and the evidence together.** FactoryLine 2.0.0
+pairs with Code Factory core 0.54.0. Install the CLI separately from the
+[signed offline app bundle](https://github.com/zrk222/code-factory/releases/tag/v0.54.0)
 or PyPI, then configure the native workers you need.
 
 Use **FactoryLine: Scan Current File** for supported single-file static checks,
@@ -241,7 +241,7 @@ Build a local VSIX from this directory, then install it in VS Code:
 ```powershell
 npm ci
 npm run package
-code --install-extension factoryline-vscode-1.5.1.vsix
+code --install-extension factoryline-vscode-2.0.0.vsix
 ```
 
 Set `factoryline.command` if the `factory` executable is not on VS Code's PATH.

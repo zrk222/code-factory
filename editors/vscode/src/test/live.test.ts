@@ -50,7 +50,8 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
   let dismissed: string[] = [];
   let statusVisible = false;
   let picked = false;
-  const status = { command: "", text: "", color: { id: "" }, show() { statusVisible = true; }, dispose() {} };
+  let paints = 0, statusText = "";
+  const status = { command: "", get text() { return statusText; }, set text(text: string) { statusText = text; paints++; }, color: { id: "" }, show() { statusVisible = true; }, dispose() {} };
   const messages: string[] = [];
   let grant = () => {};
   let visibleFiles = [markerUri];
@@ -300,7 +301,13 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
     await until(() => /Clean$/.test(status.text) && messages.length === 1);
     assert.equal(status.color.id, "charts.green");
     assert.equal(panels.length, 3);
+    // Wait for the duplicate green response before changing the server fixture.
+    const greenPaints = paints;
+    const greenRequests = pulseRequests;
     onOperation(operation);
+    await until(() => pulseRequests > greenRequests && paints > greenPaints);
+    assert.match(status.text, /Clean$/);
+    assert.equal(messages.length, 1);
 
     latest = { ...latest, state: "amber" };
     onOperation(operation);

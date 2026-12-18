@@ -23,8 +23,18 @@ def test_cross_tool_plugin_manifests_are_aligned_and_version_bound() -> None:
 
     assert codex == claude
     assert codex["name"] == "code-factory-langgraph"
-    assert codex["version"] == __version__
+    assert codex["version"] == "2.0.0"
+    assert f"core {__version__}" in codex["interface"]["longDescription"]
+    assert len(codex["interface"]["shortDescription"]) <= 30
     assert "resume-parity" in str(codex["description"])
+    for relative in (
+        "code-factory-session-recorder/.claude-plugin/plugin.json",
+        "code-factory-devin/.devin-plugin/plugin.json",
+        "muse-code-factory-audit/.muse-plugin/plugin.json",
+        "code-factory-opencode/package.json",
+    ):
+        assert _json(ROOT / "plugins" / relative)["version"] == codex["version"]
+    assert "## Code Factory Review" in (ROOT / "docs/PRIVACY.md").read_text("utf-8")
 
 
 def test_local_mcp_configuration_starts_only_the_read_only_factory_server() -> None:

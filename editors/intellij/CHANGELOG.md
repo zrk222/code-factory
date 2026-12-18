@@ -1,6 +1,6 @@
 # FactoryLine for IntelliJ Changelog
 
-## Unreleased
+## 2.0.0 - 2026-12-18
 
 - Adapt new CF checks to CPU availability, indexing, Power Save Mode and overlapping runs.
 - Navigate findings and unproven claims one at a time and copy a focused Junie brief. Defer raw JSON rendering and batch path updates.
