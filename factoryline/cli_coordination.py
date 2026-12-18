@@ -589,7 +589,20 @@ def _review_mode(fd, info):
 def _publish_review(temp, target, parent, info):
     import os
 
-    if parent is None and info is not None:
+    if info is None:
+        # Publish a new review file only if the target is still absent.
+        if parent is None:
+            os.rename(temp, target)  # Windows refuses an existing destination.
+        else:
+            os.link(
+                temp,
+                target,
+                src_dir_fd=parent,
+                dst_dir_fd=parent,
+                follow_symlinks=False,
+            )
+        return
+    if parent is None:
         # Keep NTFS ACLs. Never opt out of metadata merge errors.
         import ctypes
 

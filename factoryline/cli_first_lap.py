@@ -2943,18 +2943,19 @@ def _execute_scan_request(
 
 def _review_and_scan(args, interactive, baseline):
     from .cli_coordination import _display_value
-    from .cli_review_surfaces import _proposed_fixes, review_scan
+    from .cli_review_surfaces import review_plan, review_scan
+    from .repair_loop import show_launch_recheck
 
     result, code, completed = _execute_scan_request(args, interactive, baseline)
     if completed and _scan_review_requested(args):
         try:
             if getattr(args, "json", False):
-                fixes = _proposed_fixes(args.root, result)
-                return {**result, "proposed_fixes": fixes}, code, completed
+                return review_plan(args.root, result), code, completed
             if review_scan(args, result):
-                return _execute_scan_request(
-                    args, interactive, _scan_baseline_request(args)
-                )
+                baseline = _scan_baseline_request(args)
+                retry = _execute_scan_request(args, interactive, baseline)
+                show_launch_recheck(result, retry[0])
+                return retry
         except (OSError, ValueError, EOFError, KeyboardInterrupt) as exc:
             print(
                 f"Review stopped: {_display_value(exc)}. Check current files before continuing.",

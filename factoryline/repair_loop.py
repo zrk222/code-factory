@@ -1400,3 +1400,196 @@ def _line_fixes(raw: bytes, rows: list[dict]) -> list[dict]:
         )
         for r in applied
     ]
+
+
+_LAUNCH_RLS = "LAUNCH-RLS-001"
+_LAUNCH_ENV = "LAUNCH-ENV-003"
+_LAUNCH_KEY = "LAUNCH-KEY-002"
+_LAUNCH_GUIDANCE = (
+    "Move the value to a server-only variable, read it in a server function, "
+    "remove the browser reference and rotate the key. No automatic key edits."
+)
+
+
+def _migration_preview(root, tables, stamp, journal):
+    name = f"supabase/migrations/{stamp}_factory_enable_rls.sql"
+    directory = journal._review_target(root, name).parent
+    if any(p.name[:14] >= stamp for p in directory.glob("*.sql")):
+        raise ValueError(
+            "Migration order or timestamp conflict. Review migrations and retry."
+        )
+    statements = []
+    for table in sorted(tables):
+        if not re.fullmatch(r"public\.[A-Za-z_][A-Za-z0-9_]{0,62}", table):
+            raise ValueError("Review the table identifier manually.")
+        if table != table.lower():
+            table = 'public."' + table[7:] + '"'
+        statements.append(f"alter table {table} enable row level security;\n")
+    return dict(
+        rule=_LAUNCH_RLS,
+        path=name,
+        new="".join(statements),
+        before_sha256=None,
+        guidance="Without access policies the app cannot read or write these tables. Add and test policies before applying the migration to a database.",
+    )
+
+
+def _ignore_preview(root, names, journal):
+    raw = journal._read_current(root, ".gitignore")
+    data = raw or b""
+    if b"\0" in data or len(data) > 1048576:
+        raise ValueError("Review .gitignore manually.")
+    data.decode("utf-8-sig")
+    newline = "\r\n" if b"\r\n" in data else "\n"
+    addition = newline if data and not data.endswith(b"\n") else ""
+    guidance = [
+        "If already tracked, run the applicable command yourself. Then rotate any key already pushed."
+    ]
+    for name in sorted(names):
+        if not re.fullmatch(
+            r"(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*/)*\.env(?:[._-][a-zA-Z0-9_][a-zA-Z0-9_.-]*)?",
+            name,
+        ):
+            raise ValueError("Review the environment filename manually.")
+        addition += f"/{name}{newline}"
+        guidance.append(f"git rm --cached -- {name}")
+    return dict(
+        rule=_LAUNCH_ENV,
+        path=".gitignore",
+        new=addition,
+        before_sha256=journal._edit_digest(raw),
+        guidance="\n".join(guidance),
+    )
+
+
+def _launch_targets(checks, rows):
+    status = checks.get("launch") or {}
+    if (
+        status.get("state") != "OK"
+        or status.get("finding_count") != len(rows)
+        or len(rows) > 128
+    ):
+        return None
+    return (
+        {r.get("table", "") for r in rows if r["rule_id"] == _LAUNCH_RLS},
+        {r.get("path", "") for r in rows if r["rule_id"] == _LAUNCH_ENV},
+    )
+
+
+def launch_repairs(root, result, journal, *, stamp=None):
+    """Plan only bounded local file additions. Never echo detector text or env values."""
+    from datetime import datetime, timezone
+
+    checks = result.get("fast_checks") or {}
+    rows = [r for r in checks.get("findings", ()) if r.get("source") == "launch"]
+    if not rows:
+        return []
+    plan = (
+        [dict(rule=_LAUNCH_KEY, guidance=_LAUNCH_GUIDANCE)]
+        if any(r["rule_id"] == _LAUNCH_KEY for r in rows)
+        else []
+    )
+    targets = _launch_targets(checks, rows)
+    if targets is None:
+        return [
+            *plan,
+            dict(
+                guidance="Launch review incomplete or too large. Review manually before editing."
+            ),
+        ]
+    tables, names = targets
+    edits = []
+    try:
+        if tables:
+            edits.append(
+                _migration_preview(
+                    root,
+                    tables,
+                    stamp or datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S"),
+                    journal,
+                )
+            )
+        if names:
+            edits.append(_ignore_preview(root, names, journal))
+    except (ValueError, OSError):
+        return [
+            *plan,
+            dict(
+                guidance="Cannot safely prepare these files. Check names, links and migration order manually."
+            ),
+        ]
+    return [*plan, *edits]
+
+
+def review_launch(root, result, journal):
+    """Display only the exact additions and fixed, operator-facing guidance."""
+    plan = launch_repairs(root, result, journal)
+    for item in plan:
+        print(item["guidance"])
+        if "new" in item:
+            print(f"@@ {item['path']} (add) @@")
+            for line in item["new"].splitlines():
+                print("+", line)
+    return [item for item in plan if "new" in item]
+
+
+def launch_writes(root, edits, journal):
+    """Re-evaluate affected rules after consent, then use the shared edit journal."""
+    if not edits:
+        return []
+    from .security_sensors import fast_checks
+
+    section = getattr(fast_checks, "_launch_section", None)
+    if not section:
+        raise ValueError(
+            "Launch detector unavailable. Update Code Factory before applying."
+        )
+    status, rows = section(root)
+    stamp = next(
+        (Path(e["path"]).name[:14] for e in edits if e["rule"] == _LAUNCH_RLS), None
+    )
+    plan = launch_repairs(
+        root,
+        {"fast_checks": {"findings": rows, "launch": status}},
+        journal,
+        stamp=stamp,
+    )
+    if edits != [item for item in plan if "new" in item]:
+        raise ValueError("Launch findings changed after preview. Rerun the scan.")
+    writes = []
+    for edit in edits:
+        path = edit["path"]
+        raw = journal._read_current(root, path)
+        if journal._edit_digest(raw) != edit["before_sha256"]:
+            raise ValueError("Launch destination changed after preview.")
+        writes.append((path, raw, (raw or b"") + edit["new"].encode("utf8")))
+    return writes
+
+
+def show_launch_recheck(before, after):
+    """Count disappeared signals only after complete checks on both sides."""
+    from collections import Counter
+
+    def signals(result):
+        checks = result.get("fast_checks") or {}
+        status = checks.get("launch") or {}
+        rows = Counter(
+            (r["rule_id"], r.get("table") if r["rule_id"] == _LAUNCH_RLS else r["path"])
+            for r in checks.get("findings", ())
+            if r.get("source") == "launch"
+        )
+        return rows, status.get("state") == "OK" and status.get("finding_count") == sum(
+            rows.values()
+        )
+
+    old, valid = signals(before)
+    if not old:
+        return
+    current, complete = signals(after)
+    if not (valid and complete):
+        print("Launch Check incomplete. Finding clearance unverified.")
+        return
+    cleared = sum((old - current).values())
+    print(
+        f"Launch Check · {cleared} of {sum(old.values())} previous findings cleared · {sum(current.values())} currently reported. Local files only."
+    )
