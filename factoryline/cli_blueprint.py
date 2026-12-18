@@ -1,10 +1,13 @@
-"""Lazy CLI boundary for the AI-native blueprint contracts."""
+"""CLI commands for blueprint, pack, targets, proofsearch."""
 
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
+
+from .failure_guidance import explain_failure
 
 
 def add_parser(sub: Any) -> None:
@@ -207,8 +210,8 @@ def run(args: Any) -> int:
     from .blueprint import (
         BlueprintError,
         access_profile,
-        build_artifact_chain,
         blueprint_projection,
+        build_artifact_chain,
         librarian_promotion,
         recall_observations,
         reflect_observations,
@@ -258,3 +261,534 @@ def run(args: Any) -> int:
         else result.get("marker", "BLUEPRINT_OK")
     )
     return 0
+
+
+PACK_COMMAND_GROUP = "pack"
+PACK_OWNER = "capability-governance"
+
+
+def add_pack_parser(sub: Any) -> None:
+    """Register pack commands without importing pack validators."""
+    pack = sub.add_parser(
+        "pack", help="list, verify, and install signed mutation-tested capability packs"
+    )
+    pack_sub = pack.add_subparsers(dest="pack_cmd", required=True)
+    pack_sub.add_parser("list", help="list first-party packs and their trust status")
+    validate = pack_sub.add_parser(
+        "validate", help="verify structure, signature, and validator mutations"
+    )
+    validate.add_argument("path")
+    install = pack_sub.add_parser(
+        "install", help="atomically install one verified pack into a workspace"
+    )
+    install.add_argument("path")
+    install.add_argument("--root", default=".")
+    install.add_argument("--force", action="store_true")
+    compose = pack_sub.add_parser(
+        "compose", help="write a compatible, hash-bound pack composition plan"
+    )
+    compose.add_argument("paths", nargs="+")
+    compose.add_argument("--root", default=".")
+    compose.add_argument("--name", default="default")
+    compose.add_argument("--force", action="store_true")
+
+
+def run_pack(args: Any) -> int:
+    """Execute a pack command and render its deterministic JSON receipt."""
+    from .capability_packs import (
+        CapabilityPackError,
+        builtin_packs,
+        compose_packs,
+        install_pack,
+        validate_pack,
+    )
+
+    try:
+        if args.pack_cmd == "list":
+            packs = []
+            for item in builtin_packs():
+                validation = validate_pack(Path(item["path"]))
+                packs.append(
+                    {
+                        "id": item["id"],
+                        "version": item["version"],
+                        "kind": item["kind"],
+                        "target_kind": item.get("target_kind"),
+                        "label": item["label"],
+                        "path": item["path"],
+                        "valid": validation["valid"],
+                        "signature": validation["signature"],
+                        "mutations": validation["mutations"],
+                    }
+                )
+            result = {
+                "schema": "factory.capability_pack.inventory.v1",
+                "packs": packs,
+                "markers": ["PACK_INVENTORY_DERIVED", "PACK_SIGNATURE_BYPASS_DENIED"],
+            }
+        elif args.pack_cmd == "validate":
+            result = validate_pack(Path(args.path), verify_signature=True, mutate=True)
+        elif args.pack_cmd == "install":
+            result = install_pack(Path(args.path), Path(args.root), force=args.force)
+        else:
+            result = compose_packs(
+                [Path(path) for path in args.paths],
+                Path(args.root),
+                name=args.name,
+                force=args.force,
+            )
+    except CapabilityPackError as exc:
+        print(
+            json.dumps(
+                {
+                    "schema": "factory.capability_pack.error.v1",
+                    "status": "failed",
+                    "code": exc.code,
+                    "message": exc.message,
+                    "markers": exc.markers,
+                    "failure": exc.guidance,
+                },
+                indent=2,
+            )
+        )
+        return 1
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0 if result.get("valid", True) else 1
+
+
+TARGET_KINDS = ("agent-ui", "api", "cli", "mcp", "mobile", "web", "worker")
+SUPPORTED_TRIGGERS = ("manual", "cron", "hook", "goal", "heartbeat")
+
+
+def add_targets_parser(sub) -> None:
+    """Register target inventory, compilation, and MVP commands."""
+    targets = sub.add_parser(
+        "targets", help="list target kinds supported by the deterministic compiler"
+    )
+    targets.add_argument(
+        "--json", action="store_true", help="emit the target inventory as JSON"
+    )
+    target = sub.add_parser(
+        "create", help="compile one prompt or PRD into one governed starter target"
+    )
+    target.add_argument(
+        "prompt", nargs="?", help="plain-language intent; mutually exclusive with --prd"
+    )
+    target.add_argument("--prd", help="UTF-8 PRD path; mutually exclusive with prompt")
+    target.add_argument("--target", required=True, choices=TARGET_KINDS)
+    target.add_argument("--out", required=True, help="empty output directory")
+    target.add_argument("--name", help="target slug override")
+    target.add_argument(
+        "--purpose",
+        default="auto",
+        help="auto, developer, healthcare, fintech, marketplace, saas",
+    )
+    target.add_argument("--trigger", default="manual", choices=SUPPORTED_TRIGGERS)
+    target.add_argument(
+        "--deployment-profile",
+        help="deployment route id shown by `factory targets --json`; defaults to the local or preview route",
+    )
+    target.add_argument("--json", action="store_true")
+    mvp = sub.add_parser(
+        "mvp", help="turn one outcome into a contained local web MVP starter"
+    )
+    mvp.add_argument("outcome", help="plain-language outcome for the first MVP")
+    mvp.add_argument(
+        "--root", default=".", help="workspace that receives the new my-mvp directory"
+    )
+    mvp.add_argument(
+        "--name", help="optional product name; the output directory remains my-mvp"
+    )
+    mvp.add_argument(
+        "--purpose",
+        default="auto",
+        help="auto, developer, healthcare, fintech, marketplace, saas",
+    )
+    mvp.add_argument("--json", action="store_true")
+
+
+def run_targets(a) -> int:
+    """Dispatch target commands without executing deployment or publication."""
+    if a.cmd == "targets":
+        from .target_compiler import TARGETS
+
+        payload = {"schema": "factory.targets.v1", "targets": TARGETS}
+        if a.json:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            for target_kind, metadata in TARGETS.items():
+                print(f"{target_kind}: {metadata['label']}")
+                print(f"  {metadata['summary']}")
+                for profile in metadata["deployment_profiles"]:
+                    print(
+                        f"  - {profile['id']}: {profile['label']} [approval: {profile['approval']}]"
+                    )
+        return 0
+    if a.cmd == "create":
+        return _run_create(a)
+    return _run_mvp(a)
+
+
+def _run_create(a) -> int:
+    from .target_compiler import (
+        TargetCompileError,
+        create_target_from_prd,
+        create_target_from_prompt,
+    )
+
+    if bool(a.prompt) == bool(a.prd):
+        payload = {
+            "schema": "factory.target_compile_error.v1",
+            "status": "failed",
+            "code": "SOURCE_EXACTLY_ONE",
+            "marker": "COMPILE_FAILED",
+            "message": "provide exactly one source: prompt or --prd",
+            "failure": explain_failure(
+                "SOURCE_EXACTLY_ONE", "provide exactly one source: prompt or --prd"
+            ),
+        }
+        print(json.dumps(payload, indent=2), file=__import__("sys").stderr)
+        return 2
+    try:
+        if a.prd:
+            result = create_target_from_prd(
+                Path(a.prd),
+                target=a.target,
+                out_dir=Path(a.out),
+                name=a.name,
+                purpose=a.purpose,
+                trigger=a.trigger,
+                deployment_profile=a.deployment_profile,
+            )
+        else:
+            result = create_target_from_prompt(
+                a.prompt,
+                target=a.target,
+                out_dir=Path(a.out),
+                name=a.name,
+                purpose=a.purpose,
+                trigger=a.trigger,
+                deployment_profile=a.deployment_profile,
+            )
+    except (TargetCompileError, UnicodeDecodeError) as exc:
+        code = (
+            exc.code if isinstance(exc, TargetCompileError) else "PRD_ENCODING_INVALID"
+        )
+        message = (
+            exc.message
+            if isinstance(exc, TargetCompileError)
+            else "PRD must be valid UTF-8"
+        )
+        payload = {
+            "schema": "factory.target_compile_error.v1",
+            "status": "failed",
+            "code": code,
+            "marker": "COMPILE_FAILED",
+            "message": message,
+            "failure": exc.guidance
+            if isinstance(exc, TargetCompileError)
+            else explain_failure(code, message),
+        }
+        print(json.dumps(payload, indent=2), file=__import__("sys").stderr)
+        return 1
+    if a.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"target compiled: {result['out_dir']}")
+        print(f"kind           : {result['target_kind']}")
+        print(f"state          : {result['status']}")
+        print(
+            f"deploy route   : {result['deployment']['profile']['label']} ({result['deployment']['selected_profile_id']})"
+        )
+        print(f"deploy approval: {result['deployment']['profile']['approval']}")
+        print(f"receipt        : {result['receipt']}")
+    return 0
+
+
+def _run_mvp(a) -> int:
+    from .target_compiler import TargetCompileError, create_target_from_prompt
+
+    root = Path(a.root).resolve()
+    try:
+        result = create_target_from_prompt(
+            a.outcome,
+            target="web",
+            out_dir=root / "my-mvp",
+            name=a.name,
+            purpose=a.purpose,
+            trigger="manual",
+        )
+    except TargetCompileError as exc:
+        payload = {
+            "schema": "factory.mvp.error.v1",
+            "status": "failed",
+            "code": exc.code,
+            "marker": "MVP_STARTER_FAILED",
+            "message": exc.message,
+            "failure": exc.guidance,
+        }
+        print(
+            json.dumps(payload, indent=2)
+            if a.json
+            else f"MVP starter failed: {exc.code}: {exc.message}",
+            file=__import__("sys").stderr,
+        )
+        return 1
+    payload = {
+        "schema": "factory.mvp.v1",
+        "marker": "MVP_STARTER_CONTAINED",
+        "markers": sorted(
+            set(
+                result["markers"] + ["MVP_STARTER_CONTAINED", "MVP_PROOF_PATH_EXPLICIT"]
+            )
+        ),
+        "status": result["status"],
+        "out_dir": result["out_dir"],
+        "target_kind": result["target_kind"],
+        "name": result["name"],
+        "output_map": result["output_map"],
+        "output_map_sha256": result["output_map_sha256"],
+        "next_proof_commands": result["next_commands"],
+        "authority": {
+            "execution": False,
+            "approval": False,
+            "publication": False,
+            "deployment": False,
+            "signing": False,
+            "messaging": False,
+            "credential": False,
+            "connector": False,
+        },
+        "claims": result["claims"],
+    }
+    if a.json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        print("Your local MVP starter is ready.")
+        print(f"path       : {payload['out_dir']}")
+        print(f"output map : {payload['output_map']}")
+        print("next proof :")
+        for command in payload["next_proof_commands"]:
+            print(f"  {command}")
+        print(
+            "boundary   : deployment, publication, credentials, connectors, and messages remain unavailable"
+        )
+    return 0
+
+
+PROOFSEARCH_COMMAND_GROUP = "proofsearch"
+PROOFSEARCH_OWNER = "proof-evidence-maintainers"
+
+
+def add_proofsearch_parser(sub: Any) -> None:
+    """Register proof-search and worklog commands without loading engines."""
+    worklog = sub.add_parser(
+        "worklog",
+        help="draft a local review-required update from one sealed Oracle Contract; never posts externally",
+    )
+    worklog_sub = worklog.add_subparsers(required=True, dest="worklog_cmd")
+    draft = worklog_sub.add_parser(
+        "draft", help="write one immutable local proof worklog draft"
+    )
+    draft.add_argument("--root", default=".")
+    draft.add_argument(
+        "--contract",
+        required=True,
+        help="workspace-relative current sealed Oracle Contract",
+    )
+    draft.add_argument("--out", help="workspace-relative immutable local draft path")
+    draft.add_argument("--json", action="store_true")
+    verify = worklog_sub.add_parser(
+        "verify", help="verify one local proof worklog draft and current Oracle binding"
+    )
+    verify.add_argument("draft")
+    verify.add_argument("--root", default=".")
+    verify.add_argument("--json", action="store_true")
+    status = worklog_sub.add_parser(
+        "status", help="read bounded local proof worklog facts without posting anything"
+    )
+    status.add_argument("--root", default=".")
+    status.add_argument("--json", action="store_true")
+
+    proof = sub.add_parser(
+        "proofsearch", help="compare hash-bound repair candidates without applying them"
+    )
+    proof_sub = proof.add_subparsers(required=True, dest="proofsearch_cmd")
+    plan = proof_sub.add_parser(
+        "plan", help="seal one graph divergence and its exact proof-impact slice"
+    )
+    plan.add_argument("--root", default=".")
+    plan.add_argument("--baseline", required=True)
+    plan.add_argument("--candidate", required=True)
+    plan.add_argument("--changed", action="append", required=True)
+    plan.add_argument("--out", required=True)
+    plan.add_argument("--json", action="store_true")
+    evaluate = proof_sub.add_parser(
+        "evaluate", help="verify, reject, and rank supplied candidate evidence"
+    )
+    evaluate.add_argument("request")
+    evaluate.add_argument("--root", default=".")
+    evaluate.add_argument("--out", required=True)
+    evaluate.add_argument("--json", action="store_true")
+    verify = proof_sub.add_parser(
+        "verify", help="verify one sealed ProofSearch evaluation and its evidence"
+    )
+    verify.add_argument("evaluation")
+    verify.add_argument("--root", default=".")
+    verify.add_argument("--json", action="store_true")
+    frontier = proof_sub.add_parser(
+        "frontier", help="rank or verify the next evidence experiment"
+    )
+    frontier_sub = frontier.add_subparsers(required=True, dest="frontier_cmd")
+    frontier_plan = frontier_sub.add_parser(
+        "plan", help="rank the next evidence experiment without executing it"
+    )
+    frontier_plan.add_argument("request")
+    frontier_plan.add_argument("--root", default=".")
+    frontier_plan.add_argument("--out", required=True)
+    frontier_plan.add_argument("--json", action="store_true")
+    frontier_verify = frontier_sub.add_parser(
+        "verify", help="verify one sealed evidence frontier"
+    )
+    frontier_verify.add_argument("frontier")
+    frontier_verify.add_argument("--root", default=".")
+    frontier_verify.add_argument("--json", action="store_true")
+
+
+def _run_worklog(args: Any) -> int:
+    from .proof_worklog import (
+        ProofWorklogError,
+        create_proof_worklog,
+        proof_worklog_projection,
+        verify_proof_worklog,
+    )
+
+    root = Path(args.root).resolve()
+    try:
+        if args.worklog_cmd == "draft":
+            result = create_proof_worklog(
+                root, Path(args.contract), Path(args.out) if args.out else None
+            )
+        elif args.worklog_cmd == "verify":
+            result = verify_proof_worklog(root, Path(args.draft))
+        else:
+            result = proof_worklog_projection(root)
+        code = (
+            0
+            if result.get("ok", True) and int(result.get("invalid_count", 0)) == 0
+            else 1
+        )
+    except (
+        ProofWorklogError,
+        OSError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+        ValueError,
+    ) as exc:
+        result = {
+            "schema": "factory.proof-worklog.error.v1",
+            "marker": "PROOF_WORKLOG_INPUT_REJECTED",
+            "code": getattr(exc, "code", "E_PROOF_WORKLOG_SCHEMA"),
+            "message": str(exc),
+        }
+        code = 2
+    print(
+        json.dumps(result, indent=2, sort_keys=True),
+        file=sys.stderr if code else sys.stdout,
+    )
+    return code
+
+
+def _proofsearch_payload(
+    args: Any,
+    create_plan: Any,
+    evaluate: Any,
+    plan_frontier: Any,
+    verify_frontier: Any,
+    verify_evaluation: Any,
+) -> dict[str, Any]:
+    if args.proofsearch_cmd == "plan":
+        return create_plan(
+            Path(args.root),
+            Path(args.baseline),
+            Path(args.candidate),
+            args.changed,
+            Path(args.out),
+        )
+    if args.proofsearch_cmd == "evaluate":
+        return evaluate(Path(args.root), Path(args.request), Path(args.out))
+    if args.proofsearch_cmd == "frontier":
+        if args.frontier_cmd == "plan":
+            return plan_frontier(Path(args.root), Path(args.request), Path(args.out))
+        return verify_frontier(Path(args.root), Path(args.frontier))
+    return verify_evaluation(Path(args.root), Path(args.evaluation))
+
+
+def _proofsearch_error(exc: Exception, frontier_error: type[Exception]) -> int:
+    schema = (
+        "factory.evidence-frontier.error.v1"
+        if isinstance(exc, frontier_error)
+        else "factory.proofsearch.error.v1"
+    )
+    print(
+        json.dumps({"schema": schema, "code": exc.code, "message": str(exc)}, indent=2),
+        file=sys.stderr,
+    )
+    return 2
+
+
+def _print_proofsearch_payload(args: Any, payload: dict[str, Any]) -> None:
+    if args.json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        print("factory ProofSearch (review only)")
+        print("=" * 44)
+        print(f"marker : {payload['marker']}")
+        if "winner" in payload:
+            print(f"winner : {payload['winner'] or 'none'}")
+        if "next_experiment" in payload:
+            print(f"next evidence : {payload['next_experiment'] or 'none'}")
+        if "path" in payload:
+            print(f"receipt: {payload['path']}")
+        print("apply  : locked")
+
+
+def _proofsearch_exit_code(args: Any, payload: dict[str, Any]) -> int:
+    if args.proofsearch_cmd == "verify" or (
+        args.proofsearch_cmd == "frontier" and args.frontier_cmd == "verify"
+    ):
+        return 0 if payload["valid"] else 1
+    return 0
+
+
+def _run_proofsearch(args: Any) -> int:
+    from .evidence_frontier import (
+        EvidenceFrontierError,
+        plan_evidence_frontier,
+        verify_evidence_frontier,
+    )
+    from .proofsearch import (
+        ProofSearchError,
+        create_proofsearch_plan,
+        evaluate_proofsearch,
+        verify_proofsearch_evaluation,
+    )
+
+    try:
+        payload = _proofsearch_payload(
+            args,
+            create_proofsearch_plan,
+            evaluate_proofsearch,
+            plan_evidence_frontier,
+            verify_evidence_frontier,
+            verify_proofsearch_evaluation,
+        )
+    except (ProofSearchError, EvidenceFrontierError) as exc:
+        return _proofsearch_error(exc, EvidenceFrontierError)
+    _print_proofsearch_payload(args, payload)
+    return _proofsearch_exit_code(args, payload)
+
+
+def run_proofsearch(args: Any) -> int:
+    """Dispatch proof evidence commands lazily."""
+    return _run_worklog(args) if args.cmd == "worklog" else _run_proofsearch(args)

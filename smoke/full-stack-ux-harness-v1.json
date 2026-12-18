@@ -3,7 +3,7 @@
     {
       "name": "full_stack_ux_harness_rejects_weakened_evidence_and_authority",
       "kind": "python",
-      "run": "import os, pytest\nos.environ['PYTEST_DISABLE_PLUGIN_AUTOLOAD']='1'\nassert pytest.main(['-q', 'tests/test_full_stack_ux_harness.py', 'tests/test_ide_playbook.py', '-k', 'not visual']) == 0\n",
+      "run": "import os, pytest\nos.environ['PYTEST_DISABLE_PLUGIN_AUTOLOAD']='1'\nassert pytest.main(['-q', 'tests/test_full_stack_ux_harness.py', 'tests/test_adoption_guide.py', '-k', 'not visual']) == 0\n",
       "covers": [
         "REQ_HARNESS_CLOSED_SET",
         "REQ_HARNESS_PROVENANCE",

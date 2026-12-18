@@ -2000,7 +2000,7 @@ def test_negative_type_expectation_config_and_source_changes_invalidate_cache(tm
     "body,expected", [("pass", True), ("assert True", True), ("opaque()", False)]
 )
 def test_obvious_empty_body_contract_keeps_opaque_calls_unresolved(body, expected):
-    from factoryline import type_intent_hollow as proof
+    from factoryline import test_oracle_misuse as proof
 
     node = ast.parse("def test_behavior():\n    " + body + "\n").body[0]
     assert proof.obviously_empty_test_body(node) is expected

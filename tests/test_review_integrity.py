@@ -239,7 +239,7 @@ def _database_context_project(root, dialect="sqlite"):
 def test_bounded_inert_registered_callback_proof(
     registration, mutation, dispatch, expected
 ):
-    from factoryline.test_callback_closure import inert_registered_callback_body
+    from factoryline.test_oracle_misuse import inert_registered_callback_body
 
     source = (
         "def test_behavior():\n    checks = []\n    def register(fn):\n        "
@@ -291,7 +291,7 @@ def _inert_registry_source(
 
 
 def test_bounded_inert_registry_rejects_effects_and_shadowed_bindings():
-    from factoryline.test_callback_closure import inert_registered_callback_body
+    from factoryline.test_oracle_misuse import inert_registered_callback_body
 
     sources = [
         _inert_registry_source(
@@ -366,7 +366,7 @@ def test_bounded_inert_registry_rejects_effects_and_shadowed_bindings():
 
 
 def test_bounded_inert_registry_proof_is_name_independent():
-    from factoryline.test_callback_closure import inert_registered_callback_body
+    from factoryline.test_oracle_misuse import inert_registered_callback_body
 
     function = ast.parse(
         "def test_behavior():\n    tasks = []\n    def install(handler):\n"
@@ -7533,7 +7533,7 @@ def test_lifecycle_binding_dependency_change_invalidates_cache(
 def test_live_registry_helper_mutations_invalidate_oracle_cache(
     tmp_path, monkeypatch, name, mutation
 ):
-    from factoryline import review_audits as scanner, test_callback_closure as closure
+    from factoryline import review_audits as scanner, test_oracle_misuse as closure
 
     (tmp_path / "test_case.py").write_text("def test_case():\n    pass\n")
     scanner._oracle_context_cache_clear()

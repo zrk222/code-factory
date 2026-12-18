@@ -3560,17 +3560,17 @@ def _oracle_context_cache_key(
         for module in (type_intent_hollow, type_intent_provider_provenance)
         for helper in module.CACHE_HELPERS
     )
-    helpers += test_callback_closure.CACHE_HELPERS
+    helpers += oracle_misuse.CALLBACK_HELPERS
     helpers += (
         integrity._lexical_nodes,
         _body_nodes,
         builtins.compile,
-        getattr(test_callback_closure, "compile", builtins.compile),
+        getattr(oracle_misuse, "compile", builtins.compile),
     )
     helpers += tuple(
         getattr(module, helper.__name__, None)
-        for helper in test_callback_closure.CACHE_HELPERS
-        for module in (test_callback_closure, integrity)
+        for helper in oracle_misuse.CALLBACK_HELPERS
+        for module in (test_callback_closure, oracle_misuse, integrity)
     )
     helpers += mock_fixture_provenance.CACHE_HELPERS + tuple(
         vars(mock_fixture_provenance).get(getattr(helper, "__name__", ""))
@@ -4299,12 +4299,9 @@ def _weak_test_oracle_finding(
         return None
     nodes = _test_oracle_body_nodes(node, aliases)
     from . import test_oracle_misuse as oracle_misuse
-    from . import test_callback_closure
     from . import mock_fixture_provenance
 
-    uninvoked = test_callback_closure.uninvoked_click_callback(
-        node, aliases, helper_names
-    )
+    uninvoked = oracle_misuse.uninvoked_click_callback(node, aliases, helper_names)
 
     weak = [
         (
@@ -4410,7 +4407,7 @@ def _hollow_test_finding(
         else {}
     )
     if not _test_has_captured_autouse(node, oracle_context or {}) and (
-        type_intent_hollow.obviously_empty_test_body(node)
+        oracle_misuse.obviously_empty_test_body(node)
         or type_intent_hollow.inert_type_assertion_only_oracle(
             node,
             aliases,

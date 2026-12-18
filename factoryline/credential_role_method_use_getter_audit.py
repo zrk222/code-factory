@@ -5950,7 +5950,7 @@ class _SourceTestScope:
 def _source_test_scope_evidence(index, path, assignment, secret):
     """Prove a modeled source-scope role; never infer runtime isolation."""
     from . import credential_identity_audit as audit
-    from .unittest_client_audit import _StoredTestClientCredential
+    from .django_class_fixture_audit import _StoredTestClientCredential
 
     try:
         proof = _SourceTestScope(index, path, assignment, secret)

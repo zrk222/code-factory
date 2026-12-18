@@ -1566,7 +1566,7 @@ def _build_parser(
 
     add_deep_audit_parser(sub)
 
-    from .cli_proofsearch import add_parser as add_proofsearch_parser
+    from .cli_blueprint import add_proofsearch_parser
 
     add_proofsearch_parser(sub)
 
@@ -1577,7 +1577,7 @@ def _build_parser(
     from .cli_revenue import add_parser as add_revenue_parser
 
     add_revenue_parser(sub)
-    from .cli_saas import add_parser as add_saas_parser
+    from .cli_assurance import add_saas_parser
 
     add_saas_parser(sub)
 
@@ -1597,11 +1597,11 @@ def _build_parser(
 
     add_integrations_parser(sub)
 
-    from .cli_artifacts import add_parser as add_artifacts_parser
+    from .cli_evidence_chain import add_artifacts_parser
 
     add_artifacts_parser(sub)
 
-    from .cli_pr import add_parser as add_pr_parser
+    from .cli_evidence_chain import add_pr_parser
 
     add_pr_parser(sub)
 
@@ -1611,7 +1611,7 @@ def _build_parser(
 
     add_launch_parser(sub)
 
-    from .cli_pack import add_parser as add_pack_parser
+    from .cli_blueprint import add_pack_parser
 
     add_pack_parser(sub)
 
@@ -1630,11 +1630,11 @@ def _build_parser(
 
     add_ops_parser(sub)
 
-    from .cli_verifier import add_parser as add_verifier_parser
+    from .cli_evidence_chain import add_verifier_parser
 
     add_verifier_parser(sub)
 
-    from .cli_targets import add_parser as add_targets_parser
+    from .cli_blueprint import add_targets_parser
 
     add_targets_parser(sub)
 
@@ -2037,7 +2037,7 @@ def _build_parser(
     context_verify.add_argument("receipt")
     context_verify.add_argument("--json", action="store_true")
 
-    from .cli_grill import add_parser as add_grill_parser
+    from .cli_governance import add_grill_parser
 
     add_grill_parser(sub)
 
@@ -2292,9 +2292,6 @@ _DIRECT_ROUTES = {
         ("cli_blueprint", "blueprint"),
         ("update_notifier", "update"),
         ("cli_foundations", "architecture external journey efficiency telemetry"),
-        ("cli_grill", "grill"),
-        ("cli_verifier", "verifier"),
-        ("cli_targets", "targets create mvp"),
         ("cli_runtime_proof", "admission e2e reality"),
         ("cli_authority", "proof-continuity oracle semantic-authority"),
         (
@@ -2303,8 +2300,6 @@ _DIRECT_ROUTES = {
         ),
         ("cli_domain", "ontology mission-control"),
         ("cli_deep_audit", "deep-audit runtime-audit senior"),
-        ("cli_proofsearch", "worklog proofsearch"),
-        ("cli_pack", "pack"),
         ("cli_studio", "studio"),
         ("cli_audit", "audit"),
         ("cli_first_lap", "first-lap first-proof scan check adopt"),
@@ -2317,20 +2312,38 @@ _DIRECT_ROUTES = {
         ("cli_governance", "memory intent judgment"),
         ("cli_evidence_chain", "change proof-ops proof-review"),
         ("cli_revenue", "revenue"),
-        ("cli_saas", "saas"),
         ("cli_github", "github"),
         ("cli_ide", "repair jetbrains"),
         ("cli_release", "release"),
         ("cli_integrations", "mcp junie issues muse"),
-        ("cli_artifacts", "attest passport verify-passport challenge coverage policy"),
         ("cli_enterprise", "enterprise"),
         ("cli_controls", "control controls"),
         ("cli_assurance", "assurance"),
-        ("cli_pr", "pr-pack optimize-pr"),
         ("cli_app", "app"),
     )
     for command in commands.split()
 }
+_GROUP_HANDLERS = {
+    command: (module, name)
+    for module, name, commands in (
+        (
+            "cli_evidence_chain",
+            "artifacts",
+            "attest passport verify-passport challenge coverage policy",
+        ),
+        ("cli_evidence_chain", "pr", "pr-pack optimize-pr"),
+        ("cli_evidence_chain", "verifier", "verifier"),
+        ("cli_governance", "grill", "grill"),
+        ("cli_assurance", "saas", "saas"),
+        ("cli_blueprint", "pack", "pack"),
+        ("cli_blueprint", "targets", "targets create mvp"),
+        ("cli_blueprint", "proofsearch", "worklog proofsearch"),
+    )
+    for command in commands.split()
+}
+_DIRECT_ROUTES.update(
+    {cmd: (module, f"run_{name}") for cmd, (module, name) in _GROUP_HANDLERS.items()}
+)
 _DIRECT_ROUTES.update(
     {
         "commercial": ("cli_enterprise", "run_commercial"),
@@ -4670,7 +4683,12 @@ def group_parser(command: str) -> argparse.ArgumentParser:
     """Build a fresh parser without loading unrelated command implementations."""
     module = FAST_GROUP_MODULES[command]
     register = _PARSER_ONLY.get(module)
-    if command == "telemetry":
+    if command in _GROUP_HANDLERS:
+        _, name = _GROUP_HANDLERS[command]
+        register = getattr(
+            import_module("." + module, __package__), f"add_{name}_parser"
+        )
+    elif command == "telemetry":
         register = add_telemetry_parser
     elif command == "launch":
         from .cli_foundations import add_launch_parser as register

@@ -1,10 +1,16 @@
+"""Regression coverage for provider router, provider scope cache, provider mutations."""
+
 from __future__ import annotations
 
-from pathlib import Path
+import ast
 import json
+from pathlib import Path
 
 import pytest
+from test_continuity import _pipeline
+from test_runtime_audit_integrity import _JSON_CLIENT, _json_enum_graph
 
+from factoryline import finite_capture
 from factoryline.provider_router import (
     ProviderRouterError,
     create_provider_policy,
@@ -12,7 +18,6 @@ from factoryline.provider_router import (
     route_provider,
     verify_provider_policy,
 )
-from test_continuity import _pipeline
 
 
 def _providers():
@@ -240,10 +245,12 @@ def test_router_enforces_execution_capability_privacy_latency_and_output_rails(
 def test_router_verifies_one_snapshot_and_respects_remaining_budget(
     tmp_path, monkeypatch
 ):
+    from unittest.mock import Mock
+
+    from test_continuity import _approve, _receipt
+
     from factoryline import provider_router as router
     from factoryline.mission_graph import apply_mission_event
-    from test_continuity import _approve, _receipt
-    from unittest.mock import Mock
 
     mission = _pipeline(tmp_path, max_cost_usd=10.0, max_tokens=10000)
     path = Path(mission["path"])
@@ -322,3 +329,125 @@ def test_late_route_protects_risk_retries_and_quality_floor():
     status["attempts"] = 1
     status["milestone_progress"]["failed"] = 1
     assert tier("medium") == "frontier"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("eval(value)\n", True),
+        ("def handler(value):\n    return eval(value)\n", False),
+        ("def handler(value=eval(source)):\n    return value\n", True),
+        ("handler = lambda value: eval(value)\n", False),
+        ("class Handler:\n    value = eval(source)\n", True),
+        ('exec("eval(value)")\n', True),
+        ("def dangerous():\n    eval(value)\ndangerous()\n", True),
+        ("class Handler(Base):\n    pass\nHandler()\n", True),
+    ],
+)
+def test_provider_risk_preserves_module_scope(source, expected):
+    assert (
+        finite_capture._fixed_eval_builtin_provider_risk(ast.parse(source)) is expected
+    )
+
+
+def test_provider_risk_reuses_parent_map_only_within_one_tree(monkeypatch):
+    original = finite_capture._fixed_eval_module_scope
+    calls = []
+
+    def observe(tree, target, parents=None):
+        before = len(parents)
+        result = original(tree, target, parents)
+        calls.append((parents, before, len(parents)))
+        return result
+
+    monkeypatch.setattr(finite_capture, "_fixed_eval_module_scope", observe)
+    tree = ast.parse("def handler(value):\n" + "    eval(value)\n" * 12)
+    assert finite_capture._fixed_eval_builtin_provider_risk(tree) is False
+    first = calls[0][0]
+    assert len(calls) == 12
+    assert calls[0][1] == 0 and calls[0][2] > 0
+    assert all(parents is first and before > 0 for parents, before, _ in calls[1:])
+    calls.clear()
+    other = ast.parse("def other(value):\n    eval(value)\n")
+    assert finite_capture._fixed_eval_builtin_provider_risk(other) is False
+    assert calls[0][0] is not first and calls[0][1] == 0
+
+
+def test_provider_scope_cache_does_not_survive_tree_mutation():
+    tree = ast.parse("def handler(value):\n    eval(value)\n")
+    assert finite_capture._fixed_eval_builtin_provider_risk(tree) is False
+    expression = tree.body[0].body.pop()
+    tree.body[0].body.append(ast.Pass())
+    tree.body.append(expression)
+    assert finite_capture._fixed_eval_builtin_provider_risk(tree) is True
+
+
+_MUTATIONS = [
+    'setattr(httpx.AsyncClient, "post", replacement)\n',
+    'httpx.AsyncClient.__setattr__("post", replacement)\n',
+    "HTTPClient = httpx.AsyncClient\nHTTPClient.post = replacement\n",
+    "HTTPClient = httpx.AsyncClient\nHTTPClient.post.__code__ = replacement\n",
+    "opaque(httpx.AsyncClient)\n",
+    "HTTPClient = httpx.AsyncClient\nopaque(HTTPClient)\n",
+    "HTTPClient = httpx.AsyncClient\nopaque({'provider': HTTPClient})\n",
+    "HTTPClient = httpx.AsyncClient\nHTTPClient = choose()\n"
+    "HTTPClient.post = replacement\n",
+]
+
+
+@pytest.mark.parametrize("mutation", _MUTATIONS)
+def test_provider_mutation_or_escape_retains_json_finding(tmp_path, mutation):
+    source = _JSON_CLIENT.replace("import httpx\n", "import httpx\n" + mutation, 1)
+    graph = _json_enum_graph(tmp_path, client_source=source)
+    assert graph.complete
+    assert not graph._provider_is_unmodified("httpx", {"AsyncClient"})
+    assert (
+        tmp_path.resolve() / "common.py",
+        3,
+        "REGISTER_INVALID_PASSWORD",
+    ) not in graph.witnesses()
+
+
+def test_alias_tracks_every_provider_binding(tmp_path):
+    mutation = (
+        "HTTPClient = httpx.AsyncClient\n"
+        "HTTPClient = pytest.fixture\n"
+        "HTTPClient.post = replacement\n"
+    )
+    source = _JSON_CLIENT.replace("import httpx\n", "import httpx\n" + mutation, 1)
+    graph = _json_enum_graph(tmp_path, client_source=source)
+    assert graph.complete
+    assert not graph._provider_is_unmodified("httpx", {"AsyncClient"})
+    assert not graph._provider_is_unmodified("pytest", {"fixture"})
+    assert not graph.witnesses()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        _JSON_CLIENT,
+        _JSON_CLIENT + "\ndef accepts(client: httpx.AsyncClient):\n    return client\n",
+    ],
+)
+def test_canonical_construction_and_annotations_remain_source_proven(tmp_path, source):
+    graph = _json_enum_graph(tmp_path, client_source=source)
+    assert graph.complete
+    assert graph._provider_is_unmodified("httpx", {"AsyncClient"})
+    assert (
+        tmp_path.resolve() / "common.py",
+        3,
+        "REGISTER_INVALID_PASSWORD",
+    ) in graph.witnesses()
+
+
+@pytest.mark.parametrize("length", [20, 100])
+def test_long_alias_chain_from_provider_is_an_opaque_escape(tmp_path, length):
+    assignments = ["Alias0 = httpx.AsyncClient"]
+    assignments.extend(f"Alias{index} = Alias{index - 1}" for index in range(1, length))
+    assignments.append(f"Alias{length - 1}.post = replacement")
+    mutation = "\n".join(assignments) + "\n"
+    source = _JSON_CLIENT.replace("import httpx\n", "import httpx\n" + mutation, 1)
+    graph = _json_enum_graph(tmp_path, client_source=source)
+    assert graph.complete
+    assert not graph._provider_is_unmodified("httpx", {"AsyncClient"})
+    assert not graph.witnesses()

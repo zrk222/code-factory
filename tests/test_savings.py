@@ -1,9 +1,14 @@
+"""Regression coverage for savings, savings decimal exactness."""
+
 from __future__ import annotations
 
 import json
+import pathlib
+import tempfile
 
 import pytest
 
+from factoryline.cli import main
 from factoryline.savings import (
     PROVIDER_USAGE_SCHEMA,
     SavingsError,
@@ -11,7 +16,6 @@ from factoryline.savings import (
     public_savings_report,
     record_savings_pair,
 )
-from factoryline.cli import main
 
 
 def test_equivalent_token_delta_keeps_unknown_zero_and_negative_distinct():
@@ -37,6 +41,7 @@ def test_equivalent_token_delta_keeps_unknown_zero_and_negative_distinct():
 
 def test_register_savings_cli_rejects_two_sources_for_the_same_arm():
     from argparse import ArgumentParser
+
     from factoryline.savings import register_savings_cli
 
     parser = ArgumentParser()
@@ -283,6 +288,7 @@ def test_savings_cli_compares_exact_usage_files_and_keeps_their_digests(
     tmp_path, capsys
 ):
     from hashlib import sha256
+
     from factoryline.run_metrics import RUN_SCHEMA
 
     baseline = tmp_path / "baseline.json"
@@ -513,3 +519,50 @@ def test_savings_rejects_invalid_provider_usage(tmp_path, provider, changes, mes
         )
     assert problem.value.code == "USAGE_INVALID"
     assert not (tmp_path / ".factory" / "savings" / "provider.json").exists()
+
+
+def _rec(baseline_cost, factory_cost, **kw):
+    root = pathlib.Path(tempfile.mkdtemp())
+    ev = root / "e.txt"
+    ev.write_text("identical outcome")
+    return record_savings_pair(
+        root,
+        "pair-x",
+        {"elapsed_ms": 1000, "tokens": 500, "cost_usd": baseline_cost},
+        {"elapsed_ms": 400, "tokens": 200, "cost_usd": factory_cost},
+        equivalent_outcome=True,
+        evidence=ev,
+        **kw,
+    )["savings"]
+
+
+def test_cost_saved_has_no_float_artifact():
+    assert _rec(0.10, 0.04)["cost_saved_usd"] == 0.06
+
+
+def test_cost_saved_repr_is_clean():
+    # The receipt is serialized and read by humans; repr must not leak binary noise.
+    assert repr(_rec(0.10, 0.04)["cost_saved_usd"]) == "0.06"
+
+
+def test_micro_costs_survive():
+    # LLM costs are frequently sub-cent. Fixing floats must not round them away.
+    assert _rec(0.000015, 0.000009)["cost_saved_usd"] == 0.000006
+
+
+def test_rate_has_no_float_artifact():
+    assert _rec(0.30, 0.10)["cost_savings_rate"] == pytest.approx(2 / 3)
+    assert repr(_rec(0.10, 0.04)["cost_savings_rate"]) == "0.6"
+
+
+def test_negative_savings_preserved_exactly():
+    s = _rec(0.04, 0.10)
+    assert s["cost_saved_usd"] == -0.06
+    assert repr(s["cost_saved_usd"]) == "-0.06"
+
+
+@pytest.mark.parametrize("cost", [float("nan"), float("inf"), 10**400])
+def test_cost_must_be_finite(cost):
+    with pytest.raises(SavingsError, match="cost_usd must be finite") as problem:
+        _rec(0.10, cost)
+    assert problem.value.code == "COST_INVALID"
