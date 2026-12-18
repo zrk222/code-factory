@@ -1373,3 +1373,252 @@ def app(environ, start_response):
         ],
     )
     return [body]
+
+
+COMMERCE_HARNESS_SCHEMA = "factory.commerce-redemption-check.v1"
+POST_LAUNCH_WATCH_SCHEMA = "factory.post-launch-watch.v1"
+
+
+def _stripe_sig_header(body: bytes, secret: str, ts: int) -> str:
+    mac = hmac.new(
+        secret.encode(), f"{ts}.".encode() + body, hashlib.sha256
+    ).hexdigest()
+    return f"t={ts},v1={mac}"
+
+
+def _loopback_post(
+    port: int, path: str, body: bytes, headers: dict[str, str]
+) -> tuple[int, dict[str, Any]]:
+    import urllib.error
+    import urllib.request
+
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}{path}",
+        data=body,
+        headers={"Content-Type": "application/json", **headers},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read().decode("utf-8"))
+
+
+def _make_harness_config(folder: Path) -> ServiceConfig:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    key = Ed25519PrivateKey.generate()
+    key_path = folder / "issuer.pem"
+    key_path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    return ServiceConfig(
+        signing_key_path=key_path,
+        keyid="harness-k1",
+        identity="code-factory-harness",
+        issuer="https://entitlements.local.test",
+        covered_min="0.50.0",
+        covered_max="0.99.9",
+        state_path=folder / "state.json",
+        webhook_secret=secrets.token_hex(16),
+        port=0,
+        stripe_price_ids=frozenset({"price_launch_safe_monthly"}),
+        stripe_payment_link="plink_launch_safe",
+        sandbox=True,
+    )
+
+
+def _run_harness_roundtrip(
+    port: int, server: EntitlementHTTPServer, config: ServiceConfig
+) -> dict[str, bool]:
+    from .enterprise_receipts import verify_entitlement_envelope
+
+    now = int(time.time())
+    checkout = json.dumps(
+        {
+            "id": "evt_harness_checkout",
+            "created": now,
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": "cs_test_" + "a" * 28,
+                    "mode": "subscription",
+                    "subscription": "sub_harness_1",
+                    "customer": "cus_harness_1",
+                    "payment_link": config.stripe_payment_link,
+                    "payment_status": "paid",
+                    "customer_details": {"email": "buyer@example.test"},
+                }
+            },
+        }
+    ).encode()
+    bad_status, _ = _loopback_post(
+        port, "/stripe-webhook", checkout, {"Stripe-Signature": "t=1,v1=bad"}
+    )
+    ok_checkout, _ = _loopback_post(
+        port,
+        "/stripe-webhook",
+        checkout,
+        {"Stripe-Signature": _stripe_sig_header(checkout, config.webhook_secret, now)},
+    )
+    sub_obj = {
+        "id": "sub_harness_1",
+        "customer": "cus_harness_1",
+        "status": "active",
+        "current_period_start": now - 60,
+        "current_period_end": now + 86400 * 30,
+        "items": {
+            "data": [{"price": {"id": "price_launch_safe_monthly"}, "quantity": 1}]
+        },
+    }
+    sub_evt = json.dumps(
+        {
+            "id": "evt_harness_sub",
+            "created": now + 1,
+            "type": "customer.subscription.created",
+            "data": {"object": sub_obj},
+        }
+    ).encode()
+    ok_sub, _ = _loopback_post(
+        port,
+        "/stripe-webhook",
+        sub_evt,
+        {"Stripe-Signature": _stripe_sig_header(sub_evt, config.webhook_secret, now)},
+    )
+    keys = list(server.state._data.get("license_keys", {}))
+    license_key = keys[0] if keys else ""
+    act_status, act_body = _loopback_post(
+        port, "/activate", json.dumps({"license_key": license_key}).encode(), {}
+    )
+    seat = (
+        verify_entitlement_envelope(
+            act_body["envelope"], trust_root=config.effective_trust_root()
+        )
+        if act_status == 200
+        else None
+    )
+    del_evt = json.dumps(
+        {
+            "id": "evt_harness_del",
+            "created": now + 2,
+            "type": "customer.subscription.deleted",
+            "data": {"object": sub_obj},
+        }
+    ).encode()
+    ok_del, _ = _loopback_post(
+        port,
+        "/stripe-webhook",
+        del_evt,
+        {"Stripe-Signature": _stripe_sig_header(del_evt, config.webhook_secret, now)},
+    )
+    revoked_status, _ = _loopback_post(
+        port, "/activate", json.dumps({"license_key": license_key}).encode(), {}
+    )
+    return {
+        "bad_webhook_signature_rejected": bad_status in {400, 401},
+        "checkout_webhook_accepted": ok_checkout == 200,
+        "subscription_mint_accepted": ok_sub == 200,
+        "license_activation_verified": act_status == 200
+        and seat is not None
+        and seat.subject == "buyer@example.test",
+        "revocation_fails_closed": ok_del == 200 and revoked_status == 409,
+    }
+
+
+def verify_commerce_redemption_harness() -> dict[str, Any]:
+    """Run an isolated loopback Stripe-webhook -> activate -> Ed25519 verify -> revoke proof."""
+    import threading
+
+    with tempfile.TemporaryDirectory() as td:
+        config = _make_harness_config(Path(td))
+        server = EntitlementHTTPServer(config)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            checks = _run_harness_roundtrip(server.server_port, server, config)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+    return {
+        "schema": COMMERCE_HARNESS_SCHEMA,
+        "passed": all(checks.values()),
+        "checks": checks,
+        "live_stripe_charge_verified": False,
+        "live_operator_steps": [
+            "Complete one live $1 Stripe checkout against the deployed production webhook.",
+            "Collect the one-time key on /delivery.html and verify replay returns HTTP 409.",
+            "Run `factory commercial refresh` with the collected key and confirm active seat status.",
+        ],
+    }
+
+
+def _watch_verdict(
+    status: int | None, error: str | None, commit: str | None
+) -> tuple[str, str]:
+    suffix = f" after commit {commit}" if commit else ""
+    if error or status is None:
+        return (
+            "down",
+            f"Your app could not be reached{suffix}: {error or 'connection failed'}",
+        )
+    if status >= 500:
+        return "down", f"Your app returned a server error (HTTP {status}){suffix}"
+    if status >= 400:
+        return "degraded", f"Your app returned HTTP {status}{suffix}"
+    return "healthy", f"Your app is up and responding (HTTP {status})"
+
+
+def post_launch_watch_snapshot(
+    url: str,
+    *,
+    last_commit: str | None = None,
+    timeout_s: float = 4.0,
+    opener: Any = None,
+) -> dict[str, Any]:
+    """Read-only post-launch HTTP availability check with plain-English change attribution."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    parsed = urllib.parse.urlparse(str(url or "").strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("Watch URL must be an explicit http:// or https:// address.")
+    fetch = opener or urllib.request.urlopen
+    t0 = time.monotonic()
+    status: int | None = None
+    error: str | None = None
+    try:
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "CodeFactory-PostLaunchWatch/1.0"}, method="GET"
+        )
+        with fetch(req, timeout=max(0.5, min(float(timeout_s), 15.0))) as resp:
+            status = int(getattr(resp, "status", 200))
+    except urllib.error.HTTPError as exc:
+        status = int(exc.code)
+    except Exception as exc:
+        error = type(exc).__name__
+    latency_ms = round((time.monotonic() - t0) * 1000, 1)
+    verdict, headline = _watch_verdict(status, error, last_commit)
+    return {
+        "schema": POST_LAUNCH_WATCH_SCHEMA,
+        "url": url,
+        "last_commit": last_commit,
+        "verdict": verdict,
+        "headline": headline,
+        "http_status": status,
+        "latency_ms": latency_ms,
+        "what_we_checked": [
+            f"Sent one read-only HTTP GET request to {parsed.netloc}{parsed.path or '/'}."
+        ],
+        "what_we_could_not_check": [
+            "Single HTTP check does not click authenticated flows or capture client-side JS runtime exceptions."
+        ],
+        "authority": {"read_only": True, "auto_rollback": False, "deploy": False},
+    }
