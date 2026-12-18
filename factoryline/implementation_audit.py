@@ -512,15 +512,8 @@ def _group_decorator(decorator, definitions, aliases, visiting):
     )
 
 
-def bind_project_contracts(root, snapshots, contexts, edges, resolved_imports=None):
-    """Resolve direct local imported bases from the already hash-bound snapshots."""
-    from .review_audits import _oracle_imports
-
-    eligible = {p.resolve(): p for p in snapshots} if not resolved_imports else {}
-    resolved = resolved_imports or {
-        path: _oracle_imports(root, path, tree, eligible)
-        for path, tree in snapshots.items()
-    }
+def _bind_resolved_contracts(root, snapshots, contexts, edges, resolved):
+    """Apply the caller's import inventory without resolving or reading project files."""
     with _measure_phase("source_index", enabled=bool(snapshots)):
         candidates = [path for path in snapshots if resolved[path]]
     indexes = {path: _stable_import_index(snapshots[path]) for path in candidates}
