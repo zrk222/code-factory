@@ -1008,6 +1008,26 @@ def test_fleet_checkpoint_survives_interrupted_run(tmp_path, monkeypatch):
     ] == [("a", True), ("b", False)]
 
 
+def test_fleet_requires_nonzero_incomplete_status(tmp_path, monkeypatch):
+    import time
+    from factoryline import continuous_controls as api
+
+    receipt = dict(
+        schema="factory.check.v1",
+        scope="staged",
+        release_approval=False,
+        verdict="INCOMPLETE",
+    )
+    child = dict(
+        reason=None, cleanup_confirmed=True, stdout=json.dumps(receipt), exit_code=2
+    )
+    monkeypatch.setattr(api, "_fleet_isolated_child", lambda *a, **kw: child)
+    assert api._fleet_check_receipt(tmp_path, time.monotonic() + 1) == receipt
+    child["exit_code"] = 0
+    with pytest.raises(api.ControlsError, match="unexpected staged check"):
+        api._fleet_check_receipt(tmp_path, time.monotonic() + 1)
+
+
 def test_fleet_runtime_uses_remaining_budget_in_isolated_child(tmp_path, monkeypatch):
     import time
     from factoryline import assembly_process, continuous_controls as api

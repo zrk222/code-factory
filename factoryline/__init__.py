@@ -7,6 +7,11 @@ from datetime import datetime as _datetime, timezone as _timezone
 from pathlib import Path as _Path
 
 
+def check_exit_code(verdict: str) -> int:
+    """Only completed advisory outcomes and an explicit no-op may exit zero."""
+    return 0 if verdict in ("PASS", "WARN", "NO_CHANGES") else 2
+
+
 def canonical_json_bytes(value: object) -> bytes:
     """Strict UTF-8 receipt encoding shared by byte-equivalent producers."""
     return _json.dumps(

@@ -2899,7 +2899,7 @@ def _daily_verdict(repo, capsys, *flags):
 
     code = main(["check", "--root", str(repo), "--budget", "10", "--json", *flags])
     result = json.loads(capsys.readouterr().out)
-    assert code == (2 if result["verdict"] == "BLOCK" else 0)
+    assert code == (2 if result["verdict"] in {"INCOMPLETE", "BLOCK"} else 0)
     assert result.pop("receipt_sha256") == compat_sha(result)
     assert result["release_approval"] is False
     if result["verdict"] != "PASS":
@@ -3125,10 +3125,19 @@ def test_daily_check_refuses_timeout_and_dirty_pr(tmp_path, monkeypatch, capsys)
     )
 
 
+def test_daily_check_exit_code_rejects_unknown_outcomes():
+    from factoryline import check_exit_code
+
+    for verdict in ("PASS", "NO_CHANGES", "WARN"):
+        assert check_exit_code(verdict) == 0
+    for verdict in ("BLOCK", "INCOMPLETE", "UNAVAILABLE", "", "FUTURE_STATE"):
+        assert check_exit_code(verdict) == 2
+
+
 def test_daily_check_out_of_time_is_incomplete_unless_strict(
     tmp_path, monkeypatch, capsys
 ):
-    """A slow machine must not turn 'nothing was judged' into a blocked commit."""
+    """A deadline is distinct from policy denial, but neither is a successful check."""
     from factoryline import assembly_process
     from factoryline.cli_bootstrap import _QUICK_HELP
 

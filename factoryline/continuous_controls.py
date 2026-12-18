@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from . import sha256_hex as _sha_bytes
 from . import utc_now as _now
+from . import check_exit_code
 from . import compat_sha as _sha
 
 
@@ -1355,7 +1356,7 @@ def _fleet_check_receipt(root: Path, deadline: float) -> dict[str, Any]:
         and receipt.get("scope") == "staged"
         and receipt.get("release_approval") is False
         and verdict in ("PASS", "WARN", "INCOMPLETE", "BLOCK")
-        and child["exit_code"] == (2 if verdict == "BLOCK" else 0),
+        and child["exit_code"] == check_exit_code(verdict),
         "E_FLEET_RECEIPT",
         "unexpected staged check receipt or exit status",
     )

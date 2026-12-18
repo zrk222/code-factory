@@ -205,9 +205,10 @@ outside the worktree to keep a receipt. A PASS covers the requested local
 checks only. The full scan can still be INCOMPLETE. Other languages beyond
 Python get a coverage warning even when their pattern checks ran.
 
-`WARN` exits 0 with next steps. `BLOCK` exits 2 for blocking scan results,
-a surviving mutation, timeout, or stale evidence. `--strict` also blocks on
-warnings. `--agent` requires a caught mutation. Only `--trust-tests` enables
+`WARN` exits 0 with next steps. `INCOMPLETE` exits 2 when an advisory check
+runs out of time. Retry the same scope with more time. `BLOCK` exits 2 for
+blocking results, a surviving mutation, a required timeout or stale evidence.
+`--strict` also blocks on warnings. `--agent` requires a caught mutation. Only `--trust-tests` enables
 test execution. Those tests can access your network and environment.
 Start with `factory check --since origin/main --trust-tests` in a trusted
 project. First Proof looks for Python in the active environment, project
