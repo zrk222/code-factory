@@ -5721,7 +5721,19 @@ def test_live_idle_refresh_rechecks_bytes_without_reopening_git(tmp_path, monkey
     def read():
         return handler._shared_snapshot(tmp_path, context=True)
 
-    initial = read()
+    from factoryline import repo_coordination as repo
+
+    calls = []
+    original = repo._check_git
+
+    def record(root, deadline, *args):
+        calls.append(args[0])
+        return original(root, deadline, *args)
+
+    with monkeypatch.context() as guard:
+        guard.setattr(repo, "_check_git", record)
+        initial = read()
+    assert calls == ["rev-parse", "diff", "rev-parse"]
     body = json.loads(initial[0])
     assert body["count"] == 1 and body["state"] == "unverified"
     assert b"internal-topic" not in initial[0] and b"private.py" not in initial[0]
@@ -5757,6 +5769,58 @@ def test_live_idle_refresh_rechecks_bytes_without_reopening_git(tmp_path, monkey
                 lambda *_a, **_kw: (_ for _ in ()).throw(subprocess.SubprocessError()),
             )
             assert json.loads(read()[0])["state"] == "unavailable"
+
+
+def test_live_scope_head_reuse_rejects_races_and_keeps_pr_base(tmp_path, monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+    from factoryline import live_activity as live, repo_coordination as repo, studio
+
+    def git(*args):
+        return (
+            subprocess.check_output(
+                [
+                    "git",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.org",
+                    *args,
+                ],
+                cwd=tmp_path,
+            )
+            .strip()
+            .decode()
+        )
+
+    git("init", "-q", "-b", "main")
+    git("commit", "--allow-empty", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / "staged.py").write_text("n=1\n")
+    git("add", "staged.py")
+    handler = object.__new__(studio._ActivityHandler)
+    handler.server = SimpleNamespace()
+    handler.headers = {}
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    assert handler._context(nested)["state"] == "unavailable"
+
+    original = repo._staged_snapshot
+
+    def move_after_diff(*args):
+        snapshot = original(*args)
+        git("commit", "-qm", "move during read")
+        return snapshot
+
+    monkeypatch.setattr(repo, "_staged_snapshot", move_after_diff)
+    raced = handler._context(tmp_path)
+    assert raced["state"] in ("changed", "unavailable") and "snapshot" not in raced
+    assert handler._verified_pin is None
+    check = {"scope": "pr", "binding": {"base_commit": base}}
+    monkeypatch.setattr(live, "_workspace_operations", lambda *_: ([], check))
+    review = handler._context(tmp_path)
+    assert review["scope"] == "pr" and review["count"] == 1
+    assert review["head"] == git("rev-parse", "HEAD")[:12]
 
 
 def test_live_scope_invalidation_follows_only_git_metadata(tmp_path, monkeypatch):

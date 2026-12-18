@@ -30,6 +30,9 @@ from .graph_authorization import (
 )
 from .graph_ops import graph_ops_html, graph_ops_snapshot
 from .live_activity import (
+    _dependency_input,
+    _review_context,
+    _workspace_operations,
     _LiveTransport,
     activity_identity,
     activity_snapshot,
@@ -3582,8 +3585,6 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         return (pin, self._scope_pulse(), daily) if pin else None
 
     def _conditional_scope(self, root):
-        from .live_activity import _workspace_operations
-
         saved = getattr(self.server, "staged_view", None)
         if not saved or monotonic() >= saved[0]:
             return None
@@ -3599,18 +3600,19 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         return None
 
     def _context(self, root):
-        from .live_activity import _review_context, _workspace_operations
-        from .repo_coordination import _review_git_paths
+        from .repo_coordination import _review_git_state
 
         self.server.staged_view = self._verified_pin = None
         try:
-            self.server.review_paths = _review_git_paths(root, monotonic() + 0.8)
-        except (OSError, ValueError):
-            self.server.review_paths = ()
+            self.server.review_paths, initial_head = _review_git_state(
+                root, monotonic() + 0.8
+            )
+        except (OSError, ValueError, TimeoutError):
+            self.server.review_paths, initial_head = (), None
         _, daily = _workspace_operations(root)
         start = self._scope_pulse()
         pin = self._staged_pin(root, daily or {})
-        view = _review_context(root, daily or {})
+        view = _review_context(root, daily or {}, initial_head=initial_head)
         if start != self._scope_pulse() or (
             pin and pin != self._staged_pin(root, daily or {})
         ):
@@ -3718,8 +3720,6 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             return
         root = self.studio_root
         if self.path == "/api/live/brick-router":
-            from .live_activity import _dependency_input, _review_context
-
             view = live_view_snapshot(root)
             route = route_change(root, view, _review_context, _dependency_input)
             self._json(200, route)
