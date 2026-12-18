@@ -3438,3 +3438,44 @@ def test_stop_gate_install_repairs_a_stale_command(tmp_path, capsys) -> None:
     assert (result["installed"], result["updated"]) == (False, True)
     hooks = json.loads(settings.read_text(encoding="utf-8"))["hooks"]["Stop"]
     assert len(hooks) == 1 and hooks[0]["hooks"][0]["command"] == result["command"]
+
+
+def test_stop_gate_claim_and_tool_classifiers_directly(tmp_path) -> None:
+    from factoryline import cli_agent
+
+    assert cli_agent._claims(
+        "Fixed the parser. All tests pass.\n```\nready to merge\n```"
+    ) == ["All tests pass", "Fixed"]
+    assert cli_agent._claims("Tests are not passing yet; nothing is fixed.") == []
+    assert cli_agent._claims("It `should work` once merged.") == []
+    results = {"v": (False, "3 passed"), "f": (False, "2 failed, 1 passed")}
+    verify = {"id": "v", "name": "Bash", "input": {"command": "uv run pytest -q"}}
+    failed = {"id": "f", "name": "Bash", "input": {"command": "pytest | tail -1"}}
+    assert cli_agent._tool_event(verify, results) == (
+        "verify",
+        "`uv run pytest -q`",
+        True,
+    )
+    assert cli_agent._tool_event(failed, results)[2] is False
+    unknown = {"id": "x", "name": "Bash", "input": {"command": "pytest"}}
+    assert cli_agent._tool_event(unknown, results)[2] is False
+    for command in ("git status 2>&1", "ls > /dev/null", "rg -n 'a -> b'"):
+        assert (
+            cli_agent._tool_event({"name": "Bash", "input": {"command": command}}, {})
+            is None
+        )
+    for command in ("sed -i s/a/b/ x.py", "echo hi > x.py", "git checkout -- x.py"):
+        event = cli_agent._tool_event(
+            {"name": "Bash", "input": {"command": command}}, {}
+        )
+        assert event[0] == "edit"
+    note = {"name": "PowerShell", "input": {"command": "Set-Content a.ps1 'x'"}}
+    assert cli_agent._tool_event(note, {})[0] == "edit"
+    root = tmp_path.resolve()
+    assert cli_agent._code_edit(("edit", "Edit", str(root / "app.py")), root)
+    assert not cli_agent._code_edit(("edit", "Edit", str(root / "README.md")), root)
+    assert not cli_agent._code_edit(("edit", "Edit", str(root.parent / "x.py")), root)
+    assert cli_agent._code_edit(("edit", "Bash `rm x`", ""), root)
+    events = [("edit", "Edit app.py", "app.py"), ("verify", "`pytest`", False)]
+    assert "failed" in cli_agent._unverified(events, root)
+    assert cli_agent._unverified([*events, ("verify", "`pytest`", True)], root) is None
