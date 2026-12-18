@@ -51,6 +51,7 @@ _WAIVER_RULES = {
     "max_days": MAX_WAIVER_DAYS,
     "require_ticket": False,
     "require_approver": False,
+    "allow_disputes": True,
 }
 _KNOWN_RISK_KEYS = frozenset({"default", "require_human_approval_for"})
 _KNOWN_KEYS = {
