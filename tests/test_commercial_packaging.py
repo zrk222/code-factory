@@ -3351,3 +3351,78 @@ def test_commercial_policy_revision_binds_all_terms(tmp_path, key, change):
     assert failure.value.code == "E_POLICY_REVISION"
     assert cp.parse_policy(_reviewed_policy(policy)).revision != recorded
     assert cp.parse_policy(dict(policy, revision="legacy")).revision != recorded
+
+
+def test_commerce_redemption_harness_and_consumer_delivery_copy():
+    from factoryline.entitlement_http_server import (
+        COMMERCE_HARNESS_SCHEMA,
+        verify_commerce_redemption_harness,
+    )
+
+    result = verify_commerce_redemption_harness()
+    assert result["schema"] == COMMERCE_HARNESS_SCHEMA
+    assert result["passed"] is True
+    assert all(result["checks"].values())
+    assert result["live_stripe_charge_verified"] is False
+    assert len(result["live_operator_steps"]) >= 3
+
+    html = (ROOT / "deploy/entitlements/public/delivery.html").read_text(
+        encoding="utf-8"
+    )
+    script = (ROOT / "deploy/entitlements/public/delivery.js").read_text(
+        encoding="utf-8"
+    )
+    assert "Check free, pay to launch safe" in html
+    assert "response.status === 429" in script
+    assert "response.status === 503" in script
+
+
+def test_post_launch_watch_snapshot_reports_health_regression_and_rejects_bad_scheme():
+    import io
+    import urllib.error
+    from factoryline.entitlement_http_server import (
+        POST_LAUNCH_WATCH_SCHEMA,
+        post_launch_watch_snapshot,
+    )
+
+    class _Resp:
+        def __init__(self, status: int):
+            self.status = status
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    healthy = post_launch_watch_snapshot(
+        "https://app.example.test/", opener=lambda req, timeout=4.0: _Resp(200)
+    )
+    assert healthy["schema"] == POST_LAUNCH_WATCH_SCHEMA
+    assert healthy["verdict"] == "healthy"
+    assert healthy["http_status"] == 200
+    assert healthy["authority"]["read_only"] is True
+
+    def _fail_500(req, timeout=4.0):
+        raise urllib.error.HTTPError(
+            req.full_url, 500, "Server Error", {}, io.BytesIO(b"")
+        )
+
+    down = post_launch_watch_snapshot(
+        "https://app.example.test/checkout", last_commit="abc1234", opener=_fail_500
+    )
+    assert down["verdict"] == "down"
+    assert "abc1234" in down["headline"]
+
+    def _timeout(req, timeout=4.0):
+        raise TimeoutError("timed out")
+
+    unreachable = post_launch_watch_snapshot(
+        "https://app.example.test/", last_commit="def5678", opener=_timeout
+    )
+    assert (
+        unreachable["verdict"] == "down" and "TimeoutError" in unreachable["headline"]
+    )
+
+    with pytest.raises(ValueError, match="http://"):
+        post_launch_watch_snapshot("file:///etc/passwd")

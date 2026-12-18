@@ -25,6 +25,14 @@ el("claim").onsubmit = async event => {
       message("Check your email address and retry in a moment. Keys can be collected once, within 30 minutes of payment. If you’re still stuck, contact support with your receipt. Don’t pay again.");
       return;
     }
+    if (response.status === 429) {
+      message("Too many attempts right now. Wait 30 seconds and retry — your payment is safe, don’t pay again.");
+      return;
+    }
+    if (response.status === 503) {
+      message("Our key service is warming up. Wait a moment and click again — don’t pay again.");
+      return;
+    }
     if (!response.ok) throw new Error();
     const {license_key: key} = await response.json();
     if (!/^[A-Za-z0-9_-]{43}$/.test(key)) throw new Error();
