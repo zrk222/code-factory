@@ -400,3 +400,21 @@ coverage, or production readiness is complete.
 
 The target compiler also binds the map path and SHA-256 into
 `.factory/target-compile-receipt.json`.
+
+## Workspace leases
+
+`factory.lease_status` and Live read cooperative leases. They cannot acquire
+or release them. The Python worker that acquires a lease owns it for the
+life of that process or until its TTL expires. A new process, even with the
+same agent name and lease ID, releases zero leases. On a crash, wait for the
+reported expiry. Leases coordinate participating workers. They do not
+provide filesystem access control.
+
+Stop older writers before upgrading. The first writer migrates schema 0
+inside an immediate transaction. Legacy leases keep blocking until expiry.
+An interrupted migration rolls back. Do not run old writers against schema
+1 or downgrade a live database. Unknown schema versions refuse writes and
+report unavailable status. Writers use a three-second busy timeout and report
+the actual journal mode. If WAL is unavailable, SQLite must confirm a DELETE
+rollback journal. If storage cannot lock safely, stop and check the filesystem.
+Never infer that an unavailable lease list means a workspace is free.
