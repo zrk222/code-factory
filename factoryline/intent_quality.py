@@ -3668,8 +3668,10 @@ def _oracle_source_snapshots(
             tree._oracle_source_sha256 = sha256(data).hexdigest()
             for node in tree.body:
                 node._oracle_layout = None
-            for node in ast.walk(tree):
-                node._scan_bound_names = None
+            from . import fast_ast_nodes
+
+            for node in fast_ast_nodes(tree):
+                node.__dict__["_scan_bound_names"] = None
             snapshots[path] = tree
         except (OSError, SyntaxError, UnicodeError, runtime_error):
             continue
@@ -3679,14 +3681,22 @@ def _oracle_source_snapshots(
 def _clear_analysis_sidecars(tree):
     """Remove transient oracle and security annotations before tree reuse."""
     preserved = {"_oracle_source_lines", "_oracle_source_sha256"}
-    for node in ast.walk(tree):
-        for name in tuple(vars(node)):
-            if name in preserved:
-                continue
-            if name.startswith(
-                ("_oracle_", "_scan_", "_security_", "_implementation_")
-            ):
-                delattr(node, name)
+    prefixes = ("_oracle_", "_scan_", "_security_", "_implementation_")
+    ast_cls, list_cls = ast.AST, list
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        ndict = node.__dict__
+        for field in node._fields:
+            val = ndict.get(field)
+            if type(val) is list_cls:
+                for item in val:
+                    if isinstance(item, ast_cls):
+                        pending.append(item)
+            elif isinstance(val, ast_cls):
+                pending.append(val)
+        for name in [k for k in ndict if k.startswith(prefixes) and k not in preserved]:
+            del ndict[name]
 
 
 def database_structure(

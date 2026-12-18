@@ -606,8 +606,20 @@ def _stable_import_index(tree):
             for alias in statement.names:
                 local = alias.asname or alias.name.split(".")[0]
                 imports.setdefault(local, []).append(statement.lineno)
-    for node in ast.walk(tree):
+    ast_cls, list_cls = ast.AST, list
+    pending = [tree]
+    while pending:
+        node = pending.pop()
         _track_import_binding(node, unstable, module_calls)
+        ndict = node.__dict__
+        for field in node._fields:
+            val = ndict.get(field)
+            if type(val) is list_cls:
+                for item in val:
+                    if isinstance(item, ast_cls):
+                        pending.append(item)
+            elif isinstance(val, ast_cls):
+                pending.append(val)
     return imports, unstable, module_calls
 
 

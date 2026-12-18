@@ -437,3 +437,95 @@ def retire_spawn_pool(reason: str | None = None) -> None:
             _SPAWN_POOL_FAILURE = reason
     if current is not None:
         current[0].shutdown(wait=False, cancel_futures=True)
+
+
+_NATIVE_ACCEL_FAILED: str | None = None
+
+
+def _native_mod():
+    """Return optional compiled Rust `_cf_fast` extension if installed and healthy."""
+    global _NATIVE_ACCEL_FAILED
+    if _NATIVE_ACCEL_FAILED is not None:
+        return None
+    mod = sys.modules.get("_cf_fast")
+    if mod is not None:
+        return mod
+    try:
+        import importlib
+
+        return importlib.import_module("_cf_fast")
+    except Exception:
+        return None
+
+
+def native_accelerator_status() -> dict[str, Any]:
+    """Report active native Rust accelerator status with honest fail-closed fallback state."""
+    mod = _native_mod()
+    version_fn = getattr(mod, "version", None) if mod is not None else None
+    ver = version_fn() if callable(version_fn) else None
+    return {
+        "schema": "factory.native-accelerator.v1",
+        "backend": "rust" if mod is not None else "python",
+        "available": mod is not None,
+        "version": str(ver) if ver else None,
+        "fallback_reason": _NATIVE_ACCEL_FAILED,
+        "fail_closed_fallback": True,
+    }
+
+
+def _py_sha256_file(path: Path) -> str | None:
+    import hashlib
+
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def fast_sha256_files(paths) -> dict[str, str]:
+    """Hash files via optional Rust Rayon `_cf_fast` with fail-closed pure-Python fallback."""
+    global _NATIVE_ACCEL_FAILED
+    items = [Path(p) for p in paths]
+    if not items:
+        return {}
+    mod = _native_mod()
+    fn = getattr(mod, "sha256_files_parallel", None) if mod is not None else None
+    if callable(fn) and len(items) >= 8:
+        try:
+            raw = fn([str(p) for p in items])
+            return {p: digest for p, digest in raw if isinstance(digest, str)}
+        except Exception as exc:
+            _NATIVE_ACCEL_FAILED = f"{type(exc).__name__}"
+    out: dict[str, str] = {}
+    for p in items:
+        digest = _py_sha256_file(p)
+        if digest is not None:
+            out[str(p)] = digest
+    return out
+
+
+def fast_python_file_stats(paths) -> dict[str, tuple[int, str]]:
+    """Compute (line_count, sha256) via optional Rust Rayon `_cf_fast` with Python fallback."""
+    global _NATIVE_ACCEL_FAILED
+    import hashlib
+
+    items = [Path(p) for p in paths]
+    if not items:
+        return {}
+    mod = _native_mod()
+    fn = getattr(mod, "python_file_stats_parallel", None) if mod is not None else None
+    if callable(fn) and len(items) >= 8:
+        try:
+            raw = fn([str(p) for p in items])
+            return {p: pair for p, pair in raw if pair is not None}
+        except Exception as exc:
+            _NATIVE_ACCEL_FAILED = f"{type(exc).__name__}"
+    out: dict[str, tuple[int, str]] = {}
+    for p in items:
+        try:
+            data = p.read_bytes()
+        except OSError:
+            continue
+        nl = data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+        out[str(p)] = (nl, hashlib.sha256(data).hexdigest())
+    return out

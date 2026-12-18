@@ -487,9 +487,27 @@ def _module_has_dynamic_capability_access(nodes):
     )
 
 
+def _fast_collect_ast_nodes(tree):
+    ast_cls, list_cls = ast.AST, list
+    nodes, pending = [], [tree]
+    while pending:
+        node = pending.pop()
+        nodes.append(node)
+        ndict = node.__dict__
+        for field in node._fields:
+            val = ndict.get(field)
+            if type(val) is list_cls:
+                for item in val:
+                    if isinstance(item, ast_cls):
+                        pending.append(item)
+            elif isinstance(val, ast_cls):
+                pending.append(val)
+    return tuple(nodes)
+
+
 def _mock_provider_capability(raw):
     try:
-        nodes = tuple(ast.walk(ast.parse(raw)))
+        nodes = _fast_collect_ast_nodes(ast.parse(raw))
     except (SyntaxError, ValueError, RecursionError, UnicodeDecodeError):
         return True
     return _module_has_dynamic_capability_access(nodes) or any(
