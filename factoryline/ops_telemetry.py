@@ -12,6 +12,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import sqlite3
 import time
 import uuid
 from collections import OrderedDict
@@ -19,7 +21,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache, wraps
 from threading import RLock
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 from . import __version__
 
@@ -653,3 +655,414 @@ def lifecycle_inventory(root: Path) -> dict[str, Any]:
     return _lifecycle_inventory_result(
         rows, invalid, invalid_reasons, scan_bounded, statuses, commands
     )
+
+
+WAL_SCHEMA_VERSION = "factory.wal-telemetry.v1"
+LEASE_SCHEMA = "factory.workspace-lease.v1"
+RECEIPT_VERIFY_SCHEMA = "factory.receipt-verify.v1"
+MAX_LEASE_TTL_SECONDS = 1800
+DEFAULT_LEASE_TTL_SECONDS = 300
+_SAFE_AGENT_RE = re.compile(r"^[A-Za-z0-9._:@/-]{1,80}$")
+_SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
+
+
+def _telemetry_db_path(root: Path) -> Path:
+    workspace = Path(root).resolve()
+    live_dir = workspace / ".factory" / "live"
+    if live_dir.is_symlink():
+        raise ValueError("refusing symlinked .factory/live directory")
+    live_dir.mkdir(parents=True, exist_ok=True)
+    db_path = live_dir / "telemetry.sqlite3"
+    if db_path.is_symlink():
+        raise ValueError("refusing symlinked telemetry.sqlite3")
+    return db_path
+
+
+def _open_telemetry_db(root: Path) -> sqlite3.Connection:
+    db_path = _telemetry_db_path(root)
+    conn = sqlite3.connect(str(db_path), timeout=3.0)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA busy_timeout=3000")
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS ops_policy (
+            key TEXT PRIMARY KEY,
+            value_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS agent_leases (
+            lease_id TEXT PRIMARY KEY,
+            agent_id TEXT NOT NULL,
+            host TEXT NOT NULL,
+            paths_json TEXT NOT NULL,
+            acquired_at REAL NOT NULL,
+            expires_at REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS ops_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            recorded_at TEXT NOT NULL,
+            brick TEXT NOT NULL,
+            action TEXT NOT NULL,
+            status TEXT NOT NULL,
+            elapsed_ms INTEGER,
+            receipt_sha256 TEXT
+        );
+        """
+    )
+    return conn
+
+
+def save_ops_policy(root: Path, policy: dict[str, Any]) -> dict[str, Any]:
+    """Persist LiveAssistant ops policy atomically in SQLite WAL."""
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    encoded = json.dumps(policy, sort_keys=True, separators=(",", ":"))
+    with _open_telemetry_db(root) as conn:
+        conn.execute(
+            "INSERT INTO ops_policy(key, value_json, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
+            ("live_ops_policy", encoded, now),
+        )
+    return {"schema": WAL_SCHEMA_VERSION, "saved": True, "updated_at": now}
+
+
+def load_ops_policy(root: Path) -> dict[str, Any] | None:
+    """Load persisted LiveAssistant ops policy from SQLite WAL if present."""
+    try:
+        db_path = Path(root).resolve() / ".factory" / "live" / "telemetry.sqlite3"
+        if not db_path.is_file() or db_path.is_symlink():
+            return None
+        with _open_telemetry_db(root) as conn:
+            row = conn.execute(
+                "SELECT value_json FROM ops_policy WHERE key = ?",
+                ("live_ops_policy",),
+            ).fetchone()
+        if not row:
+            return None
+        parsed = json.loads(row[0])
+        return parsed if isinstance(parsed, dict) else None
+    except (OSError, ValueError, sqlite3.Error):
+        return None
+
+
+def record_wal_event(
+    root: Path,
+    *,
+    brick: str,
+    action: str,
+    status: str,
+    elapsed_ms: int | None = None,
+    receipt_sha256: str | None = None,
+) -> None:
+    """Append a bounded lifecycle event into SQLite WAL (non-fatal on I/O errors)."""
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        with _open_telemetry_db(root) as conn:
+            conn.execute(
+                "INSERT INTO ops_events(recorded_at, brick, action, status, elapsed_ms, receipt_sha256) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (now, str(brick), str(action), str(status), elapsed_ms, receipt_sha256),
+            )
+            conn.execute(
+                "DELETE FROM ops_events WHERE id NOT IN "
+                "(SELECT id FROM ops_events ORDER BY id DESC LIMIT 1000)"
+            )
+    except (OSError, ValueError, sqlite3.Error):
+        return
+
+
+def _strip_dot_slash(value: Any) -> str:
+    clean = str(value or "").replace("\\", "/").strip()
+    while clean.startswith("./"):
+        clean = clean[2:]
+    return clean
+
+
+def _normalize_lease_paths(paths: Sequence[str]) -> list[str]:
+    clean: list[str] = []
+    for raw in paths:
+        if not isinstance(raw, str):
+            raise ValueError("lease paths must be strings")
+        norm = _strip_dot_slash(raw)
+        if not norm or norm.startswith("/") or ".." in norm.split("/"):
+            raise ValueError(f"invalid workspace-relative lease path: {raw!r}")
+        if norm not in clean:
+            clean.append(norm)
+    if not clean or len(clean) > 64:
+        raise ValueError("paths must contain between 1 and 64 relative paths")
+    return clean
+
+
+def _paths_overlap(a: str, b: str) -> bool:
+    return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+
+def _find_lease_conflicts(
+    existing_rows: Sequence[tuple[Any, ...]], agent_id: str, paths: Sequence[str]
+) -> list[dict[str, Any]]:
+    conflicts: list[dict[str, Any]] = []
+    for lease_id, owner, host, paths_json, _acq, exp in existing_rows:
+        if owner == agent_id:
+            continue
+        owner_paths = json.loads(paths_json)
+        overlap = [p for p in paths if any(_paths_overlap(p, op) for op in owner_paths)]
+        if overlap:
+            conflicts.append(
+                {
+                    "lease_id": lease_id,
+                    "held_by": owner,
+                    "host": host,
+                    "conflicting_paths": overlap,
+                    "expires_in_seconds": max(0, round(exp - time.time())),
+                }
+            )
+    return conflicts
+
+
+def acquire_workspace_lease(
+    root: Path,
+    agent_id: str,
+    paths: Sequence[str],
+    *,
+    host: str = "mcp",
+    ttl_seconds: int = DEFAULT_LEASE_TTL_SECONDS,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Acquire a cooperative TTL-bounded path lease in SQLite WAL; report conflicts fail-closed."""
+    if not isinstance(agent_id, str) or not _SAFE_AGENT_RE.fullmatch(agent_id):
+        raise ValueError("agent_id must match ^[A-Za-z0-9._:@/-]{1,80}$")
+    clean_paths = _normalize_lease_paths(paths)
+    ttl = max(10, min(int(ttl_seconds), MAX_LEASE_TTL_SECONDS))
+    now = float(time.time() if now_ts is None else now_ts)
+    with _open_telemetry_db(root) as conn:
+        conn.execute("DELETE FROM agent_leases WHERE expires_at <= ?", (now,))
+        rows = conn.execute(
+            "SELECT lease_id, agent_id, host, paths_json, acquired_at, expires_at FROM agent_leases"
+        ).fetchall()
+        conflicts = _find_lease_conflicts(rows, agent_id, clean_paths)
+        if conflicts:
+            return {
+                "schema": LEASE_SCHEMA,
+                "acquired": False,
+                "agent_id": agent_id,
+                "paths": clean_paths,
+                "conflicts": conflicts,
+            }
+        lease_id = f"lease-{uuid.uuid4().hex[:12]}"
+        conn.execute(
+            "INSERT INTO agent_leases(lease_id, agent_id, host, paths_json, acquired_at, expires_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                lease_id,
+                agent_id,
+                str(host)[:40],
+                json.dumps(clean_paths),
+                now,
+                now + ttl,
+            ),
+        )
+    return {
+        "schema": LEASE_SCHEMA,
+        "acquired": True,
+        "lease_id": lease_id,
+        "agent_id": agent_id,
+        "host": str(host)[:40],
+        "paths": clean_paths,
+        "ttl_seconds": ttl,
+        "conflicts": [],
+    }
+
+
+def release_workspace_lease(
+    root: Path, agent_id: str, *, lease_id: str | None = None
+) -> dict[str, Any]:
+    """Release an agent's cooperative workspace lease(s) cleanly."""
+    if not isinstance(agent_id, str) or not _SAFE_AGENT_RE.fullmatch(agent_id):
+        raise ValueError("agent_id must match ^[A-Za-z0-9._:@/-]{1,80}$")
+    with _open_telemetry_db(root) as conn:
+        if lease_id:
+            cur = conn.execute(
+                "DELETE FROM agent_leases WHERE lease_id = ? AND agent_id = ?",
+                (str(lease_id), agent_id),
+            )
+        else:
+            cur = conn.execute(
+                "DELETE FROM agent_leases WHERE agent_id = ?", (agent_id,)
+            )
+        released = cur.rowcount
+    return {
+        "schema": LEASE_SCHEMA,
+        "agent_id": agent_id,
+        "released_count": max(0, int(released)),
+    }
+
+
+def active_workspace_leases(
+    root: Path, *, now_ts: float | None = None
+) -> dict[str, Any]:
+    """Return all currently unexpired cooperative multi-agent workspace leases."""
+    now = float(time.time() if now_ts is None else now_ts)
+    try:
+        db_path = Path(root).resolve() / ".factory" / "live" / "telemetry.sqlite3"
+        if not db_path.is_file() or db_path.is_symlink():
+            return {"schema": LEASE_SCHEMA, "active_count": 0, "leases": []}
+        with _open_telemetry_db(root) as conn:
+            conn.execute("DELETE FROM agent_leases WHERE expires_at <= ?", (now,))
+            rows = conn.execute(
+                "SELECT lease_id, agent_id, host, paths_json, acquired_at, expires_at "
+                "FROM agent_leases ORDER BY acquired_at DESC"
+            ).fetchall()
+    except (OSError, ValueError, sqlite3.Error):
+        return {"schema": LEASE_SCHEMA, "active_count": 0, "leases": []}
+    leases = [
+        {
+            "lease_id": lid,
+            "agent_id": owner,
+            "host": host,
+            "paths": json.loads(paths_json),
+            "expires_in_seconds": max(0, round(exp - now)),
+        }
+        for lid, owner, host, paths_json, _acq, exp in rows
+    ]
+    return {"schema": LEASE_SCHEMA, "active_count": len(leases), "leases": leases}
+
+
+def _read_bounded_receipt(
+    root: Path, rel_path: str
+) -> tuple[str, bytes | None, str | None]:
+    workspace = Path(root).resolve()
+    clean = _strip_dot_slash(rel_path)
+    if not clean or clean.startswith("/") or ".." in clean.split("/"):
+        raise ValueError("receipt path must stay inside the workspace")
+    target = (workspace / clean).resolve()
+    try:
+        target.relative_to(workspace)
+    except ValueError as exc:
+        raise ValueError("receipt path escapes workspace") from exc
+    if not target.is_file() or target.is_symlink():
+        return clean, None, "receipt file missing or symlinked"
+    raw = target.read_bytes()
+    if len(raw) > 2_000_000:
+        return clean, None, "receipt exceeds 2MB verification bound"
+    return clean, raw, None
+
+
+def verify_workspace_receipt(
+    root: Path, rel_path: str, *, expected_sha256: str | None = None
+) -> dict[str, Any]:
+    """Verify a workspace JSON receipt's file hash and embedded self-digest fail-closed."""
+    clean, raw, err = _read_bounded_receipt(root, rel_path)
+    if err is not None or raw is None:
+        return {
+            "schema": RECEIPT_VERIFY_SCHEMA,
+            "path": clean,
+            "verified": False,
+            "reason": err,
+        }
+    file_sha = hashlib.sha256(raw).hexdigest()
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return {
+            "schema": RECEIPT_VERIFY_SCHEMA,
+            "path": clean,
+            "file_sha256": file_sha,
+            "verified": False,
+            "reason": "receipt is not valid UTF-8 JSON",
+        }
+    if not isinstance(doc, dict):
+        return {
+            "schema": RECEIPT_VERIFY_SCHEMA,
+            "path": clean,
+            "file_sha256": file_sha,
+            "verified": False,
+            "reason": "receipt root must be a JSON object",
+        }
+    reasons: list[str] = []
+    if expected_sha256 is not None:
+        exp = str(expected_sha256).strip().lower()
+        if not _SHA256_RE.fullmatch(exp) or file_sha != exp:
+            reasons.append("file SHA-256 does not match expected_sha256")
+    embedded_field, embedded_match = _verify_embedded_receipt_digest(doc)
+    if embedded_match is False:
+        reasons.append(
+            f"embedded {embedded_field} failed canonical digest verification"
+        )
+    return {
+        "schema": RECEIPT_VERIFY_SCHEMA,
+        "path": clean,
+        "file_sha256": file_sha,
+        "embedded_digest_field": embedded_field,
+        "embedded_digest_verified": embedded_match,
+        "verified": not reasons,
+        "reasons": reasons,
+        "authority": {"grants_release_approval": False},
+    }
+
+
+def _verify_embedded_receipt_digest(
+    doc: dict[str, Any],
+) -> tuple[str | None, bool | None]:
+    for field in ("evaluation_sha256", "manifest_sha256", "receipt_sha256"):
+        val = doc.get(field)
+        if not isinstance(val, str):
+            continue
+        if not _SHA256_RE.fullmatch(val):
+            return field, False
+        exclude = {field} | ({"source_path"} if field == "manifest_sha256" else set())
+        body = {k: v for k, v in doc.items() if k not in exclude}
+        canonical = json.dumps(
+            body, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        return field, hashlib.sha256(canonical).hexdigest() == val
+    return None, None
+
+
+def render_pr_cockpit_markdown(
+    report: dict[str, Any],
+    *,
+    brick_router: dict[str, Any] | None = None,
+    waiver_evaluation: dict[str, Any] | None = None,
+    roi: dict[str, Any] | None = None,
+) -> str:
+    """Render an idempotent Sticky PR Cockpit Markdown comment from verified local facts."""
+    verdict = str(report.get("verdict") or "UNKNOWN")
+    audit_sha = str(report.get("audit_sha256") or "unsealed")[:16]
+    findings = report.get("findings") or []
+    lines = [
+        "<!-- code-factory-cockpit -->",
+        f"## Code Factory PR Cockpit — `{verdict}`",
+        "",
+        f"- **Receipt digest:** `{audit_sha}` | **Static findings:** `{len(findings)}`",
+    ]
+    if waiver_evaluation:
+        lines.append(
+            f"- **Time-bounded waivers:** `{waiver_evaluation.get('waived_count', 0)}` active, "
+            f"`{len(waiver_evaluation.get('expired_waivers', []))}` expired (fail-closed), "
+            f"`{len(waiver_evaluation.get('invalid_waivers', []))}` invalid"
+        )
+    if roi and roi.get("measured_pairs"):
+        lines.append(
+            f"- **Measured paired ROI:** `{roi.get('measured_pairs')}` pair(s), "
+            f"tokens delta `{roi.get('token_delta', 'n/a')}`, wall delta `{roi.get('elapsed_delta_ms', 'n/a')} ms`"
+        )
+    if brick_router and isinstance(brick_router.get("bricks"), list):
+        lines.extend(
+            [
+                "",
+                "| Brick | Status | Matched Files | Reason |",
+                "| --- | --- | ---: | --- |",
+            ]
+        )
+        for b in brick_router["bricks"]:
+            lines.append(
+                f"| **{b.get('label', b.get('brick'))}** | `{b.get('status', 'skipped')}` "
+                f"| {b.get('matched_count', 0)} | {b.get('reason', '')} |"
+            )
+    lines.extend(
+        [
+            "",
+            "_Local deterministic evidence only — human review required before merge._",
+        ]
+    )
+    return "\n".join(lines) + "\n"

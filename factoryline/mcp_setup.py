@@ -1541,5 +1541,27 @@ def tool_definitions(annotations: dict[str, object]) -> list[dict[str, object]]:
             "description": "Read the latest hash-valid local agent-analyzer-FactoryLine handshake receipt. It never reruns or approves it.",
             "inputSchema": no_args,
         },
+        {
+            "name": "factory.lease_status",
+            "description": "Read active unexpired cooperative multi-agent workspace path leases from the local SQLite WAL telemetry store without mutating state.",
+            "inputSchema": no_args,
+        },
+        {
+            "name": "factory.verify_receipt",
+            "description": "Independently verify a workspace JSON receipt's file SHA-256 and embedded canonical digest fail-closed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "minLength": 1, "maxLength": 512},
+                    "expected_sha256": {
+                        "type": "string",
+                        "minLength": 64,
+                        "maxLength": 64,
+                    },
+                },
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+        },
     ]
     return [{"annotations": annotations.copy(), **tool} for tool in tools]

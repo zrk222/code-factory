@@ -2619,6 +2619,30 @@ def _tool_call_dispatch_10(
     return None
 
 
+def _tool_call_dispatch_11(
+    root: Path, name: str, arguments: object
+) -> dict[str, object] | None:
+    if name not in {"factory.lease_status", "factory.verify_receipt"}:
+        return None
+    if not isinstance(arguments, dict):
+        raise McpError(f"{name} arguments must be a JSON object")
+    from .ops_telemetry import active_workspace_leases, verify_workspace_receipt
+
+    try:
+        if name == "factory.lease_status":
+            _require_empty(arguments, name)
+            return _content(active_workspace_leases(root))
+        return _content(
+            verify_workspace_receipt(
+                root,
+                str(arguments.get("path", "")),
+                expected_sha256=arguments.get("expected_sha256"),
+            )
+        )
+    except (ValueError, TypeError) as exc:
+        raise McpError(str(exc)) from exc
+
+
 def _tool_call(root: Path, params: object) -> dict[str, object]:
     if not isinstance(params, dict) or set(params) - {"name", "arguments"}:
         raise McpError("tools/call requires name and optional arguments")
@@ -2637,6 +2661,7 @@ def _tool_call(root: Path, params: object) -> dict[str, object]:
         _tool_call_dispatch_8,
         _tool_call_dispatch_9,
         _tool_call_dispatch_10,
+        _tool_call_dispatch_11,
     ):
         result = dispatch(root, name, arguments)
         if result is not None:

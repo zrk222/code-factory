@@ -247,6 +247,8 @@ def test_mcp_status_declares_default_stdio_and_zero_authority_boundary(tmp_path:
         "factory.agent_proof_mission",
         "factory.jetbrains_handshake",
         "factory.jetbrains_handshake_status",
+        "factory.lease_status",
+        "factory.verify_receipt",
     ]
     assert status["resources"] == ["factory://status", "factory://graph"]
     assert all(value is False for value in status["authority"].values())
@@ -2387,3 +2389,175 @@ def test_tool_definitions_keep_catalogue_order_and_annotations_isolated():
     assert tools[1]["annotations"]["readOnlyHint"] is True
     assert tool_definitions(policy) == original
     assert any(tool["annotations"]["openWorldHint"] for tool in original)
+
+
+def test_sqlite_wal_telemetry_policy_leases_and_pr_cockpit(tmp_path):
+    import sqlite3
+
+    from factoryline.ops_telemetry import (
+        acquire_workspace_lease,
+        active_workspace_leases,
+        load_ops_policy,
+        record_wal_event,
+        release_workspace_lease,
+        render_pr_cockpit_markdown,
+        save_ops_policy,
+    )
+
+    saved = save_ops_policy(
+        tmp_path,
+        {
+            "resolution_mode": "auto_resolve_safe",
+            "paused": False,
+            "breaker_open": False,
+        },
+    )
+    assert saved["saved"] is True
+    assert load_ops_policy(tmp_path)["resolution_mode"] == "auto_resolve_safe"
+
+    db_file = tmp_path / ".factory" / "live" / "telemetry.sqlite3"
+    assert db_file.is_file()
+    with sqlite3.connect(str(db_file)) as conn:
+        mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+    assert str(mode).lower() == "wal"
+
+    record_wal_event(
+        tmp_path, brick="factory", action="scan", status="finished", elapsed_ms=142
+    )
+
+    lease_a = acquire_workspace_lease(
+        tmp_path,
+        "claude-code-1",
+        ["factoryline/studio.py"],
+        host="claude",
+        ttl_seconds=60,
+    )
+    assert lease_a["acquired"] is True
+    # Overlapping path for another agent must report conflict fail-closed
+    conflict = acquire_workspace_lease(
+        tmp_path, "codex-2", ["factoryline/studio.py"], host="codex", ttl_seconds=60
+    )
+    assert conflict["acquired"] is False
+    assert conflict["conflicts"][0]["held_by"] == "claude-code-1"
+    assert active_workspace_leases(tmp_path)["active_count"] == 1
+
+    rel = release_workspace_lease(
+        tmp_path, "claude-code-1", lease_id=lease_a["lease_id"]
+    )
+    assert rel["released_count"] == 1
+    assert active_workspace_leases(tmp_path)["active_count"] == 0
+
+    md = render_pr_cockpit_markdown(
+        {"verdict": "PASS", "audit_sha256": "b" * 64, "findings": []},
+        brick_router={
+            "bricks": [
+                {
+                    "brick": "factory",
+                    "label": "Code Factory",
+                    "status": "passed",
+                    "matched_count": 2,
+                    "reason": "Core security scan",
+                }
+            ]
+        },
+        waiver_evaluation={
+            "waived_count": 0,
+            "expired_waivers": [],
+            "invalid_waivers": [],
+        },
+        roi={"measured_pairs": 1, "token_delta": -1200, "elapsed_delta_ms": -450},
+    )
+    assert "<!-- code-factory-cockpit -->" in md
+    assert "**Code Factory**" in md
+    assert "Measured paired ROI" in md
+
+
+def test_mcp_lease_and_verify_receipt_tools_are_fail_closed(tmp_path):
+    import hashlib
+    import json
+
+    from factoryline import mcp
+    from factoryline.ops_telemetry import (
+        acquire_workspace_lease,
+        release_workspace_lease,
+    )
+
+    # Acquire lease via local SQLite WAL coordinator and inspect read-only via MCP
+    lease = acquire_workspace_lease(
+        tmp_path,
+        "antigravity-worker",
+        ["factoryline/ops_telemetry.py"],
+        host="antigravity",
+        ttl_seconds=120,
+    )
+    assert lease["acquired"] is True
+    status_res = mcp.dispatch(
+        {
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": {"name": "factory.lease_status", "arguments": {}},
+        },
+        tmp_path,
+    )
+    status_body = _content(status_res)
+    assert status_body["active_count"] == 1
+    assert status_body["leases"][0]["agent_id"] == "antigravity-worker"
+    assert (
+        release_workspace_lease(
+            tmp_path, "antigravity-worker", lease_id=lease["lease_id"]
+        )["released_count"]
+        == 1
+    )
+
+    # Valid self-hashed receipt verifies PASS; tampered receipt fails closed!
+    receipt_body = {"schema": "factory.demo.v1", "verdict": "PASS"}
+    canonical = json.dumps(
+        receipt_body, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    receipt_doc = {
+        **receipt_body,
+        "receipt_sha256": hashlib.sha256(canonical).hexdigest(),
+    }
+    receipt_path = tmp_path / ".factory" / "demo-receipt.json"
+    receipt_path.parent.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(receipt_doc, indent=2).encode("utf-8")
+    receipt_path.write_bytes(raw)
+
+    ok = mcp.dispatch(
+        {
+            "jsonrpc": "2.0",
+            "id": 103,
+            "method": "tools/call",
+            "params": {
+                "name": "factory.verify_receipt",
+                "arguments": {
+                    "path": ".factory/demo-receipt.json",
+                    "expected_sha256": hashlib.sha256(raw).hexdigest(),
+                },
+            },
+        },
+        tmp_path,
+    )
+    ok_body = _content(ok)
+    assert ok_body["verified"] is True
+    assert ok_body["embedded_digest_verified"] is True
+
+    # Tamper with verdict without updating receipt_sha256 -> MUST fail closed
+    tampered = {**receipt_doc, "verdict": "FORGED_PASS"}
+    receipt_path.write_text(json.dumps(tampered), encoding="utf-8")
+    bad = mcp.dispatch(
+        {
+            "jsonrpc": "2.0",
+            "id": 104,
+            "method": "tools/call",
+            "params": {
+                "name": "factory.verify_receipt",
+                "arguments": {"path": ".factory/demo-receipt.json"},
+            },
+        },
+        tmp_path,
+    )
+    bad_body = _content(bad)
+    assert bad_body["verified"] is False
+    assert bad_body["embedded_digest_verified"] is False
