@@ -160,8 +160,7 @@ async function startLocalPane(root: string, host: string): Promise<boolean> {
 export function registerLivePanel(context: vscode.ExtensionContext, start = startLocalPane): void {
   const host = editorLiveHost();
   const available = () => !disposed && vscode.workspace.isTrusted && !vscode.env?.remoteName;
-  const panels = new Map<string, { panel: vscode.WebviewPanel; marker: LiveMarker; root: string }>();
-  const systemDisposing = new Set<string>();
+  const panels = new Map<string, { panel: vscode.WebviewPanel; marker: LiveMarker }>();
   const prior = new Map<string, LiveMarker>();
   const pending = new Set<string>();
   const settling = new Map<string, ReturnType<typeof setTimeout>>();
@@ -186,32 +185,14 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
       (roots?.length === 1 ? roots[0] : undefined);
   }
 
-  function isActiveWorkspace(rootPath: string): boolean {
-    return Boolean(vscode.workspace.workspaceFolders?.some(
-      folder => folder.uri.scheme === "file" && folder.uri.fsPath === rootPath,
-    ));
-  }
-
-  function panelTitle(folder: vscode.WorkspaceFolder): string {
-    const roots = vscode.workspace.workspaceFolders;
-    if (roots && roots.length > 1) {
-      const label = folder.name || path.basename(folder.uri.fsPath);
-      return label ? `Factory Live · ${label}` : "Factory Live Activity";
-    }
-    return "Factory Live Activity";
-  }
-
   function paintStatus(): void {
     clearTimeout(expiration);
     if (!status) return;
     const root = activeRoot()?.uri.fsPath;
     const now = Date.now();
-    // Never attribute a neighbour's result to an unselected workspace.
-    let latest: { pulse: LivePulse; expires: number; root: string } | undefined;
-    for (const [key, sample] of pulses) {
-      if (sample.expires <= now) pulses.delete(key);
-      else if (sample.root === root && (!latest || sample.pulse.started_ms > latest.pulse.started_ms)) latest = sample;
-    }
+    const latest = [...pulses.values()]
+      .filter(sample => sample.root === root && sample.expires > now)
+      .sort((a, b) => b.pulse.started_ms - a.pulse.started_ms)[0];
     const state = latest?.pulse.state ?? "unknown";
     const label = { green: "Clean", amber: "Limited coverage", red: "Blocked", running: "Running", unknown: "Unknown" }[state];
     const hue = { green: "charts.green", amber: "charts.yellow", red: "charts.red", running: "charts.yellow", unknown: "descriptionForeground" }[state];
@@ -225,7 +206,7 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
 
   async function updatePulse(key: string, marker: LiveMarker, root: string): Promise<boolean> {
     const view = await readViewer(marker, "pulse", 1_000);
-    if (!available() || !autoAllowed() || !isActiveWorkspace(root)) return false;
+    if (!available() || !autoAllowed() || activeRoot()?.uri.fsPath !== root) return false;
     const verified = view?.schema === "factory.live-pulse.v1";
     const latest = verified ? parsePulse(view.latest) : undefined;
     const previousResult = latest && marker.trigger === latest.action && latest.state !== "running" &&
@@ -262,10 +243,9 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
   async function show(uri: vscode.Uri, automatic: boolean, reason: "marker" | "operation" = "marker",
     until = Date.now() + runningExpiryMs): Promise<boolean> {
     if (!available() || uri.scheme !== "file" || (automatic && !autoAllowed())) return false;
-    const folder = vscode.workspace.getWorkspaceFolder(uri);
-    const root = folder?.uri;
-    if (!folder || !root || root.scheme !== "file") return false;
-    if (automatic && !isActiveWorkspace(root.fsPath)) return false;
+    const root = vscode.workspace.getWorkspaceFolder(uri)?.uri;
+    if (!root || root.scheme !== "file") return false;
+    if (automatic && activeRoot()?.uri.fsPath !== root.fsPath) return false;
     // Each app in the same worktree owns a distinct, validated marker.
     const key = uri.fsPath;
     if (automatic && pending.has(key)) {
@@ -281,7 +261,7 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
         !automatic || reason === "operation" ? previousMarker : undefined);
       if (!marker || (reason === "operation" && !marker.trigger && !pulses.has(key))) return false;
       const muted = () => automatic && (!autoAllowed() || dismissed.has(marker.workspace_sha256));
-      const selected = isActiveWorkspace(root.fsPath);
+      const selected = activeRoot()?.uri.fsPath === root.fsPath;
       const isQuietOperation = automatic && (marker.trigger !== undefined || reason === "operation");
       if (previousMarker && automatic && previousMarker.started_ms > marker.started_ms) return false;
       if (automatic && selected && (isQuietOperation || !muted())) {
@@ -321,15 +301,14 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
         return true;
       }
       const panel = vscode.window.createWebviewPanel(
-        "factorylineLive", panelTitle(folder),
+        "factorylineLive", "Factory Live Activity",
         { viewColumn: vscode.ViewColumn.Beside, preserveFocus: automatic },
         { enableScripts: true, localResourceRoots: [], retainContextWhenHidden: true },
       );
-      panels.set(key, { panel, marker, root: root.fsPath });
+      panels.set(key, { panel, marker });
       panel.webview.html = panelHtml(marker.port);
       panel.onDidDispose(() => {
         panels.delete(key);
-        if (systemDisposing.delete(key)) return;
         if (!disposed) {
           dismissed.add(marker.workspace_sha256);
           persistDismissals();
@@ -369,22 +348,10 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
         return;
       }
     }
-    if (automatic) {
-      // Bound concurrent loopback reads so a dead marker cannot stall every workspace.
-      const queue = files.values();
-      const discoverNext = async () => {
-        for (const file of queue) {
-          if (!available() || !autoAllowed()) return;
-          await show(file, true);
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(3, files.length) }, discoverNext));
-      return;
-    }
     for (const file of files) {
-      if (await show(file, false)) return;
+      if (await show(file, automatic) && !automatic) return;
     }
-    if (!available()) return;
+    if (automatic || !available()) return;
     // Only a user command can start a process. Never trust a URL from stdout.
     if (launch && folder && await start(folder.uri.fsPath, host).catch(() => false)) {
       return discover(false, false, folder);
@@ -413,7 +380,7 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
   const operations = vscode.workspace.createFileSystemWatcher("**/" + operationPattern);
   function onOperation(uri: vscode.Uri): void {
     const folder = uri.scheme === "file" ? vscode.workspace.getWorkspaceFolder(uri) : undefined;
-    if (!folder || !isActiveWorkspace(folder.uri.fsPath) || !autoAllowed()) return;
+    if (!folder || activeRoot()?.uri.fsPath !== folder.uri.fsPath || !autoAllowed()) return;
     // The operation event may be the first notification for this app.
     if (!operationId.test(path.basename(uri.fsPath, ".json"))) return;
     const key = path.join(path.dirname(uri.fsPath), "panel.json");
@@ -423,24 +390,7 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
     paintStatus();
     void discover(true).catch(() => {});
   });
-  const folderChanges = vscode.workspace.onDidChangeWorkspaceFolders?.(event => {
-    for (const removed of event.removed) {
-      for (const [key, entry] of [...panels.entries()]) {
-        if (entry.root === removed.uri.fsPath) {
-          systemDisposing.add(key);
-          entry.panel.dispose();
-        }
-      }
-      for (const [key, sample] of [...pulses.entries()]) {
-        if (sample.root === removed.uri.fsPath) pulses.delete(key);
-      }
-    }
-    bindTerminal();
-    paintStatus();
-    if (event.added.length) void discover(true).catch(() => {});
-  });
   if (activeEditor) context.subscriptions.push(activeEditor);
-  if (folderChanges) context.subscriptions.push(folderChanges);
   context.subscriptions.push(
     watcher,
     operations,

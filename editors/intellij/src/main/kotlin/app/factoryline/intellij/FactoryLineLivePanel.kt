@@ -10,8 +10,6 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.ui.content.ContentFactory
-import com.intellij.ui.content.ContentManagerEvent
-import com.intellij.ui.content.ContentManagerListener
 import com.intellij.ui.jcef.JBCefApp
 import com.intellij.ui.jcef.JBCefBrowser
 import com.intellij.util.concurrency.AppExecutorUtil
@@ -88,24 +86,22 @@ class FactoryLineLiveStartup : ProjectActivity {
 class FactoryLineLivePanel(private val project: Project) : Disposable {
     private val liveDirectoryName = Regex("live(?:-[0-9a-f]{24})?")
     private var watcher: ScheduledFuture<*>? = null
-    @Volatile private var userDismissed = false
+    @Volatile private var automaticallyOpened = false
     @Volatile private var pending = false
     private var browser: JBCefBrowser? = null
-    @Volatile private var loadedUrl: String? = null
+    private var loadedUrl: String? = null
     @Volatile private var allowedPort = 0
 
-    @Synchronized
     fun start() {
-        if (watcher != null || project.isDisposed) return
         watcher = AppExecutorUtil.getAppScheduledExecutorService().scheduleWithFixedDelay({
-            if (!userDismissed && !pending && canOpenAutomatically()) {
+            if (!automaticallyOpened && !pending && canOpenAutomatically()) {
                 val signal = runCatching { currentSignal() }.getOrNull()
-                if (signal != null && signal.activity != loadedUrl) {
+                if (signal != null) {
                     pending = true
                     ApplicationManager.getApplication().invokeLater {
                         try {
-                            if (!userDismissed && canOpenAutomatically() && signal.isFresh(System.currentTimeMillis())) {
-                                show(signal.activity, manual = false)
+                            if (!automaticallyOpened && canOpenAutomatically() && signal.isFresh(System.currentTimeMillis())) {
+                                show(signal.activity)
                             }
                         } finally {
                             pending = false
@@ -130,9 +126,7 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
                 .filter { liveDirectoryName.matches(it.fileName.toString()) }
                 .mapNotNull { readSignal(it, now) }
                 .sortedByDescending { it.started }
-                // An attached pane checks its own stream. Never replace it with an
-                // older marker merely because a newer workspace is starting up.
-                .firstOrNull { it.activity == loadedUrl || healthy(it) }
+                .firstOrNull(::healthy)
         }
     }
 
@@ -164,10 +158,9 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
     }.getOrDefault(false)
 
     /** Select the interactive Live content without activating the window or editor focus. */
-    fun show(url: String, manual: Boolean = true): Boolean {
+    fun show(url: String): Boolean {
         val validUrl = StudioUrl.activity(url.substringBefore('?')) ?: return false
         if (project.isDisposed || !TrustedProjects.isProjectTrusted(project) || !JBCefApp.isSupported()) return false
-        if (manual) userDismissed = false
         val toolWindow = ToolWindowManager.getInstance(project).getToolWindow(FactoryLineIds.TOOL_WINDOW) ?: return false
         allowedPort = URI(validUrl).port
         val activity = "$validUrl?view=guided&panel=1"
@@ -191,21 +184,15 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
             ContentFactory.getInstance().createContent(view.component, "Code Factory Live", false).also {
                 it.setDisposer(view)
                 manager.addContent(it)
-                manager.addContentManagerListener(object : ContentManagerListener {
-                    override fun contentRemoved(event: ContentManagerEvent) {
-                        if (event.content === it && !project.isDisposed) {
-                            userDismissed = true
-                            loadedUrl = null
-                            browser = null
-                        }
-                    }
-                })
             }
         }
         if (activity != loadedUrl) {
             browser?.loadURL(activity)
             loadedUrl = activity
         }
+        automaticallyOpened = true
+        watcher?.cancel(false)
+        watcher = null
         manager.setSelectedContent(content, false)
         toolWindow.show()
         return true
