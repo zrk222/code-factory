@@ -590,6 +590,37 @@ def _review_command(args):
     return 0
 
 
+def record_cli_check(root, report):
+    """A wrapped external check can settle its own attempt, never prove the viewer."""
+    from . import compat_sha, live_activity as live
+
+    try:
+        viewer = Path.cwd().resolve()
+        if root == viewer or sys.argv[1:2] != ["check"]:
+            return live.record_daily_check(root, report)
+        path = live._result_path(viewer, "check")
+        if not path:
+            return
+        target = live.retry_target(viewer, "factory", "check", sys.argv[1:])
+        op = live.live_record(path.with_suffix(".json"))
+        if (
+            op.get("target_sha256") != compat_sha(target)
+            or report.get("schema") != "factory.check.v1"
+            or report.get("release_approval") is not False
+            or report.get("receipt_sha256")
+            != compat_sha({k: v for k, v in report.items() if k != "receipt_sha256"})
+        ):
+            return
+        summary = {
+            key: report[key]
+            for key in ("scope", "verdict", "elapsed_ms", "receipt_sha256")
+        }
+        summary.update(external=True, lanes=len(report["lanes"]))
+        live.write_live_record(path, summary)
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+
+
 def _terminal_pulse(args, root):
     import time
     from .live_activity import app_scope, client_app, live_pulse, _weekly_view

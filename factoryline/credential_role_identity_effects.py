@@ -1,6 +1,7 @@
 """Bounded source-only identity-effect summaries for selected object roots."""
 
 import ast
+import sys
 import hashlib
 from collections import deque
 from itertools import islice
@@ -849,9 +850,10 @@ def _unknown_expression(node, aliases, *, strict_calls=False, material_values=Fa
 
 
 def _value_trace(node, operation):
-    from .audit_action_refs import ast_dump_digest
-
-    digest = ast_dump_digest(node)
+    mod = sys.modules.get("factoryline.audit_action_refs")
+    if mod is None:
+        from . import audit_action_refs as mod
+    digest = mod.ast_dump_digest(node)
     return (
         operation,
         (

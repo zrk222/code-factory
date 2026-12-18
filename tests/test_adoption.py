@@ -2576,6 +2576,47 @@ def test_critical_and_secret_findings_are_never_accepted_without_a_policy(tmp_pa
     assert gate["new_counts"] == {"CRITICAL": 1, "MEDIUM": 1}
 
 
+@pytest.mark.parametrize("dispute", [True, False])
+def test_baseline_review_metadata_stays_with_its_finding(tmp_path, dispute):
+    from factoryline.protocol import _scan_sarif
+
+    rule = "SECURITY_HARDCODED_SECRET" if dispute else "NEW_RISK"
+    result = _judged_scan(("a", "OLD_RISK", "HIGH"), ("b", rule, "HIGH"))
+    original, _ = accept_scan_findings(
+        _judged_scan(("a", "OLD_RISK", "HIGH")),
+        None,
+        owner="original",
+        reason="legacy",
+        expires=_utc_day(60),
+    )
+    write_scan_baseline(tmp_path, None, original)
+    updated, added = accept_scan_findings(
+        result,
+        load_scan_baseline(tmp_path),
+        owner="team",
+        reason="reviewed",
+        expires=_utc_day(20),
+        ticket="SEC-42",
+        approver="boss",
+        disputes=("b" * 64,) if dispute else (),
+    )
+    write_scan_baseline(tmp_path, None, updated)
+    saved = load_scan_baseline(tmp_path)
+    gate = scan_gate(result, baseline=saved)
+    assert added == 1 and gate["accepted"] == 2
+    sarif = _scan_sarif({**result, "gate": gate}, 0, contract={})
+    reasons = {
+        row["ruleId"]: row["suppressions"][0]["justification"]
+        for row in sarif["runs"][0]["results"]
+    }
+    prefix = "false positive: " if dispute else ""
+    assert reasons == {
+        "OLD_RISK": "legacy",
+        rule: prefix + "reviewed; ticket SEC-42; approved by boss",
+    }
+    assert original["entries"][0] in saved["entries"]
+
+
 def test_disputes_are_approved_short_lived_and_never_hidden(tmp_path):
     from factoryline.protocol import _scan_sarif
 
@@ -6797,6 +6838,143 @@ def test_review_approval_requires_current_scan_and_denies_links(tmp_path, monkey
     alias.hardlink_to(path)
     with pytest.raises(ValueError, match="single regular"):
         coordination._review_target(root, "alias.py")
+
+
+def test_scan_recheck_review_never_writes_or_suppresses_and_keeps_attribution(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline.cli import main
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "operator")
+    root = tmp_path / "app"
+    root.mkdir()
+    source = root / "app.py"
+    source.write_text("def run(value):\n    return eval(value)\n")
+    flags = [
+        "scan",
+        str(root),
+        "--static-only",
+        "--json",
+        "--no-fast-checks",
+        "--update-baseline",
+        "--owner",
+        "dev",
+        "--reason",
+        "observed",
+    ]
+    assert main(flags) == 0
+    capsys.readouterr()
+    baseline = root / ".factory/scan-baseline.json"
+    before = baseline.read_bytes()
+    assert main(flags + ["--recheck-review"]) != 0
+    blocked = json.loads(capsys.readouterr().out)
+    assert (
+        blocked["gate"]["decision"] != "PASS" and blocked["static_security"]["findings"]
+    )
+    source.write_text("def run(value):\n    return int(value)\n")
+    assert main(flags + ["--recheck-review"]) == 0
+    assert json.loads(capsys.readouterr().out)["static_security"]["state"] == "CLEAN"
+    assert main(flags[:-1] + ["wrong", "--recheck-review"]) == 2
+    with pytest.raises(SystemExit) as refused:
+        main(flags + ["--recheck-review", "--fix"])
+    assert refused.value.code == 2
+    assert baseline.read_bytes() == before
+
+
+def test_review_recheck_links_only_clean_receipt_to_matching_blocked_review(tmp_path):
+    from factoryline import live_activity as live, compat_sha
+
+    args = [
+        "scan",
+        "--static-only",
+        "--update-baseline",
+        "--owner",
+        "dev",
+        "--reason",
+        "seen",
+    ]
+    prev = live.retry_target(tmp_path, "factory", "scan", args)
+    op = live.LiveOperation(
+        live.live_directory(tmp_path, create=True),
+        "factory",
+        "scan",
+        "codex",
+        scan_scope=lambda target: "a" * 64,
+        target=live.retry_target(
+            tmp_path, "factory", "scan", args + ["--recheck-review"]
+        ),
+    )
+    op.record(status="finished", exit_code=0)
+    row = live._operation_fields(live.live_record(op.path))
+    clean = dict(
+        row,
+        exit_code=0,
+        observations=0,
+        verdict="STATIC_CLEAN",
+        receipt_sha256="a" * 64,
+    )
+    old = dict(
+        row,
+        target_sha256=compat_sha(prev),
+        verdict="BLOCK",
+        observations=1,
+        receipt_sha256="b" * 64,
+        started_at="2025-01-01T00:00:00+00:00",
+        heartbeat_at="2025-01-01T00:00:01+00:00",
+    )
+    for new, prior, ok in [
+        (clean, old, True),
+        (dict(clean, observations=1), old, False),
+        (dict(clean, verdict="INCOMPLETE"), old, False),
+        (dict(clean, receipt_sha256=None), old, False),
+        (clean, dict(old, exit_code=2), False),
+        (clean, dict(old, host="another-editor"), False),
+        (clean, dict(old, receipt_sha256=None), False),
+        (clean, dict(old, target_sha256="c" * 64), False),
+        (clean, dict(old, heartbeat_at="2099-01-01T00:00:00+00:00"), False),
+    ]:
+        attempt = prior.copy()
+        live._command_activity([new.copy(), attempt])
+        assert attempt["resolved"] is ok
+
+
+def test_reviewed_scan_inputs_reject_mismatched_dispute(tmp_path, monkeypatch):
+    from argparse import Namespace
+    from factoryline import first_lap
+
+    args = Namespace(
+        update_baseline=True,
+        deep=False,
+        json=True,
+        sarif_out=None,
+        root=tmp_path,
+        recheck_review=True,
+        dispute=["b" * 64],
+        owner="dev",
+        reason="test",
+        ticket=None,
+        approver="boss",
+    )
+    entry = dict(
+        finding_id="a" * 64,
+        owner="dev",
+        reason="test",
+        approver="boss",
+        disposition="false_positive",
+    )
+    monkeypatch.setattr(
+        first_lap, "load_scan_baseline", lambda *a, **k: dict(entries=[entry])
+    )
+    with pytest.raises(ValueError, match="No matching"):
+        first_lap.reviewed_scan_inputs(args, None)
+    args.dispute = [entry["finding_id"]]
+    args.ticket = "other-ticket"
+    with pytest.raises(ValueError, match="No matching"):
+        first_lap.reviewed_scan_inputs(args, None)
+    args.ticket = None
+    assert first_lap.reviewed_scan_inputs(args, None) is None
+    assert not args.update_baseline and args.fail_on == "low"
+    assert entry["approver"] == "boss"
 
 
 def test_review_parent_binding_and_file_permissions(tmp_path, monkeypatch):

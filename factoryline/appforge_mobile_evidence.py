@@ -19,17 +19,22 @@ import math
 from pathlib import Path
 from typing import Any
 
-from .appforge_evidence_kit import _candidate_snapshot, _mobile_workflow
+from .appforge_evidence_kit import (
+    MOBILE_CHECKS as CHECKS,
+    MOBILE_CONTRACT_SCHEMA as CONTRACT_SCHEMA,
+    MOBILE_EVIDENCE_SCHEMA as EVIDENCE_SCHEMA,
+    MOBILE_PRIVACY_INVENTORY_SCHEMA as PRIVACY_INVENTORY_SCHEMA,
+    MOBILE_RELEASE_STAGES as RELEASE_STAGES,
+    MOBILE_TOOL_REPORT_SCHEMA as TOOL_REPORT_SCHEMA,
+    _candidate_snapshot,
+    _mobile_workflow,
+)
 from .revenueforge import _artifact_local, _artifact_json
 from .revenueforge import AUTHORITY, RevenueForgeError
 from . import canonical_json_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import canonical_sha as _sha
 
 
-CONTRACT_SCHEMA = "factory.appforge.mobile-evidence-contract.v1"
-EVIDENCE_SCHEMA = "factory.appforge.mobile-evidence-input.v1"
-TOOL_REPORT_SCHEMA = "factory.appforge.tool-report.v1"
-PRIVACY_INVENTORY_SCHEMA = "factory.appforge.privacy-inventory.v1"
 RECEIPT_SCHEMA = "factory.appforge.mobile-evidence-receipt.v1"
 MAX_BYTES = 1_048_576
 _MAX_TOOL_BYTES = 50 * MAX_BYTES
@@ -54,38 +59,6 @@ TOOLS = frozenset(
         "mobsf",
         "xcode_cloud",
     }
-)
-CHECKS = frozenset(
-    {
-        "build",
-        "tests",
-        "snapshot",
-        "device_frames",
-        "layout",
-        "contrast",
-        "accessibility",
-        "store_assets",
-        "permissions",
-        "privacy_manifest",
-        "tracking_disclosure",
-        "entitlements",
-        "runtime_network",
-        "listing_metadata",
-        "design_system_conformance",
-        "adaptive_layout",
-        "r8_permissions",
-        "play_metadata",
-    }
-)
-RELEASE_STAGES = (
-    "build",
-    "signing",
-    "upload",
-    "processing",
-    "tester_group",
-    "tester_invitation",
-    "review_submission",
-    "store_decision",
 )
 STAGE_STATES = frozenset(
     {"not_attempted", "observed", "passed", "failed", "not_applicable"}

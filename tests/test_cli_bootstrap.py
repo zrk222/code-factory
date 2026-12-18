@@ -2899,7 +2899,7 @@ def _daily_verdict(repo, capsys, *flags):
 
     code = main(["check", "--root", str(repo), "--budget", "10", "--json", *flags])
     result = json.loads(capsys.readouterr().out)
-    assert code == (2 if result["verdict"] == "BLOCK" else 0)
+    assert code == (2 if result["verdict"] in {"INCOMPLETE", "BLOCK"} else 0)
     assert result.pop("receipt_sha256") == compat_sha(result)
     assert result["release_approval"] is False
     if result["verdict"] != "PASS":
@@ -3125,10 +3125,19 @@ def test_daily_check_refuses_timeout_and_dirty_pr(tmp_path, monkeypatch, capsys)
     )
 
 
+def test_daily_check_exit_code_rejects_unknown_outcomes():
+    from factoryline import check_exit_code
+
+    for verdict in ("PASS", "NO_CHANGES", "WARN"):
+        assert check_exit_code(verdict) == 0
+    for verdict in ("BLOCK", "INCOMPLETE", "UNAVAILABLE", "", "FUTURE_STATE"):
+        assert check_exit_code(verdict) == 2
+
+
 def test_daily_check_out_of_time_is_incomplete_unless_strict(
     tmp_path, monkeypatch, capsys
 ):
-    """A slow machine must not turn 'nothing was judged' into a blocked commit."""
+    """A deadline is distinct from policy denial, but neither is a successful check."""
     from factoryline import assembly_process
     from factoryline.cli_bootstrap import _QUICK_HELP
 
@@ -5007,3 +5016,107 @@ def test_assisted_panel_receives_launch_policy_before_workspace_access(
     assert not calls
     assert cli_bootstrap.main(["live", *args]) == 2
     assert calls == ["policy", "index"]
+
+
+def test_daily_check_typescript_requires_current_verified_blobs(tmp_path, monkeypatch):
+    from factoryline import first_lap as proc, cli_first_lap as daily, sha256_hex
+    import time
+    import subprocess
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path)
+
+    git("init", "-q")
+    staged = b"export const n: number = 4;\n"
+    path = tmp_path / "n.ts"
+    path.write_bytes(staged)
+    git("add", "n.ts")
+    path.write_text("export const n: number = false;")
+    scope = dict(
+        change_sha256=sha256_hex(git(*daily._INDEX_DIFF)),
+        captured=[dict(path="n.ts", sha256=sha256_hex(staged))],
+    )
+    scan = dict(staged_scope=scope)
+    row = dict(
+        static_state="CLEAN",
+        full_scan_state="INCOMPLETE",
+        audited=1,
+        complete=True,
+        omitted=0,
+        pattern_state="OK",
+        pattern_files=1,
+        pattern_matches=1,
+        leads=0,
+        worker_coverage=[dict(language="typescript", covered=0, state="NOT_RUN")],
+    )
+    deadline = time.monotonic() + 20
+
+    def actions(names=("n.ts",)):
+        return daily._check_scan_actions(
+            row, scan, names, "block", compiler=(tmp_path, deadline)
+        )
+
+    monkeypatch.delenv("FACTORY_STAGED_TS_LIB", raising=False)
+    assert ".ts" in actions()[0]
+    calls = []
+
+    def run(blobs, root, deadline):
+        calls.append(blobs)
+        return dict(state="PASS", checked=len(blobs))
+
+    monkeypatch.setattr(proc, "_compile_staged_typescript", run)
+    monkeypatch.setenv("FACTORY_STAGED_TS_LIB", str(tmp_path.parent))
+    assert actions() == []
+    assert calls == [{"n.ts": staged}] and row["typescript"]["checked"] == 1
+    assert row["worker_coverage"][0]["covered"] == 0
+    assert ".go" in actions(("n.ts", "unverified.go"))[0]
+    row["pattern_matches"] = 0
+    assert "pattern" in actions()[0]
+    row["pattern_matches"] = 1
+    row["leads"] = 1
+    assert actions()
+    row["leads"] = 0
+    scope["captured"][0]["sha256"] = "c" * 64
+    with pytest.raises(ValueError, match="changed"):
+        actions()
+    git("add", "n.ts")
+    with pytest.raises(ValueError, match="changed"):
+        actions()
+
+
+def test_daily_check_typescript_refuses_untrusted_compiler_and_unsupported_inputs(
+    tmp_path, monkeypatch
+):
+    from factoryline import first_lap as proc
+    import time
+
+    src = {"main.ts": b"export const a = 1;"}
+    monkeypatch.setenv("FACTORY_STAGED_TS_LIB", str(tmp_path))
+    monkeypatch.setenv("FACTORY_STAGED_NODE", str(tmp_path / "node"))
+    monkeypatch.setattr(
+        "factoryline.assembly_process.run_cli_detailed",
+        lambda *a, **k: pytest.fail("untrusted tool ran"),
+    )
+    with pytest.raises(ValueError, match="outside"):
+        proc._compile_staged_typescript(src, tmp_path, time.monotonic() + 5)
+    assert not proc._isolated_ts_source(
+        "a.ts", b"// @ts-ignore\nconst a: number = false"
+    )
+    assert not proc._isolated_ts_source("a.d.ts", b"declare const n: number;")
+    assert proc._isolated_ts_source("a.ts", src["main.ts"])
+
+
+def test_staged_language_gaps_refuse_partial_and_unrequested_coverage(
+    tmp_path, monkeypatch
+):
+    from factoryline.first_lap import staged_language_gaps, _copy_ts_lib
+
+    monkeypatch.setenv("FACTORY_STAGED_TS_LIB", str(tmp_path))
+    row = dict(omitted=1, pattern_state="OK", pattern_files=1)
+    assert staged_language_gaps([".ts"], ["a.ts"], row, {}, (tmp_path, 0))
+    row["omitted"] = 0
+    assert staged_language_gaps([".ts"], ["a.ts"], row, {}, None)
+    assert staged_language_gaps([".ts"], ["a.ts", "b.ts"], row, {}, (tmp_path, 0))
+    assert "typescript" not in row
+    with pytest.raises(ValueError, match="complete TypeScript"):
+        _copy_ts_lib(tmp_path, tmp_path)

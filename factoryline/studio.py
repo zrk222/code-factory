@@ -8,7 +8,6 @@ import os
 import re
 import secrets
 import socket
-import stat
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,12 +22,6 @@ from .deep_audit import pause_deep_run
 from .deep_audit_loop import deep_scan_projection
 from .developer_memory import developer_memory_brief
 from .failure_guidance import explain_failure
-from .graph_authorization import (
-    GraphAuthorizationError,
-    create_graph_authorization,
-    run_authorized_reality_check,
-)
-from .graph_ops import graph_ops_html, graph_ops_snapshot
 from . import live_activity as live
 from .live_activity import (
     _LiveTransport,
@@ -69,14 +62,13 @@ from .runtime_coverage import read_junit_report, read_runtime_coverage_report
 from .savings import SavingsError, public_savings_report, record_savings_pair
 from .continuous_proof import _decision_in_force
 from .app_builder import (
-    _studio_file,
     _studio_evidence_dir as _studio_evidence_dir,
     _studio_retained_attempts as _studio_retained_attempts,
+    serve_studio_preview_asset as serve_studio_preview_asset,
     studio_journey_status as studio_journey_status,
     studio_journey_plan as studio_journey_plan,
     _studio_read_plan as _studio_read_plan,
     _studio_bind_plan as _studio_bind_plan,
-    _studio_bound_preview_bytes,
 )
 from .studio_evidence import (
     _changed_workspace_paths,
@@ -2391,20 +2383,24 @@ def authorize_graph_ops_from_studio(
     root: Path, payload: dict[str, Any]
 ) -> dict[str, Any]:
     """Record a named human authorization that stays bounded to one graph node."""
+    from .graph_authorization import GraphAuthorizationError, create_graph_authorization
+
     try:
         return create_graph_authorization(root, payload)
     except GraphAuthorizationError as exc:
-        raise StudioRequestError(
-            exc.code,
-            str(exc),
-            409 if exc.code.endswith(("REPLAY", "STALE", "EXPIRED")) else 400,
-        ) from exc
+        code = 409 if exc.code.endswith(("REPLAY", "STALE", "EXPIRED")) else 400
+        raise StudioRequestError(exc.code, str(exc), code) from exc
 
 
 def run_graph_ops_reality_check_from_studio(
     root: Path, payload: dict[str, Any]
 ) -> dict[str, Any]:
     """Consume one local authorization to re-run one sealed Reality Check."""
+    from .graph_authorization import (
+        GraphAuthorizationError,
+        run_authorized_reality_check,
+    )
+
     if set(payload) != {"authorization"} or not isinstance(
         payload.get("authorization"), str
     ):
@@ -2415,15 +2411,9 @@ def run_graph_ops_reality_check_from_studio(
     try:
         return run_authorized_reality_check(root, Path(payload["authorization"]))
     except GraphAuthorizationError as exc:
-        raise StudioRequestError(
-            exc.code,
-            str(exc),
-            409
-            if exc.code.endswith(
-                ("REPLAY", "STALE", "EXPIRED", "EXECUTABLE", "IN_PROGRESS")
-            )
-            else 400,
-        ) from exc
+        conflict = ("REPLAY", "STALE", "EXPIRED", "EXECUTABLE", "IN_PROGRESS")
+        code = 409 if exc.code.endswith(conflict) else 400
+        raise StudioRequestError(exc.code, str(exc), code) from exc
 
 
 def journey_from_studio(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
@@ -3301,6 +3291,8 @@ class _StudioHandler(BaseHTTPRequestHandler):
             self._json(200, value)
 
     def _graph_ops_payload(self, root: Path) -> dict[str, Any]:
+        from .graph_ops import graph_ops_snapshot
+
         payload = graph_ops_snapshot(root)
         stages = MeterLog(root).stages()
         payload["live_telemetry"] = {
@@ -3325,6 +3317,12 @@ class _StudioHandler(BaseHTTPRequestHandler):
             )
         )
 
+    @staticmethod
+    def _graph_ops_html(token: str) -> str:
+        from .graph_ops import graph_ops_html
+
+        return graph_ops_html(token)
+
     def _get_route_handler(self) -> Callable[[], None] | None:
         if self.path == "/activity" or (self.path == "/" and self.activity_entrypoint):
             return self._serve_activity
@@ -3334,7 +3332,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
             return self._serve_audit_asset
         page_routes = {
             "/": _studio_html,
-            "/graph-ops": graph_ops_html,
+            "/graph-ops": self._graph_ops_html,
             "/janitor": _janitor_html,
             "/integrations": _linear_integration_html,
         }
@@ -3531,7 +3529,7 @@ def _activity_html(token: str) -> str:
 # may embed it. Only loopback pages and local webview schemes qualify; Studio,
 # which accepts writes, keeps frame-ancestors 'none'.
 ACTIVITY_FRAME_ANCESTORS = (
-    "'self' http://127.0.0.1:* http://localhost:* "
+    "'self' http://127.0.0.1:* http://localhost:* http://[::1]:* "
     "vscode-webview: vscode-file: tauri: http://tauri.localhost"
 )
 
@@ -3904,93 +3902,3 @@ def serve_studio(
         pass
     finally:
         server.server_close()
-
-
-def serve_studio_preview_asset(
-    root: Path,
-    binding_path: Path,
-    owner: str,
-    relative_path: str,
-    *,
-    max_bytes: int = 524_288,
-) -> dict:
-    """Read one current, declared regular-file preview asset from the candidate."""
-    from .app_builder import (
-        _STUDIO_MAX_PREVIEW,
-        verify_mission_candidate,
-    )
-
-    root = Path(root).resolve(strict=True)
-    binding_given = Path(binding_path)
-    binding_path = _studio_file(
-        binding_given if binding_given.is_absolute() else root / binding_given,
-        root,
-        1_048_576,
-    )
-    verification = verify_mission_candidate(binding_path, root, owner=owner)
-    binding = json.loads(binding_path.read_text(encoding="utf-8"))
-    if (
-        not isinstance(relative_path, str)
-        or relative_path not in binding["declaration"]["paths"]
-    ):
-        raise ValueError("preview asset is not declared by the current candidate")
-    candidate = Path(binding["workspace"]).resolve(strict=True)
-    path = _studio_file(
-        candidate / relative_path, candidate, min(max_bytes, _STUDIO_MAX_PREVIEW)
-    )
-    if not stat.S_ISREG(path.lstat().st_mode):
-        raise ValueError("preview asset must be a bounded regular candidate file")
-    content = path.read_bytes()
-    _studio_bound_preview_bytes(binding, relative_path, content)
-    after = verify_mission_candidate(binding_path, root, owner=owner)
-    if after["candidate_sha256"] != verification["candidate_sha256"]:
-        raise ProductMissionError(
-            "MISSION_CANDIDATE_INVALID", "candidate changed while reading preview"
-        )
-    text_extensions = {".html", ".htm", ".css", ".js", ".json", ".svg", ".txt", ".md"}
-    if path.suffix.lower() not in text_extensions:
-        raise ValueError("binary preview assets are not returned as text")
-    try:
-        text = content.decode("utf-8", errors="strict")
-    except UnicodeDecodeError as error:
-        raise ValueError("preview asset must be UTF-8 text") from error
-    media = {
-        ".html": "text/html; charset=utf-8",
-        ".css": "text/css; charset=utf-8",
-        ".js": "text/javascript; charset=utf-8",
-        ".json": "application/json",
-        ".svg": "image/svg+xml",
-        ".png": "image/png",
-        ".jpg": "image/jpeg",
-        ".jpeg": "image/jpeg",
-        ".webp": "image/webp",
-    }
-    csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"
-    if path.suffix.lower() in {".html", ".htm"}:
-        meta = f'<meta http-equiv="Content-Security-Policy" content="{csp}">'
-        referrer = '<meta name="referrer" content="no-referrer">'
-        text = re.sub(
-            r"<head\b[^>]*>",
-            lambda match: match.group(0) + meta,
-            text,
-            count=1,
-            flags=re.IGNORECASE,
-        )
-        text = re.sub(
-            r"<head\b[^>]*>",
-            lambda match: match.group(0) + referrer,
-            text,
-            count=1,
-            flags=re.IGNORECASE,
-        )
-        if meta not in text:
-            text = f"<!doctype html><html><head>{meta}{referrer}</head><body>{text}</body></html>"
-    return {
-        "candidate_sha256": verification["candidate_sha256"],
-        "path": relative_path,
-        "content_type": media.get(path.suffix.lower(), "text/plain; charset=utf-8"),
-        "content": text,
-        "sandbox": "allow-scripts",
-        "parent_origin_access": False,
-        "csp": csp,
-    }

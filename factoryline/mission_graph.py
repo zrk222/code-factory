@@ -108,11 +108,15 @@ def _bounded_text(value: str, field: str) -> str:
     return text
 
 
+_SENSITIVE_FIELD_RE = re.compile(
+    r"(?:api[_-]?key|secret|token|credential|password)", re.I
+)
+
+
 def _reject_sensitive_payload(value: Any, path: str = "payload") -> None:
-    sensitive = re.compile(r"(?:api[_-]?key|secret|token|credential|password)", re.I)
     if isinstance(value, dict):
         for key, item in value.items():
-            if sensitive.search(str(key)):
+            if _SENSITIVE_FIELD_RE.search(str(key)):
                 raise MissionGraphError(
                     "MISSION_GRAPH_SENSITIVE_PAYLOAD",
                     f"sensitive field is forbidden: {path}.{key}",
@@ -918,11 +922,114 @@ def _guard_context(receipt_file: Path, event: str) -> None:
         )
 
 
+_JOB_SCHEMA = "factory.specforge.mission-job.v1"
+_JOB_FIELDS = frozenset(
+    {
+        "schema",
+        "mission_id",
+        "mission_sha256",
+        "intent_sha256",
+        "intent_file_sha256",
+        "source_commit",
+        "repository",
+        "store_path",
+        "phase_plan",
+        "job_sha256",
+    }
+)
+
+
+def _hex_digest(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _valid_phase_action(action):
+    return (
+        isinstance(action, dict)
+        and set(action) == {"driver_id", "policy_sha256", "action_sha256"}
+        and isinstance(action["driver_id"], str)
+        and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", action["driver_id"])
+        is not None
+        and all(_hex_digest(action[key]) for key in ("policy_sha256", "action_sha256"))
+    )
+
+
+def _valid_phase_plan(plan):
+    from .agentic_control import INCIDENT_PHASES
+
+    return (
+        isinstance(plan, dict)
+        and set(plan) == set(INCIDENT_PHASES)
+        and all(_valid_phase_action(action) for action in plan.values())
+    )
+
+
+def _job_digest(binding):
+    return _sha_bytes(
+        _canonical(
+            {key: value for key, value in binding.items() if key != "job_sha256"}
+        )
+    )
+
+
+def _job_store_path(root, value):
+    if not isinstance(value, str) or not value:
+        return None
+    path = Path(value)
+    expected = (".factory", "workflow-runtime", "runtime.sqlite3")
+    if path.is_absolute() or ".." in path.parts or path.parts[-3:] != expected:
+        return None
+    return path if (root / path).resolve() == root / path else None
+
+
+def _same_mission_and_source(root, mission, binding):
+    from .release_candidate import _git_head
+
+    repository = binding["repository"]
+    return (
+        binding["mission_id"] == mission["id"]
+        and binding["mission_sha256"] == mission["mission_sha256"]
+        and isinstance(repository, str)
+        and re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", repository)
+        is not None
+        and len(repository) <= 255
+        and _job_store_path(root, binding["store_path"]) is not None
+        and isinstance(binding["source_commit"], str)
+        and _git_head(root) == binding["source_commit"]
+    )
+
+
+def _validate_factory_job_binding(root, mission, binding, envelope, envelope_file_sha):
+    """Revalidate the native intent and exact job payload before ledger admission."""
+    from .assembly import _validated_forge_acceptance
+
+    if not isinstance(binding, dict) or set(binding) != _JOB_FIELDS:
+        return False
+    if not all(
+        (
+            binding["schema"] == _JOB_SCHEMA,
+            _valid_phase_plan(binding["phase_plan"]),
+            _hex_digest(binding["intent_sha256"]),
+            binding["intent_file_sha256"] == envelope_file_sha,
+            binding["job_sha256"] == _job_digest(binding),
+        )
+    ):
+        return False
+    feature = envelope.get("feature")
+    return (
+        envelope.get("schema") == "specline.intent-envelope.v1"
+        and isinstance(feature, str)
+        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", feature) is not None
+        and _same_mission_and_source(root, mission, binding)
+        and _validated_forge_acceptance(
+            root, feature, envelope, binding["intent_sha256"]
+        )
+    )
+
+
 def _guard_factory_job(root, mission, event, key, payload, receipt, receipt_sha):
     if event != "factory_job_bound":
         return
-    from .specforge_promotion import _validate_factory_job_binding
-
     if key != "factory-job" or not _validate_factory_job_binding(
         root, mission, payload, receipt, receipt_sha
     ):

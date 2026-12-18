@@ -244,6 +244,22 @@ without launching it. Compare its trust pin with the operator's copy.
 On a clean revision, run `factory check --since origin/main --deep`.
 The staged check stays offline.
 
+For isolated TypeScript modules, opt into a strict ES2022 compiler check by
+setting three variables in a trusted terminal outside project configuration.
+Set `FACTORY_STAGED_NODE` to an absolute Node executable supporting
+`--permission`, `FACTORY_STAGED_NODE_SHA256` to its independently verified
+SHA-256, and `FACTORY_STAGED_TS_LIB` to the absolute TypeScript 5.9.3 `lib`
+directory. Keep both tools outside the project. Run
+`factory check --staged --strict --json` and inspect `lanes[0].typescript`
+on the scan lane.
+
+The compiler checks Git index bytes without running project code, reading
+project settings or emitting files. The profile accepts up to 32 standalone
+`.ts` modules of at most 256 KiB each. Imports, declarations, diagnostic
+suppressions, unsupported runtimes and mismatched pins leave the check
+unverified. Existing Python, pattern and security requirements still apply.
+The compiler result grants no native-worker or release credit.
+
 Read the Polyglot panel in Live or `worker_coverage` in the scan receipt.
 **Local policy** (`local_checked`) counts source files that completed bounded
 literal and integrity checks. The scanner checks polyglot source before other
@@ -353,6 +369,13 @@ factory scan --root . --static-only --fail-on medium
 | 0 | No new finding at or above the threshold |
 | 1 | `--fail-on` met by findings the baseline does not accept |
 | 2 | Blocked, invalid or unjudged analysis (never cleared by a baseline) |
+
+After fixing a reviewed finding, repeat the original static scan with
+`--recheck-review --json`. Keep the original `--update-baseline` or `--dispute`
+and reviewer details. This mode checks the review against the saved record,
+ignores suppressions and leaves the baseline unchanged. Live resolves the
+matching review only after a clean receipt with zero findings. A different
+owner, ticket or disputed ID fails validation.
 
 Accept existing findings once, then commit `.factory/scan-baseline.json` so the
 acceptance is reviewed like code:

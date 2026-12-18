@@ -21,6 +21,7 @@ from .proof_reuse import (
     evaluate_proofs,
     paths_intersect,
     plan_incremental,
+    reconcile_schedule,
     validate_schedule_manifest,
 )
 from .runtime_audit_common import canonical_bytes
@@ -854,21 +855,7 @@ def _pre_pr_bind_reuse(plan: dict, schedule: dict, live: dict) -> None:
         matches = _pre_pr_proof_matches(item, proof, check, schedule, live)
         if not matches:
             item.update(disposition="RUN", reason="CHECK_PROOF_MISMATCH", proof=None)
-    by_id = {row["id"]: row for row in plan["items"]}
-    for item in plan["items"]:
-        if item["disposition"] == "REUSE" and any(
-            by_id[dep]["disposition"] == "RUN" for dep in item["depends_on"]
-        ):
-            item.update(disposition="RUN", reason="DEPENDENCY_RECHECK", proof=None)
-    # Rebuild the plan hash after this conservative execution refinement.
-    plan["counts"] = {
-        name: sum(row["disposition"] == name for row in plan["items"])
-        for name in ("RUN", "REUSE", "SKIP", "BLOCK")
-    }
-    plan["findings"] = {
-        row["id"]: {"disposition": row["disposition"], "reason": row["reason"]}
-        for row in plan["items"]
-    }
+    reconcile_schedule(plan, "DEPENDENCY_RECHECK")
     plan["plan_sha256"] = _sha(
         {key: value for key, value in plan.items() if key != "plan_sha256"}
     )
@@ -979,17 +966,22 @@ def _pre_pr_observed_schedule(schedule: dict, live: dict) -> dict:
 def _pre_pr_reconsider_exact_reuse(root: Path, plan: dict, schedule: dict) -> None:
     """An unchanged Git diff may still have an exact current proof."""
     gates = {row["id"]: row for row in schedule["gates"]}
-    for item in plan["items"]:
-        proof = gates[item["id"]]["proof"]
-        if item["reason"] != "DEPENDENCY_CLOSURE_CHANGED" or not proof:
-            continue
-        if proof.get("assurance_level") not in (None, schedule["assurance_level"]):
-            continue
-        checked = evaluate_proofs(
-            root,
-            {"schema": "factory.proof-request.v1", "gates": [proof]},
-            changed_paths=schedule["changed_paths"],
-        )["items"][0]
+    pending = [
+        (item, proof)
+        for item in plan["items"]
+        if item["reason"] == "DEPENDENCY_CLOSURE_CHANGED"
+        and (proof := gates[item["id"]]["proof"])
+        and proof.get("assurance_level") in (None, schedule["assurance_level"])
+    ]
+    if not pending:
+        return
+    items, proofs = zip(*pending)
+    batch = evaluate_proofs(
+        root,
+        {"schema": "factory.proof-request.v1", "gates": list(proofs)},
+        changed_paths=schedule["changed_paths"],
+    )
+    for item, checked in zip(items, batch["items"], strict=True):
         if checked["disposition"] == "REUSE":
             item.update(
                 disposition="REUSE",

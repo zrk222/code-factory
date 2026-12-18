@@ -834,10 +834,81 @@ def serve_studio_preview_asset(
     *,
     max_bytes: int = _STUDIO_MAX_PREVIEW,
 ) -> dict:
-    """Return a declared current candidate asset with restricted preview policy."""
-    from .studio import serve_studio_preview_asset as implementation
-
-    return implementation(root, binding_path, owner, relative_path, max_bytes=max_bytes)
+    """Read one current, declared regular-file preview asset from the candidate."""
+    root = Path(root).resolve(strict=True)
+    binding_given = Path(binding_path)
+    binding_path = _studio_file(
+        binding_given if binding_given.is_absolute() else root / binding_given,
+        root,
+        1_048_576,
+    )
+    verification = verify_mission_candidate(binding_path, root, owner=owner)
+    binding = json.loads(binding_path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(relative_path, str)
+        or relative_path not in binding["declaration"]["paths"]
+    ):
+        raise ValueError("preview asset is not declared by the current candidate")
+    candidate = Path(binding["workspace"]).resolve(strict=True)
+    path = _studio_file(
+        candidate / relative_path, candidate, min(max_bytes, _STUDIO_MAX_PREVIEW)
+    )
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("preview asset must be a bounded regular candidate file")
+    content = path.read_bytes()
+    _studio_bound_preview_bytes(binding, relative_path, content)
+    after = verify_mission_candidate(binding_path, root, owner=owner)
+    if after["candidate_sha256"] != verification["candidate_sha256"]:
+        raise ProductMissionError(
+            "MISSION_CANDIDATE_INVALID", "candidate changed while reading preview"
+        )
+    text_extensions = {".html", ".htm", ".css", ".js", ".json", ".svg", ".txt", ".md"}
+    if path.suffix.lower() not in text_extensions:
+        raise ValueError("binary preview assets are not returned as text")
+    try:
+        text = content.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as error:
+        raise ValueError("preview asset must be UTF-8 text") from error
+    media = {
+        ".html": "text/html; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".js": "text/javascript; charset=utf-8",
+        ".json": "application/json",
+        ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+    }
+    csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'"
+    if path.suffix.lower() in {".html", ".htm"}:
+        meta = f'<meta http-equiv="Content-Security-Policy" content="{csp}">'
+        referrer = '<meta name="referrer" content="no-referrer">'
+        text = re.sub(
+            r"<head\b[^>]*>",
+            lambda match: match.group(0) + meta,
+            text,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+        text = re.sub(
+            r"<head\b[^>]*>",
+            lambda match: match.group(0) + referrer,
+            text,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+        if meta not in text:
+            text = f"<!doctype html><html><head>{meta}{referrer}</head><body>{text}</body></html>"
+    return {
+        "candidate_sha256": verification["candidate_sha256"],
+        "path": relative_path,
+        "content_type": media.get(path.suffix.lower(), "text/plain; charset=utf-8"),
+        "content": text,
+        "sandbox": "allow-scripts",
+        "parent_origin_access": False,
+        "csp": csp,
+    }
 
 
 def studio_journey(root: Path, payload: dict) -> dict:
@@ -2272,3 +2343,632 @@ jobs:
         if: steps.tests.outcome == 'failure'
         run: exit 1
 """
+
+
+GENERATION_READINESS_SCHEMA = "factory.generation-readiness.v1"
+
+
+def _readiness_appforge_summary(gallery: dict) -> dict:
+    """Summarize AppForge 5-Gate readiness, state coverage, and WCAG contrast gaps."""
+    if not gallery.get("available"):
+        return {
+            "configured": False,
+            "overall": "not_configured",
+            "passed_gates": 0,
+            "total_gates": 0,
+            "blocked_gates": [],
+            "wcag_failures": 0,
+            "state_coverage_pct": 0,
+        }
+    readiness = gallery.get("readiness") or {}
+    gates = readiness.get("gates") or []
+    blocked = [
+        str(g.get("id") or g.get("label") or "unknown")
+        for g in gates
+        if isinstance(g, dict) and g.get("state") == "blocked"
+    ]
+    wcag = gallery.get("wcag_audit") or {}
+    matrix = gallery.get("state_matrix") or {}
+    return {
+        "configured": True,
+        "overall": str(readiness.get("overall") or "in_progress"),
+        "passed_gates": int(readiness.get("passed_count") or 0),
+        "total_gates": int(readiness.get("total_count") or len(gates)),
+        "blocked_gates": blocked,
+        "wcag_failures": int(wcag.get("aa_fail_count") or 0),
+        "state_coverage_pct": int(matrix.get("coverage_pct") or 0),
+    }
+
+
+def _readiness_next_actions(
+    routed: dict, design: dict, fixes: dict | None
+) -> list[dict]:
+    """Build a single prioritized, deduplicated action list for 1-pass generation review."""
+    actions: list[dict] = []
+    seen_commands: set[str] = set()
+    for cmd in routed.get("release_readiness", {}).get("recommended_commands", []):
+        if isinstance(cmd, str) and cmd and cmd not in seen_commands:
+            seen_commands.add(cmd)
+            actions.append({"category": "brick_gate", "command": cmd})
+    if design.get("wcag_failures", 0) > 0:
+        actions.append(
+            {
+                "category": "design_contrast",
+                "summary": f"Resolve {design['wcag_failures']} WCAG AA contrast failure(s) in AppForge tokens.",
+            }
+        )
+    for gate_id in design.get("blocked_gates", []):
+        actions.append(
+            {
+                "category": "appforge_gate",
+                "summary": f"Clear blocked AppForge submission gate: {gate_id}.",
+            }
+        )
+    if fixes and int(fixes.get("verified_count") or 0) > 0:
+        actions.append(
+            {
+                "category": "verified_fix",
+                "command": "factory scan --root . --fix",
+                "summary": f"{fixes['verified_count']} sandbox-verified mechanical fix proposal(s) ready for human review.",
+            }
+        )
+    return actions
+
+
+def build_generation_readiness_bundle(
+    root: Path,
+    *,
+    changed_paths: Iterable[str] | None = None,
+    include_fixes: bool = False,
+) -> dict:
+    """Compile a single read-only 7-brick generation & audit readiness bundle."""
+    from .appforge_design import appforge_gallery_snapshot
+    from .studio_evidence import _changed_workspace_paths, route_bricks_for_paths
+
+    workspace = Path(root).resolve()
+    if changed_paths is None:
+        paths, diff_scope = _changed_workspace_paths(workspace)
+    else:
+        paths = [str(p) for p in changed_paths if str(p).strip()]
+        diff_scope = "explicit" if paths else "clean"
+    routed = route_bricks_for_paths(paths)
+    design = _readiness_appforge_summary(appforge_gallery_snapshot(workspace))
+    fixes = {}
+    if include_fixes:
+        from .fix_workflow import live_verified_fixes
+
+        fix_scope = "working_tree" if diff_scope == "explicit" else diff_scope
+        fixes = live_verified_fixes(workspace, paths, fix_scope)
+    next_actions = _readiness_next_actions(routed, design, fixes)
+    body = {
+        "schema": GENERATION_READINESS_SCHEMA,
+        "workspace": str(workspace),
+        "diff_scope": diff_scope,
+        "changed_path_count": len(paths),
+        "brick_routing": {
+            "required_bricks": routed["required_bricks"],
+            "skipped_bricks": routed["skipped_bricks"],
+            "recommended_commands": routed["release_readiness"]["recommended_commands"],
+        },
+        "appforge_design": design,
+        "verified_fixes": {
+            "evaluated": include_fixes and not fixes.get("incomplete", True),
+            "incomplete": include_fixes and fixes.get("incomplete", True),
+            "total_proposals": int(fixes.get("total_proposals", 0)),
+            "verified_count": int(fixes.get("verified_count", 0)),
+            "proposals": list(fixes.get("proposals", [])),
+        },
+        "next_actions": next_actions,
+        "authority": {
+            "auto_apply": False,
+            "workspace_modified": False,
+            "publish": False,
+            "deploy": False,
+        },
+    }
+    return {**body, "bundle_sha256": sha256(_studio_json(body)).hexdigest()}
+
+
+STARTER_SMOKE_SCHEMA = "factory.starter-smoke-tests.v1"
+_LAUNCH_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".next",
+        ".nuxt",
+        ".svelte-kit",
+        ".factory",
+        ".venv",
+        "venv",
+        "node_modules",
+        "dist",
+        "build",
+        "out",
+        "coverage",
+        "__pycache__",
+    }
+)
+_LAUNCH_CODE_EXTS = frozenset(
+    {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".html", ".py"}
+)
+_LAUNCH_RULE_NAMES = frozenset(
+    {"firestore.rules", "storage.rules", "database.rules.json", ".gitignore"}
+)
+_ENV_REF_RE = re.compile(
+    r"(?:import\.meta\.env\.((?:VITE)_[A-Z0-9_]+)|process\.env\.((?:NEXT_PUBLIC|REACT_APP)_[A-Z0-9_]+))"
+)
+_ROUTE_PROP_RE = re.compile(r'<Route\b[^>]*\bpath\s*=\s*["\'](/[^"\']*)["\']')
+_LINK_HREF_RE = re.compile(
+    r'(?:<Link\b[^>]*\b(?:to|href)|<a\b[^>]*\bhref)\s*=\s*["\'](/[A-Za-z0-9_/-]*)["\']'
+)
+
+
+def _is_test_path(rel: str) -> bool:
+    low = rel.lower()
+    name = low.rsplit("/", 1)[-1]
+    return (
+        "/__tests__/" in f"/{low}"
+        or low.startswith(("test/", "tests/", "e2e/"))
+        or ".test." in name
+        or ".spec." in name
+        or name.startswith("test_")
+    )
+
+
+def _collect_launch_workspace(
+    workspace: Path, max_files: int
+) -> tuple[dict[str, str], int, int]:
+    files_text: dict[str, str] = {}
+    test_count = 0
+    skipped = 0
+    for path in sorted(workspace.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            rel = path.relative_to(workspace).as_posix()
+        except ValueError:
+            continue
+        parts = rel.split("/")
+        if any(part in _LAUNCH_SKIP_DIRS for part in parts[:-1]):
+            continue
+        if _is_test_path(rel):
+            test_count += 1
+            continue
+        name = parts[-1]
+        keep = (
+            path.suffix.lower() in _LAUNCH_CODE_EXTS
+            or path.suffix.lower() in {".sql", ".json"}
+            or name in _LAUNCH_RULE_NAMES
+            or name.startswith(".env")
+            or name == ".replit"
+        )
+        if not keep:
+            continue
+        if len(files_text) >= max_files:
+            skipped += 1
+            continue
+        try:
+            raw = path.read_bytes()
+            if len(raw) > 262_144:
+                skipped += 1
+                continue
+            files_text[rel] = raw.decode("utf-8", errors="replace")
+        except OSError:
+            skipped += 1
+    return files_text, test_count, skipped
+
+
+def _discover_app_routes(files_text: dict[str, str]) -> list[str]:
+    routes: set[str] = set()
+    for rel, text in files_text.items():
+        low = rel.lower()
+        if low.startswith(("app/", "src/app/")) and low.rsplit("/", 1)[-1].startswith(
+            "page."
+        ):
+            sub = (
+                rel.split("app/", 1)[1].rsplit("/", 1)[0]
+                if "/" in rel.split("app/", 1)[1]
+                else ""
+            )
+            route = "/" + "/".join(
+                p for p in sub.split("/") if p and not p.startswith("(")
+            )
+            routes.add(route or "/")
+        elif low.startswith(("pages/", "src/pages/")) and not low.rsplit("/", 1)[
+            -1
+        ].startswith("_"):
+            sub = rel.split("pages/", 1)[1].rsplit(".", 1)[0]
+            if not sub.startswith("api/"):
+                route = "/" if sub == "index" else "/" + sub.removesuffix("/index")
+                routes.add(route)
+        for match in _ROUTE_PROP_RE.finditer(text):
+            routes.add(match.group(1))
+    return sorted(routes)
+
+
+def _detect_stack_tags(pkg_text: str, names: set[str]) -> list[str]:
+    low_pkg = pkg_text.lower()
+    checks = (
+        ("replit", ".replit" in names),
+        ("lovable", "lovable-tagger" in pkg_text or "lovable" in low_pkg),
+        (
+            "nextjs",
+            "next" in pkg_text or any(n.startswith("next.config.") for n in names),
+        ),
+        (
+            "vite",
+            "vite" in pkg_text or any(n.startswith("vite.config.") for n in names),
+        ),
+        ("react", '"react"' in pkg_text),
+        (
+            "supabase",
+            "@supabase/" in pkg_text or any(n.startswith("supabase/") for n in names),
+        ),
+        (
+            "firebase",
+            '"firebase"' in pkg_text
+            or bool(
+                names & {"firebase.json", "firestore.rules", "database.rules.json"}
+            ),
+        ),
+        ("python", any(n.endswith(".py") for n in names)),
+    )
+    return [tag for tag, matched in checks if matched]
+
+
+def detect_vibe_app_stack(
+    root: Path,
+    *,
+    files_text: dict[str, str] | None = None,
+    test_count: int | None = None,
+) -> dict:
+    """Detect Lovable/Bolt/Replit/Next/Vite/Supabase/Firebase stack and test presence."""
+    workspace = Path(root).resolve()
+    if files_text is None or test_count is None:
+        files_text, test_count, _ = _collect_launch_workspace(workspace, 256)
+    return {
+        "stacks": _detect_stack_tags(
+            files_text.get("package.json", ""), set(files_text)
+        ),
+        "has_tests": bool(test_count),
+        "test_file_count": int(test_count),
+        "source_file_count": len(files_text),
+        "routes": _discover_app_routes(files_text),
+    }
+
+
+def _find_missing_env_refs(
+    files_text: dict[str, str], defined_env: set[str]
+) -> dict[str, str]:
+    referenced: dict[str, str] = {}
+    for rel, text in files_text.items():
+        if not rel.lower().endswith((".ts", ".tsx", ".js", ".jsx", ".mjs")):
+            continue
+        for match in _ENV_REF_RE.finditer(text):
+            var = match.group(1) or match.group(2)
+            if var and var not in defined_env and var not in referenced:
+                line = text.count("\n", 0, match.start()) + 1
+                referenced[var] = f"{rel}:{line}"
+    return referenced
+
+
+def _scan_env_hygiene(files_text: dict[str, str]) -> list[dict]:
+    from .appforge_quality_audit import launch_finding
+
+    findings: list[dict] = []
+    gitignore = files_text.get(".gitignore", "")
+    env_ignored = any(
+        line.strip() in {".env", ".env*", ".env.*", ".env.local"}
+        for line in gitignore.splitlines()
+    )
+    defined_env: set[str] = set()
+    has_env = False
+    for rel, text in files_text.items():
+        name = rel.rsplit("/", 1)[-1]
+        if not name.startswith(".env"):
+            continue
+        has_env = True
+        for line in text.splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                defined_env.add(line.split("=", 1)[0].strip())
+        if name in {".env", ".env.local", ".env.production"} and not env_ignored:
+            findings.append(
+                launch_finding(
+                    f"unignored_env_{name.replace('.', '_')}",
+                    category="secrets",
+                    blocker=True,
+                    title=f"Secret file '{rel}' is not protected by .gitignore",
+                    consequence="Pushing your project to GitHub will publish your private keys and passwords.",
+                    where=rel,
+                    fix_label="Add .env files to .gitignore",
+                    fix_preview=".env\n.env.local\n.env.*.local\n",
+                    undoable=True,
+                )
+            )
+    if not has_env:
+        return findings
+    referenced = _find_missing_env_refs(files_text, defined_env)
+    if referenced:
+        missing = sorted(referenced)[:6]
+        findings.append(
+            launch_finding(
+                "missing_env_vars",
+                category="config",
+                blocker=False,
+                title=f"Missing environment variable(s): {', '.join(missing)}",
+                consequence="Your app reads these settings at runtime, so features using them will fail after deploy.",
+                where=referenced[missing[0]],
+                fix_label="Add the missing keys to .env.example and your hosting dashboard",
+                fix_preview="\n".join(f"{k}=" for k in missing) + "\n",
+                undoable=True,
+            )
+        )
+    return findings
+
+
+def _scan_broken_links(files_text: dict[str, str], routes: list[str]) -> list[dict]:
+    from .appforge_quality_audit import is_launch_client_path, launch_finding
+
+    if not routes or any("[" in r or ":" in r for r in routes):
+        return []
+    known = set(routes)
+    findings: list[dict] = []
+    for rel, text in files_text.items():
+        if not is_launch_client_path(rel):
+            continue
+        for match in _LINK_HREF_RE.finditer(text):
+            target = match.group(1).rstrip("/") or "/"
+            if target not in known:
+                line = text.count("\n", 0, match.start()) + 1
+                findings.append(
+                    launch_finding(
+                        f"broken_link_{target.strip('/').replace('/', '_') or 'root'}",
+                        category="routes",
+                        blocker=False,
+                        title=f"Link to '{target}' has no matching page",
+                        consequence=f"Users clicking '{target}' will hit a broken 404 page.",
+                        where=f"{rel}:{line}",
+                        fix_label=f"Create the '{target}' page or point this link to an existing route",
+                        fix_preview=f"# Existing routes: {', '.join(routes[:6])}",
+                        undoable=True,
+                    )
+                )
+                break
+    return findings
+
+
+def run_no_test_launch_check(
+    root: Path, *, max_files: int = 256, live_url: str | None = None
+) -> dict:
+    """Run a fast, plain-English Launch Check that works even when an app has zero tests."""
+    from .appforge_quality_audit import (
+        scan_launch_file_security,
+        translate_launch_report,
+    )
+
+    workspace = Path(root).resolve()
+    files_text, test_count, skipped = _collect_launch_workspace(workspace, max_files)
+    stack = detect_vibe_app_stack(
+        workspace, files_text=files_text, test_count=test_count
+    )
+    is_supabase = "supabase" in stack["stacks"]
+    findings: list[dict] = []
+    for rel, text in files_text.items():
+        findings.extend(scan_launch_file_security(rel, text, is_supabase=is_supabase))
+    findings.extend(_scan_env_hygiene(files_text))
+    findings.extend(_scan_broken_links(files_text, stack["routes"]))
+    return translate_launch_report(
+        stack, findings, skipped_files=skipped, live_url=live_url
+    )
+
+
+def _js_smoke_test_source(routes: list[str]) -> str:
+    route_list = json.dumps(routes or ["/"])
+    return (
+        'import { test, expect } from "@playwright/test";\n\n'
+        f"const ROUTES = {route_list};\n"
+        'const BASE_URL = process.env.LAUNCH_CHECK_URL || "http://127.0.0.1:3000";\n\n'
+        "for (const route of ROUTES) {\n"
+        "  test(`loads ${route} cleanly on desktop and mobile (390x844)`, async ({ page }) => {\n"
+        "    const errors = [];\n"
+        '    page.on("pageerror", (err) => errors.push(err.message));\n'
+        '    page.on("console", (msg) => {\n'
+        '      if (msg.type() === "error") errors.push(msg.text());\n'
+        "    });\n"
+        "    await page.setViewportSize({ width: 390, height: 844 });\n"
+        '    const response = await page.goto(BASE_URL + route, { waitUntil: "networkidle" });\n'
+        "    expect(response?.status() ?? 500).toBeLessThan(400);\n"
+        '    await expect(page.locator("body")).not.toBeEmpty();\n'
+        "    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);\n"
+        "    expect(overflow).toBeFalsy();\n"
+        "    expect(errors).toEqual([]);\n"
+        "  });\n"
+        "}\n"
+    )
+
+
+def _py_smoke_test_source(app_name: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9_]", "_", app_name) or "app"
+    return (
+        "from pathlib import Path\n\n"
+        f"def test_{safe}_workspace_files_parse_cleanly():\n"
+        "    import ast\n\n"
+        '    for path in Path(".").rglob("*.py"):\n'
+        '        if any(p in {".venv", "venv", "node_modules", ".git"} for p in path.parts):\n'
+        "            continue\n"
+        '        ast.parse(path.read_text(encoding="utf-8"), filename=str(path))\n'
+    )
+
+
+def generate_starter_smoke_tests(
+    root: Path, *, launch_report: dict | None = None
+) -> dict:
+    """Generate a read-only minimal starter smoke test preview for apps with zero tests."""
+    import difflib
+
+    workspace = Path(root).resolve()
+    report = (
+        launch_report
+        if isinstance(launch_report, dict) and "stack" in launch_report
+        else run_no_test_launch_check(workspace)
+    )
+    stack = report["stack"]
+    stacks = set(stack.get("stacks") or [])
+    is_js = (
+        bool(stacks & {"nextjs", "vite", "react", "lovable", "replit"})
+        or (workspace / "package.json").is_file()
+    )
+    routes = list(stack.get("routes") or ["/"])[:12]
+    if is_js:
+        rel_path = "tests/launch-smoke.spec.mjs"
+        content = _js_smoke_test_source(routes)
+        run_cmd = "npx playwright test tests/launch-smoke.spec.mjs"
+        framework = "playwright"
+    else:
+        rel_path = "tests/test_launch_smoke.py"
+        content = _py_smoke_test_source(workspace.name)
+        run_cmd = "pytest -q tests/test_launch_smoke.py"
+        framework = "pytest"
+    existing_file = workspace / rel_path
+    existing_lines = (
+        existing_file.read_text(encoding="utf-8", errors="replace").splitlines(
+            keepends=True
+        )
+        if existing_file.is_file()
+        else []
+    )
+    diff = "".join(
+        difflib.unified_diff(
+            existing_lines,
+            content.splitlines(keepends=True),
+            fromfile=f"a/{rel_path}" if existing_lines else "/dev/null",
+            tofile=f"b/{rel_path}",
+            n=2,
+        )
+    )
+    return {
+        "schema": STARTER_SMOKE_SCHEMA,
+        "framework": framework,
+        "target_path": rel_path,
+        "routes_covered": routes,
+        "run_command": run_cmd,
+        "content": content,
+        "unified_diff": diff,
+        "content_sha256": sha256(content.encode("utf-8")).hexdigest(),
+        "already_exists": bool(existing_lines),
+        "authority": {
+            "auto_apply": False,
+            "workspace_modified": False,
+            "requires_human_approval": True,
+        },
+    }
+
+
+FACTORY_SETTINGS_SCHEMA = "factory.turbo-settings.v1"
+TURBO_BATCH_SCHEMA = "factory.turbo-batch-launch.v1"
+_PACE_WORKERS = {"calm": 1, "balanced": 4, "turbo": 8}
+_COMFORT_PROFILES = frozenset({"comfortable", "compact", "focus"})
+
+
+def resolve_factory_settings(
+    *,
+    mode: str = "launch",
+    pace: str = "turbo",
+    comfort: str = "comfortable",
+    max_workers: int | None = None,
+    generate_smoke_tests: bool = True,
+    strict_gates: bool | None = None,
+) -> dict:
+    """Resolve dual-mode Code Factory settings for Launch Mode vs Senior Turbo Engineer Mode."""
+    clean_mode = mode if mode in {"launch", "engineer"} else "launch"
+    clean_pace = pace if pace in _PACE_WORKERS else "turbo"
+    clean_comfort = comfort if comfort in _COMFORT_PROFILES else "comfortable"
+    default_workers = _PACE_WORKERS[clean_pace]
+    workers = (
+        default_workers if max_workers is None else max(1, min(int(max_workers), 8))
+    )
+    engineer = clean_mode == "engineer"
+    return {
+        "schema": FACTORY_SETTINGS_SCHEMA,
+        "mode": clean_mode,
+        "pace": clean_pace,
+        "comfort": clean_comfort,
+        "max_workers": workers,
+        "plain_english_primary": not engineer,
+        "show_crypto_proofs": engineer,
+        "show_brick_controls": engineer,
+        "strict_gates": bool(engineer if strict_gates is None else strict_gates),
+        "generate_smoke_tests": bool(generate_smoke_tests),
+        "authority": {
+            "auto_apply": False,
+            "publish": False,
+            "deploy": False,
+        },
+    }
+
+
+def _audit_one_target(target_root: Path, settings: dict) -> dict:
+    report = run_no_test_launch_check(target_root)
+    smoke = (
+        generate_starter_smoke_tests(target_root, launch_report=report)
+        if settings["generate_smoke_tests"] and report["no_tests_detected"]
+        else None
+    )
+    return {
+        "workspace": str(target_root),
+        "name": target_root.name,
+        "verdict": report["verdict"],
+        "headline": report["headline"],
+        "blocker_count": report["blocker_count"],
+        "warning_count": report["warning_count"],
+        "no_tests_detected": report["no_tests_detected"],
+        "report": report,
+        "starter_smoke_preview": smoke,
+    }
+
+
+def run_turbo_batch_launch_check(
+    roots: Iterable[Path],
+    *,
+    mode: str = "engineer",
+    pace: str = "turbo",
+    comfort: str = "comfortable",
+    max_workers: int | None = None,
+    generate_smoke_tests: bool = True,
+) -> dict:
+    """Run bounded parallel Launch Check + smoke-test preview across multiple generated apps/services."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    settings = resolve_factory_settings(
+        mode=mode,
+        pace=pace,
+        comfort=comfort,
+        max_workers=max_workers,
+        generate_smoke_tests=generate_smoke_tests,
+    )
+    resolved = [Path(r).resolve() for r in roots][:32]
+    workers = max(1, min(settings["max_workers"], len(resolved) or 1))
+    if workers > 1 and len(resolved) > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            items = list(pool.map(lambda p: _audit_one_target(p, settings), resolved))
+    else:
+        items = [_audit_one_target(p, settings) for p in resolved]
+    total_blockers = sum(item["blocker_count"] for item in items)
+    ready_count = sum(1 for item in items if item["verdict"] == "ready")
+    body = {
+        "schema": TURBO_BATCH_SCHEMA,
+        "settings": settings,
+        "target_count": len(items),
+        "ready_count": ready_count,
+        "blocked_target_count": sum(
+            1 for item in items if item["verdict"] == "not_ready"
+        ),
+        "total_blockers": total_blockers,
+        "targets": items,
+        "authority": {
+            "auto_apply": False,
+            "workspace_modified": False,
+            "publish": False,
+            "deploy": False,
+        },
+    }
+    return {**body, "batch_sha256": sha256(_studio_json(body)).hexdigest()}

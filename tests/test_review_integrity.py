@@ -4696,10 +4696,8 @@ def test_stable_import_index_keeps_all_ast_invalidators(invalidator):
 
 def test_stable_import_helpers_are_fresh_and_invocation_local(tmp_path):
     import ast
-    from factoryline.implementation_audit import (
-        _stable_import_contract,
-        bind_project_contracts,
-    )
+    from factoryline.implementation_audit import _stable_import_contract
+    from factoryline.intent_quality import bind_project_contracts
 
     tree = ast.parse("from base import Adapter as Local\n")
     assert _stable_import_contract(tree, "Local", 100)
@@ -4736,7 +4734,7 @@ def test_stable_import_helpers_are_fresh_and_invocation_local(tmp_path):
 
 def test_invocation_import_reuse_matches_fresh_binding(tmp_path, monkeypatch):
     from copy import deepcopy
-    from factoryline import implementation_audit as contracts, review_audits as audit
+    from factoryline import intent_quality as contracts, review_audits as audit
 
     _write_project_contract(
         tmp_path,
@@ -4778,7 +4776,7 @@ def test_invocation_import_reuse_matches_fresh_binding(tmp_path, monkeypatch):
 def test_invocation_import_inventory_mismatch_resolves_all(
     tmp_path, monkeypatch, mismatch
 ):
-    from factoryline import implementation_audit as contracts, review_audits as audit
+    from factoryline import intent_quality as contracts, review_audits as audit
 
     _write_project_contract(
         tmp_path,
@@ -8287,3 +8285,32 @@ def test_fixed_eval_actual_capture_callees_invalidate_workspace_epoch(monkeypatc
                 )
                 != baseline
             ), name
+
+
+def test_resolved_contracts_are_scanner_independent_and_cache_bound(tmp_path):
+    import ast
+    import builtins
+    from unittest.mock import patch
+    from factoryline import implementation_audit as leaf, intent_quality as facade
+
+    base, impl = tmp_path / "base.py", tmp_path / "impl.py"
+    snapshots = {
+        base: ast.parse("class Adapter:\n    def run(self): raise NotImplementedError"),
+        impl: ast.parse(
+            "from base import Adapter\nclass Worker(Adapter):\n    def run(self): return 1"
+        ),
+    }
+    imports = {base: {}, impl: {"Adapter": (base, "Adapter")}}
+    contexts, edges = {base: {}, impl: {}}, []
+    original = builtins.__import__
+
+    def isolated(name, *args, **kwargs):
+        if name.rsplit(".", 1)[-1] == "review_audits":
+            pytest.fail("resolved contracts imported the scanner")
+        return original(name, *args, **kwargs)
+
+    with patch.object(builtins, "__import__", isolated):
+        leaf._bind_resolved_contracts(tmp_path, snapshots, contexts, edges, imports)
+    assert any(edge["kind"] == "implementation_contract" for edge in edges)
+    assert leaf._bind_resolved_contracts in facade.project_contract_helpers()
+    assert facade.bind_project_contracts in facade.project_contract_helpers()

@@ -2586,3 +2586,24 @@ def test_public_shell_command_operand_preserves_typed_request_origin(
         rows[0]["source_identity"]["source_sha256"]
         == __import__("hashlib").sha256((tmp_path / "app.py").read_bytes()).hexdigest()
     )
+
+
+def test_runtime_receipts_load_without_scanner_and_keep_public_aliases():
+    import sys
+    from factoryline import runtime_audit_integrity as legacy, runtime_audit_policy
+
+    for name in ("index_executions", "repair_guidance", "validate_receipt_decision"):
+        assert getattr(legacy, name) is getattr(runtime_audit_policy, name)
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "from factoryline.runtime_audit import validate_receipt_decision; "
+            "assert 'factoryline.runtime_audit_integrity' not in sys.modules",
+            str(Path(__file__).resolve().parents[1]),
+        ],
+        check=True,
+    )

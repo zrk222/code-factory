@@ -18,6 +18,7 @@ from .import_context import (
     _iter_ast_nodes as _iter_ast_nodes,
     _binding_name as _binding_name,
     _bound_names as _bound_names,
+    provider_imports,
 )
 from collections import OrderedDict
 from contextlib import contextmanager, nullcontext
@@ -261,21 +262,28 @@ def _name(node: ast.AST) -> str:
     return ""
 
 
+_BODY_SKIP = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+
+
 def _body_nodes(node: ast.AST):
     """Nested functions/classes/lambdas are not calls in the inspected body."""
-    from .import_context import _direct_ast_children
-
+    ast_cls, list_cls, skip = ast.AST, list, _BODY_SKIP
     stack = [node]
-    skip = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+    pop, append = stack.pop, stack.append
     while stack:
-        current = stack.pop()
+        current = pop()
         yield current
         if isinstance(current, skip):
             continue
-        children = list(_direct_ast_children(current))
-        if children:
-            children.reverse()
-            stack.extend(children)
+        ndict = current.__dict__
+        for field in reversed(current._fields):
+            val = ndict.get(field)
+            if type(val) is list_cls:
+                for child in reversed(val):
+                    if isinstance(child, ast_cls):
+                        append(child)
+            elif isinstance(val, ast_cls):
+                append(val)
 
 
 def _calls(body: list[ast.stmt]) -> set[str]:
@@ -718,7 +726,7 @@ def _call_name(node: ast.Call) -> str:
 def _security_aliases(nodes: list[ast.AST]) -> dict[str, str]:
     """Resolve common import aliases before applying security rules."""
     aliases: dict[str, str] = {}
-    for node in nodes:
+    for node in provider_imports(nodes):
         if isinstance(node, ast.Import):
             for item in node.names:
                 if item.asname:

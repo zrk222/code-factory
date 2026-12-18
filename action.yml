@@ -171,8 +171,8 @@ runs:
             if (
                 payload.get("schema") != "factory.check.v1"
                 or payload.get("scope") != "pr"
-                or verdict not in {"PASS", "WARN", "BLOCK"}
-                or status != (2 if verdict == "BLOCK" else 0)
+                or verdict not in {"PASS", "WARN", "INCOMPLETE", "BLOCK"}
+                or status != (2 if verdict in {"BLOCK", "INCOMPLETE"} else 0)
                 or digest != compat_sha(payload)
             ):
                 raise ValueError

@@ -101,12 +101,15 @@ def _source_has_secret(text: str) -> bool:
     return False
 
 
+_RUBY_BLOCK_STARTS = re.compile(
+    r"\b(?:do|if|unless|case|begin|while|until|for|def|class|module)\b"
+)
+_RUBY_BLOCK_ENDS = re.compile(r"\bend\b")
+
+
 def _lane_body(fastfile: str, lane: str) -> str:
     header = re.compile(rf"^\s*lane\s*:\s*{re.escape(lane)}\s+do\b")
-    starts = re.compile(
-        r"\b(?:do|if|unless|case|begin|while|until|for|def|class|module)\b"
-    )
-    ends = re.compile(r"\bend\b")
+    starts, ends = _RUBY_BLOCK_STARTS, _RUBY_BLOCK_ENDS
     lines = fastfile.splitlines()
     for index, line in enumerate(lines):
         if not header.search(line):

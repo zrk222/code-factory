@@ -140,6 +140,16 @@ function parsePulse(latest: unknown): LivePulse | undefined {
   return pulse;
 }
 
+function reconnectingHtml(): string {
+  return '<!doctype html><html><head><meta charset="utf-8">' +
+    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">' +
+    '<style>html,body{margin:0;height:100%;display:grid;place-items:center;font:14px/1.5 system-ui,sans-serif;background:#0f1419;color:#e6edf3}' +
+    '.box{max-width:340px;padding:18px 20px;border:1px solid rgba(255,203,107,.4);border-radius:12px;background:#161d24;text-align:center}' +
+    'h1{margin:0 0 6px;font-size:15px;color:#ffcb6b}p{margin:0;color:#9fb0c0;font-size:13px}</style></head>' +
+    '<body><div class="box" role="status" aria-live="polite"><h1>Reconnecting to Code Factory Live…</h1>' +
+    '<p>Sustaining local workspace connection automatically. The Foundry view resumes as soon as the local server responds.</p></div></body></html>';
+}
+
 function panelHtml(port: number): string {
   const origin = "http://127.0.0.1:" + port;
   return '<!doctype html><html><head><meta charset="utf-8">' +
@@ -160,7 +170,7 @@ async function startLocalPane(root: string, host: string): Promise<boolean> {
 export function registerLivePanel(context: vscode.ExtensionContext, start = startLocalPane): void {
   const host = editorLiveHost();
   const available = () => !disposed && vscode.workspace.isTrusted && !vscode.env?.remoteName;
-  const panels = new Map<string, { panel: vscode.WebviewPanel; marker: LiveMarker; root: string }>();
+  const panels = new Map<string, { panel: vscode.WebviewPanel; marker: LiveMarker; root: string; offline?: boolean }>();
   const systemDisposing = new Set<string>();
   const prior = new Map<string, LiveMarker>();
   const pending = new Set<string>();
@@ -312,9 +322,10 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
       prior.set(key, marker);
       const existing = panels.get(key);
       if (existing) {
-        if (existing.marker.port !== marker.port || existing.marker.workspace_sha256 !== marker.workspace_sha256 ||
+        if (existing.offline || existing.marker.port !== marker.port || existing.marker.workspace_sha256 !== marker.workspace_sha256 ||
           existing.marker.viewer_sha256 !== marker.viewer_sha256) {
           existing.marker = marker;
+          existing.offline = false;
           existing.panel.webview.html = panelHtml(marker.port);
         }
         if (!automatic && !existing.panel.active) existing.panel.reveal(existing.panel.viewColumn);
@@ -441,6 +452,24 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
   });
   if (activeEditor) context.subscriptions.push(activeEditor);
   if (folderChanges) context.subscriptions.push(folderChanges);
+  const healthWatchdog = setInterval(() => {
+    if (!available() || !panels.size) return;
+    for (const [key, entry] of [...panels.entries()]) {
+      void readViewer(entry.marker, "health", 500).then(view => {
+        if (disposed || !panels.has(key)) return;
+        const ok = view?.schema === "factory.live-view.v1";
+        if (!ok && !entry.offline) {
+          entry.offline = true;
+          entry.panel.webview.html = reconnectingHtml();
+        } else if (ok && entry.offline) {
+          entry.offline = false;
+          entry.panel.webview.html = panelHtml(entry.marker.port);
+        }
+        if (!ok) void show(vscode.Uri.file(key), true);
+      }).catch(() => {});
+    }
+  }, 4_000);
+  healthWatchdog.unref?.();
   context.subscriptions.push(
     watcher,
     operations,
@@ -456,6 +485,7 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
     }),
     { dispose() {
       disposed = true;
+      clearInterval(healthWatchdog);
       clearTimeout(expiration);
       for (const timer of settling.values()) clearTimeout(timer);
       settling.clear();

@@ -27,6 +27,42 @@ from .saas_proof import RECEIPT_SCHEMA as SAAS_PROOF_SCHEMA
 
 CANDIDATE_SCHEMA = "factory.appforge.release-candidate.v1"
 RECEIPT_SCHEMA = "factory.appforge.evidence-kit-receipt.v1"
+MOBILE_CONTRACT_SCHEMA = "factory.appforge.mobile-evidence-contract.v1"
+MOBILE_EVIDENCE_SCHEMA = "factory.appforge.mobile-evidence-input.v1"
+MOBILE_TOOL_REPORT_SCHEMA = "factory.appforge.tool-report.v1"
+MOBILE_PRIVACY_INVENTORY_SCHEMA = "factory.appforge.privacy-inventory.v1"
+MOBILE_CHECKS = frozenset(
+    {
+        "build",
+        "tests",
+        "snapshot",
+        "device_frames",
+        "layout",
+        "contrast",
+        "accessibility",
+        "store_assets",
+        "permissions",
+        "privacy_manifest",
+        "tracking_disclosure",
+        "entitlements",
+        "runtime_network",
+        "listing_metadata",
+        "design_system_conformance",
+        "adaptive_layout",
+        "r8_permissions",
+        "play_metadata",
+    }
+)
+MOBILE_RELEASE_STAGES = (
+    "build",
+    "signing",
+    "upload",
+    "processing",
+    "tester_group",
+    "tester_invitation",
+    "review_submission",
+    "store_decision",
+)
 MAX_INPUT_BYTES = 1_048_576
 CANDIDATE_KEYS = ("bundle_identifier", "version", "build_number", "source_commit")
 IPHONE_JOURNEYS = (
@@ -659,8 +695,6 @@ def _write_mobile_kit(
     design_sha: str,
     workflow: dict[str, str],
 ) -> dict[str, Path]:
-    from . import appforge_mobile_evidence as mobile
-
     platforms = (
         ["android", "ios"] if workflow["platform"] == "both" else [workflow["platform"]]
     )
@@ -697,11 +731,11 @@ def _write_mobile_kit(
         "mobile_contract",
         "mobile-contract.json",
         {
-            "schema": mobile.CONTRACT_SCHEMA,
+            "schema": MOBILE_CONTRACT_SCHEMA,
             "candidate": candidate,
             "platforms": platforms,
             "user_design_input_sha256": design_sha,
-            "required_checks": dict.fromkeys(sorted(mobile.CHECKS), True),
+            "required_checks": dict.fromkeys(sorted(MOBILE_CHECKS), True),
             "candidate_reports_required": True,
             "release_workflow_required": True,
             "production_thresholds": {
@@ -713,7 +747,7 @@ def _write_mobile_kit(
         },
     )
     evidence = {
-        "schema": mobile.EVIDENCE_SCHEMA,
+        "schema": MOBILE_EVIDENCE_SCHEMA,
         "candidate": candidate,
         "contract_sha256": contract["sha256"],
         "reports": [],
@@ -727,7 +761,7 @@ def _write_mobile_kit(
             "tool": producer,
             "platforms": [platform],
             "checks": {"build": "not_observed"},
-            "release_stages": dict.fromkeys(mobile.RELEASE_STAGES, "not_attempted"),
+            "release_stages": dict.fromkeys(MOBILE_RELEASE_STAGES, "not_attempted"),
             "production_signals": {},
         }
         binary_name = "candidate.ipa" if platform == "ios" else "candidate.apk"
@@ -737,7 +771,7 @@ def _write_mobile_kit(
             f"{platform}_tool_report",
             f"{platform}-tool-report.json",
             {
-                "schema": mobile.TOOL_REPORT_SCHEMA,
+                "schema": MOBILE_TOOL_REPORT_SCHEMA,
                 "candidate": candidate,
                 "binary": binary,
                 "artifact": {"path": f"{export}/build-report.json", "sha256": None},
@@ -752,7 +786,7 @@ def _write_mobile_kit(
                 f"{platform}_privacy_{role}",
                 f"{platform}-privacy-{role}.json",
                 {
-                    "schema": mobile.PRIVACY_INVENTORY_SCHEMA,
+                    "schema": MOBILE_PRIVACY_INVENTORY_SCHEMA,
                     "candidate": candidate,
                     "platform": platform,
                     "role": role,

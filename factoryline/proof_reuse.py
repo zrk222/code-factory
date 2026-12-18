@@ -650,37 +650,40 @@ def verify_proof_receipt(root: Path, receipt_path: Path) -> dict[str, Any]:
 
 
 def _normalize_changed(paths: Iterable[str]) -> list[str]:
-    return sorted(
-        {
-            str(path).replace("\\", "/").lstrip("./")
-            for path in paths
-            if str(path).strip()
-        }
-    )
+    """Normalize path segments without stripping leading dots from real names."""
+    if isinstance(paths, str):
+        paths = [paths]
+    result = set()
+    for raw in paths:
+        if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
+            raise ProofReuseError(
+                "PROOF_PATH_INVALID", "Expected a relative changed path"
+            )
+        path = PureWindowsPath(raw)
+        if path.anchor or not path.parts or ".." in path.parts:
+            raise ProofReuseError("PROOF_PATH_INVALID", "Unsafe changed path")
+        result.add(path.as_posix())
+    return sorted(result)
 
 
-def _relevant(gate: dict[str, Any], changed: list[str]) -> bool | None:
-    if not changed:
-        return None
+def _relevant(gate, changes, inputs, outputs) -> bool | None:
+    """A relevance filter may widen, but never hide, declared artifact scope."""
     relevant = gate.get("relevant_paths")
     if (
-        gate.get("safe_to_skip") is not True
+        not changes
+        or gate.get("safe_to_skip") is not True
         or not isinstance(relevant, list)
-        or not relevant
     ):
         return None
-    normalized = [
-        str(path).replace("\\", "/").strip("/")
-        for path in relevant
-        if isinstance(path, str) and path.strip()
-    ]
-    if not normalized:
+    try:
+        paths = _normalize_changed(relevant)
+    except ProofReuseError:
         return None
-    return any(
-        path == prefix or path.startswith(prefix + "/")
-        for path in changed
-        for prefix in normalized
-    )
+    if not paths or any(re.search(r"[*?\[\]]", p) for p in paths):
+        return None
+    paths.extend(row["path"] for row in inputs)
+    paths.extend(outputs)
+    return any(_overlaps_change(changes, path) for path in paths)
 
 
 def _reuse_savings(
@@ -721,7 +724,7 @@ def _reuse_savings(
 def _route_gate(
     root: Path,
     gate: object,
-    changed: list[str],
+    changes: dict,
     auto_savings: bool,
     *,
     snapshot_cache: dict[tuple[str, str], dict[str, Any]] | None = None,
@@ -741,14 +744,15 @@ def _route_gate(
         markers.append("PROOF_SIDE_EFFECT_REUSE_REFUSED")
         return _finish_route(item, markers, started)
     try:
-        proof = _proof_key(_proof_facts(root, gate, snapshot_cache=snapshot_cache))
+        facts = _proof_facts(root, gate, snapshot_cache=snapshot_cache)
+        proof = _proof_key(facts)
         expected_outputs = _declared_output_paths(root, gate.get("outputs"))
     except ProofReuseError as error:
         item.update(disposition="BLOCK", reason=error.code)
         markers.append("PROOF_INPUT_INTEGRITY_REQUIRED")
         return _finish_route(item, markers, started)
     item["proof_key"] = proof
-    relevance = _relevant(gate, changed)
+    relevance = _relevant(gate, changes, facts["inputs"], expected_outputs)
     if relevance is False:
         item.update(
             disposition="SKIP", reason="reviewed relevance matcher returned unaffected"
@@ -866,7 +870,7 @@ def plan_proofs(
 def _evaluate_gate_safely(
     root: Path,
     gate: object,
-    changed: list[str],
+    changes: dict,
     auto_savings: bool,
     snapshot_cache: dict[tuple[str, str], dict[str, Any]],
     batch=None,
@@ -876,7 +880,7 @@ def _evaluate_gate_safely(
         return _route_gate(
             root,
             gate,
-            changed,
+            changes,
             auto_savings,
             snapshot_cache=snapshot_cache,
             batch=batch,
@@ -915,6 +919,7 @@ def evaluate_proofs(
     with _measure_phase("proof_evaluation"):
         gates = _validated_gates(manifest)
         changed = _normalize_changed(changed_paths)
+        changes = _changed_path_index(changed)
         root = Path(root).resolve()
         snapshot_cache: dict[tuple[str, str], dict[str, Any]] = {}
         # Auto-savings can persist a pair immediately and needs independent reads.
@@ -925,7 +930,7 @@ def evaluate_proofs(
                 batch.index = index
             items.append(
                 _evaluate_gate_safely(
-                    root, gate, changed, auto_savings, snapshot_cache, batch
+                    root, gate, changes, auto_savings, snapshot_cache, batch
                 )
             )
         if batch is not None:
@@ -1418,10 +1423,10 @@ def _overlaps_change(tree: dict, path: str) -> bool:
 
 
 def _schedule_reason(gate, closure, changes, assurance):
-    if not closure:
-        return "PROOF_RELEVANCE_FAIL_CLOSED"
     if gate["side_effects"]:
         return "PROOF_SIDE_EFFECT_REUSE_REFUSED"
+    if not closure:
+        return "PROOF_RELEVANCE_FAIL_CLOSED"
     if any(_overlaps_change(changes, path) for path in closure):
         return "DEPENDENCY_CLOSURE_CHANGED"
     proof = gate.get("proof")
@@ -1470,6 +1475,28 @@ def _schedule_items(root, contract, order, by_id):
     return items
 
 
+def reconcile_schedule(plan, run_reason):
+    """Apply upstream changes to topologically ordered rows after every refinement."""
+    rows = plan["items"]
+    by_id = {row["id"]: row for row in rows}
+    for item in rows:
+        states = {by_id[dep]["disposition"] for dep in item["depends_on"]}
+        if "BLOCK" in states:
+            item.update(
+                disposition="BLOCK", reason="SCHEDULER_DEPENDENCY_BLOCKED", proof=None
+            )
+        elif "RUN" in states and item["disposition"] in {"REUSE", "SKIP"}:
+            item.update(disposition="RUN", reason=run_reason, proof=None)
+    plan["counts"] = {
+        name: sum(row["disposition"] == name for row in rows)
+        for name in ("RUN", "REUSE", "SKIP", "BLOCK")
+    }
+    plan["findings"] = {
+        row["id"]: {"disposition": row["disposition"], "reason": row["reason"]}
+        for row in rows
+    }
+
+
 def plan_incremental(
     root: Path, manifest: dict[str, Any], *, out: Path | None = None
 ) -> dict[str, Any]:
@@ -1479,25 +1506,7 @@ def plan_incremental(
     order = _topological(contract["gates"])
     by_id = {gate["id"]: gate for gate in contract["gates"]}
     items = _schedule_items(root, contract, order, by_id)
-    for gate_id in order:
-        item = items[gate_id]
-        dependency_items = [items[dep] for dep in by_id[gate_id]["depends_on"]]
-        if any(dep["disposition"] == "BLOCK" for dep in dependency_items):
-            item.update(
-                disposition="BLOCK", reason="SCHEDULER_DEPENDENCY_BLOCKED", proof=None
-            )
-        elif (
-            any(dep["disposition"] == "RUN" for dep in dependency_items)
-            and item["disposition"] == "REUSE"
-        ):
-            item.update(
-                disposition="RUN", reason="SCHEDULER_DEPENDENCY_RUN", proof=None
-            )
     rows = [items[gate_id] for gate_id in order]
-    counts = {
-        name: sum(row["disposition"] == name for row in rows)
-        for name in ("RUN", "REUSE", "SKIP", "BLOCK")
-    }
     core = {
         "schema": SCHEDULE_SCHEMA,
         "marker": "INCREMENTAL_PLAN_COMPACT",
@@ -1508,16 +1517,12 @@ def plan_incremental(
         ).hexdigest(),
         "order": order,
         "items": rows,
-        "counts": counts,
         "obligations": order,
-        "findings": {
-            row["id"]: {"disposition": row["disposition"], "reason": row["reason"]}
-            for row in rows
-        },
         "authority": "none",
         "release_approval": False,
         "claim_boundary": "Plans dependency-aware proof routing; never executes gates or grants publication authority.",
     }
+    reconcile_schedule(core, "SCHEDULER_DEPENDENCY_RUN")
     result = {**core, "plan_sha256": hashlib.sha256(canonical_bytes(core)).hexdigest()}
     if out is not None:
         destination = Path(out)

@@ -1397,6 +1397,44 @@ def _baseline_entries(raw: bytes, today, policy: dict | None = None) -> dict:
     return {"entries": entries, "rename_sha256": renames}
 
 
+def reviewed_scan_inputs(args, policy):
+    """Never renew a waiver or apply baseline suppression on a repair recheck."""
+    if getattr(args, "no_baseline", False):
+        if getattr(args, "recheck_review", False):
+            raise ValueError("Review rechecks require a baseline.")
+        return None
+    baseline = load_scan_baseline(
+        Path(args.root), getattr(args, "baseline", None), policy=policy
+    )
+    if not getattr(args, "recheck_review", False):
+        return baseline
+    if not args.update_baseline or args.deep or not args.json or args.sarif_out:
+        raise ValueError(
+            "--recheck-review needs the original review flags, --static-only and --json"
+        )
+    if not baseline or not _matches_prior_review(args, baseline["entries"]):
+        raise ValueError(
+            "No matching baseline review. Check owner, reason, ticket and disputed IDs."
+        )
+    args.update_baseline = False
+    args.fail_on = "low"
+    return None
+
+
+def _matches_prior_review(args, entries):
+    disputed = set(args.dispute or ())
+    bound = {
+        row["finding_id"]
+        for row in entries
+        if all(
+            row.get(k) == getattr(args, k)
+            for k in ("owner", "reason", "ticket", "approver")
+        )
+        and (row.get("disposition") == "false_positive") == bool(disputed)
+    }
+    return disputed <= bound if disputed else bool(bound)
+
+
 def load_scan_baseline(
     root: Path, relative: str | None = None, *, today=None, policy=None
 ):
@@ -1632,3 +1670,171 @@ def _simple_declaration_use(scope, name, rest):
         case [ast.Return(value=ast.Name(id=returned))]:
             return returned == name
     return False
+
+
+# TypeScript 5.9.3. SHA-256 over sorted filename:sha256 lines (LF), pinned from
+# the npm artifact in editors/vscode/package-lock.json. Never load project plugins.
+_TS_LIB_DIGEST = "d4243a638a7c78fc4639b3e137d8188614ac86bff506fe3981fece31e70890c7"
+_TS_PROGRAM = """
+const ts=require('./typescript.js'), fs=require('node:fs');
+const names=JSON.parse(fs.readFileSync('inputs.json','utf8'));
+const opts={strict:true, noEmit:true, noResolve:true, types:[], skipLibCheck:true,
+    target:ts.ScriptTarget.ES2022, lib:['lib.es2022.d.ts'], module:ts.ModuleKind.ESNext};
+const program=ts.createProgram(names,opts);
+let checked=0;
+for(const name of names){
+    const source=program.getSourceFile(name);
+    if(!source || !ts.isExternalModule(source)) process.exit(2);
+    const refs=ts.preProcessFile(source.text);
+    if(refs.importedFiles.length || refs.referencedFiles.length ||
+       refs.libReferenceDirectives.length || refs.typeReferenceDirectives.length) process.exit(2);
+    checked++;
+}
+const errors=ts.getPreEmitDiagnostics(program);
+if(errors.length) process.exit(1);
+process.stdout.write('CHECKED:'+checked);
+"""
+
+
+def _isolated_ts_source(name, data):
+    return (
+        name.endswith(".ts")
+        and not name.endswith(".d.ts")
+        and 0 < len(data) <= 262144
+        and b"\0" not in data
+        and b"@ts-" not in data.lower()
+    )
+
+
+def _copy_ts_lib(lib, target):
+    """Execute only an authenticated copy in the private session directory."""
+    from itertools import islice
+
+    sources = [lib / "typescript.js", *islice(lib.glob("lib*.d.ts"), 101)]
+    if len(sources) != 101:
+        raise ValueError("Expected the complete TypeScript 5.9.3 library.")
+    manifest = []
+    for path in sorted(sources, key=lambda p: p.name):
+        if (
+            not re.fullmatch(r"typescript\.js|lib[a-z0-9.]*\.d\.ts", path.name)
+            or not path.is_file()
+        ):
+            raise ValueError("Invalid TypeScript library member.")
+        with path.open("rb") as stream:
+            data = stream.read(10000000 if path.name == "typescript.js" else 2500000)
+            if stream.read(1):
+                raise ValueError("TypeScript library file exceeds bounds.")
+        manifest.append(f"{path.name}:{sha256(data).hexdigest()}\n")
+        (target / path.name).write_bytes(data)
+    if sha256("".join(manifest).encode()).hexdigest() != _TS_LIB_DIGEST:
+        raise ValueError("TypeScript library digest mismatch. Restore 5.9.3.")
+
+
+def _compile_staged_typescript(blobs, root, deadline):
+    """Run the operator's pinned Node binary, never source or workspace configuration."""
+    from .assembly_process import run_cli_detailed
+    from .repo_coordination import _remaining
+
+    lib = Path(os.environ["FACTORY_STAGED_TS_LIB"])
+    node = Path(os.environ.get("FACTORY_STAGED_NODE", ""))
+    if any(
+        not p.is_absolute() or p.resolve().is_relative_to(root.resolve())
+        for p in (lib, node)
+    ):
+        raise ValueError(
+            "Set trusted absolute compiler and Node paths outside the project."
+        )
+    node = node.resolve(strict=True)
+    pin = os.environ.get("FACTORY_STAGED_NODE_SHA256")
+    if not node.is_file() or not pin or _file_sha(node) != pin:
+        raise ValueError("Check the trusted FACTORY_STAGED_NODE_SHA256 pin.")
+    with tempfile.TemporaryDirectory(prefix="cf-ts-") as folder:
+        target = Path(folder).resolve()
+        _copy_ts_lib(lib, target)
+        names = []
+        for i, raw in enumerate(blobs.values()):
+            names.append(f"unit{i}.ts")
+            (target / names[-1]).write_bytes(raw)
+        (target / "inputs.json").write_text(json.dumps(names), encoding="utf8")
+        child = run_cli_detailed(
+            str(node),
+            [
+                "--permission",
+                f"--allow-fs-read={target}",
+                "--no-global-search-paths",
+                "--no-addons",
+                "--max-old-space-size=256",
+                "-e",
+                _TS_PROGRAM,
+            ],
+            target,
+            env={k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ},
+            timeout=min(10, _remaining(deadline)),
+            max_stream_bytes=4096,
+        )
+    if (
+        not child["ok"]
+        or not child["cleanup_confirmed"]
+        or child["stdout"] != f"CHECKED:{len(blobs)}".encode()
+        or _file_sha(node) != pin
+    ):
+        raise ValueError(
+            "Staged TypeScript verification failed. Check Node permissions, imports and strict type diagnostics."
+        )
+    return dict(
+        state="PASS",
+        checked=len(blobs),
+        compiler_sha256=_TS_LIB_DIGEST,
+        node_sha256=pin,
+        profile="isolated-strict-es2022",
+        worker_credit=False,
+        inputs={p: sha256(data).hexdigest() for p, data in blobs.items()},
+    )
+
+
+def _staged_ts_blobs(root, deadline, paths, scope):
+    from .repo_coordination import _check_git, _index_changes, _INDEX_DIFF
+
+    raw = _check_git(root, deadline, *_INDEX_DIFF)
+    if sha256(raw).hexdigest() != scope.get("change_sha256"):
+        raise ValueError("Staged TypeScript snapshot changed.")
+    _, entries = _index_changes(raw)
+    objects = dict(entries)
+    expected = {p["path"]: p["sha256"] for p in scope["captured"]}
+    blobs = {}
+    for name in paths:
+        if name not in objects or name not in expected:
+            raise ValueError("Staged TypeScript capture changed.")
+        data = _check_git(root, deadline, "cat-file", "blob", objects[name])
+        if sha256(data).hexdigest() != expected[name]:
+            raise ValueError("Staged TypeScript content changed.")
+        if not _isolated_ts_source(name, data):
+            raise ValueError(
+                "Review declaration files, suppressed diagnostics and oversized TypeScript inputs separately."
+            )
+        data.decode("utf8")
+        blobs[name] = data
+    return blobs
+
+
+def staged_language_gaps(other, paths, row, scan, compiler):
+    """Discharge only the matching language check. All other gates remain independent."""
+    if compiler and ".ts" in other and os.getenv("FACTORY_STAGED_TS_LIB"):
+        root, deadline = compiler
+        names = [p for p in paths if Path(p).suffix.lower() == ".ts"]
+        if (
+            0 < len(names) <= 32
+            and not row["omitted"]
+            and row["pattern_state"] == "OK"
+            and row["pattern_files"] >= len(names)
+        ):
+            blobs = _staged_ts_blobs(root, deadline, names, scan["staged_scope"])
+            row["typescript"] = _compile_staged_typescript(blobs, root, deadline)
+            other = [ext for ext in other if ext != ".ts"]
+    if other:
+        return [
+            "Python static coverage excludes "
+            + ", ".join(other)
+            + ". Run the matching language checks."
+        ]
+    return []

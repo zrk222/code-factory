@@ -157,7 +157,7 @@ except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
 from .implementation_audit import (  # noqa: F401
-    bind_project_contracts,
+    _bind_resolved_contracts,
     _bind_file_contracts,
     _bind_imported_base,
     _borrowed_method,
@@ -2969,6 +2969,19 @@ def sql_injection_finding(make_finding, relative, call, driver):
     )
 
 
+def bind_project_contracts(root, snapshots, contexts, edges, resolved_imports=None):
+    """Resolve direct local imported bases from the already hash-bound snapshots."""
+    if not resolved_imports:
+        from .review_audits import _oracle_imports
+
+        eligible = {p.resolve(): p for p in snapshots}
+        resolved_imports = {
+            path: _oracle_imports(root, path, tree, eligible)
+            for path, tree in snapshots.items()
+        }
+    _bind_resolved_contracts(root, snapshots, contexts, edges, resolved_imports)
+
+
 def project_contract_helpers():
     """Include every contract resolver in process-local cache identity."""
     from .semantic_credential_sensor import literal_exec_rejected as exec_sensor
@@ -2977,6 +2990,7 @@ def project_contract_helpers():
         exec_sensor,
         literal_exec_rejected,
         bind_project_contracts,
+        _bind_resolved_contracts,
         _capture_project_imports,
         _project_import_views,
         _bind_file_contracts,

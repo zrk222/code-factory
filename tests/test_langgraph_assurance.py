@@ -298,6 +298,8 @@ def test_github_action_check_mode_validates_mode_sha_and_install_source(
     [
         ("WARN", 0, True, "WARN"),
         ("BLOCK", 2, True, "BLOCK"),
+        ("INCOMPLETE", 2, True, "INCOMPLETE"),
+        ("INCOMPLETE", 0, True, "ERROR"),
         ("PASS", 0, False, "ERROR"),
         ("PASS", 2, True, "ERROR"),
     ],
