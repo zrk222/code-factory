@@ -25,6 +25,7 @@ from .protocol import (
     CHALLENGE_SCHEMA,
     DEFAULT_CHAIN,
     invalidated_stages,
+    receipt_stage,
     PASSPORT_SCHEMA,
     assembly_stage_order as _stage_order,
 )
@@ -118,7 +119,10 @@ def _load_latest_receipts(root: Path, feature: str) -> list[dict]:
 def _stage_command(feature: str, module: str, stage: str) -> str | None:
     normalized = stage.replace("_", "-")
     for chain_module, args in DEFAULT_CHAIN:
-        if chain_module == module and args[0].replace("_", "-") == normalized:
+        if chain_module == module and normalized in {
+            receipt_stage(module, args),
+            args[0].replace("_", "-"),
+        }:
             cli = MODULES[module]["cli"]
             rendered = [part.replace("{f}", feature) for part in args]
             return f"{cli} {' '.join(rendered)}"
