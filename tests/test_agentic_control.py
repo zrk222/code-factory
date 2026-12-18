@@ -3223,3 +3223,259 @@ def test_runtime_phase_uses_durable_control_plane_approval_after_restart(
     with pytest.raises(AgenticControlError):
         restarted.advance(key, "building", plan)
     assert reopened.verify_audit(operator, "tenant")["valid"]
+
+
+def _session(path: Path, *entries: dict) -> Path:
+    path.write_text(
+        "".join(json.dumps(row) + "\n" for row in entries), encoding="utf-8"
+    )
+    return path
+
+
+def _prompt(text: str) -> dict:
+    return {"type": "user", "message": {"role": "user", "content": text}}
+
+
+def _said(text: str) -> dict:
+    return {
+        "type": "assistant",
+        "message": {"role": "assistant", "content": [{"type": "text", "text": text}]},
+    }
+
+
+def _tool(tool_id: str, name: str, result: str = "ok", error=False, **inputs) -> list:
+    use = {"type": "tool_use", "id": tool_id, "name": name, "input": inputs}
+    outcome = {
+        "type": "tool_result",
+        "tool_use_id": tool_id,
+        "content": result,
+        "is_error": error,
+    }
+    return [
+        {"type": "assistant", "message": {"role": "assistant", "content": [use]}},
+        {"type": "user", "message": {"role": "user", "content": [outcome]}},
+    ]
+
+
+def _stop_gate(tmp_path, capsys, monkeypatch, transcript, active=False, **extra):
+    import io
+
+    event = {
+        "hook_event_name": "Stop",
+        "cwd": str(tmp_path),
+        "transcript_path": str(transcript),
+        "stop_hook_active": active,
+        **extra,
+    }
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
+    assert main(["agent", "stop-gate"]) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def test_stop_gate_blocks_a_done_claim_after_an_unverified_edit(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    transcript = _session(
+        tmp_path / "session.jsonl",
+        _prompt("fix the parser"),
+        *_tool("t1", "Edit", file_path=str(tmp_path / "app.py")),
+        _said("Fixed the bug, and all tests pass."),
+    )
+    decision = _stop_gate(tmp_path, capsys, monkeypatch, transcript)
+    assert decision["decision"] == "block"
+    assert "tests pass" in decision["reason"] and "app.py" in decision["reason"]
+    assert "factory check" in decision["reason"]
+    newest = _stop_gate(
+        tmp_path,
+        capsys,
+        monkeypatch,
+        transcript,
+        last_assistant_message="It should work now.",
+    )
+    assert "should work" in newest["reason"]
+
+
+def test_stop_gate_allows_a_claim_verified_after_the_last_edit(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    transcript = _session(
+        tmp_path / "session.jsonl",
+        _prompt("fix the parser"),
+        *_tool("t1", "Edit", file_path="app.py"),
+        *_tool("t2", "Bash", "12 passed in 0.4s", command="python -m pytest -q"),
+        _said("Fixed the bug; all tests pass."),
+    )
+    assert _stop_gate(tmp_path, capsys, monkeypatch, transcript) == {}
+
+
+@pytest.mark.parametrize(
+    ("steps", "problem"),
+    [
+        (_tool("t2", "Bash", "Exit code 1", True, command="pytest"), "failed"),
+        (
+            _tool("t2", "Bash", "1 failed, 11 passed", command="pytest -q | tail -1"),
+            "failed",
+        ),
+        (
+            _tool("t2", "Bash", "started", command="npm test", run_in_background=True),
+            "nothing has verified",
+        ),
+        (
+            _tool("t2", "Bash", "8 passed", command="go test ./...")
+            + _tool("t3", "Bash", command="sed -i 's/a/b/' app.go"),
+            "nothing has verified",
+        ),
+        (
+            _tool("t2", "Bash", "8 passed", command="cargo test")
+            + _tool("t3", "Write", file_path="src/lib.rs"),
+            "src/lib.rs",
+        ),
+    ],
+)
+def test_stop_gate_rejects_failed_background_or_stale_verification(
+    tmp_path, capsys, monkeypatch, steps, problem
+) -> None:
+    transcript = _session(
+        tmp_path / "session.jsonl",
+        _prompt("fix it"),
+        *_tool("t1", "Edit", file_path="app.py"),
+        *steps,
+        _said("Done. The fix is verified."),
+    )
+    decision = _stop_gate(tmp_path, capsys, monkeypatch, transcript)
+    assert decision["decision"] == "block" and problem in decision["reason"]
+
+
+@pytest.mark.parametrize(
+    ("edits", "message"),
+    [
+        (
+            _tool("t1", "Edit", file_path="app.py"),
+            "I changed the parser but haven't run the tests yet.",
+        ),
+        (
+            _tool("t1", "Edit", file_path="app.py"),
+            "Here is the old log:\n```\nall tests pass\n```\nI have not rerun them.",
+        ),
+        (_tool("t1", "Write", file_path="README.md"), "Done, the docs are updated."),
+        ([], "Yes, the tests pass on main according to CI."),
+    ],
+)
+def test_stop_gate_allows_honest_reports_docs_and_no_edits(
+    tmp_path, capsys, monkeypatch, edits, message
+) -> None:
+    transcript = _session(
+        tmp_path / "session.jsonl", _prompt("status?"), *edits, _said(message)
+    )
+    assert _stop_gate(tmp_path, capsys, monkeypatch, transcript) == {}
+
+
+def test_stop_gate_never_loops_and_reports_what_it_could_not_check(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    transcript = _session(
+        tmp_path / "session.jsonl",
+        _prompt("fix it"),
+        *_tool("t1", "MultiEdit", file_path="app.py"),
+        _said("All checks pass and it is ready to merge."),
+    )
+    again = _stop_gate(tmp_path, capsys, monkeypatch, transcript, active=True)
+    assert set(again) == {"systemMessage"} and "unverified" in again["systemMessage"]
+    missing = _stop_gate(tmp_path, capsys, monkeypatch, tmp_path / "gone.jsonl")
+    assert (
+        set(missing) == {"systemMessage"}
+        and "could not read" in (missing["systemMessage"])
+    )
+    monkeypatch.setenv("FACTORY_STOP_GATE", "off")
+    assert _stop_gate(tmp_path, capsys, monkeypatch, transcript) == {}
+
+
+def test_stop_gate_install_merges_project_settings_once(tmp_path, capsys) -> None:
+    settings = tmp_path / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    other = {"hooks": [{"type": "command", "command": "echo stop"}]}
+    settings.write_text(
+        json.dumps({"model": "opus", "hooks": {"Stop": [other]}}), encoding="utf-8"
+    )
+    for installed in (True, False):
+        assert main(["agent", "stop-gate", "--install", "--root", str(tmp_path)]) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["installed"] is installed
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    assert data["model"] == "opus" and data["hooks"]["Stop"][0] == other
+    commands = [
+        hook["command"]
+        for group in data["hooks"]["Stop"]
+        for hook in group["hooks"]
+        if "stop-gate" in hook["command"]
+    ]
+    assert len(commands) == 1 and data["hooks"]["Stop"][1]["hooks"][0]["timeout"] > 0
+
+
+def test_stop_gate_ignores_edits_outside_the_project(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    transcript = _session(
+        tmp_path / "session.jsonl",
+        _prompt("remember this"),
+        *_tool("t1", "Write", file_path=str(tmp_path / "memory" / "notes.py")),
+        _said("Done, I saved the note."),
+    )
+    assert _stop_gate(project, capsys, monkeypatch, transcript) == {}
+
+
+def test_stop_gate_install_repairs_a_stale_command(tmp_path, capsys) -> None:
+    settings = tmp_path / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    stale = {"type": "command", "command": '"old/factory" agent stop-gate'}
+    settings.write_text(
+        json.dumps({"hooks": {"Stop": [{"hooks": [stale]}]}}), encoding="utf-8"
+    )
+    assert main(["agent", "stop-gate", "--install", "--root", str(tmp_path)]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert (result["installed"], result["updated"]) == (False, True)
+    hooks = json.loads(settings.read_text(encoding="utf-8"))["hooks"]["Stop"]
+    assert len(hooks) == 1 and hooks[0]["hooks"][0]["command"] == result["command"]
+
+
+def test_stop_gate_claim_and_tool_classifiers_directly(tmp_path) -> None:
+    from factoryline import cli_agent
+
+    assert cli_agent._claims(
+        "Fixed the parser. All tests pass.\n```\nready to merge\n```"
+    ) == ["All tests pass", "Fixed"]
+    assert cli_agent._claims("Tests are not passing yet; nothing is fixed.") == []
+    assert cli_agent._claims("It `should work` once merged.") == []
+    results = {"v": (False, "3 passed"), "f": (False, "2 failed, 1 passed")}
+    verify = {"id": "v", "name": "Bash", "input": {"command": "uv run pytest -q"}}
+    failed = {"id": "f", "name": "Bash", "input": {"command": "pytest | tail -1"}}
+    assert cli_agent._tool_event(verify, results) == (
+        "verify",
+        "`uv run pytest -q`",
+        True,
+    )
+    assert cli_agent._tool_event(failed, results)[2] is False
+    unknown = {"id": "x", "name": "Bash", "input": {"command": "pytest"}}
+    assert cli_agent._tool_event(unknown, results)[2] is False
+    for command in ("git status 2>&1", "ls > /dev/null", "rg -n 'a -> b'"):
+        assert (
+            cli_agent._tool_event({"name": "Bash", "input": {"command": command}}, {})
+            is None
+        )
+    for command in ("sed -i s/a/b/ x.py", "echo hi > x.py", "git checkout -- x.py"):
+        event = cli_agent._tool_event(
+            {"name": "Bash", "input": {"command": command}}, {}
+        )
+        assert event[0] == "edit"
+    note = {"name": "PowerShell", "input": {"command": "Set-Content a.ps1 'x'"}}
+    assert cli_agent._tool_event(note, {})[0] == "edit"
+    root = tmp_path.resolve()
+    assert cli_agent._code_edit(("edit", "Edit", str(root / "app.py")), root)
+    assert not cli_agent._code_edit(("edit", "Edit", str(root / "README.md")), root)
+    assert not cli_agent._code_edit(("edit", "Edit", str(root.parent / "x.py")), root)
+    assert cli_agent._code_edit(("edit", "Bash `rm x`", ""), root)
+    events = [("edit", "Edit app.py", "app.py"), ("verify", "`pytest`", False)]
+    assert "failed" in cli_agent._unverified(events, root)
+    assert cli_agent._unverified([*events, ("verify", "`pytest`", True)], root) is None
