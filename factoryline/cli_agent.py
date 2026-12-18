@@ -316,6 +316,10 @@ _CLAIMS = tuple(
         r"\b(?:is|are|now|been|it's|that's)\s+(?:now\s+|all\s+)?"
         r"(?:fixed|resolved|working|done|complete|verified)\b",
         r"^\s*(?:i\s+|i've\s+)?(?:fixed|resolved|implemented|done|verified)\b",
+        r"^\s*(?:all\s+(?:fixed|resolved|verified|green|done)|ship\s+it|"
+        r"looks\s+good\s+to\s+me|(?:this|that|the\s+(?:fix|patch|change))\s+"
+        r"(?:fixes|resolves|addresses)\s+(?:the\s+)?(?:issue|bug|problem|failure))\b"
+        r"(?![^.!?]*\?)",
         "\u2705",
     )
 )
