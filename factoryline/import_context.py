@@ -314,6 +314,10 @@ def _fingerprint_epoch_helpers():
         _provider_source_digest,
         _uncached_structural_ast_fingerprint,
         _structural_ast_leaf_digest,
+        _bounded_dump_digest,
+        _subtree_ast_sizes,
+        _node_subtree_total,
+        _queue_unmeasured_children,
         _structural_ast_fields,
         _iter_ast_nodes,
         _bound_names,
@@ -656,7 +660,12 @@ def _uncached_structural_ast_fingerprint(tree):
             if identity in active:
                 raise ValueError("cyclic AST structural fields")
             if is_ast and sizes.get(identity, 129) <= 128:
-                digest.update(_bounded_dump_digest(value))
+                # Reuse only within this traversal. AST objects may change between calls.
+                leaf = _bounded_dump_digest(value)
+                memo[identity] = leaf
+                if len(memo) > 512:
+                    memo.popitem(last=False)
+                digest.update(leaf)
                 continue
             active.add(identity)
             children = _structural_ast_fields(value) if is_ast else iter(value)

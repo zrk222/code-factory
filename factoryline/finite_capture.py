@@ -4869,10 +4869,10 @@ def _fixed_eval_builtin_source_clear(tree, selected_call):
     )
 
 
-def _fixed_eval_builtin_aliases(tree):
+def _fixed_eval_builtin_aliases(tree, nodes=None):
     builtins_aliases, importlib_aliases, sys_aliases = set(), set(), set()
     importer_aliases = {"__import__"}
-    for item in ast.walk(tree):
+    for item in nodes if nodes is not None else ast.walk(tree):
         if isinstance(item, ast.Import):
             destinations = {
                 "builtins": builtins_aliases,
@@ -4944,9 +4944,9 @@ def _fixed_eval_provider_capability(
 
 
 def _fixed_eval_provider_alias_escape(
-    tree, builtins_aliases, importer_aliases, sys_aliases
+    tree, builtins_aliases, importer_aliases, sys_aliases, nodes=None
 ):
-    for node in ast.walk(tree):
+    for node in nodes if nodes is not None else ast.walk(tree):
         if isinstance(node, ast.Call) and any(
             _fixed_eval_provider_capability(
                 child, builtins_aliases, importer_aliases, sys_aliases
@@ -5135,16 +5135,20 @@ def _fixed_eval_module_scope(tree, target, parents=None):
     return True
 
 
-def _fixed_eval_interpreter_aliases(tree):
+def _fixed_eval_interpreter_aliases(tree, nodes=None):
     aliases = {"eval", "exec"}
     aliases.update(
         alias.asname or alias.name
-        for item in ast.walk(tree)
+        for item in (nodes if nodes is not None else ast.walk(tree))
         if isinstance(item, ast.ImportFrom) and item.module == "builtins"
         for alias in item.names
         if alias.name in {"eval", "exec"}
     )
-    assignments = [item for item in ast.walk(tree) if isinstance(item, ast.Assign)]
+    assignments = [
+        item
+        for item in (nodes if nodes is not None else ast.walk(tree))
+        if isinstance(item, ast.Assign)
+    ]
     for _ in range(len(assignments) + 1):
         before = set(aliases)
         for item in assignments:
@@ -5240,23 +5244,25 @@ def _fixed_eval_local_class_risks(classes, aliases, risky, constructors):
     return added
 
 
-def _fixed_eval_module_init_constructor_call(tree, constructor_names, parents):
+def _fixed_eval_module_init_constructor_call(
+    tree, constructor_names, parents, nodes=None
+):
     return any(
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
         and node.func.id in constructor_names
         and _fixed_eval_module_scope(tree, node, parents)
-        for node in ast.walk(tree)
+        for node in (nodes if nodes is not None else ast.walk(tree))
     )
 
 
-def _fixed_eval_module_init_risky_reference(tree, risky, parents):
+def _fixed_eval_module_init_risky_reference(tree, risky, parents, nodes=None):
     return any(
         isinstance(node, ast.Name)
         and node.id in risky
         and isinstance(node.ctx, ast.Load)
         and _fixed_eval_module_scope(tree, node, parents)
-        for node in ast.walk(tree)
+        for node in (nodes if nodes is not None else ast.walk(tree))
     )
 
 
@@ -5277,9 +5283,9 @@ def _fixed_eval_interpreter_payload(node, name):
         return None
 
 
-def _fixed_eval_nested_interpreter_risk(tree, depth, parents):
-    aliases = _fixed_eval_interpreter_aliases(tree)
-    for node in ast.walk(tree):
+def _fixed_eval_nested_interpreter_risk(tree, depth, parents, nodes=None):
+    aliases = _fixed_eval_interpreter_aliases(tree, nodes)
+    for node in nodes if nodes is not None else ast.walk(tree):
         name = _fixed_eval_interpreter_call(node, aliases)
         if name is None:
             continue
@@ -5296,7 +5302,7 @@ def _fixed_eval_nested_interpreter_risk(tree, depth, parents):
     return False
 
 
-def _fixed_eval_local_init_call_risk(tree, parents):
+def _fixed_eval_local_init_call_risk(tree, parents, nodes=None):
     functions = {
         node.name: node
         for node in tree.body
@@ -5309,7 +5315,7 @@ def _fixed_eval_local_init_call_risk(tree, parents):
     }
     if not functions and not classes:
         return False
-    aliases = _fixed_eval_interpreter_aliases(tree)
+    aliases = _fixed_eval_interpreter_aliases(tree, nodes)
     unresolved_classes = {
         name for name, (_, unresolved) in classes.items() if unresolved
     }
@@ -5326,8 +5332,8 @@ def _fixed_eval_local_init_call_risk(tree, parents):
         if not added:
             break
     return _fixed_eval_module_init_constructor_call(
-        tree, constructor_names, parents
-    ) or _fixed_eval_module_init_risky_reference(tree, risky, parents)
+        tree, constructor_names, parents, nodes
+    ) or _fixed_eval_module_init_risky_reference(tree, risky, parents, nodes)
 
 
 def _fixed_eval_builtin_provider_risk(tree, depth=0):
@@ -5338,16 +5344,18 @@ def _fixed_eval_builtin_provider_risk(tree, depth=0):
     """
     if depth > 4:
         return True
+    # Snapshot only this invocation. Never reuse a walk across tree edits or nested payloads.
+    nodes = tuple(ast.walk(tree))
     builtins_aliases, importlib_aliases, sys_aliases, importer_aliases = (
-        _fixed_eval_builtin_aliases(tree)
+        _fixed_eval_builtin_aliases(tree, nodes)
     )
     if _fixed_eval_module_alias_escape(
         tree, builtins_aliases | importlib_aliases | sys_aliases
     ) or _fixed_eval_provider_alias_escape(
-        tree, builtins_aliases, importer_aliases, sys_aliases
+        tree, builtins_aliases, importer_aliases, sys_aliases, nodes
     ):
         return True
-    for node in ast.walk(tree):
+    for node in nodes:
         if _fixed_eval_builtin_write(
             node, builtins_aliases, importer_aliases, sys_aliases
         ):
@@ -5359,9 +5367,9 @@ def _fixed_eval_builtin_provider_risk(tree, depth=0):
         if _fixed_eval_dynamic_import_risk(node, importlib_aliases, importer_aliases):
             return True
     parents = {}
-    if _fixed_eval_local_init_call_risk(tree, parents):
+    if _fixed_eval_local_init_call_risk(tree, parents, nodes):
         return True
-    return _fixed_eval_nested_interpreter_risk(tree, depth, parents)
+    return _fixed_eval_nested_interpreter_risk(tree, depth, parents, nodes)
 
 
 def _fixed_eval_workspace_python_rows(source_rows):
