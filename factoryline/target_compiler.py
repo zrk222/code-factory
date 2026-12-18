@@ -1191,69 +1191,27 @@ testpaths = ["tests"]
     return receipt, markers, files
 
 
-def _generate_worker(
-    root: Path,
-    name: str,
-    purpose: str,
-    text: str,
-    source_kind: str,
-    source_ref: Path | None,
-    target: str,
-) -> list[str]:
-    del source_kind, source_ref, target
-    return _scaffold_worker(root, name, purpose, text)
+def _scaffold_adapter(builder):
+    def _generate(
+        root: Path,
+        name: str,
+        purpose: str,
+        text: str,
+        source_kind: str,
+        source_ref: Path | None,
+        target: str,
+    ) -> list[str]:
+        del source_kind, source_ref, target
+        return builder(root, name, purpose, text)
+
+    return _generate
 
 
-def _generate_cli(
-    root: Path,
-    name: str,
-    purpose: str,
-    text: str,
-    source_kind: str,
-    source_ref: Path | None,
-    target: str,
-) -> list[str]:
-    del source_kind, source_ref, target
-    return _scaffold_cli(root, name, purpose, text)
-
-
-def _generate_api(
-    root: Path,
-    name: str,
-    purpose: str,
-    text: str,
-    source_kind: str,
-    source_ref: Path | None,
-    target: str,
-) -> list[str]:
-    del source_kind, source_ref, target
-    return _scaffold_api(root, name, purpose, text)
-
-
-def _generate_mcp(
-    root: Path,
-    name: str,
-    purpose: str,
-    text: str,
-    source_kind: str,
-    source_ref: Path | None,
-    target: str,
-) -> list[str]:
-    del source_kind, source_ref, target
-    return _scaffold_mcp(root, name, purpose, text)
-
-
-def _generate_mobile(
-    root: Path,
-    name: str,
-    purpose: str,
-    text: str,
-    source_kind: str,
-    source_ref: Path | None,
-    target: str,
-) -> list[str]:
-    del source_kind, source_ref, target
-    return _scaffold_mobile(root, name, purpose, text)
+_generate_worker = _scaffold_adapter(_scaffold_worker)
+_generate_cli = _scaffold_adapter(_scaffold_cli)
+_generate_api = _scaffold_adapter(_scaffold_api)
+_generate_mcp = _scaffold_adapter(_scaffold_mcp)
+_generate_mobile = _scaffold_adapter(_scaffold_mobile)
 
 
 def _generate_application(

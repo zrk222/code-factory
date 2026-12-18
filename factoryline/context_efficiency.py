@@ -113,6 +113,8 @@ from .import_context import (
     _full_repository_workspace_cache_load_source as _full_repository_workspace_cache_load_source,
 )
 from . import PrefixedCodedError
+from .import_context import CapturedImportInventory, presentation_role_helpers
+from .runtime_audit_integrity import captured_sink_evidence
 
 _FULL_REPOSITORY_WORKSPACE_PREFIX_CACHE = None
 # 64 MiB source retention plus 16 MiB for measured cache rows and containers.
@@ -610,7 +612,6 @@ def provider_context_cache_helpers(contracts):
     """Return the source inventory and cache helpers in the cache epoch."""
     from . import credential_role_constructor_provider as roles
     from .review_audits import _literal_credential_candidate
-    from .import_context import presentation_role_helpers
 
     return (
         roles.security_snapshot_model,
@@ -5802,8 +5803,6 @@ def build_informed_sink_context(
     finding, source_index, *, max_sources=64, max_states=512, max_output_bytes=64000
 ):
     """Expand captured source evidence; source closure never grants execution authority."""
-    from .import_context import CapturedImportInventory
-    from .runtime_audit_integrity import captured_sink_evidence
 
     index = source_index
     failure = _informed_preflight(

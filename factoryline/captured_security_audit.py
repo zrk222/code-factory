@@ -23,6 +23,15 @@ from .captured_operand_audit import (
     _COOKIE_NAME_ROLE,
     _registry_cookie_name_use,
 )
+import io
+import shlex
+import tokenize
+from .captured_operand_audit import REACH_CODES, cookie_name_trace
+from dataclasses import replace
+from importlib import import_module
+from importlib.util import resolve_name
+from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 
 def captured_django_startup_body(node):
@@ -878,7 +887,6 @@ def _stage_registry_exit_message(binding, value, node):
 
 
 def _stage_public_registry_exclusion(index, owner, node, *, cookie_uses=None):
-    from .captured_operand_audit import cookie_name_trace
     from .pytest_collection_audit import _captured_pytest_inputs
 
     stage = getattr(
@@ -989,7 +997,6 @@ def _registry_roles_closed(binding, value, registry_label, roles):
 
 def tls_transport_relation(url, site):
     """Classify the selected source URL without performing network I/O."""
-    from urllib.parse import urlsplit
 
     match url:
         case ast.Constant(value=str() as value):
@@ -1444,8 +1451,6 @@ def _docker_json_argv(value):
 
 
 def _docker_fixed_copy(value, context, work):
-    import shlex
-
     rows = shlex.split(value)
     if rows and re.fullmatch(r"--chown=[\w-]+:[\w-]+", rows[0], re.ASCII):
         rows = rows[1:]
@@ -2569,7 +2574,6 @@ def _captured_builtin_copy_kind(scope, path, callee):
 
 def captured_builtin_copy(scope, flow, path, call, arguments, keywords):
     """Transfer an exact builtin container without invoking arbitrary iteration."""
-    from dataclasses import replace
     from .credential_role_identity_effects import _validated_exact_scalar
 
     if (
@@ -2595,8 +2599,6 @@ def captured_builtin_copy(scope, flow, path, call, arguments, keywords):
 
 
 def _fixed_digest_request_base(value):
-    from urllib.parse import urlsplit
-
     if type(value) is not str:
         return False
     try:
@@ -4075,9 +4077,6 @@ def _captured_sink_failure(schema, code, reason, base=None):
 def _captured_sink_source(
     path_arg, expected, index, raw, tree, max_sources, max_states, max_output, schema
 ):
-    import io
-    import tokenize
-
     limits = (max_sources, max_states, max_output)
     if any(type(value) is not int or value < 1 for value in limits) or max_output < 256:
         return {
@@ -4944,7 +4943,6 @@ def _security_shell_call_shape_for_flow(call, canonical):
 
 def _security_local_provider_identity_uncertain(module, aliases, roots, *, audit):
     """Ignore only read-only subprocess stream constants in otherwise exact provider checks."""
-    from types import SimpleNamespace
     from .finite_capture import finite_provider_mutation_index
     from .review_audits import _resolved_ast_name
 
@@ -5085,7 +5083,6 @@ _NATIVE_INPUT_EPOCH_BINDINGS = tuple(
 
 
 def _native_input_inventory_epoch(_cache_owner):
-    from importlib import import_module
     from . import review_audits, intent_quality, semantic_credential_sensor
     from . import credential_role_paths
     from . import audit_log_flow
@@ -5320,8 +5317,6 @@ def _mapped_scope_contains_loaders(context, path, index, domain):
 
 
 def _mapped_scope_referenced(tree, relative, prefix):
-    from importlib.util import resolve_name
-
     package = ".".join(relative.parts[:-1])
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -5594,7 +5589,6 @@ def _application_configuration_hashes(class_profiles):
 def _captured_application_source_bytes(
     workspace, findings, bindings, source_bytes, *, capture_all_sources=False
 ):
-    from .captured_operand_audit import REACH_CODES
     from .primitive_observation_binding import fixed_program_proof_dispositions
 
     program_proofs = fixed_program_proof_dispositions()

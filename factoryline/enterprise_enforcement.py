@@ -449,21 +449,20 @@ def verify_enforcement_policy(path: Path, *, trust_root_path: Path) -> dict[str,
     }
 
 
-def sign_workload_identity(
-    payload: object,
+def _sign_and_write_envelope(
+    value: dict[str, Any],
     *,
+    payload_type: str,
     private_key_path: Path,
     keyid: str,
     identity: str,
     issuer: str,
     out: Path,
 ) -> dict[str, Any]:
-    """Create a development or integration DSSE workload-identity envelope locally."""
-    value = validate_workload_identity(payload)
     try:
         envelope = sign_payload(
             value,
-            payload_type=WORKLOAD_IDENTITY_PAYLOAD_TYPE,
+            payload_type=payload_type,
             private_key_path=private_key_path,
             keyid=keyid,
             identity=identity,
@@ -474,6 +473,27 @@ def sign_workload_identity(
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     Path(out).write_bytes(canonical_json(envelope) + b"\n")
     return envelope
+
+
+def sign_workload_identity(
+    payload: object,
+    *,
+    private_key_path: Path,
+    keyid: str,
+    identity: str,
+    issuer: str,
+    out: Path,
+) -> dict[str, Any]:
+    """Create a reviewed DSSE workload-identity envelope without granting runtime authority."""
+    return _sign_and_write_envelope(
+        validate_workload_identity(payload),
+        payload_type=WORKLOAD_IDENTITY_PAYLOAD_TYPE,
+        private_key_path=private_key_path,
+        keyid=keyid,
+        identity=identity,
+        issuer=issuer,
+        out=out,
+    )
 
 
 def sign_enforcement_policy(
@@ -486,21 +506,15 @@ def sign_enforcement_policy(
     out: Path,
 ) -> dict[str, Any]:
     """Create a reviewed DSSE tenant-policy envelope without granting runtime authority."""
-    value = validate_enforcement_policy(payload)
-    try:
-        envelope = sign_payload(
-            value,
-            payload_type=ENFORCEMENT_POLICY_PAYLOAD_TYPE,
-            private_key_path=private_key_path,
-            keyid=keyid,
-            identity=identity,
-            issuer=issuer,
-        )
-    except EnterpriseReceiptError as exc:
-        raise EnterpriseEnforcementError(exc.code, exc.message) from exc
-    Path(out).parent.mkdir(parents=True, exist_ok=True)
-    Path(out).write_bytes(canonical_json(envelope) + b"\n")
-    return envelope
+    return _sign_and_write_envelope(
+        validate_enforcement_policy(payload),
+        payload_type=ENFORCEMENT_POLICY_PAYLOAD_TYPE,
+        private_key_path=private_key_path,
+        keyid=keyid,
+        identity=identity,
+        issuer=issuer,
+        out=out,
+    )
 
 
 def sign_workload_revocations(
