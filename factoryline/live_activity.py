@@ -2305,6 +2305,9 @@ def _daily_lanes(view, lanes):
         if lane.get("lane") == "red_team":
             view["audit_at_check"] = _audit_history(lane)
     _policy_gap_summary(view, _daily_policy_counts(lanes))
+    from .webmcp import verified_bricks
+
+    view["verified_bricks"] = verified_bricks(lanes, _weekly_digest, _audit_history)
 
 
 def _checkpoint_key(root, checkpoint):
@@ -2454,6 +2457,13 @@ def _daily_binding(view, data, row):
     _copy_check_binding(view, data, row)
     if "binding" in view:
         view["receipt_bound"] = True
+        modules = data.get("verified_bricks")
+        if isinstance(modules, list):
+            view["verified_bricks"] = [
+                k
+                for k in ("specline", "forge", "hsf", "prestige", "appforge", "redteam")
+                if k in modules
+            ]
         if "review_index" in data:
             view["evidence_revision"] = seal
         if _weekly_digest(data.get("thread_checkpoint")):
@@ -2545,8 +2555,8 @@ def live_review_context(root: Path) -> dict:
     return _review_context(root, daily or {})
 
 
-def _review_context(root, check):
-    from .repo_coordination import _check_git, _check_snapshot
+def _review_context(root, check, *, initial_head=None, routed_paths=None):
+    from .repo_coordination import _check_git, _check_snapshot, _staged_snapshot
 
     scope = check.get("scope", "staged")
     context = dict(
@@ -2559,9 +2569,14 @@ def _review_context(root, check):
     base = pin.get("base_commit") if scope == "pr" else None
     if scope == "pr" and not base:
         return context
-    deadline = time.monotonic() + 1.6
+    # PR routing checks ancestry and worktree cleanliness within the 6s drawer budget.
+    deadline = time.monotonic() + (4.0 if base and routed_paths is not None else 1.6)
     try:
-        snapshot = _check_snapshot(root, deadline, base, False)
+        snapshot = (
+            _staged_snapshot(root, deadline, initial_head)
+            if scope == "staged" and initial_head
+            else _check_snapshot(root, deadline, base, False)
+        )
         # Re-read HEAD after the diff. Get its display label in the same Git process.
         raw_head, ref = _check_git(
             root, deadline, "rev-parse", "HEAD", "--abbrev-ref", "HEAD"
@@ -2574,6 +2589,8 @@ def _review_context(root, check):
             return context
     except (OSError, ValueError, TimeoutError):
         return context
+    if routed_paths is not None:
+        routed_paths.extend(snapshot["paths"][:257])
     return dict(
         context,
         state=_scope_verdict(root, check, snapshot),
@@ -3772,7 +3789,7 @@ def activity_identity(root: Path) -> dict:
 _LIVE_SSE_LOCK = threading.Lock()
 _LIVE_SSE_CLIENTS = 0
 _LIVE_SSE_MAX_SECONDS = 55.0
-_LIVE_SSE_KEEPALIVE_SECONDS = 15.0
+_LIVE_SSE_CONFIRM_SECONDS = 2.5  # Below the five-second read freshness limit.
 
 
 def _package_view(root, persisted_intent_view):
@@ -3912,8 +3929,9 @@ class _LiveTransport:
                     self.wfile.flush()
                     last_etag = etag
                     last_sent = _real_monotonic()
-                elif _real_monotonic() - last_sent >= _LIVE_SSE_KEEPALIVE_SECONDS:
-                    self.wfile.write(b": keepalive\n\n")
+                elif _real_monotonic() - last_sent >= _LIVE_SSE_CONFIRM_SECONDS:
+                    # Only a successful identical snapshot can renew this frame.
+                    self.wfile.write(f": unchanged {etag}\n\n".encode("ascii"))
                     self.wfile.flush()
                     last_sent = _real_monotonic()
                 remaining = _LIVE_SSE_MAX_SECONDS - (_real_monotonic() - started)
