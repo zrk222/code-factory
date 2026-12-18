@@ -6947,8 +6947,8 @@ def test_launch_review_preview_confirm_recheck_and_undo(tmp_path, monkeypatch, c
     (migration,) = root.rglob("*_factory_enable_rls.sql")
     assert len(migration.name.split("_")[0]) == 14
     assert migration.read_text().splitlines() == [
-        "alter table public.orders enable row level security;",
-        "alter table public.users enable row level security;",
+        'alter table public."orders" enable row level security;',
+        'alter table public."users" enable row level security;',
     ]
     review._undo_review(root)
     assert not migration.exists() and ignore.read_bytes() == b"# local\r\nold"
@@ -6984,6 +6984,24 @@ def test_launch_review_refuses_drift_injection_and_incomplete(tmp_path, monkeypa
     plan = launch_repairs(tmp_path, result, journal)
     assert "drop table" not in str(plan) and "../" not in str(plan)
     assert all(not row.get("new") for row in plan)
+
+
+def test_launch_migration_quotes_names_and_rejects_invalid_stamp(tmp_path):
+    from factoryline import cli_coordination as journal
+    from factoryline.repair_loop import launch_repairs
+
+    result = _launch_review_input(tmp_path)
+    rows = result["fast_checks"]["findings"]
+    rows[0]["table"], rows[1]["table"] = "public.order", "public.Customer"
+    plan = launch_repairs(tmp_path, result, journal, stamp="20261218091122")
+    (sql,) = [e["new"] for e in plan if e.get("rule") == "LAUNCH-RLS-001"]
+    assert sql.splitlines() == [
+        'alter table public."Customer" enable row level security;',
+        'alter table public."order" enable row level security;',
+    ]
+    for stamp in ("20261218", "2026121809112x", "prefix/20261218091122"):
+        plan = launch_repairs(tmp_path, result, journal, stamp=stamp)
+        assert not any("new" in edit for edit in plan)
 
 
 def test_launch_create_never_overwrites_concurrent_migration(tmp_path, monkeypatch):

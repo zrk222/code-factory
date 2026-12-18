@@ -1412,6 +1412,8 @@ _LAUNCH_GUIDANCE = (
 
 
 def _migration_preview(root, tables, stamp, journal):
+    if not re.fullmatch(r"[0-9]{14}", stamp):
+        raise ValueError("Expected a 14-digit UTC migration timestamp.")
     name = f"supabase/migrations/{stamp}_factory_enable_rls.sql"
     directory = journal._review_target(root, name).parent
     if any(p.name[:14] >= stamp for p in directory.glob("*.sql")):
@@ -1422,9 +1424,10 @@ def _migration_preview(root, tables, stamp, journal):
     for table in sorted(tables):
         if not re.fullmatch(r"public\.[A-Za-z_][A-Za-z0-9_]{0,62}", table):
             raise ValueError("Review the table identifier manually.")
-        if table != table.lower():
-            table = 'public."' + table[7:] + '"'
-        statements.append(f"alter table {table} enable row level security;\n")
+        # Quoted lower-case identifiers can also be reserved words.
+        statements.append(
+            f'alter table public."{table[7:]}" enable row level security;\n'
+        )
     return dict(
         rule=_LAUNCH_RLS,
         path=name,
