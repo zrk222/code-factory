@@ -3376,23 +3376,28 @@ def spawn_scan_workers(job_count: int, source_bytes: int) -> int:
     return max(
         1,
         optimal_worker_count(
-            "process_pool", items=job_count, env_var="FACTORY_SCAN_WORKERS", cap=4
+            "process_pool", items=job_count, env_var="FACTORY_SCAN_WORKERS", cap=8
         ),
     )
 
 
-def _spawn_snapshots(audit, retained, model_paths):
+def _spawn_snapshots(audit, retained, model_paths, precomputed=None):
     """Parse the parent's whole model so cross-file rules see every source."""
     snapshots, fingerprints = {}, {}
+    known = precomputed or {}
     for path in model_paths:
         raw = retained.get(path)
         try:
             tree = ast.parse(raw)
         except (SyntaxError, ValueError, TypeError, RecursionError):
             continue
-        tree._oracle_source_sha256 = hashlib.sha256(raw).hexdigest()
+        sha = hashlib.sha256(raw).hexdigest()
+        tree._oracle_source_sha256 = sha
         snapshots[path] = tree
-        fingerprints[path] = audit._oracle_tree_fingerprint(tree)
+        fp = known.get((path, sha))
+        fingerprints[path] = (
+            fp if fp is not None else audit._oracle_tree_fingerprint(tree)
+        )
     return snapshots, fingerprints
 
 
@@ -3402,9 +3407,12 @@ def _run_spawned_scan_chunk(payload):
     from .credential_role_constructor_provider import security_snapshot_model
     from .import_context import prepared_security_snapshot_batch
 
-    workspace, retained, patterns, security_only, configs, model_paths, items = payload
+    workspace, retained, patterns, security_only, configs, model_paths, items = payload[
+        :7
+    ]
+    precomputed = payload[7] if len(payload) > 7 else None
     parse = model_paths if model_paths is not None else [item[0] for item in items]
-    snapshots, fingerprints = _spawn_snapshots(audit, retained, parse)
+    snapshots, fingerprints = _spawn_snapshots(audit, retained, parse, precomputed)
     model = None
     if model_paths is not None:
         model = security_snapshot_model(workspace, snapshots, retained, fingerprints)
@@ -3446,8 +3454,8 @@ _SPAWN_LOCAL_KEYS = frozenset(
 )
 
 
-def _spawn_scan_chunks(jobs, workers, workspace, retained, *settings):
-    """Snapshot the bounded source map once. The process pool handles transfer."""
+def _spawn_scan_chunks(jobs, workers, workspace, retained, *settings, precomputed=None):
+    """Snapshot the bounded source map once and LPT-balance chunks by byte size."""
     if len(retained) > 1024 or sum(map(len, retained.values())) > 8 * 1024 * 1024:
         return None
     cleaned = []
@@ -3456,15 +3464,38 @@ def _spawn_scan_chunks(jobs, workers, workspace, retained, *settings):
             return None
         kept = {k: v for k, v in ctx.items() if k not in _SPAWN_LOCAL_KEYS}
         cleaned.append((path, calls, bindings, kept))
-    size = -(-len(cleaned) // workers)
+    bucket_count = max(1, min(workers, len(cleaned)))
+    buckets = [[] for _ in range(bucket_count)]
+    loads = [0] * bucket_count
+    ranked = sorted(cleaned, key=lambda item: -len(retained.get(item[0]) or b""))
+    for item in ranked:
+        slot = min(range(bucket_count), key=loads.__getitem__)
+        buckets[slot].append(item)
+        loads[slot] += len(retained.get(item[0]) or b"") or 1
     head = (workspace, dict(retained), *settings)
-    return [(*head, cleaned[i : i + size]) for i in range(0, len(cleaned), size)]
+    if precomputed is not None:
+        return [(*head, bucket, precomputed) for bucket in buckets if bucket]
+    return [(*head, bucket) for bucket in buckets if bucket]
 
 
-def _merge_spawned_chunks(source_model_out, parts):
+def _merge_spawned_chunks(source_model_out, parts, order=None):
     """Absorb every chunk's settle state, as the fork path does, then merge rows."""
     _batch_absorb(source_model_out, [part[1] for part in parts])
-    return [row for part in parts for row in part[0]]
+    rows = [row for part in parts for row in part[0]]
+    if order is not None:
+        rows.sort(key=lambda row: order.get(row[0], len(order)))
+    return rows
+
+
+def _spawn_precomputed_fingerprints(source):
+    """Extract (path, sha256) -> structural_ast_fingerprint pairs from a verified model."""
+    fps = getattr(source, "fingerprints", None)
+    if not fps:
+        return None
+    inv = getattr(source, "inventory", {})
+    return {
+        (p, inv[p]): fp for p, fp in fps.items() if p in inv and isinstance(fp, str)
+    }
 
 
 def map_scan_jobs_spawned(jobs, workspace, retained, patterns, security_only, model):
@@ -3481,8 +3512,11 @@ def map_scan_jobs_spawned(jobs, workspace, retained, patterns, security_only, mo
     source = (model or {}).get("source")
     configs = (model or {}).get("configuration_bytes", {})
     paths = None if source is None else tuple(source.snapshots)
+    precomputed = _spawn_precomputed_fingerprints(source)
     settings = patterns, security_only, configs, paths
-    chunks = _spawn_scan_chunks(jobs, workers, workspace, retained, *settings)
+    chunks = _spawn_scan_chunks(
+        jobs, workers, workspace, retained, *settings, precomputed=precomputed
+    )
     if chunks is None:
         return note_scan_dispatch(fallback="context not transferable")
     try:
@@ -3495,7 +3529,8 @@ def map_scan_jobs_spawned(jobs, workspace, retained, patterns, security_only, mo
     if any(part is None for part in parts):
         return note_scan_dispatch(fallback="worker lacked a parsed tree")
     note_scan_dispatch(mode="spawn", workers=len(chunks), fallback=None)
-    return _merge_spawned_chunks(model, parts)
+    order = {job[0]: idx for idx, job in enumerate(jobs)}
+    return _merge_spawned_chunks(model, parts, order=order)
 
 
 def _batch_memo(source_model_out):

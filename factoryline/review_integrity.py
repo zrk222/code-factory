@@ -1933,19 +1933,14 @@ def _implementation_imports(nodes: list[ast.AST]) -> dict[str, str]:
 
 
 def _implementation_scope_nodes(scope: ast.AST) -> list[ast.AST]:
+    body_nodes = _LAZY_MODS.get("body_nodes")
+    if body_nodes is None:
+        from .review_audits import _body_nodes as body_nodes
+
+        _LAZY_MODS["body_nodes"] = body_nodes
     body = getattr(scope, "body", ())
-    if not isinstance(body, (list, tuple)):
-        body = [body]
-    found, pending = [], list(reversed(body))
-    while pending:
-        node = pending.pop()
-        found.append(node)
-        if isinstance(
-            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-        ):
-            continue
-        pending.extend(reversed(list(ast.iter_child_nodes(node))))
-    return found
+    stmts = body if isinstance(body, (list, tuple)) else [body]
+    return [node for stmt in stmts for node in body_nodes(stmt)]
 
 
 def _implementation_bound_names(scope: ast.AST, nodes=None) -> set[str]:
@@ -3628,6 +3623,9 @@ def _security_track_connector_assignment(
     )
 
 
+_LAZY_MODS: dict[str, Any] = {}
+
+
 def _security_sql_connection_driver(node, aliases, connections):
     from .intent_quality import scoped_sql_connection_driver
 
@@ -4474,15 +4472,18 @@ def _security_flow_source_assignment(
     cursor_names,
     helpers,
 ):
-    from . import review_audits as audit
+    deps = _LAZY_MODS.get("flow")
+    if deps is None:
+        from . import intent_quality, review_audits as audit
+        from .semantic_credential_sensor import request_payload_value_kind
 
+        deps = _LAZY_MODS["flow"] = (audit, intent_quality, request_payload_value_kind)
+    audit, intent_quality, request_payload_value_kind = deps
     value = getattr(statement, "value", None)
     if isinstance(statement, ast.AugAssign):
         value = ast.BinOp(left=statement.target, op=statement.op, right=value)
     bindings = audit._bound_names(statement)
     scope = getattr(statement, "_security_lexical_scope", None)
-    from . import intent_quality
-    from .semantic_credential_sensor import request_payload_value_kind
 
     structural = _security_structural_expression(value, requests, aliases)
     helper_reader = _assignment_return_reader(value, requests, aliases)

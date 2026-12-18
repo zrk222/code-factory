@@ -7875,3 +7875,33 @@ def test_scan_dispatch_is_detached_and_serial_work_never_starts_pool(monkeypatch
         assert scan_pool._bind_scan_dispatch(plain, record) is plain and not plain
 
     Context().run(observe)
+
+
+def test_spawn_scan_chunks_lpt_balance_and_deterministic_merge_order(tmp_path):
+    p_big1, p_big2, p_s1, p_s2 = (
+        tmp_path / "a_big1.py",
+        tmp_path / "b_big2.py",
+        tmp_path / "c_small1.py",
+        tmp_path / "d_small2.py",
+    )
+    retained = {
+        p_big1: b"x = 1\n" * 4000,
+        p_big2: b"y = 2\n" * 3800,
+        p_s1: b"z = 3\n" * 10,
+        p_s2: b"w = 4\n" * 10,
+    }
+    jobs = [(p, (), {}, {}, None) for p in (p_big1, p_big2, p_s1, p_s2)]
+    chunks = scan_pool._spawn_scan_chunks(
+        jobs, 2, tmp_path, retained, set(), True, {}, tuple(retained)
+    )
+    assert len(chunks) == 2
+    # LPT puts one large file in each bucket rather than clustering both in bucket 0.
+    bucket_paths = [{item[0] for item in ch[6]} for ch in chunks]
+    assert (p_big1 in bucket_paths[0]) != (p_big2 in bucket_paths[0])
+    parts = [
+        ([(p_big2, "r2"), (p_s1, "r3")], None),
+        ([(p_s2, "r4"), (p_big1, "r1")], None),
+    ]
+    order = {p: idx for idx, (p, *_) in enumerate(jobs)}
+    merged = scan_pool._merge_spawned_chunks({}, parts, order=order)
+    assert [p for p, _ in merged] == [p_big1, p_big2, p_s1, p_s2]

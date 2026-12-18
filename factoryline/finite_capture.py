@@ -337,6 +337,22 @@ def _security_store_structural_targets(statement, environment, value):
             environment[target.id] = value
 
 
+_STRUCT_DEPS = None
+
+
+def _struct_deps():
+    global _STRUCT_DEPS
+    if _STRUCT_DEPS is None:
+        from .credential_role_identity_effects import (
+            _Value,
+            _security_structural_request_value,
+            identity_value,
+        )
+
+        _STRUCT_DEPS = (_Value, identity_value, _security_structural_request_value)
+    return _STRUCT_DEPS
+
+
 def security_structural_value(
     expression, environment, aliases=None, *, request_aliases=None
 ):
@@ -346,10 +362,13 @@ def security_structural_value(
     accepted as compatibility inputs but are marked UNKNOWN because their
     source identity was not retained.
     """
-    from .credential_role_identity_effects import _Value, identity_value
+    _Value, identity_value, _security_structural_request_value = _struct_deps()
 
     if not isinstance(expression, ast.expr) or not isinstance(environment, dict):
         return _Value(unknown=True)
+    if isinstance(expression, ast.Constant):
+        value = identity_value(expression, {}, strict_calls=True, material_values=True)
+        return _security_structural_receiver_value(expression, {}, value)
     request_aliases = dict(
         request_aliases if request_aliases is not None else aliases or {}
     )
@@ -369,8 +388,6 @@ def security_structural_value(
         expression, environment, request_aliases
     )
     if leaf_known:
-        from .credential_role_identity_effects import _security_structural_request_value
-
         return _security_structural_request_value(expression, leaf, _Value)
     value = identity_value(expression, aliases, strict_calls=True, material_values=True)
     return _security_structural_receiver_value(expression, aliases, value)
