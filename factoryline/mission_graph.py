@@ -108,11 +108,15 @@ def _bounded_text(value: str, field: str) -> str:
     return text
 
 
+_SENSITIVE_FIELD_RE = re.compile(
+    r"(?:api[_-]?key|secret|token|credential|password)", re.I
+)
+
+
 def _reject_sensitive_payload(value: Any, path: str = "payload") -> None:
-    sensitive = re.compile(r"(?:api[_-]?key|secret|token|credential|password)", re.I)
     if isinstance(value, dict):
         for key, item in value.items():
-            if sensitive.search(str(key)):
+            if _SENSITIVE_FIELD_RE.search(str(key)):
                 raise MissionGraphError(
                     "MISSION_GRAPH_SENSITIVE_PAYLOAD",
                     f"sensitive field is forbidden: {path}.{key}",

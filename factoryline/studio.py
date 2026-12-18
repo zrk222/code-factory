@@ -23,12 +23,6 @@ from .deep_audit import pause_deep_run
 from .deep_audit_loop import deep_scan_projection
 from .developer_memory import developer_memory_brief
 from .failure_guidance import explain_failure
-from .graph_authorization import (
-    GraphAuthorizationError,
-    create_graph_authorization,
-    run_authorized_reality_check,
-)
-from .graph_ops import graph_ops_html, graph_ops_snapshot
 from . import live_activity as live
 from .live_activity import (
     _LiveTransport,
@@ -2391,20 +2385,24 @@ def authorize_graph_ops_from_studio(
     root: Path, payload: dict[str, Any]
 ) -> dict[str, Any]:
     """Record a named human authorization that stays bounded to one graph node."""
+    from .graph_authorization import GraphAuthorizationError, create_graph_authorization
+
     try:
         return create_graph_authorization(root, payload)
     except GraphAuthorizationError as exc:
-        raise StudioRequestError(
-            exc.code,
-            str(exc),
-            409 if exc.code.endswith(("REPLAY", "STALE", "EXPIRED")) else 400,
-        ) from exc
+        code = 409 if exc.code.endswith(("REPLAY", "STALE", "EXPIRED")) else 400
+        raise StudioRequestError(exc.code, str(exc), code) from exc
 
 
 def run_graph_ops_reality_check_from_studio(
     root: Path, payload: dict[str, Any]
 ) -> dict[str, Any]:
     """Consume one local authorization to re-run one sealed Reality Check."""
+    from .graph_authorization import (
+        GraphAuthorizationError,
+        run_authorized_reality_check,
+    )
+
     if set(payload) != {"authorization"} or not isinstance(
         payload.get("authorization"), str
     ):
@@ -2415,15 +2413,9 @@ def run_graph_ops_reality_check_from_studio(
     try:
         return run_authorized_reality_check(root, Path(payload["authorization"]))
     except GraphAuthorizationError as exc:
-        raise StudioRequestError(
-            exc.code,
-            str(exc),
-            409
-            if exc.code.endswith(
-                ("REPLAY", "STALE", "EXPIRED", "EXECUTABLE", "IN_PROGRESS")
-            )
-            else 400,
-        ) from exc
+        conflict = ("REPLAY", "STALE", "EXPIRED", "EXECUTABLE", "IN_PROGRESS")
+        code = 409 if exc.code.endswith(conflict) else 400
+        raise StudioRequestError(exc.code, str(exc), code) from exc
 
 
 def journey_from_studio(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
@@ -3301,6 +3293,8 @@ class _StudioHandler(BaseHTTPRequestHandler):
             self._json(200, value)
 
     def _graph_ops_payload(self, root: Path) -> dict[str, Any]:
+        from .graph_ops import graph_ops_snapshot
+
         payload = graph_ops_snapshot(root)
         stages = MeterLog(root).stages()
         payload["live_telemetry"] = {
@@ -3325,6 +3319,12 @@ class _StudioHandler(BaseHTTPRequestHandler):
             )
         )
 
+    @staticmethod
+    def _graph_ops_html(token: str) -> str:
+        from .graph_ops import graph_ops_html
+
+        return graph_ops_html(token)
+
     def _get_route_handler(self) -> Callable[[], None] | None:
         if self.path == "/activity" or (self.path == "/" and self.activity_entrypoint):
             return self._serve_activity
@@ -3334,7 +3334,7 @@ class _StudioHandler(BaseHTTPRequestHandler):
             return self._serve_audit_asset
         page_routes = {
             "/": _studio_html,
-            "/graph-ops": graph_ops_html,
+            "/graph-ops": self._graph_ops_html,
             "/janitor": _janitor_html,
             "/integrations": _linear_integration_html,
         }

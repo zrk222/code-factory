@@ -2351,15 +2351,17 @@ def _typecheck_parsed_modules(output):
     return modules
 
 
+_TYPECHECK_DIAG_RE = re.compile(
+    r"^(.*):(\d+): (?:error|fatal): .*?(?: \[([A-Za-z0-9_-]+)\])?$"
+)
+
+
 def _typecheck_diagnostics(output, source, root):
     errors = []
-    pattern = re.compile(
-        r"^(.*):(\d+): (?:error|fatal): .*?(?: \[([A-Za-z0-9_-]+)\])?$"
-    )
     for line in output.splitlines():
         if " error:" not in line and " fatal:" not in line:
             continue
-        match = pattern.match(line)
+        match = _TYPECHECK_DIAG_RE.match(line)
         if match is None:
             errors.append({"path": "UNKNOWN", "line": None, "code": "UNKNOWN"})
             continue
