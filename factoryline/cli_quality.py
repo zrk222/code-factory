@@ -374,6 +374,11 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
     )
     review = scan.add_mutually_exclusive_group()
     review.add_argument(
+        "--recheck-review",
+        action="store_true",
+        help="recheck a prior static baseline review with --json, without writing or accepting findings",
+    )
+    review.add_argument(
         "--fix",
         action="store_true",
         help="preview bounded Python changes and press Enter to apply and recheck; "
@@ -487,7 +492,7 @@ def _validate_scan_acceptance(args: Any, policy: dict | None) -> None:
 
 def _scan_baseline_request(args: Any) -> dict | None:
     """Validate baseline flags and load the committed baseline before any scan runs."""
-    from .adoption import load_scan_baseline
+    from .first_lap import reviewed_scan_inputs
 
     policy = _scan_waiver_policy(args)
     if getattr(args, "dispute", None):
@@ -499,11 +504,7 @@ def _scan_baseline_request(args: Any) -> dict | None:
             "--owner, --reason, --expires, --ticket and --approver apply only to "
             "--update-baseline"
         )
-    if getattr(args, "no_baseline", False):
-        return None
-    return load_scan_baseline(
-        Path(args.root), getattr(args, "baseline", None), policy=policy
-    )
+    return reviewed_scan_inputs(args, policy)
 
 
 def _write_scan_sarif_out(args: Any, result: dict, code: int) -> int:

@@ -370,6 +370,13 @@ factory scan --root . --static-only --fail-on medium
 | 1 | `--fail-on` met by findings the baseline does not accept |
 | 2 | Blocked, invalid or unjudged analysis (never cleared by a baseline) |
 
+After fixing a reviewed finding, repeat the original static scan with
+`--recheck-review --json`. Keep the original `--update-baseline` or `--dispute`
+and reviewer details. This mode checks the review against the saved record,
+ignores suppressions and leaves the baseline unchanged. Live resolves the
+matching review only after a clean receipt with zero findings. A different
+owner, ticket or disputed ID fails validation.
+
 Accept existing findings once, then commit `.factory/scan-baseline.json` so the
 acceptance is reviewed like code:
 
