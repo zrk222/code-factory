@@ -1595,9 +1595,21 @@
     }
     .launch-honesty-box h3 { margin: 0 0 8px; font-size: .82rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
     .launch-honesty-box ul { margin: 0; padding-left: 18px; display: grid; gap: 5px; font-size: .88rem; color: var(--text); }
+    body[data-unbound] main {display:none}
+    body:not([data-unbound]) #open-live {display:none}
+    #open-live {margin:12vh auto;width:min(92%,36rem);padding:1.5rem;border:1px solid var(--line);border-radius:18px;background:var(--surface)}
+    #open-live code {display:block;padding:1rem;border-left:3px solid var(--accent);overflow-wrap:anywhere}
   </style>
 </head>
-<body>
+<body data-unbound>
+  <section id="open-live" aria-label="Open Code Factory Live">
+    <strong>Code Factory Live</strong>
+    <h2>Connect your workspace</h2>
+    <p>This file has no live session. In your project terminal, run</p>
+    <code>factory-live --root . --attach</code>
+    <p>Open the local URL it prints to see checks, repairs and receipts. No project data has been read.</p>
+    <a href="https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md" rel="noreferrer">Open the setup guide</a>
+  </section>
   <main>
     <div id="top-sentinel" aria-hidden="true"></div>
     <p id="announcer" class="sr-only" aria-live="polite"></p>
@@ -2437,7 +2449,7 @@
       <button id="panel-meter" type="button" aria-controls="token-lab">Token meter</button>
     </nav>
   </main>
-  <script>
+  <script type="application/x-factory-live">
     "use strict";
     let token = __FACTORY_TOKEN__;
     let tokenRefreshPromise = null;

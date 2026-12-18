@@ -4899,11 +4899,9 @@ def test_live_error_replay_is_read_only_until_explicit_staged_retry(tmp_path):
     from factoryline.live_activity import live_view_snapshot
 
     api = pytest.importorskip("playwright.sync_api")
-    html = (
-        (Path(__file__).parents[1] / "factoryline/studio_live.html")
-        .read_text(encoding="utf8")
-        .replace("__FACTORY_TOKEN__", '"test-token"')
-    )
+    from factoryline.studio import _activity_html
+
+    html = _activity_html("test-token")
     issue = dict(
         brick="factory",
         host="codex",
@@ -5042,11 +5040,9 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
 
     playwright_api = pytest.importorskip("playwright.sync_api")
     expect = playwright_api.expect
-    html = (
-        (Path(__file__).parents[1] / "factoryline/studio_live.html")
-        .read_text(encoding="utf8")
-        .replace("__FACTORY_TOKEN__", '"test-token"')
-    )
+    from factoryline.studio import _activity_html
+
+    html = _activity_html("test-token")
     snapshot = live_view_snapshot(tmp_path)
     offline = False
 
@@ -9796,6 +9792,27 @@ def test_live_recheck_does_not_follow_lock_alias(tmp_path):
         with _claim_staged_check(tmp_path):
             pytest.fail("Unexpected dispatch")
     assert source.read_bytes() == b"original"
+
+
+def test_unserved_live_template_explains_connection_without_polling():
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    raw = (Path(__file__).parents[1] / "factoryline/studio_live.html").resolve()
+    errors, calls = [], []
+    with api.sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.on("request", lambda req: calls.append(req.url))
+        page.goto(raw.as_uri())
+        assert not errors and calls == [raw.as_uri()]
+        assert "factory-live --root . --attach" in page.locator("body").inner_text()
+        assert not page.locator("#connection").is_visible()
+        browser.close()
+    served = _activity_html("local-session")
+    assert "application/x-factory-live" not in served
+    assert "let token = " in served
 
 
 def test_live_ui_resilient_reconnect_and_token_refresh_contract():
