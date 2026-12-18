@@ -1027,121 +1027,148 @@ _STAGED_WORKER_SCRIPT = (
 )
 
 
+_WORKER_REPLY_LIMIT = 16 * 1024 * 1024 + 4096
+
+
+def _scanner_stamp(package: Path) -> str:
+    """Size and mtime of every scanner source file, so edits restart the worker."""
+    from .ops_telemetry import _python_file_stats
+
+    rows = sorted(
+        (path.relative_to(package).as_posix(), info.st_size, info.st_mtime_ns)
+        for path, info in _python_file_stats(package / "factoryline")
+    )
+    return sha256_hex(json.dumps(rows, separators=(",", ":")).encode("utf-8"))
+
+
+def _drain_quietly(stream) -> None:
+    try:
+        while stream.read(65536):
+            pass
+    except (OSError, ValueError):
+        pass
+
+
+def _read_reply(stream, deadline: float) -> tuple[bool, str]:
+    """Read one reply line on a daemon thread; never block past the deadline."""
+    from .repo_coordination import _remaining
+
+    box: list[str] = []
+    reader = threading.Thread(
+        target=lambda: box.append(stream.readline(_WORKER_REPLY_LIMIT)), daemon=True
+    )
+    reader.start()
+    reader.join(timeout=_remaining(deadline))
+    return (not reader.is_alive(), box[0] if box else "")
+
+
+def _worker_result(reason: str, cleanup: bool, reply: dict | None = None) -> dict:
+    reply = reply or {}
+    return {
+        "reason": reason,
+        "cleanup_confirmed": cleanup,
+        "exit_code": int(reply["exit_code"]) if "exit_code" in reply else None,
+        "stdout": str(reply.get("stdout", "")),
+        "stderr": str(reply.get("stderr", "")),
+    }
+
+
 class _StagedScanWorker:
-    """Persistent isolated -I child worker for fixed offline `scan --staged` calls."""
+    """Persistent isolated -I child for fixed offline `scan --staged` calls.
+
+    The worker runs inside the same Job Object or process group as other checks,
+    restarts when scanner code changes, and reports cleanup only when `_stop`
+    observes that its whole process tree has exited.
+    """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
-        self._key: tuple[str, str, str, str] | None = None
+        self._unit: _CleanupUnit | None = None
+        self._streams: tuple[Any, Any] | None = None
+        self._key: tuple[str, ...] | None = None
 
     def close(self) -> None:
         with self._lock:
             self._kill_locked()
 
-    def _kill_locked(self) -> None:
-        proc = self._proc
-        self._proc = None
-        self._key = None
-        if proc is None:
-            return
+    def _kill_locked(self) -> bool:
+        proc, unit, streams = self._proc, self._unit, self._streams
+        self._proc = self._unit = self._streams = self._key = None
+        if proc is None or unit is None:
+            return True
         try:
-            if proc.stdin:
-                proc.stdin.close()
-        except OSError:
+            if streams:
+                streams[0].close()
+        except (OSError, ValueError):
             pass
         try:
-            proc.terminate()
-            proc.wait(timeout=0.5)
-        except Exception:
-            try:
-                proc.kill()
-                proc.wait(timeout=0.5)
-            except Exception:
-                pass
+            return _stop(proc, unit)
+        finally:
+            unit.close()
 
-    def run_staged(
-        self, root: Path, package: Path, deadline: float
-    ) -> dict[str, Any] | None:
-        from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+    def _start_locked(self, package: Path, key: tuple[str, ...]) -> bool:
+        import io
 
+        child, unit, _error = _launch(
+            sys.executable,
+            ["-I", "-c", _STAGED_WORKER_SCRIPT, str(package)],
+            package,
+            stdin=subprocess.PIPE,
+        )
+        if child is None or unit is None:
+            return False
+        threading.Thread(
+            target=_drain_quietly, args=(child.stderr,), daemon=True
+        ).start()
+        self._proc, self._unit, self._key = child, unit, key
+        self._streams = (
+            io.TextIOWrapper(child.stdin, encoding="utf-8", write_through=True),
+            io.TextIOWrapper(child.stdout, encoding="utf-8", errors="replace"),
+        )
+        return True
+
+    def _ensure_locked(self, package: Path) -> bool:
         key = (
             sys.executable,
             str(package),
             os.environ.get("FACTORY_SENSOR_ENGINE", ""),
             os.environ.get("FACTORY_SCAN_CACHE_DIR", ""),
+            _scanner_stamp(package),
         )
+        if self._proc is not None and self._proc.poll() is None and self._key == key:
+            return True
+        self._kill_locked()
+        return self._start_locked(package, key)
+
+    def run_staged(
+        self, root: Path, package: Path, deadline: float
+    ) -> dict[str, Any] | None:
         with self._lock:
-            if self._proc is None or self._proc.poll() is not None or self._key != key:
-                self._kill_locked()
-                try:
-                    self._proc = subprocess.Popen(
-                        [
-                            sys.executable,
-                            "-I",
-                            "-c",
-                            _STAGED_WORKER_SCRIPT,
-                            str(package),
-                        ],
-                        stdin=subprocess.PIPE,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        cwd=str(package),
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        bufsize=1,
-                    )
-                    self._key = key
-                except OSError:
-                    self._proc = None
+            try:
+                if not self._ensure_locked(package):
                     return None
-            proc = self._proc
-            from .repo_coordination import _remaining
-
-            remaining = _remaining(deadline)
-            payload = json.dumps({"root": str(root)}, separators=(",", ":")) + "\n"
-            try:
-                reader_pipe = proc.stdout
-                if proc.stdin is None or reader_pipe is None:
-                    raise OSError("worker pipes unavailable")
-                proc.stdin.write(payload)
-                proc.stdin.flush()
-            except OSError:
+                writer, reader = self._streams
+                writer.write(
+                    json.dumps({"root": str(root)}, separators=(",", ":")) + "\n"
+                )
+                writer.flush()
+            except (OSError, ValueError):
                 self._kill_locked()
                 return None
-
-            with ThreadPoolExecutor(max_workers=1) as reader:
-                fut = reader.submit(reader_pipe.readline, 16 * 1024 * 1024 + 4096)
-                try:
-                    line = fut.result(timeout=remaining)
-                except FutureTimeout:
-                    self._kill_locked()
-                    return {
-                        "reason": "stage timed out",
-                        "cleanup_confirmed": True,
-                        "exit_code": None,
-                        "stdout": "",
-                        "stderr": "",
-                    }
-            if (
-                not line
-                or len(line.encode("utf-8", errors="replace")) > 16 * 1024 * 1024 + 1024
-            ):
-                self._kill_locked()
-                return None
+            finished, line = _read_reply(reader, deadline)
+            if not finished:
+                return _worker_result("stage timed out", self._kill_locked())
             try:
-                reply = json.loads(line)
+                reply = (
+                    json.loads(line) if 0 < len(line) < _WORKER_REPLY_LIMIT else None
+                )
             except ValueError:
+                reply = None
+            if not isinstance(reply, dict):
                 self._kill_locked()
                 return None
-            return {
-                "reason": "",
-                "cleanup_confirmed": True,
-                "exit_code": int(reply.get("exit_code", 1)),
-                "stdout": str(reply.get("stdout", "")),
-                "stderr": str(reply.get("stderr", "")),
-            }
+            return _worker_result("", True, {"exit_code": 1, **reply})
 
 
 _STAGED_SCAN_WORKER = _StagedScanWorker()

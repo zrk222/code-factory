@@ -716,7 +716,17 @@ def test_ci_and_release_share_the_pinned_recall_gate():
     assert "$actual -cne $env:CANDIDATE" in steps[1]["run"]
     check = steps[-2]
     assert "if" not in check and "continue-on-error" not in check
-    assert "node scripts/verify_registered_recall.mjs" in check["run"]
+    # PRs score with the reviewed base's harness and verifier, not the candidate's.
+    assert pr["with"]["trusted_sha"] == (
+        "${{ github.event.pull_request.base.sha || github.event.before }}"
+    )
+    trusted = next(step for step in steps if step.get("id") == "scripts")
+    assert trusted["env"]["TRUSTED"] == "${{ inputs.trusted_sha }}"
+    assert "git worktree add --detach" in trusted["run"]
+    assert check["env"]["RECALL_SCRIPTS"] == "${{ steps.scripts.outputs.dir }}"
+    assert "'verify_registered_recall.mjs')" in check["run"]
+    assert "'recall_harness.mjs') score" in check["run"]
+    assert "node scripts/" not in check["run"]
     assert "$receipt.summary.verified_bindings -ne 161" in check["run"]
     assert "receipt_sha256" in check["run"] and "source_commit" in check["run"]
     assert steps[-1]["with"]["if-no-files-found"] == "error"
