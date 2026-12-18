@@ -5293,6 +5293,19 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             expect(page.locator("#attention-count")).to_have_text("0")
             expect(page.locator("#focus-step")).to_be_hidden()
             expect(page.locator("#pilot-next")).to_have_text("Review last warning →")
+            for layout in ("balanced", "senior", "factory"):
+                mode_button = page.locator(f'[data-cf-set-mode="{layout}"]')
+                mode_button.click()
+                expect(mode_button).to_have_attribute("aria-pressed", "true")
+                expect(page.locator("#pilot-next")).to_be_visible()
+                expect(page.locator("#meter-open")).to_be_visible()
+                if layout == "senior":
+                    expect(page.locator("#senior-deck")).to_be_visible()
+                    expect(page.locator("#proof-trail")).to_be_hidden()
+                    expect(page.locator("#sr-cache")).to_have_text("Unavailable")
+                    expect(page.locator("#sr-janitor")).to_have_text("Unavailable")
+                else:
+                    expect(page.locator("#senior-deck")).to_be_hidden()
             page.click("#pilot-next")
             expect(page.locator("#last-check")).to_be_focused()
             expect(page.locator("#check-title")).to_contain_text("Warning")
@@ -9795,3 +9808,57 @@ def test_live_ui_resilient_reconnect_and_token_refresh_contract():
     assert "http://[::1]:*" in ACTIVITY_FRAME_ANCESTORS
     assert "*" not in ACTIVITY_FRAME_ANCESTORS.split()
     assert "https:" not in ACTIVITY_FRAME_ANCESTORS
+
+
+def test_live_launch_check_endpoint_and_three_mode_senior_ui(tmp_path):
+    from http.server import ThreadingHTTPServer
+    import threading
+    import time
+    from factoryline.fix_workflow import live_launch_check_bundle
+    from factoryline.studio import _ActivityHandler
+
+    (tmp_path / ".env").write_text("SECRET_KEY=demo\n", encoding="utf-8")
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+
+    direct = live_launch_check_bundle(tmp_path)
+    assert direct["schema"] == "factory.live-launch-check.v1"
+    assert direct["report"]["verdict"] == "not_ready"
+    assert direct["report"]["authority"]["workspace_modified"] is False
+
+    html = (
+        Path(__file__).resolve().parents[1] / "factoryline" / "studio_live.html"
+    ).read_text(encoding="utf-8")
+    for marker in (
+        'data-cf-set-mode="factory"',
+        'data-cf-set-mode="balanced"',
+        'data-cf-set-mode="senior"',
+        'id="senior-deck"',
+        'id="launch-drawer"',
+        "/api/live/launch-check",
+    ):
+        assert marker in html
+
+    handler = type(
+        "LaunchActivity",
+        (_ActivityHandler,),
+        {"studio_root": tmp_path, "studio_token": "launch-tok"},
+    )
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        server.daemon_threads = True
+        server.last_view = time.monotonic()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        addr = server.server_address
+        try:
+            assert _ops_http(addr, "GET", "/api/live/launch-check")[0] == 403
+            hdr = {
+                "X-Factory-Studio-Token": "launch-tok",
+                "Sec-Fetch-Site": "same-origin",
+            }
+            status, body = _ops_http(addr, "GET", "/api/live/launch-check", hdr)
+            assert status == 200
+            assert body["schema"] == "factory.live-launch-check.v1"
+            assert body["report"]["blocker_count"] >= 1
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)

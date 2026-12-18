@@ -1476,3 +1476,37 @@ if __name__ == "__main__":
     finally:
         demo.shutdown()
         demo.server_close()
+
+
+def test_render_launch_pr_comment_and_standalone_launch_check(tmp_path):
+    from factoryline.fix_workflow import live_launch_check_bundle
+    from factoryline.redteam_bridge import (
+        LAUNCH_PR_COMMENT_MARKER,
+        render_launch_pr_comment,
+    )
+
+    (tmp_path / ".env").write_text("API_KEY=123\n", encoding="utf-8")
+    (tmp_path / "index.tsx").write_text(
+        "export default function App() { return null; }\n", encoding="utf-8"
+    )
+    report = live_launch_check_bundle(tmp_path)["report"]
+    assert report["verdict"] == "not_ready"
+    assert report["no_tests_detected"] is True
+    assert report["blocker_count"] == 1
+    assert report["authority"]["workspace_modified"] is False
+
+    comment = render_launch_pr_comment(
+        report,
+        smoke={
+            "target_path": "tests/launch-smoke.spec.mjs",
+            "run_command": "npx playwright test",
+        },
+        app_name="demo-shop",
+    )
+    assert comment.startswith(LAUNCH_PR_COMMENT_MARKER)
+    assert "demo-shop" in comment
+    assert "Must fix before launch" in comment
+    assert "What we checked" in comment
+    assert "What we couldn't check" in comment
+    assert "tests/launch-smoke.spec.mjs" in comment
+    assert "SARIF" not in comment
