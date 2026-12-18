@@ -2539,17 +2539,17 @@ _GATE_ACCEPTANCE_KEYS = (
 )
 
 
-def _accepted_row(row: dict, active: dict, disputes: tuple[str, ...]):
-    """Return (extra fields, prior entry) for a finding to keep, or None."""
+def _accepted_row(row: dict, active: dict, disputes: tuple[str, ...], fields: dict):
+    """Use one review per finding. Missing prior fields must stay absent."""
     fid = row.get("finding_id")
     if fid in disputes:
-        return {"disposition": _DISPUTE}, {}
+        return {**fields, "disposition": _DISPUTE}
     if fid in active:
-        return {}, active[fid]
+        return active[fid]
     severity = str(row.get("severity") or "").upper()
     if disputes or _unwaivable(_finding_rule(row), severity):
         return None
-    return {}, {}
+    return fields
 
 
 def _check_dispute_request(result, disputes, policy) -> None:
@@ -2592,20 +2592,20 @@ def accept_scan_findings(
     day = today or _utc_today()
     gate = scan_gate(result, baseline=baseline, today=day)
     _require_judged_scan(result, gate["reasons"])
-    _check_dispute_request(result, tuple(disputes), policy)
+    disputes = tuple(disputes)
+    _check_dispute_request(result, disputes, policy)
     active = {row["finding_id"]: row for row in gate["accepted_findings"]}
     fields = {key: value for key, value in acceptance.items() if value}
     kept, renames = {}, {}
     added = 0
     for row in _static_findings(result):
-        if (keep := _accepted_row(row, active, tuple(disputes))) is None:
+        if (review := _accepted_row(row, active, disputes, fields)) is None:
             continue
-        extra, prior = keep
-        entry = _accepted_entry(row, **fields)
+        entry = _accepted_entry(row, **review)
         fid = entry["finding_id"]
         if fid in kept:
             raise ValueError("finding_id values must be unique")
-        kept[fid] = _baseline_entry({**entry, **prior, **extra}, day)
+        kept[fid] = _baseline_entry(entry, day)
         added += int(fid not in active)
         if digest := row.get("rename_sha256"):
             renames[fid] = digest
