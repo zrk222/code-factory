@@ -408,8 +408,15 @@ command without `--check`.
 establish complete coverage. The default command can return 0 with
 `INCOMPLETE` when it found no blockers.
 
-`factory scan` also prints two advisory lines that never change the exit code:
+`factory scan` also prints three advisory lines that never change the exit code:
 
+- **`launch`**: problems that apps built with tools like Lovable, Bolt or
+  Replit often ship with, explained in plain English. It flags Supabase tables
+  whose migrations never turn on row level security, secret or service-role keys
+  in browser-exposed variables (`VITE_`, `NEXT_PUBLIC_`, `EXPO_PUBLIC_`…) or
+  client code, and `.env` files with server keys that `.gitignore` does not
+  cover. It reads files only. It does not connect to your database, so check
+  tables changed in the Supabase dashboard there.
 - **`fast`**: 24 single-line pattern rules for PHP, JS/TS, Ruby and Go, such as
   `eval` on request input. They do not follow data between lines; treat them
   as leads to read.
