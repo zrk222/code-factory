@@ -345,6 +345,40 @@ def test_native_proof_review_structural_policy():
     assert audit["unconfigured_tools"] == []
 
 
+def test_compacted_evidence_preserves_published_values():
+    # Canonical JSON digests from the pre-compaction records at 186753f8.
+    request = json.loads(
+        (ROOT / "evidence/core-proof-review-request.json").read_bytes()
+    )
+    gate = next(
+        g for g in request["gates"] if g["name"] == "historical-evidence-integrity"
+    )
+
+    def unique_keys(pairs):
+        result = dict(pairs)
+        assert len(result) == len(pairs), "duplicate evidence key"
+        return result
+
+    digests = {}
+    for path in gate["inputs"]:
+        if path.startswith("docs/evidence/"):
+            record = json.loads(
+                (ROOT / path).read_bytes(), object_pairs_hook=unique_keys
+            )
+            canonical = json.dumps(
+                record,
+                sort_keys=True,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+            digests[path] = sha256(canonical.encode()).hexdigest()
+    assert len(digests) == 66
+    assert sha256(json.dumps(digests, sort_keys=True).encode()).hexdigest() == (
+        "4d01acc3e9baacb3928f021d9feeba89e6a04444c698791013c71e4ca5e10431"
+    )
+
+
 def test_core_proof_review_binds_brick_and_auditability_contracts():
     from factoryline.proof_reuse import proof_facts
 
