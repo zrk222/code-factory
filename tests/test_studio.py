@@ -9082,7 +9082,7 @@ def test_live_brick_router_and_fixes_endpoints_are_token_gated_and_read_only(tmp
     import subprocess
     import time
     from http.server import ThreadingHTTPServer
-    from factoryline.cli_studio import route_bricks_for_paths
+    from factoryline.studio_evidence import route_bricks_for_paths
     from factoryline.live_activity import LiveOperation, live_directory
     from factoryline.studio import _ActivityHandler
 
