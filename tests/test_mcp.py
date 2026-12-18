@@ -2510,7 +2510,7 @@ def test_mcp_lease_and_verify_receipt_tools_are_fail_closed(tmp_path):
         == 1
     )
 
-    # Valid self-hashed receipt verifies PASS; tampered receipt fails closed!
+    # A self-hash cannot substitute for a verified signature.
     receipt_body = {"schema": "factory.demo.v1", "verdict": "PASS"}
     canonical = json.dumps(
         receipt_body, ensure_ascii=False, sort_keys=True, separators=(",", ":")
@@ -2540,7 +2540,8 @@ def test_mcp_lease_and_verify_receipt_tools_are_fail_closed(tmp_path):
         tmp_path,
     )
     ok_body = _content(ok)
-    assert ok_body["verified"] is True
+    assert ok_body["verified"] is False
+    assert ok_body["status"] == "UNSIGNED"
     assert ok_body["embedded_digest_verified"] is True
 
     # Tamper with verdict without updating receipt_sha256 -> MUST fail closed
@@ -2561,3 +2562,42 @@ def test_mcp_lease_and_verify_receipt_tools_are_fail_closed(tmp_path):
     bad_body = _content(bad)
     assert bad_body["verified"] is False
     assert bad_body["embedded_digest_verified"] is False
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"{}", b'{"a": 1, "a": 2}', b"x" * 2_000_001],
+    ids=["missing-digest", "duplicate", "oversized"],
+)
+def test_receipt_invalid_input_fails_closed(tmp_path, content):
+    from factoryline.mcp_replay import verify_workspace_receipt
+
+    (tmp_path / "input.json").write_bytes(content)
+    result = verify_workspace_receipt(tmp_path, "input.json")
+    assert result["verified"] is False
+    assert result["status"] == "INVALID"
+
+
+def test_receipt_refuses_in_workspace_symlink(tmp_path):
+    from factoryline.mcp_replay import verify_workspace_receipt
+
+    target = tmp_path / "target.json"
+    target.write_text("{}", encoding="utf-8")
+    try:
+        (tmp_path / "alias.json").symlink_to(target)
+    except OSError:
+        pytest.skip("symbolic links unavailable")
+    assert "linked" in verify_workspace_receipt(tmp_path, "alias.json")["reason"]
+
+
+def test_pr_cockpit_treats_input_as_text():
+    from factoryline.mcp_replay import render_pr_cockpit_markdown
+
+    injected = "` @owner [label](https://example.org) | <script>\n## heading"
+    markdown = render_pr_cockpit_markdown(
+        {"verdict": injected},
+        brick_router={"bricks": [{"label": injected, "reason": injected}]},
+    )
+    assert "@owner" not in markdown and "https://" not in markdown
+    assert "<script>" not in markdown and "\n## heading" not in markdown
+    assert "&#124;" in markdown and "&#96;" in markdown

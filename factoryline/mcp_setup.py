@@ -1548,7 +1548,7 @@ def tool_definitions(annotations: dict[str, object]) -> list[dict[str, object]]:
         },
         {
             "name": "factory.verify_receipt",
-            "description": "Independently verify a workspace JSON receipt's file SHA-256 and embedded canonical digest fail-closed.",
+            "description": "Verify a bounded workspace DSSE receipt against the host trust root. Unsigned self-digests only describe integrity.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

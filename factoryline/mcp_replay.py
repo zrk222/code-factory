@@ -9,8 +9,11 @@ from __future__ import annotations
 
 from hashlib import sha256
 import json
+import os
+import string
 from pathlib import Path
 import re
+import stat
 from typing import Any
 
 
@@ -117,15 +120,23 @@ def _read_bounded_receipt(
     clean = _strip_dot_slash(rel_path)
     if not clean or clean.startswith("/") or ".." in clean.split("/"):
         raise ValueError("receipt path must stay inside the workspace")
-    target = (workspace / clean).resolve()
+    from .repo_coordination import workspace_path_without_links
+
+    limit = 2_000_000
     try:
-        target.relative_to(workspace)
-    except ValueError as exc:
-        raise ValueError("receipt path escapes workspace") from exc
-    if not target.is_file() or target.is_symlink():
-        return clean, None, "receipt file missing or symlinked"
-    raw = target.read_bytes()
-    if len(raw) > 2_000_000:
+        target = workspace_path_without_links(workspace, Path(clean))
+        info = target.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            return clean, None, "receipt must be a regular file"
+        if info.st_size > limit:
+            return clean, None, "receipt exceeds 2MB verification bound"
+        with target.open("rb") as handle:
+            if not os.path.samestat(info, os.fstat(handle.fileno())):
+                return clean, None, "receipt changed before verification"
+            raw = handle.read(limit + 1)
+    except (OSError, ValueError):
+        return clean, None, "receipt is missing, inaccessible, or linked"
+    if len(raw) > limit:
         return clean, None, "receipt exceeds 2MB verification bound"
     return clean, raw, None
 
@@ -151,54 +162,80 @@ def _verify_embedded_receipt_digest(
 def verify_workspace_receipt(
     root: Path, rel_path: str, *, expected_sha256: str | None = None
 ) -> dict[str, Any]:
-    """Verify a workspace JSON receipt's file hash and embedded self-digest fail-closed."""
-    clean, raw, err = _read_bounded_receipt(root, rel_path)
-    if err is not None or raw is None:
-        return {
-            "schema": RECEIPT_VERIFY_SCHEMA,
-            "path": clean,
-            "verified": False,
-            "reason": err,
-        }
+    """Verify receipt signatures against a host-configured trust root."""
+    from .enterprise_receipts import DSSE_SCHEMA, _json_loads
+
+    clean, raw, error = _read_bounded_receipt(root, rel_path)
+    result = {"schema": RECEIPT_VERIFY_SCHEMA, "path": clean, "verified": False}
+    if error is not None or raw is None:
+        return {**result, "status": "INVALID", "reason": error}
     file_sha = sha256(raw).hexdigest()
-    try:
-        doc = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    result["file_sha256"] = file_sha
+    if expected_sha256 is not None and file_sha != str(expected_sha256).strip().lower():
         return {
-            "schema": RECEIPT_VERIFY_SCHEMA,
-            "path": clean,
-            "file_sha256": file_sha,
-            "verified": False,
+            **result,
+            "status": "INVALID",
+            "reason": "file SHA-256 does not match expected_sha256",
+        }
+    try:
+        doc = _json_loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return {
+            **result,
+            "status": "INVALID",
             "reason": "receipt is not valid UTF-8 JSON",
         }
     if not isinstance(doc, dict):
         return {
-            "schema": RECEIPT_VERIFY_SCHEMA,
-            "path": clean,
-            "file_sha256": file_sha,
-            "verified": False,
+            **result,
+            "status": "INVALID",
             "reason": "receipt root must be a JSON object",
         }
-    reasons: list[str] = []
-    if expected_sha256 is not None:
-        exp = str(expected_sha256).strip().lower()
-        if not _REQUEST_DIGEST.fullmatch(exp) or file_sha != exp:
-            reasons.append("file SHA-256 does not match expected_sha256")
-    embedded_field, embedded_match = _verify_embedded_receipt_digest(doc)
-    if embedded_match is False:
-        reasons.append(
-            f"embedded {embedded_field} failed canonical digest verification"
-        )
+    if doc.get("schema") == DSSE_SCHEMA:
+        return {**result, **_verify_workspace_signature(doc)}
+    try:
+        field, matches = _verify_embedded_receipt_digest(doc)
+    except (ValueError, RecursionError):
+        return {
+            **result,
+            "status": "INVALID",
+            "reason": "receipt digest input cannot be canonicalized",
+        }
     return {
-        "schema": RECEIPT_VERIFY_SCHEMA,
-        "path": clean,
-        "file_sha256": file_sha,
-        "embedded_digest_field": embedded_field,
-        "embedded_digest_verified": embedded_match,
-        "verified": not reasons,
-        "reasons": reasons,
+        **result,
+        "status": "UNSIGNED" if matches else "INVALID",
+        "reason": "receipt is unsigned"
+        if matches
+        else "receipt digest is missing or invalid",
+        "embedded_digest_field": field,
+        "embedded_digest_verified": matches,
         "authority": {"grants_release_approval": False},
     }
+
+
+def _verify_workspace_signature(doc: dict[str, Any]) -> dict[str, Any]:
+    from .enterprise_receipts import EnterpriseReceiptError, verify_receipt_v2_envelope
+
+    if not doc.get("signatures"):
+        return {"status": "INVALID", "reason": "DSSE signature is missing"}
+    trust = os.environ.get("FACTORY_MCP_RECEIPT_TRUST_ROOT")
+    if not trust or not Path(trust).is_absolute():
+        return {
+            "status": "UNTRUSTED",
+            "reason": "host receipt trust root is unavailable",
+        }
+    try:
+        signature = verify_receipt_v2_envelope(doc, Path(trust))
+    except EnterpriseReceiptError as exc:
+        return {"status": "INVALID", "reason": exc.code}
+    return {"status": "VERIFIED", "verified": True, "signature": signature}
+
+
+def _markdown_data(value: object) -> str:
+    return "".join(
+        f"&#{ord(char)};" if char in string.punctuation else char
+        for char in " ".join(str(value).split())
+    )
 
 
 def render_pr_cockpit_markdown(
@@ -209,8 +246,8 @@ def render_pr_cockpit_markdown(
     roi: dict[str, Any] | None = None,
 ) -> str:
     """Render an idempotent Sticky PR Cockpit Markdown comment from verified local facts."""
-    verdict = str(report.get("verdict") or "UNKNOWN")
-    audit_sha = str(report.get("audit_sha256") or "unsealed")[:16]
+    verdict = _markdown_data(report.get("verdict") or "UNKNOWN")
+    audit_sha = _markdown_data(str(report.get("audit_sha256") or "unsealed")[:16])
     findings = report.get("findings") or []
     lines = [
         "<!-- code-factory-cockpit -->",
@@ -220,14 +257,14 @@ def render_pr_cockpit_markdown(
     ]
     if waiver_evaluation:
         lines.append(
-            f"- **Time-bounded waivers:** `{waiver_evaluation.get('waived_count', 0)}` active, "
+            f"- **Time-bounded waivers:** `{_markdown_data(waiver_evaluation.get('waived_count', 0))}` active, "
             f"`{len(waiver_evaluation.get('expired_waivers', []))}` expired (fail-closed), "
             f"`{len(waiver_evaluation.get('invalid_waivers', []))}` invalid"
         )
     if roi and roi.get("measured_pairs"):
         lines.append(
-            f"- **Measured paired ROI:** `{roi.get('measured_pairs')}` pair(s), "
-            f"tokens delta `{roi.get('token_delta', 'n/a')}`, wall delta `{roi.get('elapsed_delta_ms', 'n/a')} ms`"
+            f"- **Measured paired ROI:** `{_markdown_data(roi.get('measured_pairs'))}` pair(s), "
+            f"tokens delta `{_markdown_data(roi.get('token_delta', 'n/a'))}`, wall delta `{_markdown_data(roi.get('elapsed_delta_ms', 'n/a'))} ms`"
         )
     if brick_router and isinstance(brick_router.get("bricks"), list):
         lines.extend(
@@ -239,8 +276,8 @@ def render_pr_cockpit_markdown(
         )
         for b in brick_router["bricks"]:
             lines.append(
-                f"| **{b.get('label', b.get('brick'))}** | `{b.get('status', 'skipped')}` "
-                f"| {b.get('matched_count', 0)} | {b.get('reason', '')} |"
+                f"| **{_markdown_data(b.get('label', b.get('brick')))}** | `{_markdown_data(b.get('status', 'skipped'))}` "
+                f"| {_markdown_data(b.get('matched_count', 0))} | {_markdown_data(b.get('reason', ''))} |"
             )
     lines.extend(
         [

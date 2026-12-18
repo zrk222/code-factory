@@ -791,6 +791,28 @@ def verify_receipt_v2(
         raise EnterpriseReceiptError(
             "E_INVALID_ENVELOPE", "expected a DSSE Receipt v2 envelope"
         )
+    return verify_receipt_v2_envelope(
+        envelope,
+        trust_root_path,
+        policy_bundle_path,
+        revocations_path,
+        require_revocations=require_revocations,
+        max_revocation_age_seconds=max_revocation_age_seconds,
+        now=now,
+    )
+
+
+def verify_receipt_v2_envelope(
+    envelope: dict,
+    trust_root_path: Path,
+    policy_bundle_path: Path | None = None,
+    revocations_path: Path | None = None,
+    *,
+    require_revocations: bool = False,
+    max_revocation_age_seconds: int = DEFAULT_MAX_REVOCATION_AGE_SECONDS,
+    now: datetime | None = None,
+) -> dict:
+    """Verify an already-read DSSE envelope against independent trust material."""
     trust_root = _validate_trust_root(_read_json(Path(trust_root_path)))
     payload, signature, _ = _verify_envelope(
         envelope, expected_payload_type=RECEIPT_PAYLOAD_TYPE, trust_root=trust_root
