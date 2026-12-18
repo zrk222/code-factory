@@ -16,6 +16,9 @@ import re
 import stat
 from typing import Any
 
+from . import compat_sha
+from .ops_telemetry import _strip_dot_slash
+
 
 DEFAULT_CACHE_TTL_SECONDS = 300
 MAX_CACHE_TTL_SECONDS = 900
@@ -106,13 +109,6 @@ def build_stateless_replay_hints(
 RECEIPT_VERIFY_SCHEMA = "factory.receipt-verify.v1"
 
 
-def _strip_dot_slash(value: Any) -> str:
-    clean = str(value or "").replace("\\", "/").strip()
-    while clean.startswith("./"):
-        clean = clean[2:]
-    return clean
-
-
 def _read_bounded_receipt(
     root: Path, rel_path: str
 ) -> tuple[str, bytes | None, str | None]:
@@ -152,10 +148,7 @@ def _verify_embedded_receipt_digest(
             return field, False
         exclude = {field} | ({"source_path"} if field == "manifest_sha256" else set())
         body = {k: v for k, v in doc.items() if k not in exclude}
-        canonical = json.dumps(
-            body, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        ).encode("utf-8")
-        return field, sha256(canonical).hexdigest() == val
+        return field, compat_sha(body) == val
     return None, None
 
 

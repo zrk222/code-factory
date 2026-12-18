@@ -659,11 +659,9 @@ def lifecycle_inventory(root: Path) -> dict[str, Any]:
 
 WAL_SCHEMA_VERSION = "factory.wal-telemetry.v1"
 LEASE_SCHEMA = "factory.workspace-lease.v1"
-RECEIPT_VERIFY_SCHEMA = "factory.receipt-verify.v1"
 MAX_LEASE_TTL_SECONDS = 1800
 DEFAULT_LEASE_TTL_SECONDS = 300
 _SAFE_AGENT_RE = re.compile(r"^[A-Za-z0-9._:@/-]{1,80}$")
-_SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 
 
 def _telemetry_db_path(root: Path, *, create: bool = True) -> Path:

@@ -2680,3 +2680,19 @@ def test_replace_t3_settings_preserves_newer_edits(tmp_path, monkeypatch, scenar
             b'{"operator":true}' if scenario == "conflicting" else b"{}"
         )
     assert sum(delays) <= 0.25
+
+
+def test_receipt_helpers_have_one_definition_and_compat_digest(tmp_path):
+    import json
+
+    from factoryline import compat_sha, mcp_replay, ops_telemetry
+
+    assert not hasattr(ops_telemetry, "RECEIPT_VERIFY_SCHEMA")
+    assert not hasattr(ops_telemetry, "_SHA256_RE")
+    assert mcp_replay._strip_dot_slash is ops_telemetry._strip_dot_slash
+    body = {"schema": "x", "verdict": "PASS", "note": "caf\u00e9"}
+    (tmp_path / "r.json").write_text(
+        json.dumps({**body, "receipt_sha256": compat_sha(body)}), "utf-8"
+    )
+    result = mcp_replay.verify_workspace_receipt(tmp_path, "r.json")
+    assert result["status"] == "UNSIGNED" and result["verified"] is False
