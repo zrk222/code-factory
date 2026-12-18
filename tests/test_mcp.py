@@ -2696,3 +2696,151 @@ def test_receipt_helpers_have_one_definition_and_compat_digest(tmp_path):
     )
     result = mcp_replay.verify_workspace_receipt(tmp_path, "r.json")
     assert result["status"] == "UNSIGNED" and result["verified"] is False
+
+
+def test_process_bound_workspace_lease(tmp_path):
+    import subprocess
+    import sys
+    from factoryline import ops_telemetry as ops
+
+    own = ops.acquire_workspace_lease(tmp_path, "same", ["src"])
+    assert own["acquired"]
+    child = """
+from pathlib import Path
+import sys
+from factoryline import ops_telemetry as ops
+root = Path(sys.argv[1])
+assert not ops.acquire_workspace_lease(root, 'same', ['src/file'])['acquired']
+assert not ops.release_workspace_lease(root, 'same', lease_id=sys.argv[2])['released_count']
+assert not ops.release_workspace_lease(root, 'same')['released_count']
+assert ops.acquire_workspace_lease(root, 'same', ['other'])['acquired']
+"""
+    subprocess.run(
+        [sys.executable, "-c", child, str(tmp_path), own["lease_id"]],
+        check=True,
+        timeout=30,
+    )
+    assert ops.release_workspace_lease(tmp_path, "same")["released_count"] == 1
+    status = ops.active_workspace_leases(tmp_path)
+    assert status["active_count"] == 1
+    assert "owner_token" not in str(status)
+
+
+def test_lease_journal_fallback_and_immediate_transaction(tmp_path, monkeypatch):
+    import sqlite3
+    from factoryline import ops_telemetry as ops
+
+    trace = []
+    original = sqlite3.connect
+
+    class RollbackOnly(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql.upper() == "PRAGMA JOURNAL_MODE=WAL":
+                raise sqlite3.OperationalError("WAL unavailable")
+            trace.append(sql.upper())
+            return super().execute(sql, *args)
+
+    def connect(*args, **kwargs):
+        return original(*args, **kwargs, factory=RollbackOnly)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    result = ops.acquire_workspace_lease(tmp_path, "agent", ["src"])
+    assert result["journal_mode"] == "delete"
+    assert trace.index("PRAGMA BUSY_TIMEOUT=3000") < trace.index("BEGIN IMMEDIATE")
+    assert trace.index("BEGIN IMMEDIATE") < next(
+        i for i, v in enumerate(trace) if v.startswith("DELETE FROM AGENT_LEASES")
+    )
+    assert ops.active_workspace_leases(tmp_path)["journal_mode"] == "delete"
+    assert ops.save_ops_policy(tmp_path, {})["journal_mode"] == "delete"
+
+
+def test_lease_schema_upgrade_and_future_refusal(tmp_path):
+    import sqlite3
+    import pytest
+    from factoryline import ops_telemetry as ops
+
+    db = ops._telemetry_db_path(tmp_path)
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "CREATE TABLE agent_leases (lease_id TEXT PRIMARY KEY, agent_id TEXT, host TEXT, paths_json TEXT, acquired_at REAL, expires_at REAL)"
+        )
+        conn.execute(
+            """INSERT INTO agent_leases VALUES ('legacy','same','ide','["src"]',1,50)"""
+        )
+    old = ops.acquire_workspace_lease(tmp_path, "same", ["src/x"], now_ts=2)
+    assert not old["acquired"]
+    assert ops.release_workspace_lease(tmp_path, "same")["released_count"] == 0
+    assert ops.acquire_workspace_lease(tmp_path, "same", ["src/x"], now_ts=51)[
+        "acquired"
+    ]
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        conn.execute("PRAGMA user_version=999")
+    with pytest.raises(ValueError, match="schema"):
+        ops.acquire_workspace_lease(tmp_path, "same", ["src/y"])
+    assert ops.active_workspace_leases(tmp_path)["state"] == "UNAVAILABLE"
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 999
+        assert conn.execute("SELECT COUNT(*) FROM agent_leases").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("journal", ["wal", "delete"])
+def test_lease_simultaneous_writers_have_one_winner(tmp_path, monkeypatch, journal):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    import sqlite3
+    from factoryline import ops_telemetry as ops
+
+    barrier = Barrier(4, timeout=15)
+    original = sqlite3.connect
+
+    class Connection(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql.upper() == "PRAGMA JOURNAL_MODE=WAL" and journal == "delete":
+                return super().execute("PRAGMA journal_mode")
+            return super().execute(sql, *args)
+
+    def race(n):
+        barrier.wait()
+        return ops.acquire_workspace_lease(tmp_path, f"worker-{n}", ["src"])
+
+    monkeypatch.setattr(
+        sqlite3, "connect", lambda *a, **k: original(*a, **k, factory=Connection)
+    )
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        attempts = list(pool.map(race, range(4)))
+    winners = [row for row in attempts if row["acquired"]]
+    assert len(winners) == 1
+    assert {row["journal_mode"] for row in attempts} == {journal}
+    assert all(
+        row["conflicts"][0]["lease_id"] == winners[0]["lease_id"]
+        for row in attempts
+        if not row["acquired"]
+    )
+    assert ops._PROCESS_TOKEN not in json.dumps(attempts)
+    assert ops.active_workspace_leases(tmp_path)["active_count"] == 1
+
+
+def test_lease_migration_failure_is_atomic(tmp_path, monkeypatch):
+    import sqlite3
+    from factoryline import ops_telemetry as ops
+
+    original = sqlite3.connect
+    db = ops._telemetry_db_path(tmp_path)
+
+    class Broken(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql.upper().startswith("PRAGMA USER_VERSION="):
+                raise sqlite3.OperationalError("migration interrupted")
+            return super().execute(sql, *args)
+
+    monkeypatch.setattr(
+        sqlite3, "connect", lambda *a, **k: original(*a, **k, factory=Broken)
+    )
+    with pytest.raises(sqlite3.OperationalError, match="migration interrupted"):
+        ops.acquire_workspace_lease(tmp_path, "ide", ["src"])
+    with original(db) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 0
+        assert not conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        ).fetchall()
