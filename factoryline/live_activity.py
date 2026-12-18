@@ -3848,7 +3848,7 @@ class _LiveTransport:
             "schema": "factory.live-ops-health.v1",
             "janitor": janitor,
             "scan_cache": self._scan_cache_stats(),
-            "agent_leases": leases_fn(self.studio_root)
+            "agent_leases": leases_fn()
             if callable(leases_fn)
             else {"active_count": 0, "leases": []},
             "live_stream": {
