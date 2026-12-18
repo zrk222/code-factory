@@ -17,6 +17,7 @@ from pathlib import Path
 import base64
 import json
 import os
+import stat
 import re
 from typing import Any
 
@@ -346,6 +347,12 @@ def _launch_row(rule, rel, line, message, severity="error", **extra) -> dict:
     }
 
 
+def _private_env_name(name: str) -> bool:
+    return not name.endswith(_ENV_TEMPLATES) and bool(
+        re.fullmatch(r"\.env(?:\.[A-Za-z0-9_-]+)*", name)
+    )
+
+
 def _launch_kind(rel: str) -> str | None:
     name = rel.rsplit("/", 1)[-1]
     suffix = os.path.splitext(name)[1].lower()
@@ -356,43 +363,62 @@ def _launch_kind(rel: str) -> str | None:
     return "client" if suffix in _CLIENT_SUFFIXES else None
 
 
-def _launch_text(path: Path) -> str | None:
+def _launch_text(path: Path, limit: int = _LAUNCH_MAX_BYTES) -> str | None:
+    from .. import read_bounded
+
     try:
-        if path.is_symlink() or path.stat().st_size > _LAUNCH_MAX_BYTES:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             return None
-        return path.read_bytes().decode("utf-8", "replace")
-    except OSError:
+        with path.open("rb") as stream:
+            data = read_bounded(stream, limit)
+        return data.decode("utf-8-sig") if len(data) <= limit else None
+    except (OSError, UnicodeError):
         return None
 
 
-def _launch_names(root: Path):
-    """Yield relevant paths; skip dependencies, build output and hidden folders."""
-    for current, dirs, files in os.walk(root):
-        dirs[:] = sorted(
-            d for d in dirs if d not in _LAUNCH_SKIP and not d.startswith(".")
-        )
-        prefix = Path(current).relative_to(root).as_posix()
-        for name in files:
-            if _launch_kind(name):
-                yield name if prefix == "." else f"{prefix}/{name}"
+def _launch_paths(root, skip, errors, *, hidden=True):
+    """Prune before descending and account for directories we could not inspect."""
+
+    def descend(folder, name):
+        if name in skip or (not hidden and name.startswith(".")):
+            return False
+        try:
+            info = (folder / name).lstat()
+            if stat.S_ISDIR(info.st_mode) and not getattr(
+                info, "st_file_attributes", 0
+            ) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+                return True
+        except OSError:
+            pass
+        errors.append(None)
+        return False
+
+    for current, dirs, files in os.walk(root, onerror=errors.append):
+        folder = Path(current)
+        dirs[:] = sorted(d for d in dirs if descend(folder, d))
+        prefix = folder.relative_to(root).as_posix()
+        for name in sorted(files):
+            yield name if prefix == "." else f"{prefix}/{name}"
 
 
 def _launch_inputs(root: Path, names) -> tuple[dict, int, bool]:
-    relevant = sorted(
-        (n for n in names if _launch_kind(n))
-        if names is not None
-        else _launch_names(root)
-    )
+    errors = []
+    if names is None:
+        names = _launch_paths(root, _LAUNCH_SKIP, errors, hidden=False)
+    relevant = sorted(n for n in names if _launch_kind(n))
     files: dict[str, list[tuple[str, str]]] = {"sql": [], "env": [], "client": []}
-    omitted = max(0, len(relevant) - MAX_SENSOR_FILES)
+    omitted = len(errors) + max(0, len(relevant) - MAX_SENSOR_FILES)
     for rel in relevant[:MAX_SENSOR_FILES]:
         text = _launch_text(root / rel)
         if text is None:
             omitted += 1
         else:
             files[_launch_kind(rel)].append((rel, text))
-    manifest = _launch_text(root / "package.json") or ""
-    supabase = '"@supabase/' in manifest or any(
+    manifest = _launch_text(root / "package.json")
+    if manifest is None and (root / "package.json").exists():
+        omitted += 1
+    supabase = '"@supabase/' in (manifest or "") or any(
         f"/{rel}".find("/supabase/") >= 0 for rel in relevant
     )
     return files, omitted, supabase
@@ -582,7 +608,7 @@ def _ignore_state(path: str, is_dir: bool, layers) -> bool | None:
     return state
 
 
-def _gitignored(root: Path) -> tuple[Any, set[str]]:
+def _gitignored(root: Path, *, captured=None) -> tuple[Any, set[str]]:
     """Git's ignore check for one path, with nested .gitignore files."""
     cache: dict[str, list] = {}
     unreadable: set[str] = set()
@@ -590,7 +616,10 @@ def _gitignored(root: Path) -> tuple[Any, set[str]]:
     def rules(folder: str) -> list:
         if folder not in cache:
             path = root / folder / ".gitignore"
-            text = _launch_text(path) if path.exists() else ""
+            if captured is not None:
+                text = captured.get(path.relative_to(root).as_posix(), "")
+            else:
+                text = _launch_text(path) if path.exists() else ""
             if text is None:
                 unreadable.add(f"{folder}/.gitignore".lstrip("/"))
             lines = (text or "").splitlines()
@@ -744,13 +773,15 @@ def _pattern_summary(patterns, limit):
 
 def launch_headline(fc: dict | None) -> str | None:
     """The scan headline when Launch Check found blockers other lanes do not judge."""
-    count = ((fc or {}).get("launch") or {}).get("finding_count", 0)
+    launch = (fc or {}).get("launch") or {}
+    count = launch.get("finding_count", 0)
+    partial = launch.get("state") in {"INCOMPLETE", "ERROR"}
     if not count:
-        return None
-    return (
-        f"{count} problem{'s' if count != 1 else ''} to fix before you launch "
-        "your app; see launch below."
-    )
+        return (
+            "Launch Check incomplete. See coverage limits below." if partial else None
+        )
+    suffix = " Launch Check incomplete." if partial else ""
+    return f"{count} problem{'s' if count != 1 else ''} to fix before you launch your app; see launch below.{suffix}"
 
 
 def _launch_summary(launch: dict, rows: list[dict]) -> list[str]:
@@ -768,8 +799,8 @@ def _launch_summary(launch: dict, rows: list[dict]) -> list[str]:
     lines = [f"launch   : {text}"]
     if state == "INCOMPLETE":
         lines.append(
-            f"launch   : {launch['omitted_count']} file(s) were too large or "
-            "unreadable to check."
+            f"launch   : {launch['omitted_count']} file(s) or folders skipped "
+            "(size or count limit, linked path, or unreadable input)."
         )
     return lines
 

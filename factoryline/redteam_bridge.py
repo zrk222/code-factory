@@ -1898,14 +1898,6 @@ def render_launch_pr_comment(
     return "\n".join(lines)
 
 
-def _is_env_ignored(ws: Path) -> bool:
-    gi = ws / ".gitignore"
-    if not gi.is_file():
-        return False
-    rows = gi.read_text(encoding="utf-8", errors="replace").splitlines()
-    return any(r.strip() in {".env", ".env*", ".env.*", ".env.local"} for r in rows)
-
-
 def _is_standalone_test_file(rel: str, name: str) -> bool:
     low = rel.lower()
     return (
@@ -1925,17 +1917,32 @@ def _unignored_env_finding(rel: str) -> dict:
         consequence="Pushing to GitHub will expose your private keys.",
         where=rel,
         fix_label="Add .env files to .gitignore",
-        fix_preview=".env\n.env.local\n",
+        fix_preview=f"{Path(rel).name}\n",
         undoable=True,
     )
 
 
-def _standalone_summary(files: int, tests: int, blockers: list[dict]) -> dict:
+def _standalone_summary(files, tests, blockers, skipped):
     n = len(blockers)
+    partial = skipped or not files
+    headline = (
+        "Launch Check incomplete — review coverage before launch"
+        if partial
+        else "Ready to launch"
+    )
+    limits = [
+        "Live preview URL and hosted dashboard secrets cannot be checked locally."
+    ]
+    if partial:
+        limits.append(
+            f"Checked {files} files. Skipped {skipped} input(s) due to limits, links, or unreadable data."
+        )
     return dict(
         schema="factory.launch-check.v1",
-        verdict="not_ready" if n else "ready",
-        headline=f"Not ready to launch — {n} blocker(s)" if n else "Ready to launch",
+        coverage="INCOMPLETE" if partial else "OK",
+        skipped_files=skipped,
+        verdict="not_ready" if n else "review" if partial else "ready",
+        headline=f"Not ready to launch — {n} blocker(s)" if n else headline,
         blocker_count=n,
         warning_count=0,
         blockers=blockers,
@@ -1951,9 +1958,7 @@ def _standalone_summary(files: int, tests: int, blockers: list[dict]) -> dict:
         what_we_checked=[
             f"Checked {files} local workspace files and .gitignore secret protection."
         ],
-        what_we_could_not_check=[
-            "Live preview URL and hosted dashboard secrets cannot be checked locally."
-        ],
+        what_we_could_not_check=limits,
         authority=dict(
             auto_apply=False, workspace_modified=False, publish=False, deploy=False
         ),
@@ -1962,21 +1967,27 @@ def _standalone_summary(files: int, tests: int, blockers: list[dict]) -> dict:
 
 def standalone_launch_check(root: Path) -> dict:
     """Bounded read-only local Launch Check fallback when no-tests lane is standalone."""
+    from .security_sensors.fast_checks import (
+        _gitignored,
+        _launch_paths,
+        _LAUNCH_SKIP,
+        _private_env_name,
+    )
+
     ws = Path(root).resolve()
-    skip = {".git", "node_modules", ".venv", "venv", ".factory", "dist", "build"}
-    files, tests, blockers, env_ok = 0, 0, [], _is_env_ignored(ws)
-    for p in sorted(ws.rglob("*")):
-        if p.is_symlink() or not p.is_file():
-            continue
-        rel = p.relative_to(ws).as_posix()
-        if skip.intersection(rel.split("/")[:-1]):
-            continue
-        if _is_standalone_test_file(rel, p.name):
+    ignored, unreadable = _gitignored(ws)
+    errors, blockers = [], []
+    files = tests = skipped = 0
+    for rel in _launch_paths(ws, _LAUNCH_SKIP | {"venv"}, errors):
+        name = rel.rsplit("/", 1)[-1]
+        if _is_standalone_test_file(rel, name) and not name.startswith(".env"):
             tests += 1
-            continue
-        files += 1
-        if not env_ok and p.name in {".env", ".env.local", ".env.production"}:
-            blockers.append(_unignored_env_finding(rel))
-        if files >= 256:
-            break
-    return _standalone_summary(files, tests, blockers)
+        elif files >= 256:
+            skipped += 1
+        else:
+            files += 1
+            if _private_env_name(name) and not ignored(rel):
+                blockers.append(_unignored_env_finding(rel))
+    return _standalone_summary(
+        files, tests, blockers, skipped + len(errors) + len(unreadable)
+    )
