@@ -24,7 +24,7 @@ from .runtime_audit_recovery import evaluate_recovery
 from .runtime_audit_runner import run_runtime_audit_plan
 from .runtime_audit_stateful import evaluate_stateful
 from .runtime_audit_tenant import evaluate_tenant
-from .runtime_audit_integrity import (
+from .runtime_audit_policy import (
     index_executions,
     repair_guidance,
     validate_receipt_decision,
