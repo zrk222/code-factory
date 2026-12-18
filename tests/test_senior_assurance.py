@@ -1259,3 +1259,206 @@ def test_projection_surfaces_runtime_boundary_attestation_and_detects_tamper(
     failed = senior_engineering_projection(tmp_path)
     assert failed["invalid_count"] == 1
     assert failed["errors"][0]["code"] == "SELF_HASH_MISMATCH"
+
+
+def _queue_fixture(root, *, broken):
+    import subprocess
+
+    def git(*args):
+        return (
+            subprocess.check_output(
+                [
+                    "git",
+                    "-c",
+                    "core.autocrlf=false",
+                    "-c",
+                    "user.name=CF",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    *args,
+                ],
+                cwd=root,
+            )
+            .decode()
+            .strip()
+        )
+
+    def save():
+        git("add", ".")
+        git("commit", "-qm", "fixture")
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q")
+    source = root / "total.py"
+    test = root / "tests/test_total.py"
+    test.parent.mkdir()
+    source.write_bytes(b"def total(a, b=1):\n    return a + b\n")
+    test.write_bytes(
+        b"from total import total\n\ndef test_total():\n    assert total(1, 2) == 3\n"
+    )
+    base = save()
+    source.write_bytes(b"def total(a, b=2):\n    return a + b\n")
+    left = save()
+    git("checkout", "--detach", "-q", base)
+    test.write_bytes(
+        b"from total import total\n\ndef test_total():\n    assert total(1) == 2\n"
+        if broken
+        else b"from total import total\n\ndef test_total():\n    assert total(3, 2) == 5\n"
+    )
+    right = save()
+    args = [
+        "assurance",
+        "integration-window",
+        "--root",
+        str(root),
+        "--base",
+        base,
+        "--head",
+        left,
+        "--head",
+        right,
+        "--probe",
+        "tests/test_total.py::test_total=total.py:total",
+    ]
+    return args, git
+
+
+def test_integration_window_proves_pinned_combination(tmp_path, capsys):
+    from factoryline import canonical_or_bytes_sha
+
+    args, git = _queue_fixture(tmp_path, broken=False)
+    assert main(args) == 1
+    assert "trusted" in capsys.readouterr().out
+    code = main(args + ["--trust-tests"])
+    result = json.loads(capsys.readouterr().out)
+    assert code == 0, result
+    assert result.pop("bundle_sha256") == canonical_or_bytes_sha(result)
+    receipt = result["receipt"]
+    assert receipt["state"] == "CAUGHT" and receipt["merge"] is False
+    assert result["review"]["recommendation"] == "human_review"
+    assert (
+        git("status", "--porcelain") == ""
+        and git("rev-parse", "HEAD") == receipt["heads"][1]
+    )
+    manifest = tmp_path / "portfolio.json"
+    manifest.write_text(json.dumps({"receipts": [receipt, receipt]}))
+    assert main(["assurance", "portfolio", str(manifest)]) == 0
+    groups = json.loads(capsys.readouterr().out)["groups"]
+    assert len(groups) == 1 and len(groups[0]["sources"]) == 2
+    receipt["tree"] = "a" * 40
+    manifest.write_text(json.dumps({"receipts": [receipt]}))
+    assert main(["assurance", "portfolio", str(manifest)]) == 1
+
+
+def test_integration_window_isolates_combined_failure(tmp_path, capsys):
+    args, git = _queue_fixture(tmp_path, broken=True)
+    code = main(args + ["--trust-tests"])
+    result = json.loads(capsys.readouterr().out)
+    assert code == 2, result
+    assert result["receipt"]["state"] == "INCOMPLETE"
+    isolation = result["observations"][0]["diagnosis"]
+    assert isolation["state"] == "COMBINED_ASSERTION_FAILURE", isolation
+    assert isolation["repeat"]["outcome"] == "assertion_failed"
+    assert all(isolation["runs"][h]["outcome"] == "passed" for h in isolation["heads"])
+    assert git("status", "--porcelain") == ""
+
+
+def test_differential_cli_reports_counterexample(tmp_path, capsys):
+    manifest = tmp_path / "diff.json"
+    manifest.write_text(
+        json.dumps(
+            {"vectors": [True, False], "external": {"recorded": ["true", "true"]}}
+        )
+    )
+    assert main(["assurance", "differential", str(manifest)]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert (
+        result["decision"] == "DISAGREEMENT"
+        and result["smallest_supplied_counterexample_index"] == 1
+    )
+
+
+def test_integration_window_rejects_unpinned_and_conflicted_inputs(tmp_path):
+    from factoryline.cli_assurance import integration_window
+    from factoryline.pr_assurance import (
+        integration_receipt_facts,
+        integration_provenance,
+        ControlPlaneError,
+    )
+
+    args, git = _queue_fixture(tmp_path, broken=False)
+
+    def unused(*a):
+        pytest.fail("must reject inputs before executing tests")
+
+    def check(heads):
+        return integration_window(
+            tmp_path, args[5], heads, [args[-1]], trust_tests=True, run=unused
+        )
+
+    with pytest.raises(ValueError, match="Pin every"):
+        check(["main", args[7]])
+    with pytest.raises(ValueError, match="Duplicate"):
+        check([args[7], args[7]])
+    git("checkout", "--detach", "-q", args[5])
+    (tmp_path / "total.py").write_bytes(b"def total(a,b=9): return a+b")
+    git("commit", "-qam", "conflict")
+    with pytest.raises(ValueError, match="merge-tree"):
+        check([args[7], git("rev-parse", "HEAD")])
+    with pytest.raises(ControlPlaneError):
+        integration_receipt_facts({"approval": True})
+    with pytest.raises(ControlPlaneError):
+        integration_provenance(
+            {"receipt_sha256": "a" * 64, "checks": []},
+            {"policy_version": "v1"},
+            {"provider_attested": True},
+        )
+
+
+def test_save_fleet_snapshot_is_counts_only_and_expires(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+
+    monkeypatch.setattr(live.time, "time", lambda: 1234567)
+    assert live.save_fleet_snapshot(
+        tmp_path,
+        [
+            {
+                "status": "completed",
+                "result": {"verdict": "BLOCK", "secret": "sensitive"},
+            },
+            {"status": "retryable"},
+        ],
+    )
+    summary = live.live_view_snapshot(tmp_path)["fleet_snapshot"]
+    assert summary["blocked"] == summary["retryable"] == 1 and "sensitive" not in str(
+        summary
+    )
+    path = live.live_directory(tmp_path) / "fleet-counts.json"
+    live.write_live_record(path, dict(summary, queued=-1))
+    assert live.live_view_snapshot(tmp_path)["fleet_snapshot"] is None
+    live.write_live_record(path, dict(summary, observed=1))
+    assert live.live_view_snapshot(tmp_path)["fleet_snapshot"] is None
+
+
+def test_fleet_live_lease_never_stays_running_after_worker_death(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+
+    now = [1234567]
+    monkeypatch.setattr(live.time, "time", lambda: now[0])
+    job = {
+        "status": "running",
+        "lease": {"expires_at": now[0] + 60, "token": "private"},
+    }
+    assert live.save_fleet_snapshot(tmp_path, [job])
+    row = live.live_view_snapshot(tmp_path)["fleet_snapshot"]
+    assert row["running"] == 1 and row["expired"] == 0
+    assert (
+        "private"
+        not in (live.live_directory(tmp_path) / "fleet-counts.json").read_text()
+    )
+    now[0] += 60
+    row = live.live_view_snapshot(tmp_path)["fleet_snapshot"]
+    assert row["running"] == 0 and row["expired"] == 1
+    job["lease"]["expires_at"] += 1000
+    assert live.save_fleet_snapshot(tmp_path, [job])
+    assert live.live_view_snapshot(tmp_path)["fleet_snapshot"] is None

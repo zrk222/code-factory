@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import hmac
 import json
+import math
+import re
+import time
 from pathlib import Path
 from typing import Any
+
 
 COMMAND_GROUP = "controls"
 OWNER = "control-plane-maintainers"
@@ -142,6 +147,33 @@ def add_parser(sub: Any) -> None:
         action="store_true",
         help="read cross-repository activity and ranked next actions",
     )
+    fleet_mode.add_argument(
+        "--submit", metavar="REPOSITORY", help="admit a fixed staged verification job"
+    )
+    fleet_mode.add_argument(
+        "--service-status",
+        action="store_true",
+        help="read tenant job status and retained results",
+    )
+    fleet_mode.add_argument(
+        "--work-once", action="store_true", help="verify one eligible local job"
+    )
+    fleet_mode.add_argument(
+        "--cancel", metavar="JOB_ID", help="cancel one subscriber's interest"
+    )
+    fleet_mode.add_argument(
+        "--serve-for",
+        type=int,
+        metavar="SECONDS",
+        help="claim work for 1–3600 seconds, finishing the last lease",
+    )
+    fleet.add_argument(
+        "--live-summary",
+        action="store_true",
+        help="share tenant totals only with the local Live pane",
+    )
+    fleet.add_argument("--tenant", help="local operator tenant identifier")
+    fleet.add_argument("--subscriber", help="local result subscription identifier")
     fleet.add_argument(
         "--resume",
         action="store_true",
@@ -305,6 +337,18 @@ def _controls_dossier(root: Path, args: Any, api: Any) -> tuple[dict[str, Any], 
 
 
 def _controls_fleet(root: Path, args: Any, api: Any) -> tuple[dict[str, Any], int]:
+    if (
+        args.submit
+        or args.service_status
+        or args.work_once
+        or args.cancel
+        or args.serve_for is not None
+    ):
+        return _fleet_service(root, args, api)
+    if args.tenant or args.subscriber or args.live_summary:
+        raise api.ControlsError(
+            "E_FLEET_ACTION", "tenant and subscriber require service mode"
+        )
     if args.dashboard:
         if args.resume or args.budget is not None or args.workers is not None:
             raise api.ControlsError(
@@ -350,6 +394,34 @@ def _controls_fleet(root: Path, args: Any, api: Any) -> tuple[dict[str, Any], in
     return result, 0 if complete else 1
 
 
+def _fleet_service(root, args, api):
+    if args.resume or args.budget is not None or args.workers is not None:
+        raise api.ControlsError("E_FLEET_BUDGET", "service bounds are fixed")
+    if args.serve_for is not None:
+        return _serve_for(root, args, api), 0
+    action = (
+        "submit"
+        if args.submit
+        else "cancel"
+        if args.cancel
+        else "work-once"
+        if args.work_once
+        else "status"
+    )
+    result = fleet_service(
+        root,
+        args.manifest,
+        tenant=args.tenant,
+        state_key=args.state_key,
+        action=action,
+        repository=args.submit,
+        subscriber=args.subscriber,
+        job_id=args.cancel,
+        live_summary=args.live_summary,
+    )
+    return result, 0
+
+
 def _controls_projection(
     root: Path, _args: Any, api: Any
 ) -> tuple[dict[str, Any], int]:
@@ -375,6 +447,8 @@ def _controls_summary(args: Any, result: dict[str, Any]) -> str:
         return f"controls: {result['evaluation']['decision']} ({result['receipt']['path']})"
     if args.controls_cmd == "dossier":
         return f"controls dossier: {result['directory']}"
+    if result.get("schema") == "factory.fleet-service.v1":
+        return json.dumps(result, indent=2, sort_keys=True)
     if args.controls_cmd == "fleet":
         if args.dashboard:
             return _fleet_dashboard_summary(result)
@@ -462,3 +536,410 @@ def run(args: Any) -> int:
     if args.cmd == "control":
         return _run_control(args)
     return _run_controls(args)
+
+
+_SERVICE_BUDGET = 30
+_SERVICE_LEASE = 60
+_SERVICE_SCHEMA = "factory.fleet-service.v1"
+
+
+def _service_scope(root, fleet_path, tenant, state_key):
+    from .continuous_controls import (
+        _fleet_queue_paths,
+        _fleet_read,
+        _load_json,
+        _require,
+        _rooted,
+        _sha,
+        _sha_bytes,
+    )
+
+    from .repo_coordination import workspace_path_without_links
+
+    _require(
+        bool(re.fullmatch(r"[A-Za-z0-9._-]{1,64}", tenant or "")),
+        "E_FLEET_TENANT",
+        "choose a valid local tenant identifier",
+    )
+    workspace = Path(root).resolve()
+    _, key, fleet_id = _fleet_queue_paths(workspace, fleet_path, state_key)
+    manifest = _rooted(workspace, fleet_path)
+    policy = _load_json(manifest, data=_fleet_read(manifest, 1024 * 1024)).get(
+        "service_tenants", {}
+    )
+    _require(
+        isinstance(policy, dict) and len(policy) <= 100,
+        "E_FLEET_TENANT",
+        "invalid service tenant policy",
+    )
+    digest = _sha_bytes(key)
+    _require(
+        hmac.compare_digest(str(policy.get(tenant, "")), digest)
+        and list(policy.values()).count(digest) == 1,
+        "E_FLEET_TENANT",
+        "operator key is not authorized for this tenant",
+    )
+    queue_id = _sha([fleet_id, tenant])
+    path = workspace_path_without_links(
+        workspace, Path(f".factory/controls/service/{queue_id}.json"), missing=True
+    )
+    return workspace, path, key, queue_id
+
+
+def _service_inputs(workspace, fleet_path, repository, deadline):
+    from .continuous_controls import (
+        _check_fleet_manifest,
+        _fleet_input_digest,
+        _fleet_manifest,
+        _fleet_queue_runtime,
+        _require,
+        _rooted,
+        _sha,
+    )
+
+    from .repo_coordination import _check_snapshot
+
+    _, projects, manifest = _fleet_manifest(workspace, fleet_path)
+    project = next((row for row in projects if row["id"] == repository), None)
+    _require(
+        project is not None,
+        "E_FLEET_REPOSITORY",
+        "repository is not in the trusted fleet manifest",
+    )
+    identity = _fleet_queue_runtime(workspace, fleet_path, deadline, manifest)
+    directory = _rooted(workspace, project["path"])
+    snapshot = _check_snapshot(directory, deadline, None, False)
+    digest = _fleet_input_digest(directory, project, snapshot, deadline)
+    _check_fleet_manifest(workspace, fleet_path, manifest)
+    return project, _sha([identity, digest]), digest
+
+
+def _service_live(root, state, enabled):
+    if enabled:
+        from .live_activity import save_fleet_snapshot
+
+        save_fleet_snapshot(root, list(_service_jobs(state).values()))
+
+
+def _serve_for(root, args, api):
+    if not 1 <= args.serve_for <= 3600 or args.subscriber:
+        raise api.ControlsError(
+            "E_FLEET_BUDGET", "Require 1–3600 seconds and no subscriber"
+        )
+    deadline = time.monotonic() + args.serve_for
+    count = 0
+    while time.monotonic() < deadline:
+        jobs = fleet_service(
+            root,
+            args.manifest,
+            tenant=args.tenant,
+            state_key=args.state_key,
+            action="work-once",
+            live_summary=args.live_summary,
+        )["jobs"]
+        if jobs:
+            count += 1
+        if not jobs:
+            time.sleep(max(0, min(2, deadline - time.monotonic())))
+    rows = fleet_service(
+        root,
+        args.manifest,
+        tenant=args.tenant,
+        state_key=args.state_key,
+        action="status",
+        live_summary=args.live_summary,
+    )
+    return dict(rows, processed=count)
+
+
+def _service_jobs(state):
+    return state["rows"]
+
+
+def _service_job_view(job):
+    if job["status"] == "running" and job["lease"]["expires_at"] <= time.time():
+        job = dict(job, status="lease_expired")
+    return {
+        key: job[key]
+        for key in (
+            "id",
+            "repository",
+            "risk",
+            "status",
+            "submitted_at",
+            "input_sha256",
+            "queue_ms",
+            "run_ms",
+            "result",
+        )
+    } | {"subscriber_count": len(job["subscribers"])}
+
+
+def _service_result(jobs):
+    return {
+        "schema": _SERVICE_SCHEMA,
+        "jobs": [_service_job_view(job) for job in jobs],
+        "release_approval": False,
+        "claim_boundary": "Retained staged-check results bind submitted inputs; currentness requires resubmission.",
+    }
+
+
+def _service_subscriber(subscriber):
+    from .continuous_controls import _require
+
+    _require(
+        bool(re.fullmatch(r"[A-Za-z0-9._-]{1,64}", subscriber or "")),
+        "E_FLEET_SUBSCRIBER",
+        "choose a valid local subscriber identifier",
+    )
+
+
+def _service_submit(state, queue_id, repository, subscriber, inputs):
+    from .continuous_controls import _require, _sha
+
+    _service_subscriber(subscriber)
+    project, identity, _ = inputs
+    jobs = _service_jobs(state)
+    job_id = _sha([queue_id, identity])
+    prior = jobs.get(job_id)
+    _admit_service(jobs, prior, subscriber)
+    if prior is None:
+        jobs[job_id] = {
+            "id": job_id,
+            "repository": repository,
+            "risk": project["risk"],
+            "input_sha256": identity,
+            "status": "queued",
+            "submitted_at": time.time(),
+            "subscribers": [],
+            "lease": None,
+            "queue_ms": None,
+            "run_ms": None,
+            "result": None,
+        }
+    job = jobs[job_id]
+    _require(
+        len(job["subscribers"]) < 64 or subscriber in job["subscribers"],
+        "E_FLEET_BACKPRESSURE",
+        "job subscriber capacity reached",
+    )
+    if subscriber not in job["subscribers"]:
+        job["subscribers"].append(subscriber)
+    if job["status"] in {"cancelled", "retryable"}:
+        job.update(
+            status="queued",
+            submitted_at=time.time(),
+            queue_ms=None,
+            lease=None,
+            result=None,
+            run_ms=None,
+        )
+    return job
+
+
+def _service_cancel(state, job_id, subscriber):
+    from .continuous_controls import _require
+
+    _service_subscriber(subscriber)
+    job = _service_jobs(state).get(job_id)
+    _require(job is not None, "E_FLEET_JOB", "unknown job in this tenant")
+    if subscriber in job["subscribers"]:
+        job["subscribers"].remove(subscriber)
+    if not job["subscribers"] and job["status"] in {"queued", "running"}:
+        job.update(status="cancelled", lease=None)
+    return job
+
+
+def _service_claim(state):
+    from .continuous_controls import SEVERITIES
+
+    from uuid import uuid4
+
+    now = time.time()
+    jobs = _service_jobs(state).values()
+    eligible = [
+        job
+        for job in jobs
+        if job["status"] == "queued"
+        or (job["status"] == "running" and job["lease"]["expires_at"] <= now)
+    ]
+    if not eligible:
+        return None
+    job = min(
+        eligible,
+        key=lambda row: (
+            -(SEVERITIES[row["risk"]] + max(0, now - row["submitted_at"]) / 30),
+            row["submitted_at"],
+            row["id"],
+        ),
+    )
+    job.update(
+        status="running",
+        lease={"token": uuid4().hex, "expires_at": now + _SERVICE_LEASE},
+        queue_ms=round(max(0, now - job["submitted_at"]) * 1000),
+    )
+    return job
+
+
+def _service_execute(workspace, fleet_path, job):
+    from .continuous_controls import _fleet_check_project, _require
+
+    deadline = math.nextafter(time.monotonic() + _SERVICE_BUDGET, time.monotonic())
+    started = time.monotonic()
+    try:
+        project, identity, digest = _service_inputs(
+            workspace, fleet_path, job["repository"], deadline
+        )
+        _require(
+            identity == job["input_sha256"], "E_FLEET_INPUT_DRIFT", "job inputs changed"
+        )
+        row = _fleet_check_project(workspace, deadline, project, {})
+        _require(
+            row.get("input_sha256") == digest,
+            "E_FLEET_INPUT_DRIFT",
+            "result input differs from job",
+        )
+        _require(
+            _service_inputs(workspace, fleet_path, job["repository"], deadline)[1]
+            == identity,
+            "E_FLEET_INPUT_DRIFT",
+            "job inputs changed during verification",
+        )
+        result = {
+            key: row[key]
+            for key in ("verdict", "receipt_sha256", "error_code")
+            if key in row
+        }
+    except (ValueError, OSError, KeyError, TypeError):
+        result = {"verdict": "INCOMPLETE", "error_code": "E_FLEET_SERVICE_INCOMPLETE"}
+    return result, round((time.monotonic() - started) * 1000)
+
+
+def _service_finish(state, claim, result, run_ms):
+    job = _service_jobs(state)[claim["id"]]
+    if (
+        job["status"] != "running"
+        or job["lease"] != claim["lease"]
+        or job["lease"]["expires_at"] <= time.time()
+    ):
+        return job
+    job.update(
+        status="retryable" if result["verdict"] == "INCOMPLETE" else "completed",
+        result=result,
+        run_ms=run_ms,
+        lease=None,
+    )
+    return job
+
+
+def _service_work(workspace, fleet_path, path, key, queue_id, live_summary=False):
+    from .continuous_controls import (
+        _fleet_queue_load,
+        _fleet_queue_lock,
+        _fleet_queue_save,
+    )
+
+    # A fleet-wide OS lock bounds local workers across tenant queues and releases on death.
+    with _fleet_queue_lock(path.parent / "worker.lock"):
+        with _fleet_queue_lock(path.with_suffix(".lock")):
+            state = _fleet_queue_load(path, key, queue_id)
+            claim = _service_claim(state)
+            if claim is None:
+                return _service_result([])
+            _fleet_queue_save(path, key, state)
+            _service_live(workspace, state, live_summary)
+        result, run_ms = _service_execute(workspace, fleet_path, claim)
+        with _fleet_queue_lock(path.with_suffix(".lock")):
+            state = _fleet_queue_load(path, key, queue_id)
+            job = _service_finish(state, claim, result, run_ms)
+            _fleet_queue_save(path, key, state)
+            _service_live(workspace, state, live_summary)
+            return _service_result([job])
+
+
+def fleet_service(
+    root,
+    fleet_path,
+    *,
+    tenant,
+    state_key,
+    action,
+    repository=None,
+    subscriber=None,
+    job_id=None,
+    live_summary=False,
+):
+    """Local operator-key-scoped queue. Job records contain only bounded verification metadata."""
+    from .continuous_controls import (
+        _fleet_queue_load,
+        _fleet_queue_lock,
+        _fleet_queue_save,
+        _require,
+    )
+
+    _require(state_key is not None, "E_FLEET_STATE", "external operator key required")
+    workspace, path, key, queue_id = _service_scope(root, fleet_path, tenant, state_key)
+    if action == "work-once":
+        return _service_work(workspace, fleet_path, path, key, queue_id, live_summary)
+    inputs = (
+        _service_inputs(
+            workspace, fleet_path, repository, time.monotonic() + _SERVICE_BUDGET
+        )
+        if action == "submit"
+        else None
+    )
+    with _fleet_queue_lock(path.with_suffix(".lock")):
+        state = _fleet_queue_load(path, key, queue_id)
+        if action == "status":
+            _service_live(workspace, state, live_summary)
+            jobs = _service_jobs(state).values()
+            if subscriber:
+                _service_subscriber(subscriber)
+                jobs = [job for job in jobs if subscriber in job["subscribers"]]
+            return _service_result(jobs)
+        if action == "submit":
+            job = _service_submit(state, queue_id, repository, subscriber, inputs)
+        else:
+            _require(action == "cancel", "E_FLEET_ACTION", "unknown service action")
+            job = _service_cancel(state, job_id, subscriber)
+        _fleet_queue_save(path, key, state)
+        _service_live(workspace, state, live_summary)
+        return _service_result([job])
+
+
+def _admit_service(jobs, prior, subscriber):
+    from .continuous_controls import _require
+
+    if prior and prior["status"] == "completed":
+        return
+    active = [job for job in jobs.values() if job["status"] in {"queued", "running"}]
+    resuming = prior is None or prior["status"] in {"cancelled", "retryable"}
+    if resuming:
+        _require(
+            len(active) < 16, "E_FLEET_BACKPRESSURE", "tenant queue capacity reached"
+        )
+    subscribers = set(prior["subscribers"]) if prior and resuming else set()
+    if not prior or subscriber not in prior["subscribers"]:
+        subscribers.add(subscriber)
+    for name in subscribers:
+        used = sum(name in row["subscribers"] for row in active)
+        _require(used < 8, "E_FLEET_BACKPRESSURE", "subscriber has eight active jobs")
+    if prior is None and len(jobs) >= 100:
+        _retire_service_job(jobs)
+
+
+def _retire_service_job(jobs):
+    from .continuous_controls import _require
+
+    idle = [
+        row
+        for row in jobs.values()
+        if not row["subscribers"]
+        and row["status"] in ("completed", "cancelled", "retryable")
+    ]
+    _require(
+        idle,
+        "E_FLEET_BACKPRESSURE",
+        "Cancel retained subscriptions before adding more jobs",
+    )
+    del jobs[min(idle, key=lambda row: row["submitted_at"])["id"]]

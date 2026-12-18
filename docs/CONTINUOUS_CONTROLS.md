@@ -51,6 +51,98 @@ authenticated **historical** verdicts. A changed manifest hides old verdicts.
 For a current result, run `factory controls fleet --check` on the same manifest.
 The CLI still records its own local command history.
 
+## Local queue for several agents
+
+Use a trusted fleet manifest and a separate randomly generated 32-byte key file
+outside the workspace for each tenant. Set `service_tenants` in the manifest to
+a mapping from each tenant ID to the lowercase SHA-256 of its key bytes. Each
+digest must be unique. Keep the key on the operator host. Subscribers are labels
+within that operator's trust boundary. Anyone with the tenant key can act on its
+subscriptions. This is a local service for cooperating agents.
+
+Run these from the fleet root. Substitute a registered repository ID for `app`.
+
+```sh
+factory controls fleet --tenant build --state-key "$KEY" --subscriber agent1 --submit app
+factory controls fleet --tenant build --state-key "$KEY" --serve-for 300 --live-summary
+factory controls fleet --tenant build --state-key "$KEY" --subscriber agent1 --service-status
+factory controls fleet --tenant build --state-key "$KEY" --subscriber agent1 --cancel "$JOB"
+```
+
+The operator can run the second command in a separate terminal. Use
+`--work-once` for a single claim. A worker finishes its last claim after the
+admission deadline. The service serializes workers on this host. Each job
+uses a 30-second check budget and a 60-second lease. Expired leases can be
+reclaimed. Live moves an expired running lease into review even if the worker
+never reports an exit. Late completions are discarded. An INCOMPLETE result needs a new
+submission. Compare the retained input digest before relying on a prior result.
+A successful queue operation can return a blocked check. Inspect each job's
+`result.verdict`.
+
+Identical scoped staged inputs share a job. Each subscriber can hold eight
+active jobs and each tenant can hold 16, with 64 subscribers per job. Waiting
+adds one priority level every 30 seconds. Cancel your subscription after
+consuming a result. When the 100-record store fills, only unsubscribed terminal
+jobs can be retired. Queue time and execution time are measured separately.
+`--live-summary` shares the latest tenant totals with the local workspace
+pane for up to 24 hours. The timestamp identifies a snapshot. Switching tenants
+overwrites it. The pane receives no tenant key, repository names or stdout.
+
+## Verify changes together
+
+From a checkout containing the full base and head commit objects, use a
+trusted local Python test environment and a Git version supporting
+`merge-tree --write-tree`. This runs project tests with your account privileges.
+For untrusted heads use an isolated disposable runner with no credentials.
+
+```sh
+factory assurance integration-window --base "$BASE" --head "$A" --head "$B" \
+  --probe tests/test_total.py::test_total=total.py:total --trust-tests
+```
+
+The verifier combines two to eight full commit IDs in order in temporary Git
+storage, checks exported file bytes, and runs up to 16 named mutation proofs.
+Every head must contribute a surviving path touched by a selected test or its
+module. CAUGHT applies to these probes only. A combined assertion failure is
+reported separately when the same named test passes on every head alone and
+fails twice on the combined tree. Missing tests, conflicts, unsupported files,
+timeouts or absent evidence cannot pass. The interaction diagnosis does not
+identify a minimal subset. Rerun after any base, head, test, tool or policy
+change. The default policy requires a signature and therefore routes unsigned
+local evidence to human review. This shadow policy grants no merge authority.
+
+Place the inner receipt objects in a JSON object under `receipts` and run
+`factory assurance portfolio portfolio.json` to review up to 128 receipts.
+Matching path sets are grouped and ordered by sensitive paths and proof gaps.
+The originals keep separate verdicts. Supplied records are historical inputs.
+Their hashes cannot authenticate the producer or establish currentness.
+
+For a small differential check, save
+`{"vectors":[{"b":1,"a":true},null],"trials":5}` and run
+`factory assurance differential vectors.json`. The built-in pair compares
+JSON serialization with independent container traversal. They share the
+scalar codec. Supply optional external output strings in an `external` map
+keyed by implementation name. A disagreement exits 1 and identifies the
+smallest supplied counterexample. Review any proposed property with an owner
+before using it as an oracle. Timings describe these local inputs only.
+
+## Measured Live feedback
+
+A Windows CPython 3.11.9 run in a 2 GiB job with 24 generated staged Python
+files used 423.32 MiB peak across the job. Warm session initialization took
+4.39 ms, preparation 1.97 s and three unchanged checks took 256–345 ms.
+Seven evidence lookups took 3–51 ms. Chromium recorded 15–35 ms from theme
+click to two animation frames and 347–1,417 ms from staging to visible scope
+feedback. Over 40 idle seconds renderer task time consumed 0.166% of one core
+and the Python process consumed 0.391%. These measurements exclude browser
+helper CPU and are local fixture observations. A constrained job does not
+establish performance on a physical 8 GB laptop.
+
+Track warm initialization under 100 ms, interaction feedback under 100 ms,
+changed scope under 2 s, typical staged checks under 10 s, evidence lookup
+under 250 ms, feasible targeted verification under 5 s and idle UI CPU under
+1% of a core. A new CLI process and a multi-head replay need separate timings.
+
 ## Fail-closed guarantees
 
 - Parent packs are workspace-contained and SHA-256 bound. Deleted controls,
