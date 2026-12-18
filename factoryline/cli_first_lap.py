@@ -798,7 +798,7 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
         gaps.append(
             "Inspect offline pattern coverage and advisory leads with factory scan."
         )
-    from .assembly_process import staged_language_gaps
+    from .first_lap import staged_language_gaps
 
     other = _non_python_suffixes(paths)
     return gaps + staged_language_gaps(other, paths, row, scan, compiler)

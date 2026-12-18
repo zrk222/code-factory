@@ -5019,7 +5019,7 @@ def test_assisted_panel_receives_launch_policy_before_workspace_access(
 
 
 def test_daily_check_typescript_requires_current_verified_blobs(tmp_path, monkeypatch):
-    from factoryline import assembly_process as proc, cli_first_lap as daily, sha256_hex
+    from factoryline import first_lap as proc, cli_first_lap as daily, sha256_hex
     import time
     import subprocess
 
@@ -5087,14 +5087,15 @@ def test_daily_check_typescript_requires_current_verified_blobs(tmp_path, monkey
 def test_daily_check_typescript_refuses_untrusted_compiler_and_unsupported_inputs(
     tmp_path, monkeypatch
 ):
-    from factoryline import assembly_process as proc
+    from factoryline import first_lap as proc
     import time
 
     src = {"main.ts": b"export const a = 1;"}
     monkeypatch.setenv("FACTORY_STAGED_TS_LIB", str(tmp_path))
     monkeypatch.setenv("FACTORY_STAGED_NODE", str(tmp_path / "node"))
     monkeypatch.setattr(
-        proc, "run_cli_detailed", lambda *a, **k: pytest.fail("untrusted tool ran")
+        "factoryline.assembly_process.run_cli_detailed",
+        lambda *a, **k: pytest.fail("untrusted tool ran"),
     )
     with pytest.raises(ValueError, match="outside"):
         proc._compile_staged_typescript(src, tmp_path, time.monotonic() + 5)
@@ -5108,7 +5109,7 @@ def test_daily_check_typescript_refuses_untrusted_compiler_and_unsupported_input
 def test_staged_language_gaps_refuse_partial_and_unrequested_coverage(
     tmp_path, monkeypatch
 ):
-    from factoryline.assembly_process import staged_language_gaps, _copy_ts_lib
+    from factoryline.first_lap import staged_language_gaps, _copy_ts_lib
 
     monkeypatch.setenv("FACTORY_STAGED_TS_LIB", str(tmp_path))
     row = dict(omitted=1, pattern_state="OK", pattern_files=1)
