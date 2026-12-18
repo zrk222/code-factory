@@ -6850,3 +6850,306 @@ def test_review_rechecks_acceptance_inside_locked_batch(tmp_path, monkeypatch):
         review._write_batch(root, [("baseline.json", None, b"{}")], expected)
     assert not (root / "baseline.json").exists()
     assert source.read_bytes() == b"edited after review"
+
+
+def _launch_review_input(root):
+    folder = root / "supabase/migrations"
+    folder.mkdir(parents=True)
+    sql = "supabase/migrations/20250101000000_init.sql"
+    (root / sql).write_text(
+        "create table public.orders (id int);\ncreate table public.users (id int);\n"
+    )
+    (root / ".env").write_text("DB_PASSWORD=not-for-display\n")
+    rows = [
+        dict(
+            source="launch",
+            rule_id="LAUNCH-RLS-001",
+            table="public." + t,
+            path=sql,
+            line=i,
+        )
+        for i, t in enumerate(("orders", "users"), 1)
+    ]
+    rows.extend(
+        dict(
+            source="launch",
+            rule_id=rule,
+            path=".env",
+            line=1,
+            message="not-for-display",
+        )
+        for rule in ("LAUNCH-ENV-003", "LAUNCH-KEY-002")
+    )
+    return dict(
+        static_security={"findings": []},
+        fast_checks={
+            "findings": rows,
+            "launch": {"state": "OK", "finding_count": len(rows)},
+        },
+    )
+
+
+def test_launch_review_preview_confirm_recheck_and_undo(tmp_path, monkeypatch, capsys):
+    from argparse import Namespace
+    from factoryline import cli_first_lap as cli, cli_review_surfaces as review
+    from factoryline.security_sensors import fast_checks
+
+    root = tmp_path / "app"
+    result = _launch_review_input(root)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    ignore = root / ".gitignore"
+    ignore.write_bytes(b"# local\r\nold")
+    scans = []
+
+    def scan(*args):
+        scans.append(1)
+        return (
+            result
+            if not ignore.read_bytes().endswith(b".env\r\n")
+            else {"rechecked": True},
+            0,
+            True,
+        )
+
+    monkeypatch.setattr(cli, "_execute_scan_request", scan)
+    monkeypatch.setattr(cli, "_scan_baseline_request", lambda args: None)
+    monkeypatch.setattr(
+        fast_checks,
+        "_launch_section",
+        lambda root: (
+            result["fast_checks"]["launch"],
+            result["fast_checks"]["findings"],
+        ),
+        raising=False,
+    )
+    args = Namespace(fix=True, triage=False, root=root, json=True)
+    planned = cli._review_and_scan(args, False, None)[0]["launch_repairs"]
+    assert len(planned) == 3
+    assert "not-for-display" not in str(planned)
+    assert ignore.read_bytes() == b"# local\r\nold"
+    args.json = False
+    monkeypatch.setattr(review, "_review_key", lambda: "q")
+    assert review.review_scan(args, result) is False
+    assert not list(root.rglob("*_factory_enable_rls.sql"))
+    assert ignore.read_bytes() == b"# local\r\nold"
+    monkeypatch.setattr(review, "_review_key", lambda: "\r")
+    assert cli._review_and_scan(args, False, None) == ({"rechecked": True}, 0, True)
+    assert len(scans) == 3
+    text = capsys.readouterr().out
+    assert "not-for-display" not in text
+    assert "cannot read or write" in text and "policies" in text
+    assert (
+        "git rm --cached -- .env" in text
+        and "server function" in text
+        and "rotate" in text
+    )
+    assert ignore.read_bytes() == b"# local\r\nold\r\n/.env\r\n"
+    (migration,) = root.rglob("*_factory_enable_rls.sql")
+    assert len(migration.name.split("_")[0]) == 14
+    assert migration.read_text().splitlines() == [
+        'alter table public."orders" enable row level security;',
+        'alter table public."users" enable row level security;',
+    ]
+    review._undo_review(root)
+    assert not migration.exists() and ignore.read_bytes() == b"# local\r\nold"
+    assert (root / ".env").read_text() == "DB_PASSWORD=not-for-display\n"
+
+
+def test_launch_review_refuses_drift_injection_and_incomplete(tmp_path, monkeypatch):
+    from argparse import Namespace
+    from factoryline import cli_review_surfaces as review
+    from factoryline.security_sensors import fast_checks
+    from factoryline import cli_coordination as journal
+    from factoryline.repair_loop import launch_repairs
+
+    result = _launch_review_input(tmp_path)
+    fc = result["fast_checks"]
+    args = Namespace(fix=True, triage=False, root=tmp_path)
+    monkeypatch.setattr(review, "_review_key", lambda: "\r")
+    monkeypatch.setattr(
+        fast_checks,
+        "_launch_section",
+        lambda root: ({"state": "OK"}, []),
+        raising=False,
+    )
+    with pytest.raises(ValueError, match="changed"):
+        review.review_scan(args, result)
+    assert not list(tmp_path.rglob("*_factory_enable_rls.sql"))
+    assert not (tmp_path / ".gitignore").exists()
+    fc["launch"]["state"] = "INCOMPLETE"
+    assert all(not row.get("new") for row in launch_repairs(tmp_path, result, journal))
+    fc["launch"]["state"] = "OK"
+    fc["findings"][0]["table"] = "public.invalid; drop table other"
+    fc["findings"][2]["path"] = "../.env"
+    plan = launch_repairs(tmp_path, result, journal)
+    assert "drop table" not in str(plan) and "../" not in str(plan)
+    assert all(not row.get("new") for row in plan)
+
+
+def test_launch_migration_quotes_names_and_rejects_invalid_stamp(tmp_path):
+    from factoryline import cli_coordination as journal
+    from factoryline.repair_loop import launch_repairs
+
+    result = _launch_review_input(tmp_path)
+    rows = result["fast_checks"]["findings"]
+    rows[0]["table"], rows[1]["table"] = "public.order", "public.Customer"
+    plan = launch_repairs(tmp_path, result, journal, stamp="20261218091122")
+    (sql,) = [e["new"] for e in plan if e.get("rule") == "LAUNCH-RLS-001"]
+    assert sql.splitlines() == [
+        'alter table public."Customer" enable row level security;',
+        'alter table public."order" enable row level security;',
+    ]
+    for stamp in ("20261218", "2026121809112x", "prefix/20261218091122"):
+        plan = launch_repairs(tmp_path, result, journal, stamp=stamp)
+        assert not any("new" in edit for edit in plan)
+
+
+def test_launch_nested_ignore_repair_follows_git_and_undo(tmp_path, monkeypatch):
+    import os
+    import subprocess
+
+    from factoryline import cli_coordination as journal, repair_loop
+    from factoryline.security_sensors import fast_checks
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "operator")
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    (root / ".gitignore").write_bytes(b".env\n")
+    app = root / "apps"
+    app.mkdir()
+    original = b"!.env\r\n!.env.local"
+    (app / ".gitignore").write_bytes(original)
+    paths = ["apps/.env", "apps/.env.local", "other/.env.local"]
+    for path in paths:
+        (root / path).parent.mkdir(exist_ok=True)
+        (root / path).write_text("SERVER_KEY=local-fixture-only\n")
+
+    def ignored(path):
+        return subprocess.run(
+            [
+                "git",
+                "-c",
+                "core.excludesFile=" + os.devnull,
+                "check-ignore",
+                "--no-index",
+                "-q",
+                "--",
+                path,
+            ],
+            cwd=root,
+        ).returncode
+
+    assert [ignored(path) for path in paths] == [1, 1, 1]
+    rows = [
+        dict(source="launch", rule_id="LAUNCH-ENV-003", path=path, line=1)
+        for path in paths
+    ]
+    status = dict(state="OK", finding_count=len(rows))
+    monkeypatch.setattr(
+        fast_checks, "_launch_section", lambda root: (status, rows), raising=False
+    )
+    plan = repair_loop.launch_repairs(
+        root, {"fast_checks": dict(launch=status, findings=rows)}, journal
+    )
+    assert len({edit["path"] for edit in plan}) == len(plan)
+    assert "git rm --cached -- apps/.env.local" in str(plan)
+    assert "local-fixture-only" not in str(plan)
+    assert (app / ".gitignore").read_bytes() == original
+    writes = repair_loop.launch_writes(root, plan, journal)
+    journal._write_batch(root, writes)
+    assert [ignored(path) for path in paths] == [0, 0, 0]
+    assert (
+        app / ".gitignore"
+    ).read_bytes() == original + b"\r\n/.env\r\n/.env.local\r\n"
+    journal._undo_review(root)
+    assert (app / ".gitignore").read_bytes() == original
+    assert (root / ".gitignore").read_bytes() == b".env\n"
+    assert [ignored(path) for path in paths] == [1, 1, 1]
+
+
+def test_launch_create_never_overwrites_concurrent_migration(tmp_path, monkeypatch):
+    from factoryline import cli_coordination as journal
+
+    name = "supabase/migrations/20261218091122_factory_enable_rls.sql"
+    path = tmp_path / name
+    publish = journal._publish_review
+
+    def concurrent(*args):
+        path.write_bytes(b"another developer")
+        publish(*args)
+
+    monkeypatch.setattr(journal, "_publish_review", concurrent)
+    with pytest.raises(FileExistsError):
+        journal._replace_review(tmp_path, name, None, b"reviewed")
+    assert path.read_bytes() == b"another developer"
+    assert list(path.parent.iterdir()) == [path]
+
+
+def test_review_launch_writes_rejects_changed_ignore_and_timestamp_conflicts(
+    tmp_path, monkeypatch
+):
+    from factoryline import cli_coordination as journal
+    from factoryline.repair_loop import review_launch, launch_writes
+    from factoryline.security_sensors import fast_checks
+
+    result = _launch_review_input(tmp_path)
+    fc = result["fast_checks"]
+    monkeypatch.setattr(
+        fast_checks,
+        "_launch_section",
+        lambda root: (fc["launch"], fc["findings"]),
+        raising=False,
+    )
+    edits = review_launch(tmp_path, result, journal)
+    assert len(edits) == 2
+    (tmp_path / ".gitignore").write_bytes(b"new rules")
+    with pytest.raises(ValueError, match="changed"):
+        launch_writes(tmp_path, edits, journal)
+    (tmp_path / edits[0]["path"]).write_bytes(b"concurrent migration")
+    with pytest.raises(ValueError, match="changed"):
+        launch_writes(tmp_path, edits, journal)
+    assert (tmp_path / ".gitignore").read_bytes() == b"new rules"
+
+
+def test_launch_key_review_plan_is_guidance_only(tmp_path, monkeypatch):
+    from argparse import Namespace
+    from factoryline import cli_review_surfaces as review
+
+    result = _launch_review_input(tmp_path)
+    fc = result["fast_checks"]
+    fc["findings"] = fc["findings"][-1:]
+    fc["launch"]["finding_count"] = 1
+    plan = review.review_plan(tmp_path, result)
+    (action,) = plan["launch_repairs"]
+    assert action["rule"] == "LAUNCH-KEY-002"
+    assert set(action) == {"rule", "guidance"}
+    assert "rotate" in action["guidance"] and "not-for-display" not in str(action)
+    monkeypatch.setattr(
+        review, "_review_key", lambda: pytest.fail("no edit to approve")
+    )
+    assert not review.review_scan(Namespace(root=tmp_path, triage=False), result)
+
+
+def test_show_launch_recheck_counts_only_absent_rows_in_complete_section(
+    tmp_path, capsys
+):
+    from factoryline.repair_loop import show_launch_recheck
+
+    before = _launch_review_input(tmp_path)
+    old = before["fast_checks"]["findings"]
+    after = {
+        "fast_checks": {
+            "launch": {"state": "OK", "finding_count": 2},
+            "findings": [old[-1], dict(old[0], table="public.newtable")],
+        }
+    }
+    show_launch_recheck(before, after)
+    out = capsys.readouterr().out
+    assert "3 of 4 previous findings cleared" in out and "2 currently reported" in out
+    assert "not-for-display" not in out
+    after["fast_checks"]["launch"]["state"] = "INCOMPLETE"
+    show_launch_recheck(before, after)
+    assert "clearance unverified" in capsys.readouterr().out
+    show_launch_recheck(before, {})
+    assert "clearance unverified" in capsys.readouterr().out

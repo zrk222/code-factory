@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from . import cli_coordination as journal
 from .cli_coordination import (
     _display_value,
     _edit_digest,
@@ -738,9 +739,11 @@ def _rewrite_edits(root, source, flagged, found):
     ]
 
 
-def _proposed_fixes(root, result):
-    """The edits --fix would offer, as data for agents and scripts. Writes nothing."""
-    return [
+def review_plan(root, result):
+    """Project proposed changes for agents without writing or implying approval."""
+    from .repair_loop import launch_repairs
+
+    fixes = [
         {
             "path": change["path"],
             "line": change["line"],
@@ -753,11 +756,16 @@ def _proposed_fixes(root, result):
         for change in _proposals(Path(root).resolve(), result)
     ]
 
+    plan = {**result, "proposed_fixes": fixes}
+    if launch := launch_repairs(Path(root).resolve(), result, journal):
+        plan["launch_repairs"] = launch
+    return plan
+
 
 def _print_fix_hint(args, result):
     """Say how many safe fixes a plain scan found and how to review them."""
     try:
-        count = len(_proposed_fixes(args.root, result))
+        count = sum(1 for _ in _proposals(Path(args.root).resolve(), result))
     except (OSError, ValueError):
         return
     if count:
@@ -784,7 +792,7 @@ def _show_patch(change):
     print("+", change["new"])
 
 
-def _apply_reviewed(root, changes, baseline=None):
+def _apply_reviewed(root, changes, baseline=None, launch=()):
     """Group line changes so each file has one validated preimage."""
     import ast
     from collections import defaultdict
@@ -792,7 +800,7 @@ def _apply_reviewed(root, changes, baseline=None):
     plans = defaultdict(list)
     for change in changes:
         plans[change["path"]].append(change)
-    writes = []
+    writes = list(launch)
     for name, edits in plans.items():
         raw = _read_current(root, name)
         if _edit_digest(raw) != edits[0]["sha"]:
@@ -934,6 +942,9 @@ def _triage_rows(rows, edits):
 def review_scan(args, result):
     """Only run in an explicit human terminal. No staged writes or test execution."""
     root = Path(args.root).resolve()
+    from .repair_loop import launch_writes, review_launch
+
+    launch = [] if args.triage else review_launch(root, result, journal)
     changes = list(_proposals(root, result))
     selected = set()
     if args.triage:
@@ -944,15 +955,15 @@ def review_scan(args, result):
     else:
         for change in changes:
             _show_patch(change)
-    if not changes and not selected:
+    if not changes and not selected and not launch:
         print("No mechanical changes selected.")
         return False
     print(
-        f"{len(changes)} edits · {len(selected)} acceptances. Enter to apply and recheck, any other key cancels."
+        f"{len(changes) + len(launch)} edits · {len(selected)} acceptances. Enter to apply and recheck, any other key cancels."
     )
     if _review_key() not in ("\r", "\n"):
         return False
     baseline = _accept_selected(root, args, result, selected) if selected else None
-    _apply_reviewed(root, changes, baseline)
+    _apply_reviewed(root, changes, baseline, launch_writes(root, launch, journal))
     print("Rechecking. Use factory undo to restore the whole edit.")
     return True
