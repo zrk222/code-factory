@@ -770,6 +770,20 @@ def test_ci_and_release_share_the_pinned_recall_gate():
     assert "receipt_sha256" in check["run"] and "source_commit" in check["run"]
     assert steps[-1]["with"]["if-no-files-found"] == "error"
     assert "binding.json" in steps[-1]["with"]["path"]
+    uploads = steps[-1]["with"]["path"].splitlines()
+    assert {path.rsplit("/", 1)[-1] for path in uploads} == {
+        "execution.json",
+        "binding.json",
+        "receipt.json",
+    }
+    script = check["run"]
+    diagnostic = script.index("SaveExecution $status")
+    assert script.index("'recall_harness.mjs') score") < diagnostic
+    assert diagnostic < script.index("if ($status -ne 0)")
+    assert script.index("if ($status -ne 0)") < script.index(
+        "'verify_registered_recall.mjs')"
+    )
+    assert "score_sha256" in script and "coverage_incomplete" in script
 
 
 def test_reuse_wiring_preserves_protected_normal_and_isolated_recovery_paths():

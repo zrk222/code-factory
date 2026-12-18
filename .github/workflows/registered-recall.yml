@@ -114,6 +114,32 @@ jobs:
           '- Scoring: three case workers, one engine worker per case, 15 second engine timeout and serial timeout retry.' >> $env:GITHUB_STEP_SUMMARY
           $root = Join-Path $env:RUNNER_TEMP 'cf-registered-recall'
           New-Item -ItemType Directory -Path $root | Out-Null
+          # The run directory is new. Keep a bounded diagnostic even if there is no score to verify.
+          function SaveExecution([int]$exitCode) {
+            $record = [ordered]@{
+              schema = 'factory.recall-execution.v1'
+              source_commit = $env:SOURCE_COMMIT
+              run_id = $env:GITHUB_RUN_ID
+              run_attempt = $env:GITHUB_RUN_ATTEMPT
+              score_exit = $exitCode
+              score_sha256 = $null
+            }
+            $file = if ($exitCode -eq 0) { Get-Item -LiteralPath $score } else {
+              Get-ChildItem -LiteralPath $root -File -Filter 'score.json.*.json' |
+                Where-Object { $_.Name -cmatch '^score[.]json[.][0-9a-f]{64}[.]json$' }
+            }
+            if ($file -and @($file).Count -eq 1) {
+              $hash = (Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+              if ($exitCode -ne 0 -and $file.Name -cne "score.json.$hash.json") { throw 'Archive digest differs' }
+              $record.score_sha256 = $hash
+              $summary = (Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json).summary
+              $record.cases = [int]$summary.cases
+              foreach ($field in 'hit','miss','timeout','error','unknown','coverage_incomplete') {
+                $record[$field] = [int]$summary.outcomes.$field
+              }
+            }
+            $record | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root execution.json) -Encoding utf8
+          }
           function RequireHash($path, $sha) {
             if ((Get-FileHash -LiteralPath $path).Hash -ne $sha) { throw "Pinned bytes changed at $path" }
           }
@@ -143,6 +169,7 @@ jobs:
           RecordElapsed 'Engine archive verification and extraction'
           node (Join-Path $env:RECALL_SCRIPTS 'recall_harness.mjs') score --manifest $manifest --rules $rules --profile $profile --opengrep $bin --workdir (Join-Path $root work) --checkpoint-dir (Join-Path $root checkpoints) --jobs 3 --extra-arg '--timeout=15' --extra-arg '--jobs=1' --scanner-path-policy true --out $score
           $status = $LASTEXITCODE
+          SaveExecution $status
           RecordElapsed 'Source preparation and scoring with any serial retry'
           if ($status -ne 0) { exit $status }
           node (Join-Path $env:RECALL_SCRIPTS 'verify_registered_recall.mjs') $reference $score $rules (Join-Path $root receipt.json) (Join-Path $root work)
@@ -170,5 +197,6 @@ jobs:
           name: registered-recall-retention
           path: |
             ${{ runner.temp }}/cf-registered-recall/receipt.json
+            ${{ runner.temp }}/cf-registered-recall/execution.json
             ${{ runner.temp }}/cf-registered-recall/binding.json
           if-no-files-found: error

@@ -1,26 +1,7 @@
 #!/usr/bin/env node
 // Recall/precision harness for the pattern lane, so held-out numbers are
 // reproducible and overlap-safe instead of living in scratch scripts.
-//
-//   freeze   --candidates rows.json --from YYYY-MM-DD --to YYYY-MM-DD --out manifest.json
-//            [--exclude-dir ADDITIONAL_EVIDENCE_DIR]... [--per-repo 3] [--per-ecosystem N]
-//   score    --manifest manifest.json --rules ruleset.yml --out results.json
-//            [--opengrep BIN] [--profile profile.json] [--workdir DIR] [--jobs 6] [--extra-arg ARG]...
-//            [--scanner-path-policy true|false] [--scannable-follow-up-out FILE]
-//   controls --rules old.yml --rules new.yml --dir DIR [--dir DIR]... [--control-timeout SECONDS]
-//            [--parallel-controls WORKERS_PER_ARM] [--control-plan plan.json] --out deltas.json
-//   evaluate --baseline base.yml --candidate new.yml --manifest dev.json [--manifest ...] [--dir CONTROL]...
-//            [--max-control-increase N] [--extra-arg ARG]... [--candidate-extra-arg ARG]... --out verdict.json
-//            [--probe-coverage true] [--control-exclude DIRECTORY]... [--control-timeout SECONDS]
-//            [--parallel-controls WORKERS_PER_ARM] [--control-plan plan.json]
-//            [--adjudicated-losses plan.json] [--checkpoint-dir DIR]
-//            [--retain-gains-from verdict.json [--gain-adjudicated-losses plan.json]]
-//            [--labels labels.json] [--require-reviewed-controls true]
-//   observe  --controls deltas.json --labels labels.json   (queue emitted control alerts for review)
-//   review-alerts --score result.json --score-sha256 HEX --workdir DIR --out alerts.json
-//                 [--side fixed --rules ruleset.yml [--include-off-hunk true]]
-//   compare  before.json after.json
-//
+// CLI reference and recovery: docs/RECALL_PRECISION.md#recall-harness-verification
 // Scoring runs the production profile argv (deploy/deep-adapters/profiles),
 // with the binary, ruleset and report/source paths substituted, plus an
 // OpenGrep coverage report for diagnostics. The scoring rule is fixed: a
@@ -30,7 +11,7 @@
 // a precision proxy.
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { accessSync, closeSync, constants, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, realpathSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, closeSync, constants, createReadStream, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, realpathSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -76,9 +57,7 @@ export function inputFingerprint({ ghsa, revisions, source_packets, diff_sha256,
 
 export function sortKeys(value) {
   if (Array.isArray(value)) return value.map(sortKeys);
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.keys(value).sort().map(key => [key, sortKeys(value[key])]));
-  }
+  if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map(key => [key, sortKeys(value[key])]));
   return value;
 }
 
@@ -300,12 +279,10 @@ function validManifestRow(row) {
 }
 
 export function validateRecallManifest(manifest) {
-  if (!Array.isArray(manifest?.cases) || !manifest.cases.length || !manifest.cases.every(validManifestRow)) {
+  if (!Array.isArray(manifest?.cases) || !manifest.cases.length || !manifest.cases.every(validManifestRow))
     throw new Error('Invalid recall case metadata');
-  }
-  if (new Set(manifest.cases.map(row => row.ghsa)).size !== manifest.cases.length) {
+  if (new Set(manifest.cases.map(row => row.ghsa)).size !== manifest.cases.length)
     throw new Error('Duplicate advisory ID in recall manifest');
-  }
   const observed = caseDigest(manifest.cases);
   const expected = manifest.cases_sha256 ?? (manifest.schema === 'factory.heldout-advisory-manifest.v1'
     ? manifest.manifest_sha256 : undefined);
@@ -338,9 +315,7 @@ export function lineCoordinatesOnly(region) {
   const { startLine, endLine = startLine, startColumn = 1, endColumn } = region ?? {};
   const positive = value => Number.isSafeInteger(value) && value > 0;
   if (![startLine, endLine, startColumn].every(positive) || endLine < startLine) return false;
-  if (endColumn !== undefined && (!positive(endColumn) || (endLine === startLine && endColumn < startColumn))) {
-    return false;
-  }
+  if (endColumn !== undefined && (!positive(endColumn) || (endLine === startLine && endColumn < startColumn))) return false;
   return !['charOffset', 'charLength', 'byteOffset', 'byteLength'].some(key => Object.hasOwn(region, key));
 }
 
@@ -370,9 +345,8 @@ export function verifiedTraceSteps(thread, finding) {
   if (steps.length < 2 || sink.path !== finding.path || sink.line !== finding.line
     || finding.mixed_coordinates || disjointTraceSpans(sink.span, finding.span)
     || steps.some(step => step.state || step.mixed_coordinates || !step.path
-      || !Number.isSafeInteger(step.line) || step.line < 1)) {
+      || !Number.isSafeInteger(step.line) || step.line < 1))
     return null;
-  }
   return steps;
 }
 
@@ -665,9 +639,8 @@ async function materialize(repo, sources) {
         packets[index].push(packet(path, raw));
       }
     }
-    if (stream.pending.length || !(await stream.reader.next()).done || await status !== 0) {
+    if (stream.pending.length || !(await stream.reader.next()).done || await status !== 0)
       throw new Error('Unexpected Git response while preparing source blobs');
-    }
     return packets.map(side => side.sort(byPath));
   } finally {
     clearTimeout(timer);
@@ -687,9 +660,7 @@ function verifyPreparedBytes(root, expected) {
     }
   };
   visit(root, '');
-  if (caseDigest(files.sort(byPath)) !== caseDigest(expected)) {
-    throw new Error('Prepared source byte fingerprints differ');
-  }
+  if (caseDigest(files.sort(byPath)) !== caseDigest(expected)) throw new Error('Prepared source byte fingerprints differ');
 }
 
 function readCoverage(path, notes) {
@@ -713,20 +684,17 @@ export function verifyPatternRuleInventory(sarif, inventory, coverage, failedExi
     const reported = Array.isArray(rules) ? rules.map(rule => normalize(rule?.id)) : [];
     if (reported.length !== expected.size || new Set(reported).size !== expected.size
       || !reported.every(id => expected.has(id))
-      || (run?.results ?? []).some(item => !expected.has(normalize(item?.ruleId)))) {
+      || (run?.results ?? []).some(item => !expected.has(normalize(item?.ruleId))))
       throw new RecallInputDrift('Scanner rule inventory differs from the pinned rules');
-    }
   }
-  if (![undefined, 0].includes(coverage?.skippedRules)) {
+  if (![undefined, 0].includes(coverage?.skippedRules))
     throw new RecallInputDrift('Scanner reported skipped rules or an invalid rule execution record');
-  }
   return inventory.sha256;
 }
 
 function coverageReportPath(profile, report, collectCoverage) {
-  if (collectCoverage && profile.engine === 'semgrep' && profile.commands[0].argv.includes('--sarif-output')) {
+  if (collectCoverage && profile.engine === 'semgrep' && profile.commands[0].argv.includes('--sarif-output'))
     return report + '.coverage.json';
-  }
   return null;
 }
 
@@ -829,9 +797,8 @@ function readPreparedEvidence(read, record, restoreEmptyDiff) {
 function bindPreparedCase(directory, record, key, row, scope, restoreEmptyDiff) {
   if (record.case_sha256 !== key) throw new Error('Prepared case fingerprint differs');
   if (record.status !== 'ready') return record;
-  if (record.revisions?.fixed !== row.fix || !/^[0-9a-f]{40}$/.test(record.revisions?.old ?? '')) {
+  if (record.revisions?.fixed !== row.fix || !/^[0-9a-f]{40}$/.test(record.revisions?.old ?? ''))
     throw new Error('Prepared source revisions differ');
-  }
   const { patch, inventory } = readPreparedEvidence(name => readFileSync(join(directory, name)), record, restoreEmptyDiff);
   const editedLines = {};
   const hunks = parseHunks(patch.toString('utf8'), scopeExtensions(row.ecosystem, scope), editedLines);
@@ -948,11 +915,10 @@ async function prepareCase(workdir, row, scope = 'ecosystem') {
 }
 
 class RecallInputDrift extends Error {}
+class ScoreExecutionError extends Error {}
 
 function verifyRulesBytes(context) {
-  if (sha256(readFileSync(context.rules)) !== context.rulesSha256) {
-    throw new RecallInputDrift('Scan ruleset byte fingerprint differs');
-  }
+  if (sha256(readFileSync(context.rules)) !== context.rulesSha256) throw new RecallInputDrift('Scan ruleset byte fingerprint differs');
 }
 
 function reportReferences(context, report, diagnostics) {
@@ -1134,15 +1100,12 @@ function options(argv) {
   return out;
 }
 
-
 const scoreOptions = new Set(['manifest', 'rules', 'out', 'opengrep', 'profile', 'workdir', 'jobs',
   'extra-arg', 'checkpoint-dir', 'scope', 'scanner-path-policy', 'scannable-follow-up-out']);
 
 function scoreWorkers(opts) {
   const jobs = Number(opts.jobs ?? 6);
-  if (Array.isArray(opts.jobs) || !Number.isSafeInteger(jobs) || jobs < 1) {
-    throw new Error('--jobs must be one positive integer');
-  }
+  if (Array.isArray(opts.jobs) || !Number.isSafeInteger(jobs) || jobs < 1) throw new Error('--jobs must be one positive integer');
   return jobs;
 }
 
@@ -1154,37 +1117,30 @@ function verifyScoreOptions(opts) {
     if (!scoreOptions.has(key)) throw new Error('Unknown score option --' + key);
     const values = key === 'extra-arg' ? [].concat(value) : [value];
     if (values.some(arg => typeof arg !== 'string' || !arg
-      || (key !== 'extra-arg' && arg.startsWith('--')))) {
+      || (key !== 'extra-arg' && arg.startsWith('--'))))
       throw new Error('Expected a value for --' + key + ' (repeat only --extra-arg)');
-    }
   }
   for (const key of ['manifest', 'rules', 'out']) {
     if (!opts[key]) throw new Error('Score requires --' + key);
   }
-  if (opts.scope && !['ecosystem', 'scannable'].includes(opts.scope)) {
-    throw new Error('--scope must be ecosystem or scannable');
-  }
+  if (opts.scope && !['ecosystem', 'scannable'].includes(opts.scope)) throw new Error('--scope must be ecosystem or scannable');
   const followUp = opts['scannable-follow-up-out'];
   if (followUp && (opts.scope === 'scannable' || resolve(followUp) === resolve(opts.out)
     || resolve(followUp + '.manifest.json') === resolve(opts.out)
-    || [resolve(followUp), resolve(followUp + '.manifest.json')].includes(resolve(opts.manifest)))) {
+    || [resolve(followUp), resolve(followUp + '.manifest.json')].includes(resolve(opts.manifest))))
     throw new Error('Scannable follow-up requires an ecosystem score and separate output paths');
-  }
   scoreWorkers(opts);
   scannerPathPolicyEnabled(opts);
 }
 
 function freeze(opts) {
   const accepted = ['candidates', 'from', 'to', 'out', 'exclude-dir', 'per-repo', 'per-ecosystem'];
-  if (opts._.length || Object.keys(opts).some(key => key !== '_' && !accepted.includes(key))) {
-    throw new Error('Unexpected option for freeze');
-  }
+  if (opts._.length || Object.keys(opts).some(key => key !== '_' && !accepted.includes(key))) throw new Error('Unexpected option for freeze');
   const explicit = Object.hasOwn(opts, 'exclude-dir') ? [].concat(opts['exclude-dir']) : [];
   for (const directory of explicit) {
     if (typeof directory !== 'string' || !directory || directory.startsWith('--')
-      || !statSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
+      || !statSync(directory, { throwIfNoEntry: false })?.isDirectory())
       throw new Error('--exclude-dir must name an existing evidence directory');
-    }
   }
   const candidateBytes = readFileSync(opts.candidates);
   const candidates = JSON.parse(utf8(candidateBytes));
@@ -1203,7 +1159,7 @@ function freeze(opts) {
     cases_sha256: caseDigest(cases), scoring_rule: 'hunk rule: CWE-family alert on an old-side -U5 hunk line, in-language non-test file, fix parent',
     cases };
   validateRecallManifest(manifest);
-  writeFileSync(opts.out, `${JSON.stringify(manifest, null, 1)}\n`);
+  publishRecall(opts.out, `${JSON.stringify(manifest, null, 1)}\n`);
   console.log(`froze ${cases.length} cases (${manifest.cases_sha256})`, dropped);
 }
 
@@ -1228,9 +1184,8 @@ function scoringContext(opts, rulesPath) {
 
 function scannerPathPolicyEnabled(opts) {
   const value = opts['scanner-path-policy'];
-  if (Object.hasOwn(opts, 'scanner-path-policy') && !['true', 'false'].includes(value)) {
+  if (Object.hasOwn(opts, 'scanner-path-policy') && !['true', 'false'].includes(value))
     throw new Error('--scanner-path-policy requires one value, true or false');
-  }
   return value === 'true';
 }
 
@@ -1252,7 +1207,6 @@ export function checkpointKey(inputs) {
 export function readCheckpoint(root, inputs) {
   if (!root) return null;
   const path = join(root, `${checkpointKey(inputs)}.json`);
-  if (!existsSync(path)) return null;
   try {
     const saved = JSON.parse(readFileSync(path, 'utf8'));
     return JSON.stringify(saved.inputs) === JSON.stringify(inputs)
@@ -1260,13 +1214,38 @@ export function readCheckpoint(root, inputs) {
   } catch { return null; }
 }
 
+// Publish only closed, flushed files. Exclusive receipts must never replace a prior decision.
+export function publishRecall(path, bytes, exclusive = false) {
+  const dir = mkdtempSync(join(dirname(resolve(path)), '.recall-'));
+  const staged = join(dir, 'result');
+  try {
+    writeFileSync(staged, bytes, { mode: 0o600, flag: 'wx', flush: true });
+    if (exclusive) linkSync(staged, path);
+    else renameSync(staged, path);
+  } finally {
+    rmSync(staged, { force: true });
+    rmdirSync(dir);
+  }
+}
+
+export function persistScore(path, result, exclusive = false) {
+  const bytes = JSON.stringify(result, null, 1) + '\n';
+  const archive = path + '.' + sha256(bytes) + '.json';
+  try { publishRecall(archive, bytes, true); }
+  catch (err) {
+    if (err.code !== 'EEXIST') throw err;
+    if (!lstatSync(archive).isFile() || readFileSync(archive, 'utf8') !== bytes) throw new Error('Invalid score archive: ' + archive);
+  }
+  const { error, timeout } = result.summary.outcomes;
+  if (error || timeout) throw new ScoreExecutionError(`Score execution failed (${error || 0} errors, ${timeout || 0} timeouts). See ${archive}`);
+  publishRecall(path, bytes, exclusive);
+}
+
 export function writeCheckpoint(root, inputs, result) {
   if (!root) return;
   mkdirSync(root, { recursive: true });
   const path = join(root, `${checkpointKey(inputs)}.json`);
-  const staging = `${path}.${process.pid}.tmp`;
-  writeFileSync(staging, JSON.stringify({ inputs, result, result_sha256: sha256(JSON.stringify(result)) }));
-  renameSync(staging, path);
+  publishRecall(path, JSON.stringify({ inputs, result, result_sha256: sha256(JSON.stringify(result)) }));
 }
 
 // Only a finished, fully covered outcome is kept: scored hits and misses, and
@@ -1331,18 +1310,24 @@ export function checkpointArtifactsIntact(workdir, row, retained) {
   } catch { return false; }
 }
 
-function checkpointScoreIntact(workdir, row, input, scope) {
+// Every capture has already been re-read and hashed. Resolve source paths per side and compare the
+// replayed case score with the claimed one; any error or difference means the case did not reproduce.
+export function caseScoreReproduces(root, input, row, retained, rules, scope, pathPolicy, sarifCache) {
   try {
-    const root = realpathSync(workdir);
-    const key = caseDigest([input]);
-    const directory = preparedCaseDirectory(root, key, scope);
-    const read = name => readFileSync(reviewCapturePath(root, relative(root, join(directory, name))));
-    const record = JSON.parse(utf8(read('case.json')));
-    if (record.status !== 'ready' || record.case_sha256 !== key || record.revisions?.fixed !== input.fix
-      || !/^[0-9a-f]{40}$/.test(record.revisions?.old ?? '') || caseInputFingerprint(record) !== caseInputFingerprint(row)) return false;
-    readPreparedEvidence(read, record);
-    return checkpointArtifactsIntact(root, row);
-  } catch { return false; }
+    const replay = replayCaseScore(root, input, row, retained, rules, scope, pathPolicy, sarifCache);
+    const claimed = Object.fromEntries(Object.keys(replay).map(key => [key, row[key]]));
+    if (Object.hasOwn(row, 'anchored_trace_matches')) claimed.anchored_trace_matches = row.anchored_trace_matches;
+    return caseDigest([replay]) === caseDigest([claimed]);
+  } catch {
+    return false;
+  }
+}
+
+function checkpointScoreIntact(context, row, input) {
+  const { workdir, ruleMap, scope, pathPolicy } = context;
+  const retained = {};
+  return checkpointArtifactsIntact(workdir, row, retained)
+    && caseScoreReproduces(realpathSync(workdir), input, row, retained, ruleMap, scope, pathPolicy);
 }
 
 function readScoringManifest(path) {
@@ -1382,14 +1367,14 @@ async function scorePreparedManifest(manifest, opts, context) {
     try { return { ...row, ...(await scoreOne(context, row, reports)) }; }
     catch (error) {
       if (error instanceof RecallInputDrift) throw error;
-      return { ...row, status: 'error', detail: String(error.message).slice(-300) };
+      return { ...row, status: 'error', outcome: 'error', detail: String(error.message).slice(-300) };
     }
   };
   const resumed = [];
   const checkpointed = async (row, staged) => {
     const inputs = checkpointInputs(row);
     const saved = readCheckpoint(checkpoints, inputs);
-    if (saved && checkpointable(saved) && checkpointScoreIntact(context.workdir, saved, row, context.scope)) {
+    if (saved && checkpointable(saved) && checkpointScoreIntact(context, saved, row)) {
       resumed.push(row.ghsa);
       return saved;
     }
@@ -1432,7 +1417,7 @@ async function scorePreparedManifest(manifest, opts, context) {
     const recovered = { ...(await one(row, () => ensureScanDirectory(join(scanRoot(), 'serial')))), retried_serially: true,
       initial_scan_sides: initial.scan_sides, initial_captures: initial.captures };
     rows[index] = recovered;
-    if (checkpoints && checkpointable(recovered) && checkpointScoreIntact(context.workdir, recovered, row, context.scope)) {
+    if (checkpoints && checkpointable(recovered) && checkpointScoreIntact(context, recovered, row)) {
       await verifyPins('serial case checkpoint');
       writeCheckpoint(checkpoints, checkpointInputs(row), recovered);
     }
@@ -1467,7 +1452,7 @@ async function score(opts) {
   const out = await scorePreparedManifest(manifest, opts, context);
   await verifyBoundEngine(engine, 'scoring');
   verifyEvaluationManifests([manifest], 'Score');
-  writeFileSync(opts.out, `${JSON.stringify({ ...out, engine: engine.receipt }, null, 1)}\n`);
+  persistScore(opts.out, { ...out, engine: engine.receipt });
   console.log(JSON.stringify(out.summary, null, 1));
   const followUp = opts['scannable-follow-up-out'];
   if (!followUp) return;
@@ -1480,13 +1465,13 @@ async function score(opts) {
   const path = followUp + '.manifest.json';
   const bytes = Buffer.from(`${JSON.stringify({ schema: 'factory.recall-scannable-follow-up.v1',
     parent_manifest_sha256: manifest.sha256, cases_sha256: caseDigest(cases), cases }, null, 1)}\n`);
-  if (!existsSync(path)) writeFileSync(path, bytes, { flag: 'wx' });
+  if (!existsSync(path)) publishRecall(path, bytes, true);
   const subset = readScoringManifest(path);
   if (subset.sha256 !== sha256(bytes)) throw new Error('Scannable follow-up manifest differs from the selected cases');
   const secondary = await scorePreparedManifest(subset, opts, { ...context, scope: 'scannable' });
   await verifyBoundEngine(engine, 'scannable follow-up');
   verifyEvaluationManifests([manifest, subset], 'Scannable follow-up');
-  writeFileSync(followUp, `${JSON.stringify({ ...secondary, engine: engine.receipt }, null, 1)}\n`, { flag: 'wx' });
+  persistScore(followUp, { ...secondary, engine: engine.receipt }, true);
   console.log(JSON.stringify({ scannable_follow_up: secondary.summary }, null, 1));
 }
 
@@ -1819,9 +1804,8 @@ async function bindRecallEngine(profile, command) {
 }
 
 async function verifyBoundEngine(engine, operation) {
-  if (await fileFingerprint(engine.path, ENGINE_HASH_READ_BYTES) !== engine.receipt.executable_sha256) {
+  if (await fileFingerprint(engine.path, ENGINE_HASH_READ_BYTES) !== engine.receipt.executable_sha256)
     throw new RecallInputDrift(`Recall engine executable bytes changed during ${operation}`);
-  }
 }
 
 function evaluationRules(opts) {
@@ -1830,9 +1814,8 @@ function evaluationRules(opts) {
 
 function verifyEvaluationRules(opts, expected) {
   const actual = evaluationRules(opts);
-  if (actual.baseline_sha256 !== expected.baseline_sha256 || actual.candidate_sha256 !== expected.candidate_sha256) {
+  if (actual.baseline_sha256 !== expected.baseline_sha256 || actual.candidate_sha256 !== expected.candidate_sha256)
     throw new RecallInputDrift('Evaluation ruleset bytes changed during scoring');
-  }
 }
 
 function recordedGainsIn(block, required, engineArgs) {
@@ -1865,9 +1848,8 @@ function recordedGains(reference) {
   const engineArgs = [].concat(reference.extra_args ?? [], reference.candidate_extra_args ?? []);
   const entries = reference.dev.flatMap(block => recordedGainsIn(block, required, engineArgs));
   const records = new Map(entries);
-  if (records.size !== entries.length || records.size !== reference.gained.length) {
+  if (records.size !== entries.length || records.size !== reference.gained.length)
     throw new Error('Recall gain checkpoint membership differs');
-  }
   return records;
 }
 
@@ -1964,20 +1946,16 @@ async function evaluate(input) {
   const controlSettings = { ...controlTimeoutSettings(opts, profile), ...parallelControlSettings(opts, profile) };
   const checkpoint = opts['retain-gains-from'] ? readFileSync(opts['retain-gains-from']) : null;
   const gainPlan = opts['gain-adjudicated-losses'];
-  if ('gain-adjudicated-losses' in opts && (!checkpoint || typeof gainPlan !== 'string' || !gainPlan)) {
+  if ('gain-adjudicated-losses' in opts && (!checkpoint || typeof gainPlan !== 'string' || !gainPlan))
     throw new Error('--gain-adjudicated-losses requires one plan and --retain-gains-from');
-  }
   const controlLimit = 'max-control-increase' in opts ? opts['max-control-increase'] : '0';
   const maxControlIncrease = Number(controlLimit);
-  if (typeof controlLimit !== 'string' || !/^-?\d+$/.test(controlLimit) || !Number.isSafeInteger(maxControlIncrease)) {
+  if (typeof controlLimit !== 'string' || !/^-?\d+$/.test(controlLimit) || !Number.isSafeInteger(maxControlIncrease))
     throw new Error('--max-control-increase requires one safe integer');
-  }
   const excludedDirs = controlExcludedDirectories(opts);
   const labels = suppliedLabels(opts);
   const reviewOption = opts['require-reviewed-controls'];
-  if (reviewOption !== undefined && reviewOption !== 'true') {
-    throw new Error('--require-reviewed-controls accepts true');
-  }
+  if (reviewOption !== undefined && reviewOption !== 'true') throw new Error('--require-reviewed-controls accepts true');
   const manifests = readEvaluationManifests(opts.manifest);
   const engine = await bindRecallEngine(profile, opts.opengrep ?? process.env.OPENGREP ?? 'opengrep');
   if (checkpoint) assertPinnedRetention(checkpoint, engine.receipt.executable_sha256);
@@ -1985,9 +1963,8 @@ async function evaluate(input) {
     ? loadAdjudicatedLosses(opts['adjudicated-losses'], engine.receipt.executable_sha256) : null;
   const gainPolicy = gainPlan
     ? loadAdjudicatedLosses(gainPlan, engine.receipt.executable_sha256, { requireBoundSpans: true }) : lossPolicy;
-  if (gainPlan && gainPolicy.receipt.score_sha256 !== sha256(checkpoint)) {
+  if (gainPlan && gainPolicy.receipt.score_sha256 !== sha256(checkpoint))
     throw new Error('Gain adjudication must reference the exact retention checkpoint');
-  }
   opts.opengrep = engine.path;
   const rules = evaluationRules(opts);
   const controlPlan = loadControlPlan(opts, profile, rules);
@@ -1997,9 +1974,8 @@ async function evaluate(input) {
   const registeredControls = controlPlan ? await scanControls() : null;
   // A flag under test (for example --taint-intrafile) applies to the candidate only.
   const candidateOpts = { ...opts, 'extra-arg': [].concat(opts['extra-arg'] ?? [], opts['candidate-extra-arg'] ?? []) };
-  if (opts['probe-coverage'] !== undefined && !['true', 'false'].includes(opts['probe-coverage'])) {
+  if (opts['probe-coverage'] !== undefined && !['true', 'false'].includes(opts['probe-coverage']))
     throw new Error('--probe-coverage requires true or false');
-  }
   const scoreArm = (manifest, path, settings, expectedRules) => {
     const context = scoringContext(settings, path);
     if (context.rulesSha256 !== expectedRules) throw new RecallInputDrift('Evaluation ruleset bytes changed during scoring');
@@ -2038,7 +2014,7 @@ async function evaluate(input) {
     controls: controlDeltas.map(({ emitted, ...delta }) => emitted ? {
       ...delta, emitted: emitted.map(({ snippet, ...finding }) => ({ ...finding, snippet_sha256: sha256(snippet ?? '') })),
     } : delta) };
-  writeFileSync(opts.out, `${JSON.stringify(out, null, 1)}\n`);
+  publishRecall(opts.out, `${JSON.stringify(out, null, 1)}\n`);
   console.log(out.decision, out.failures, `gained ${out.gained.length}`, `controls +${out.control_increase}`);
   if (out.decision === 'REJECT') process.exitCode = 2;
 }
@@ -2085,9 +2061,7 @@ function controlSourceExtension(path) {
 
 function controlLinkTarget(root, target) {
   const parts = relative(root, target).split(sep);
-  if (!insideControl(root, target) || parts.includes('.git')) {
-    throw new Error('Control source link leaves the source tree');
-  }
+  if (!insideControl(root, target) || parts.includes('.git')) throw new Error('Control source link leaves the source tree');
   return parts.join('/');
 }
 
@@ -2170,12 +2144,9 @@ async function controlObservation(context, directory, report, source) {
     notes = findings.notes;
     coverage = findings.coverage;
     if (context.rulesSha256) verifyRulesBytes(context);
-    if (findings.some(finding => !source.paths.has(finding.path))) {
-      throw new Error('Control finding path is absent from the source tree');
-    }
-    if (findings.some(finding => source.excluded.get(finding.path) === 'declared_control_exclusion')) {
+    if (findings.some(finding => !source.paths.has(finding.path))) throw new Error('Control finding path is absent from the source tree');
+    if (findings.some(finding => source.excluded.get(finding.path) === 'declared_control_exclusion'))
       throw new Error('Scanner emitted findings outside the declared control scope');
-    }
     const eligibleFindings = findings.filter(finding => !source.excluded.has(finding.path));
     if (eligibleFindings.length !== findings.length) notes.excluded_test_findings = findings.length - eligibleFindings.length;
     findings = eligibleFindings;
@@ -2186,9 +2157,8 @@ async function controlObservation(context, directory, report, source) {
   }
   notes.reports = reportReferences(context, report, notes);
   try {
-    if ((await controlSource(directory, source.excludedDirs)).evidence.sha256 !== source.evidence.sha256) {
+    if ((await controlSource(directory, source.excludedDirs)).evidence.sha256 !== source.evidence.sha256)
       throw new Error('Control source byte fingerprints differ');
-    }
   } catch (error) {
     return { findings: [], notes: { ...notes, other: 1, source_error: String(error.message).slice(-300) }, sourceInvalid: true };
   }
@@ -2230,9 +2200,8 @@ function controlPathEvidence(notes) {
 
 export function controlGapDelta(scanSides) {
   const { before, after } = scanSides;
-  if (![before, after].every(side => controlPathEvidence(side) && Array.isArray(side.control_coverage?.gaps))) {
+  if (![before, after].every(side => controlPathEvidence(side) && Array.isArray(side.control_coverage?.gaps)))
     return { state: 'UNCOMPARABLE' };
-  }
   const old = before.control_coverage.gaps;
   const now = after.control_coverage.gaps;
   const key = ({ path, reason }) => JSON.stringify([path, reason]);
@@ -2298,34 +2267,30 @@ export function controlFindingDeltas(before, after) {
 
 function controlExcludedDirectories(opts) {
   const excludedDirs = [...new Set([].concat(opts['control-exclude'] ?? []))].sort();
-  if (excludedDirs.some(path => typeof path !== 'string' || !/^[\w-][\w.-]*$/.test(path))) {
+  if (excludedDirs.some(path => typeof path !== 'string' || !/^[\w-][\w.-]*$/.test(path)))
     throw new Error('--control-exclude requires a single directory name');
-  }
   return excludedDirs;
 }
 
 function controlPlanPaths(value = []) {
   if (!Array.isArray(value) || new Set(value).size !== value.length || value.some(path =>
     typeof path !== 'string' || !path.split('/').every(part =>
-      /^[\w.-]+$/.test(part) && !['.', '..', '.git'].includes(part)))) {
+      /^[\w.-]+$/.test(part) && !['.', '..', '.git'].includes(part))))
     throw new Error('Control plan paths must be distinct exact relative files');
-  }
   return [...value].sort();
 }
 
 function loadControlPlan(opts, profile, rules) {
   const path = opts['control-plan'];
   if (path === undefined) return null;
-  if (typeof path !== 'string' || !path || !opts.dir || profile.engine !== 'semgrep') {
+  if (typeof path !== 'string' || !path || !opts.dir || profile.engine !== 'semgrep')
     throw new Error('--control-plan requires one plan and OpenGrep controls');
-  }
   const bytes = readFileSync(path), plan = JSON.parse(utf8(bytes));
   const { schema, baseline_sha256, candidate_sha256, profile_sha256, controls, ...unknown } = plan ?? {};
   if (schema !== 'factory.recall-control-plan.v1' || Object.keys(unknown).length ||
       baseline_sha256 !== rules.baseline_sha256 || candidate_sha256 !== rules.candidate_sha256 ||
-      profile_sha256 !== sha256(opts.profileBytes) || !Array.isArray(controls) || !controls.length) {
+      profile_sha256 !== sha256(opts.profileBytes) || !Array.isArray(controls) || !controls.length)
     throw new Error('Control plan schema or scanner input hashes differ');
-  }
   const directories = new Set([].concat(opts.dir).map(dir => resolve(dir)));
   const entries = new Map();
   for (const value of controls) {
@@ -2334,14 +2299,12 @@ function loadControlPlan(opts, profile, rules) {
     if (!directories.has(dir) || entries.has(dir) || !/^[a-f0-9]{64}$/.test(source_sha256) ||
         Object.keys(rest).length) throw new Error('Control plan entry is invalid, duplicated or unrequested');
     const entry = { source_sha256, targets: controlPlanPaths(targets), exclude_paths: controlPlanPaths(exclude_paths) };
-    if (entry.targets.some(target => entry.exclude_paths.includes(target))) {
+    if (entry.targets.some(target => entry.exclude_paths.includes(target)))
       throw new Error('Control plan cannot target and exclude the same file');
-    }
     if (entry.exclude_paths.length && profile.commands[0].argv
       .concat(opts['extra-arg'] ?? [], opts['candidate-extra-arg'] ?? [])
-      .some(arg => /^--semgrepignore-filename(?:=|$)/.test(arg))) {
+      .some(arg => /^--semgrepignore-filename(?:=|$)/.test(arg)))
       throw new Error('Control plan exclusions conflict with a scanner ignore file override');
-    }
     if (timeout_seconds !== undefined) {
       if (!Number.isSafeInteger(timeout_seconds)) throw new Error('Control plan timeout must be a whole number');
       entry.timeout_seconds = controlTimeoutSettings({ ...opts, 'control-timeout': String(timeout_seconds) },
@@ -2353,39 +2316,29 @@ function loadControlPlan(opts, profile, rules) {
 }
 
 function verifyControlPlan(plan) {
-  if (plan && sha256(readFileSync(plan.path)) !== plan.digest) {
-    throw new RecallInputDrift('Control plan bytes changed during scanning');
-  }
+  if (plan && sha256(readFileSync(plan.path)) !== plan.digest) throw new RecallInputDrift('Control plan bytes changed during scanning');
 }
 
 function controlTimeoutSettings(opts, profile) {
   if (!('control-timeout' in opts)) return {};
   const value = opts['control-timeout'];
   const processLimitSeconds = SCAN_PROCESS_TIMEOUT_MS / 1000;
-  if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value) || Number(value) >= processLimitSeconds) {
+  if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value) || Number(value) >= processLimitSeconds)
     throw new Error(`--control-timeout requires positive whole seconds below the ${processLimitSeconds}-second scan deadline`);
-  }
-  if (!opts.dir || profile.engine !== 'semgrep') {
-    throw new Error('--control-timeout requires OpenGrep controls');
-  }
+  if (!opts.dir || profile.engine !== 'semgrep') throw new Error('--control-timeout requires OpenGrep controls');
   const argv = profile.commands[0].argv.concat(opts['extra-arg'] ?? [], opts['candidate-extra-arg'] ?? []);
-  if (argv.some(arg => OPENGREP_TIMEOUT_FLAG.test(arg))) {
-    throw new Error('--control-timeout conflicts with an existing scanner timeout flag');
-  }
+  if (argv.some(arg => OPENGREP_TIMEOUT_FLAG.test(arg))) throw new Error('--control-timeout conflicts with an existing scanner timeout flag');
   return { control_timeout_seconds: Number(value) };
 }
 
 function parallelControlSettings(opts, profile) {
   if (!('parallel-controls' in opts)) return {};
   const value = opts['parallel-controls'];
-  if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value) || Number(value) * 2 > availableParallelism()) {
+  if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value) || Number(value) * 2 > availableParallelism())
     throw new Error('--parallel-controls requires a positive worker count per arm within the available CPU budget');
-  }
   if (!opts.dir || profile.engine !== 'semgrep') throw new Error('--parallel-controls requires OpenGrep controls');
   const argv = profile.commands[0].argv.concat(opts['extra-arg'] ?? [], opts['candidate-extra-arg'] ?? []);
-  if (argv.some(arg => OPENGREP_WORKER_FLAG.test(arg))) {
-    throw new Error('--parallel-controls conflicts with an existing scanner worker flag');
-  }
+  if (argv.some(arg => OPENGREP_WORKER_FLAG.test(arg))) throw new Error('--parallel-controls conflicts with an existing scanner worker flag');
   return { control_parallel_workers_per_arm: Number(value) };
 }
 
@@ -2443,13 +2396,10 @@ async function controlDeltas_(opts, engine, controlSettings, plan = null) {
   const registered = new Map();
   for (const [dir, entry] of plan?.entries ?? []) {
     const source = await controlSource(realpathSync(dir), excludedDirs);
-    if (source.evidence.sha256 !== entry.source_sha256) {
-      throw new RecallInputDrift(`Registered control source fingerprint differs: ${dir}`);
-    }
+    if (source.evidence.sha256 !== entry.source_sha256) throw new RecallInputDrift(`Registered control source fingerprint differs: ${dir}`);
     const eligible = new Set(source.eligible);
-    if ([...entry.targets, ...entry.exclude_paths].some(path => !eligible.has(path))) {
+    if ([...entry.targets, ...entry.exclude_paths].some(path => !eligible.has(path)))
       throw new Error(`Control plan refers to an ineligible source file: ${dir}`);
-    }
     registered.set(dir, { ...source, plan: entry });
   }
   verifyControlPlan(plan);
@@ -2473,9 +2423,8 @@ async function controlDeltas_(opts, engine, controlSettings, plan = null) {
       repoArgs.push(...(source.plan?.targets ?? []).map(path => `./${path}`));
       const verifyInputs = () => {
         verifyControlPlan(plan);
-        if (ignoreFile && sha256(readFileSync(ignoreFile)) !== ignoreDigest) {
+        if (ignoreFile && sha256(readFileSync(ignoreFile)) !== ignoreDigest)
           throw new RecallInputDrift('Registered control ignore bytes changed during scanning');
-        }
       };
       verifyInputs();
       const scope = source.plan ? { control_plan_entry: source.plan, original_expected: source.eligible.length,
@@ -2492,9 +2441,8 @@ async function controlDeltas_(opts, engine, controlSettings, plan = null) {
         candidate_extra: effectiveCandidate.extra } : null;
       const savedDelta = checkpointInputs && readCheckpoint(resolve(opts['checkpoint-dir']), checkpointInputs);
       if (savedDelta && await controlCheckpointIntact(reportsRoot, savedDelta)) {
-        if (source.plan && (await controlSource(directory, excludedDirs)).evidence.sha256 !== source.evidence.sha256) {
+        if (source.plan && (await controlSource(directory, excludedDirs)).evidence.sha256 !== source.evidence.sha256)
           throw new RecallInputDrift(`Registered control source fingerprint differs: ${directory}`);
-        }
         verifyInputs();
         deltas.push({ ...savedDelta, resumed_from_checkpoint: true });
         continue;
@@ -2605,9 +2553,8 @@ function queueControlDelta(labels, delta) {
 }
 
 function validateControlPopulation(binding) {
-  if (binding != null && (typeof binding !== 'string' || !/^[a-f0-9]{64}$/.test(binding))) {
+  if (binding != null && (typeof binding !== 'string' || !/^[a-f0-9]{64}$/.test(binding)))
     throw new Error('Invalid control population fingerprint');
-  }
 }
 
 export function queueLabels(existing, deltas, population) {
@@ -2686,14 +2633,7 @@ function updateLabels(path, deltas, population) {
   const descriptor = openSync(lock, 'wx', 0o600);
   try {
     const queued = queueLabels(readOptionalLabels(destination), deltas, population);
-    const staging = mkdtempSync(join(dirname(destination), '.recall-labels-'));
-    try {
-      const staged = join(staging, 'labels.json');
-      writeFileSync(staged, `${JSON.stringify(queued, null, 1)}\n`, { mode: 0o600 });
-      renameSync(staged, destination);
-    } finally {
-      rmSync(staging, { recursive: true, force: true });
-    }
+    publishRecall(destination, `${JSON.stringify(queued, null, 1)}\n`);
     return queued;
   } finally {
     closeSync(descriptor);
@@ -2708,9 +2648,8 @@ async function observe(opts) {
 }
 
 export function reviewCapturePath(root, name) {
-  if (typeof name !== 'string' || isAbsolute(name) || !insideControl(root, resolve(root, name))) {
+  if (typeof name !== 'string' || isAbsolute(name) || !insideControl(root, resolve(root, name)))
     throw new Error('Review capture path leaves the work directory');
-  }
   const target = realpathSync.native(resolve(root, name));
   if (!insideControl(root, target)) throw new Error('Review capture path leaves the work directory');
   return target;
@@ -2731,35 +2670,29 @@ function capturedFindings(report, packets, sarifCache = null, verifiedDigest = n
 function reviewFindings(root, row, side) {
   const capture = row.captures?.[side];
   const notes = row.scan_sides?.[side];
-  if (!notes || notes.failed_exit !== false || ![0, 1].includes(notes.exit_code) || scanIssue(notes) || !capture?.sarif) {
+  if (!notes || notes.failed_exit !== false || ![0, 1].includes(notes.exit_code) || scanIssue(notes) || !capture?.sarif)
     throw new Error('Review score has no successful ' + side + '-side capture');
-  }
   const source = reviewCapturePath(root, capture.source_root);
   const packets = row.source_packets[side];
   verifyPreparedBytes(source, packets);
   const report = readFileSync(reviewCapturePath(root, capture.sarif.path));
-  if (sha256(report) !== capture.sarif.sha256 || capture.sarif.sha256 !== notes.report_sha256) {
+  if (sha256(report) !== capture.sarif.sha256 || capture.sarif.sha256 !== notes.report_sha256)
     throw new Error('Review SARIF digest differs from score capture');
-  }
   return { source, ...capturedFindings(report, packets) };
 }
 
 function replayCaseSide(row, side, retained, preparedSource, pathPolicy, sarifCache, inventory) {
   const notes = row.scan_sides?.[side];
-  if (!preparedSource && !retained.source && notes == null) {
-    return { findings: [], submitted: false };
-  }
+  if (!preparedSource && !retained.source && notes == null) return { findings: [], submitted: false };
   if (!notes || notes.failed_exit !== false || ![0, 1].includes(notes.exit_code) || scanIssue(notes)
-    || !retained.sarif || retained.source !== realpathSync(preparedSource)) {
+    || !retained.sarif || retained.source !== realpathSync(preparedSource))
     throw new Error('Replay has no successful capture of the prepared source');
-  }
   const coverage = retained.native_report ? parseEngineCoverage(retained.native_report) : null;
   const { hashes, findings, diagnostics } = capturedFindings(retained.sarif, row.source_packets[side], sarifCache,
     notes.report_sha256, notes.rule_inventory_sha256 ? inventory : null, coverage);
   diagnostics.timeouts = Math.max(diagnostics.timeouts, coverage?.timeouts ?? 0);
-  if (Object.entries(diagnostics).some(([key, value]) => value !== notes[key])) {
+  if (Object.entries(diagnostics).some(([key, value]) => value !== notes[key]))
     throw new Error('Scan diagnostics differ from retained reports');
-  }
   if (pathPolicy) {
     const unresolved = uncoveredPolicyPaths(hashes.keys(), Object.assign(findings, { coverage, notes }), pathPolicy.ruleExcludes);
     if (unresolved.length) {
@@ -2780,9 +2713,8 @@ export function replayCaseScore(root, input, row, retained, rules, scope, pathPo
   if (prepared.status !== 'ready') throw new Error('Prepared case is unavailable for replay');
   const bindings = ['revisions', 'source_packets', 'diff_sha256', 'changed_files_sha256'];
   if (Object.keys(input).some(field => caseDigest([input[field]]) !== caseDigest([row[field]]))
-    || bindings.some(field => caseDigest([prepared[field]]) !== caseDigest([row[field]]))) {
+    || bindings.some(field => caseDigest([prepared[field]]) !== caseDigest([row[field]])))
     throw new Error('Replay inputs differ from the manifest or prepared case');
-  }
   const ids = Object.keys(rules).sort();
   const inventory = { ids, sha256: caseDigest(ids) };
   const old = replayCaseSide(row, 'old', retained.old, prepared.old, pathPolicy, sarifCache, inventory);
@@ -2804,9 +2736,8 @@ function oldReviewAlerts(root, row, rulesSha256) {
   const { source, hashes, findings } = reviewFindings(root, row, 'old');
   const changed = new Set(row.changed_files);
   const selected = findings.filter(finding => changed.has(finding.path));
-  if (selected.length !== row.alerts_in_changed_files || (row.hunk_spans && row.hunk_spans.length !== row.hunk_findings.length)) {
+  if (selected.length !== row.alerts_in_changed_files || (row.hunk_spans && row.hunk_spans.length !== row.hunk_findings.length))
     throw new Error('Review findings differ from score capture');
-  }
   const counts = new Map();
   const actual = new Map();
   const identity = (location, span) => JSON.stringify(row.hunk_spans ? [...location, span ?? null] : location);
@@ -2821,17 +2752,14 @@ function oldReviewAlerts(root, row, rulesSha256) {
     return { case: row.ghsa, root: source, path, line, rule, ...(span ? { span } : {}),
       source_sha256: hashes.get(path), rules_sha256: rulesSha256, on_fix_hunk };
   });
-  if ([...counts].some(([key, expected]) => actual.get(key) !== expected)) {
-    throw new Error('Review hunk positions differ from score capture');
-  }
+  if ([...counts].some(([key, expected]) => actual.get(key) !== expected)) throw new Error('Review hunk positions differ from score capture');
   return alerts;
 }
 
 function fixedReviewAlerts(root, row, rulesSha256, rules, scope, includeOffHunk) {
   const packets = row.source_packets?.fixed;
-  if (!Array.isArray(packets) || !Array.isArray(row.fix_side_residual)) {
+  if (!Array.isArray(packets) || !Array.isArray(row.fix_side_residual))
     throw new Error('Review score has no fixed-side packet or residual evidence');
-  }
   if (!packets.length && !row.fix_side_residual.length && !row.captures?.fixed) return [];
   const { source, hashes, findings } = reviewFindings(root, row, 'fixed');
   const diffPath = reviewCapturePath(root, relative(root, join(dirname(source), 'diff.patch')));
@@ -2841,9 +2769,8 @@ function fixedReviewAlerts(root, row, rulesSha256, rules, scope, includeOffHunk)
   const computed = scoreCase({ families: familiesFor(row.cwes), hunks, oldFindings: [], newFindings: findings, rules });
   const spans = computed.fix_side_residual_spans;
   if (caseDigest(row.fix_side_residual) !== caseDigest(computed.fix_side_residual)
-    || (row.fix_side_residual_spans && caseDigest(row.fix_side_residual_spans) !== caseDigest(spans ?? []))) {
+    || (row.fix_side_residual_spans && caseDigest(row.fix_side_residual_spans) !== caseDigest(spans ?? [])))
     throw new Error('Review fixed-side hunk positions or spans differ from score capture');
-  }
   const alert = (rule, path, line, span, onFixHunk) => ({
     case: row.ghsa, root: source, path, line, rule, ...(span ? { span } : {}),
     source_sha256: hashes.get(path), rules_sha256: rulesSha256, on_fix_hunk: onFixHunk, side: 'fixed',
@@ -2860,9 +2787,8 @@ function requireDistinctOutput(real, output, input, label) {
   if (!input) return;
   const canonical = realpathSync(resolve(input));
   const identity = statSync(canonical, { bigint: true });
-  if (real === canonical || (output && identity.ino !== 0n && output.dev === identity.dev && output.ino === identity.ino)) {
+  if (real === canonical || (output && identity.ino !== 0n && output.dev === identity.dev && output.ino === identity.ino))
     throw new Error('Review export output is the ' + label);
-  }
 }
 
 // The export never replaces its pinned score, ruleset or retained captures.
@@ -2882,17 +2808,15 @@ function reviewAlerts(opts) {
   if (sha256(bytes) !== opts['score-sha256']) throw new Error('Review score digest mismatch');
   const saved = JSON.parse(utf8(bytes));
   if (saved.schema !== 'factory.recall-result.v1' || !Array.isArray(saved.cases)
-      || !/^[a-f0-9]{64}$/.test(saved.ruleset_sha256) || !/^[a-f0-9]{64}$/.test(saved.engine?.executable_sha256)) {
+      || !/^[a-f0-9]{64}$/.test(saved.ruleset_sha256) || !/^[a-f0-9]{64}$/.test(saved.engine?.executable_sha256))
     throw new Error('Review export requires a pinned standalone score receipt');
-  }
   const root = realpathSync(resolve(opts.workdir ?? '.factory/recall-work'));
   const side = opts.side ?? 'old';
   if (!['old', 'fixed'].includes(side)) throw new Error('Review --side must be old or fixed');
   if (side === 'fixed' && typeof opts.rules !== 'string') throw new Error('Fixed-side review requires --rules');
   const includeOffHunk = opts['include-off-hunk'];
-  if (Object.hasOwn(opts, 'include-off-hunk') && (side !== 'fixed' || !['true', 'false'].includes(includeOffHunk))) {
+  if (Object.hasOwn(opts, 'include-off-hunk') && (side !== 'fixed' || !['true', 'false'].includes(includeOffHunk)))
     throw new Error('Review --include-off-hunk must be true or false and requires --side fixed');
-  }
   assertReviewOutput(opts.out, opts.score, root, side === 'fixed' ? opts.rules : undefined);
   let rules;
   if (side === 'fixed') {
@@ -2903,7 +2827,7 @@ function reviewAlerts(opts) {
   const cases = saved.cases.filter(row => scoredCase(row) && (side === 'old' || checkpointable(row)));
   const alerts = cases.flatMap(row => side === 'old' ? oldReviewAlerts(root, row, saved.ruleset_sha256)
     : fixedReviewAlerts(root, row, saved.ruleset_sha256, rules, saved.scope, includeOffHunk === 'true'));
-  writeFileSync(opts.out, `${JSON.stringify(alerts, null, 1)}\n`);
+  publishRecall(opts.out, `${JSON.stringify(alerts, null, 1)}\n`);
   console.log(JSON.stringify({ alerts: alerts.length, scored_cases: cases.length, omitted_cases: saved.cases.length - cases.length }));
 }
 
@@ -2921,7 +2845,7 @@ async function controls(opts) {
   await verifyBoundEngine(engine, 'control scoring');
   verifyEvaluationRules(settings, rules);
   verifyControlPlan(plan);
-  writeFileSync(opts.out, `${JSON.stringify({ schema: 'factory.recall-controls.v1', before_sha256: rules.baseline_sha256,
+  publishRecall(opts.out, `${JSON.stringify({ schema: 'factory.recall-controls.v1', before_sha256: rules.baseline_sha256,
     after_sha256: rules.candidate_sha256, profile_sha256: sha256(profileBytes), engine: engine.receipt,
     ...controlSettings, ...(plan ? { control_plan_sha256: plan.digest } : {}),
     control_excluded_directories: controlExcludedDirectories(opts), deltas }, null, 1)}\n`);
@@ -2945,12 +2869,10 @@ function compare([before, after]) {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const [command, ...rest] = process.argv.slice(2);
   const opts = options(rest);
-  if (command === 'freeze') freeze(opts);
-  else if (command === 'score') await score(opts);
-  else if (command === 'controls') await controls(opts);
-  else if (command === 'evaluate') await evaluate(opts);
-  else if (command === 'observe') await observe(opts);
-  else if (command === 'review-alerts') reviewAlerts(opts);
-  else if (command === 'compare') compare(opts._);
-  else { console.error('usage: recall_harness.mjs freeze|score|evaluate|controls|observe|compare ...'); process.exit(2); }
+  const run = new Map(Object.entries({ freeze, score, controls, evaluate, observe, 'review-alerts': reviewAlerts,
+    compare: args => compare(args._) }));
+  try {
+    if (!run.has(command)) throw new ScoreExecutionError('usage: recall_harness.mjs ' + [...run.keys()].join('|') + ' ...');
+    await run.get(command)(opts);
+  } catch (error) { console.error(error.message); process.exitCode = error instanceof ScoreExecutionError ? 2 : 1; }
 }

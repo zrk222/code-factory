@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { sha256, sortKeys } from './recall_harness.mjs';
+import { sha256, sortKeys, summarize } from './recall_harness.mjs';
 import { inputFingerprint, verifyRegisteredRecall } from './verify_registered_recall.mjs';
 
 const rulesHash = 'a'.repeat(64);
@@ -45,12 +45,57 @@ function fixture() {
   const candidate = {
     ...pins, schema: 'factory.recall-result.v1', scope: 'ecosystem',
     engine: { version: '2.1.0', executable_sha256: engineSha256 }, ruleset_sha256: rulesHash, resumed_cases: [], cases,
-    summary: { cases: 161, hunk_hits: 39, scored: 160, fix_side_residual_alerts: 0,
+    summary: { ...summarize(cases), cases: 161, hunk_hits: 39, scored: 160, fix_side_residual_alerts: 0,
       by_family: { path: { hits: 39, scored: 160 } },
       outcomes: { hit: 39, miss: 121, timeout: 0, unknown: 1, error: 0, coverage_incomplete: 0 } },
   };
   return { reference, candidate };
 }
+
+test('recomputes the complete scorecard including denominators, intervals and review cost', () => {
+  const { reference, candidate } = fixture();
+  const expected = summarize(candidate.cases);
+  const check = summary => verifyRegisteredRecall(reference, { ...candidate, summary }, rulesHash);
+  assert.equal(check(JSON.parse(JSON.stringify(expected))).decision, 'ACCEPT');
+  for (const [key, value] of Object.entries({
+    by_ecosystem: { npm: { hits: 39, scored: 39 } },
+    hunk_recall_wilson95: [100, 100],
+    hunk_hits_over_registered_cases: { hits: 39, cases: 39, wilson95: [100, 100] },
+    review_budget: { ...expected.review_budget, alerts_in_changed_files: 1 },
+    file_coverage: {}, trace_hits: 161, distinct_fixes_hit: 39, diagnostics: [],
+  })) {
+    assert.equal(check({ ...expected, [key]: value }).decision, 'REJECT', key);
+  }
+  const partial = { ...expected };
+  delete partial.hunk_hits_over_registered_cases;
+  assert.equal(check(partial).decision, 'REJECT');
+});
+
+test('a stale case binding cannot claim a retained baseline hit', () => {
+  const { reference, candidate } = fixture();
+  const first = candidate.cases[0];
+  const baseline = {
+    schema: 'factory.registered-recall-regression-baseline.v1', manifest_sha256: pins.manifest_sha256,
+    source_score_sha256: rulesHash, local_replay_receipt_sha256: rulesHash, hosted_replay_receipt_sha256: rulesHash,
+    required_hit_ids: [first.ghsa], fixed_residual_fingerprints: {},
+  };
+  first.changed_files_sha256 = '0'.repeat(64);
+  const result = verifyRegisteredRecall(reference, candidate, rulesHash, [], baseline);
+  assert.equal(result.decision, 'REJECT');
+  assert.equal(result.summary.retained_regression_baseline_hunk_hits, 0);
+  assert.deepEqual(result.failures.find(f => f.code === 'LOST_REGRESSION_BASELINE_HIT').advisory_ids, [first.ghsa]);
+});
+
+test('rejects duplicate protected identities and malformed strict finding locations', () => {
+  const { reference, candidate } = fixture();
+  candidate.scanner_path_policy = 'opengrep-2.1.0-target-inventory-v1';
+  const row = candidate.cases[0];
+  assert.equal(verifyRegisteredRecall(reference, candidate, rulesHash, [row.ghsa, row.ghsa]).decision, 'REJECT');
+  for (const finding of [null, ['fixture', 'fixture.js', 0], ['fixture', '', 2], ['fixture', 'fixture.js', 1.5]]) {
+    row.hunk_findings = [finding];
+    assert.equal(verifyRegisteredRecall(reference, candidate, rulesHash).decision, 'REJECT');
+  }
+});
 
 test('inputFingerprint binds the exact source packets to the registered digest', () => {
   const { reference, candidate } = fixture();
@@ -75,9 +120,9 @@ test('protects the exact gained hits even when a replacement preserves the total
     Object.assign(row, { outcome: 'hit', hunk_hit: true, hunk_findings: findings, matched_hunk_families: ['path'] });
   }
   const protectedHits = candidate.cases.slice(0, 63).map(row => row.ghsa);
-  Object.assign(candidate.summary, { hunk_hits: 63 });
-  candidate.summary.by_family.path.hits = 63;
-  Object.assign(candidate.summary.outcomes, { hit: 63, miss: 97 });
+  candidate.summary = summarize(candidate.cases);
+  assert.equal(candidate.summary.by_family.path.hits, 63);
+  assert.equal(candidate.summary.outcomes.miss, 97);
   candidate.scanner_path_policy = 'opengrep-2.1.0-target-inventory-v1';
   assert.equal(verifyRegisteredRecall(reference, candidate, rulesHash, protectedHits).decision, 'ACCEPT');
   const lost = candidate.cases[62];
@@ -158,11 +203,11 @@ test('counts a recovered unresolved case as a gain', () => {
   const recovered = candidate.cases.at(-1);
   Object.assign(recovered, { status: 'scored', outcome: 'hit', hunk_hit: true, hunk_findings: findings,
     matched_hunk_families: ['path'] });
-  candidate.summary.by_family.path = { hits: 40, scored: 161 };
-  candidate.summary.scored++;
-  candidate.summary.hunk_hits++;
-  candidate.summary.outcomes.unknown--;
-  candidate.summary.outcomes.hit++;
+  const previous = candidate.summary;
+  candidate.summary = summarize(candidate.cases);
+  assert.equal(candidate.summary.scored, previous.scored + 1);
+  assert.equal(candidate.summary.outcomes.unknown, 0);
+  assert.equal(candidate.summary.outcomes.hit, 40);
   const result = verifyRegisteredRecall(reference, candidate, rulesHash);
   assert.equal(result.decision, 'ACCEPT');
   assert.equal(result.summary.candidate_hunk_hits, 40);
@@ -191,6 +236,7 @@ test('requires matching old and fixed evidence for registered scanner path exclu
   const [matched, oneSided, differentPolicy, changedBytes, unknownPolicy, duplicate] = candidate.cases;
   matched.file_coverage = { old: [excluded], fixed: [excluded] };
   const protectedHits = [matched.ghsa];
+  candidate.summary = summarize(candidate.cases);
   assert.equal(verifyRegisteredRecall(reference, candidate, rulesHash, protectedHits).decision, 'ACCEPT');
   oneSided.file_coverage = { old: [fixedCoverage], fixed: [excluded] };
   differentPolicy.file_coverage = { old: [{ ...excluded, policy: 'rule_path_exclusions' }], fixed: [excluded] };
@@ -201,6 +247,17 @@ test('requires matching old and fixed evidence for registered scanner path exclu
   const result = verifyRegisteredRecall(reference, candidate, rulesHash, protectedHits);
   assert.deepEqual(result.failures, [{ code: 'FIXED_SIDE_COVERAGE_INCOMPLETE',
     advisory_ids: candidate.cases.slice(1, 6).map(row => row.ghsa) }]);
+});
+
+test('a strict hit does not excuse missing old-side coverage on other files', () => {
+  const { reference, candidate } = fixture();
+  const [missing, partial] = candidate.cases;
+  delete missing.file_coverage.old;
+  partial.file_coverage.old = [{ path: 'incomplete.js', state: 'partial', reason: 'parse_error' }];
+  candidate.summary = summarize(candidate.cases);
+  const result = verifyRegisteredRecall(reference, candidate, rulesHash);
+  assert.equal(result.decision, 'REJECT');
+  assert.deepEqual(result.failures, [{ code: 'CANDIDATE_COVERAGE_INCOMPLETE', advisory_ids: [missing.ghsa, partial.ghsa] }]);
 });
 
 test('rejects retained historical coverage gaps even when all protected hits remain', () => {
@@ -251,11 +308,9 @@ test('rejects equal-total substitutions of hits and residual findings', () => {
   reference.fix_side_residual_alerts = [1, 1];
   Object.assign(gained, { outcome: 'hit', hunk_hit: true, hunk_findings: findings,
     matched_hunk_families: ['path'], fix_side_residual: findings });
-  candidate.summary.hunk_hits++;
-  candidate.summary.outcomes.hit++;
-  candidate.summary.outcomes.miss--;
-  candidate.summary.by_family.path.hits++;
-  candidate.summary.fix_side_residual_alerts++;
+  candidate.summary = summarize(candidate.cases);
+  assert.equal(candidate.summary.hunk_hits, 40);
+  assert.equal(candidate.summary.fix_side_residual_alerts, 1);
   const result = verifyRegisteredRecall(reference, candidate, rulesHash, [], baseline);
   assert.deepEqual(result.failures, [
     { code: 'LOST_REGRESSION_BASELINE_HIT', advisory_ids: [lost.ghsa] },
@@ -295,4 +350,9 @@ test('CLI writes a rejected receipt when the reference bytes are unauthenticated
   assert.equal(result.status, 2);
   assert.equal(receipt.decision, 'REJECT');
   assert.deepEqual(receipt.failures, [{ code: 'REFERENCE_BYTES_MISMATCH' }]);
+  writeFileSync(paths[3], 'prior verified receipt');
+  const again = spawnSync(process.execPath, [script, ...paths, dir]);
+  assert.equal(again.status, 2);
+  assert.match(again.stderr.toString(), /Unable to write/);
+  assert.equal(readFileSync(paths[3], 'utf8'), 'prior verified receipt');
 });

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { completeFixedCoverage, scannerPathPolicy } from './recall_coverage.mjs';
-import { caseDigest, checkpointArtifactsIntact, familiesByRule, inputFingerprint, outcomeOf, replayCaseScore,
-  requireRuleMetadata, sha256, summarize, validateRecallManifest } from './recall_harness.mjs';
+import { completeFixedCoverage, coverageGaps, scannerPathPolicy } from './recall_coverage.mjs';
+import { caseDigest, checkpointArtifactsIntact, familiesByRule, inputFingerprint, outcomeOf, caseScoreReproduces,
+  publishRecall, requireRuleMetadata, sha256, summarize, validateRecallManifest } from './recall_harness.mjs';
 
 export { inputFingerprint };
 
@@ -47,10 +47,18 @@ function validReference(reference) {
     && Number.isSafeInteger(reference.fix_side_residual_alerts?.[1]) && reference.fix_side_residual_alerts[1] >= 0;
 }
 
+function validLocation(alert) {
+  return Array.isArray(alert) && alert.length === 3
+    && typeof alert[0] === 'string' && alert[0].trim().length > 0
+    && typeof alert[1] === 'string' && alert[1].trim().length > 0
+    && Number.isSafeInteger(alert[2]) && alert[2] > 0;
+}
+
 function candidateOutcome(row) {
   const outcome = outcomeOf(row);
   if (row.outcome !== outcome || typeof row.hunk_hit !== 'boolean' || !Array.isArray(row.hunk_findings)
-    || row.hunk_hit !== (row.hunk_findings.length > 0) || !Array.isArray(row.fix_side_residual)) return null;
+    || row.hunk_hit !== (row.hunk_findings.length > 0) || !row.hunk_findings.every(validLocation)
+    || !Array.isArray(row.fix_side_residual)) return null;
   return outcome;
 }
 
@@ -69,7 +77,7 @@ function readCandidateCases(cases, failures) {
 }
 
 function compareCases(reference, candidate, summary, failures, protectedHitIds, pairedPathPolicy) {
-  const remainingProtected = new Set(protectedHitIds);
+  const hitIds = new Set();
   const expected = new Set(reference.map(row => row.advisory));
   const rows = readCandidateCases(candidate, failures);
   const missing = [], unexpected = [], bindings = [], invalid = [], fixedGaps = [];
@@ -88,10 +96,11 @@ function compareCases(reference, candidate, summary, failures, protectedHitIds, 
     const outcome = candidateOutcome(current);
     if (outcome === null) { invalid.push(id); continue; }
     summary.candidate_outcomes[outcome]++;
-    if (outcome === 'hit') remainingProtected.delete(id);
+    if (outcome === 'hit') hitIds.add(id);
     if (scored(outcome)) {
       summary.candidate_fixed_side_residual_alerts += current.fix_side_residual.length;
       const oldCoverage = current.file_coverage?.old;
+      if (!Array.isArray(oldCoverage) || coverageGaps(oldCoverage).length) incompleteCoverage.push(id);
       const oldFiles = pairedPathPolicy && Array.isArray(oldCoverage) ? oldCoverage : [];
       if (!completeFixedCoverage(current.file_coverage?.fixed, current.source_packets?.fixed, oldFiles)) fixedGaps.push(id);
     }
@@ -101,17 +110,18 @@ function compareCases(reference, candidate, summary, failures, protectedHitIds, 
     if (protectedHitIds.length && outcome === 'coverage_incomplete') incompleteCoverage.push(id);
     else if (outcome === 'timeout' || outcome === 'error' || (!scored(outcome) && outcome !== row.after)) unresolved.push(id);
   }
+  const remainingProtected = protectedHitIds.filter(id => !hitIds.has(id)).sort();
   const issueIds = {
     MISSING_CANDIDATE_ADVISORY: missing, UNEXPECTED_CANDIDATE_ADVISORY: unexpected,
     CASE_INPUT_MISMATCH: bindings, INVALID_CANDIDATE_OUTCOME: invalid,
     CANDIDATE_COVERAGE_INCOMPLETE: incompleteCoverage, FIXED_SIDE_COVERAGE_INCOMPLETE: fixedGaps,
-    LOST_REFERENCE_HIT: lost, LOST_PROTECTED_HIT: [...remainingProtected], NEW_UNRESOLVED_CASE: unresolved,
+    LOST_REFERENCE_HIT: lost, LOST_PROTECTED_HIT: remainingProtected, NEW_UNRESOLVED_CASE: unresolved,
   };
   for (const [code, ids] of Object.entries(issueIds)) {
     if (ids.length) failures.push({ code, advisory_ids: ids.sort() });
   }
-  return { lost, gained: gained.sort(), new_unresolved: unresolved,
-    ...(protectedHitIds.length ? { lost_protected: [...remainingProtected].sort() } : {}) };
+  return { hitIds, lost, gained: gained.sort(), new_unresolved: unresolved,
+    ...(protectedHitIds.length ? { lost_protected: remainingProtected } : {}) };
 }
 
 function candidateValidationFailures(candidate, candidateRulesSha256, cases) {
@@ -138,27 +148,32 @@ function reportedSummaryMatches(reported, summary) {
 }
 
 function checkCandidateSummary(candidate, cases, summary, failures) {
-  if (!reportedSummaryMatches(candidate?.summary, summary)) {
-    failures.push({ code: 'CANDIDATE_SUMMARY_MISMATCH' });
-  }
+  if (!reportedSummaryMatches(candidate?.summary, summary)) failures.push({ code: 'CANDIDATE_SUMMARY_MISMATCH' });
   if (summary.candidate_fixed_side_residual_alerts > summary.reference_fixed_side_residual_alerts) {
     failures.push({ code: 'FIXED_SIDE_RESIDUALS_INCREASED' });
   }
-  if (!failures.length && caseDigest([candidate.summary.by_family ?? null]) !== caseDigest([summarize(cases).by_family])) {
+  if (failures.length) return;
+  // Verify every published metric, including coverage, both denominators and review cost.
+  const expected = summarize(cases);
+  if (caseDigest([candidate.summary.by_family ?? null]) !== caseDigest([expected.by_family])) {
     failures.push({ code: 'CANDIDATE_FAMILY_SUMMARY_MISMATCH' });
+  } else if (caseDigest([candidate.summary]) !== caseDigest([expected])) {
+    failures.push({ code: 'CANDIDATE_SUMMARY_MISMATCH' });
   }
 }
 
-function validRegressionBaseline(baseline, reference) {
-  const ids = new Set(reference.cases.map(row => row.advisory));
+function validSubset(ids, roster) {
+  return Array.isArray(ids) && new Set(ids).size === ids.length && ids.every(id => roster.has(id));
+}
+
+function validRegressionBaseline(baseline, ids) {
   const hits = baseline?.required_hit_ids;
   const residuals = baseline?.fixed_residual_fingerprints;
   return baseline?.schema === 'factory.registered-recall-regression-baseline.v1'
     && baseline.manifest_sha256 === scoringPins.manifest_sha256
     && ['source_score_sha256', 'local_replay_receipt_sha256', 'hosted_replay_receipt_sha256']
       .every(key => hexDigest.test(baseline[key] ?? ''))
-    && Array.isArray(hits) && hits.length > 0 && new Set(hits).size === hits.length
-    && hits.every(id => ids.has(id))
+    && validSubset(hits, ids) && hits.length > 0
     && residuals !== null && typeof residuals === 'object' && !Array.isArray(residuals)
     && Object.entries(residuals).every(([id, hashes]) => ids.has(id) && Array.isArray(hashes)
       && hashes.length > 0 && hashes.every(hash => hexDigest.test(hash ?? '')));
@@ -170,8 +185,7 @@ function validateFixedResiduals(cases, baseline, failures) {
     if (!row || !scored(outcomeOf(row)) || !Array.isArray(row.fix_side_residual)) continue;
     const remaining = [...(baseline.fixed_residual_fingerprints[row.ghsa] ?? [])];
     for (const alert of row.fix_side_residual) {
-      if (!Array.isArray(alert) || alert.length !== 3 || typeof alert[0] !== 'string' || !alert[0]
-        || typeof alert[1] !== 'string' || !alert[1] || !Number.isSafeInteger(alert[2]) || alert[2] < 1) {
+      if (!validLocation(alert)) {
         invalid.push(row.ghsa);
         break;
       }
@@ -184,10 +198,23 @@ function validateFixedResiduals(cases, baseline, failures) {
   if (regressions.length) failures.push({ code: 'NEW_FIXED_SIDE_RESIDUAL', advisory_ids: regressions.sort() });
 }
 
+function checkRegression(baseline, roster, hits, cases, summary, failures) {
+  if (!validRegressionBaseline(baseline, roster)) return failures.push({ code: 'REGRESSION_BASELINE_METADATA_MISMATCH' });
+  const lost = baseline.required_hit_ids.filter(id => !hits.has(id)).sort();
+  summary.regression_baseline_hunk_hits = baseline.required_hit_ids.length;
+  summary.retained_regression_baseline_hunk_hits = baseline.required_hit_ids.length - lost.length;
+  if (lost.length) failures.push({ code: 'LOST_REGRESSION_BASELINE_HIT', advisory_ids: lost });
+  validateFixedResiduals(cases, baseline, failures);
+}
+
 // CLI callers authenticate the immutable reference bytes before using this comparison.
 export function verifyRegisteredRecall(reference, candidate, candidateRulesSha256, protectedHitIds = [], regressionBaseline) {
   if (!validReference(reference)) return { decision: 'REJECT', failures: [{ code: 'REFERENCE_METADATA_MISMATCH' }] };
   const cases = Array.isArray(candidate?.cases) ? candidate.cases : [];
+  const roster = new Set(reference.cases.map(row => row.advisory));
+  if (!validSubset(protectedHitIds, roster)) {
+    return { decision: 'REJECT', failures: [{ code: 'INVALID_PROTECTED_HIT_SET' }] };
+  }
   const failures = candidateValidationFailures(candidate, candidateRulesSha256, cases);
   const summary = {
     registered_cases: registeredCases, verified_bindings: 0, reference_hunk_hits: referenceHits,
@@ -196,28 +223,15 @@ export function verifyRegisteredRecall(reference, candidate, candidateRulesSha25
     candidate_fixed_side_residual_alerts: 0,
   };
   const pairedPathPolicy = protectedHitIds.length > 0 && candidate?.scanner_path_policy === pathPolicyProof;
-  const changes = compareCases(reference.cases, cases, summary, failures, protectedHitIds, pairedPathPolicy);
+  const { hitIds, ...changes } = compareCases(reference.cases, cases, summary, failures, protectedHitIds, pairedPathPolicy);
   if (protectedHitIds.length) {
     summary.protected_hunk_hits = protectedHitIds.length;
     summary.retained_protected_hunk_hits = protectedHitIds.length - changes.lost_protected.length;
-    if (!pairedPathPolicy) {
-      failures.push({ code: 'CANDIDATE_PATH_POLICY_MISMATCH' });
-    }
+    if (!pairedPathPolicy) failures.push({ code: 'CANDIDATE_PATH_POLICY_MISMATCH' });
   }
   summary.candidate_hunk_hits = summary.candidate_outcomes.hit;
   checkCandidateSummary(candidate, cases, summary, failures);
-  if (regressionBaseline !== undefined) {
-    if (!validRegressionBaseline(regressionBaseline, reference)) {
-      failures.push({ code: 'REGRESSION_BASELINE_METADATA_MISMATCH' });
-    } else {
-      const hitIds = new Set(cases.filter(row => row && candidateOutcome(row) === 'hit').map(row => row.ghsa));
-      const lost = regressionBaseline.required_hit_ids.filter(id => !hitIds.has(id)).sort();
-      summary.regression_baseline_hunk_hits = regressionBaseline.required_hit_ids.length;
-      summary.retained_regression_baseline_hunk_hits = summary.regression_baseline_hunk_hits - lost.length;
-      if (lost.length) failures.push({ code: 'LOST_REGRESSION_BASELINE_HIT', advisory_ids: lost });
-      validateFixedResiduals(cases, regressionBaseline, failures);
-    }
-  }
+  if (regressionBaseline !== undefined) checkRegression(regressionBaseline, roster, hitIds, cases, summary, failures);
   return { decision: failures.length ? 'REJECT' : 'ACCEPT', summary, ...changes, failures };
 }
 
@@ -246,19 +260,6 @@ export function replayRegisteredCaptures(candidate, captureRoot, manifest, rules
   }
   return { verified_capture_cases, replayed_case_scores: cases.length - invalid.length - unreproduced.length,
     invalid: invalid.sort(), unreproduced: unreproduced.sort() };
-}
-
-// Every capture has already been re-read and hashed. Resolve source paths per side and compare the
-// replayed case score with the claimed one; any error or difference means the case did not reproduce.
-function caseScoreReproduces(root, input, row, retained, rules, scope, pathPolicy, sarifCache) {
-  try {
-    const replay = replayCaseScore(root, input, row, retained, rules, scope, pathPolicy, sarifCache);
-    const claimed = Object.fromEntries(Object.keys(replay).map(key => [key, row[key]]));
-    if (Object.hasOwn(row, 'anchored_trace_matches')) claimed.anchored_trace_matches = row.anchored_trace_matches;
-    return caseDigest([replay]) === caseDigest([claimed]);
-  } catch {
-    return false;
-  }
 }
 
 function evidenceFrom(paths, captureRoot) {
@@ -315,7 +316,7 @@ function main(args) {
     return 2;
   }
   const evidence = evidenceFrom(sources, captureRoot);
-  try { writeFileSync(receipt, `${JSON.stringify(evidence, null, 2)}\n`); }
+  try { publishRecall(receipt, `${JSON.stringify(evidence, null, 2)}\n`, true); }
   catch { console.error('Unable to write the registered recall receipt.'); return 2; }
   console.log(`${evidence.decision} registered recall retention`);
   return evidence.decision === 'ACCEPT' ? 0 : 2;
