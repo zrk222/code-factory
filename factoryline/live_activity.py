@@ -3860,14 +3860,10 @@ class _LiveTransport:
             janitor = {"state": "UNAVAILABLE"}
         with _LIVE_SSE_LOCK:
             clients = _LIVE_SSE_CLIENTS
-        leases_fn = getattr(self, "_agent_leases_status", None)
         payload = {
             "schema": "factory.live-ops-health.v1",
             "janitor": janitor,
-            "scan_cache": self._scan_cache_stats(),
-            "agent_leases": leases_fn()
-            if callable(leases_fn)
-            else {"active_count": 0, "leases": []},
+            **self._ops_metrics(),
             "live_stream": {
                 "transport": "sse",
                 "active_clients": clients,
