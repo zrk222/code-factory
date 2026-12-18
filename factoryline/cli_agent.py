@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -111,6 +113,17 @@ def add_parser(sub: Any) -> None:
     prove.add_argument("--root", default=".")
     prove.add_argument("--out", default=".factory/runtime-audits")
     prove.add_argument("--json", action="store_true")
+    stop_gate = agent_sub.add_parser(
+        "stop-gate",
+        help="Claude Code Stop hook: block a completion claim that nothing verified "
+        "after the last edit",
+    )
+    stop_gate.add_argument(
+        "--install",
+        action="store_true",
+        help="add this hook to the project's .claude/settings.json",
+    )
+    stop_gate.add_argument("--root", default=".")
 
 
 def _run_contract_command(args: Any) -> dict[str, Any]:
@@ -277,8 +290,296 @@ def _run_agentic_control_command(args: Any) -> dict[str, Any]:
     )
 
 
+# --- Claude Code stop gate -------------------------------------------------
+# A Stop hook reads the session transcript. When the final message claims the
+# work is done or passing, some verification must have succeeded after the
+# last code edit. It never loops: a repeated stop is let through with a
+# visible warning. It reads only the transcript and never runs commands.
+_TRANSCRIPT_LIMIT = 64 * 1024 * 1024
+_EDIT_TOOLS = {
+    "Edit": "file_path",
+    "Write": "file_path",
+    "MultiEdit": "file_path",
+    "NotebookEdit": "notebook_path",
+}
+_SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
+_DOC_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".txt", ".adoc"})
+_CLAIMS = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        r"\b(?:all\s+)?(?:the\s+)?(?:unit\s+|integration\s+)?tests?\s+"
+        r"(?:(?:now|all|are|still)\s+)*(?:pass(?:es|ed|ing)?|green)\b",
+        r"\b(?:all\s+)?(?:checks|ci|builds?)\s+(?:(?:now|are|is)\s+)*"
+        r"(?:pass(?:es|ed|ing)?|green)\b",
+        r"\bshould\s+(?:now\s+)?(?:work|pass|be\s+fixed)\b",
+        r"\bready\s+(?:to|for)\s+(?:merge|ship|release|review)\b",
+        r"\b(?:is|are|now|been|it's|that's)\s+(?:now\s+|all\s+)?"
+        r"(?:fixed|resolved|working|done|complete|verified)\b",
+        r"^\s*(?:i\s+|i've\s+)?(?:fixed|resolved|implemented|done|verified)\b",
+        "\u2705",
+    )
+)
+_NEGATION = re.compile(
+    r"\b(?:not|no|never|unverified|untested|without|unable|fail\w*)\b|n't\b",
+    re.IGNORECASE,
+)
+_VERIFY = re.compile(
+    r"\bfactory\s+(?:check|scan)\b|\bpytest\b|\b(?:npm|pnpm|yarn|bun)\s+"
+    r"(?:run\s+)?test\b|\bgo\s+test\b|\bcargo\s+(?:test|nextest)\b"
+    r"|\b(?:gradlew|mvnw|gradle|mvn)\b[^|;&]*\b(?:test|check|verify)\b"
+    r"|\bdotnet\s+test\b|\bmake\s+(?:test|check)\b|\bforge\s+qa\b"
+    r"|\b(?:jest|vitest|mocha|phpunit|rspec|tox|nox|ctest|Invoke-Pester)\b",
+    re.IGNORECASE,
+)
+_FAILED = re.compile(
+    r"\b\d+\s+(?:failed|errors?)\b|\bFAILED\b|FAILURES!|Traceback \(most recent"
+    r"|(?i:exit code)\s+[1-9]|npm ERR!|BUILD FAILED|(?i:tests? failed)"
+    r"|\"verdict\":\s*\"BLOCK\""
+)
+_MUTATE = re.compile(
+    r"\bsed\s+(?:-[a-zA-Z]*i|--in-place)|\btee\b|\bpatch\s+-|\bwrite_(?:text|bytes)\b"
+    r"|(?<![<>0-9&|=-])>{1,2}(?!\s*(?:/dev/null|&|\$null\b|nul\b))\s*[\w./\"'$~\\-]"
+    r"|\b(?:mv|cp|rm|rmdir|mkdir|touch|truncate)\s"
+    r"|\bgit\s+(?:apply|am|checkout|switch|reset|merge|pull|rebase|cherry-pick"
+    r"|revert|restore|stash\s+(?:pop|apply))\b"
+    r"|\b(?:Set-Content|Out-File|Add-Content|Remove-Item|New-Item|Move-Item"
+    r"|Copy-Item)\b"
+)
+_GATE_NOTE = (
+    "Run the checks that prove it against the current files, such as "
+    "`factory check --json` or the project's tests, then report the result. "
+    "If you cannot verify it, say exactly what is unverified instead of claiming it."
+)
+
+
+def _read_session(path: object) -> list[dict[str, Any]]:
+    """Return the transcript rows, reading at most its last 64 MiB."""
+    transcript = Path(str(path or ""))
+    if not transcript.is_absolute() or not transcript.is_file():
+        raise OSError("no transcript")
+    with transcript.open("rb") as handle:
+        size = handle.seek(0, os.SEEK_END)
+        handle.seek(max(0, size - _TRANSCRIPT_LIMIT))
+        lines = handle.read().decode("utf-8", "replace").splitlines()
+    if size > _TRANSCRIPT_LIMIT:
+        lines = lines[1:]
+    rows = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and not row.get("isSidechain"):
+            rows.append(row)
+    return rows
+
+
+def _blocks(row: dict[str, Any]) -> list[dict[str, Any]]:
+    content = (row.get("message") or {}).get("content")
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    return [block for block in content or () if isinstance(block, dict)]
+
+
+def _final_text(rows: list[dict[str, Any]]) -> str:
+    """Join the assistant text written after the last user or tool-result row."""
+    parts: list[str] = []
+    for row in rows:
+        if row.get("type") == "user":
+            parts = []
+        elif row.get("type") == "assistant":
+            parts += [b.get("text", "") for b in _blocks(row) if b["type"] == "text"]
+    return "\n".join(part for part in parts if isinstance(part, str))
+
+
+def _claims(text: str) -> list[str]:
+    """Return completion claims outside code and negated sentences."""
+    prose = re.sub(r"```.*?```|`[^`\n]*`", " ", text, flags=re.DOTALL)
+    sentences = [
+        part
+        for part in re.split(r"(?<=[.!?])\s+|\n+", prose)
+        if part.strip() and not _NEGATION.search(part)
+    ]
+    found: list[str] = []
+    for pattern in _CLAIMS:
+        for sentence in sentences:
+            match = pattern.search(sentence)
+            if match and match.group(0).strip() not in found:
+                found.append(match.group(0).strip())
+    return found[:3]
+
+
+def _result_text(block: dict[str, Any]) -> str:
+    content = block.get("content")
+    if isinstance(content, list):
+        content = " ".join(
+            str(item.get("text", "")) for item in content if isinstance(item, dict)
+        )
+    return str(content or "")[-200_000:]
+
+
+def _tool_event(use: dict[str, Any], results: dict[str, Any]):
+    """Classify one tool call as ('edit', label, path) or ('verify', label, ok)."""
+    name, inputs = use.get("name"), use.get("input") or {}
+    if name in _EDIT_TOOLS:
+        path = str(inputs.get(_EDIT_TOOLS[name]) or "")
+        return ("edit", f"{name} {path[-120:] or 'a file'}", path)
+    command = str(inputs.get("command") or "") if name in _SHELL_TOOLS else ""
+    short = f"`{command.strip()[:80]}`"
+    if _VERIFY.search(command) and not inputs.get("run_in_background"):
+        error, output = results.get(use.get("id"), (True, ""))
+        return ("verify", short, not error and not _FAILED.search(output))
+    if _MUTATE.search(command):
+        return ("edit", f"{name} {short}", "")
+    return None
+
+
+def _session_events(rows: list[dict[str, Any]]) -> list[tuple]:
+    blocks = [block for row in rows for block in _blocks(row)]
+    results = {
+        block.get("tool_use_id"): (block.get("is_error") is True, _result_text(block))
+        for block in blocks
+        if block["type"] == "tool_result"
+    }
+    events = (_tool_event(b, results) for b in blocks if b["type"] == "tool_use")
+    return [event for event in events if event]
+
+
+def _code_edit(event: tuple, root: Path) -> bool:
+    """Shell edits count; file edits count unless docs or outside the project."""
+    if event[0] != "edit":
+        return False
+    if not event[2]:
+        return True
+    target = Path(event[2])
+    if target.suffix.lower() in _DOC_SUFFIXES:
+        return False
+    return not target.is_absolute() or target.resolve().is_relative_to(root)
+
+
+def _unverified(events: list[tuple], root: Path) -> str | None:
+    """Describe why the latest code edit lacks a passing verification, if it does."""
+    code_edits = [
+        index for index, event in enumerate(events) if _code_edit(event, root)
+    ]
+    if not code_edits:
+        return None
+    last = code_edits[-1]
+    checks = [event for event in events[last + 1 :] if event[0] == "verify"]
+    if not checks:
+        return f"nothing has verified the code since your last edit ({events[last][1]})"
+    if not checks[-1][2]:
+        return f"the last check after your edit failed ({checks[-1][1]})"
+    return None
+
+
+def _stop_gate_decision(event: dict[str, Any]) -> dict[str, Any]:
+    """Return the Claude Code Stop hook response for one Stop event."""
+    if os.environ.get("FACTORY_STOP_GATE", "").lower() in {"off", "0", "false"}:
+        return {}
+    try:
+        rows = _read_session(event.get("transcript_path"))
+    except OSError:
+        return {
+            "systemMessage": "Code Factory stop gate could not read this session's "
+            "transcript, so no completion claim was checked."
+        }
+    latest = event.get("last_assistant_message")
+    claims = _claims(latest if isinstance(latest, str) else _final_text(rows))
+    root = Path(str(event.get("cwd") or ".")).resolve()
+    problem = _unverified(_session_events(rows), root) if claims else None
+    if not problem:
+        return {}
+    quoted = ", ".join(f'"{claim}"' for claim in claims)
+    if event.get("stop_hook_active"):
+        return {
+            "systemMessage": f"Code Factory stop gate: Claude stopped with an "
+            f"unverified claim ({quoted}): {problem}. Check it before relying on it."
+        }
+    return {
+        "decision": "block",
+        "reason": f"Code Factory stop gate: your last message claims {quoted}, "
+        f"but {problem}. {_GATE_NOTE}",
+    }
+
+
+def _stop_gate_command() -> str:
+    import shutil
+    import sys
+
+    if factory := shutil.which("factory"):
+        return f'"{Path(factory).resolve()}" agent stop-gate'
+    launch = "import sys; from factoryline.cli import main; "
+    return f"\"{sys.executable}\" -c \"{launch}sys.exit(main(['agent', 'stop-gate']))\""
+
+
+def _with_command(group: object, command: str) -> object:
+    """Point an existing stop-gate hook in one settings group at ``command``."""
+    if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+        return group
+    hooks = [
+        {**hook, "command": command}
+        if isinstance(hook, dict) and "agent stop-gate" in str(hook.get("command"))
+        else hook
+        for hook in group["hooks"]
+    ]
+    return {**group, "hooks": hooks}
+
+
+def _install_stop_gate(root: str) -> dict[str, Any]:
+    """Add the stop gate to .claude/settings.json once; repair a stale command."""
+    settings = Path(root).resolve() / ".claude" / "settings.json"
+    if settings.is_symlink() or (settings.exists() and not settings.is_file()):
+        raise ValueError(".claude/settings.json must be a regular file")
+    data = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
+    hooks = data.get("hooks", {}) if isinstance(data, dict) else None
+    stop = hooks.get("Stop", []) if isinstance(hooks, dict) else None
+    if not isinstance(stop, list):
+        raise ValueError(".claude/settings.json hooks.Stop must be a list")
+    command = _stop_gate_command()
+    current = [_with_command(group, command) for group in stop]
+    present = any(
+        "agent stop-gate" in str(hook.get("command"))
+        for group in stop
+        if isinstance(group, dict) and isinstance(group.get("hooks"), list)
+        for hook in group["hooks"]
+        if isinstance(hook, dict)
+    )
+    if not present:
+        entry = {"hooks": [{"type": "command", "command": command, "timeout": 30}]}
+        current = [*stop, entry]
+    if current != stop:
+        merged = {**data, "hooks": {**hooks, "Stop": current}}
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        staged = settings.with_name(f".settings.{os.getpid()}.tmp")
+        staged.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+        os.replace(staged, settings)
+    return {
+        "schema": "factory.stop-gate-install.v1",
+        "path": ".claude/settings.json",
+        "installed": not present,
+        "updated": present and current != stop,
+        "command": command,
+        "release_approval": False,
+    }
+
+
+def _run_stop_gate(args: Any) -> dict[str, Any]:
+    import sys
+
+    if args.install:
+        return _install_stop_gate(args.root)
+    raw = sys.stdin.read(1024 * 1024 + 1)
+    event = json.loads(raw) if len(raw) <= 1024 * 1024 else None
+    if not isinstance(event, dict) or event.get("hook_event_name") != "Stop":
+        raise ValueError("expected one Claude Code Stop event on standard input")
+    return _stop_gate_decision(event)
+
+
 def run(args: Any) -> dict[str, Any]:
     """Execute one selected agent command after the parser has resolved it."""
+    if args.agent_cmd == "stop-gate":
+        return _run_stop_gate(args)
     if args.agent_cmd == "prove":
         from .runtime_audit import execute_proof_agent
         from .runtime_audit_common import RuntimeAuditError

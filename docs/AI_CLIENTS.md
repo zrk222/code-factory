@@ -57,6 +57,19 @@ starts a paid audit or tells the agent to resume packaging from a blocked audit.
 It uses the local check summary and current Git snapshot, without copying the
 private report into the agent prompt. A new check must verify the actual artifacts.
 
+**Claude Code stop gate.** Run `factory agent stop-gate --install` once in the
+project. It adds a [Stop hook](https://code.claude.com/docs/en/hooks#stop) to
+`.claude/settings.json` and keeps your other settings. When Claude's final
+message says the work is fixed, done, verified or ready to merge, or that tests
+or checks pass, the hook reads the session transcript. A test run, `factory
+check` or `factory scan` must have succeeded after Claude's last code edit.
+Otherwise Claude gets one more turn with the reason. Negated claims, claims in
+code blocks, documentation edits and files outside the project are ignored. A
+repeated stop goes through with a visible warning, so the hook never loops. It
+reads only the transcript and runs no commands. Set `FACTORY_STOP_GATE=off` to
+pause it. Rerun the install after upgrading Factory to refresh the executable
+path.
+
 **OpenCode** can read progress via `cf_progress`. In the trusted host
 environment set `CODE_FACTORY_OPENCODE_PROGRESS_ROOT` to the exact workspace,
 `CODE_FACTORY_OPENCODE_PROGRESS_FEATURE` to the chosen feature and
