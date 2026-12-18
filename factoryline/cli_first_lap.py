@@ -3288,6 +3288,10 @@ def _scan_result_line(result: dict) -> tuple[str, str]:
         or (blocked and gate.get("decision") != "PASS")
     ):
         return "The scan could not check everything; see why below.", "red"
+    from .security_sensors.fast_checks import launch_headline
+
+    if launch := launch_headline(result.get("fast_checks")):
+        return launch, "red"
     if severities:
         return (
             f"No blocking problems; {_plural(len(severities), 'note')} below.",
@@ -3299,10 +3303,7 @@ def _scan_result_line(result: dict) -> tuple[str, str]:
     coverage = coverage.get("python_ast_security", coverage)
     checked = _plural(coverage.get("files_audited", 0), "Python file")
     if result.get("source_partition"):
-        return (
-            f"No problems in this partition ({checked}); scan the others too.",
-            "bold",
-        )
+        return f"No problems in this partition ({checked}); scan the others.", "bold"
     if result.get("state") == "PASS" and result.get("verdict") == "PASS":
         return f"No problems found in {checked}.", "green"
     return f"No problems found in {checked} (static checks; coverage below).", "bold"

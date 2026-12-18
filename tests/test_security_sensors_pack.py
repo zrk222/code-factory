@@ -968,3 +968,307 @@ def test_audit_data_reads_only_named_exports_and_fails_closed(tmp_path, capsys):
         "missing",
         "no_records",
     }
+
+
+def _jwt(role: str) -> str:
+    import base64
+
+    def part(data: dict) -> str:
+        raw = json.dumps(data).encode()
+        return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    return f"{part({'alg': 'HS256'})}.{part({'role': role, 'iss': 'supabase'})}.sig"
+
+
+def _launch(root: Path) -> tuple[dict, list[tuple]]:
+    fc = run_fast_checks(root)
+    rows = [row for row in fc["findings"] if row["source"] == "launch"]
+    return fc, [(row["rule_id"], row["path"], row["line"]) for row in rows]
+
+
+def test_launch_check_flags_supabase_tables_left_open(tmp_path):
+    migrations = tmp_path / "supabase" / "migrations"
+    migrations.mkdir(parents=True)
+    (migrations / "001_init.sql").write_text(
+        "-- create table public.ghost (id int);\n"
+        "create table public.orders (id int);\n"
+        'CREATE TABLE IF NOT EXISTS "profiles" (id uuid);\n'
+        "create table public.notes (id int);\n"
+        "alter table public.notes enable row level security;\n"
+        "create table private.audit (id int);\n"
+        "/* create table public.hidden (id int); */\n"
+        "create table posts (id int);\n"
+        "create table public.scratch (id int);\n",
+        encoding="utf-8",
+    )
+    (migrations / "002_rls.sql").write_text(
+        "ALTER TABLE ONLY public.profiles ENABLE ROW LEVEL SECURITY;\n"
+        "alter table posts enable row level security;\n"
+        "drop table if exists public.scratch;\n",
+        encoding="utf-8",
+    )
+    (migrations / "003_oops.sql").write_text(
+        "alter table if exists public.posts disable row level security;\n",
+        encoding="utf-8",
+    )
+    fc, found = _launch(tmp_path)
+    assert found == [
+        ("LAUNCH-RLS-001", "supabase/migrations/001_init.sql", 2),
+        ("LAUNCH-RLS-001", "supabase/migrations/001_init.sql", 8),
+    ]
+    first = next(row for row in fc["findings"] if row["source"] == "launch")
+    assert first["severity"] == "error" and first["table"] == "public.orders"
+    assert "Anyone" in first["message"] and "orders" in first["message"]
+    assert "enable row level security" in first["message"]
+    assert fc["launch"]["state"] == "OK" and fc["launch"]["supabase"] is True
+    assert fc["launch"]["tables_checked"] == 5
+
+
+def test_launch_check_leaves_plain_postgres_projects_alone(tmp_path):
+    (tmp_path / "db").mkdir()
+    (tmp_path / "db" / "schema.sql").write_text(
+        "create table public.orders (id int);\n", encoding="utf-8"
+    )
+    fc, found = _launch(tmp_path)
+    assert found == [] and fc["launch"]["supabase"] is False
+    (tmp_path / "package.json").write_text(
+        '{"dependencies": {"@supabase/supabase-js": "2.45.0"}}', encoding="utf-8"
+    )
+    assert _launch(tmp_path)[1] == [("LAUNCH-RLS-001", "db/schema.sql", 1)]
+
+
+def test_launch_check_flags_secrets_shipped_to_the_browser(tmp_path):
+    (tmp_path / ".gitignore").write_text("# local\n/.env.local\n", encoding="utf-8")
+    (tmp_path / ".env").write_text(
+        "VITE_SUPABASE_URL=https://demo.supabase.co\n"
+        f"VITE_SUPABASE_ANON_KEY={_jwt('anon')}\n"
+        f"VITE_SUPABASE_SERVICE_ROLE_KEY={_jwt('service_role')}\n"
+        f"VITE_ADMIN={_jwt('service_role')}\n"
+        "SUPABASE_SERVICE_ROLE_KEY=server-only\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".env.local").write_text(
+        "NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_abc\n"
+        "NEXT_PUBLIC_PAYMENTS=sk_live_0123456789abcdef\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".env.example").write_text(
+        "EXPO_PUBLIC_DB_PASSWORD=\nSECRET=changeme\n", encoding="utf-8"
+    )
+    source = tmp_path / "src" / "lib"
+    source.mkdir(parents=True)
+    (source / "admin.ts").write_text(
+        "const url = import.meta.env.VITE_SUPABASE_URL;\n"
+        "const key = import.meta.env.VITE_SUPABASE_SERVICE_ROLE_KEY;\n"
+        'const s = process.env["NEXT_PUBLIC_WEBHOOK_SECRET"];\n',
+        encoding="utf-8",
+    )
+    fc, found = _launch(tmp_path)
+    assert found == [
+        ("LAUNCH-KEY-002", ".env", 3),
+        ("LAUNCH-KEY-002", ".env", 4),
+        ("LAUNCH-KEY-002", ".env.example", 1),
+        ("LAUNCH-KEY-002", ".env.local", 2),
+        ("LAUNCH-KEY-002", "src/lib/admin.ts", 2),
+        ("LAUNCH-KEY-002", "src/lib/admin.ts", 3),
+        ("LAUNCH-ENV-003", ".env", 5),
+    ]
+    rows = {
+        (r["path"], r["line"]): r for r in fc["findings"] if r["source"] == "launch"
+    }
+    assert "service-role" in rows[(".env", 4)]["message"]
+    assert "Stripe secret key" in rows[(".env.local", 2)]["message"]
+    assert rows[(".env", 5)]["severity"] == "warning"
+    assert ".gitignore" in rows[(".env", 5)]["message"]
+    for row in rows.values():
+        assert "eyJ" not in row["message"] and "sk_live" not in row["message"]
+    assert fc["launch"]["supabase"] is False
+
+
+def test_launch_check_reads_as_a_plain_english_launch_report(tmp_path):
+    (tmp_path / "supabase").mkdir()
+    (tmp_path / "supabase" / "schema.sql").write_text(
+        "create table public.orders (id int);\n", encoding="utf-8"
+    )
+    (tmp_path / ".gitignore").write_text(".env*\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("NEXT_PUBLIC_SECRET=x\n", encoding="utf-8")
+    lines = format_fast_checks(run_fast_checks(tmp_path))
+    assert lines[0] == "launch   : 2 problems to fix before you launch your app."
+    assert any("public.orders" in line and "Anyone" in line for line in lines)
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    assert format_fast_checks(run_fast_checks(clean))[0] == (
+        "launch   : no open Supabase tables or browser-exposed keys found."
+    )
+
+
+def test_launch_check_skips_build_output_and_hidden_folders(tmp_path):
+    for folder in (".next/static", "dist", "node_modules/pkg", "src"):
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / "app.js").write_text(
+            "const k = process.env.NEXT_PUBLIC_API_SECRET;\n", encoding="utf-8"
+        )
+    assert _launch(tmp_path)[1] == [("LAUNCH-KEY-002", "src/app.js", 1)]
+
+
+def test_scan_headline_leads_with_launch_blockers(tmp_path, capsys):
+    (tmp_path / "supabase").mkdir()
+    (tmp_path / "supabase" / "schema.sql").write_text(
+        "create table public.orders (id int);\n", encoding="utf-8"
+    )
+    code = main(["scan", "--root", str(tmp_path), "--no-deps"])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert (
+        "result   : 1 problem to fix before you launch your app; see launch below."
+        in out
+    )
+    assert "No problems found" not in out
+
+
+def test_launch_check_reads_only_captured_files_in_staged_mode(tmp_path):
+    from factoryline import sha256_hex
+
+    (tmp_path / "supabase").mkdir()
+    (tmp_path / "supabase" / "schema.sql").write_text(
+        "create table public.orders (id int);\n", encoding="utf-8"
+    )
+    staged = tmp_path / "app.js"
+    staged.write_text("const k = process.env.VITE_API_SECRET;\n", encoding="utf-8")
+    hashes = {staged.name: sha256_hex(staged.read_bytes())}
+    fc = run_fast_checks(tmp_path, captured=hashes)
+    launch = [
+        (r["rule_id"], r["path"]) for r in fc["findings"] if r["source"] == "launch"
+    ]
+    assert launch == [("LAUNCH-KEY-002", "app.js")]
+    assert fc["launch"]["files_checked"] == 1 and fc["launch"]["supabase"] is False
+    full = _launch(tmp_path)[1]
+    assert ("LAUNCH-RLS-001", "supabase/schema.sql", 1) in full
+
+
+def _tree(root: Path, files: dict[str, str]) -> Path:
+    for name, content in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(content, encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize(
+    ("ignore", "env", "flagged"),
+    [
+        (".env\n!.env\n", ".env", True),
+        ("!.env\n.env\n", ".env", False),
+        ("/.env\n", "apps/.env", True),
+        ("/.env\n", ".env", False),
+        (".env\n", "apps/.env", False),
+        ("apps/\n", "apps/.env", False),
+        ("apps/.env\n", "web/apps/.env", True),
+        ("*.local\n.env*\n!.env.production\n", ".env.production", True),
+    ],
+)
+def test_launch_check_follows_gitignore_order_negation_and_anchors(
+    tmp_path, ignore, env, flagged
+):
+    root = _tree(tmp_path, {".gitignore": ignore, env: "SERVER_KEY=fixture\n"})
+    expected = [("LAUNCH-ENV-003", env, 1)] if flagged else []
+    assert _launch(root)[1] == expected
+
+
+def test_launch_check_trusts_only_migrations_when_they_exist(tmp_path):
+    migration = "supabase/migrations/20260101000000_app.sql"
+    root = _tree(
+        tmp_path,
+        {
+            migration: "create table public.orders (id int);\n",
+            "z-example.sql": "alter table public.orders enable row level security;\n",
+            "supabase/seed.sql": "alter table orders enable row level security;\n",
+        },
+    )
+    assert _launch(root)[1] == [("LAUNCH-RLS-001", migration, 1)]
+
+
+def test_launch_check_reports_files_past_the_cap(tmp_path, monkeypatch):
+    from factoryline.security_sensors import fast_checks
+
+    monkeypatch.setattr(fast_checks, "MAX_SENSOR_FILES", 1)
+    root = _tree(tmp_path, {"a.sql": "select 1;\n", "b.sql": "select 2;\n"})
+    status, _rows = fast_checks._launch_section(root)
+    assert (status["state"], status["omitted_count"]) == ("INCOMPLETE", 1)
+    lines = fast_checks.format_fast_checks(fast_checks.run_fast_checks(root))
+    assert any("1 file(s)" in line for line in lines)
+
+
+_GIT_IGNORE_CASES = [
+    ({".gitignore": "apps/*.env\n"}, "apps/sub/.env", True),
+    ({".gitignore": "apps/*.env\n"}, "apps/.env", False),
+    ({".gitignore": "/.env*\n"}, "apps/.env", True),
+    ({".gitignore": "apps/**/.env\n"}, "apps/.env", False),
+    ({".gitignore": "apps/**/.env\n"}, "apps/sub/.env", False),
+    ({".gitignore": "**/.env\n"}, "a/b/.env", False),
+    ({".gitignore": "apps/**\n"}, "apps/x/.env", False),
+    ({".gitignore": ".env\n", "apps/.gitignore": "!.env\n"}, "apps/.env", True),
+    ({".gitignore": "apps/\n!apps/.env\n"}, "apps/.env", False),
+    ({".gitignore": ".env.[lp]*\n"}, ".env.local", False),
+    ({".gitignore": ".env.[!l]*\n"}, ".env.local", True),
+    ({".gitignore": "*.env\n", "web/.gitignore": "/x/\n"}, "web/x/.env", False),
+]
+
+
+@pytest.mark.parametrize(("ignores", "env", "flagged"), _GIT_IGNORE_CASES)
+def test_launch_check_matches_git_wildcards_and_nested_ignores(
+    tmp_path, ignores, env, flagged
+):
+    root = _tree(tmp_path, {**ignores, env: "SERVER_KEY=fixture\n"})
+    assert _launch(root)[1] == ([("LAUNCH-ENV-003", env, 1)] if flagged else [])
+
+
+def test_launch_check_gitignore_cases_agree_with_git(tmp_path):
+    import os
+    import shutil
+    import subprocess
+
+    if not shutil.which("git"):
+        pytest.skip("git is not installed")
+    env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "HOME": str(tmp_path)}
+    for number, (ignores, rel, flagged) in enumerate(_GIT_IGNORE_CASES):
+        root = _tree(tmp_path / str(number), {**ignores, rel: "K=v\n"})
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True, env=env)
+        code = subprocess.run(
+            ["git", "-c", f"core.excludesFile={os.devnull}", "check-ignore", "-q"]
+            + ["--no-index", "--", rel],
+            cwd=root,
+            env=env,
+        ).returncode
+        assert code == (1 if flagged else 0), (ignores, rel)
+
+
+def test_launch_check_warns_about_any_staged_env_file(tmp_path):
+    from factoryline import sha256_hex
+
+    root = _tree(tmp_path, {".gitignore": ".env\n", ".env": "SERVER_KEY=x\n"})
+    staged = {".env": sha256_hex((root / ".env").read_bytes())}
+    rows = [r for r in run_fast_checks(root, captured=staged)["findings"]]
+    assert [(r["rule_id"], r["path"], r["line"]) for r in rows] == [
+        ("LAUNCH-ENV-003", ".env", 1)
+    ]
+    assert (
+        "staged" in rows[0]["message"] and "git rm --cached .env" in rows[0]["message"]
+    )
+    assert _launch(root)[1] == []
+
+
+@pytest.mark.parametrize("schema", ["db/schema.sql", "supabase/schema.sql"])
+def test_launch_check_keeps_schema_files_after_an_alter_only_migration(
+    tmp_path, schema
+):
+    migration = "supabase/migrations/20991231000000_factory_enable_rls.sql"
+    root = _tree(
+        tmp_path,
+        {
+            "package.json": '{"dependencies": {"@supabase/supabase-js": "2"}}',
+            schema: "create table public.orders (id int);\n"
+            "create table public.payments (id int);\n",
+            migration: 'alter table public."orders" enable row level security;\n',
+        },
+    )
+    assert _launch(root)[1] == [("LAUNCH-RLS-001", schema, 2)]

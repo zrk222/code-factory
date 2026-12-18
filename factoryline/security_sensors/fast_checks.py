@@ -14,7 +14,9 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from itertools import islice
 from pathlib import Path
+import base64
 import json
+import os
 import re
 from typing import Any
 
@@ -287,6 +289,350 @@ def _dependency_section(root: Path) -> tuple[dict, list[dict]]:
     }, rows
 
 
+# Launch Check: plain-English blockers that generated apps often ship with.
+_LAUNCH_SKIP = frozenset(
+    {
+        "node_modules",
+        ".git",
+        "dist",
+        "build",
+        "vendor",
+        ".venv",
+        "__pycache__",
+        ".factory",
+    }
+)
+_LAUNCH_MAX_BYTES = 1_048_576
+_ENV_TEMPLATES = (".example", ".sample", ".template", ".dist")
+_CLIENT_SUFFIXES = frozenset(
+    {ext for ext, lang in EXT_LANG.items() if lang == "ts_js"}
+    | {".vue", ".svelte", ".astro"}
+)
+_PUBLIC_PREFIX = (
+    r"(NEXT_PUBLIC_|VITE_|EXPO_PUBLIC_|REACT_APP_|NUXT_PUBLIC_|GATSBY_|PUBLIC_)"
+)
+_PUBLIC_NAME = re.compile(rf"^{_PUBLIC_PREFIX}\w+$")
+_SECRET_NAME = re.compile(
+    rf"^{_PUBLIC_PREFIX}\w*?(?:SERVICE_ROLE|SECRET|PRIVATE_KEY|PASSWORD)\w*$"
+)
+_ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*(.*?)\s*$")
+_CLIENT_ENV = re.compile(
+    rf"(?:process\.env|import\.meta\.env)(?:\.|\[\s*['\"])((?:{_PUBLIC_PREFIX[1:-1]})\w+)"
+)
+_JWT = re.compile(r"eyJ[\w-]+\.([\w-]+)\.[\w-]*")
+_STRIPE_SECRET = re.compile(r"\b(?:sk|rk)_(?:live|test)_\w{8,}")
+_SQL_NAME = r'(?:"[^"]+"|\w+)(?:\s*\.\s*(?:"[^"]+"|\w+))?'
+_SQL_COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
+_SQL_TABLE = re.compile(
+    rf"\b(?:(create)\s+(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?({_SQL_NAME})"
+    rf"|(drop)\s+table\s+(?:if\s+exists\s+)?({_SQL_NAME})"
+    rf"|alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?({_SQL_NAME})\s+"
+    r"(enable|disable)\s+row\s+level\s+security)",
+    re.I,
+)
+
+
+def _launch_row(rule, rel, line, message, severity="error", **extra) -> dict:
+    cwe = {"LAUNCH-RLS-001": "862", "LAUNCH-KEY-002": "200"}.get(rule, "538")
+    return {
+        "source": "launch",
+        "rule_id": rule,
+        "severity": severity,
+        "path": rel,
+        "line": line,
+        "message": message,
+        "cwe": cwe,
+        **extra,
+    }
+
+
+def _launch_kind(rel: str) -> str | None:
+    name = rel.rsplit("/", 1)[-1]
+    suffix = os.path.splitext(name)[1].lower()
+    if suffix == ".sql":
+        return "sql"
+    if name.startswith(".env"):
+        return "env"
+    return "client" if suffix in _CLIENT_SUFFIXES else None
+
+
+def _launch_text(path: Path) -> str | None:
+    try:
+        if path.is_symlink() or path.stat().st_size > _LAUNCH_MAX_BYTES:
+            return None
+        return path.read_bytes().decode("utf-8", "replace")
+    except OSError:
+        return None
+
+
+def _launch_names(root: Path):
+    """Yield relevant paths; skip dependencies, build output and hidden folders."""
+    for current, dirs, files in os.walk(root):
+        dirs[:] = sorted(
+            d for d in dirs if d not in _LAUNCH_SKIP and not d.startswith(".")
+        )
+        prefix = Path(current).relative_to(root).as_posix()
+        for name in files:
+            if _launch_kind(name):
+                yield name if prefix == "." else f"{prefix}/{name}"
+
+
+def _launch_inputs(root: Path, names) -> tuple[dict, int, bool]:
+    relevant = sorted(
+        (n for n in names if _launch_kind(n))
+        if names is not None
+        else _launch_names(root)
+    )
+    files: dict[str, list[tuple[str, str]]] = {"sql": [], "env": [], "client": []}
+    omitted = max(0, len(relevant) - MAX_SENSOR_FILES)
+    for rel in relevant[:MAX_SENSOR_FILES]:
+        text = _launch_text(root / rel)
+        if text is None:
+            omitted += 1
+        else:
+            files[_launch_kind(rel)].append((rel, text))
+    manifest = _launch_text(root / "package.json") or ""
+    supabase = '"@supabase/' in manifest or any(
+        f"/{rel}".find("/supabase/") >= 0 for rel in relevant
+    )
+    return files, omitted, supabase
+
+
+def _sql_table(name: str) -> str:
+    parts = [part.strip() for part in name.split(".")]
+    parts = [p[1:-1] if p.startswith('"') else p.lower() for p in parts]
+    return ".".join(parts if len(parts) == 2 else ["public", *parts])
+
+
+def _creates_table(text: str) -> bool:
+    clean = _SQL_COMMENT.sub("", text)
+    return any(match[1] for match in _SQL_TABLE.finditer(clean))
+
+
+def _rls_rows(sql_files: list[tuple[str, str]]) -> tuple[list[dict], int]:
+    """Track each public table across migrations in path order."""
+    tables: dict[str, list] = {}
+    created: set[str] = set()
+    migrations = [f for f in sql_files if "supabase/migrations/" in f"/{f[0]}"]
+    others = [f for f in sql_files if f not in migrations]
+    # Migrations that create tables are the history; alter-only ones are later steps.
+    history = any(_creates_table(text) for _rel, text in migrations)
+    for rel, text in migrations if history else others + migrations:
+        clean = _SQL_COMMENT.sub(lambda m: "\n" * m[0].count("\n"), text)
+        line, position = 1, 0
+        for match in _SQL_TABLE.finditer(clean):
+            line += clean.count("\n", position, match.start())
+            position = match.start()
+            if match[1]:
+                name = _sql_table(match[2])
+                created.add(name)
+                tables[name] = [rel, line, False]
+            elif match[3]:
+                tables.pop(_sql_table(match[4]), None)
+            elif (name := _sql_table(match[5])) in tables:
+                tables[name][2] = match[6].lower() == "enable"
+    rows = [
+        _launch_row(
+            "LAUNCH-RLS-001",
+            rel,
+            line,
+            f"Anyone with your app's public key can read and change the {name} "
+            "table, because row level security is never turned on for it. Add "
+            f"`alter table {name} enable row level security;` and policies that "
+            "say who may read and write it.",
+            table=name,
+        )
+        for name, (rel, line, enabled) in tables.items()
+        if not enabled and name.startswith("public.")
+    ]
+    return rows, sum(name.startswith("public.") for name in created)
+
+
+def _service_role(value: str) -> bool:
+    for match in _JWT.finditer(value):
+        payload = match[1] + "=" * (-len(match[1]) % 4)
+        try:
+            data = json.loads(base64.urlsafe_b64decode(payload))
+        except ValueError:
+            continue
+        if isinstance(data, dict) and data.get("role") == "service_role":
+            return True
+    return False
+
+
+def _exposed_secret(name: str, value: str) -> str | None:
+    if not _PUBLIC_NAME.match(name):
+        return None
+    if _STRIPE_SECRET.search(value):
+        return "a Stripe secret key"
+    if _service_role(value):
+        return "a Supabase service-role key"
+    return "a secret" if _SECRET_NAME.match(name) else None
+
+
+def _key_message(name: str, kind: str, reader: str) -> str:
+    prefix = _PUBLIC_NAME.match(name)[1]
+    return (
+        f"{reader} {name}, which holds {kind}, but the {prefix} prefix builds it "
+        "into the browser bundle, so every visitor can read it. Use a server-only "
+        "variable instead and rotate the key."
+    )
+
+
+def _env_warning(rel: str, name: str, staged: bool) -> str:
+    base = rel.rsplit("/", 1)[-1]
+    if staged:
+        return (
+            f"{rel} holds server keys such as {name} and is staged for commit, so "
+            f"they would be pushed to GitHub. Run `git rm --cached {rel}`, add "
+            f"{base} to .gitignore and rotate any key that was already pushed."
+        )
+    return (
+        f"{rel} holds server keys such as {name}, but .gitignore does not cover "
+        f"it, so they would be pushed to GitHub. Add {base} to .gitignore and "
+        "rotate any key that was already pushed."
+    )
+
+
+def _env_rows(rel: str, text: str, ignored, staged: bool = False) -> list[dict]:
+    rows, server_line, server_name = [], 0, ""
+    for number, line in enumerate(text.splitlines(), 1):
+        match = None if line.lstrip().startswith("#") else _ENV_LINE.match(line)
+        if not match:
+            continue
+        name, value = match[1], match[2].strip("'\"")
+        if kind := _exposed_secret(name, value):
+            message = _key_message(name, kind, "This file sets")
+            rows.append(_launch_row("LAUNCH-KEY-002", rel, number, message))
+        elif value and not server_line and not _PUBLIC_NAME.match(name):
+            server_line, server_name = number, name
+    if server_line and not rel.endswith(_ENV_TEMPLATES) and not ignored(rel):
+        message = _env_warning(rel, server_name, staged)
+        rows.append(_launch_row("LAUNCH-ENV-003", rel, server_line, message, "warning"))
+    return rows
+
+
+def _client_rows(rel: str, text: str) -> list[dict]:
+    return [
+        _launch_row(
+            "LAUNCH-KEY-002",
+            rel,
+            number,
+            _key_message(match[1], "a secret", "Browser code reads"),
+        )
+        for number, line in enumerate(text.splitlines(), 1)
+        for match in _CLIENT_ENV.finditer(line)
+        if _SECRET_NAME.match(match[1])
+    ]
+
+
+def _glob_char(pattern: str, i: int) -> tuple[str, int]:
+    char = pattern[i]
+    if char in "*?":
+        return ("[^/]*" if char == "*" else "[^/]"), i + 1
+    if char == "\\" and i + 1 < len(pattern):
+        return re.escape(pattern[i + 1]), i + 2
+    end = pattern.find("]", i + 2)
+    if char == "[" and end > 0:
+        body = pattern[i + 1 : end].replace("\\", "\\\\").replace("[", "\\[")
+        return "[" + ("^" + body[1:] if body[0] in "!^" else body) + "]", end + 1
+    return re.escape(char), i + 1
+
+
+def _glob_regex(pattern: str) -> re.Pattern:
+    """Git wildmatch: * and ? stop at /, **/ spans zero or more folders."""
+    out, i = [], 0
+    while i < len(pattern):
+        whole = i == 0 or pattern[i - 1] == "/"
+        if whole and pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif whole and pattern[i:] == "**":
+            out.append(".*")
+            i += 2
+        else:
+            part, i = _glob_char(pattern, i)
+            out.append(part)
+    return re.compile("".join(out))
+
+
+def _ignore_rule(line: str):
+    line = line.rstrip()
+    if not line or line.startswith("#"):
+        return None
+    negate = line.startswith("!")
+    pattern = line[negate:]
+    directory = pattern.endswith("/")
+    pattern = pattern.rstrip("/")
+    return negate, "/" in pattern, directory, _glob_regex(pattern.lstrip("/"))
+
+
+def _ignore_state(path: str, is_dir: bool, layers) -> bool | None:
+    """Last matching rule wins; deeper .gitignore files come later."""
+    state = None
+    for base, rules in layers:
+        if base and not path.startswith(base + "/"):
+            continue
+        rel = path[len(base) + 1 :] if base else path
+        for negate, anchored, directory, regex in rules:
+            if (is_dir or not directory) and regex.fullmatch(
+                rel if anchored else rel.rsplit("/", 1)[-1]
+            ):
+                state = not negate
+    return state
+
+
+def _gitignored(root: Path) -> tuple[Any, set[str]]:
+    """Git's ignore check for one path, with nested .gitignore files."""
+    cache: dict[str, list] = {}
+    unreadable: set[str] = set()
+
+    def rules(folder: str) -> list:
+        if folder not in cache:
+            path = root / folder / ".gitignore"
+            text = _launch_text(path) if path.exists() else ""
+            if text is None:
+                unreadable.add(f"{folder}/.gitignore".lstrip("/"))
+            lines = (text or "").splitlines()
+            cache[folder] = [rule for rule in map(_ignore_rule, lines) if rule]
+        return cache[folder]
+
+    def ignored(rel: str) -> bool:
+        parts = rel.split("/")
+        folders = ["/".join(parts[:end]) for end in range(len(parts))]
+        layers = [(folder, rules(folder)) for folder in folders]
+        if any(_ignore_state(folder, True, layers) for folder in folders[1:]):
+            return True
+        return bool(_ignore_state(rel, False, layers))
+
+    return ignored, unreadable
+
+
+def _launch_section(root: Path, names=None) -> tuple[dict, list[dict]]:
+    """Open Supabase tables, browser-exposed secrets and unignored env files."""
+    files, omitted, supabase = _launch_inputs(root, names)
+    rls, tables = _rls_rows(files["sql"]) if supabase else ([], 0)
+    staged = names is not None
+    ignored, unreadable = _gitignored(root)
+    rows = rls + [
+        row
+        for rel, text in files["env"]
+        for row in _env_rows(
+            rel, text, (lambda _: False) if staged else ignored, staged
+        )
+    ]
+    omitted += len(unreadable)
+    rows += [row for rel, text in files["client"] for row in _client_rows(rel, text)]
+    return {
+        "state": "INCOMPLETE" if omitted else "OK",
+        "supabase": supabase,
+        "tables_checked": tables,
+        "files_checked": sum(len(group) for group in files.values()),
+        "omitted_count": omitted,
+        "finding_count": len(rows),
+    }, rows
+
+
 def _run_section_safe(section, root: Path) -> tuple[dict, list[dict]]:
     try:
         return section(root)
@@ -319,6 +665,13 @@ def run_fast_checks(
             else partial(_sensor_section, captured=captured),
         ),
         ("dependencies", deps, _dependency_section),
+        (
+            "launch",
+            patterns,
+            _launch_section
+            if captured is None
+            else partial(_launch_section, names=list(captured)),
+        ),
     ):
         if not enabled:
             out[key] = {"state": "SKIPPED", "reason": "disabled by flag"}
@@ -389,9 +742,42 @@ def _pattern_summary(patterns, limit):
     return lines
 
 
+def launch_headline(fc: dict | None) -> str | None:
+    """The scan headline when Launch Check found blockers other lanes do not judge."""
+    count = ((fc or {}).get("launch") or {}).get("finding_count", 0)
+    if not count:
+        return None
+    return (
+        f"{count} problem{'s' if count != 1 else ''} to fix before you launch "
+        "your app; see launch below."
+    )
+
+
+def _launch_summary(launch: dict, rows: list[dict]) -> list[str]:
+    state = launch.get("state")
+    if state == "ERROR":
+        return [f"launch   : could not run ({launch.get('message', 'error')})."]
+    if state not in {"OK", "INCOMPLETE"}:
+        return []
+    count = sum(row["source"] == "launch" for row in rows)
+    text = (
+        f"{count} problem{'s' if count != 1 else ''} to fix before you launch your app."
+        if count
+        else "no open Supabase tables or browser-exposed keys found."
+    )
+    lines = [f"launch   : {text}"]
+    if state == "INCOMPLETE":
+        lines.append(
+            f"launch   : {launch['omitted_count']} file(s) were too large or "
+            "unreadable to check."
+        )
+    return lines
+
+
 def format_fast_checks(fc: dict, limit: int = 20) -> list[str]:
     """Human-readable lines for the scan report."""
-    lines = _pattern_summary(fc.get("patterns", {}), limit)
+    lines = _launch_summary(fc.get("launch", {}), fc.get("findings", []))
+    lines += _pattern_summary(fc.get("patterns", {}), limit)
     dependency_line = format_dependency_checks(fc.get("dependencies", {}))
     if dependency_line:
         lines.append(dependency_line)
