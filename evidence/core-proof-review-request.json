@@ -764,7 +764,9 @@
         "tests/test_credential_constructor_cache.py::test_provider_resolution_shares_only_equivalent_branches",
         "tests/test_credential_constructor_cache.py::test_provider_digest_is_owned_immutable_and_batch_local",
         "tests/test_credential_constructor_cache.py::test_route_index_resolves_only_registration_candidates",
-        "tests/test_credential_constructor_cache.py::test_role_replay_reuses_foreign_parse_only_inside_one_native_check"
+        "tests/test_credential_constructor_cache.py::test_role_replay_reuses_foreign_parse_only_inside_one_native_check",
+        "tests/test_architecture_health.py::test_repository_evidence_specialists_have_owned_contracts",
+        "tests/test_architecture_health.py::test_architecture_summary_and_d_share_budget"
       ],
       "inputs": [
         ".github/workflows/architecture-health.yml",
@@ -825,7 +827,9 @@
         "tests/test_sqlite_schema_constraints_and_triggers.py",
         "factoryline/migration.py",
         "factoryline/repair_sandbox.py",
-        "factoryline/mock_fixture_provenance.py"
+        "factoryline/mock_fixture_provenance.py",
+        "architecture-boundaries.json",
+        "factoryline/cli_foundations.py"
       ],
       "absent_inputs": [
         "tests/test_credential_role_receiver_lifetime.py",
@@ -1053,7 +1057,9 @@
         "tests/test_first_lap.py::test_prd_intent_detects_conflicting_values_and_missing_domain_evidence",
         "tests/test_first_lap.py::test_prd_intent_continuity_and_approval_drift",
         "tests/test_first_lap.py::test_prd_intent_seals_verified_approval_and_invalidates_live_source",
-        "tests/test_first_lap.py::test_prd_intent_refuses_unsigned_or_wrong_human"
+        "tests/test_first_lap.py::test_prd_intent_refuses_unsigned_or_wrong_human",
+        "tests/test_product_missions.py::test_prd_acceptance_fence_diagnostics_and_original_offsets",
+        "tests/test_product_missions.py::test_prd_unclosed_fence_blocks_even_after_valid_scenario"
       ],
       "inputs": [
         ".github/workflows/factory-pr-proof-review.yml",
@@ -1067,7 +1073,10 @@
         "factoryline/release_contract.py",
         "factoryline/signed_receipts.py",
         "pyproject.toml",
-        "tests/test_first_lap.py"
+        "tests/test_first_lap.py",
+        "docs/OPERATION_SCENARIOS.md",
+        "docs/PRODUCT_MISSIONS.md",
+        "tests/test_product_missions.py"
       ],
       "outputs": [
         ".factory/github-proof-review/prd-intent-contract.xml"
@@ -1766,7 +1775,8 @@
         "tests/test_commercial_packaging.py::test_local_state_migrates_once_and_rejects_tampering",
         "tests/test_commercial_packaging.py::test_checkout_logs_exclude_buyer_and_provider_ids",
         "tests/test_commercial_packaging.py::test_hosted_licence_delivery_contract",
-        "tests/test_commercial_packaging.py::test_license_key_activation_round_trip"
+        "tests/test_commercial_packaging.py::test_license_key_activation_round_trip",
+        "tests/test_commercial_packaging.py::test_commercial_policy_revision_binds_all_terms"
       ],
       "inputs": [
         "commercial-policy.v1.json",
@@ -1778,7 +1788,8 @@
         "evidence/core-proof-review-request.json",
         "factoryline/enterprise_receipts.py",
         "factoryline/entitlement_http_server.py",
-        "tests/test_commercial_packaging.py"
+        "tests/test_commercial_packaging.py",
+        "factoryline/enterprise_enforcement.py"
       ],
       "outputs": [
         ".factory/github-proof-review/paid-seat-delivery.xml"

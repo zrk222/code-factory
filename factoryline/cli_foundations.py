@@ -1002,6 +1002,42 @@ def add_parser(sub: Any) -> None:
     shard_review.add_argument("--json", action="store_true")
 
 
+def _architecture_summary(report: dict) -> str:
+    metrics = report["metrics"]
+    grades = metrics["modularity"]
+    counts = "  ".join(f"{grade} {n}" for grade, n in grades["counts"].items())
+    lines = [
+        f"Budget decision {report['decision']}  |  Package grade {grades['grade']}",
+        f"Module grades  {counts}",
+    ]
+    limits = report["policy"]["budgets"]
+    if (
+        ratio := metrics["d_module_ratio"]
+    ) is not None and "max_d_module_ratio" in limits:
+        lines.append(f"D or worse  {ratio:.2%} / {limits['max_d_module_ratio']:.2%}")
+    for name in ("core_modules", "python_files", "cli_lines", "import_cycle"):
+        actual = metrics.get("largest_import_cycle" if name == "import_cycle" else name)
+        cap = limits.get("max_" + name)
+        if actual is not None and cap is not None:
+            lines.append(
+                f"{name}  {actual}/{cap}" + ("  AT LIMIT" if actual == cap else "")
+            )
+    worst = sorted(
+        grades["modules"].items(),
+        key=lambda item: (item[1]["grade"], item[1]["lines"], item[0]),
+        reverse=True,
+    )
+    for name, row in worst[:5]:
+        if row["drivers"]:
+            reasons = ", ".join(f"{k}={row[k]}" for k in row["drivers"])
+            lines.append(f"  {row['grade']}  {name}  {reasons}")
+    lines.extend(
+        row["message"] for row in report["regressions"] + report["baseline_debt"]
+    )
+    lines.append(report["next_action"])
+    return "\n".join(lines)
+
+
 def _run_architecture(args: Any) -> int:
     from .architecture_health import (
         ArchitectureHealthError,
@@ -1028,7 +1064,11 @@ def _run_architecture(args: Any) -> int:
         }
         print(json.dumps(error, indent=2, sort_keys=True), file=sys.stderr)
         return 2
-    print(json.dumps(result, indent=2, sort_keys=True))
+    print(
+        json.dumps(result, indent=2, sort_keys=True)
+        if args.json
+        else _architecture_summary(result)
+    )
     return 1 if result.get("decision") == "BLOCKED" else 0
 
 
