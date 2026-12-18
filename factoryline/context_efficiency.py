@@ -730,11 +730,8 @@ def _dispatch_security_scan_jobs(
     security_only,
     source_model_out,
 ):
-    from .audit_action_refs import (
-        map_scan_jobs,
-        map_scan_jobs_spawned,
-        scan_batch_bridge,
-    )
+    from .audit_action_refs import map_scan_jobs, map_scan_jobs_spawned
+    from .audit_action_refs import note_scan_dispatch, scan_batch_bridge, scan_workers
 
     if (
         scan_snapshot is audit._security_scan_file_snapshot
@@ -747,10 +744,12 @@ def _dispatch_security_scan_jobs(
             retained,
             test_file_patterns,
             security_only,
-            (source_model_out or {}).get("configuration_bytes", {}),
+            source_model_out,
         )
         if spawned is not None:
             return spawned
+    workers = scan_workers(len(jobs))
+    note_scan_dispatch(mode="fork" if workers > 1 else "serial", workers=workers)
     return map_scan_jobs(jobs, scan_one, *scan_batch_bridge(source_model_out))
 
 

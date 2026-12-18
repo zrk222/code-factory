@@ -342,11 +342,19 @@ Janitor` drawer / `static_scan_cache_stats()`):
   `FACTORY_SCAN_CACHE_DIR=off|none|false|0`). Writes use `0o700` permissions,
   atomic temp-file `os.replace`, a `1,024`-byte ceiling, symlink rejection,
   `payload_sha256` verification on read, and bounded entry pruning.
-- **Multi-core fresh scan pool (`map_scan_jobs_spawned`):** For batches of
-  `>= 64` scan jobs without custom monkeypatched scan callbacks, a bounded
-  persistent `spawn` worker pool (up to `4` workers, chunk-scoped AST parsing,
-  transparent serial fallback) accelerates fresh static scans on Windows and
-  macOS while preserving exact `audit_sha256` and `findings` parity.
+- **Multi-core fresh scan pool (`map_scan_jobs_spawned`):** On Windows and
+  macOS a persistent `spawn` pool (up to `4` workers, started on demand and
+  reused when the worker count changes) scans per-file jobs once their source
+  reaches the measured break-even: `256` KiB before the pool has started and
+  `64` KiB once it runs. Each worker parses the parent's whole source model, so
+  cross-file rules see every file, and returns its batch settle state for the
+  parent to absorb, as the Linux fork path does. Sources are pickled once per
+  scan. A pool failure is recorded (`last_scan_dispatch()`, and the report's
+  `scan_dispatch` attribute, outside `audit_sha256`) and later scans in the same
+  process stay serial. Measured on one 16-CPU Windows host against a warm serial
+  scan of repository files: 141 KB took 8.4 s serial, 10.7 s with a cold pool
+  and 7.0 s with a running pool; 289 KB took 14.9-22.5 s, 16.0 s and 13.7 s;
+  981 KB took 79 s, 46 s and 36 s. Digests and findings matched in every run.
 - **Honest measurement scope:** Fresh-scan speedups vary by corpus size, file
   complexity, and core count (typically modest on small staged diffs and larger
   on 100–250+ file fresh corpora). Component micro-benchmarks (such as SSE push
