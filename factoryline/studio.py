@@ -3598,17 +3598,19 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
 
     def _context(self, root):
         from .live_activity import _review_context, _workspace_operations
-        from .repo_coordination import _review_git_paths
+        from .repo_coordination import _review_git_state
 
         self.server.staged_view = self._verified_pin = None
         try:
-            self.server.review_paths = _review_git_paths(root, monotonic() + 0.8)
-        except (OSError, ValueError):
-            self.server.review_paths = ()
+            self.server.review_paths, initial_head = _review_git_state(
+                root, monotonic() + 0.8
+            )
+        except (OSError, ValueError, TimeoutError):
+            self.server.review_paths, initial_head = (), None
         _, daily = _workspace_operations(root)
         start = self._scope_pulse()
         pin = self._staged_pin(root, daily or {})
-        view = _review_context(root, daily or {})
+        view = _review_context(root, daily or {}, initial_head=initial_head)
         if start != self._scope_pulse() or (
             pin and pin != self._staged_pin(root, daily or {})
         ):
