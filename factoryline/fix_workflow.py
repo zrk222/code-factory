@@ -754,3 +754,249 @@ def load_fix_json(path: Path) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise FixWorkflowError("E_FIX_JSON", "JSON must be an object")
     return value
+
+
+_VERIFIED_FIX_SCHEMA = "factory.verified-fix-proposals.v1"
+_SHELL_META = frozenset("|&;<>`$\n\r*?[]{}()~")
+_FIX_MAX_FILE_BYTES = 256 * 1024
+
+
+def _safe_fix_file(root: Path, rel: str) -> Path | None:
+    if (
+        not isinstance(rel, str)
+        or not rel
+        or rel.startswith(("/", "\\"))
+        or ".." in Path(rel).parts
+    ):
+        return None
+    try:
+        resolved = (root / rel).resolve(strict=True)
+        if not resolved.is_relative_to(root.resolve()) or not resolved.is_file():
+            return None
+        info = resolved.lstat()
+        if (
+            info.st_size > _FIX_MAX_FILE_BYTES
+            or getattr(info, "st_file_attributes", 0) & 0x400
+        ):
+            return None
+        return resolved
+    except (OSError, ValueError):
+        return None
+
+
+def _replace_subprocess_shell_line(line: str) -> tuple[str, str] | None:
+    import ast
+    import shlex
+
+    try:
+        parsed = ast.parse(line.strip())
+    except SyntaxError:
+        return None
+    calls = [n for n in ast.walk(parsed) if isinstance(n, ast.Call)]
+    for call in calls:
+        shell_kw = next((kw for kw in call.keywords if kw.arg == "shell"), None)
+        if (
+            shell_kw is None
+            or not isinstance(shell_kw.value, ast.Constant)
+            or shell_kw.value.value is not True
+            or not call.args
+            or not isinstance(call.args[0], ast.Constant)
+            or not isinstance(call.args[0].value, str)
+        ):
+            continue
+        cmd = call.args[0].value
+        if not cmd.strip() or any(ch in _SHELL_META for ch in cmd):
+            continue
+        try:
+            argv = shlex.split(cmd)
+        except ValueError:
+            continue
+        if not argv:
+            continue
+        lit = repr(cmd)
+        alt = '"' + cmd + '"' if '"' not in cmd else "'" + cmd + "'"
+        target = lit if lit in line else (alt if alt in line else None)
+        if target is None or "shell=True" not in line:
+            continue
+        patched = line.replace(target, repr(argv), 1).replace(
+            "shell=True", "shell=False", 1
+        )
+        return (
+            patched,
+            "Replace literal shell=True string with explicit argv list and shell=False.",
+        )
+    return None
+
+
+def _mechanical_line_patch(code: str, line: str) -> tuple[str, str] | None:
+    if "yaml.load(" in line and "Loader=" not in line and "YAML" in code:
+        return (
+            line.replace("yaml.load(", "yaml.safe_load(", 1),
+            "Replace unsafe yaml.load() with yaml.safe_load().",
+        )
+    if "verify=False" in line and (
+        "TLS" in code or "SSL" in code or "CERT" in code or "HTTP" in code
+    ):
+        return (
+            line.replace("verify=False", "verify=True", 1),
+            "Enable TLS certificate verification (verify=True).",
+        )
+    if "shell=True" in line and (
+        "COMMAND" in code or "SUBPROCESS" in code or "SHELL" in code
+    ):
+        return _replace_subprocess_shell_line(line)
+    return None
+
+
+def _verify_fix_in_sandbox(
+    rel: str, original_text: str, patched_text: str, code: str, line_no: int
+) -> dict[str, Any]:
+    import ast
+    import tempfile
+    from . import review_audits as audit
+
+    try:
+        ast.parse(patched_text)
+    except SyntaxError as exc:
+        return {
+            "verified": False,
+            "reason": f"Patched syntax invalid: {exc.msg}",
+            "before_count": None,
+            "after_count": None,
+        }
+
+    with tempfile.TemporaryDirectory(prefix="cf-fix-verify-") as td:
+        before_dir = Path(td) / "before"
+        after_dir = Path(td) / "after"
+        before_file = before_dir / rel
+        after_file = after_dir / rel
+        before_file.parent.mkdir(parents=True, exist_ok=True)
+        after_file.parent.mkdir(parents=True, exist_ok=True)
+        before_file.write_text(original_text, encoding="utf-8")
+        after_file.write_text(patched_text, encoding="utf-8")
+        r_before = audit.security_scan(before_dir, cache_enabled=False)
+        r_after = audit.security_scan(after_dir, cache_enabled=False)
+
+    f_before = r_before.get("findings", [])
+    f_after = r_after.get("findings", [])
+    still_present = any(
+        f.get("code") == code and f.get("line") == line_no for f in f_after
+    )
+    before_codes = {f.get("code") for f in f_before}
+    new_codes = sorted(
+        c for c in ({f.get("code") for f in f_after} - before_codes) if c
+    )
+    verified = (
+        (not still_present) and (not new_codes) and (len(f_after) < len(f_before))
+    )
+    return {
+        "verified": verified,
+        "reason": "Target finding eliminated with zero new findings in isolated sandbox."
+        if verified
+        else "Sandbox verification did not cleanly eliminate the target finding.",
+        "before_count": len(f_before),
+        "after_count": len(f_after),
+        "before_audit_sha256": r_before.get("audit_sha256"),
+        "after_audit_sha256": r_after.get("audit_sha256"),
+        "new_codes": new_codes,
+    }
+
+
+def _build_single_fix_proposal(
+    root: Path, finding: dict[str, Any], *, verify: bool
+) -> dict[str, Any] | None:
+    import difflib
+    import hashlib
+
+    rel = finding.get("path")
+    code = str(finding.get("code") or "")
+    line_no = finding.get("line")
+    if not isinstance(rel, str) or not isinstance(line_no, int) or line_no < 1:
+        return None
+    target = _safe_fix_file(root, rel)
+    if target is None:
+        return None
+    try:
+        original_text = target.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    lines = original_text.splitlines(keepends=True)
+    if line_no > len(lines):
+        return None
+    patch = _mechanical_line_patch(code, lines[line_no - 1])
+    if patch is None:
+        return None
+    patched_line, rationale = patch
+    patched_lines = list(lines)
+    patched_lines[line_no - 1] = patched_line
+    patched_text = "".join(patched_lines)
+    if patched_text == original_text:
+        return None
+    diff = "".join(
+        difflib.unified_diff(
+            lines, patched_lines, fromfile=f"a/{rel}", tofile=f"b/{rel}", n=2
+        )
+    )
+    proof = (
+        _verify_fix_in_sandbox(rel, original_text, patched_text, code, line_no)
+        if verify
+        else {
+            "verified": False,
+            "reason": "Sandbox verification skipped (verify=False).",
+        }
+    )
+    body = {
+        "path": rel,
+        "line": line_no,
+        "code": code,
+        "rationale": rationale,
+        "diff": diff,
+        "original_sha256": hashlib.sha256(original_text.encode("utf-8")).hexdigest(),
+        "patched_sha256": hashlib.sha256(patched_text.encode("utf-8")).hexdigest(),
+        "sandbox_proof": proof,
+        "verified": bool(proof.get("verified")),
+    }
+    return {**body, "proposal_sha256": _sha(body)}
+
+
+def propose_verified_fixes(
+    root: Path,
+    findings: list[dict[str, Any]],
+    *,
+    verify: bool = True,
+    max_proposals: int = 8,
+) -> dict[str, Any]:
+    """Generate read-only mechanical fix proposals proven in an isolated sandbox."""
+    workspace = Path(root).resolve()
+    proposals: list[dict[str, Any]] = []
+    seen: set[tuple[str, int, str]] = set()
+    limit = max(1, min(int(max_proposals), 16))
+    for finding in findings:
+        if len(proposals) >= limit:
+            break
+        if not isinstance(finding, dict):
+            continue
+        key = (
+            str(finding.get("path") or ""),
+            int(finding.get("line") or 0),
+            str(finding.get("code") or ""),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        item = _build_single_fix_proposal(workspace, finding, verify=verify)
+        if item is not None:
+            proposals.append(item)
+    return {
+        "schema": _VERIFIED_FIX_SCHEMA,
+        "proposals": proposals,
+        "total_proposals": len(proposals),
+        "verified_count": sum(1 for p in proposals if p.get("verified")),
+        "authority": {
+            "auto_apply": False,
+            "requires_human_approval": True,
+            "workspace_modified": False,
+            "publish": False,
+            "deploy": False,
+        },
+    }

@@ -553,9 +553,12 @@
       transition: background-color 200ms ease, border-color 200ms ease, box-shadow 200ms ease;
     }
     header.bar[data-stuck="true"] {
-      background: color-mix(in srgb, var(--bg) 78%, transparent);
+      background: color-mix(in srgb, var(--bg) 94%, transparent);
       -webkit-backdrop-filter: blur(14px) saturate(1.3); backdrop-filter: blur(14px) saturate(1.3);
       border-bottom-color: var(--border); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+    }
+    html[data-theme-switching="true"] *, html[data-theme-switching="true"] *::before {
+      transition: none !important;
     }
     #reconnect[hidden], #copy-fallback[hidden] { display: none; }
     #reconnect { color: var(--warm); border-color: rgba(255, 203, 107, 0.45); }
@@ -1094,6 +1097,273 @@
     #stream-badge { font-size: .72rem; padding: 3px 8px; }
     [data-theme="light"] #ops-drawer { box-shadow: 0 8px 20px rgba(24, 44, 64, 0.1); }
     [data-panel="true"] .ops-strip { padding: 6px 8px; font-size: .75rem; }
+    #router-drawer {
+      margin-top: 14px; border: 1px solid var(--border-strong); border-radius: 16px;
+      background: linear-gradient(180deg, var(--panel), var(--surface));
+      padding: 14px 16px; box-shadow: 0 12px 28px rgba(0, 0, 0, 0.22);
+    }
+    #router-drawer[hidden] { display: none; }
+    [data-theme="light"] #router-drawer { box-shadow: 0 8px 20px rgba(24, 44, 64, 0.1); }
+    .router-grid {
+      display: grid; gap: 8px; margin-top: 10px;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+    }
+    .router-chip {
+      padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--surface); font-size: .78rem; display: flex; flex-direction: column; gap: 3px;
+    }
+    .router-chip[data-route-state="passed"] { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+    .router-chip[data-route-state="blocked"] { border-color: color-mix(in srgb, var(--danger) 55%, transparent); }
+    .router-chip[data-route-state="pending"] { border-color: color-mix(in srgb, var(--warm) 50%, transparent); }
+    .router-chip[data-route-state="skipped"] { opacity: .68; }
+    .fix-list { display: grid; gap: 10px; margin-top: 12px; padding: 0; list-style: none; }
+    .fix-card {
+      border: 1px solid var(--border); border-radius: 12px; padding: 11px 13px;
+      background: var(--surface); display: grid; gap: 6px; font-size: .82rem;
+    }
+    .fix-card pre {
+      margin: 0; padding: 8px 10px; border-radius: 8px; overflow-x: auto;
+      background: var(--bg); border: 1px solid var(--border); font-size: .75rem;
+      line-height: 1.45; font-family: ui-monospace, Consolas, monospace;
+    }
+    /* Automated Factory Cooking Floor & Solo/Enterprise Gamification */
+    .foundry-floor {
+      margin-bottom: 14px; padding: 11px 14px; border-radius: 13px;
+      border: 1px solid var(--border);
+      background: linear-gradient(105deg, color-mix(in srgb, var(--accent) 8%, var(--surface)), color-mix(in srgb, var(--cyan) 5%, var(--panel)));
+      display: grid; gap: 8px;
+    }
+    .foundry-floor[data-cooking="true"] {
+      border-color: color-mix(in srgb, var(--warm) 62%, var(--accent));
+      box-shadow: 0 0 22px color-mix(in srgb, var(--warm) 18%, transparent);
+    }
+    .foundry-floor[data-alert="true"] {
+      border-color: color-mix(in srgb, var(--danger) 55%, transparent);
+      background: linear-gradient(105deg, color-mix(in srgb, var(--danger) 10%, var(--surface)), var(--panel));
+    }
+    .foundry-top {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
+    }
+    .foundry-title-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .foundry-status-pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 99px;
+      font-size: .75rem; font-weight: 800; letter-spacing: .04em; text-transform: uppercase;
+      border: 1px solid var(--border-strong); background: var(--panel); color: var(--accent);
+    }
+    .foundry-floor[data-cooking="true"] .foundry-status-pill {
+      color: var(--warm); border-color: color-mix(in srgb, var(--warm) 60%, transparent);
+    }
+    .foundry-floor[data-alert="true"] .foundry-status-pill {
+      color: var(--danger); border-color: color-mix(in srgb, var(--danger) 60%, transparent);
+    }
+    .foundry-metrics {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: .78rem; font-variant-numeric: tabular-nums;
+    }
+    .foundry-conveyor {
+      position: relative; height: 8px; border-radius: 99px; overflow: hidden;
+      background: color-mix(in srgb, var(--muted) 16%, var(--bg));
+      border: 1px solid var(--border);
+    }
+    .foundry-conveyor-belt {
+      position: absolute; inset: 0; width: 100%;
+      background: repeating-linear-gradient(
+        -55deg,
+        color-mix(in srgb, var(--accent) 42%, transparent) 0 10px,
+        color-mix(in srgb, var(--cyan) 32%, transparent) 10px 20px
+      );
+      background-size: 28px 100%; opacity: .35;
+    }
+    .foundry-floor[data-cooking="true"] .foundry-conveyor-belt {
+      background: repeating-linear-gradient(
+        -55deg,
+        var(--warm) 0 10px,
+        var(--accent) 10px 20px
+      );
+      background-size: 28px 100%; opacity: .92;
+      animation: foundry-belt 0.75s linear infinite;
+    }
+    .foundry-floor[data-tone-mode="enterprise"] .foundry-conveyor-belt { animation: none !important; opacity: .55; }
+    @keyframes foundry-belt { from { background-position: 0 0; } to { background-position: 28px 0; } }
+    @media (prefers-reduced-motion: reduce) { .foundry-conveyor-belt { animation: none !important; } }
+    .foundry-stages {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px;
+      font-size: .76rem; color: var(--muted);
+    }
+    .foundry-stage-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+    .foundry-stage-pills span {
+      padding: 2px 8px; border-radius: 99px; border: 1px solid var(--border); background: var(--surface); font-weight: 650;
+    }
+    .foundry-stage-pills span[data-lit="active"] { color: var(--warm); border-color: color-mix(in srgb, var(--warm) 55%, transparent); }
+    .foundry-stage-pills span[data-lit="done"] { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+    #foundry-mode-switch {
+      display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 9px;
+      border: 1px solid var(--border); background: var(--surface);
+    }
+    #foundry-mode-switch button {
+      min-height: 28px; padding: 2px 8px; font-size: .73rem; font-weight: 650;
+      border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--muted);
+    }
+    #foundry-mode-switch button[aria-pressed="true"] {
+      color: var(--text); background: var(--panel-2); border-color: var(--border-strong);
+    }
+    [data-theme="light"] .foundry-floor {
+      background: linear-gradient(105deg, #edf9f3, #eef6fb);
+    }
+    /* Blender-style 3D Isometric SVG Foundry Stage */
+    .foundry-stage-wrap {
+      position: relative;
+      border-radius: 11px;
+      overflow: hidden;
+      border: 1px solid color-mix(in srgb, var(--border-strong) 75%, transparent);
+      background:
+        radial-gradient(480px 180px at 36% 10%, color-mix(in srgb, var(--cyan) 16%, transparent), transparent 70%),
+        radial-gradient(420px 170px at 78% 15%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 72%),
+        linear-gradient(180deg, #0a121c 0%, #101b29 62%, #091018 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), inset 0 -10px 22px rgba(0, 0, 0, 0.34);
+    }
+    [data-theme="light"] .foundry-stage-wrap {
+      background:
+        radial-gradient(480px 180px at 36% 10%, rgba(10, 119, 163, 0.12), transparent 70%),
+        radial-gradient(420px 170px at 78% 15%, rgba(4, 116, 84, 0.12), transparent 72%),
+        linear-gradient(180deg, #e7f1f7 0%, #f4f9fc 62%, #dfe9f1 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 -8px 18px rgba(18, 42, 64, 0.08);
+    }
+    .foundry-scene {
+      display: block;
+      width: 100%;
+      height: auto;
+      max-height: 152px;
+      --fc-top: #2c4159;
+      --fc-left: #1d2c3f;
+      --fc-right: #121c29;
+      --fc-trim: #56ccf2;
+      --fc-grid: rgba(120, 180, 215, 0.14);
+      --fc-label: #9fb7cc;
+      --fc-core-a: #5ef2be;
+      --fc-core-b: #56ccf2;
+      --fc-rail-top: #31465e;
+      --fc-rail-side: #162231;
+      --fc-belt: #0c1520;
+    }
+    [data-theme="light"] .foundry-scene {
+      --fc-top: #ffffff;
+      --fc-left: #d6e3ee;
+      --fc-right: #b6c9da;
+      --fc-trim: #0a77a3;
+      --fc-grid: rgba(18, 52, 82, 0.1);
+      --fc-label: #325068;
+      --fc-core-a: #048c65;
+      --fc-core-b: #0a77a3;
+      --fc-rail-top: #c7d8e6;
+      --fc-rail-side: #96b0c6;
+      --fc-belt: #dce7f0;
+    }
+    .foundry-floor[data-cooking="true"] .foundry-scene {
+      --fc-core-a: #ffcb6b;
+      --fc-core-b: #5ef2be;
+    }
+    [data-theme="light"] .foundry-floor[data-cooking="true"] .foundry-scene {
+      --fc-core-a: #d97706;
+      --fc-core-b: #047454;
+    }
+    .foundry-floor[data-alert="true"] .foundry-scene {
+      --fc-core-a: #ff6b81;
+      --fc-core-b: #ff9f43;
+    }
+    .foundry-gear-cw, .foundry-gear-ccw {
+      transform-box: fill-box;
+      transform-origin: center;
+    }
+    .foundry-floor[data-cooking="true"] .foundry-gear-cw {
+      animation: foundry-spin-cw 2.8s linear infinite;
+    }
+    .foundry-floor[data-cooking="true"] .foundry-gear-ccw {
+      animation: foundry-spin-ccw 2.1s linear infinite;
+    }
+    .foundry-floor[data-cooking="true"] .foundry-belt-ticks {
+      animation: foundry-ticks 0.8s linear infinite;
+    }
+    .foundry-ingot {
+      opacity: .88;
+      transform: translateX(0px);
+    }
+    .foundry-floor[data-cooking="true"] .foundry-ingot-1 {
+      animation: foundry-ingot-ride 4.8s linear infinite;
+    }
+    .foundry-floor[data-cooking="true"] .foundry-ingot-2 {
+      animation: foundry-ingot-ride 4.8s linear -1.6s infinite;
+    }
+    .foundry-floor[data-cooking="true"] .foundry-ingot-3 {
+      animation: foundry-ingot-ride 4.8s linear -3.2s infinite;
+    }
+    .foundry-floor[data-cooking="true"] .foundry-laser {
+      animation: foundry-laser-scan 1.4s ease-in-out infinite;
+    }
+    .foundry-floor[data-cooking="true"] .foundry-press {
+      animation: foundry-press-stamp 1.6s ease-in-out infinite;
+    }
+    .foundry-floor[data-cooking="true"] .foundry-core-glow {
+      animation: foundry-core-pulse 1.5s ease-in-out infinite;
+    }
+    .foundry-floor[data-cooking="true"] .foundry-shield-core {
+      animation: foundry-shield-float 2.2s ease-in-out infinite;
+    }
+    .foundry-spark { opacity: 0; }
+    .foundry-floor[data-cooking="true"] .foundry-spark {
+      animation: foundry-spark-rise 1.9s ease-out infinite;
+    }
+    .foundry-floor[data-cooking="true"] .foundry-spark-2 { animation-delay: -0.65s; }
+    .foundry-floor[data-cooking="true"] .foundry-spark-3 { animation-delay: -1.3s; }
+    .foundry-floor[data-tone-mode="enterprise"] .foundry-scene * {
+      animation: none !important;
+    }
+    .foundry-floor[data-tone-mode="enterprise"] .foundry-spark { display: none; }
+    [data-paused="true"] .foundry-scene * { animation-play-state: paused !important; }
+    @media (prefers-reduced-motion: reduce) {
+      .foundry-scene * { animation: none !important; }
+      .foundry-spark { display: none; }
+    }
+    [data-panel="true"] .foundry-scene { max-height: 108px; }
+    @keyframes foundry-spin-cw { to { transform: rotate(360deg); } }
+    @keyframes foundry-spin-ccw { to { transform: rotate(-360deg); } }
+    @keyframes foundry-ticks { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -28; } }
+    @keyframes foundry-ingot-ride {
+      0% { transform: translateX(-12px); opacity: 0; }
+      8% { opacity: 1; }
+      90% { opacity: 1; }
+      100% { transform: translateX(650px); opacity: 0; }
+    }
+    @keyframes foundry-laser-scan {
+      0%, 100% { transform: translateY(0px); opacity: .95; }
+      50% { transform: translateY(15px); opacity: .45; }
+    }
+    @keyframes foundry-press-stamp {
+      0%, 100% { transform: translateY(0px); }
+      45% { transform: translateY(11px); }
+      60% { transform: translateY(11px); }
+    }
+    @keyframes foundry-core-pulse {
+      0%, 100% { opacity: .72; transform: scale(1); }
+      50% { opacity: 1; transform: scale(1.07); }
+    }
+    @keyframes foundry-shield-float {
+      0%, 100% { transform: translateY(0px); }
+      50% { transform: translateY(-4px); }
+    }
+    @keyframes foundry-spark-rise {
+      0% { transform: translate(0px, 0px) scale(.7); opacity: 0; }
+      20% { opacity: .95; }
+      100% { transform: translate(8px, -32px) scale(.25); opacity: 0; }
+    }
+    [data-theme="dark"] .chip {
+      background: var(--panel-2);
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+    [data-theme="dark"] .chip:hover {
+      background: color-mix(in srgb, var(--accent) 16%, var(--panel-2));
+      border-color: var(--accent);
+    }
   </style>
 </head>
 <body>
@@ -1114,6 +1384,7 @@
         <span id="connection" class="pill" data-state="idle" role="status">Connecting</span>
         <span id="stream-badge" class="ops-badge" data-tone="locked" title="Live update transport">Polling</span>
         <button id="ops-drawer-btn" type="button" aria-expanded="false" aria-controls="ops-drawer" title="Ops health, scan cache & Workspace Janitor (J)">Ops &amp; Janitor</button>
+        <button id="router-drawer-btn" type="button" aria-expanded="false" aria-controls="router-drawer" title="Smart 7-Brick Diff Router & Sandbox-Verified Fix Proposals (F)">Router &amp; Fixes</button>
         <a id="appforge-gallery" class="pill" href="/appforge" aria-label="AppForge designs">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
             <rect x="1" y="1" width="5.5" height="5.5" rx="1.2"/><rect x="9.5" y="1" width="5.5" height="5.5" rx="1.2"/>
@@ -1251,6 +1522,23 @@
       </div>
     </section>
 
+    <section id="router-drawer" aria-labelledby="router-drawer-title" hidden>
+      <div class="panel-head">
+        <h2 id="router-drawer-title">7-Brick Mission Router &amp; Sandbox-Verified Fixes</h2>
+        <div class="ops-strip-group">
+          <button type="button" id="router-refresh" class="chip">Refresh</button>
+          <button type="button" id="router-drawer-close" class="chip" aria-label="Close Router and Fixes drawer">Close (Esc)</button>
+        </div>
+      </div>
+      <p id="router-status" class="details" role="status">Analyzing changed workspace paths and sandbox-verifying safe mechanical fixes…</p>
+      <div id="router-grid" class="router-grid" aria-label="Change-aware brick routing"></div>
+      <div class="panel-head" style="margin-top:14px">
+        <h3 style="margin:0;font-size:.9rem">Sandbox-Verified Safe Fix Proposals</h3>
+        <span class="ops-badge" data-tone="locked">Read-only preview · No auto-apply</span>
+      </div>
+      <ul id="fix-list" class="fix-list"></ul>
+    </section>
+
     <section id="summary" class="summary" aria-label="Local activity statistics">
       <article class="stat-card stat-running">
         <div class="stat-label"><button type="button" class="stat-jump" data-show="running" aria-controls="operations" aria-describedby="running-count">Running now</button><span class="stat-badge">Live</span></div>
@@ -1308,7 +1596,7 @@
       <div class="pipeline-header">
         <h2 id="pipeline-title" tabindex="-1">Assembly pipeline</h2>
         <span id="work-signal" role="status" hidden></span>
-        <span class="live-flow-tag">Keys <span class="kbd">1</span>–<span class="kbd">7</span> inspect · <span class="kbd">R</span> recheck · <span class="kbd">J</span> ops · <span class="kbd">Space</span> pause · <span class="kbd">/</span> filter</span>
+        <span class="live-flow-tag">Keys <span class="kbd">1</span>–<span class="kbd">7</span> inspect · <span class="kbd">R</span> recheck · <span class="kbd">J</span> ops · <span class="kbd">F</span> router/fixes · <span class="kbd">Space</span> pause · <span class="kbd">/</span> filter</span>
       </div>
       <button type="button" id="focus-step" hidden aria-controls="brick-detail">Inspect the next action</button>
       <div id="live-handoff-banner" class="handoff-banner" data-active="false" role="status">
@@ -1316,6 +1604,212 @@
         <div id="handoff-banner-chain" class="handoff-chain">Waiting for an Assembly handoff</div>
         <button id="replay-flow" type="button" hidden aria-controls="handoff-banner-chain route-map">Replay handoffs</button>
       </div>
+      <section id="foundry-floor" class="foundry-floor" data-cooking="false" data-alert="false" data-tone-mode="solo" aria-label="Automated Factory Cooking Floor">
+        <div class="foundry-top">
+          <div class="foundry-title-wrap">
+            <span id="foundry-status-pill" class="foundry-status-pill">Foundry Ready</span>
+            <strong id="foundry-now-cooking" style="font-size:.86rem">Standing by for the next deterministic batch</strong>
+          </div>
+          <div class="foundry-metrics">
+            <span id="foundry-rank" class="ops-badge" data-tone="safe">Rank · Apprentice</span>
+            <span id="foundry-streak" class="ops-badge" data-tone="safe">Streak · 0 verified</span>
+            <span id="foundry-shields" class="ops-badge" data-tone="locked">Shields · 0 sealed</span>
+            <div id="foundry-mode-switch" role="group" aria-label="Foundry experience style">
+              <button type="button" id="foundry-style-solo" aria-pressed="true">Solo Foundry</button>
+              <button type="button" id="foundry-style-enterprise" aria-pressed="false">Enterprise Calm</button>
+            </div>
+          </div>
+        </div>
+        <div class="foundry-stage-wrap" aria-hidden="true">
+          <svg class="foundry-scene" viewBox="0 0 880 156" role="presentation" focusable="false">
+            <defs>
+              <linearGradient id="foundry-glass" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.48"/>
+                <stop offset="38%" stop-color="#8be9fd" stop-opacity="0.16"/>
+                <stop offset="100%" stop-color="#0b1522" stop-opacity="0.22"/>
+              </linearGradient>
+              <radialGradient id="foundry-plasma" cx="50%" cy="45%" r="55%">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+                <stop offset="42%" stop-color="var(--fc-core-a)" stop-opacity="0.92"/>
+                <stop offset="100%" stop-color="var(--fc-core-b)" stop-opacity="0"/>
+              </radialGradient>
+              <linearGradient id="foundry-ingot-top" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#e8fff7"/>
+                <stop offset="55%" stop-color="var(--fc-core-a)"/>
+                <stop offset="100%" stop-color="var(--fc-core-b)"/>
+              </linearGradient>
+              <linearGradient id="foundry-ingot-left" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="var(--fc-core-b)"/>
+                <stop offset="100%" stop-color="#0d3a4f"/>
+              </linearGradient>
+              <linearGradient id="foundry-ingot-right" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#0d5b49"/>
+                <stop offset="100%" stop-color="#07222d"/>
+              </linearGradient>
+              <linearGradient id="foundry-beam" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="var(--fc-core-a)" stop-opacity="0.72"/>
+                <stop offset="100%" stop-color="var(--fc-core-b)" stop-opacity="0.06"/>
+              </linearGradient>
+              <linearGradient id="foundry-shield-grad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+                <stop offset="35%" stop-color="var(--fc-core-a)"/>
+                <stop offset="100%" stop-color="var(--fc-core-b)"/>
+              </linearGradient>
+              <filter id="foundry-glow" x="-30%" y="-30%" width="160%" height="160%">
+                <feGaussianBlur stdDeviation="4" result="b"/>
+                <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+              </filter>
+              <filter id="foundry-ao" x="-15%" y="-15%" width="130%" height="145%">
+                <feDropShadow dx="0" dy="6" stdDeviation="4" flood-color="#020810" flood-opacity="0.34"/>
+              </filter>
+            </defs>
+
+            <!-- Isometric Blender-Studio Floor Grid -->
+            <g stroke="var(--fc-grid)" stroke-width="1">
+              <line x1="20" y1="126" x2="860" y2="126"/>
+              <line x1="45" y1="142" x2="835" y2="142"/>
+              <line x1="80" y1="114" x2="40" y2="150"/>
+              <line x1="210" y1="114" x2="170" y2="150"/>
+              <line x1="340" y1="114" x2="300" y2="150"/>
+              <line x1="470" y1="114" x2="430" y2="150"/>
+              <line x1="600" y1="114" x2="560" y2="150"/>
+              <line x1="730" y1="114" x2="690" y2="150"/>
+              <line x1="840" y1="114" x2="800" y2="150"/>
+            </g>
+
+            <!-- 3D Extruded Conveyor Belt Deck & Metallic Side Rails -->
+            <g filter="url(#foundry-ao)">
+              <polygon points="86,104 794,104 780,118 72,118" fill="var(--fc-belt)" stroke="var(--fc-rail-top)" stroke-width="1.2"/>
+              <polygon points="72,118 780,118 780,127 72,127" fill="var(--fc-rail-side)"/>
+              <polygon points="86,99 794,99 794,104 86,104" fill="var(--fc-rail-top)"/>
+              <!-- Illuminated moving conveyor belt treads -->
+              <line class="foundry-belt-ticks" x1="88" y1="111" x2="778" y2="111" stroke="var(--fc-core-a)" stroke-width="3.5" stroke-dasharray="10 18" stroke-linecap="round" opacity="0.72"/>
+              <!-- Drive rollers -->
+              <g fill="var(--fc-top)" stroke="var(--fc-trim)" stroke-width="1">
+                <circle cx="92" cy="122" r="4.5"/><circle cx="206" cy="122" r="4.5"/><circle cx="320" cy="122" r="4.5"/>
+                <circle cx="434" cy="122" r="4.5"/><circle cx="548" cy="122" r="4.5"/><circle cx="662" cy="122" r="4.5"/><circle cx="764" cy="122" r="4.5"/>
+              </g>
+            </g>
+
+            <!-- 3D Faceted Isometric Code Ingots riding the Conveyor -->
+            <g class="foundry-ingot foundry-ingot-1" filter="url(#foundry-glow)">
+              <polygon points="104,96 126,90 144,97 122,103" fill="url(#foundry-ingot-top)"/>
+              <polygon points="104,96 122,103 122,114 104,107" fill="url(#foundry-ingot-left)"/>
+              <polygon points="122,103 144,97 144,108 122,114" fill="url(#foundry-ingot-right)"/>
+              <line x1="113" y1="96" x2="131" y2="96" stroke="#ffffff" stroke-width="1.3" opacity="0.85"/>
+            </g>
+            <g class="foundry-ingot foundry-ingot-2" filter="url(#foundry-glow)">
+              <polygon points="104,96 126,90 144,97 122,103" fill="url(#foundry-ingot-top)"/>
+              <polygon points="104,96 122,103 122,114 104,107" fill="url(#foundry-ingot-left)"/>
+              <polygon points="122,103 144,97 144,108 122,114" fill="url(#foundry-ingot-right)"/>
+              <line x1="113" y1="96" x2="131" y2="96" stroke="#ffffff" stroke-width="1.3" opacity="0.85"/>
+            </g>
+            <g class="foundry-ingot foundry-ingot-3" filter="url(#foundry-glow)">
+              <polygon points="104,96 126,90 144,97 122,103" fill="url(#foundry-ingot-top)"/>
+              <polygon points="104,96 122,103 122,114 104,107" fill="url(#foundry-ingot-left)"/>
+              <polygon points="122,103 144,97 144,108 122,114" fill="url(#foundry-ingot-right)"/>
+              <line x1="113" y1="96" x2="131" y2="96" stroke="#ffffff" stroke-width="1.3" opacity="0.85"/>
+            </g>
+
+            <!-- STATION 1: 3D Isometric AST Extruder + Counter-Rotating Machined Gears -->
+            <g filter="url(#foundry-ao)">
+              <polygon points="50,48 94,32 138,48 94,64" fill="var(--fc-top)" stroke="var(--fc-trim)" stroke-width="1"/>
+              <polygon points="50,48 94,64 94,116 50,100" fill="var(--fc-left)"/>
+              <polygon points="94,64 138,48 138,100 94,116" fill="var(--fc-right)"/>
+              <!-- Extruder Hopper Bevel -->
+              <polygon points="70,38 94,28 118,38 94,48" fill="var(--fc-core-b)" opacity="0.35"/>
+              <!-- Machined Gear 1 (CW) -->
+              <g class="foundry-gear-cw" stroke="var(--fc-core-a)" stroke-width="2" fill="none">
+                <circle cx="74" cy="78" r="10"/>
+                <circle cx="74" cy="78" r="3.5" fill="var(--fc-core-a)"/>
+                <path d="M74 64v4M74 88v4M60 78h4M84 78h4M64 68l3 3M81 85l3 3M84 68l-3 3M67 85l-3 3"/>
+              </g>
+              <!-- Machined Gear 2 (CCW) -->
+              <g class="foundry-gear-ccw" stroke="var(--fc-core-b)" stroke-width="1.8" fill="none">
+                <circle cx="94" cy="87" r="7.5"/>
+                <circle cx="94" cy="87" r="2.5" fill="var(--fc-core-b)"/>
+                <path d="M94 76v3M94 95v3M83 87h3M102 87h3M86 79l2.5 2.5M99.5 92.5l2.5 2.5M102 79l-2.5 2.5M88.5 92.5l-2.5 2.5"/>
+              </g>
+              <text x="94" y="144" text-anchor="middle" fill="var(--fc-label)" font-size="10" font-weight="700" letter-spacing="0.06em">01 · AST EXTRUDER</text>
+            </g>
+
+            <!-- STATION 2: Glassmorphic Plasma Furnace & Security Laser Scanner -->
+            <g filter="url(#foundry-ao)">
+              <!-- Isometric Reactor Pedestal -->
+              <polygon points="274,88 320,74 366,88 320,102" fill="var(--fc-top)" stroke="var(--fc-trim)" stroke-width="1"/>
+              <polygon points="274,88 320,102 320,118 274,104" fill="var(--fc-left)"/>
+              <polygon points="320,102 366,88 366,104 320,118" fill="var(--fc-right)"/>
+              <!-- Volumetric Plasma Core -->
+              <ellipse class="foundry-core-glow" cx="320" cy="60" rx="28" ry="24" fill="url(#foundry-plasma)" filter="url(#foundry-glow)" style="transform-box:fill-box;transform-origin:center"/>
+              <!-- Glassmorphic Containment Cylinder -->
+              <path d="M294 34 C294 26 346 26 346 34 L346 84 C346 92 294 92 294 84 Z" fill="url(#foundry-glass)" stroke="var(--fc-trim)" stroke-width="1.2"/>
+              <ellipse cx="320" cy="34" rx="26" ry="7" fill="var(--fc-top)" stroke="var(--fc-core-a)" stroke-width="1.3"/>
+              <!-- Specular Blender Glass Highlight -->
+              <path d="M302 39 L302 80" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" opacity="0.45"/>
+              <!-- Sweeping Security Sensor Laser -->
+              <g class="foundry-laser" filter="url(#foundry-glow)">
+                <line x1="292" y1="62" x2="348" y2="62" stroke="var(--fc-core-a)" stroke-width="2.4" stroke-linecap="round"/>
+                <polygon points="295,62 345,62 338,94 302,94" fill="url(#foundry-beam)"/>
+              </g>
+              <!-- Rising Forge Sparks -->
+              <circle class="foundry-spark" cx="308" cy="40" r="2.2" fill="var(--fc-core-a)"/>
+              <circle class="foundry-spark foundry-spark-2" cx="324" cy="36" r="1.8" fill="#ffffff"/>
+              <circle class="foundry-spark foundry-spark-3" cx="334" cy="44" r="2" fill="var(--fc-core-b)"/>
+              <text x="320" y="144" text-anchor="middle" fill="var(--fc-label)" font-size="10" font-weight="700" letter-spacing="0.06em">02 · SECURITY REACTOR</text>
+            </g>
+
+            <!-- STATION 3: Deterministic Proof Hydraulic Gantry Press -->
+            <g filter="url(#foundry-ao)">
+              <!-- Twin 3D Isometric Pillars -->
+              <polygon points="508,36 522,31 536,36 522,41" fill="var(--fc-top)"/>
+              <polygon points="508,36 522,41 522,108 508,103" fill="var(--fc-left)"/>
+              <polygon points="522,41 536,36 536,103 522,108" fill="var(--fc-right)"/>
+              <polygon points="562,36 576,31 590,36 576,41" fill="var(--fc-top)"/>
+              <polygon points="562,36 576,41 576,108 562,103" fill="var(--fc-left)"/>
+              <polygon points="576,41 590,36 590,103 576,108" fill="var(--fc-right)"/>
+              <!-- Top Arch Crossbeam -->
+              <polygon points="504,29 549,17 594,29 549,41" fill="var(--fc-top)" stroke="var(--fc-trim)" stroke-width="1.1"/>
+              <polygon points="504,29 549,41 549,50 504,38" fill="var(--fc-left)"/>
+              <polygon points="549,41 594,29 594,38 549,50" fill="var(--fc-right)"/>
+              <!-- Reciprocating Hydraulic Proof Stamp -->
+              <g class="foundry-press">
+                <rect x="545" y="42" width="8" height="22" rx="2" fill="var(--fc-trim)"/>
+                <polygon points="526,64 549,56 572,64 549,72" fill="url(#foundry-ingot-top)" stroke="#ffffff" stroke-width="0.9"/>
+                <polygon points="526,64 549,72 549,81 526,73" fill="var(--fc-core-b)"/>
+                <polygon points="549,72 572,64 572,73 549,81" fill="#0d4a41"/>
+              </g>
+              <text x="549" y="144" text-anchor="middle" fill="var(--fc-label)" font-size="10" font-weight="700" letter-spacing="0.06em">03 · PROOF PRESS</text>
+            </g>
+
+            <!-- STATION 4: Cryptographic Receipt Vault & Floating 3D Shield Emblem -->
+            <g filter="url(#foundry-ao)">
+              <!-- Isometric Vault Pedestal -->
+              <polygon points="736,86 782,72 828,86 782,100" fill="var(--fc-top)" stroke="var(--fc-core-a)" stroke-width="1.2"/>
+              <polygon points="736,86 782,100 782,118 736,104" fill="var(--fc-left)"/>
+              <polygon points="782,100 828,86 828,104 782,118" fill="var(--fc-right)"/>
+              <!-- Orbital Holographic Ring -->
+              <ellipse cx="782" cy="56" rx="34" ry="10" fill="none" stroke="var(--fc-core-b)" stroke-width="1.5" stroke-dasharray="6 5" opacity="0.72"/>
+              <!-- Floating 3D Faceted Holographic Shield -->
+              <g class="foundry-shield-core" filter="url(#foundry-glow)">
+                <path d="M782 22 L805 31 L805 52 C805 68 794 79 782 85 C770 79 759 68 759 52 L759 31 Z" fill="url(#foundry-shield-grad)" stroke="#ffffff" stroke-width="1.2"/>
+                <path d="M782 24 L782 83 C771 77 761 67 761 52 L761 32 Z" fill="#ffffff" opacity="0.22"/>
+                <path d="M772 53 L779 60 L793 44" fill="none" stroke="#062820" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+              </g>
+              <text x="782" y="144" text-anchor="middle" fill="var(--fc-label)" font-size="10" font-weight="700" letter-spacing="0.06em">04 · RECEIPT SEAL</text>
+            </g>
+          </svg>
+        </div>
+        <div class="foundry-conveyor" aria-hidden="true"><div class="foundry-conveyor-belt"></div></div>
+        <div class="foundry-stages">
+          <div id="foundry-stage-pills" class="foundry-stage-pills">
+            <span data-stage="parse" data-lit="idle">1 · Parse AST</span>
+            <span data-stage="security" data-lit="idle">2 · Security Sensors</span>
+            <span data-stage="proof" data-lit="idle">3 · Deterministic Proof</span>
+            <span data-stage="seal" data-lit="idle">4 · Receipt Seal</span>
+          </div>
+          <span id="foundry-caption">Verified local receipts only · Gamification never approves a release</span>
+        </div>
+      </section>
       <div class="lane">
         <svg id="route-map" aria-hidden="true" style="display:none">
           <defs><marker id="tip" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
@@ -1637,8 +2131,11 @@
     }
     const themeToggle = document.getElementById("theme-toggle");
     function applyTheme(dark) {
+      document.documentElement.dataset.themeSwitching = "true";
       document.documentElement.dataset.theme = dark ? "dark" : "light";
       themeToggle.setAttribute("aria-checked", String(dark));
+      void document.documentElement.offsetHeight;
+      delete document.documentElement.dataset.themeSwitching;
     }
     applyTheme(requestedTheme === "dark");
     themeToggle.addEventListener("click", () => {
@@ -1820,10 +2317,15 @@
       if (event.key === "Escape") {
         const drawer = document.getElementById("ops-drawer");
         if (drawer && !drawer.hidden) { event.preventDefault(); toggleOpsDrawer(false); return; }
+        const rDrawer = document.getElementById("router-drawer");
+        if (rDrawer && !rDrawer.hidden) { event.preventDefault(); toggleRouterDrawer(false); return; }
       }
       if (event.key === "/") { event.preventDefault(); searchInput.focus(); return; }
       if (event.key === "j" || event.key === "J") {
         event.preventDefault(); toggleOpsDrawer(); return;
+      }
+      if (event.key === "f" || event.key === "F") {
+        event.preventDefault(); toggleRouterDrawer(); return;
       }
       if (event.key === "r" || event.key === "R") {
         if (!pilotCheck.hidden && !pilotCheck.disabled && !paused && !failures) {
@@ -3920,7 +4422,80 @@
       paintOperations(rows);
       paintCoach(data);
       paintOps(data);
+      paintFoundryFloor(data, running, completed, resolved);
       drawScope(data);
+    }
+    const foundryFloor = document.getElementById("foundry-floor");
+    const foundryStatusPill = document.getElementById("foundry-status-pill");
+    const foundryNowCooking = document.getElementById("foundry-now-cooking");
+    const foundryRankEl = document.getElementById("foundry-rank");
+    const foundryStreakEl = document.getElementById("foundry-streak");
+    const foundryShieldsEl = document.getElementById("foundry-shields");
+    const foundryStyleSolo = document.getElementById("foundry-style-solo");
+    const foundryStyleEnterprise = document.getElementById("foundry-style-enterprise");
+    const foundryStageSpans = Array.from(document.querySelectorAll("#foundry-stage-pills span"));
+    let foundryStyle = query.get("style") === "enterprise" ? "enterprise" : "solo";
+    let lastFoundryArgs = null;
+    function setFoundryStyle(mode) {
+      foundryStyle = mode === "enterprise" ? "enterprise" : "solo";
+      foundryFloor.dataset.toneMode = foundryStyle;
+      foundryStyleSolo.setAttribute("aria-pressed", String(foundryStyle === "solo"));
+      foundryStyleEnterprise.setAttribute("aria-pressed", String(foundryStyle === "enterprise"));
+      if (lastFoundryArgs) paintFoundryFloor(...lastFoundryArgs);
+    }
+    foundryStyleSolo.addEventListener("click", () => setFoundryStyle("solo"));
+    foundryStyleEnterprise.addEventListener("click", () => setFoundryStyle("enterprise"));
+    setFoundryStyle(foundryStyle);
+    function paintFoundryFloor(data, running, completed, resolved) {
+      lastFoundryArgs = [data, running, completed, resolved];
+      const ent = foundryStyle === "enterprise";
+      const rows = data.operations || [];
+      const activeList = Array.isArray(running) ? running : [];
+      const cooking = activeList.length > 0 || ["PREPARING", "CHECKING"].includes(data.assistant?.state);
+      const openIssues = Number(attentionCount.textContent) || 0;
+      const alertState = !cooking && openIssues > 0;
+      foundryFloor.dataset.cooking = String(cooking);
+      foundryFloor.dataset.alert = String(alertState);
+      // Compute consecutive passing completed runs from newest operation backward
+      let streak = 0;
+      for (const row of rows) {
+        if (row.status === "running") continue;
+        if (row.exit_code === 0 && !["BLOCK", "INCOMPLETE"].includes(row.verdict)) streak++;
+        else break;
+      }
+      const proofsCaught = Number(data.proof_outcomes?.caught || 0);
+      const shields = completed + resolved + proofsCaught;
+      const tier = shields >= 25 ? (ent ? "Tier 4 · Principal" : "Principal Foundry")
+        : shields >= 10 ? (ent ? "Tier 3 · Verified" : "Master Forger")
+        : shields >= 3 ? (ent ? "Tier 2 · Active" : "Machinist")
+        : (ent ? "Tier 1 · Onboarding" : "Apprentice");
+      foundryRankEl.textContent = (ent ? "Maturity · " : "Rank · ") + tier;
+      foundryStreakEl.textContent = (ent ? "Consecutive pass · " : "Streak · ") + streak + (ent ? "" : " verified");
+      foundryShieldsEl.textContent = (ent ? "Controls sealed · " : "Shields · ") + shields + (ent ? "" : " forged");
+      if (cooking) {
+        const active = activeList[0];
+        const brickName = active ? (names[active.brick] || active.brick) : "Code Factory";
+        const actLabel = active ? actionName(active) : (data.assistant?.state === "PREPARING" ? "Preparing staged scan" : "Checking staged");
+        const ms = active && Number.isFinite(active.elapsed_ms) ? " · " + elapsed(active.elapsed_ms) : "";
+        foundryStatusPill.textContent = ent ? "Verification Active" : "Cooking Live";
+        foundryNowCooking.textContent = (ent ? "Executing deterministic pipeline · " : "Forging deterministic output · ") + brickName + " · " + actLabel + ms;
+        foundryStageSpans.forEach((el, idx) => {
+          el.dataset.lit = idx === 0 ? "done" : idx <= 2 ? "active" : "idle";
+        });
+      } else if (alertState) {
+        foundryStatusPill.textContent = ent ? "Action Required" : "Line Hold · Repair";
+        foundryNowCooking.textContent = openIssues + (openIssues === 1 ? " open check needs deterministic verification before sealing." : " open checks need deterministic verification before sealing.");
+        foundryStageSpans.forEach((el, idx) => {
+          el.dataset.lit = idx < 2 ? "done" : idx === 2 ? "active" : "idle";
+        });
+      } else {
+        const passed = data.daily_check?.verdict === "PASS" || completed > 0;
+        foundryStatusPill.textContent = ent ? (passed ? "Audit Ready" : "Pipeline Idle") : (passed ? "Batch Sealed ✓" : "Foundry Ready");
+        foundryNowCooking.textContent = passed
+          ? (ent ? "All recent local checks sealed with deterministic receipts." : "Fresh deterministic output sealed — ready for your next change.")
+          : (ent ? "Waiting for next staged change or local verification command." : "Standing by — stage a change or run a brick to fire up the line.");
+        foundryStageSpans.forEach(el => { el.dataset.lit = passed ? "done" : "idle"; });
+      }
     }
     const streamBadge = document.getElementById("stream-badge");
     const opsDrawer = document.getElementById("ops-drawer");
@@ -4061,6 +4636,96 @@
     opsDrawerBtn.addEventListener("click", () => toggleOpsDrawer());
     document.getElementById("ops-drawer-close").addEventListener("click", () => toggleOpsDrawer(false));
     document.getElementById("ops-health-refresh").addEventListener("click", () => refreshOpsHealth());
+    const routerDrawer = document.getElementById("router-drawer");
+    const routerDrawerBtn = document.getElementById("router-drawer-btn");
+    async function refreshRouterAndFixes() {
+      const statusEl = document.getElementById("router-status");
+      const gridEl = document.getElementById("router-grid");
+      const fixEl = document.getElementById("fix-list");
+      statusEl.textContent = "Routing changed files across all 7 bricks & verifying safe fixes in sandbox…";
+      try {
+        const hdr = {"X-Factory-Studio-Token": token};
+        const [rRes, fRes] = await Promise.all([
+          fetch("/api/live/brick-router", {headers: hdr, signal: pollSignal()}),
+          fetch("/api/live/fixes", {headers: hdr, signal: pollSignal()}),
+        ]);
+        if (!rRes.ok || !fRes.ok) throw new Error("unavailable");
+        const routed = await rRes.json();
+        const fixes = await fRes.json();
+        const rr = routed.release_readiness || {};
+        statusEl.textContent =
+          "Scope: " + (routed.diff_scope || "clean") + " (" + (routed.total_paths || 0) + " files) · " +
+          (rr.required_count || 0) + " required bricks · " +
+          (rr.ready_for_human_review ? "Ready for human review" : "Checks pending or blocked");
+        const order = ["factory", "specline", "forge", "hsf", "prestige", "appforge", "redteam"];
+        gridEl.replaceChildren(...order.map(key => {
+          const info = (routed.bricks || {})[key] || {status: "skipped", reason: "Out of scope"};
+          const div = document.createElement("div");
+          div.className = "router-chip";
+          const st = info.status === "skipped" ? "skipped" : (info.live_verdict || "pending");
+          div.dataset.routeState = st;
+          const title = document.createElement("strong");
+          title.textContent = (names[key] || key) + " · " + st.toUpperCase();
+          const detail = document.createElement("span");
+          detail.className = "details";
+          detail.textContent = info.status === "required"
+            ? info.matched_count + " file(s) · " + info.reason
+            : "Skipped (no matching diff)";
+          div.append(title, detail);
+          return div;
+        }));
+        const props = Array.isArray(fixes.proposals) ? fixes.proposals : [];
+        if (!props.length) {
+          const emptyLi = document.createElement("li");
+          emptyLi.className = "details";
+          emptyLi.textContent = "No mechanical safe-fix proposals for the current diff.";
+          fixEl.replaceChildren(emptyLi);
+        } else {
+          fixEl.replaceChildren(...props.map(p => {
+            const li = document.createElement("li");
+            li.className = "fix-card";
+            const head = document.createElement("div");
+            head.className = "panel-head";
+            const title = document.createElement("strong");
+            title.textContent = p.code + " · " + p.path + ":" + p.line;
+            const badge = document.createElement("span");
+            badge.className = "ops-badge";
+            badge.dataset.tone = p.verified ? "safe" : "warn";
+            badge.textContent = p.verified ? "Sandbox Verified ✓" : "Advisory Only";
+            const copyBtn = document.createElement("button");
+            copyBtn.type = "button";
+            copyBtn.className = "chip";
+            copyBtn.textContent = "Copy diff";
+            copyBtn.addEventListener("click", async () => {
+              try {
+                await navigator.clipboard.writeText(p.diff || "");
+                copyBtn.textContent = "Copied ✓";
+                setTimeout(() => { copyBtn.textContent = "Copy diff"; }, 1800);
+              } catch { copyBtn.textContent = "Select diff below"; }
+            });
+            head.append(title, badge, copyBtn);
+            const why = document.createElement("span");
+            why.className = "details";
+            why.textContent = p.rationale || "";
+            const pre = document.createElement("pre");
+            pre.textContent = p.diff || "";
+            li.append(head, why, pre);
+            return li;
+          }));
+        }
+      } catch {
+        statusEl.textContent = "Router & Verified Fixes endpoints unavailable in this session.";
+      }
+    }
+    function toggleRouterDrawer(force) {
+      const nextOpen = typeof force === "boolean" ? force : routerDrawer.hidden;
+      routerDrawer.hidden = !nextOpen;
+      routerDrawerBtn.setAttribute("aria-expanded", String(nextOpen));
+      if (nextOpen) refreshRouterAndFixes();
+    }
+    routerDrawerBtn.addEventListener("click", () => toggleRouterDrawer());
+    document.getElementById("router-drawer-close").addEventListener("click", () => toggleRouterDrawer(false));
+    document.getElementById("router-refresh").addEventListener("click", () => refreshRouterAndFixes());
     let streamRevision = 0;
     let streamController = null;
     let streamActive = false;

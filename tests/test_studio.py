@@ -8967,3 +8967,91 @@ def test_stage_receipt_refuses_an_unrelated_run_manifest(tmp_path):
         verification.stage_record_matches(
             tmp_path, "proof", "first", {"sequence_position": 1}
         )
+
+
+def test_propose_verified_fixes_proves_patches_in_sandbox_without_mutating_workspace(
+    tmp_path,
+):
+    from factoryline.fix_workflow import propose_verified_fixes
+    from factoryline.review_audits import security_scan
+
+    target = tmp_path / "unsafe_cfg.py"
+    original = (
+        "import subprocess, yaml\n\n"
+        "def load_cfg(raw: str):\n"
+        "    return yaml.load(raw)\n\n"
+        "def list_dir():\n"
+        "    return subprocess.run('ls -la', shell=True)\n"
+    )
+    target.write_text(original, encoding="utf-8")
+    scan = security_scan(tmp_path, cache_enabled=False)
+    res = propose_verified_fixes(tmp_path, scan.get("findings", []), verify=True)
+
+    assert res["schema"] == "factory.verified-fix-proposals.v1"
+    assert res["authority"]["auto_apply"] is False
+    assert res["authority"]["workspace_modified"] is False
+    assert target.read_text(encoding="utf-8") == original
+    assert res["total_proposals"] >= 1
+    assert res["verified_count"] >= 1
+    assert any(
+        "yaml.safe_load(" in p["diff"] and p["verified"] for p in res["proposals"]
+    )
+
+
+def test_live_brick_router_and_fixes_endpoints_are_token_gated_and_read_only(tmp_path):
+    import subprocess
+    import time
+    from http.server import ThreadingHTTPServer
+    from factoryline.cli_studio import route_bricks_for_paths
+    from factoryline.live_activity import LiveOperation, live_directory
+    from factoryline.studio import _ActivityHandler
+
+    routed = route_bricks_for_paths(
+        ["factoryline/studio_live.html", "factoryline/auth_token.py", "docs/spec.md"]
+    )
+    assert routed["schema"] == "factory.brick-router.v1"
+    assert {"factory", "specline", "forge", "prestige", "redteam"} <= set(
+        routed["required_bricks"]
+    )
+    assert "appforge" in routed["skipped_bricks"]
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "app.py").write_text(
+        "import yaml\ndef parse(s: str):\n    return yaml.load(s)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "ui.html").write_text("<main>ok</main>\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "app.py", "ui.html"], check=True)
+
+    directory = live_directory(tmp_path, create=True)
+    LiveOperation(directory, "factory", "check", "codex").record(
+        status="finished", exit_code=0
+    )
+
+    handler = type(
+        "RouterActivity",
+        (_ActivityHandler,),
+        {"studio_root": tmp_path, "studio_token": "route-tok"},
+    )
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        server.daemon_threads = True
+        server.last_view = time.monotonic()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        addr = server.server_address
+        hdr = {"X-Factory-Studio-Token": "route-tok"}
+        try:
+            assert _ops_http(addr, "GET", "/api/live/brick-router")[0] == 403
+            assert _ops_http(addr, "GET", "/api/live/fixes")[0] == 403
+
+            st, router_data = _ops_http(addr, "GET", "/api/live/brick-router", hdr)
+            assert st == 200 and router_data["diff_scope"] == "staged"
+            assert "prestige" in router_data["required_bricks"]
+            assert router_data["bricks"]["factory"]["live_verdict"] == "passed"
+
+            st2, fixes_data = _ops_http(addr, "GET", "/api/live/fixes", hdr)
+            assert st2 == 200 and fixes_data["authority"]["auto_apply"] is False
+            assert fixes_data["verified_count"] >= 1
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)

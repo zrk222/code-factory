@@ -3704,7 +3704,58 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         if self.path == "/api/live/ops-health":
             self._serve_ops_health()
             return True
+        if self.path == "/api/live/brick-router":
+            self._serve_brick_router()
+            return True
+        if self.path == "/api/live/fixes":
+            self._serve_verified_fixes()
+            return True
         return False
+
+    def _serve_brick_router(self) -> None:
+        from .cli_studio import brick_router_snapshot
+
+        if (
+            not self._has_local_host()
+            or not self._has_valid_token()
+            or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
+        ):
+            self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+            return
+        snap = live_view_snapshot(self.studio_root)
+        self._json(200, brick_router_snapshot(self.studio_root, snap))
+
+    def _serve_verified_fixes(self) -> None:
+        from .cli_studio import _changed_workspace_paths
+        from .fix_workflow import propose_verified_fixes
+        from .review_audits import security_scan
+
+        if (
+            not self._has_local_host()
+            or not self._has_valid_token()
+            or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
+        ):
+            self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+            return
+        paths, scope = _changed_workspace_paths(self.studio_root)
+        py_targets = [p for p in paths if p.lower().endswith(".py")]
+        if not py_targets:
+            payload = propose_verified_fixes(self.studio_root, [], verify=False)
+            payload["diff_scope"] = scope
+            self._json(200, payload)
+            return
+        report = security_scan(
+            self.studio_root, max_files=min(64, max(20, len(py_targets) + 8))
+        )
+        target_set = set(py_targets)
+        scoped_findings = [
+            f for f in report.get("findings", []) if f.get("path") in target_set
+        ]
+        payload = propose_verified_fixes(
+            self.studio_root, scoped_findings, verify=True, max_proposals=6
+        )
+        payload["diff_scope"] = scope
+        self._json(200, payload)
 
     def do_GET(self) -> None:
         if not self._has_local_host():
