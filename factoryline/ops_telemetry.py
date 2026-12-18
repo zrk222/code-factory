@@ -12,7 +12,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import tempfile
 import time
 import uuid
 from collections import OrderedDict
@@ -315,8 +314,6 @@ def provenance_cache_key(package_dir: Path) -> str:
 
 
 def _provenance_cache_dir() -> Path:
-    import os
-
     configured = os.environ.get("FACTORYLINE_CACHE_DIR") or os.environ.get(
         "XDG_CACHE_HOME"
     )
@@ -355,7 +352,6 @@ def _cached_provenance() -> dict[str, Any]:
 
 
 def _write_provenance_cache(cache: Path, value: dict[str, Any]) -> None:
-    import os
     import tempfile
 
     try:
@@ -391,25 +387,6 @@ _LOCAL_POLICIES = {
 }
 
 
-def _install_ignore(marker: Path, contents: bytes) -> None:
-    """Publish complete bytes without replacing a file or opening a link target."""
-    if os.path.lexists(marker):
-        return
-    fd, path = tempfile.mkstemp(dir=marker.parent, prefix=".ignore-", suffix=".tmp")
-    pending = Path(path)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(contents)
-        if os.name == "nt":
-            pending.rename(marker)
-        else:
-            os.link(pending, marker)
-    except FileExistsError:
-        pass
-    finally:
-        pending.unlink(missing_ok=True)
-
-
 def _lifecycle_directory(root: Path) -> Path:
     """Never follow links or replace a project-owned ignore policy."""
     folder = root
@@ -420,8 +397,10 @@ def _lifecycle_directory(root: Path) -> Path:
         if folder.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
             raise ValueError("Linked telemetry directory")
     if (root / ".git").exists():
+        from .repo_coordination import install_local_ignore
+
         for name, contents in _LOCAL_POLICIES.items():
-            _install_ignore(root / name, contents)
+            install_local_ignore(root / name, contents)
     return folder
 
 
