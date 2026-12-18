@@ -1263,7 +1263,7 @@ def test_clerk_profile_requires_dedicated_tenant_and_valid_public_url(tmp_path):
         raise AssertionError("public URL must not contain credentials")
 
 
-def test_clerk_mcp_jwt_requires_valid_resource_signature_and_read_scope():
+def _clerk_test_signer():
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     numbers = key.public_key().public_numbers()
 
@@ -1303,6 +1303,105 @@ def test_clerk_mcp_jwt_requires_valid_resource_signature_and_read_scope():
         )
         return f"{header}.{body}.{encode(signature)}"
 
+    return jwks, claims, token
+
+
+@pytest.mark.parametrize(
+    "fixed", [False, True], ids=["distinct-tenants", "fixed-tenant"]
+)
+def test_authenticated_account_matrix(tmp_path, fixed):
+    """Exercise the real auth verifier and storage with isolated synthetic subjects."""
+    database = os.environ.get("FACTORY_META_TEST_DATABASE") or str(tmp_path / "pair.db")
+    if os.environ.get("FACTORY_META_TEST_DATABASE"):
+        assert is_postgres(database)
+    jwks, claims, sign = _clerk_test_signer()
+    namespace = uuid4().hex
+    owners = [
+        (namespace, "a"),
+        (namespace if fixed else namespace + "-two", "b" if fixed else "a"),
+    ]
+
+    def verify(token):
+        return verify_clerk_mcp_token(token, jwks, claims["iss"], claims["aud"])
+
+    def connect():
+        return MetaConnectorAPI(
+            database,
+            verify,
+            authorization_url="https://id.example/authorize",
+            token_url="https://id.example/token",
+            fixed_tenant=namespace if fixed else None,
+            entitled_subjects=frozenset(owners),
+        )
+
+    def issue(identity, scope="cf.audit.read"):
+        tenant, subject = identity
+        payload = {**claims, "sub": subject, "scope": scope, "exp": claims["iat"] + 600}
+        if not fixed:
+            payload["tenant_id"] = tenant
+        return sign(payload)
+
+    app = connect()
+    writers = [issue(owner, "cf.audit.read cf.audit.write") for owner in owners]
+    ids = []
+    try:
+        for i, writer in enumerate(writers):
+            snapshot = {**_snapshot(), "commit_sha": "ab"[i] * 40}
+            status, body, _ = _call(app, "POST", "/v1/audits", snapshot, token=writer)
+            assert status == "201 Created"
+            ids.append(body["id"])
+        assert len(set(ids)) == 2
+        for i, owner in enumerate(owners):
+            _assert_read_boundary(connect(), issue(owner), ids[i], ids[1 - i])
+        if fixed:
+            wrong = sign(
+                {
+                    **claims,
+                    "tenant_id": namespace + "-wrong",
+                    "exp": claims["iat"] + 600,
+                }
+            )
+            assert _mcp_call(app, "tools/list", token=wrong)[0] == "401 Unauthorized"
+    finally:
+        for writer in writers:
+            assert _call(app, "DELETE", "/v1/account", token=writer)[0] == "200 OK"
+
+
+def _assert_read_boundary(app, token, own, other):
+    def read(path):
+        return _call(app, "GET", "/v1/audits" + path, token=token)[:2]
+
+    def rpc(name, params):
+        status, body, _ = _mcp_call(
+            app, "tools/call", {"name": name, "arguments": params}, token=token
+        )
+        assert status == "200 OK"
+        return body["result"]
+
+    listed = read("")[1]
+    assert [row["id"] for row in listed["items"]] == [own]
+    assert rpc("list_audits", {})["structuredContent"]["items"] == listed["items"]
+    for suffix, tool in (
+        ("", "get_audit"),
+        ("/findings", "get_findings"),
+        ("/coverage", "get_coverage"),
+        ("/repair-plan", "get_repair_plan"),
+    ):
+        status, allowed = read("/" + own + suffix)
+        assert status == "200 OK"
+        assert rpc(tool, {"audit_id": own})["structuredContent"] == allowed
+        status, denied = read("/" + other + suffix)
+        assert status == "404 Not Found" and denied["error"]["code"] == "NOT_FOUND"
+        assert rpc(tool, {"audit_id": other}) == {
+            "isError": True,
+            "content": [{"type": "text", "text": "audit not found"}],
+        }
+    assert _call(app, "DELETE", "/v1/audits/" + own, token=token)[0] == "403 Forbidden"
+    assert read("/" + own)[0] == "200 OK"
+
+
+def test_clerk_mcp_jwt_requires_valid_resource_signature_and_read_scope():
+    jwks, claims, token = _clerk_test_signer()
     valid = token(claims)
     assert (
         verify_clerk_mcp_token(valid, jwks, claims["iss"], claims["aud"])["sub"]
@@ -1314,7 +1413,7 @@ def test_clerk_mcp_jwt_requires_valid_resource_signature_and_read_scope():
         bad_signature,
         token({**claims, "aud": "https://other.example/mcp"}),
         token({**claims, "scope": "cf.audit.write"}),
-        token({**claims, "exp": now - 10_000}),
+        token({**claims, "exp": claims["iat"] - 10_000}),
     ):
         with pytest.raises(ClerkTokenError):
             verify_clerk_mcp_token(invalid, jwks, claims["iss"], claims["aud"])

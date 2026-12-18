@@ -425,6 +425,8 @@ establish complete coverage. The default command can return 0 with
 - **See which check comes next.** Choose Guided, Professional or Mission Control in Live. Follow the seven bricks from the current change to its evidence.
 - **Prove a repair.** Rehearse a First Proof assertion in isolation. Recheck the same change before accepting the repair.
 - **Catch conflicts before merge.** Review interactions between queued changes and inspect local fleet results.
+- **Check account isolation.** Signed test users exercise REST and MCP access in both directions on isolated databases. Public readiness passed. Production account isolation and paid redemption remain unverified.
+- **Keep high-risk findings visible.** Critical and credential findings cannot receive new risk acceptances. Reviewed false-positive disputes require a different approver and expire within 30 days. Existing legacy acceptances lapse on January 20, 2027.
 - **Q16 remains unscored.** This release makes no new held-out recall or precision claim.
 - [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.54.0)
 

@@ -1475,6 +1475,7 @@
         "pytest",
         "-q",
         "--junitxml=.factory/github-proof-review/muse-signed-read-scope.xml",
+        "tests/test_meta_connector_api.py::test_authenticated_account_matrix",
         "tests/test_meta_connector_api.py::test_hosted_boundary_requires_auth_challenge",
         "tests/test_meta_connector_api.py::test_muse_signed_read_bound_to_scope_account_payload_and_expiry",
         "tests/test_meta_connector_api.py::test_muse_denied_excluded_and_unconfigured_reads_do_not_receive_proof",
