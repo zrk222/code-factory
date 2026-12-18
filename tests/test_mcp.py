@@ -247,6 +247,8 @@ def test_mcp_status_declares_default_stdio_and_zero_authority_boundary(tmp_path:
         "factory.agent_proof_mission",
         "factory.jetbrains_handshake",
         "factory.jetbrains_handshake_status",
+        "factory.lease_status",
+        "factory.verify_receipt",
     ]
     assert status["resources"] == ["factory://status", "factory://graph"]
     assert all(value is False for value in status["authority"].values())
@@ -2387,3 +2389,310 @@ def test_tool_definitions_keep_catalogue_order_and_annotations_isolated():
     assert tools[1]["annotations"]["readOnlyHint"] is True
     assert tool_definitions(policy) == original
     assert any(tool["annotations"]["openWorldHint"] for tool in original)
+
+
+def test_sqlite_wal_telemetry_policy_leases_and_pr_cockpit(tmp_path):
+    import sqlite3
+
+    from factoryline.mcp_replay import render_pr_cockpit_markdown
+    from factoryline.ops_telemetry import (
+        acquire_workspace_lease,
+        active_workspace_leases,
+        load_ops_policy,
+        record_wal_event,
+        release_workspace_lease,
+        save_ops_policy,
+    )
+
+    saved = save_ops_policy(
+        tmp_path,
+        {
+            "resolution_mode": "auto_resolve_safe",
+            "paused": False,
+            "breaker_open": False,
+        },
+    )
+    assert saved["saved"] is True
+    assert load_ops_policy(tmp_path)["resolution_mode"] == "auto_resolve_safe"
+
+    db_file = tmp_path / ".factory" / "live" / "telemetry.sqlite3"
+    assert db_file.is_file()
+    with sqlite3.connect(str(db_file)) as conn:
+        mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+    assert str(mode).lower() == "wal"
+
+    record_wal_event(
+        tmp_path, brick="factory", action="scan", status="finished", elapsed_ms=142
+    )
+
+    lease_a = acquire_workspace_lease(
+        tmp_path,
+        "claude-code-1",
+        ["factoryline/studio.py"],
+        host="claude",
+        ttl_seconds=60,
+    )
+    assert lease_a["acquired"] is True
+    # Overlapping path for another agent must report conflict fail-closed
+    conflict = acquire_workspace_lease(
+        tmp_path, "codex-2", ["factoryline/studio.py"], host="codex", ttl_seconds=60
+    )
+    assert conflict["acquired"] is False
+    assert conflict["conflicts"][0]["held_by"] == "claude-code-1"
+    assert active_workspace_leases(tmp_path)["active_count"] == 1
+
+    rel = release_workspace_lease(
+        tmp_path, "claude-code-1", lease_id=lease_a["lease_id"]
+    )
+    assert rel["released_count"] == 1
+    assert active_workspace_leases(tmp_path)["active_count"] == 0
+
+    md = render_pr_cockpit_markdown(
+        {"verdict": "PASS", "audit_sha256": "b" * 64, "findings": []},
+        brick_router={
+            "bricks": [
+                {
+                    "brick": "factory",
+                    "label": "Code Factory",
+                    "status": "passed",
+                    "matched_count": 2,
+                    "reason": "Core security scan",
+                }
+            ]
+        },
+        waiver_evaluation={
+            "waived_count": 0,
+            "expired_waivers": [],
+            "invalid_waivers": [],
+        },
+        roi={"measured_pairs": 1, "token_delta": -1200, "elapsed_delta_ms": -450},
+    )
+    assert "<!-- code-factory-cockpit -->" in md
+    assert "**Code Factory**" in md
+    assert "Measured paired ROI" in md
+
+
+def test_mcp_lease_and_verify_receipt_tools_are_fail_closed(tmp_path):
+    import hashlib
+    import json
+
+    from factoryline import mcp
+    from factoryline.ops_telemetry import (
+        acquire_workspace_lease,
+        release_workspace_lease,
+    )
+
+    # Acquire lease via local SQLite WAL coordinator and inspect read-only via MCP
+    lease = acquire_workspace_lease(
+        tmp_path,
+        "antigravity-worker",
+        ["factoryline/ops_telemetry.py"],
+        host="antigravity",
+        ttl_seconds=120,
+    )
+    assert lease["acquired"] is True
+    status_res = mcp.dispatch(
+        {
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": {"name": "factory.lease_status", "arguments": {}},
+        },
+        tmp_path,
+    )
+    status_body = _content(status_res)
+    assert status_body["active_count"] == 1
+    assert status_body["leases"][0]["agent_id"] == "antigravity-worker"
+    assert (
+        release_workspace_lease(
+            tmp_path, "antigravity-worker", lease_id=lease["lease_id"]
+        )["released_count"]
+        == 1
+    )
+
+    # A self-hash cannot substitute for a verified signature.
+    receipt_body = {"schema": "factory.demo.v1", "verdict": "PASS"}
+    canonical = json.dumps(
+        receipt_body, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    receipt_doc = {
+        **receipt_body,
+        "receipt_sha256": hashlib.sha256(canonical).hexdigest(),
+    }
+    receipt_path = tmp_path / ".factory" / "demo-receipt.json"
+    receipt_path.parent.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(receipt_doc, indent=2).encode("utf-8")
+    receipt_path.write_bytes(raw)
+
+    ok = mcp.dispatch(
+        {
+            "jsonrpc": "2.0",
+            "id": 103,
+            "method": "tools/call",
+            "params": {
+                "name": "factory.verify_receipt",
+                "arguments": {
+                    "path": ".factory/demo-receipt.json",
+                    "expected_sha256": hashlib.sha256(raw).hexdigest(),
+                },
+            },
+        },
+        tmp_path,
+    )
+    ok_body = _content(ok)
+    assert ok_body["verified"] is False
+    assert ok_body["status"] == "UNSIGNED"
+    assert ok_body["embedded_digest_verified"] is True
+
+    # Tamper with verdict without updating receipt_sha256 -> MUST fail closed
+    tampered = {**receipt_doc, "verdict": "FORGED_PASS"}
+    receipt_path.write_text(json.dumps(tampered), encoding="utf-8")
+    bad = mcp.dispatch(
+        {
+            "jsonrpc": "2.0",
+            "id": 104,
+            "method": "tools/call",
+            "params": {
+                "name": "factory.verify_receipt",
+                "arguments": {"path": ".factory/demo-receipt.json"},
+            },
+        },
+        tmp_path,
+    )
+    bad_body = _content(bad)
+    assert bad_body["verified"] is False
+    assert bad_body["embedded_digest_verified"] is False
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"{}", b'{"a": 1, "a": 2}', b"x" * 2_000_001],
+    ids=["missing-digest", "duplicate", "oversized"],
+)
+def test_receipt_invalid_input_fails_closed(tmp_path, content):
+    from factoryline.mcp_replay import verify_workspace_receipt
+
+    (tmp_path / "input.json").write_bytes(content)
+    result = verify_workspace_receipt(tmp_path, "input.json")
+    assert result["verified"] is False
+    assert result["status"] == "INVALID"
+
+
+def test_receipt_refuses_in_workspace_symlink(tmp_path):
+    from factoryline.mcp_replay import verify_workspace_receipt
+
+    target = tmp_path / "target.json"
+    target.write_text("{}", encoding="utf-8")
+    try:
+        (tmp_path / "alias.json").symlink_to(target)
+    except OSError:
+        pytest.skip("symbolic links unavailable")
+    assert "linked" in verify_workspace_receipt(tmp_path, "alias.json")["reason"]
+
+
+def test_pr_cockpit_treats_input_as_text():
+    from factoryline.mcp_replay import render_pr_cockpit_markdown
+
+    injected = "` @owner [label](https://example.org) | <script>\n## heading"
+    markdown = render_pr_cockpit_markdown(
+        {"verdict": injected},
+        brick_router={"bricks": [{"label": injected, "reason": injected}]},
+    )
+    assert "@owner" not in markdown and "https://" not in markdown
+    assert "<script>" not in markdown and "\n## heading" not in markdown
+    assert "&#124;" in markdown and "&#96;" in markdown
+
+
+def test_lease_status_is_read_only_even_when_expired(tmp_path):
+    import sqlite3
+    from factoryline.ops_telemetry import (
+        acquire_workspace_lease,
+        active_workspace_leases,
+    )
+
+    db = tmp_path / ".factory/live/telemetry.sqlite3"
+    assert active_workspace_leases(tmp_path)["active_count"] == 0
+    assert not db.parent.exists()
+    assert acquire_workspace_lease(
+        tmp_path, "ide", ["./src"], now_ts=1, ttl_seconds=10
+    )["acquired"]
+    assert active_workspace_leases(tmp_path, now_ts=11)["active_count"] == 0
+    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as reader:
+        assert reader.execute("SELECT COUNT(*) FROM agent_leases").fetchone() == (1,)
+    assert active_workspace_leases(tmp_path, now_ts=9)["active_count"] == 1
+
+
+def test_lease_status_rejects_linked_state_and_invalid_paths(tmp_path):
+    import os
+    from factoryline.ops_telemetry import (
+        acquire_workspace_lease,
+        active_workspace_leases,
+    )
+
+    for unsafe in (["C:/other"], ["src//x"], ["src/./a"], ["../a"], ["/home"], "abc"):
+        with pytest.raises(ValueError):
+            acquire_workspace_lease(tmp_path, "ide", unsafe)
+    db = tmp_path / ".factory/live/telemetry.sqlite3"
+    db.parent.mkdir(parents=True)
+    other = tmp_path / "external"
+    other.write_bytes(b"never read")
+    os.link(other, db)
+    assert active_workspace_leases(tmp_path)["state"] == "UNAVAILABLE"
+    with pytest.raises(ValueError):
+        acquire_workspace_lease(tmp_path, "ide", ["src"])
+    assert other.read_bytes() == b"never read"
+
+
+@pytest.mark.parametrize("scenario", ["short", "conflicting", "persistent", "other"])
+def test_replace_t3_settings_preserves_newer_edits(tmp_path, monkeypatch, scenario):
+    from factoryline.mcp_setup import _replace_t3_settings
+
+    target = tmp_path / "settings.json"
+    target.write_bytes(b"{}")
+    temp = tmp_path / "pending"
+    temp.write_bytes(b'{"new":true}')
+    replace = type(target).replace
+    delays = []
+    attempts = []
+
+    def locked(src, dst):
+        attempts.append(dst)
+        if scenario == "short" and len(attempts) > 1:
+            return replace(src, dst)
+        if scenario == "conflicting":
+            target.write_bytes(b'{"operator":true}')
+        error = PermissionError("test lock")
+        error.winerror = {"short": 5, "persistent": 32, "conflicting": 33, "other": 87}[
+            scenario
+        ]
+        raise error
+
+    monkeypatch.setattr(type(target), "replace", locked)
+    monkeypatch.setattr("time.sleep", delays.append)
+    if scenario == "short":
+        _replace_t3_settings(temp, target, b"{}")
+        assert target.read_bytes() == b'{"new":true}' and len(attempts) == 2
+    else:
+        with pytest.raises(PermissionError if scenario == "other" else McpSetupError):
+            _replace_t3_settings(temp, target, b"{}")
+        assert len(attempts) == (6 if scenario == "persistent" else 1)
+        assert target.read_bytes() == (
+            b'{"operator":true}' if scenario == "conflicting" else b"{}"
+        )
+    assert sum(delays) <= 0.25
+
+
+def test_receipt_helpers_have_one_definition_and_compat_digest(tmp_path):
+    import json
+
+    from factoryline import compat_sha, mcp_replay, ops_telemetry
+
+    assert not hasattr(ops_telemetry, "RECEIPT_VERIFY_SCHEMA")
+    assert not hasattr(ops_telemetry, "_SHA256_RE")
+    assert mcp_replay._strip_dot_slash is ops_telemetry._strip_dot_slash
+    body = {"schema": "x", "verdict": "PASS", "note": "caf\u00e9"}
+    (tmp_path / "r.json").write_text(
+        json.dumps({**body, "receipt_sha256": compat_sha(body)}), "utf-8"
+    )
+    result = mcp_replay.verify_workspace_receipt(tmp_path, "r.json")
+    assert result["status"] == "UNSIGNED" and result["verified"] is False

@@ -3542,26 +3542,20 @@ _FRAME_LOCK = threading.Lock()
 class _ActivityHandler(_LiveTransport, _StudioHandler):
     _forbidden_actions = FORBIDDEN_ACTIONS
 
-    def _package_status(self, root):
-        from .continuation import persisted_intent_view
-
-        from .live_activity import _package_view
-
-        return _package_view(root, persisted_intent_view)
-
-    @staticmethod
-    def _scan_cache_stats():
+    def _ops_metrics(self):
         from .audit_action_refs import static_scan_cache_stats
+        from .ops_telemetry import active_workspace_leases
 
-        return static_scan_cache_stats()
+        return {
+            "scan_cache": static_scan_cache_stats(),
+            "agent_leases": active_workspace_leases(self.studio_root),
+        }
 
     frame_ancestors = ACTIVITY_FRAME_ANCESTORS
     image_sources = "'self' blob:"
 
     def handle(self):
-        from .live_activity import app_scope
-
-        with app_scope(getattr(self.server, "workflow_scope", None)):
+        with live.app_scope(getattr(self.server, "workflow_scope", None)):
             super().handle()
 
     def _scope_pulse(self):
@@ -3757,12 +3751,15 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
 
     def _read_evidence(self, root):
         if self.path == "/api/live/receipt":
-            from .live_activity import check_live_stage
-
-            return check_live_stage(root, self.headers.get("X-Factory-Stage"))
+            return live.check_live_stage(root, self.headers.get("X-Factory-Stage"))
         if self.path == "/api/live/studio":
             return {"status": _latest_reviewed_proof(self.studio_root)["status"]}
         return self._package_status(root)
+
+    def _package_status(self, root):
+        from .continuation import persisted_intent_view
+
+        return live._package_view(root, persisted_intent_view)
 
     def _activity_gallery(self):
         if self.path.partition("?")[0] == "/appforge":

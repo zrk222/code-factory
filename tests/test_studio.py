@@ -7218,6 +7218,7 @@ def test_live_viewer_stays_out_of_git_add(tmp_path, monkeypatch):
                 "panel.json",
                 "fleet-counts.json",
                 "viewer.lock",
+                "recheck.lock",
                 "popup-3210.once",
             ):
                 (directory / name).write_bytes(b"{}")
@@ -9077,6 +9078,21 @@ def test_live_ops_health_and_semi_autonomous_circuit_breaker(tmp_path):
                 assert st == 200 and health["schema"] == "factory.live-ops-health.v1"
                 assert "deploy" in health["forbidden_actions"] and health["assisted"]
 
+                assert "scan_cache" in health
+                assert health["agent_leases"]["active_count"] == 0
+                assert not (tmp_path / ".factory/live/telemetry.sqlite3").exists()
+                from factoryline.ops_telemetry import acquire_workspace_lease
+
+                assert acquire_workspace_lease(tmp_path, "reader", ["src"])["acquired"]
+                st, status = _ops_http(
+                    addr,
+                    "GET",
+                    "/api/live/ops-health",
+                    {"X-Factory-Studio-Token": "ops-tok"},
+                )
+                assert st == 200 and status["agent_leases"]["active_count"] == 1
+                assert status["agent_leases"]["leases"][0]["agent_id"] == "reader"
+
                 for bad, code in (
                     ({"deploy": True}, 403),
                     ({"resolution_mode": "auto_deploy"}, 400),
@@ -9578,3 +9594,79 @@ def test_live_router_current_pr_brick_evidence(tmp_path, monkeypatch):
     stale = read(live._review_context)
     assert not stale["release_readiness"]["passed_required"]
     assert not stale["release_readiness"]["ready_for_human_review"]
+
+
+def test_live_recheck_exclusive_across_editor_processes(tmp_path):
+    import subprocess
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+    from factoryline.cli_studio import LiveAssistant, _claim_staged_check
+    from factoryline.live_activity import app_scope, live_directory
+
+    directory = live_directory(tmp_path, create=True)
+    index = tmp_path / "index"
+    index.write_bytes(b"snapshot")
+    invoked = []
+
+    def request(action):
+        invoked.append(action)
+        index.write_bytes(b"different snapshot")
+        return {"verdict": "PASS", "receipt_sha256": "a" * 64}
+
+    # Exercise the same OS lock in another interpreter and force an unclean exit.
+    script = (
+        "from factoryline.cli_studio import _claim_staged_check\n"
+        "from pathlib import Path\nimport sys\n"
+        "with _claim_staged_check(Path(sys.argv[1])) as held:\n"
+        " print(held,flush=True)\n sys.stdin.read(1)\n"
+    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pilot = LiveAssistant(tmp_path, directory, "codex", request, pool, index)
+        pilot.set_policy(resolution_mode="auto_resolve_safe")
+        pilot.stamp = pilot._index_stamp()
+        with subprocess.Popen(
+            [sys.executable, "-c", script, str(directory)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        ) as child:
+            try:
+                assert (
+                    pool.submit(child.stdout.readline).result(timeout=20).strip()
+                    == "True"
+                )
+                assert (
+                    pilot._approved_recheck(pilot.stamp, pilot.policy_revision)[1]
+                    == "DEFERRED"
+                )
+                assert pilot.recheck()
+                assert pilot.pending.result(timeout=5)[1] == "DEFERRED"
+                assert not invoked and pilot.auto_rechecks_triggered == 0
+                assert pilot.ops_status()["last_receipt_sha256"] is None
+                with app_scope("different-app"):
+                    with _claim_staged_check(
+                        live_directory(tmp_path, create=True)
+                    ) as free:
+                        assert free
+            finally:
+                child.kill()
+                child.wait(timeout=10)
+        assert pilot.recheck()
+        assert pilot.pending.result(timeout=5)[1] == "STALE"
+        assert invoked == ["check"]
+        assert pilot.ops_status()["last_verdict"] is None
+        assert not list(directory.glob("operation-*.daily"))
+        assert pilot.status()["state"] == "WAITING"
+
+
+def test_live_recheck_does_not_follow_lock_alias(tmp_path):
+    import os
+    from factoryline.cli_studio import _claim_staged_check
+
+    source = tmp_path / "source"
+    source.write_bytes(b"original")
+    os.link(source, tmp_path / "recheck.lock")
+    with pytest.raises(ValueError):
+        with _claim_staged_check(tmp_path):
+            pytest.fail("Unexpected dispatch")
+    assert source.read_bytes() == b"original"

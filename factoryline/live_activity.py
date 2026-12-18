@@ -610,7 +610,7 @@ def _live_directory_at(workspace: Path, *, create: bool = False) -> Path:
         install_local_ignore(
             directory / ".gitignore",
             b"/.gitignore\n/viewer.json\n/viewer-builds.json\n/viewer.lock\n"
-            b"/panel.json\n/popup-[0-9]*.once\n/fleet-counts.json\n/bridge-report.json\n"
+            b"/recheck.lock\n/telemetry.sqlite3*\n/panel.json\n/popup-[0-9]*.once\n/fleet-counts.json\n/bridge-report.json\n"
             b"/operation-*.json\n/operation-*.daily\n",
         )
     return directory
@@ -3863,7 +3863,7 @@ class _LiveTransport:
         payload = {
             "schema": "factory.live-ops-health.v1",
             "janitor": janitor,
-            "scan_cache": self._scan_cache_stats(),
+            **self._ops_metrics(),
             "live_stream": {
                 "transport": "sse",
                 "active_clients": clients,
