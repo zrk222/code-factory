@@ -3114,3 +3114,69 @@ def test_launch_receipt_and_report_when_auth_is_missing(tmp_path, monkeypatch):
     assert gl.publish_report_card(gl.MARKER, run, repo="test/one", pr=17) == "created"
     assert calls[-1][0][-1] == "repos/test/one/issues/17/comments"
     assert json.loads(calls[-1][1]) == {"body": gl.MARKER}
+
+
+def test_contract_shared_primitives_validate_and_persist_atomically(tmp_path):
+    from factoryline import CodedError
+    from factoryline.contract import (
+        bounded_text,
+        load_json_object,
+        require_candidate_identity,
+        write_atomic_bytes,
+    )
+
+    target = tmp_path / "nested" / "out.json"
+    written = write_atomic_bytes(
+        target, b'{"ok": true}', force=False, on_exists=lambda: CodedError("E_EX", "ex")
+    )
+    assert written == target and target.read_bytes() == b'{"ok": true}'
+    # Identical bytes succeed without force; differing bytes fail closed.
+    assert (
+        write_atomic_bytes(
+            target,
+            b'{"ok": true}',
+            force=False,
+            on_exists=lambda: CodedError("E_EX", "ex"),
+        )
+        == target
+    )
+    with pytest.raises(CodedError, match="ex"):
+        write_atomic_bytes(
+            target,
+            b'{"ok": false}',
+            force=False,
+            on_exists=lambda: CodedError("E_EX", "ex"),
+        )
+    assert load_json_object(target, CodedError, "E_JSON") == {"ok": True}
+    bad = tmp_path / "list.json"
+    bad.write_text("[1, 2]", encoding="utf-8")
+    with pytest.raises(CodedError, match="object"):
+        load_json_object(bad, CodedError, "E_JSON")
+
+    assert (
+        bounded_text("  hello ", "f", limit=10, error_type=CodedError, code="E_TXT")
+        == "hello"
+    )
+    with pytest.raises(CodedError, match="bounded"):
+        bounded_text("   ", "f", limit=10, error_type=CodedError, code="E_TXT")
+
+    ident = require_candidate_identity(
+        {"a": " 1 ", "b": "2"},
+        "cand",
+        ("a", "b"),
+        text_fn=lambda v, fld, *, limit=200: bounded_text(
+            v, fld, limit=limit, error_type=CodedError, code="E_TXT"
+        ),
+        error_type=CodedError,
+        code="E_CAND",
+    )
+    assert ident == {"a": "1", "b": "2"}
+    with pytest.raises(CodedError, match="object"):
+        require_candidate_identity(
+            "bad",
+            "cand",
+            ("a",),
+            text_fn=lambda v, fld, *, limit=200: str(v),
+            error_type=CodedError,
+            code="E_CAND",
+        )
