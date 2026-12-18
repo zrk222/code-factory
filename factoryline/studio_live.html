@@ -1283,6 +1283,16 @@
     .foundry-floor[data-just-sealed="true"] .foundry-shield-core {
       animation: foundry-seal-burst 950ms cubic-bezier(.16, 1, .3, 1) 1 !important;
     }
+    .foundry-station-node { transition: opacity 220ms ease, filter 220ms ease; }
+    .foundry-floor[data-cooking="true"] .foundry-station-node { opacity: .52; }
+    .foundry-floor[data-cooking="true"][data-station="parse"] .foundry-station-node[data-station-node="1"],
+    .foundry-floor[data-cooking="true"][data-station="security"] .foundry-station-node[data-station-node="2"],
+    .foundry-floor[data-cooking="true"][data-station="proof"] .foundry-station-node[data-station-node="3"],
+    .foundry-floor[data-cooking="true"][data-station="multi"] .foundry-station-node:is([data-station-node="2"],[data-station-node="3"]),
+    .foundry-floor[data-just-sealed="true"] .foundry-station-node[data-station-node="4"] {
+      opacity: 1;
+      filter: drop-shadow(0 0 8px var(--fc-core-a));
+    }
     .foundry-gear-cw, .foundry-gear-ccw {
       transform-box: fill-box;
       transform-origin: center;
@@ -1642,6 +1652,7 @@
         <div class="foundry-top">
           <div class="foundry-title-wrap">
             <span id="foundry-status-pill" class="foundry-status-pill">Foundry Ready</span>
+            <span id="foundry-phase-chip" class="ops-badge" data-tone="locked">Phase · Standby</span>
             <strong id="foundry-now-cooking" style="font-size:.86rem">Standing by for the next deterministic batch</strong>
             <span id="foundry-handoff-chip" class="ops-badge" data-tone="locked" hidden></span>
           </div>
@@ -1747,7 +1758,7 @@
             </g>
 
             <!-- STATION 1: 3D Isometric AST Extruder + Counter-Rotating Machined Gears -->
-            <g filter="url(#foundry-ao)">
+            <g class="foundry-station-node" data-station-node="1" filter="url(#foundry-ao)">
               <polygon points="50,48 94,32 138,48 94,64" fill="var(--fc-top)" stroke="var(--fc-trim)" stroke-width="1"/>
               <polygon points="50,48 94,64 94,116 50,100" fill="var(--fc-left)"/>
               <polygon points="94,64 138,48 138,100 94,116" fill="var(--fc-right)"/>
@@ -1769,7 +1780,7 @@
             </g>
 
             <!-- STATION 2: Glassmorphic Plasma Furnace & Security Laser Scanner -->
-            <g filter="url(#foundry-ao)">
+            <g class="foundry-station-node" data-station-node="2" filter="url(#foundry-ao)">
               <!-- Isometric Reactor Pedestal -->
               <polygon points="274,88 320,74 366,88 320,102" fill="var(--fc-top)" stroke="var(--fc-trim)" stroke-width="1"/>
               <polygon points="274,88 320,102 320,118 274,104" fill="var(--fc-left)"/>
@@ -1794,7 +1805,7 @@
             </g>
 
             <!-- STATION 3: Deterministic Proof Hydraulic Gantry Press -->
-            <g filter="url(#foundry-ao)">
+            <g class="foundry-station-node" data-station-node="3" filter="url(#foundry-ao)">
               <!-- Twin 3D Isometric Pillars -->
               <polygon points="508,36 522,31 536,36 522,41" fill="var(--fc-top)"/>
               <polygon points="508,36 522,41 522,108 508,103" fill="var(--fc-left)"/>
@@ -1817,7 +1828,7 @@
             </g>
 
             <!-- STATION 4: Cryptographic Receipt Vault & Floating 3D Shield Emblem -->
-            <g filter="url(#foundry-ao)">
+            <g class="foundry-station-node" data-station-node="4" filter="url(#foundry-ao)">
               <!-- Isometric Vault Pedestal -->
               <polygon points="736,86 782,72 828,86 782,100" fill="var(--fc-top)" stroke="var(--fc-core-a)" stroke-width="1.2"/>
               <polygon points="736,86 782,100 782,118 736,104" fill="var(--fc-left)"/>
@@ -4465,6 +4476,7 @@
     const foundryStatusPill = document.getElementById("foundry-status-pill");
     const foundryNowCooking = document.getElementById("foundry-now-cooking");
     const foundryHandoffChip = document.getElementById("foundry-handoff-chip");
+    const foundryPhaseChip = document.getElementById("foundry-phase-chip");
     const foundryRankEl = document.getElementById("foundry-rank");
     const foundryStreakEl = document.getElementById("foundry-streak");
     const foundryShieldsEl = document.getElementById("foundry-shields");
@@ -4559,6 +4571,8 @@
       foundryStreakEl.textContent = (ent ? "Consecutive pass · " : "Streak · ") + streak + (ent ? "" : " verified");
       foundryShieldsEl.textContent = (ent ? "Controls sealed · " : "Shields · ") + shields + (ent ? "" : " forged");
       if (paused) {
+        foundryPhaseChip.textContent = "Phase · Paused";
+        foundryPhaseChip.dataset.tone = "warn";
         foundryStatusPill.textContent = "Paused";
         foundryNowCooking.textContent = "Live stream paused — click Resume updates to sync with Code Factory.";
         foundryStageSpans.forEach(el => { el.dataset.lit = "idle"; });
@@ -4577,8 +4591,15 @@
           : station === "security" ? ["done", "active", "idle", "idle"]
           : station === "proof" ? ["done", "done", "active", "idle"]
           : ["done", "active", "active", "idle"];
+        foundryPhaseChip.textContent = station === "parse" ? "Phase 1 / 4 · Parse AST"
+          : station === "security" ? "Phase 2 / 4 · Security Sensors"
+          : station === "proof" ? "Phase 3 / 4 · Deterministic Proof"
+          : "Phase 2–3 / 4 · Parallel Turbo";
+        foundryPhaseChip.dataset.tone = "warn";
         foundryStageSpans.forEach((el, idx) => { el.dataset.lit = litMap[idx]; });
       } else if (alertState) {
+        foundryPhaseChip.textContent = "Phase 2 / 4 · Line Hold";
+        foundryPhaseChip.dataset.tone = "danger";
         foundryStatusPill.textContent = ent ? "Action Required" : "Line Hold · Repair";
         foundryNowCooking.textContent = openIssues + (openIssues === 1 ? " open check halted conveyor — verify fix before sealing." : " open checks halted conveyor — verify fixes before sealing.");
         foundryStageSpans.forEach((el, idx) => {
@@ -4590,6 +4611,8 @@
         foundryNowCooking.textContent = passed
           ? (ent ? "All recent local checks sealed with deterministic receipts." : "Fresh deterministic output sealed — ready for your next change.")
           : (ent ? "Waiting for next staged change or local verification command." : "Standing by — stage a change or run a brick to fire up the line.");
+        foundryPhaseChip.textContent = passed ? "Phase 4 / 4 · Receipt Sealed ✓" : "Phase · Standby (0 / 4)";
+        foundryPhaseChip.dataset.tone = passed ? "safe" : "locked";
         foundryStageSpans.forEach(el => { el.dataset.lit = passed ? "done" : "idle"; });
       }
     }
