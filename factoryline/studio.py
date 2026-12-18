@@ -29,6 +29,7 @@ from .graph_authorization import (
     run_authorized_reality_check,
 )
 from .graph_ops import graph_ops_html, graph_ops_snapshot
+from . import live_activity as live
 from .live_activity import (
     _LiveTransport,
     activity_identity,
@@ -78,6 +79,8 @@ from .app_builder import (
     _studio_bound_preview_bytes,
 )
 from .studio_evidence import (
+    _changed_workspace_paths,
+    brick_router_snapshot as route_change,
     StudioRequestError as StudioRequestError,
     _decision_inputs as _decision_inputs,
     _decision_status as _decision_status,
@@ -3580,15 +3583,13 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         return (pin, self._scope_pulse(), daily) if pin else None
 
     def _conditional_scope(self, root):
-        from .live_activity import _workspace_operations
-
         saved = getattr(self.server, "staged_view", None)
         if not saved or monotonic() >= saved[0]:
             return None
         _, pin, response = saved
         if self.headers.get("If-None-Match") != response[1]:
             return None
-        _, daily = _workspace_operations(root)
+        _, daily = live._workspace_operations(root)
         if (
             pin == self._staged_pin(root, daily or {})
             and saved is self.server.staged_view
@@ -3597,7 +3598,6 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         return None
 
     def _context(self, root):
-        from .live_activity import _review_context, _workspace_operations
         from .repo_coordination import _review_git_state
 
         self.server.staged_view = self._verified_pin = None
@@ -3607,10 +3607,10 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             )
         except (OSError, ValueError):
             self.server.review_paths, initial_head = (), None
-        _, daily = _workspace_operations(root)
+        _, daily = live._workspace_operations(root)
         start = self._scope_pulse()
         pin = self._staged_pin(root, daily or {})
-        view = _review_context(root, daily or {}, initial_head=initial_head)
+        view = live._review_context(root, daily or {}, initial_head=initial_head)
         if start != self._scope_pulse() or (
             pin and pin != self._staged_pin(root, daily or {})
         ):
@@ -3706,7 +3706,27 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         if self.path == "/api/live/ops-health":
             self._serve_ops_health()
             return True
+        if self.path in ("/api/live/brick-router", "/api/live/fixes"):
+            self._serve_router_or_fixes()
+            return True
         return False
+
+    def _serve_router_or_fixes(self) -> None:
+        same = self.headers.get("Sec-Fetch-Site", "same-origin") == "same-origin"
+        if not (self._has_local_host() and self._has_valid_token() and same):
+            self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+            return
+        root = self.studio_root
+        if self.path == "/api/live/brick-router":
+            view = live_view_snapshot(root)
+            route = route_change(
+                root, view, live._review_context, live._dependency_input
+            )
+            self._json(200, route)
+            return
+        from .fix_workflow import live_verified_fixes
+
+        self._json(200, live_verified_fixes(root, *_changed_workspace_paths(root)))
 
     def do_GET(self) -> None:
         if not self._has_local_host():

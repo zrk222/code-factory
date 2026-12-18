@@ -4623,7 +4623,7 @@ def _assert_live_productivity(page, expect):
     expect(page.locator("#week-chart i")).to_have_count(7)
     expect(page.locator("#capacity")).to_contain_text("768 MiB")
     expect(page.locator("#capacity")).to_contain_text("0 model tokens")
-    page.get_by_role("button", name="Focused", exact=True).click()
+    page.get_by_role("button", name="Guided", exact=True).click()
     expect(page.locator("#pilot-help")).to_be_visible()
     page.set_viewport_size({"width": 360, "height": 820})
     assert page.evaluate("document.body.scrollWidth <= innerWidth")
@@ -9175,3 +9175,406 @@ def test_stage_receipt_refuses_an_unrelated_run_manifest(tmp_path):
         verification.stage_record_matches(
             tmp_path, "proof", "first", {"sequence_position": 1}
         )
+
+
+def test_propose_verified_fixes_proves_patches_in_sandbox_without_mutating_workspace(
+    tmp_path,
+):
+    from factoryline.fix_workflow import propose_verified_fixes
+    from factoryline.review_audits import security_scan
+
+    target = tmp_path / "unsafe_cfg.py"
+    original = (
+        "import subprocess, yaml\n\n"
+        "def load_cfg(raw: str):\n"
+        "    return yaml.load(raw)\n\n"
+        "def list_dir():\n"
+        "    return subprocess.run('ls -la', shell=True)\n"
+    )
+    target.write_text(original, encoding="utf-8")
+    scan = security_scan(tmp_path, cache_enabled=False)
+    res = propose_verified_fixes(tmp_path, scan.get("findings", []), verify=True)
+
+    assert res["schema"] == "factory.verified-fix-proposals.v1"
+    assert res["authority"]["auto_apply"] is False
+    assert res["authority"]["workspace_modified"] is False
+    assert target.read_text(encoding="utf-8") == original
+    assert res["total_proposals"] >= 1
+    assert res["verified_count"] >= 1
+    assert any(
+        "yaml.safe_load(" in p["diff"] and p["verified"] for p in res["proposals"]
+    )
+
+
+def test_live_brick_router_and_fixes_endpoints_are_token_gated_and_read_only(tmp_path):
+    import subprocess
+    import time
+    from http.server import ThreadingHTTPServer
+    from factoryline.studio_evidence import route_bricks_for_paths
+    from factoryline.live_activity import LiveOperation, live_directory
+    from factoryline.studio import _ActivityHandler
+
+    routed = route_bricks_for_paths(
+        ["factoryline/studio_live.html", "factoryline/auth_token.py", "docs/spec.md"]
+    )
+    assert routed["schema"] == "factory.brick-router.v1"
+    assert {"factory", "specline", "forge", "prestige", "redteam"} <= set(
+        routed["required_bricks"]
+    )
+    assert "appforge" in routed["skipped_bricks"]
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "app.py").write_text(
+        "import yaml\ndef parse(s: str):\n    return yaml.load(s)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "ui.html").write_text("<main>ok</main>\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "app.py", "ui.html"], check=True)
+
+    directory = live_directory(tmp_path, create=True)
+    LiveOperation(directory, "factory", "check", "codex").record(
+        status="finished", exit_code=0
+    )
+
+    handler = type(
+        "RouterActivity",
+        (_ActivityHandler,),
+        {"studio_root": tmp_path, "studio_token": "route-tok"},
+    )
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        server.daemon_threads = True
+        server.last_view = time.monotonic()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        addr = server.server_address
+        hdr = {"X-Factory-Studio-Token": "route-tok"}
+        try:
+            assert _ops_http(addr, "GET", "/api/live/brick-router")[0] == 403
+            assert _ops_http(addr, "GET", "/api/live/fixes")[0] == 403
+
+            st, router_data = _ops_http(addr, "GET", "/api/live/brick-router", hdr)
+            assert st == 200 and router_data["diff_scope"] == "staged"
+            assert "prestige" in router_data["required_bricks"]
+            assert router_data["bricks"]["factory"]["live_verdict"] == "pending"
+            assert not router_data["release_readiness"]["ready_for_human_review"]
+
+            st2, fixes_data = _ops_http(addr, "GET", "/api/live/fixes", hdr)
+            assert st2 == 200 and fixes_data["authority"]["auto_apply"] is False
+            assert fixes_data["verified_count"] >= 1
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
+
+
+def test_live_router_rejects_stale_and_unavailable_evidence(tmp_path, monkeypatch):
+    from factoryline import studio_evidence as router
+    from factoryline.live_activity import _dependency_input
+
+    assert router._changed_workspace_paths(tmp_path) == ([], "unavailable")
+    paths = [
+        ".github/workflows/build.yml",
+        "./.github/workflows/build.yml",
+        "a/go.sum",
+        "notes.json",
+        "lib/main.swift",
+    ]
+    routed = router.route_bricks_for_paths(paths, _dependency_input)
+    assert routed["total_paths"] == 4
+    secrets = [
+        "server.key",
+        "cert.pem",
+        ".env",
+        ".env.dev",
+        "credential-store.py",
+        "redteam/a.py",
+    ]
+    assert router.route_bricks_for_paths(secrets)["bricks"]["redteam"][
+        "matched_count"
+    ] == len(secrets)
+    assert routed["bricks"]["redteam"]["matched_count"] == 2
+    assert routed["bricks"]["hsf"]["matched_count"] == 1
+    assert routed["bricks"]["forge"]["matched_count"] == 1
+    monkeypatch.setattr(router, "_git_paths", lambda *_: [f"f{n}" for n in range(257)])
+    assert router._changed_workspace_paths(tmp_path)[1] == "truncated"
+    monkeypatch.setattr(router, "_git_paths", lambda *_: ["readme.txt"])
+    check = dict(
+        scope="staged", verdict="PASS", receipt_bound=True, receipt_sha256="a" * 64
+    )
+    row = dict(check, action="check", exit_code=0, status="finished")
+    view = dict(daily_check=check, last_gate_by_brick={"factory": row})
+    ctx = dict(impact={}, state="match", receipt=check["receipt_sha256"])
+
+    def ready():
+        report = router.brick_router_snapshot(
+            tmp_path,
+            view,
+            lambda *_, routed_paths: routed_paths.append("readme.txt") or ctx,
+            _dependency_input,
+        )
+        return report["release_readiness"]["ready_for_human_review"]
+
+    assert ready()
+    ctx["state"] = "changed"
+    assert not ready()
+    ctx.update(state="match", impact={"dependencies": 1})
+    assert not ready()
+    check["dependency_check"] = "PASS"
+    assert ready()
+    row["receipt_sha256"] = "b" * 64
+    assert not ready()
+    row["action"] = "help"
+    row["receipt_sha256"] = check["receipt_sha256"]
+    assert not ready()
+
+
+def test_live_foundry_modes_and_opt_in_previews(tmp_path):
+    from factoryline.live_activity import live_view_snapshot
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    frame = live_view_snapshot(tmp_path)
+    requests, errors = [], []
+    with api.sync_playwright() as motor:
+        if not Path(motor.chromium.executable_path).is_file():
+            pytest.skip("Live panel verification requires Chromium")
+        with motor.chromium.launch() as browser:
+            page = browser.new_page(viewport={"width": 360, "height": 800})
+            page.on("pageerror", lambda e: errors.append(str(e)))
+
+            def respond(route):
+                url = route.request.url
+                if "/activity" in url:
+                    route.fulfill(
+                        body=_activity_html("fixture"), content_type="text/html"
+                    )
+                elif url.endswith("/brick-router"):
+                    requests.append("route")
+                    route.fulfill(
+                        json={
+                            "diff_scope": "staged",
+                            "preview_available": True,
+                            "next_step": {"phase": "verify", "brick": "hsf"},
+                        }
+                    )
+                elif url.endswith("/fixes"):
+                    requests.append("preview")
+                    route.fulfill(json={"proposals": []})
+                else:
+                    route.fulfill(json=frame if url.endswith("/api/live") else {})
+
+            page.route("**/*", respond)
+            url = "http://studio.test/activity?view=guided&panel=1"
+            page.goto(url)
+            expect = api.expect
+            floor = page.locator("#foundry-floor")
+            page.evaluate("""() => {
+              clearTimeout(timer);
+              const help={brick:'factory',action:'help',exit_code:0,status:'finished'};
+              paint({...latestLive,operations:[help],weekly:{passes:2,checks:2,streak:2}});
+            }""")
+            expect(floor).to_have_attribute("data-sealed", "false")
+            expect(page.locator("#foundry-shields")).to_have_text("2 passed · 7 days")
+            page.evaluate("""() => {
+              const stage={module:'forge',stage:'test',started_at:'2026-12-12T09:15:00Z'};
+              window.liveStage={...latestLive.assembly,status:'active',current_stage:stage};
+              paint({...latestLive,assembly:liveStage});
+            }""")
+            expect(floor).to_have_attribute("data-cooking", "true")
+            expect(page.locator("#foundry-handoff-chip")).to_be_hidden()
+            page.evaluate("""() => paint({...latestLive,assembly:{...liveStage,recent_handoffs:[{
+               from_module:'specline',from_stage:'intent',to_module:'forge',to_stage:'test',
+               started_at:liveStage.current_stage.started_at}]}})""")
+            expect(page.locator("#foundry-handoff-chip")).to_contain_text("→")
+            page.locator("#foundry-style-enterprise").press("Enter")
+            assert page.locator(".foundry-scene").evaluate(
+                "el=>!el.getAnimations({subtree:true}).some(a=>a.playState==='running'&&a.animationName)"
+            )
+            page.locator("#pause").click()
+            expect(floor).to_have_attribute("data-cooking", "false")
+            page.evaluate("() => document.querySelector('[data-mode=pro]').click()")
+            page.goto(url)
+            expect(page.locator("html")).to_have_attribute("data-view", "pro")
+            expect(floor).to_have_attribute("data-tone-mode", "enterprise")
+            page.keyboard.press("f")
+            expect(page.locator("#router-preview")).to_be_enabled()
+            expect(page.locator("#router-next")).to_contain_text("Recompile")
+            assert requests == ["route"]
+            page.locator("#router-preview").click()
+            expect(page.locator("#fix-list")).to_contain_text("No suggestions")
+            assert requests == ["route", "preview"]
+            assert page.evaluate("document.body.scrollWidth <= innerWidth")
+            assert not errors
+
+
+def test_live_verified_fixes_do_not_scan_unreviewed_scope(tmp_path, monkeypatch):
+    from factoryline import fix_workflow, review_audits
+
+    calls = []
+    (tmp_path / "a.py").write_text("a = 1")
+
+    def scan(*a, **kw):
+        assert a[0] != tmp_path and [p.name for p in a[0].iterdir()] == ["a.py"]
+        calls.append(kw)
+        return {"findings": [{"path": "other.py", "line": 1}]}
+
+    monkeypatch.setattr(review_audits, "security_scan", scan)
+    monkeypatch.setattr(
+        fix_workflow,
+        "_build_single_fix_proposal",
+        lambda *a, **k: pytest.fail("other.py is outside the change"),
+    )
+    for paths, scope in [
+        (["a.py"], "truncated"),
+        (["b.ts"], "staged"),
+        (["a.py"], "pr"),
+    ]:
+        assert not fix_workflow.live_verified_fixes(tmp_path, paths, scope)["proposals"]
+    assert not calls
+    result = fix_workflow.live_verified_fixes(tmp_path, ["a.py"], "working_tree")
+    assert len(calls) == 1 and not result["proposals"]
+    assert fix_workflow.live_verified_fixes(tmp_path, ["gone.py"], "staged")[
+        "incomplete"
+    ]
+    assert fix_workflow.live_verified_fixes(
+        tmp_path, [f"x{n}.py" for n in range(65)], "staged"
+    )["incomplete"]
+    assert not result["authority"]["workspace_modified"]
+
+
+def test_live_preflight_revocation_and_index_drift(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from factoryline.cli_studio import LiveAssistant
+    from factoryline.live_activity import live_directory
+
+    index = tmp_path / "index"
+    index.write_bytes(b"first")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        a = LiveAssistant(
+            tmp_path,
+            live_directory(tmp_path, create=True),
+            "terminal",
+            lambda _: pytest.fail("unapproved dispatch"),
+            pool,
+            index,
+        )
+        a.set_policy(resolution_mode="auto_resolve_safe")
+        stamp = a._index_stamp()
+        a.mode = "UNAVAILABLE"
+        a._maybe_recheck(stamp, False)
+        assert a.pending is None
+        a.mode = "READY"
+        revision = a.policy_revision
+        a.set_policy(paused=True)
+        a.set_policy(paused=False)
+        assert a._approved_recheck(stamp, revision) == (stamp, "READY")
+        a.foreground = True
+        assert a._approved_recheck(stamp, a.policy_revision) == (stamp, "READY")
+        a.foreground = False
+        index.write_bytes(b"new content")
+        assert a._approved_recheck(stamp, a.policy_revision) == (stamp, "READY")
+        a.breaker_open = True
+        a.set_policy(resolution_mode="human_approval")
+        a.set_policy(resolution_mode="auto_resolve_safe")
+        assert a.ops_status()["circuit_breaker"]["open"]
+        assert a.auto_rechecks_triggered == 0
+
+
+def test_live_router_current_pr_brick_evidence(tmp_path, monkeypatch):
+    import subprocess
+    import time
+    from factoryline import live_activity as live, studio_evidence as router, webmcp
+    from factoryline.repo_coordination import _check_snapshot
+
+    def git(*args):
+        return (
+            subprocess.check_output(
+                [
+                    "git",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.org",
+                    *args,
+                ],
+                cwd=tmp_path,
+            )
+            .strip()
+            .decode()
+        )
+
+    git("init", "-q")
+    git("commit", "--allow-empty", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / ".git/info/exclude").write_text("/.factory/\n")
+    src = tmp_path / "pricing.tsx"
+    src.write_text("export const price = 1")
+    git("add", src.name)
+    git("commit", "-m", "change")
+    snapshot = _check_snapshot(tmp_path, time.monotonic() + 10, base, False)
+    lane = dict(
+        lane="assembly",
+        feature="private-title",
+        state="PASS",
+        stages=dict(forgeline="passed", hsf="passed", prestige="passed"),
+        verification_sha256="a" * 64,
+    )
+    rows = [lane, dict(lane, stages={"hsf": "failed"})]
+    assert not webmcp.verified_bricks(rows, live._weekly_digest, live._audit_history)
+    assert not webmcp.verified_bricks(
+        [dict(lane, verification_sha256="")], live._weekly_digest, live._audit_history
+    )
+    report = dict(
+        schema="factory.check.v1",
+        task="feature",
+        scope="pr",
+        verdict="PASS",
+        elapsed_ms=42,
+        lanes=[lane],
+        snapshot=snapshot,
+    )
+    report["receipt_sha256"] = live.compat_sha(report)
+    directory = live.live_directory(tmp_path, create=True)
+    op = live.LiveOperation(directory, "factory", "check", "codex")
+    monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+    live.record_daily_check(tmp_path, report)
+    op.record(status="finished", exit_code=0)
+    view = live.live_view_snapshot(tmp_path)
+    assert "private-title" not in str(view)
+
+    # Test multiple UI states against one real Git read. Re-read after an edit.
+    names = []
+    context = live._review_context(tmp_path, view["daily_check"], routed_paths=names)
+    assert context["state"] == "match" and names == [src.name]
+
+    def same_frame(root, check, *, routed_paths):
+        routed_paths.extend(names)
+        return context
+
+    def read(review=same_frame):
+        return router.brick_router_snapshot(
+            tmp_path, view, review, live._dependency_input
+        )
+
+    route = read()
+    assert route["diff_scope"] == "pr", route
+    assert route["next_step"] == {"phase": "review"}
+    assert set(route["release_readiness"]["passed_required"]) == {
+        "factory",
+        "hsf",
+        "forge",
+        "prestige",
+    }
+    view["last_gate_by_brick"]["factory"] = dict(
+        action="audit", status="finished", exit_code=0
+    )
+    assert read()["next_step"] == {"phase": "review"}
+    view["last_gate_by_brick"]["factory"]["exit_code"] = 2
+    assert read()["next_step"] == {"phase": "repair", "brick": "factory"}
+    view["last_gate_by_brick"]["factory"]["exit_code"] = 0
+    view["active_by_brick"] = {"hsf": {"status": "running"}}
+    assert read()["next_step"] == {"phase": "checking", "brick": "hsf"}
+    view["active_by_brick"] = {}
+    src.write_text("export const price = 2")
+    stale = read(live._review_context)
+    assert not stale["release_readiness"]["passed_required"]
+    assert not stale["release_readiness"]["ready_for_human_review"]
