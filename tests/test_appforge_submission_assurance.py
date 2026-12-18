@@ -1369,6 +1369,20 @@ def test_quality_audit_rejects_missing_user_design_confirmation_and_unbound_arti
         tmp_path / "quality-invalid-evidence.json",
         Path(".factory/appforge/quality-invalid.json"),
     )
+    destination = tmp_path / ".factory/appforge/quality-invalid.json"
+    assert destination.is_file()
+    assert receipt["path"] == destination.relative_to(tmp_path).as_posix()
+    saved = json.loads(destination.read_text(encoding="utf-8"))
+    assert {**saved, "path": receipt["path"]} == receipt
+    assert (
+        verify_quality_audit(
+            tmp_path,
+            tmp_path / "quality-contract.json",
+            tmp_path / "quality-invalid-evidence.json",
+            None,
+        )
+        == saved
+    )
     assert receipt["marker"] == "APPFORGE_QUALITY_AUDIT_BLOCKED"
     assert {item["code"] for item in receipt["findings"]} >= {
         "APPFORGE_QUALITY_USER_DESIGN_UNCONFIRMED",
