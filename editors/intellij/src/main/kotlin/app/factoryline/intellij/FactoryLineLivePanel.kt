@@ -10,6 +10,8 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.ui.content.ContentFactory
+import com.intellij.ui.content.ContentManagerEvent
+import com.intellij.ui.content.ContentManagerListener
 import com.intellij.ui.jcef.JBCefApp
 import com.intellij.ui.jcef.JBCefBrowser
 import com.intellij.util.concurrency.AppExecutorUtil
@@ -86,7 +88,7 @@ class FactoryLineLiveStartup : ProjectActivity {
 class FactoryLineLivePanel(private val project: Project) : Disposable {
     private val liveDirectoryName = Regex("live(?:-[0-9a-f]{24})?")
     private var watcher: ScheduledFuture<*>? = null
-    @Volatile private var automaticallyOpened = false
+    @Volatile private var userDismissed = false
     @Volatile private var pending = false
     private var browser: JBCefBrowser? = null
     private var loadedUrl: String? = null
@@ -94,14 +96,14 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
 
     fun start() {
         watcher = AppExecutorUtil.getAppScheduledExecutorService().scheduleWithFixedDelay({
-            if (!automaticallyOpened && !pending && canOpenAutomatically()) {
+            if (!userDismissed && !pending && canOpenAutomatically()) {
                 val signal = runCatching { currentSignal() }.getOrNull()
-                if (signal != null) {
+                if (signal != null && signal.activity != loadedUrl) {
                     pending = true
                     ApplicationManager.getApplication().invokeLater {
                         try {
-                            if (!automaticallyOpened && canOpenAutomatically() && signal.isFresh(System.currentTimeMillis())) {
-                                show(signal.activity)
+                            if (!userDismissed && canOpenAutomatically() && signal.isFresh(System.currentTimeMillis())) {
+                                show(signal.activity, manual = false)
                             }
                         } finally {
                             pending = false
@@ -158,9 +160,10 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
     }.getOrDefault(false)
 
     /** Select the interactive Live content without activating the window or editor focus. */
-    fun show(url: String): Boolean {
+    fun show(url: String, manual: Boolean = true): Boolean {
         val validUrl = StudioUrl.activity(url.substringBefore('?')) ?: return false
         if (project.isDisposed || !TrustedProjects.isProjectTrusted(project) || !JBCefApp.isSupported()) return false
+        if (manual) userDismissed = false
         val toolWindow = ToolWindowManager.getInstance(project).getToolWindow(FactoryLineIds.TOOL_WINDOW) ?: return false
         allowedPort = URI(validUrl).port
         val activity = "$validUrl?view=guided&panel=1"
@@ -184,15 +187,21 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
             ContentFactory.getInstance().createContent(view.component, "Code Factory Live", false).also {
                 it.setDisposer(view)
                 manager.addContent(it)
+                manager.addContentManagerListener(object : ContentManagerListener {
+                    override fun contentRemoved(event: ContentManagerEvent) {
+                        if (event.content === it && !project.isDisposed) {
+                            userDismissed = true
+                            loadedUrl = null
+                            browser = null
+                        }
+                    }
+                })
             }
         }
         if (activity != loadedUrl) {
             browser?.loadURL(activity)
             loadedUrl = activity
         }
-        automaticallyOpened = true
-        watcher?.cancel(false)
-        watcher = null
         manager.setSelectedContent(content, false)
         toolWindow.show()
         return true

@@ -1233,6 +1233,7 @@
       width: 100%;
       height: auto;
       max-height: 152px;
+      --foundry-tempo: 1;
       --fc-top: #2c4159;
       --fc-left: #1d2c3f;
       --fc-right: #121c29;
@@ -1270,50 +1271,80 @@
       --fc-core-a: #ff6b81;
       --fc-core-b: #ff9f43;
     }
+    .foundry-floor[data-pace="turbo"] .foundry-scene {
+      --foundry-tempo: 0.52;
+    }
+    .foundry-floor[data-pace="turbo"] .foundry-conveyor-belt {
+      animation-duration: 0.38s;
+    }
+    .foundry-floor[data-handoff="true"] .foundry-stage-wrap {
+      box-shadow: inset 0 0 0 1.5px var(--accent), 0 0 26px color-mix(in srgb, var(--cyan) 32%, transparent);
+    }
+    .foundry-floor[data-just-sealed="true"] .foundry-shield-core {
+      animation: foundry-seal-burst 950ms cubic-bezier(.16, 1, .3, 1) 1 !important;
+    }
     .foundry-gear-cw, .foundry-gear-ccw {
       transform-box: fill-box;
       transform-origin: center;
     }
-    .foundry-floor[data-cooking="true"] .foundry-gear-cw {
-      animation: foundry-spin-cw 2.8s linear infinite;
+    /* Exact station-bound kinematics: only animate what CF is actually executing */
+    .foundry-floor[data-cooking="true"]:is([data-station="parse"],[data-station="security"],[data-station="proof"],[data-station="multi"]) .foundry-gear-cw {
+      animation: foundry-spin-cw calc(2.6s * var(--foundry-tempo)) linear infinite;
     }
-    .foundry-floor[data-cooking="true"] .foundry-gear-ccw {
-      animation: foundry-spin-ccw 2.1s linear infinite;
+    .foundry-floor[data-cooking="true"]:is([data-station="parse"],[data-station="security"],[data-station="proof"],[data-station="multi"]) .foundry-gear-ccw {
+      animation: foundry-spin-ccw calc(1.9s * var(--foundry-tempo)) linear infinite;
     }
     .foundry-floor[data-cooking="true"] .foundry-belt-ticks {
-      animation: foundry-ticks 0.8s linear infinite;
+      animation: foundry-ticks calc(0.8s * var(--foundry-tempo)) linear infinite;
     }
     .foundry-ingot {
-      opacity: .88;
+      opacity: .22;
       transform: translateX(0px);
     }
     .foundry-floor[data-cooking="true"] .foundry-ingot-1 {
-      animation: foundry-ingot-ride 4.8s linear infinite;
+      opacity: .92;
+      animation: foundry-ingot-ride calc(4.4s * var(--foundry-tempo)) linear infinite;
     }
     .foundry-floor[data-cooking="true"] .foundry-ingot-2 {
-      animation: foundry-ingot-ride 4.8s linear -1.6s infinite;
+      opacity: .92;
+      animation: foundry-ingot-ride calc(4.4s * var(--foundry-tempo)) linear calc(-1.46s * var(--foundry-tempo)) infinite;
     }
     .foundry-floor[data-cooking="true"] .foundry-ingot-3 {
-      animation: foundry-ingot-ride 4.8s linear -3.2s infinite;
+      opacity: .92;
+      animation: foundry-ingot-ride calc(4.4s * var(--foundry-tempo)) linear calc(-2.93s * var(--foundry-tempo)) infinite;
     }
-    .foundry-floor[data-cooking="true"] .foundry-laser {
-      animation: foundry-laser-scan 1.4s ease-in-out infinite;
+    .foundry-floor[data-cooking="true"]:is([data-station="security"],[data-station="multi"]) .foundry-laser {
+      animation: foundry-laser-scan calc(1.3s * var(--foundry-tempo)) ease-in-out infinite;
     }
-    .foundry-floor[data-cooking="true"] .foundry-press {
-      animation: foundry-press-stamp 1.6s ease-in-out infinite;
+    .foundry-floor[data-cooking="true"]:is([data-station="proof"],[data-station="multi"]) .foundry-press {
+      animation: foundry-press-stamp calc(1.4s * var(--foundry-tempo)) ease-in-out infinite;
     }
-    .foundry-floor[data-cooking="true"] .foundry-core-glow {
-      animation: foundry-core-pulse 1.5s ease-in-out infinite;
+    .foundry-floor[data-cooking="true"]:is([data-station="security"],[data-station="multi"]) .foundry-core-glow {
+      animation: foundry-core-pulse calc(1.4s * var(--foundry-tempo)) ease-in-out infinite;
     }
     .foundry-floor[data-cooking="true"] .foundry-shield-core {
-      animation: foundry-shield-float 2.2s ease-in-out infinite;
+      animation: foundry-shield-float calc(2.2s * var(--foundry-tempo)) ease-in-out infinite;
     }
     .foundry-spark { opacity: 0; }
-    .foundry-floor[data-cooking="true"] .foundry-spark {
-      animation: foundry-spark-rise 1.9s ease-out infinite;
+    .foundry-floor[data-cooking="true"]:is([data-station="security"],[data-station="multi"]) .foundry-spark {
+      animation: foundry-spark-rise calc(1.8s * var(--foundry-tempo)) ease-out infinite;
     }
-    .foundry-floor[data-cooking="true"] .foundry-spark-2 { animation-delay: -0.65s; }
-    .foundry-floor[data-cooking="true"] .foundry-spark-3 { animation-delay: -1.3s; }
+    .foundry-floor[data-cooking="true"] .foundry-spark-2 { animation-delay: -0.6s; }
+    .foundry-floor[data-cooking="true"] .foundry-spark-3 { animation-delay: -1.2s; }
+    .foundry-floor[data-alert="true"] .foundry-conveyor-belt,
+    .foundry-floor[data-alert="true"] .foundry-belt-ticks,
+    .foundry-floor[data-alert="true"] .foundry-ingot {
+      animation: none !important;
+    }
+    .foundry-floor[data-paused="true"] .foundry-scene *,
+    .foundry-floor[data-paused="true"] .foundry-conveyor-belt {
+      animation-play-state: paused !important;
+    }
+    @keyframes foundry-seal-burst {
+      0% { transform: scale(1); filter: brightness(1); }
+      35% { transform: scale(1.16) translateY(-4px); filter: brightness(1.55); }
+      100% { transform: scale(1); filter: brightness(1); }
+    }
     .foundry-floor[data-tone-mode="enterprise"] .foundry-scene * {
       animation: none !important;
     }
@@ -1609,6 +1640,7 @@
           <div class="foundry-title-wrap">
             <span id="foundry-status-pill" class="foundry-status-pill">Foundry Ready</span>
             <strong id="foundry-now-cooking" style="font-size:.86rem">Standing by for the next deterministic batch</strong>
+            <span id="foundry-handoff-chip" class="ops-badge" data-tone="locked" hidden></span>
           </div>
           <div class="foundry-metrics">
             <span id="foundry-rank" class="ops-badge" data-tone="safe">Rank · Apprentice</span>
@@ -2357,6 +2389,7 @@
       paintRetry();
       replay.disabled = paused;
       document.querySelector("main").dataset.paused = String(paused);
+      if (typeof lastFoundryArgs !== "undefined" && lastFoundryArgs) paintFoundryFloor(...lastFoundryArgs);
       pause.textContent = compactPanel ? (paused ? "Resume" : "Pause") : (paused ? "Resume updates" : "Pause updates");
       if (paused) {
         clearTimeout(timer);
@@ -4428,6 +4461,7 @@
     const foundryFloor = document.getElementById("foundry-floor");
     const foundryStatusPill = document.getElementById("foundry-status-pill");
     const foundryNowCooking = document.getElementById("foundry-now-cooking");
+    const foundryHandoffChip = document.getElementById("foundry-handoff-chip");
     const foundryRankEl = document.getElementById("foundry-rank");
     const foundryStreakEl = document.getElementById("foundry-streak");
     const foundryShieldsEl = document.getElementById("foundry-shields");
@@ -4436,6 +4470,21 @@
     const foundryStageSpans = Array.from(document.querySelectorAll("#foundry-stage-pills span"));
     let foundryStyle = query.get("style") === "enterprise" ? "enterprise" : "solo";
     let lastFoundryArgs = null;
+    let prevFoundryBrick = null;
+    let prevFoundrySealed = null;
+    let foundrySealTimer = null;
+    let foundryHandoffTimer = null;
+    function _foundryStationFor(activeList, assistantState) {
+      if (activeList.length >= 2) return "multi";
+      const active = activeList[0];
+      if (!active) return assistantState === "PREPARING" ? "parse" : "security";
+      const brick = String(active.brick || "").toLowerCase();
+      const act = String(active.action || "").toLowerCase();
+      if (brick === "specline" || /prep|plan|context|spec|init/.test(act)) return "parse";
+      if (brick === "redteam" || (brick === "factory" && /scan|audit|check|security|policy/.test(act))) return "security";
+      if (["forge", "hsf", "prestige", "appforge"].includes(brick) || /proof|verify|score|build|test/.test(act)) return "proof";
+      return "security";
+    }
     function setFoundryStyle(mode) {
       foundryStyle = mode === "enterprise" ? "enterprise" : "solo";
       foundryFloor.dataset.toneMode = foundryStyle;
@@ -4451,11 +4500,19 @@
       const ent = foundryStyle === "enterprise";
       const rows = data.operations || [];
       const activeList = Array.isArray(running) ? running : [];
-      const cooking = activeList.length > 0 || ["PREPARING", "CHECKING"].includes(data.assistant?.state);
+      const cooking = !paused && (activeList.length > 0 || ["PREPARING", "CHECKING"].includes(data.assistant?.state));
       const openIssues = Number(attentionCount.textContent) || 0;
-      const alertState = !cooking && openIssues > 0;
+      const alertState = !paused && !cooking && openIssues > 0;
+      const pace = cooking && activeList.length >= 2 ? "turbo" : "normal";
+      const station = paused ? "paused"
+        : cooking ? _foundryStationFor(activeList, data.assistant?.state)
+        : alertState ? "blocked"
+        : "idle";
+      foundryFloor.dataset.paused = String(Boolean(paused));
       foundryFloor.dataset.cooking = String(cooking);
       foundryFloor.dataset.alert = String(alertState);
+      foundryFloor.dataset.pace = pace;
+      foundryFloor.dataset.station = station;
       // Compute consecutive passing completed runs from newest operation backward
       let streak = 0;
       for (const row of rows) {
@@ -4465,6 +4522,32 @@
       }
       const proofsCaught = Number(data.proof_outcomes?.caught || 0);
       const shields = completed + resolved + proofsCaught;
+      if (prevFoundrySealed !== null && shields > prevFoundrySealed && !paused && !ent) {
+        foundryFloor.dataset.justSealed = "true";
+        clearTimeout(foundrySealTimer);
+        foundrySealTimer = setTimeout(() => { delete foundryFloor.dataset.justSealed; }, 960);
+      }
+      prevFoundrySealed = shields;
+      // Track exact cross-brick transitions & handoffs
+      const currentBrick = activeList[0]?.brick || null;
+      const handoffEdge = Array.isArray(data.handoffs) && data.handoffs.length ? data.handoffs[0] : null;
+      if (currentBrick && prevFoundryBrick && currentBrick !== prevFoundryBrick && !paused) {
+        const fromLabel = names[prevFoundryBrick] || prevFoundryBrick;
+        const toLabel = names[currentBrick] || currentBrick;
+        foundryHandoffChip.textContent = "Handoff · " + fromLabel + " → " + toLabel;
+        foundryHandoffChip.dataset.tone = "safe";
+        foundryHandoffChip.hidden = false;
+        foundryFloor.dataset.handoff = "true";
+        clearTimeout(foundryHandoffTimer);
+        foundryHandoffTimer = setTimeout(() => { delete foundryFloor.dataset.handoff; }, 1400);
+      } else if (handoffEdge && handoffEdge.from && handoffEdge.to) {
+        foundryHandoffChip.textContent = "Handoff · " + (names[handoffEdge.from] || handoffEdge.from) + " → " + (names[handoffEdge.to] || handoffEdge.to);
+        foundryHandoffChip.dataset.tone = cooking ? "safe" : "locked";
+        foundryHandoffChip.hidden = false;
+      } else if (!cooking) {
+        foundryHandoffChip.hidden = true;
+      }
+      if (currentBrick) prevFoundryBrick = currentBrick;
       const tier = shields >= 25 ? (ent ? "Tier 4 · Principal" : "Principal Foundry")
         : shields >= 10 ? (ent ? "Tier 3 · Verified" : "Master Forger")
         : shields >= 3 ? (ent ? "Tier 2 · Active" : "Machinist")
@@ -4472,21 +4555,31 @@
       foundryRankEl.textContent = (ent ? "Maturity · " : "Rank · ") + tier;
       foundryStreakEl.textContent = (ent ? "Consecutive pass · " : "Streak · ") + streak + (ent ? "" : " verified");
       foundryShieldsEl.textContent = (ent ? "Controls sealed · " : "Shields · ") + shields + (ent ? "" : " forged");
-      if (cooking) {
+      if (paused) {
+        foundryStatusPill.textContent = "Paused";
+        foundryNowCooking.textContent = "Live stream paused — click Resume updates to sync with Code Factory.";
+        foundryStageSpans.forEach(el => { el.dataset.lit = "idle"; });
+      } else if (cooking) {
+        const activeNames = activeList.map(op => (names[op.brick] || op.brick) + " · " + actionName(op));
         const active = activeList[0];
-        const brickName = active ? (names[active.brick] || active.brick) : "Code Factory";
-        const actLabel = active ? actionName(active) : (data.assistant?.state === "PREPARING" ? "Preparing staged scan" : "Checking staged");
         const ms = active && Number.isFinite(active.elapsed_ms) ? " · " + elapsed(active.elapsed_ms) : "";
-        foundryStatusPill.textContent = ent ? "Verification Active" : "Cooking Live";
-        foundryNowCooking.textContent = (ent ? "Executing deterministic pipeline · " : "Forging deterministic output · ") + brickName + " · " + actLabel + ms;
-        foundryStageSpans.forEach((el, idx) => {
-          el.dataset.lit = idx === 0 ? "done" : idx <= 2 ? "active" : "idle";
-        });
+        const label = activeNames.length > 1
+          ? activeNames.join(" + ") + " (Parallel Turbo)"
+          : (activeNames[0] || (data.assistant?.state === "PREPARING" ? "Code Factory · Preparing staged scan" : "Code Factory · Checking staged"));
+        foundryStatusPill.textContent = pace === "turbo"
+          ? (ent ? "Parallel Verification" : "Turbo Cooking ×" + activeList.length)
+          : (ent ? "Verification Active" : "Cooking Live");
+        foundryNowCooking.textContent = (ent ? "Executing · " : "Forging · ") + label + ms;
+        const litMap = station === "parse" ? ["active", "idle", "idle", "idle"]
+          : station === "security" ? ["done", "active", "idle", "idle"]
+          : station === "proof" ? ["done", "done", "active", "idle"]
+          : ["done", "active", "active", "idle"];
+        foundryStageSpans.forEach((el, idx) => { el.dataset.lit = litMap[idx]; });
       } else if (alertState) {
         foundryStatusPill.textContent = ent ? "Action Required" : "Line Hold · Repair";
-        foundryNowCooking.textContent = openIssues + (openIssues === 1 ? " open check needs deterministic verification before sealing." : " open checks need deterministic verification before sealing.");
+        foundryNowCooking.textContent = openIssues + (openIssues === 1 ? " open check halted conveyor — verify fix before sealing." : " open checks halted conveyor — verify fixes before sealing.");
         foundryStageSpans.forEach((el, idx) => {
-          el.dataset.lit = idx < 2 ? "done" : idx === 2 ? "active" : "idle";
+          el.dataset.lit = idx === 0 ? "done" : idx === 1 ? "active" : "idle";
         });
       } else {
         const passed = data.daily_check?.verdict === "PASS" || completed > 0;
