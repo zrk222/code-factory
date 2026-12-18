@@ -30,6 +30,8 @@ from .cli_quality import (
     _scan_review_requested as _scan_review_requested,
     _scan_preferences as _scan_preferences,
     _scan_baseline_request as _scan_baseline_request,
+    _scan_acceptance as _acceptance,
+    _write_scan_sarif_out as _write_scan_sarif_out,
     _print_scan_blocking_reason as _print_scan_blocking_reason,
     _print_scan_elapsed as _print_scan_elapsed,
     _precommit_configuration as _precommit_configuration,
@@ -2890,11 +2892,11 @@ def _update_scan_baseline(args: Any, result: dict, baseline, completed: bool) ->
     try:
         if not completed:
             raise ValueError("this scan could not judge every finding; rerun it first")
-        document, added = accept_scan_findings(
-            result, baseline, owner=args.owner, reason=args.reason, expires=args.expires
-        )
+        document, added = accept_scan_findings(result, baseline, **_acceptance(args))
         path = write_review_baseline(Path(args.root), relative, document, baseline)
-        baseline = load_scan_baseline(Path(args.root), relative)
+        baseline = load_scan_baseline(
+            Path(args.root), relative, policy=args.waiver_policy
+        )
     except (OSError, ValueError) as exc:
         print(f"baseline not updated: {exc}", file=sys.stderr)
         return 2
@@ -3076,6 +3078,8 @@ def _run_scan(args: Any) -> int:
         settle_scan(admission, outcome="completed" if completed else "tool_error")
     if getattr(args, "update_baseline", False):
         code = _update_scan_baseline(args, result, baseline, completed)
+    if getattr(args, "sarif_out", None):
+        code = _write_scan_sarif_out(args, result, code)
     import os
 
     if os.environ.get("FACTORY_LIVE_OPERATION") or os.environ.get("FACTORY_LIVE_HOST"):

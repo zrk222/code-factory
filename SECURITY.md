@@ -25,7 +25,23 @@ The fixes retain required metadata and exact host, origin, and bearer checks.
 The review covered the local transport. Hosted runtime coverage was unavailable.
 
 
-## Hosted connector verification (December 17, 2026)
+## Hosted connector verification (December 18, 2026)
+
+The 0.54.0 release tests exercise signed synthetic identities against SQLite
+and disposable PostgreSQL. The same subject in two tenants and two subjects
+in one fixed tenant each see only their own audit list, summary, findings,
+coverage and repair plan over REST and MCP. The suite checks denial in both
+directions, conflicting tenant claims and read-only deletion refusal.
+The hosted-adapter workflow runs this matrix on PostgreSQL 17. The local
+rehearsal used PostgreSQL 18. These checks use ephemeral signing keys.
+
+Production account isolation remains unverified. The public readiness check
+cannot prove it. The dedicated Clerk connector fixes one tenant. Live approval
+requires two authorized test accounts with distinct subjects and fresh test
+records, successful owner reads, denied peer reads and no peer listing. Keep
+tokens, subjects and payloads out of the published evidence.
+
+### Previous public check (December 17, 2026)
 
 On the public 0.53.1 deployment, readiness returned HTTP 200, capabilities
 reported receipt-backed operation, and an anonymous MCP tools-list request

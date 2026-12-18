@@ -4178,7 +4178,8 @@
         : state==="EMPTY"?"Stage your next change":state==="READY"?"Ready for a fresh check":data.daily_check?.verdict==="PASS"?"Last local check passed":"Check your next change";
       pilotNode("pilot-title").textContent=label;
       const note={WAITING:"Watching the Git index.",PREPARING:"Preparing offline. No credit until you check.",
-        DEFERRED:"Background scan skipped to give your terminal check priority. Recheck to verify again.",
+        DEFERRED:"Another check has priority. Review its result or recheck the staged changes.",
+        STALE:"Inputs changed during verification. Recheck the current staged changes.",
         READY:"Scan prepared. Recheck verifies the current bytes.",CHECKING:queued?"Recheck starts after preparation. It will use the current index.":"Validating the index and scanner.",
         EMPTY:"No staged changes. Stage a file to check it.",CHECKED:"See the latest verdict below.",UNAVAILABLE:"No reusable scan. You can still run the staged check."};
       pilotNode("prepare-note").textContent=waiting?"Confirm the requested decision in your terminal.":

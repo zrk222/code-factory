@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.0 - 2026-12-18
+
+- Recover verified scan results after dropped file events. Keep Live handoffs scoped to the workspace and viewer build.
+
 ## 1.5.1 - 2026-12-13
 
 - The optional Sponsor link supports Code Factory with a one-time tip. It grants no licence or paid features.

@@ -1123,6 +1123,15 @@ def verify_device_first_proof(
         "status": status,
         "evidence_sha256": evidence_sha,
         "approval_sha256": approval_sha,
+        **(
+            {
+                "mutation_sha256": _digest(
+                    approval["mutation_sha256"], "approval.mutation_sha256"
+                )
+            }
+            if "mutation_sha256" in approval
+            else {}
+        ),
         "approved_by": reviewer,
         "candidate": candidate,
         "platform": platform,
@@ -1348,5 +1357,151 @@ def verify_physical_release_matrix(
         "findings": [finding] if finding else [],
         "authority": {**AUTHORITY, "device_control": False, "capture_execution": False},
         "claim_boundary": "Replay of imported native runs and device inventory. The producer supplies device identity and test observations.",
+    }
+    return {**core, "receipt_sha256": _sha(core)}
+
+
+def _matrix_mutation_proof(
+    root: Path,
+    platform: str,
+    row: dict,
+    qualification: dict,
+    candidate: dict,
+    mutation: dict,
+    ref: object,
+) -> dict:
+    path, digest = _proof_artifact(
+        root, ref, f"{platform} mutation proof", limit=MAX_BYTES
+    )
+    proof = verify_device_first_proof(root, path, expected_sha256=digest)
+    inventory_sha, device_ids = _physical_inventory(root, platform, row["inventory"])
+    sources = mutation["platforms"][platform]
+    device_id = proof["device"]["id"]
+    runs = proof["runs"]
+    _matrix_require(
+        proof["ok"]
+        and proof["status"] == "CAUGHT"
+        and proof["candidate"] == candidate
+        and proof["platform"] == platform
+        and proof["runner"] == _PHYSICAL_RUNNERS[platform]
+        and proof["device"]["kind"] == "physical"
+        and (device_id.lower() if platform == "ios" else device_id) in device_ids
+        and inventory_sha == qualification["inventory_sha256"]
+        and proof.get("mutation_sha256") == mutation["mutation_sha256"]
+        and proof["test"]["assertion"] == mutation["assertion"]
+        and runs[0]["source_sha256"]
+        == runs[2]["source_sha256"]
+        == sources["baseline_source_sha256"]
+        and runs[1]["source_sha256"] == sources["mutant_source_sha256"]
+        and runs[0]["binary_sha256"]
+        == runs[2]["binary_sha256"]
+        == qualification["artifact_sha256"],
+        f"{platform}: mutation CAUGHT, source, candidate, native device, or release artifact does not match",
+    )
+    return {
+        "artifact_sha256": qualification["artifact_sha256"],
+        "proof_sha256": proof["receipt_sha256"],
+    }
+
+
+def _approved_physical_mutation(value: object) -> dict:
+    _matrix_require(isinstance(value, dict), "approved mutation must be an object")
+    _matrix_require(
+        set(value) == {"assertion", "mutation_sha256", "platforms"},
+        "approved mutation fields differ",
+    )
+    sources = value["platforms"]
+    _matrix_require(
+        isinstance(sources, dict) and set(sources) == set(_PHYSICAL_RUNNERS),
+        "mutation requires both iOS and Android source bindings",
+    )
+    normalized_sources = {}
+    for platform, row in sources.items():
+        _matrix_require(
+            isinstance(row, dict)
+            and set(row) == {"baseline_source_sha256", "mutant_source_sha256"},
+            f"{platform}: mutation source fields differ",
+        )
+        normalized_sources[platform] = {
+            key: _digest(digest, f"{platform}.{key}") for key, digest in row.items()
+        }
+        _matrix_require(
+            len(set(normalized_sources[platform].values())) == 2,
+            f"{platform}: mutation source must differ",
+        )
+    return {
+        "assertion": _text(value["assertion"], "mutation assertion"),
+        "mutation_sha256": _digest(value["mutation_sha256"], "mutation identity"),
+        "platforms": normalized_sources,
+    }
+
+
+def verify_physical_mutation_proofs(
+    root: Path,
+    matrix_path: Path,
+    *,
+    matrix_sha256: str,
+    billing_policy_sha256: str | None,
+    candidate: dict,
+    mutation: dict,
+    proofs: dict,
+) -> dict[str, Any]:
+    """Replay both physical mutation proofs against reviewed matrix, candidate and mutation pins.
+
+    ``mutation`` binds the common assertion and mutation identity SHA-256 plus
+    the approved baseline/mutant source SHA-256 pairs for each platform.
+    ``proofs`` maps each platform to a workspace-relative evidence artifact
+    reference containing ``path`` and ``sha256``. Returns sealed read-only
+    evidence on success or raises RevenueForgeError on invalid evidence.
+    """
+    root = Path(root).resolve()
+    expected = _digest(matrix_sha256, "matrix SHA-256")
+    bound_candidate = _candidate(candidate, "mutation candidate")
+    approved = _approved_physical_mutation(mutation)
+    _matrix_require(
+        isinstance(proofs, dict) and set(proofs) == set(_PHYSICAL_RUNNERS),
+        "mutation proof requires both iOS and Android",
+    )
+    matrix = verify_physical_release_matrix(
+        root, matrix_path, billing_policy_sha256=billing_policy_sha256
+    )
+    _matrix_require(
+        matrix["ok"]
+        and matrix["matrix_sha256"] == expected
+        and matrix["candidate"] == bound_candidate,
+        "physical matrix is blocked or differs from approved identity",
+    )
+    raw, digest = _artifact_json(
+        _local(root, matrix_path),
+        "APPFORGE_DEVICE_REALITY",
+        MAX_BYTES,
+        schema=PHYSICAL_RELEASE_MATRIX_SCHEMA,
+        include_digest=True,
+    )
+    _matrix_require(
+        digest == expected, "physical matrix changed during mutation verification"
+    )
+    platforms = {
+        platform: _matrix_mutation_proof(
+            root,
+            platform,
+            raw["platforms"][platform],
+            matrix["platforms"][platform],
+            bound_candidate,
+            approved,
+            proofs[platform],
+        )
+        for platform in sorted(_PHYSICAL_RUNNERS)
+    }
+    core = {
+        "schema": "factory.appforge.physical-mutation-proofs-receipt.v1",
+        "ok": True,
+        "candidate": bound_candidate,
+        "matrix_sha256": expected,
+        "matrix_receipt_sha256": matrix["receipt_sha256"],
+        "mutation": approved,
+        "platforms": platforms,
+        "authority": {**AUTHORITY, "device_control": False, "capture_execution": False},
+        "claim_boundary": "Replayed imported native observations and approved local pins; does not authenticate evidence producers or execute devices.",
     }
     return {**core, "receipt_sha256": _sha(core)}

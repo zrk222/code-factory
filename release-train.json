@@ -337,6 +337,37 @@
         "candidate_tag": "v0.53.1",
         "environment": "pypi",
         "owner_request": "Approve the v0.53.1 core-only exception"
+      },
+      {
+        "version": "2.0.0",
+        "channel": "vscode",
+        "candidate_tag": "vscode-v2.0.0",
+        "environment": "vscode-marketplace",
+        "owner_request": "Publish 2.0.0 now with a one-time editor cadence exception",
+        "monthly_cap": false
+      },
+      {
+        "version": "2.0.0",
+        "channel": "vscode",
+        "candidate_tag": "vscode-v2.0.0",
+        "environment": "openvsx",
+        "owner_request": "Publish 2.0.0 now with a one-time editor cadence exception",
+        "monthly_cap": false
+      },
+      {
+        "version": "2.0.0",
+        "channel": "jetbrains",
+        "candidate_tag": "jetbrains-v2.0.0",
+        "environment": "jetbrains-marketplace",
+        "owner_request": "Publish 2.0.0 now with a one-time editor cadence exception",
+        "monthly_cap": false
+      },
+      {
+        "version": "0.54.0",
+        "channel": "core",
+        "candidate_tag": "v0.54.0",
+        "environment": "pypi",
+        "owner_request": "Approve the v0.54.0 core-only exception"
       }
     ]
   },

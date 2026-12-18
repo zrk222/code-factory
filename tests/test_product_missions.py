@@ -2962,3 +2962,53 @@ def test_mission_does_not_reuse_another_plan_or_removed_optional_binding(tmp_pat
             mission["budgets"],
             inputs,
         )
+
+
+@pytest.mark.parametrize(
+    "tag,end",
+    [("", ""), ("gherkin", ""), ("feature", "feature"), ("gherkin", "gherkin")],
+)
+def test_prd_acceptance_fence_diagnostics_and_original_offsets(tmp_path, tag, end):
+    from factoryline.prd_grill import grill_prd
+
+    text = (
+        f"## Requirements\r\n- Save report\r\n## Acceptance\r\n~~~{tag}\r\n"
+        f"Scenario: Save\r\nGiven a report\r\nWhen saved\r\nThen shown\r\n~~~{end}\r\n"
+        "## Requirements\r\n- Preserve access controls\r\n"
+    )
+    path = tmp_path / "spec.md"
+    path.write_bytes(text.encode())
+    graph = product_missions.analyze_product_text(text, path.name)
+    assert graph["requirements"][-1]["source_line"] == 11
+    receipt = grill_prd(path, tmp_path, mode="deep")
+    assert receipt["source"]["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert Path(receipt["source_copy"]).read_bytes() == path.read_bytes()
+    missing = [g for g in receipt["observed_gaps"] if g["code"] == "ACCEPTANCE_MISSING"]
+    questions = [
+        q
+        for q in receipt["questions"] + receipt["deferred_questions"]
+        if q["id"] == "Q-ACCEPTANCE"
+    ]
+    if tag:
+        assert graph["acceptance"][0]["source_line"] == 5
+        assert not missing and not questions
+    else:
+        for message in (missing[0]["message"], questions[0]["prompt"]):
+            assert "line 4" in message and "gherkin" in message and "fence" in message
+
+
+def test_prd_unclosed_fence_blocks_even_after_valid_scenario(tmp_path):
+    from factoryline.prd_grill import grill_prd
+
+    path = tmp_path / "broken.md"
+    path.write_text(
+        "## Requirements\n- Save report\nScenario: Save\nGiven a report\nWhen saved\nThen shown\n~~~~gherkin\n~~~\n## Constraints\n- Retain data",
+        encoding="utf8",
+    )
+    receipt = grill_prd(path, tmp_path)
+    gap = next(g for g in receipt["observed_gaps"] if g["code"] == "PRD_FENCE_UNCLOSED")
+    assert gap["severity"] == "blocking" and "line 7" in gap["message"]
+    assert (
+        receipt["status"] == "needs_input"
+        and receipt["questions"][0]["id"] == "Q-FENCE"
+    )

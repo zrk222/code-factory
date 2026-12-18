@@ -916,3 +916,224 @@ def test_readiness_stages_presents_bounded_blockers_in_stage_order():
     assert stages[0]["blockers"] == [f"Repair {n}" for n in range(4)]
     assert blockers == [{"stage": label, "detail": f"Repair {n}"} for n in range(8)]
     assert all(stage["state"] == "missing" for stage in stages[1:])
+
+
+def test_appforge_gallery_snapshot_includes_readiness_state_matrix_and_wcag_audit(
+    tmp_path: Path,
+):
+    from factoryline.appforge_design import (
+        _state_completeness_matrix,
+        _wcag_palette_audit,
+        appforge_gallery_snapshot,
+    )
+
+    light = dict(theme="light", foreground="#000", background="#fff", token="body")
+    dark = dict(light, theme="dark", background="#111")
+    for palette in (None, {}, {"tokens": {"ink": "#000"}}, {"contrast_pairs": [light]}):
+        assert _wcag_palette_audit(palette)["status"] == "INCOMPLETE"
+    audit = _wcag_palette_audit({"contrast_pairs": [light, dark]})
+    assert (
+        audit["checked"] == 2 and audit["passing_aa"] == 1 and audit["status"] == "FAIL"
+    )
+    assert audit["tokens"][0]["ratio"] == 21
+    assert (
+        _wcag_palette_audit({"contrast_pairs": [light, dict(dark, foreground="#fff")]})[
+            "status"
+        ]
+        == "PASS"
+    )
+    near = _wcag_palette_audit(
+        {"contrast_pairs": [dict(light, foreground="#76767f"), {}]}
+    )
+    assert near["tokens"][0]["grade"] == "AA-Large" and near["skipped"] == 1
+    assert near["passing_aa"] == 0
+    states = ["ready", "loading", "empty", "error", "success", "offline"]
+    matrix = _state_completeness_matrix(
+        [
+            {"screen_id": "start", "required_states": states},
+            {"screen_id": "end", "captured_states": states},
+        ]
+    )
+    assert matrix["coverage_pct"] == 50 and matrix["complete_screens"] == 1
+    assert matrix["screens"][0]["missing"] == states
+    assert matrix["screens"][1]["present"] == states
+
+    empty = appforge_gallery_snapshot(tmp_path)
+    assert empty["available"] is False
+    assert "state_matrix" in empty
+    assert "wcag_audit" in empty
+    assert "readiness" in empty
+
+    html = (
+        Path(__file__).parents[1] / "factoryline" / "appforge_gallery.html"
+    ).read_text(encoding="utf-8")
+    for marker in (
+        "af-readiness-bar",
+        "af-journey-map",
+        "af-inspector-modal",
+        "af-brief-studio",
+        "Safe Areas",
+        "44pt Grid",
+        "Thumb Zone",
+        "RTL Mirror",
+    ):
+        assert marker in html
+
+
+def test_gallery_inventory_cache_and_visible_error(tmp_path, monkeypatch):
+    import factoryline.appforge_design as af
+
+    calls = []
+    receipt = tmp_path / ".factory/appforge/a.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text("{}")
+
+    def summarize(root, inventory):
+        calls.append(inventory)
+        if len(calls) > 1:
+            raise ValueError("private-location")
+        return {"next": {}, "dossier": {"done": 0}}
+
+    monkeypatch.setattr(af, "appforge_readiness_summary", summarize)
+    first = af._safe_gallery_readiness(tmp_path)
+    assert af._safe_gallery_readiness(tmp_path) == first and len(calls) == 1
+    stat = receipt.stat()
+    receipt.write_text("[]")
+    os.utime(receipt, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    error = af._safe_gallery_readiness(tmp_path)
+    assert error["error"] and "private-location" not in str(error)
+    assert error["next"]["argv"][:3] == ["factory", "appforge", "next"]
+
+
+def test_gallery_counts_only_pinned_capture_bytes(tmp_path, monkeypatch):
+    import hashlib
+    import factoryline.appforge_design as af
+
+    path = tmp_path / "image.png"
+    path.write_bytes(bytes.fromhex("89504e470d0a1a0a") + b"image")
+    cap = dict(
+        id="a",
+        path=path.name,
+        state="ready",
+        journey="overview",
+        sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+    )
+    receipt = dict(
+        ok=True,
+        candidate={"build": "1"},
+        intent_sha256="a" * 64,
+        media_sets={"phone": {"captures": [cap]}},
+    )
+    monkeypatch.setattr(af, "_store_media_receipt", lambda *_: receipt)
+
+    def state(pin="a"):
+        return af._gallery_captures(tmp_path, pin * 64, {"build": "1"})[0]["state"]
+
+    assert state() == "ready" and not state("b")
+    path.write_bytes(b"drift")
+    assert not state()
+
+
+def test_appforge_prove_refuses_unknown_evidence_and_never_writes_on_replay(
+    tmp_path, capsys
+):
+    brief = tmp_path / "brief.json"
+    brief.write_text(
+        json.dumps(
+            dict(
+                app_name="Book",
+                audience="Readers",
+                primary_job="Read",
+                desired_emotion="Joy",
+                screens=[dict(id="read", user_goal="Open book")],
+            )
+        )
+    )
+    assert (
+        _cli(
+            "appforge",
+            "prove",
+            "--root",
+            str(tmp_path),
+            "--brief",
+            brief.name,
+            "--json",
+        )
+        == 2
+    )
+    assert json.loads(capsys.readouterr().err)["marker"] == "REVENUEFORGE_REFUSED"
+    contract = json.loads(
+        (
+            tmp_path / ".factory/appforge/design/appforge-design-contract.json"
+        ).read_text()
+    )
+    assert "real-states" in contract["prestige_selected_rules"]
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    assert (
+        _cli(
+            "appforge",
+            "prove",
+            "--root",
+            str(tmp_path),
+            "--verify",
+            "nothing.json",
+            "--json",
+        )
+        == 2
+    )
+    assert "--expected-root" in json.loads(capsys.readouterr().err)["message"]
+    assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+
+def test_appforge_matrix_blocks_stale_mobile_advance(tmp_path, monkeypatch):
+    from factoryline import (
+        cli_revenue as cli,
+        appforge_device_reality as device,
+        appforge_evidence_kit as kit,
+    )
+
+    candidate = {"build": "42"}
+    monkeypatch.setattr(
+        kit, "appforge_init_projection", lambda *_: {"latest": {"candidate": candidate}}
+    )
+    assert "physical-release-matrix" in cli._mobile_matrix_blocker(tmp_path)
+    replay = dict(ok=True, candidate={"build": "41"})
+    monkeypatch.setattr(device, "verify_physical_release_matrix", lambda *_: replay)
+    assert cli._mobile_matrix_blocker(tmp_path)
+    replay["candidate"] = candidate
+    assert cli._mobile_matrix_blocker(tmp_path) is None
+
+
+def test_org_proof_requires_pinned_app_roots_and_explicit_mutation_policy(tmp_path):
+    from factoryline import cli_revenue as cli, file_sha256
+    from types import SimpleNamespace
+
+    path = tmp_path / "org.json"
+    policy = dict(schema="factory.appforge.org.v1", apps=[])
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "sealed.json").write_text("{}")
+        policy["apps"].append(
+            dict(
+                app=name,
+                seat="reviewer",
+                workspace=name,
+                packet="sealed.json",
+                expected_root="a" * 64,
+            )
+        )
+    path.write_text(json.dumps(policy))
+    args = SimpleNamespace(org=path.name, expected_root=file_sha256(path))
+
+    def replay(*a, **kw):
+        return {"input": {}, "candidate": {}, "root_sha256": kw["expected_root"]}
+
+    with pytest.raises(ValueError, match="mutation"):
+        cli._org_proof(tmp_path, args, replay)
+    policy["require_mutation"] = False
+    path.write_text(json.dumps(policy))
+    with pytest.raises(ValueError, match="digest"):
+        cli._org_proof(tmp_path, args, replay)
+    args.expected_root = file_sha256(path)
+    result = cli._org_proof(tmp_path, args, replay)
+    assert len(result["apps"]) == 2 and result["authority"] == "read_only"

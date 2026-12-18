@@ -1,6 +1,7 @@
 """Check captured constructor and selector providers without executing code."""
 
 import ast
+from collections import deque
 from .database_context_audit import (
     database_project_exports as database_project_exports,
     _db_python_imported_bindings as _db_python_imported_bindings,
@@ -1044,11 +1045,16 @@ class SourceSnapshotIndex:
         self._validation_inputs[path] = tree, raw, signature
         self.parents.pop(path, None)
         if valid:
-            self.parents[path] = {
-                id(child): node
-                for node in ast.walk(tree)
-                for child in ast.iter_child_nodes(node)
-            }
+            from .import_context import _direct_ast_children
+
+            parents_map = {}
+            queue = deque([tree])
+            while queue:
+                node = queue.popleft()
+                for child in _direct_ast_children(node):
+                    parents_map[id(child)] = node
+                    queue.append(child)
+            self.parents[path] = parents_map
         return valid
 
     def _matches_snapshot(self, path, tree, raw, digest):

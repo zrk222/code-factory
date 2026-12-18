@@ -489,6 +489,12 @@ def _verify_capture_media(
         )
     grouped[set_id].append(
         {
+            **(
+                {"state": capture["state"]}
+                if capture.get("state")
+                in ("ready", "loading", "empty", "error", "success", "offline")
+                else {}
+            ),
             "id": capture_id,
             "route": values["route"],
             "journey": values["journey"],

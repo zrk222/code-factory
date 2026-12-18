@@ -86,7 +86,7 @@ def test_load_policy_and_load_configured_policy_retain_default_policy_monthly_li
     path = tmp_path / "policy.json"
     raw = dict(cp.DEFAULT_POLICY, revision="explicit-local-only")
     path.write_text(json.dumps(raw), encoding="utf-8")
-    assert load_policy(path).revision == "explicit-local-only"
+    assert load_policy(path).revision == cp.commercial_policy_revision(raw)
     assert (
         load_configured_policy({"FACTORY_COMMERCIAL_POLICY": str(path)}).activation
         is True
@@ -105,6 +105,7 @@ def test_effective_commercial_mode_uses_configured_policy_override(
 ):
     configured = dict(cp.DEFAULT_POLICY, prelaunch_free_until="2027-01-01")
     path = tmp_path / "launch-policy.json"
+    configured["revision"] = cp.commercial_policy_revision(configured)
     path.write_text(json.dumps(configured), encoding="utf-8")
     monkeypatch.setenv("FACTORY_COMMERCIAL_POLICY", str(path))
     monkeypatch.delenv("FACTORY_COMMERCIAL_MODE", raising=False)
@@ -227,6 +228,7 @@ def test_add_commercial_parser_and_run_commercial_plan_usage_json(
     add_commercial_parser(parser.add_subparsers(dest="cmd", required=True))
     assert run_commercial(parser.parse_args(["commercial", "plan", "--json"])) == 0
     plan = json.loads(capsys.readouterr().out)
+    assert plan["revision"] == cp.DEFAULT_POLICY["revision"]
     assert plan["activation"] is True
     assert plan["mode"] == "off"
     assert plan["effective_mode"] == "off"  # explicit FACTORY_COMMERCIAL_MODE wins
@@ -458,6 +460,10 @@ COMMERCIAL_POLICY_NOW_PRELAUNCH = datetime(2026, 11, 21, 12, 0, tzinfo=timezone.
 COMMERCIAL_POLICY_NOW_PAID_ERA = datetime(2027, 2, 15, 12, 0, tzinfo=timezone.utc)
 
 
+def _reviewed_policy(raw):
+    return dict(raw, revision=cp.commercial_policy_revision(raw))
+
+
 def _commercial_policy_activated_policy(**overrides):
     raw = dict(cp.DEFAULT_POLICY)
     raw["activation"] = True
@@ -465,14 +471,14 @@ def _commercial_policy_activated_policy(**overrides):
     allowances = dict(raw["allowances"])
     allowances.update(overrides)
     raw["allowances"] = allowances
-    return cp.parse_policy(raw)
+    return cp.parse_policy(_reviewed_policy(raw))
 
 
 def _commercial_policy_inactive_policy():
     """An explicitly inactive policy (the bundled policy is active since launch)."""
     raw = dict(cp.DEFAULT_POLICY)
     raw["activation"] = False
-    return cp.parse_policy(raw)
+    return cp.parse_policy(_reviewed_policy(raw))
 
 
 def test_repo_policy_document_is_launch_policy_and_valid():
@@ -1232,7 +1238,7 @@ def _commercial_gate_activated_policy(free=2):
     raw = dict(cp.DEFAULT_POLICY)
     raw["activation"] = True
     raw["allowances"] = dict(raw["allowances"], free_monthly_workflows=free)
-    return cp.parse_policy(raw)
+    return cp.parse_policy(_reviewed_policy(raw))
 
 
 def _commercial_gate_gate(tmp_path, **kwargs):
@@ -1487,7 +1493,7 @@ def test_wiring_enforce_counts_completed_runs(monkeypatch, tmp_path):
     policy_path = tmp_path / "policy.json"
     raw = dict(cp.DEFAULT_POLICY)
     raw["activation"] = True
-    policy_path.write_text(json.dumps(raw), encoding="utf-8")
+    policy_path.write_text(json.dumps(_reviewed_policy(raw)), encoding="utf-8")
     monkeypatch.setenv("FACTORY_COMMERCIAL_HOME", str(tmp_path))
     monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", "enforce")
     monkeypatch.setenv("FACTORY_COMMERCIAL_POLICY", str(policy_path))
@@ -1516,7 +1522,7 @@ def test_wiring_refusal_happens_before_dispatch(monkeypatch, tmp_path):
     raw["activation"] = True
     raw["prelaunch_free_until"] = "2026-01-01"
     raw["allowances"] = dict(raw["allowances"], free_monthly_workflows=0)
-    policy_path.write_text(json.dumps(raw), encoding="utf-8")
+    policy_path.write_text(json.dumps(_reviewed_policy(raw)), encoding="utf-8")
     monkeypatch.setenv("FACTORY_COMMERCIAL_HOME", str(tmp_path))
     monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", "enforce")
     monkeypatch.setenv("FACTORY_COMMERCIAL_POLICY", str(policy_path))
@@ -1535,7 +1541,7 @@ def test_wiring_tool_error_releases_reservation(monkeypatch, tmp_path):
     raw = dict(cp.DEFAULT_POLICY)
     raw["activation"] = True
     raw["prelaunch_free_until"] = "2026-01-01"
-    policy_path.write_text(json.dumps(raw), encoding="utf-8")
+    policy_path.write_text(json.dumps(_reviewed_policy(raw)), encoding="utf-8")
     monkeypatch.setenv("FACTORY_COMMERCIAL_HOME", str(tmp_path))
     monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", "enforce")
     monkeypatch.setenv("FACTORY_COMMERCIAL_POLICY", str(policy_path))
@@ -1556,6 +1562,7 @@ LAUNCH_PERIOD = "2027-02"
 def _launch_policy_file(tmp_path, **allowance_overrides):
     raw = json.loads(json.dumps(cp.DEFAULT_POLICY))
     raw["allowances"].update(allowance_overrides)
+    raw = _reviewed_policy(raw)
     path = tmp_path / "policy.json"
     path.write_text(json.dumps(raw), encoding="utf-8")
     return path
@@ -1573,7 +1580,8 @@ def _scan_env(monkeypatch, tmp_path, **allowance_overrides):
 def test_launch_policy_document_is_valid_and_priced():
     raw = json.loads((ROOT / "commercial-policy.v1.json").read_text(encoding="utf-8"))
     policy = cp.parse_policy(raw)
-    assert policy.revision == "2026-12-12-annual-seat"
+    assert raw == cp.DEFAULT_POLICY
+    assert policy.revision == cp.commercial_policy_revision(raw)
     assert policy.activation is True
     assert policy.prelaunch_free_until.isoformat() == "2027-01-15"
     assert policy.seat_monthly_price == pytest.approx(12.95)
@@ -1593,13 +1601,15 @@ def test_scan_policy_derives_from_the_policy_document():
     assert policy.paid_monthly_workflows == 100
     assert policy.repair_reruns_per_workflow == 0
     custom = cp.parse_policy(
-        dict(
-            cp.DEFAULT_POLICY,
-            allowances=dict(
-                cp.DEFAULT_POLICY["allowances"],
-                free_monthly_scans=5,
-                paid_monthly_scans=50,
-            ),
+        _reviewed_policy(
+            dict(
+                cp.DEFAULT_POLICY,
+                allowances=dict(
+                    cp.DEFAULT_POLICY["allowances"],
+                    free_monthly_scans=5,
+                    paid_monthly_scans=50,
+                ),
+            )
         )
     )
     derived = scan_policy(custom)
@@ -1624,7 +1634,9 @@ def test_effective_mode_derives_from_policy_when_env_is_unset():
         )
         == "off"
     )
-    inactive = cp.parse_policy(dict(cp.DEFAULT_POLICY, activation=False))
+    inactive = cp.parse_policy(
+        _reviewed_policy(dict(cp.DEFAULT_POLICY, activation=False))
+    )
     assert (
         effective_commercial_mode(
             policy=inactive,
@@ -3312,3 +3324,30 @@ def test_hosted_licence_delivery_contract():
     assert "/delivery.html#session={CHECKOUT_SESSION_ID}" in (
         ROOT / "docs/commercial-model.md"
     ).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("key", "change"),
+    [
+        ("prelaunch_free_until", "2027-03-01"),
+        ("pricing.seat_monthly", 28.5),
+        ("pricing.effective_from", "2027-03-02"),
+        ("allowances.paid_monthly_scans", 12),
+    ],
+)
+def test_commercial_policy_revision_binds_all_terms(tmp_path, key, change):
+    policy = json.loads((ROOT / "commercial-policy.v1.json").read_bytes())
+    recorded = policy["revision"]
+    assert isinstance(recorded, str) and recorded.startswith("sha256:")
+    assert (
+        cp.commercial_policy_revision(dict(reversed(list(policy.items())))) == recorded
+    )
+    parent, _, field = key.rpartition(".")
+    (policy[parent] if parent else policy)[field] = change
+    path = tmp_path / "terms.json"
+    path.write_text(json.dumps(policy), encoding="utf8")
+    with pytest.raises(cp.CommercialPolicyError) as failure:
+        cp.load_policy(path)
+    assert failure.value.code == "E_POLICY_REVISION"
+    assert cp.parse_policy(_reviewed_policy(policy)).revision != recorded
+    assert cp.parse_policy(dict(policy, revision="legacy")).revision != recorded

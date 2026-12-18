@@ -24,7 +24,7 @@ release owner. See [persistent work in other clients](AI_CLIENTS.md#persist-an-a
    on Python 3.11. Confirm `factory doctor` works in the editor’s terminal.
 2. For the latest native pane, build this checkout in `editors/vscode` with
    `npm ci` then `npm run package`. A store build can lag this checkout.
-3. Run `code --install-extension ./factoryline-vscode-1.5.1.vsix --force`
+3. Run `code --install-extension ./factoryline-vscode-2.0.0.vsix --force`
    from that directory. In a compatible editor use **Extensions: Install from VSIX…**
    with the same file. Reload the window and start a fresh integrated terminal.
 

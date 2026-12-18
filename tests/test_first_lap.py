@@ -1,6 +1,7 @@
 from __future__ import annotations
 import hashlib
 import importlib.util
+import os
 import json
 from pathlib import Path
 import pytest
@@ -1500,3 +1501,131 @@ def test_pytest_sessionfinish_only_runs_proof_for_an_opted_in_session(
     cli_first_lap.pytest_sessionfinish(session, 0)
     assert calls == [(tmp_path.resolve(), "HEAD")]
     assert capsys.readouterr().out.strip() == "CAUGHT"
+
+
+_WAIVER_POLICY = (
+    'schema = "factory.policy.v1"\n'
+    "[waivers]\nmax_days = 30\nrequire_ticket = true\nrequire_approver = true\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("body", "match"),
+    (
+        ('schema = "factory.policy.v2"\n[waivers]\nmax_days = 30\n', "schema"),
+        ('schema = "factory.policy.v1"\n', "waivers"),
+        ('schema = "factory.policy.v1"\n[waivers]\nmax_days = 120\n', "max_days"),
+        ('schema = "factory.policy.v1"\n[waivers]\nmax_days = "30"\n', "max_days"),
+        ('schema = "factory.policy.v1"\n[waivers]\nmax_days = true\n', "max_days"),
+        ('schema = "factory.policy.v1"\n[waivers]\nentries = [1]\n', "entries"),
+        ('schema = "factory.policy.v1"\nwaivers = [1]\n', "waivers"),
+        ('schema = "factory.policy.v1"\nextra = 1\n[waivers]\n', "extra"),
+        ('schema = "factory.policy.v1"\n[risk]\ndefault = 3\n[waivers]\n', "risk"),
+        ('schema = "factory.policy.v1"\n[waivers]\nrequire_ticket = "y"\n', "ticket"),
+        ("schema = [unterminated", "malformed"),
+    ),
+)
+def test_waiver_policy_rejects_unknown_keys_and_wrong_types(tmp_path, body, match):
+    from factoryline.policy_compiler import PolicyCompileError, load_waiver_policy
+
+    (tmp_path / "factory.policy.toml").write_text(body, encoding="utf-8")
+    with pytest.raises(PolicyCompileError, match=match):
+        load_waiver_policy(tmp_path, "factory.policy.toml")
+
+
+def test_waiver_policy_loads_only_from_inside_the_workspace(tmp_path):
+    from factoryline import policy_compiler
+    from factoryline.policy_compiler import PolicyCompileError, load_waiver_policy
+
+    assert not hasattr(policy_compiler, "_fallback_parse_toml")
+    assert not hasattr(policy_compiler, "security_scan_to_sarif")
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "factory.policy.toml").write_text(
+        _WAIVER_POLICY, encoding="utf-8"
+    )
+    policy = load_waiver_policy(tmp_path, ".github/factory.policy.toml")
+    assert policy["path"] == ".github/factory.policy.toml"
+    assert (policy["max_days"], policy["require_ticket"]) == (30, True)
+    assert len(policy["sha256"]) == 64
+    (tmp_path.parent / "outside.toml").write_text(_WAIVER_POLICY, encoding="utf-8")
+    for bad in (
+        "../outside.toml",
+        str(tmp_path.parent / "outside.toml"),
+        "/etc/passwd",
+    ):
+        with pytest.raises(PolicyCompileError, match="inside the workspace"):
+            load_waiver_policy(tmp_path, bad)
+
+
+def test_scan_sarif_out_reuses_the_scan_sarif_writer_atomically(tmp_path, capsys):
+    from factoryline import cli_first_lap
+
+    (tmp_path / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+    argv = ["scan", str(tmp_path), "--static-only", "--json", "--no-fast-checks"]
+    code = main([*argv, "--sarif-out", ".factory/scan.sarif"])
+    result = json.loads(capsys.readouterr().out)
+    document = json.loads((tmp_path / ".factory" / "scan.sarif").read_text("utf-8"))
+    assert document == cli_first_lap._scan_sarif(result, code)
+    assert not [p for p in (tmp_path / ".factory").iterdir() if p.suffix == ".tmp"]
+    for bad in ("../escape.sarif", str(tmp_path / "abs.sarif")):
+        assert main([*argv, "--sarif-out", bad]) == 2
+        assert "inside the workspace" in capsys.readouterr().err
+    assert not (tmp_path.parent / "escape.sarif").exists()
+
+
+def test_doctor_fix_dry_run_and_apply_scaffold_starter_policy(tmp_path, capsys):
+    from factoryline.policy_compiler import load_waiver_policy, run_doctor_fix_cli
+
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\n', encoding="utf-8"
+    )
+    assert main(["doctor", "--fix", "--json", "--root", str(tmp_path)]) == 0
+    dry = json.loads(capsys.readouterr().out)
+    assert dry["dry_run"] is True and "python" in dry["detected_stacks"]
+    assert not (tmp_path / "factory.policy.toml").exists()
+    assert main(["doctor", "--apply", "--json", "--root", str(tmp_path)]) == 2
+    assert "--apply needs --fix" in capsys.readouterr().err
+    assert not (tmp_path / "factory.policy.toml").exists()
+    argv = ["doctor", "--fix", "--apply", "--json", "--root", str(tmp_path)]
+    assert main(argv) == 0
+    applied = json.loads(capsys.readouterr().out)
+    assert applied["applied_files"] == ["factory.policy.toml"]
+    if os.name == "posix":
+        assert (tmp_path / "factory.policy.toml").stat().st_mode & 0o077 == 0
+    assert load_waiver_policy(tmp_path, "factory.policy.toml")["max_days"] == 90
+    custom = '# custom\nschema = "factory.policy.v1"\n'
+    (tmp_path / "factory.policy.toml").write_text(custom, encoding="utf-8")
+    assert main(argv) == 0
+    assert json.loads(capsys.readouterr().out)["applied_files"] == []
+    assert (tmp_path / "factory.policy.toml").read_text(encoding="utf-8") == custom
+    assert run_doctor_fix_cli(tmp_path, fix=True, apply=False, as_json=False) == 0
+    assert "DRY-RUN" in capsys.readouterr().out
+
+
+def test_doctor_fix_apply_never_follows_a_dangling_policy_link(tmp_path, capsys):
+    outside = tmp_path / "outside.toml"
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    try:
+        (workspace / "factory.policy.toml").symlink_to(outside)
+    except OSError:
+        pytest.skip("symbolic links are unavailable")
+    argv = ["doctor", "--fix", "--apply", "--json", "--root", str(workspace)]
+    assert main(argv) == 2
+    assert "link" in capsys.readouterr().err
+    assert not outside.exists()
+
+
+def test_onboard_and_sarif_keep_existing_workspace_files_on_rejection(tmp_path):
+    from factoryline.first_lap import write_scan_sarif
+    from factoryline.policy_compiler import build_onboard_plan
+
+    assert build_onboard_plan(tmp_path)["applied_files"] == []
+    assert not (tmp_path / "factory.policy.toml").exists()
+    target = write_scan_sarif(tmp_path, "report.sarif", {"runs": []})
+    assert target == tmp_path / "report.sarif"
+    with pytest.raises(ValueError, match="inside the workspace"):
+        write_scan_sarif(tmp_path, "../report.sarif", {})
+    with pytest.raises(TypeError):
+        write_scan_sarif(tmp_path, "report.sarif", {"runs": object()})
+    assert json.loads(target.read_text(encoding="utf-8")) == {"runs": []}

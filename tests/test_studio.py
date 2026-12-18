@@ -5823,6 +5823,70 @@ def test_live_scope_head_reuse_rejects_races_and_keeps_pr_base(tmp_path, monkeyp
     assert review["head"] == git("rev-parse", "HEAD")[:12]
 
 
+def _live_scope_repo(tmp_path):
+    import subprocess
+
+    def git(*args):
+        command = ["git", "-c", "user.name=T", "-c", "user.email=t@example.org"]
+        out = subprocess.check_output([*command, *args], cwd=tmp_path)
+        return out.strip().decode()
+
+    git("init", "-q", "-b", "main")
+    (tmp_path / "staged.py").write_text("n=1\n")
+    git("add", "staged.py")
+    return git
+
+
+def _live_scope_handler():
+    from types import SimpleNamespace
+    from factoryline import studio
+
+    handler = object.__new__(studio._ActivityHandler)
+    handler.server = SimpleNamespace()
+    handler.headers = {}
+    return handler
+
+
+def test_live_scope_unborn_head_keeps_watch_paths(tmp_path):
+    from factoryline import repo_coordination as repo
+
+    _live_scope_repo(tmp_path)
+    paths, oid = repo._review_git_state(tmp_path, time.monotonic() + 5)
+    assert oid is None and len(paths) == 4
+    handler = _live_scope_handler()
+    view = handler._context(tmp_path)
+    assert handler.server.review_paths == paths
+    assert view["index_pulse"] is not None and view["state"] == "unavailable"
+
+
+def test_live_scope_rejects_head_moving_before_staged_diff(tmp_path, monkeypatch):
+    from factoryline import repo_coordination as repo
+
+    git = _live_scope_repo(tmp_path)
+    git("commit", "-qm", "base")
+    (tmp_path / "staged.py").write_text("n=2\n")
+    git("add", "staged.py")
+    first, diffed = repo._review_git_state, []
+    original_diff = repo._staged_snapshot
+
+    def move_after_first_read(*args):
+        state = first(*args)
+        git("commit", "-qm", "move before diff")
+        return state
+
+    def record_diff(root, deadline, head, *rest):
+        diffed.append(head)
+        return original_diff(root, deadline, head, *rest)
+
+    monkeypatch.setattr(repo, "_review_git_state", move_after_first_read)
+    monkeypatch.setattr(repo, "_staged_snapshot", record_diff)
+    handler = _live_scope_handler()
+    view = handler._context(tmp_path)
+    assert diffed and diffed[0] != git("rev-parse", "HEAD")
+    assert view["state"] in ("changed", "unavailable") and "snapshot" not in view
+    assert handler._verified_pin is None
+
+
 def test_live_scope_invalidation_follows_only_git_metadata(tmp_path, monkeypatch):
     import subprocess
     from types import SimpleNamespace
@@ -7154,6 +7218,7 @@ def test_live_viewer_stays_out_of_git_add(tmp_path, monkeypatch):
                 "panel.json",
                 "fleet-counts.json",
                 "viewer.lock",
+                "recheck.lock",
                 "popup-3210.once",
             ):
                 (directory / name).write_bytes(b"{}")
@@ -7441,7 +7506,7 @@ def test_appforge_gallery_projects_screens_catalogue_and_verified_media(tmp_path
     assert {c["id"]: c["status"] for c in first["checks"]} == {
         "halo-first-screen": "pass",
         "one-primary-action": "pass",
-        "real-states": "pass",
+        "real-states": "review",
     }
     # Three screens end on the agency beat, so peak-end needs a person to review.
     assert {c["id"]: c["status"] for c in last["checks"]}["peak-end"] == "review"
@@ -9013,6 +9078,21 @@ def test_live_ops_health_and_semi_autonomous_circuit_breaker(tmp_path):
                 assert st == 200 and health["schema"] == "factory.live-ops-health.v1"
                 assert "deploy" in health["forbidden_actions"] and health["assisted"]
 
+                assert "scan_cache" in health
+                assert health["agent_leases"]["active_count"] == 0
+                assert not (tmp_path / ".factory/live/telemetry.sqlite3").exists()
+                from factoryline.ops_telemetry import acquire_workspace_lease
+
+                assert acquire_workspace_lease(tmp_path, "reader", ["src"])["acquired"]
+                st, status = _ops_http(
+                    addr,
+                    "GET",
+                    "/api/live/ops-health",
+                    {"X-Factory-Studio-Token": "ops-tok"},
+                )
+                assert st == 200 and status["agent_leases"]["active_count"] == 1
+                assert status["agent_leases"]["leases"][0]["agent_id"] == "reader"
+
                 for bad, code in (
                     ({"deploy": True}, 403),
                     ({"resolution_mode": "auto_deploy"}, 400),
@@ -9514,3 +9594,79 @@ def test_live_router_current_pr_brick_evidence(tmp_path, monkeypatch):
     stale = read(live._review_context)
     assert not stale["release_readiness"]["passed_required"]
     assert not stale["release_readiness"]["ready_for_human_review"]
+
+
+def test_live_recheck_exclusive_across_editor_processes(tmp_path):
+    import subprocess
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+    from factoryline.cli_studio import LiveAssistant, _claim_staged_check
+    from factoryline.live_activity import app_scope, live_directory
+
+    directory = live_directory(tmp_path, create=True)
+    index = tmp_path / "index"
+    index.write_bytes(b"snapshot")
+    invoked = []
+
+    def request(action):
+        invoked.append(action)
+        index.write_bytes(b"different snapshot")
+        return {"verdict": "PASS", "receipt_sha256": "a" * 64}
+
+    # Exercise the same OS lock in another interpreter and force an unclean exit.
+    script = (
+        "from factoryline.cli_studio import _claim_staged_check\n"
+        "from pathlib import Path\nimport sys\n"
+        "with _claim_staged_check(Path(sys.argv[1])) as held:\n"
+        " print(held,flush=True)\n sys.stdin.read(1)\n"
+    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pilot = LiveAssistant(tmp_path, directory, "codex", request, pool, index)
+        pilot.set_policy(resolution_mode="auto_resolve_safe")
+        pilot.stamp = pilot._index_stamp()
+        with subprocess.Popen(
+            [sys.executable, "-c", script, str(directory)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        ) as child:
+            try:
+                assert (
+                    pool.submit(child.stdout.readline).result(timeout=20).strip()
+                    == "True"
+                )
+                assert (
+                    pilot._approved_recheck(pilot.stamp, pilot.policy_revision)[1]
+                    == "DEFERRED"
+                )
+                assert pilot.recheck()
+                assert pilot.pending.result(timeout=5)[1] == "DEFERRED"
+                assert not invoked and pilot.auto_rechecks_triggered == 0
+                assert pilot.ops_status()["last_receipt_sha256"] is None
+                with app_scope("different-app"):
+                    with _claim_staged_check(
+                        live_directory(tmp_path, create=True)
+                    ) as free:
+                        assert free
+            finally:
+                child.kill()
+                child.wait(timeout=10)
+        assert pilot.recheck()
+        assert pilot.pending.result(timeout=5)[1] == "STALE"
+        assert invoked == ["check"]
+        assert pilot.ops_status()["last_verdict"] is None
+        assert not list(directory.glob("operation-*.daily"))
+        assert pilot.status()["state"] == "WAITING"
+
+
+def test_live_recheck_does_not_follow_lock_alias(tmp_path):
+    import os
+    from factoryline.cli_studio import _claim_staged_check
+
+    source = tmp_path / "source"
+    source.write_bytes(b"original")
+    os.link(source, tmp_path / "recheck.lock")
+    with pytest.raises(ValueError):
+        with _claim_staged_check(tmp_path):
+            pytest.fail("Unexpected dispatch")
+    assert source.read_bytes() == b"original"

@@ -1193,6 +1193,14 @@ _BASELINE_MAX_ENTRIES = 5000
 _BASELINE_ENTRY_KEYS = frozenset(
     {"finding_id", "rule", "path", "severity", "owner", "reason", "expires"}
 )
+# Waiver accountability a factory.policy.toml [waivers] table may require.
+_BASELINE_WAIVER_KEYS = ("ticket", "approver")
+# CRITICAL and secret findings are never accepted as risk. A reviewed false
+# positive may be disputed for at most 30 days; acceptances recorded before
+# disputes existed keep counting until the sunset, then lapse.
+_DISPUTE = "false_positive"
+_DISPUTE_MAX_DAYS = 30
+_LEGACY_UNWAIVABLE_SUNSET = "2027-01-20"
 # These findings say the audit itself could not run. They are never a risk to accept.
 _UNACCEPTABLE_FINDINGS = frozenset({"SECURITY_AUDIT_INCOMPLETE"})
 
@@ -1230,34 +1238,111 @@ def _iso_day(value: object):
     raise ValueError("expiry dates must be YYYY-MM-DD")
 
 
-def scan_baseline_expiry(value: str | None, today=None) -> str:
-    """Return the acceptance expiry: 90 days by default, never more than 366."""
+def scan_baseline_expiry(
+    value: str | None, today=None, max_days: int = _BASELINE_MAX_DAYS
+) -> str:
+    """Return the acceptance expiry: 90 days by default, never more than 366.
+
+    A waiver policy may lower the ceiling (and so the default) further.
+    """
     from datetime import timedelta
 
     day = today or _utc_today()
     if value is None:
-        return (day + timedelta(days=_BASELINE_DEFAULT_DAYS)).isoformat()
+        days = min(_BASELINE_DEFAULT_DAYS, max_days)
+        return (day + timedelta(days=days)).isoformat()
     expires = _iso_day(value)
-    if not 0 < (expires - day).days <= _BASELINE_MAX_DAYS:
+    if not 0 < (expires - day).days <= max_days:
         raise ValueError(
-            f"--expires must be after today and at most {_BASELINE_MAX_DAYS} days ahead"
+            f"--expires must be after today and at most {max_days} days ahead"
         )
     return expires.isoformat()
 
 
-def _scan_baseline_file(root: Path, relative: str) -> Path:
+def _scan_baseline_file(root: Path, relative: str, label: str = "scan baseline"):
     name = Path(relative)
-    if not relative or name.is_absolute() or name.drive or ".." in name.parts:
-        raise ValueError(f"scan baseline {relative!r} must be inside the workspace")
+    if not relative or name.is_absolute() or name.anchor or ".." in name.parts:
+        raise ValueError(f"{label} {relative!r} must be a path inside the workspace")
     workspace = Path(root).resolve()
     path = workspace / name
     if path.is_symlink() or not path.resolve().is_relative_to(workspace):
-        raise ValueError(f"scan baseline {relative} must be a regular workspace file")
+        raise ValueError(f"{label} {relative} must be a regular workspace file")
     return path
 
 
-def _baseline_entry(entry: object, today) -> dict[str, str]:
-    if not isinstance(entry, dict) or set(entry) != _BASELINE_ENTRY_KEYS:
+def _unwaivable(rule: str, severity: str) -> bool:
+    """CRITICAL and secret findings must be fixed or disputed, never accepted."""
+    return severity == "CRITICAL" or any(
+        word in rule.upper() for word in ("SECRET", "CREDENTIAL")
+    )
+
+
+def _waiver_fields(entry: dict, today, policy: dict | None) -> None:
+    for key in _BASELINE_WAIVER_KEYS:
+        value = entry.get(key)
+        if key in entry and (
+            not isinstance(value, str) or not value.strip() or len(value) > 200
+        ):
+            raise ValueError(f"{key} must be 1-200 characters")
+        if policy and policy.get(f"require_{key}") and key not in entry:
+            raise ValueError(f"waiver policy {policy['path']} needs a {key} per entry")
+    limit = policy["max_days"] if policy else _BASELINE_MAX_DAYS
+    if (_iso_day(entry["expires"]) - today).days > limit:
+        raise ValueError(
+            f"expires {entry['expires']} is more than {limit} days "
+            "ahead; renew acceptances instead of extending them"
+        )
+
+
+def _check_disposition(entry: dict, today, policy: dict | None) -> None:
+    """Disputes need a distinct approver and lapse within 30 days."""
+    if "disposition" not in entry:
+        if policy and _unwaivable(entry["rule"], entry["severity"]):
+            raise ValueError(
+                f"{entry['rule']} {entry['severity']} findings cannot be waived; "
+                "fix or dispute them"
+            )
+        return
+    if entry["disposition"] != _DISPUTE:
+        raise ValueError(f"disposition must be {_DISPUTE}")
+    if policy and not policy.get("allow_disputes", True):
+        raise ValueError(f"waiver policy {policy['path']} forbids disputes")
+    approver = entry.get("approver")
+    if not isinstance(approver, str) or not approver.strip():
+        raise ValueError("a dispute needs an approver")
+    if approver.strip().casefold() == str(entry["owner"]).strip().casefold():
+        raise ValueError("a dispute needs an approver who is a different person")
+    if (_iso_day(entry["expires"]) - today).days > _DISPUTE_MAX_DAYS:
+        raise ValueError(f"disputes lapse within {_DISPUTE_MAX_DAYS} days; renew them")
+
+
+def _dispute_limit(owner, approver, policy: dict | None, limit: int) -> int:
+    """A `scan --dispute` needs a second person and lapses within 30 days."""
+    if policy and not policy.get("allow_disputes", True):
+        raise ValueError(f"waiver policy {policy['path']} forbids --dispute")
+    if not approver or approver.casefold() == str(owner).casefold():
+        raise ValueError(
+            "--dispute needs an --approver who is a different person from --owner"
+        )
+    return min(limit, _DISPUTE_MAX_DAYS)
+
+
+def _honoured(entry: dict, day: str) -> bool:
+    """A pre-dispute acceptance of a CRITICAL or secret finding lapses at the sunset."""
+    return (
+        "disposition" in entry
+        or not _unwaivable(entry["rule"], entry["severity"])
+        or day <= _LEGACY_UNWAIVABLE_SUNSET
+    )
+
+
+def _baseline_entry(entry: object, today, policy: dict | None = None) -> dict:
+    keys = set(entry) if isinstance(entry, dict) else set()
+    if (
+        not _BASELINE_ENTRY_KEYS
+        <= keys
+        <= _BASELINE_ENTRY_KEYS.union(_BASELINE_WAIVER_KEYS, {"disposition"})
+    ):
         raise ValueError(
             "each entry needs exactly " + ", ".join(sorted(_BASELINE_ENTRY_KEYS))
         )
@@ -1276,15 +1361,12 @@ def _baseline_entry(entry: object, today) -> dict[str, str]:
         or entry["severity"] not in _SEVERITY_RANK
     ):
         raise ValueError("severity must be one of " + ", ".join(_SEVERITY_RANK))
-    if (_iso_day(entry["expires"]) - today).days > _BASELINE_MAX_DAYS:
-        raise ValueError(
-            f"expires {entry['expires']} is more than {_BASELINE_MAX_DAYS} days "
-            "ahead; renew acceptances instead of extending them"
-        )
+    _check_disposition(entry, today, policy)
+    _waiver_fields(entry, today, policy)
     return dict(entry)
 
 
-def _baseline_entries(raw: bytes, today) -> dict:
+def _baseline_entries(raw: bytes, today, policy: dict | None = None) -> dict:
     if len(raw) > _BASELINE_MAX_BYTES:
         raise ValueError("file is larger than 2 MiB")
     document = json.loads(raw.decode("utf-8"))
@@ -1298,7 +1380,7 @@ def _baseline_entries(raw: bytes, today) -> dict:
             f"needs schema {SCAN_BASELINE_SCHEMA} and at most "
             f"{_BASELINE_MAX_ENTRIES} entries"
         )
-    entries = [_baseline_entry(entry, today) for entry in document["entries"]]
+    entries = [_baseline_entry(entry, today, policy) for entry in document["entries"]]
     ids = {entry["finding_id"] for entry in entries}
     if len(ids) != len(entries):
         raise ValueError("finding_id values must be unique")
@@ -1315,7 +1397,9 @@ def _baseline_entries(raw: bytes, today) -> dict:
     return {"entries": entries, "rename_sha256": renames}
 
 
-def load_scan_baseline(root: Path, relative: str | None = None, *, today=None):
+def load_scan_baseline(
+    root: Path, relative: str | None = None, *, today=None, policy=None
+):
     """Read a committed scan baseline, or None when the default file is absent.
 
     Every entry names an owner, a reason and an expiry at most a year ahead.
@@ -1329,12 +1413,13 @@ def load_scan_baseline(root: Path, relative: str | None = None, *, today=None):
         if not path.is_file():
             raise ValueError("file not found")
         raw = path.read_bytes()
-        validated = _baseline_entries(raw, today or _utc_today())
+        validated = _baseline_entries(raw, today or _utc_today(), policy)
     except (OSError, ValueError, TypeError, RecursionError) as exc:
         # Any unreadable baseline refuses the scan; it never crashes into exit 1.
         raise ValueError(f"scan baseline {name}: {exc}") from exc
     digest = sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
-    return {"path": name, "sha256": digest, **validated}
+    waiver = {"waiver_policy": policy} if policy else {}
+    return {"path": name, "sha256": digest, **validated, **waiver}
 
 
 def _baseline_candidates(rows, entries, renames):
@@ -1367,7 +1452,7 @@ def _match_baseline(result: dict[str, Any], entries: dict, day: str, renames: di
             severity,
         ):
             matched.add(entry["finding_id"])
-            if entry["expires"] >= day:
+            if entry["expires"] >= day and _honoured(entry, day):
                 accepted.append({**entry, "finding_id": row["finding_id"]})
                 continue
             expired += 1
@@ -1378,7 +1463,10 @@ def _match_baseline(result: dict[str, Any], entries: dict, day: str, renames: di
 def _baseline_summary(baseline: dict[str, Any] | None, entries: int):
     if baseline is None:
         return None
-    return {"path": baseline["path"], "sha256": baseline["sha256"], "entries": entries}
+    summary = {"path": baseline["path"], "sha256": baseline["sha256"]}
+    if policy := baseline.get("waiver_policy"):
+        summary["waiver_policy"] = policy
+    return {**summary, "entries": entries}
 
 
 def _require_judged_scan(result: dict[str, Any], reasons: list[str]) -> None:
@@ -1421,10 +1509,14 @@ def write_scan_baseline(
     raw = (json.dumps(document, indent=2, sort_keys=True) + "\n").encode("utf-8")
     if len(raw) > _BASELINE_MAX_BYTES:
         raise ValueError("scan baseline would exceed 2 MiB; existing file unchanged")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temporary.write_bytes(raw)
-    os.replace(temporary, path)
+    _atomic_text(path, raw.decode("utf-8"), overwrite=True)
+    return path
+
+
+def write_scan_sarif(root: Path, relative: str, document: dict[str, Any]) -> Path:
+    """Write the scan's SARIF document through a unique, fsynced temporary."""
+    path = _scan_baseline_file(root, relative, "SARIF output")
+    _atomic_text(path, json.dumps(document, indent=2, sort_keys=True), overwrite=True)
     return path
 
 

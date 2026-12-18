@@ -28,7 +28,7 @@ approval boundaries; it does not claim to predict every future product domain.
 | Triage | Product need rejected | Preserve rationale; no promotion | Product Owner | Decision receipt; stop |
 | Triage | Product need deferred | Preserve rationale; no promotion | Product Owner | Decision receipt; revisit later |
 | Triage | Product need approved | Bind signal, triage, dock, and owner | Product Owner | Owner decision; promote |
-| Product Graph | Requirements or Gherkin missing | Write needs-input PRD draft; no mission | Human approval | Add missing product facts |
+| Product Graph | Requirements or Gherkin missing | Write needs-input PRD draft; no mission | Human approval | Add missing facts. Mark fenced scenarios `gherkin` or `feature` and [close the fence](PRODUCT_MISSIONS.md). |
 | Product Graph | Advisory actor, outcome, or UX gap | Compile but retain visible gap inventory | Human or auto-resolve review | Review gap before mission execution |
 | Product Graph | Complete supplied facts | Create stable requirements and bindings | Deterministic compiler | Product Graph; plan slices |
 | Slicing | Every requirement assigned once | Emit dependency-ordered vertical slices | Deterministic compiler | Value-slice receipt |

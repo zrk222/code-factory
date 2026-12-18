@@ -1,11 +1,13 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rmdir, unlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { parseArgs } from "node:util";
+import { parseArgs, promisify } from "node:util";
+
+const readGit = promisify(execFile);
 
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 const identifier = (value) => typeof value === "string" && /^[A-Za-z0-9._:%-]{1,1024}$/.test(value);
@@ -13,15 +15,15 @@ const commitId = (value) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
 class Blocked extends Error {}
 const blocked = (reason) => { throw new Blocked(reason); };
 
-function git(root, ...args) {
+async function git(root, ...args) {
   // Ignore repository and index overrides inherited from the caller.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
-  return execFileSync("git", ["-C", root, ...args], {
+  const { stdout } = await readGit("git", ["-C", root, ...args], {
     env: { ...env, GIT_NO_REPLACE_OBJECTS: "1" },
     encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    timeout: 5000,
-  }).trim();
+    windowsHide: true, timeout: 5000,
+  });
+  return stdout.trim();
 }
 
 async function canonicalPath(path) {
@@ -68,8 +70,8 @@ async function linkedWorktree(worktree, thread = {}, refs = []) {
   }
   // Only exactCheckpoint-generated refs reach rev-parse. Re-read both objects
   // with the worktree identity on every validation, including after proof.
-  const fields = git(root, "rev-parse", "--path-format=absolute", "--show-toplevel",
-    "--absolute-git-dir", "--git-common-dir", ...refs.map(ref => `${ref}^{commit}`)).split(/\r?\n/);
+  const fields = (await git(root, "rev-parse", "--path-format=absolute", "--show-toplevel",
+    "--absolute-git-dir", "--git-common-dir", ...refs.map(ref => `${ref}^{commit}`))).split(/\r?\n/);
   const commits = fields.slice(3);
   if (fields.length !== 3 + refs.length || !commits.every(commitId)) blocked("invalid checkpoint identity");
   const [top, gitDir, common] = await Promise.all(fields.slice(0, 3).map(canonicalPath));

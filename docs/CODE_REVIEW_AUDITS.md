@@ -321,3 +321,42 @@ recall. Thirteen known positives remained outside the admitted subset.
 The exposed replay measured scanner commit ced4fc63732d97e2b5b9271a070da0d7fb1fade5.
 Later scanner changes require their own source-bound replay. The pooled blind
 result measures three builds; it is not a fresh score for this replay build.
+
+## Static scan digest cache and multi-core fresh scanning
+
+Code Factory keeps a bounded local **static scan digest cache** for
+re-verified `audit_sha256` fingerprint deduplication and telemetry (`Ops &
+Janitor` drawer / `static_scan_cache_stats()`):
+
+- **Fresh-evidence invariant:** Every `security_scan` executes live AST parsing
+  and security detectors against freshly read source bytes. `_record_static_match`
+  records only verified `audit_sha256` fingerprints after scanning completes; a
+  stored cache entry **never supplies a verdict** and never bypasses detectors.
+- **Keying and automatic invalidation:** Cache keys are
+  `SHA-256(engine_digest || audit_sha256)`, where `engine_digest` hashes the 23
+  core scanner modules (`cf.static-scan-engine.v1`). Any scanner or rule edit
+  automatically invalidates prior entries.
+- **Storage, integrity, and opt-out:** Entries live in
+  `~/.cache/factoryline/scan-v2/cf-scan-<key>.json` (override with
+  `FACTORY_SCAN_CACHE_DIR=<abs-path>`, or disable with
+  `FACTORY_SCAN_CACHE_DIR=off|none|false|0`). Writes use `0o700` permissions,
+  atomic temp-file `os.replace`, a `1,024`-byte ceiling, symlink rejection,
+  `payload_sha256` verification on read, and bounded entry pruning.
+- **Multi-core fresh scan pool (`map_scan_jobs_spawned`):** On Windows and
+  macOS a persistent `spawn` pool (up to `4` workers, started on demand and
+  reused when the worker count changes) scans per-file jobs once their source
+  reaches the measured break-even: `256` KiB before the pool has started and
+  `64` KiB once it runs. Each worker parses the parent's whole source model, so
+  cross-file rules see every file, and returns its batch settle state for the
+  parent to absorb, as the Linux fork path does. Sources are pickled once per
+  scan. A pool failure is recorded (`last_scan_dispatch()`, and the report's
+  `scan_dispatch` attribute, outside `audit_sha256`) and later scans in the same
+  process stay serial. Measured on one 16-CPU Windows host against a warm serial
+  scan of repository files: 141 KB took 8.4 s serial, 10.7 s with a cold pool
+  and 7.0 s with a running pool; 289 KB took 14.9-22.5 s, 16.0 s and 13.7 s;
+  981 KB took 79 s, 46 s and 36 s. Digests and findings matched in every run.
+- **Honest measurement scope:** Fresh-scan speedups vary by corpus size, file
+  complexity, and core count (typically modest on small staged diffs and larger
+  on 100–250+ file fresh corpora). Component micro-benchmarks (such as SSE push
+  latency or history rotation) are reported separately and never extrapolated
+  into end-to-end scan speedup claims.

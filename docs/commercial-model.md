@@ -31,7 +31,7 @@ when the SPDX field supplies the declaration. [Metadata standard](https://peps.p
 `factoryline-code-factory[factory]` installation requires Python 3.11
 or newer. The core-only installation supports Python 3.10 or newer.
 The [November 21 commercial policy](../commercial-policy.v1.json) is now
-superseded by the launch policy (revision `2026-12-12-annual-seat`).
+superseded by the launch policy. Its revision binds the exact terms.
 
 ## Approved model
 
@@ -78,9 +78,13 @@ A future monthly increase requires a separate pricing decision. No increase is s
 
 ## What was built
 
-The launch branch (revision `2026-12-12-annual-seat` in
-`commercial-policy.v1.json`; `activation: true`,
-`prelaunch_free_until: 2027-01-15`):
+The bundled policy and commercial-policy.v1.json carry the same revision.
+It is the SHA-256 of canonical UTF-8 JSON with only the top-level revision
+removed. The identifier includes the sha256 prefix and a colon. After reviewing
+a change, use factoryline.enterprise_enforcement.commercial_policy_revision
+to compute the replacement. A stale digest fails validation. Older labels
+still load and the plan reports the computed digest. Existing receipts keep
+their original labels. A digest identifies the terms without granting approval.
 
 - `commercial-policy.v1.json` — the versioned launch policy document.
 - `factoryline/enterprise_enforcement.py` — policy parsing and pure admission

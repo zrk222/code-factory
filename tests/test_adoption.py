@@ -2435,7 +2435,10 @@ def test_baseline_rename_preserves_only_the_same_declaration(tmp_path, monkeypat
 
     original = scan(source)
     acceptance = dict(owner="team", reason="test only", expires=_utc_day(10))
-    document, _ = accept_scan_findings(original, None, **acceptance)
+    secret = original["static_security"]["findings"][0]["finding_id"]
+    document, _ = accept_scan_findings(
+        original, None, disputes=(secret,), approver="reviewer", **acceptance
+    )
     path = write_scan_baseline(tmp_path, None, document)
     assert (
         "toy-example" not in path.read_text()
@@ -2449,7 +2452,12 @@ def test_baseline_rename_preserves_only_the_same_declaration(tmp_path, monkeypat
     assert finding["finding_id"] != document["entries"][0]["finding_id"]
     assert gate["decision"] == "PASS" and gate["stale_entries"] == 0
     assert gate["accepted_findings"] == [
-        dict(finding_id=finding["finding_id"], **acceptance)
+        dict(
+            finding_id=finding["finding_id"],
+            approver="reviewer",
+            disposition="false_positive",
+            **acceptance,
+        )
     ]
     refreshed, added = accept_scan_findings(
         current, baseline, owner="new", reason="new", expires=_utc_day(20)
@@ -2519,6 +2527,197 @@ def test_baseline_rejects_escalation_and_reused_identity(tmp_path):
         accept_scan_findings(
             duplicate, baseline, owner="team", reason="test", expires=_utc_day(10)
         )
+
+
+def test_baseline_waivers_record_ticket_but_never_critical_or_secrets(tmp_path):
+    from factoryline.protocol import _scan_sarif
+
+    result = _judged_scan(
+        ("a", "DEMO", "HIGH"),
+        ("b", "DEMO", "CRITICAL"),
+        ("c", "SECURITY_HARDCODED_SECRET", "MEDIUM"),
+    )
+    policy = {"path": "factory.policy.toml", "max_days": 30, "require_ticket": True}
+    waiver = {"ticket": "SEC-1", "approver": "lead", "policy": policy}
+    document, added = accept_scan_findings(
+        result, None, owner="team", reason="tracked", expires=_utc_day(10), **waiver
+    )
+    assert added == 1 and [row["rule"] for row in document["entries"]] == ["DEMO"]
+    assert document["entries"][0]["ticket"] == "SEC-1"
+    write_scan_baseline(tmp_path, None, document)
+    gate = scan_gate(result, baseline=load_scan_baseline(tmp_path, policy=policy))
+    assert gate["accepted_findings"][0]["approver"] == "lead"
+    assert gate["new_counts"] == {"CRITICAL": 1, "MEDIUM": 1}
+    sarif = _scan_sarif({**result, "gate": gate}, 2, contract={})
+    suppressed = [row for row in sarif["runs"][0]["results"] if "suppressions" in row]
+    assert len(suppressed) == 1 and suppressed[0]["ruleId"] == "DEMO"
+    assert "SEC-1" in suppressed[0]["suppressions"][0]["justification"]
+    for rule, severity in (("DEMO", "CRITICAL"), ("SECURITY_HARDCODED_SECRET", "LOW")):
+        forged = {**document["entries"][0], "rule": rule, "severity": severity}
+        write_scan_baseline(tmp_path, None, {**document, "entries": [forged]})
+        with pytest.raises(ValueError, match="cannot be waived"):
+            load_scan_baseline(tmp_path, policy=policy)
+        assert load_scan_baseline(tmp_path)["entries"][0]["rule"] == rule
+
+
+def test_critical_and_secret_findings_are_never_accepted_without_a_policy(tmp_path):
+    result = _judged_scan(
+        ("a", "DEMO", "HIGH"),
+        ("b", "DEMO", "CRITICAL"),
+        ("c", "SECURITY_HARDCODED_SECRET", "MEDIUM"),
+    )
+    document, added = accept_scan_findings(
+        result, None, owner="team", reason="legacy", expires=_utc_day(10)
+    )
+    assert added == 1 and [row["rule"] for row in document["entries"]] == ["DEMO"]
+    write_scan_baseline(tmp_path, None, document)
+    gate = scan_gate(result, fail_on="medium", baseline=load_scan_baseline(tmp_path))
+    assert gate["decision"] == "FAIL"
+    assert gate["new_counts"] == {"CRITICAL": 1, "MEDIUM": 1}
+
+
+def test_disputes_are_approved_short_lived_and_never_hidden(tmp_path):
+    from factoryline.protocol import _scan_sarif
+
+    result = _judged_scan(
+        ("a", "DEMO", "HIGH"), ("c", "SECURITY_HARDCODED_SECRET", "HIGH")
+    )
+    secret = "c" * 64
+    claim = dict(owner="team", reason="fixture placeholder", expires=_utc_day(20))
+    for approver, match in ((None, "approver"), ("TEAM", "different person")):
+        with pytest.raises(ValueError, match=match):
+            accept_scan_findings(
+                result, None, disputes=(secret,), approver=approver, **claim
+            )
+    with pytest.raises(ValueError, match="not in this scan"):
+        accept_scan_findings(
+            result, None, disputes=("e" * 64,), approver="lead", **claim
+        )
+    document, added = accept_scan_findings(
+        result, None, disputes=(secret,), approver="lead", **claim
+    )
+    assert added == 1 and len(document["entries"]) == 1
+    assert document["entries"][0]["disposition"] == "false_positive"
+    path = write_scan_baseline(tmp_path, None, document)
+    gate = scan_gate(result, fail_on="high", baseline=load_scan_baseline(tmp_path))
+    assert (gate["accepted"], gate["disputed"]) == (1, 1)
+    assert gate["new_counts"] == {"HIGH": 1}
+    sarif = _scan_sarif({**result, "gate": gate}, 2, contract={})
+    suppressed = [row for row in sarif["runs"][0]["results"] if "suppressions" in row]
+    justification = suppressed[0]["suppressions"][0]["justification"]
+    assert justification.startswith("false positive") and "lead" in justification
+    kept, _ = accept_scan_findings(
+        result,
+        load_scan_baseline(tmp_path),
+        owner="new",
+        reason="r",
+        expires=_utc_day(10),
+    )
+    assert {row["rule"]: row.get("disposition") for row in kept["entries"]} == {
+        "DEMO": None,
+        "SECURITY_HARDCODED_SECRET": "false_positive",
+    }
+    strict = {"path": "factory.policy.toml", "max_days": 30, "allow_disputes": False}
+    with pytest.raises(ValueError, match="disputes"):
+        load_scan_baseline(tmp_path, policy=strict)
+    with pytest.raises(ValueError, match="disputes"):
+        accept_scan_findings(
+            result, None, disputes=(secret,), approver="lead", policy=strict, **claim
+        )
+    for change in ({"expires": _utc_day(31)}, {"approver": "team"}):
+        entry = {**document["entries"][0], **change}
+        path.write_text(json.dumps({**document, "entries": [entry]}), encoding="utf-8")
+        with pytest.raises(ValueError, match="30 days|different person"):
+            load_scan_baseline(tmp_path)
+
+
+def test_legacy_secret_acceptances_count_until_the_sunset(tmp_path):
+    from datetime import date, timedelta
+
+    from factoryline.first_lap import _LEGACY_UNWAIVABLE_SUNSET
+
+    sunset = date.fromisoformat(_LEGACY_UNWAIVABLE_SUNSET)
+    before, after = sunset - timedelta(days=10), sunset + timedelta(days=1)
+    result = _judged_scan(("c", "SECURITY_HARDCODED_SECRET", "HIGH"))
+    entry = {
+        "finding_id": "c" * 64,
+        "rule": "SECURITY_HARDCODED_SECRET",
+        "path": "app.py",
+        "severity": "HIGH",
+        "owner": "team",
+        "reason": "accepted before disputes existed",
+        "expires": (sunset + timedelta(days=60)).isoformat(),
+    }
+    folder = tmp_path / ".factory"
+    folder.mkdir()
+    (folder / "scan-baseline.json").write_text(
+        json.dumps({"schema": "factory.scan-baseline.v1", "entries": [entry]}),
+        encoding="utf-8",
+    )
+    baseline = load_scan_baseline(tmp_path, today=before)
+    gate = scan_gate(result, baseline=baseline, today=before)
+    assert (gate["decision"], gate["legacy_unwaivable"]) == ("PASS", 1)
+    assert gate["legacy_sunset"] == _LEGACY_UNWAIVABLE_SUNSET
+    lapsed = scan_gate(result, baseline=baseline, today=after)
+    assert (lapsed["decision"], lapsed["expired"]) == ("FAIL", 1)
+    assert "legacy_unwaivable" not in lapsed
+    kept, _ = accept_scan_findings(
+        result, baseline, owner="o", reason="r", expires=_utc_day(10), today=before
+    )
+    assert kept["entries"] == [entry]
+    dropped, _ = accept_scan_findings(
+        result, baseline, owner="o", reason="r", expires=_utc_day(10), today=after
+    )
+    assert dropped["entries"] == []
+
+
+def test_scan_dispute_flag_needs_a_distinct_approver(tmp_path, capsys):
+    (tmp_path / "app.py").write_text(_GATE_SOURCE, encoding="utf-8")
+    _, gate, result, _ = _gate_scan(tmp_path, capsys)
+    finding = result["static_security"]["findings"][0]["finding_id"]
+    dispute = ("--dispute", finding, "--owner", "team", "--reason", "fixture")
+    code, _, _, err = _gate_scan(tmp_path, capsys, *dispute)
+    assert code == 2 and "--approver" in err
+    code, _, _, err = _gate_scan(
+        tmp_path, capsys, *dispute, "--approver", "lead", "--expires", _utc_day(31)
+    )
+    assert code == 2 and "30 days" in err
+    code, gate, _, _ = _gate_scan(tmp_path, capsys, *dispute, "--approver", "lead")
+    assert gate["disputed"] == 1 and gate["accepted_findings"][0]["expires"] == (
+        _utc_day(30)
+    )
+
+
+def test_scan_waiver_policy_needs_ticket_approver_and_caps_expiry(tmp_path, capsys):
+    (tmp_path / "app.py").write_text(_GATE_SOURCE, encoding="utf-8")
+    (tmp_path / "factory.policy.toml").write_text(
+        'schema = "factory.policy.v1"\n'
+        "[waivers]\nmax_days = 30\nrequire_ticket = true\nrequire_approver = true\n",
+        encoding="utf-8",
+    )
+    policy = ("--policy-waivers", "factory.policy.toml")
+    update = ("--update-baseline", "--owner", "team", "--reason", "tracked", *policy)
+    code, _, _, err = _gate_scan(tmp_path, capsys, *update)
+    assert code == 2 and "--ticket" in err
+    ticket = ("--ticket", "SEC-9", "--approver", "lead")
+    code, _, _, err = _gate_scan(tmp_path, capsys, "--fail-on", "high", *ticket)
+    assert code == 2 and "--update-baseline" in err
+    code, _, _, err = _gate_scan(
+        tmp_path, capsys, *update, *ticket, "--expires", _utc_day(45)
+    )
+    assert code == 2 and "30 days" in err
+    code, gate, result, _ = _gate_scan(tmp_path, capsys, *update, *ticket)
+    assert code == 0 and gate["decision"] == "PASS" and gate["accepted"] >= 1
+    assert {row["expires"] for row in gate["accepted_findings"]} == {_utc_day(30)}
+    assert {row["ticket"] for row in gate["accepted_findings"]} == {"SEC-9"}
+    assert gate["baseline"]["waiver_policy"]["max_days"] == 30
+    baseline = tmp_path / ".factory" / "scan-baseline.json"
+    document = json.loads(baseline.read_text(encoding="utf-8"))
+    for row in document["entries"]:
+        del row["ticket"]
+    baseline.write_text(json.dumps(document), encoding="utf-8")
+    code, _, _, err = _gate_scan(tmp_path, capsys, *policy)
+    assert code == 2 and "ticket" in err
 
 
 def test_scan_fail_on_sets_a_ci_gate_by_severity(tmp_path, capsys):

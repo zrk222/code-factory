@@ -48,6 +48,8 @@ from .first_lap import (
     _SEVERITY_RANK,
     _UNACCEPTABLE_FINDINGS,
     _accepted_entry,
+    _DISPUTE,
+    _LEGACY_UNWAIVABLE_SUNSET,
     _baseline_entry,
     _baseline_summary,
     _declaration_rename,
@@ -59,6 +61,7 @@ from .first_lap import (
     _require_judged_scan,
     _severity_rank,
     _static_findings,
+    _unwaivable,
     _utc_today,
 )
 from .repo_coordination import (
@@ -2502,13 +2505,61 @@ def scan_gate(
         "failing": failing,
         "accepted": len(accepted),
         "accepted_findings": [
-            {key: entry[key] for key in ("finding_id", "owner", "reason", "expires")}
+            {key: entry[key] for key in _GATE_ACCEPTANCE_KEYS if key in entry}
             for entry in sorted(accepted, key=lambda entry: entry["finding_id"])
         ],
         "expired": expired,
         "stale_entries": len(set(entries) - matched),
         "baseline": _baseline_summary(baseline, len(entries)),
+        **_disposition_counts(accepted),
     }
+
+
+def _disposition_counts(accepted: list[dict[str, Any]]) -> dict[str, Any]:
+    """Report disputes and pre-dispute CRITICAL/secret acceptances, never hide them."""
+    disputed = sum("disposition" in entry for entry in accepted)
+    legacy = sum(
+        "disposition" not in entry and _unwaivable(entry["rule"], entry["severity"])
+        for entry in accepted
+    )
+    counts = {"disputed": disputed} if disputed else {}
+    if legacy:
+        counts.update(legacy_unwaivable=legacy, legacy_sunset=_LEGACY_UNWAIVABLE_SUNSET)
+    return counts
+
+
+_GATE_ACCEPTANCE_KEYS = (
+    "finding_id",
+    "owner",
+    "reason",
+    "expires",
+    "ticket",
+    "approver",
+    "disposition",
+)
+
+
+def _accepted_row(row: dict, active: dict, disputes: tuple[str, ...]):
+    """Return (extra fields, prior entry) for a finding to keep, or None."""
+    fid = row.get("finding_id")
+    if fid in disputes:
+        return {"disposition": _DISPUTE}, {}
+    if fid in active:
+        return {}, active[fid]
+    severity = str(row.get("severity") or "").upper()
+    if disputes or _unwaivable(_finding_rule(row), severity):
+        return None
+    return {}, {}
+
+
+def _check_dispute_request(result, disputes, policy) -> None:
+    if not disputes:
+        return
+    if policy and not policy.get("allow_disputes", True):
+        raise ValueError(f"waiver policy {policy['path']} forbids disputes")
+    known = {row.get("finding_id") for row in _static_findings(result)}
+    if missing := sorted(set(disputes) - known):
+        raise ValueError(f"finding {missing[0]} is not in this scan")
 
 
 def accept_scan_findings(
@@ -2518,21 +2569,43 @@ def accept_scan_findings(
     owner: str,
     reason: str,
     expires: str,
+    ticket: str | None = None,
+    approver: str | None = None,
+    policy: dict[str, Any] | None = None,
     today=None,
+    disputes: tuple[str, ...] = (),
 ) -> tuple[dict[str, Any], int]:
-    """Accept every current finding; keep unexpired entries and drop stale ones."""
+    """Accept every waivable finding; keep unexpired entries and drop stale ones.
+
+    A ticket and approver are recorded when given. CRITICAL and secret
+    findings are never accepted as risk: they keep blocking unless named in
+    ``disputes``, which records an approved false positive instead. A dispute
+    request accepts nothing else that is new.
+    """
+    acceptance = {
+        "owner": owner,
+        "reason": reason,
+        "expires": expires,
+        "ticket": ticket,
+        "approver": approver,
+    }
     day = today or _utc_today()
     gate = scan_gate(result, baseline=baseline, today=day)
     _require_judged_scan(result, gate["reasons"])
+    _check_dispute_request(result, tuple(disputes), policy)
     active = {row["finding_id"]: row for row in gate["accepted_findings"]}
+    fields = {key: value for key, value in acceptance.items() if value}
     kept, renames = {}, {}
     added = 0
     for row in _static_findings(result):
-        entry = _accepted_entry(row, owner=owner, reason=reason, expires=expires)
+        if (keep := _accepted_row(row, active, tuple(disputes))) is None:
+            continue
+        extra, prior = keep
+        entry = _accepted_entry(row, **fields)
         fid = entry["finding_id"]
         if fid in kept:
             raise ValueError("finding_id values must be unique")
-        kept[fid] = _baseline_entry({**entry, **active.get(fid, {})}, day)
+        kept[fid] = _baseline_entry({**entry, **prior, **extra}, day)
         added += int(fid not in active)
         if digest := row.get("rename_sha256"):
             renames[fid] = digest

@@ -177,6 +177,8 @@ def invalidated_stages(path: str) -> tuple[tuple[str, str, str], ...]:
             ("forgeline", "smoke", "implementation behavior changed"),
             ("forgeline", "ship", "shipping receipt must reflect new implementation"),
         )
+    if path in {"harness/harness.yaml", "harness/protected.lock.json"}:
+        return (("hsf", "harness-check", "harness policy or protection changed"),)
     if path.startswith(("registry/", "registry_store/")):
         return (("hsf", "compile", "compiled artifact changed"),)
     if path.endswith((".md", ".rst", ".txt")):
@@ -929,6 +931,13 @@ def _scan_execution_successful(result: dict) -> bool:
     )
 
 
+def _waiver_justification(entry: dict) -> str:
+    labels = (("ticket", "ticket"), ("approver", "approved by"))
+    extra = [f"{label} {entry[key]}" for key, label in labels if entry.get(key)]
+    prefix = "false positive: " if entry.get("disposition") else ""
+    return prefix + "; ".join([entry["reason"], *extra])
+
+
 def _scan_sarif(result: dict, code: int, *, contract: dict) -> dict:
     findings = _scan_findings(result)
     rows = [_sarif_result(row) for row in findings]
@@ -942,7 +951,7 @@ def _scan_sarif(result: dict, code: int, *, contract: dict) -> dict:
                 {
                     "kind": "external",
                     "status": "accepted",
-                    "justification": entry["reason"],
+                    "justification": _waiver_justification(entry),
                 }
             ]
     notifications = []

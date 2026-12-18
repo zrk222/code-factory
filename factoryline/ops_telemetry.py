@@ -12,14 +12,16 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import sqlite3
 import time
 import uuid
 from collections import OrderedDict
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from functools import lru_cache, wraps
 from threading import RLock
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 from . import __version__
 
@@ -253,6 +255,11 @@ def is_read_only_command(argv: Iterable[str]) -> bool:
     argv = tuple(argv)
     if not argv:
         return True
+    if argv[:2] in {("appforge", "prove"), ("revenue", "appforge-prove")}:
+        flags = {value.partition("=")[0] for value in argv[2:]}
+        return (
+            bool(flags.intersection({"--verify", "--org"})) and "--brief" not in flags
+        )
     if _scan_machine_option(argv, ("--output-contract", "--pre-commit-config")):
         return True
     prefix: list[str] = []
@@ -293,11 +300,24 @@ def is_read_only_command(argv: Iterable[str]) -> bool:
     }
 
 
+def _python_file_stats(directory: Path) -> list[tuple[Path, os.stat_result]]:
+    """One directory listing per folder; Windows returns size and mtime with each entry."""
+    found: list[tuple[Path, os.stat_result]] = []
+    pending = [directory]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if entry.is_dir():
+                    pending.append(Path(entry.path))
+                elif entry.name.endswith(".py") and entry.is_file():
+                    found.append((Path(entry.path), entry.stat()))
+    return found
+
+
 def provenance_cache_key(package_dir: Path) -> str:
     """Stat-only identity of the installed build: every .py file's size and mtime, plus git HEAD/index times."""
     rows = [__version__, str(package_dir)]
-    for path in sorted(package_dir.rglob("*.py")):
-        info = path.stat()
+    for path, info in sorted(_python_file_stats(package_dir), key=lambda row: row[0]):
         rows.append(
             f"{path.relative_to(package_dir).as_posix()}:{info.st_size}:{info.st_mtime_ns}"
         )
@@ -379,7 +399,7 @@ _LOCAL_STATE = (
     "/adoption/events/*.json\n"
     "/adoption/first-proof/first-proof-*/\n"
     "/live*/operation-*.json\n"
-    "/live*/operation-*.daily\n"
+    "/live*/operation-*.daily\n/live*/recheck.lock\n/live/telemetry.sqlite3*\n"
 ).encode("ascii")
 _LOCAL_POLICIES = {
     ".factory/.gitignore": _LOCAL_STATE,
@@ -653,3 +673,327 @@ def lifecycle_inventory(root: Path) -> dict[str, Any]:
     return _lifecycle_inventory_result(
         rows, invalid, invalid_reasons, scan_bounded, statuses, commands
     )
+
+
+WAL_SCHEMA_VERSION = "factory.wal-telemetry.v1"
+LEASE_SCHEMA = "factory.workspace-lease.v1"
+MAX_LEASE_TTL_SECONDS = 1800
+DEFAULT_LEASE_TTL_SECONDS = 300
+_SAFE_AGENT_RE = re.compile(r"^[A-Za-z0-9._:@/-]{1,80}$")
+
+
+def _telemetry_db_path(root: Path, *, create: bool = True) -> Path:
+    folder = Path(root).resolve(strict=True)
+    for name in (".factory", "live"):
+        folder /= name
+        if create:
+            folder.mkdir(exist_ok=True)
+        info = folder.lstat()
+        if folder.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise ValueError("Linked telemetry directory")
+    db = folder / "telemetry.sqlite3"
+    for suffix in ("", "-shm", "-wal", "-journal"):
+        path = db.with_name(db.name + suffix)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if (
+            path.is_symlink()
+            or info.st_nlink != 1
+            or getattr(info, "st_file_attributes", 0) & 0x400
+        ):
+            raise ValueError("Linked telemetry file")
+    return db
+
+
+_PROCESS_TOKEN = uuid.uuid4().hex
+
+
+def _reset_lease_owner():
+    global _PROCESS_TOKEN
+    _PROCESS_TOKEN = uuid.uuid4().hex
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_lease_owner)
+
+
+def _schema_version(conn):
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version not in (0, 1):
+        raise ValueError("Unsupported telemetry schema")
+    return version
+
+
+@contextmanager
+def _telemetry_reader(root: Path):
+    path = _telemetry_db_path(root, create=False)
+    if not path.is_file():
+        raise FileNotFoundError
+    uri = path.as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as conn:
+        conn.execute("PRAGMA trusted_schema=OFF")
+        conn.execute("PRAGMA query_only=ON")
+        if hasattr(conn, "setlimit"):
+            conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 131072)
+        _schema_version(conn)
+        yield conn
+
+
+def _journal_mode(conn):
+    # A cold WAL upgrade may return SQLITE_BUSY without invoking the busy handler.
+    for attempt in range(7):
+        try:
+            mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+            break
+        except sqlite3.OperationalError as exc:
+            code = getattr(exc, "sqlite_errorcode", 0) & 255
+            if code not in (5, 6) and "locked" not in str(exc).lower():
+                mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+                break
+            if attempt == 6:
+                raise
+            time.sleep(0.005 * 2**attempt)
+    if mode not in ("wal", "delete"):
+        raise sqlite3.OperationalError("No safe telemetry journal available")
+    return mode
+
+
+@contextmanager
+def _open_telemetry_db(root: Path):
+    with closing(sqlite3.connect(str(_telemetry_db_path(root)))) as conn, conn:
+        conn.execute("PRAGMA busy_timeout=3000")
+        conn.execute("PRAGMA trusted_schema=OFF")
+        _schema_version(conn)
+        mode = _journal_mode(conn)
+        if mode == "wal":
+            conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("BEGIN IMMEDIATE")
+        if _schema_version(conn) == 0:
+            conn.execute("""CREATE TABLE IF NOT EXISTS ops_policy (
+                key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS agent_leases (
+                lease_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, host TEXT NOT NULL,
+                paths_json TEXT NOT NULL, acquired_at REAL NOT NULL, expires_at REAL NOT NULL)""")
+            conn.execute("ALTER TABLE agent_leases ADD COLUMN owner_token TEXT")
+            conn.execute("""CREATE TABLE IF NOT EXISTS ops_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, recorded_at TEXT NOT NULL, brick TEXT NOT NULL,
+                action TEXT NOT NULL, status TEXT NOT NULL, elapsed_ms INTEGER, receipt_sha256 TEXT)""")
+            conn.execute("PRAGMA user_version=1")
+        yield conn, mode
+
+
+def save_ops_policy(root: Path, policy: dict[str, Any]) -> dict[str, Any]:
+    """Persist LiveAssistant ops policy atomically in SQLite."""
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    encoded = json.dumps(policy, sort_keys=True, separators=(",", ":"))
+    with _open_telemetry_db(root) as (conn, mode):
+        conn.execute(
+            "INSERT INTO ops_policy(key, value_json, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
+            ("live_ops_policy", encoded, now),
+        )
+    return dict(
+        schema=WAL_SCHEMA_VERSION, saved=True, updated_at=now, journal_mode=mode
+    )
+
+
+def load_ops_policy(root: Path) -> dict[str, Any] | None:
+    """Load persisted LiveAssistant ops policy from SQLite if present."""
+    try:
+        with _telemetry_reader(root) as conn:
+            row = conn.execute(
+                "SELECT value_json FROM ops_policy WHERE key = ?",
+                ("live_ops_policy",),
+            ).fetchone()
+        if not row:
+            return None
+        parsed = json.loads(row[0])
+        return parsed if isinstance(parsed, dict) else None
+    except (OSError, ValueError, sqlite3.Error):
+        return None
+
+
+def record_wal_event(
+    root: Path,
+    *,
+    brick: str,
+    action: str,
+    status: str,
+    elapsed_ms: int | None = None,
+    receipt_sha256: str | None = None,
+) -> None:
+    """Append a bounded lifecycle event into SQLite (non-fatal on I/O errors)."""
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        with _open_telemetry_db(root) as (conn, mode):
+            conn.execute(
+                "INSERT INTO ops_events(recorded_at, brick, action, status, elapsed_ms, receipt_sha256) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (now, str(brick), str(action), str(status), elapsed_ms, receipt_sha256),
+            )
+            conn.execute(
+                "DELETE FROM ops_events WHERE id NOT IN "
+                "(SELECT id FROM ops_events ORDER BY id DESC LIMIT 1000)"
+            )
+    except (OSError, ValueError, sqlite3.Error):
+        return
+
+
+def _strip_dot_slash(value: Any) -> str:
+    clean = str(value or "").replace("\\", "/").strip()
+    while clean.startswith("./"):
+        clean = clean[2:]
+    return clean
+
+
+def _normalize_lease_paths(paths: Sequence[str]) -> list[str]:
+    if not isinstance(paths, (list, tuple)) or not 1 <= len(paths) <= 64:
+        raise ValueError("expected between 1 and 64 lease paths")
+    clean: list[str] = []
+    for raw in paths:
+        if not isinstance(raw, str):
+            raise ValueError("lease paths must be strings")
+        norm = _strip_dot_slash(raw)
+        if (
+            len(norm) > 512
+            or ":" in norm
+            or any(part in ("", ".", "..") for part in norm.split("/"))
+        ):
+            raise ValueError(f"invalid workspace-relative lease path: {raw!r}")
+        norm = os.path.normcase(norm).replace("\\", "/")
+        if norm not in clean:
+            clean.append(norm)
+    return clean
+
+
+def _paths_overlap(a: str, b: str) -> bool:
+    return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+
+def _find_lease_conflicts(
+    existing_rows: sqlite3.Cursor, paths: Sequence[str], now: float
+) -> list[dict[str, Any]]:
+    conflicts: list[dict[str, Any]] = []
+    for lease_id, owner, host, paths_json, exp in existing_rows:
+        owner_paths = _normalize_lease_paths(json.loads(paths_json))
+        overlap = [p for p in paths if any(_paths_overlap(p, op) for op in owner_paths)]
+        if overlap:
+            conflicts.append(
+                {
+                    "lease_id": lease_id,
+                    "held_by": owner,
+                    "host": host,
+                    "conflicting_paths": overlap,
+                    "expires_in_seconds": max(0, round(exp - now)),
+                }
+            )
+    return conflicts
+
+
+def acquire_workspace_lease(
+    root: Path,
+    agent_id: str,
+    paths: Sequence[str],
+    *,
+    host: str = "mcp",
+    ttl_seconds: int = DEFAULT_LEASE_TTL_SECONDS,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Acquire a cooperative TTL-bounded path lease in SQLite; report conflicts fail-closed."""
+    if not isinstance(agent_id, str) or not _SAFE_AGENT_RE.fullmatch(agent_id):
+        raise ValueError("agent_id must match ^[A-Za-z0-9._:@/-]{1,80}$")
+    clean_paths = _normalize_lease_paths(paths)
+    ttl = max(10, min(int(ttl_seconds), MAX_LEASE_TTL_SECONDS))
+    with _open_telemetry_db(root) as (conn, mode):
+        now = float(time.time() if now_ts is None else now_ts)
+        conn.execute("DELETE FROM agent_leases WHERE expires_at <= ?", (now,))
+        rows = conn.execute(
+            "SELECT lease_id, agent_id, host, paths_json, expires_at FROM agent_leases "
+            "WHERE agent_id != ? OR owner_token IS NOT ?",
+            (agent_id, _PROCESS_TOKEN),
+        )
+        conflicts = _find_lease_conflicts(rows, clean_paths, now)
+        result = dict(
+            schema=LEASE_SCHEMA,
+            agent_id=agent_id,
+            paths=clean_paths,
+            acquired=not conflicts,
+            conflicts=conflicts,
+            journal_mode=mode,
+        )
+        if conflicts:
+            return result
+        lease_id = f"lease-{uuid.uuid4().hex[:12]}"
+        host, encoded = str(host)[:40], json.dumps(clean_paths)
+        conn.execute(
+            "INSERT INTO agent_leases (lease_id, agent_id, host, paths_json, acquired_at, "
+            "expires_at, owner_token) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (lease_id, agent_id, host, encoded, now, now + ttl, _PROCESS_TOKEN),
+        )
+    return dict(result, lease_id=lease_id, host=host, ttl_seconds=ttl)
+
+
+def release_workspace_lease(
+    root: Path, agent_id: str, *, lease_id: str | None = None
+) -> dict[str, Any]:
+    """Release only this process's leases. Other processes must wait for expiry."""
+    if not isinstance(agent_id, str) or not _SAFE_AGENT_RE.fullmatch(agent_id):
+        raise ValueError("agent_id must match ^[A-Za-z0-9._:@/-]{1,80}$")
+    with _open_telemetry_db(root) as (conn, mode):
+        cur = conn.execute(
+            "DELETE FROM agent_leases WHERE agent_id = ? AND owner_token = ? "
+            "AND (? IS NULL OR lease_id = ?)",
+            (agent_id, _PROCESS_TOKEN, lease_id, lease_id),
+        )
+        return dict(
+            schema=LEASE_SCHEMA,
+            agent_id=agent_id,
+            journal_mode=mode,
+            released_count=cur.rowcount,
+        )
+
+
+def active_workspace_leases(
+    root: Path, *, now_ts: float | None = None
+) -> dict[str, Any]:
+    """Return all currently unexpired cooperative multi-agent workspace leases."""
+    now = float(time.time() if now_ts is None else now_ts)
+    empty = {"schema": LEASE_SCHEMA, "active_count": 0, "leases": []}
+    try:
+        with _telemetry_reader(root) as conn:
+            mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+            rows = conn.execute(
+                "SELECT lease_id, agent_id, host, paths_json, expires_at FROM agent_leases "
+                "WHERE expires_at > ? ORDER BY expires_at DESC LIMIT 65",
+                (now,),
+            ).fetchall()
+        leases = [
+            {
+                "lease_id": lid,
+                "agent_id": owner,
+                "host": host,
+                "paths": _normalize_lease_paths(json.loads(paths)),
+                "expires_in_seconds": max(0, round(exp - now)),
+            }
+            for lid, owner, host, paths, exp in rows[:64]
+        ]
+    except FileNotFoundError:
+        return empty
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        OverflowError,
+        RecursionError,
+        sqlite3.Error,
+    ):
+        return {**empty, "state": "UNAVAILABLE", "active_count": None}
+    return {
+        **empty,
+        "journal_mode": mode,
+        "active_count": len(leases),
+        "leases": leases,
+        "truncated": len(rows) > 64,
+    }

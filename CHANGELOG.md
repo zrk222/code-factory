@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.54.0 (2026-12-18)
+
+- **See which check comes next.** Choose Guided, Professional or Mission Control in Live. Follow the seven bricks from the current change to its evidence.
+- **Prove a repair.** Rehearse a First Proof assertion in isolation. Recheck the same change before accepting the repair.
+- **Catch conflicts before merge.** Review interactions between queued changes and inspect local fleet results.
+- **Check account isolation.** Signed test users exercise REST and MCP access in both directions on isolated databases. Public readiness passed. Production account isolation and paid redemption remain unverified.
+- **Keep high-risk findings visible.** Critical and credential findings cannot receive new risk acceptances. Reviewed false-positive disputes require a different approver and expire within 30 days. Existing legacy acceptances lapse on January 20, 2027.
+- **Q16 remains unscored.** This release makes no new held-out recall or precision claim.
+
+- Bind model-role evidence and fleet checkpoints to the reviewed inputs. Require a fresh 161-case regression for the release commit. Keep Live viewer metadata out of staging.
+
 ## 0.53.1 (2026-12-17)
 
 - **Fix a finding in place.** Run `factory scan --fix` to review supported Python changes before applying them. Undo a change if needed.

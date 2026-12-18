@@ -116,6 +116,33 @@ trust boundaries, approvals, success events, or user-facing loading, empty,
 error, success, permission, offline, recovery, and accessibility states are
 explicit advisories. They remain visible in the PR draft as unproven claims.
 
+**Migrating fenced scenarios** — A plain fence around a scenario makes it an
+example. Mark the opening fence with `gherkin` or `feature` to count it as
+acceptance evidence. Leave the closing fence bare. An unclosed fence blocks
+intake and reports its opening line.
+
+Before (skipped)
+
+~~~~md
+```
+Scenario: Save
+Given a report
+When saved
+Then the report is visible
+```
+~~~~
+
+After (counted)
+
+~~~~md
+```gherkin
+Scenario: Save
+Given a report
+When saved
+Then the report is visible
+```
+~~~~
+
 Requirement IDs are stable content hashes unless the PRD supplies an explicit
 `REQ-*`, `FR-*`, or `NFR-*` ID. Dependencies come only from explicit requirement
 references; proximity and model inference never create hidden ordering.

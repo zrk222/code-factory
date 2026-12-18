@@ -1860,6 +1860,19 @@ def test_replay_plan_starts_smoke_manifest_changes_at_verify_tests(tmp_path):
     ]
 
 
+def test_hsf_replay_reruns_only_the_declared_checks(tmp_path):
+    trace = _write_proof_fixture(tmp_path)
+    plan = replay_plan(
+        trace,
+        ["registry_store/f.py", "harness/harness.yaml", "harness/protected.lock.json"],
+    )
+    assert [item["command"] for item in plan["commands"]] == [
+        "hsf compile specs/f.yaml",
+        "hsf harness check --json --no-cache",
+    ]
+    assert plan["commands"][1]["reasons"] == ["harness policy or protection changed"]
+
+
 def test_risk_diff_maps_ssat_changes_to_stub_identity_and_smoke():
     risk = risk_for_paths(["f.ssat.yaml"])
     stages = [f"{item['module']}:{item['stage']}" for item in risk["rerun_stages"]]
@@ -2670,6 +2683,113 @@ def test_provenance_is_cached_across_processes_until_a_source_file_changes(
     telemetry._cached_provenance()
     assert len(calls) == 2
     telemetry._cached_provenance.cache_clear()
+
+
+def test_provenance_key_walks_once_and_matches_the_per_file_stat_key(tmp_path):
+    import hashlib
+
+    import factoryline.ops_telemetry as telemetry
+
+    package = tmp_path / "pkg"
+    (package / "sub" / "deeper").mkdir(parents=True)
+    (package / "Zeta.py").write_text("z = 1\n")
+    (package / "alpha.py").write_text("a = 1\n")
+    (package / "sub" / "mid.py").write_text("m = 1\n")
+    (package / "sub" / "deeper" / "leaf.py").write_text("x = 1\n")
+    (package / "sub" / "notes.txt").write_text("ignored\n")
+
+    def reference(directory):
+        rows = [telemetry.__version__, str(directory)]
+        for path in sorted(directory.rglob("*.py")):
+            info = path.stat()
+            relative = path.relative_to(directory).as_posix()
+            rows.append(f"{relative}:{info.st_size}:{info.st_mtime_ns}")
+        for name in ("HEAD", "index"):
+            rows.append(f"{name}:-")
+        return hashlib.sha256("\n".join(rows).encode("utf-8")).hexdigest()
+
+    calls = []
+    real_rglob = Path.rglob
+    try:
+        Path.rglob = lambda self, *a: calls.append(a) or real_rglob(self, *a)
+        key = telemetry.provenance_cache_key(package)
+    finally:
+        Path.rglob = real_rglob
+    assert calls == [] and key == reference(package)
+    (package / "sub" / "deeper" / "leaf.py").write_text("x = 22\n")
+    changed = telemetry.provenance_cache_key(package)
+    assert changed != key and changed == reference(package)
+    (package / "sub" / "notes.txt").write_text("still ignored, longer\n")
+    assert telemetry.provenance_cache_key(package) == changed
+
+
+_STUB_SCANNER = """
+import os, subprocess, sys, time
+
+def add_scan_parser(sub):
+    scan = sub.add_parser("scan")
+    scan.add_argument("--root")
+    scan.add_argument("--json", action="store_true")
+    scan.add_argument("--staged", action="store_true")
+
+def _run_scan(args):
+    if MODE == "hang":
+        beat = os.path.join(args.root, "beat.txt")
+        subprocess.Popen([sys.executable, "-c",
+            "import time\\nwhile True:\\n open(%r, 'a').write('.')\\n time.sleep(0.05)" % beat])
+        time.sleep(60)
+    print(MODE)
+    return 0
+"""
+
+
+def _stub_scanner_package(tmp_path, mode):
+    package = tmp_path / "pkg"
+    (package / "factoryline").mkdir(parents=True, exist_ok=True)
+    (package / "factoryline" / "__init__.py").write_text("")
+    module = package / "factoryline" / "cli_first_lap.py"
+    module.write_text(f"MODE = {mode!r}\n" + _STUB_SCANNER)
+    return package, module
+
+
+def test_staged_worker_restarts_when_scanner_code_changes(tmp_path):
+    import os
+    import time
+
+    from factoryline.assembly_process import _StagedScanWorker
+
+    package, module = _stub_scanner_package(tmp_path, "first")
+    worker = _StagedScanWorker()
+    try:
+        first = worker.run_staged(tmp_path, package, time.monotonic() + 60)
+        assert first["stdout"].strip() == "first"
+        module.write_text("MODE = 'second-build'\n" + _STUB_SCANNER)
+        later = time.time() + 5
+        os.utime(module, (later, later))
+        second = worker.run_staged(tmp_path, package, time.monotonic() + 60)
+        assert second["stdout"].strip() == "second-build"
+    finally:
+        worker.close()
+
+
+def test_staged_worker_timeout_confirms_cleanup_of_the_whole_process_tree(tmp_path):
+    import time
+
+    from factoryline.assembly_process import _StagedScanWorker
+
+    package, _module = _stub_scanner_package(tmp_path, "hang")
+    beat = tmp_path / "beat.txt"
+    worker = _StagedScanWorker()
+    try:
+        result = worker.run_staged(tmp_path, package, time.monotonic() + 3)
+        assert result["reason"] == "stage timed out"
+        assert result["cleanup_confirmed"] is True
+        time.sleep(0.5)
+        size = beat.stat().st_size if beat.exists() else 0
+        time.sleep(0.6)
+        assert (beat.stat().st_size if beat.exists() else 0) == size
+    finally:
+        worker.close()
 
 
 def test_wait_briefly_returns_when_the_child_exits():

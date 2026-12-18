@@ -764,7 +764,9 @@
         "tests/test_credential_constructor_cache.py::test_provider_resolution_shares_only_equivalent_branches",
         "tests/test_credential_constructor_cache.py::test_provider_digest_is_owned_immutable_and_batch_local",
         "tests/test_credential_constructor_cache.py::test_route_index_resolves_only_registration_candidates",
-        "tests/test_credential_constructor_cache.py::test_role_replay_reuses_foreign_parse_only_inside_one_native_check"
+        "tests/test_credential_constructor_cache.py::test_role_replay_reuses_foreign_parse_only_inside_one_native_check",
+        "tests/test_architecture_health.py::test_repository_evidence_specialists_have_owned_contracts",
+        "tests/test_architecture_health.py::test_architecture_summary_and_d_share_budget"
       ],
       "inputs": [
         ".github/workflows/architecture-health.yml",
@@ -825,7 +827,9 @@
         "tests/test_sqlite_schema_constraints_and_triggers.py",
         "factoryline/migration.py",
         "factoryline/repair_sandbox.py",
-        "factoryline/mock_fixture_provenance.py"
+        "factoryline/mock_fixture_provenance.py",
+        "architecture-boundaries.json",
+        "factoryline/cli_foundations.py"
       ],
       "absent_inputs": [
         "tests/test_credential_role_receiver_lifetime.py",
@@ -860,6 +864,9 @@
         "tests/test_webmcp.py::test_live_webmcp_read_only_revisions_and_freshness",
         "tests/test_webmcp.py::test_audit_webmcp_registration_and_projection_in_node_vm",
         "tests/test_cli_bootstrap.py::test_jev_actionability_cli_reuses_bounded_gateway_runner",
+        "tests/test_mcp.py::test_mcp_lease_and_verify_receipt_tools_are_fail_closed",
+        "tests/test_junie_taxonomy.py::test_taxonomy_is_complete_progressive_and_has_no_external_effect_authority",
+        "tests/test_appforge_submission_assurance.py::test_quality_audit_rejects_missing_user_design_confirmation_and_unbound_artifact",
         "tests/test_mcp.py::test_mcp_receipt_poll_binds_filters_and_bytes_in_one_read",
         "tests/test_mcp.py::test_appforge_stage_status_dispatch_is_bounded_and_read_only",
         "tests/test_factoryline.py::test_doctor_probes_run_in_parallel_and_keep_module_order",
@@ -874,6 +881,11 @@
         "factoryline/cli_revenue.py",
         "factoryline/incremental_scheduler.py",
         "factoryline/integrations.py",
+        "factoryline/appforge_quality_audit.py",
+        "factoryline/junie_taxonomy.py",
+        "factoryline/mcp_replay.py",
+        "tests/test_junie_taxonomy.py",
+        "tests/test_appforge_submission_assurance.py",
         "factoryline/mcp.py",
         "factoryline/webmcp.py",
         "scripts/evaluate_jev.mjs",
@@ -1045,7 +1057,9 @@
         "tests/test_first_lap.py::test_prd_intent_detects_conflicting_values_and_missing_domain_evidence",
         "tests/test_first_lap.py::test_prd_intent_continuity_and_approval_drift",
         "tests/test_first_lap.py::test_prd_intent_seals_verified_approval_and_invalidates_live_source",
-        "tests/test_first_lap.py::test_prd_intent_refuses_unsigned_or_wrong_human"
+        "tests/test_first_lap.py::test_prd_intent_refuses_unsigned_or_wrong_human",
+        "tests/test_product_missions.py::test_prd_acceptance_fence_diagnostics_and_original_offsets",
+        "tests/test_product_missions.py::test_prd_unclosed_fence_blocks_even_after_valid_scenario"
       ],
       "inputs": [
         ".github/workflows/factory-pr-proof-review.yml",
@@ -1059,7 +1073,10 @@
         "factoryline/release_contract.py",
         "factoryline/signed_receipts.py",
         "pyproject.toml",
-        "tests/test_first_lap.py"
+        "tests/test_first_lap.py",
+        "docs/OPERATION_SCENARIOS.md",
+        "docs/PRODUCT_MISSIONS.md",
+        "tests/test_product_missions.py"
       ],
       "outputs": [
         ".factory/github-proof-review/prd-intent-contract.xml"
@@ -1322,6 +1339,7 @@
         "docs/MCP_REGISTRY.md",
         "docs/RECALL_PRECISION.md",
         "docs/RELEASE_CHANNELS.md",
+        "docs/PRIVACY.md",
         "docs/evidence/fresh-test-plan-q9.json",
         "docs/evidence/heldout-recall-results-20261211-q9-ci.json",
         "docs/evidence/q9-independent-accounting-20261213.json",
@@ -1340,6 +1358,7 @@
         "mcp/server.json",
         "plugins/code-factory-langgraph/.claude-plugin/plugin.json",
         "plugins/code-factory-langgraph/.codex-plugin/plugin.json",
+        "plugins/code-factory-session-recorder/.claude-plugin/plugin.json",
         "pyproject.toml",
         "release-train.json",
         "scripts/build_factory_app.sh",
@@ -1456,6 +1475,7 @@
         "pytest",
         "-q",
         "--junitxml=.factory/github-proof-review/muse-signed-read-scope.xml",
+        "tests/test_meta_connector_api.py::test_authenticated_account_matrix",
         "tests/test_meta_connector_api.py::test_hosted_boundary_requires_auth_challenge",
         "tests/test_meta_connector_api.py::test_muse_signed_read_bound_to_scope_account_payload_and_expiry",
         "tests/test_meta_connector_api.py::test_muse_denied_excluded_and_unconfigured_reads_do_not_receive_proof",
@@ -1756,7 +1776,8 @@
         "tests/test_commercial_packaging.py::test_local_state_migrates_once_and_rejects_tampering",
         "tests/test_commercial_packaging.py::test_checkout_logs_exclude_buyer_and_provider_ids",
         "tests/test_commercial_packaging.py::test_hosted_licence_delivery_contract",
-        "tests/test_commercial_packaging.py::test_license_key_activation_round_trip"
+        "tests/test_commercial_packaging.py::test_license_key_activation_round_trip",
+        "tests/test_commercial_packaging.py::test_commercial_policy_revision_binds_all_terms"
       ],
       "inputs": [
         "commercial-policy.v1.json",
@@ -1768,7 +1789,8 @@
         "evidence/core-proof-review-request.json",
         "factoryline/enterprise_receipts.py",
         "factoryline/entitlement_http_server.py",
-        "tests/test_commercial_packaging.py"
+        "tests/test_commercial_packaging.py",
+        "factoryline/enterprise_enforcement.py"
       ],
       "outputs": [
         ".factory/github-proof-review/paid-seat-delivery.xml"
@@ -1793,6 +1815,10 @@
         "tests/test_adoption.py::test_scan_fix_reviews_mechanical_rewrites_through_one_writer",
         "tests/test_adoption.py::test_scan_reports_only_missing_applicable_evidence",
         "tests/test_adoption.py::test_daily_scan_human_output_explains_findings_and_exit",
+        "tests/test_first_lap.py::test_onboard_and_sarif_keep_existing_workspace_files_on_rejection",
+        "tests/test_adoption.py::test_baseline_waivers_record_ticket_but_never_critical_or_secrets",
+        "tests/test_context_efficiency.py::test_scan_dispatch_is_detached_and_serial_work_never_starts_pool",
+        "tests/test_context_efficiency.py::test_spawned_scan_absorbs_chunk_settle_state",
         "tests/test_adoption.py::test_daily_scan_help_and_invalid_budget",
         "tests/test_adoption.py::test_daily_view_checks_changed_code_before_anything_else",
         "tests/test_adoption.py::test_returning_screen_shows_the_daily_view_without_jargon",
@@ -1805,6 +1831,11 @@
       ],
       "inputs": [
         "CHANGELOG.md",
+        "docs/CODE_REVIEW_AUDITS.md",
+        "factoryline/policy_compiler.py",
+        "factoryline/audit_action_refs.py",
+        "tests/test_context_efficiency.py",
+        "tests/test_first_lap.py",
         "docs/OVERVIEW.md",
         "docs/T3_CODE.md",
         "factoryline/adoption.py",

@@ -1046,6 +1046,21 @@ def _budget_regressions(
     metrics: dict[str, Any], budgets: dict[str, Any]
 ) -> list[dict[str, Any]]:
     findings = []
+    if "max_d_module_ratio" in budgets:
+        limit = budgets["max_d_module_ratio"]
+        if type(limit) not in (int, float) or not 0 <= limit <= 1:
+            raise ArchitectureHealthError("max_d_module_ratio must be between 0 and 1")
+        share = metrics.get("d_module_ratio", 0)
+        if share is None or share > limit:
+            findings.append(
+                _finding(
+                    "E_ARCH_D_MODULE_RATIO",
+                    "BLOCKER",
+                    f"D or worse module share unavailable or above {limit:.2%}.",
+                    "Reduce the weakest modules' size, dependencies or cycle membership.",
+                    blocking=True,
+                )
+            )
     for key, budget_key in (
         ("markdown_files", "max_markdown_files"),
         ("python_files", "max_python_files"),
@@ -1305,8 +1320,18 @@ def evaluate_architecture_health(
     )
     metrics["largest_import_cycle"] = metrics["import_coupling"]["largest_import_cycle"]
     metrics["modularity"] = modularity
+    metrics["at_capacity"] = [
+        key
+        for key, value in budgets.items()
+        if key.startswith("max_")
+        and value is not None
+        and metrics.get(key[4:]) == value
+    ]
     oversized = find_oversized_tracked_files(root, tracked_paths)
     metrics["oversized_tracked_files"] = oversized
+    counts = modularity["counts"]
+    total = sum(counts.values())
+    metrics["d_module_ratio"] = (counts["D"] + counts["F"]) / total if total else None
     regressions = _budget_regressions(metrics, budgets)
     if baseline := os.environ.get("FACTORY_MODULE_BASELINE"):
         drops = module_regressions(Path(baseline), modularity)

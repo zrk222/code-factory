@@ -17,7 +17,7 @@ Core publication runs the registered 161-case regression on the approved
 commit, including core-only builds and reused release artifacts. A failed or
 skipped replay blocks publication. Ordinary PRs replay when a registered
 input changes. To recheck a published core tag separately, run
-`gh workflow run registered-recall.yml --ref main -f release_tag=v0.53.1`.
+`gh workflow run registered-recall.yml --ref main -f release_tag=v0.54.0`.
 Download `registered-recall-retention` from that run. Compare the commit
 in `binding.json` to the tag and the SHA-256 to `receipt.json`. These cases
 are exposed regression tests. They do not measure held-out recall.
@@ -32,24 +32,26 @@ not turn a source merge into release approval.
 | Channel | Artifact or surface | Release path | Success evidence |
 | --- | --- | --- | --- |
 | GitHub | Source tag, wheel, sdist, media and any editor packages included in the selected release mode | Dispatch `publish.yml` with an existing draft tag; its protected publisher attaches the verified bundle and publishes the release after PyPI | Public release URL and green workflow |
-| PyPI | `factoryline-code-factory==0.53.1` | Trusted Publishing from `publish.yml` | PyPI project version and attestation |
+| PyPI | `factoryline-code-factory==0.54.0` | Trusted Publishing from `publish.yml` | PyPI project version and attestation |
 | Official MCP Registry | `io.github.zrk222/code-factory` local stdio descriptor | Post-PyPI GitHub OIDC job in `publish.yml` | Public registry entry and green registry job |
 | Hugging Face | Static Code Factory Space | Manually dispatch the `huggingface` environment workflow | Green Space workflow and public Space |
 | Zenodo | Versioned source archive under concept DOI | GitHub release integration | Public version record; concept DOI remains stable |
-| VS Code / Open VSX | `factoryline-vscode-1.5.1.vsix` candidate | Upload VS Code through the Microsoft Marketplace website; use the protected publisher workflow for Open VSX | Installable VSIX and public marketplace version |
-| JetBrains | `factoryline-intellij-1.5.1.zip` candidate | Owner-authorized direct upload after required checks and live Marketplace validation; the protected publisher workflow remains available | Compatible ZIP plus an accepted Marketplace upload receipt; public availability still requires moderation |
-| Devin | `code-factory-evidence` plugin 1.3.6 | Source-pinned contribution to `CognitionAI/devin-marketplace`, after live plugin tool acceptance | Accepted marketplace contribution and indexed entry; a submitted PR is pending review, not public availability |
-| OpenCode | Native `code-factory-opencode` plugin 0.1.0 | Build a self-contained module and install under `.opencode/plugins/`; publish a registry package only after registry authentication and independent receipt | Project plugin loads and CF/ForgeLine lanes run or report exact limits |
+| VS Code / Open VSX | `factoryline-vscode-2.0.0.vsix` candidate | Upload VS Code through the Microsoft Marketplace website; use the protected publisher workflow for Open VSX | Installable VSIX and public marketplace version |
+| JetBrains | `factoryline-intellij-2.0.0.zip` candidate | Owner-authorized direct upload after required checks and live Marketplace validation; the protected publisher workflow remains available | Compatible ZIP plus an accepted Marketplace upload receipt; public availability still requires moderation |
+| Devin | `code-factory-evidence` plugin 2.0.0 | Source-pinned contribution to `CognitionAI/devin-marketplace`, after live plugin tool acceptance | Accepted marketplace contribution and indexed entry; a submitted PR is pending review, not public availability |
+| OpenCode | Native `code-factory-opencode` plugin 2.0.0 | Build a self-contained module and install under `.opencode/plugins/`; publish a registry package only after registry authentication and independent receipt | Project plugin loads and CF/ForgeLine lanes run or report exact limits |
+| Muse | Code Factory Build Audit 2.0.0 | Install the native plugin separately from the hosted connector | Verify the plugin version locally and record Meta moderation independently |
+| Codex and Claude Code | Code Factory for LangGraph 2.0.0 | Local MCP plugin for core 0.54.0 | A local install does not establish directory approval |
 | Product Hunt | Product page, gallery, and YouTube link | Signed-in maker editor | Public page visibly reflects the new copy/media |
 
 ### Install all six bricks offline
 
-Once published, download `code-factory-app-v0.53.1.zip` and its Sigstore bundle from the
-[GitHub release](https://github.com/zrk222/code-factory/releases/tag/v0.53.1).
+Once published, download `code-factory-app-v0.54.0.zip` and its Sigstore bundle from the
+[GitHub release](https://github.com/zrk222/code-factory/releases/tag/v0.54.0).
 Verify the archive before unpacking it.
 
 ```text
-python -m sigstore verify identity --bundle code-factory-app-v0.53.1.zip.sigstore.json --cert-identity https://github.com/zrk222/code-factory/.github/workflows/publish.yml@refs/heads/main --cert-oidc-issuer https://token.actions.githubusercontent.com code-factory-app-v0.53.1.zip
+python -m sigstore verify identity --bundle code-factory-app-v0.54.0.zip.sigstore.json --cert-identity https://github.com/zrk222/code-factory/.github/workflows/publish.yml@refs/heads/main --cert-oidc-issuer https://token.actions.githubusercontent.com code-factory-app-v0.54.0.zip
 ```
 
 Unpack the archive and use CPython 3.11 to run
@@ -60,22 +62,22 @@ later on Intel and Apple silicon. Run `factory doctor --strict` with the new
 environment on your PATH. Signed native workers retain their workspace trust
 and authorization requirements.
 
-### Editors 1.5.1
+### Editors 2.0.0
 
-The VS Code and Open VSX packages include the one-time Sponsor link.
-JetBrains adds Code Factory Live to the tool window. Paid editor features remain off.
-The owner-approved cooldown exception applies only to `vscode-v1.5.1` on VS Code
-Marketplace and Open VSX and `jetbrains-v1.5.1` on JetBrains Marketplace.
+VS Code and Open VSX recover scan results after missed file events.
+JetBrains adapts checks to indexing and Power Save Mode and prepares a focused Junie brief. Paid editor features remain off.
+The owner-approved cooldown exception applies only to `vscode-v2.0.0` on VS Code
+Marketplace and Open VSX and `jetbrains-v2.0.0` on JetBrains Marketplace.
 All other release checks and the monthly cap remain in effect.
 
-### Core 0.53.1
+### Core 0.54.0
 
-The owner approved a one-time cadence exception for core v0.53.1 only.
+The owner approved a one-time cadence exception for core v0.54.0 only.
 Tests, signing and protected publication checks still apply. Q16 remains unscored.
 The wheel retains the v4 review files `confirm.md` and `falsify.md` shipped in 0.52.11.
 
 The core wheel and enterprise extra require cryptography 51.0.1 or later in the 51.x series.
-After publication, upgrade existing installations with `python -m pip install --upgrade factoryline-code-factory==0.53.1`.
+After publication, upgrade existing installations with `python -m pip install --upgrade factoryline-code-factory==0.54.0`.
 The editor builds keep their independent version numbers.
 
 ### Core 0.52.10
