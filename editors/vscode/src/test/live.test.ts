@@ -386,3 +386,147 @@ async function until(condition: () => boolean): Promise<void> {
   while (!condition() && Date.now() < timeout) await delay(10);
   assert(condition());
 }
+
+test("multi-workspace sessions open and keep one Live UI panel per active workspace unless dismissed by the user", async () => {
+  const rootA = await fs.mkdtemp(path.join(os.tmpdir(), "factoryline-ws-alpha-"));
+  const rootB = await fs.mkdtemp(path.join(os.tmpdir(), "factoryline-ws-beta-"));
+  const rootC = await fs.mkdtemp(path.join(os.tmpdir(), "factoryline-ws-gamma-"));
+  const dirA = path.join(rootA, ".factory", "live");
+  const dirB = path.join(rootB, ".factory", "live");
+  const dirC = path.join(rootC, ".factory", "live");
+  await Promise.all([
+    fs.mkdir(dirA, { recursive: true }),
+    fs.mkdir(dirB, { recursive: true }),
+    fs.mkdir(dirC, { recursive: true }),
+  ]);
+  const [realA, realB, realC] = await Promise.all([fs.realpath(rootA), fs.realpath(rootB), fs.realpath(rootC)]);
+  const hashA = createHash("sha256").update(realA).digest("hex");
+  const hashB = createHash("sha256").update(realB).digest("hex");
+  const hashC = createHash("sha256").update(realC).digest("hex");
+
+  const startHealth = async (hash: string) => {
+    const srv = http.createServer((_req, res) => {
+      res.end(JSON.stringify({ schema: "factory.live-view.v1", workspace_sha256: hash }));
+    });
+    await new Promise<void>(resolve => srv.listen(0, "127.0.0.1", resolve));
+    const addr = srv.address();
+    assert(addr && typeof addr === "object");
+    return { srv, port: addr.port };
+  };
+  const [srvA, srvB, srvC] = await Promise.all([startHealth(hashA), startHealth(hashB), startHealth(hashC)]);
+  const markerA = { scheme: "file", fsPath: path.join(dirA, "panel.json") };
+  const markerB = { scheme: "file", fsPath: path.join(dirB, "panel.json") };
+  const markerC = { scheme: "file", fsPath: path.join(dirC, "panel.json") };
+  const now = Date.now();
+  await Promise.all([
+    fs.writeFile(markerA.fsPath, JSON.stringify({ schema: "factory.live-panel.v1", host: "vscode", port: srvA.port, workspace_sha256: hashA, started_ms: now })),
+    fs.writeFile(markerB.fsPath, JSON.stringify({ schema: "factory.live-panel.v1", host: "vscode", port: srvB.port, workspace_sha256: hashB, started_ms: now })),
+    fs.writeFile(markerC.fsPath, JSON.stringify({ schema: "factory.live-panel.v1", host: "vscode", port: srvC.port, workspace_sha256: hashC, started_ms: now })),
+  ]);
+
+  const folders: { name: string; uri: LocalUri }[] = [
+    { name: "alpha", uri: { scheme: "file", fsPath: rootA } },
+    { name: "beta", uri: { scheme: "file", fsPath: rootB } },
+  ];
+  let visibleMarkers: LocalUri[] = [markerA, markerB];
+  let onFolderChange!: (event: { added: typeof folders; removed: typeof folders }) => void;
+  let onMarker!: (uri: LocalUri) => void;
+  let dismissed: string[] = [];
+  const disposable = { dispose() {} };
+  const created: { title: string; webview: { html: string }; dispose: () => void }[] = [];
+  const fake = {
+    env: { appName: "Antigravity" },
+    Uri: { file: (fsPath: string) => ({ fsPath, scheme: "file" }) },
+    ThemeColor: class { constructor(readonly id: string) {} },
+    ViewColumn: { Beside: -2 },
+    StatusBarAlignment: { Left: 1 },
+    workspace: {
+      isTrusted: true,
+      get workspaceFolders() { return folders; },
+      getWorkspaceFolder: (uri: LocalUri) => folders.find(f => uri.fsPath.startsWith(f.uri.fsPath)),
+      findFiles: async () => visibleMarkers,
+      createFileSystemWatcher: (pattern: string) => ({
+        ...disposable,
+        onDidCreate: (h: typeof onMarker) => { if (pattern.endsWith("panel.json")) onMarker = h; return disposable; },
+        onDidChange: () => disposable,
+        onDidDelete: () => disposable,
+      }),
+      onDidGrantWorkspaceTrust: () => disposable,
+      onDidChangeWorkspaceFolders: (h: typeof onFolderChange) => { onFolderChange = h; return disposable; },
+    },
+    window: {
+      activeTextEditor: undefined,
+      createStatusBarItem: () => ({ command: "", text: "", color: { id: "" }, show() {}, dispose() {} }),
+      onDidChangeActiveTextEditor: () => disposable,
+      showInformationMessage: async () => {},
+      createWebviewPanel: (_id: string, title: string) => {
+        let onDispose = () => {};
+        const panel = {
+          title,
+          webview: { html: "" },
+          onDidDispose: (h: () => void) => { onDispose = h; },
+          viewColumn: 2,
+          reveal() {},
+          dispose() { onDispose(); },
+        };
+        created.push(panel);
+        return panel;
+      },
+    },
+    commands: { registerCommand: () => disposable },
+  };
+  const loader = require("node:module") as { _load: (...args: unknown[]) => unknown };
+  const origLoad = loader._load;
+  const context = {
+    subscriptions: [] as { dispose(): void }[],
+    workspaceState: {
+      get: () => dismissed,
+      async update(_key: string, value: string[]) { dismissed = value; },
+    },
+  };
+  const prevAuto = process.env.FACTORY_LIVE_AUTO;
+  try {
+    process.env.FACTORY_LIVE_AUTO = "auto";
+    loader._load = (id, ...args) => id === "vscode" ? fake : origLoad.apply(loader, [id, ...args]);
+    delete require.cache[require.resolve("../live")];
+    const live = require("../live") as typeof import("../live");
+    loader._load = origLoad;
+    live.registerLivePanel(context as unknown as import("vscode").ExtensionContext);
+    await until(() => created.length === 2);
+    assert.deepEqual(created.map(p => p.title).sort(), ["Factory Live · alpha", "Factory Live · beta"]);
+
+    // Closing alpha dismisses ONLY alpha; beta stays open, and gamma added later still opens automatically.
+    created.find(p => p.title === "Factory Live · alpha")!.dispose();
+    assert.deepEqual(dismissed, [hashA]);
+    onMarker(markerA);
+    await delay(40);
+    assert.equal(created.length, 2, "explicitly closed workspace UI must stay closed");
+
+    const gamma = { name: "gamma", uri: { scheme: "file", fsPath: rootC } };
+    folders.push(gamma);
+    visibleMarkers = [markerA, markerB, markerC];
+    onFolderChange({ added: [gamma], removed: [] });
+    await until(() => created.length === 3);
+    assert.equal(created[2].title, "Factory Live · gamma");
+
+    // Removing gamma from workspace folders disposes its panel WITHOUT marking it user-dismissed.
+    folders.pop();
+    onFolderChange({ added: [], removed: [gamma] });
+    assert.deepEqual(dismissed, [hashA]);
+  } finally {
+    if (prevAuto === undefined) delete process.env.FACTORY_LIVE_AUTO;
+    else process.env.FACTORY_LIVE_AUTO = prevAuto;
+    loader._load = origLoad;
+    for (const item of context.subscriptions) item.dispose();
+    await Promise.all([
+      new Promise<void>(r => srvA.srv.close(() => r())),
+      new Promise<void>(r => srvB.srv.close(() => r())),
+      new Promise<void>(r => srvC.srv.close(() => r())),
+    ]);
+    await Promise.all([
+      fs.rm(rootA, { recursive: true, force: true }),
+      fs.rm(rootB, { recursive: true, force: true }),
+      fs.rm(rootC, { recursive: true, force: true }),
+    ]);
+  }
+});
