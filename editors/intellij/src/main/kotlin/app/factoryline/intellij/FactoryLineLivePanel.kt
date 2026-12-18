@@ -18,6 +18,8 @@ import com.intellij.util.concurrency.AppExecutorUtil
 import org.cef.browser.CefBrowser
 import org.cef.browser.CefFrame
 import org.cef.handler.CefLifeSpanHandlerAdapter
+import org.cef.handler.CefLoadHandler
+import org.cef.handler.CefLoadHandlerAdapter
 import org.cef.handler.CefRequestHandlerAdapter
 import org.cef.network.CefRequest
 import java.net.HttpURLConnection
@@ -187,6 +189,16 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
                     userGesture: Boolean, isRedirect: Boolean,
                 ): Boolean = !LivePanelSignal.allowsNavigation(request.url, allowedPort)
             }, view.cefBrowser)
+            view.jbCefClient.addLoadHandler(object : CefLoadHandlerAdapter() {
+                override fun onLoadError(
+                    browser: CefBrowser, frame: CefFrame, errorCode: CefLoadHandler.ErrorCode,
+                    errorText: String, failedUrl: String,
+                ) {
+                    if (!frame.isMain || errorCode == CefLoadHandler.ErrorCode.ERR_ABORTED) return
+                    loadedUrl = null
+                    view.loadHTML(RECONNECTING_HTML, "about:blank")
+                }
+            }, view.cefBrowser)
             browser = view
             ContentFactory.getInstance().createContent(view.component, "Code Factory Live", false).also {
                 it.setDisposer(view)
@@ -213,5 +225,17 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
 
     override fun dispose() {
         watcher?.cancel(false)
+    }
+
+    companion object {
+        private const val RECONNECTING_HTML =
+            "<!doctype html><html><head><meta charset='utf-8'>" +
+                "<style>html,body{margin:0;height:100%;display:grid;place-items:center;" +
+                "font:14px/1.5 system-ui,sans-serif;background:#0f1419;color:#e6edf3}" +
+                ".box{max-width:340px;padding:18px 20px;border:1px solid rgba(255,203,107,.4);" +
+                "border-radius:12px;background:#161d24;text-align:center}" +
+                "h1{margin:0 0 6px;font-size:15px;color:#ffcb6b}p{margin:0;color:#9fb0c0;font-size:13px}</style>" +
+                "</head><body><div class='box'><h1>Reconnecting to Code Factory Live…</h1>" +
+                "<p>Auto-retrying local connection. The Foundry view resumes automatically.</p></div></body></html>"
     }
 }

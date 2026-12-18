@@ -3531,7 +3531,7 @@ def _activity_html(token: str) -> str:
 # may embed it. Only loopback pages and local webview schemes qualify; Studio,
 # which accepts writes, keeps frame-ancestors 'none'.
 ACTIVITY_FRAME_ANCESTORS = (
-    "'self' http://127.0.0.1:* http://localhost:* "
+    "'self' http://127.0.0.1:* http://localhost:* http://[::1]:* "
     "vscode-webview: vscode-file: tauri: http://tauri.localhost"
 )
 

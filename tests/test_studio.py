@@ -9779,3 +9779,19 @@ def test_live_recheck_does_not_follow_lock_alias(tmp_path):
         with _claim_staged_check(tmp_path):
             pytest.fail("Unexpected dispatch")
     assert source.read_bytes() == b"original"
+
+
+def test_live_ui_resilient_reconnect_and_token_refresh_contract():
+    from factoryline.studio import ACTIVITY_FRAME_ANCESTORS, _activity_html
+
+    html = _activity_html("tok-resilient-1234567890")
+    assert 'let token = "tok-resilient-1234567890";' in html
+    assert "async function refreshSessionToken()" in html
+    assert "if (response.status === 403 && await refreshSessionToken())" in html
+    assert 'window.addEventListener("online", kickReconnect)' in html
+    assert 'window.addEventListener("focus", kickReconnect)' in html
+    assert 'window.addEventListener("pageshow", kickReconnect)' in html
+    assert "Math.min(3000," in html
+    assert "http://[::1]:*" in ACTIVITY_FRAME_ANCESTORS
+    assert "*" not in ACTIVITY_FRAME_ANCESTORS.split()
+    assert "https:" not in ACTIVITY_FRAME_ANCESTORS
