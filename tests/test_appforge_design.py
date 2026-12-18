@@ -1137,3 +1137,204 @@ def test_org_proof_requires_pinned_app_roots_and_explicit_mutation_policy(tmp_pa
     args.expected_root = file_sha256(path)
     result = cli._org_proof(tmp_path, args, replay)
     assert len(result["apps"]) == 2 and result["authority"] == "read_only"
+
+
+def test_no_test_launch_check_catches_jsts_secrets_supabase_firebase_and_links(
+    tmp_path: Path,
+) -> None:
+    import base64
+    from factoryline.app_builder import (
+        detect_vibe_app_stack,
+        generate_starter_smoke_tests,
+        run_no_test_launch_check,
+    )
+    from factoryline.appforge_quality_audit import (
+        LAUNCH_CHECK_SCHEMA,
+        is_launch_client_path,
+        launch_finding,
+        scan_launch_file_security,
+        translate_launch_report,
+    )
+
+    assert is_launch_client_path("src/App.tsx") is True
+    assert is_launch_client_path("app/api/orders/route.ts") is False
+
+    hdr = base64.urlsafe_b64encode(b'{"alg":"HS256","typ":"JWT"}').decode().rstrip("=")
+    pld = (
+        base64.urlsafe_b64encode(b'{"role":"service_role","iss":"supabase"}')
+        .decode()
+        .rstrip("=")
+    )
+    fake_jwt = f"{hdr}.{pld}.sig1234567890"
+    fake_stripe = "sk_" + "live_" + "AbCdEfGhIjKlMnOpQrStUvWx"
+
+    (tmp_path / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "vibe-shop",
+                "dependencies": {
+                    "next": "15.0.0",
+                    "react": "19.0.0",
+                    "@supabase/supabase-js": "2.0.0",
+                    "lovable-tagger": "1.0.0",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / ".env").write_text("NEXT_PUBLIC_APP_NAME=Shop\n", encoding="utf-8")
+    (tmp_path / "src/app").mkdir(parents=True)
+    (tmp_path / "src/app/page.tsx").write_text(
+        f'const k = "{fake_stripe}";\n'
+        f'const sr = "{fake_jwt}";\n'
+        "const bad = import.meta.env.VITE_STRIPE_SECRET;\n"
+        "const miss = process.env.NEXT_PUBLIC_CHECKOUT_URL;\n"
+        "export default function Home() {\n"
+        "  supabase.auth.admin.listUsers();\n"
+        '  return <main><a href="/missing-checkout">Buy</a>'
+        "<div dangerouslySetInnerHTML={{ __html: userBio }} /></main>;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "src/app/api/orders").mkdir(parents=True)
+    (tmp_path / "src/app/api/orders/route.ts").write_text(
+        "export async function POST(req) { return Response.json({ ok: true }); }\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "supabase/migrations").mkdir(parents=True)
+    (tmp_path / "supabase/migrations/001.sql").write_text(
+        "CREATE TABLE public.orders (id uuid primary key);\n"
+        "CREATE TABLE public.profiles (id uuid primary key);\n"
+        "ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;\n"
+        "CREATE POLICY open_write ON public.profiles FOR UPDATE USING (true);\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "firestore.rules").write_text(
+        "rules_version = '2'; service cloud.firestore { match /{doc=**} { allow read, write: if true; } }\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "database.rules.json").write_text(
+        '{ "rules": { ".read": true, ".write": true } }\n', encoding="utf-8"
+    )
+
+    stack = detect_vibe_app_stack(tmp_path)
+    assert stack["has_tests"] is False
+    assert {"lovable", "nextjs", "react", "supabase", "firebase"}.issubset(
+        set(stack["stacks"])
+    )
+    assert "/" in stack["routes"]
+
+    report = run_no_test_launch_check(tmp_path)
+    assert report["schema"] == LAUNCH_CHECK_SCHEMA
+    assert report["verdict"] == "not_ready"
+    assert report["no_tests_detected"] is True
+    assert report["authority"]["workspace_modified"] is False
+    blocker_ids = {f["id"] for f in report["blockers"]}
+    warning_ids = {f["id"] for f in report["warnings"]}
+    assert {
+        "client_secret_stripe_secret_key",
+        "client_supabase_service_role",
+        "public_secret_env_prefix",
+        "client_supabase_auth_admin",
+        "supabase_rls_missing_orders",
+        "supabase_permissive_policy_profiles",
+        "firebase_rules_open_firestore_rules",
+        "firebase_rtdb_public",
+        "unignored_env__env",
+    }.issubset(blocker_ids)
+    assert {
+        "react_dangerous_html",
+        "next_api_unauth_post",
+        "missing_env_vars",
+        "broken_link_missing-checkout",
+    }.issubset(warning_ids)
+    assert report["what_we_checked"]
+    assert any(
+        "no automated tests" in line.lower()
+        for line in report["what_we_could_not_check"]
+    )
+
+    direct = scan_launch_file_security(
+        "supabase/init.sql", "CREATE TABLE items (id int);", is_supabase=True
+    )
+    assert direct and direct[0]["id"] == "supabase_rls_missing_items"
+    custom = translate_launch_report(
+        {"source_file_count": 1, "routes": ["/"], "has_tests": True},
+        [
+            launch_finding(
+                "w1",
+                category="config",
+                blocker=False,
+                title="Review setting",
+                consequence="Minor",
+                where="app.ts:1",
+                fix_label="Fix",
+                fix_preview="x=1",
+                undoable=True,
+            )
+        ],
+        skipped_files=1,
+        live_url="https://example.test",
+    )
+    assert custom["verdict"] == "review"
+
+    smoke = generate_starter_smoke_tests(tmp_path, launch_report=report)
+    assert smoke["framework"] == "playwright"
+    assert smoke["target_path"] == "tests/launch-smoke.spec.mjs"
+    assert "390" in smoke["content"] and "844" in smoke["content"]
+    assert smoke["authority"]["workspace_modified"] is False
+    assert not (tmp_path / smoke["target_path"]).exists()
+
+
+def test_turbo_batch_launch_check_and_dual_mode_settings(tmp_path: Path) -> None:
+    from factoryline.app_builder import (
+        FACTORY_SETTINGS_SCHEMA,
+        TURBO_BATCH_SCHEMA,
+        generate_starter_smoke_tests,
+        resolve_factory_settings,
+        run_turbo_batch_launch_check,
+    )
+
+    clean_app = tmp_path / "clean_py_app"
+    clean_app.mkdir()
+    (clean_app / "app.py").write_text(
+        "def greet():\n    return 'ok'\n", encoding="utf-8"
+    )
+
+    risky_app = tmp_path / "risky_fb_app"
+    risky_app.mkdir()
+    (risky_app / "firestore.rules").write_text(
+        "allow read, write: if request.time < timestamp.date(2027, 1, 1);\n",
+        encoding="utf-8",
+    )
+
+    launch_cfg = resolve_factory_settings(mode="launch", pace="calm", comfort="focus")
+    assert launch_cfg["schema"] == FACTORY_SETTINGS_SCHEMA
+    assert launch_cfg["plain_english_primary"] is True
+    assert launch_cfg["show_crypto_proofs"] is False
+    assert launch_cfg["max_workers"] == 1
+    assert launch_cfg["comfort"] == "focus"
+
+    eng_cfg = resolve_factory_settings(mode="engineer", pace="turbo", max_workers=99)
+    assert eng_cfg["show_crypto_proofs"] is True
+    assert eng_cfg["show_brick_controls"] is True
+    assert eng_cfg["max_workers"] == 8
+
+    py_smoke = generate_starter_smoke_tests(clean_app)
+    assert py_smoke["framework"] == "pytest"
+    assert py_smoke["target_path"] == "tests/test_launch_smoke.py"
+
+    batch_a = run_turbo_batch_launch_check(
+        [clean_app, risky_app], mode="engineer", pace="turbo"
+    )
+    batch_b = run_turbo_batch_launch_check(
+        [clean_app, risky_app], mode="engineer", pace="calm"
+    )
+    assert batch_a["schema"] == TURBO_BATCH_SCHEMA
+    assert batch_a["target_count"] == 2
+    assert batch_a["ready_count"] == 1
+    assert batch_a["blocked_target_count"] == 1
+    assert batch_a["total_blockers"] == 1
+    assert batch_a["targets"][0]["starter_smoke_preview"]["framework"] == "pytest"
+    assert batch_a["batch_sha256"] != batch_b["batch_sha256"]
+    assert batch_a["authority"]["workspace_modified"] is False
