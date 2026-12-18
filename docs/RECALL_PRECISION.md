@@ -690,6 +690,54 @@ reported 5,423 scanned files. These diagnostics carry zero strict credit.
 
 ## Recall harness verification
 
+Run `node scripts/recall_harness.mjs` with one of these commands.
+
+```text
+  freeze   --candidates rows.json --from YYYY-MM-DD --to YYYY-MM-DD --out manifest.json
+           [--exclude-dir ADDITIONAL_EVIDENCE_DIR]... [--per-repo 3] [--per-ecosystem N]
+  score    --manifest manifest.json --rules ruleset.yml --out results.json
+           [--opengrep BIN] [--profile profile.json] [--workdir DIR] [--jobs 6] [--extra-arg ARG]...
+           [--scanner-path-policy true|false] [--scannable-follow-up-out FILE]
+  controls --rules old.yml --rules new.yml --dir DIR [--dir DIR]... [--control-timeout SECONDS]
+           [--parallel-controls WORKERS_PER_ARM] [--control-plan plan.json] --out deltas.json
+  evaluate --baseline base.yml --candidate new.yml --manifest dev.json [--manifest ...] [--dir CONTROL]...
+           [--max-control-increase N] [--extra-arg ARG]... [--candidate-extra-arg ARG]... --out verdict.json
+           [--probe-coverage true] [--control-exclude DIRECTORY]... [--control-timeout SECONDS]
+           [--parallel-controls WORKERS_PER_ARM] [--control-plan plan.json]
+           [--adjudicated-losses plan.json] [--checkpoint-dir DIR]
+           [--retain-gains-from verdict.json [--gain-adjudicated-losses plan.json]]
+           [--labels labels.json] [--require-reviewed-controls true]
+  observe  --controls deltas.json --labels labels.json   (queue emitted control alerts for review)
+  review-alerts --score result.json --score-sha256 HEX --workdir DIR --out alerts.json
+                [--side fixed --rules ruleset.yml [--include-off-hunk true]]
+  compare  before.json after.json
+```
+
+**Recovering a score.** After checking the engine and manifest pins, `score`
+saves the exact result bytes beside the requested file as
+`<out>.<sha256>.json`. It then replaces `<out>` atomically. Keep these files
+local with the matching captures. They can include paths and scanner diagnostics.
+The digest checks integrity only. A retry with the same bytes reuses the archive.
+
+If the engine fails or a timeout persists after serial retry, the command exits
+nonzero and reports the diagnostic archive. A prior score at `<out>` stays
+unchanged. Always check the exit code before reading that path. If publication
+fails after archival, verify the archive hash and the pinned inputs before
+recovery. With `--checkpoint-dir`, the harness replays cached verdicts against
+their captures before reuse. It commits checkpoint batches after verifying the
+input pins. An interruption can require repeating the uncommitted batch
+(batch size is the greater of 16 and the worker count).
+Missing source coverage still counts as a gap. A successful write alone never
+qualifies a run. Use a fresh output path for each independent verification receipt.
+
+The registered CI replay saves `execution.json` after score execution. It binds
+the commit and run attempt to the scorer exit code and, when available, the
+score digest and outcome counts. The artifact omits case data and raw captures.
+The retention decision comes from the verifier receipt and its binding. A
+confirmed hit on one file cannot satisfy the retention gate when another
+old-side file has a recorded coverage gap. The verifier recomputes the
+reported summary, including intervals, ecosystem totals and review burden.
+
 A local Node 22 run at merge commit `024509ea` passed **128 tests** across recall
 scoring, paired CodeQL evidence, observation, retention and benchmarking. The
 freeze regression checks that external evidence

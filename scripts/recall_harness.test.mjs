@@ -2883,3 +2883,116 @@ test('captured OpenGrep traces preserve precise off-hunk matches across source f
     assert.equal(score(threads).anchored_trace_matches, undefined);
   }
 });
+
+test('score persistence keeps distinct runs and separates execution failures from coverage gaps', async t => {
+  const { persistScore } = await import('./recall_harness.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'recall-persist-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const out = join(root, 'score.json');
+  const run = outcome => ({ summary: { outcomes: { [outcome]: 1 } }, cases: [{ outcome }] });
+  const bytes = outcome => JSON.stringify(run(outcome), null, 1) + '\n';
+  const snapshot = outcome => out + '.' + sha256(bytes(outcome)) + '.json';
+  for (const outcome of ['coverage_incomplete', 'hit', 'miss', 'miss']) {
+    persistScore(out, run(outcome));
+    assert.equal(readFileSync(out, 'utf8'), bytes(outcome));
+  }
+  for (const outcome of ['timeout', 'error']) {
+    assert.throws(() => persistScore(out, run(outcome)), /execution failed/);
+    assert.equal(readFileSync(out, 'utf8'), bytes('miss'));
+  }
+  for (const outcome of ['coverage_incomplete', 'hit', 'miss', 'timeout', 'error']) {
+    assert.equal(readFileSync(snapshot(outcome), 'utf8'), bytes(outcome));
+  }
+  writeFileSync(snapshot('hit'), 'damaged');
+  assert.throws(() => persistScore(out, run('hit')), /archive/);
+  assert.equal(readFileSync(out, 'utf8'), bytes('miss'));
+  assert.equal(readFileSync(snapshot('hit'), 'utf8'), 'damaged');
+});
+
+test('score persistence survives publication failure and recovers corrupt checkpoints', async t => {
+  const { persistScore, readCheckpoint } = await import('./recall_harness.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'recall-atomic-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const out = join(root, 'score.json');
+  const value = { summary: { outcomes: { hit: 1 } }, cases: [{ outcome: 'hit' }] };
+  const archive = out + '.' + sha256(JSON.stringify(value, null, 1) + '\n') + '.json';
+  mkdirSync(out);
+  assert.throws(() => persistScore(out, value));
+  assert.deepEqual(JSON.parse(readFileSync(archive)), value);
+  assert.equal(readdirSync(root).length, 2);
+  const dir = join(root, 'resume');
+  const inputs = { key: 'pin' };
+  writeCheckpoint(dir, inputs, value);
+  const check = join(dir, readdirSync(dir)[0]);
+  truncateSync(check, 10);
+  assert.equal(readCheckpoint(dir, inputs), null);
+  writeCheckpoint(dir, inputs, value);
+  assert.deepEqual(readCheckpoint(dir, inputs), value);
+  assert.equal(readCheckpoint(dir, { key: 'different' }), null);
+});
+
+test('score persistence replays cached verdicts even if the row digest was recomputed', () => feederFixture(async fixture => {
+  const { root, manifest, baseline, opts } = fixture;
+  const checkpoints = join(root, 'resume');
+  const settings = { ...opts, 'checkpoint-dir': checkpoints };
+  const fresh = await scoreManifest(manifest, baseline, settings);
+  const checkpoint = join(checkpoints, readdirSync(checkpoints)[0]);
+  const record = JSON.parse(readFileSync(checkpoint));
+  record.result.hunk_hit = false;
+  record.result.hunk_findings = [];
+  record.result.outcome = 'miss';
+  writeCheckpoint(checkpoints, record.inputs, record.result);
+  const repaired = await scoreManifest(manifest, baseline, settings);
+  assert.deepEqual(repaired.resumed_cases, []);
+  assert.deepEqual(repaired.summary, fresh.summary);
+  assert.notEqual(repaired.cases[0].captures.old.sarif.path, fresh.cases[0].captures.old.sarif.path);
+  assert.equal(checkpointArtifactsIntact(opts.workdir, fresh.cases[0]), true);
+  assert.equal(repaired.summary.hunk_hits, 1);
+  const resumed = await scoreManifest(manifest, baseline, settings);
+  assert.deepEqual(resumed.resumed_cases, [feederRow.ghsa]);
+  assert.deepEqual(resumed.summary, fresh.summary);
+}));
+
+test('score persistence CLI preserves the last good score through engine and I/O errors', () => feederFixture(fixture => {
+  const { root, manifest, workdir, profile, baseline, candidate, diffPath } = fixture;
+  const out = join(root, 'score.json');
+  const run = rules => spawnSync(process.execPath, ['scripts/recall_harness.mjs', 'score',
+    '--manifest', manifest, '--rules', rules, '--workdir', workdir, '--profile', profile,
+    '--opengrep', process.execPath, '--out', out, '--jobs', '1'], { encoding: 'utf8' });
+  const good = run(baseline);
+  assert.equal(good.status, 0, good.stderr);
+  const original = readFileSync(out);
+  assert.deepEqual(readFileSync(out + '.' + sha256(original) + '.json'), original);
+  writeFileSync(candidate, readFileSync(baseline, 'utf8') + '# native-timeout-only\n');
+  for (const failure of ['timeout', 'error']) {
+    if (failure === 'error') writeFileSync(diffPath, 'broken local evidence');
+    const result = run(failure === 'timeout' ? candidate : baseline);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /execution failed/);
+    assert.deepEqual(readFileSync(out), original);
+    const digest = result.stderr.match(/score\.json\.([0-9a-f]{64})\.json/)[1];
+    const archived = readFileSync(out + '.' + digest + '.json');
+    assert.equal(sha256(archived), digest);
+    const { cases, summary } = JSON.parse(archived);
+    assert.equal(cases[0].outcome, failure);
+    assert.equal(summary.outcomes[failure], 1);
+    assert.equal(summary.outcomes.coverage_incomplete, 0);
+    assert.equal(summary.scored, 0);
+    if (failure === 'timeout') assert.equal(cases[0].retried_serially, true);
+  }
+}));
+
+test('score persistence keeps concurrent captures replayable with one checkpoint directory', () => feederFixture(async fixture => {
+  const { root, manifest, baseline, opts } = fixture;
+  const settings = { ...opts, 'checkpoint-dir': join(root, 'shared') };
+  const run = () => scoreManifest(manifest, baseline, settings);
+  const [a, b] = await Promise.all([run(), run()]);
+  assert.deepEqual(a.summary, b.summary);
+  for (const result of [a, b]) assert.equal(checkpointArtifactsIntact(opts.workdir, result.cases[0]), true);
+  if (!a.resumed_cases.length && !b.resumed_cases.length) {
+    assert.notEqual(a.cases[0].captures.old.sarif.path, b.cases[0].captures.old.sarif.path);
+  }
+  const resumed = await run();
+  assert.deepEqual(resumed.resumed_cases, [feederRow.ghsa]);
+  assert.deepEqual(resumed.summary, a.summary);
+}));

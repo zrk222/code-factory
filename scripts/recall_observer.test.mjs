@@ -69,6 +69,72 @@ test('observer detects a dropped pattern hit even when the combined count balanc
   assert.throws(() => investigateRecall(checked(caseReceipt()), investigator), /pattern case total differs/);
 });
 
+function combinedReceipt() {
+  const rows = ['case-a', 'case-b', 'case-c'].map((advisory, i) => caseReceipt({
+    advisory, strict: true, input: String(i + 1).repeat(64), patternHit: i !== 2,
+    state: i === 2 ? 'verified_native_addition' : 'registered_hunk_hit',
+  }));
+  const advisories = rows.slice(0, 2).map(({ advisory, input_sha256 }) => ({ advisory, input_sha256 }));
+  return { ...receipt(), registered_cases: 4, pattern_join: {
+    verified_pattern_cases: 4, case_evidence: [...rows, caseReceipt({ advisory: 'case-d', state: 'unresolved', patternHit: false })],
+    combined_hunk_hits: 3, pattern_hunk_hits: 2, eligible_native_additions: 1, distinct_strict_evidence_hits: 2,
+    shared_strict_evidence: [{ evidence_sha256: sourceReport, advisories }],
+  } };
+}
+
+test('observer checks distinct evidence counts and disjoint, input-bound shared groups', () => {
+  const source = combinedReceipt();
+  assert.equal(investigateRecall(source, investigator).strict_hits, 3);
+  for (const alter of [
+    j => { j.distinct_strict_evidence_hits = 3; },
+    j => { delete j.shared_strict_evidence; },
+    j => { delete j.shared_strict_evidence; delete j.distinct_strict_evidence_hits; },
+    j => { j.shared_strict_evidence[0].advisories[0].input_sha256 = '9'.repeat(64); },
+    j => { j.shared_strict_evidence[0].advisories[1] = j.shared_strict_evidence[0].advisories[0]; },
+    j => { j.shared_strict_evidence[0].advisories[0] = { advisory: 'case-d', input_sha256: 'e'.repeat(64) }; },
+    j => { j.shared_strict_evidence.push({ ...j.shared_strict_evidence[0], evidence_sha256: reference });
+      j.distinct_strict_evidence_hits = 1; },
+  ]) {
+    const input = structuredClone(source);
+    alter(input.pattern_join);
+    assert.throws(() => investigateRecall(input, investigator), /[Ss]hared|[Dd]istinct/);
+  }
+});
+
+test('observer rejects swapped attribution, contradictory verdicts and changed scoring references', () => {
+  const input = combinedReceipt();
+  input.pattern_join.eligible_native_additions = 0;
+  input.pattern_join.eligible_php_additions = 1;
+  assert.throws(() => investigateRecall(input, investigator), /addition/);
+  const stale = combinedReceipt();
+  stale.reference_sha256 = '9'.repeat(64);
+  assert.throws(() => investigateRecall(stale, investigator), /reference/);
+  delete stale.reference_sha256;
+  assert.throws(() => investigateRecall(stale, investigator), /reference/);
+  const forged = combinedReceipt();
+  forged.pattern_join.case_evidence[2] = caseReceipt({ advisory: 'case-c', strict: true, state: 'unresolved', patternHit: false });
+  assert.throws(() => investigateRecall(forged, investigator), /verdict/);
+});
+
+test('exposed development coverage uses the registered denominator and exact case bindings', () => {
+  const referenceSha = '0e77620476c68c5de799c7b95e357667ad3bd48a9f16fd1c2cdfc6e575b8dcaf';
+  // Only identities and input pins are reused. These verdicts are synthetic.
+  const roster = JSON.parse(readFileSync(new URL('../docs/evidence/recall-exposed-161-fable-99f1fa88.json', import.meta.url)));
+  const makeRow = ({ advisory, input_sha256 }) => caseReceipt({ advisory, input: input_sha256,
+    manifestSha: exposedManifest, scoringPins: { reference_sha256: referenceSha }, strict: true });
+  const rows = roster.cases.map(makeRow).reverse();
+  const observe = (cases, registered) => investigateRecall({ ...receipt(), manifest_sha256: exposedManifest,
+    reference_sha256: referenceSha, registered_cases: registered, pattern_join: { verified_pattern_cases: cases.length,
+      case_evidence: cases, combined_hunk_hits: cases.length } }, investigator).review_coverage;
+  assert.equal(observe(rows, 161).status, 'complete');
+  assert.equal(observe(rows.slice(1)).missing_case_evidence, 1);
+  assert.throws(() => observe(rows.slice(1), 160), /Registered case total/);
+  assert.throws(() => observe([...rows.slice(1), makeRow({ ...roster.cases.at(-1), input_sha256: sourceReport })], 161),
+    /case bindings/);
+  assert.throws(() => observe([...rows.slice(1), makeRow({ ...roster.cases.at(-1), advisory: 'other' })], 161),
+    /case bindings/);
+});
+
 test('observer accounts for all verified cases and exposes gaps without adding score credit', () => {
   const input = { ...receipt(), registered_cases: 2 };
   const result = investigateRecall(input, investigator);
@@ -941,7 +1007,8 @@ test('detector requests preserve their origin and close only on a complete pinne
     evidence_sha256: phpCompleted.pattern_join.case_evidence[0].evidence_sha256,
     bundle_sha256: bundle,
   });
-  for (const mismatch of [matching, { ...phpCompleted, reference_sha256: '8'.repeat(64) },
+  assert.throws(() => readback({ ...phpCompleted, reference_sha256: '8'.repeat(64) }, phpPrior), /reference/);
+  for (const mismatch of [matching,
     phpReceipt('8'.repeat(64), side), phpReceipt(plan, null),
     phpReceipt(plan, side, null)]) assert.deepEqual(readback(mismatch, phpPrior).detector_requests, [phpRequest]);
 });

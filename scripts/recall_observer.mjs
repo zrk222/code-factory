@@ -1,9 +1,9 @@
-import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, posix, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { caseDigest, checkpointArtifactsIntact, familiesFor, inputFingerprint, reviewCapturePath, sha256, sortKeys, verifiedTraceSteps } from './recall_harness.mjs';
+import { caseDigest, checkpointArtifactsIntact, familiesFor, inputFingerprint, publishRecall, reviewCapturePath, sha256, sortKeys, verifiedTraceSteps } from './recall_harness.mjs';
 
 const schema = 'factory.recall-observations.v1';
 const hex = /^[a-f0-9]{64}$/;
@@ -411,8 +411,8 @@ function verifyRecallReceipt(receipt, investigatorSha) {
   const join = receipt.pattern_join;
   requireProof(['factory.recall-codeql-cohort-score.v1', 'factory.recall-codeql-cohort-score.v2',
     'factory.recall-codeql-pair-score.v1'].includes(receipt.schema) && hex.test(receipt.manifest_sha256)
-    && hex.test(investigatorSha) && Number.isSafeInteger(join?.verified_pattern_cases)
-    && join?.case_evidence?.length === join?.verified_pattern_cases, 'Expected a pinned paired recall receipt');
+    && hex.test(investigatorSha) && Array.isArray(join?.case_evidence)
+    && join.case_evidence.length > 0 && join.case_evidence.length === join.verified_pattern_cases, 'Expected a pinned paired recall receipt');
   return join;
 }
 
@@ -782,11 +782,75 @@ function familyAttributionPatterns(observations) {
       || a.pattern_sha256.localeCompare(b.pattern_sha256));
 }
 
+// A shared proof reduces the distinct count only once per additional, bound hit.
+function verifySharedGroups(join, judgments, strict) {
+  const groups = join.shared_strict_evidence;
+  if (groups === undefined && join.distinct_strict_evidence_hits === undefined
+    && join.eligible_native_additions === undefined) return;
+  requireProof(Array.isArray(groups), 'Shared evidence groups missing');
+  const available = new Map(judgments.filter(row => row.status === 'scored_hit')
+    .map(row => [row.advisory, row.input_sha256]));
+  const digests = new Set();
+  for (const group of groups) {
+    requireProof(hex.test(group?.evidence_sha256) && !digests.has(group.evidence_sha256)
+      && Array.isArray(group.advisories) && group.advisories.length >= 2, 'Invalid shared evidence group');
+    digests.add(group.evidence_sha256);
+    for (const member of group.advisories) {
+      requireProof(available.has(member?.advisory) && available.get(member.advisory) === member.input_sha256,
+        'Shared evidence member is repeated, unbound or not a strict hit');
+      available.delete(member.advisory);
+    }
+  }
+  requireProof(available.size + groups.length === join.distinct_strict_evidence_hits
+    && join.distinct_strict_evidence_hits <= strict, 'Distinct evidence total differs');
+}
+
+function verifyAttribution(receipt, join, strict, patternStrict) {
+  requireProof(hex.test(receipt.reference_sha256), 'Missing scoring reference');
+  let native = 0, php = 0;
+  for (const row of join.case_evidence) {
+    requireProof(row.reference_sha256 === receipt.reference_sha256,
+      'Case scoring reference differs');
+    const verdict = row.layers.at(-1);
+    if (verdict.state === undefined) continue; // Historical unlabelled verdicts.
+    requireProof(strictAttributions.has(verdict.state) === verdict.counted_in_strict_recall
+      && (verdict.historical_hunk_hit === undefined
+        || verdict.historical_hunk_hit === (verdict.state === 'registered_hunk_hit')), 'Contradictory strict verdict');
+    native += Number(verdict.state === 'verified_native_addition');
+    php += Number(verdict.state === 'verified_php_addition');
+  }
+  if (join.eligible_native_additions !== undefined || join.eligible_php_additions !== undefined) {
+    requireProof(join.pattern_hunk_hits === patternStrict && join.eligible_native_additions === native
+      && (join.eligible_php_additions === undefined ? 0 : join.eligible_php_additions) === php
+      && patternStrict + native + php === strict, 'Strict addition totals differ');
+  }
+}
+
+// Pin the exposed roster even in the installed observer, which has no evidence directory.
+function registeredTotal(receipt) {
+  if (receipt.manifest_sha256 !== exposedReviewManifest) return receipt.registered_cases;
+  requireProof(receipt.registered_cases === undefined || receipt.registered_cases === 161,
+    'Registered case total differs');
+  const rows = receipt.pattern_join.case_evidence;
+  if (rows.length === 161) {
+    const ids = rows.map(row => row.advisory).sort();
+    requireProof(caseDigest(ids) === 'b8a6d70d5b788a35b024c16b0819de4f4a9793a8ed8ca6e6c123493b41c4ecde',
+      'Registered case bindings differ');
+    // Historical references can use a different fingerprint format for the same roster.
+    if (receipt.reference_sha256 === '0e77620476c68c5de799c7b95e357667ad3bd48a9f16fd1c2cdfc6e575b8dcaf') {
+      const pins = rows.map(row => [row.advisory, row.input_sha256]).sort();
+      requireProof(caseDigest(pins) === 'ca08075f0fb82da74b14d2693b9d2a5c9e017bc1ff32f19106f19ffc3d9b8cd4',
+        'Registered case bindings differ');
+    }
+  }
+  return 161;
+}
+
 function recallObservations(receipt, investigatorSha, prior, verifiedContext, verify) {
   const join = verifyRecallReceipt(receipt, investigatorSha);
   const policy = caseDigest([manifest, investigatorSha]);
   const cache = observationCache(prior, receipt.manifest_sha256, policy);
-  const registered = receipt.registered_cases;
+  const registered = registeredTotal(receipt);
   requireProof(registered === undefined || (Number.isSafeInteger(registered)
     && registered >= join.case_evidence.length), 'Registered case total differs');
   const { observations, judgments, strict, patternStrict, reused, reflection } =
@@ -794,6 +858,8 @@ function recallObservations(receipt, investigatorSha, prior, verifiedContext, ve
   requireProof(strict === join.combined_hunk_hits, 'Strict case total differs');
   requireProof(join.pattern_hunk_hits === undefined || patternStrict === join.pattern_hunk_hits,
     'Strict pattern case total differs');
+  verifyAttribution(receipt, join, strict, patternStrict);
+  verifySharedGroups(join, judgments, strict);
   const missing = registered === undefined ? null : registered - judgments.length;
   const review_coverage = { authority: 'review_only', registered_cases: registered ?? null,
     verified_cases: judgments.length, missing_case_evidence: missing,
@@ -802,6 +868,7 @@ function recallObservations(receipt, investigatorSha, prior, verifiedContext, ve
   const patterns = familyAttributionPatterns(observations);
   return { schema, manifest, policy_sha256: policy, manifest_sha256: receipt.manifest_sha256,
     strict_hits: strict, ...(join.pattern_hunk_hits === undefined ? {} : { verified_pattern_hunk_hits: patternStrict }),
+    ...(join.distinct_strict_evidence_hits === undefined ? {} : { distinct_strict_evidence_hits: join.distinct_strict_evidence_hits }),
     unresolved_cases: observations.length, reused_observations: reused,
     reflection, observations, review_coverage, ...(patterns.length ? { family_attribution_patterns: patterns } : {}) };
 }
@@ -1163,13 +1230,13 @@ export function writeRecallObservations(out, receipt, sourceScoreSha, options = 
     ...detectorFollowUp(followUpFrom.receipt, receipt,
       prior?.source_score_sha256 === followUpFrom.sha256 ? prior : null, investigatorSha, result, verify),
   };
-  writeFileSync(out, JSON.stringify({ ...result, source_score_sha256: sourceScoreSha, ...contextPins,
+  publishRecall(out, JSON.stringify({ ...result, source_score_sha256: sourceScoreSha, ...contextPins,
     ...advisoryReviewSection(advisoryContext, result, sourceScoreSha),
     ...(includeReviewQueue ? { review_queue: reviewQueue(receipt, result, sourceScoreSha) } : {}),
     ...(followUp ? { detector_follow_up: followUp } : {}),
     ...(detector_requests.length ? { detector_requests } : {}),
     ...(repair ? { scannable_repair: repair } : {}) }, null, 2) + '\n',
-    { flag: 'wx' });
+    true);
 }
 
 function pinned(path, expected) {
