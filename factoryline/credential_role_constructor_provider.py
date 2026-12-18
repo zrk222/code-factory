@@ -4326,7 +4326,7 @@ def constructor_provider_helper_epoch():
     from .finite_capture import _provider_alias_bindings
     from .import_context import import_source_bases, provider_registry_possible
     from .finite_capture import _provider_mutation_for_node
-    from .review_audits import _module_security_aliases
+    from .review_audits import _module_security_aliases, _name, _resolved_ast_name
     from .review_audits import _security_aliases
 
     model_helpers = constructor_provider_model_helper_epoch()
