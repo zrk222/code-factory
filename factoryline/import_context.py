@@ -580,7 +580,7 @@ def _node_subtree_total(node, sizes: dict[int, int]) -> int:
     ndict = node.__dict__
     for field in node._fields:
         val = ndict.get(field)
-        if type(val) is list_cls:
+        if isinstance(val, list_cls):
             for item in val:
                 if isinstance(item, ast_cls):
                     total += sizes[id(item)]
@@ -598,7 +598,7 @@ def _queue_unmeasured_children(node, sizes: dict[int, int], stack: list) -> None
     ndict = node.__dict__
     for field in node._fields:
         val = ndict.get(field)
-        if type(val) is list_cls:
+        if isinstance(val, list_cls):
             for item in val:
                 if isinstance(item, ast_cls) and id(item) not in sizes:
                     stack.append((item, False))
@@ -652,7 +652,7 @@ def _uncached_structural_ast_fingerprint(tree):
                 frames[-1][1].update(result)
             continue
         is_ast = isinstance(value, ast_cls)
-        if is_ast or type(value) is list_cls:
+        if is_ast or isinstance(value, list_cls):
             identity = id(value)
             if identity in memo:
                 digest.update(memo[identity])
@@ -672,7 +672,9 @@ def _uncached_structural_ast_fingerprint(tree):
             frames.append(
                 (
                     children,
-                    hashlib.sha256(type(value).__name__.encode() + b"\0"),
+                    hashlib.sha256(
+                        (type(value).__name__.encode() if is_ast else b"list") + b"\0"
+                    ),
                     identity,
                 )
             )
@@ -700,7 +702,7 @@ def _structural_ast_leaf_digest(value):
         ndict = node.__dict__
         for field in node._fields:
             child = ndict.get(field)
-            if type(child) is list_cls:
+            if isinstance(child, list_cls):
                 for item in child:
                     if isinstance(item, ast_cls):
                         if not remaining:
@@ -2897,7 +2899,7 @@ def _direct_ast_children(node: ast.AST, ast_cls=ast.AST, list_cls=list):
     ndict = node.__dict__
     for field in node._fields:
         val = ndict.get(field)
-        if type(val) is list_cls:
+        if isinstance(val, list_cls):
             for child in val:
                 if isinstance(child, ast_cls):
                     yield child

@@ -157,7 +157,10 @@ _ORIG_ITER_CHILD_NODES = ast.iter_child_nodes
 
 def fast_ast_nodes(tree) -> list:
     """Return all AST nodes in breadth-first order using direct _fields/__dict__."""
-    if ast.walk is not _ORIG_AST_WALK:
+    if (
+        ast.walk is not _ORIG_AST_WALK
+        or ast.iter_child_nodes is not _ORIG_ITER_CHILD_NODES
+    ):
         return list(ast.walk(tree))
     ast_cls, list_cls = ast.AST, list
     nodes = [tree]
@@ -165,7 +168,7 @@ def fast_ast_nodes(tree) -> list:
         ndict = parent.__dict__
         for field in parent._fields:
             val = ndict.get(field)
-            if type(val) is list_cls:
+            if isinstance(val, list_cls):
                 for child in val:
                     if isinstance(child, ast_cls):
                         nodes.append(child)
@@ -191,7 +194,7 @@ def _fresh_tree_index(tree):
         ndict = parent.__dict__
         for field in parent._fields:
             val = ndict.get(field)
-            if type(val) is list_cls:
+            if isinstance(val, list_cls):
                 for child in val:
                     if isinstance(child, ast_cls):
                         nodes.append(child)

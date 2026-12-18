@@ -8152,3 +8152,39 @@ def test_provider_analysis_walks_one_snapshot_per_invocation(monkeypatch):
     tree.body.extend(ast.parse("eval(data)").body)
     assert finite_capture._fixed_eval_builtin_provider_risk(tree) is True
     assert len(roots) >= 2
+
+
+def test_fast_ast_nodes_matches_python_for_derived_lists_and_shared_nodes():
+    from factoryline import fast_ast_nodes, import_context as context
+
+    class Body(list):
+        pass
+
+    tree = ast.parse("a = 1\nb = 2\n" * 20)
+    tree.body.append(tree.body[0])
+    expected = list(ast.walk(tree))
+    fingerprint = context.structural_ast_fingerprint(tree)
+    tree.body = Body(tree.body)
+    assert fast_ast_nodes(tree) == expected
+    nodes, parents = tree_index(tree)
+    assert list(nodes) == expected
+    assert parents[id(tree.body[-1])] is tree
+    assert list(context._direct_ast_children(tree)) == tree.body
+    assert context._subtree_ast_sizes(tree)[id(tree)] == 129
+    assert context._structural_ast_leaf_digest(tree) is None
+    assert context.structural_ast_fingerprint(tree) == fingerprint
+    tree.body[-1].value.value = 42
+    assert context.structural_ast_fingerprint(tree) != fingerprint
+
+
+def test_fast_ast_nodes_respects_instrumented_python_walk(monkeypatch):
+    from factoryline import fast_ast_nodes
+
+    tree = ast.parse("x = 1")
+    with monkeypatch.context() as patch:
+        patch.setattr(ast, "iter_child_nodes", lambda node: iter(()))
+        children = fast_ast_nodes(tree)
+        patch.setattr(ast, "walk", lambda node: iter((node, node)))
+        walked = fast_ast_nodes(tree)
+    assert children == [tree]
+    assert walked == [tree, tree]
