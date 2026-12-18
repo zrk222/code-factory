@@ -1452,3 +1452,19 @@ def test_bootstrap_fallback_accepts_only_platform_admin_with_star_tenant(monkeyp
     )
     principal, _claims, marker = service.authenticate("bootstrap-token")
     assert principal.tenant_id == "*" and marker is None
+
+
+def test_hosted_console_retains_tenant_control_and_adds_launch_check_frontdoor():
+    source = (
+        Path(__file__).resolve().parents[1] / "factoryline" / "hosted_console.html"
+    ).read_text(encoding="utf-8")
+    for marker in (
+        "CONTROL_CONSOLE_READ_ONLY",
+        'id="surface-tenant"',
+        'id="surface-launch"',
+        'id="launch-frontdoor"',
+        'data-comfort-btn="compact"',
+        "Check free, pay to launch safe",
+    ):
+        assert marker in source
+    assert "innerHTML" not in source
