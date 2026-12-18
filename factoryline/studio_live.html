@@ -1336,8 +1336,11 @@
     .foundry-floor[data-alert="true"] .foundry-ingot {
       animation: none !important;
     }
+    .foundry-floor[data-cooking="false"]:not([data-just-sealed="true"]) .foundry-scene *,
+    .foundry-floor[data-cooking="false"] .foundry-conveyor-belt,
     .foundry-floor[data-paused="true"] .foundry-scene *,
     .foundry-floor[data-paused="true"] .foundry-conveyor-belt {
+      animation: none !important;
       animation-play-state: paused !important;
     }
     @keyframes foundry-seal-burst {
