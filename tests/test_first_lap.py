@@ -1502,221 +1502,112 @@ def test_pytest_sessionfinish_only_runs_proof_for_an_opted_in_session(
     assert capsys.readouterr().out.strip() == "CAUGHT"
 
 
-def test_policy_toml_and_time_bounded_waivers_fail_closed(tmp_path):
-    from datetime import datetime, timezone
+_WAIVER_POLICY = (
+    'schema = "factory.policy.v1"\n'
+    "[waivers]\nmax_days = 30\nrequire_ticket = true\nrequire_approver = true\n"
+)
 
-    from factoryline.policy_compiler import (
-        PolicyCompileError,
-        evaluate_time_bounded_waivers,
-        load_policy_toml,
+
+@pytest.mark.parametrize(
+    ("body", "match"),
+    (
+        ('schema = "factory.policy.v2"\n[waivers]\nmax_days = 30\n', "schema"),
+        ('schema = "factory.policy.v1"\n', "waivers"),
+        ('schema = "factory.policy.v1"\n[waivers]\nmax_days = 120\n', "max_days"),
+        ('schema = "factory.policy.v1"\n[waivers]\nmax_days = "30"\n', "max_days"),
+        ('schema = "factory.policy.v1"\n[waivers]\nmax_days = true\n', "max_days"),
+        ('schema = "factory.policy.v1"\n[waivers]\nentries = [1]\n', "entries"),
+        ('schema = "factory.policy.v1"\nwaivers = [1]\n', "waivers"),
+        ('schema = "factory.policy.v1"\nextra = 1\n[waivers]\n', "extra"),
+        ('schema = "factory.policy.v1"\n[risk]\ndefault = 3\n[waivers]\n', "risk"),
+        ('schema = "factory.policy.v1"\n[waivers]\nrequire_ticket = "y"\n', "ticket"),
+        ("schema = [unterminated", "malformed"),
+    ),
+)
+def test_waiver_policy_rejects_unknown_keys_and_wrong_types(tmp_path, body, match):
+    from factoryline.policy_compiler import PolicyCompileError, load_waiver_policy
+
+    (tmp_path / "factory.policy.toml").write_text(body, encoding="utf-8")
+    with pytest.raises(PolicyCompileError, match=match):
+        load_waiver_policy(tmp_path, "factory.policy.toml")
+
+
+def test_waiver_policy_loads_only_from_inside_the_workspace(tmp_path):
+    from factoryline import policy_compiler
+    from factoryline.policy_compiler import PolicyCompileError, load_waiver_policy
+
+    assert not hasattr(policy_compiler, "_fallback_parse_toml")
+    assert not hasattr(policy_compiler, "security_scan_to_sarif")
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "factory.policy.toml").write_text(
+        _WAIVER_POLICY, encoding="utf-8"
     )
-
-    policy_file = tmp_path / "factory.policy.toml"
-    policy_file.write_text(
-        'schema = "factory.policy.v1"\n'
-        "[waivers]\nmax_days = 90\n"
-        "[[waivers.entries]]\n"
-        'id = "W-VALID"\n'
-        'code = "SECURITY_UNSAFE_YAML"\n'
-        'path = "app/cfg.py"\n'
-        'reason = "Planned migration"\n'
-        'ticket = "SEC-101"\n'
-        'approver = "lead@example.com"\n'
-        'expires_utc = "2027-02-01T00:00:00Z"\n'
-        "[[waivers.entries]]\n"
-        'id = "W-EXPIRED"\n'
-        'code = "SECURITY_TLS_VERIFY"\n'
-        'path = "app/net.py"\n'
-        'reason = "Expired exception"\n'
-        'ticket = "SEC-102"\n'
-        'approver = "lead@example.com"\n'
-        'expires_utc = "2026-12-01T00:00:00Z"\n'
-        "[[waivers.entries]]\n"
-        'id = "W-TOO-LONG"\n'
-        'code = "SECURITY_OS_COMMAND"\n'
-        'path = "app/cmd.py"\n'
-        'reason = "Too long"\n'
-        'ticket = "SEC-103"\n'
-        'approver = "lead@example.com"\n'
-        'expires_utc = "2027-12-31T00:00:00Z"\n'
-        "[[waivers.entries]]\n"
-        'id = "W-WILDCARD"\n'
-        'code = "SECURITY_OS_COMMAND"\n'
-        'path = "app/*.py"\n'
-        'reason = "Wildcard not allowed"\n'
-        'ticket = "SEC-104"\n'
-        'approver = "lead@example.com"\n'
-        'expires_utc = "2027-02-01T00:00:00Z"\n',
-        encoding="utf-8",
-    )
-    loaded = load_policy_toml(policy_file)
-    now = datetime(2026, 12, 18, 0, 0, tzinfo=timezone.utc)
-    findings = [
-        {
-            "code": "SECURITY_UNSAFE_YAML",
-            "path": "app/cfg.py",
-            "line": 4,
-            "severity": "high",
-        },
-        {
-            "code": "SECURITY_TLS_VERIFY",
-            "path": "app/net.py",
-            "line": 9,
-            "severity": "high",
-        },
-        {
-            "code": "SECURITY_OS_COMMAND",
-            "path": "app/cmd.py",
-            "line": 12,
-            "severity": "critical",
-        },
-    ]
-    result = evaluate_time_bounded_waivers(
-        findings, loaded["waivers"]["entries"], now_utc=now, max_days=90
-    )
-    assert len(result["active_waivers"]) == 1
-    assert result["active_waivers"][0]["id"] == "W-VALID"
-    assert len(result["expired_waivers"]) == 1
-    assert result["expired_waivers"][0]["id"] == "W-EXPIRED"
-    assert len(result["invalid_waivers"]) == 2
-    assert result["waived_count"] == 1
-    assert result["remaining_count"] == 2
-    assert len(result["evaluation_sha256"]) == 64
-
-    bad = tmp_path / "broken.toml"
-    bad.write_text("schema = [unterminated", encoding="utf-8")
-    with pytest.raises(PolicyCompileError):
-        load_policy_toml(bad)
+    policy = load_waiver_policy(tmp_path, ".github/factory.policy.toml")
+    assert policy["path"] == ".github/factory.policy.toml"
+    assert (policy["max_days"], policy["require_ticket"]) == (30, True)
+    assert len(policy["sha256"]) == 64
+    (tmp_path.parent / "outside.toml").write_text(_WAIVER_POLICY, encoding="utf-8")
+    for bad in (
+        "../outside.toml",
+        str(tmp_path.parent / "outside.toml"),
+        "/etc/passwd",
+    ):
+        with pytest.raises(PolicyCompileError, match="inside the workspace"):
+            load_waiver_policy(tmp_path, bad)
 
 
-def test_security_scan_to_sarif_and_atomic_write_include_valid_suppressions_only(
-    tmp_path,
-):
-    from datetime import datetime, timezone
+def test_scan_sarif_out_reuses_the_scan_sarif_writer_atomically(tmp_path, capsys):
+    from factoryline import cli_first_lap
 
-    from factoryline.policy_compiler import (
-        PolicyCompileError,
-        evaluate_time_bounded_waivers,
-        write_sarif_report,
-    )
-
-    now = datetime(2026, 12, 18, 0, 0, tzinfo=timezone.utc)
-    report = {
-        "verdict": "BLOCK",
-        "audit_sha256": "a" * 64,
-        "findings": [
-            {
-                "code": "SECURITY_UNSAFE_YAML",
-                "path": "src/load.py",
-                "line": 7,
-                "severity": "high",
-                "message": "yaml.load without SafeLoader",
-            },
-            {
-                "code": "SECURITY_TLS_VERIFY",
-                "path": "src/client.py",
-                "line": 14,
-                "severity": "medium",
-                "message": "TLS verification disabled",
-            },
-        ],
-    }
-    waivers = evaluate_time_bounded_waivers(
-        report["findings"],
-        [
-            {
-                "id": "W-1",
-                "code": "SECURITY_UNSAFE_YAML",
-                "path": "src/load.py",
-                "reason": "Migration ticket open",
-                "ticket": "SEC-200",
-                "approver": "sec@example.com",
-                "expires_utc": "2027-01-20T00:00:00Z",
-            },
-            {
-                "id": "W-OLD",
-                "code": "SECURITY_TLS_VERIFY",
-                "path": "src/client.py",
-                "reason": "Old waiver",
-                "ticket": "SEC-001",
-                "approver": "sec@example.com",
-                "expires_utc": "2026-11-01T00:00:00Z",
-            },
-        ],
-        now_utc=now,
-    )
-    meta = write_sarif_report(
-        tmp_path, report, Path(".factory/out.sarif"), waiver_evaluation=waivers
-    )
-    assert meta["result_count"] == 2
-    sarif = json.loads((tmp_path / ".factory/out.sarif").read_text(encoding="utf-8"))
-    assert sarif["version"] == "2.1.0"
-    results = sarif["runs"][0]["results"]
-    assert "suppressions" in results[0]
-    assert "SEC-200" in results[0]["suppressions"][0]["justification"]
-    assert "suppressions" not in results[1]
-    assert sarif["runs"][0]["properties"]["expired_waiver_count"] == 1
-
-    with pytest.raises(PolicyCompileError):
-        write_sarif_report(tmp_path, report, Path("../escape.sarif"))
+    (tmp_path / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+    argv = ["scan", str(tmp_path), "--static-only", "--json", "--no-fast-checks"]
+    code = main([*argv, "--sarif-out", ".factory/scan.sarif"])
+    result = json.loads(capsys.readouterr().out)
+    document = json.loads((tmp_path / ".factory" / "scan.sarif").read_text("utf-8"))
+    assert document == cli_first_lap._scan_sarif(result, code)
+    assert not [p for p in (tmp_path / ".factory").iterdir() if p.suffix == ".tmp"]
+    for bad in ("../escape.sarif", str(tmp_path / "abs.sarif")):
+        assert main([*argv, "--sarif-out", bad]) == 2
+        assert "inside the workspace" in capsys.readouterr().err
+    assert not (tmp_path.parent / "escape.sarif").exists()
 
 
 def test_doctor_fix_dry_run_and_apply_scaffold_starter_policy(tmp_path, capsys):
-    from factoryline.cli import main
+    from factoryline.policy_compiler import load_waiver_policy, run_doctor_fix_cli
 
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname = "demo"\n', encoding="utf-8"
     )
-    rc = main(["doctor", "--fix", "--json", "--root", str(tmp_path)])
-    assert rc == 0
+    assert main(["doctor", "--fix", "--json", "--root", str(tmp_path)]) == 0
     dry = json.loads(capsys.readouterr().out)
-    assert dry["dry_run"] is True
-    assert "python" in dry["detected_stacks"]
+    assert dry["dry_run"] is True and "python" in dry["detected_stacks"]
     assert not (tmp_path / "factory.policy.toml").exists()
-
-    rc2 = main(["doctor", "--fix", "--apply", "--json", "--root", str(tmp_path)])
-    assert rc2 == 0
+    assert main(["doctor", "--apply", "--json", "--root", str(tmp_path)]) == 2
+    assert "--apply needs --fix" in capsys.readouterr().err
+    assert not (tmp_path / "factory.policy.toml").exists()
+    argv = ["doctor", "--fix", "--apply", "--json", "--root", str(tmp_path)]
+    assert main(argv) == 0
     applied = json.loads(capsys.readouterr().out)
-    assert applied["dry_run"] is False
-    assert "factory.policy.toml" in applied["applied_files"]
-    assert (tmp_path / "factory.policy.toml").is_file()
-
-    # Re-running --apply never overwrites an existing policy file.
-    (tmp_path / "factory.policy.toml").write_text(
-        '# custom\nschema = "factory.policy.v1"\n', encoding="utf-8"
-    )
-    rc3 = main(["doctor", "--fix", "--apply", "--json", "--root", str(tmp_path)])
-    assert rc3 == 0
-    second = json.loads(capsys.readouterr().out)
-    assert second["applied_files"] == []
-    assert "# custom" in (tmp_path / "factory.policy.toml").read_text(encoding="utf-8")
-
-
-def test_policy_compiler_sarif_onboard_and_scan_waivers_direct_helpers(
-    tmp_path, capsys
-):
-    from types import SimpleNamespace
-    from factoryline.policy_compiler import (
-        apply_scan_waivers_and_sarif,
-        build_onboard_plan,
-        run_doctor_fix_cli,
-        security_scan_to_sarif,
-    )
-
-    sarif = security_scan_to_sarif({"findings": []})
-    assert sarif["version"] == "2.1.0"
-    plan = build_onboard_plan(tmp_path, apply=False)
-    assert plan["dry_run"] is True
-    assert run_doctor_fix_cli(tmp_path, apply=False, as_json=False) == 0
+    assert applied["applied_files"] == ["factory.policy.toml"]
+    assert load_waiver_policy(tmp_path, "factory.policy.toml")["max_days"] == 90
+    custom = '# custom\nschema = "factory.policy.v1"\n'
+    (tmp_path / "factory.policy.toml").write_text(custom, encoding="utf-8")
+    assert main(argv) == 0
+    assert json.loads(capsys.readouterr().out)["applied_files"] == []
+    assert (tmp_path / "factory.policy.toml").read_text(encoding="utf-8") == custom
+    assert run_doctor_fix_cli(tmp_path, fix=True, apply=False, as_json=False) == 0
     assert "DRY-RUN" in capsys.readouterr().out
 
-    policy_file = tmp_path / "factory.policy.toml"
-    policy_file.write_text('schema = "factory.policy.v1"\n', encoding="utf-8")
-    scan_res: dict = {"findings": []}
-    ns = SimpleNamespace(
-        root=str(tmp_path),
-        policy_waivers="factory.policy.toml",
-        sarif_out=".factory/direct.sarif",
-    )
-    assert apply_scan_waivers_and_sarif(ns, scan_res) == 0
-    assert "waiver_evaluation" in scan_res and "sarif_export" in scan_res
+
+def test_doctor_fix_apply_never_follows_a_dangling_policy_link(tmp_path, capsys):
+    outside = tmp_path / "outside.toml"
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    try:
+        (workspace / "factory.policy.toml").symlink_to(outside)
+    except OSError:
+        pytest.skip("symbolic links are unavailable")
+    argv = ["doctor", "--fix", "--apply", "--json", "--root", str(workspace)]
+    assert main(argv) == 2
+    assert "link" in capsys.readouterr().err
+    assert not outside.exists()
