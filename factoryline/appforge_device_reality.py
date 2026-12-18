@@ -10,6 +10,7 @@ Oracle intent contract and named human supervision.
 
 from __future__ import annotations
 
+from .contract import bounded_text, require_candidate_identity
 from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
 from .contract import write_atomic_json as _atomic_json
@@ -43,13 +44,13 @@ ALLOWED_TRANSPORTS = frozenset({"manual_physical_device", "phone_harness"})
 
 
 def _text(value: object, field: str, *, limit: int = 500) -> str:
-    result = str(value or "").strip()
-    if not result or len(result) > limit:
-        raise RevenueForgeError(
-            "APPFORGE_DEVICE_REALITY_INVALID",
-            f"{field} must be a non-empty bounded string",
-        )
-    return result
+    return bounded_text(
+        value,
+        field,
+        limit=limit,
+        error_type=RevenueForgeError,
+        code="APPFORGE_DEVICE_REALITY_INVALID",
+    )
 
 
 def _digest(value: object, field: str) -> str:
@@ -62,14 +63,15 @@ def _digest(value: object, field: str) -> str:
 
 
 def _candidate(value: object, field: str) -> dict[str, str]:
-    if not isinstance(value, dict):
-        raise RevenueForgeError(
-            "APPFORGE_DEVICE_REALITY_CANDIDATE_INVALID", f"{field} must be an object"
-        )
-    return {
-        key: _text(value.get(key), f"{field}.{key}", limit=200)
-        for key in CANDIDATE_KEYS
-    }
+    return require_candidate_identity(
+        value,
+        field,
+        CANDIDATE_KEYS,
+        text_fn=_text,
+        error_type=RevenueForgeError,
+        code="APPFORGE_DEVICE_REALITY_CANDIDATE_INVALID",
+        limit=200,
+    )
 
 
 def _local(root: Path, path: Path, *, exists: bool = True) -> Path:
