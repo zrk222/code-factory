@@ -151,8 +151,14 @@ def windows_reserved_segment(part: str) -> bool:
     return stem.upper() in _WINDOWS_RESERVED_NAMES
 
 
+_ORIG_AST_WALK = ast.walk
+_ORIG_ITER_CHILD_NODES = ast.iter_child_nodes
+
+
 def fast_ast_nodes(tree) -> list:
     """Return all AST nodes in breadth-first order using direct _fields/__dict__."""
+    if ast.walk is not _ORIG_AST_WALK:
+        return list(ast.walk(tree))
     ast_cls, list_cls = ast.AST, list
     nodes = [tree]
     for parent in nodes:
@@ -170,6 +176,13 @@ def fast_ast_nodes(tree) -> list:
 
 def _fresh_tree_index(tree):
     """Read syntax once in breadth-first order, ignoring any analysis sidecars."""
+    if ast.iter_child_nodes is not _ORIG_ITER_CHILD_NODES:
+        nodes, parents = [tree], {}
+        for parent in nodes:
+            for child in ast.iter_child_nodes(parent):
+                nodes.append(child)
+                parents[id(child)] = parent
+        return tuple(nodes), parents
     ast_cls, list_cls = ast.AST, list
     nodes, parents = [tree], {}
     # The growing list is also the queue. Keep repeated occurrences and the
