@@ -1177,3 +1177,20 @@ def test_generation_readiness_bundle_combines_bricks_design_and_verified_fixes(
     assert any(a["category"] == "verified_fix" for a in bundle["next_actions"])
     # Read-only guarantee: workspace file untouched!
     assert app_py.read_text(encoding="utf-8") == original
+
+
+def test_generation_readiness_distinguishes_skipped_and_incomplete_fixes(tmp_path):
+    from factoryline.app_builder import build_generation_readiness_bundle
+
+    paths = [f"module{i}.py" for i in range(65)]
+    skipped = build_generation_readiness_bundle(tmp_path, changed_paths=paths)
+    incomplete = build_generation_readiness_bundle(
+        tmp_path, changed_paths=paths, include_fixes=True
+    )
+    for bundle in (skipped, incomplete):
+        assert not bundle["verified_fixes"]["evaluated"]
+        assert not bundle["verified_fixes"]["proposals"]
+        assert not any(a["category"] == "verified_fix" for a in bundle["next_actions"])
+    assert skipped["verified_fixes"]["incomplete"] is False
+    assert incomplete["verified_fixes"]["incomplete"] is True
+    assert skipped["bundle_sha256"] != incomplete["bundle_sha256"]

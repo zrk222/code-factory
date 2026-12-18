@@ -2362,7 +2362,7 @@ def build_generation_readiness_bundle(
         diff_scope = "explicit" if paths else "clean"
     routed = route_bricks_for_paths(paths)
     design = _readiness_appforge_summary(appforge_gallery_snapshot(workspace))
-    fixes = None
+    fixes = {}
     if include_fixes:
         from .fix_workflow import live_verified_fixes
 
@@ -2381,10 +2381,11 @@ def build_generation_readiness_bundle(
         },
         "appforge_design": design,
         "verified_fixes": {
-            "evaluated": fixes is not None,
-            "total_proposals": int(fixes.get("total_proposals") or 0) if fixes else 0,
-            "verified_count": int(fixes.get("verified_count") or 0) if fixes else 0,
-            "proposals": list(fixes.get("proposals") or []) if fixes else [],
+            "evaluated": include_fixes and not fixes.get("incomplete", True),
+            "incomplete": include_fixes and fixes.get("incomplete", True),
+            "total_proposals": int(fixes.get("total_proposals", 0)),
+            "verified_count": int(fixes.get("verified_count", 0)),
+            "proposals": list(fixes.get("proposals", [])),
         },
         "next_actions": next_actions,
         "authority": {
