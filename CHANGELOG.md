@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed `scan --dispute` and `--update-baseline` copying a new approver or ticket onto unrelated findings in the baseline and SARIF. If you used 0.54.0, compare those fields with your last reviewed baseline before relying on older approvals. Existing records are not rewritten.
+
 ## 0.54.0 (2026-12-18)
 
 - **See which check comes next.** Choose Guided, Professional or Mission Control in Live. Follow the seven bricks from the current change to its evidence.

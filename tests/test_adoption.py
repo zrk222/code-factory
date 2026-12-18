@@ -2576,6 +2576,47 @@ def test_critical_and_secret_findings_are_never_accepted_without_a_policy(tmp_pa
     assert gate["new_counts"] == {"CRITICAL": 1, "MEDIUM": 1}
 
 
+@pytest.mark.parametrize("dispute", [True, False])
+def test_baseline_review_metadata_stays_with_its_finding(tmp_path, dispute):
+    from factoryline.protocol import _scan_sarif
+
+    rule = "SECURITY_HARDCODED_SECRET" if dispute else "NEW_RISK"
+    result = _judged_scan(("a", "OLD_RISK", "HIGH"), ("b", rule, "HIGH"))
+    original, _ = accept_scan_findings(
+        _judged_scan(("a", "OLD_RISK", "HIGH")),
+        None,
+        owner="original",
+        reason="legacy",
+        expires=_utc_day(60),
+    )
+    write_scan_baseline(tmp_path, None, original)
+    updated, added = accept_scan_findings(
+        result,
+        load_scan_baseline(tmp_path),
+        owner="team",
+        reason="reviewed",
+        expires=_utc_day(20),
+        ticket="SEC-42",
+        approver="boss",
+        disputes=("b" * 64,) if dispute else (),
+    )
+    write_scan_baseline(tmp_path, None, updated)
+    saved = load_scan_baseline(tmp_path)
+    gate = scan_gate(result, baseline=saved)
+    assert added == 1 and gate["accepted"] == 2
+    sarif = _scan_sarif({**result, "gate": gate}, 0, contract={})
+    reasons = {
+        row["ruleId"]: row["suppressions"][0]["justification"]
+        for row in sarif["runs"][0]["results"]
+    }
+    prefix = "false positive: " if dispute else ""
+    assert reasons == {
+        "OLD_RISK": "legacy",
+        rule: prefix + "reviewed; ticket SEC-42; approved by boss",
+    }
+    assert original["entries"][0] in saved["entries"]
+
+
 def test_disputes_are_approved_short_lived_and_never_hidden(tmp_path):
     from factoryline.protocol import _scan_sarif
 
