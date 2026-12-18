@@ -29,10 +29,8 @@ from .graph_authorization import (
     run_authorized_reality_check,
 )
 from .graph_ops import graph_ops_html, graph_ops_snapshot
+from . import live_activity as live
 from .live_activity import (
-    _dependency_input,
-    _review_context,
-    _workspace_operations,
     _LiveTransport,
     activity_identity,
     activity_snapshot,
@@ -3591,7 +3589,7 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         _, pin, response = saved
         if self.headers.get("If-None-Match") != response[1]:
             return None
-        _, daily = _workspace_operations(root)
+        _, daily = live._workspace_operations(root)
         if (
             pin == self._staged_pin(root, daily or {})
             and saved is self.server.staged_view
@@ -3609,10 +3607,10 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             )
         except (OSError, ValueError, TimeoutError):
             self.server.review_paths, initial_head = (), None
-        _, daily = _workspace_operations(root)
+        _, daily = live._workspace_operations(root)
         start = self._scope_pulse()
         pin = self._staged_pin(root, daily or {})
-        view = _review_context(root, daily or {}, initial_head=initial_head)
+        view = live._review_context(root, daily or {}, initial_head=initial_head)
         if start != self._scope_pulse() or (
             pin and pin != self._staged_pin(root, daily or {})
         ):
@@ -3721,7 +3719,9 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         root = self.studio_root
         if self.path == "/api/live/brick-router":
             view = live_view_snapshot(root)
-            route = route_change(root, view, _review_context, _dependency_input)
+            route = route_change(
+                root, view, live._review_context, live._dependency_input
+            )
             self._json(200, route)
             return
         from .fix_workflow import live_verified_fixes
