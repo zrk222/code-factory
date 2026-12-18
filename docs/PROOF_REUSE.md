@@ -44,6 +44,20 @@ The `factory.proof-plan.v1` receipt contains hashes, dispositions, compact
 reasons, routing time, and markers. It omits source bodies, raw commands,
 prompts, logs, credentials, and absolute workspace paths.
 
+## Which changes require a check?
+
+Use literal workspace paths in `relevant_paths`. A directory covers its children.
+The planner compares whole path segments in either direction, ignores case for
+portability and preserves leading dots. For example, `.github` matches
+`.github/workflows/ci.yml`, while `github` does not. Inputs, declared deletions
+and outputs remain relevant even if a narrower filter omits them. Ambiguous
+filters disable skipping.
+
+In a dependency schedule, an upstream rerun forces dependent checks to run,
+including checks whose own paths are unchanged. Independent checks may still
+reuse verified receipts. A blocked dependency blocks its descendants. Gates
+with side effects remain blocked even when their dependency list is missing.
+
 ## Prove the verifier is non-hollow
 
 ```bash
