@@ -1860,6 +1860,19 @@ def test_replay_plan_starts_smoke_manifest_changes_at_verify_tests(tmp_path):
     ]
 
 
+def test_hsf_replay_reruns_only_the_declared_checks(tmp_path):
+    trace = _write_proof_fixture(tmp_path)
+    plan = replay_plan(
+        trace,
+        ["registry_store/f.py", "harness/harness.yaml", "harness/protected.lock.json"],
+    )
+    assert [item["command"] for item in plan["commands"]] == [
+        "hsf compile specs/f.yaml",
+        "hsf harness check --json --no-cache",
+    ]
+    assert plan["commands"][1]["reasons"] == ["harness policy or protection changed"]
+
+
 def test_risk_diff_maps_ssat_changes_to_stub_identity_and_smoke():
     risk = risk_for_paths(["f.ssat.yaml"])
     stages = [f"{item['module']}:{item['stage']}" for item in risk["rerun_stages"]]

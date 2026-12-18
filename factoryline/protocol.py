@@ -177,6 +177,8 @@ def invalidated_stages(path: str) -> tuple[tuple[str, str, str], ...]:
             ("forgeline", "smoke", "implementation behavior changed"),
             ("forgeline", "ship", "shipping receipt must reflect new implementation"),
         )
+    if path in {"harness/harness.yaml", "harness/protected.lock.json"}:
+        return (("hsf", "harness-check", "harness policy or protection changed"),)
     if path.startswith(("registry/", "registry_store/")):
         return (("hsf", "compile", "compiled artifact changed"),)
     if path.endswith((".md", ".rst", ".txt")):
