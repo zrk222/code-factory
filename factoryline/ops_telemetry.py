@@ -293,11 +293,24 @@ def is_read_only_command(argv: Iterable[str]) -> bool:
     }
 
 
+def _python_file_stats(directory: Path) -> list[tuple[Path, os.stat_result]]:
+    """One directory listing per folder; Windows returns size and mtime with each entry."""
+    found: list[tuple[Path, os.stat_result]] = []
+    pending = [directory]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if entry.is_dir():
+                    pending.append(Path(entry.path))
+                elif entry.name.endswith(".py") and entry.is_file():
+                    found.append((Path(entry.path), entry.stat()))
+    return found
+
+
 def provenance_cache_key(package_dir: Path) -> str:
     """Stat-only identity of the installed build: every .py file's size and mtime, plus git HEAD/index times."""
     rows = [__version__, str(package_dir)]
-    for path in sorted(package_dir.rglob("*.py")):
-        info = path.stat()
+    for path, info in sorted(_python_file_stats(package_dir), key=lambda row: row[0]):
         rows.append(
             f"{path.relative_to(package_dir).as_posix()}:{info.st_size}:{info.st_mtime_ns}"
         )
