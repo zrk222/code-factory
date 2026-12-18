@@ -731,10 +731,25 @@ def test_signed_human_calibration_requires_complete_bound_reviews(tmp_path):
         write("trust.json", json.dumps(trust).encode()),
     ]
     args = (packet, *files, digest(seal), digest(files[-1].read_bytes()))
+    from types import SimpleNamespace
+
+    prepared = _gain["_study_calibration_command"](
+        SimpleNamespace(
+            command="prepare-calibration", packet=packet, seal_sha256=digest(seal)
+        )
+    )
+    assert prepared == _gain["prepare_human_calibration_pack"](packet, digest(seal))
+    assert prepared["status"] == "AWAITING_HUMAN_CALIBRATION"
+    assert prepared["reviewed"] == 0 and prepared["precision"] is None
+    assert [row["id"] for row in prepared["review_items"]] == ids
+    assert all(set(row) == {"id"} for row in prepared["review_items"])
+    with pytest.raises(ValueError, match="seal digest"):
+        _gain["prepare_human_calibration_pack"](packet, "0" * 64)
     score = _gain["score_study_calibration"]
     report = score(*args)
     assert report["precision"] == 0.95 and report["reviewed"] == 60
     assert report["wilson95"] == _gain["review_wilson"](57, 60)
+    assert not report["point_target_met"] and report["precision_target"] == 0.98
     assert sum(report["counts"].values()) == report["reviewed"]
     with pytest.raises(ValueError, match="pinned trust root"):
         score(*args[:-1], None)
@@ -4637,3 +4652,56 @@ def test_study_runner_manifest_freezes_full_policy(tmp_path):
             check(changed)
         with pytest.raises(ValueError):
             _gain["verify_study_roles"](registered["v4"], changed["v4"])
+
+
+def test_launch_regression_receipt_and_mutations(monkeypatch):
+    from factoryline import appforge_quality_audit, benchmark_lab
+
+    run = benchmark_lab.run_launch_benchmark
+    receipt = run()
+    metrics = receipt["metrics"]
+    assert metrics["n_positive"] >= 24 and metrics["n_negative"] >= 24
+    assert metrics["tp"] + metrics["fn"] == metrics["n_positive"]
+    assert metrics["precision"] == metrics["tp"] / metrics["n_predicted_positive"]
+    assert metrics["fpr"] == 0 < metrics["fpr_ci95_wilson"][1]
+    exact = all(row["expected"] == row["observed"] for row in receipt["cases"])
+    assert receipt["decision"] == ("PASS" if exact else "BLOCKED")
+    assert receipt["distinct_from_q16_heldout"]
+    monkeypatch.setattr(
+        appforge_quality_audit,
+        "scan_launch_file_security",
+        lambda *a, **kw: [{"id": "unrelated"}],
+    )
+    failed = run()
+    assert failed["decision"] == "BLOCKED"
+    assert failed["metrics"]["fp"] and failed["metrics"]["fn"]
+    assert failed["corpus_sha256"] == receipt["corpus_sha256"]
+    assert "unrelated" not in json.dumps(failed)
+    assert any("unexpected_rule" in row["observed"] for row in failed["cases"])
+
+
+@pytest.mark.parametrize(
+    "name,expected",
+    [
+        ("NEXT_PUBLIC_SIGNING_PRIVATE_KEY", True),
+        ("VITE_ACCOUNT_PASSWORD", True),
+        ("REACT_APP_SIGNING_PUBLIC_KEY", False),
+        ("VITE_PRIVATE_KEYBOARD_LAYOUT", False),
+        ("SERVER_PRIVATE_KEY", False),
+    ],
+)
+def test_client_environment_secret_name_boundaries(name, expected):
+    from factoryline.appforge_quality_audit import scan_launch_file_security
+
+    findings = scan_launch_file_security(
+        "src/config.js", f"const value = process.env.{name};"
+    )
+    assert bool(findings) is expected
+
+
+def test_launch_regression_rejects_changed_pin(monkeypatch):
+    from factoryline import run_metrics
+
+    monkeypatch.setattr(run_metrics, "LAUNCH_CORPUS_SHA256", "0" * 64)
+    with pytest.raises(BenchmarkError, match="digest changed"):
+        run_metrics.run_launch_benchmark()

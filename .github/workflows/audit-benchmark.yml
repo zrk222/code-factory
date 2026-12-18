@@ -25,6 +25,13 @@ jobs:
           node-version: '22'
       - run: node --test scripts/scan_benchmark.test.mjs
       - run: python -m pytest tests/test_benchmark_lab.py
+      - run: python -m factoryline.benchmark_lab --launch > launch-regression-receipt.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: launch-regression-receipt
+          path: launch-regression-receipt.json
+          if-no-files-found: error
       - run: python -m factoryline.benchmark_lab > public-benchmark-receipt.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

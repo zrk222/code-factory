@@ -4334,6 +4334,27 @@ def _calibration_custody(packet, custodian, roster):
     return custody_raw
 
 
+def prepare_human_calibration_pack(packet, seal_sha256):
+    """Export the existing signed blank queue without custody mappings or labels."""
+    content = _calibration_packet(packet, seal_sha256)
+    roster_raw = content["calibration-60.csv"]
+    rows = _calibration_rows(roster_raw)
+    _check_study(
+        all(not any(row) for row in rows.values()), "Calibration roster must be blank"
+    )
+    return dict(
+        schema="factory.human-calibration-pack.v1",
+        seal_sha256=seal_sha256,
+        queue_sha256=digest(roster_raw),
+        review_items=[{"id": key} for key in rows],
+        required=len(rows),
+        reviewed=0,
+        precision=None,
+        wilson95=None,
+        status="AWAITING_HUMAN_CALIBRATION",
+    )
+
+
 def score_study_calibration(
     packet, custodian, labels, attestations, trust, seal_sha256, trust_sha256
 ):
@@ -4394,6 +4415,8 @@ def score_study_calibration(
         seal_sha256=seal_sha256,
         reviewed=len(roster),
         counts={key: counts[key] for key in ("TP", "FP", "UNCLEAR")},
+        precision_target=0.98,
+        point_target_met=counts["TP"] / len(roster) >= 0.98,
         precision=counts["TP"] / len(roster),
         wilson95=review_wilson(counts["TP"], len(roster)),
     )
@@ -4578,6 +4601,7 @@ def _study_parser():
         ("check-order", ("first", "packets", "schedule")),
         ("verify-roles", ("registered", "observed")),
         ("verify-runners", ("manifest", "protocol")),
+        ("prepare-calibration", ("packet",)),
         ("calibrate", ("packet", "custodian", "labels", "attestations", "trust")),
         ("score-selections", ("plan", "packets", "outputs", "answer_key")),
     ):
@@ -4592,20 +4616,31 @@ def _study_parser():
                 nargs=4,
                 metavar=("DISPATCH", "SHA256", "READS", "SHA256"),
             )
-        if name == "overlap":
-            command.add_argument("--packet-sha256", required=True)
-        if name == "verify-runners":
-            command.add_argument("--manifest-sha256", required=True)
-            command.add_argument("--protocol-sha256", required=True)
-        if name == "score-selections":
-            command.add_argument("--plan-sha256", required=True)
-            command.add_argument("--outputs-sha256", required=True)
-        if name == "calibrate":
-            command.add_argument("--seal-sha256", required=True)
-            command.add_argument("--trust-sha256", required=True)
-        if name == "check-order":
-            command.add_argument("--order-sha256", required=True)
+        required_pins = {
+            "overlap": ("packet",),
+            "verify-runners": ("manifest", "protocol"),
+            "score-selections": ("plan", "outputs"),
+            "calibrate": ("seal", "trust"),
+            "prepare-calibration": ("seal",),
+            "check-order": ("order",),
+        }
+        for pin in required_pins.get(name, ()):
+            command.add_argument(f"--{pin}-sha256", required=True)
     return parser
+
+
+def _study_calibration_command(args):
+    if args.command == "prepare-calibration":
+        return prepare_human_calibration_pack(args.packet, args.seal_sha256)
+    return score_study_calibration(
+        args.packet,
+        args.custodian,
+        args.labels,
+        args.attestations,
+        args.trust,
+        args.seal_sha256,
+        args.trust_sha256,
+    )
 
 
 def study_main(argv) -> int:
@@ -4644,16 +4679,8 @@ def study_main(argv) -> int:
             result = verify_runner_manifest(
                 args.manifest, args.protocol, args.manifest_sha256, args.protocol_sha256
             )
-        elif args.command == "calibrate":
-            result = score_study_calibration(
-                args.packet,
-                args.custodian,
-                args.labels,
-                args.attestations,
-                args.trust,
-                args.seal_sha256,
-                args.trust_sha256,
-            )
+        elif args.command in {"prepare-calibration", "calibrate"}:
+            result = _study_calibration_command(args)
         else:
             result = verify_study_roles(
                 strict_json(args.registered.read_bytes()),

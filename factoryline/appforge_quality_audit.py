@@ -508,7 +508,7 @@ _JWT_RE = re.compile(
     r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"
 )
 _PUBLIC_SECRET_ENV_RE = re.compile(
-    r"\b(?:VITE|NEXT_PUBLIC|REACT_APP)_[A-Z0-9_]*(?:SECRET|SERVICE_ROLE|PRIVATE|PASSWORD|API_KEY)\b"
+    r"\b(?:VITE|NEXT_PUBLIC|REACT_APP)_[A-Z0-9_]*(?:SECRET|SERVICE_ROLE|PRIVATE(?:_KEY)?|PASSWORD|API_KEY)\b"
 )
 _SQL_CREATE_TABLE_RE = re.compile(
     r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:\"public\"|public)\.)?\"?([A-Za-z_][A-Za-z0-9_]*)\"?",
@@ -808,6 +808,31 @@ def scan_launch_file_security(
     findings.extend(_scan_firebase_rules(rel, text))
     findings.extend(_scan_jsts_api_and_xss(rel, text))
     return findings
+
+
+def _launch_case_findings(case):
+    from tempfile import TemporaryDirectory
+    from .security_sensors.fast_checks import _launch_section
+
+    if case["sensor"] == "file":
+        findings = scan_launch_file_security(
+            case["path"], case["text"], is_supabase=True
+        )
+        return sorted(item["id"] for item in findings)
+    if case["sensor"] != "env" or case["path"] not in {
+        ".env",
+        ".env.local",
+        ".env.production",
+    }:
+        raise ValueError("Unsupported seeded environment fixture")
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        (root / case["path"]).write_text(case["text"], encoding="utf-8")
+        (root / ".gitignore").write_text(case["gitignore"], encoding="utf-8")
+        section, findings = _launch_section(root)
+        if section["state"] != "OK" or section["files_checked"] != 1:
+            raise ValueError("Fixture was not fully collected")
+        return sorted(item["rule_id"] for item in findings)
 
 
 def translate_launch_report(

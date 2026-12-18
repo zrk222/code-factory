@@ -402,7 +402,18 @@ its separators. Matching aliases in both records still fail.
 This checks recorded declarations. It cannot authenticate a model provider
 or retroactively pin historical v1 studies.
 
-**Human calibration.** Preserve the sealed blank queue and return a separate CSV
+**Launch Check regression.** Run `python -m factoryline.benchmark_lab --launch`
+for the pinned public synthetic corpus. The receipt reports case counts, false
+positive rate and Wilson intervals. Any unexpected rule or missing expected
+rule fails the gate. The fixtures informed a configuration fix, so treat the
+results as regression evidence only. They provide no Q16 or human credit.
+
+**Human calibration.** Use `python scripts/verify_precision_gain.py study prepare-calibration "$PACKET_DIR" --seal-sha256 "$SEAL_SHA"`
+to verify the signed blank queue and return the 60 opaque IDs. No score is
+available at this stage. Only a custodian should link IDs to review context.
+The point target and its confidence interval are reported separately.
+
+Preserve the sealed blank queue and return a separate CSV
 with all 60 original IDs. Each row needs TP, FP or UNCLEAR, a reason, reviewer
 and UTC timestamp. A custodian verifies the mapping separately. Do not send the
 mapping or prior verdicts to reviewers. Pin both trust digests outside the packet.
