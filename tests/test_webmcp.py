@@ -409,6 +409,10 @@ window.toolManager={registerTool:async tool=>recorded.push(tool)};
 (async()=>{
  await registerLiveAgent();
  const [tool]=recorded;
+ const tag="a".repeat(64), pulse=`: unchanged "${tag}"`;
+ assert.equal(confirmsFrame(pulse,tag),true);
+ for(const id of [undefined,null,"","b".repeat(64),"short"]) assert(!confirmsFrame(pulse,id));
+ for(const msg of [": busy",": keepalive",pulse+" extra",pulse+"\ndata: {}"]) assert(!confirmsFrame(msg,tag));
  const read=async(name,args={})=>recorded.find(t=>t.name==="factory."+name).execute(args);
  assert.equal(tool.name,'factory.live_status');
  assert(tool.naturalLanguageProperties.annotations.readOnlyHint);
