@@ -717,7 +717,13 @@ def _shadow_pinned_comparison(active: dict, snapshots: tuple[dict, dict]) -> dic
 _BRICK_ROUTE_RULES: tuple[
     tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...
 ] = (
-    ("factory", "Core security scan & staged check", "factory check --staged", (), ()),
+    (
+        "factory",
+        "Core security scan & staged check",
+        "factory check --staged",
+        (),
+        (),
+    ),
     (
         "specline",
         "Specification, contract, or documentation changed",
@@ -729,19 +735,8 @@ _BRICK_ROUTE_RULES: tuple[
         "forge",
         "Application source or test logic changed",
         "factory first-proof --mine",
-        (
-            ".py",
-            ".ts",
-            ".tsx",
-            ".js",
-            ".jsx",
-            ".go",
-            ".rs",
-            ".java",
-            ".kt",
-            ".cs",
-            ".rb",
-            ".php",
+        tuple(
+            ".py .ts .tsx .js .jsx .go .rs .java .kt .cs .rb .swift .kts .dart .mjs .cjs .mts .cts .sh .ps1 .php".split()
         ),
         ("src/", "tests/", "factoryline/"),
     ),
@@ -749,8 +744,10 @@ _BRICK_ROUTE_RULES: tuple[
         "hsf",
         "Decision table, policy, or workflow config changed",
         "hsf harness check --json",
-        (".toml", ".yaml", ".yml", ".json"),
-        ("decision", "rule", "policy", "hsf", "workflow"),
+        (".toml", ".yaml", ".yml"),
+        tuple(
+            "decision rule policy hsf workflow entitlement pricing flags.json".split()
+        ),
     ),
     (
         "prestige",
@@ -768,44 +765,50 @@ _BRICK_ROUTE_RULES: tuple[
     ),
     (
         "redteam",
-        "Security, auth, crypto, or credential boundary changed",
+        "Security, auth, CI, or dependency boundary changed",
         "factory redteam status",
         (".pem", ".key", ".env"),
-        (
-            "auth",
-            "security",
-            "crypto",
-            "token",
-            "secret",
-            "credential",
-            "redteam",
-            "oauth",
+        tuple(
+            "credential redteam .env. auth token secret jwt oauth crypto security audit sql middleware .github/workflows/ pyproject.toml package.json requirements".split()
         ),
     ),
 )
 
 
 def _path_matches_brick(
-    path: str, exts: tuple[str, ...], tokens: tuple[str, ...]
+    path_str: str, exts: tuple[str, ...], tokens: tuple[str, ...]
 ) -> bool:
-    low = path.lower()
-    return any(low.endswith(ext) for ext in exts) or any(tok in low for tok in tokens)
+    return path_str.endswith(exts) or any(tok in path_str for tok in tokens)
 
 
-def route_bricks_for_paths(changed_paths: list[str] | tuple[str, ...]) -> dict:
+def route_bricks_for_paths(changed_paths, dependency=None) -> dict:
     """Deterministically route changed workspace paths to required vs skipped Bricks."""
-    clean = [
-        str(p).replace("\\", "/").lstrip("./")
-        for p in changed_paths
-        if isinstance(p, str) and p.strip()
-    ][:256]
-    bricks, required, skipped, commands = {}, [], [], []
-    for brick, reason, cmd, exts, tokens in _BRICK_ROUTE_RULES:
-        matched = (
-            list(clean)
-            if brick == "factory"
-            else [p for p in clean if _path_matches_brick(p, exts, tokens)]
+    clean = list(
+        dict.fromkeys(
+            p.replace("\\", "/").removeprefix("./")
+            for p in changed_paths
+            if isinstance(p, str) and p.strip()
         )
+    )[:256]
+    normalized = [(p, p.lower()) for p in clean]
+    bricks = {}
+    required: list[str] = []
+    skipped: list[str] = []
+    commands: list[str] = []
+    for brick, reason, cmd, exts, tokens in _BRICK_ROUTE_RULES:
+        if brick == "factory":
+            matched = list(clean)
+        else:
+            matched = [
+                p
+                for p, low in normalized
+                if _path_matches_brick(low, exts, tokens)
+                or (
+                    brick == "redteam"
+                    and dependency
+                    and dependency(low.rsplit("/", 1)[-1])
+                )
+            ]
         is_req = bool(matched)
         bricks[brick] = {
             "status": "required" if is_req else "skipped",
@@ -832,63 +835,163 @@ def route_bricks_for_paths(changed_paths: list[str] | tuple[str, ...]) -> dict:
     }
 
 
-def _changed_workspace_paths(root: Path) -> tuple[list[str], str]:
+def _git_paths(root: Path, *args: str) -> list[str] | None:
     import subprocess
 
-    for args, scope in (
-        (["git", "-C", str(root), "diff", "--cached", "--name-only"], "staged"),
-        (["git", "-C", str(root), "status", "--porcelain"], "working_tree"),
-    ):
-        try:
-            proc = subprocess.run(args, capture_output=True, text=True, timeout=2.5)
-        except (OSError, subprocess.SubprocessError):
-            continue
-        if proc.returncode != 0:
-            continue
-        raw_lines = [line for line in proc.stdout.splitlines() if line.strip()]
-        if scope == "staged" and raw_lines:
-            return raw_lines[:256], "staged"
-        if scope == "working_tree" and raw_lines:
-            return [
-                line[3:].strip().split(" -> ")[-1]
-                for line in raw_lines
-                if len(line) > 3
-            ][:256], "working_tree"
-    return [], "clean"
-
-
-def brick_router_snapshot(root: Path, live_snapshot: dict | None = None) -> dict:
-    """Combine diff-aware 7-Brick routing with current live verdicts into a readiness scoreboard."""
-    paths, diff_scope = _changed_workspace_paths(root)
-    routed = route_bricks_for_paths(paths)
-    latest = (live_snapshot or {}).get("latest_by_brick", {})
-    passed, blocked, pending = [], [], []
-    for brick in routed["required_bricks"]:
-        row = latest.get(brick)
-        if not isinstance(row, dict):
-            pending.append(brick)
-            routed["bricks"][brick]["live_verdict"] = "pending"
-            continue
-        failed = row.get("exit_code") not in (None, 0) or row.get("verdict") in (
-            "BLOCK",
-            "INCOMPLETE",
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True,
+            timeout=2.5,
+            check=True,
         )
-        if failed and not row.get("resolved"):
-            blocked.append(brick)
-            routed["bricks"][brick]["live_verdict"] = "blocked"
-        elif row.get("status") == "running":
-            pending.append(brick)
-            routed["bricks"][brick]["live_verdict"] = "running"
-        else:
-            passed.append(brick)
-            routed["bricks"][brick]["live_verdict"] = "passed"
+    except (OSError, subprocess.SubprocessError):
+        return None
+    try:
+        return result.stdout.decode("utf-8").split("\0")[:-1]
+    except UnicodeDecodeError:
+        return None
+
+
+def _changed_workspace_paths(root: Path) -> tuple[list[str], str]:
+    staged = _git_paths(root, "diff", "--cached", "--name-only", "-z", "--")
+    if staged is None:
+        return [], "unavailable"
+    if staged:
+        return staged[:256], "staged" if len(staged) <= 256 else "truncated"
+    status = _git_paths(root, "status", "--porcelain", "-z", "--no-renames")
+    if status is None:
+        return [], "unavailable"
+    if not status:
+        return [], "clean"
+    return [line[3:] for line in status[:256]], "working_tree" if len(
+        status
+    ) <= 256 else "truncated"
+
+
+def _route_verdict(row, receipt):
+    if not row or row.get("resolved"):
+        return "pending"
+    if row.get("status") == "running":
+        return "running"
+    if row.get("status") != "finished":
+        return "pending"
+    if row.get("exit_code") not in (None, 0) or row.get("verdict") in (
+        "BLOCK",
+        "BLOCKED",
+        "INCOMPLETE",
+        "WARN",
+    ):
+        return "blocked"
+    if (
+        receipt
+        and row.get("action") == "check"
+        and row.get("exit_code") == 0
+        and row.get("verdict") == "PASS"
+        and row.get("receipt_sha256") == receipt
+    ):
+        return "passed"
+    return "pending"
+
+
+def _current_pass(scope, check, context):
+    if (
+        scope not in ("staged", "pr")
+        or check.get("scope") != scope
+        or check.get("verdict") != "PASS"
+        or check.get("receipt_bound") is not True
+        or check.get("thread_state") not in (None, "match")
+    ):
+        return None
+    if context["state"] != "match" or (
+        context["impact"].get("dependencies")
+        and check.get("dependency_check") != "PASS"
+    ):
+        return None
+    pin = check.get("receipt_sha256")
+    return pin if pin == context.get("receipt") else None
+
+
+def _route_scope(root, check, review):
+    """Route the very paths verified by Git, including committed PR changes."""
+    paths = []
+    if check.get("receipt_bound") and check.get("scope") in ("pr", "staged"):
+        context = review(root, check, routed_paths=paths)
+        if paths and context["state"] == "match":
+            if len(paths) > 256:
+                return paths[:256], "truncated", None
+            scope = check["scope"]
+            return paths, scope, _current_pass(scope, check, context)
+    changed, scope = _changed_workspace_paths(root)
+    if check.get("receipt_bound") and scope == "clean":
+        scope = "stale"
+    return changed, scope, None
+
+
+def _next_step(routed):
+    scope = routed["diff_scope"]
+    paused = dict(
+        unavailable="retry", truncated="incomplete", clean="idle", stale="retry"
+    )
+    if scope in paused:
+        return {"phase": paused[scope]}
+    order = ("specline", "hsf", "forge", "prestige", "appforge", "redteam", "factory")
+    steps = {k: routed["bricks"][k].get("live_verdict") for k in order}
+    for state, phase in (
+        ("blocked", "repair"),
+        ("running", "checking"),
+        ("pending", "verify"),
+    ):
+        if brick := next((k for k in steps if steps[k] == state), None):
+            return dict(phase=phase, brick=brick)
+    return {"phase": "review"}
+
+
+def _preview_available(paths, scope):
+    return scope in {"staged", "working_tree"} and any(p.endswith(".py") for p in paths)
+
+
+def _factory_gate(view, receipt):
+    row = view.get("active_by_brick", {}).get("factory") or view.get(
+        "last_gate_by_brick", {}
+    ).get("factory")
+    state = _route_verdict(row, receipt)
+    if state != "pending" or not receipt or not row or row.get("action") == "check":
+        return state
+    return next(
+        (
+            _route_verdict(item, receipt)
+            for item in view.get("operations", [])
+            if item.get("brick") == "factory" and item.get("action") == "check"
+        ),
+        state,
+    )
+
+
+def brick_router_snapshot(root: Path, live_snapshot: dict, review, dependency) -> dict:
+    """Use current gate evidence only. Activity alone never clears a required brick."""
+    check = live_snapshot.get("daily_check") or {}
+    paths, diff_scope, receipt = _route_scope(root, check, review)
+    routed = route_bricks_for_paths(paths, dependency)
+    gates = live_snapshot.get("last_gate_by_brick", {})
+    active = live_snapshot.get("active_by_brick", {})
+    passed, blocked, pending = [], [], []
+    current = _factory_gate(live_snapshot, receipt)
+    verified = check.get("verified_bricks", []) if current == "passed" else []
+    for brick in routed["required_bricks"]:
+        row = active.get(brick) or gates.get(brick)
+        state = current if brick == "factory" else _route_verdict(row, None)
+        if state == "pending" and brick in verified:
+            state = "passed"
+        routed["bricks"][brick]["live_verdict"] = state
+        {"passed": passed, "blocked": blocked}.get(state, pending).append(brick)
     routed["diff_scope"] = diff_scope
+    routed["next_step"] = _next_step(routed)
+    routed["preview_available"] = _preview_available(paths, diff_scope)
     routed["release_readiness"].update(
         passed_required=passed,
         blocked_required=blocked,
         pending_required=pending,
-        ready_for_human_review=bool(routed["required_bricks"])
-        and not blocked
-        and not pending,
+        ready_for_human_review=bool(passed) and not blocked and not pending,
     )
     return routed

@@ -1115,7 +1115,15 @@
     .router-chip[data-route-state="passed"] { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
     .router-chip[data-route-state="blocked"] { border-color: color-mix(in srgb, var(--danger) 55%, transparent); }
     .router-chip[data-route-state="pending"] { border-color: color-mix(in srgb, var(--warm) 50%, transparent); }
-    .router-chip[data-route-state="skipped"] { opacity: .68; }
+    .router-chip {text-align:left;overflow-wrap:anywhere;align-content:start;min-width:0}
+    .router-chip[data-route-state="skipped"] {color:var(--muted)}
+    .router-chip:hover,.router-chip:focus-visible {border-color:var(--accent)}
+    .router-chip strong {display:block}
+    .router-chip .details {white-space:normal}
+    #router-drawer :is(.details,.fix-card) {overflow-wrap:anywhere;min-width:0}
+    #router-drawer .panel-head {flex-wrap:wrap}
+    #router-drawer .fix-list {padding:0}
+    #router-drawer .fix-list pre {max-width:100%;white-space:pre-wrap}
     .fix-list { display: grid; gap: 10px; margin-top: 12px; padding: 0; list-style: none; }
     .fix-card {
       border: 1px solid var(--border); border-radius: 12px; padding: 11px 13px;
@@ -1124,91 +1132,48 @@
     .fix-card pre {
       margin: 0; padding: 8px 10px; border-radius: 8px; overflow-x: auto;
       background: var(--bg); border: 1px solid var(--border); font-size: .75rem;
-      line-height: 1.45; font-family: ui-monospace, Consolas, monospace;
+      line-height: 1.5; font-family: ui-monospace, Consolas, monospace;
     }
     /* Automated Factory Cooking Floor & Solo/Enterprise Gamification */
-    .foundry-floor {
-      margin-bottom: 14px; padding: 11px 14px; border-radius: 13px;
-      border: 1px solid var(--border);
-      background: linear-gradient(105deg, color-mix(in srgb, var(--accent) 8%, var(--surface)), color-mix(in srgb, var(--cyan) 5%, var(--panel)));
-      display: grid; gap: 8px;
+    .summary .stat-card {box-shadow:none;border-radius:10px;background:var(--panel);padding:11px 14px}
+    .summary .stat-card::before {display:none}
+    .summary .stat-card:not([data-alert="true"]) .stat-label {color:var(--muted);text-transform:none;letter-spacing:normal;font-size:.85rem}
+    .summary .stat-card:not([data-alert="true"]) .stat-badge {display:none}
+    .summary .stat-card:not([data-alert="true"]) .stat-value {color:var(--text);font-variant-numeric:tabular-nums}
+    .modes button[aria-pressed=true] {box-shadow:inset 0 -2px var(--accent)}
+    #pro-inspect:not([hidden]),.foundry-top,.foundry-title-wrap,.foundry-metrics {
+      display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;min-width:0;overflow-wrap:anywhere;
     }
-    .foundry-floor[data-cooking="true"] {
-      border-color: color-mix(in srgb, var(--warm) 62%, var(--accent));
-      box-shadow: 0 0 22px color-mix(in srgb, var(--warm) 18%, transparent);
+    #pro-inspect:not([hidden]),.foundry-metrics {font-size:.8rem;font-variant-numeric:tabular-nums;color:var(--muted)}
+    #pro-inspect button,#foundry-mode-switch button {min-height:34px;padding:3px 7px;font-size:.8rem}
+    #pro-summary {font-family:ui-monospace,monospace}
+    .foundry-floor {margin:0 0 14px;padding:10px 12px;border-radius:12px;border:1px solid var(--border);background:var(--panel);display:grid;gap:6px}
+    .foundry-top {justify-content:space-between;font-size:.9rem}
+    .foundry-title-wrap {flex:1 1 160px}
+    .foundry-status-pill {color:var(--muted)}
+    .foundry-floor[data-cooking="true"] .foundry-status-pill {color:var(--warm)}
+    .foundry-floor[data-alert="true"] .foundry-status-pill {color:var(--danger)}
+    .foundry-floor[data-sealed="true"] .foundry-status-pill,#foundry-handoff-chip {color:var(--accent)}
+    .foundry-floor:not([data-sealed="true"]) .seal-mark {display:none}
+    .foundry-floor:not([data-sealed="true"]) .foundry-shield-core {opacity:.5;filter:grayscale(1)}
+    #foundry-jump {min-height:36px;font-weight:650}
+    #foundry-mode-switch {display:flex;gap:1px;margin-left:auto}
+    #foundry-mode-switch button {background:transparent;color:var(--muted);border:0;border-radius:0}
+    #foundry-mode-switch button[aria-pressed=true] {color:var(--text);box-shadow:inset 0 -2px var(--accent)}
+    .foundry-stage-pills {display:grid;grid-template-columns:repeat(4,1fr);color:var(--muted);font-weight:600;font-size:.82rem;text-align:center}
+    .foundry-stage-pills span[data-lit="active"] {color:var(--warm);text-decoration:underline;text-underline-offset:4px}
+    .foundry-stage-pills span[data-lit="done"] {color:var(--accent)}
+    .foundry-stage-pills span[data-lit="done"]::before {content:"✓ "}
+    .foundry-metrics {border-top:1px solid var(--border);margin-top:3px;padding-top:4px}
+    #foundry-shields {color:var(--text);font-weight:650}
+    [data-view="pro"] #foundry-rank,[data-tone-mode="enterprise"] #foundry-rank {display:none}
+    @media(max-width:620px) {
+      .foundry-floor {padding:8px}
+      .foundry-stage-pills {font-size:.75rem}
+      #foundry-mode-switch button {min-height:40px}
+      #foundry-rank {display:none}
     }
-    .foundry-floor[data-alert="true"] {
-      border-color: color-mix(in srgb, var(--danger) 55%, transparent);
-      background: linear-gradient(105deg, color-mix(in srgb, var(--danger) 10%, var(--surface)), var(--panel));
-    }
-    .foundry-top {
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
-    }
-    .foundry-title-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    .foundry-status-pill {
-      display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 99px;
-      font-size: .75rem; font-weight: 800; letter-spacing: .04em; text-transform: uppercase;
-      border: 1px solid var(--border-strong); background: var(--panel); color: var(--accent);
-    }
-    .foundry-floor[data-cooking="true"] .foundry-status-pill {
-      color: var(--warm); border-color: color-mix(in srgb, var(--warm) 60%, transparent);
-    }
-    .foundry-floor[data-alert="true"] .foundry-status-pill {
-      color: var(--danger); border-color: color-mix(in srgb, var(--danger) 60%, transparent);
-    }
-    .foundry-metrics {
-      display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: .78rem; font-variant-numeric: tabular-nums;
-    }
-    .foundry-conveyor {
-      position: relative; height: 8px; border-radius: 99px; overflow: hidden;
-      background: color-mix(in srgb, var(--muted) 16%, var(--bg));
-      border: 1px solid var(--border);
-    }
-    .foundry-conveyor-belt {
-      position: absolute; inset: 0; width: 100%;
-      background: repeating-linear-gradient(
-        -55deg,
-        color-mix(in srgb, var(--accent) 42%, transparent) 0 10px,
-        color-mix(in srgb, var(--cyan) 32%, transparent) 10px 20px
-      );
-      background-size: 28px 100%; opacity: .35;
-    }
-    .foundry-floor[data-cooking="true"] .foundry-conveyor-belt {
-      background: repeating-linear-gradient(
-        -55deg,
-        var(--warm) 0 10px,
-        var(--accent) 10px 20px
-      );
-      background-size: 28px 100%; opacity: .92;
-      animation: foundry-belt 0.75s linear infinite;
-    }
-    .foundry-floor[data-tone-mode="enterprise"] .foundry-conveyor-belt { animation: none !important; opacity: .55; }
-    @keyframes foundry-belt { from { background-position: 0 0; } to { background-position: 28px 0; } }
-    @media (prefers-reduced-motion: reduce) { .foundry-conveyor-belt { animation: none !important; } }
-    .foundry-stages {
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px;
-      font-size: .76rem; color: var(--muted);
-    }
-    .foundry-stage-pills { display: flex; flex-wrap: wrap; gap: 5px; }
-    .foundry-stage-pills span {
-      padding: 2px 8px; border-radius: 99px; border: 1px solid var(--border); background: var(--surface); font-weight: 650;
-    }
-    .foundry-stage-pills span[data-lit="active"] { color: var(--warm); border-color: color-mix(in srgb, var(--warm) 55%, transparent); }
-    .foundry-stage-pills span[data-lit="done"] { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
-    #foundry-mode-switch {
-      display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 9px;
-      border: 1px solid var(--border); background: var(--surface);
-    }
-    #foundry-mode-switch button {
-      min-height: 28px; padding: 2px 8px; font-size: .73rem; font-weight: 650;
-      border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--muted);
-    }
-    #foundry-mode-switch button[aria-pressed="true"] {
-      color: var(--text); background: var(--panel-2); border-color: var(--border-strong);
-    }
-    [data-theme="light"] .foundry-floor {
-      background: linear-gradient(105deg, #edf9f3, #eef6fb);
-    }
+    @media(prefers-reduced-motion:reduce) {#foundry-mode-switch {display:none}}
     /* Blender-style 3D Isometric SVG Foundry Stage */
     .foundry-stage-wrap {
       position: relative;
@@ -1232,7 +1197,7 @@
       display: block;
       width: 100%;
       height: auto;
-      max-height: 152px;
+      max-height: 132px;
       --foundry-tempo: 1;
       --fc-top: #2c4159;
       --fc-left: #1d2c3f;
@@ -1280,7 +1245,7 @@
     .foundry-floor[data-handoff="true"] .foundry-stage-wrap {
       box-shadow: inset 0 0 0 1.5px var(--accent), 0 0 26px color-mix(in srgb, var(--cyan) 32%, transparent);
     }
-    .foundry-floor[data-just-sealed="true"] .foundry-shield-core {
+    .foundry-floor[data-tone-mode="solo"][data-just-sealed="true"] .foundry-shield-core {
       animation: foundry-seal-burst 950ms cubic-bezier(.16, 1, .3, 1) 1 !important;
     }
     .foundry-station-node { transition: opacity 220ms ease, filter 220ms ease; }
@@ -1358,7 +1323,8 @@
       35% { transform: scale(1.16) translateY(-4px); filter: brightness(1.55); }
       100% { transform: scale(1); filter: brightness(1); }
     }
-    .foundry-floor[data-tone-mode="enterprise"] .foundry-scene * {
+    .foundry-floor[data-tone-mode="enterprise"] .foundry-scene *,
+    .foundry-floor[data-paused="true"] .foundry-scene * {
       animation: none !important;
     }
     .foundry-floor[data-tone-mode="enterprise"] .foundry-spark { display: none; }
@@ -1367,7 +1333,12 @@
       .foundry-scene * { animation: none !important; }
       .foundry-spark { display: none; }
     }
-    [data-panel="true"] .foundry-scene { max-height: 108px; }
+    .foundry-stage-pills,.foundry-stage-wrap {width:100%;max-width:880px;justify-self:center}
+    [data-panel="true"] .foundry-scene {max-height:108px}
+    @media(prefers-reduced-motion:no-preference) {
+      #pro-inspect:not([hidden]),#pilot-help:not([hidden]) {animation:cf-reveal .16s ease-out}
+      @keyframes cf-reveal {from{opacity:.55;transform:translateY(2px)}to{opacity:1;transform:none}}
+    }
     @keyframes foundry-spin-cw { to { transform: rotate(360deg); } }
     @keyframes foundry-spin-ccw { to { transform: rotate(-360deg); } }
     @keyframes foundry-ticks { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -28; } }
@@ -1455,8 +1426,8 @@
       <div class="pilot-head">
         <strong><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m16 8-2.8 5.2L8 16l2.8-5.2Z" fill="currentColor"/></svg>Next move</strong>
         <div role="group" aria-label="Workspace view" class="modes">
-          <button type="button" data-mode="guided" aria-pressed="true">Focused</button>
-          <button type="button" data-mode="pro" aria-pressed="false">Professional</button>
+          <button type="button" data-mode="guided" aria-pressed="true" title="Step-by-step help for your next change">Guided</button>
+          <button type="button" data-mode="pro" aria-pressed="false" title="Inspect timing, scope and evidence">Professional</button>
           <button type="button" aria-controls="pilot-info weekly" data-mode="mission" aria-pressed="false">Mission control</button>
         </div>
       </div>
@@ -1472,6 +1443,7 @@
         <div class="pilot-copy">
           <strong id="pilot-title">Waiting for workspace activity</strong>
           <p id="prepare-note"></p>
+          <div id="pro-inspect" hidden><span id="pro-summary"></span><button type="button" id="pro-receipt" aria-controls="last-check" hidden>View receipt</button><button type="button" id="pro-log" aria-controls="operations">Command log</button></div>
           <p id="pilot-help">Stage one change, check it, then challenge the test that protects it.</p>
         </div>
         <button id="pilot-check" type="button" hidden>Recheck staged</button>
@@ -1511,9 +1483,9 @@
       <div id="ops-strip" class="ops-strip" aria-label="Semi-autonomous operations policy">
         <div class="ops-strip-group">
           <span class="ops-badge" id="ops-mode-badge" data-tone="safe">Human approval</span>
-          <div id="ops-mode-controls" class="ops-mode-switch" role="group" aria-label="Resolution mode" hidden>
-            <button type="button" id="ops-mode-human" data-ops-mode="human_approval" aria-pressed="true">Human approval</button>
-            <button type="button" id="ops-mode-auto" data-ops-mode="auto_resolve_safe" aria-pressed="false">Auto-recheck safe</button>
+          <div id="ops-mode-controls" class="ops-mode-switch" role="group" aria-label="Resolution mode" aria-describedby="ops-explain" hidden>
+            <button type="button" id="ops-mode-human" data-ops-mode="human_approval" aria-pressed="true">Manual</button>
+            <button type="button" id="ops-mode-auto" data-ops-mode="auto_resolve_safe" aria-pressed="false">Auto</button>
           </div>
           <button type="button" id="ops-pause-btn" class="chip" hidden>Pause auto-ops</button>
         </div>
@@ -1522,6 +1494,7 @@
           <span class="ops-badge" id="ops-auth-locked" data-tone="locked">Deploy · Publish · Sign · Credentials: Locked</span>
         </div>
       </div>
+      <p id="ops-explain" class="details" aria-live="polite">Read-only. In a trusted project, run factory-live --assist to enable Manual and Auto.</p>
       <div id="ops-breaker" class="ops-breaker-banner" role="alert" hidden>
         <div><strong>Circuit breaker open</strong> · <span id="ops-breaker-reason"></span></div>
         <button type="button" id="ops-breaker-reset" class="chip">Reset breaker &amp; resume</button>
@@ -1568,19 +1541,22 @@
 
     <section id="router-drawer" aria-labelledby="router-drawer-title" hidden>
       <div class="panel-head">
-        <h2 id="router-drawer-title">7-Brick Mission Router &amp; Sandbox-Verified Fixes</h2>
+        <h2 id="router-drawer-title">Checks for this change</h2>
         <div class="ops-strip-group">
           <button type="button" id="router-refresh" class="chip">Refresh</button>
           <button type="button" id="router-drawer-close" class="chip" aria-label="Close Router and Fixes drawer">Close (Esc)</button>
         </div>
       </div>
-      <p id="router-status" class="details" role="status">Analyzing changed workspace paths and sandbox-verifying safe mechanical fixes…</p>
+      <p id="router-status" class="details" role="status">Reading changed paths…</p>
+      <p id="router-next" class="details" aria-live="polite"></p>
       <div id="router-grid" class="router-grid" aria-label="Change-aware brick routing"></div>
       <div class="panel-head" style="margin-top:14px">
-        <h3 style="margin:0;font-size:.9rem">Sandbox-Verified Safe Fix Proposals</h3>
-        <span class="ops-badge" data-tone="locked">Read-only preview · No auto-apply</span>
+        <h3 style="margin:0;font-size:.9rem">Suggested fixes</h3>
+        <span class="ops-badge" data-tone="locked">Preview only · No files changed</span>
       </div>
-      <ul id="fix-list" class="fix-list"></ul>
+      <p class="details">Compare suggested Python fixes in an isolated copy. Each preview checks the working file, not staged bytes or behavior.</p>
+      <button type="button" id="router-preview" class="chip" aria-controls="fix-list" disabled>Preview fixes</button>
+      <ul id="fix-list" class="fix-list" aria-live="polite"></ul>
     </section>
 
     <section id="summary" class="summary" aria-label="Local activity statistics">
@@ -1648,26 +1624,17 @@
         <div id="handoff-banner-chain" class="handoff-chain">Waiting for an Assembly handoff</div>
         <button id="replay-flow" type="button" hidden aria-controls="handoff-banner-chain route-map">Replay handoffs</button>
       </div>
-      <section id="foundry-floor" class="foundry-floor" data-cooking="false" data-alert="false" data-tone-mode="solo" aria-label="Automated Factory Cooking Floor">
+      <section id="foundry-floor" class="foundry-floor" data-cooking="false" data-alert="false" data-tone-mode="solo" aria-label="Live verification line">
         <div class="foundry-top">
           <div class="foundry-title-wrap">
-            <span id="foundry-status-pill" class="foundry-status-pill">Foundry Ready</span>
-            <span id="foundry-phase-chip" class="ops-badge" data-tone="locked">Phase · Standby</span>
-            <strong id="foundry-now-cooking" style="font-size:.86rem">Standing by for the next deterministic batch</strong>
-            <span id="foundry-handoff-chip" class="ops-badge" data-tone="locked" hidden></span>
+            <strong id="foundry-status-pill" class="foundry-status-pill">Ready</strong>
+            <span id="foundry-now-cooking">Waiting for local activity</span>
+            <strong id="foundry-handoff-chip" hidden></strong>
           </div>
-          <div class="foundry-metrics">
-            <span id="foundry-rank" class="ops-badge" data-tone="safe">Rank · Apprentice</span>
-            <span id="foundry-streak" class="ops-badge" data-tone="safe">Streak · 0 verified</span>
-            <span id="foundry-shields" class="ops-badge" data-tone="locked">Shields · 0 sealed</span>
-            <div id="foundry-mode-switch" role="group" aria-label="Foundry experience style">
-              <button type="button" id="foundry-style-solo" aria-pressed="true">Solo Foundry</button>
-              <button type="button" id="foundry-style-enterprise" aria-pressed="false">Enterprise Calm</button>
-            </div>
-          </div>
+          <button type="button" class="chip" id="foundry-jump">Next step</button>
         </div>
         <div class="foundry-stage-wrap" aria-hidden="true">
-          <svg class="foundry-scene" viewBox="0 0 880 156" role="presentation" focusable="false">
+          <svg class="foundry-scene" viewBox="0 0 880 132" role="presentation" focusable="false">
             <defs>
               <linearGradient id="foundry-glass" x1="0" y1="0" x2="1" y2="1">
                 <stop offset="0%" stop-color="#ffffff" stop-opacity="0.48"/>
@@ -1776,7 +1743,6 @@
                 <circle cx="94" cy="87" r="2.5" fill="var(--fc-core-b)"/>
                 <path d="M94 76v3M94 95v3M83 87h3M102 87h3M86 79l2.5 2.5M99.5 92.5l2.5 2.5M102 79l-2.5 2.5M88.5 92.5l-2.5 2.5"/>
               </g>
-              <text x="94" y="144" text-anchor="middle" fill="var(--fc-label)" font-size="10" font-weight="700" letter-spacing="0.06em">01 · AST EXTRUDER</text>
             </g>
 
             <!-- STATION 2: Glassmorphic Plasma Furnace & Security Laser Scanner -->
@@ -1801,7 +1767,6 @@
               <circle class="foundry-spark" cx="308" cy="40" r="2.2" fill="var(--fc-core-a)"/>
               <circle class="foundry-spark foundry-spark-2" cx="324" cy="36" r="1.8" fill="#ffffff"/>
               <circle class="foundry-spark foundry-spark-3" cx="334" cy="44" r="2" fill="var(--fc-core-b)"/>
-              <text x="320" y="144" text-anchor="middle" fill="var(--fc-label)" font-size="10" font-weight="700" letter-spacing="0.06em">02 · SECURITY REACTOR</text>
             </g>
 
             <!-- STATION 3: Deterministic Proof Hydraulic Gantry Press -->
@@ -1824,7 +1789,6 @@
                 <polygon points="526,64 549,72 549,81 526,73" fill="var(--fc-core-b)"/>
                 <polygon points="549,72 572,64 572,73 549,81" fill="#0d4a41"/>
               </g>
-              <text x="549" y="144" text-anchor="middle" fill="var(--fc-label)" font-size="10" font-weight="700" letter-spacing="0.06em">03 · PROOF PRESS</text>
             </g>
 
             <!-- STATION 4: Cryptographic Receipt Vault & Floating 3D Shield Emblem -->
@@ -1839,21 +1803,21 @@
               <g class="foundry-shield-core" filter="url(#foundry-glow)">
                 <path d="M782 22 L805 31 L805 52 C805 68 794 79 782 85 C770 79 759 68 759 52 L759 31 Z" fill="url(#foundry-shield-grad)" stroke="#ffffff" stroke-width="1.2"/>
                 <path d="M782 24 L782 83 C771 77 761 67 761 52 L761 32 Z" fill="#ffffff" opacity="0.22"/>
-                <path d="M772 53 L779 60 L793 44" fill="none" stroke="#062820" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+                <path class="seal-mark" d="M772 53 L779 60 L793 44" fill="none" stroke="#062820" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
               </g>
-              <text x="782" y="144" text-anchor="middle" fill="var(--fc-label)" font-size="10" font-weight="700" letter-spacing="0.06em">04 · RECEIPT SEAL</text>
             </g>
           </svg>
         </div>
-        <div class="foundry-conveyor" aria-hidden="true"><div class="foundry-conveyor-belt"></div></div>
-        <div class="foundry-stages">
-          <div id="foundry-stage-pills" class="foundry-stage-pills">
-            <span data-stage="parse" data-lit="idle">1 · Parse AST</span>
-            <span data-stage="security" data-lit="idle">2 · Security Sensors</span>
-            <span data-stage="proof" data-lit="idle">3 · Deterministic Proof</span>
-            <span data-stage="seal" data-lit="idle">4 · Receipt Seal</span>
+        <div id="foundry-stage-pills" class="foundry-stage-pills">
+          <span data-stage="parse">Prepare</span><span data-stage="security">Check</span>
+          <span data-stage="proof">Prove</span><span data-stage="seal">Receipt</span>
+        </div>
+        <div class="foundry-metrics">
+          <span id="foundry-shields"></span><span id="foundry-streak"></span><span id="foundry-rank"></span>
+          <div id="foundry-mode-switch" role="group" aria-label="Work animation">
+            <button type="button" id="foundry-style-solo" aria-pressed="true">Animated</button>
+            <button type="button" id="foundry-style-enterprise" aria-pressed="false">Calm</button>
           </div>
-          <span id="foundry-caption">Verified local receipts only · Gamification never approves a release</span>
         </div>
       </section>
       <div class="lane">
@@ -2403,7 +2367,7 @@
       paintRetry();
       replay.disabled = paused;
       document.querySelector("main").dataset.paused = String(paused);
-      if (typeof lastFoundryArgs !== "undefined" && lastFoundryArgs) paintFoundryFloor(...lastFoundryArgs);
+      paintFoundryFloor();
       pause.textContent = compactPanel ? (paused ? "Resume" : "Pause") : (paused ? "Resume updates" : "Pause updates");
       if (paused) {
         clearTimeout(timer);
@@ -2975,7 +2939,7 @@
         flash(card, "result-flash");
       }
     }
-    function paintHandoffs(live) {
+    function assemblyRoute(live) {
       const transfers = (live?.recent_handoffs || []).filter(t => {
         const from = brickOf(t.from_module), to = brickOf(t.to_module);
         return slots.has(from) && slots.has(to) && from !== to && t.from_stage && t.to_stage && t.started_at;
@@ -2983,6 +2947,10 @@
       const last = transfers[transfers.length - 1], current = currentStage(live);
       const active = !!last && current?.started_at === last.started_at &&
         current.module === last.to_module && current.stage === last.to_stage;
+      return {transfers,last,current,active};
+    }
+    function paintHandoffs(live) {
+      const {transfers,last,current,active}=assemblyRoute(live);
       const wasRepaired = t => (live?.recent_stages || []).some(s =>
         s.resolved && s.module === t.from_module && s.stage === t.from_stage &&
         Date.parse(s.finished_at) <= Date.parse(t.started_at));
@@ -3268,7 +3236,7 @@
       const target = document.getElementById(objective.dataset.target);
       if (!target) return;
       if (target.tagName === "DETAILS") target.open=true;
-      target.tabIndex=-1;
+      if (target.tabIndex<0) target.tabIndex=-1;
       target.focus();
       target.scrollIntoView({block:"center"});
     });
@@ -3861,23 +3829,27 @@
       if (!retryCheck.disabled && !retryCheck.hidden) pilotCheck.click();
     });
     const modes = Array.from(document.querySelectorAll(".modes [data-mode]"));
+    // Remember only display choices. Never persist workspace or receipt information.
+    function displayChoice(key, value) {
+      try {
+        if (value) localStorage.setItem("cf.live."+key,value);
+        else return localStorage.getItem("cf.live."+key);
+      } catch { /* Embedded panels can disable storage. */ }
+    }
     function setMode(mode) {
       mode=({focused:"guided",professional:"pro"})[mode] || mode;
       if (!modes.some(b => b.dataset.mode === mode)) mode = "guided";
       for (const b of modes) b.setAttribute("aria-pressed",String(b.dataset.mode === mode));
       pilotNode("pilot-help").hidden = mode!=="guided";
+      pilotNode("pro-inspect").hidden = mode==="guided";
       pilotNode("pilot-info").hidden = mode!=="mission";
       weekly.open = mode==="mission";
       document.documentElement.dataset.view=mode;
     }
-    setMode(new URLSearchParams(location.search).get("view"));
+    setMode((compactPanel && query.get("view")==="guided" && displayChoice("view")) || query.get("view") || displayChoice("view"));
     for (const b of modes) b.addEventListener("click", () => {
       setMode(b.dataset.mode);
-      {
-        const target=pilotNode({mission:"scoreboard",pro:"operations-title",guided:"pilot-title"}[b.dataset.mode]);
-        target.style.scrollMarginTop = (document.querySelector("header.bar").offsetHeight + 16)+"px";
-        target.scrollIntoView({block:"start"});
-      }
+      displayChoice("view",b.dataset.mode);
       try {
         const url = new URL(location.href);
         url.searchParams.set("view",b.dataset.mode);
@@ -4097,6 +4069,7 @@
       if (force || scopeKey!==key) {
         scopeKey=key;
         resetScope();
+        paintFoundryFloor();
         paintCoach(data);
       }
       // Leave room for the next stream confirmation before the 15s scope limit.
@@ -4135,6 +4108,7 @@
         if (seq===scopeSequence) {
           scopePending=false;
           scopePoll=performance.now();
+          paintFoundryFloor();
           paintAgent();
           if (unchanged && pilotNode("scope-refresh").disabled) drawScope(latestLive);
           if (!unchanged) {
@@ -4471,151 +4445,122 @@
       paintOperations(rows);
       paintCoach(data);
       paintOps(data);
-      paintFoundryFloor(data, running, completed, resolved);
+      paintFoundryFloor();
       drawScope(data);
     }
-    const foundryFloor = document.getElementById("foundry-floor");
-    const foundryStatusPill = document.getElementById("foundry-status-pill");
-    const foundryNowCooking = document.getElementById("foundry-now-cooking");
-    const foundryHandoffChip = document.getElementById("foundry-handoff-chip");
-    const foundryPhaseChip = document.getElementById("foundry-phase-chip");
-    const foundryRankEl = document.getElementById("foundry-rank");
-    const foundryStreakEl = document.getElementById("foundry-streak");
-    const foundryShieldsEl = document.getElementById("foundry-shields");
-    const foundryStyleSolo = document.getElementById("foundry-style-solo");
-    const foundryStyleEnterprise = document.getElementById("foundry-style-enterprise");
-    const foundryStageSpans = Array.from(document.querySelectorAll("#foundry-stage-pills span"));
-    let foundryStyle = query.get("style") === "enterprise" ? "enterprise" : "solo";
-    let lastFoundryArgs = null;
-    let prevFoundryBrick = null;
-    let prevFoundrySealed = null;
-    let foundrySealTimer = null;
-    let foundryHandoffTimer = null;
-    function _foundryStationFor(activeList, assistantState) {
-      if (activeList.length >= 2) return "multi";
-      const active = activeList[0];
-      if (!active) return assistantState === "PREPARING" ? "parse" : "security";
-      const brick = String(active.brick || "").toLowerCase();
-      const act = String(active.action || "").toLowerCase();
-      if (brick === "specline" || /prep|plan|context|spec|init/.test(act)) return "parse";
-      if (brick === "redteam" || (brick === "factory" && /scan|audit|check|security|policy/.test(act))) return "security";
-      if (["forge", "hsf", "prestige", "appforge"].includes(brick) || /proof|verify|score|build|test/.test(act)) return "proof";
-      return "security";
-    }
+    const floor = pilotNode("foundry-floor");
+    const calm = pilotNode("foundry-style-enterprise");
+    const solo = pilotNode("foundry-style-solo");
+    let lastLine, lastReceipt, lastTransfer, sealTimer, transferTimer;
     function setFoundryStyle(mode) {
-      foundryStyle = mode === "enterprise" ? "enterprise" : "solo";
-      foundryFloor.dataset.toneMode = foundryStyle;
-      foundryStyleSolo.setAttribute("aria-pressed", String(foundryStyle === "solo"));
-      foundryStyleEnterprise.setAttribute("aria-pressed", String(foundryStyle === "enterprise"));
-      if (lastFoundryArgs) paintFoundryFloor(...lastFoundryArgs);
+      const quiet = mode==="enterprise";
+      floor.dataset.toneMode = quiet ? "enterprise" : "solo";
+      solo.setAttribute("aria-pressed", String(!quiet));
+      calm.setAttribute("aria-pressed", String(quiet));
     }
-    foundryStyleSolo.addEventListener("click", () => setFoundryStyle("solo"));
-    foundryStyleEnterprise.addEventListener("click", () => setFoundryStyle("enterprise"));
-    setFoundryStyle(foundryStyle);
-    function paintFoundryFloor(data, running, completed, resolved) {
-      lastFoundryArgs = [data, running, completed, resolved];
-      const ent = foundryStyle === "enterprise";
-      const rows = data.operations || [];
-      const activeList = Array.isArray(running) ? running : [];
-      const cooking = !paused && (activeList.length > 0 || ["PREPARING", "CHECKING"].includes(data.assistant?.state));
-      const openIssues = Number(attentionCount.textContent) || 0;
-      const alertState = !paused && !cooking && openIssues > 0;
-      const pace = cooking && activeList.length >= 2 ? "turbo" : "normal";
-      const station = paused ? "paused"
-        : cooking ? _foundryStationFor(activeList, data.assistant?.state)
-        : alertState ? "blocked"
-        : "idle";
-      foundryFloor.dataset.paused = String(Boolean(paused));
-      foundryFloor.dataset.cooking = String(cooking);
-      foundryFloor.dataset.alert = String(alertState);
-      foundryFloor.dataset.pace = pace;
-      foundryFloor.dataset.station = station;
-      // Compute consecutive passing completed runs from newest operation backward
-      let streak = 0;
-      for (const row of rows) {
-        if (row.status === "running") continue;
-        if (row.exit_code === 0 && !["BLOCK", "INCOMPLETE"].includes(row.verdict)) streak++;
-        else break;
+    for (const b of [calm,solo]) b.addEventListener("click",()=>{
+      setFoundryStyle(b===calm?"enterprise":"solo");
+      displayChoice("motion",floor.dataset.toneMode);
+    });
+    setFoundryStyle(query.get("style") || displayChoice("motion"));
+    function showEvidence(target) {
+      target.style.scrollMarginTop = (document.querySelector("header.bar").offsetHeight + 12)+"px";
+      if (target.tabIndex<0) target.tabIndex=-1;
+      target.focus({preventScroll:true});
+      target.scrollIntoView({block:"start"});
+    }
+    pilotNode("pro-log").onclick=()=>showEvidence(pilotNode("operations-title"));
+    pilotNode("pro-receipt").onclick=()=>{
+      const details=pilotNode("review-pin").closest("details");
+      details.open=true;
+      showEvidence(pilotNode("last-check"));
+    };
+    pilotNode("foundry-jump").onclick=()=>{
+      if (floor.dataset.alert==="true") document.querySelector('.stat-jump[data-show="open"]').click();
+      else if (floor.dataset.sealed==="true") pilotNode("pro-receipt").click();
+      else if (floor.dataset.cooking==="true") showEvidence(document.querySelector(".brick[data-running=true]") || pilotNode("operations-title"));
+      else showEvidence(pilotNext.disabled ? pilotNode("pilot-title") : pilotNext);
+    };
+    function stationFor(op) {
+      if (op.preparing || op.brick==="specline") return "parse";
+      if (op.brick==="redteam" || /scan|audit|check|policy/.test(op.action)) return "security";
+      return op.brick!=="factory" || /proof|verify|test/.test(op.action) ? "proof" : "other";
+    }
+    function paintFoundryFloor() {
+      const data=latestLive;
+      if (!data) return;
+      const check=data.daily_check, week=data.weekly;
+      const {last,current,active}=assemblyRoute(data.assembly);
+      const ops=new Map(Object.entries(data.active_by_brick||{}));
+      const owner=brickOf(current?.module);
+      if (owner) ops.set(owner,{brick:owner,action:current.stage});
+      if (keyJobs && !ops.has("redteam")) ops.set("redteam",{brick:"redteam",action:"redteam-jobs"});
+      const stopped=paused || failures>0 || document.hidden;
+      const work=stopped ? [] : [...ops.values()];
+      const busy=!stopped && (work.length>0 || workPending(data));
+      const issues=Number(attentionCount.textContent)||0;
+      const waiting=data.assembly?.status==="waiting_for_human" || check?.milestone==="checkpoint";
+      const currentCheck=!stopped && !busy && currentScope(check);
+      const sealed=!!currentCheck && !waiting && !issues && check.verdict==="PASS" && !dependencyGap(check) && !auditGap(check);
+      const pin=sealed ? check.receipt_sha256 : null;
+      const transition=!stopped && active ? last : null;
+      const passes=week?.passes, streak=week?.streak;
+      const summary=stopped ? "Updates stopped" : busy ? "Updating scope" : !check ? "No check recorded"
+        : (currentCheck?"Current":"Previous")+" · "+check.verdict+(pinOK(check.receipt_sha256)?" · "+check.receipt_sha256.slice(0,10):"");
+      const elapsedMs=data.operations?.find(o=>o.receipt_sha256 && o.receipt_sha256===check?.receipt_sha256)?.elapsed_ms;
+      const context=data.workflow_label?.replace(/^(codex|claude|cursor|opencode|t3)-([0-9a-f]{12})$/i,(_,app,id)=>(host[app]||app)+" · "+id.slice(-5));
+      const detail=(context?context+" · ":"")+summary+(!stopped && !busy && Number.isFinite(elapsedMs)?" · "+elapsed(elapsedMs):"");
+      const line=JSON.stringify([work.map(o=>[o.brick,o.action]),detail,busy,issues,waiting,paused,failures>0,
+        transition?.started_at,pin,passes,streak,check?.receipt_sha256,scopeData?.state]);
+      if (line===lastLine) return;
+      lastLine=line;
+      pilotNode("pro-summary").textContent=detail;
+      pilotNode("pro-receipt").hidden=stopped || !pinOK(check?.receipt_sha256);
+      const stations=new Set(work.map(stationFor));
+      const station=stations.size>1?"multi":[...stations][0] || (busy?"security":"idle");
+      const alert=!stopped && issues>0;
+      Object.assign(floor.dataset,{paused:String(stopped),cooking:String(busy),alert:String(alert),
+        pace:work.length>1?"turbo":"normal",station,sealed:String(!!sealed)});
+      const label=paused?"Paused":failures?"Disconnected":document.hidden?"Away":alert?"Needs attention":
+        busy?"Working":waiting?"Review needed":sealed?"Check passed":check?"Last check":"Ready";
+      const action=work.map(op=>(names[op.brick] || op.brick)+" · "+actionName(op));
+      const advice=stopped?"Live updates stopped.":alert?issues+(issues===1?" open issue":" open issues"):
+        waiting?"Waiting for a human decision.":sealed?"Receipt matches your change.":
+        !check?"Stage a file to start your first check.":check.verdict==="NO_CHANGES"?"No staged changes. No proof recorded.":
+        currentCheck?"Check the evidence before continuing.":scopeData?.state==="changed"?"Changes since the last check.":"No current proof.";
+      pilotNode("foundry-status-pill").textContent=label;
+      pilotNode("foundry-now-cooking").textContent=busy ?
+        (action.slice(0,2).join(" + ")||"Checking staged changes")+(action.length>2?" + "+(action.length-2)+" more":"")+(alert?" · "+advice:"") : advice;
+      const jump=pilotNode("foundry-jump");
+      jump.hidden=!!stopped;
+      jump.textContent=alert?"Review issues":sealed?"View receipt":busy?"Inspect work":"Next step";
+      const transfer=pilotNode("foundry-handoff-chip");
+      transfer.hidden=!transition;
+      if (transition) transfer.textContent=names[brickOf(last.from_module)]+" → "+names[owner];
+      if (transition && lastTransfer!==last.started_at) {
+        floor.dataset.handoff="true";
+        clearTimeout(transferTimer);
+        transferTimer=setTimeout(()=>delete floor.dataset.handoff,1200);
+        lastTransfer=last.started_at;
       }
-      const proofsCaught = Number(data.proof_outcomes?.caught || 0);
-      const shields = completed + resolved + proofsCaught;
-      if (prevFoundrySealed !== null && shields > prevFoundrySealed && !paused && !ent) {
-        foundryFloor.dataset.justSealed = "true";
-        clearTimeout(foundrySealTimer);
-        foundrySealTimer = setTimeout(() => { delete foundryFloor.dataset.justSealed; }, 960);
+      if (!transition) delete floor.dataset.handoff;
+      if (!pin) delete floor.dataset.justSealed;
+      if (pin && lastReceipt!==undefined && lastReceipt!==pin && !stopped && !reducedMotion.matches && floor.dataset.toneMode==="solo") {
+        floor.dataset.justSealed="true";
+        clearTimeout(sealTimer);
+        sealTimer=setTimeout(()=>delete floor.dataset.justSealed,950);
       }
-      prevFoundrySealed = shields;
-      // Track exact cross-brick transitions & handoffs
-      const currentBrick = activeList[0]?.brick || null;
-      const handoffEdge = Array.isArray(data.handoffs) && data.handoffs.length ? data.handoffs[0] : null;
-      if (currentBrick && prevFoundryBrick && currentBrick !== prevFoundryBrick && !paused) {
-        const fromLabel = names[prevFoundryBrick] || prevFoundryBrick;
-        const toLabel = names[currentBrick] || currentBrick;
-        foundryHandoffChip.textContent = "Handoff · " + fromLabel + " → " + toLabel;
-        foundryHandoffChip.dataset.tone = "safe";
-        foundryHandoffChip.hidden = false;
-        foundryFloor.dataset.handoff = "true";
-        clearTimeout(foundryHandoffTimer);
-        foundryHandoffTimer = setTimeout(() => { delete foundryFloor.dataset.handoff; }, 1400);
-      } else if (handoffEdge && handoffEdge.from && handoffEdge.to) {
-        foundryHandoffChip.textContent = "Handoff · " + (names[handoffEdge.from] || handoffEdge.from) + " → " + (names[handoffEdge.to] || handoffEdge.to);
-        foundryHandoffChip.dataset.tone = cooking ? "safe" : "locked";
-        foundryHandoffChip.hidden = false;
-      } else if (!cooking) {
-        foundryHandoffChip.hidden = true;
-      }
-      if (currentBrick) prevFoundryBrick = currentBrick;
-      const tier = shields >= 25 ? (ent ? "Tier 4 · Principal" : "Principal Foundry")
-        : shields >= 10 ? (ent ? "Tier 3 · Verified" : "Master Forger")
-        : shields >= 3 ? (ent ? "Tier 2 · Active" : "Machinist")
-        : (ent ? "Tier 1 · Onboarding" : "Apprentice");
-      foundryRankEl.textContent = (ent ? "Maturity · " : "Rank · ") + tier;
-      foundryStreakEl.textContent = (ent ? "Consecutive pass · " : "Streak · ") + streak + (ent ? "" : " verified");
-      foundryShieldsEl.textContent = (ent ? "Controls sealed · " : "Shields · ") + shields + (ent ? "" : " forged");
-      if (paused) {
-        foundryPhaseChip.textContent = "Phase · Paused";
-        foundryPhaseChip.dataset.tone = "warn";
-        foundryStatusPill.textContent = "Paused";
-        foundryNowCooking.textContent = "Live stream paused — click Resume updates to sync with Code Factory.";
-        foundryStageSpans.forEach(el => { el.dataset.lit = "idle"; });
-      } else if (cooking) {
-        const activeNames = activeList.map(op => (names[op.brick] || op.brick) + " · " + actionName(op));
-        const active = activeList[0];
-        const ms = active && Number.isFinite(active.elapsed_ms) ? " · " + elapsed(active.elapsed_ms) : "";
-        const label = activeNames.length > 1
-          ? activeNames.join(" + ") + " (Parallel Turbo)"
-          : (activeNames[0] || (data.assistant?.state === "PREPARING" ? "Code Factory · Preparing staged scan" : "Code Factory · Checking staged"));
-        foundryStatusPill.textContent = pace === "turbo"
-          ? (ent ? "Parallel Verification" : "Turbo Cooking ×" + activeList.length)
-          : (ent ? "Verification Active" : "Cooking Live");
-        foundryNowCooking.textContent = (ent ? "Executing · " : "Forging · ") + label + ms;
-        const litMap = station === "parse" ? ["active", "idle", "idle", "idle"]
-          : station === "security" ? ["done", "active", "idle", "idle"]
-          : station === "proof" ? ["done", "done", "active", "idle"]
-          : ["done", "active", "active", "idle"];
-        foundryPhaseChip.textContent = station === "parse" ? "Phase 1 / 4 · Parse AST"
-          : station === "security" ? "Phase 2 / 4 · Security Sensors"
-          : station === "proof" ? "Phase 3 / 4 · Deterministic Proof"
-          : "Phase 2–3 / 4 · Parallel Turbo";
-        foundryPhaseChip.dataset.tone = "warn";
-        foundryStageSpans.forEach((el, idx) => { el.dataset.lit = litMap[idx]; });
-      } else if (alertState) {
-        foundryPhaseChip.textContent = "Phase 2 / 4 · Line Hold";
-        foundryPhaseChip.dataset.tone = "danger";
-        foundryStatusPill.textContent = ent ? "Action Required" : "Line Hold · Repair";
-        foundryNowCooking.textContent = openIssues + (openIssues === 1 ? " open check halted conveyor — verify fix before sealing." : " open checks halted conveyor — verify fixes before sealing.");
-        foundryStageSpans.forEach((el, idx) => {
-          el.dataset.lit = idx === 0 ? "done" : idx === 1 ? "active" : "idle";
-        });
-      } else {
-        const passed = data.daily_check?.verdict === "PASS" || completed > 0;
-        foundryStatusPill.textContent = ent ? (passed ? "Audit Ready" : "Pipeline Idle") : (passed ? "Batch Sealed ✓" : "Foundry Ready");
-        foundryNowCooking.textContent = passed
-          ? (ent ? "All recent local checks sealed with deterministic receipts." : "Fresh deterministic output sealed — ready for your next change.")
-          : (ent ? "Waiting for next staged change or local verification command." : "Standing by — stage a change or run a brick to fire up the line.");
-        foundryPhaseChip.textContent = passed ? "Phase 4 / 4 · Receipt Sealed ✓" : "Phase · Standby (0 / 4)";
-        foundryPhaseChip.dataset.tone = passed ? "safe" : "locked";
-        foundryStageSpans.forEach(el => { el.dataset.lit = passed ? "done" : "idle"; });
+      if (pin || lastReceipt===undefined) lastReceipt=pin || check?.receipt_sha256 || null;
+      const counted=Number.isSafeInteger(passes) && passes>=0;
+      pilotNode("foundry-shields").textContent=(counted?passes:"—")+" passed · 7 days";
+      pilotNode("foundry-streak").textContent=Number.isSafeInteger(streak)?streak+" in a row":"Streak unavailable";
+      const next=[1,5,10,25].find(n=>n>passes);
+      pilotNode("foundry-rank").textContent=!counted?"":next?"Next milestone · "+next:"25+ changes passed";
+      for (const item of floor.querySelectorAll("[data-stage]")) {
+        const lit=item.dataset.stage==="seal" ? (sealed?"done":"idle") : stations.has(item.dataset.stage)?"active":"idle";
+        item.dataset.lit=lit;
+        if (lit==="active") item.setAttribute("aria-current","step");
+        else item.removeAttribute("aria-current");
       }
     }
     const streamBadge = document.getElementById("stream-badge");
@@ -4635,6 +4580,14 @@
     let opsBusy = false;
     function paintOps(data) {
       const ops = data?.ops;
+      const explain=pilotNode("ops-explain");
+      const hint = !ops ? "Read-only. In a trusted project, run factory-live --assist to enable Manual and Auto."
+        : ops.circuit_breaker?.open ? "Automatic checks stopped after repeated failures. Fix the cause, then reset."
+        : ops.paused ? "Paused. Resume to prepare new changes. A check already running can finish."
+        : ops.resolution_mode!=="auto_resolve_safe" ? "Manual waits for your click. Choose Auto to allow offline checks for this session. No edits or uploads."
+        : ops.preflight==="UNAVAILABLE" ? "Preparation failed. Check the Git index, then recheck manually."
+        : "Auto checks each prepared staged change once. Pause anytime. Edits and releases still need approval.";
+      if(explain.textContent!==hint) explain.textContent=hint;
       if (!ops) {
         opsModeControls.hidden = true;
         opsPauseBtn.hidden = true;
@@ -4662,7 +4615,7 @@
         opsModeBadge.textContent = "Auto-ops paused";
         opsModeBadge.dataset.tone = "warn";
       } else if (isAuto) {
-        opsModeBadge.textContent = "Auto-recheck safe · " + (ops.auto_rechecks_triggered || 0) + " auto";
+        opsModeBadge.textContent = "Auto · " + (ops.auto_rechecks_triggered || 0) + " checks";
         opsModeBadge.dataset.tone = "safe";
       } else {
         opsModeBadge.textContent = "Human approval";
@@ -4759,47 +4712,115 @@
     document.getElementById("ops-health-refresh").addEventListener("click", () => refreshOpsHealth());
     const routerDrawer = document.getElementById("router-drawer");
     const routerDrawerBtn = document.getElementById("router-drawer-btn");
+    const preview=pilotNode("router-preview"), refreshRouter=pilotNode("router-refresh");
+    let routeRequest, previewRequest;
+    async function routerRead(resource,request) {
+      const timer=setTimeout(()=>request.abort(),resource==="fixes"?30000:6000);
+      try {
+        const response=await fetch("/api/live/"+resource,{headers:{"X-Factory-Studio-Token":token},
+          signal:request.signal,cache:"no-store"});
+        if (!response.ok) throw new Error("unavailable");
+        return await response.json();
+      } finally {clearTimeout(timer);}
+    }
     async function refreshRouterAndFixes() {
       const statusEl = document.getElementById("router-status");
       const gridEl = document.getElementById("router-grid");
       const fixEl = document.getElementById("fix-list");
-      statusEl.textContent = "Routing changed files across all 7 bricks & verifying safe fixes in sandbox…";
+      routeRequest?.abort();
+      previewRequest?.abort();
+      previewRequest=null;
+      const request=routeRequest=new AbortController();
+      refreshRouter.disabled=preview.disabled=true;
+      fixEl.replaceChildren();
+      gridEl.replaceChildren();
+      const nextEl=pilotNode("router-next");
+      nextEl.textContent="";
+      statusEl.textContent="Reading changed paths…";
       try {
-        const hdr = {"X-Factory-Studio-Token": token};
-        const [rRes, fRes] = await Promise.all([
-          fetch("/api/live/brick-router", {headers: hdr, signal: pollSignal()}),
-          fetch("/api/live/fixes", {headers: hdr, signal: pollSignal()}),
-        ]);
-        if (!rRes.ok || !fRes.ok) throw new Error("unavailable");
-        const routed = await rRes.json();
-        const fixes = await fRes.json();
+        const routed=await routerRead("brick-router",request);
+        if (routeRequest!==request) return;
+        preview.disabled=!routed.preview_available;
         const rr = routed.release_readiness || {};
+        const step=routed.next_step || {};
+        const name=names[step.brick] || "this check";
+        const guidance={
+          specline:"Check the acceptance criteria against the spec.",
+          hsf:"Recompile the changed decisions and check the example rows.",
+          forge:"Verify the implementation against the approved spec and rerun its challenge.",
+          prestige:"Review the changed screen and rerun its design checks.",
+          appforge:"Verify the device evidence for this build.",
+          redteam:"Attach the authorized audit for this revision.",
+          factory:"Run the check for this change."
+        };
+        nextEl.textContent=({
+          repair:"Fix "+name+" first. Open its card for the failure and recovery steps.",
+          checking:name+" is running. Other independent checks can continue.",
+          verify:"Next · "+name+" — "+(guidance[step.brick] || "Review its evidence."),
+          review:"Review this change once. Passing checks do not authorize a release.",
+          retry:"Refresh the current Git evidence before review.",
+          incomplete:"Split this change into smaller reviews to verify all paths."
+        })[step.phase] || "";
         statusEl.textContent =
           "Scope: " + (routed.diff_scope || "clean") + " (" + (routed.total_paths || 0) + " files) · " +
           (rr.required_count || 0) + " required bricks · " +
-          (rr.ready_for_human_review ? "Ready for human review" : "Checks pending or blocked");
+          (routed.diff_scope==="unavailable" ? "Git unavailable. Retry in a working tree." :
+            routed.diff_scope==="truncated" ? "Partial view · first 256 paths only" :
+            routed.diff_scope==="clean" ? "No local changes" :
+            routed.diff_scope==="stale" ? "Earlier proof no longer matches" :
+            rr.ready_for_human_review ? "Ready for human review" : "Pending means no matching proof");
         const order = ["factory", "specline", "forge", "hsf", "prestige", "appforge", "redteam"];
+        const priority=key=>({blocked:0,running:1,pending:2,passed:3})[routed.bricks?.[key]?.live_verdict]??4;
+        order.sort((a,b)=>priority(a)-priority(b));
         gridEl.replaceChildren(...order.map(key => {
           const info = (routed.bricks || {})[key] || {status: "skipped", reason: "Out of scope"};
-          const div = document.createElement("div");
+          const div = document.createElement("button");
+          div.type="button";
           div.className = "router-chip";
-          const st = info.status === "skipped" ? "skipped" : (info.live_verdict || "pending");
+          div.setAttribute("aria-controls","brick-detail");
+          div.onclick=()=>{
+            const card=cards.find(c=>c.dataset.brick===key);
+            if (card) {card.click();showEvidence(pilotNode("brick-detail-title"));}
+          };
+          const st = info.status === "skipped" ? (["truncated","unavailable","stale"].includes(routed.diff_scope)?"unknown":"skipped") : (info.live_verdict || "pending");
           div.dataset.routeState = st;
           const title = document.createElement("strong");
           title.textContent = (names[key] || key) + " · " + st.toUpperCase();
           const detail = document.createElement("span");
           detail.className = "details";
           detail.textContent = info.status === "required"
-            ? info.matched_count + " file(s) · " + info.reason
-            : "Skipped (no matching diff)";
+            ? info.matched_count + (info.matched_count===1?" file · ":" files · ") + info.reason
+            : ["truncated","unavailable","stale"].includes(routed.diff_scope) ? "Coverage unknown" : "No matching change";
           div.append(title, detail);
+          if (info.sample_files?.length) {
+            const samples=document.createElement("span");
+            samples.className="details";
+            samples.textContent=info.sample_files.join(", ");
+            div.append(samples);
+          }
           return div;
         }));
-        const props = Array.isArray(fixes.proposals) ? fixes.proposals : [];
+      } catch {
+        if (routeRequest===request) statusEl.textContent="Could not read this change. Refresh to retry.";
+      } finally {
+        if (routeRequest===request) refreshRouter.disabled=false;
+      }
+    }
+    preview.onclick=async()=>{
+      if (preview.disabled) return;
+      const request=previewRequest=new AbortController();
+      const fixEl=pilotNode("fix-list");
+      preview.disabled=true;
+      fixEl.textContent="Comparing before and after…";
+      try {
+        const fixes=await routerRead("fixes",request);
+        if (previewRequest!==request) return;
+        if (!Array.isArray(fixes.proposals)) throw new Error("bad response");
+        const props=fixes.proposals;
         if (!props.length) {
           const emptyLi = document.createElement("li");
           emptyLi.className = "details";
-          emptyLi.textContent = "No mechanical safe-fix proposals for the current diff.";
+          emptyLi.textContent = fixes.incomplete ? "Preview incomplete. Check for missing or oversized files and select at most 64 Python files." : "No suggestions from the inspected files. This preview is not a coverage check.";
           fixEl.replaceChildren(emptyLi);
         } else {
           fixEl.replaceChildren(...props.map(p => {
@@ -4812,19 +4833,8 @@
             const badge = document.createElement("span");
             badge.className = "ops-badge";
             badge.dataset.tone = p.verified ? "safe" : "warn";
-            badge.textContent = p.verified ? "Sandbox Verified ✓" : "Advisory Only";
-            const copyBtn = document.createElement("button");
-            copyBtn.type = "button";
-            copyBtn.className = "chip";
-            copyBtn.textContent = "Copy diff";
-            copyBtn.addEventListener("click", async () => {
-              try {
-                await navigator.clipboard.writeText(p.diff || "");
-                copyBtn.textContent = "Copied ✓";
-                setTimeout(() => { copyBtn.textContent = "Copy diff"; }, 1800);
-              } catch { copyBtn.textContent = "Select diff below"; }
-            });
-            head.append(title, badge, copyBtn);
+            badge.textContent = p.verified ? "Re-scanned · target cleared" : "Advisory only";
+            head.append(title, badge);
             const why = document.createElement("span");
             why.className = "details";
             why.textContent = p.rationale || "";
@@ -4835,14 +4845,26 @@
           }));
         }
       } catch {
-        statusEl.textContent = "Router & Verified Fixes endpoints unavailable in this session.";
+        if (previewRequest===request) fixEl.textContent="Preview unavailable. Retry or run a local check.";
+      } finally {
+        if (previewRequest===request) preview.disabled=false;
       }
     }
     function toggleRouterDrawer(force) {
       const nextOpen = typeof force === "boolean" ? force : routerDrawer.hidden;
       routerDrawer.hidden = !nextOpen;
       routerDrawerBtn.setAttribute("aria-expanded", String(nextOpen));
-      if (nextOpen) refreshRouterAndFixes();
+      routeRequest?.abort();
+      previewRequest?.abort();
+      routeRequest=previewRequest=null;
+      if (nextOpen) {
+        refreshRouterAndFixes();
+        showEvidence(pilotNode("router-drawer-title"));
+      } else {
+        pilotNode("fix-list").replaceChildren();
+        pilotNode("router-grid").replaceChildren();
+        routerDrawerBtn.focus();
+      }
     }
     routerDrawerBtn.addEventListener("click", () => toggleRouterDrawer());
     document.getElementById("router-drawer-close").addEventListener("click", () => toggleRouterDrawer(false));
@@ -5253,7 +5275,7 @@
       if (next==="REVIEW_DEPENDENCIES") return pilotNext.focus();
       if (next!=="REVIEW_PROOF" && next!=="REVIEW_CHECK") return paintAgent();
       const target=pilotNode("last-check");
-      target.tabIndex=-1;
+      if (target.tabIndex<0) target.tabIndex=-1;
       target.focus();
     });
     agentPanel.addEventListener("toggle",paintAgent);
@@ -5332,6 +5354,7 @@
         if (!paused && !document.hidden) {
           isActive = false;
           failures++;
+          paintFoundryFloor();
           agentFrameAt=null;
           paintAgent();
           resetScope();
@@ -5381,6 +5404,7 @@
       idleTag = null;
       clearTimeout(timer);
       if (document.hidden) {
+        paintFoundryFloor();
         stopStream();
         resetScope();
         sessionUsage=null;

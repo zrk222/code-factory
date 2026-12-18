@@ -1242,6 +1242,8 @@ class LiveAssistant:
         self.last_verdict: str | None = None
         self.last_receipt_sha256: str | None = None
         self.last_auto_stamp = None
+        self.policy_revision = 0
+        self.foreground = False
         self.auto_rechecks_triggered = 0
         self.history: list[dict] = []
 
@@ -1302,6 +1304,7 @@ class LiveAssistant:
         now = time.monotonic() if now is None else now
         with self.lock:
             self._settle()
+            self.foreground = foreground
             stamp = self._index_stamp()
             if self.pending is None and stamp != self.stamp:
                 self.mode, self.after, self.stamp = "WAITING", now + 0.65, stamp
@@ -1328,15 +1331,32 @@ class LiveAssistant:
             and self.pending is None
             and stamp is not None
             and stamp != self.last_auto_stamp
-            and self.mode in ("READY", "UNAVAILABLE")
+            and self.mode == "READY"
         ):
-            self.last_auto_stamp = stamp
-            self.auto_rechecks_triggered += 1
             self.stamp, self.mode = stamp, "CHECKING"
             self.started = time.monotonic()
-            self._record_event_locked("auto_recheck", "CHECKING")
-            self.pending = self.pool.submit(self._run)
+            self.pending = self.pool.submit(
+                self._approved_recheck, stamp, self.policy_revision
+            )
             self._notify()
+
+    def _approved_recheck(self, stamp, revision):
+        """A queued job cannot outlive the operator's grant or its prepared inputs."""
+        with self.lock:
+            if (
+                revision != self.policy_revision
+                or self.resolution_mode != "auto_resolve_safe"
+                or self.ops_paused
+                or self.foreground
+                or self.breaker_open
+                or stamp != self._index_stamp()
+            ):
+                self._record_event_locked("preflight", "DEFERRED")
+                return stamp, "READY"
+            self.last_auto_stamp = stamp
+            self.auto_rechecks_triggered += 1
+            self._record_event_locked("auto_recheck", "CHECKING")
+        return self._run()
 
     def _progress(self):
         """Report time since submission while holding the assistant lock."""
@@ -1357,6 +1377,7 @@ class LiveAssistant:
             return {
                 "resolution_mode": self.resolution_mode,
                 "allowed_modes": ["human_approval", "auto_resolve_safe"],
+                "preflight": self.mode,
                 "paused": self.ops_paused,
                 "circuit_breaker": {
                     "open": self.breaker_open,
@@ -1403,11 +1424,9 @@ class LiveAssistant:
         """Update bounded local ops policy; never grants external or publish authority."""
         self._validate_policy(resolution_mode, paused, reset_breaker)
         with self.lock:
+            self.policy_revision += 1
             if resolution_mode is not None:
                 self.resolution_mode = resolution_mode
-                if resolution_mode == "human_approval":
-                    self.breaker_open = False
-                    self.breaker_reason = None
             if paused is not None:
                 self.ops_paused = paused
             if reset_breaker:

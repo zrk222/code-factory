@@ -78,6 +78,8 @@ from .app_builder import (
     _studio_bound_preview_bytes,
 )
 from .studio_evidence import (
+    _changed_workspace_paths,
+    brick_router_snapshot as route_change,
     StudioRequestError as StudioRequestError,
     _decision_inputs as _decision_inputs,
     _decision_status as _decision_status,
@@ -3710,19 +3712,21 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         return False
 
     def _serve_router_or_fixes(self) -> None:
-        from .fix_workflow import live_verified_fixes
-        from .studio_evidence import _changed_workspace_paths, brick_router_snapshot
-
         same = self.headers.get("Sec-Fetch-Site", "same-origin") == "same-origin"
         if not (self._has_local_host() and self._has_valid_token() and same):
             self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
             return
         root = self.studio_root
         if self.path == "/api/live/brick-router":
-            self._json(200, brick_router_snapshot(root, live_view_snapshot(root)))
+            from .live_activity import _dependency_input, _review_context
+
+            view = live_view_snapshot(root)
+            route = route_change(root, view, _review_context, _dependency_input)
+            self._json(200, route)
             return
-        paths, scope = _changed_workspace_paths(root)
-        self._json(200, live_verified_fixes(root, paths, scope))
+        from .fix_workflow import live_verified_fixes
+
+        self._json(200, live_verified_fixes(root, *_changed_workspace_paths(root)))
 
     def do_GET(self) -> None:
         if not self._has_local_host():

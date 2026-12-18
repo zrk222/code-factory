@@ -757,15 +757,16 @@ def load_fix_json(path: Path) -> dict[str, Any]:
 
 
 _VERIFIED_FIX_SCHEMA = "factory.verified-fix-proposals.v1"
-_SHELL_META = frozenset("|&;<>`$\n\r*?[]{}()~")
 _FIX_MAX_FILE_BYTES = 256 * 1024
 
 
 def _safe_fix_file(root: Path, rel: str) -> Path | None:
-    if not rel or rel[0] in "/\\" or ".." in Path(rel).parts:
+    if not rel or Path(rel).anchor or ":" in rel or ".." in Path(rel).parts:
         return None
     try:
         resolved = (root / rel).resolve(strict=True)
+        if resolved != root / rel:
+            return None
         info = resolved.lstat()
         reparse = getattr(info, "st_file_attributes", 0) & 0x400
         if (
@@ -778,63 +779,6 @@ def _safe_fix_file(root: Path, rel: str) -> Path | None:
         return resolved
     except (OSError, ValueError):
         return None
-
-
-def _replace_subprocess_shell_line(line: str) -> tuple[str, str] | None:
-    import ast
-    import shlex
-
-    try:
-        parsed = ast.parse(line.strip())
-    except SyntaxError:
-        return None
-    for call in (n for n in ast.walk(parsed) if isinstance(n, ast.Call)):
-        shell_kw = next((kw for kw in call.keywords if kw.arg == "shell"), None)
-        arg0 = call.args[0] if call.args else None
-        if not (
-            shell_kw
-            and isinstance(shell_kw.value, ast.Constant)
-            and shell_kw.value.value is True
-        ) or not (isinstance(arg0, ast.Constant) and isinstance(arg0.value, str)):
-            continue
-        cmd = arg0.value
-        if not cmd.strip() or any(ch in _SHELL_META for ch in cmd):
-            continue
-        try:
-            argv = shlex.split(cmd)
-        except ValueError:
-            continue
-        lit = repr(cmd)
-        alt = '"' + cmd + '"' if '"' not in cmd else "'" + cmd + "'"
-        target = lit if lit in line else (alt if alt in line else None)
-        if not argv or target is None or "shell=True" not in line:
-            continue
-        patched = line.replace(target, repr(argv), 1).replace(
-            "shell=True", "shell=False", 1
-        )
-        return (
-            patched,
-            "Replace literal shell=True string with explicit argv list and shell=False.",
-        )
-    return None
-
-
-def _mechanical_line_patch(code: str, line: str) -> tuple[str, str] | None:
-    if "yaml.load(" in line and "Loader=" not in line and "YAML" in code:
-        return line.replace(
-            "yaml.load(", "yaml.safe_load(", 1
-        ), "Replace unsafe yaml.load() with yaml.safe_load()."
-    if "verify=False" in line and any(
-        t in code for t in ("TLS", "SSL", "CERT", "HTTP")
-    ):
-        return line.replace(
-            "verify=False", "verify=True", 1
-        ), "Enable TLS certificate verification (verify=True)."
-    if "shell=True" in line and any(
-        t in code for t in ("COMMAND", "SUBPROCESS", "SHELL")
-    ):
-        return _replace_subprocess_shell_line(line)
-    return None
 
 
 def _verify_fix_in_sandbox(
@@ -862,17 +806,17 @@ def _verify_fix_in_sandbox(
         r_before = audit.security_scan(before_dir, cache_enabled=False)
         r_after = audit.security_scan(after_dir, cache_enabled=False)
     f_before, f_after = r_before.get("findings", []), r_after.get("findings", [])
-    still_present = any(
-        f.get("code") == code and f.get("line") == line_no for f in f_after
-    )
+
+    def locations(rows):
+        return {(f.get("code"), f.get("line")) for f in rows}
+
+    before, after = locations(f_before), locations(f_after)
     new_codes = sorted(
         c
         for c in ({f.get("code") for f in f_after} - {f.get("code") for f in f_before})
         if c
     )
-    verified = (
-        (not still_present) and (not new_codes) and (len(f_after) < len(f_before))
-    )
+    verified = (code, line_no) in before - after and after < before
     return {
         "verified": verified,
         "reason": "Target finding eliminated with zero new findings in isolated sandbox."
@@ -903,21 +847,17 @@ def _build_single_fix_proposal(
         original_text = target.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
+    from .repair_loop import safe_fix_source
+
+    patched_text, applied = safe_fix_source(original_text, [finding])
+    if not applied or patched_text == original_text:
+        return None
     lines = original_text.splitlines(keepends=True)
-    if line_no > len(lines):
-        return None
-    patch = _mechanical_line_patch(code, lines[line_no - 1])
-    if patch is None:
-        return None
-    patched_line, rationale = patch
-    patched_lines = list(lines)
-    patched_lines[line_no - 1] = patched_line
-    patched_text = "".join(patched_lines)
-    if patched_text == original_text:
-        return None
+    patched_lines = patched_text.splitlines(keepends=True)
+    rationale = "Review the changed line with factory scan --fix. Use factory undo to reverse an applied fix."
     diff = "".join(
         difflib.unified_diff(
-            lines, patched_lines, fromfile=f"a/{rel}", tofile=f"b/{rel}", n=2
+            lines, patched_lines, fromfile=f"a/{rel}", tofile=f"b/{rel}", n=0
         )
     )
     proof = (
@@ -979,19 +919,36 @@ def propose_verified_fixes(
     }
 
 
+def _preview_findings(root, paths):
+    import tempfile
+    from . import review_audits as audit
+
+    with tempfile.TemporaryDirectory(prefix="cf-preview-") as td:
+        for rel in paths:
+            source = _safe_fix_file(root, rel)
+            if source is None:
+                return None
+            dest = Path(td) / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(source.read_bytes())
+        report = audit.security_scan(Path(td), max_files=64, cache_enabled=False)
+    rows = report.get("findings", [])
+    if any(row.get("code") == "SECURITY_AUDIT_INCOMPLETE" for row in rows):
+        return None
+    return [row for row in rows if row.get("path") in paths]
+
+
 def live_verified_fixes(
     root: Path, paths: list[str], diff_scope: str
 ) -> dict[str, Any]:
-    """Build sandbox-verified mechanical fix proposals for changed workspace Python files."""
-    from . import review_audits as audit
-
-    py_targets = [p for p in paths if p.lower().endswith(".py")]
-    scoped: list[dict[str, Any]] = []
-    if py_targets:
-        rep = audit.security_scan(root, max_files=min(64, max(20, len(py_targets) + 8)))
-        scoped = [
-            f for f in rep.get("findings", []) if f.get("path") in set(py_targets)
-        ]
-    res = propose_verified_fixes(root, scoped, verify=bool(py_targets), max_proposals=6)
-    res["diff_scope"] = diff_scope
+    """Preview a bounded working-copy selection, never a partial repository scan."""
+    targets = sorted({p for p in paths if p.lower().endswith(".py")})
+    rows = None
+    if diff_scope in {"staged", "working_tree"} and len(targets) <= 64:
+        try:
+            rows = _preview_findings(root.resolve(), targets) if targets else []
+        except (OSError, ValueError):
+            rows = None
+    res = propose_verified_fixes(root, rows or [], max_proposals=6)
+    res.update(diff_scope=diff_scope, incomplete=rows is None)
     return res
