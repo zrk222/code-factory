@@ -2545,8 +2545,8 @@ def live_review_context(root: Path) -> dict:
     return _review_context(root, daily or {})
 
 
-def _review_context(root, check):
-    from .repo_coordination import _check_git, _check_snapshot
+def _review_context(root, check, *, initial_head=None):
+    from .repo_coordination import _check_git, _check_snapshot, _staged_snapshot
 
     scope = check.get("scope", "staged")
     context = dict(
@@ -2561,7 +2561,11 @@ def _review_context(root, check):
         return context
     deadline = time.monotonic() + 1.6
     try:
-        snapshot = _check_snapshot(root, deadline, base, False)
+        snapshot = (
+            _staged_snapshot(root, deadline, initial_head)
+            if scope == "staged" and initial_head
+            else _check_snapshot(root, deadline, base, False)
+        )
         # Re-read HEAD after the diff. Get its display label in the same Git process.
         raw_head, ref = _check_git(
             root, deadline, "rev-parse", "HEAD", "--abbrev-ref", "HEAD"
@@ -3772,7 +3776,7 @@ def activity_identity(root: Path) -> dict:
 _LIVE_SSE_LOCK = threading.Lock()
 _LIVE_SSE_CLIENTS = 0
 _LIVE_SSE_MAX_SECONDS = 55.0
-_LIVE_SSE_KEEPALIVE_SECONDS = 15.0
+_LIVE_SSE_CONFIRM_SECONDS = 2.5  # Below the five-second read freshness limit.
 
 
 def _package_view(root, persisted_intent_view):
@@ -3908,8 +3912,9 @@ class _LiveTransport:
                     self.wfile.flush()
                     last_etag = etag
                     last_sent = _real_monotonic()
-                elif _real_monotonic() - last_sent >= _LIVE_SSE_KEEPALIVE_SECONDS:
-                    self.wfile.write(b": keepalive\n\n")
+                elif _real_monotonic() - last_sent >= _LIVE_SSE_CONFIRM_SECONDS:
+                    # Only a successful identical snapshot can renew this frame.
+                    self.wfile.write(f": unchanged {etag}\n\n".encode("ascii"))
                     self.wfile.flush()
                     last_sent = _real_monotonic()
                 remaining = _LIVE_SSE_MAX_SECONDS - (_real_monotonic() - started)
