@@ -1478,8 +1478,10 @@ def test_hosted_console_retains_tenant_control_and_adds_launch_check_frontdoor()
 
 
 def test_tenant_isolation_control_denials(monkeypatch):
-    app = _tenant_admin_app(monkeypatch)
+    app, token, bad_signature = _tenant_admin_app(monkeypatch)
     root = "/v1/admin/tenants/tenant-beta"
+    status, error = _api_call(app, "GET", root + "/overview", token=bad_signature)
+    assert (status, error["error"]["code"]) == ("401 Unauthorized", "E_OIDC_SIGNATURE")
     requests = (
         ("GET", "/overview", None),
         (
@@ -1496,7 +1498,9 @@ def test_tenant_isolation_control_denials(monkeypatch):
         ("POST", "/installation-state", {}),
     )
     for method, suffix, body in requests:
-        status, response = _api_call(app, method, root + suffix, value=body)
+        status, response = _api_call(
+            app, method, root + suffix, value=body, token=token
+        )
         assert (status, response["error"]["code"]) == (
             "403 Forbidden",
             "E_TENANT_BOUNDARY",
@@ -1506,26 +1510,51 @@ def test_tenant_isolation_control_denials(monkeypatch):
 def _tenant_admin_app(monkeypatch, role="admin"):
     # Any unexpected attempt to access storage fails immediately.
     service = _service(PostgresControlStore(None), [])
-    principal = Principal("admin", "tenant-alpha", (role,))
-    monkeypatch.setattr(service, "authenticate", lambda _: (principal, {}, None))
-    return create_hosted_app(service)
+    monkeypatch.setattr("factoryline.pr_assurance.time.time", lambda: 1_800_000_000)
+    tenants = ("tenant-alpha", "tenant-beta")
+    identities = {tenant: _identity() for tenant in tenants}
+    # Exercise the real tenant key cache with matching key IDs and distinct key material.
+    issuer = "https://id.acme.test"
+    urls = {tenant: f"{issuer}/{tenant}/jwks" for tenant in tenants}
+    keys = {urls[t]: identities[t][1] for t in tenants}
+    store = SimpleNamespace(
+        identity_config=lambda t: TenantIdentityConfig(
+            t, issuer, "code-factory", urls[t]
+        ),
+        role_map=lambda t: {"release": role},
+    )
+    transport = SimpleNamespace(
+        request=lambda method, url, **kwargs: Response(keys[url])
+    )
+    service.tenant_identity = TenantIdentityVerifier(store, transport)
+    tokens = {t: _token(identities[t][0], tenant_id=t) for t in tenants}
+    for tenant, token in tokens.items():
+        principal, _, marker = service.authenticate(token)
+        assert principal == Principal("reviewer", tenant, (role,))
+        assert marker == "TENANT_IDENTITY_VERIFIED"
+    invalid = _token(identities["tenant-alpha"][0], tenant_id="tenant-beta")
+    return create_hosted_app(service), tokens["tenant-alpha"], invalid
 
 
 def test_platform_admin_creation_requires_global_scope(monkeypatch):
-    app = _tenant_admin_app(monkeypatch, "platform_admin")
+    app, token, _ = _tenant_admin_app(monkeypatch, "platform_admin")
     status, response = _api_call(
         app,
         "POST",
         "/v1/admin/tenants",
         value={"tenant_id": "tenant-beta", "display_name": "Beta"},
+        token=token,
     )
     assert (status, response["error"]["code"]) == ("403 Forbidden", "E_ACTION_DENIED")
 
 
 def test_invalid_tenant_route_is_rejected(monkeypatch):
-    app = _tenant_admin_app(monkeypatch)
-    status, _ = _api_call(app, "GET", "/v1/admin/tenants/invalid!tenant/overview")
-    assert status in {"400 Bad Request", "404 Not Found"}
+    app, token, _ = _tenant_admin_app(monkeypatch)
+    for tenant in ("invalid!tenant", "..", "%2e%2e"):
+        status, _ = _api_call(
+            app, "GET", f"/v1/admin/tenants/{tenant}/overview", token=token
+        )
+        assert status in {"400 Bad Request", "404 Not Found"}
 
 
 def test_isolation_receipt_requires_exact_passes(tmp_path):

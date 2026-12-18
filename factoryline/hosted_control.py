@@ -1818,7 +1818,7 @@ _ISOLATION_TESTS = {
     ),
 }
 _ISOLATION_PINS = {
-    "tests/test_hosted_control.py": "fff6be14ccce26612e9d29875cd183a2f9361ccd1a033d33a12455dd8b1e5900",
+    "tests/test_hosted_control.py": "b8a3b87a1647ec99714640f3aef6a5a10475be800741b8f442cbf52c58bda042",
     "tests/test_meta_connector_api.py": "74d60c3567118728235b84a7e5011cc0268fa429439cef5dd73ce0f45d49ff00",
 }
 
