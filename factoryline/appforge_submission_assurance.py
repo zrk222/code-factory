@@ -889,6 +889,12 @@ def _project_receipts(
 
 
 DOSSIER_SCHEMA = "factory.receipt.appforge-dossier.v1"
+SUBMISSION_PACKET_INPUT_SCHEMA = "factory.appforge.submission-packet-input.v1"
+SUBMISSION_PACKET_SCHEMA = "factory.appforge.submission-packet.v1"
+MOBILE_PRESTIGE_SCHEMA = "factory.appforge.mobile-prestige-evidence.v1"
+MOBILE_PRESTIGE_OBSERVATION_SCHEMA = "factory.appforge.mobile-prestige-observation.v1"
+PRESTIGE_WAIVER_SCHEMA = "factory.appforge.prestige-waiver.v1"
+PRESTIGE_WAIVER_TYPE = "application/vnd.factory.appforge.prestige-waiver+json"
 OUTCOME_PLAN_SCHEMA = "factory.appforge.outcome-plan.v1"
 OUTCOME_LABELS_SCHEMA = "factory.appforge.outcome-labels.v1"
 _DOSSIER_STATES = {"ready", "blocked", "missing", "stale"}
@@ -919,6 +925,349 @@ def _bound_dossier_object(root: Path, reference: object) -> tuple[dict, str]:
     ):
         raise _dossier_error("dossier object does not match its committed bytes")
     return value, actual
+
+
+def _packet_ref(root: Path, ref: object) -> tuple[dict, Path, str]:
+    value, digest = _bound_dossier_object(root, ref)
+    return value, Path(ref["path"]), digest
+
+
+def _mobile_prestige_waiver(root, row, report, rule, trusted_root):
+    from .enterprise_receipts import (
+        EnterpriseReceiptError,
+        verify_signed_document_value,
+    )
+
+    trust, _, digest = _packet_ref(root, report.get("waiver_trust_root"))
+    if digest != trusted_root:
+        raise _dossier_error("Prestige waiver needs an independently pinned trust root")
+    envelope, _, _ = _packet_ref(root, row.get("waiver"))
+    try:
+        result = verify_signed_document_value(
+            envelope,
+            payload_type=PRESTIGE_WAIVER_TYPE,
+            schema=PRESTIGE_WAIVER_SCHEMA,
+            trust_root=trust,
+            required_key_role="prestige_waiver_approver",
+        )
+        signed = result["payload"]
+        expires = datetime.fromisoformat(signed["expires_at"].replace("Z", "+00:00"))
+        issued = datetime.fromisoformat(signed["issued_at"].replace("Z", "+00:00"))
+        now = datetime.now(timezone.utc)
+        bound = all(
+            signed.get(key) == report[key]
+            for key in ("candidate", "binaries", "design_contract_sha256")
+        )
+        if not (
+            bound
+            and signed.get("rule") == rule
+            and signed.get("evidence") == row["evidence"]
+            and issued <= now < expires
+            and isinstance(signed.get("reason"), str)
+            and _text(signed.get("reason"), "waiver reason")
+        ):
+            raise ValueError("waiver must be current, scoped and explicit")
+    except (
+        EnterpriseReceiptError,
+        AttributeError,
+        KeyError,
+        TypeError,
+        ValueError,
+    ) as exc:
+        raise _dossier_error(f"Prestige waiver rejected for {rule}: {exc}") from exc
+    return {
+        "signer": result["signature"]["identity"],
+        "issuer": result["signature"]["issuer"],
+        "issued_at": signed["issued_at"],
+        "expires_at": signed["expires_at"],
+        "reason": signed["reason"],
+        "payload_sha256": result["payload_sha256"],
+    }
+
+
+def _verify_mobile_prestige(
+    root, report, contract, design_sha, candidate, binaries, trusted_root
+) -> dict:
+    selected = contract.get("prestige_selected_rules")
+    rules = report.get("rules")
+    if not (
+        report.get("schema") == MOBILE_PRESTIGE_SCHEMA
+        and report.get("candidate") == candidate
+        and report.get("binaries") == binaries
+        and report.get("design_contract_sha256") == design_sha
+        and report.get("user_design_input_sha256") == contract.get("brief_sha256")
+        and isinstance(selected, list)
+        and 0 < len(selected) <= 200
+        and all(isinstance(rule, str) and rule.strip() for rule in selected)
+        and len(set(selected)) == len(selected)
+        and report.get("selected_rules") == selected
+        and isinstance(rules, dict)
+        and set(rules) == set(selected)
+    ):
+        raise _dossier_error(
+            "Prestige report does not bind the compiled selected rules and candidate"
+        )
+    waivers = {}
+    for rule in selected:
+        row = rules[rule]
+        if not isinstance(row, dict) or row.get("status") not in ("Pass", "Waived"):
+            raise _dossier_error(
+                f"Prestige rule {rule} has no passing observation or signed waiver"
+            )
+        ref = row.get("evidence")
+        if not isinstance(ref, dict) or set(ref) != {"path", "sha256"}:
+            raise _dossier_error(f"Prestige rule {rule} lacks bound evidence")
+        observed, _, _ = _packet_ref(root, ref)
+        if not (
+            observed.get("schema") == MOBILE_PRESTIGE_OBSERVATION_SCHEMA
+            and observed.get("candidate") == candidate
+            and observed.get("binaries") == binaries
+            and observed.get("design_contract_sha256") == design_sha
+            and observed.get("rule") == rule
+        ):
+            raise _dossier_error(
+                f"Prestige observation for {rule} does not match the build"
+            )
+        _verify_prestige_artifact(root, observed.get("artifact"), rule)
+        if row["status"] == "Pass" and observed.get("status") != "Pass":
+            raise _dossier_error(f"Prestige rule {rule} observation does not pass")
+        if row["status"] == "Waived":
+            waivers[rule] = _mobile_prestige_waiver(
+                root, row, report, rule, trusted_root
+            )
+    return waivers
+
+
+def _verify_prestige_artifact(root: Path, artifact: object, rule: str) -> None:
+    from .runtime_audit_process import bounded_file_sha256
+
+    if not isinstance(artifact, dict) or set(artifact) != {"path", "sha256"}:
+        raise _dossier_error(f"Prestige rule {rule} needs an observation artifact")
+    relative = Path(_text(artifact["path"], "observation artifact path", limit=600))
+    if relative.is_absolute():
+        raise _dossier_error(
+            "Prestige observation artifact path must be workspace-relative"
+        )
+    source = _local(root, relative)
+    try:
+        digest = bounded_file_sha256(source, 32 * MAX_BYTES)
+    except (OSError, ValueError) as exc:
+        raise _dossier_error(
+            f"Prestige observation artifact unavailable for {rule}"
+        ) from exc
+    if digest != _digest(artifact["sha256"], "observation artifact hash"):
+        raise _dossier_error(f"Prestige observation artifact changed for {rule}")
+
+
+def _packet_privacy(root, privacy, path, candidate, binaries) -> tuple[dict, str]:
+    from .appforge_mobile_evidence import (
+        _bound_contract,
+        verify_mobile_evidence_receipt,
+    )
+
+    result = verify_mobile_evidence_receipt(root, path)
+    if result.get("ok") is not True or result.get("candidate") != candidate:
+        raise _dossier_error("submission privacy gate did not pass for the candidate")
+    if result["receipt_sha256"] != privacy.get("receipt_sha256"):
+        raise _dossier_error("privacy receipt changed during verification")
+    contract = _bound_contract(root, privacy.get("contract"), candidate)
+    observed = {
+        item["platforms"][0]: item.get("binary_sha256")
+        for item in privacy["reports"]
+        if item.get("artifact_binding") == "VERIFIED_ARTIFACT_BINDING"
+    }
+    if not contract["candidate_reports_required"] or observed != binaries:
+        raise _dossier_error(
+            "submission requires both platforms' binary-bound privacy inventory"
+        )
+    return result, contract["user_design_input_sha256"]
+
+
+def _packet_gate_results(root, blobs, candidate, binaries, intent, billing):
+    from .appforge_quality_audit import verify_quality_audit
+    from .appforge_store_media import verify_store_media
+    from .appforge_device_reality import verify_physical_release_matrix
+
+    for name in ("store_evidence", "quality_evidence"):
+        if blobs[name][0].get("binaries") != binaries:
+            raise _dossier_error(
+                f"submission {name} must name the exact platform binaries"
+            )
+    media = verify_store_media(
+        root, blobs["store_contract"][1], blobs["store_evidence"][1], None
+    )
+    quality = verify_quality_audit(
+        root, blobs["quality_contract"][1], blobs["quality_evidence"][1], None
+    )
+    privacy, privacy_path, _ = blobs["privacy"]
+    matrix = verify_physical_release_matrix(
+        root, blobs["matrix"][1], billing_policy_sha256=billing
+    )
+    privacy_result, privacy_intent = _packet_privacy(
+        root, privacy, privacy_path, candidate, binaries
+    )
+    results = {
+        "store": media,
+        "quality": quality,
+        "matrix": matrix,
+    }
+    for name, result in results.items():
+        if result.get("ok") is not True:
+            raise _dossier_error(f"submission {name} gate did not pass")
+        if result.get("candidate") != candidate:
+            raise _dossier_error(f"submission {name} gate candidate mismatch")
+    if not (
+        media.get("intent_sha256")
+        == quality.get("user_design_input_sha256")
+        == privacy_intent
+        == intent
+    ):
+        raise _dossier_error("submission evidence refers to different design intent")
+    device_binaries = {
+        platform: row["artifact_sha256"]
+        for platform, row in matrix["platforms"].items()
+    }
+    if device_binaries != binaries or matrix.get("matrix_sha256") != blobs["matrix"][2]:
+        raise _dossier_error(
+            "privacy and physical matrix must bind the exact platform binaries"
+        )
+    _packet_receipt_inputs(blobs, media, quality)
+    return {
+        "store": media["receipt_sha256"],
+        "quality": quality["receipt_sha256"],
+        "privacy": privacy_result["receipt_sha256"],
+        "matrix": matrix["receipt_sha256"],
+    }
+
+
+def _packet_receipt_inputs(blobs, media, quality) -> None:
+    for name, proof in (("store", media), ("quality", quality)):
+        for kind in ("contract", "evidence"):
+            if proof[f"{kind}_sha256"] != blobs[f"{name}_{kind}"][2]:
+                raise _dossier_error(
+                    f"submission {name} {kind} changed during verification"
+                )
+
+
+def _submission_packet_payload(
+    root: Path, manifest: dict, trusted_waiver_root: str | None
+) -> dict:
+    fields = {"schema", "candidate", "binaries", "billing_policy_sha256", "evidence"}
+    extra = set(manifest) - fields
+    if (
+        manifest.get("schema") != SUBMISSION_PACKET_INPUT_SCHEMA
+        or not fields <= set(manifest)
+        or extra not in (set(), {"mutation", "proofs"})
+    ):
+        raise _dossier_error("submission packet fields are incomplete or unsupported")
+    candidate = _candidate(manifest["candidate"], "candidate")
+    raw = manifest["binaries"]
+    if not isinstance(raw, dict) or set(raw) != {"ios", "android"}:
+        raise _dossier_error("submission packet requires both platform binaries")
+    binaries = {name: _digest(value, "binary hash") for name, value in raw.items()}
+    required = {
+        "design",
+        "prestige",
+        "store_contract",
+        "store_evidence",
+        "quality_contract",
+        "quality_evidence",
+        "privacy",
+        "matrix",
+    }
+    refs = manifest["evidence"]
+    if not isinstance(refs, dict) or set(refs) != required:
+        raise _dossier_error("submission packet must reference every evidence input")
+    blobs = {name: _packet_ref(root, ref) for name, ref in refs.items()}
+    design, _, design_sha = blobs["design"]
+    if (
+        design.get("schema") != "factory.appforge.design-director.v1"
+        or design.get("marker") != "APPFORGE_DESIGN_CONTRACT_COMPILED"
+    ):
+        raise _dossier_error("submission packet requires the compiled design contract")
+    intent = _digest(design.get("brief_sha256"), "compiled design intent")
+    waivers = _verify_mobile_prestige(
+        root,
+        blobs["prestige"][0],
+        design,
+        design_sha,
+        candidate,
+        binaries,
+        trusted_waiver_root,
+    )
+    billing = manifest["billing_policy_sha256"]
+    if billing is not None:
+        billing = _digest(billing, "billing policy")
+    verified = _packet_gate_results(root, blobs, candidate, binaries, intent, billing)
+    verified["prestige_waivers"] = waivers
+    if extra:
+        from .appforge_device_reality import verify_physical_mutation_proofs
+
+        result = verify_physical_mutation_proofs(
+            root,
+            blobs["matrix"][1],
+            matrix_sha256=blobs["matrix"][2],
+            billing_policy_sha256=billing,
+            candidate=candidate,
+            mutation=manifest["mutation"],
+            proofs=manifest["proofs"],
+        )
+        if result.get("ok") is not True:
+            raise _dossier_error("physical mutation proofs did not pass")
+        verified["mutation"] = result["receipt_sha256"]
+    for name, ref in refs.items():
+        if _packet_ref(root, ref)[2] != blobs[name][2]:
+            raise _dossier_error("submission input changed during verification")
+    core = {
+        "schema": SUBMISSION_PACKET_SCHEMA,
+        "input": manifest,
+        "candidate": candidate,
+        "binaries": binaries,
+        "design_sha256": design_sha,
+        "verified": verified,
+        "authority": {
+            **AUTHORITY,
+            "execution": False,
+            "store_write": False,
+            "submission": False,
+        },
+    }
+    return {**core, "root_sha256": _sha(core)}
+
+
+def appforge_submission_packet(
+    root: Path,
+    path: Path,
+    *,
+    out: Path | None = None,
+    expected_root: str | None = None,
+    trusted_waiver_root_sha256: str | None = None,
+) -> dict:
+    """Seal current local mobile submission evidence or replay it without a write."""
+    workspace = root.resolve()
+    if out is not None:
+        manifest, _ = _read_json(workspace, path, schema=SUBMISSION_PACKET_INPUT_SCHEMA)
+        sealed = _submission_packet_payload(
+            workspace, manifest, trusted_waiver_root_sha256
+        )
+        _atomic_json(_local(workspace, out, exists=False), sealed, exclusive=True)
+        marker = "APPFORGE_SUBMISSION_PACKET_SEALED"
+    else:
+        sealed, source = _read_json(workspace, path, schema=SUBMISSION_PACKET_SCHEMA)
+        _verify_dossier_anchor(source, sealed, expected_root, None, None)
+        manifest = sealed.get("input")
+        if (
+            not isinstance(manifest, dict)
+            or _submission_packet_payload(
+                workspace, manifest, trusted_waiver_root_sha256
+            )
+            != sealed
+        ):
+            raise _dossier_error(
+                "submission packet evidence differs from the sealed record"
+            )
+        marker = "APPFORGE_SUBMISSION_PACKET_VERIFIED"
+    return {**sealed, "ok": True, "marker": marker}
 
 
 def _sarif_ready(value: dict) -> bool:
@@ -1071,7 +1420,10 @@ def _dossier_lane(
         if name == "factoryline_sarif"
         else artifact.get("schema")
     )
-    if not isinstance(schema, str) or schema not in _DOSSIER_LANES[name]:
+    mobile_prestige = name == "prestige" and schema == MOBILE_PRESTIGE_SCHEMA
+    if not isinstance(schema, str) or (
+        schema not in _DOSSIER_LANES[name] and not mobile_prestige
+    ):
         raise _dossier_error(f"{name}: wrong proof schema")
     if not _dossier_identity_matches(name, artifact, candidate):
         raise _dossier_error(f"{name}: the attached proof names another candidate")
@@ -1080,8 +1432,13 @@ def _dossier_lane(
         and artifact["source_commit"] != candidate["source_commit"]
     ):
         raise _dossier_error(f"{name}: the attached proof names another source commit")
-    derived = _dossier_artifact_state(
-        root, name, artifact, Path(row["artifact"]["path"]), binaries
+    # The packet replay below is the authority for the new mobile report.
+    derived = (
+        "ready"
+        if mobile_prestige
+        else _dossier_artifact_state(
+            root, name, artifact, Path(row["artifact"]["path"]), binaries
+        )
     )
     return {**row, "state": derived if state == "ready" else state}
 
@@ -1152,9 +1509,34 @@ def _previous_dossier(
     }
 
 
-def _dossier_payload(root: Path, manifest: dict) -> dict:
+def _dossier_submission_packet(root, ref, candidate, binaries, trusted_waiver_root):
+    if not isinstance(ref, dict) or set(ref) != {"path", "sha256", "expected_root"}:
+        raise _dossier_error(
+            "submission packet reference needs a path, SHA-256 and expected root"
+        )
+    packet, path, _ = _packet_ref(root, {key: ref[key] for key in ("path", "sha256")})
+    verified = appforge_submission_packet(
+        root,
+        path,
+        expected_root=ref["expected_root"],
+        trusted_waiver_root_sha256=trusted_waiver_root,
+    )
+    if (
+        packet.get("root_sha256") != verified["root_sha256"]
+        or verified["candidate"] != candidate
+        or verified["binaries"] != binaries
+    ):
+        raise _dossier_error("dossier and submission packet do not bind the same build")
+    return verified["input"]["evidence"]["prestige"]
+
+
+def _dossier_payload(
+    root: Path, manifest: dict, trusted_waiver_root: str | None = None
+) -> dict:
     fields = {"schema", "candidate", "binaries", "lanes", "previous"}
-    if set(manifest) != fields or not isinstance(manifest["binaries"], dict):
+    if set(manifest) - {"submission_packet"} != fields or not isinstance(
+        manifest["binaries"], dict
+    ):
         raise _dossier_error(
             "dossier input needs candidate, binaries, lanes and explicit predecessor"
         )
@@ -1178,6 +1560,17 @@ def _dossier_payload(root: Path, manifest: dict) -> dict:
         for name, row in declared.items()
     }
     _dossier_intent_binding(root, lanes)
+    submission_packet = manifest.get("submission_packet")
+    prestige_ref = (
+        _dossier_submission_packet(
+            root, submission_packet, candidate, binaries, trusted_waiver_root
+        )
+        if submission_packet is not None
+        else None
+    )
+    prestige_lane = lanes["prestige"]
+    if prestige_lane["state"] == "ready" and prestige_lane["artifact"] != prestige_ref:
+        prestige_lane["state"] = "blocked"
     regressions = sorted(
         name
         for name, row in lanes.items()
@@ -1191,6 +1584,11 @@ def _dossier_payload(root: Path, manifest: dict) -> dict:
         "previous": manifest["previous"],
         "previous_root_sha256": previous_root,
         "regressions": regressions,
+        **(
+            {"submission_packet": submission_packet}
+            if submission_packet is not None
+            else {}
+        ),
     }
     return {**core, "root_sha256": _dossier_root(core)}
 
@@ -1203,12 +1601,13 @@ def appforge_dossier(
     expected_root: str | None = None,
     cert_identity: str | None = None,
     cert_oidc_issuer: str | None = None,
+    trusted_waiver_root_sha256: str | None = None,
 ) -> dict:
     """Seal an evidence graph or verify it against an independently supplied anchor."""
     workspace = root.resolve()
     if out is not None:
         manifest, _ = _read_json(workspace, path, schema=DOSSIER_INPUT_SCHEMA)
-        sealed = _dossier_payload(workspace, manifest)
+        sealed = _dossier_payload(workspace, manifest, trusted_waiver_root_sha256)
         _atomic_json(_local(workspace, out, exists=False), sealed, exclusive=True)
         checked = "sealed_local"
     else:
@@ -1221,11 +1620,15 @@ def appforge_dossier(
             for key in ("candidate", "binaries", "lanes", "previous")
         }
         manifest["schema"] = DOSSIER_INPUT_SCHEMA
-        if _dossier_payload(workspace, manifest) != sealed:
+        if "submission_packet" in sealed:
+            manifest["submission_packet"] = sealed["submission_packet"]
+        if _dossier_payload(workspace, manifest, trusted_waiver_root_sha256) != sealed:
             raise _dossier_error(
                 "dossier evidence or continuity differs from the sealed record"
             )
-    ready = all(row["state"] == "ready" for row in sealed["lanes"].values())
+    ready = "submission_packet" in sealed and all(
+        row["state"] == "ready" for row in sealed["lanes"].values()
+    )
     marker = {
         "sealed_local": "APPFORGE_DOSSIER_SEALED",
         "trusted_merkle_root": "APPFORGE_DOSSIER_VERIFIED",

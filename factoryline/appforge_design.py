@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from functools import lru_cache
 import hashlib
 import json
 import re
 from os.path import lexists
 from collections.abc import Callable, Iterator
 
-from . import canonical_sha, compat_sha
+from . import canonical_sha, compat_sha, file_sha256
 from .protocol import APPFORGE_SHORT_NAMES
 from .revenueforge import AUTHORITY, RevenueForgeError
 from .revenue_evidence import _atomic_json, _local, _read_json, _seal
@@ -528,6 +529,10 @@ def _validated_brief(brief: dict[str, Any]) -> set[str]:
         raise RevenueForgeError(
             "APPFORGE_DESIGN_BRIEF_INVALID", "each screen requires id and user_goal"
         )
+    if len({str(row["id"]) for row in brief["screens"]}) != len(brief["screens"]):
+        raise RevenueForgeError(
+            "APPFORGE_DESIGN_BRIEF_INVALID", "Screen IDs must be unique."
+        )
     prohibited = {str(value) for value in brief.get("prohibited_patterns", [])}
     if prohibited - BANNED_PATTERNS:
         raise RevenueForgeError(
@@ -537,11 +542,28 @@ def _validated_brief(brief: dict[str, Any]) -> set[str]:
     return prohibited
 
 
+def _selected_design_rules(brief):
+    catalogue = {item["id"] for item in PRESTIGE_CATALOGUE}
+    rules = brief.get("prestige_selected_rules", sorted(catalogue))
+    if (
+        not isinstance(rules, list)
+        or not rules
+        or not all(isinstance(r, str) and r in catalogue for r in rules)
+        or len(set(rules)) != len(rules)
+    ):
+        raise RevenueForgeError(
+            "APPFORGE_DESIGN_BRIEF_INVALID",
+            "Select unique rule IDs from the Prestige catalogue.",
+        )
+    return sorted(rules)
+
+
 def _design_palette(brief: dict[str, Any]) -> dict[str, Any]:
     brand = brief.get("brand")
     if not isinstance(brand, dict):
         brand = {}
     return {
+        "contrast_pairs": brand.get("contrast_pairs", []),
         "primary_intent": str(brand.get("primary_intent") or "trust"),
         "accent_intent": str(brand.get("accent_intent") or brief["desired_emotion"]),
         "semantic_tokens_required": [
@@ -624,6 +646,7 @@ def _design_contract(
         "disciplines": list(DISCIPLINES),
         "palette": _design_palette(brief),
         "storyboard": storyboards,
+        "prestige_selected_rules": _selected_design_rules(brief),
         "prohibited_patterns": sorted(BANNED_PATTERNS | prohibited),
         "gates": _design_gates(storyboards, brief),
         "authority": {
@@ -1407,7 +1430,6 @@ def _legacy_next(workspace: Path, statuses: dict, artifacts: dict) -> dict:
 
 GALLERY_SCHEMA = "factory.appforge.gallery.v1"
 STORE_MEDIA_SCHEMA = "factory.appforge.store-media-receipt.v1"
-_REQUIRED_STATES = ("loading", "empty", "error", "success", "offline")
 
 # Prestige pattern catalogue. "law" entries come from Prestige's Five Laws and
 # mobile rules; "banned" entries are AppForge's prohibited patterns. Status is
@@ -1562,10 +1584,19 @@ def _store_media_receipt(workspace: Path) -> dict[str, Any] | None:
     return None
 
 
-def _gallery_captures(workspace: Path) -> list[dict[str, str]]:
+def _gallery_captures(
+    workspace: Path, intent=None, candidate=None
+) -> list[dict[str, str]]:
     receipt = _store_media_receipt(workspace)
     if receipt is None:
         return []
+    bound = (
+        receipt.get("ok") is True
+        and intent
+        and receipt.get("intent_sha256") == intent
+        and candidate
+        and receipt.get("candidate") == candidate
+    )
     captures = []
     for set_id, media in sorted((receipt.get("media_sets") or {}).items()):
         for capture in (media or {}).get("captures") or []:
@@ -1573,6 +1604,7 @@ def _gallery_captures(workspace: Path) -> list[dict[str, str]]:
                 captures.append(
                     {
                         "id": capture["id"],
+                        "state": _captured_state(workspace, capture) if bound else "",
                         "set": str(set_id),
                         "route": str(capture.get("route", "")),
                         "journey": str(capture.get("journey", "")),
@@ -1581,12 +1613,19 @@ def _gallery_captures(workspace: Path) -> list[dict[str, str]]:
     return captures[:80]
 
 
+def _captured_state(workspace, capture):
+    state = capture.get("state")
+    if state in _SIX_CORE_STATES and _verified_gallery_image(workspace, capture):
+        return state
+    return ""
+
+
 def _check(rule_id: str, status: str, note: str) -> dict[str, str]:
     return {"id": rule_id, "status": status, "note": note}
 
 
 def _screen_checks(screen: dict[str, Any], index: int, total: int) -> list[dict]:
-    states = set(screen.get("required_states") or [])
+    states = set(screen.get("captured_states") or [])
     action = str(screen.get("primary_action", ""))
     beat = screen.get("narrative_beat")
     checks = [
@@ -1597,8 +1636,8 @@ def _screen_checks(screen: dict[str, Any], index: int, total: int) -> list[dict]
         ),
         _check(
             "real-states",
-            "pass" if states >= set(_REQUIRED_STATES) else "review",
-            "States: " + (", ".join(sorted(states)) or "none"),
+            "pass" if states >= set(_SIX_CORE_STATES) else "review",
+            "Captured states: " + (", ".join(sorted(states)) or "none"),
         ),
     ]
     if index == 0:
@@ -1701,7 +1740,7 @@ def _hex_to_rgb(color: str) -> tuple[float, float, float] | None:
 
 def _relative_luminance(rgb: tuple[float, float, float]) -> float:
     def lin(c: float) -> float:
-        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
 
     r, g, b = (lin(v) for v in rgb)
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
@@ -1726,52 +1765,61 @@ def _wcag_grade(ratio: float) -> str:
     return "FAIL"
 
 
-def _wcag_palette_audit(palette: dict[str, Any] | None) -> dict[str, Any]:
-    if not isinstance(palette, dict):
-        return {"checked": 0, "passing_aa": 0, "tokens": []}
-    surface_light = str(palette.get("surface_light") or "#ffffff")
-    surface_dark = str(palette.get("surface_dark") or "#0f1620")
-    entries: list[dict[str, Any]] = []
-    sources: dict[str, Any] = {}
-    for key in ("tokens", "colors", "semantic_colors"):
-        val = palette.get(key)
-        if isinstance(val, dict):
-            sources.update(val)
-    for name, raw in sorted(sources.items()):
-        if not isinstance(raw, str) or _hex_to_rgb(raw) is None:
-            continue
-        on_light = _contrast_ratio(raw, surface_light)
-        on_dark = _contrast_ratio(raw, surface_dark)
-        best = max(on_light or 0.0, on_dark or 0.0)
-        entries.append(
-            {
-                "token": str(name),
-                "hex": raw.strip(),
-                "contrast_light": round(on_light, 2) if on_light is not None else None,
-                "contrast_dark": round(on_dark, 2) if on_dark is not None else None,
-                "best_ratio": round(best, 2),
-                "grade": _wcag_grade(best),
-            }
-        )
+def _contrast_record(pair):
+    if not isinstance(pair, dict) or pair.get("theme") not in ("light", "dark"):
+        return None
+    fg, bg = pair.get("foreground"), pair.get("background")
+    if not isinstance(fg, str) or not isinstance(bg, str):
+        return None
+    ratio = _contrast_ratio(fg, bg)
+    if ratio is None:
+        return None
     return {
-        "checked": len(entries),
-        "passing_aa": sum(e["grade"] in {"AA", "AAA"} for e in entries),
-        "tokens": entries,
+        "token": str(pair.get("token") or "Text")[:80],
+        "theme": pair["theme"],
+        "hex": fg.strip(),
+        "background": bg.strip(),
+        "ratio": round(ratio, 3),
+        "grade": _wcag_grade(ratio),
     }
+
+
+def _wcag_palette_audit(palette):
+    """Measure declared normal-text pairs independently in every declared theme."""
+    pairs = palette.get("contrast_pairs") if isinstance(palette, dict) else None
+    pairs = pairs if isinstance(pairs, list) else []
+    rows = [r for p in pairs[:256] if (r := _contrast_record(p))]
+    skipped = len(pairs) - len(rows)
+    unchecked = sorted({"light", "dark"} - {r["theme"] for r in rows})
+    passing = sum(r["grade"] in {"AA", "AAA"} for r in rows)
+    status = (
+        "FAIL"
+        if passing < len(rows)
+        else "INCOMPLETE"
+        if skipped or unchecked
+        else "PASS"
+    )
+    return dict(
+        checked=len(rows),
+        passing_aa=passing,
+        skipped=skipped,
+        unchecked=len(unchecked),
+        unchecked_themes=unchecked,
+        status=status,
+        tokens=rows,
+    )
 
 
 def _state_completeness_matrix(screens: list[dict[str, Any]]) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
-    total_declared = 0
+    total_captured = 0
     total_slots = len(screens) * len(_SIX_CORE_STATES)
     for screen in screens:
-        raw_states = screen.get("required_states") or []
+        raw_states = screen.get("captured_states") or []
         declared = {str(s).strip().lower() for s in raw_states if isinstance(s, str)}
-        # "ready" is always implicit for a declared screen
-        declared.add("ready")
         present = [s for s in _SIX_CORE_STATES if s in declared]
         missing = [s for s in _SIX_CORE_STATES if s not in declared]
-        total_declared += len(present)
+        total_captured += len(present)
         rows.append(
             {
                 "screen_id": screen.get("screen_id"),
@@ -1784,26 +1832,75 @@ def _state_completeness_matrix(screens: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "states": list(_SIX_CORE_STATES),
         "screens": rows,
-        "coverage_pct": round((total_declared / total_slots) * 100)
-        if total_slots
-        else 0,
+        "coverage_pct": 100 * total_captured // total_slots if total_slots else 0,
         "complete_screens": sum(r["complete"] for r in rows),
         "total_screens": len(rows),
     }
 
 
-def _safe_gallery_readiness(workspace: Path) -> dict[str, Any] | None:
+def _inventory_key(root, paths):
+    records = []
+    for path in paths:
+        source = _local(root, path)
+        digest = file_sha256(source)
+        records.append(
+            (path.relative_to(root).as_posix(), source.stat().st_mtime_ns, digest)
+        )
+    return compat_sha(records)
+
+
+@lru_cache(maxsize=8)
+def _cached_readiness(workspace, inventory, digest):
+    result = appforge_readiness_summary(workspace, inventory=inventory)
+    if digest != _inventory_key(workspace, inventory):
+        raise ValueError("Inventory changed during review")
+    return json.dumps(dict(result, inventory_sha256=digest))
+
+
+def _safe_gallery_readiness(workspace: Path) -> dict:
     try:
-        return appforge_readiness_summary(workspace)
-    except Exception:
-        return None
+        inventory = tuple(sorted(receipt_paths(workspace, "*.json")))
+        digest = _inventory_key(workspace, inventory)
+        result = json.loads(_cached_readiness(workspace, inventory, digest))
+        if not result["next"].get("argv"):
+            result["next"]["argv"] = [
+                "factory",
+                "appforge",
+                "next",
+                "--root",
+                ".",
+                "--json",
+            ]
+        return result
+    except (OSError, ValueError, KeyError, TypeError, RevenueForgeError):
+        return {
+            "error": "Readiness unavailable. Check the local receipt files and retry.",
+            "top_blockers": [
+                {
+                    "stage": "inventory",
+                    "detail": "Receipt inventory could not be verified.",
+                }
+            ],
+            "next": {"argv": ["factory", "appforge", "next", "--root", ".", "--json"]},
+        }
+
+
+def _screen_captures(screen_id, captures):
+    shots = [
+        c["id"] for c in captures if screen_id in {c["route"].strip("/"), c["journey"]}
+    ]
+    states = {c["state"] for c in captures if c["state"] and c["journey"] == screen_id}
+    return shots, sorted(states)
 
 
 def appforge_gallery_snapshot(root: Path) -> dict[str, Any]:
     """Project the latest verified AppForge design for the Live /appforge page."""
     workspace = Path(root).resolve()
+    readiness = _safe_gallery_readiness(workspace)
     contract = _verified_design(workspace)
-    captures = _gallery_captures(workspace)
+    captures = _gallery_captures(
+        workspace, (contract or {}).get("brief_sha256"), readiness.get("candidate")
+    )
     screens = []
     if contract is not None:
         storyboard = [
@@ -1811,11 +1908,8 @@ def appforge_gallery_snapshot(root: Path) -> dict[str, Any]:
         ][:30]
         for index, screen in enumerate(storyboard):
             screen_id = str(screen.get("screen_id", index + 1))
-            shots = [
-                c["id"]
-                for c in captures
-                if screen_id in {c["route"].strip("/"), c["journey"]}
-            ]
+            shots, captured = _screen_captures(screen_id, captures)
+            screen = dict(screen, captured_states=captured)
             screens.append(
                 {
                     **{
@@ -1832,6 +1926,7 @@ def appforge_gallery_snapshot(root: Path) -> dict[str, Any]:
                         )
                     },
                     "captures": shots,
+                    "captured_states": captured,
                     "checks": _screen_checks(screen, index, len(storyboard)),
                 }
             )
@@ -1845,7 +1940,7 @@ def appforge_gallery_snapshot(root: Path) -> dict[str, Any]:
         "screens": screens,
         "state_matrix": _state_completeness_matrix(screens),
         "wcag_audit": _wcag_palette_audit(palette),
-        "readiness": _safe_gallery_readiness(workspace),
+        "readiness": readiness,
         "app_checks": _app_checks(contract) if contract else [],
         "captures": captures,
         "catalogue": list(PRESTIGE_CATALOGUE),

@@ -7361,7 +7361,7 @@ def test_appforge_gallery_projects_screens_catalogue_and_verified_media(tmp_path
     assert {c["id"]: c["status"] for c in first["checks"]} == {
         "halo-first-screen": "pass",
         "one-primary-action": "pass",
-        "real-states": "pass",
+        "real-states": "review",
     }
     # Three screens end on the agency beat, so peak-end needs a person to review.
     assert {c["id"]: c["status"] for c in last["checks"]}["peak-end"] == "review"

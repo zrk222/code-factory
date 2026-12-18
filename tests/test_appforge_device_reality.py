@@ -26,6 +26,7 @@ from factoryline.appforge_device_reality import (
     verify_device_first_proof,
     verify_device_reality,
     verify_physical_release_matrix,
+    verify_physical_mutation_proofs,
 )
 from factoryline.cli import main
 from factoryline.oracle_firewall import capture_intent_handoff, seal_oracle_contract
@@ -724,6 +725,152 @@ def billing_policy_sha256(physical_matrix):
             },
         }
     )
+
+
+@pytest.fixture
+def physical_mutation_proofs(tmp_path, physical_matrix, billing_policy_sha256):
+    mutation = {
+        "assertion": "release-mutation",
+        "mutation_sha256": "e" * 64,
+        "platforms": {},
+    }
+    proofs = {}
+    for platform, runner in (
+        ("android", "android-instrumentation"),
+        ("ios", "xcuitest"),
+    ):
+        folder = tmp_path / f"{platform}-mutation"
+        folder.mkdir()
+        manifest = _device_proof(
+            folder,
+            '<failure message="APPFORGE_ASSERTION:release-mutation"/>',
+            scope=tmp_path,
+            platform=platform,
+            runner=runner,
+            assertion=mutation["assertion"],
+        )
+        evidence = json.loads(manifest.read_bytes())
+        approval_path = tmp_path / evidence["approval"]["path"]
+        approval = json.loads(approval_path.read_bytes())
+        # The two platforms can use different source snapshots for the same mutation.
+        for phase, file_name in enumerate(("original.tar", "mutant.tar")):
+            source = folder / file_name
+            source.write_text(f"{platform} source variant {phase}", encoding="utf-8")
+            key = "mutant" if phase else "baseline"
+            approval[f"{key}_source_sha256"] = _sha(source)
+        for run in evidence["runs"]:
+            run["source_snapshot"]["sha256"] = _sha(
+                tmp_path / run["source_snapshot"]["path"]
+            )
+        approval["mutation_sha256"] = mutation["mutation_sha256"]
+        _write(approval_path, approval)
+        evidence["approval"] = _ref(tmp_path, approval_path)
+        _write(manifest, evidence)
+        proofs[platform] = _ref(tmp_path, manifest)
+        mutation["platforms"][platform] = {
+            field: approval[field]
+            for field in ("baseline_source_sha256", "mutant_source_sha256")
+        }
+    return {
+        "matrix_sha256": _sha(physical_matrix),
+        "billing_policy_sha256": billing_policy_sha256,
+        "candidate": CANDIDATE.copy(),
+        "mutation": mutation,
+        "proofs": proofs,
+    }
+
+
+def test_physical_mutation_same_identity_native_artifact_and_sources(
+    tmp_path, physical_matrix, physical_mutation_proofs
+):
+    before = {path: _sha(path) for path in tmp_path.rglob("*") if path.is_file()}
+    result = verify_physical_mutation_proofs(
+        tmp_path, physical_matrix, **physical_mutation_proofs
+    )
+    assert result["ok"] and result["mutation"] == physical_mutation_proofs["mutation"]
+    assert result["matrix_sha256"] == _sha(physical_matrix)
+    assert set(result["platforms"]) == {"ios", "android"}
+    assert (
+        result["mutation"]["platforms"]["ios"]
+        != result["mutation"]["platforms"]["android"]
+    )
+    assert before == {
+        path: _sha(path) for path in tmp_path.rglob("*") if path.is_file()
+    }
+
+
+def _mutate_imported_physical_proof(tmp_path, args, scenario):
+    manifest = tmp_path / args["proofs"]["ios"]["path"]
+    evidence = json.loads(manifest.read_bytes())
+    approval_path = tmp_path / evidence["approval"]["path"]
+    approval = json.loads(approval_path.read_bytes())
+    if scenario == "unapproved-mutation":
+        del approval["mutation_sha256"]
+    elif scenario == "virtual":
+        evidence["device_kind"] = "virtual"
+        for run in evidence["runs"]:
+            run["device_kind"] = "virtual"
+    elif scenario == "other-artifact":
+        release = tmp_path / evidence["runs"][0]["binary"]["path"]
+        release.write_text("different approved binary", encoding="utf-8")
+        for run in (evidence["runs"][0], evidence["runs"][2]):
+            run["binary"] = _ref(tmp_path, release)
+        approval["baseline_binary_sha256"] = _sha(release)
+    else:
+        assert scenario == "missed"
+        run = evidence["runs"][1]
+        report = tmp_path / run["report"]["path"]
+        report.write_text(
+            report.read_text(encoding="utf-8").replace(
+                '<failure message="APPFORGE_ASSERTION:release-mutation"/>', ""
+            ),
+            encoding="utf-8",
+        )
+        run["report"] = _ref(tmp_path, report)
+        run["returncode"] = 0
+    _write(approval_path, approval)
+    evidence["approval"] = _ref(tmp_path, approval_path)
+    _write(manifest, evidence)
+    args["proofs"]["ios"] = _ref(tmp_path, manifest)
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "wrong-matrix",
+        "wrong-candidate",
+        "wrong-identity",
+        "wrong-source",
+        "wrong-assertion",
+        "missing-platform",
+        "unapproved-mutation",
+        "virtual",
+        "other-artifact",
+        "missed",
+    ],
+)
+def test_physical_mutation_proof_blocks_unbound_evidence(
+    tmp_path, physical_matrix, physical_mutation_proofs, scenario
+):
+    args = physical_mutation_proofs
+    if scenario == "wrong-matrix":
+        args["matrix_sha256"] = "b" * 64
+    elif scenario == "wrong-candidate":
+        args["candidate"]["build_number"] = "101"
+    elif scenario == "wrong-identity":
+        args["mutation"]["mutation_sha256"] = "d" * 64
+    elif scenario == "wrong-source":
+        args["mutation"]["platforms"]["ios"]["mutant_source_sha256"] = "d" * 64
+    elif scenario == "wrong-assertion":
+        args["mutation"]["assertion"] = "other-mutation"
+    elif scenario == "missing-platform":
+        del args["proofs"]["android"]
+    else:
+        _mutate_imported_physical_proof(tmp_path, args, scenario)
+    with pytest.raises(
+        RevenueForgeError, match="physical matrix|mutation proof|mutation CAUGHT"
+    ):
+        verify_physical_mutation_proofs(tmp_path, physical_matrix, **args)
 
 
 def test_physical_release_matrix_replays_both_platforms_read_only(

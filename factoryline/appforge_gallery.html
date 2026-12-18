@@ -374,9 +374,12 @@
 
     function readinessSection(data) {
       const r = data.readiness;
-      if (!r || !r.dossier) return null;
+      if (!r?.dossier) return el("section", {id:"af-readiness-bar",class:"panel",role:"alert"},
+        el("h2",{text:"Submission readiness unavailable"}),
+        el("p",{text:r?.error || "No current receipt inventory."}),
+        el("code",{text:"factory appforge next --root . --json"}));
       const pct = Number(r.dossier.completion_pct || 0);
-      const stages = (r.stages || []).slice(0, 10);
+      const stages = r.stages || [];
       const nextCmd = r.next?.argv ? r.next.argv.join(" ") : (data.next_action || "");
       const copyBtn = nextCmd ? el("button", {type: "button", text: "Copy next command"}) : null;
       if (copyBtn) {
@@ -386,11 +389,13 @@
       }
       return el("section", {id: "af-readiness-bar", class: "panel readiness-bar", "aria-label": "Enterprise Submission Readiness"},
         el("div", {class: "readiness-head"},
-          el("h2", {text: `Enterprise Submission Readiness · ${r.dossier.done}/${r.dossier.total} dossier gates (${pct}%)`}),
+          el("h2", {text: `Submission Assurance · ${r.dossier.done}/${r.dossier.total} dossier gates (${pct}%)`}),
           el("span", {class: "muted", style: "font-size:.8rem", text: r.top_blockers?.length ? `${r.top_blockers.length} blocker(s) require resolution` : "Local readiness projection · No release auto-approval"})),
         el("div", {class: "readiness-track"}, el("div", {class: "readiness-fill", style: `width:${pct}%`})),
         el("div", {class: "stage-pills"}, ...stages.map(s =>
           el("span", {class: "stage-pill", dataset: {state: s.state || "missing"}, text: `${s.stage} · ${s.state}`}))),
+        ...(r.top_blockers || []).map(row => el("p",{text:[row.stage,row.detail].join(" · ")})),
+        r.next?.why ? el("p",{class:"muted",text:r.next.why}) : null,
         nextCmd ? el("div", {class: "next-cmd"}, el("code", {text: nextCmd}), copyBtn) : null);
     }
 
@@ -409,7 +414,7 @@
           svgEl("rect", {x, y: 16, width: 136, height: 64, rx: 12, fill: "var(--surface)", stroke: BEAT_COLOR[s.narrative_beat] || "var(--border-strong)", "stroke-width": 1.4}),
           svgEl("text", {x: x + 12, y: 37, fill: "var(--muted)", "font-size": 10, "font-weight": 700}, `${s.sequence}. ${human(s.narrative_beat).toUpperCase()}`),
           svgEl("text", {x: x + 12, y: 58, fill: "var(--text)", "font-size": 12, "font-weight": 700}, human(s.screen_id).slice(0, 17)),
-          svgEl("text", {x: x + 12, y: 72, fill: "var(--cyan)", "font-size": 9.5}, `${(s.required_states || ["ready"]).length}/6 states`)
+          svgEl("text", {x: x + 12, y: 72, fill: "var(--cyan)", "font-size": 9.5}, `${data.state_matrix?.screens?.[idx]?.present?.length || 0}/6 captured`)
         );
         g.addEventListener("click", () => {
           document.getElementById("screen-card-" + idx)?.scrollIntoView({behavior: "smooth", block: "center"});
@@ -427,7 +432,7 @@
             return el("td", {}, el("span", {class: has ? "dot-ok" : "dot-miss", text: has ? "✓" : "○"}));
           })));
         matrixEl = el("details", {},
-          el("summary", {style: "cursor:pointer;font-size:.82rem;font-weight:700;color:var(--muted)", text: `6-State Completeness Matrix · ${matrix.coverage_pct}% declared (${matrix.complete_screens}/${matrix.total_screens} complete)`}),
+          el("summary", {style: "cursor:pointer;font-size:.82rem;font-weight:700;color:var(--muted)", text: `6-State Completeness Matrix · ${matrix.coverage_pct}% captured (${matrix.complete_screens}/${matrix.total_screens} complete)`}),
           el("div", {class: "matrix-wrap", style: "margin-top:8px"},
             el("table", {class: "state-matrix"}, el("thead", {}, headerRow), el("tbody", {}, ...bodyRows))));
       }
@@ -495,13 +500,15 @@
               el("div", {class: "note", text: check?.note || rule.rule}));
           }))),
         (wcagTokens.length || tokens.length) ? el("section", {class: "panel", "aria-label": "Semantic colour tokens and WCAG contrast"},
-          el("h2", {text: wcagTokens.length ? `WCAG 2.2 Contrast (${data.wcag_audit.passing_aa}/${data.wcag_audit.checked} AA+)` : "Semantic tokens"}),
+          el("h2", {text: `Text contrast · ${data.wcag_audit?.status || "INCOMPLETE"}`}),
+          el("p",{class:"muted",text:`${data.wcag_audit?.checked || 0} checked · ${data.wcag_audit?.skipped || 0} skipped · ${data.wcag_audit?.unchecked ?? 2} themes unchecked`}),
+          !wcagTokens.length ? el("p",{text:"Declare foreground and background pairs for light and dark themes in brand.contrast_pairs."}) : null,
           wcagTokens.length ? el("div", {class: "swatch-list"}, ...wcagTokens.map(t =>
             el("div", {class: "swatch-row"},
               el("div", {style: "display:flex;align-items:center;gap:7px"},
                 el("span", {class: "swatch-dot", style: `background:${t.hex}`}),
-                el("span", {text: `${t.token} (${t.hex})`})),
-              el("span", {class: "wcag-badge", dataset: {grade: t.grade}, text: `${t.best_ratio}:1 ${t.grade}`})))) : null,
+                el("span", {text: `${t.theme} · ${t.token} · ${t.hex} on ${t.background}`})),
+              el("span", {class: "wcag-badge", dataset: {grade: t.grade}, text: `${t.ratio}:1 ${t.grade}`})))) : null,
           tokens.length ? el("div", {class: "palette"}, ...tokens.map(t => el("span", {class: "swatch", text: t}))) : null) : null);
     }
 
@@ -602,7 +609,7 @@
         const res = await fetch("/api/appforge/gallery", {headers: {"X-Factory-Studio-Token": token}});
         if (!res.ok) throw new Error("Gallery unavailable");
         const data = await res.json();
-        const key = JSON.stringify([data.available, data.app, data.screens, data.captures, data.readiness?.dossier]);
+        const key = JSON.stringify(data);
         status.textContent = data.available ? `${data.screens.length} screens · read-only` : "Ready to design";
         if (key !== lastKey) {
           lastKey = key;
@@ -611,6 +618,8 @@
         }
       } catch {
         status.textContent = "Waiting for local viewer";
+        lastKey = null;
+        content.replaceChildren(readinessSection({}));
       }
     }
     refresh();

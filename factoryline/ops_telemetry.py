@@ -253,6 +253,11 @@ def is_read_only_command(argv: Iterable[str]) -> bool:
     argv = tuple(argv)
     if not argv:
         return True
+    if argv[:2] in {("appforge", "prove"), ("revenue", "appforge-prove")}:
+        flags = {value.partition("=")[0] for value in argv[2:]}
+        return (
+            bool(flags.intersection({"--verify", "--org"})) and "--brief" not in flags
+        )
     if _scan_machine_option(argv, ("--output-contract", "--pre-commit-config")):
         return True
     prefix: list[str] = []

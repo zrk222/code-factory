@@ -246,18 +246,280 @@ def test_ready_dossier_verifies_after_relocation(tmp_path, capsys):
     sealed = assurance_module.appforge_dossier(
         root, Path("input.json"), out=Path("dossier.json")
     )
-    assert sealed["ok"], sealed["lanes"]
+    assert not sealed["ok"]
+    assert sealed["lanes"]["prestige"]["state"] == "blocked"
     relocated = tmp_path / "recipient"
     shutil.copytree(root, relocated)
     checked = assurance_module.appforge_dossier(
         relocated, Path("dossier.json"), expected_root=sealed["root_sha256"]
     )
-    assert checked["marker"] == "APPFORGE_DOSSIER_VERIFIED"
+    assert checked["marker"] == "APPFORGE_DOSSIER_REVIEW_REQUIRED"
     (relocated / "release.apk").write_bytes(b"tampered")
     with pytest.raises(RevenueForgeError, match="evidence or continuity differs"):
         assurance_module.appforge_dossier(
             relocated, Path("dossier.json"), expected_root=sealed["root_sha256"]
         )
+
+
+def _prestige_packet_inputs(root, binaries):
+    design = _write(
+        root / "compiled-design.json",
+        {
+            "schema": "factory.appforge.design-director.v1",
+            "marker": "APPFORGE_DESIGN_CONTRACT_COMPILED",
+            "brief_sha256": "e" * 64,
+            "prestige_selected_rules": ["reduce-motion"],
+        },
+    )
+    binding = {
+        "candidate": CANDIDATE,
+        "binaries": binaries,
+        "design_contract_sha256": _sha(design),
+    }
+    capture = _write(
+        root / "native-motion-export.json", {"event": "reduce motion enabled"}
+    )
+    observation = _write(
+        root / "motion.json",
+        {
+            "schema": assurance_module.MOBILE_PRESTIGE_OBSERVATION_SCHEMA,
+            **binding,
+            "rule": "reduce-motion",
+            "status": "Pass",
+            "artifact": _dossier_binding(root, capture),
+        },
+    )
+    report = {
+        "schema": assurance_module.MOBILE_PRESTIGE_SCHEMA,
+        **binding,
+        "user_design_input_sha256": "e" * 64,
+        "selected_rules": ["reduce-motion"],
+        "rules": {
+            "reduce-motion": {
+                "status": "Pass",
+                "evidence": _dossier_binding(root, observation),
+            }
+        },
+    }
+    return design, observation, report
+
+
+def test_submission_packet_replays_store_quality_privacy_and_matrix(
+    tmp_path, monkeypatch
+):
+    from factoryline import appforge_device_reality, appforge_mobile_evidence
+
+    _quality(tmp_path)
+    _media(tmp_path)
+    binaries = {"ios": "a" * 64, "android": "b" * 64}
+    for name in ("media-contract.json", "media-evidence.json"):
+        path = tmp_path / name
+        _write(path, {**json.loads(path.read_bytes()), "intent_sha256": "e" * 64})
+    for name in ("media-evidence.json", "quality-evidence.json"):
+        path = tmp_path / name
+        _write(path, {**json.loads(path.read_bytes()), "binaries": binaries})
+    design, _, report = _prestige_packet_inputs(tmp_path, binaries)
+    prestige = _write(tmp_path / "prestige.json", report)
+    privacy = _write(
+        tmp_path / "mobile.json",
+        {
+            "receipt_sha256": "c" * 64,
+            "reports": [
+                {
+                    "platforms": [name],
+                    "binary_sha256": pin,
+                    "artifact_binding": "VERIFIED_ARTIFACT_BINDING",
+                }
+                for name, pin in binaries.items()
+            ],
+        },
+    )
+    matrix = _write(tmp_path / "matrix.json", {"test": "matrix fixture"})
+    monkeypatch.setattr(
+        appforge_mobile_evidence,
+        "_bound_contract",
+        lambda *_: {
+            "candidate_reports_required": True,
+            "user_design_input_sha256": "e" * 64,
+        },
+    )
+    monkeypatch.setattr(
+        appforge_mobile_evidence,
+        "verify_mobile_evidence_receipt",
+        lambda *_: {
+            "ok": True,
+            "candidate": CANDIDATE,
+            "receipt_sha256": "c" * 64,
+        },
+    )
+    matrix_result = {
+        "ok": True,
+        "candidate": CANDIDATE,
+        "matrix_sha256": _sha(matrix),
+        "receipt_sha256": "d" * 64,
+        "platforms": {name: {"artifact_sha256": pin} for name, pin in binaries.items()},
+    }
+    monkeypatch.setattr(
+        appforge_device_reality,
+        "verify_physical_release_matrix",
+        lambda *_, **__: matrix_result,
+    )
+    paths = {
+        "design": design,
+        "prestige": prestige,
+        "privacy": privacy,
+        "matrix": matrix,
+        "store_contract": tmp_path / "media-contract.json",
+        "store_evidence": tmp_path / "media-evidence.json",
+        "quality_contract": tmp_path / "quality-contract.json",
+        "quality_evidence": tmp_path / "quality-evidence.json",
+    }
+    manifest = _write(
+        tmp_path / "packet-input.json",
+        {
+            "schema": assurance_module.SUBMISSION_PACKET_INPUT_SCHEMA,
+            "candidate": CANDIDATE,
+            "binaries": binaries,
+            "billing_policy_sha256": None,
+            "evidence": {
+                name: _dossier_binding(tmp_path, path) for name, path in paths.items()
+            },
+        },
+    )
+    out = Path("packet.json")
+    seal = assurance_module.appforge_submission_packet(tmp_path, manifest, out=out)
+    assert seal["design_sha256"] == _sha(design)
+    assert seal["authority"]["submission"] is False
+    pin = seal["root_sha256"]
+    original = (tmp_path / out).read_bytes()
+    verified = assurance_module.appforge_submission_packet(
+        tmp_path, out, expected_root=pin
+    )
+    assert verified["marker"] == "APPFORGE_SUBMISSION_PACKET_VERIFIED"
+    assert (tmp_path / out).read_bytes() == original
+    with pytest.raises(RevenueForgeError, match="independently trusted"):
+        assurance_module.appforge_submission_packet(tmp_path, out)
+    draft = _dossier_input(tmp_path, CANDIDATE)
+    draft["binaries"] = binaries
+    for lane in draft["lanes"].values():
+        lane["binaries"] = binaries
+    draft["lanes"]["prestige"].update(
+        state="ready", artifact=_dossier_binding(tmp_path, prestige)
+    )
+    draft["submission_packet"] = {
+        **_dossier_binding(tmp_path, tmp_path / out),
+        "expected_root": pin,
+    }
+    dossier_input = _write(tmp_path / "dossier-input.json", draft)
+    dossier_path = Path("dossier.json")
+    dossier = assurance_module.appforge_dossier(
+        tmp_path, dossier_input, out=dossier_path
+    )
+    assert not dossier["ok"] and dossier["lanes"]["prestige"]["state"] == "ready"
+    replay = assurance_module.appforge_dossier(
+        tmp_path, dossier_path, expected_root=dossier["root_sha256"]
+    )
+    assert replay["lanes"]["prestige"]["state"] == "ready"
+    matrix_result["platforms"]["ios"]["artifact_sha256"] = "f" * 64
+    with pytest.raises(RevenueForgeError, match="exact platform binaries"):
+        assurance_module.appforge_submission_packet(tmp_path, out, expected_root=pin)
+    matrix_result["platforms"]["ios"]["artifact_sha256"] = binaries["ios"]
+    quality_artifact = next((tmp_path / "quality-artifacts").iterdir())
+    content = quality_artifact.read_bytes()
+    quality_artifact.write_bytes(b"stale")
+    with pytest.raises(RevenueForgeError, match="quality gate did not pass"):
+        assurance_module.appforge_submission_packet(tmp_path, out, expected_root=pin)
+    quality_artifact.write_bytes(content)
+    (tmp_path / "media" / "launch.png").write_bytes(b"stale")
+    with pytest.raises(RevenueForgeError, match="store gate did not pass"):
+        assurance_module.appforge_submission_packet(tmp_path, out, expected_root=pin)
+
+
+def test_mobile_prestige_requires_passing_observation_or_current_trusted_waiver(
+    tmp_path,
+):
+    from factoryline.enterprise_receipts import generate_key_material, sign_payload
+
+    pytest.importorskip("cryptography")
+    binaries = {"ios": "a" * 64, "android": "b" * 64}
+    design, observation, report = _prestige_packet_inputs(tmp_path, binaries)
+    compiled = json.loads(design.read_bytes())
+    verify = assurance_module._verify_mobile_prestige
+    rule = report["rules"]["reduce-motion"]
+    original = json.loads(observation.read_bytes())
+    _write(observation, {**original, "status": "Fail"})
+    rule["evidence"] = _dossier_binding(tmp_path, observation)
+    with pytest.raises(RevenueForgeError, match="observation does not pass"):
+        verify(tmp_path, report, compiled, _sha(design), CANDIDATE, binaries, None)
+    keys = tmp_path / "keys"
+    generate_key_material(
+        out_dir=keys, keyid="approver", identity="qa", issuer="offline"
+    )
+    trust_path = keys / "trust-root.json"
+    trust = json.loads(trust_path.read_bytes())
+    trust["keys"][0]["roles"] = ["prestige_waiver_approver"]
+    _write(trust_path, trust)
+    report["waiver_trust_root"] = _dossier_binding(tmp_path, trust_path)
+    waiver = {
+        "schema": assurance_module.PRESTIGE_WAIVER_SCHEMA,
+        "candidate": CANDIDATE,
+        "binaries": binaries,
+        "design_contract_sha256": _sha(design),
+        "rule": "reduce-motion",
+        "evidence": rule["evidence"],
+        "issued_at": "2020-01-01T00:00:00Z",
+        "expires_at": "2099-01-01T00:00:00Z",
+        "reason": "Approved for the fixed demonstration build.",
+    }
+    rule["status"] = "Waived"
+    for expiry, rejection in (
+        (waiver["expires_at"], None),
+        (waiver["issued_at"], "current"),
+    ):
+        signed = sign_payload(
+            {**waiver, "expires_at": expiry},
+            payload_type=assurance_module.PRESTIGE_WAIVER_TYPE,
+            private_key_path=keys / "approver.private.pem",
+            keyid="approver",
+            identity="qa",
+            issuer="offline",
+        )
+        rule["waiver"] = _dossier_binding(
+            tmp_path, _write(tmp_path / "waiver.json", signed)
+        )
+        with pytest.raises(RevenueForgeError, match="independently pinned"):
+            verify(
+                tmp_path, report, compiled, _sha(design), CANDIDATE, binaries, "0" * 64
+            )
+        if rejection:
+            with pytest.raises(RevenueForgeError, match=rejection):
+                verify(
+                    tmp_path,
+                    report,
+                    compiled,
+                    _sha(design),
+                    CANDIDATE,
+                    binaries,
+                    _sha(trust_path),
+                )
+        else:
+            audit = verify(
+                tmp_path,
+                report,
+                compiled,
+                _sha(design),
+                CANDIDATE,
+                binaries,
+                _sha(trust_path),
+            )
+            assert audit["reduce-motion"] == {
+                "signer": "qa",
+                "issuer": "offline",
+                "reason": waiver["reason"],
+                "issued_at": waiver["issued_at"],
+                "expires_at": expiry,
+                "payload_sha256": signed["payload_sha256"],
+            }
 
 
 def test_appforge_outcomes_retain_unobserved_rows_and_rejection_misses(tmp_path):

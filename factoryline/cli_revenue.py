@@ -455,6 +455,7 @@ _STAGE_INPUT_DEFAULTS = {
 _APPFORGE_NAMES = {
     **APPFORGE_SHORT_NAMES,
     "physical-release-matrix": "appforge-physical-release-matrix",
+    "prove": "appforge-prove",
 }
 _APPFORGE_COMMANDS = frozenset(_APPFORGE_NAMES.values())
 
@@ -478,6 +479,32 @@ def _add_appforge_evidence_commands(sub: Any) -> None:
     mode.add_argument("--expected-root")
     mode.add_argument("--cert-identity")
     dossier.add_argument("--cert-oidc-issuer")
+    dossier.add_argument("--trusted-waiver-root-sha256")
+    prove = sub.add_parser(
+        "appforge-prove",
+        help="Compile a brief and verify local submission evidence, or replay a pinned packet offline.",
+    )
+    modes = prove.add_mutually_exclusive_group(required=True)
+    modes.add_argument(
+        "--brief", help="Compile this brief before sealing the submission packet."
+    )
+    modes.add_argument(
+        "--verify",
+        help="Read-only verification of a sealed packet, using --expected-root.",
+    )
+    modes.add_argument(
+        "--org",
+        help="Verify a pinned multi-app policy and generate a seat-scoped report.",
+    )
+    prove.add_argument("--root", default=".")
+    prove.add_argument("--manifest", default=".factory/appforge/submission-input.json")
+    prove.add_argument(
+        "--expected-root",
+        help="Independent SHA-256 pin for the packet or organization policy.",
+    )
+    prove.add_argument("--trusted-waiver-root-sha256")
+    prove.add_argument("--out", help="Fresh packet output path for --brief.")
+    prove.add_argument("--json", action="store_true")
     dossier.add_argument("--json", action="store_true")
     outcomes = sub.add_parser(
         "appforge-outcomes",
@@ -879,6 +906,119 @@ def _command_appforge_dossier(args: Any, root: Path) -> dict:
         expected_root=args.expected_root,
         cert_identity=args.cert_identity,
         cert_oidc_issuer=args.cert_oidc_issuer,
+        trusted_waiver_root_sha256=getattr(args, "trusted_waiver_root_sha256", None),
+    )
+
+
+def _command_appforge_prove(args, root):
+    from .appforge_submission_assurance import appforge_submission_packet
+    from .appforge_design import compile_appforge_design
+    from .revenue_evidence import _read_json
+
+    if args.brief:
+        if args.expected_root:
+            raise ValueError("Supply an independent root during verification only.")
+        design = compile_appforge_design(
+            root, Path(args.brief), Path(".factory/appforge/design")
+        )
+        path = Path(args.manifest)
+        manifest, _ = _read_json(root, path)
+        ref = (
+            manifest.get("evidence", {}).get("design")
+            if isinstance(manifest.get("evidence"), dict)
+            else None
+        )
+        if not isinstance(ref, dict) or ref.get("sha256") != design["contract_sha256"]:
+            raise ValueError(
+                "Bind evidence.design to the newly compiled design contract."
+            )
+        out = Path(args.out or ".factory/appforge/submission-packet.json")
+        return appforge_submission_packet(
+            root,
+            path,
+            out=out,
+            trusted_waiver_root_sha256=args.trusted_waiver_root_sha256,
+        )
+    if args.out or not args.expected_root:
+        raise ValueError(
+            "Read-only verification needs --expected-root and cannot write --out."
+        )
+    if args.org:
+        return _org_proof(root, args, appforge_submission_packet)
+    return appforge_submission_packet(
+        root,
+        Path(args.verify),
+        expected_root=args.expected_root,
+        trusted_waiver_root_sha256=args.trusted_waiver_root_sha256,
+    )
+
+
+def _org_proof(root, args, verify):
+    from . import file_sha256, compat_sha
+    from .revenue_evidence import _local, _read_json
+
+    path = _local(root, Path(args.org))
+    if file_sha256(path) != args.expected_root:
+        raise ValueError("Organization policy digest mismatch.")
+    policy, _ = _read_json(root, path)
+    if type(policy.get("require_mutation", True)) is not bool:
+        raise ValueError("require_mutation must be a boolean.")
+    apps = policy.get("apps")
+    if (
+        policy.get("schema") != "factory.appforge.org.v1"
+        or not isinstance(apps, list)
+        or not 1 <= len(apps) <= 100
+    ):
+        raise ValueError("Supply a pinned policy with 1 to 100 app entries.")
+    records = []
+    seen = set()
+    for row in apps:
+        record = _org_entry(root, row, policy, verify)
+        if record["app"] in seen:
+            raise ValueError("Duplicate app identity.")
+        seen.add(record["app"])
+        records.append(record)
+    if file_sha256(path) != args.expected_root:
+        raise ValueError("Organization policy changed during review.")
+    body = dict(
+        schema="factory.appforge.org-audit.v1",
+        policy_sha256=args.expected_root,
+        apps=records,
+        authority="read_only",
+    )
+    return dict(
+        body, receipt_sha256=compat_sha(body), ok=True, marker="APPFORGE_ORG_VERIFIED"
+    )
+
+
+def _org_entry(root, row, policy, verify):
+    from .revenue_evidence import _local
+
+    keys = ("app", "seat", "workspace", "packet", "expected_root")
+    if not isinstance(row, dict) or not all(
+        isinstance(row.get(k), str) and row[k].strip() for k in keys
+    ):
+        raise ValueError(
+            "Each app needs a name, responsible seat, workspace and pinned packet."
+        )
+    workspace = (root / row["workspace"]).resolve()
+    if not workspace.is_relative_to(root) or not workspace.is_dir():
+        raise ValueError("App workspace must stay inside the organization root.")
+    path = _local(workspace, Path(row["packet"]))
+    result = verify(
+        workspace,
+        path,
+        expected_root=row["expected_root"],
+        trusted_waiver_root_sha256=policy.get("waiver_root_sha256"),
+    )
+    if policy.get("require_mutation", True) and "mutation" not in result["input"]:
+        raise ValueError("Organization policy requires device mutation evidence.")
+    return dict(
+        app=row["app"],
+        seat=row["seat"],
+        candidate=result["candidate"],
+        packet_root=result["root_sha256"],
+        waivers=result.get("verified", {}).get("prestige_waivers", {}),
     )
 
 
@@ -1051,6 +1191,26 @@ def _advance_appforge_batch_target(args: Any, root: Path) -> dict:
     return {"target": str(root), **result}
 
 
+def _mobile_matrix_blocker(root):
+    """Do not promote a complete or dossier handoff past stale physical evidence."""
+    from .appforge_evidence_kit import appforge_init_projection
+    from .appforge_device_reality import verify_physical_release_matrix
+
+    current = appforge_init_projection(root).get("latest") or {}
+    candidate = current.get("candidate")
+    if not candidate and not current.get("mobile_workflow"):
+        return None
+    path = Path(".factory/appforge/physical-release-matrix.json")
+    evidence = verify_physical_release_matrix(root, path)
+    if (
+        not candidate
+        or evidence.get("ok") is not True
+        or evidence.get("candidate") != candidate
+    ):
+        return f"Verify the current iOS and Android builds with factory appforge physical-release-matrix --matrix {path.as_posix()} --json"
+    return None
+
+
 def _advance_appforge_target(
     args: Any, root: Path, steps: list[dict] | None = None
 ) -> dict:
@@ -1066,6 +1226,17 @@ def _advance_appforge_target(
     stop = "step limit reached"
     for _ in range(len(_NEXT_CHAIN)):
         step = appforge_next(root)
+        if step["stage"] in {"complete", "dossier", "submission-assurance"}:
+            if issue := _mobile_matrix_blocker(root):
+                steps.append(
+                    dict(
+                        stage="physical-release-matrix",
+                        marker="APPFORGE_PHYSICAL_RELEASE_MATRIX_BLOCKED",
+                        ok=False,
+                    )
+                )
+                stop = issue
+                break
         stop = _advance_stop(step, args.through_evidence_gates) or ""
         if stop:
             break
@@ -1127,6 +1298,7 @@ _COMMANDS = {
     "appforge-mobile-evidence": _command_appforge_mobile_evidence,
     "appforge-ci-export": _command_appforge_ci_export,
     "appforge-dossier": _command_appforge_dossier,
+    "appforge-prove": _command_appforge_prove,
     "appforge-outcomes": _command_appforge_outcomes,
     "appforge-device-first-proof": _command_appforge_device_first_proof,
     "appforge-physical-release-matrix": _command_appforge_physical_release_matrix,
@@ -1150,16 +1322,25 @@ def _render_mobile_build(payload: dict) -> None:
     )
 
 
-def _render_text_command(command: str, payload: dict, root: Path | None = None) -> None:
-    print(payload.get("marker", "REVENUEFORGE_OK"))
-    if payload.get("receipt_sha256"):
-        print(f"receipt     : {payload['receipt_sha256']}")
-    if command == "appforge-advance":
-        _print_advance(payload)
+def _export_guidance(command, payload):
     if command == "appforge-ci-export":
         print(f"Add under provider_results[{payload['provider']}]:")
         print(json.dumps(payload["reference"], sort_keys=True))
         print(payload["next_action"])
+
+
+def _render_text_command(command: str, payload: dict, root: Path | None = None) -> None:
+    print(payload.get("marker", "REVENUEFORGE_OK"))
+    if payload.get("receipt_sha256"):
+        print(f"receipt     : {payload['receipt_sha256']}")
+    if command == "appforge-prove":
+        print(
+            "Verification root",
+            payload.get("root_sha256", payload.get("policy_sha256")),
+        )
+    if command == "appforge-advance":
+        _print_advance(payload)
+    _export_guidance(command, payload)
     if command in {"appforge-status", "appforge-next"}:
         from .appforge_design import appforge_status_lines
 
@@ -1229,7 +1410,10 @@ def _print_blocked_reasons(payload: dict) -> None:
 
 def _print_appforge_next(command: str, root: Path) -> None:
     """After an AppForge producer, print the chain's next step so `next` need not be run separately."""
-    if command not in _APPFORGE_COMMANDS or command == "appforge-ci-export":
+    if command not in _APPFORGE_COMMANDS or command in {
+        "appforge-ci-export",
+        "appforge-prove",
+    }:
         return
     from .appforge_design import _next_line, appforge_next
 
