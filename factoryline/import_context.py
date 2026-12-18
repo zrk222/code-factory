@@ -233,6 +233,7 @@ def fingerprint_epoch(memo, state):
         active=False,
         query_facts=None,
         provider_walks={},
+        provider_imports={},
         provider_digests=MappingProxyType(
             {
                 raw: hashlib.sha256(raw).hexdigest()
@@ -266,6 +267,7 @@ def fingerprint_epoch(memo, state):
     finally:
         epoch.active = False
         epoch.provider_walks.clear()
+        epoch.provider_imports.clear()
         epoch.provider_digests = None
         epoch.provider_inputs.clear()
         _FINGERPRINT_EPOCH.reset(token)
@@ -301,6 +303,7 @@ def _fingerprint_epoch_helpers():
     """Use the producer's existing callable identity/code epoch protocol."""
     from . import credential_role_constructor_provider as provider
     from . import credential_role_identity_effects as effects
+    from . import review_audits
 
     return (
         fingerprint_epoch,
@@ -355,6 +358,8 @@ def _fingerprint_epoch_helpers():
         _owned_ast_query_facts,
         _owned_ast_query_nodes,
         provider_walk,
+        provider_imports,
+        review_audits.provider_imports,
         provider_inputs,
         provider_registry_possible,
         MappingProxyType,
@@ -404,6 +409,24 @@ def provider_walk(index, tree, excluded, callback):
     if tree not in epoch.provider_walks:
         epoch.provider_walks[tree] = tuple(ast.walk(tree))
     return epoch.provider_walks[tree]
+
+
+def provider_imports(nodes):
+    """Project only ordered import syntax. Never cache aliases or policy decisions."""
+    if type(nodes) is not tuple or not nodes or type(nodes[0]) is not ast.Module:
+        return nodes
+    epoch = _FINGERPRINT_EPOCH.get()
+    tree = nodes[0]
+    if (
+        not getattr(epoch, "active", False)
+        or epoch.provider_walks.get(tree) is not nodes
+    ):
+        return nodes
+    if tree not in epoch.provider_imports:
+        epoch.provider_imports[tree] = tuple(
+            n for n in nodes if isinstance(n, (ast.Import, ast.ImportFrom))
+        )
+    return epoch.provider_imports[tree]
 
 
 def provider_inputs(nodes):
@@ -626,7 +649,7 @@ def _shell_import_aliases(nodes, audit, provider, *, package=None):
     from .mock_fixture_provenance import _django_import_rows
 
     origins, relative = defaultdict(set), {}
-    for node in nodes:
+    for node in provider_imports(nodes):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 root = alias.name.split(".")[0]

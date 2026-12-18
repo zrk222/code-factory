@@ -3061,6 +3061,8 @@ def test_fingerprint_epoch_rejects_boundary_source_mutations(
         "_structural_ast_leaf_digest",
         "_structural_ast_fields",
         "provider_walk",
+        "provider_imports",
+        "alias-imports",
         "provider_inputs",
         "_iter_ast_nodes",
         "bind_fingerprint_epoch",
@@ -3082,6 +3084,7 @@ def test_fingerprint_epoch_rejects_helper_binding_and_code_drift(
     targets = {
         "lease-factory": (context.fingerprint_epoch, "__wrapped__"),
         "binding-alias": (identity, "bind_fingerprint_epoch"),
+        "alias-imports": (audit, "provider_imports"),
         "validate": (SourceSnapshotIndex, "validate"),
         "ast-match": (provider, "_ast_matches_source"),
         "memo-valid": (ClassChainMemo, "valid"),
@@ -3267,6 +3270,55 @@ def query_facts_memo(tmp_path):
     memo = ClassChainMemo(index, {}, {}, audit)
     index.class_chain_memo = memo
     return memo, paths
+
+
+def test_provider_imports_only_reuse_exact_owned_walks(tmp_path):
+    from factoryline import import_context as context
+
+    index, paths = _snapshot(
+        tmp_path,
+        {
+            "source.py": (
+                "import sys as runtime\nfrom . import shared\n"
+                "def nested():\n    import alpha as choice\n    import beta as choice\n"
+            )
+        },
+    )
+    path = paths["source.py"]
+    tree = index.snapshots[path]
+    memo = ClassChainMemo(index, {}, {}, audit)
+    index.class_chain_memo = memo
+    unowned = tuple(ast.walk(tree))
+    assert context.provider_imports(unowned) is unowned
+    with memo.analysis_batch() as batch:
+        assert index.validate(path)
+        nodes = context.provider_walk(index, tree, (), None)
+        imports = context.provider_imports(nodes)
+        assert imports == tuple(
+            n for n in unowned if isinstance(n, (ast.Import, ast.ImportFrom))
+        )
+        assert context.provider_imports(nodes) is imports
+        filtered = context.provider_walk(index, tree, [tree.body[0]], None)
+        for other in (unowned, filtered, context.provider_walk(index, tree, (), bool)):
+            assert context.provider_imports(other) is other
+        assert audit._security_aliases(nodes) == audit._security_aliases(unowned)
+        aliases = context._shell_import_aliases
+        assert aliases(nodes, audit, "alpha") is None
+        assert aliases(nodes, audit, "other", package="a") == aliases(
+            unowned, audit, "other", package="a"
+        )
+        assert aliases(nodes, audit, "other", package="a")["shared"] == "a.shared"
+        assert aliases(nodes, audit, "other", package="b")["shared"] == "b.shared"
+        audit._security_aliases(nodes).clear()
+        assert audit._security_aliases(nodes)["runtime"] == "sys"
+    assert batch.accepted
+    assert context.provider_imports(nodes) is nodes
+    with memo.analysis_batch() as batch:
+        assert index.validate(path)
+        fresh = context.provider_walk(index, tree, (), None)
+        assert context.provider_imports(fresh) is not imports
+        tree.body[0].names[0].name = "changed"
+    assert not batch.accepted
 
 
 def test_provider_walk_reuses_only_owned_unfiltered_syntax(query_facts_memo):
