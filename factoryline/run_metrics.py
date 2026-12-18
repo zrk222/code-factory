@@ -60,6 +60,62 @@ def classification_metrics(counts: dict[str, int]) -> dict[str, Any]:
     }
 
 
+LAUNCH_CORPUS_SHA256 = (
+    "deaac47c57169751d7476bbe046bc35232d61549cdf98340d567b2e213ed4ce1"
+)
+
+
+def run_launch_benchmark():
+    """Evaluate the pinned synthetic rule cases, including unexpected findings."""
+    from .appforge_quality_audit import _launch_case_findings
+
+    corpus = Path(__file__).parent / "data" / "launch-regression-v1.json"
+    cases = json.loads(corpus.read_bytes())
+    pin = hashlib.sha256(canonical_bytes(cases)).hexdigest()
+    if pin != LAUNCH_CORPUS_SHA256:
+        raise BenchmarkError(
+            "E_LAUNCH_PIN", "Seeded Launch Check fixture digest changed"
+        )
+    counts = dict(tp=0, fp=0, tn=0, fn=0)
+    rows = []
+    for case in cases:
+        observed = _launch_case_findings(case)
+        expected = case["expected"]
+        if expected:
+            counts["tp" if expected[0] in observed else "fn"] += 1
+        else:
+            counts["fp" if observed else "tn"] += 1
+        rows.append(dict(id=case["id"], expected=expected, observed=observed))
+    metrics = classification_metrics(counts)
+    metrics.update(
+        fpr=counts["fp"] / metrics["n_negative"],
+        fpr_ci95_wilson=_wilson(counts["fp"], metrics["n_negative"]),
+    )
+    receipt = dict(
+        schema="factory.launch-regression.v1",
+        corpus_sha256=pin,
+        distinct_from_q16_heldout=True,
+        scanner_sha256={
+            name: hashlib.sha256(
+                (Path(__file__).parent / name).read_text(encoding="utf-8").encode()
+            ).hexdigest()
+            for name in (
+                "appforge_quality_audit.py",
+                "security_sensors/fast_checks.py",
+                "run_metrics.py",
+            )
+        },
+        metrics=metrics,
+        cases=rows,
+        claim_boundary="Public synthetic rule fixtures; case-level regression rates only.",
+        decision="PASS"
+        if all(r["expected"] == r["observed"] for r in rows)
+        else "BLOCKED",
+    )
+    receipt["receipt_sha256"] = hashlib.sha256(canonical_bytes(receipt)).hexdigest()
+    return receipt
+
+
 def _runs_dir(root: Path, *, create: bool = True) -> Path:
     path = Path(root).resolve() / ".factory" / "runs"
     if create:

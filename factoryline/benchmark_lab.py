@@ -25,6 +25,7 @@ from .run_metrics import (
     BenchmarkError as BenchmarkError,
     classification_metrics as _public_metrics,
     _wilson as _wilson,
+    run_launch_benchmark as run_launch_benchmark,
 )
 
 
@@ -485,8 +486,18 @@ def run_public_benchmark(corpus: Path | None = None) -> dict[str, Any]:
 
 def main() -> int:
     """Print a measured run of the built-in public seeded corpus."""
-    print(json.dumps(run_public_benchmark(), indent=2, sort_keys=True))
-    return 0
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--launch",
+        action="store_true",
+        help="score the pinned Launch Check regression corpus",
+    )
+    launch = parser.parse_args().launch
+    receipt = run_launch_benchmark() if launch else run_public_benchmark()
+    print(json.dumps(receipt, indent=2, sort_keys=True))
+    return int(launch and receipt["decision"] != "PASS")
 
 
 if __name__ == "__main__":
