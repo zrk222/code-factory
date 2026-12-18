@@ -930,9 +930,9 @@ def _retire_operation(old, row):
         _bind_display_check(row, summary)
     marker = old.with_name("attention-" + compat_sha(_retry_key(row)) + ".json")
     _rotate_attention(old, row, marker)
-    if alias := _format_retry(row):
+    if alias := _alternate_retry(row):
         previous = old.with_name("attention-" + compat_sha(alias) + ".json")
-        if live_record(previous).get("exit_code") == 2:
+        if _retry_applicable(live_record(previous), row):
             _rotate_attention(old, row, previous)
     old.unlink(missing_ok=True)
     old.with_suffix(".current").unlink(missing_ok=True)
@@ -1071,6 +1071,10 @@ class LiveOperation:
             self.state["format_target_sha256"] = alias
         if action == "scan" and scan_scope and (pin := scan_scope(target)):
             self.state["static_scope_sha256"] = pin
+            root, flags = target
+            if "--recheck-review" in flags:
+                original = tuple(a for a in flags if a != "--recheck-review")
+                self.state["review_target_sha256"] = compat_sha((root, original))
 
     @staticmethod
     def _rotate_history(directory):
@@ -1296,17 +1300,12 @@ def _operation_fields(row):
     elapsed, exit_code = row.get("elapsed_ms"), row.get("exit_code")
     filename = _display_file(row.get("input_file")) if status == "running" else None
     return {
-        **(
-            {"target_sha256": pin}
-            if re.fullmatch("[a-f0-9]{64}", str(pin := row.get("target_sha256")))
-            else {}
-        ),
+        **{
+            key: row[key]
+            for key in ("target_sha256", "format_target_sha256", "review_target_sha256")
+            if _weekly_digest(row.get(key))
+        },
         **({"current_file": filename} if filename else {}),
-        **(
-            {"format_target_sha256": row["format_target_sha256"]}
-            if _weekly_digest(row.get("format_target_sha256"))
-            else {}
-        ),
         **(
             {"verdict": row["verdict"]}
             if action == "check" and row.get("verdict") in ("INCOMPLETE", "BLOCK")
@@ -3407,16 +3406,36 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
     }
 
 
-def _format_retry(row):
-    pin = row.get("format_target_sha256")
-    if (
-        row.get("brick") == "prestige"
-        and row.get("action") == "challenge"
-        and _successful_retry(row)
-        and _weekly_digest(pin)
+def _alternate_retry(row):
+    if not _successful_retry(row):
+        return None
+    if row.get("brick") == "prestige" and row.get("action") == "challenge":
+        pin = row.get("format_target_sha256")
+    elif (
+        row.get("brick") == "factory"
+        and row.get("action") == "scan"
+        and row.get("verdict") == "STATIC_CLEAN"
+        and row.get("observations") == 0
+        and _weekly_digest(row.get("receipt_sha256"))
     ):
-        return ("prestige", "challenge", pin)
+        pin = row.get("review_target_sha256")
+    else:
+        return None
+    if _weekly_digest(pin):
+        return row["brick"], row["action"], pin
     return None
+
+
+def _retry_applicable(old, new):
+    if new.get("brick") == "prestige":
+        return old.get("exit_code") == 2
+    return (
+        old.get("host") == new.get("host")
+        and old.get("exit_code") == 0
+        and old.get("verdict") == "BLOCK"
+        and bool(old.get("observations"))
+        and _weekly_digest(old.get("receipt_sha256"))
+    )
 
 
 def _notice(row):
@@ -3491,7 +3510,7 @@ def _remember_display_scope(row, scoped_success, formats):
         return
     if _notice(row) and not row["observations"]:
         scoped_success.setdefault(_status_key(row), started)
-    if alias := _format_retry(row):
+    if alias := _alternate_retry(row):
         formats.setdefault(alias, (started, row))
 
 
@@ -3518,9 +3537,13 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
             continue
         _remember_display_scope(row, scoped_success, formats)
         previous = latest_by_brick.setdefault(brick, row)
-        retry = successes.get(identity) or (
-            formats.get(identity) if row.get("exit_code") == 2 else None
-        )
+        retry = successes.get(identity)
+        if (
+            not retry
+            and (other := formats.get(identity))
+            and _retry_applicable(row, other[1])
+        ):
+            retry = other
         _record_recovery(row, previous, retry)
         if _open_priority(row, previous):
             latest_by_brick[brick] = row

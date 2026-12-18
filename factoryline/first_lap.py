@@ -1397,6 +1397,44 @@ def _baseline_entries(raw: bytes, today, policy: dict | None = None) -> dict:
     return {"entries": entries, "rename_sha256": renames}
 
 
+def reviewed_scan_inputs(args, policy):
+    """Never renew a waiver or apply baseline suppression on a repair recheck."""
+    if getattr(args, "no_baseline", False):
+        if getattr(args, "recheck_review", False):
+            raise ValueError("Review rechecks require a baseline.")
+        return None
+    baseline = load_scan_baseline(
+        Path(args.root), getattr(args, "baseline", None), policy=policy
+    )
+    if not getattr(args, "recheck_review", False):
+        return baseline
+    if not args.update_baseline or args.deep or not args.json or args.sarif_out:
+        raise ValueError(
+            "--recheck-review needs the original review flags, --static-only and --json"
+        )
+    if not baseline or not _matches_prior_review(args, baseline["entries"]):
+        raise ValueError(
+            "No matching baseline review. Check owner, reason, ticket and disputed IDs."
+        )
+    args.update_baseline = False
+    args.fail_on = "low"
+    return None
+
+
+def _matches_prior_review(args, entries):
+    disputed = set(args.dispute or ())
+    bound = {
+        row["finding_id"]
+        for row in entries
+        if all(
+            row.get(k) == getattr(args, k)
+            for k in ("owner", "reason", "ticket", "approver")
+        )
+        and (row.get("disposition") == "false_positive") == bool(disputed)
+    }
+    return disputed <= bound if disputed else bool(bound)
+
+
 def load_scan_baseline(
     root: Path, relative: str | None = None, *, today=None, policy=None
 ):
