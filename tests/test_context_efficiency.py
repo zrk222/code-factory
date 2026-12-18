@@ -7834,7 +7834,7 @@ def test_spawned_scan_failure_is_recorded_and_not_retried(
     assert starts == [2]
     assert first_dispatch["fallback"] == "OSError: spawn unavailable"
     assert second_dispatch["fallback"].startswith("pool disabled")
-    assert first_dispatch["mode"] == second_dispatch["mode"] != "spawn"
+    assert {first_dispatch["mode"], second_dispatch["mode"]} <= {"serial", "fork"}
     assert first["audit_sha256"] == second["audit_sha256"]
     assert "scan_dispatch" not in first
 
