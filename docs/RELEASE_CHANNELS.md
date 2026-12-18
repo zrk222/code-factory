@@ -13,6 +13,15 @@ runtime safety. PyPI and Hugging Face environments do not require a second
 human. Keep the release draft until applicable review, quality and publication
 checks are satisfied.
 
+Core publication runs the registered 161-case regression on the approved
+commit, including core-only builds and reused release artifacts. A failed or
+skipped replay blocks publication. Ordinary PRs replay when a registered
+input changes. To recheck a published core tag separately, run
+`gh workflow run registered-recall.yml --ref main -f release_tag=v0.53.1`.
+Download `registered-recall-retention` from that run. Compare the commit
+in `binding.json` to the tag and the SHA-256 to `receipt.json`. These cases
+are exposed regression tests. They do not measure held-out recall.
+
 The PR architecture job also runs `factory audit governance --base <base SHA>`.
 It blocks edits to dated self-audit JSON and the explicit conflicting
 second-human review rules that previously escaped review. Muse receipt

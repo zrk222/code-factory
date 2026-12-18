@@ -602,7 +602,18 @@ def live_directory(root: Path, *, create: bool = False) -> Path:
 def _live_directory_at(workspace: Path, *, create: bool = False) -> Path:
     """Share only a frame's resolved root. Recheck links on every directory access."""
     state = _local_directory(workspace / ".factory", create=create)
-    return _local_directory(state / ("live" + _scope()[0]), create=create)
+    directory = _local_directory(state / ("live" + _scope()[0]), create=create)
+    if create and (workspace / ".git").exists():
+        from .repo_coordination import install_local_ignore
+
+        # Older workspaces already have a .factory/.gitignore. Never rewrite it.
+        install_local_ignore(
+            directory / ".gitignore",
+            b"/.gitignore\n/viewer.json\n/viewer-builds.json\n/viewer.lock\n"
+            b"/panel.json\n/popup-[0-9]*.once\n/fleet-counts.json\n/bridge-report.json\n"
+            b"/operation-*.json\n/operation-*.daily\n",
+        )
+    return directory
 
 
 def live_record(path: Path) -> dict[str, Any]:
@@ -3761,7 +3772,7 @@ def activity_identity(root: Path) -> dict:
 _LIVE_SSE_LOCK = threading.Lock()
 _LIVE_SSE_CLIENTS = 0
 _LIVE_SSE_MAX_SECONDS = 55.0
-_LIVE_SSE_KEEPALIVE_SECONDS = 15.0
+_LIVE_SSE_CONFIRM_SECONDS = 2.5  # Below the five-second read freshness limit.
 
 
 def _package_view(root, persisted_intent_view):
@@ -3897,8 +3908,9 @@ class _LiveTransport:
                     self.wfile.flush()
                     last_etag = etag
                     last_sent = _real_monotonic()
-                elif _real_monotonic() - last_sent >= _LIVE_SSE_KEEPALIVE_SECONDS:
-                    self.wfile.write(b": keepalive\n\n")
+                elif _real_monotonic() - last_sent >= _LIVE_SSE_CONFIRM_SECONDS:
+                    # Only a successful identical snapshot can renew this frame.
+                    self.wfile.write(f": unchanged {etag}\n\n".encode("ascii"))
                     self.wfile.flush()
                     last_sent = _real_monotonic()
                 remaining = _LIVE_SSE_MAX_SECONDS - (_real_monotonic() - started)

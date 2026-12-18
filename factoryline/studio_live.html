@@ -4099,7 +4099,9 @@
         resetScope();
         paintCoach(data);
       }
-      if (scopePending || (!force && scopePoll && performance.now()-scopePoll<12000)) return;
+      // Leave room for the next stream confirmation before the 15s scope limit.
+      const interval=streamActive ? 10000 : 12000;
+      if (scopePending || (!force && scopePoll && performance.now()-scopePoll<interval)) return;
       scopePending=true;
       const seq=++scopeSequence;
       const headers={"X-Factory-Studio-Token":token};
@@ -4872,6 +4874,13 @@
       const current = () => streamController === controller && epoch === agentEpoch &&
         generation === checkGeneration && !paused && !document.hidden;
       let idle = setTimeout(() => controller.abort(), 3500);
+      function confirmFrame() {
+        clearTimeout(idle);
+        idle = setTimeout(() => controller.abort(), 5000);
+        bindAgentFrame(epoch);
+        refreshScope();
+        paintAgent();
+      }
       try {
         const response = await fetch("/api/live/stream", {
           headers: {"X-Factory-Studio-Token": token, "Accept": "text/event-stream"},
@@ -4886,17 +4895,20 @@
         // Polling remains authoritative until a complete frame arrives.
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
-        let buffer = "";
+        let buffer = "", frameId = null;
         while (current()) {
           const {value, done} = await reader.read();
           if (done || !current() || controller.signal.aborted) break;
-          clearTimeout(idle);
-          idle = setTimeout(() => controller.abort(), 20000);
           buffer += decoder.decode(value, {stream: true});
           let sep;
           while ((sep = buffer.indexOf("\n\n")) !== -1) {
             const chunk = buffer.slice(0, sep);
             buffer = buffer.slice(sep + 2);
+            if (confirmsFrame(chunk, frameId)) {
+              confirmFrame();
+              if (!controls.hidden && Date.now() >= nextCheck) checkReports();
+              continue;
+            }
             const dataLines = [];
             for (const line of chunk.split("\n")) {
               if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
@@ -4908,13 +4920,12 @@
               reconnect.hidden = true;
               if (current()) {
                 paint(frame);
+                frameId = /^event: frame\nid: ([a-f0-9]{64})\n/.exec(chunk)?.[1];
                 ++streamRevision;
                 setStreamState(true);
                 clearTimeout(timer);
                 idleTag = null;
-                bindAgentFrame(epoch);
-                refreshScope();
-                paintAgent();
+                confirmFrame();
               }
             } catch { throw new Error("Invalid live frame"); }
           }
@@ -4963,6 +4974,9 @@
     let agentFrameAt = null, agentRevision = "", agentBody = "";
     // A response from a poll started before a recheck can still carry the old PASS.
     let agentEpoch={};
+    function confirmsFrame(chunk, id) {
+      return pinOK(id) && chunk === `: unchanged "${id}"`;
+    }
     function bindAgentFrame(epoch) {
       agentFrameAt=epoch && epoch===agentEpoch ? performance.now() : null;
     }

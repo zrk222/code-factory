@@ -689,6 +689,40 @@ def test_reuse_rejects_invalid_run_id_before_api(reuse_api, monkeypatch, run_id)
         )
 
 
+def test_ci_and_release_share_the_pinned_recall_gate():
+    import yaml
+
+    directory = WORKFLOW.parent
+    ci = yaml.safe_load((directory / "ci.yml").read_text())["jobs"]
+    release = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    replay = yaml.safe_load((directory / "registered-recall.yml").read_text())
+    job = replay["jobs"]["replay"]
+    assert replay["permissions"] == {"contents": "read"}
+    assert "if" not in job and "continue-on-error" not in job
+    assert job["timeout-minutes"] == 35
+    assert job["runs-on"] == "windows-latest"
+    pr = ci["registered-recall-retention"]
+    gate = release["validate_recall"]
+    assert pr["uses"] == gate["uses"] == "./.github/workflows/registered-recall.yml"
+    assert pr["with"]["candidate_sha"] == "${{ github.sha }}"
+    assert (
+        gate["with"]["candidate_sha"] == "${{ needs.guard.outputs.candidate_commit }}"
+    )
+    assert "registered-recall.yml" in ci["registered-recall-scope"]["steps"][1]["run"]
+    assert "if" not in gate and "secrets" not in gate
+    steps = job["steps"]
+    assert steps[0]["with"]["persist-credentials"] is False
+    assert "inputs.candidate_sha" in steps[0]["with"]["ref"]
+    assert "$actual -cne $env:CANDIDATE" in steps[1]["run"]
+    check = steps[-2]
+    assert "if" not in check and "continue-on-error" not in check
+    assert "node scripts/verify_registered_recall.mjs" in check["run"]
+    assert "$receipt.summary.verified_bindings -ne 161" in check["run"]
+    assert "receipt_sha256" in check["run"] and "source_commit" in check["run"]
+    assert steps[-1]["with"]["if-no-files-found"] == "error"
+    assert "binding.json" in steps[-1]["with"]["path"]
+
+
 def test_reuse_wiring_preserves_protected_normal_and_isolated_recovery_paths():
     import yaml
 
