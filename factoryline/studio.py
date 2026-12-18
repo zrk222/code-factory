@@ -3754,6 +3754,9 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             return live.check_live_stage(root, self.headers.get("X-Factory-Stage"))
         if self.path == "/api/live/studio":
             return {"status": _latest_reviewed_proof(self.studio_root)["status"]}
+        return self._package_status(root)
+
+    def _package_status(self, root):
         from .continuation import persisted_intent_view
 
         return live._package_view(root, persisted_intent_view)
