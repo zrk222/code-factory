@@ -3,6 +3,20 @@
 Version 0.19 adds a supervised tenant lifecycle to the hosted PR-assurance
 adapter. It is a deployable reference control plane, not a managed service.
 
+## Verify tenant boundaries locally
+
+In a trusted development checkout with pytest and enterprise dependencies, run
+`factory enterprise tenant-isolation-audit --json`. This runs the pinned local
+checks in a child process. Missing, changed, failed or skipped tests prevent
+signing. The result contains the observed test IDs, source and JUnit hashes,
+an Ed25519 envelope and an ephemeral verification root. Keep the envelope
+and receipt together. That root alone cannot establish operator identity.
+
+The checks cover in-process authorization, installation state, retention,
+SQLite leases across separate workspaces and explicitly separate disk cache
+directories. They do not certify shared caches, a deployed database or live
+production isolation. Review test changes before refreshing the source pins.
+
 ## Authority model
 
 ```mermaid

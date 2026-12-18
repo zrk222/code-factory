@@ -1,0 +1,31 @@
+name: Local tenant isolation evidence
+on:
+  pull_request:
+    paths:
+      - 'factoryline/**'
+      - 'api/index.py'
+      - 'tests/test_hosted_control.py'
+      - 'tests/test_meta_connector_api.py'
+      - '.github/workflows/tenant-isolation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  local-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e ".[dev,enterprise]"
+      - run: python -m pytest -q tests/test_hosted_control.py::test_isolation_receipt_requires_exact_passes tests/test_hosted_control.py::test_local_isolation_receipt_binds_observations_and_signer
+      - run: factory enterprise tenant-isolation-audit --json > tenant-isolation-receipt.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: local-tenant-isolation-receipt
+          path: tenant-isolation-receipt.json
+          if-no-files-found: error
