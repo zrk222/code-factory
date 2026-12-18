@@ -366,3 +366,36 @@ def read_review(index, reasons):
         }
     except (TypeError, KeyError, ValueError, AttributeError):
         return None
+
+
+def verified_bricks(lanes, digest, audit):
+    """Project only unanimous, digest-bearing module results. No feature names."""
+    modules = {"specline", "forgeline", "hsf", "prestige"}
+    rows = [row for row in lanes if row.get("lane") == "assembly"]
+    passed = modules.copy() if rows else set()
+    for row in rows:
+        stages = row.get("stages")
+        if (
+            row.get("state") != "PASS"
+            or not digest(row.get("verification_sha256"))
+            or not isinstance(stages, dict)
+        ):
+            return []
+        passed.intersection_update(k for k in modules if stages.get(k) == "passed")
+    passed.update(_standalone_bricks(lanes, digest, audit))
+    return sorted("forge" if k == "forgeline" else k for k in passed)
+
+
+def _standalone_bricks(lanes, digest, audit):
+    for lane, brick in (("appforge", "appforge"), ("red_team", "redteam")):
+        records = [r for r in lanes if r.get("lane") == lane]
+        if (
+            len(records) != 1
+            or records[0].get("state") != "PASS"
+            or not digest(records[0].get("receipt_sha256"))
+        ):
+            continue
+        if lane == "appforge" or (
+            records[0].get("authority") == "observed_external" and audit(records[0])
+        ):
+            yield brick
