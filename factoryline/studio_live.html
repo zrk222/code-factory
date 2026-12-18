@@ -2126,7 +2126,32 @@
   </main>
   <script>
     "use strict";
-    const token = __FACTORY_TOKEN__;
+    let token = __FACTORY_TOKEN__;
+    let tokenRefreshPromise = null;
+    async function refreshSessionToken() {
+      if (tokenRefreshPromise) return tokenRefreshPromise;
+      tokenRefreshPromise = (async () => {
+        try {
+          const res = await fetch(location.pathname + location.search, {
+            cache: "no-store",
+            signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(3500) : undefined,
+          });
+          if (!res.ok) return false;
+          const html = await res.text();
+          const match = /\b(?:let|const)\s+token\s*=\s*("(?:[^"\\]|\\.)*")/.exec(html);
+          if (!match) return false;
+          const next = JSON.parse(match[1]);
+          if (typeof next === "string" && next.length >= 16) {
+            token = next;
+            streamDisabled = false;
+            failures = 0;
+            return true;
+          }
+        } catch {}
+        return false;
+      })().finally(() => { tokenRefreshPromise = null; });
+      return tokenRefreshPromise;
+    }
     const query = new URLSearchParams(location.search);
     const requestedTheme = query.get("theme");
     const compactPanel = query.get("panel") === "1";
@@ -4910,6 +4935,9 @@
           signal: controller.signal,
         });
         if (!current()) return;
+        if (response.status === 403 && await refreshSessionToken()) {
+          throw new Error("token refreshed");
+        }
         const isStream = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() === "text/event-stream";
         if (!response.ok || !response.body || !isStream) {
           if (response.ok || response.status === 404 || response.status === 405) streamDisabled = true;
@@ -4969,7 +4997,8 @@
             timer = setTimeout(poll, isActive ? 350 : 750);
           }
           if (!streamDisabled) {
-            streamReconnectTimer = setTimeout(startStream, 1500);
+            const delay = Math.min(3000, 500 * 2 ** Math.min(failures, 3)) + Math.floor(Math.random() * 200);
+            streamReconnectTimer = setTimeout(startStream, delay);
           }
         }
       }
@@ -5337,6 +5366,10 @@
           if (!controls.hidden && Date.now() >= nextCheck) checkReports();
           return;
         }
+        if (response.status === 403 && await refreshSessionToken()) {
+          idleTag = null;
+          return;
+        }
         if (!response.ok) throw new Error("Activity unavailable");
         const data = await response.json();
         if (generation!==checkGeneration || readRevision!==streamRevision || streamActive) return;
@@ -5353,49 +5386,72 @@
         if (generation!==checkGeneration || readRevision!==streamRevision || streamActive) return;
         idleTag = null;
         if (!paused && !document.hidden) {
-          isActive = false;
           failures++;
-          paintFoundryFloor();
-          agentFrameAt=null;
-          paintAgent();
-          resetScope();
-          workSignal.hidden = true;
-          seenCommands = undefined;
-          signal("offline", "Disconnected");
-          pilotCheck.disabled=true;
-          pilotNode("prepare-note").textContent="Disconnected. Reconnect before rechecking.";
-          if (!controls.hidden) {
-            keyJobs = 0;
-            reportRequest?.abort();
-            reportRequest = null;
-            controls.dataset.connection = "pending";
-            summary.hidden = readBrief.hidden = true;
-            health.textContent = "Live disconnected · reporting paused";
-            nextCheck = 0;
-          }
           reconnect.hidden = false;
-          for (const card of cards) {
-            if (card.dataset.running === "true") {
-              const failed = card.dataset.openError === "true";
-              card.dataset.state = failed ? "error" : "idle";
-              card.querySelector(".brick-state").textContent = failed ? "Needs attention" : "Idle";
+          if (failures < 2) {
+            signal("idle", "Reconnecting…");
+          } else {
+            isActive = false;
+            paintFoundryFloor();
+            agentFrameAt=null;
+            paintAgent();
+            resetScope();
+            workSignal.hidden = true;
+            seenCommands = undefined;
+            signal("offline", "Disconnected");
+            pilotCheck.disabled=true;
+            pilotNode("prepare-note").textContent="Auto-retrying local Code Factory Live connection…";
+            if (!controls.hidden) {
+              keyJobs = 0;
+              reportRequest?.abort();
+              reportRequest = null;
+              controls.dataset.connection = "pending";
+              summary.hidden = readBrief.hidden = true;
+              health.textContent = "Live reconnecting · auto-retrying";
+              nextCheck = 0;
             }
-            card.dataset.running = "false";
-            paintFile(card);
+            for (const card of cards) {
+              if (card.dataset.running === "true") {
+                const failed = card.dataset.openError === "true";
+                card.dataset.state = failed ? "error" : "idle";
+                card.querySelector(".brick-state").textContent = failed ? "Needs attention" : "Idle";
+              }
+              card.dataset.running = "false";
+              paintFile(card);
+            }
+            document.getElementById("bridge-status").dataset.state = "offline";
+            document.getElementById("bridge").dataset.phase = "idle";
+            dispatch = null;
+            paintHandoffs(null);
+            lastBridge = "";
+            document.getElementById("bridge-status").textContent = "Reconnecting…";
           }
-          document.getElementById("bridge-status").dataset.state = "offline";
-          document.getElementById("bridge").dataset.phase = "idle";
-          dispatch = null;
-          paintHandoffs(null);
-          lastBridge = "";
-          document.getElementById("bridge-status").textContent = "Disconnected";
         }
       } finally {
         inFlight = false;
-        const retry = failures ? Math.min(15000, 1800 * 2 ** (failures - 1)) : isActive ? 350 : 750;
+        const retry = failures
+          ? Math.min(3000, 400 * 2 ** Math.min(failures - 1, 3)) + Math.floor(Math.random() * 250)
+          : isActive ? 350 : 750;
         if (!paused && !document.hidden && !streamActive) timer = setTimeout(poll, retry);
       }
     }
+    function kickReconnect() {
+      if (paused || document.hidden) return;
+      clearTimeout(timer);
+      timer = null;
+      streamDisabled = false;
+      poll();
+      startStream();
+    }
+    window.addEventListener("online", kickReconnect);
+    window.addEventListener("focus", kickReconnect);
+    window.addEventListener("pageshow", kickReconnect);
+    setInterval(() => {
+      if (!paused && !document.hidden && !inFlight && !streamActive && !timer) {
+        poll();
+        startStream();
+      }
+    }, 8000);
     setInterval(() => {
       if (paused || document.hidden) fetch("/api/live/health", {signal: pollSignal()}).catch(() => {});
     }, 60000);
