@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import urlparse
 from importlib.metadata import PackageNotFoundError, version
 
+from .contract import load_json_object
 from .runtime_audit_common import (
     canonical_bytes,
     exact_keys,
@@ -283,13 +284,7 @@ def evaluate_benchmark(
 
 def load_benchmark_json(path: Path) -> dict[str, Any]:
     """Load one bounded benchmark JSON object for a review-only CLI input."""
-    try:
-        value = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise BenchmarkError("E_BENCHMARK_JSON", str(exc)) from exc
-    if not isinstance(value, dict):
-        raise BenchmarkError("E_BENCHMARK_JSON", "JSON must be an object")
-    return value
+    return load_json_object(path, BenchmarkError, "E_BENCHMARK_JSON")
 
 
 def _public_cases(corpus: Path, payload: bytes | None = None) -> tuple[dict, list]:

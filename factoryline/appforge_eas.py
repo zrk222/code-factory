@@ -8,6 +8,7 @@ Apple approval remain separate user-authorized actions.
 
 from __future__ import annotations
 
+from .contract import bounded_text
 from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
 from .contract import AtomicOutputExistsError, write_atomic_json as _atomic_json
@@ -66,13 +67,13 @@ def _local(root: Path, path: Path, *, exists: bool = True) -> Path:
 
 
 def _text(value: object, field: str, *, limit: int = 120) -> str:
-    result = str(value or "").strip()
-    if not result or len(result) > limit:
-        raise RevenueForgeError(
-            "APPFORGE_EAS_PROFILE_INVALID",
-            f"{field} must be a non-empty bounded string",
-        )
-    return result
+    return bounded_text(
+        value,
+        field,
+        limit=limit,
+        error_type=RevenueForgeError,
+        code="APPFORGE_EAS_PROFILE_INVALID",
+    )
 
 
 def _read_eas_config(root: Path, path: Path) -> tuple[dict[str, Any], Path]:

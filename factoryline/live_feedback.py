@@ -9,13 +9,13 @@ approves, publishes, deploys, signs, or uses credentials.
 from __future__ import annotations
 
 from hashlib import sha256
-import json
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import subprocess
 from time import monotonic
 from typing import Any
 
+from .contract import load_json_object
 from .deep_audit_io import strict_json
 from .repo_coordination import git_environment_without_overrides
 from .runtime_audit_common import canonical_bytes, exact_keys, reject_secret_material
@@ -440,13 +440,7 @@ def run_live_feedback(
 
 def load_live_json(path: Path) -> dict[str, Any]:
     """Load one bounded live-feedback manifest or receipt from JSON."""
-    try:
-        value = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise LiveFeedbackError("E_LIVE_JSON", str(exc)) from exc
-    if not isinstance(value, dict):
-        raise LiveFeedbackError("E_LIVE_JSON", "JSON must be an object")
-    return value
+    return load_json_object(path, LiveFeedbackError, "E_LIVE_JSON")
 
 
 _INCIDENT_SCHEMA = "factory.incident-regression.v1"

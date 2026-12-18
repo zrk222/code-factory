@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .contract import load_json_object
 from .runtime_audit_common import canonical_bytes
 from .senior_assurance import SeniorAssuranceError, compare_repair, failure_brief
 from . import is_sha256_hex as _is_digest
@@ -747,13 +748,7 @@ def run_fix_workflow(
 
 def load_fix_json(path: Path) -> dict[str, Any]:
     """Load one bounded repair-comparison manifest from JSON."""
-    try:
-        value = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise FixWorkflowError("E_FIX_JSON", str(exc)) from exc
-    if not isinstance(value, dict):
-        raise FixWorkflowError("E_FIX_JSON", "JSON must be an object")
-    return value
+    return load_json_object(path, FixWorkflowError, "E_FIX_JSON")
 
 
 _VERIFIED_FIX_SCHEMA = "factory.verified-fix-proposals.v1"

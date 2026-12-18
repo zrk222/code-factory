@@ -2356,51 +2356,61 @@ _DIRECT_ROUTES.update(
 )
 
 
+_ROUTE_GROUP_INDEX: dict[str | None, str] = {
+    cmd: f"_dispatch_route_group_{group}"
+    for group, commands in (
+        ("01", "version home doctor"),
+        (
+            "03",
+            "prd intake product mission pr outcome opinion signal learning "
+            "migration context langgraph provider agent",
+        ),
+        ("05", "atomic"),
+        ("06", "agent-bridge"),
+        ("08", "guide"),
+        ("09", "agui"),
+        ("11", "gauntlet"),
+        ("12", "team-pilot"),
+        ("13", "plan"),
+        ("14", "init"),
+        ("15", "release-contract"),
+        ("16", "assemble"),
+        ("17", "continue"),
+        ("18", "metrics"),
+        ("19", "workspace"),
+        ("20", "update-check"),
+        ("21", "habituation"),
+        ("22", "cdte"),
+        ("23", "savings"),
+        ("24", "proofs"),
+        ("25", "sequence verify"),
+        ("26", "meter"),
+        ("27", "rollup trace"),
+        ("28", "verify-trace"),
+        ("29", "replay"),
+        ("30", "evidence"),
+        ("31", "risk-diff"),
+        ("32", "graph"),
+        ("34", "overhead"),
+        ("35", "override receipt"),
+        ("36", "verify-receipts"),
+        ("37", "evidence-memory"),
+        ("38", "continuity"),
+        ("39", "verify-policy compliance"),
+        ("40", "privacy ci"),
+        ("41", "loop"),
+    )
+    for cmd in commands.split()
+} | {None: "_dispatch_route_group_01"}
+
+
 def _dispatch_routes(a, capture_command, p):
     if a.cmd in _DIRECT_ROUTES:
         module, symbol = _DIRECT_ROUTES[a.cmd]
         return getattr(import_module("." + module, __package__), symbol)(a)
-    for handler in (
-        _dispatch_route_group_01,
-        _dispatch_route_group_03,
-        _dispatch_route_group_05,
-        _dispatch_route_group_06,
-        _dispatch_route_group_08,
-        _dispatch_route_group_09,
-        _dispatch_route_group_11,
-        _dispatch_route_group_12,
-        _dispatch_route_group_13,
-        _dispatch_route_group_14,
-        _dispatch_route_group_15,
-        _dispatch_route_group_16,
-        _dispatch_route_group_17,
-        _dispatch_route_group_18,
-        _dispatch_route_group_19,
-        _dispatch_route_group_20,
-        _dispatch_route_group_21,
-        _dispatch_route_group_22,
-        _dispatch_route_group_23,
-        _dispatch_route_group_24,
-        _dispatch_route_group_25,
-        _dispatch_route_group_26,
-        _dispatch_route_group_27,
-        _dispatch_route_group_28,
-        _dispatch_route_group_29,
-        _dispatch_route_group_30,
-        _dispatch_route_group_31,
-        _dispatch_route_group_32,
-        _dispatch_route_group_34,
-        _dispatch_route_group_35,
-        _dispatch_route_group_36,
-        _dispatch_route_group_37,
-        _dispatch_route_group_38,
-        _dispatch_route_group_39,
-        _dispatch_route_group_40,
-        _dispatch_route_group_41,
-    ):
-        result = handler(a, capture_command, p)
-        if result is not _UNHANDLED:
-            return result
+    fn_name = _ROUTE_GROUP_INDEX.get(a.cmd)
+    if fn_name is not None:
+        return globals()[fn_name](a, capture_command, p)
     return _UNHANDLED
 
 

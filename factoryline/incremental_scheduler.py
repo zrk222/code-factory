@@ -14,6 +14,7 @@ from threading import Lock
 from time import monotonic_ns
 from typing import Any
 
+from .contract import load_json_object
 from .proof_reuse import (
     ASSURANCE_LEVELS as ASSURANCE_LEVELS,
     SCHEDULE_SCHEMA as SCHEMA,
@@ -82,13 +83,7 @@ def compare_shadow(
 
 def load_schedule_json(path: Path) -> dict[str, Any]:
     """Load one bounded incremental schedule JSON object without execution."""
-    try:
-        value = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise SchedulerError("E_SCHEDULE_JSON", str(exc)) from exc
-    if not isinstance(value, dict):
-        raise SchedulerError("E_SCHEDULE_JSON", "JSON must be an object")
-    return value
+    return load_json_object(path, SchedulerError, "E_SCHEDULE_JSON")
 
 
 def _pre_pr_inputs(root: Path, manifest: dict) -> tuple[dict, dict, str]:

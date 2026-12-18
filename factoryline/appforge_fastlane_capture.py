@@ -8,6 +8,7 @@ generate media, reach App Store Connect, or publish anything.
 
 from __future__ import annotations
 
+from .contract import bounded_text
 from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
 from .contract import write_atomic_json as _atomic
@@ -52,13 +53,13 @@ _UNSAFE_LANE_ACTIONS = (
 
 
 def _text(value: object, field: str, limit: int = 300) -> str:
-    result = str(value or "").strip()
-    if not result or len(result) > limit:
-        raise RevenueForgeError(
-            "APPFORGE_FASTLANE_CAPTURE_CONTRACT_INVALID",
-            f"{field} must be a non-empty bounded string",
-        )
-    return result
+    return bounded_text(
+        value,
+        field,
+        limit=limit,
+        error_type=RevenueForgeError,
+        code="APPFORGE_FASTLANE_CAPTURE_CONTRACT_INVALID",
+    )
 
 
 def _local(root: Path, path: Path, *, exists: bool = True) -> Path:
