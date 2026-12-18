@@ -8926,6 +8926,51 @@ def test_live_completed_review_supersedes_only_exact_staged_scan_timeout(
     assert any(r["verdict"] == "BLOCK" for r in history["issue_history"])
 
 
+@pytest.mark.parametrize(
+    "name", ["operation-1.json", "attention-1.json", "operation-1.daily"]
+)
+def test_live_directory_without_file_ids_tracks_replacements(
+    tmp_path, monkeypatch, name
+):
+    import os
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from factoryline import live_activity as live
+
+    path = tmp_path / name
+    path.write_bytes(b"1")
+    initial = path.stat()
+    # A Windows DirEntry may report no inode and identical creation/write times.
+    metadata = SimpleNamespace(
+        st_mode=initial.st_mode,
+        st_ino=0,
+        st_dev=0,
+        st_mtime_ns=1,
+        st_ctime_ns=1,
+        st_size=1,
+    )
+    entry = SimpleNamespace(name=name, path=str(path), stat=lambda **kw: metadata)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", lambda _: nullcontext([entry]))
+
+        def snapshot():
+            paths, _, signature = live._display_inputs_with_meta(tmp_path)
+            return paths, signature
+
+        previous = snapshot()
+        for value in (b"0", b"1"):
+            replacement = tmp_path / "new"
+            replacement.write_bytes(value)
+            os.utime(replacement, ns=(initial.st_atime_ns, initial.st_mtime_ns))
+            os.replace(replacement, path)
+            current = snapshot()
+            assert current[1] != previous[1]
+            if name.endswith(".json"):
+                assert current[0] != previous[0]
+            assert snapshot() == current
+            previous = current
+
+
 def test_live_repair_replacing_same_size_and_mtime_invalidates_cached_failure(tmp_path):
     import os
 

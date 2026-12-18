@@ -1191,66 +1191,49 @@ def _legacy_handoffs(activity: dict) -> list[dict]:
     ]
 
 
+def _live_file_identity(entry):
+    """Resolve missing Windows directory IDs before caching an operation or sidecar."""
+    try:
+        info = entry.stat(follow_symlinks=False)
+        if not info.st_ino:
+            info = os.stat(entry.path, follow_symlinks=False)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+        return None
+    # If the filesystem has no file IDs, don't reuse an old verdict.
+    return (
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+        info.st_size,
+        info.st_dev,
+        info.st_ino or -time.monotonic_ns(),
+    )
+
+
 def _display_inputs_with_meta(directory):
-    """Bound the two inventories independently while capturing daily sidecars and dir signature."""
+    """Keep inventory and operation cache keys on the same file identity."""
     operations, failures = [], []
     daily_stems: set[str] = set()
     sig_parts: list[tuple] = []
     with os.scandir(directory) as entries:
         for entry in entries:
             name = entry.name
-            if name.endswith(".daily") and name.startswith("operation-"):
-                try:
-                    info = entry.stat(follow_symlinks=False)
-                except OSError:
-                    continue
-                if stat.S_ISREG(info.st_mode) and not (
-                    getattr(info, "st_file_attributes", 0) & 0x400
-                ):
-                    daily_stems.add(name[:-6])
-                    sig_parts.append(
-                        (
-                            name,
-                            info.st_mtime_ns,
-                            info.st_ctime_ns,
-                            info.st_size,
-                            info.st_dev,
-                            info.st_ino,
-                        )
-                    )
-                continue
-            if not name.startswith(("operation-", "attention-")) or not name.endswith(
-                ".json"
+            daily = name.startswith("operation-") and name.endswith(".daily")
+            if not daily and not (
+                name.startswith(("operation-", "attention-")) and name.endswith(".json")
             ):
                 continue
-            try:
-                info = entry.stat(follow_symlinks=False)
-            except OSError:
+            identity = _live_file_identity(entry)
+            if identity is None:
                 continue
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or getattr(info, "st_file_attributes", 0) & 0x400
-            ):
+            sig_parts.append((name, *identity))
+            if daily:
+                daily_stems.add(name[:-6])
                 continue
-            identity = (
-                info.st_mtime_ns,
-                info.st_ctime_ns,
-                info.st_size,
-                info.st_dev,
-                info.st_ino,
-            )
-            sig_parts.append(
-                (
-                    name,
-                    info.st_mtime_ns,
-                    info.st_ctime_ns,
-                    info.st_size,
-                    info.st_dev,
-                    info.st_ino,
-                )
-            )
-            (operations if name.startswith("operation-") else failures).append(
-                (entry.path, identity, name.startswith("attention-"))
+            archived = name.startswith("attention-")
+            (failures if archived else operations).append(
+                (entry.path, identity, archived)
             )
     sig_parts.sort()
     paths = nlargest(OPERATION_LIMIT * 2, operations) + nlargest(
