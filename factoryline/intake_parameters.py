@@ -15,6 +15,7 @@ runner, alter a contract, grant credentials, or authorize a release.
 
 from __future__ import annotations
 
+from .contract import write_atomic_bytes
 from . import canonical_json_bytes as _canonical_encode
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -22,7 +23,6 @@ import json
 import os
 from pathlib import Path
 import re
-import tempfile
 from typing import Any
 
 from .intake_grill import verify_intake_confirmation
@@ -489,28 +489,15 @@ def _core(receipt: dict[str, Any]) -> dict[str, Any]:
 
 
 def _atomic_write(path: Path, data: bytes, *, force: bool) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        if path.read_bytes() == data:
-            return path
-        if not force:
-            raise IntakeParametersError(
-                "INTAKE_PARAMETERS_ARTIFACT_EXISTS",
-                f"refusing to replace {path}; use --force",
-            )
-    handle, temporary = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    return write_atomic_bytes(
+        path,
+        data,
+        force=force,
+        on_exists=lambda: IntakeParametersError(
+            "INTAKE_PARAMETERS_ARTIFACT_EXISTS",
+            f"refusing to replace {path}; use --force",
+        ),
     )
-    try:
-        with os.fdopen(handle, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-    return path
 
 
 def seal_intake_parameters(

@@ -568,53 +568,47 @@ def _known_scalar_add(node, aliases):
     )
 
 
+_SCALAR_KINDS = {str: "text", bytes: "bytes", bool: "boolean", int: "integer"}
+_GUARD_SCALAR_TYPES = frozenset({str, bytes, bool, int, float, type(None)})
+
+
 def _dispatch_identity_value(node, aliases, strict_calls, material_values):
-    handlers = (
-        (ast.Constant, _constant_identity_value),
-        (ast.Name, _name_identity_value),
-        (ast.Attribute, _attribute_value),
-        ((ast.List, ast.Tuple, ast.Dict), _container_value),
-        (ast.Subscript, _subscript_value),
-        (ast.Call, _identity_call_value),
-        (ast.JoinedStr, _joined_string_identity_value),
-    )
-    handler = next((item for kind, item in handlers if isinstance(node, kind)), None)
+    kind = type(node)
+    if kind is ast.Constant:
+        return _constant_identity_value(node)
+    if kind is ast.Name:
+        return _name_identity_value(node, aliases, material_values)
+    handler = _IDENTITY_DISPATCH.get(kind)
     if handler is None:
         return _unknown_expression(
             node, aliases, strict_calls=strict_calls, material_values=material_values
         )
-    if handler is _constant_identity_value:
-        return handler(node)
-    if handler is _name_identity_value:
-        return handler(node, aliases, material_values)
     return handler(
         node, aliases, strict_calls=strict_calls, material_values=material_values
     )
 
 
 def _constant_identity_value(node):
-    scalar = {str: "text", bytes: "bytes", bool: "boolean", int: "integer"}.get(
-        type(node.value), "none" if node.value is None else "scalar"
-    )
+    val = node.value
+    scalar = _SCALAR_KINDS.get(type(val), "none" if val is None else "scalar")
     return _Value(
         inert_kind="scalar",
         scalar_kind=scalar,
         trace=(_value_trace(node, "CONSTANT"),),
-        _exact_scalar=(node.value,) if _bounded_guard_scalar(node.value) else (),
+        _exact_scalar=(val,) if _bounded_guard_scalar(val) else (),
     )
 
 
 def _bounded_guard_scalar(value):
-    if type(value) not in {str, bytes, bool, int, float, type(None)}:
+    kind = type(value)
+    if kind not in _GUARD_SCALAR_TYPES:
         return False
-    if isinstance(value, (str, bytes)):
+    if kind is str or kind is bytes:
         return len(value) <= 4096
-    if type(value) is int:
+    if kind is int:
         return value.bit_length() <= 4096
-    if type(value) is float:
-        from math import isfinite
-
-        return isfinite(value)
+    if kind is float:
+        return value == value and value != float("inf") and value != float("-inf")
     return True
 
 
@@ -5990,3 +5984,14 @@ def security_value_helper_epoch():
             and callable(value)
         ),
     )
+
+
+_IDENTITY_DISPATCH = {
+    ast.Attribute: _attribute_value,
+    ast.List: _container_value,
+    ast.Tuple: _container_value,
+    ast.Dict: _container_value,
+    ast.Subscript: _subscript_value,
+    ast.Call: _identity_call_value,
+    ast.JoinedStr: _joined_string_identity_value,
+}

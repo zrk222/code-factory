@@ -345,6 +345,16 @@ def _effects_mod():
     return eff
 
 
+def _normalize_structural_env(environment, value_cls):
+    return {
+        name: value
+        if type(value) is value_cls
+        else _structural_compat_value(value, name)
+        for name, value in environment.items()
+        if isinstance(name, str)
+    }
+
+
 def security_structural_value(
     expression, environment, aliases=None, *, request_aliases=None
 ):
@@ -365,11 +375,7 @@ def security_structural_value(
     request_aliases = dict(
         request_aliases if request_aliases is not None else aliases or {}
     )
-    aliases = {
-        name: _structural_compat_value(value, name)
-        for name, value in environment.items()
-        if isinstance(name, str)
-    }
+    aliases = _normalize_structural_env(environment, _Value)
     builtin = _security_structural_builtin_value(expression, aliases, request_aliases)
     if builtin is not None:
         return builtin
@@ -386,6 +392,13 @@ def security_structural_value(
     return _security_structural_receiver_value(expression, aliases, value)
 
 
+def _getter_mod():
+    mod = sys.modules.get("factoryline.credential_role_method_use_getter_audit")
+    if mod is None:
+        from . import credential_role_method_use_getter_audit as mod
+    return mod
+
+
 def _security_structural_receiver_value(expression, aliases, value):
     """Preserve proven values; bind receiver fields only for uncertain expressions."""
     scope = getattr(expression, "_security_lexical_scope", None)
@@ -394,30 +407,51 @@ def _security_structural_receiver_value(expression, aliases, value):
         or getattr(scope, "_security_class_scope", None) is None
     ):
         return value
-    from .credential_role_identity_effects import identity_value
-    from .credential_role_method_use_getter_audit import selected_receiver_field_value
-
-    for field in ast.walk(expression):
+    identity_value = _effects_mod().identity_value
+    selected_receiver_field_value = _getter_mod().selected_receiver_field_value
+    ast_cls, list_cls = ast.AST, list
+    pending = [expression]
+    while pending:
+        field = pending.pop()
         if isinstance(field, ast.Attribute) and isinstance(field.ctx, ast.Load):
             _module, index, path = _security_helper_source_context(field, None)
             projected = selected_receiver_field_value(field, index, path)
             if projected is not None:
                 aliases[("expression", id(field))] = projected
+        ndict = field.__dict__
+        for fname in field._fields:
+            val = ndict.get(fname)
+            if type(val) is list_cls:
+                for item in val:
+                    if isinstance(item, ast_cls):
+                        pending.append(item)
+            elif isinstance(val, ast_cls):
+                pending.append(val)
     return identity_value(expression, aliases, strict_calls=True, material_values=True)
+
+
+def _builtin_child_exprs(expression):
+    ndict = expression.__dict__
+    for fname in expression._fields:
+        raw = ndict.get(fname)
+        for child in raw if type(raw) is list else (raw,):
+            if isinstance(child, ast.FormattedValue):
+                child = child.value
+            if isinstance(child, ast.expr):
+                yield child
 
 
 def _security_structural_builtin_value(expression, environment, request_aliases):
     """Share proven scalar composition and codecs without bypassing source guards."""
-    from .credential_role_identity_effects import _Value, identity_value
+    eff = _effects_mod()
+    _Value, identity_value = eff._Value, eff.identity_value
 
     if isinstance(expression, (ast.BinOp, ast.JoinedStr)):
         values = dict(environment)
-        for child in ast.iter_child_nodes(expression):
-            child = child.value if isinstance(child, ast.FormattedValue) else child
-            if isinstance(child, ast.expr):
-                values[("expression", id(child))] = security_structural_value(
-                    child, environment, request_aliases
-                )
+        for child in _builtin_child_exprs(expression):
+            values[("expression", id(child))] = security_structural_value(
+                child, environment, request_aliases
+            )
         return identity_value(
             expression, values, strict_calls=True, material_values=True
         )
@@ -521,7 +555,7 @@ def _security_summary_value(summary, value_type):
 
 
 def _structural_compat_value(value, name):
-    from .credential_role_identity_effects import _Value
+    _Value = _effects_mod()._Value
 
     if isinstance(value, _Value):
         return value
@@ -4835,10 +4869,10 @@ def _fixed_eval_builtin_source_clear(tree, selected_call):
     )
 
 
-def _fixed_eval_builtin_aliases(tree):
+def _fixed_eval_builtin_aliases(tree, nodes=None):
     builtins_aliases, importlib_aliases, sys_aliases = set(), set(), set()
     importer_aliases = {"__import__"}
-    for item in ast.walk(tree):
+    for item in nodes if nodes is not None else ast.walk(tree):
         if isinstance(item, ast.Import):
             destinations = {
                 "builtins": builtins_aliases,
@@ -4910,9 +4944,9 @@ def _fixed_eval_provider_capability(
 
 
 def _fixed_eval_provider_alias_escape(
-    tree, builtins_aliases, importer_aliases, sys_aliases
+    tree, builtins_aliases, importer_aliases, sys_aliases, nodes=None
 ):
-    for node in ast.walk(tree):
+    for node in nodes if nodes is not None else ast.walk(tree):
         if isinstance(node, ast.Call) and any(
             _fixed_eval_provider_capability(
                 child, builtins_aliases, importer_aliases, sys_aliases
@@ -5101,16 +5135,20 @@ def _fixed_eval_module_scope(tree, target, parents=None):
     return True
 
 
-def _fixed_eval_interpreter_aliases(tree):
+def _fixed_eval_interpreter_aliases(tree, nodes=None):
     aliases = {"eval", "exec"}
     aliases.update(
         alias.asname or alias.name
-        for item in ast.walk(tree)
+        for item in (nodes if nodes is not None else ast.walk(tree))
         if isinstance(item, ast.ImportFrom) and item.module == "builtins"
         for alias in item.names
         if alias.name in {"eval", "exec"}
     )
-    assignments = [item for item in ast.walk(tree) if isinstance(item, ast.Assign)]
+    assignments = [
+        item
+        for item in (nodes if nodes is not None else ast.walk(tree))
+        if isinstance(item, ast.Assign)
+    ]
     for _ in range(len(assignments) + 1):
         before = set(aliases)
         for item in assignments:
@@ -5206,23 +5244,25 @@ def _fixed_eval_local_class_risks(classes, aliases, risky, constructors):
     return added
 
 
-def _fixed_eval_module_init_constructor_call(tree, constructor_names, parents):
+def _fixed_eval_module_init_constructor_call(
+    tree, constructor_names, parents, nodes=None
+):
     return any(
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
         and node.func.id in constructor_names
         and _fixed_eval_module_scope(tree, node, parents)
-        for node in ast.walk(tree)
+        for node in (nodes if nodes is not None else ast.walk(tree))
     )
 
 
-def _fixed_eval_module_init_risky_reference(tree, risky, parents):
+def _fixed_eval_module_init_risky_reference(tree, risky, parents, nodes=None):
     return any(
         isinstance(node, ast.Name)
         and node.id in risky
         and isinstance(node.ctx, ast.Load)
         and _fixed_eval_module_scope(tree, node, parents)
-        for node in ast.walk(tree)
+        for node in (nodes if nodes is not None else ast.walk(tree))
     )
 
 
@@ -5243,9 +5283,9 @@ def _fixed_eval_interpreter_payload(node, name):
         return None
 
 
-def _fixed_eval_nested_interpreter_risk(tree, depth, parents):
-    aliases = _fixed_eval_interpreter_aliases(tree)
-    for node in ast.walk(tree):
+def _fixed_eval_nested_interpreter_risk(tree, depth, parents, nodes=None):
+    aliases = _fixed_eval_interpreter_aliases(tree, nodes)
+    for node in nodes if nodes is not None else ast.walk(tree):
         name = _fixed_eval_interpreter_call(node, aliases)
         if name is None:
             continue
@@ -5262,7 +5302,7 @@ def _fixed_eval_nested_interpreter_risk(tree, depth, parents):
     return False
 
 
-def _fixed_eval_local_init_call_risk(tree, parents):
+def _fixed_eval_local_init_call_risk(tree, parents, nodes=None):
     functions = {
         node.name: node
         for node in tree.body
@@ -5275,7 +5315,7 @@ def _fixed_eval_local_init_call_risk(tree, parents):
     }
     if not functions and not classes:
         return False
-    aliases = _fixed_eval_interpreter_aliases(tree)
+    aliases = _fixed_eval_interpreter_aliases(tree, nodes)
     unresolved_classes = {
         name for name, (_, unresolved) in classes.items() if unresolved
     }
@@ -5292,8 +5332,8 @@ def _fixed_eval_local_init_call_risk(tree, parents):
         if not added:
             break
     return _fixed_eval_module_init_constructor_call(
-        tree, constructor_names, parents
-    ) or _fixed_eval_module_init_risky_reference(tree, risky, parents)
+        tree, constructor_names, parents, nodes
+    ) or _fixed_eval_module_init_risky_reference(tree, risky, parents, nodes)
 
 
 def _fixed_eval_builtin_provider_risk(tree, depth=0):
@@ -5304,16 +5344,18 @@ def _fixed_eval_builtin_provider_risk(tree, depth=0):
     """
     if depth > 4:
         return True
+    # Snapshot only this invocation. Never reuse a walk across tree edits or nested payloads.
+    nodes = tuple(ast.walk(tree))
     builtins_aliases, importlib_aliases, sys_aliases, importer_aliases = (
-        _fixed_eval_builtin_aliases(tree)
+        _fixed_eval_builtin_aliases(tree, nodes)
     )
     if _fixed_eval_module_alias_escape(
         tree, builtins_aliases | importlib_aliases | sys_aliases
     ) or _fixed_eval_provider_alias_escape(
-        tree, builtins_aliases, importer_aliases, sys_aliases
+        tree, builtins_aliases, importer_aliases, sys_aliases, nodes
     ):
         return True
-    for node in ast.walk(tree):
+    for node in nodes:
         if _fixed_eval_builtin_write(
             node, builtins_aliases, importer_aliases, sys_aliases
         ):
@@ -5325,9 +5367,9 @@ def _fixed_eval_builtin_provider_risk(tree, depth=0):
         if _fixed_eval_dynamic_import_risk(node, importlib_aliases, importer_aliases):
             return True
     parents = {}
-    if _fixed_eval_local_init_call_risk(tree, parents):
+    if _fixed_eval_local_init_call_risk(tree, parents, nodes):
         return True
-    return _fixed_eval_nested_interpreter_risk(tree, depth, parents)
+    return _fixed_eval_nested_interpreter_risk(tree, depth, parents, nodes)
 
 
 def _fixed_eval_workspace_python_rows(source_rows):

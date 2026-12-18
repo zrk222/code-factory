@@ -8,6 +8,7 @@ and runtime lane. Unknown or not-applicable-without-review blocks the receipt.
 
 from __future__ import annotations
 
+from .contract import bounded_text, require_candidate_identity
 from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
 from .contract import write_atomic_json
@@ -60,13 +61,13 @@ CONDITIONAL_CHECKS = ("purchase_and_restore",)
 
 
 def _text(value: object, field: str, *, limit: int = 500) -> str:
-    result = str(value or "").strip()
-    if not result or len(result) > limit:
-        raise RevenueForgeError(
-            "APPFORGE_QUALITY_AUDIT_INVALID",
-            f"{field} must be a non-empty bounded string",
-        )
-    return result
+    return bounded_text(
+        value,
+        field,
+        limit=limit,
+        error_type=RevenueForgeError,
+        code="APPFORGE_QUALITY_AUDIT_INVALID",
+    )
 
 
 def _digest(value: object, field: str) -> str:
@@ -81,14 +82,15 @@ def _digest(value: object, field: str) -> str:
 
 
 def _candidate(value: object, field: str) -> dict[str, str]:
-    if not isinstance(value, dict):
-        raise RevenueForgeError(
-            "APPFORGE_QUALITY_CANDIDATE_INVALID", f"{field} must be an object"
-        )
-    return {
-        key: _text(value.get(key), f"{field}.{key}", limit=200)
-        for key in CANDIDATE_KEYS
-    }
+    return require_candidate_identity(
+        value,
+        field,
+        CANDIDATE_KEYS,
+        text_fn=_text,
+        error_type=RevenueForgeError,
+        code="APPFORGE_QUALITY_CANDIDATE_INVALID",
+        limit=200,
+    )
 
 
 def _timestamp(value: object, field: str) -> str:
@@ -506,7 +508,7 @@ _JWT_RE = re.compile(
     r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"
 )
 _PUBLIC_SECRET_ENV_RE = re.compile(
-    r"\b(?:VITE|NEXT_PUBLIC|REACT_APP)_[A-Z0-9_]*(?:SECRET|SERVICE_ROLE|PRIVATE|PASSWORD|API_KEY)\b"
+    r"\b(?:VITE|NEXT_PUBLIC|REACT_APP)_[A-Z0-9_]*(?:SECRET|SERVICE_ROLE|PRIVATE(?:_KEY)?|PASSWORD|API_KEY)\b"
 )
 _SQL_CREATE_TABLE_RE = re.compile(
     r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:\"public\"|public)\.)?\"?([A-Za-z_][A-Za-z0-9_]*)\"?",
@@ -808,6 +810,31 @@ def scan_launch_file_security(
     return findings
 
 
+def _launch_case_findings(case):
+    from tempfile import TemporaryDirectory
+    from .security_sensors.fast_checks import _launch_section
+
+    if case["sensor"] == "file":
+        findings = scan_launch_file_security(
+            case["path"], case["text"], is_supabase=True
+        )
+        return sorted(item["id"] for item in findings)
+    if case["sensor"] != "env" or case["path"] not in {
+        ".env",
+        ".env.local",
+        ".env.production",
+    }:
+        raise ValueError("Unsupported seeded environment fixture")
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        (root / case["path"]).write_text(case["text"], encoding="utf-8")
+        (root / ".gitignore").write_text(case["gitignore"], encoding="utf-8")
+        section, findings = _launch_section(root)
+        if section["state"] != "OK" or section["files_checked"] != 1:
+            raise ValueError("Fixture was not fully collected")
+        return sorted(item["rule_id"] for item in findings)
+
+
 def translate_launch_report(
     stack: dict[str, Any],
     findings: list[dict[str, Any]],
@@ -818,17 +845,8 @@ def translate_launch_report(
     """Translate raw audit signals into a plain-English, zero-jargon Launch Report."""
     blockers = [f for f in findings if f.get("blocker")]
     warnings = [f for f in findings if not f.get("blocker")]
-    if blockers:
-        verdict = "not_ready"
-        noun = "blocker" if len(blockers) == 1 else "blockers"
-        headline = f"Not ready to launch — {len(blockers)} {noun}"
-    elif warnings:
-        verdict = "review"
-        noun = "thing" if len(warnings) == 1 else "things"
-        headline = f"Almost ready — {len(warnings)} {noun} to review"
-    else:
-        verdict = "ready"
-        headline = "Ready to launch"
+    partial = skipped_files or not stack["source_file_count"]
+    verdict, headline = _launch_verdict(blockers, warnings, partial)
     checked = [
         f"Checked {stack['source_file_count']} app and config files for leaked API keys, passwords, and open database rules.",
         f"Checked {len(stack['routes'])} discovered app route(s) and environment variable references.",
@@ -842,15 +860,21 @@ def translate_launch_report(
         not_checked.append(
             "Your app has no automated tests yet — preview and add the generated starter smoke test so future edits don't break pages silently."
         )
+    if not stack["source_file_count"]:
+        not_checked.append(
+            "No app or configuration files were checked. Check the workspace path."
+        )
     if skipped_files:
         not_checked.append(
-            f"We skipped {skipped_files} large or extra file(s) past the fast safety cap."
+            f"Skipped {skipped_files} input(s) due to size or count limits, links, or unreadable data."
         )
     not_checked.append(
         "We couldn't inspect your live hosting dashboard settings (Vercel/Netlify/Supabase project secrets) from local files alone."
     )
     return {
         "schema": LAUNCH_CHECK_SCHEMA,
+        "coverage": "INCOMPLETE" if partial else "OK",
+        "skipped_files": skipped_files,
         "verdict": verdict,
         "headline": headline,
         "blocker_count": len(blockers),
@@ -868,3 +892,15 @@ def translate_launch_report(
             "deploy": False,
         },
     }
+
+
+def _launch_verdict(blockers, warnings, partial):
+    if blockers:
+        noun = "blocker" if len(blockers) == 1 else "blockers"
+        return "not_ready", f"Not ready to launch — {len(blockers)} {noun}"
+    if partial:
+        return "review", "Launch Check incomplete — review coverage before launch"
+    if warnings:
+        noun = "thing" if len(warnings) == 1 else "things"
+        return "review", f"Almost ready — {len(warnings)} {noun} to review"
+    return "ready", "Ready to launch"

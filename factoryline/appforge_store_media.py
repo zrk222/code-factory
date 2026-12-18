@@ -16,6 +16,7 @@ import os
 import struct
 import tempfile
 import zlib
+from .contract import bounded_text, require_candidate_identity
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _sha
 from . import CodedError
@@ -41,13 +42,13 @@ class StoreMediaError(CodedError):
 
 
 def _text(value: object, field: str, *, limit: int = 300) -> str:
-    result = str(value or "").strip()
-    if not result or len(result) > limit:
-        raise StoreMediaError(
-            "APPFORGE_MEDIA_CONTRACT_INVALID",
-            f"{field} must be a non-empty bounded string",
-        )
-    return result
+    return bounded_text(
+        value,
+        field,
+        limit=limit,
+        error_type=StoreMediaError,
+        code="APPFORGE_MEDIA_CONTRACT_INVALID",
+    )
 
 
 def _sha256(value: object, field: str) -> str:
@@ -92,15 +93,16 @@ def _read_json(root: Path, path: Path, schema: str) -> tuple[dict[str, Any], Pat
     return value, source
 
 
-def _candidate(value: object, label: str) -> dict[str, str]:
-    if not isinstance(value, dict):
-        raise StoreMediaError(
-            "APPFORGE_MEDIA_CANDIDATE_INVALID", f"{label} must be an object"
-        )
-    return {
-        key: _text(value.get(key), f"{label}.{key}")
-        for key in ("bundle_identifier", "version", "build_number", "source_commit")
-    }
+def _candidate(value: object, field: str) -> dict[str, str]:
+    return require_candidate_identity(
+        value,
+        field,
+        ("bundle_identifier", "version", "build_number", "source_commit"),
+        text_fn=_text,
+        error_type=StoreMediaError,
+        code="APPFORGE_MEDIA_CANDIDATE_INVALID",
+        limit=300,
+    )
 
 
 def _dimensions(value: object, field: str) -> tuple[int, int]:

@@ -1345,19 +1345,37 @@ def _fuzz_replay_control_evidence(request):
     )
 
 
-def _atheris_challenge_retained_budget(observations):
-    total = 0
-    for observation in observations:
-        evidence = observation.get("atheris_native_evidence", {})
-        for key in ("raw_report", "corpus_manifest", "effective_config"):
-            total += _deep_audit_io.require_int(
-                evidence.get(key, {}).get("bytes"),
-                "Atheris retained bytes",
-                minimum=0,
-                maximum=_deep_audit_io.LIMIT,
-            )
+def _challenge_retained_budget(
+    observations,
+    evidence_key: str,
+    keys: tuple[str, ...],
+    label: str,
+    code: str,
+    message: str,
+):
+    total = sum(
+        _deep_audit_io.require_int(
+            obs.get(evidence_key, {}).get(key, {}).get("bytes"),
+            label,
+            minimum=0,
+            maximum=_deep_audit_io.LIMIT,
+        )
+        for obs in observations
+        for key in keys
+    )
     if total > _deep_audit_io.NATIVE_COVERAGE_LIMIT:
-        raise RuntimeAuditError("E_FUZZ_ARTIFACT", "retained controls exceed budget")
+        raise RuntimeAuditError(code, message)
+
+
+def _atheris_challenge_retained_budget(observations):
+    _challenge_retained_budget(
+        observations,
+        "atheris_native_evidence",
+        ("raw_report", "corpus_manifest", "effective_config"),
+        "Atheris retained bytes",
+        "E_FUZZ_ARTIFACT",
+        "retained controls exceed budget",
+    )
 
 
 def verify_fuzz_retained_evidence(
@@ -1674,20 +1692,14 @@ def _osv_database_identity(lane, deadline=None):
 
 
 def _osv_challenge_retained_budget(observations):
-    total = 0
-    for observation in observations:
-        evidence = observation.get("osv_native_evidence", {})
-        for key in ("raw_report", "effective_config", "database_identity"):
-            total += _deep_audit_io.require_int(
-                evidence.get(key, {}).get("bytes"),
-                "OSV retained bytes",
-                minimum=0,
-                maximum=_deep_audit_io.LIMIT,
-            )
-    if total > _deep_audit_io.NATIVE_COVERAGE_LIMIT:
-        raise RuntimeAuditError(
-            "E_OSV_ARTIFACT", "retained OSV artifacts exceed aggregate budget"
-        )
+    _challenge_retained_budget(
+        observations,
+        "osv_native_evidence",
+        ("raw_report", "effective_config", "database_identity"),
+        "OSV retained bytes",
+        "E_OSV_ARTIFACT",
+        "retained OSV artifacts exceed aggregate budget",
+    )
 
 
 def _osv_native_blob(raw):

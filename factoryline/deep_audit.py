@@ -28,6 +28,14 @@ from .deep_audit_contract import _gap_repair, verify_deep_audit_plan
 from .deep_audit_io import LIMIT, digest, local_file, read_bounded, strict_json
 from .deep_audit_sarif import normalize_sarif
 from .runtime_audit_common import RuntimeAuditError, canonical_bytes, sha256_bytes
+import argparse
+import platform
+import socket
+import sys
+from contextlib import nullcontext
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 def _execution_gap(code: str, action: str, path: str = ".") -> dict:
@@ -676,7 +684,6 @@ def _execute_lane(
 
 def _local_profile_context(root, snapshot, scratch, lane):
     """Resolve only verified operator-owned tool roles, never candidate configuration."""
-    import platform
     from .deep_audit_attestation import verify_local_tool_manifest
     from .deep_audit_sarif import _local_execution_context
 
@@ -1285,7 +1292,6 @@ def _zap_target_route(
 
 def _zap_worker_diagnostic(path):
     """Retain only bounded machine codes, never raw worker logs or paths."""
-    import re
 
     if not path.exists():
         return None
@@ -1764,62 +1770,16 @@ def _execute_zap_target(
     }
 
 
-def _codeql_replay_result(
-    result,
-    base,
-    lane,
-    snapshot,
-    bundle,
-    inventory,
-    run_id,
-    cancelled,
-    deadline,
-    monitoring,
-    obligations=None,
-):
-    return _native_replay_result(
-        result,
-        base,
-        lane,
-        snapshot,
-        bundle,
-        inventory,
-        run_id,
-        cancelled,
-        deadline,
-        monitoring,
-        "codeql",
-        obligations or [],
-    )
+def _codeql_replay_result(*args, obligations=None):
+    if len(args) == 11:
+        *args, obligations = args
+    return _native_replay_result(*args, "codeql", obligations or [])
 
 
-def _osv_replay_result(
-    result,
-    base,
-    lane,
-    snapshot,
-    bundle,
-    inventory,
-    run_id,
-    cancelled,
-    deadline,
-    monitoring,
-    obligations,
-):
-    return _native_replay_result(
-        result,
-        base,
-        lane,
-        snapshot,
-        bundle,
-        inventory,
-        run_id,
-        cancelled,
-        deadline,
-        monitoring,
-        "osv",
-        obligations,
-    )
+def _osv_replay_result(*args, obligations=None):
+    if len(args) == 11:
+        *args, obligations = args
+    return _native_replay_result(*args, "osv", obligations)
 
 
 def _fuzz_replay_result(
@@ -1852,29 +1812,8 @@ def _fuzz_replay_result(
     )
 
 
-def _fuzz_replay_argv(
-    base,
-    lane,
-    snapshot,
-    name,
-    run_id,
-    candidate,
-    contract,
-    runtime,
-    timeout,
-):
-    return _codeql_replay_argv(
-        base,
-        lane,
-        snapshot,
-        name,
-        run_id,
-        candidate,
-        contract,
-        runtime,
-        timeout,
-        engine="fuzz",
-    )
+def _fuzz_replay_argv(*args):
+    return _codeql_replay_argv(*args, engine="fuzz")
 
 
 def _replay_fuzz_lane(
@@ -2253,63 +2192,21 @@ def _codeql_replay_argv(
     return argv
 
 
-def _osv_replay_argv(
-    base, lane, snapshot, name, run_id, candidate, contract, runtime, timeout
-):
-    return _codeql_replay_argv(
-        base,
-        lane,
-        snapshot,
-        name,
-        run_id,
-        candidate,
-        contract,
-        runtime,
-        timeout,
-        engine="osv",
+def _osv_replay_argv(*args):
+    return _codeql_replay_argv(*args, engine="osv")
+
+
+def _replay_codeql_lane(*args, timeout_seconds=None):
+    return _replay_native_lane(
+        *args, timeout_seconds=timeout_seconds, engine="codeql", obligations=[]
     )
 
 
-def _replay_codeql_lane(
-    base, lane, snapshot, bundle, inventory, run_id, cancelled, *, timeout_seconds=None
-):
+def _replay_osv_lane(*args, obligations=None, timeout_seconds=None):
+    if len(args) == 8:
+        *args, obligations = args
     return _replay_native_lane(
-        base,
-        lane,
-        snapshot,
-        bundle,
-        inventory,
-        run_id,
-        cancelled,
-        timeout_seconds=timeout_seconds,
-        engine="codeql",
-        obligations=[],
-    )
-
-
-def _replay_osv_lane(
-    base,
-    lane,
-    snapshot,
-    bundle,
-    inventory,
-    run_id,
-    cancelled,
-    obligations,
-    *,
-    timeout_seconds=None,
-):
-    return _replay_native_lane(
-        base,
-        lane,
-        snapshot,
-        bundle,
-        inventory,
-        run_id,
-        cancelled,
-        timeout_seconds=timeout_seconds,
-        engine="osv",
-        obligations=obligations,
+        *args, timeout_seconds=timeout_seconds, engine="osv", obligations=obligations
     )
 
 
@@ -4849,8 +4746,6 @@ def execute_native_profile(
 
 
 def _native_profile_scratch(context):
-    from contextlib import nullcontext
-
     if context:
         return nullcontext(context["scratch_root"])
     return _deep_audit_io.tempfile.TemporaryDirectory(prefix="factory-native-")
@@ -5194,9 +5089,6 @@ def _zap_native_v2_context(request, contract):
 
 
 def _zap_api(component, kind, name, deadline, *, watch=None, **arguments):
-    from urllib.request import ProxyHandler, build_opener
-    from urllib.parse import urlencode
-
     if (component, kind, name) not in {
         ("core", "view", "version"),
         ("core", "view", "alerts"),
@@ -5395,8 +5287,6 @@ def _zap_watch(child, deadline, overflow, context=None):
 
 
 def _zap_wait_ready(child, deadline, watch):
-    from urllib.error import URLError
-
     while True:
         _deep_audit_io._zap_check_daemon(watch)
         try:
@@ -5466,8 +5356,6 @@ def _zap_select_rules(rule_ids, deadline, watch, disabled_rule_id=None):
 
 
 def _zap_start_scan(child, deadline, watch):
-    from urllib.error import HTTPError
-
     target = watch["target_url"] or "http://127.0.0.1:8765/?input=seed"
     access = _deep_audit_io._zap_api(
         "core",
@@ -5653,9 +5541,6 @@ def _zap_measure_scan(request, bindings, child, deadline, watch):
 
 
 def _zap_probe_target(watch):
-    from urllib.error import HTTPError
-    from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
-
     class RejectRedirect(HTTPRedirectHandler):
         def redirect_request(self, _request, _fp, _code, _message, _headers, _url):
             return None
@@ -5741,7 +5626,6 @@ def _zap_process_facts(child, started, streams, cleanup_confirmed, streams_close
 
 def _run_zap_native_scan(request):
     from .runtime_audit_process import _await_cleanup, _start_stream_readers
-    import socket
 
     if not isinstance(request, dict):
         raise _deep_audit_io.RuntimeAuditError(
@@ -5813,7 +5697,6 @@ def _run_zap_native_scan(request):
 
 def adapter_main(argv: list[str] | None = None) -> int:
     """Fixed in-image endpoint; Docker isolation and host validation remain mandatory."""
-    import sys
 
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "native-fuzz":
@@ -5824,8 +5707,6 @@ def adapter_main(argv: list[str] | None = None) -> int:
 
 
 def _profile_adapter_main(argv):
-    import argparse
-
     parser = argparse.ArgumentParser()
     parser.add_argument("engine")
     parser.add_argument("--mode", required=True)
@@ -5862,8 +5743,6 @@ def _profile_adapter_main(argv):
 
 
 def _native_zap_main(argv):
-    import sys
-
     if argv != ["--request", "/factory-zap-request.json"]:
         print("E_ZAP_REQUEST", file=sys.stderr)
         return 2

@@ -15,6 +15,12 @@ from . import canonical_json_compat_bytes
 
 from .audit_action_refs import _primitive_source_capture, _tier_native_evidence
 from .captured_operand_audit import _source_index, entry_reach_tier
+from .audit_action_refs import (
+    _bounded_verifier_tier_report,
+    _security_scan_action_summary,
+    _security_scan_state,
+    _verifier_signing_inventory,
+)
 
 _ROLE_REBUILD_CONTEXT = ContextVar("factory-role-rebuild-context", default=None)
 _RULE_SPAN_KEYS = ("code", "path", "line", "column", "end_line", "end_column")
@@ -782,7 +788,6 @@ def _finding_credential_evidence(
     ):
         return None, None, None
     from . import semantic_credential_sensor as sensor
-    from .audit_action_refs import _verifier_signing_inventory
     from .source_provenance import literal_credential_consumer_evidence
 
     if "inventory" not in cache:
@@ -3348,11 +3353,6 @@ def partition_proven_primitive_observations(core, audit, _verifier_native_rows=N
 
 def _partition_proven_primitive_observations(core, audit, _verifier_native_rows=None):
     """Use one independent source rebuild per byte inventory within this seal."""
-    from .audit_action_refs import (
-        _bounded_verifier_tier_report,
-        _security_scan_action_summary,
-        _security_scan_state,
-    )
 
     bindings = {row["path"]: row["sha256"] for row in core.get("sources", [])}
     captured = _primitive_source_capture(core)

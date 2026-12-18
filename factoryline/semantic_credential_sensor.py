@@ -42,6 +42,13 @@ from .credential_endpoint_admission import (
     _flask_guard_authority as _flask_guard_authority,
 )
 from . import node_span as _finite_source_span
+import base64
+import binascii
+import inspect
+import posixpath
+import sys
+from pathlib import PurePosixPath
+from types import SimpleNamespace
 
 _AUTH_HEADER = re.compile(r"(?i)^\s*(?:bearer|basic)\s+(.+?)\s*$")
 _AUTH_TEMPLATE = re.compile(r"(?:^\$\{[^}]+\}$|^<[^>]+>$|^your[-_]$|\{[^{}]+\})", re.I)
@@ -186,7 +193,6 @@ def _provider_identity_uncertain(
     inventory_dependencies=(),
 ):
     """Veto HTTP proofs if the full provider mutation index finds a relevant escape."""
-    from types import SimpleNamespace
 
     from .finite_capture import finite_provider_mutation_index
     from .review_audits import _resolved_ast_name
@@ -274,7 +280,6 @@ def credential_findings(tree, aliases, relative="<source>", *, nodes=None):
     candidates = _credential_candidates(tree, aliases, nodes)
     if not candidates:
         return []
-    from types import SimpleNamespace
 
     from .finite_capture import finite_provider_mutation_index
     from .review_audits import _resolved_ast_name
@@ -341,7 +346,6 @@ def configuration_and_credential_findings(
 
 def validation_modules():
     """Include semantic sensor implementations in native cache identity."""
-    import sys
 
     return (sys.modules[__name__],)
 
@@ -1725,8 +1729,6 @@ def _signing_optional_configuration_absent(context, path, statement, prefix):
         return None
     dependencies = []
     selected = _signing_static_path(call.args[0], before, aliases, path, dependencies)
-    from pathlib import PurePosixPath
-    import posixpath
 
     if selected is not None and any(separator in selected for separator in ("\\", ":")):
         return None
@@ -1828,7 +1830,6 @@ def _signing_static_path(node, tree, aliases, path, dependencies, seen=()):
 
 def _signing_static_path_call(node, tree, aliases, path, dependencies, seen):
     from .review_audits import _resolved_ast_name, _name
-    import posixpath
 
     if (
         not isinstance(node, ast.Call)
@@ -1954,8 +1955,6 @@ def _credential_private_key_declaration(finding, tree):
 
 
 def _credential_pem_private_key(value):
-    import base64
-    import binascii
     from cryptography.hazmat.primitives.serialization import load_der_private_key
     from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 
@@ -3029,8 +3028,6 @@ def _flask_mapping_may_replace_key(call, protected_keys=None):
 
 
 def _signing_helper_receiver(helper, call, receiver):
-    import inspect
-
     if (
         helper is None
         or helper.decorator_list
@@ -3143,8 +3140,6 @@ def _flask_bind_created_app(statement, receivers, aliases):
 
 
 def _flask_constructor_arguments(call):
-    import inspect
-
     if any(isinstance(arg, ast.Starred) for arg in call.args):
         return False
     keywords = {kw.arg: kw.value for kw in call.keywords}

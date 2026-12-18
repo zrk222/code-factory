@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import urlparse
 from importlib.metadata import PackageNotFoundError, version
 
+from .contract import load_json_object
 from .runtime_audit_common import (
     canonical_bytes,
     exact_keys,
@@ -25,6 +26,7 @@ from .run_metrics import (
     BenchmarkError as BenchmarkError,
     classification_metrics as _public_metrics,
     _wilson as _wilson,
+    run_launch_benchmark as run_launch_benchmark,
 )
 
 
@@ -283,13 +285,7 @@ def evaluate_benchmark(
 
 def load_benchmark_json(path: Path) -> dict[str, Any]:
     """Load one bounded benchmark JSON object for a review-only CLI input."""
-    try:
-        value = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise BenchmarkError("E_BENCHMARK_JSON", str(exc)) from exc
-    if not isinstance(value, dict):
-        raise BenchmarkError("E_BENCHMARK_JSON", "JSON must be an object")
-    return value
+    return load_json_object(path, BenchmarkError, "E_BENCHMARK_JSON")
 
 
 def _public_cases(corpus: Path, payload: bytes | None = None) -> tuple[dict, list]:
@@ -485,8 +481,18 @@ def run_public_benchmark(corpus: Path | None = None) -> dict[str, Any]:
 
 def main() -> int:
     """Print a measured run of the built-in public seeded corpus."""
-    print(json.dumps(run_public_benchmark(), indent=2, sort_keys=True))
-    return 0
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--launch",
+        action="store_true",
+        help="score the pinned Launch Check regression corpus",
+    )
+    launch = parser.parse_args().launch
+    receipt = run_launch_benchmark() if launch else run_public_benchmark()
+    print(json.dumps(receipt, indent=2, sort_keys=True))
+    return int(launch and receipt["decision"] != "PASS")
 
 
 if __name__ == "__main__":

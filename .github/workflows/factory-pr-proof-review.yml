@@ -152,6 +152,8 @@ jobs:
               selected_companions = {companion_for_gate[name] for name in selected if name in companion_for_gate}
               if selected_companions or "evidence-boundaries" in selected:
                   extras = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]
+                  if "mobile-agent-assurance" in selected:
+                      packages.extend(extras["pdf"])
                   if "evidence-boundaries" in selected:
                       packages.append(next(pin for pin in extras["dev"] if pin.startswith("hypothesis>")))
                   pins = {

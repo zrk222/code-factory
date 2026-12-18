@@ -6,6 +6,7 @@ from .fixture_scope_value_audit import (
     _TestScopeContractEpoch as _TestScopeContractEpoch,
 )
 import hashlib
+import re
 from pathlib import Path
 
 from . import credential_role_identity_effects as _legacy
@@ -235,8 +236,6 @@ def _django_test_apps(index, path, roots):
 
 
 def _django_test_profile_dependency(project):
-    import re
-
     metadata = project.get("project", {})
     if not isinstance(metadata, dict):
         return False

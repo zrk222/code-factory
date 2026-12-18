@@ -1,0 +1,14 @@
+[package]
+name = "cf_fast"
+version = "0.1.0"
+edition = "2021"
+description = "Optional PyO3/Rayon native accelerator for Code Factory parallel hashing and text pre-screening."
+
+[lib]
+name = "_cf_fast"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.22", features = ["extension-module"] }
+rayon = "1.10"
+sha2 = "0.10"

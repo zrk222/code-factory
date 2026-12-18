@@ -53,6 +53,7 @@ reports its own cost, factoryline aggregates. Numbers are measured, never invent
 from __future__ import annotations
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
+from typing import Any, Callable
 import datetime as _dt
 import hashlib
 import re
@@ -64,6 +65,80 @@ import uuid
 
 from .attribution import Attribution, rollup_attributions
 from .protocol import RECEIPT_SCHEMA, package_version, provenance
+
+
+def write_atomic_bytes(
+    path: Path,
+    data: bytes,
+    *,
+    force: bool,
+    on_exists: Callable[[], Exception],
+) -> Path:
+    """Atomically write bytes with fsync; preserve existing identical output or raise."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        if path.read_bytes() == data:
+            return path
+        if not force:
+            raise on_exists()
+    handle, temporary = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    return path
+
+
+def load_json_object(
+    path: Path, error_type: type[Exception], code: str
+) -> dict[str, Any]:
+    """Load one bounded JSON object from disk, wrapping I/O or shape errors."""
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise error_type(code, str(exc)) from exc
+    if not isinstance(value, dict):
+        raise error_type(code, "JSON must be an object")
+    return value
+
+
+def bounded_text(
+    value: object,
+    field: str,
+    *,
+    limit: int,
+    error_type: type[Exception],
+    code: str,
+    message: str | None = None,
+) -> str:
+    """Validate and strip a non-empty bounded string field."""
+    result = str(value or "").strip()
+    if not result or len(result) > limit:
+        raise error_type(code, message or f"{field} must be a non-empty bounded string")
+    return result
+
+
+def require_candidate_identity(
+    value: object,
+    field: str,
+    keys: tuple[str, ...],
+    *,
+    text_fn: Callable[..., str],
+    error_type: type[Exception],
+    code: str,
+    limit: int = 200,
+) -> dict[str, str]:
+    """Validate a candidate identity mapping across required bounded string keys."""
+    if not isinstance(value, dict):
+        raise error_type(code, f"{field} must be an object")
+    return {key: text_fn(value.get(key), f"{field}.{key}", limit=limit) for key in keys}
 
 
 class AtomicOutputExistsError(FileExistsError):

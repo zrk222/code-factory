@@ -21,6 +21,8 @@ from .fixture_scope_value_audit import (
     _inert_method_body as _inert_method_body,
     fixture_registration as fixture_registration,
 )
+import json
+import string
 
 _DJANGO_CANONICAL_PROVIDER_ROOTS = frozenset({"django", "urllib"})
 
@@ -3678,8 +3680,6 @@ def _closed_jwt_test_context(relative, node, target):
 def _closed_jwt_test_evidence(
     relative, node, target, owner, module, fixture, operation
 ):
-    import json
-
     source_context = module._security_source_context
     root, sources = source_context
     source_sha = getattr(module, "_oracle_source_sha256", None)
@@ -4350,7 +4350,6 @@ def _app_exact_formatted_member(node, member):
         and not node.keywords
     ):
         return False
-    import string
 
     try:
         fields = [

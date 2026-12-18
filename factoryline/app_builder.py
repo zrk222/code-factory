@@ -2488,10 +2488,23 @@ _LAUNCH_SKIP_DIRS = frozenset(
     }
 )
 _LAUNCH_CODE_EXTS = frozenset(
-    {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".html", ".py"}
+    {
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".mjs",
+        ".cjs",
+        ".vue",
+        ".svelte",
+        ".html",
+        ".py",
+        ".sql",
+        ".json",
+    }
 )
 _LAUNCH_RULE_NAMES = frozenset(
-    {"firestore.rules", "storage.rules", "database.rules.json", ".gitignore"}
+    {"firestore.rules", "storage.rules", ".gitignore", ".replit"}
 )
 _ENV_REF_RE = re.compile(
     r"(?:import\.meta\.env\.((?:VITE)_[A-Z0-9_]+)|process\.env\.((?:NEXT_PUBLIC|REACT_APP)_[A-Z0-9_]+))"
@@ -2517,44 +2530,32 @@ def _is_test_path(rel: str) -> bool:
 def _collect_launch_workspace(
     workspace: Path, max_files: int
 ) -> tuple[dict[str, str], int, int]:
+    from .security_sensors.fast_checks import _launch_paths, _launch_text
+
     files_text: dict[str, str] = {}
-    test_count = 0
-    skipped = 0
-    for path in sorted(workspace.rglob("*")):
-        if path.is_symlink() or not path.is_file():
-            continue
-        try:
-            rel = path.relative_to(workspace).as_posix()
-        except ValueError:
-            continue
-        parts = rel.split("/")
-        if any(part in _LAUNCH_SKIP_DIRS for part in parts[:-1]):
-            continue
-        if _is_test_path(rel):
+    test_count = skipped = 0
+    errors = []
+    for rel in _launch_paths(workspace, _LAUNCH_SKIP_DIRS, errors):
+        name = rel.rsplit("/", 1)[-1]
+        if _is_test_path(rel) and not name.startswith(".env"):
             test_count += 1
             continue
-        name = parts[-1]
-        keep = (
-            path.suffix.lower() in _LAUNCH_CODE_EXTS
-            or path.suffix.lower() in {".sql", ".json"}
+        if not (
+            Path(name).suffix.lower() in _LAUNCH_CODE_EXTS
             or name in _LAUNCH_RULE_NAMES
             or name.startswith(".env")
-            or name == ".replit"
+        ):
+            continue
+        text = (
+            _launch_text(workspace / rel, 262_144)
+            if len(files_text) < max_files
+            else None
         )
-        if not keep:
-            continue
-        if len(files_text) >= max_files:
+        if text is None:
             skipped += 1
-            continue
-        try:
-            raw = path.read_bytes()
-            if len(raw) > 262_144:
-                skipped += 1
-                continue
-            files_text[rel] = raw.decode("utf-8", errors="replace")
-        except OSError:
-            skipped += 1
-    return files_text, test_count, skipped
+        else:
+            files_text[rel] = text
+    return files_text, test_count, skipped + len(errors)
 
 
 def _discover_app_routes(files_text: dict[str, str]) -> list[str]:
@@ -2651,15 +2652,13 @@ def _find_missing_env_refs(
     return referenced
 
 
-def _scan_env_hygiene(files_text: dict[str, str]) -> list[dict]:
+def _scan_env_hygiene(workspace, files_text: dict[str, str]) -> list[dict]:
     from .appforge_quality_audit import launch_finding
 
+    from .security_sensors.fast_checks import _gitignored, _private_env_name
+
     findings: list[dict] = []
-    gitignore = files_text.get(".gitignore", "")
-    env_ignored = any(
-        line.strip() in {".env", ".env*", ".env.*", ".env.local"}
-        for line in gitignore.splitlines()
-    )
+    ignored, _ = _gitignored(workspace, captured=files_text)
     defined_env: set[str] = set()
     has_env = False
     for rel, text in files_text.items():
@@ -2670,7 +2669,7 @@ def _scan_env_hygiene(files_text: dict[str, str]) -> list[dict]:
         for line in text.splitlines():
             if "=" in line and not line.lstrip().startswith("#"):
                 defined_env.add(line.split("=", 1)[0].strip())
-        if name in {".env", ".env.local", ".env.production"} and not env_ignored:
+        if _private_env_name(name) and not ignored(rel):
             findings.append(
                 launch_finding(
                     f"unignored_env_{name.replace('.', '_')}",
@@ -2680,7 +2679,7 @@ def _scan_env_hygiene(files_text: dict[str, str]) -> list[dict]:
                     consequence="Pushing your project to GitHub will publish your private keys and passwords.",
                     where=rel,
                     fix_label="Add .env files to .gitignore",
-                    fix_preview=".env\n.env.local\n.env.*.local\n",
+                    fix_preview=f"{name}\n",
                     undoable=True,
                 )
             )
@@ -2754,7 +2753,7 @@ def run_no_test_launch_check(
     findings: list[dict] = []
     for rel, text in files_text.items():
         findings.extend(scan_launch_file_security(rel, text, is_supabase=is_supabase))
-    findings.extend(_scan_env_hygiene(files_text))
+    findings.extend(_scan_env_hygiene(workspace, files_text))
     findings.extend(_scan_broken_links(files_text, stack["routes"]))
     return translate_launch_report(
         stack, findings, skipped_files=skipped, live_url=live_url
@@ -2937,6 +2936,7 @@ def run_turbo_batch_launch_check(
 ) -> dict:
     """Run bounded parallel Launch Check + smoke-test preview across multiple generated apps/services."""
     from concurrent.futures import ThreadPoolExecutor
+    from itertools import islice
 
     settings = resolve_factory_settings(
         mode=mode,
@@ -2945,7 +2945,9 @@ def run_turbo_batch_launch_check(
         max_workers=max_workers,
         generate_smoke_tests=generate_smoke_tests,
     )
-    resolved = [Path(r).resolve() for r in roots][:32]
+    window = list(islice(roots, 33))
+    truncated = len(window) > 32
+    resolved = [Path(r).resolve() for r in window[:32]]
     workers = max(1, min(settings["max_workers"], len(resolved) or 1))
     if workers > 1 and len(resolved) > 1:
         with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -2954,8 +2956,12 @@ def run_turbo_batch_launch_check(
         items = [_audit_one_target(p, settings) for p in resolved]
     total_blockers = sum(item["blocker_count"] for item in items)
     ready_count = sum(1 for item in items if item["verdict"] == "ready")
+    incomplete = sum(item["report"]["coverage"] != "OK" for item in items)
     body = {
         "schema": TURBO_BATCH_SCHEMA,
+        "coverage": "INCOMPLETE" if truncated or incomplete or not items else "OK",
+        "truncated": truncated,
+        "incomplete_target_count": incomplete,
         "settings": settings,
         "target_count": len(items),
         "ready_count": ready_count,

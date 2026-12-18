@@ -437,3 +437,98 @@ def retire_spawn_pool(reason: str | None = None) -> None:
             _SPAWN_POOL_FAILURE = reason
     if current is not None:
         current[0].shutdown(wait=False, cancel_futures=True)
+
+
+_NATIVE_ACCEL_FAILED: str | None = None
+
+
+def _native_mod():
+    """Return optional compiled Rust `_cf_fast` extension if installed and healthy."""
+    global _NATIVE_ACCEL_FAILED
+    if _NATIVE_ACCEL_FAILED is not None:
+        return None
+    mod = sys.modules.get("_cf_fast")
+    if mod is not None:
+        return mod
+    try:
+        import importlib
+
+        return importlib.import_module("_cf_fast")
+    except Exception:
+        return None
+
+
+def native_accelerator_status() -> dict[str, Any]:
+    """Report active native Rust accelerator status with honest fail-closed fallback state."""
+    mod = _native_mod()
+    version_fn = getattr(mod, "version", None) if mod is not None else None
+    ver = version_fn() if callable(version_fn) else None
+    return {
+        "schema": "factory.native-accelerator.v1",
+        "backend": "rust" if mod is not None else "python",
+        "available": mod is not None,
+        "version": str(ver) if ver else None,
+        "fallback_reason": _NATIVE_ACCEL_FAILED,
+        "fail_closed_fallback": True,
+    }
+
+
+def _batch_value(value, stats):
+    if stats:
+        if type(value) is not tuple or len(value) != 2:
+            raise ValueError("Invalid native file statistics")
+        lines, digest = value
+        if type(lines) is not int or lines < 0:
+            raise ValueError("Invalid native line count")
+    else:
+        digest = value
+    if (
+        not isinstance(digest, str)
+        or len(digest) != 64
+        or bytes.fromhex(digest).hex() != digest
+    ):
+        raise ValueError("Invalid native file digest")
+    return value
+
+
+def _file_batch(paths, *, stats):
+    """Require one ordered result per input. Recompute the entire batch on failure."""
+    global _NATIVE_ACCEL_FAILED
+    import hashlib
+
+    names = list(dict.fromkeys(str(Path(p)) for p in paths))
+    method = "python_file_stats_parallel" if stats else "sha256_files_parallel"
+    fn = getattr(_native_mod(), method, None) if len(names) >= 8 else None
+    if callable(fn):
+        try:
+            result = {}
+            for expected, (path, value) in zip(names, fn(names.copy()), strict=True):
+                if path != expected or value is None:
+                    raise ValueError("Incomplete or out-of-order native batch")
+                result[path] = _batch_value(value, stats)
+            return result
+        except Exception as exc:
+            _NATIVE_ACCEL_FAILED = type(exc).__name__
+    result = {}
+    for name in names:
+        try:
+            data = Path(name).read_bytes()
+        except OSError:
+            continue
+        digest = hashlib.sha256(data).hexdigest()
+        result[name] = (
+            (data.count(b"\n") + int(bool(data) and not data.endswith(b"\n")), digest)
+            if stats
+            else digest
+        )
+    return result
+
+
+def fast_sha256_files(paths) -> dict[str, str]:
+    """Hash files via optional Rust Rayon `_cf_fast` with fail-closed pure-Python fallback."""
+    return _file_batch(paths, stats=False)
+
+
+def fast_python_file_stats(paths) -> dict[str, tuple[int, str]]:
+    """Compute (line_count, sha256) via optional Rust Rayon `_cf_fast` with Python fallback."""
+    return _file_batch(paths, stats=True)

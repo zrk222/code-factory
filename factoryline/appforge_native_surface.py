@@ -8,6 +8,7 @@ receipt separate from device, Store media, TestFlight, and Apple evidence.
 
 from __future__ import annotations
 
+from .contract import bounded_text
 from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
 from .contract import write_atomic_json
@@ -570,13 +571,13 @@ def build_android_app(
 
 
 def _text(value: object, field: str, *, limit: int = 500) -> str:
-    result = str(value or "").strip()
-    if not result or len(result) > limit:
-        raise RevenueForgeError(
-            "APPFORGE_NATIVE_SURFACE_INVALID",
-            f"{field} must be a non-empty bounded string",
-        )
-    return result
+    return bounded_text(
+        value,
+        field,
+        limit=limit,
+        error_type=RevenueForgeError,
+        code="APPFORGE_NATIVE_SURFACE_INVALID",
+    )
 
 
 def _digest(value: object, field: str) -> str:

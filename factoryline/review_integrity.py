@@ -3269,13 +3269,27 @@ def _security_flow_bindings(node, aliases):
     return _security_flow_scope_snapshots(scope, aliases).get(id(node), ({}, {}))
 
 
+def _mod(name: str):
+    mod = sys.modules.get(f"factoryline.{name}")
+    if mod is None:
+        import importlib
+
+        mod = importlib.import_module(f"factoryline.{name}")
+    return mod
+
+
 def _security_flow_scope_snapshots(scope, aliases):
+    fast = getattr(scope, "_security_flow_fast", None)
+    if fast is not None and fast[0] is aliases and len(aliases) == fast[1]:
+        return fast[2]
     key = frozenset(aliases.items())
     cache = getattr(scope, "_security_flow_cache", {})
     if key not in cache:
         cache[key] = _security_flow_snapshots(scope, aliases)
         scope._security_flow_cache = cache
-    return cache[key]
+    res = cache[key]
+    scope._security_flow_fast = (aliases, len(aliases), res)
+    return res
 
 
 def _security_scope_body(scope):
@@ -3589,9 +3603,7 @@ def _security_function_connector_return_kind(function, aliases, helpers):
 
 
 def _security_return_kind(statement, aliases, helpers, connections, cursors):
-    from .intent_quality import sql_return_kind
-
-    return sql_return_kind(
+    return _mod("intent_quality").sql_return_kind(
         statement,
         aliases,
         helpers,
@@ -3606,9 +3618,7 @@ def _security_return_kind(statement, aliases, helpers, connections, cursors):
 def _security_track_connector_assignment(
     statement, aliases, helpers, connections, cursors
 ):
-    from .intent_quality import track_sql_assignment
-
-    track_sql_assignment(
+    _mod("intent_quality").track_sql_assignment(
         statement,
         aliases,
         helpers,
@@ -3623,17 +3633,13 @@ def _security_track_connector_assignment(
 
 
 def _security_sql_connection_driver(node, aliases, connections):
-    from .intent_quality import scoped_sql_connection_driver
-
-    return scoped_sql_connection_driver(
+    return _mod("intent_quality").scoped_sql_connection_driver(
         node, aliases, connections, _security_scope_request_aliases, security_call_name
     )
 
 
 def _security_sql_cursor_driver(node, aliases, connections, cursors, helpers):
-    from .intent_quality import scoped_sql_driver
-
-    return scoped_sql_driver(
+    return _mod("intent_quality").scoped_sql_driver(
         node,
         aliases,
         connections,
@@ -3736,15 +3742,28 @@ def _security_analyze_source_sink_block(
     from functools import partial
 
     bind_targets = partial(_security_bind_flow_targets, aliases=aliases)
-
-    from .credential_role_identity_effects import invalidate_structural_statement
-
+    invalidate_structural_statement = _mod(
+        "credential_role_identity_effects"
+    ).invalidate_structural_statement
+    sqlalchemy_with_findings = _mod("intent_quality").sqlalchemy_with_findings
+    try_star = getattr(ast, "TryStar", ast.Try)
+    handlers = {
+        ast.If: _security_if_block_findings,
+        ast.For: _security_loop_block_findings,
+        ast.AsyncFor: _security_loop_block_findings,
+        ast.While: _security_loop_block_findings,
+        ast.Try: _security_try_block_flow,
+        try_star: _security_try_block_flow,
+        ast.With: _security_with_block_findings,
+        ast.AsyncWith: _security_with_block_findings,
+        ast.Match: _security_match_block_findings,
+    }
     for statement in body:
-        # Implicit exceptions are separate predecessors, never normal successors.
+        stmt_type = type(statement)
         inert = (
-            isinstance(statement, (ast.Pass, ast.Break, ast.Continue))
+            stmt_type in (ast.Pass, ast.Break, ast.Continue)
             or (
-                isinstance(statement, (ast.Assign, ast.AnnAssign))
+                stmt_type in (ast.Assign, ast.AnnAssign)
                 and isinstance(getattr(statement, "value", None), ast.Constant)
                 and all(
                     isinstance(target, ast.Name)
@@ -3753,7 +3772,7 @@ def _security_analyze_source_sink_block(
                     )
                 )
             )
-            or isinstance(statement, ast.Return)
+            or stmt_type is ast.Return
             and (
                 statement.value is None
                 or isinstance(statement.value, ast.Constant)
@@ -3761,41 +3780,33 @@ def _security_analyze_source_sink_block(
                 and statement.value.id in getattr(requests, "bound", set())
             )
         )
-        if not inert and not isinstance(
-            statement, (ast.Try, getattr(ast, "TryStar", ast.Try))
-        ):
+        if not inert and stmt_type not in (ast.Try, try_star):
             _security_merge_exit_states(
                 exits, {"raise": [requests.unresolved(), *flow[1:]]}
             )
         incoming_flow = _security_statement_operand_flow(statement, scope, flow)
         invalidate_structural_statement(statement, getattr(requests, "values", {}))
         value = getattr(statement, "test", getattr(statement, "value", None))
-        password_finding = _security_password_comparison_finding(
-            relative, value, password_fields, aliases, scope, statement
+        if value is not None:
+            password_finding = _security_password_comparison_finding(
+                relative, value, password_fields, aliases, scope, statement
+            )
+            if password_finding is not None:
+                findings.append(password_finding)
+        with_findings = (
+            sqlalchemy_with_findings(
+                statement,
+                aliases,
+                scope,
+                connection_names,
+                cursor_names,
+                security_call_name,
+                lambda statements: walk(statements, flow),
+            )
+            if stmt_type in (ast.With, ast.AsyncWith)
+            else None
         )
-        if password_finding is not None:
-            findings.append(password_finding)
-        from .intent_quality import sqlalchemy_with_findings
-
-        with_findings = sqlalchemy_with_findings(
-            statement,
-            aliases,
-            scope,
-            connection_names,
-            cursor_names,
-            security_call_name,
-            lambda statements: walk(statements, flow),
-        )
-        handlers = (
-            (ast.If, _security_if_block_findings),
-            ((ast.For, ast.AsyncFor, ast.While), _security_loop_block_findings),
-            ((ast.Try, getattr(ast, "TryStar", ast.Try)), _security_try_block_flow),
-            ((ast.With, ast.AsyncWith), _security_with_block_findings),
-            (ast.Match, _security_match_block_findings),
-        )
-        handler = next(
-            (handler for kind, handler in handlers if isinstance(statement, kind)), None
-        )
+        handler = handlers.get(stmt_type)
         emitted, outgoing = (
             with_findings
             if with_findings is not None
@@ -3818,11 +3829,21 @@ def _security_analyze_source_sink_block(
     return (findings, exits) if _with_exits else findings
 
 
+_TERMINAL_KINDS = {
+    ast.Return: "return",
+    ast.Raise: "raise",
+    ast.Break: "break",
+    ast.Continue: "continue",
+}
+
+
 def _security_leaf_block_findings(
     statement, flow, incoming_flow, inspect, aliases, helpers
 ):
     """Give ordinary statements the same outcome contract as structured blocks."""
-    from . import review_audits as audit
+    audit = sys.modules.get("factoryline.review_audits")
+    if audit is None:
+        from . import review_audits as audit
 
     findings, requests = [], flow[0]
     if isinstance(statement, ast.Assert):
@@ -3844,13 +3865,7 @@ def _security_leaf_block_findings(
         _security_clear_flow_names(flow, bound)
         if isinstance(statement, ast.Delete):
             requests.bound.difference_update(bound)
-    terminal = {
-        ast.Return: "return",
-        ast.Raise: "raise",
-        ast.Break: "break",
-        ast.Continue: "continue",
-    }.get(type(statement), "normal")
-    return findings, {terminal: flow}
+    return findings, {_TERMINAL_KINDS.get(type(statement), "normal"): flow}
 
 
 def _security_alternative_blocks(blocks, states, walk, prepare=None):
@@ -4035,13 +4050,16 @@ def _security_statement_call_findings(
     scoped_calls = _scoped_statement_calls(statement, scope)
     if not scoped_calls:
         return []
-    from . import review_audits as audit
-    from .credential_role_paths import bind_staged_command_activation_precondition
-    from .finite_capture import security_forward_helper_sources
-    from .semantic_credential_sensor import (
-        bind_native_input_precondition,
-        bind_request_sink_precondition,
-    )
+    audit = _mod("review_audits")
+    bind_staged_command_activation_precondition = _mod(
+        "credential_role_paths"
+    ).bind_staged_command_activation_precondition
+    security_forward_helper_sources = _mod(
+        "finite_capture"
+    ).security_forward_helper_sources
+    sensor = _mod("semantic_credential_sensor")
+    bind_native_input_precondition = sensor.bind_native_input_precondition
+    bind_request_sink_precondition = sensor.bind_request_sink_precondition
 
     structural_values = dict(getattr(requests, "values", {}))
     for call in scoped_calls:
@@ -4281,9 +4299,7 @@ def _security_parsed_host_allowlist(call, aliases):
 def _security_password_comparison_finding(
     relative, test, password_fields, aliases, scope=None, flow_statement=None
 ):
-    from .intent_quality import password_comparison_finding
-
-    return password_comparison_finding(
+    return _mod("intent_quality").password_comparison_finding(
         relative,
         test,
         password_fields,
@@ -4312,9 +4328,7 @@ def _security_password_source(
         ) or _security_password_source(
             node.right, password_fields, aliases, scope, flow_statement
         )
-    from .intent_quality import credential_password_request_value
-
-    return credential_password_request_value(
+    return _mod("intent_quality").credential_password_request_value(
         node,
         password_fields,
         aliases,
@@ -4326,9 +4340,7 @@ def _security_password_source(
 
 
 def _security_django_request_parameter(node, aliases, scope=None, flow_statement=None):
-    from .intent_quality import django_request_parameter
-
-    return django_request_parameter(
+    return _mod("intent_quality").django_request_parameter(
         node, aliases, scope, flow_statement, _security_scope_request_aliases
     )
 

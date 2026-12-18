@@ -1008,12 +1008,12 @@ def test_vercel_retention_requires_configured_cron_secret(monkeypatch):
     secret = "s" * 40
     monkeypatch.setenv("CRON_SECRET", secret)
 
-    def request(token):
+    def request(token, method="GET"):
         status = {}
         body = vercel_entrypoint.app(
             {
                 "PATH_INFO": "/api/internal/retention",
-                "REQUEST_METHOD": "GET",
+                "REQUEST_METHOD": method,
                 "HTTP_AUTHORIZATION": token,
             },
             lambda code, _headers: status.setdefault("code", code),
@@ -1025,6 +1025,9 @@ def test_vercel_retention_requires_configured_cron_secret(monkeypatch):
         "200 OK",
         {"schema": "factory.meta.retention.v1", "deleted": 3},
     )
+    assert request(f"Bearer {secret}", method="POST")[0] == "404 Not Found"
+    monkeypatch.setenv("CRON_SECRET", "short")
+    assert request("Bearer short")[0] == "401 Unauthorized"
     monkeypatch.delenv("CRON_SECRET")
     assert request(f"Bearer {secret}")[0] == "401 Unauthorized"
 

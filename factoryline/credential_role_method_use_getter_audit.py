@@ -52,6 +52,19 @@ from .semantic_credential_sensor import (
     _canonical_http_call,
     _provider_identity_uncertain,
 )
+from .credential_role_constructor_provider import (
+    _class_ref,
+    declared_origins,
+    effective_method,
+    matches_fact,
+    resolve_class,
+)
+from .credential_role_identity_effects import (
+    exact_receiver_class,
+    local_receiver_stable,
+    security_value_helper_epoch,
+)
+from types import FunctionType
 
 
 _HOOKS = {"__getattr__", "__getattribute__", "__setattr__", "__delattr__"}
@@ -113,7 +126,6 @@ def _receiver_index_helpers():
 
 
 def _selected_receiver_helpers():
-    from .credential_role_identity_effects import security_value_helper_epoch
     from .audit_log_flow import _LogReader
 
     return (
@@ -1681,8 +1693,6 @@ def _collect_field_attributes(path, span, carrier, index, fields):
 
 
 def _selected_carrier(witness, index, imports, classes):
-    from .credential_role_constructor_provider import resolve_class
-
     for hop in witness.get("hops", []):
         if hop["role"] != "client_class_selection":
             continue
@@ -1710,7 +1720,6 @@ def alias_is_closed(node, function, parents, spans):
     ):
         return False
     name = assignment.targets[0].id
-    from .credential_role_constructor_provider import binding_occurrences
 
     if not _alias_binding_is_unique(
         function, assignment.targets[0], name, binding_occurrences
@@ -1737,9 +1746,6 @@ def _alias_loads_are_covered(function, name, spans):
 
 def inherited_fields(fields, index, imports, classes, audit):
     """Retain MAY-origin fields through each declared client descendant."""
-    from .credential_role_constructor_provider import class_chain
-
-    from .credential_role_constructor_provider import effective_method
 
     origins = {key: set(names) for key, names in fields.items()}
     for origin, names in origins.items():
@@ -1760,7 +1766,6 @@ def inherited_fields(fields, index, imports, classes, audit):
 
 def related_owners(fact, index, imports, classes, audit):
     """Return the origin class and its validated descendants from the captured class graph."""
-    from .credential_role_constructor_provider import class_chain
 
     origin = (index.root / fact.path, fact.owner)
     owners = set()
@@ -1795,8 +1800,6 @@ def reflective_member_use(node, fields, aliases=None):
 
 
 def _reflective_call_name(node, aliases):
-    from .security_configuration import _canonical
-
     name = _canonical(node, aliases or {})
     if not name and isinstance(node.func, ast.Name):
         name = node.func.id
@@ -1819,7 +1822,6 @@ def discarded_callable_projection(node, parents):
     function, _ = source_scope(parent, parents)
     if function is None:
         return False
-    from .credential_role_constructor_provider import binding_occurrences
 
     return _projection_target_uses_discarded(
         function, target, parent, parents, binding_occurrences
@@ -2360,8 +2362,6 @@ def _method_value_spans(row, index, spans, owners, context):
 def _attribute_link(node, owner, path, fields, fact, index, imports, classes, audit):
     if owner and node.attr in fields.get((path, owner.name), set()):
         return True
-    from .credential_role_constructor_provider import matches_fact
-    from .credential_role_constructor_provider import declared_origins
 
     if any(
         node.attr in fields.get(origin, set())
@@ -2431,9 +2431,6 @@ def _linked_reflection(
         return False
     if isinstance(target, ast.Name) and target.id == "self":
         return owner is not None and (path, owner.name) in fields
-    from .credential_role_constructor_provider import _class_ref
-
-    from .credential_role_constructor_provider import declared_origins
 
     resolved = _class_ref(path, target, imports, classes, audit)
     return resolved in fields or bool(
@@ -2443,7 +2440,6 @@ def _linked_reflection(
 
 def _literal_carriers(fact, owners, index, imports, classes, audit):
     """Select actual member origins, not ancestors used for method dispatch."""
-    from .credential_role_constructor_provider import class_chain
 
     if fact.source_role != "class_literal":
         return set()
@@ -2472,7 +2468,6 @@ def _literal_carriers(fact, owners, index, imports, classes, audit):
 
 def _capability_uses(path, index, imports, classes, audit):
     """Share candidate-independent source capability escapes in one derivation."""
-    from .credential_role_constructor_provider import declared_origins
 
     def derive():
         rows, parents = [], index.parents[path]
@@ -2532,8 +2527,6 @@ def _module_capabilities(path, imports, classes):
 
 
 def _capability_helpers():
-    from types import FunctionType
-
     from . import credential_role_constructor_provider as credential_role_scope_bindings
 
     return (
@@ -2759,7 +2752,6 @@ def _related_receiver(
         )
         if relation != "UNKNOWN":
             return relation
-    from .credential_role_constructor_provider import declared_origins
 
     origins = declared_origins(path, receiver, index, imports, classes)
     if origins & (related or set()):
@@ -2817,8 +2809,6 @@ def _call_links_parameters(
 def _actual_parameter_links(
     call, actuals, possible_parameters, path, index, imports, classes, owners
 ):
-    from .credential_role_constructor_provider import declared_origins
-
     for name in possible_parameters:
         actual = actuals.get(name)
         if actual is None:
@@ -2962,8 +2952,6 @@ def class_identity(node, index, path):
 
 
 def _reflective_getter(call, getter_names, aliases):
-    from .security_configuration import _canonical
-
     name = _canonical(call, aliases)
     if name in {"builtins.getattr", "getattr"} and len(call.args) >= 2:
         return (
@@ -3137,7 +3125,6 @@ def different_field_origin(
     fields = getter_fields.get(getter, ())
     if owner is None or not fields or audit is None:
         return False
-    from .credential_role_constructor_provider import class_chain
 
     chain = class_chain(index, index.root / owner[0], owner[1], imports, classes, audit)
     if not chain:
@@ -3162,17 +3149,14 @@ def exact_local_receiver_relation(
     candidates = fields.get(getter, ())
     if not candidates:
         return "UNKNOWN"
-    from .credential_role_identity_effects import exact_receiver_class
 
     class_ref = exact_receiver_class(path, receiver, index, imports, classes, audit)
     if class_ref is None:
         return "UNKNOWN"
-    from .credential_role_constructor_provider import class_chain
 
     chain = class_chain(index, class_ref[0], class_ref[1], imports, classes, audit)
     if not chain:
         return "UNKNOWN"
-    from .credential_role_identity_effects import local_receiver_stable
 
     if not local_receiver_stable(path, receiver, getter, chain, index):
         return "UNKNOWN"
@@ -3183,7 +3167,6 @@ def exact_local_receiver_relation(
         return "UNKNOWN"
     if len(candidate_methods) != 1:
         return "UNKNOWN"
-    from .credential_role_constructor_provider import effective_method
 
     candidate_identity = next(iter(candidate_methods))
     effective = effective_method(chain, getter)
@@ -3194,9 +3177,6 @@ def exact_local_receiver_relation(
 
 
 def _candidate_getter_methods(candidates, getter, index, imports, classes, audit):
-    from .credential_role_constructor_provider import class_chain
-    from .credential_role_constructor_provider import effective_method
-
     methods = set()
     for _, candidate in candidates:
         candidate_class = _candidate_class(candidate, index)
@@ -3253,8 +3233,6 @@ def _method_identity(row, index):
 
 
 def _candidate_ancestor(owner, candidate, index, imports, classes, audit):
-    from .credential_role_constructor_provider import class_chain
-
     path = index.root / candidate[0]
     if not index.validate(path):
         return True

@@ -24,6 +24,11 @@ def add_parser(sub: Any) -> None:
         "enterprise", help="create and verify offline Receipt v2 evidence"
     )
     enterprise_sub = s.add_subparsers(required=True, dest="enterprise_cmd")
+    audit = enterprise_sub.add_parser(
+        "tenant-isolation-audit",
+        help="execute pinned tests in a development checkout with pytest and sign the result",
+    )
+    audit.add_argument("--json", action="store_true", help="emit JSON evidence")
     keygen = enterprise_sub.add_parser(
         "keygen", help="generate Ed25519 key material and a local trust root"
     )
@@ -258,6 +263,10 @@ def _run_enforcement_seal_command(
 
 def _dispatch_enterprise_command(a: Any, engines: dict[str, Any]) -> Any:
     """Dispatch commands across separately bounded enterprise engine families."""
+    if a.enterprise_cmd == "tenant-isolation-audit":
+        from .hosted_control import _tenant_isolation_audit
+
+        return _tenant_isolation_audit()
     matched, result = _run_receipt_command(
         a,
         generate_key_material=engines["generate_key_material"],

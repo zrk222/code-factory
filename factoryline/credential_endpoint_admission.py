@@ -17,6 +17,7 @@ from .security_effect_audit import (
     SECURITY_EFFECT_CONTRACTS as SECURITY_EFFECT_CONTRACTS,
     SECURITY_EFFECT_WITNESS_SCHEMA as SECURITY_EFFECT_WITNESS_SCHEMA,
 )
+from importlib import import_module
 
 _WORKSPACES = OrderedDict()
 _LOCK = threading.RLock()
@@ -194,7 +195,6 @@ def annotate_endpoint_findings(relative, node, findings, integrity):
 
 def endpoint_admission_helpers():
     """Include derivation semantics in the native scanner context fingerprint."""
-    from importlib import import_module
 
     role_names = (
         "credential_role_constructor_provider",

@@ -2365,13 +2365,15 @@ def test_appforge_stage_status_dispatch_is_bounded_and_read_only(tmp_path, monke
         with pytest.raises(mcp.McpError, match="accepts no arguments"):
             mcp._appforge_read(tmp_path, name, {"execute": True})
         assert not calls
-        result = mcp._tool_call_dispatch_8(tmp_path, name, {})
+        result = mcp._tool_call(tmp_path, {"name": name, "arguments": {}})
         assert _content({"result": result})["status"] == {"canary": True}
         assert calls == [tmp_path]
         calls.clear()
-    assert (
-        mcp._tool_call_dispatch_8(tmp_path, "factory.appforge_init_status", {}) is None
-    )
+    with pytest.raises(mcp.McpError, match="unknown MCP tool"):
+        mcp._tool_call(
+            tmp_path, {"name": "factory.appforge_init_status", "arguments": {}}
+        )
+    assert "factory.appforge_init_status" not in mcp._APPFORGE_READS
 
 
 def test_tool_definitions_keep_catalogue_order_and_annotations_isolated():
