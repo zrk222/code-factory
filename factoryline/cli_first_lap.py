@@ -781,7 +781,7 @@ def _non_python_suffixes(paths):
     return sorted({Path(p).suffix.lower() or "(no extension)" for p in paths} - {".py"})
 
 
-def _check_scan_actions(row, scan, paths, policy):
+def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
     gaps = _check_static_actions(row, scan)
     policy_report = row.get("file_policy", {})
     if policy_report.get("leads") or policy_report.get("gaps"):
@@ -798,14 +798,10 @@ def _check_scan_actions(row, scan, paths, policy):
         gaps.append(
             "Inspect offline pattern coverage and advisory leads with factory scan."
         )
+    from .assembly_process import staged_language_gaps
+
     other = _non_python_suffixes(paths)
-    if other:
-        gaps.append(
-            "Python static coverage excludes "
-            + ", ".join(other)
-            + ". Run the matching language checks."
-        )
-    return gaps
+    return gaps + staged_language_gaps(other, paths, row, scan, compiler)
 
 
 def _reprove_once(root, deadline, args, activation):
@@ -1910,7 +1906,10 @@ def _daily_coverage(args, root, deadline, report, snapshot):
     from .webmcp import scan_index
 
     row["review_index"] = scan_index(scan, root, _proposals)
-    scan_actions = _check_scan_actions(row, scan, paths, report["policy"])
+    compiler = None if args.since else (root, deadline)
+    scan_actions = _check_scan_actions(
+        row, scan, paths, report["policy"], compiler=compiler
+    )
     blocked = "BLOCKED" in (row["full_scan_state"], row["static_state"])
     if coverage := _worker_coverage(scan):
         row["worker_coverage"] = coverage
