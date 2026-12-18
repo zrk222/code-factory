@@ -9,10 +9,12 @@ items instead of being silently ignored.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any, Sequence
 import hashlib
 import json
-from typing import Any
+import tomllib
 from . import CodedMessageError
 
 
@@ -342,3 +344,413 @@ def write_compiled_policy(
             ) from exc
         result = final
     return result
+
+
+WAIVER_EVAL_SCHEMA = "factory.policy-waiver-eval.v1"
+ONBOARD_PLAN_SCHEMA = "factory.onboard-plan.v1"
+SARIF_SCHEMA_URI = "https://json.schemastore.org/sarif-2.1.0.json"
+MAX_WAIVER_DAYS = 90
+_REQUIRED_WAIVER_FIELDS = (
+    "id",
+    "code",
+    "path",
+    "reason",
+    "ticket",
+    "approver",
+    "expires_utc",
+)
+
+
+def load_policy_toml(path: Path) -> dict[str, Any]:
+    """Load an enterprise policy/waiver document from TOML or JSON (fail-closed)."""
+    target = Path(path)
+    try:
+        raw = target.read_bytes()
+    except OSError as exc:
+        raise PolicyCompileError(
+            "E_POLICY_INPUT_INVALID", f"unable to read policy file: {exc}"
+        ) from exc
+    try:
+        if target.suffix.lower() == ".json":
+            parsed = json.loads(raw.decode("utf-8"))
+        else:
+            parsed = tomllib.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, tomllib.TOMLDecodeError) as exc:
+        raise PolicyCompileError(
+            "E_POLICY_PARSE_ERROR", f"malformed policy file {target.name}: {exc}"
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise PolicyCompileError(
+            "E_POLICY_SCHEMA_UNSUPPORTED", "policy root must be a table/object"
+        )
+    return parsed
+
+
+def _parse_utc_iso(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def _normalize_rel_path(value: Any) -> str:
+    return str(value or "").replace("\\", "/").lstrip("./").strip()
+
+
+def _validate_single_waiver(
+    waiver: Any, now: datetime, max_days: int
+) -> tuple[str, dict[str, Any]]:
+    if not isinstance(waiver, dict):
+        return "invalid", {"reason": "waiver entry must be an object"}
+    missing = [
+        key
+        for key in _REQUIRED_WAIVER_FIELDS
+        if not isinstance(waiver.get(key), str) or not waiver[key].strip()
+    ]
+    if missing:
+        return "invalid", {
+            "id": str(waiver.get("id") or ""),
+            "reason": f"missing required fields: {', '.join(missing)}",
+        }
+    rel_path = _normalize_rel_path(waiver["path"])
+    if not rel_path or "*" in rel_path or ".." in rel_path.split("/"):
+        return "invalid", {
+            "id": waiver["id"].strip(),
+            "reason": "waiver path must be an explicit non-wildcard relative path",
+        }
+    expires = _parse_utc_iso(waiver["expires_utc"])
+    if expires is None:
+        return "invalid", {
+            "id": waiver["id"].strip(),
+            "reason": "expires_utc must be an ISO-8601 UTC timestamp with timezone",
+        }
+    record = {
+        "id": waiver["id"].strip(),
+        "code": waiver["code"].strip(),
+        "path": rel_path,
+        "reason": waiver["reason"].strip(),
+        "ticket": waiver["ticket"].strip(),
+        "approver": waiver["approver"].strip(),
+        "expires_utc": expires.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    if expires <= now:
+        return "expired", {**record, "status": "expired"}
+    if expires - now > timedelta(days=max_days):
+        return "invalid", {
+            **record,
+            "reason": f"waiver expiry exceeds maximum {max_days} days",
+        }
+    return "active", {**record, "status": "active"}
+
+
+def evaluate_time_bounded_waivers(
+    findings: Sequence[dict[str, Any]],
+    waivers: Sequence[dict[str, Any]],
+    *,
+    now_utc: datetime | None = None,
+    max_days: int = MAX_WAIVER_DAYS,
+) -> dict[str, Any]:
+    """Evaluate time-bounded waivers fail-closed; expired or invalid waivers never suppress."""
+    now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    buckets: dict[str, list[dict[str, Any]]] = {
+        "active": [],
+        "expired": [],
+        "invalid": [],
+    }
+    for entry in waivers:
+        status, record = _validate_single_waiver(entry, now, max_days)
+        buckets[status].append(record)
+    active_index = {(w["code"], w["path"]): w for w in buckets["active"]}
+    suppressed: list[dict[str, Any]] = []
+    remaining: list[dict[str, Any]] = []
+    for finding in findings:
+        if not isinstance(finding, dict):
+            continue
+        code = str(finding.get("code") or "")
+        rel = _normalize_rel_path(finding.get("path") or finding.get("file"))
+        matched = active_index.get((code, rel))
+        if matched is not None:
+            suppressed.append({"finding": finding, "waiver": matched})
+        else:
+            remaining.append(finding)
+    payload: dict[str, Any] = {
+        "schema": WAIVER_EVAL_SCHEMA,
+        "evaluated_at_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "max_waiver_days": max_days,
+        "active_waivers": buckets["active"],
+        "expired_waivers": buckets["expired"],
+        "invalid_waivers": buckets["invalid"],
+        "waived_count": len(suppressed),
+        "remaining_count": len(remaining),
+        "suppressed_findings": suppressed,
+        "remaining_findings": remaining,
+        "authority": {"auto_approve": False, "expired_waivers_fail_closed": True},
+    }
+    payload["evaluation_sha256"] = _sha(
+        {k: v for k, v in payload.items() if k != "evaluation_sha256"}
+    )
+    return payload
+
+
+def _sarif_level(severity: Any) -> str:
+    val = str(severity or "warning").lower()
+    if val in {"critical", "high", "error", "block"}:
+        return "error"
+    if val in {"low", "info", "note"}:
+        return "note"
+    return "warning"
+
+
+def _sarif_result_entry(
+    finding: dict[str, Any], active_index: dict[tuple[str, str], dict[str, Any]]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    code = str(finding.get("code") or "CF_FINDING")
+    rel = _normalize_rel_path(finding.get("path") or finding.get("file") or "workspace")
+    line = int(finding.get("line") or 1)
+    if line < 1:
+        line = 1
+    message = str(finding.get("message") or finding.get("summary") or code)
+    fp = hashlib.sha256(f"{code}:{rel}:{line}".encode("utf-8")).hexdigest()[:32]
+    entry: dict[str, Any] = {
+        "ruleId": code,
+        "level": _sarif_level(finding.get("severity")),
+        "message": {"text": message},
+        "locations": [
+            {
+                "physicalLocation": {
+                    "artifactLocation": {"uri": rel},
+                    "region": {"startLine": line},
+                }
+            }
+        ],
+        "partialFingerprints": {"primaryLocationLineHash": fp},
+    }
+    waiver = active_index.get((code, rel))
+    if waiver is not None:
+        entry["suppressions"] = [
+            {
+                "kind": "external",
+                "status": "accepted",
+                "justification": (
+                    f"Waiver {waiver['id']} ({waiver['ticket']}, approved by "
+                    f"{waiver['approver']}, expires {waiver['expires_utc']}): "
+                    f"{waiver['reason']}"
+                ),
+            }
+        ]
+    rule = {
+        "id": code,
+        "shortDescription": {"text": code},
+        "defaultConfiguration": {"level": entry["level"]},
+    }
+    return entry, rule
+
+
+def security_scan_to_sarif(
+    report: dict[str, Any], *, waiver_evaluation: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Convert a Code Factory security_scan/repo-scan report into SARIF 2.1.0."""
+    raw_findings = report.get("findings")
+    if not isinstance(raw_findings, list):
+        static = report.get("static_security")
+        raw_findings = static.get("findings", []) if isinstance(static, dict) else []
+    active_index = {
+        (w["code"], w["path"]): w
+        for w in (waiver_evaluation or {}).get("active_waivers", [])
+        if isinstance(w, dict) and w.get("code") and w.get("path")
+    }
+    rules_by_id: dict[str, dict[str, Any]] = {}
+    results: list[dict[str, Any]] = []
+    for item in raw_findings:
+        if not isinstance(item, dict):
+            continue
+        res, rule = _sarif_result_entry(item, active_index)
+        rules_by_id.setdefault(rule["id"], rule)
+        results.append(res)
+    properties: dict[str, Any] = {
+        "verdict": report.get("verdict"),
+        "audit_sha256": report.get("audit_sha256"),
+    }
+    if waiver_evaluation is not None:
+        properties["waiver_evaluation_sha256"] = waiver_evaluation.get(
+            "evaluation_sha256"
+        )
+        properties["expired_waiver_count"] = len(
+            waiver_evaluation.get("expired_waivers", [])
+        )
+        properties["invalid_waiver_count"] = len(
+            waiver_evaluation.get("invalid_waivers", [])
+        )
+    return {
+        "$schema": SARIF_SCHEMA_URI,
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "Code Factory",
+                        "informationUri": "https://github.com/zrk222/code-factory",
+                        "rules": [rules_by_id[k] for k in sorted(rules_by_id)],
+                    }
+                },
+                "results": results,
+                "properties": properties,
+            }
+        ],
+    }
+
+
+def write_sarif_report(
+    root: Path,
+    report: dict[str, Any],
+    out_path: Path,
+    *,
+    waiver_evaluation: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Write a SARIF 2.1.0 document atomically inside the workspace."""
+    destination = _workspace_path(root, Path(out_path))
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    document = security_scan_to_sarif(report, waiver_evaluation=waiver_evaluation)
+    encoded = json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    temporary = destination.with_suffix(destination.suffix + ".tmp")
+    try:
+        temporary.write_text(encoded, encoding="utf-8")
+        temporary.replace(destination)
+    except OSError as exc:
+        temporary.unlink(missing_ok=True)
+        raise PolicyCompileError(
+            "E_SARIF_OUTPUT", f"unable to write SARIF report: {exc}"
+        ) from exc
+    return {
+        "path": str(destination),
+        "sarif_sha256": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
+        "result_count": len(document["runs"][0]["results"]),
+    }
+
+
+_STARTER_POLICY_TOML = """# Code Factory Enterprise Policy (starter generated by `factory doctor --fix --apply`)
+schema = "factory.policy.v1"
+
+[risk]
+default = "supervised"
+require_human_approval_for = ["deploy", "publish", "sign", "credentials"]
+
+[quality]
+require_hollow_tests = true
+require_hollow_validators = true
+
+[waivers]
+max_days = 90
+# Example time-bounded waiver (expired or >90d waivers fail closed automatically):
+# [[waivers.entries]]
+# id = "W-2027-001"
+# code = "SECURITY_UNSAFE_YAML"
+# path = "scripts/legacy_loader.py"
+# reason = "Tracked migration to yaml.safe_load"
+# ticket = "SEC-142"
+# approver = "security-lead@example.com"
+# expires_utc = "2027-03-01T00:00:00Z"
+"""
+
+
+def _detect_workspace_stacks(workspace: Path) -> list[str]:
+    markers = (
+        ("python", ("pyproject.toml", "setup.py", "requirements.txt")),
+        ("node", ("package.json", "tsconfig.json")),
+        ("rust", ("Cargo.toml",)),
+        ("go", ("go.mod",)),
+        ("jvm", ("build.gradle.kts", "build.gradle", "pom.xml")),
+    )
+    found = [
+        stack
+        for stack, files in markers
+        if any((workspace / name).exists() for name in files)
+    ]
+    if (workspace / ".github" / "workflows").is_dir():
+        found.append("github-actions")
+    return found
+
+
+def build_onboard_plan(root: Path, *, apply: bool = False) -> dict[str, Any]:
+    """Build a deterministic dry-run onboarding & hygiene plan (applies starter TOML only on apply=True)."""
+    workspace = Path(root).resolve()
+    stacks = _detect_workspace_stacks(workspace)
+    policy_path = workspace / "factory.policy.toml"
+    has_git = (workspace / ".git").exists()
+    has_policy = policy_path.is_file()
+    has_changelog = (workspace / "CHANGELOG.md").is_file()
+    actions: list[dict[str, Any]] = []
+    applied: list[str] = []
+    if not has_policy:
+        actions.append(
+            {
+                "id": "scaffold-policy-toml",
+                "status": "applied" if apply else "planned",
+                "path": "factory.policy.toml",
+                "summary": "Create starter factory.policy.toml with fail-closed 90-day waiver rules",
+            }
+        )
+        if apply:
+            policy_path.write_text(_STARTER_POLICY_TOML, encoding="utf-8")
+            applied.append("factory.policy.toml")
+    if not has_changelog:
+        actions.append(
+            {
+                "id": "add-changelog",
+                "status": "advisory",
+                "path": "CHANGELOG.md",
+                "summary": "Add CHANGELOG.md to track release notes and prevent release-discipline drift",
+            }
+        )
+    snippets = {
+        "vscode_cursor": "factory live --root . --host vscode",
+        "claude_code_mcp": "factory mcp --root .",
+        "github_actions_sarif": (
+            "factory scan --root . --sarif-out .factory/code-factory.sarif "
+            "--policy-waivers factory.policy.toml"
+        ),
+    }
+    return {
+        "schema": ONBOARD_PLAN_SCHEMA,
+        "workspace": str(workspace),
+        "dry_run": not apply,
+        "git_repository": has_git,
+        "detected_stacks": stacks,
+        "policy_present": has_policy or ("factory.policy.toml" in applied),
+        "changelog_present": has_changelog,
+        "actions": actions,
+        "applied_files": applied,
+        "integration_snippets": snippets,
+        "authority": {
+            "mutates_without_apply": False,
+            "overwrites_existing_policy": False,
+        },
+    }
+
+
+def run_doctor_fix_cli(root: Path, *, apply: bool, as_json: bool) -> int:
+    """Render or apply the deterministic onboarding plan for `factory doctor --fix`."""
+    plan = build_onboard_plan(root, apply=apply)
+    if as_json:
+        print(json.dumps(plan, indent=2, sort_keys=True))
+        return 0
+    mode = "APPLIED" if not plan["dry_run"] else "DRY-RUN (re-run with --fix --apply)"
+    print(f"Code Factory onboarding & hygiene plan [{mode}]")
+    print(f"  Workspace : {plan['workspace']}")
+    print(f"  Stacks    : {', '.join(plan['detected_stacks']) or 'generic'}")
+    print(f"  Policy    : {'present' if plan['policy_present'] else 'missing'}")
+    print(f"  Changelog : {'present' if plan['changelog_present'] else 'missing'}")
+    for item in plan["actions"]:
+        print(f"  [{item['status']:>8}] {item['path']} — {item['summary']}")
+    print("  Snippets:")
+    for label, cmd in plan["integration_snippets"].items():
+        print(f"    {label}: {cmd}")
+    return 0

@@ -2401,6 +2401,12 @@ def _dispatch_route_group_01(a, capture_command, p):
     if a.cmd == "home":
         return _home(Path(a.root), a.json, a.schedule)
     if a.cmd == "doctor":
+        if getattr(a, "fix", False):
+            return _lazy_import("policy_compiler", "run_doctor_fix_cli")(
+                Path(getattr(a, "root", ".")),
+                apply=getattr(a, "apply", False),
+                as_json=a.json,
+            )
         return _doctor(a.strict, a.json, no_cache=getattr(a, "no_cache", False))
     return _UNHANDLED
 

@@ -411,6 +411,11 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         ("oracle-trust-root", "workspace-relative oracle-verifier public trust root"),
         ("oracle-trust-sha256", "operator-pinned trust root SHA-256"),
         ("oracle-environment-sha256", "expected runner/environment contract SHA-256"),
+        ("sarif-out", "write SARIF 2.1.0 report atomically to this workspace path"),
+        (
+            "policy-waivers",
+            "evaluate fail-closed time-bounded waivers from a TOML/JSON policy file",
+        ),
     ):
         scan.add_argument("--" + flag, help=help_text)
 
