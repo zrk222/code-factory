@@ -2754,6 +2754,37 @@ def test_lease_journal_fallback_and_immediate_transaction(tmp_path, monkeypatch)
     assert ops.save_ops_policy(tmp_path, {})["journal_mode"] == "delete"
 
 
+@pytest.mark.parametrize("persistent", [False, True])
+def test_lease_wal_contention_never_downgrades_journal(
+    tmp_path, monkeypatch, persistent
+):
+    import sqlite3
+    from factoryline import ops_telemetry as ops
+
+    original = sqlite3.connect
+    attempts = []
+
+    class Busy(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql.upper() == "PRAGMA JOURNAL_MODE=WAL":
+                attempts.append(sql)
+                if persistent or len(attempts) == 1:
+                    raise sqlite3.OperationalError("database is locked")
+            return super().execute(sql, *args)
+
+    monkeypatch.setattr(
+        sqlite3, "connect", lambda *a, **k: original(*a, **k, factory=Busy)
+    )
+    if persistent:
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            ops.acquire_workspace_lease(tmp_path, "agent", ["src"])
+        assert 1 < len(attempts) <= 10
+    else:
+        result = ops.acquire_workspace_lease(tmp_path, "agent", ["src"])
+        assert result["acquired"] and result["journal_mode"] == "wal"
+        assert len(attempts) == 2
+
+
 def test_lease_schema_upgrade_and_future_refusal(tmp_path):
     import sqlite3
     import pytest

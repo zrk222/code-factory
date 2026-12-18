@@ -742,15 +742,22 @@ def _telemetry_reader(root: Path):
 
 
 def _journal_mode(conn):
-    try:
-        if conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal":
-            return "wal"
-    except sqlite3.OperationalError:
-        if conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
-            return "wal"
-    if conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
+    # A cold WAL upgrade may return SQLITE_BUSY without invoking the busy handler.
+    for attempt in range(7):
+        try:
+            mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+            break
+        except sqlite3.OperationalError as exc:
+            code = getattr(exc, "sqlite_errorcode", 0) & 255
+            if code not in (5, 6) and "locked" not in str(exc).lower():
+                mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+                break
+            if attempt == 6:
+                raise
+            time.sleep(0.005 * 2**attempt)
+    if mode not in ("wal", "delete"):
         raise sqlite3.OperationalError("No safe telemetry journal available")
-    return "delete"
+    return mode
 
 
 @contextmanager
@@ -787,12 +794,9 @@ def save_ops_policy(root: Path, policy: dict[str, Any]) -> dict[str, Any]:
             "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
             ("live_ops_policy", encoded, now),
         )
-    return {
-        "schema": WAL_SCHEMA_VERSION,
-        "saved": True,
-        "updated_at": now,
-        "journal_mode": mode,
-    }
+    return dict(
+        schema=WAL_SCHEMA_VERSION, saved=True, updated_at=now, journal_mode=mode
+    )
 
 
 def load_ops_policy(root: Path) -> dict[str, Any] | None:
