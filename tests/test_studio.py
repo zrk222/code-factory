@@ -6497,6 +6497,64 @@ def test_live_brick_inspection_discloses_its_own_receipts(tmp_path):
             assert not errors
 
 
+def test_record_cli_check_ignores_unwrapped_external_workspace(tmp_path, monkeypatch):
+    from factoryline.cli_review_surfaces import record_cli_check
+
+    monkeypatch.delenv("FACTORY_LIVE_OPERATION", raising=False)
+    record_cli_check(tmp_path, {})
+    assert not (tmp_path / ".factory").exists()
+
+
+def test_live_external_check_retry_requires_matching_invocation(tmp_path, monkeypatch):
+    import argparse
+    import sys
+    from factoryline import compat_sha, cli_first_lap, live_activity as live
+
+    workspace = tmp_path / "viewer"
+    project = tmp_path / "other"
+    project.mkdir()
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    directory = live.live_directory(workspace, create=True)
+    argv = ["check", "--root", str(project), "--staged", "--strict"]
+    target = live.retry_target(workspace, "factory", "check", argv)
+    args = argparse.Namespace(root=project, json=True)
+
+    def attempt(arguments, corrupt=False):
+        op = live.LiveOperation(directory, "factory", "check", "codex", target=target)
+        monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+        monkeypatch.setattr(sys, "argv", ["factory", *arguments])
+        report = dict(
+            schema="factory.check.v1",
+            scope="staged",
+            task=None,
+            verdict="PASS",
+            elapsed_ms=500,
+            lanes=[{"lane": "scan", "state": "PASS"}],
+            actions=["PRIVATE_TEXT"],
+            release_approval=False,
+        )
+        report["receipt_sha256"] = "f" * 64 if corrupt else compat_sha(report)
+        op.record(status="finished", exit_code=cli_first_lap._emit_check(args, report))
+        return op.path.with_suffix(".daily")
+
+    failed = live.LiveOperation(directory, "factory", "check", "codex", target=target)
+    failed.record(status="finished", exit_code=2)
+    assert not attempt(argv[:-1]).exists()
+    assert not attempt(argv, corrupt=True).exists()
+    assert live.live_view_snapshot(workspace)["resolved_commands"] == 0
+    result = attempt([*argv, "--budget", "60", "--json"])
+    view = live.live_view_snapshot(workspace)
+    assert view["resolved_commands"] == 1
+    assert not view["daily_check"]
+    assert view["issue_history"][0]["retry_receipt_sha256"]
+    assert not live.live_view_snapshot(project)["operations"]
+    assert "PRIVATE_TEXT" not in result.read_text()
+    assert not {"snapshot_sha256", "weekly", "review_index", "view_sha256"} & set(
+        live.live_record(result)
+    )
+
+
 def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypatch):
     from factoryline import live_activity as live
 
@@ -8817,7 +8875,7 @@ def test_live_completed_review_supersedes_only_exact_staged_scan_timeout(
 
     directory = live.live_directory(tmp_path, create=True)
 
-    def finish(verdict, lanes, repair=None, scope="staged"):
+    def finish(verdict, lanes, repair=None, scope="staged", legacy=False):
         op = live.LiveOperation(directory, "factory", "check", "codex", target=scope)
         review = dict(
             priority="performance",
@@ -8838,15 +8896,21 @@ def test_live_completed_review_supersedes_only_exact_staged_scan_timeout(
                 review=review,
             ),
         )
-        op.record(status="finished", exit_code=2 if verdict == "BLOCK" else 0)
+        op.record(
+            status="finished", exit_code=0 if legacy else live.check_exit_code(verdict)
+        )
         return live.live_view_snapshot(tmp_path)
 
     finish("INCOMPLETE", 0, "staged_latency")
+    assert finish("WARN", 1)["focus"]["situation"] == "ATTENTION"
+    assert finish("PASS", 1)["resolved_commands"] == 1
+
+    finish("INCOMPLETE", 0, "staged_latency", legacy=True)
     assert finish("WARN", 1, scope="other")["focus"]["situation"] == "ATTENTION"
     assert finish("WARN", 0)["focus"]["situation"] == "ATTENTION"
     view = finish("WARN", 1)
     assert view["focus"]["situation"] == "GAPS"
-    assert view["resolved_commands"] == 0
+    assert view["resolved_commands"] == 1
     assert view["issue_history"][0]["history_only"]
     assert view["daily_check"]["verdict"] == "WARN"
     finish("BLOCK", 1)
@@ -8860,6 +8924,51 @@ def test_live_completed_review_supersedes_only_exact_staged_scan_timeout(
     history = live.live_view_snapshot(tmp_path)
     assert history["focus"]["situation"] == "ATTENTION"
     assert any(r["verdict"] == "BLOCK" for r in history["issue_history"])
+
+
+@pytest.mark.parametrize(
+    "name", ["operation-1.json", "attention-1.json", "operation-1.daily"]
+)
+def test_live_directory_without_file_ids_tracks_replacements(
+    tmp_path, monkeypatch, name
+):
+    import os
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from factoryline import live_activity as live
+
+    path = tmp_path / name
+    path.write_bytes(b"1")
+    initial = path.stat()
+    # A Windows DirEntry may report no inode and identical creation/write times.
+    metadata = SimpleNamespace(
+        st_mode=initial.st_mode,
+        st_ino=0,
+        st_dev=0,
+        st_mtime_ns=1,
+        st_ctime_ns=1,
+        st_size=1,
+    )
+    entry = SimpleNamespace(name=name, path=str(path), stat=lambda **kw: metadata)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", lambda _: nullcontext([entry]))
+
+        def snapshot():
+            paths, _, signature = live._display_inputs_with_meta(tmp_path)
+            return paths, signature
+
+        previous = snapshot()
+        for value in (b"0", b"1"):
+            replacement = tmp_path / "new"
+            replacement.write_bytes(value)
+            os.utime(replacement, ns=(initial.st_atime_ns, initial.st_mtime_ns))
+            os.replace(replacement, path)
+            current = snapshot()
+            assert current[1] != previous[1]
+            if name.endswith(".json"):
+                assert current[0] != previous[0]
+            assert snapshot() == current
+            previous = current
 
 
 def test_live_repair_replacing_same_size_and_mtime_invalidates_cached_failure(tmp_path):

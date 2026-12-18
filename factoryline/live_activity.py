@@ -28,7 +28,7 @@ import tempfile
 import threading
 import time
 from typing import Any
-from . import __version__, compat_sha, utc_iso as _now
+from . import __version__, check_exit_code, compat_sha, utc_iso as _now
 
 
 ACTIVITY_SCHEMA = "factory.live-activity.v1"
@@ -948,7 +948,11 @@ def _rotate_attention(old, row, marker):
             and (not _notice(existing) or existing.get("observations"))
         ):
             return  # A coverage note cannot overwrite an earlier error or finding.
-        if row.get("staged_attempt") == "scan_timeout" and existing:
+        if (
+            row.get("action") == "check"
+            and row.get("verdict") == "INCOMPLETE"
+            and existing
+        ):
             return  # A later timeout must never replace a real failure.
         if str(existing.get("heartbeat_at", "")) < str(row.get("heartbeat_at", "")):
             if row.get("verdict") in ("INCOMPLETE", "BLOCK"):
@@ -1187,66 +1191,49 @@ def _legacy_handoffs(activity: dict) -> list[dict]:
     ]
 
 
+def _live_file_identity(entry):
+    """Resolve missing Windows directory IDs before caching an operation or sidecar."""
+    try:
+        info = entry.stat(follow_symlinks=False)
+        if not info.st_ino:
+            info = os.stat(entry.path, follow_symlinks=False)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+        return None
+    # If the filesystem has no file IDs, don't reuse an old verdict.
+    return (
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+        info.st_size,
+        info.st_dev,
+        info.st_ino or -time.monotonic_ns(),
+    )
+
+
 def _display_inputs_with_meta(directory):
-    """Bound the two inventories independently while capturing daily sidecars and dir signature."""
+    """Keep inventory and operation cache keys on the same file identity."""
     operations, failures = [], []
     daily_stems: set[str] = set()
     sig_parts: list[tuple] = []
     with os.scandir(directory) as entries:
         for entry in entries:
             name = entry.name
-            if name.endswith(".daily") and name.startswith("operation-"):
-                try:
-                    info = entry.stat(follow_symlinks=False)
-                except OSError:
-                    continue
-                if stat.S_ISREG(info.st_mode) and not (
-                    getattr(info, "st_file_attributes", 0) & 0x400
-                ):
-                    daily_stems.add(name[:-6])
-                    sig_parts.append(
-                        (
-                            name,
-                            info.st_mtime_ns,
-                            info.st_ctime_ns,
-                            info.st_size,
-                            info.st_dev,
-                            info.st_ino,
-                        )
-                    )
-                continue
-            if not name.startswith(("operation-", "attention-")) or not name.endswith(
-                ".json"
+            daily = name.startswith("operation-") and name.endswith(".daily")
+            if not daily and not (
+                name.startswith(("operation-", "attention-")) and name.endswith(".json")
             ):
                 continue
-            try:
-                info = entry.stat(follow_symlinks=False)
-            except OSError:
+            identity = _live_file_identity(entry)
+            if identity is None:
                 continue
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or getattr(info, "st_file_attributes", 0) & 0x400
-            ):
+            sig_parts.append((name, *identity))
+            if daily:
+                daily_stems.add(name[:-6])
                 continue
-            identity = (
-                info.st_mtime_ns,
-                info.st_ctime_ns,
-                info.st_size,
-                info.st_dev,
-                info.st_ino,
-            )
-            sig_parts.append(
-                (
-                    name,
-                    info.st_mtime_ns,
-                    info.st_ctime_ns,
-                    info.st_size,
-                    info.st_dev,
-                    info.st_ino,
-                )
-            )
-            (operations if name.startswith("operation-") else failures).append(
-                (entry.path, identity, name.startswith("attention-"))
+            archived = name.startswith("attention-")
+            (failures if archived else operations).append(
+                (entry.path, identity, archived)
             )
     sig_parts.sort()
     paths = nlargest(OPERATION_LIMIT * 2, operations) + nlargest(
@@ -2397,39 +2384,35 @@ def record_daily_check(
         return
 
 
+def _valid_daily_record(data):
+    verdicts = {"NO_CHANGES", "PASS", "WARN", "INCOMPLETE", "BLOCK"}
+    tasks = (None, "feature", "fix", "refactor", "debug", "dependency")
+    return (
+        data.get("scope") in ("pr", "staged")
+        and isinstance(data.get("verdict"), str)
+        and data["verdict"] in verdicts
+        and data.get("task") in tasks
+        and all(
+            type(data.get(k)) is int and 0 <= data[k] <= 2**31
+            for k in ("lanes", "elapsed_ms")
+        )
+        and _weekly_digest(data.get("receipt_sha256"))
+    )
+
+
 def _daily_summary(path: Path, row: dict, *, details=False) -> dict | None:
     """Project bounded enums and counts only. This is history, never a current pass."""
     if row["status"] != "finished":
         return None
     data = live_record(path.with_suffix(".daily"))
-    if data.get("scope") not in ("pr", "staged") or data.get("verdict") not in (
-        "NO_CHANGES",
-        "PASS",
-        "WARN",
-        "INCOMPLETE",
-        "BLOCK",
-    ):
-        return None
-    if data.get("task") not in (
-        None,
-        "feature",
-        "fix",
-        "refactor",
-        "debug",
-        "dependency",
-    ):
-        return None
-    if not all(
-        type(data.get(k)) is int and 0 <= data[k] <= 2**31
-        for k in ("lanes", "elapsed_ms")
-    ):
-        return None
-    if not re.fullmatch("[a-f0-9]{64}", str(data.get("receipt_sha256", ""))):
+    if not _valid_daily_record(data):
         return None
     view = {
         k: data.get(k)
         for k in ("scope", "task", "verdict", "elapsed_ms", "lanes", "receipt_sha256")
     }
+    if data.get("external") is True:
+        return dict(view, external=True, review={})
     if data["verdict"] == "PASS" and row.get("exit_code") == 0:
         view["milestone"] = "repair" if data.get("milestone") == "repair" else "passed"
     elif data["verdict"] == "BLOCK" and data.get("milestone") == "checkpoint":
@@ -2478,7 +2461,7 @@ def _daily_binding(view, data, row):
 
 
 def _copy_check_binding(view, data, row):
-    if row.get("exit_code") != (2 if view["verdict"] == "BLOCK" else 0):
+    if row.get("exit_code") != check_exit_code(view["verdict"]):
         return
     for key, pattern in (
         ("base_commit", r"[a-f0-9]{40}(?:[a-f0-9]{24})?"),
@@ -2663,7 +2646,7 @@ def _keep_weekly_check(path, operation):
         )
         if not summary or summary["verdict"] == "NO_CHANGES":
             return
-        if operation.get("exit_code") != (2 if summary["verdict"] == "BLOCK" else 0):
+        if operation.get("exit_code") != check_exit_code(summary["verdict"]):
             return
         # Both sides of a recovery need an intact summary for the same snapshot.
         if (summary["verdict"] == "PASS" or evidence.get("snapshot")) and (
@@ -3011,7 +2994,7 @@ def _workspace_operations(root: Path, *, locate=live_directory):
             first_proof = _completed_checkpoint(name, row)
         if not archived and row["action"] == "check":
             daily = _daily_summary(Path(name), row, details=check is None) or {}
-            if check is None:
+            if check is None and not daily.get("external"):
                 check = daily
             if daily:
                 _bind_display_check(row, daily)

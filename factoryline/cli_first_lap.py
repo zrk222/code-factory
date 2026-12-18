@@ -2432,9 +2432,10 @@ def _seal_check(report):
 
 
 def _emit_check(args, report):
-    from .live_activity import record_daily_check
+    from . import check_exit_code
+    from .cli_review_surfaces import record_cli_check
 
-    record_daily_check(Path(args.root).resolve(), report)
+    record_cli_check(Path(args.root).resolve(), report)
     if args.json:
         print(json.dumps(report, sort_keys=True), flush=True)
     else:
@@ -2451,7 +2452,7 @@ def _emit_check(args, report):
             )
         else:
             _print_daily_check(report)
-    return 2 if report["verdict"] == "BLOCK" else 0
+    return check_exit_code(report["verdict"])
 
 
 def _project_outcomes(root):
