@@ -2626,7 +2626,8 @@ def _tool_call_dispatch_11(
         return None
     if not isinstance(arguments, dict):
         raise McpError(f"{name} arguments must be a JSON object")
-    from .ops_telemetry import active_workspace_leases, verify_workspace_receipt
+    from .mcp_replay import verify_workspace_receipt
+    from .ops_telemetry import active_workspace_leases
 
     try:
         if name == "factory.lease_status":

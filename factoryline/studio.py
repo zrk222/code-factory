@@ -3552,6 +3552,12 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
 
         return static_scan_cache_stats()
 
+    @staticmethod
+    def _agent_leases_status(root):
+        from .ops_telemetry import active_workspace_leases
+
+        return active_workspace_leases(root)
+
     frame_ancestors = ACTIVITY_FRAME_ANCESTORS
     image_sources = "'self' blob:"
 

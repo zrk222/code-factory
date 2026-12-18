@@ -2394,13 +2394,13 @@ def test_tool_definitions_keep_catalogue_order_and_annotations_isolated():
 def test_sqlite_wal_telemetry_policy_leases_and_pr_cockpit(tmp_path):
     import sqlite3
 
+    from factoryline.mcp_replay import render_pr_cockpit_markdown
     from factoryline.ops_telemetry import (
         acquire_workspace_lease,
         active_workspace_leases,
         load_ops_policy,
         record_wal_event,
         release_workspace_lease,
-        render_pr_cockpit_markdown,
         save_ops_policy,
     )
 
