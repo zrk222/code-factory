@@ -1272,3 +1272,156 @@ def test_launch_check_keeps_schema_files_after_an_alter_only_migration(
         },
     )
     assert _launch(root)[1] == [("LAUNCH-RLS-001", schema, 2)]
+
+
+@pytest.mark.parametrize(
+    "rules,nested,expected",
+    [
+        (".env.local\n", "", True),
+        ("/.env\n", "", True),
+        (".env\n!.env\n", "", True),
+        (".env\n", "!.env\n", True),
+        ("", ".env\n", False),
+        ("apps/**/.env\n", "", False),
+    ],
+)
+def test_launch_reports_agree_on_environment_scope(tmp_path, rules, nested, expected):
+    from factoryline.app_builder import run_no_test_launch_check
+    from factoryline.redteam_bridge import standalone_launch_check
+    from factoryline.security_sensors.fast_checks import _launch_section
+
+    (tmp_path / "apps").mkdir()
+    (tmp_path / ".gitignore").write_text(rules)
+    (tmp_path / "apps/.gitignore").write_text(nested)
+    (tmp_path / "apps/.env").write_text("MODE=fixture_only\n")
+    status, rows = _launch_section(tmp_path)
+    assert status["state"] == "OK" and bool(rows) is expected
+    for run in (run_no_test_launch_check, standalone_launch_check):
+        report = run(tmp_path)
+        assert (report["verdict"] == "not_ready") is expected
+        assert "fixture_only" not in json.dumps(report)
+        if expected:
+            assert report["blockers"][0]["where"] == "apps/.env"
+
+
+def test_launch_reports_never_clear_after_truncation(tmp_path, monkeypatch):
+    from factoryline import app_builder
+    from factoryline.fix_workflow import live_launch_check_bundle
+    from factoryline.redteam_bridge import (
+        render_launch_pr_comment,
+        standalone_launch_check,
+    )
+
+    for number in range(257):
+        (tmp_path / f"app{number}.js").write_text("export default 1")
+    for run in (app_builder.run_no_test_launch_check, standalone_launch_check):
+        report = run(tmp_path)
+        assert report["verdict"] == "review"
+        assert report["coverage"] == "INCOMPLETE" and report["skipped_files"] == 1
+        assert "incomplete" in report["headline"].lower()
+        assert "[REVIEW]" in render_launch_pr_comment(report)
+    monkeypatch.delattr(app_builder, "run_no_test_launch_check")
+    assert live_launch_check_bundle(tmp_path)["report"]["verdict"] == "review"
+
+
+def test_launch_reports_unreadable_rules_and_retains_blocker(tmp_path):
+    from factoryline.app_builder import run_no_test_launch_check
+    from factoryline.redteam_bridge import standalone_launch_check
+    from factoryline.security_sensors.fast_checks import _launch_section
+
+    (tmp_path / ".gitignore").write_bytes(b".env\n\xff")
+    (tmp_path / ".env").write_text("MODE=fixture_only\n")
+    section, _ = _launch_section(tmp_path)
+    assert section["state"] == "INCOMPLETE"
+    for run in (run_no_test_launch_check, standalone_launch_check):
+        report = run(tmp_path)
+        assert report["verdict"] == "not_ready" and report["blocker_count"] == 1
+        assert report["coverage"] == "INCOMPLETE"
+        assert report["skipped_files"] == 1
+
+
+def test_launch_headline_distinguishes_partial_clean_and_findings():
+    from factoryline.security_sensors.fast_checks import launch_headline
+
+    assert launch_headline(None) is None
+    assert launch_headline({"launch": {"state": "OK", "finding_count": 0}}) is None
+    for state in ("INCOMPLETE", "ERROR"):
+        assert "incomplete" in launch_headline({"launch": {"state": state}}).lower()
+    for count, text in ((1, "1 problem to fix"), (2, "2 problems to fix")):
+        result = launch_headline(
+            {"launch": {"state": "INCOMPLETE", "finding_count": count}}
+        )
+        assert text in result and "incomplete" in result.lower()
+
+
+def test_launch_limits_reads_and_prunes_dependency_trees(tmp_path, monkeypatch):
+    from factoryline.app_builder import run_no_test_launch_check
+
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules/.env").write_text("MODE=fixture_only")
+    (tmp_path / "big.ts").write_bytes(b"x" * 262145)
+    (tmp_path / "app.ts").write_text("export default 1")
+
+    def forbid(*args):
+        pytest.fail("Launch Check must use bounded reads and prune before traversal")
+
+    monkeypatch.setattr(Path, "rglob", forbid)
+    monkeypatch.setattr(Path, "read_bytes", forbid)
+    report = run_no_test_launch_check(tmp_path)
+    assert report["verdict"] == "review" and report["skipped_files"] == 1
+    assert report["stack"]["source_file_count"] == 1
+
+
+def test_launch_reports_empty_and_bounded_batch_scope(tmp_path):
+    from factoryline.app_builder import run_turbo_batch_launch_check
+    from factoryline.redteam_bridge import standalone_launch_check
+
+    def targets():
+        yield from (tmp_path for _ in range(33))
+        pytest.fail("The batch must stop after checking for overflow")
+
+    assert standalone_launch_check(tmp_path)["verdict"] == "review"
+    empty = run_turbo_batch_launch_check([], generate_smoke_tests=False)
+    assert empty["coverage"] == "INCOMPLETE"
+    batch = run_turbo_batch_launch_check(targets(), generate_smoke_tests=False)
+    assert batch["target_count"] == 32 and batch["truncated"]
+    assert batch["coverage"] == "INCOMPLETE" and batch["ready_count"] == 0
+    assert batch["incomplete_target_count"] == 32
+    (tmp_path / "app.ts").write_text("export default 1")
+    full = run_turbo_batch_launch_check([tmp_path], generate_smoke_tests=False)
+    assert full["coverage"] == "OK" and full["ready_count"] == 1
+    assert not full["truncated"] and full["incomplete_target_count"] == 0
+
+
+def test_launch_reports_partial_on_directory_error(tmp_path, monkeypatch):
+    from factoryline import app_builder, redteam_bridge
+    from factoryline.security_sensors import fast_checks
+
+    (tmp_path / "app.ts").write_text("export default 1")
+
+    def denied(root, *, onerror):
+        onerror(PermissionError("unavailable"))
+        yield root, [], ["app.ts"]
+
+    monkeypatch.setattr(fast_checks.os, "walk", denied)
+    for run in (
+        app_builder.run_no_test_launch_check,
+        redteam_bridge.standalone_launch_check,
+    ):
+        report = run(tmp_path)
+        assert report["verdict"] == "review"
+        assert report["coverage"] == "INCOMPLETE" and report["skipped_files"] == 1
+    status, _ = fast_checks._launch_section(tmp_path)
+    assert status["state"] == "INCOMPLETE" and status["omitted_count"] == 1
+
+
+def test_launch_reports_distinguish_local_variants_from_templates(tmp_path):
+    from factoryline.app_builder import run_no_test_launch_check
+    from factoryline.redteam_bridge import standalone_launch_check
+
+    (tmp_path / ".env.example").write_text("MODE=example")
+    (tmp_path / ".env.production.local").write_text("MODE=fixture")
+    for run in (run_no_test_launch_check, standalone_launch_check):
+        report = run(tmp_path)
+        assert [row["where"] for row in report["blockers"]] == [".env.production.local"]
+        assert ".env.production.local" in report["blockers"][0]["fix_preview"]

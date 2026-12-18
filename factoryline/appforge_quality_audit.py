@@ -845,17 +845,8 @@ def translate_launch_report(
     """Translate raw audit signals into a plain-English, zero-jargon Launch Report."""
     blockers = [f for f in findings if f.get("blocker")]
     warnings = [f for f in findings if not f.get("blocker")]
-    if blockers:
-        verdict = "not_ready"
-        noun = "blocker" if len(blockers) == 1 else "blockers"
-        headline = f"Not ready to launch — {len(blockers)} {noun}"
-    elif warnings:
-        verdict = "review"
-        noun = "thing" if len(warnings) == 1 else "things"
-        headline = f"Almost ready — {len(warnings)} {noun} to review"
-    else:
-        verdict = "ready"
-        headline = "Ready to launch"
+    partial = skipped_files or not stack["source_file_count"]
+    verdict, headline = _launch_verdict(blockers, warnings, partial)
     checked = [
         f"Checked {stack['source_file_count']} app and config files for leaked API keys, passwords, and open database rules.",
         f"Checked {len(stack['routes'])} discovered app route(s) and environment variable references.",
@@ -869,15 +860,21 @@ def translate_launch_report(
         not_checked.append(
             "Your app has no automated tests yet — preview and add the generated starter smoke test so future edits don't break pages silently."
         )
+    if not stack["source_file_count"]:
+        not_checked.append(
+            "No app or configuration files were checked. Check the workspace path."
+        )
     if skipped_files:
         not_checked.append(
-            f"We skipped {skipped_files} large or extra file(s) past the fast safety cap."
+            f"Skipped {skipped_files} input(s) due to size or count limits, links, or unreadable data."
         )
     not_checked.append(
         "We couldn't inspect your live hosting dashboard settings (Vercel/Netlify/Supabase project secrets) from local files alone."
     )
     return {
         "schema": LAUNCH_CHECK_SCHEMA,
+        "coverage": "INCOMPLETE" if partial else "OK",
+        "skipped_files": skipped_files,
         "verdict": verdict,
         "headline": headline,
         "blocker_count": len(blockers),
@@ -895,3 +892,15 @@ def translate_launch_report(
             "deploy": False,
         },
     }
+
+
+def _launch_verdict(blockers, warnings, partial):
+    if blockers:
+        noun = "blocker" if len(blockers) == 1 else "blockers"
+        return "not_ready", f"Not ready to launch — {len(blockers)} {noun}"
+    if partial:
+        return "review", "Launch Check incomplete — review coverage before launch"
+    if warnings:
+        noun = "thing" if len(warnings) == 1 else "things"
+        return "review", f"Almost ready — {len(warnings)} {noun} to review"
+    return "ready", "Ready to launch"
