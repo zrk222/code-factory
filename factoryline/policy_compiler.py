@@ -487,7 +487,7 @@ def _create_starter_policy(path: Path) -> bool:
     """Create the starter policy exclusively; never follow or replace a file."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     try:
-        descriptor = os.open(path, flags | getattr(os, "O_BINARY", 0), 0o644)
+        descriptor = os.open(path, flags | getattr(os, "O_BINARY", 0), 0o600)
     except FileExistsError:
         return False
     with os.fdopen(descriptor, "wb") as handle:

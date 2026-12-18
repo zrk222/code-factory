@@ -3034,9 +3034,14 @@ def security_scan(
         )
         if transaction.cache_enabled and not runtime_requested:
             _record_static_match(final_result)
-        if isinstance(final_result, _SourceBoundSecurityReport):
-            final_result.scan_dispatch = dict(dispatch) or None
-        return final_result
+        return _bind_scan_dispatch(final_result, dispatch)
+
+
+def _bind_scan_dispatch(result, dispatch):
+    """Keep process telemetry outside the signed report and detach mutable state."""
+    if isinstance(result, _SourceBoundSecurityReport):
+        result.scan_dispatch = dict(dispatch) or None
+    return result
 
 
 def _finish_security_scan_collection_receipt(

@@ -7831,6 +7831,7 @@ def test_spawned_scan_failure_is_recorded_and_not_retried(
     first_dispatch = scan_pool.last_scan_dispatch()
     second = _scan_with_workers(audit, tmp_path, monkeypatch, 2)
     second_dispatch = scan_pool.last_scan_dispatch()
+    assert spawn_pool_state.spawn_pool_failure() == "OSError: spawn unavailable"
     assert starts == [2]
     assert first_dispatch["fallback"] == "OSError: spawn unavailable"
     assert second_dispatch["fallback"].startswith("pool disabled")
@@ -7847,3 +7848,26 @@ def test_spawn_scan_pool_waits_for_measured_break_even(monkeypatch):
     monkeypatch.setattr(worker_budget, "spawn_pool_running", lambda: True)
     assert scan_pool.spawn_scan_workers(500, 63 * 1024) == 1
     assert scan_pool.spawn_scan_workers(1, 10**7) == 1
+
+
+def test_scan_dispatch_is_detached_and_serial_work_never_starts_pool(monkeypatch):
+    from contextvars import Context
+
+    def observe():
+        assert scan_pool.last_scan_dispatch() is None
+        scan_pool.note_scan_dispatch(mode="unbound")
+        assert scan_pool.last_scan_dispatch() is None
+        record = {}
+        scan_pool._SCAN_DISPATCH.set(record)
+        scan_pool.note_scan_dispatch(mode="serial")
+        monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 1)
+        assert scan_pool.map_scan_jobs_spawned([], None, {}, (), True, None) is None
+        result = scan_pool._SourceBoundSecurityReport()
+        assert scan_pool._bind_scan_dispatch(result, record) is result
+        scan_pool.note_scan_dispatch(mode="changed")
+        assert result.scan_dispatch == {"mode": "serial"}
+        assert "scan_dispatch" not in result
+        plain = {}
+        assert scan_pool._bind_scan_dispatch(plain, record) is plain and not plain
+
+    Context().run(observe)

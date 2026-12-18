@@ -1,6 +1,7 @@
 from __future__ import annotations
 import hashlib
 import importlib.util
+import os
 import json
 from pathlib import Path
 import pytest
@@ -1589,6 +1590,8 @@ def test_doctor_fix_dry_run_and_apply_scaffold_starter_policy(tmp_path, capsys):
     assert main(argv) == 0
     applied = json.loads(capsys.readouterr().out)
     assert applied["applied_files"] == ["factory.policy.toml"]
+    if os.name == "posix":
+        assert (tmp_path / "factory.policy.toml").stat().st_mode & 0o077 == 0
     assert load_waiver_policy(tmp_path, "factory.policy.toml")["max_days"] == 90
     custom = '# custom\nschema = "factory.policy.v1"\n'
     (tmp_path / "factory.policy.toml").write_text(custom, encoding="utf-8")
@@ -1611,3 +1614,18 @@ def test_doctor_fix_apply_never_follows_a_dangling_policy_link(tmp_path, capsys)
     assert main(argv) == 2
     assert "link" in capsys.readouterr().err
     assert not outside.exists()
+
+
+def test_onboard_and_sarif_keep_existing_workspace_files_on_rejection(tmp_path):
+    from factoryline.first_lap import write_scan_sarif
+    from factoryline.policy_compiler import build_onboard_plan
+
+    assert build_onboard_plan(tmp_path)["applied_files"] == []
+    assert not (tmp_path / "factory.policy.toml").exists()
+    target = write_scan_sarif(tmp_path, "report.sarif", {"runs": []})
+    assert target == tmp_path / "report.sarif"
+    with pytest.raises(ValueError, match="inside the workspace"):
+        write_scan_sarif(tmp_path, "../report.sarif", {})
+    with pytest.raises(TypeError):
+        write_scan_sarif(tmp_path, "report.sarif", {"runs": object()})
+    assert json.loads(target.read_text(encoding="utf-8")) == {"runs": []}
