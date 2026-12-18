@@ -3061,8 +3061,6 @@ def _run_scan(args: Any) -> int:
     except (OSError, ValueError) as exc:
         print(f"scan refused: {exc}", file=sys.stderr)
         return 2
-    # Commercial metering (launch 2027-01-15): one full security scan counts
-    # against the Basic allowance (2/month) or the paid seat (100/month).
     # A completed scan counts even when findings block it; a tool error
     # releases the reservation and never counts.
     admission = _admit_scan(args)

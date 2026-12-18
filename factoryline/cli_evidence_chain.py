@@ -1,15 +1,11 @@
-"""CLI registration and dispatch for the evidence-chain review commands.
-
-The public ``factory`` entry point remains stable while change review,
-continuous proof operations, and proof-review workflow commands are loaded
-only when this bounded command family is registered or executed.
-"""
+"""CLI commands for evidence chain, artifacts, pr, verifier."""
 
 from __future__ import annotations
 
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 
 def add_parser(sub) -> None:
@@ -283,6 +279,7 @@ def _run_change(a) -> int:
 
 def _run_pre_pr(a) -> int:
     import subprocess
+
     from .change_review import _atomic_text
     from .incremental_scheduler import run_pre_pr
     from .live_feedback import load_live_json
@@ -538,3 +535,329 @@ def run(a) -> int:
     if a.cmd == "proof-review":
         return _run_proof_review(a)
     raise ValueError(f"unsupported evidence-chain command: {a.cmd}")
+
+
+def add_artifacts_parser(sub) -> None:
+    """Register proof export, passport, challenge, coverage, and policy commands."""
+    s = sub.add_parser(
+        "attest", help="export in-toto/SLSA-shaped proof statements for a trace"
+    )
+    s.add_argument("trace")
+    s.add_argument("--out-dir", default="dist/attestations")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser(
+        "passport", help="build a Factory Passport and Mermaid proof graph"
+    )
+    s.add_argument("feature")
+    s.add_argument("--root", default=".")
+    s.add_argument("--trace", required=True)
+    s.add_argument("--challenge", action="append", default=[], required=True)
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser(
+        "verify-passport", help="verify passport, trace, and challenge hashes"
+    )
+    s.add_argument("passport")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser(
+        "challenge", help="prove trace verification rejects integrity sabotage"
+    )
+    s.add_argument("feature")
+    s.add_argument("--trace", required=True)
+    s.add_argument("--root", default=".")
+    s.add_argument("--out", default=None)
+    s = sub.add_parser(
+        "coverage", help="verify every requirement has a non-hollow test"
+    )
+    s.add_argument("--root", default=".")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser("policy", help="write or show factory.policy.json")
+    s.add_argument("--root", default=".")
+    s.add_argument("--force", action="store_true")
+    s.add_argument("--json", action="store_true")
+
+
+def _run_attest(a) -> int:
+    from .proof import export_attestations, load_trace
+
+    outputs = export_attestations(load_trace(Path(a.trace)), out_dir=Path(a.out_dir))
+    if a.json:
+        print(json.dumps(outputs, indent=2))
+    else:
+        print("proof attestations written")
+        for name, path in outputs.items():
+            print(f"  {name}: {path}")
+    return 0
+
+
+def _run_passport(a) -> int:
+    from .proof import build_passport
+
+    try:
+        passport = build_passport(
+            Path(a.root),
+            a.feature,
+            Path(a.trace),
+            [Path(path) for path in a.challenge],
+        )
+    except (ValueError, OSError, json.JSONDecodeError) as exc:
+        print(f"passport failed: {exc}", file=sys.stderr)
+        return 1
+    if a.json:
+        print(json.dumps(passport, indent=2))
+    else:
+        print(f"Factory Passport: {'VERIFIED' if passport['verified'] else 'BLOCKED'}")
+        for name, path in passport["paths"].items():
+            print(f"  {name:<8}: {path}")
+    return 0 if passport["verified"] else 1
+
+
+def _run_verify_passport(a) -> int:
+    from .proof import verify_passport
+
+    result = verify_passport(Path(a.passport))
+    print(
+        json.dumps(result, indent=2) if a.json else f"passport valid: {result['valid']}"
+    )
+    return 0 if result["valid"] else 1
+
+
+def _run_challenge(a) -> int:
+    from .proof import challenge_trace
+
+    payload = challenge_trace(Path(a.trace), root=Path(a.root))
+    out = (
+        Path(a.out)
+        if a.out
+        else Path(a.root) / ".factory" / "challenges" / f"{a.feature}.json"
+    )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    print(json.dumps(payload | {"receipt_path": str(out)}, indent=2))
+    return 0 if payload["passed"] else 1
+
+
+def _run_coverage(a) -> int:
+    from .attribution import requirement_coverage
+
+    result = requirement_coverage(Path(a.root))
+    if a.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print("factory requirement coverage")
+        print("=" * 44)
+        print(f"covered   : {len(result['covered'])}")
+        print(f"uncovered : {len(result['uncovered'])}")
+        for req_id in result["uncovered"]:
+            print(f"  - {req_id}")
+    return 0 if result["ok"] else 1
+
+
+def _run_policy(a) -> int:
+    from .proof import write_policy
+
+    path = write_policy(Path(a.root), force=a.force)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if a.json:
+        print(json.dumps({"path": str(path), "policy": payload}, indent=2))
+    else:
+        print(f"factory policy: {path}")
+        print(f"risk default      : {payload['risk']['default']}")
+        print(f"hollow tests      : {payload['quality']['require_hollow_tests']}")
+        print(f"hollow validators : {payload['quality']['require_hollow_validators']}")
+    return 0
+
+
+_COMMAND_RUNNERS = {
+    "attest": _run_attest,
+    "passport": _run_passport,
+    "verify-passport": _run_verify_passport,
+    "challenge": _run_challenge,
+    "coverage": _run_coverage,
+    "policy": _run_policy,
+}
+
+
+def run_artifacts(a) -> int:
+    """Dispatch local proof artifacts without network, merge, or deployment authority."""
+    handler = _COMMAND_RUNNERS.get(a.cmd)
+    if handler is None:
+        raise ValueError(f"unsupported artifact command: {a.cmd}")
+    return handler(a)
+
+
+def add_pr_parser(sub) -> None:
+    """Register reviewer packet and bounded PR optimization commands."""
+    s = sub.add_parser("pr-pack", help="write a reviewer-ready PR evidence packet")
+    s.add_argument("feature")
+    s.add_argument("--root", default=".")
+    s.add_argument(
+        "--trace", help="trace path; defaults to .factory/traces/<feature>.trace.json"
+    )
+    s.add_argument("--out", help="markdown output path")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser(
+        "optimize-pr", help="plan bounded PR hardening from the current diff"
+    )
+    s.add_argument("--root", default=".")
+    s.add_argument("--base", default="main")
+    s.add_argument("--changed", action="append", default=[])
+    s.add_argument("--feature")
+    s.add_argument("--json", action="store_true")
+
+
+def run_pr(a) -> int:
+    """Dispatch PR evidence planning without merging, publishing, or deployment."""
+    from .proof import optimize_pr, pr_pack
+
+    if a.cmd == "pr-pack":
+        try:
+            packet = pr_pack(
+                Path(a.root),
+                a.feature,
+                trace_path=Path(a.trace) if a.trace else None,
+                out=Path(a.out) if a.out else None,
+            )
+        except FileNotFoundError as exc:
+            print(f"pr-pack failed: {exc}", file=sys.stderr)
+            return 1
+        print(
+            json.dumps(packet, indent=2)
+            if a.json
+            else f"PR evidence packet written: {packet['packet_path']}"
+        )
+        return 0 if packet["evidence"]["verified"] else 1
+    plan = optimize_pr(Path(a.root), base=a.base, changed=a.changed, feature=a.feature)
+    if a.json:
+        print(json.dumps(plan, indent=2))
+    else:
+        print("factory PR optimization plan")
+        print("=" * 44)
+        print(f"base: {plan['base']}")
+        print(f"changed paths: {len(plan['changed_paths'])}")
+        for stage in plan["recommended_stages"]:
+            print(f"  - {stage}")
+        print("loop: max 5 iterations; no merge/publish/deploy without approval")
+    return 0
+
+
+VERIFIER_COMMAND_GROUP = "verifier"
+VERIFIER_OWNER = "verification-plane-maintainers"
+
+
+def add_verifier_parser(sub: Any) -> None:
+    """Register verifier commands without importing the verifier engine."""
+    verifier = sub.add_parser(
+        "verifier",
+        help="bind independent verifier evidence without execution, merge, or publish authority",
+    )
+    verifier_sub = verifier.add_subparsers(dest="verifier_cmd", required=True)
+    verifier_session = verifier_sub.add_parser(
+        "session", help="create a hash-bound verifier session contract"
+    )
+    verifier_session.add_argument("mission", help="factory.mission.v1 mission receipt")
+    verifier_session.add_argument(
+        "candidate_root", help="candidate tree the worker may change"
+    )
+    verifier_session.add_argument(
+        "--bundle",
+        action="append",
+        required=True,
+        help="immutable verifier bundle file; repeatable",
+    )
+    verifier_session.add_argument(
+        "--owner", required=True, help="human owner responsible for review"
+    )
+    verifier_session.add_argument("--root", default=".")
+    verifier_session.add_argument("--max-attempts", type=int, default=5)
+    verifier_session.add_argument("--max-wall-seconds", type=int, default=3600)
+    verifier_session.add_argument("--max-tokens", type=int, default=100000)
+    verifier_session.add_argument("--max-cost-usd", type=float, default=25.0)
+    verifier_session.add_argument("--force", action="store_true")
+    verifier_session.add_argument("--json", action="store_true")
+    verifier_verify = verifier_sub.add_parser(
+        "verify",
+        help="validate one independent verifier result against its bound session",
+    )
+    verifier_verify.add_argument("session", help="verifier session receipt")
+    verifier_verify.add_argument(
+        "worker_result", help="factory.verifier-worker-result.v1 receipt"
+    )
+    verifier_verify.add_argument(
+        "verifier_result", help="factory.verifier-result.v1 receipt"
+    )
+    verifier_verify.add_argument("--root", default=".")
+    verifier_verify.add_argument("--json", action="store_true")
+    verifier_progress = verifier_sub.add_parser(
+        "progress",
+        help="halt repeated deterministic failures without using an LLM judgment",
+    )
+    verifier_progress.add_argument(
+        "attempts", help="JSON array of worker attempt observations"
+    )
+    verifier_progress.add_argument("--json", action="store_true")
+
+
+def run_verifier(args: Any) -> int:
+    """Execute one verifier-plane command and emit its receipt."""
+    from .verifier_plane import (
+        VerifierPlaneError,
+        create_verifier_session,
+        evaluate_progress,
+        verify_verifier_result,
+    )
+
+    try:
+        if args.verifier_cmd == "session":
+            result = create_verifier_session(
+                Path(args.root),
+                Path(args.mission),
+                Path(args.candidate_root),
+                [Path(item) for item in args.bundle],
+                args.owner,
+                max_attempts=args.max_attempts,
+                max_wall_seconds=args.max_wall_seconds,
+                max_tokens=args.max_tokens,
+                max_cost_usd=args.max_cost_usd,
+                force=args.force,
+            )
+        elif args.verifier_cmd == "verify":
+            result = verify_verifier_result(
+                Path(args.session),
+                Path(args.worker_result),
+                Path(args.verifier_result),
+                Path(args.root),
+            )
+        else:
+            attempts = json.loads(Path(args.attempts).read_text(encoding="utf-8"))
+            result = evaluate_progress(attempts)
+    except VerifierPlaneError as exc:
+        print(
+            json.dumps(
+                {
+                    "schema": "factory.workflow_error.v1",
+                    "status": "failed",
+                    "code": exc.code,
+                    "message": exc.message,
+                    "marker": getattr(exc, "marker", "WORKFLOW_REJECTED"),
+                },
+                indent=2,
+            )
+        )
+        return 1
+    except (OSError, json.JSONDecodeError) as exc:
+        print(
+            json.dumps(
+                {
+                    "schema": "factory.workflow_error.v1",
+                    "status": "failed",
+                    "code": "E_INPUT",
+                    "message": str(exc),
+                },
+                indent=2,
+            )
+        )
+        return 1
+    print(json.dumps(result, indent=2, sort_keys=True))
+    if args.verifier_cmd == "verify":
+        return 0 if result.get("valid", result.get("verdict") == "VERIFIED") else 1
+    return 0

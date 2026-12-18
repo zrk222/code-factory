@@ -1,10 +1,14 @@
+"""Regression coverage for sqlite schema constraints and triggers, sqlite execute evaluation order, sqlite export scope."""
+
+import ast
 import hashlib
 import inspect
 import sqlite3
 
 import pytest
 
-from factoryline.intent_quality import database_structure
+from factoryline.import_context import _db_python_context_export_stable
+from factoryline.intent_quality import _database_structure, database_structure
 
 
 def graph(sql):
@@ -204,6 +208,7 @@ def test_sql_migration_leaf_rebinding_invalidates_identity(monkeypatch, name):
 
 def test_call_binding_indexes_aliases_without_collapsing_ambiguity(monkeypatch):
     import ast
+
     from factoryline import import_context as audit
 
     # Keep duplicate bindings, ignore unrelated imports and honor lexical order.
@@ -227,3 +232,166 @@ def test_call_binding_indexes_aliases_without_collapsing_ambiguity(monkeypatch):
     )
     assert seen == ["a", "b"]
     assert all(not hasattr(n, "_db_callee_context") for n in ast.walk(tree))
+
+
+def project(source):
+    return _database_structure(
+        {"main.py": source.encode()}, "sqlite", None, {"main.py": ast.parse(source)}
+    )
+
+
+def source_with(argument):
+    return (
+        "import sqlite3\n"
+        "with sqlite3.connect(':memory:') as db:\n"
+        "    db.execute('CREATE TABLE things(value TEXT)')\n"
+        f"    db.execute('SELECT value FROM things WHERE 1 = ?', ({argument},))\n"
+    )
+
+
+def test_pure_parameters_keep_valid_query_and_scoped_schema():
+    source = source_with("1")
+    exec(source, {})
+    result = project(source)
+    assert result["status"] == "COMPLETE", result["gaps"]
+    assert len(result["queries"]) == 1
+    assert "things" in result["queries"][0]["scoped_tables"]
+
+
+@pytest.mark.parametrize(
+    "argument,error",
+    [
+        ("db.close()", sqlite3.ProgrammingError),
+        ("db.execute('DROP TABLE things')", sqlite3.OperationalError),
+        ("db.executescript('DROP TABLE things;')", sqlite3.OperationalError),
+    ],
+)
+def test_effectful_argument_cannot_leave_stale_outer_query(argument, error):
+    source = source_with(argument)
+    with pytest.raises(error):
+        exec(source, {})
+    result = project(source)
+    assert result["status"] == "INCOMPLETE"
+    assert not [query for query in result["queries"] if query["source"]["line"] == 4]
+
+
+def test_nested_calls_are_observed_once_in_execution_order():
+    result = project(source_with("db.execute('SELECT 2')"))
+    assert result["status"] == "INCOMPLETE"
+    assert len(result["queries"]) == 1
+    assert result["queries"][0]["tables"] == []
+    assert "python_execute_argument_effect_unproven:main.py" in result["gaps"]
+
+
+def test_unknown_argument_callback_does_not_preserve_prior_schema():
+    source = (
+        "import sqlite3\n"
+        "def mutate():\n    db.execute('DROP TABLE things')\n    return 1\n"
+        "with sqlite3.connect(':memory:') as db:\n"
+        "    db.execute('CREATE TABLE things(value TEXT)')\n"
+        "    db.execute('SELECT value FROM things WHERE 1 = ?', (mutate(),))\n"
+    )
+    with pytest.raises(sqlite3.OperationalError):
+        exec(source, {})
+    result = project(source)
+    assert result["status"] == "INCOMPLETE"
+    assert not any(query["operation"] == "select" for query in result["queries"])
+
+
+def test_rebound_receiver_is_not_replaced_with_post_argument_connection():
+    source = (
+        "import sqlite3\n"
+        "with sqlite3.connect(':memory:') as first, sqlite3.connect(':memory:') as second:\n"
+        "    first.execute('CREATE TABLE things(value TEXT)')\n"
+        "    second.execute('CREATE TABLE different(value TEXT)')\n"
+        "    first.execute('SELECT value FROM things WHERE 1 = ?', ((first := second, 1)[1],))\n"
+    )
+    # Python captured first.execute before the argument rebound first to second.
+    exec(source, {})
+    result = project(source)
+    assert result["status"] == "INCOMPLETE"
+    assert not any(query["operation"] == "select" for query in result["queries"])
+    assert "python_execute_target_changed_during_arguments:main.py" in result["gaps"]
+
+
+def stable(source):
+    return _db_python_context_export_stable(
+        [("consumer", ast.parse(source))],
+        "database",
+        "connection",
+        lambda _module, node: node.module or "",
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "def run():\n    connection = object()\n    return connection",
+        "def run(connection):\n    return connection",
+        "async def run(*, connection):\n    return connection",
+        "def run():\n    with object() as connection:\n        return connection",
+        "def run():\n    connection = object()\n    def inner():\n        return connection\n    return inner",
+        "def run():\n    connection = object()\n    def inner():\n        nonlocal connection\n        return connection\n    return inner",
+        "def run():\n    try:\n        pass\n    except Exception as connection:\n        return connection",
+        "def run():\n    def connection():\n        pass\n    return connection",
+    ],
+)
+def test_local_bindings_are_not_imported_function_escapes(body):
+    assert stable("from database import connection\n" + body)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "saved = connection",
+        "def run():\n    return connection",
+        "def run(connection=connection):\n    return connection",
+        "@connection\ndef run(connection):\n    return connection",
+        "def run(connection: connection):\n    return connection",
+        "def outer():\n    connection = object()\n    def inner():\n        global connection\n        return connection\n    return inner",
+        "def run():\n    from database import connection\n    return connection",
+        "def outer(connection):\n    def inner():\n        from database import connection\n        return connection\n    return inner",
+        "def outer():\n    connection = object()\n    class Worker:\n        global connection\n        saved = connection\n    return Worker",
+        "def run():\n    connection = object()\n    eval('anything')",
+        "def run():\n    connection = object()\n    database.connect = object()",
+    ],
+)
+def test_real_escapes_and_mutation_remain_rejected(body):
+    assert not stable("from database import connection\n" + body)
+
+
+def test_module_alias_parameter_shadow_does_not_hide_global_escape():
+    assert stable("import database as db\ndef run(db):\n    return db")
+    assert not stable("import database as db\ndef run(db=db):\n    return db")
+
+
+def test_class_attribute_does_not_shadow_module_export_in_method():
+    assert not stable(
+        "from database import connection\n"
+        "class Worker:\n    connection = 1\n"
+        "    def run(self):\n        return connection\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "exec('anything')",
+        "eval('anything')",
+        "globals()",
+        "locals()",
+        "vars()",
+        "__import__('database')",
+        "setattr(target, 'connection', attacker)",
+        "delattr(target, 'connection')",
+        "target.__dict__['connection'] = attacker",
+        "sys.modules['database'] = attacker",
+        "database.connect = attacker",
+    ],
+)
+@pytest.mark.parametrize("imported", [False, True])
+def test_resolved_or_absent_aliases_do_not_hide_unsafe_nodes(statement, imported):
+    prefix = "from database import connection\n" if imported else ""
+    assert not stable(
+        prefix + "def outer():\n    def inner(connection):\n        " + statement + "\n"
+    )

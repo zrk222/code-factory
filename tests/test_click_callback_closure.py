@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from factoryline import test_callback_closure
+from factoryline import review_integrity, test_callback_closure
 from factoryline.review_audits import security_scan
 
 
@@ -85,9 +85,7 @@ def test_ordinary_tests_skip_click_module_walk(tmp_path, monkeypatch):
     def unexpected_walk(*_args):
         pytest.fail("Click provider traversal ran without a local command candidate")
 
-    monkeypatch.setattr(
-        test_callback_closure, "_click_provider_escapes", unexpected_walk
-    )
+    monkeypatch.setattr(review_integrity, "_click_provider_escapes", unexpected_walk)
     (tmp_path / "test_smoke.py").write_text(
         "def test_smoke(): compute()\n", encoding="utf-8"
     )

@@ -5120,3 +5120,57 @@ def test_staged_language_gaps_refuse_partial_and_unrequested_coverage(
     assert "typescript" not in row
     with pytest.raises(ValueError, match="complete TypeScript"):
         _copy_ts_lib(tmp_path, tmp_path)
+
+
+def test_consolidated_commands_keep_fast_help_and_dispatch(monkeypatch, capsys):
+    from factoryline import (
+        cli,
+        cli_assurance,
+        cli_blueprint,
+        cli_evidence_chain,
+        cli_governance,
+    )
+
+    groups = [
+        (cli_assurance, cli_assurance.add_saas_parser, cli_assurance.run_saas),
+        (cli_blueprint, cli_blueprint.add_pack_parser, cli_blueprint.run_pack),
+        (cli_blueprint, cli_blueprint.add_targets_parser, cli_blueprint.run_targets),
+        (
+            cli_blueprint,
+            cli_blueprint.add_proofsearch_parser,
+            cli_blueprint.run_proofsearch,
+        ),
+        (
+            cli_evidence_chain,
+            cli_evidence_chain.add_artifacts_parser,
+            cli_evidence_chain.run_artifacts,
+        ),
+        (
+            cli_evidence_chain,
+            cli_evidence_chain.add_pr_parser,
+            cli_evidence_chain.run_pr,
+        ),
+        (
+            cli_evidence_chain,
+            cli_evidence_chain.add_verifier_parser,
+            cli_evidence_chain.run_verifier,
+        ),
+        (cli_governance, cli_governance.add_grill_parser, cli_governance.run_grill),
+    ]
+    checked = set()
+    for module, register, run in groups:
+        parser = argparse.ArgumentParser()
+        sub = parser.add_subparsers(dest="cmd")
+        register(sub)
+        monkeypatch.setattr(module, run.__name__, lambda args: args.cmd)
+        for command in sub.choices:
+            with pytest.raises(SystemExit) as stop:
+                cli.group_parser(command).parse_args([command, "--help"])
+            assert stop.value.code == 0, command
+            assert command in capsys.readouterr().out
+            assert (
+                cli._dispatch_routes(SimpleNamespace(cmd=command), None, None)
+                == command
+            )
+            checked.add(command)
+    assert len(checked) == 17

@@ -992,6 +992,7 @@ Two deliberate constraints keep grants honest:
 ENTITLEMENT_SCHEMA = "factory.commercial.entitlement.v1"
 ENTITLEMENT_PAYLOAD_TYPE = "application/vnd.factory.commercial.entitlement.v1+json"
 PRODUCT = "code-factory"
+SOLO_PRODUCT = "code-factory-solo"
 TRUST_ROOT_FILENAME = "commercial-trust-root.json"
 ENTITLEMENTS_DIR = "entitlements"
 ACTIVATION_BINDING_FILENAME = "activation.json"

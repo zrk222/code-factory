@@ -1,8 +1,10 @@
+"""Regression coverage for agent contract, agui."""
+
 from __future__ import annotations
 
-from pathlib import Path
 import json
 from hashlib import sha256
+from pathlib import Path
 
 import pytest
 
@@ -11,12 +13,21 @@ from factoryline.agent_contract import (
     validate_agent_contract,
     validate_verifier_attestation,
 )
+from factoryline.agui import (
+    AguiError,
+    build_release_completed_event,
+    build_release_interrupt_event,
+    build_review_events,
+    validate_agui_events,
+)
+from factoryline.mcp_mrt import release_gate_input_required
 
 
 def test_trace_evaluation_native_mcp_and_current_dashboard_projection(tmp_path):
     from test_analysis_evidence import _span_fixture
-    from factoryline.mcp import dispatch
+
     from factoryline.analysis_evidence import trace_evaluation_status
+    from factoryline.mcp import dispatch
     from factoryline.runtime_audit_common import canonical_bytes
 
     request, _ = _span_fixture(tmp_path)
@@ -63,8 +74,8 @@ def test_trace_evaluation_native_mcp_and_current_dashboard_projection(tmp_path):
 
 
 def test_trace_evaluation_ui_and_junie_preserve_unknowns_and_boundaries(tmp_path):
-    from factoryline.studio import _studio_html
     from factoryline.analysis_evidence import trace_evaluation_status
+    from factoryline.studio import _studio_html
 
     assert trace_evaluation_status(tmp_path)["state"] == "MISSING"
     html = _studio_html("local-test-token")
@@ -198,8 +209,8 @@ def test_studio_journey_ui_and_junie_exact_action_boundaries():
 def test_studio_journey_wrapper_rejects_missing_locator_and_preserves_backend_result(
     tmp_path, monkeypatch
 ):
-    from factoryline.studio import journey_from_studio, StudioRequestError
     from factoryline import app_builder
+    from factoryline.studio import StudioRequestError, journey_from_studio
 
     with pytest.raises(StudioRequestError, match="JOURNEY_REQUEST_INVALID"):
         journey_from_studio(tmp_path, {"action": "execute"})
@@ -213,3 +224,83 @@ def test_studio_journey_wrapper_rejects_missing_locator_and_preserves_backend_re
     request = {"action": "status", "binding_path": "bound.json", "owner": "owner"}
     assert journey_from_studio(tmp_path, request)["ok"] is False
     assert calls == [request]
+
+
+def test_review_events_are_deterministic_and_ordered() -> None:
+    status = {
+        "state": "INITIALIZED",
+        "marker": "FIRST_LAP_INITIALIZED",
+        "receipt_path": ".factory/first-lap/init.json",
+        "receipt_sha256": "a" * 64,
+        "stale_paths": [],
+        "next_actions": ["factory first-lap calibrate cases.json --root ."],
+        "claim_boundary": "Local metadata only.",
+        "authority": {"execution": False, "approval": False},
+    }
+    first = build_review_events(status, run_id="run-01", surface="mission_control")
+    assert first == build_review_events(
+        status, run_id="run-01", surface="mission_control"
+    )
+    assert [event["type"] for event in first] == [
+        "RUN_STARTED",
+        "STATE_SNAPSHOT",
+        "REVIEW_CARD",
+        "RUN_FINISHED",
+    ]
+    assert [event["sequence"] for event in first] == [0, 1, 2, 3]
+
+
+def test_review_events_reject_sensitive_fields() -> None:
+    with pytest.raises(AguiError) as error:
+        validate_agui_events(
+            [
+                {
+                    "schema": "factory.agui.events.v1",
+                    "runId": "run-01",
+                    "sequence": 0,
+                    "type": "RUN_STARTED",
+                    "payload": {"token": "secret"},
+                    "eventId": "bad",
+                    "payloadSha256": "bad",
+                },
+            ]
+        )
+    assert error.value.code in {"E_AGUI_SENSITIVE", "E_AGUI_HASH", "E_AGUI_BOUNDS"}
+
+
+def test_release_gate_interrupt_is_human_owned_and_bounded() -> None:
+    envelope = release_gate_input_required(
+        {
+            "feature": "checkout",
+            "state": "BLOCKED",
+            "classification": "proof_debt",
+            "blockers": [
+                {
+                    "lane": "failure_recovery",
+                    "code": "RETRY_NOT_PROVEN",
+                    "severity": "HIGH",
+                }
+            ],
+            "next_action": {"action": "inspect_receipt"},
+        }
+    )
+    event = build_release_interrupt_event(envelope, run_id="gate-01")
+    assert event["type"] == "INTERRUPT"
+    assert event["payload"]["humanOwned"] is True
+    assert event["payload"]["authority"]["release"] is False
+    assert "prompt" not in event["payload"]
+
+
+def test_release_completed_event_does_not_grant_release_authority() -> None:
+    event = build_release_completed_event(
+        {
+            "type": "completed",
+            "toolCallId": "release-gate:abc",
+            "status": "RELEASE_APPROVED",
+            "receiptHash": "sha256:" + "b" * 64,
+            "summary": "Local decision sealed.",
+        }
+    )
+    assert event["type"] == "RUN_FINISHED"
+    assert event["payload"]["humanOwned"] is True
+    assert event["payload"]["authority"]["release"] is False

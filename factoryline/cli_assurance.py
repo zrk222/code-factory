@@ -1,10 +1,11 @@
-"""Bounded, lazily loaded assurance-artifact CLI."""
+"""CLI commands for assurance, saas."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import re
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -185,8 +186,8 @@ def _local_input(path):
 
 
 def _portfolio(receipts, policy):
-    from .operations_control import integration_review
     from . import canonical_or_bytes_sha as sha
+    from .operations_control import integration_review
 
     if not isinstance(receipts, list) or not 1 <= len(receipts) <= 128:
         raise ValueError("Provide 1–128 integration receipts")
@@ -332,6 +333,7 @@ class _Window:
 
     def git(self, *args, cwd=None):
         import subprocess
+
         from .repo_coordination import _remaining
 
         result = subprocess.run(
@@ -383,6 +385,7 @@ class _Window:
 
     def snapshot(self, revision):
         from tempfile import mkdtemp
+
         from .live_feedback import _incident_extract
         from .repo_coordination import _remaining
 
@@ -419,8 +422,9 @@ class _Window:
         return target
 
     def replay(self, revision, probe, expected_error):
-        from .live_feedback import _INCIDENT_RUNNER, _incident_run_copy
         import sys
+
+        from .live_feedback import _INCIDENT_RUNNER, _incident_run_copy
 
         target = self.snapshot(revision)
         runner = target.parent / "observe.py"
@@ -464,6 +468,7 @@ def _probe(value):
 
 def _window_check(window, tree, probe, run, heads):
     import sys
+
     from . import canonical_or_bytes_sha as sha
 
     node = probe["test_nodeid"]
@@ -524,6 +529,7 @@ def integration_window(
     """Prove exact Python assertions against a temporary, ordered merge of pinned heads."""
     import sys
     from tempfile import TemporaryDirectory
+
     from . import canonical_or_bytes_sha as sha
 
     targets = _window_inputs(base, heads, probes, seconds, trust_tests)
@@ -582,3 +588,65 @@ def _window_inputs(base, heads, probes, seconds, trust_tests):
     ) != len(probes):
         raise ValueError("Duplicate revisions or probes")
     return targets
+
+
+def add_saas_parser(sub) -> None:
+    """Register SaaS proof verification and local receipt status commands."""
+    saas = sub.add_parser(
+        "saas",
+        help="verify provider-neutral SaaS identity, billing, entitlement, and revocation evidence",
+    )
+    saas_sub = saas.add_subparsers(required=True, dest="saas_cmd")
+    saas_verify = saas_sub.add_parser(
+        "verify",
+        help="compare local OAuth/OIDC and entitlement observations with a reviewed promise contract",
+    )
+    saas_verify.add_argument("--root", default=".")
+    saas_verify.add_argument("--contract", required=True)
+    saas_verify.add_argument("--evidence", required=True)
+    saas_verify.add_argument("--out", default=".factory/saas-proof/latest.json")
+    saas_verify.add_argument("--json", action="store_true")
+    saas_status = saas_sub.add_parser(
+        "status", help="read hash-valid local SaaS proof receipt status"
+    )
+    saas_status.add_argument("--root", default=".")
+    saas_status.add_argument("--json", action="store_true")
+
+
+def run_saas(a) -> int:
+    """Dispatch SaaS proof work without contacting providers or changing source."""
+    from .saas_proof import SaasProofError, saas_proof_projection, verify_saas_proof
+
+    root = Path(a.root).resolve()
+    try:
+        payload = (
+            verify_saas_proof(root, Path(a.contract), Path(a.evidence), Path(a.out))
+            if a.saas_cmd == "verify"
+            else saas_proof_projection(root)
+        )
+    except (
+        SaasProofError,
+        OSError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+        ValueError,
+    ) as exc:
+        error = {
+            "schema": "factory.saas-proof.error.v1",
+            "marker": "SAAS_PROOF_REFUSED",
+            "code": getattr(exc, "code", "SAAS_PROOF_INPUT_INVALID"),
+            "message": str(exc),
+        }
+        print(
+            json.dumps(error, indent=2, sort_keys=True)
+            if a.json
+            else f"saas {a.saas_cmd} refused: {error['code']}: {exc}",
+            file=sys.stderr,
+        )
+        return 2
+    print(
+        json.dumps(payload, indent=2, sort_keys=True)
+        if a.json
+        else payload.get("marker", "SAAS_PROOF_OK")
+    )
+    return 0 if a.saas_cmd == "status" or payload.get("verdict") == "verified" else 1

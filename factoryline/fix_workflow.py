@@ -952,3 +952,27 @@ def live_verified_fixes(
     res = propose_verified_fixes(root, rows or [], max_proposals=6)
     res.update(diff_scope=diff_scope, incomplete=rows is None)
     return res
+
+
+def live_launch_check_bundle(root: Path) -> dict[str, Any]:
+    """Return read-only plain-English Launch Check + optional starter smoke preview."""
+    import importlib
+
+    ab = importlib.import_module("factoryline.app_builder")
+    run_fn = getattr(ab, "run_no_test_launch_check", None)
+    smoke_fn = getattr(ab, "generate_starter_smoke_tests", None)
+    if callable(run_fn):
+        report = run_fn(root)
+        smoke = (
+            smoke_fn(root, launch_report=report)
+            if callable(smoke_fn) and report.get("no_tests_detected")
+            else None
+        )
+    else:
+        rb = importlib.import_module("factoryline.redteam_bridge")
+        report, smoke = rb.standalone_launch_check(root), None
+    return {
+        "schema": "factory.live-launch-check.v1",
+        "report": report,
+        "starter_smoke": smoke,
+    }

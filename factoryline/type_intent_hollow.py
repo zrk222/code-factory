@@ -301,18 +301,6 @@ def source_proven_unittest_vacuity(node):
     )
 
 
-def obviously_empty_test_body(node: ast.AST) -> bool:
-    """Combine inert-test, registered-callback, and source-proven unittest checks to identify an obviously empty test body."""
-    from .test_callback_closure import inert_registered_callback_body
-    from .test_oracle_misuse import inert_test_body
-
-    return (
-        inert_test_body(node)
-        or inert_registered_callback_body(node)
-        or source_proven_unittest_vacuity(node)
-    )
-
-
 def _type_assertion_oracle_call(node, aliases, module_aliases, scope_parameters):
     if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return None

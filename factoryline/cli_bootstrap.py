@@ -1,7 +1,7 @@
 """Lightweight installed FactoryLine command entry point.
 
 The entry point also applies the commercial launch default before dispatch:
-from January 15, 2027 UTC the CLI defaults to commercial enforcement unless the
+from February 2, 2027 UTC the CLI defaults to commercial enforcement unless the
 operator set FACTORY_COMMERCIAL_MODE explicitly. Before the launch date this changes
 nothing. Quick paths (--help / --version / live) return before dispatch.
 """
@@ -251,7 +251,7 @@ def _local_client(values, host, panel=None):
 
 
 def _run_command(values: list[str]) -> int:
-    # Launch default: from 2027-01-15 the CLI enforces the commercial policy
+    # Launch default: from 2027-02-02 the CLI enforces the commercial policy
     # unless the operator set FACTORY_COMMERCIAL_MODE explicitly. Before
     # the launch date this is a no-op. Applied here (not in main) so the
     # --help / --version quick paths stay free of commercial imports.
@@ -272,7 +272,7 @@ def _run_command(values: list[str]) -> int:
 # Launch date and activation of enterprise_enforcement.DEFAULT_POLICY, kept here
 # so the bundled-policy case never imports the enforcement stack (~0.6 s cold).
 # tests/test_commercial_packaging.py binds these to the bundled policy.
-_BUNDLED_LAUNCH = ("2027-01-15", True)
+_BUNDLED_LAUNCH = ("2027-02-02", True)
 
 
 def _bundled_policy_mode(

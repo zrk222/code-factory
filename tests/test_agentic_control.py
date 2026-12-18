@@ -3295,6 +3295,50 @@ def test_stop_gate_blocks_a_done_claim_after_an_unverified_edit(
     assert "should work" in newest["reason"]
 
 
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "All fixed and verified.",
+        "That resolves the issue.",
+        "Ship it.",
+        "All green!",
+        "Looks good to me.",
+        "The fix addresses the problem.",
+    ],
+)
+def test_stop_gate_rechecks_success_language_after_later_edit(
+    tmp_path, capsys, monkeypatch, claim
+):
+    transcript = _session(
+        tmp_path / "session.jsonl",
+        _prompt("fix the parser"),
+        *_tool("t1", "Bash", "12 passed in 0.4s", command="python -m pytest -q"),
+        *_tool("t2", "Edit", file_path="app.py"),
+        _said(claim),
+    )
+    decision = _stop_gate(tmp_path, capsys, monkeypatch, transcript)
+    assert decision.get("decision") == "block"
+    assert "app.py" in decision["reason"]
+    for message in (
+        "I have not verified this.",
+        "Ship it?",
+        "Do not ship it.",
+        "If all green, ship it.",
+        "All green?",
+        "The note says `Ship it`.",
+    ):
+        assert (
+            _stop_gate(
+                tmp_path,
+                capsys,
+                monkeypatch,
+                transcript,
+                last_assistant_message=message,
+            )
+            == {}
+        )
+
+
 def test_stop_gate_allows_a_claim_verified_after_the_last_edit(
     tmp_path, capsys, monkeypatch
 ) -> None:

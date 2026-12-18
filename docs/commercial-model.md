@@ -1,16 +1,27 @@
 # Code Factory commercial model: decision record
 
-December 13, 2026. Core use is free through January 14, 2027
-(`PRELAUNCH_FREE`). Allowances begin January 15 at 00:00 UTC. Both
+Basic remains free for everyone. Core use is unmetered through February 1, 2027
+(`PRELAUNCH_FREE`). Allowances begin February 2 at 00:00 UTC. Both
 Full Suite Stripe links are active and the licence service is deployed.
 A live purchase and redemption remain unverified. RED-TEAM Pro is
 available now as a separate paid service.
+
+## Solo deployment
+
+Leave both Solo links inactive in production until the sandbox flow passes
+and the free period ends. Use distinct Stripe link and recurring price IDs
+in each environment. Pair `SOLO_LINK_ID` with `SOLO_PRICE_ID` for monthly
+and `SOLO_ANNUAL_LINK_ID` with `SOLO_ANNUAL_PRICE_ID` for yearly billing.
+A missing half or a duplicate ID fails configuration. A paid invoice must
+match the configured subscription, currency, amount and checkout.
+Only a client that understands the signed `code-factory-solo` product can
+use its allowances. Older clients must upgrade before purchasing Solo.
 
 ## Full Suite checkout
 
 [Subscribe monthly · US$12.95](https://buy.stripe.com/6oUaERfadgAldjG54p5Ne01) · [Subscribe annually · US$139.95](https://buy.stripe.com/5kQ5kxgeh3Nzbby0O95Ne02)
 
-Subscriptions bill immediately and renew automatically. You can wait until January 15 to subscribe. Live licence redemption has not yet been verified. If delivery fails, [contact support](mailto:rick@sudhi.app) with your receipt before paying again.
+Subscriptions bill immediately and renew automatically. You can wait until February 2 to subscribe. Live licence redemption has not yet been verified. If delivery fails, [contact support](mailto:rick@sudhi.app) with your receipt before paying again.
 
 ## Published Python package licenses
 
@@ -35,12 +46,17 @@ superseded by the launch policy. Its revision binds the exact terms.
 
 ## Approved model
 
-The owner moved the start of core metering to January 15, 2027.
+The owner moved the start of core metering to February 2, 2027.
 
 - **Basic (free):** 5 complete proof workflows **plus 2 full security
   scans** per person per calendar month (UTC).
+- **Solo (optional)** gives one named user 25 workflows and 25 scans per
+  UTC calendar month for US$6.95/month or US$49.95/year. Annual seats
+  reset monthly too. Checkout stays private until sandbox verification.
+  Billing starts no earlier than February 2, 2027 UTC. Basic never converts
+  automatically. RED-TEAM Pro is a separate premium add-on.
 - **Full suite (paid):** 100 proof workflows **and 100 full security
-  scans** per named seat each month from **January 15, 2027**.
+  scans** per named seat each month from **February 2, 2027**.
   The **US$12.95 monthly** promotion runs through April 30, 2027. The rate
   may change afterward. **US$139.95 annually** locks in 12 months at payment,
   US$15.45 less than twelve payments at the promotional rate. Applicable

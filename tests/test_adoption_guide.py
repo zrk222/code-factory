@@ -1,11 +1,15 @@
+"""Regression coverage for adoption guide, agent ops reference, adoption assets, ai client docs, ide playbook."""
+
 from __future__ import annotations
 
 import hashlib
 import json
+import re
+import runpy
 from pathlib import Path
 
 from factoryline.cli import main
-from factoryline.ide_playbook import AdoptionGuideError, adoption_guide
+from factoryline.ide_playbook import AdoptionGuideError, adoption_guide, ide_playbook
 
 
 def test_default_guide_has_exactly_three_journeys_and_one_primary_action():
@@ -124,3 +128,169 @@ def test_intent_envelope_is_bound_to_the_approved_spec_and_has_an_obligation():
     assert envelope["sealed_hash"] == hashlib.sha256(canonical_spec).hexdigest()
     assert envelope["coherence_score"] == 100
     assert envelope["assumptions"]
+
+
+def test_operations_reference_reaches_shared_taxonomy_and_generated_junie(tmp_path):
+    overlay = Path(__file__).parents[1]
+    from factoryline import audit_taxonomy as audit
+    from factoryline import junie_taxonomy as junie
+
+    contract = audit.audit_taxonomy()["agent_usage_contract"]
+    reference = contract["operations_reference"]
+    assert reference["path"] == ("docs/AGENT_CONTRACTS.md#current-audit-operations")
+    operations = (overlay / "docs" / "AGENT_CONTRACTS.md").read_text(encoding="utf-8")
+    assert "publication hold" in operations
+    assert "core module caps in `architecture-policy.json`" in operations
+    assert (
+        "Unsupported" in operations
+        and "parser, source, and analysis errors" in operations
+    )
+    assert "Preserve original diagnostics and severity" in operations
+    manifest = junie.junie_manifest(tmp_path)
+    assert manifest["agent_usage_contract"] == contract
+    for generated in (junie._guidance(), junie._junie_proof_agent_bytes()):
+        assert reference["path"].encode() in generated
+    assert audit.__file__.startswith(str(overlay))
+    assert junie.__file__.startswith(str(overlay))
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_policy_examples_follow_the_default_cli_contract():
+    for language in ("python", "typescript"):
+        example = ROOT / "examples" / "verify-policy" / language
+        policy = json.loads(
+            (example / "factory.policy.json").read_text(encoding="utf-8")
+        )
+        challenge = json.loads(
+            (example / "policy.challenge.json").read_text(encoding="utf-8")
+        )
+        assert policy["release"]["require_ci"] is True
+        assert policy["quality"]["require_hollow_tests"] is True
+        assert isinstance(challenge["command"], list)
+        assert "{policy}" in challenge["command"]
+
+
+def test_adoption_assets_are_present_and_measurement_is_raw_source_only():
+    gif = ROOT / "docs" / "assets" / "verify-policy.gif"
+    assert gif.read_bytes().startswith(b"GIF")
+    launch = (ROOT / "scripts" / "capture_launch_metrics.ps1").read_text(
+        encoding="utf-8"
+    )
+    assert "pypistats.org/api/packages" in launch
+    assert "traffic/views" in launch and "traffic/clones" in launch
+    assert "not unique users or attributed conversions" in launch
+
+
+def test_policy_gif_renderer_font_fallback_and_frame_layout(monkeypatch):
+    module = runpy.run_path(str(ROOT / "scripts" / "render_verify_policy_gif.py"))
+
+    monkeypatch.setattr(module["Path"], "exists", lambda _self: False)
+    fallback = module["font"](18)
+    assert fallback is not None
+    frame = module["frame"]([("verified", "contract accepted")])
+    assert frame.size == (module["WIDTH"], module["HEIGHT"])
+    assert frame.mode == "RGB"
+    assert frame.getpixel((0, 0)) == (32, 34, 45)
+    assert frame.getpixel((50, 50)) == (52, 55, 70)
+
+
+DOC = ROOT / "docs" / "AI_CLIENTS.md"
+
+
+def _fenced_json_blocks(text: str) -> list[dict[str, object]]:
+    blocks = re.findall(r"```json\n(.*?)\n```", text, flags=re.DOTALL)
+    return [json.loads(block) for block in blocks]
+
+
+def test_cursor_and_opencode_examples_are_valid_and_use_local_mcp() -> None:
+    text = DOC.read_text(encoding="utf-8")
+    blocks = _fenced_json_blocks(text)
+
+    cursor = next(block for block in blocks if "mcpServers" in block)
+    cursor_server = cursor["mcpServers"]["code-factory"]
+    assert cursor_server == {
+        "command": "factory",
+        "args": ["mcp", "serve", "--root", r"C:\work\my-mvp"],
+    }
+
+    opencode = next(block for block in blocks if "mcp" in block)
+    opencode_server = opencode["mcp"]["code-factory"]
+    assert opencode["$schema"] == "https://opencode.ai/config.json"
+    assert opencode_server["type"] == "local"
+    assert opencode_server["command"] == [
+        "factory",
+        "mcp",
+        "serve",
+        "--root",
+        r"C:\work\my-mvp",
+    ]
+    assert opencode_server["enabled"] is True
+    assert opencode_server["timeout"] == 5000
+
+
+def test_ai_client_doc_keeps_connection_boundary_explicit() -> None:
+    text = DOC.read_text(encoding="utf-8")
+    for required in (
+        "stdio-only",
+        "read-only",
+        "do not start",
+        "provider keys",
+        "hosted, OAuth-protected MCP",
+        "does not run the local audit tools",
+        "Cursor-specific extension smoke test",
+    ):
+        assert required in text
+
+
+def test_playbook_keeps_appforge_optional_and_external_agents_supervised():
+    playbook = ide_playbook()
+    assert playbook["default_path"] == [
+        "start",
+        "prove",
+        "challenge",
+        "runtime_assurance",
+        "trace",
+        "handoff",
+    ]
+    assert playbook["external_agent_ingress"]["protocols"] == ["A2A", "MCP"]
+    assert playbook["external_agent_ingress"]["default_mode"] == "supervised"
+    assert (
+        "Mission: current intent, scope, owner, and autonomy mode"
+        in playbook["ui_contract"]["panels"]
+    )
+    assert "risk_or_unknown" in playbook["ui_contract"]["action_card_required"]
+    assert (
+        "Never ask for a rating or positive review."
+        in playbook["proof_moment"]["limits"]
+    )
+    assert (
+        "AppForge activates only for explicit mobile delivery scope."
+        in playbook["rules"]
+    )
+    assert any(
+        item["id"] == "runtime_assurance" for item in playbook["capability_packs"]
+    )
+    quality = next(
+        item for item in playbook["capability_packs"] if item["id"] == "quality_harness"
+    )
+    assert "full-stack" in quality["when"]
+    assert "not certification" in quality["outcome"]
+    assert "quality-harness template" in quality["next"]
+    assert any(
+        "six human judgments" in item
+        for item in playbook["external_agent_ingress"]["admission_rules"]
+    )
+    decision = next(
+        item
+        for item in playbook["capability_packs"]
+        if item["id"] == "release_decision"
+    )
+    assert decision["next"] == "factory.release_decision"
+    assert "provider state stays explicitly unobserved" in decision["outcome"]
+    assert (
+        "A local release stop never proves provider rejection; inspect factory.release_decision before treating external state as known."
+        in playbook["rules"]
+    )
+    assert all(value is False for value in playbook["authority"].values())

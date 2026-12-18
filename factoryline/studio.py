@@ -3677,11 +3677,8 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
 
     def _serve_live_get(self) -> bool:
         if self.path in ("/api/live/health", "/api/live/pulse"):
-            read = {
-                "/api/live/health": activity_identity,
-                "/api/live/pulse": live_pulse,
-            }
-            data = read[self.path](self.studio_root)
+            fn = activity_identity if self.path.endswith("health") else live_pulse
+            data = fn(self.studio_root)
             if getattr(self, "assistant", None) is not None:
                 data["schema"] = "factory.live-assisted.v1"
             self._json(200, data)
@@ -3689,19 +3686,20 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         if self.path.partition("?")[0] in {"/", "/activity"}:
             self._serve_html(_activity_html)
             return True
-        if self.path in ("/api/live/reporting", "/api/live/reporting/summary"):
-            self._serve_reporting()
-            return True
-        if self.path == "/api/live/stream":
-            self._serve_live_stream()
-            return True
-        if self.path == "/api/live/ops-health":
-            self._serve_ops_health()
-            return True
-        if self.path in ("/api/live/brick-router", "/api/live/fixes"):
-            self._serve_router_or_fixes()
-            return True
-        return False
+        routes = {
+            "/api/live/reporting": self._serve_reporting,
+            "/api/live/reporting/summary": self._serve_reporting,
+            "/api/live/stream": self._serve_live_stream,
+            "/api/live/ops-health": self._serve_ops_health,
+            "/api/live/brick-router": self._serve_router_or_fixes,
+            "/api/live/fixes": self._serve_router_or_fixes,
+            "/api/live/launch-check": self._serve_router_or_fixes,
+        }
+        handler = routes.get(self.path)
+        if handler is None:
+            return False
+        handler()
+        return True
 
     def _serve_router_or_fixes(self) -> None:
         same = self.headers.get("Sec-Fetch-Site", "same-origin") == "same-origin"
@@ -3711,13 +3709,16 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         root = self.studio_root
         if self.path == "/api/live/brick-router":
             view = live_view_snapshot(root)
-            route = route_change(
-                root, view, live._review_context, live._dependency_input
+            self._json(
+                200,
+                route_change(root, view, live._review_context, live._dependency_input),
             )
-            self._json(200, route)
             return
-        from .fix_workflow import live_verified_fixes
+        from .fix_workflow import live_launch_check_bundle, live_verified_fixes
 
+        if self.path == "/api/live/launch-check":
+            self._json(200, live_launch_check_bundle(root))
+            return
         self._json(200, live_verified_fixes(root, *_changed_workspace_paths(root)))
 
     def do_GET(self) -> None:

@@ -3711,8 +3711,7 @@ _VIEWER_INPUTS = (
 def _viewer_bundle() -> tuple[str, dict[str, str]]:
     """Pin exactly the UI served by this process. Normalize Git and wheel newlines."""
     package = Path(__file__).parent
-    inputs = {}
-    templates = {}
+    inputs, templates = {}, {}
     for name in _VIEWER_INPUTS:
         data = (package / name).read_bytes().replace(b"\r\n", b"\n")
         inputs[name] = sha256(data).hexdigest()
@@ -3720,8 +3719,13 @@ def _viewer_bundle() -> tuple[str, dict[str, str]]:
             templates[name] = data.decode("utf-8")
     from .webmcp import webmcp_manifest
 
-    templates["studio_live.html"] = templates["studio_live.html"].replace(
-        "/*__LIVE_READ_CONTRACTS__*/[]", json.dumps(webmcp_manifest()["live_tools"])
+    html = templates["studio_live.html"]
+    templates["studio_live.html"] = (
+        html.replace("<body data-unbound>", "<body>")
+        .replace('<script type="application/x-factory-live">', "<script>")
+        .replace(
+            "/*__LIVE_READ_CONTRACTS__*/[]", json.dumps(webmcp_manifest()["live_tools"])
+        )
     )
     return compat_sha([__version__, inputs]), templates
 
