@@ -525,8 +525,10 @@ def _file_batch(paths, *, stats):
 
 
 def fast_sha256_files(paths) -> dict[str, str]:
+    """Hash files via optional Rust Rayon `_cf_fast` with fail-closed pure-Python fallback."""
     return _file_batch(paths, stats=False)
 
 
 def fast_python_file_stats(paths) -> dict[str, tuple[int, str]]:
+    """Compute (line_count, sha256) via optional Rust Rayon `_cf_fast` with Python fallback."""
     return _file_batch(paths, stats=True)
