@@ -1696,6 +1696,17 @@ def _doctor_parser(sub):
     s.add_argument("--strict", action="store_true")
     s.add_argument("--json", action="store_true")
     s.add_argument("--no-cache", action="store_true", help="bypass doctor cache")
+    s.add_argument(
+        "--fix",
+        action="store_true",
+        help="show deterministic onboarding & policy hygiene plan (dry-run by default)",
+    )
+    s.add_argument(
+        "--apply",
+        action="store_true",
+        help="with --fix, scaffold missing starter factory.policy.toml (never overwrites)",
+    )
+    s.add_argument("--root", default=".", help="workspace root for --fix")
 
 
 def _plan_parser(sub):

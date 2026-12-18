@@ -10,10 +10,20 @@ items instead of being silently ignored.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 import hashlib
 import json
-from typing import Any
+import os
+import sys
 from . import CodedMessageError
+
+try:
+    import tomllib as _tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python 3.10 without tomllib
+    try:
+        import tomli as _tomllib  # type: ignore[no-redef]
+    except ModuleNotFoundError:
+        _tomllib = None
 
 
 POLICY_SCHEMA = "factory.policy.v1"
@@ -33,9 +43,15 @@ _NUMBER_RULES: dict[tuple[str, str], tuple[str, str, str]] = {
     ("quality", "max_complexity_delta"): ("complexity-delta", "lte", "threshold"),
     ("tokens", "max_estimated_cost_usd"): ("estimated-cost-usd", "lte", "threshold"),
 }
-_KNOWN_SECTIONS = frozenset(
-    {"schema", "risk", "quality", "tokens", "design", "release"}
-)
+_POLICY_SECTIONS = ("risk", "quality", "tokens", "design", "release", "waivers")
+_KNOWN_SECTIONS = frozenset({"schema", *_POLICY_SECTIONS})
+# Waivers are scan-baseline acceptances; a policy may tighten their rules.
+MAX_WAIVER_DAYS = 90
+_WAIVER_RULES = {
+    "max_days": MAX_WAIVER_DAYS,
+    "require_ticket": False,
+    "require_approver": False,
+}
 _KNOWN_RISK_KEYS = frozenset({"default", "require_human_approval_for"})
 _KNOWN_KEYS = {
     "risk": _KNOWN_RISK_KEYS,
@@ -47,6 +63,7 @@ _KNOWN_KEYS = {
     ),
     "design": frozenset({"purpose_profile", "require_prestige_audit"}),
     "release": frozenset({key for section, key in _BOOL_RULES if section == "release"}),
+    "waivers": frozenset(_WAIVER_RULES),
 }
 _KNOWN_ENUMS = {"risk.default": frozenset({"human", "supervised", "autonomous"})}
 
@@ -70,9 +87,26 @@ def _sha(value: Any) -> str:
     return hashlib.sha256(_canonical(value)).hexdigest()
 
 
+def _parse_policy(path: Path) -> Any:
+    text = path.read_text(encoding="utf-8")
+    if path.suffix.lower() != ".toml":
+        return json.loads(text)
+    if _tomllib is None:
+        raise PolicyCompileError(
+            "E_POLICY_TOML_UNAVAILABLE",
+            "reading a TOML policy needs Python 3.11+ or the tomli package",
+        )
+    try:
+        return _tomllib.loads(text)
+    except _tomllib.TOMLDecodeError as exc:
+        raise PolicyCompileError(
+            "E_POLICY_PARSE_ERROR", f"malformed TOML policy {path.name}: {exc}"
+        ) from exc
+
+
 def _load_policy(path: Path) -> dict[str, Any]:
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = _parse_policy(path)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise PolicyCompileError(
             "E_POLICY_INPUT_INVALID", f"unable to read policy: {exc}"
@@ -113,10 +147,7 @@ def _sections(
     policy: dict[str, Any], review: list[dict[str, Any]]
 ) -> dict[str, dict[str, Any]]:
     """Return typed known sections and retain malformed-section findings."""
-    sections = {
-        name: _section(policy, name, review)
-        for name in ("risk", "quality", "tokens", "design", "release")
-    }
+    sections = {name: _section(policy, name, review) for name in _POLICY_SECTIONS}
     unknown_sections = sorted(set(policy) - _KNOWN_SECTIONS)
     for name in unknown_sections:
         review.append({"path": name, "reason": "unsupported policy section"})
@@ -251,6 +282,21 @@ def _compile_purpose_gate(
     return human_gates
 
 
+def _check_waiver_rules(waivers: dict[str, Any], review: list[dict[str, Any]]) -> None:
+    for key, default in sorted(_WAIVER_RULES.items()):
+        value = waivers.get(key, default)
+        if type(default) is bool:
+            if type(value) is not bool:
+                review.append({"path": f"waivers.{key}", "reason": "must be boolean"})
+        elif type(value) is not int or not 0 < value <= MAX_WAIVER_DAYS:
+            review.append(
+                {
+                    "path": f"waivers.{key}",
+                    "reason": f"must be an integer from 1 to {MAX_WAIVER_DAYS}",
+                }
+            )
+
+
 def _markers(
     checks: list[dict[str, Any]],
     human_gates: list[dict[str, Any]],
@@ -269,7 +315,10 @@ def _markers(
 def compile_policy(root: Path, policy: Path) -> dict[str, Any]:
     """Compile one policy file into a stable, reviewable check manifest."""
     path = _workspace_path(root, Path(policy))
-    supplied = _load_policy(path)
+    return _compile_loaded(root, path, _load_policy(path))
+
+
+def _compile_loaded(root: Path, path: Path, supplied: dict[str, Any]) -> dict[str, Any]:
     review: list[dict[str, Any]] = []
     sections = _sections(supplied, review)
     checks = _compile_boolean_checks(sections, review) + _compile_numeric_checks(
@@ -278,6 +327,7 @@ def compile_policy(root: Path, policy: Path) -> dict[str, Any]:
     human_gates = _compile_risk_gates(sections["risk"], review) + _compile_purpose_gate(
         sections["design"], review
     )
+    _check_waiver_rules(sections["waivers"], review)
     checks.sort(key=lambda item: item["id"])
     human_gates.sort(key=lambda item: item["id"])
     review.sort(key=lambda item: (item["path"], item["reason"]))
@@ -342,3 +392,192 @@ def write_compiled_policy(
             ) from exc
         result = final
     return result
+
+
+def load_waiver_policy(root: Path, relative: str) -> dict[str, Any]:
+    """Load the [waivers] rules of a workspace policy, refusing anything unclear.
+
+    The file must be a regular workspace file. Any unknown key, wrong type or
+    unsupported schema fails closed instead of being reported for review.
+    """
+    from .first_lap import _scan_baseline_file
+
+    try:
+        path = _scan_baseline_file(root, str(relative or ""), "policy file")
+    except ValueError as exc:
+        raise PolicyCompileError("E_POLICY_PATH_ESCAPE", str(exc)) from exc
+    supplied = _load_policy(path)
+    compiled = _compile_loaded(root, path, supplied)
+    problems = [
+        f"{item['path']} {item['reason']}" for item in compiled["review_required"]
+    ]
+    if problems:
+        raise PolicyCompileError(
+            "E_POLICY_INVALID", f"policy {relative}: " + "; ".join(problems)
+        )
+    waivers = supplied.get("waivers")
+    if not isinstance(waivers, dict):
+        raise PolicyCompileError(
+            "E_POLICY_INVALID", f"policy {relative} needs a [waivers] table"
+        )
+    return {
+        "path": path.relative_to(Path(root).resolve()).as_posix(),
+        "sha256": compiled["policy_sha256"],
+        **{key: waivers.get(key, default) for key, default in _WAIVER_RULES.items()},
+    }
+
+
+ONBOARD_PLAN_SCHEMA = "factory.onboard-plan.v1"
+POLICY_FILE = "factory.policy.toml"
+_STARTER_POLICY_TOML = """# Code Factory policy (starter written by `factory doctor --fix --apply`)
+schema = "factory.policy.v1"
+
+[risk]
+default = "supervised"
+require_human_approval_for = ["deploy", "publish", "sign", "credentials"]
+
+[quality]
+require_hollow_tests = true
+require_hollow_validators = true
+
+# Waivers are scan-baseline acceptances. With --policy-waivers factory.policy.toml,
+# `factory scan --update-baseline --owner O --reason R --ticket T --approver A`
+# records each one; CRITICAL and secret findings can never be waived.
+[waivers]
+max_days = 90
+require_ticket = true
+require_approver = true
+"""
+
+
+def _detect_workspace_stacks(workspace: Path) -> list[str]:
+    markers = (
+        ("python", ("pyproject.toml", "setup.py", "requirements.txt")),
+        ("node", ("package.json", "tsconfig.json")),
+        ("rust", ("Cargo.toml",)),
+        ("go", ("go.mod",)),
+        ("jvm", ("build.gradle.kts", "build.gradle", "pom.xml")),
+    )
+    found = [
+        stack
+        for stack, files in markers
+        if any((workspace / name).exists() for name in files)
+    ]
+    if (workspace / ".github" / "workflows").is_dir():
+        found.append("github-actions")
+    return found
+
+
+def _existing_policy(path: Path) -> bool:
+    """Report whether the policy exists; refuse links and reparse points."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    reparse = getattr(info, "st_file_attributes", 0) & 0x400
+    if path.is_symlink() or reparse or not path.is_file():
+        raise PolicyCompileError(
+            "E_POLICY_LINK",
+            f"{path.name} is a link or special file; refusing to follow it",
+        )
+    return True
+
+
+def _create_starter_policy(path: Path) -> bool:
+    """Create the starter policy exclusively; never follow or replace a file."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(path, flags | getattr(os, "O_BINARY", 0), 0o644)
+    except FileExistsError:
+        return False
+    with os.fdopen(descriptor, "wb") as handle:
+        handle.write(_STARTER_POLICY_TOML.encode("utf-8"))
+        handle.flush()
+        os.fsync(handle.fileno())
+    return True
+
+
+def build_onboard_plan(root: Path, *, apply: bool = False) -> dict[str, Any]:
+    """Build a deterministic onboarding plan; apply=True only adds a missing policy."""
+    workspace = Path(root).resolve()
+    has_policy = _existing_policy(workspace / POLICY_FILE)
+    has_changelog = (workspace / "CHANGELOG.md").is_file()
+    applied = (
+        [POLICY_FILE]
+        if apply and not has_policy and _create_starter_policy(workspace / POLICY_FILE)
+        else []
+    )
+    actions: list[dict[str, Any]] = []
+    if not has_policy:
+        actions.append(
+            {
+                "id": "scaffold-policy-toml",
+                "status": "applied" if applied else "planned",
+                "path": POLICY_FILE,
+                "summary": "Create a starter policy whose waivers need a ticket, "
+                "an approver and at most 90 days",
+            }
+        )
+    if not has_changelog:
+        actions.append(
+            {
+                "id": "add-changelog",
+                "status": "advisory",
+                "path": "CHANGELOG.md",
+                "summary": "Add CHANGELOG.md to track release notes",
+            }
+        )
+    return {
+        "schema": ONBOARD_PLAN_SCHEMA,
+        "workspace": str(workspace),
+        "dry_run": not apply,
+        "git_repository": (workspace / ".git").exists(),
+        "detected_stacks": _detect_workspace_stacks(workspace),
+        "policy_present": has_policy or bool(applied),
+        "changelog_present": has_changelog,
+        "actions": actions,
+        "applied_files": applied,
+        "integration_snippets": {
+            "vscode_cursor": "factory live --root . --host vscode",
+            "claude_code_mcp": "factory mcp --root .",
+            "github_actions_sarif": (
+                "factory scan --root . --sarif-out .factory/code-factory.sarif "
+                "--policy-waivers factory.policy.toml"
+            ),
+        },
+        "authority": {
+            "mutates_without_apply": False,
+            "overwrites_existing_policy": False,
+        },
+    }
+
+
+def _print_onboard_plan(plan: dict[str, Any]) -> None:
+    mode = "APPLIED" if not plan["dry_run"] else "DRY-RUN (re-run with --fix --apply)"
+    print(f"Code Factory onboarding & hygiene plan [{mode}]")
+    print(f"  Workspace : {plan['workspace']}")
+    print(f"  Stacks    : {', '.join(plan['detected_stacks']) or 'generic'}")
+    print(f"  Policy    : {'present' if plan['policy_present'] else 'missing'}")
+    print(f"  Changelog : {'present' if plan['changelog_present'] else 'missing'}")
+    for item in plan["actions"]:
+        print(f"  [{item['status']:>8}] {item['path']} - {item['summary']}")
+    print("  Snippets:")
+    for label, command in plan["integration_snippets"].items():
+        print(f"    {label}: {command}")
+
+
+def run_doctor_fix_cli(root: Path, *, fix: bool, apply: bool, as_json: bool) -> int:
+    """Render, or with --apply create, the `factory doctor --fix` plan."""
+    if apply and not fix:
+        print("doctor: --apply needs --fix", file=sys.stderr)
+        return 2
+    try:
+        plan = build_onboard_plan(root, apply=apply)
+    except (OSError, PolicyCompileError) as exc:
+        print(f"doctor --fix refused: {exc}", file=sys.stderr)
+        return 2
+    if as_json:
+        print(json.dumps(plan, indent=2, sort_keys=True))
+    else:
+        _print_onboard_plan(plan)
+    return 0

@@ -406,38 +406,102 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         metavar="YYYY-MM-DD",
         help="expiry for --update-baseline (default: 90 days; at most 366)",
     )
+    scan.add_argument("--ticket", help="tracking ticket for --update-baseline waivers")
+    scan.add_argument("--approver", help="who approved --update-baseline waivers")
     for flag, help_text in (
         ("oracle-evidence", "workspace-relative DSSE per-test mutation attestation"),
         ("oracle-trust-root", "workspace-relative oracle-verifier public trust root"),
         ("oracle-trust-sha256", "operator-pinned trust root SHA-256"),
         ("oracle-environment-sha256", "expected runner/environment contract SHA-256"),
+        ("sarif-out", "also write the --sarif document to this workspace path"),
+        (
+            "policy-waivers",
+            "workspace policy whose [waivers] rules govern baseline acceptances",
+        ),
     ):
         scan.add_argument("--" + flag, help=help_text)
 
 
+_ACCEPTANCE_FLAGS = ("owner", "reason", "expires", "ticket", "approver")
+
+
+def _scan_acceptance(args: Any) -> dict[str, str | None]:
+    """Owner, reason, expiry, optional ticket/approver and the waiver policy."""
+    flags = {key: getattr(args, key, None) for key in _ACCEPTANCE_FLAGS}
+    return {**flags, "policy": getattr(args, "waiver_policy", None)}
+
+
+def _scan_waiver_policy(args: Any) -> dict | None:
+    """Load the waiver policy and check the SARIF path before any scan runs."""
+    from .first_lap import _scan_baseline_file
+    from .policy_compiler import load_waiver_policy
+
+    if getattr(args, "sarif_out", None):
+        _scan_baseline_file(Path(args.root), args.sarif_out, "SARIF output")
+    relative = getattr(args, "policy_waivers", None)
+    policy = load_waiver_policy(Path(args.root), relative) if relative else None
+    args.waiver_policy = policy
+    return policy
+
+
+def _validate_scan_acceptance(args: Any, policy: dict | None) -> None:
+    from .first_lap import _BASELINE_MAX_DAYS, scan_baseline_expiry
+
+    details = _scan_acceptance(args)
+    if not all((details[key] or "").strip() for key in ("owner", "reason")):
+        raise ValueError(
+            "--update-baseline needs --owner and --reason so every accepted "
+            "finding has an accountable owner"
+        )
+    if args.staged or args.partition or args.no_baseline:
+        raise ValueError("--update-baseline needs a full workspace scan")
+    for key in ("owner", "reason", "ticket", "approver"):
+        setattr(args, key, (details[key] or "").strip() or None)
+    required = [
+        f"--{key}"
+        for key in ("ticket", "approver")
+        if policy and policy[f"require_{key}"] and not getattr(args, key)
+    ]
+    if required:
+        raise ValueError(
+            f"waiver policy {policy['path']} needs {' and '.join(required)} "
+            "for --update-baseline"
+        )
+    limit = policy["max_days"] if policy else _BASELINE_MAX_DAYS
+    args.expires = scan_baseline_expiry(args.expires, max_days=limit)
+
+
 def _scan_baseline_request(args: Any) -> dict | None:
     """Validate baseline flags and load the committed baseline before any scan runs."""
-    from .adoption import load_scan_baseline, scan_baseline_expiry
+    from .adoption import load_scan_baseline
 
-    update = getattr(args, "update_baseline", False)
-    details = [getattr(args, key, None) for key in ("owner", "reason", "expires")]
-    if not update and any(value is not None for value in details):
+    policy = _scan_waiver_policy(args)
+    if getattr(args, "update_baseline", False):
+        _validate_scan_acceptance(args, policy)
+    elif any(getattr(args, key, None) is not None for key in _ACCEPTANCE_FLAGS):
         raise ValueError(
-            "--owner, --reason and --expires apply only to --update-baseline"
+            "--owner, --reason, --expires, --ticket and --approver apply only to "
+            "--update-baseline"
         )
-    if update:
-        if not all((value or "").strip() for value in details[:2]):
-            raise ValueError(
-                "--update-baseline needs --owner and --reason so every accepted "
-                "finding has an accountable owner"
-            )
-        if args.staged or args.partition or args.no_baseline:
-            raise ValueError("--update-baseline needs a full workspace scan")
-        args.owner, args.reason = args.owner.strip(), args.reason.strip()
-        args.expires = scan_baseline_expiry(args.expires)
     if getattr(args, "no_baseline", False):
         return None
-    return load_scan_baseline(Path(args.root), getattr(args, "baseline", None))
+    return load_scan_baseline(
+        Path(args.root), getattr(args, "baseline", None), policy=policy
+    )
+
+
+def _write_scan_sarif_out(args: Any, result: dict, code: int) -> int:
+    """Write the same SARIF document `--sarif` prints, atomically, in the workspace."""
+    from .first_lap import write_scan_sarif
+    from .protocol import _scan_sarif, scan_output_contract
+
+    try:
+        document = _scan_sarif(result, code, contract=scan_output_contract())
+        write_scan_sarif(Path(args.root), args.sarif_out, document)
+    except (OSError, ValueError, UnicodeError) as exc:
+        print(f"SARIF not written: {exc}", file=sys.stderr)
+        return 2
+    return code
 
 
 def _scan_review_requested(args):

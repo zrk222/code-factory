@@ -59,6 +59,7 @@ from .first_lap import (
     _require_judged_scan,
     _severity_rank,
     _static_findings,
+    _unwaivable,
     _utc_today,
 )
 from .repo_coordination import (
@@ -2502,13 +2503,23 @@ def scan_gate(
         "failing": failing,
         "accepted": len(accepted),
         "accepted_findings": [
-            {key: entry[key] for key in ("finding_id", "owner", "reason", "expires")}
+            {key: entry[key] for key in _GATE_ACCEPTANCE_KEYS if key in entry}
             for entry in sorted(accepted, key=lambda entry: entry["finding_id"])
         ],
         "expired": expired,
         "stale_entries": len(set(entries) - matched),
         "baseline": _baseline_summary(baseline, len(entries)),
     }
+
+
+_GATE_ACCEPTANCE_KEYS = (
+    "finding_id",
+    "owner",
+    "reason",
+    "expires",
+    "ticket",
+    "approver",
+)
 
 
 def accept_scan_findings(
@@ -2518,17 +2529,35 @@ def accept_scan_findings(
     owner: str,
     reason: str,
     expires: str,
+    ticket: str | None = None,
+    approver: str | None = None,
+    policy: dict[str, Any] | None = None,
     today=None,
 ) -> tuple[dict[str, Any], int]:
-    """Accept every current finding; keep unexpired entries and drop stale ones."""
+    """Accept every waivable finding; keep unexpired entries and drop stale ones.
+
+    A ticket and approver are recorded when given. Under a waiver ``policy``
+    CRITICAL and secret findings are never accepted: they keep blocking.
+    """
+    acceptance = {
+        "owner": owner,
+        "reason": reason,
+        "expires": expires,
+        "ticket": ticket,
+        "approver": approver,
+    }
     day = today or _utc_today()
     gate = scan_gate(result, baseline=baseline, today=day)
     _require_judged_scan(result, gate["reasons"])
     active = {row["finding_id"]: row for row in gate["accepted_findings"]}
+    fields = {key: value for key, value in acceptance.items() if value}
     kept, renames = {}, {}
     added = 0
     for row in _static_findings(result):
-        entry = _accepted_entry(row, owner=owner, reason=reason, expires=expires)
+        severity = str(row.get("severity") or "").upper()
+        if policy and _unwaivable(_finding_rule(row), severity):
+            continue
+        entry = _accepted_entry(row, **fields)
         fid = entry["finding_id"]
         if fid in kept:
             raise ValueError("finding_id values must be unique")
