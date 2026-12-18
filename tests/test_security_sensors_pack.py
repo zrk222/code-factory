@@ -1124,3 +1124,23 @@ def test_scan_headline_leads_with_launch_blockers(tmp_path, capsys):
         in out
     )
     assert "No problems found" not in out
+
+
+def test_launch_check_reads_only_captured_files_in_staged_mode(tmp_path):
+    from factoryline import sha256_hex
+
+    (tmp_path / "supabase").mkdir()
+    (tmp_path / "supabase" / "schema.sql").write_text(
+        "create table public.orders (id int);\n", encoding="utf-8"
+    )
+    staged = tmp_path / "app.js"
+    staged.write_text("const k = process.env.VITE_API_SECRET;\n", encoding="utf-8")
+    hashes = {staged.name: sha256_hex(staged.read_bytes())}
+    fc = run_fast_checks(tmp_path, captured=hashes)
+    launch = [
+        (r["rule_id"], r["path"]) for r in fc["findings"] if r["source"] == "launch"
+    ]
+    assert launch == [("LAUNCH-KEY-002", "app.js")]
+    assert fc["launch"]["files_checked"] == 1 and fc["launch"]["supabase"] is False
+    full = _launch(tmp_path)[1]
+    assert ("LAUNCH-RLS-001", "supabase/schema.sql", 1) in full
