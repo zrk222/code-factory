@@ -5018,6 +5018,22 @@ def test_live_error_replay_is_read_only_until_explicit_staged_retry(tmp_path):
                 )
 
 
+def _assert_live_layout_controls(page, expect):
+    for layout in ("balanced", "senior", "factory"):
+        mode_button = page.locator(f'[data-cf-set-mode="{layout}"]')
+        mode_button.click()
+        expect(mode_button).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#pilot-next")).to_be_visible()
+        expect(page.locator("#meter-open")).to_be_visible()
+        if layout == "senior":
+            expect(page.locator("#senior-deck")).to_be_visible()
+            expect(page.locator("#proof-trail")).to_be_hidden()
+            expect(page.locator("#sr-cache")).to_have_text("Unavailable")
+            expect(page.locator("#sr-janitor")).to_have_text("Unavailable")
+        else:
+            expect(page.locator("#senior-deck")).to_be_hidden()
+
+
 @pytest.mark.parametrize("theme", ["dark", "light"])
 def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
     import re
@@ -5293,19 +5309,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             expect(page.locator("#attention-count")).to_have_text("0")
             expect(page.locator("#focus-step")).to_be_hidden()
             expect(page.locator("#pilot-next")).to_have_text("Review last warning →")
-            for layout in ("balanced", "senior", "factory"):
-                mode_button = page.locator(f'[data-cf-set-mode="{layout}"]')
-                mode_button.click()
-                expect(mode_button).to_have_attribute("aria-pressed", "true")
-                expect(page.locator("#pilot-next")).to_be_visible()
-                expect(page.locator("#meter-open")).to_be_visible()
-                if layout == "senior":
-                    expect(page.locator("#senior-deck")).to_be_visible()
-                    expect(page.locator("#proof-trail")).to_be_hidden()
-                    expect(page.locator("#sr-cache")).to_have_text("Unavailable")
-                    expect(page.locator("#sr-janitor")).to_have_text("Unavailable")
-                else:
-                    expect(page.locator("#senior-deck")).to_be_hidden()
+            _assert_live_layout_controls(page, expect)
             page.click("#pilot-next")
             expect(page.locator("#last-check")).to_be_focused()
             expect(page.locator("#check-title")).to_contain_text("Warning")
