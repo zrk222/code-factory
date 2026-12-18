@@ -1137,3 +1137,60 @@ def test_org_proof_requires_pinned_app_roots_and_explicit_mutation_policy(tmp_pa
     args.expected_root = file_sha256(path)
     result = cli._org_proof(tmp_path, args, replay)
     assert len(result["apps"]) == 2 and result["authority"] == "read_only"
+
+
+def test_generation_readiness_bundle_combines_bricks_design_and_verified_fixes(
+    tmp_path,
+):
+    from factoryline.app_builder import (
+        GENERATION_READINESS_SCHEMA,
+        build_generation_readiness_bundle,
+    )
+
+    empty = build_generation_readiness_bundle(tmp_path, changed_paths=[])
+    assert empty["schema"] == GENERATION_READINESS_SCHEMA
+    assert empty["diff_scope"] == "clean"
+    assert empty["appforge_design"]["configured"] is False
+    assert empty["authority"]["auto_apply"] is False
+    assert empty["authority"]["workspace_modified"] is False
+    assert len(empty["bundle_sha256"]) == 64
+
+    # Write a real AppForge design input + a vulnerable Python file, verify read-only bundle.
+    app_py = tmp_path / "service.py"
+    original = "import yaml\ndef load_cfg(raw: str):\n    return yaml.load(raw)\n"
+    app_py.write_text(original, encoding="utf-8")
+    bundle = build_generation_readiness_bundle(
+        tmp_path,
+        changed_paths=[
+            "service.py",
+            "factoryline/appforge_gallery.html",
+            "docs/spec.md",
+        ],
+        include_fixes=True,
+    )
+    assert bundle["diff_scope"] == "explicit"
+    assert {"factory", "specline", "forge", "prestige", "appforge"} <= set(
+        bundle["brick_routing"]["required_bricks"]
+    )
+    assert bundle["verified_fixes"]["evaluated"] is True
+    assert bundle["verified_fixes"]["verified_count"] >= 1
+    assert any(a["category"] == "verified_fix" for a in bundle["next_actions"])
+    # Read-only guarantee: workspace file untouched!
+    assert app_py.read_text(encoding="utf-8") == original
+
+
+def test_generation_readiness_distinguishes_skipped_and_incomplete_fixes(tmp_path):
+    from factoryline.app_builder import build_generation_readiness_bundle
+
+    paths = [f"module{i}.py" for i in range(65)]
+    skipped = build_generation_readiness_bundle(tmp_path, changed_paths=paths)
+    incomplete = build_generation_readiness_bundle(
+        tmp_path, changed_paths=paths, include_fixes=True
+    )
+    for bundle in (skipped, incomplete):
+        assert not bundle["verified_fixes"]["evaluated"]
+        assert not bundle["verified_fixes"]["proposals"]
+        assert not any(a["category"] == "verified_fix" for a in bundle["next_actions"])
+    assert skipped["verified_fixes"]["incomplete"] is False
+    assert incomplete["verified_fixes"]["incomplete"] is True
+    assert skipped["bundle_sha256"] != incomplete["bundle_sha256"]

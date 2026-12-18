@@ -2343,3 +2343,127 @@ jobs:
         if: steps.tests.outcome == 'failure'
         run: exit 1
 """
+
+
+GENERATION_READINESS_SCHEMA = "factory.generation-readiness.v1"
+
+
+def _readiness_appforge_summary(gallery: dict) -> dict:
+    """Summarize AppForge 5-Gate readiness, state coverage, and WCAG contrast gaps."""
+    if not gallery.get("available"):
+        return {
+            "configured": False,
+            "overall": "not_configured",
+            "passed_gates": 0,
+            "total_gates": 0,
+            "blocked_gates": [],
+            "wcag_failures": 0,
+            "state_coverage_pct": 0,
+        }
+    readiness = gallery.get("readiness") or {}
+    gates = readiness.get("gates") or []
+    blocked = [
+        str(g.get("id") or g.get("label") or "unknown")
+        for g in gates
+        if isinstance(g, dict) and g.get("state") == "blocked"
+    ]
+    wcag = gallery.get("wcag_audit") or {}
+    matrix = gallery.get("state_matrix") or {}
+    return {
+        "configured": True,
+        "overall": str(readiness.get("overall") or "in_progress"),
+        "passed_gates": int(readiness.get("passed_count") or 0),
+        "total_gates": int(readiness.get("total_count") or len(gates)),
+        "blocked_gates": blocked,
+        "wcag_failures": int(wcag.get("aa_fail_count") or 0),
+        "state_coverage_pct": int(matrix.get("coverage_pct") or 0),
+    }
+
+
+def _readiness_next_actions(
+    routed: dict, design: dict, fixes: dict | None
+) -> list[dict]:
+    """Build a single prioritized, deduplicated action list for 1-pass generation review."""
+    actions: list[dict] = []
+    seen_commands: set[str] = set()
+    for cmd in routed.get("release_readiness", {}).get("recommended_commands", []):
+        if isinstance(cmd, str) and cmd and cmd not in seen_commands:
+            seen_commands.add(cmd)
+            actions.append({"category": "brick_gate", "command": cmd})
+    if design.get("wcag_failures", 0) > 0:
+        actions.append(
+            {
+                "category": "design_contrast",
+                "summary": f"Resolve {design['wcag_failures']} WCAG AA contrast failure(s) in AppForge tokens.",
+            }
+        )
+    for gate_id in design.get("blocked_gates", []):
+        actions.append(
+            {
+                "category": "appforge_gate",
+                "summary": f"Clear blocked AppForge submission gate: {gate_id}.",
+            }
+        )
+    if fixes and int(fixes.get("verified_count") or 0) > 0:
+        actions.append(
+            {
+                "category": "verified_fix",
+                "command": "factory scan --root . --fix",
+                "summary": f"{fixes['verified_count']} sandbox-verified mechanical fix proposal(s) ready for human review.",
+            }
+        )
+    return actions
+
+
+def build_generation_readiness_bundle(
+    root: Path,
+    *,
+    changed_paths: Iterable[str] | None = None,
+    include_fixes: bool = False,
+) -> dict:
+    """Compile a single read-only 7-brick generation & audit readiness bundle."""
+    from .appforge_design import appforge_gallery_snapshot
+    from .studio_evidence import _changed_workspace_paths, route_bricks_for_paths
+
+    workspace = Path(root).resolve()
+    if changed_paths is None:
+        paths, diff_scope = _changed_workspace_paths(workspace)
+    else:
+        paths = [str(p) for p in changed_paths if str(p).strip()]
+        diff_scope = "explicit" if paths else "clean"
+    routed = route_bricks_for_paths(paths)
+    design = _readiness_appforge_summary(appforge_gallery_snapshot(workspace))
+    fixes = {}
+    if include_fixes:
+        from .fix_workflow import live_verified_fixes
+
+        fix_scope = "working_tree" if diff_scope == "explicit" else diff_scope
+        fixes = live_verified_fixes(workspace, paths, fix_scope)
+    next_actions = _readiness_next_actions(routed, design, fixes)
+    body = {
+        "schema": GENERATION_READINESS_SCHEMA,
+        "workspace": str(workspace),
+        "diff_scope": diff_scope,
+        "changed_path_count": len(paths),
+        "brick_routing": {
+            "required_bricks": routed["required_bricks"],
+            "skipped_bricks": routed["skipped_bricks"],
+            "recommended_commands": routed["release_readiness"]["recommended_commands"],
+        },
+        "appforge_design": design,
+        "verified_fixes": {
+            "evaluated": include_fixes and not fixes.get("incomplete", True),
+            "incomplete": include_fixes and fixes.get("incomplete", True),
+            "total_proposals": int(fixes.get("total_proposals", 0)),
+            "verified_count": int(fixes.get("verified_count", 0)),
+            "proposals": list(fixes.get("proposals", [])),
+        },
+        "next_actions": next_actions,
+        "authority": {
+            "auto_apply": False,
+            "workspace_modified": False,
+            "publish": False,
+            "deploy": False,
+        },
+    }
+    return {**body, "bundle_sha256": sha256(_studio_json(body)).hexdigest()}
