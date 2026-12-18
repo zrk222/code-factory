@@ -309,6 +309,122 @@ def test_side_effect_gate_is_blocked_and_cannot_be_recorded(tmp_path):
     assert error.value.code == "PROOF_SIDE_EFFECT_REUSE_REFUSED"
 
 
+@pytest.mark.parametrize(
+    ("changed", "prefix", "expected"),
+    [
+        (".github/workflows/ci.yml", ".github", "RUN"),
+        (".env", "env", "SKIP"),
+        ("./.env", ".env", "RUN"),
+        ("APP\\UI\\screen.tsx", "./app/ui", "RUN"),
+        ("apps", "apps/mobile/package.json", "RUN"),
+        ("apps-old/main.js", "apps", "SKIP"),
+        ("src/app.py", "tests", "RUN"),
+        ("dist/result.json", "tests", "RUN"),
+        ("src/removed.py", "tests", "RUN"),
+    ],
+)
+def test_relevance_accounts_for_declared_paths(tmp_path, changed, prefix, expected):
+    _, _, gate = _workspace(tmp_path)
+    gate.update(relevant_paths=[prefix], absent_inputs=["src/removed.py"])
+    report = evaluate_proofs(tmp_path, _manifest(gate), changed_paths=[changed])
+    assert report["items"][0]["disposition"] == expected
+
+
+@pytest.mark.parametrize("paths", [["docs", ""], [None, "src"], ["../other"], ["*.py"]])
+def test_ambiguous_relevance_cannot_skip(tmp_path, paths):
+    _, _, gate = _workspace(tmp_path)
+    gate["relevant_paths"] = paths
+    plan = evaluate_proofs(tmp_path, _manifest(gate), changed_paths=["lib/a.py"])
+    assert plan["items"][0]["disposition"] == "RUN"
+
+
+def test_dependency_run_crosses_skip_and_invalidates_real_receipt(tmp_path):
+    _, _, gate = _workspace(tmp_path)
+    gate["safe_to_skip"] = False
+    saved = record_proof(tmp_path, gate, elapsed_ms=10)
+    plan = dict(
+        schema=proof_reuse.SCHEDULE_SCHEMA,
+        plan_id="release",
+        assurance_level="supervised_local",
+        changed_paths=["shared/schema.json"],
+        dependency_closure={
+            "schema": ["shared"],
+            "mobile": ["ios"],
+            "package": ["dist"],
+            "other": ["web"],
+        },
+        gates=[
+            dict(id="package", depends_on=["mobile"], side_effects=False, proof=gate),
+            dict(
+                id="mobile",
+                depends_on=["schema"],
+                side_effects=False,
+                proof=dict(gate, safe_to_skip=True),
+            ),
+            dict(id="schema", depends_on=[], side_effects=False, proof=None),
+            dict(id="other", depends_on=[], side_effects=False, proof=gate),
+        ],
+    )
+    report = proof_reuse.plan_incremental(tmp_path, plan)
+    items = {row["id"]: row for row in report["items"]}
+    assert items["other"]["proof"]["receipt_sha256"] == saved["receipt_sha256"]
+    assert items["other"]["disposition"] == "REUSE"
+    for name in ("mobile", "package"):
+        assert items[name]["reason"] == "SCHEDULER_DEPENDENCY_RUN"
+        assert items[name]["disposition"] == "RUN" and items[name]["proof"] is None
+    assert report["counts"] == {"RUN": 3, "REUSE": 1, "SKIP": 0, "BLOCK": 0}
+    plan["gates"][2]["side_effects"] = True
+    del plan["dependency_closure"]["schema"]
+    blocked = proof_reuse.plan_incremental(tmp_path, plan)
+    assert blocked["counts"]["BLOCK"] == 3
+    assert blocked["findings"]["schema"]["reason"] == "PROOF_SIDE_EFFECT_REUSE_REFUSED"
+
+
+def test_reconcile_schedule_propagates_pre_pr_refinements_without_crossing_branches():
+    def item(name, state, parents=()):
+        return dict(
+            id=name,
+            disposition=state,
+            reason="fixture",
+            depends_on=list(parents),
+            proof={"proof_key": "a" * 64} if state == "REUSE" else None,
+        )
+
+    plan = {
+        "items": [
+            item("changed", "RUN"),
+            item("stable", "REUSE"),
+            item("blocked", "BLOCK"),
+            item("skipped", "SKIP", ["changed"]),
+            item("consumer", "REUSE", ["skipped", "stable"]),
+            item("release", "REUSE", ["consumer", "blocked"]),
+        ]
+    }
+    proof_reuse.reconcile_schedule(plan, "DEPENDENCY_RECHECK")
+    assert plan["counts"] == {"RUN": 3, "BLOCK": 2, "SKIP": 0, "REUSE": 1}
+    assert plan["findings"]["consumer"]["reason"] == "DEPENDENCY_RECHECK"
+    assert plan["findings"]["release"]["reason"] == "SCHEDULER_DEPENDENCY_BLOCKED"
+    assert [row["id"] for row in plan["items"] if row["proof"]] == ["stable"]
+    before = json.dumps(plan, sort_keys=True)
+    proof_reuse.reconcile_schedule(plan, "DEPENDENCY_RECHECK")
+    assert json.dumps(plan, sort_keys=True) == before
+
+
+def test_side_effect_missing_closure_cannot_be_scheduled(tmp_path):
+    plan = proof_reuse.plan_incremental(
+        tmp_path,
+        dict(
+            schema=proof_reuse.SCHEDULE_SCHEMA,
+            plan_id="release",
+            assurance_level="supervised_local",
+            changed_paths=["app.py"],
+            dependency_closure={},
+            gates=[dict(id="deploy", depends_on=[], side_effects=True, proof=None)],
+        ),
+    )
+    assert plan["counts"]["BLOCK"] == 1 and plan["counts"]["RUN"] == 0
+
+
 def test_reviewed_unaffected_gate_skips_but_ambiguous_relevance_runs(tmp_path):
     _, _, gate = _workspace(tmp_path)
     skipped = plan_proofs(tmp_path, _manifest(gate), changed_paths=["docs/readme.md"])
@@ -432,6 +548,61 @@ def test_proof_evaluation_phase_preserves_behavior_and_records_failures(tmp_path
     assert error.value.code == "PROOF_MANIFEST_INVALID"
     assert telemetry.snapshot()["status"] == "incomplete"
     assert telemetry.snapshot()["phases"][0]["incomplete"] == 1
+
+
+@pytest.mark.parametrize("drift", [False, True])
+def test_pre_pr_reconsider_checks_shared_evidence_together(
+    tmp_path, monkeypatch, drift
+):
+    from factoryline import incremental_scheduler as scheduler
+
+    source, _, manifest = _shared_receipts(tmp_path)
+    schedule = {
+        "assurance_level": "isolated_worker",
+        "changed_paths": ["src/app.py"],
+        "gates": [dict(id=g["name"], proof=g) for g in manifest["gates"]],
+    }
+    plan = {
+        "items": [
+            dict(
+                id=g["id"],
+                disposition="RUN",
+                reason="DEPENDENCY_CLOSURE_CHANGED",
+                proof=None,
+            )
+            for g in schedule["gates"]
+        ]
+    }
+    route = proof_reuse._route_gate
+    batches = []
+
+    def observe(*args, **kwargs):
+        item = route(*args, **kwargs)
+        batches.append(kwargs.get("batch"))
+        if drift and item["gate"] == "check-6":
+            import os
+
+            info = source.stat()
+            source.write_bytes(b" " * info.st_size)
+            os.utime(source, ns=(info.st_atime_ns, info.st_mtime_ns))
+        return item
+
+    monkeypatch.setattr(proof_reuse, "_route_gate", observe)
+    scheduler._pre_pr_reconsider_exact_reuse(tmp_path, plan, schedule)
+    assert [row["disposition"] for row in plan["items"]] == [
+        "RUN" if drift else "REUSE"
+    ] * 8
+    assert all(bool(row["proof"]) != drift for row in plan["items"])
+    assert len(batches) == 8 and batches[0] is not None and len(set(batches)) == 1
+
+
+@pytest.mark.parametrize(
+    "invalid", ["../other", "/root/file", "C:\\tmp\\file", "x\\..\\file", ""]
+)
+def test_proof_plan_rejects_unsafe_change_scope(tmp_path, invalid):
+    _, _, gate = _workspace(tmp_path)
+    with pytest.raises(ProofReuseError, match="changed path"):
+        evaluate_proofs(tmp_path, _manifest(gate), changed_paths=[invalid])
 
 
 def test_shared_snapshot_does_not_bypass_per_receipt_freshness_check(
