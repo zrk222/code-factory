@@ -3772,7 +3772,7 @@ def activity_identity(root: Path) -> dict:
 _LIVE_SSE_LOCK = threading.Lock()
 _LIVE_SSE_CLIENTS = 0
 _LIVE_SSE_MAX_SECONDS = 55.0
-_LIVE_SSE_KEEPALIVE_SECONDS = 15.0
+_LIVE_SSE_CONFIRM_SECONDS = 2.5  # Below the five-second read freshness limit.
 
 
 def _package_view(root, persisted_intent_view):
@@ -3908,8 +3908,9 @@ class _LiveTransport:
                     self.wfile.flush()
                     last_etag = etag
                     last_sent = _real_monotonic()
-                elif _real_monotonic() - last_sent >= _LIVE_SSE_KEEPALIVE_SECONDS:
-                    self.wfile.write(b": keepalive\n\n")
+                elif _real_monotonic() - last_sent >= _LIVE_SSE_CONFIRM_SECONDS:
+                    # Only a successful identical snapshot can renew this frame.
+                    self.wfile.write(f": unchanged {etag}\n\n".encode("ascii"))
                     self.wfile.flush()
                     last_sent = _real_monotonic()
                 remaining = _LIVE_SSE_MAX_SECONDS - (_real_monotonic() - started)

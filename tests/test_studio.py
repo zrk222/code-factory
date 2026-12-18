@@ -5924,6 +5924,22 @@ def test_live_scope_updates_without_waiting_for_another_command(tmp_path, compac
                       } finally { window.fetch = native; }
                     }"""
                 ) == [2, None, "unverified", None, 2, "match"]
+                # A quiet authenticated stream must keep the read-only view
+                # fresh without resending or repainting an unchanged frame.
+                if compact:
+                    page.wait_for_function(
+                        "()=>streamActive && !scopePending && latestLive.index_pulse"
+                    )
+                    page.evaluate("""() => {
+                      window.idleFrame=latestLive;
+                      agentFrameAt=performance.now()-6000;
+                      scopePoll=performance.now()-16000;
+                    }""")
+                    page.wait_for_function(
+                        "()=>agentView().verdict==='PASS' && performance.now()-scopePoll<5000",
+                        timeout=6500,
+                    )
+                    assert page.evaluate("latestLive===window.idleFrame")
                 # Advance only the idle timer, then compare with a user refresh.
                 if not compact:
                     page.wait_for_function(
