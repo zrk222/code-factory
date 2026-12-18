@@ -5823,6 +5823,70 @@ def test_live_scope_head_reuse_rejects_races_and_keeps_pr_base(tmp_path, monkeyp
     assert review["head"] == git("rev-parse", "HEAD")[:12]
 
 
+def _live_scope_repo(tmp_path):
+    import subprocess
+
+    def git(*args):
+        command = ["git", "-c", "user.name=T", "-c", "user.email=t@example.org"]
+        out = subprocess.check_output([*command, *args], cwd=tmp_path)
+        return out.strip().decode()
+
+    git("init", "-q", "-b", "main")
+    (tmp_path / "staged.py").write_text("n=1\n")
+    git("add", "staged.py")
+    return git
+
+
+def _live_scope_handler():
+    from types import SimpleNamespace
+    from factoryline import studio
+
+    handler = object.__new__(studio._ActivityHandler)
+    handler.server = SimpleNamespace()
+    handler.headers = {}
+    return handler
+
+
+def test_live_scope_unborn_head_keeps_watch_paths(tmp_path):
+    from factoryline import repo_coordination as repo
+
+    _live_scope_repo(tmp_path)
+    paths, oid = repo._review_git_state(tmp_path, time.monotonic() + 5)
+    assert oid is None and len(paths) == 4
+    handler = _live_scope_handler()
+    view = handler._context(tmp_path)
+    assert handler.server.review_paths == paths
+    assert view["index_pulse"] is not None and view["state"] == "unavailable"
+
+
+def test_live_scope_rejects_head_moving_before_staged_diff(tmp_path, monkeypatch):
+    from factoryline import repo_coordination as repo
+
+    git = _live_scope_repo(tmp_path)
+    git("commit", "-qm", "base")
+    (tmp_path / "staged.py").write_text("n=2\n")
+    git("add", "staged.py")
+    first, diffed = repo._review_git_state, []
+    original_diff = repo._staged_snapshot
+
+    def move_after_first_read(*args):
+        state = first(*args)
+        git("commit", "-qm", "move before diff")
+        return state
+
+    def record_diff(root, deadline, head, *rest):
+        diffed.append(head)
+        return original_diff(root, deadline, head, *rest)
+
+    monkeypatch.setattr(repo, "_review_git_state", move_after_first_read)
+    monkeypatch.setattr(repo, "_staged_snapshot", record_diff)
+    handler = _live_scope_handler()
+    view = handler._context(tmp_path)
+    assert diffed and diffed[0] != git("rev-parse", "HEAD")
+    assert view["state"] in ("changed", "unavailable") and "snapshot" not in view
+    assert handler._verified_pin is None
+
+
 def test_live_scope_invalidation_follows_only_git_metadata(tmp_path, monkeypatch):
     import subprocess
     from types import SimpleNamespace
