@@ -996,6 +996,10 @@ def test_dynamic_tenant_identity_uses_hint_only_for_lookup_then_verifies_every_c
     principal, claims = verifier.verify(_token(private))
     assert principal == Principal("reviewer", "acme", ("approver",))
     assert claims["marker"] == "TENANT_IDENTITY_VERIFIED"
+    other_key, _ = _identity()
+    with pytest.raises(PRAssuranceError) as invalid_signature:
+        verifier.verify(_token(other_key))
+    assert invalid_signature.value.code == "E_OIDC_SIGNATURE"
     with pytest.raises(PRAssuranceError) as malformed_hint:
         verifier.verify(_token(private, tenant_id="../other"))
     assert malformed_hint.value.code == "E_TENANT_INVALID"
@@ -1378,11 +1382,13 @@ def test_secret_reference_lookup_routes_globally_then_reads_inside_tenant_rls():
         def fetchone(self):
             return self.row
 
+    scopes = []
     rows = iter([("acme",), ("env://FACTORY_ACME_WEBHOOK",)])
     store = object.__new__(PostgresControlStore)
 
     @contextmanager
     def transaction(_tenant_id=None):
+        scopes.append(_tenant_id)
         yield object(), Cursor(next(rows))
 
     store._transaction = transaction
@@ -1390,6 +1396,7 @@ def test_secret_reference_lookup_routes_globally_then_reads_inside_tenant_rls():
         "acme",
         "env://FACTORY_ACME_WEBHOOK",
     )
+    assert scopes == [None, "acme"]
 
 
 def test_control_console_route_sets_no_store_and_security_headers(monkeypatch):
@@ -1468,3 +1475,174 @@ def test_hosted_console_retains_tenant_control_and_adds_launch_check_frontdoor()
     ):
         assert marker in source
     assert "innerHTML" not in source
+
+
+def test_tenant_isolation_control_denials(monkeypatch):
+    app = _tenant_admin_app(monkeypatch)
+    root = "/v1/admin/tenants/tenant-beta"
+    requests = (
+        ("GET", "/overview", None),
+        (
+            "PUT",
+            "/identity",
+            {
+                "issuer": "https://id.test",
+                "audience": "cf",
+                "jwks_url": "https://id.test/keys",
+            },
+        ),
+        ("PUT", "/roles", {"mappings": {"operators": "admin"}}),
+        ("PUT", "/secrets/github_webhook", {"reference": "env://FACTORY_BETA"}),
+        ("POST", "/installation-state", {}),
+    )
+    for method, suffix, body in requests:
+        status, response = _api_call(app, method, root + suffix, value=body)
+        assert (status, response["error"]["code"]) == (
+            "403 Forbidden",
+            "E_TENANT_BOUNDARY",
+        )
+
+
+def _tenant_admin_app(monkeypatch, role="admin"):
+    # Any unexpected attempt to access storage fails immediately.
+    service = _service(PostgresControlStore(None), [])
+    principal = Principal("admin", "tenant-alpha", (role,))
+    monkeypatch.setattr(service, "authenticate", lambda _: (principal, {}, None))
+    return create_hosted_app(service)
+
+
+def test_platform_admin_creation_requires_global_scope(monkeypatch):
+    app = _tenant_admin_app(monkeypatch, "platform_admin")
+    status, response = _api_call(
+        app,
+        "POST",
+        "/v1/admin/tenants",
+        value={"tenant_id": "tenant-beta", "display_name": "Beta"},
+    )
+    assert (status, response["error"]["code"]) == ("403 Forbidden", "E_ACTION_DENIED")
+
+
+def test_invalid_tenant_route_is_rejected(monkeypatch):
+    app = _tenant_admin_app(monkeypatch)
+    status, _ = _api_call(app, "GET", "/v1/admin/tenants/invalid!tenant/overview")
+    assert status in {"400 Bad Request", "404 Not Found"}
+
+
+def test_isolation_receipt_requires_exact_passes(tmp_path):
+    from factoryline.hosted_control import _isolation_passes
+    from factoryline.enterprise_receipts import EnterpriseReceiptError
+
+    report = tmp_path / "junit.xml"
+    case = '<testcase classname="tests.example" name="test_boundary">'
+    for body in (
+        "",
+        case + "<skipped/></testcase>",
+        case + "<failure/></testcase>",
+        (case + "</testcase>") * 2,
+    ):
+        report.write_text(
+            "<testsuites><testsuite>" + body + "</testsuite></testsuites>"
+        )
+        with pytest.raises(EnterpriseReceiptError):
+            _isolation_passes(report, ["tests/example.py::test_boundary"])
+    report.write_text(
+        "<testsuites><testsuite>" + case + "</testcase></testsuite></testsuites>"
+    )
+    _isolation_passes(report, ["tests/example.py::test_boundary"])
+
+
+def test_installation_binding_preserves_existing_tenant():
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    cursor = SimpleNamespace(
+        execute=lambda *args: None, fetchone=lambda: ("tenant-beta",)
+    )
+    with pytest.raises(PRAssuranceError) as conflict:
+        PostgresControlStore._store_installation_binding(
+            cursor, "tenant-alpha", "admin", 42
+        )
+    assert conflict.value.code == "E_INSTALLATION_TENANT"
+    cursor.fetchone = lambda: ("tenant-alpha", "admin", now, now)
+    with pytest.raises(PRAssuranceError) as consumed:
+        PostgresControlStore._locked_installation_state(cursor, "local-digest", now)
+    assert consumed.value.code == "E_INSTALLATION_STATE"
+
+
+def test_local_workspace_lease_and_cache_namespaces(tmp_path, monkeypatch):
+    from factoryline.ops_telemetry import (
+        acquire_workspace_lease,
+        active_workspace_leases,
+        release_workspace_lease,
+    )
+    from factoryline.repo_coordination import _read_scan_cache, _write_scan_cache
+    from factoryline.runtime_audit_common import canonical_bytes
+
+    first, second = tmp_path / "alpha", tmp_path / "beta"
+    first.mkdir()
+    second.mkdir()
+    a = acquire_workspace_lease(first, "alpha", ["src/app.py"])
+    assert a["acquired"] and a["journal_mode"] in {
+        "wal",
+        "delete",
+        "truncate",
+        "persist",
+    }
+    assert not acquire_workspace_lease(first, "beta", ["src/app.py"])["acquired"]
+    assert active_workspace_leases(second)["active_count"] == 0
+    b = acquire_workspace_lease(second, "beta", ["src/app.py"])
+    assert b["acquired"]
+    assert (
+        release_workspace_lease(second, "alpha", lease_id=a["lease_id"])[
+            "released_count"
+        ]
+        == 0
+    )
+    assert active_workspace_leases(first)["active_count"] == 1
+    key = "a" * 64
+    for root, marker in [(first, "b"), (second, "c")]:
+        monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(root / "cache"))
+        assert _read_scan_cache(key) is None
+        payload = {"audit_sha256": marker * 64}
+        _write_scan_cache(key, canonical_bytes(payload), payload)
+        assert _read_scan_cache(key) == payload
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(first / "cache"))
+    assert _read_scan_cache(key) == {"audit_sha256": "b" * 64}
+
+
+def test_local_isolation_receipt_binds_observations_and_signer():
+    from copy import deepcopy
+    from factoryline.hosted_control import _tenant_isolation_audit
+    from factoryline.enterprise_receipts import EnterpriseReceiptError, _verify_envelope
+
+    result = _tenant_isolation_audit()
+    envelope = result["envelope"]
+    expected = {
+        "expected_payload_type": "factory.hosted-tenant-isolation-audit.v1",
+        "trust_root": result["trust_root"],
+    }
+    payload, _, _ = _verify_envelope(envelope, **expected)
+    assert payload == result["receipt"]
+    assert len(payload["checks_passed"]) == 9
+    assert (
+        payload["workspace_storage_scope"] == "distinct_roots_and_explicit_cache_dirs"
+    )
+    assert payload["live_production_pen_test_verified"] is False
+    modified = deepcopy(envelope)
+    modified["payload"] = base64.b64encode(b"{}").decode()
+    with pytest.raises(EnterpriseReceiptError):
+        _verify_envelope(modified, **expected)
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    key = (
+        Ed25519PrivateKey.generate()
+        .public_key()
+        .public_bytes(Encoding.Raw, PublicFormat.Raw)
+    )
+    root = deepcopy(result["trust_root"])
+    root["keys"][0]["public_key"] = base64.b64encode(key).decode()
+    with pytest.raises(EnterpriseReceiptError):
+        _verify_envelope(
+            envelope, expected_payload_type=payload["schema"], trust_root=root
+        )

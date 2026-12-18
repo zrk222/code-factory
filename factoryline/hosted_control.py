@@ -1800,3 +1800,169 @@ def issue_installation_state(
 ) -> dict[str, Any]:
     """Issue one 600-second state while storing only its SHA-256 digest."""
     return store.issue_state(principal, tenant_id)
+
+
+_ISOLATION_TESTS = {
+    "tests/test_hosted_control.py": (
+        "test_tenant_isolation_control_denials",
+        "test_local_workspace_lease_and_cache_namespaces",
+        "test_platform_admin_creation_requires_global_scope",
+        "test_invalid_tenant_route_is_rejected",
+        "test_dynamic_tenant_identity_uses_hint_only_for_lookup_then_verifies_every_claim",
+        "test_installation_binding_preserves_existing_tenant",
+        "test_secret_reference_lookup_routes_globally_then_reads_inside_tenant_rls",
+    ),
+    "tests/test_meta_connector_api.py": (
+        "test_tenant_and_subject_isolation",
+        "test_vercel_retention_requires_configured_cron_secret",
+    ),
+}
+_ISOLATION_PINS = {
+    "tests/test_hosted_control.py": "fff6be14ccce26612e9d29875cd183a2f9361ccd1a033d33a12455dd8b1e5900",
+    "tests/test_meta_connector_api.py": "74d60c3567118728235b84a7e5011cc0268fa429439cef5dd73ce0f45d49ff00",
+}
+
+
+def _isolation_passes(report, nodes):
+    from xml.etree import ElementTree
+    from .enterprise_receipts import EnterpriseReceiptError
+
+    expected = [node.replace(".py::", ".").replace("/", ".") for node in nodes]
+    try:
+        cases = ElementTree.parse(report).findall(".//testcase")
+    except ElementTree.ParseError as exc:
+        raise EnterpriseReceiptError(
+            "E_ISOLATION_AUDIT", "invalid test report"
+        ) from exc
+    passed = [
+        f"{case.get('classname')}.{case.get('name')}" for case in cases if not len(case)
+    ]
+    if sorted(passed) != sorted(expected) or len(cases) != len(expected):
+        raise EnterpriseReceiptError(
+            "E_ISOLATION_AUDIT",
+            "missing, duplicate, skipped or failed isolation checks",
+        )
+
+
+def _isolation_sources(root):
+    from hashlib import sha256
+    from .enterprise_receipts import EnterpriseReceiptError
+
+    paths = (
+        *_ISOLATION_TESTS,
+        "factoryline/hosted_api.py",
+        "factoryline/hosted_identity.py",
+        "factoryline/ops_telemetry.py",
+        "factoryline/repo_coordination.py",
+        "factoryline/enterprise_receipts.py",
+        "factoryline/hosted_control.py",
+        "factoryline/hosted_storage.py",
+        "factoryline/pr_assurance.py",
+        "factoryline/cli_enterprise.py",
+        "factoryline/meta_connector_api.py",
+        "api/index.py",
+    )
+    hashes = {
+        path: sha256((root / path).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        for path in paths
+    }
+    if any(hashes[path] != expected for path, expected in _ISOLATION_PINS.items()):
+        raise EnterpriseReceiptError(
+            "E_ISOLATION_AUDIT", "regression source differs from reviewed test pin"
+        )
+    return hashes
+
+
+def _tenant_isolation_audit():
+    import subprocess
+    import sys
+    from pathlib import Path
+    from hashlib import sha256
+    from tempfile import TemporaryDirectory
+    from .enterprise_receipts import (
+        EnterpriseReceiptError,
+        generate_key_material,
+        sign_payload,
+    )
+
+    from importlib.util import find_spec
+
+    root = Path(__file__).resolve().parent.parent
+    if (
+        find_spec("pytest") is None
+        or not (root / "tests/test_hosted_control.py").is_file()
+    ):
+        raise EnterpriseReceiptError(
+            "E_ISOLATION_AUDIT",
+            "Run from a trusted Code Factory checkout with the dev and enterprise extras installed.",
+        )
+    hashes = _isolation_sources(root)
+    nodes = [
+        f"{path}::{name}" for path, names in _ISOLATION_TESTS.items() for name in names
+    ]
+    schema = "factory.hosted-tenant-isolation-audit.v1"
+    with TemporaryDirectory() as directory:
+        report = Path(directory) / "observations.xml"
+        config = Path(directory) / "pytest.ini"
+        config.write_text("[pytest]\n", encoding="utf-8")
+        command = [
+            sys.executable,
+            "-I",
+            "-c",
+            "import sys, pytest; sys.path.insert(0, sys.argv.pop(1)); sys.exit(pytest.main())",
+            str(root),
+            "--noconftest",
+            "-c",
+            str(config),
+            f"--rootdir={root}",
+            "-q",
+            "-o",
+            "addopts=",
+            f"--junitxml={report}",
+            *nodes,
+        ]
+        env = {
+            **os.environ,
+            "PYTEST_ADDOPTS": "",
+            "PYTEST_PLUGINS": "",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+            "PYTHONOPTIMIZE": "0",
+        }
+        try:
+            result = subprocess.run(
+                command, cwd=root, env=env, capture_output=True, timeout=120
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise EnterpriseReceiptError(
+                "E_ISOLATION_AUDIT", "local pytest exceeded 120 seconds"
+            ) from exc
+        if result.returncode or _isolation_sources(root) != hashes:
+            raise EnterpriseReceiptError(
+                "E_ISOLATION_AUDIT",
+                "local tests failed or source changed during execution",
+            )
+        _isolation_passes(report, nodes)
+        receipt = {
+            "schema": schema,
+            "environment": "local_in_process_wsgi_and_store_fixtures",
+            "live_production_pen_test_verified": False,
+            "checks_passed": nodes,
+            "source_sha256_lf": hashes,
+            "junit_sha256": sha256(report.read_bytes()).hexdigest(),
+            "workspace_storage_scope": "distinct_roots_and_explicit_cache_dirs",
+            "shared_cache_tenant_isolation_verified": False,
+            "signer_scope": "ephemeral_local_self_signed",
+        }
+        signer = dict(keyid="local", issuer="local", identity="tenant-isolation-audit")
+        keys = generate_key_material(out_dir=Path(directory), **signer)
+        envelope = sign_payload(
+            receipt,
+            payload_type=schema,
+            private_key_path=Path(keys["private_key"]),
+            **signer,
+        )
+        return {
+            "receipt": receipt,
+            "envelope": envelope,
+            "trust_root": json.loads(Path(keys["trust_root"]).read_bytes()),
+        }
