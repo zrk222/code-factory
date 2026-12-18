@@ -3377,7 +3377,7 @@ def test_live_weekly_checks_count_distinct_receipts_and_survive_rotation(tmp_pat
     run("3", "PASS", 2, sealed=False)
     run("3", "PASS", 2, code=1)
     run("2", "BLOCK", 50, code=2)
-    before = run("2", "INCOMPLETE", 50)
+    before = run("2", "INCOMPLETE", 50, code=2)
     after = run("2", "PASS", 20, repair=True)
     run("2", "PASS", 20, repair=True)
 
