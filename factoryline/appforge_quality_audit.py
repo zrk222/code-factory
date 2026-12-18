@@ -384,7 +384,7 @@ def _quality_receipt_core(
 
 
 def verify_quality_audit(
-    root: Path, contract_path: Path, evidence_path: Path, out_path: Path
+    root: Path, contract_path: Path, evidence_path: Path, out_path: Path | None
 ) -> dict[str, Any]:
     """Verify strict candidate-bound design, accessibility, and full-stack evidence."""
     workspace = Path(root).resolve()
@@ -403,7 +403,6 @@ def verify_quality_audit(
         workspace, evidence.get("checks"), required, findings
     )
     _missing_check_findings(required, seen, findings)
-    destination = _local(workspace, out_path, exists=False)
     core = _quality_receipt_core(
         expected,
         intent,
@@ -415,6 +414,9 @@ def verify_quality_audit(
         findings,
     )
     core["receipt_sha256"] = _sha(core)
+    if out_path is None:
+        return core
+    destination = _local(workspace, out_path, exists=False)
     _atomic(destination, core)
     return {**core, "path": destination.relative_to(workspace).as_posix()}
 
