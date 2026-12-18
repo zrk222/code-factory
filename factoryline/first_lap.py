@@ -1195,6 +1195,12 @@ _BASELINE_ENTRY_KEYS = frozenset(
 )
 # Waiver accountability a factory.policy.toml [waivers] table may require.
 _BASELINE_WAIVER_KEYS = ("ticket", "approver")
+# CRITICAL and secret findings are never accepted as risk. A reviewed false
+# positive may be disputed for at most 30 days; acceptances recorded before
+# disputes existed keep counting until the sunset, then lapse.
+_DISPUTE = "false_positive"
+_DISPUTE_MAX_DAYS = 30
+_LEGACY_UNWAIVABLE_SUNSET = "2027-01-20"
 # These findings say the audit itself could not run. They are never a risk to accept.
 _UNACCEPTABLE_FINDINGS = frozenset({"SECURITY_AUDIT_INCOMPLETE"})
 
@@ -1265,7 +1271,7 @@ def _scan_baseline_file(root: Path, relative: str, label: str = "scan baseline")
 
 
 def _unwaivable(rule: str, severity: str) -> bool:
-    """Under a waiver policy, CRITICAL and secret findings must be fixed."""
+    """CRITICAL and secret findings must be fixed or disputed, never accepted."""
     return severity == "CRITICAL" or any(
         word in rule.upper() for word in ("SECRET", "CREDENTIAL")
     )
@@ -1288,12 +1294,54 @@ def _waiver_fields(entry: dict, today, policy: dict | None) -> None:
         )
 
 
+def _check_disposition(entry: dict, today, policy: dict | None) -> None:
+    """Disputes need a distinct approver and lapse within 30 days."""
+    if "disposition" not in entry:
+        if policy and _unwaivable(entry["rule"], entry["severity"]):
+            raise ValueError(
+                f"{entry['rule']} {entry['severity']} findings cannot be waived; "
+                "fix or dispute them"
+            )
+        return
+    if entry["disposition"] != _DISPUTE:
+        raise ValueError(f"disposition must be {_DISPUTE}")
+    if policy and not policy.get("allow_disputes", True):
+        raise ValueError(f"waiver policy {policy['path']} forbids disputes")
+    approver = entry.get("approver")
+    if not isinstance(approver, str) or not approver.strip():
+        raise ValueError("a dispute needs an approver")
+    if approver.strip().casefold() == str(entry["owner"]).strip().casefold():
+        raise ValueError("a dispute needs an approver who is a different person")
+    if (_iso_day(entry["expires"]) - today).days > _DISPUTE_MAX_DAYS:
+        raise ValueError(f"disputes lapse within {_DISPUTE_MAX_DAYS} days; renew them")
+
+
+def _dispute_limit(owner, approver, policy: dict | None, limit: int) -> int:
+    """A `scan --dispute` needs a second person and lapses within 30 days."""
+    if policy and not policy.get("allow_disputes", True):
+        raise ValueError(f"waiver policy {policy['path']} forbids --dispute")
+    if not approver or approver.casefold() == str(owner).casefold():
+        raise ValueError(
+            "--dispute needs an --approver who is a different person from --owner"
+        )
+    return min(limit, _DISPUTE_MAX_DAYS)
+
+
+def _honoured(entry: dict, day: str) -> bool:
+    """A pre-dispute acceptance of a CRITICAL or secret finding lapses at the sunset."""
+    return (
+        "disposition" in entry
+        or not _unwaivable(entry["rule"], entry["severity"])
+        or day <= _LEGACY_UNWAIVABLE_SUNSET
+    )
+
+
 def _baseline_entry(entry: object, today, policy: dict | None = None) -> dict:
     keys = set(entry) if isinstance(entry, dict) else set()
     if (
         not _BASELINE_ENTRY_KEYS
         <= keys
-        <= _BASELINE_ENTRY_KEYS.union(_BASELINE_WAIVER_KEYS)
+        <= _BASELINE_ENTRY_KEYS.union(_BASELINE_WAIVER_KEYS, {"disposition"})
     ):
         raise ValueError(
             "each entry needs exactly " + ", ".join(sorted(_BASELINE_ENTRY_KEYS))
@@ -1313,10 +1361,7 @@ def _baseline_entry(entry: object, today, policy: dict | None = None) -> dict:
         or entry["severity"] not in _SEVERITY_RANK
     ):
         raise ValueError("severity must be one of " + ", ".join(_SEVERITY_RANK))
-    if policy and _unwaivable(entry["rule"], entry["severity"]):
-        raise ValueError(
-            f"{entry['rule']} {entry['severity']} findings cannot be waived; fix them"
-        )
+    _check_disposition(entry, today, policy)
     _waiver_fields(entry, today, policy)
     return dict(entry)
 
@@ -1407,7 +1452,7 @@ def _match_baseline(result: dict[str, Any], entries: dict, day: str, renames: di
             severity,
         ):
             matched.add(entry["finding_id"])
-            if entry["expires"] >= day:
+            if entry["expires"] >= day and _honoured(entry, day):
                 accepted.append({**entry, "finding_id": row["finding_id"]})
                 continue
             expired += 1

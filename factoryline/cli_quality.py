@@ -408,6 +408,13 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
     )
     scan.add_argument("--ticket", help="tracking ticket for --update-baseline waivers")
     scan.add_argument("--approver", help="who approved --update-baseline waivers")
+    scan.add_argument(
+        "--dispute",
+        action="append",
+        metavar="FINDING_ID",
+        help="record a reviewed false positive: needs --owner, --reason and a "
+        "different --approver; lapses within 30 days",
+    )
     for flag, help_text in (
         ("oracle-evidence", "workspace-relative DSSE per-test mutation attestation"),
         ("oracle-trust-root", "workspace-relative oracle-verifier public trust root"),
@@ -428,7 +435,12 @@ _ACCEPTANCE_FLAGS = ("owner", "reason", "expires", "ticket", "approver")
 def _scan_acceptance(args: Any) -> dict[str, str | None]:
     """Owner, reason, expiry, optional ticket/approver and the waiver policy."""
     flags = {key: getattr(args, key, None) for key in _ACCEPTANCE_FLAGS}
-    return {**flags, "policy": getattr(args, "waiver_policy", None)}
+    disputes = tuple(getattr(args, "dispute", None) or ())
+    return {
+        **flags,
+        "policy": getattr(args, "waiver_policy", None),
+        "disputes": disputes,
+    }
 
 
 def _scan_waiver_policy(args: Any) -> dict | None:
@@ -445,7 +457,7 @@ def _scan_waiver_policy(args: Any) -> dict | None:
 
 
 def _validate_scan_acceptance(args: Any, policy: dict | None) -> None:
-    from .first_lap import _BASELINE_MAX_DAYS, scan_baseline_expiry
+    from .first_lap import _BASELINE_MAX_DAYS, _dispute_limit, scan_baseline_expiry
 
     details = _scan_acceptance(args)
     if not all((details[key] or "").strip() for key in ("owner", "reason")):
@@ -468,6 +480,8 @@ def _validate_scan_acceptance(args: Any, policy: dict | None) -> None:
             "for --update-baseline"
         )
     limit = policy["max_days"] if policy else _BASELINE_MAX_DAYS
+    if details["disputes"]:
+        limit = _dispute_limit(args.owner, args.approver, policy, limit)
     args.expires = scan_baseline_expiry(args.expires, max_days=limit)
 
 
@@ -476,6 +490,8 @@ def _scan_baseline_request(args: Any) -> dict | None:
     from .adoption import load_scan_baseline
 
     policy = _scan_waiver_policy(args)
+    if getattr(args, "dispute", None):
+        args.update_baseline = True
     if getattr(args, "update_baseline", False):
         _validate_scan_acceptance(args, policy)
     elif any(getattr(args, key, None) is not None for key in _ACCEPTANCE_FLAGS):
@@ -965,7 +981,15 @@ def _print_scan_gate(gate: dict | None) -> None:
         else ""
     )
     expired = f", {gate['expired']} expired" if gate["expired"] else ""
+    disputed = f", {gate['disputed']} disputed" if gate.get("disputed") else ""
     print(
         f"gate     : {gate['decision']}{why}; {gate['failing']} new finding(s) at "
-        f"{gate['threshold']} or above{accepted}{expired}"
+        f"{gate['threshold']} or above{accepted}{disputed}{expired}"
     )
+    if gate.get("legacy_unwaivable"):
+        print(
+            f"warning  : {gate['legacy_unwaivable']} CRITICAL/secret acceptance(s) "
+            f"stop counting on {gate['legacy_sunset']}. Fix them, or record a "
+            "reviewed false positive with factory scan --dispute FINDING_ID "
+            "--owner O --reason R --approver A"
+        )

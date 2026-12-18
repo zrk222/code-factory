@@ -932,7 +932,8 @@ def _scan_execution_successful(result: dict) -> bool:
 def _waiver_justification(entry: dict) -> str:
     labels = (("ticket", "ticket"), ("approver", "approved by"))
     extra = [f"{label} {entry[key]}" for key, label in labels if entry.get(key)]
-    return "; ".join([entry["reason"], *extra])
+    prefix = "false positive: " if entry.get("disposition") else ""
+    return prefix + "; ".join([entry["reason"], *extra])
 
 
 def _scan_sarif(result: dict, code: int, *, contract: dict) -> dict:
