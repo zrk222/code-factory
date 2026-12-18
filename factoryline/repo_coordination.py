@@ -251,9 +251,13 @@ def _review_git_state(root, deadline):
         "--symbolic-full-name",
         "HEAD",
     )
-    index, head, common, prefix, oid, *refs = map(os.fsdecode, raw.splitlines())
-    if prefix or not re.fullmatch("[a-f0-9]{40}(?:[a-f0-9]{24})?", oid):
-        raise ValueError("Review requires a Git root with a valid HEAD.")
+    index, head, common, prefix, *rest = map(os.fsdecode, raw.splitlines())
+    if prefix:
+        raise ValueError("Review requires the Git root.")
+    # An unborn HEAD prints no revision; keep watching for the first commit.
+    oid, *refs = rest or [""]
+    if not re.fullmatch("[a-f0-9]{40}(?:[a-f0-9]{24})?", oid):
+        oid = None
     shared = root / common
     paths = [
         root / index,

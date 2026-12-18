@@ -3605,7 +3605,7 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             self.server.review_paths, initial_head = _review_git_state(
                 root, monotonic() + 0.8
             )
-        except (OSError, ValueError, TimeoutError):
+        except (OSError, ValueError):
             self.server.review_paths, initial_head = (), None
         _, daily = _workspace_operations(root)
         start = self._scope_pulse()
