@@ -9014,6 +9014,21 @@ def test_live_ops_health_and_semi_autonomous_circuit_breaker(tmp_path):
                 assert st == 200 and health["schema"] == "factory.live-ops-health.v1"
                 assert "deploy" in health["forbidden_actions"] and health["assisted"]
 
+                assert "scan_cache" in health
+                assert health["agent_leases"]["active_count"] == 0
+                assert not (tmp_path / ".factory/live/telemetry.sqlite3").exists()
+                from factoryline.ops_telemetry import acquire_workspace_lease
+
+                assert acquire_workspace_lease(tmp_path, "reader", ["src"])["acquired"]
+                st, status = _ops_http(
+                    addr,
+                    "GET",
+                    "/api/live/ops-health",
+                    {"X-Factory-Studio-Token": "ops-tok"},
+                )
+                assert st == 200 and status["agent_leases"]["active_count"] == 1
+                assert status["agent_leases"]["leases"][0]["agent_id"] == "reader"
+
                 for bad, code in (
                     ({"deploy": True}, 403),
                     ({"resolution_mode": "auto_deploy"}, 400),
