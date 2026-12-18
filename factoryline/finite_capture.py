@@ -2,6 +2,7 @@
 
 from itertools import islice
 import ast
+import sys
 from .import_context import (
     security_literal_branch_blocks as security_literal_branch_blocks,
 )
@@ -337,20 +338,11 @@ def _security_store_structural_targets(statement, environment, value):
             environment[target.id] = value
 
 
-_STRUCT_DEPS = None
-
-
-def _struct_deps():
-    global _STRUCT_DEPS
-    if _STRUCT_DEPS is None:
-        from .credential_role_identity_effects import (
-            _Value,
-            _security_structural_request_value,
-            identity_value,
-        )
-
-        _STRUCT_DEPS = (_Value, identity_value, _security_structural_request_value)
-    return _STRUCT_DEPS
+def _effects_mod():
+    eff = sys.modules.get("factoryline.credential_role_identity_effects")
+    if eff is None:
+        from . import credential_role_identity_effects as eff
+    return eff
 
 
 def security_structural_value(
@@ -362,7 +354,8 @@ def security_structural_value(
     accepted as compatibility inputs but are marked UNKNOWN because their
     source identity was not retained.
     """
-    _Value, identity_value, _security_structural_request_value = _struct_deps()
+    eff = _effects_mod()
+    _Value, identity_value = eff._Value, eff.identity_value
 
     if not isinstance(expression, ast.expr) or not isinstance(environment, dict):
         return _Value(unknown=True)
@@ -388,7 +381,7 @@ def security_structural_value(
         expression, environment, request_aliases
     )
     if leaf_known:
-        return _security_structural_request_value(expression, leaf, _Value)
+        return eff._security_structural_request_value(expression, leaf, _Value)
     value = identity_value(expression, aliases, strict_calls=True, material_values=True)
     return _security_structural_receiver_value(expression, aliases, value)
 

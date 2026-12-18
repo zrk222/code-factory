@@ -1933,11 +1933,10 @@ def _implementation_imports(nodes: list[ast.AST]) -> dict[str, str]:
 
 
 def _implementation_scope_nodes(scope: ast.AST) -> list[ast.AST]:
-    body_nodes = _LAZY_MODS.get("body_nodes")
-    if body_nodes is None:
-        from .review_audits import _body_nodes as body_nodes
-
-        _LAZY_MODS["body_nodes"] = body_nodes
+    mod = sys.modules.get("factoryline.review_audits")
+    if mod is None:
+        from . import review_audits as mod
+    body_nodes = mod._body_nodes
     body = getattr(scope, "body", ())
     stmts = body if isinstance(body, (list, tuple)) else [body]
     return [node for stmt in stmts for node in body_nodes(stmt)]
@@ -3623,9 +3622,6 @@ def _security_track_connector_assignment(
     )
 
 
-_LAZY_MODS: dict[str, Any] = {}
-
-
 def _security_sql_connection_driver(node, aliases, connections):
     from .intent_quality import scoped_sql_connection_driver
 
@@ -4472,13 +4468,13 @@ def _security_flow_source_assignment(
     cursor_names,
     helpers,
 ):
-    deps = _LAZY_MODS.get("flow")
-    if deps is None:
+    audit = sys.modules.get("factoryline.review_audits")
+    intent_quality = sys.modules.get("factoryline.intent_quality")
+    sensor = sys.modules.get("factoryline.semantic_credential_sensor")
+    if audit is None or intent_quality is None or sensor is None:
         from . import intent_quality, review_audits as audit
-        from .semantic_credential_sensor import request_payload_value_kind
-
-        deps = _LAZY_MODS["flow"] = (audit, intent_quality, request_payload_value_kind)
-    audit, intent_quality, request_payload_value_kind = deps
+        from . import semantic_credential_sensor as sensor
+    request_payload_value_kind = sensor.request_payload_value_kind
     value = getattr(statement, "value", None)
     if isinstance(statement, ast.AugAssign):
         value = ast.BinOp(left=statement.target, op=statement.op, right=value)
