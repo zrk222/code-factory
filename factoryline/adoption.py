@@ -3201,7 +3201,12 @@ def _first_proof_resolve_module(
             base.joinpath(*parts, "__init__.py"),
         ):
             if path.is_file():
-                return path, base.parent if base.name == "src" else base
+                return (
+                    path,
+                    base.parent
+                    if base.name == "src" and base.parent in bases
+                    else base,
+                )
     return None
 
 

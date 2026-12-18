@@ -24,6 +24,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
+from . import canonical_or_bytes_sha as _sha, is_sha256_hex
 from .control_plane import (
     ControlPlaneError,
     EvidenceStore,
@@ -660,3 +661,214 @@ def decide_pull_request(
             status=approved["status"],
         ),
     }
+
+
+def _sha_text(value, field):
+    if not is_sha256_hex(value):
+        raise ControlPlaneError("E_INTEGRATION_SCHEMA", f"Invalid {field}")
+    return value
+
+
+def _window_paths(paths, label):
+    for path in paths:
+        if (
+            not isinstance(path, str)
+            or not path
+            or len(path) > 512
+            or re.search(r"[:\x00-\x1f\\]", path)
+            or set(path.split("/")) & {"", ".", ".."}
+        ):
+            raise ControlPlaneError("E_INTEGRATION_SCHEMA", f"Invalid {label}")
+    if sorted(set(paths)) != paths:
+        raise ControlPlaneError(
+            "E_INTEGRATION_SCHEMA", f"Expected sorted unique {label}"
+        )
+    return paths
+
+
+def _integration_exact(value, fields, label):
+    if not isinstance(value, dict) or set(value) != fields:
+        raise ControlPlaneError("E_INTEGRATION_SCHEMA", f"{label} fields must be exact")
+    return value
+
+
+def integration_receipt_facts(receipt):
+    """Validate the receipt and each exact mutation check before triage."""
+    if not isinstance(receipt, dict):
+        raise ControlPlaneError("E_INTEGRATION_RECEIPT", "receipt must be an object")
+    core = {key: value for key, value in receipt.items() if key != "receipt_sha256"}
+    _integration_exact(
+        core,
+        {
+            "schema",
+            "base",
+            "heads",
+            "tree",
+            "changed_paths",
+            "state",
+            "checks",
+            "approval",
+            "merge",
+        },
+        "integration receipt",
+    )
+    if (
+        core["schema"] != "factory.integration-window.v1"
+        or core["approval"] is not False
+        or core["merge"] is not False
+        or core["state"] not in ("CAUGHT", "MISSED", "INCOMPLETE")
+    ):
+        raise ControlPlaneError("E_INTEGRATION_RECEIPT", "invalid integration receipt")
+    checks = _window_bounds(core)
+    _validate_revisions(core)
+    paths = _window_paths(core["changed_paths"], "integration paths")
+    _validate_checks(checks)
+    if receipt.get("receipt_sha256") != _sha(core):
+        raise ControlPlaneError("E_INTEGRATION_RECEIPT", "receipt digest mismatch")
+    return paths, bool(checks) and core["state"] == "CAUGHT" and all(
+        check["marker"] == "CAUGHT" for check in checks
+    )
+
+
+def _integration_model(value):
+    model = _integration_exact(
+        value, {"provider", "model", "revision"}, "model identity"
+    )
+    for key in ("provider", "model", "revision"):
+        if not isinstance(model[key], str) or not re.fullmatch(
+            r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}", model[key]
+        ):
+            raise ControlPlaneError(
+                "E_INTEGRATION_PROVENANCE", "invalid model identity"
+            )
+    revision = model["revision"]
+    if not (
+        re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", revision)
+        or (
+            re.fullmatch(r"\d{4}-\d{2}-\d{2}|\d{8}", revision)
+            and model["model"].endswith("-" + revision)
+        )
+    ):
+        raise ControlPlaneError(
+            "E_INTEGRATION_PROVENANCE", "immutable model revision required"
+        )
+    if len(revision) in (8, 10):
+        from datetime import date
+
+        try:
+            compact = revision.replace("-", "")
+            date(int(compact[:4]), int(compact[4:6]), int(compact[6:]))
+        except ValueError as exc:
+            raise ControlPlaneError(
+                "E_INTEGRATION_PROVENANCE", "invalid snapshot date"
+            ) from exc
+    if re.search(
+        r"(?:^|[._:/-])(?:latest|current|default|auto|preview|nightly|stable)(?:$|[._:/-])",
+        model["model"],
+        re.I,
+    ):
+        raise ControlPlaneError("E_INTEGRATION_PROVENANCE", "mutable model alias")
+
+
+def integration_provenance(receipt, policy, provenance):
+    """Validate the declared producer identity and trace against the receipt."""
+    artifact = receipt["receipt_sha256"]
+    trace = _sha(receipt["checks"])
+    if provenance is None:
+        return dict(
+            schema="factory.integration-provenance.v1",
+            artifact_sha256=artifact,
+            producer_id="factoryline.integration",
+            mode="deterministic",
+            model=None,
+            prompt_sha256=None,
+            tool_trace_sha256=trace,
+            policy_version=policy["policy_version"],
+            provider_attested=False,
+        )
+    _integration_exact(
+        provenance,
+        {
+            "schema",
+            "artifact_sha256",
+            "producer_id",
+            "mode",
+            "model",
+            "prompt_sha256",
+            "tool_trace_sha256",
+            "policy_version",
+            "provider_attested",
+        },
+        "integration provenance",
+    )
+    if (
+        provenance["schema"] != "factory.integration-provenance.v1"
+        or provenance["artifact_sha256"] != artifact
+        or provenance["policy_version"] != policy["policy_version"]
+        or provenance["provider_attested"] is not False
+    ):
+        raise ControlPlaneError(
+            "E_INTEGRATION_PROVENANCE", "unbound or self-attested provenance"
+        )
+    if not isinstance(provenance["producer_id"], str) or not re.fullmatch(
+        r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", provenance["producer_id"]
+    ):
+        raise ControlPlaneError("E_INTEGRATION_PROVENANCE", "invalid producer identity")
+    _sha_text(provenance["tool_trace_sha256"], "tool trace")
+    if provenance["mode"] == "model":
+        _integration_model(provenance["model"])
+        _sha_text(provenance["prompt_sha256"], "prompt digest")
+    elif (
+        provenance["mode"],
+        provenance["model"],
+        provenance["prompt_sha256"],
+        provenance["tool_trace_sha256"],
+    ) != ("deterministic", None, None, trace):
+        raise ControlPlaneError(
+            "E_INTEGRATION_PROVENANCE", "invalid deterministic producer"
+        )
+    return provenance
+
+
+def _window_bounds(core):
+    heads, checks = core["heads"], core["checks"]
+    if (
+        not isinstance(heads, list)
+        or not 2 <= len(heads) <= 128
+        or not isinstance(checks, list)
+        or len(checks) > 128
+        or not isinstance(core["changed_paths"], list)
+        or len(core["changed_paths"]) > 128
+    ):
+        raise ControlPlaneError("E_INTEGRATION_RECEIPT", "invalid integration bounds")
+    return checks
+
+
+def _validate_revisions(core):
+    heads = core["heads"]
+    for revision in [core["base"], *heads, core["tree"]]:
+        if not isinstance(revision, str) or not re.fullmatch(
+            r"[a-f0-9]{40}|[a-f0-9]{64}", revision
+        ):
+            raise ControlPlaneError(
+                "E_INTEGRATION_RECEIPT", "invalid integration revision"
+            )
+    if len(set(heads)) != len(heads):
+        raise ControlPlaneError("E_INTEGRATION_RECEIPT", "duplicate integration heads")
+
+
+def _validate_checks(checks):
+    for check in checks:
+        _integration_exact(
+            check,
+            {"nodeid_sha256", "marker", "receipt_sha256", "module_path", "test_path"},
+            "integration check",
+        )
+        if not isinstance(check["marker"], str) or not re.fullmatch(
+            r"[A-Za-z][A-Za-z0-9_]{0,63}", check["marker"]
+        ):
+            raise ControlPlaneError("E_INTEGRATION_RECEIPT", "invalid check marker")
+        _sha_text(check["nodeid_sha256"], "check identity")
+        _sha_text(check["receipt_sha256"], "check receipt")
+        _window_paths([check["module_path"]], "module path")
+        _window_paths([check["test_path"]], "test path")

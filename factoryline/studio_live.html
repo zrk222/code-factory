@@ -225,6 +225,9 @@
     #file-limits li {padding:5px 0;line-height:1.55;overflow-wrap:anywhere}
     #limit-reasons,.run .coverage {padding:0;list-style:none}
     .run .coverage li {margin:6px 0;overflow-wrap:anywhere;line-height:1.5}
+    #fleet-snapshot {margin:8px 0;border:1px solid var(--border);border-radius:12px;padding:0 12px;overflow-wrap:anywhere}
+    #fleet-snapshot summary {padding:12px 0;min-height:44px;cursor:pointer;font-weight:650}
+    #fleet-action {margin:6px 0 12px}
     #review-next {font-size:1rem;line-height:1.55;margin:.8rem 0}
     #last-check summary {color:var(--muted);font-size:.88rem;font-weight:600;cursor:pointer;padding:6px 0}
     #work-signal {font-size:.88rem;font-weight:650;overflow-wrap:anywhere;color:var(--accent)}
@@ -1159,6 +1162,11 @@
         <button id="pilot-check" type="button" hidden>Recheck staged</button>
         <button id="pilot-next" type="button" class="chip">Show next step</button>
       </div>
+      <details id="fleet-snapshot" hidden>
+        <summary>Fleet queue · <span id="fleet-counts"></span></summary>
+        <p id="fleet-observed" class="details"></p>
+        <p id="fleet-action"></p>
+      </details>
       <details id="agent-handoff">
         <summary>Agent handoff <span id="agent-status">Manual copy</span></summary>
         <strong>Read only · No provider work</strong>
@@ -3542,7 +3550,9 @@
         resetScope();
         paintCoach(data);
       }
-      if (scopePending || (!force && scopePoll && performance.now()-scopePoll<12000)) return;
+      // Leave room for the next stream confirmation before the 15s scope limit.
+      const interval=streamActive ? 10000 : 12000;
+      if (scopePending || (!force && scopePoll && performance.now()-scopePoll<interval)) return;
       scopePending=true;
       const seq=++scopeSequence;
       const headers={"X-Factory-Studio-Token":token};
@@ -3607,7 +3617,25 @@
         if (request===proofRequest) { proofRequest=null; proofButton.disabled=false; }
       }
     });
+    function paintFleet(row) {
+      const panel=document.getElementById("fleet-snapshot");
+      if (!panel) return;
+      panel.hidden=!row;
+      if (!row) return;
+      const review=row.retryable+row.blocked+(row.expired||0);
+      const counts=row.queued+" queued · "+row.running+" running · "+review+" for review";
+      const target=document.getElementById("fleet-counts");
+      if(target.textContent!==counts) target.textContent=counts;
+      const detail="Local snapshot at "+new Date(row.observed*1000).toLocaleTimeString()+" · "+
+        row.completed+" complete · "+row.blocked+" with warnings or blocks · "+row.cancelled+" cancelled. Verify freshness before use.";
+      const stamp=document.getElementById("fleet-observed");
+      if(stamp.textContent!==detail) stamp.textContent=detail;
+      const action=document.getElementById("fleet-action");
+      const next=row.expired?"Worker lease expired. Run the worker again to reclaim unverified jobs.":review?"Inspect the tenant’s service status and resubmit changed inputs.":row.queued?"Run the fleet worker on the operator host.":"No action recorded for this snapshot.";
+      if(action.textContent!==next) action.textContent=next;
+    }
     function paintCoach(data) {
+      paintFleet(data.fleet_snapshot);
       pilotNext.disabled=paused || document.hidden || !!failures;
       paintWeek(data.weekly,data.token_savings,data.proof_outcomes);
       if (checkedMission!==missionKey(data)) packageProgress.hidden=true;
@@ -4062,6 +4090,13 @@
       const current = () => streamController === controller && epoch === agentEpoch &&
         generation === checkGeneration && !paused && !document.hidden;
       let idle = setTimeout(() => controller.abort(), 3500);
+      function confirmFrame() {
+        clearTimeout(idle);
+        idle = setTimeout(() => controller.abort(), 5000);
+        bindAgentFrame(epoch);
+        refreshScope();
+        paintAgent();
+      }
       try {
         const response = await fetch("/api/live/stream", {
           headers: {"X-Factory-Studio-Token": token, "Accept": "text/event-stream"},
@@ -4076,17 +4111,20 @@
         // Polling remains authoritative until a complete frame arrives.
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
-        let buffer = "";
+        let buffer = "", frameId = null;
         while (current()) {
           const {value, done} = await reader.read();
           if (done || !current() || controller.signal.aborted) break;
-          clearTimeout(idle);
-          idle = setTimeout(() => controller.abort(), 20000);
           buffer += decoder.decode(value, {stream: true});
           let sep;
           while ((sep = buffer.indexOf("\n\n")) !== -1) {
             const chunk = buffer.slice(0, sep);
             buffer = buffer.slice(sep + 2);
+            if (confirmsFrame(chunk, frameId)) {
+              confirmFrame();
+              if (!controls.hidden && Date.now() >= nextCheck) checkReports();
+              continue;
+            }
             const dataLines = [];
             for (const line of chunk.split("\n")) {
               if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
@@ -4098,13 +4136,12 @@
               reconnect.hidden = true;
               if (current()) {
                 paint(frame);
+                frameId = /^event: frame\nid: ([a-f0-9]{64})\n/.exec(chunk)?.[1];
                 ++streamRevision;
                 setStreamState(true);
                 clearTimeout(timer);
                 idleTag = null;
-                bindAgentFrame(epoch);
-                refreshScope();
-                paintAgent();
+                confirmFrame();
               }
             } catch { throw new Error("Invalid live frame"); }
           }
@@ -4153,6 +4190,9 @@
     let agentFrameAt = null, agentRevision = "", agentBody = "";
     // A response from a poll started before a recheck can still carry the old PASS.
     let agentEpoch={};
+    function confirmsFrame(chunk, id) {
+      return pinOK(id) && chunk === `: unchanged "${id}"`;
+    }
     function bindAgentFrame(epoch) {
       agentFrameAt=epoch && epoch===agentEpoch ? performance.now() : null;
     }

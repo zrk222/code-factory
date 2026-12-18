@@ -4,6 +4,11 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import datetime, timezone
+import hashlib
+import platform
+import statistics
+import time
+from .runtime_audit_common import canonical_bytes
 import json
 import re
 from pathlib import Path
@@ -654,3 +659,280 @@ def confirmation_accounting(
                 "E_CONFIRMATION_OUTPUT", "Choose a new receipt path."
             ) from exc
     return result
+
+
+def _json_recursive(value: Any) -> str:
+    """Independent container traversal; scalar encoding uses Python's JSON codec."""
+    if isinstance(value, dict):
+        return (
+            "{"
+            + ",".join(
+                f"{_json_recursive(key)}:{_json_recursive(value[key])}"
+                for key in sorted(value)
+            )
+            + "}"
+        )
+    if isinstance(value, list):
+        return "[" + ",".join(map(_json_recursive, value)) + "]"
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
+def _json_standard(value: Any) -> str:
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+
+
+def _validate_json_depth(value: Any, depth: int = 0) -> None:
+    if depth > 32:
+        raise BenchmarkError("E_DIFFERENTIAL_MANIFEST", "JSON depth exceeds 32")
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise BenchmarkError(
+                    "E_DIFFERENTIAL_MANIFEST", "JSON keys must be strings"
+                )
+            _validate_json_depth(item, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _validate_json_depth(item, depth + 1)
+    elif value is not None and type(value) not in (str, int, bool, float):
+        raise BenchmarkError(
+            "E_DIFFERENTIAL_MANIFEST", "vectors must contain JSON values"
+        )
+
+
+def _differential_inputs(manifest: dict) -> tuple[list, list, list, int]:
+    if not isinstance(manifest, dict) or set(manifest) - {
+        "implementations",
+        "vectors",
+        "properties",
+        "trials",
+        "external",
+    }:
+        raise BenchmarkError("E_DIFFERENTIAL_MANIFEST", "unexpected manifest fields")
+    names = manifest.get("implementations", ["json-roundtrip", "json-canonical"])
+    properties = manifest.get(
+        "properties", ["roundtrip", "idempotent", "key-order-invariant"]
+    )
+    vectors = manifest.get("vectors")
+    trials = manifest.get("trials", 3)
+    if names not in (
+        ["json-roundtrip", "json-canonical"],
+        ["json-canonical", "json-roundtrip"],
+    ):
+        raise BenchmarkError(
+            "E_DIFFERENTIAL_IMPLEMENTATIONS",
+            "select the two approved JSON implementations",
+        )
+    if not isinstance(properties, list) or any(
+        prop not in ("roundtrip", "idempotent", "key-order-invariant")
+        for prop in properties
+    ):
+        raise BenchmarkError("E_DIFFERENTIAL_PROPERTY", "unknown property")
+    if not isinstance(vectors, list) or not 1 <= len(vectors) <= 64:
+        raise BenchmarkError(
+            "E_DIFFERENTIAL_VECTORS", "provide between 1 and 64 JSON vectors"
+        )
+    if type(trials) is not int or not 2 <= trials <= 20:
+        raise BenchmarkError("E_DIFFERENTIAL_TRIALS", "provide between 2 and 20 trials")
+    _validate_json_depth(manifest)
+    try:
+        encoded = _json_standard(manifest).encode("utf-8")
+    except (TypeError, ValueError, RecursionError, UnicodeError) as exc:
+        raise BenchmarkError(
+            "E_DIFFERENTIAL_MANIFEST", "manifest must contain finite JSON"
+        ) from exc
+    if len(encoded) > 65536:
+        raise BenchmarkError("E_DIFFERENTIAL_MANIFEST", "manifest exceeds 64 KiB")
+    return names, vectors, properties, trials
+
+
+def _reverse_objects(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _reverse_objects(value[key]) for key in reversed(value)}
+    if isinstance(value, list):
+        return list(map(_reverse_objects, value))
+    return value
+
+
+def _trial_summary(samples: list[int]) -> dict:
+    repeated = sorted(samples[1:])
+    return {
+        "samples_ns": samples,
+        "first_ns": samples[0],
+        "repeat_median_ns": statistics.median(repeated),
+        "repeat_stdev_ns": statistics.pstdev(repeated),
+        "repeat_max_ns": repeated[-1],
+        "tail_status": "INSUFFICIENT_SAMPLES",
+    }
+
+
+def _external_outputs(external: Any, count: int) -> dict[str, list[str]]:
+    if not isinstance(external, dict) or len(external) > 4:
+        raise BenchmarkError(
+            "E_DIFFERENTIAL_EXTERNAL", "external must map at most four names to outputs"
+        )
+    for name, outputs in external.items():
+        if not isinstance(name, str) or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name
+        ):
+            raise BenchmarkError(
+                "E_DIFFERENTIAL_EXTERNAL", "Invalid external implementation name"
+            )
+        if name in {"json-roundtrip", "json-canonical"} or not isinstance(
+            outputs, list
+        ):
+            raise BenchmarkError(
+                "E_DIFFERENTIAL_EXTERNAL", "invalid external implementation"
+            )
+        if len(outputs) != count or any(
+            not isinstance(output, str) for output in outputs
+        ):
+            raise BenchmarkError(
+                "E_DIFFERENTIAL_EXTERNAL",
+                "external outputs must cover all vectors as strings",
+            )
+    return external
+
+
+def _local_observation(
+    encoder, vector: Any, properties: list, outputs: list, samples: list
+) -> dict:
+    output = outputs[0]
+    decoded = json.loads(output)
+    checks = {
+        "roundtrip": _json_standard(decoded) == _json_standard(vector),
+        "idempotent": encoder(decoded) == output,
+        "key-order-invariant": encoder(_reverse_objects(vector)) == output,
+    }
+    return {
+        "output": output,
+        "replay_agrees": all(candidate == output for candidate in outputs),
+        "property_checks": {prop: checks[prop] for prop in properties},
+        "timing": _trial_summary(samples),
+        "origin": "local",
+    }
+
+
+def _differential_row(
+    index: int, vector: Any, external: dict, properties: list, trials: int
+) -> dict:
+    encoders = {"json-roundtrip": _json_standard, "json-canonical": _json_recursive}
+    outputs = {name: [] for name in encoders}
+    samples = {name: [] for name in encoders}
+    for trial in range(trials):
+        order = list(encoders) if trial % 2 == 0 else list(reversed(encoders))
+        for name in order:
+            start = time.perf_counter_ns()
+            outputs[name].append(encoders[name](vector))
+            samples[name].append(time.perf_counter_ns() - start)
+    local = {
+        name: _local_observation(
+            encoder, vector, properties, outputs[name], samples[name]
+        )
+        for name, encoder in encoders.items()
+    }
+    observations = {
+        **local,
+        **{
+            name: {"output": outputs[index], "origin": "external-unverified"}
+            for name, outputs in external.items()
+        },
+    }
+    agrees = len({item["output"] for item in observations.values()}) == 1
+    verified = all(
+        item["replay_agrees"] and all(item["property_checks"].values())
+        for item in local.values()
+    )
+    return {
+        "index": index,
+        "input_sha256": hashlib.sha256(canonical_bytes(vector)).hexdigest(),
+        "observations": observations,
+        "agreement": agrees,
+        "local_properties_and_replay": verified,
+        "paired_canonical_minus_roundtrip_ns": [
+            canonical - roundtrip
+            for canonical, roundtrip in zip(
+                samples["json-canonical"], samples["json-roundtrip"]
+            )
+        ],
+    }
+
+
+_PROPERTY_PROPOSALS = {
+    "roundtrip": (
+        "Decoded JSON preserves the supplied value and its type",
+        {"input": 1, "hypothetical_output": "2"},
+    ),
+    "idempotent": (
+        "Re-encoding decoded canonical JSON reproduces the original bytes",
+        {"first_output": "[1]", "second_output": "[2]"},
+    ),
+    "key-order-invariant": (
+        "Reordering object members leaves canonical output unchanged",
+        {"first_output": '{"a":1,"b":2}', "second_output": '{"b":2,"a":1}'},
+    ),
+}
+
+
+def differential_review(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Execute bounded local comparisons and produce advisory evidence only."""
+    names, vectors, properties, trials = _differential_inputs(manifest)
+    external = _external_outputs(manifest.get("external", {}), len(vectors))
+    rows = [
+        _differential_row(index, vector, external, properties, trials)
+        for index, vector in enumerate(vectors)
+    ]
+    failures = [
+        row
+        for row in rows
+        if not (row["agreement"] and row["local_properties_and_replay"])
+    ]
+    smallest = min(
+        failures,
+        key=lambda row: (len(canonical_bytes(vectors[row["index"]])), row["index"]),
+        default=None,
+    )
+    core = {
+        "schema": "factory.differential-review.v1",
+        "authority": "none",
+        "release_approval": False,
+        "decision": "DISAGREEMENT" if failures else "AGREEMENT",
+        "manifest_sha256": hashlib.sha256(canonical_bytes(manifest)).hexdigest(),
+        "source_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "implementations": names,
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "machine": platform.machine(),
+        "processor": platform.processor(),
+        "rows": rows,
+        "smallest_supplied_counterexample": None
+        if smallest is None
+        else vectors[smallest["index"]],
+        "smallest_supplied_counterexample_index": None
+        if smallest is None
+        else smallest["index"],
+        "property_proposals": [
+            {
+                "property": prop,
+                "status": "REQUIRES_OWNER_REVIEW",
+                "auto_seal": False,
+                "independent_expectation": _PROPERTY_PROPOSALS[prop][0],
+                "hypothetical_counterexample": _PROPERTY_PROPOSALS[prop][1],
+            }
+            for prop in sorted(set(properties))
+        ],
+        "limitations": [
+            "JSON canonical encoding only; scalar codec is shared. Agreement cannot establish correctness.",
+            "Input-level local comparisons, same process; no external execution or independent process isolation.",
+            "First and repeat wall-clock observations; no controlled cold starts, memory or race measurements.",
+            "External output origin and identity are unverified. Counterexample is smallest among supplied vectors only.",
+        ],
+    }
+    core["receipt_sha256"] = hashlib.sha256(canonical_bytes(core)).hexdigest()
+    return core

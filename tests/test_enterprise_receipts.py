@@ -26,6 +26,47 @@ from factoryline.enterprise_receipts import (  # noqa: E402
 IDENTITY = (
     "https://github.com/example/factory/.github/workflows/proof.yml@refs/heads/main"
 )
+
+
+def test_differential_review_agreement_and_hash_binding():
+    from factoryline.run_metrics import differential_review
+    from factoryline.runtime_audit_common import canonical_bytes
+
+    receipt = differential_review(
+        {"vectors": [{"b": [1, None], "a": {"x": "é"}}, False]}
+    )
+    assert receipt["decision"] == "AGREEMENT"
+    assert receipt["release_approval"] is False
+    assert all(row["local_properties_and_replay"] for row in receipt["rows"])
+    assert all(prop["auto_seal"] is False for prop in receipt["property_proposals"])
+    digest = receipt.pop("receipt_sha256")
+    assert hashlib.sha256(canonical_bytes(receipt)).hexdigest() == digest
+
+
+def test_differential_review_records_smallest_external_disagreement():
+    from factoryline.run_metrics import differential_review
+
+    receipt = differential_review(
+        {
+            "vectors": [{"a": "large"}, 0],
+            "external": {"reviewed-machine": ["wrong", "wrong"]},
+        }
+    )
+    assert receipt["decision"] == "DISAGREEMENT"
+    assert receipt["smallest_supplied_counterexample"] == 0
+    observation = receipt["rows"][0]["observations"]["reviewed-machine"]
+    assert observation == {"output": "wrong", "origin": "external-unverified"}
+
+
+def test_differential_review_rejects_unapproved_implementation_and_nonfinite():
+    from factoryline.run_metrics import BenchmarkError, differential_review
+
+    with pytest.raises(BenchmarkError):
+        differential_review({"implementations": ["powershell"], "vectors": [1]})
+    with pytest.raises(BenchmarkError):
+        differential_review({"vectors": [float("nan")]})
+
+
 ISSUER = "https://token.actions.githubusercontent.com"
 
 

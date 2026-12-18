@@ -5721,7 +5721,19 @@ def test_live_idle_refresh_rechecks_bytes_without_reopening_git(tmp_path, monkey
     def read():
         return handler._shared_snapshot(tmp_path, context=True)
 
-    initial = read()
+    from factoryline import repo_coordination as repo
+
+    calls = []
+    original = repo._check_git
+
+    def record(root, deadline, *args):
+        calls.append(args[0])
+        return original(root, deadline, *args)
+
+    with monkeypatch.context() as guard:
+        guard.setattr(repo, "_check_git", record)
+        initial = read()
+    assert calls == ["rev-parse", "diff", "rev-parse"]
     body = json.loads(initial[0])
     assert body["count"] == 1 and body["state"] == "unverified"
     assert b"internal-topic" not in initial[0] and b"private.py" not in initial[0]
@@ -5757,6 +5769,58 @@ def test_live_idle_refresh_rechecks_bytes_without_reopening_git(tmp_path, monkey
                 lambda *_a, **_kw: (_ for _ in ()).throw(subprocess.SubprocessError()),
             )
             assert json.loads(read()[0])["state"] == "unavailable"
+
+
+def test_live_scope_head_reuse_rejects_races_and_keeps_pr_base(tmp_path, monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+    from factoryline import live_activity as live, repo_coordination as repo, studio
+
+    def git(*args):
+        return (
+            subprocess.check_output(
+                [
+                    "git",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.org",
+                    *args,
+                ],
+                cwd=tmp_path,
+            )
+            .strip()
+            .decode()
+        )
+
+    git("init", "-q", "-b", "main")
+    git("commit", "--allow-empty", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / "staged.py").write_text("n=1\n")
+    git("add", "staged.py")
+    handler = object.__new__(studio._ActivityHandler)
+    handler.server = SimpleNamespace()
+    handler.headers = {}
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    assert handler._context(nested)["state"] == "unavailable"
+
+    original = repo._staged_snapshot
+
+    def move_after_diff(*args):
+        snapshot = original(*args)
+        git("commit", "-qm", "move during read")
+        return snapshot
+
+    monkeypatch.setattr(repo, "_staged_snapshot", move_after_diff)
+    raced = handler._context(tmp_path)
+    assert raced["state"] in ("changed", "unavailable") and "snapshot" not in raced
+    assert handler._verified_pin is None
+    check = {"scope": "pr", "binding": {"base_commit": base}}
+    monkeypatch.setattr(live, "_workspace_operations", lambda *_: ([], check))
+    review = handler._context(tmp_path)
+    assert review["scope"] == "pr" and review["count"] == 1
+    assert review["head"] == git("rev-parse", "HEAD")[:12]
 
 
 def test_live_scope_invalidation_follows_only_git_metadata(tmp_path, monkeypatch):
@@ -5924,6 +5988,22 @@ def test_live_scope_updates_without_waiting_for_another_command(tmp_path, compac
                       } finally { window.fetch = native; }
                     }"""
                 ) == [2, None, "unverified", None, 2, "match"]
+                # A quiet authenticated stream must keep the read-only view
+                # fresh without resending or repainting an unchanged frame.
+                if compact:
+                    page.wait_for_function(
+                        "()=>streamActive && !scopePending && latestLive.index_pulse"
+                    )
+                    page.evaluate("""() => {
+                      window.idleFrame=latestLive;
+                      agentFrameAt=performance.now()-6000;
+                      scopePoll=performance.now()-16000;
+                    }""")
+                    page.wait_for_function(
+                        "()=>agentView().verdict==='PASS' && performance.now()-scopePoll<5000",
+                        timeout=6500,
+                    )
+                    assert page.evaluate("latestLive===window.idleFrame")
                 # Advance only the idle timer, then compare with a user refresh.
                 if not compact:
                     page.wait_for_function(
@@ -7052,6 +7132,70 @@ def test_live_attach_rechecks_health_after_older_launcher_replaces_marker(
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_live_viewer_stays_out_of_git_add(tmp_path, monkeypatch):
+    import subprocess
+    from factoryline import live_activity as live
+
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "core.excludesFile=.git/info/exclude", *args], cwd=tmp_path
+        )
+
+    git("init", "-q")
+    for app in ("", "editor"):
+        with live.app_scope(app):
+            directory = live.live_directory(tmp_path, create=True)
+            live.publish_viewer(directory, 3210)
+            for name in (
+                "panel.json",
+                "fleet-counts.json",
+                "viewer.lock",
+                "popup-3210.once",
+            ):
+                (directory / name).write_bytes(b"{}")
+            (directory / "review.json").write_bytes(b"{}")
+            assert live.live_record(directory / "viewer.json")["port"] == 3210
+    git("add", "-A")
+    staged = git("ls-files").decode().splitlines()
+    assert len(staged) == 2 and all(p.endswith("/review.json") for p in staged)
+
+
+def test_live_install_local_ignore_publishes_one_complete_file(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from factoryline.repo_coordination import install_local_ignore
+
+    marker = tmp_path / ".gitignore"
+    policies = [b"/a\n" * 4096, b"/b\n" * 4096]
+    start = Barrier(2, timeout=10)
+
+    def publish(contents):
+        start.wait()
+        install_local_ignore(marker, contents)
+        return marker.read_bytes()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        left, right = pool.map(publish, policies)
+    assert left == right == marker.read_bytes() and left in policies
+    assert list(tmp_path.iterdir()) == [marker]
+
+
+def test_live_viewer_preserves_local_ignore_policy(tmp_path):
+    from factoryline import live_activity as live
+
+    (tmp_path / ".git").mkdir()
+    directory = live.live_directory(tmp_path, create=True)
+    marker = directory / ".gitignore"
+    marker.write_bytes(b"/local-only\n")
+    live.live_directory(tmp_path, create=True)
+    assert marker.read_bytes() == b"/local-only\n"
+    marker.unlink()
+    live.live_directory(tmp_path)
+    assert not marker.exists()
 
 
 def test_serve_activity_publishes_a_bounded_live_record(tmp_path, monkeypatch, capsys):

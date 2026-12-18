@@ -602,7 +602,18 @@ def live_directory(root: Path, *, create: bool = False) -> Path:
 def _live_directory_at(workspace: Path, *, create: bool = False) -> Path:
     """Share only a frame's resolved root. Recheck links on every directory access."""
     state = _local_directory(workspace / ".factory", create=create)
-    return _local_directory(state / ("live" + _scope()[0]), create=create)
+    directory = _local_directory(state / ("live" + _scope()[0]), create=create)
+    if create and (workspace / ".git").exists():
+        from .repo_coordination import install_local_ignore
+
+        # Older workspaces already have a .factory/.gitignore. Never rewrite it.
+        install_local_ignore(
+            directory / ".gitignore",
+            b"/.gitignore\n/viewer.json\n/viewer-builds.json\n/viewer.lock\n"
+            b"/panel.json\n/popup-[0-9]*.once\n/fleet-counts.json\n/bridge-report.json\n"
+            b"/operation-*.json\n/operation-*.daily\n",
+        )
+    return directory
 
 
 def live_record(path: Path) -> dict[str, Any]:
@@ -2534,8 +2545,8 @@ def live_review_context(root: Path) -> dict:
     return _review_context(root, daily or {})
 
 
-def _review_context(root, check):
-    from .repo_coordination import _check_git, _check_snapshot
+def _review_context(root, check, *, initial_head=None):
+    from .repo_coordination import _check_git, _check_snapshot, _staged_snapshot
 
     scope = check.get("scope", "staged")
     context = dict(
@@ -2550,7 +2561,11 @@ def _review_context(root, check):
         return context
     deadline = time.monotonic() + 1.6
     try:
-        snapshot = _check_snapshot(root, deadline, base, False)
+        snapshot = (
+            _staged_snapshot(root, deadline, initial_head)
+            if scope == "staged" and initial_head
+            else _check_snapshot(root, deadline, base, False)
+        )
         # Re-read HEAD after the diff. Get its display label in the same Git process.
         raw_head, ref = _check_git(
             root, deadline, "rev-parse", "HEAD", "--abbrev-ref", "HEAD"
@@ -3285,6 +3300,64 @@ def _jev_advisory(root):
         return {"state": "UNAVAILABLE"}
 
 
+_FLEET_STATES = ("queued", "running", "completed", "retryable", "cancelled")
+
+
+def save_fleet_snapshot(root, jobs):
+    """Share bounded counts on explicit request. No worker keys, agent IDs or paths."""
+    counts = Counter(job["status"] for job in jobs)
+    blocked = sum(
+        job["status"] == "completed"
+        and (job.get("result") or {}).get("verdict") not in ("PASS", "NO_CHANGES")
+        for job in jobs
+    )
+    row = {key: counts[key] for key in _FLEET_STATES}
+    row.update(blocked=blocked, observed=int(time.time()))
+    if counts["running"]:
+        row["leases"] = sorted(
+            int(job["lease"]["expires_at"])
+            for job in jobs
+            if job["status"] == "running"
+        )
+    try:
+        write_live_record(live_directory(root, create=True) / "fleet-counts.json", row)
+    except (ValueError, OSError):
+        return False
+    return True
+
+
+def _fleet_snapshot(workspace):
+    try:
+        row = live_record(_live_directory_at(workspace) / "fleet-counts.json")
+    except (ValueError, OSError):
+        return None
+    values = {key: row.get(key) for key in (*_FLEET_STATES, "blocked")}
+    stamp = row.get("observed")
+    if type(stamp) is not int or not 0 <= time.time() - stamp < 86400:
+        return None
+    if any(type(x) is not int or not 0 <= x <= 100 for x in values.values()):
+        return None
+    if (
+        values["blocked"] > values["completed"]
+        or sum(values[k] for k in _FLEET_STATES) > 100
+    ):
+        return None
+    leases = row.get("leases", [])
+    if not _valid_fleet_leases(leases, values["running"], stamp):
+        return None
+    expired = sum(expiry <= time.time() for expiry in leases)
+    values["running"] -= expired
+    return dict(values, observed=stamp, expired=expired)
+
+
+def _valid_fleet_leases(leases, count, stamp):
+    return (
+        isinstance(leases, list)
+        and len(leases) == count
+        and all(type(expiry) is int and 0 <= expiry <= stamp + 61 for expiry in leases)
+    )
+
+
 def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, Any]:
     """Project bounded state. Command arguments, logs, and source stay local."""
     workspace = root.resolve()
@@ -3309,6 +3382,7 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
             latest["retry_staged"] = True
     return {
         **summary,
+        "fleet_snapshot": _fleet_snapshot(workspace),
         "focus": _focus(activity, assembly, check),
         "jev": _jev_advisory(workspace),
         "workflow_label": _scope()[1],
@@ -3702,7 +3776,7 @@ def activity_identity(root: Path) -> dict:
 _LIVE_SSE_LOCK = threading.Lock()
 _LIVE_SSE_CLIENTS = 0
 _LIVE_SSE_MAX_SECONDS = 55.0
-_LIVE_SSE_KEEPALIVE_SECONDS = 15.0
+_LIVE_SSE_CONFIRM_SECONDS = 2.5  # Below the five-second read freshness limit.
 
 
 def _package_view(root, persisted_intent_view):
@@ -3838,8 +3912,9 @@ class _LiveTransport:
                     self.wfile.flush()
                     last_etag = etag
                     last_sent = _real_monotonic()
-                elif _real_monotonic() - last_sent >= _LIVE_SSE_KEEPALIVE_SECONDS:
-                    self.wfile.write(b": keepalive\n\n")
+                elif _real_monotonic() - last_sent >= _LIVE_SSE_CONFIRM_SECONDS:
+                    # Only a successful identical snapshot can renew this frame.
+                    self.wfile.write(f": unchanged {etag}\n\n".encode("ascii"))
                     self.wfile.flush()
                     last_sent = _real_monotonic()
                 remaining = _LIVE_SSE_MAX_SECONDS - (_real_monotonic() - started)

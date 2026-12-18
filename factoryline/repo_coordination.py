@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 from typing import Any
 from . import canonical_json_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import canonical_sha as _sha
@@ -51,6 +52,25 @@ def _remaining(deadline):
             "Time budget exhausted. Narrow the change or run the PR check."
         )
     return remaining
+
+
+def install_local_ignore(marker: Path, contents: bytes) -> None:
+    """Publish complete bytes without replacing a file or opening a link target."""
+    if os.path.lexists(marker):
+        return
+    fd, path = tempfile.mkstemp(dir=marker.parent, prefix=".ignore-", suffix=".tmp")
+    pending = Path(path)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(contents)
+        if os.name == "nt":
+            pending.rename(marker)
+        else:
+            os.link(pending, marker)
+    except FileExistsError:
+        pass
+    finally:
+        pending.unlink(missing_ok=True)
 
 
 def _check_git(root, deadline, *args):
@@ -214,8 +234,8 @@ def _staged_blob_digests(root, deadline, rows, file_limit, total_limit):
             return _blob_digests(proc, sizes, deadline)
 
 
-def _review_git_paths(root, deadline):
-    """Discover private revision markers only during a scope review, never a frame."""
+def _review_git_state(root, deadline):
+    """Discover private markers and the pre-diff HEAD in one Git process."""
     raw = _check_git(
         root,
         deadline,
@@ -225,11 +245,15 @@ def _review_git_paths(root, deadline):
         "--git-path",
         "HEAD",
         "--git-common-dir",
-        "--symbolic-full-name",
+        "--show-prefix",
         "--revs-only",
         "HEAD",
+        "--symbolic-full-name",
+        "HEAD",
     )
-    index, head, common, *refs = [os.fsdecode(item) for item in raw.splitlines()]
+    index, head, common, prefix, oid, *refs = map(os.fsdecode, raw.splitlines())
+    if prefix or not re.fullmatch("[a-f0-9]{40}(?:[a-f0-9]{24})?", oid):
+        raise ValueError("Review requires a Git root with a valid HEAD.")
     shared = root / common
     paths = [
         root / index,
@@ -246,7 +270,7 @@ def _review_git_paths(root, deadline):
         ):
             raise ValueError("Invalid branch reference.")
         paths.append(shared / refs[0])
-    return tuple(paths)
+    return tuple(paths), oid
 
 
 def _review_marker(path):
