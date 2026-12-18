@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 import hashlib
 import json
+import re
 from os.path import lexists
 from collections.abc import Callable, Iterator
 
@@ -1684,6 +1685,120 @@ def _app_checks(contract: dict[str, Any]) -> list[dict[str, str]]:
     return checks
 
 
+_SIX_CORE_STATES = ("ready", "loading", "empty", "error", "success", "offline")
+_HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+
+
+def _hex_to_rgb(color: str) -> tuple[float, float, float] | None:
+    text = color.strip()
+    if not _HEX_COLOR_RE.fullmatch(text):
+        return None
+    raw = text[1:]
+    if len(raw) == 3:
+        raw = "".join(ch * 2 for ch in raw)
+    return tuple(int(raw[i : i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+
+def _relative_luminance(rgb: tuple[float, float, float]) -> float:
+    def lin(c: float) -> float:
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (lin(v) for v in rgb)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _contrast_ratio(hex_a: str, hex_b: str) -> float | None:
+    rgb_a, rgb_b = _hex_to_rgb(hex_a), _hex_to_rgb(hex_b)
+    if rgb_a is None or rgb_b is None:
+        return None
+    la, lb = _relative_luminance(rgb_a), _relative_luminance(rgb_b)
+    hi, lo = max(la, lb), min(la, lb)
+    return round((hi + 0.05) / (lo + 0.05), 2)
+
+
+def _wcag_grade(ratio: float) -> str:
+    if ratio >= 7.0:
+        return "AAA"
+    if ratio >= 4.5:
+        return "AA"
+    if ratio >= 3.0:
+        return "AA-Large"
+    return "FAIL"
+
+
+def _wcag_palette_audit(palette: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(palette, dict):
+        return {"checked": 0, "passing_aa": 0, "tokens": []}
+    surface_light = str(palette.get("surface_light") or "#ffffff")
+    surface_dark = str(palette.get("surface_dark") or "#0f1620")
+    entries: list[dict[str, Any]] = []
+    sources: dict[str, Any] = {}
+    for key in ("tokens", "colors", "semantic_colors"):
+        val = palette.get(key)
+        if isinstance(val, dict):
+            sources.update(val)
+    for name, raw in sorted(sources.items()):
+        if not isinstance(raw, str) or _hex_to_rgb(raw) is None:
+            continue
+        on_light = _contrast_ratio(raw, surface_light)
+        on_dark = _contrast_ratio(raw, surface_dark)
+        best = max(on_light or 0.0, on_dark or 0.0)
+        entries.append(
+            {
+                "token": str(name),
+                "hex": raw.strip(),
+                "contrast_light": on_light,
+                "contrast_dark": on_dark,
+                "best_ratio": best,
+                "grade": _wcag_grade(best),
+            }
+        )
+    return {
+        "checked": len(entries),
+        "passing_aa": sum(e["best_ratio"] >= 4.5 for e in entries),
+        "tokens": entries,
+    }
+
+
+def _state_completeness_matrix(screens: list[dict[str, Any]]) -> dict[str, Any]:
+    rows: list[dict[str, Any]] = []
+    total_declared = 0
+    total_slots = len(screens) * len(_SIX_CORE_STATES)
+    for screen in screens:
+        raw_states = screen.get("required_states") or []
+        declared = {str(s).strip().lower() for s in raw_states if isinstance(s, str)}
+        # "ready" is always implicit for a declared screen
+        declared.add("ready")
+        present = [s for s in _SIX_CORE_STATES if s in declared]
+        missing = [s for s in _SIX_CORE_STATES if s not in declared]
+        total_declared += len(present)
+        rows.append(
+            {
+                "screen_id": screen.get("screen_id"),
+                "sequence": screen.get("sequence"),
+                "present": present,
+                "missing": missing,
+                "complete": not missing,
+            }
+        )
+    return {
+        "states": list(_SIX_CORE_STATES),
+        "screens": rows,
+        "coverage_pct": round((total_declared / total_slots) * 100)
+        if total_slots
+        else 0,
+        "complete_screens": sum(r["complete"] for r in rows),
+        "total_screens": len(rows),
+    }
+
+
+def _safe_gallery_readiness(workspace: Path) -> dict[str, Any] | None:
+    try:
+        return appforge_readiness_summary(workspace)
+    except Exception:
+        return None
+
+
 def appforge_gallery_snapshot(root: Path) -> dict[str, Any]:
     """Project the latest verified AppForge design for the Live /appforge page."""
     workspace = Path(root).resolve()
@@ -1720,13 +1835,17 @@ def appforge_gallery_snapshot(root: Path) -> dict[str, Any]:
                     "checks": _screen_checks(screen, index, len(storyboard)),
                 }
             )
+    palette = (contract or {}).get("palette")
     return {
         "schema": GALLERY_SCHEMA,
         "available": contract is not None,
         "app": (contract or {}).get("app"),
         "mobile_workflow": (contract or {}).get("mobile_workflow"),
-        "palette": (contract or {}).get("palette"),
+        "palette": palette,
         "screens": screens,
+        "state_matrix": _state_completeness_matrix(screens),
+        "wcag_audit": _wcag_palette_audit(palette),
+        "readiness": _safe_gallery_readiness(workspace),
         "app_checks": _app_checks(contract) if contract else [],
         "captures": captures,
         "catalogue": list(PRESTIGE_CATALOGUE),

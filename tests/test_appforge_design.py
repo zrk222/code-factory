@@ -916,3 +916,83 @@ def test_readiness_stages_presents_bounded_blockers_in_stage_order():
     assert stages[0]["blockers"] == [f"Repair {n}" for n in range(4)]
     assert blockers == [{"stage": label, "detail": f"Repair {n}"} for n in range(8)]
     assert all(stage["state"] == "missing" for stage in stages[1:])
+
+
+def test_appforge_gallery_snapshot_includes_readiness_state_matrix_and_wcag_audit(
+    tmp_path: Path,
+):
+    from factoryline.appforge_design import (
+        _state_completeness_matrix,
+        _wcag_palette_audit,
+        appforge_gallery_snapshot,
+    )
+
+    wcag = _wcag_palette_audit(
+        {
+            "surface_light": "#ffffff",
+            "surface_dark": "#0f1620",
+            "tokens": {
+                "brand_ink": "#047454",
+                "high_contrast": "#000000",
+                "mid_gray": "#767676",
+            },
+        }
+    )
+    assert wcag["checked"] == 3
+    by_token = {row["token"]: row for row in wcag["tokens"]}
+    assert by_token["high_contrast"]["contrast_light"] == 21.0
+    assert by_token["high_contrast"]["grade"] == "AAA"
+    assert by_token["brand_ink"]["contrast_light"] >= 4.5
+    assert by_token["brand_ink"]["grade"] in {"AA", "AAA"}
+
+    matrix = _state_completeness_matrix(
+        [
+            {
+                "sequence": 1,
+                "screen_id": "welcome",
+                "required_states": [
+                    "ready",
+                    "loading",
+                    "empty",
+                    "error",
+                    "success",
+                    "offline",
+                ],
+            },
+            {
+                "sequence": 2,
+                "screen_id": "settings",
+                "required_states": ["ready", "loading"],
+            },
+        ]
+    )
+    assert matrix["total_screens"] == 2
+    assert matrix["complete_screens"] == 1
+    assert matrix["screens"][0]["complete"] is True
+    assert set(matrix["screens"][1]["missing"]) == {
+        "empty",
+        "error",
+        "success",
+        "offline",
+    }
+
+    empty = appforge_gallery_snapshot(tmp_path)
+    assert empty["available"] is False
+    assert "state_matrix" in empty
+    assert "wcag_audit" in empty
+    assert "readiness" in empty
+
+    html = (
+        Path(__file__).parents[1] / "factoryline" / "appforge_gallery.html"
+    ).read_text(encoding="utf-8")
+    for marker in (
+        "af-readiness-bar",
+        "af-journey-map",
+        "af-inspector-modal",
+        "af-brief-studio",
+        "Safe Areas",
+        "44pt Grid",
+        "Thumb Zone",
+        "RTL Mirror",
+    ):
+        assert marker in html
