@@ -1437,8 +1437,24 @@ def _migration_preview(root, tables, stamp, journal):
     )
 
 
-def _ignore_preview(root, names, journal):
-    raw = journal._read_current(root, ".gitignore")
+def _ignore_previews(root, names, journal):
+    """Anchor each rule next to its env file so nested negations cannot win."""
+    groups = {}
+    for name in sorted(names):
+        if not re.fullmatch(
+            r"(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*/)*\.env(?:[._-][a-zA-Z0-9_][a-zA-Z0-9_.-]*)?",
+            name,
+        ):
+            raise ValueError("Review the environment filename manually.")
+        target = Path(name).with_name(".gitignore").as_posix()
+        groups.setdefault(target, []).append(name)
+    return [
+        _ignore_preview(root, path, group, journal) for path, group in groups.items()
+    ]
+
+
+def _ignore_preview(root, path, names, journal):
+    raw = journal._read_current(root, path)
     data = raw or b""
     if b"\0" in data or len(data) > 1048576:
         raise ValueError("Review .gitignore manually.")
@@ -1448,17 +1464,12 @@ def _ignore_preview(root, names, journal):
     guidance = [
         "If already tracked, run the applicable command yourself. Then rotate any key already pushed."
     ]
-    for name in sorted(names):
-        if not re.fullmatch(
-            r"(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*/)*\.env(?:[._-][a-zA-Z0-9_][a-zA-Z0-9_.-]*)?",
-            name,
-        ):
-            raise ValueError("Review the environment filename manually.")
-        addition += f"/{name}{newline}"
+    for name in names:
+        addition += f"/{Path(name).name}{newline}"
         guidance.append(f"git rm --cached -- {name}")
     return dict(
         rule=_LAUNCH_ENV,
-        path=".gitignore",
+        path=path,
         new=addition,
         before_sha256=journal._edit_digest(raw),
         guidance="\n".join(guidance),
@@ -1513,7 +1524,7 @@ def launch_repairs(root, result, journal, *, stamp=None):
                 )
             )
         if names:
-            edits.append(_ignore_preview(root, names, journal))
+            edits.extend(_ignore_previews(root, names, journal))
     except (ValueError, OSError):
         return [
             *plan,

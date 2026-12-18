@@ -7004,6 +7004,70 @@ def test_launch_migration_quotes_names_and_rejects_invalid_stamp(tmp_path):
         assert not any("new" in edit for edit in plan)
 
 
+def test_launch_nested_ignore_repair_follows_git_and_undo(tmp_path, monkeypatch):
+    import os
+    import subprocess
+
+    from factoryline import cli_coordination as journal, repair_loop
+    from factoryline.security_sensors import fast_checks
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "operator")
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    (root / ".gitignore").write_bytes(b".env\n")
+    app = root / "apps"
+    app.mkdir()
+    original = b"!.env\r\n!.env.local"
+    (app / ".gitignore").write_bytes(original)
+    paths = ["apps/.env", "apps/.env.local", "other/.env.local"]
+    for path in paths:
+        (root / path).parent.mkdir(exist_ok=True)
+        (root / path).write_text("SERVER_KEY=local-fixture-only\n")
+
+    def ignored(path):
+        return subprocess.run(
+            [
+                "git",
+                "-c",
+                "core.excludesFile=" + os.devnull,
+                "check-ignore",
+                "--no-index",
+                "-q",
+                "--",
+                path,
+            ],
+            cwd=root,
+        ).returncode
+
+    assert [ignored(path) for path in paths] == [1, 1, 1]
+    rows = [
+        dict(source="launch", rule_id="LAUNCH-ENV-003", path=path, line=1)
+        for path in paths
+    ]
+    status = dict(state="OK", finding_count=len(rows))
+    monkeypatch.setattr(
+        fast_checks, "_launch_section", lambda root: (status, rows), raising=False
+    )
+    plan = repair_loop.launch_repairs(
+        root, {"fast_checks": dict(launch=status, findings=rows)}, journal
+    )
+    assert len({edit["path"] for edit in plan}) == len(plan)
+    assert "git rm --cached -- apps/.env.local" in str(plan)
+    assert "local-fixture-only" not in str(plan)
+    assert (app / ".gitignore").read_bytes() == original
+    writes = repair_loop.launch_writes(root, plan, journal)
+    journal._write_batch(root, writes)
+    assert [ignored(path) for path in paths] == [0, 0, 0]
+    assert (
+        app / ".gitignore"
+    ).read_bytes() == original + b"\r\n/.env\r\n/.env.local\r\n"
+    journal._undo_review(root)
+    assert (app / ".gitignore").read_bytes() == original
+    assert (root / ".gitignore").read_bytes() == b".env\n"
+    assert [ignored(path) for path in paths] == [1, 1, 1]
+
+
 def test_launch_create_never_overwrites_concurrent_migration(tmp_path, monkeypatch):
     from factoryline import cli_coordination as journal
 
