@@ -1311,6 +1311,7 @@
         ".github/workflows/openvsx.yml",
         ".github/workflows/publish-from-tag.yml",
         ".github/workflows/publish.yml",
+        ".github/workflows/registered-recall.yml",
         ".github/workflows/vscode-marketplace.yml",
         ".zenodo.json",
         "CHANGELOG.md",

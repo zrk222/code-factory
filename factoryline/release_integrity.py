@@ -312,6 +312,23 @@ def _archive_dependency_passes(context: dict[str, Any]) -> bool:
     )
 
 
+def _recall_gate_passes(context: dict[str, Any]) -> bool:
+    """Require exact-source retention even for artifact reuse and core-only releases."""
+    return context["jobs"].get("validate_recall") == {
+        "needs": ["guard"],
+        "permissions": {"contents": "read"},
+        "uses": "./.github/workflows/registered-recall.yml",
+        "with": {"candidate_sha": "${{ needs.guard.outputs.candidate_commit }}"},
+    } and context["publish_job"].get("if") == (
+        "${{ !cancelled() && needs.guard.result == 'success' && needs.validate_recall.result == 'success' "
+        "&& ((inputs.core_only && needs.validate_python.result == 'success' "
+        "&& needs.validate_vscode.result == 'skipped' && needs.validate_intellij.result == 'skipped') "
+        "|| (!inputs.core_only && (needs.guard.outputs.verified_reuse_run_id != '' "
+        "|| (needs.validate_python.result == 'success' && needs.validate_vscode.result == 'success' "
+        "&& needs.validate_intellij.result == 'success')))) }}"
+    )
+
+
 def _publish_job_passes(context: dict[str, Any]) -> bool:
     publish_job = context["publish_job"]
     publish_steps = context["publish_steps"]
@@ -319,7 +336,8 @@ def _publish_job_passes(context: dict[str, Any]) -> bool:
     artifact_names = context["artifact_names"]
     return (
         isinstance(publish_job, dict)
-        and publish_job.get("needs") == ["guard", *validator_names]
+        and publish_job.get("needs") == ["guard", *validator_names, "validate_recall"]
+        and _recall_gate_passes(context)
         and context["publish_environment"] == "pypi"
         and context["publish_permissions"].get("contents") == "write"
         and context["publish_permissions"].get("id-token") == "write"

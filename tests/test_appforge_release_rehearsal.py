@@ -992,7 +992,7 @@ def test_release_integrity_rejects_missing_artifact_fan_in(tmp_path: Path) -> No
     publish = root / ".github" / "workflows" / "publish.yml"
     publish.write_text(
         publish.read_text(encoding="utf-8").replace(
-            "needs: [guard, validate_python, validate_vscode, validate_intellij]",
+            "needs: [guard, validate_python, validate_vscode, validate_intellij, validate_recall]",
             "needs: validate_python",
         ),
         encoding="utf-8",
@@ -1025,6 +1025,15 @@ def test_release_integrity_rejects_unverified_python_checkout(tmp_path: Path) ->
             '[[ "$GITHUB_REF" == "refs/heads/feature" ]]',
         ),
         ("needs: [guard, intel_dependency]", "needs: [guard]"),
+        ("needs.validate_recall.result == 'success'", "always()"),
+        (
+            "candidate_sha: ${{ needs.guard.outputs.candidate_commit }}",
+            "candidate_sha: ${{ github.sha }}",
+        ),
+        (
+            "  validate_recall:\n    needs:",
+            "  validate_recall:\n    if: false\n    needs:",
+        ),
         (
             "needs.intel_dependency.result == 'success'",
             "needs.intel_dependency.result != 'success'",
@@ -1042,7 +1051,7 @@ def test_release_integrity_rejects_unverified_python_checkout(tmp_path: Path) ->
         ("group: publish-release-train", "group: publish-${{ inputs.release_tag }}"),
         ('git fetch --no-tags origin "refs/tags/${RELEASE_TAG}"', "true"),
         (
-            "needs: [guard, validate_python, validate_vscode, validate_intellij]",
+            "needs: [guard, validate_python, validate_vscode, validate_intellij, validate_recall]",
             "needs: [validate_python, validate_vscode, validate_intellij]",
         ),
     ],

@@ -428,7 +428,7 @@ def test_publish_workflow_uses_trusted_publishing_without_stored_credentials():
     assert "workflow_dispatch:" in workflow
     assert "release_tag:" in workflow
     assert (
-        "needs: [guard, validate_python, validate_vscode, validate_intellij]"
+        "needs: [guard, validate_python, validate_vscode, validate_intellij, validate_recall]"
         in workflow
     )
     assert "ref: ${{ needs.guard.outputs.candidate_commit }}" in workflow
