@@ -793,7 +793,8 @@
         "tests/test_credential_constructor_cache.py::test_route_index_resolves_only_registration_candidates",
         "tests/test_credential_constructor_cache.py::test_role_replay_reuses_foreign_parse_only_inside_one_native_check",
         "tests/test_architecture_health.py::test_repository_evidence_specialists_have_owned_contracts",
-        "tests/test_architecture_health.py::test_architecture_summary_and_d_share_budget"
+        "tests/test_architecture_health.py::test_architecture_summary_and_d_share_budget",
+        "tests/test_graph_ops.py::test_graph_impact_preserves_late_edges_and_checks_unprojected_inputs"
       ],
       "inputs": [
         ".github/workflows/architecture-health.yml",

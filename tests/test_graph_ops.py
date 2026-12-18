@@ -463,6 +463,37 @@ def test_graph_ops_projects_proof_delta_no_gain_halt_telemetry(tmp_path: Path):
     assert snapshot["authority"]["execution"] is False
 
 
+def test_graph_impact_preserves_late_edges_and_checks_unprojected_inputs(
+    tmp_path, monkeypatch
+):
+    from factoryline import graph_ops
+
+    monkeypatch.setattr(graph_ops, "MAX_NODES", 10)
+    files = [f"a{i}.txt" for i in range(20)] + ["z/last.txt"]
+    (tmp_path / "z").mkdir()
+    for name in files + ["output.txt"]:
+        (tmp_path / name).write_text("before")
+    record_proof(
+        tmp_path,
+        {
+            "name": "wide",
+            "command": ["python", "-m", "pytest"],
+            "read_only": True,
+            "inputs": files,
+            "outputs": ["output.txt"],
+        },
+        elapsed_ms=10,
+    )
+    assert not graph_ops_snapshot(tmp_path)["complete"]
+    impact = graph_ops_impact(tmp_path, ["z", "z/last.txt", "unrelated"])
+    assert impact["complete"] and len(impact["verified_current_proofs"]) == 1
+    assert impact["unmatched_changed_paths"] == ["unrelated"]
+    (tmp_path / files[0]).write_text("drift")
+    stale = graph_ops_impact(tmp_path, ["z/last.txt"])
+    assert not stale["verified_current_proofs"] and len(stale["rerun_proofs"]) == 1
+    assert not graph_ops_impact(tmp_path, files)["complete"]
+
+
 def test_graph_ops_impact_maps_only_explicit_changed_input_edges_to_stale_reruns(
     tmp_path: Path, capsys
 ):

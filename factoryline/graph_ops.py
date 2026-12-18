@@ -178,6 +178,17 @@ def _edge(state: dict[str, Any], source: str, target: str, relation: str) -> boo
     return True
 
 
+def _in_impact_scope(state: dict[str, Any], path: str) -> bool:
+    scope = state.get("impact_paths")
+    if scope is None:
+        return True
+    while path:
+        if path in scope:
+            return True
+        path = path.rpartition("/")[0]
+    return False
+
+
 def _artifact(
     state: dict[str, Any], root: Path, raw: object, *, source: str, role: str
 ) -> str | None:
@@ -187,6 +198,9 @@ def _artifact(
     candidate = candidate if candidate.is_absolute() else root / candidate
     try:
         path, relative = _source(root, candidate)
+        # Full receipts are verified before projecting their changed input edges.
+        if role == "input" and not _in_impact_scope(state, relative):
+            return None
         digest = (
             hashlib.sha256(path.read_bytes()).hexdigest()
             if path.stat().st_size <= MAX_SOURCE_BYTES
@@ -5522,8 +5536,13 @@ def _extend_snapshot_markers(markers: list[str], p: dict[str, Any]) -> list[str]
 
 def graph_ops_snapshot(root: Path) -> dict[str, Any]:
     """Compile a bounded graph snapshot from existing local files without writes."""
+    return _graph_snapshot(root, None)
+
+
+def _graph_snapshot(root: Path, impact_paths: set[str] | None) -> dict[str, Any]:
     workspace = Path(root).resolve()
     state: dict[str, Any] = {
+        "impact_paths": impact_paths,
         "nodes": {},
         "edges": [],
         "edge_keys": set(),
@@ -5785,7 +5804,7 @@ def graph_ops_impact(root: Path, changed_paths: list[str]) -> dict[str, Any]:
     changed = sorted({_changed_path(value) for value in changed_paths})
     if not changed:
         raise ValueError("at least one changed path is required")
-    snapshot = graph_ops_snapshot(root)
+    snapshot = _graph_snapshot(root, set(changed))
     nodes = {node["id"]: node for node in snapshot["nodes"]}
     inputs, gate_for_proof = _impact_edge_indexes(snapshot, nodes)
     matched = _match_changed_proofs(nodes, inputs, changed)
