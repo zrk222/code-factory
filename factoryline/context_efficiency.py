@@ -719,6 +719,41 @@ def _read_bounded_workspace_source(workspace, relative, max_bytes, path_resolver
     return data
 
 
+def _dispatch_security_scan_jobs(
+    audit,
+    jobs,
+    scan_one,
+    scan_snapshot,
+    workspace,
+    retained,
+    test_file_patterns,
+    security_only,
+    source_model_out,
+):
+    from .audit_action_refs import (
+        map_scan_jobs,
+        map_scan_jobs_spawned,
+        scan_batch_bridge,
+    )
+
+    if (
+        scan_snapshot is audit._security_scan_file_snapshot
+        and getattr(audit._security_scan_tree, "__module__", None)
+        == "factoryline.review_audits"
+    ):
+        spawned = map_scan_jobs_spawned(
+            jobs,
+            workspace,
+            retained,
+            test_file_patterns,
+            security_only,
+            (source_model_out or {}).get("configuration_bytes", {}),
+        )
+        if spawned is not None:
+            return spawned
+    return map_scan_jobs(jobs, scan_one, *scan_batch_bridge(source_model_out))
+
+
 def _consume_security_snapshots(
     workspace,
     files,
@@ -737,7 +772,6 @@ def _consume_security_snapshots(
     from . import test_oracle_misuse as oracle
     from . import review_audits as audit
     from .import_context import prepared_security_snapshot_batch
-    from .audit_action_refs import map_scan_jobs, scan_batch_bridge
 
     def scan_one(path, calls, bindings, context, tree):
         fingerprint = fingerprints.get(path)
@@ -782,7 +816,17 @@ def _consume_security_snapshots(
                     )
                 jobs.append((path, calls, bindings, context, tree))
             rows.update(
-                map_scan_jobs(jobs, scan_one, *scan_batch_bridge(source_model_out))
+                _dispatch_security_scan_jobs(
+                    audit,
+                    jobs,
+                    scan_one,
+                    scan_snapshot,
+                    workspace,
+                    retained,
+                    test_file_patterns,
+                    security_only,
+                    source_model_out,
+                )
             )
     finally:
         snapshots.clear()

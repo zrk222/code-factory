@@ -7686,3 +7686,38 @@ def test_scan_cache_prunes_only_owned_entries(tmp_path, monkeypatch):
     cache._static_scan_disk_prune(tmp_path)
     assert len(list(cache._scan_cache_files(tmp_path))) == 1
     assert all(path.read_bytes() == b"untouched" for path in other)
+
+
+def test_spawned_scan_workers_match_serial_audit_digest_exactly(tmp_path, monkeypatch):
+    """Multi-core spawned fresh scan must produce exact audit_sha256 parity with serial scan."""
+    from factoryline import review_audits as audit
+
+    (tmp_path / "provider_mod.py").write_text(
+        "import logging\nlogger = logging.getLogger(__name__)\n"
+        "def emit_secret(token):\n    logger.info('tok=%s', token)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "vuln_patterns.py").write_text(
+        "import subprocess\ndef run_cmd(user_input):\n"
+        "    return subprocess.run(f'echo {user_input}', shell=True)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "mutator_mod.py").write_text(
+        "import provider_mod\ndef override_logger(new_log):\n"
+        "    provider_mod.logger = new_log\n",
+        encoding="utf-8",
+    )
+    for i in range(3, 68):
+        (tmp_path / f"service_{i}.py").write_text(
+            f"import json\ndef handle_{i}(raw):\n    return json.loads(raw).get('k_{i}', 0) + {i}\n",
+            encoding="utf-8",
+        )
+
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "1")
+    serial = audit.security_scan(tmp_path)
+    assert serial["state"] == "BLOCKED"
+
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "2")
+    parallel = audit.security_scan(tmp_path)
+    assert parallel["audit_sha256"] == serial["audit_sha256"]
+    assert parallel["findings"] == serial["findings"]

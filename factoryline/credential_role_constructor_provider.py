@@ -1044,11 +1044,16 @@ class SourceSnapshotIndex:
         self._validation_inputs[path] = tree, raw, signature
         self.parents.pop(path, None)
         if valid:
-            self.parents[path] = {
-                id(child): node
-                for node in ast.walk(tree)
-                for child in ast.iter_child_nodes(node)
-            }
+            from .import_context import _direct_ast_children
+
+            parents_map = {}
+            stack = [tree]
+            while stack:
+                node = stack.pop()
+                for child in _direct_ast_children(node):
+                    parents_map[id(child)] = node
+                    stack.append(child)
+            self.parents[path] = parents_map
         return valid
 
     def _matches_snapshot(self, path, tree, raw, digest):

@@ -3330,6 +3330,202 @@ def map_scan_jobs(jobs, scan, settle=None, absorb=None):
     return [(job[0], row) for job, row in zip(jobs, rows)]
 
 
+_SPAWN_POOL_LOCK = threading.Lock()
+_SPAWN_SCAN_POOL = None
+_SPAWN_SCAN_WORKERS = 0
+
+
+def _shutdown_spawn_scan_pool() -> None:
+    global _SPAWN_SCAN_POOL, _SPAWN_SCAN_WORKERS
+    with _SPAWN_POOL_LOCK:
+        pool = _SPAWN_SCAN_POOL
+        _SPAWN_SCAN_POOL = None
+        _SPAWN_SCAN_WORKERS = 0
+    if pool is not None:
+        try:
+            pool.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+
+
+def spawn_scan_workers(job_count: int) -> int:
+    """Return bounded worker count for persistent spawn pool on non-fork platforms."""
+    import os
+
+    if job_count < 64 or (os.name == "posix" and os.uname().sysname == "Linux"):
+        return 1
+    from .worker_budget import optimal_worker_count
+
+    return max(
+        1,
+        optimal_worker_count(
+            "process_pool", items=job_count, env_var="FACTORY_SCAN_WORKERS", cap=4
+        ),
+    )
+
+
+def _get_spawn_scan_pool(workers: int):
+    import atexit
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    global _SPAWN_SCAN_POOL, _SPAWN_SCAN_WORKERS
+    with _SPAWN_POOL_LOCK:
+        if _SPAWN_SCAN_POOL is not None and _SPAWN_SCAN_WORKERS == workers:
+            return _SPAWN_SCAN_POOL
+        old = _SPAWN_SCAN_POOL
+        _SPAWN_SCAN_POOL = None
+        _SPAWN_SCAN_WORKERS = 0
+    if old is not None:
+        try:
+            old.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+    ctx = multiprocessing.get_context("spawn")
+    pool = ProcessPoolExecutor(max_workers=workers, mp_context=ctx)
+    with _SPAWN_POOL_LOCK:
+        if _SPAWN_SCAN_POOL is None:
+            _SPAWN_SCAN_POOL = pool
+            _SPAWN_SCAN_WORKERS = workers
+            atexit.register(_shutdown_spawn_scan_pool)
+            return pool
+    pool.shutdown(wait=False, cancel_futures=True)
+    return _SPAWN_SCAN_POOL
+
+
+def _spawn_needed_paths(items, retained):
+    needed = {path for path, _, _, _ in items}
+    for _, _, _, clean_ctx in items:
+        for imp in (clean_ctx.get("captured_imports") or {}).values():
+            if isinstance(imp, (tuple, list)) and imp and imp[0] in retained:
+                needed.add(imp[0])
+        for imp in (clean_ctx.get("module_imports") or {}).values():
+            if isinstance(imp, (tuple, list)) and imp and imp[0] in retained:
+                needed.add(imp[0])
+            elif imp in retained:
+                needed.add(imp)
+    return needed
+
+
+def _run_spawned_scan_chunk(payload):
+    """Execute one fresh per-file static scan chunk inside a spawned worker."""
+    workspace, retained, test_file_patterns, security_only, launch_configs, items = (
+        payload
+    )
+    from . import review_audits as audit
+    from .credential_role_constructor_provider import security_snapshot_model
+    from .import_context import prepared_security_snapshot_batch
+
+    needed = _spawn_needed_paths(items, retained)
+    snapshots, fingerprints = {}, {}
+    for p in needed:
+        raw = retained.get(p)
+        if not isinstance(raw, bytes):
+            continue
+        try:
+            tree = ast.parse(raw)
+        except (SyntaxError, ValueError, TypeError, RecursionError):
+            continue
+        tree._oracle_source_sha256 = hashlib.sha256(raw).hexdigest()
+        snapshots[p] = tree
+        fingerprints[p] = audit._oracle_tree_fingerprint(tree)
+
+    model_out = {
+        "source": security_snapshot_model(workspace, snapshots, retained, fingerprints),
+        "configuration_bytes": launch_configs,
+    }
+    provider_mutations = {}
+    provider_batch_index = {}
+    sec_tok = audit._SECURITY_ONLY_SCAN.set(bool(security_only))
+    try:
+        with prepared_security_snapshot_batch(
+            audit, workspace, model_out, (snapshots, fingerprints, retained)
+        ):
+            results = []
+            for path, calls, bindings, clean_ctx in items:
+                tree = snapshots.get(path)
+                if tree is None:
+                    return None
+                ctx = {
+                    **clean_ctx,
+                    "_security_source_context": (workspace, retained),
+                    "_security_launch_configs": launch_configs,
+                    "_security_provider_mutation_cache": provider_mutations,
+                    "_security_provider_batch_index": provider_batch_index,
+                    "_security_source_model": model_out["source"],
+                }
+                row = audit._security_scan_file_snapshot(
+                    workspace,
+                    path,
+                    calls,
+                    bindings,
+                    ctx,
+                    test_file_patterns,
+                    retained.get(path),
+                    tree,
+                    fingerprints.get(path),
+                )
+                results.append((path, row))
+            return results
+    finally:
+        audit._SECURITY_ONLY_SCAN.reset(sec_tok)
+
+
+def _strip_spawn_context(ctx: dict) -> dict | None:
+    if ctx.get("_callback_source_trees"):
+        return None
+    drop = {
+        "_security_source_context",
+        "_security_launch_configs",
+        "_security_provider_mutation_cache",
+        "_security_provider_batch_index",
+        "_security_source_model",
+    }
+    return {k: v for k, v in ctx.items() if k not in drop}
+
+
+def map_scan_jobs_spawned(
+    jobs, workspace, retained, test_file_patterns, security_only, launch_configs
+):
+    """Run fresh per-file scans across a persistent spawn pool on Windows/macOS; return None on fallback."""
+    workers = spawn_scan_workers(len(jobs))
+    if workers < 2 or len(retained) > 1024:
+        return None
+    total_bytes = sum(len(v) for v in retained.values() if isinstance(v, bytes))
+    if total_bytes > 8 * 1024 * 1024:
+        return None
+    cleaned = []
+    for path, calls, bindings, ctx, _tree in jobs:
+        stripped = _strip_spawn_context(ctx)
+        if stripped is None:
+            return None
+        cleaned.append((path, calls, bindings, stripped))
+    chunk_size = (len(cleaned) + workers - 1) // workers
+    chunks = [
+        (
+            workspace,
+            retained,
+            test_file_patterns,
+            security_only,
+            launch_configs,
+            cleaned[i : i + chunk_size],
+        )
+        for i in range(0, len(cleaned), chunk_size)
+    ]
+    try:
+        pool = _get_spawn_scan_pool(workers)
+        chunk_rows = list(pool.map(_run_spawned_scan_chunk, chunks))
+    except Exception:  # noqa: BLE001 - fall back cleanly to serial scan
+        _shutdown_spawn_scan_pool()
+        return None
+    if any(part is None for part in chunk_rows):
+        return None
+    merged = []
+    for part in chunk_rows:
+        merged.extend(part)
+    return merged
+
+
 def _batch_memo(source_model_out):
     source = (source_model_out or {}).get("source")
     return getattr(source, "class_chain_memo", None)

@@ -52,22 +52,8 @@ def _reference_ast_for_bytes(raw: bytes):
     return ast.parse(raw)
 
 
-def _ast_pair_step(parsed, captured, pending, missing) -> bool:
-    if parsed is captured:
-        return True
+def _ast_scalar_or_list_match(parsed, captured, pending) -> bool:
     kind = type(parsed)
-    if kind is not type(captured):
-        return False
-    if isinstance(parsed, ast.AST):
-        fields, attrs = parsed._fields, parsed._attributes
-        if fields != captured._fields or attrs != captured._attributes:
-            return False
-        p_dict, c_dict = parsed.__dict__, captured.__dict__
-        pending.extend(
-            (p_dict.get(name, missing), c_dict.get(name, missing))
-            for name in (*fields, *attrs)
-        )
-        return True
     if kind is list:
         if len(parsed) != len(captured):
             return False
@@ -88,9 +74,27 @@ def _ast_matches_source(raw, tree):
         )
         pending = [(parsed_root, tree)]
         missing = object()
+        ast_cls = ast.AST
         while pending:
             parsed, captured = pending.pop()
-            if not _ast_pair_step(parsed, captured, pending, missing):
+            if parsed is captured:
+                continue
+            if type(parsed) is not type(captured):
+                return False
+            if isinstance(parsed, ast_cls):
+                fields, attrs = parsed._fields, parsed._attributes
+                if fields != captured._fields or attrs != captured._attributes:
+                    return False
+                p_dict, c_dict = parsed.__dict__, captured.__dict__
+                for name in fields:
+                    pending.append(
+                        (p_dict.get(name, missing), c_dict.get(name, missing))
+                    )
+                for name in attrs:
+                    pending.append(
+                        (p_dict.get(name, missing), c_dict.get(name, missing))
+                    )
+            elif not _ast_scalar_or_list_match(parsed, captured, pending):
                 return False
         return True
     except (SyntaxError, ValueError, TypeError, RecursionError, MemoryError):

@@ -124,10 +124,11 @@ def _click_provider_escapes(module, aliases):
 
 
 def _lexical_nodes(node: ast.AST):
+    from .import_context import _direct_ast_children
     from .review_audits import _body_nodes
 
     yield node
-    for child in ast.iter_child_nodes(node):
+    for child in _direct_ast_children(node):
         yield from _body_nodes(child)
 
 
@@ -4009,6 +4010,23 @@ def _security_match_block_findings(statement, flow, walk, inspect, bind_targets)
     return findings, exits
 
 
+def _scoped_statement_calls(statement, scope):
+    calls_map = getattr(scope, "_security_calls_by_statement", None)
+    if (
+        calls_map is not None
+        and isinstance(statement, ast.stmt)
+        and getattr(statement, "_security_parent", None) is scope
+        and isinstance(scope, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef))
+    ):
+        return calls_map.get(id(statement), ())
+    return [
+        node
+        for node in _lexical_nodes(statement)
+        if isinstance(node, ast.Call)
+        and getattr(node, "_security_lexical_scope", None) is scope
+    ]
+
+
 def _security_statement_call_findings(
     relative,
     statement,
@@ -4020,30 +4038,26 @@ def _security_statement_call_findings(
     cursors,
     helpers,
 ):
+    scoped_calls = _scoped_statement_calls(statement, scope)
+    if not scoped_calls:
+        return []
+    from . import review_audits as audit
+    from .credential_role_paths import bind_staged_command_activation_precondition
+    from .finite_capture import security_forward_helper_sources
+    from .semantic_credential_sensor import (
+        bind_native_input_precondition,
+        bind_request_sink_precondition,
+    )
+
+    structural_values = dict(getattr(requests, "values", {}))
+    for call in scoped_calls:
+        call._security_structural_values = structural_values
     findings = []
-    calls = list(_lexical_nodes(statement))
-    for node in calls:
-        if (
-            isinstance(node, ast.Call)
-            and getattr(node, "_security_lexical_scope", None) is scope
-        ):
-            node._security_structural_values = dict(getattr(requests, "values", {}))
-    for call in calls:
-        if (
-            not isinstance(call, ast.Call)
-            or getattr(call, "_security_lexical_scope", None) is not scope
-        ):
-            continue
-        from .semantic_credential_sensor import bind_native_input_precondition
-
+    supported = requests.supported_view()
+    for call in scoped_calls:
         canonical = security_call_name(call, aliases)
-        from . import review_audits as audit
-        from .finite_capture import security_forward_helper_sources
-
-        supported = requests.supported_view()
         if supported is not None:
             security_forward_helper_sources(relative, call, aliases, supported, helpers)
-
         primitive = audit._security_call_finding(canonical, relative, call)
         bind_native_input_precondition(
             call, canonical, primitive, scope, requests, aliases
@@ -4065,17 +4079,11 @@ def _security_statement_call_findings(
                 primitive.get("code") == "SECURITY_OS_COMMAND"
                 and getattr(call, "_security_supported_precondition", None) is None
             ):
-                from .credential_role_paths import (
-                    bind_staged_command_activation_precondition,
-                )
-
                 bind_staged_command_activation_precondition(primitive, call, aliases)
         finding = _security_source_sink_call(
             relative, call, aliases, requests, parameters, connections, cursors, helpers
         )
         if finding is not None:
-            from .semantic_credential_sensor import bind_request_sink_precondition
-
             bind_request_sink_precondition(
                 finding, call, aliases, requests, connections, cursors, helpers
             )
