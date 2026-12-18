@@ -968,3 +968,159 @@ def test_audit_data_reads_only_named_exports_and_fails_closed(tmp_path, capsys):
         "missing",
         "no_records",
     }
+
+
+def _jwt(role: str) -> str:
+    import base64
+
+    def part(data: dict) -> str:
+        raw = json.dumps(data).encode()
+        return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    return f"{part({'alg': 'HS256'})}.{part({'role': role, 'iss': 'supabase'})}.sig"
+
+
+def _launch(root: Path) -> tuple[dict, list[tuple]]:
+    fc = run_fast_checks(root)
+    rows = [row for row in fc["findings"] if row["source"] == "launch"]
+    return fc, [(row["rule_id"], row["path"], row["line"]) for row in rows]
+
+
+def test_launch_check_flags_supabase_tables_left_open(tmp_path):
+    migrations = tmp_path / "supabase" / "migrations"
+    migrations.mkdir(parents=True)
+    (migrations / "001_init.sql").write_text(
+        "-- create table public.ghost (id int);\n"
+        "create table public.orders (id int);\n"
+        'CREATE TABLE IF NOT EXISTS "profiles" (id uuid);\n'
+        "create table public.notes (id int);\n"
+        "alter table public.notes enable row level security;\n"
+        "create table private.audit (id int);\n"
+        "/* create table public.hidden (id int); */\n"
+        "create table posts (id int);\n"
+        "create table public.scratch (id int);\n",
+        encoding="utf-8",
+    )
+    (migrations / "002_rls.sql").write_text(
+        "ALTER TABLE ONLY public.profiles ENABLE ROW LEVEL SECURITY;\n"
+        "alter table posts enable row level security;\n"
+        "drop table if exists public.scratch;\n",
+        encoding="utf-8",
+    )
+    (migrations / "003_oops.sql").write_text(
+        "alter table if exists public.posts disable row level security;\n",
+        encoding="utf-8",
+    )
+    fc, found = _launch(tmp_path)
+    assert found == [
+        ("LAUNCH-RLS-001", "supabase/migrations/001_init.sql", 2),
+        ("LAUNCH-RLS-001", "supabase/migrations/001_init.sql", 8),
+    ]
+    first = next(row for row in fc["findings"] if row["source"] == "launch")
+    assert first["severity"] == "error" and first["table"] == "public.orders"
+    assert "Anyone" in first["message"] and "orders" in first["message"]
+    assert "enable row level security" in first["message"]
+    assert fc["launch"]["state"] == "OK" and fc["launch"]["supabase"] is True
+    assert fc["launch"]["tables_checked"] == 5
+
+
+def test_launch_check_leaves_plain_postgres_projects_alone(tmp_path):
+    (tmp_path / "db").mkdir()
+    (tmp_path / "db" / "schema.sql").write_text(
+        "create table public.orders (id int);\n", encoding="utf-8"
+    )
+    fc, found = _launch(tmp_path)
+    assert found == [] and fc["launch"]["supabase"] is False
+    (tmp_path / "package.json").write_text(
+        '{"dependencies": {"@supabase/supabase-js": "2.45.0"}}', encoding="utf-8"
+    )
+    assert _launch(tmp_path)[1] == [("LAUNCH-RLS-001", "db/schema.sql", 1)]
+
+
+def test_launch_check_flags_secrets_shipped_to_the_browser(tmp_path):
+    (tmp_path / ".gitignore").write_text("# local\n/.env.local\n", encoding="utf-8")
+    (tmp_path / ".env").write_text(
+        "VITE_SUPABASE_URL=https://demo.supabase.co\n"
+        f"VITE_SUPABASE_ANON_KEY={_jwt('anon')}\n"
+        f"VITE_SUPABASE_SERVICE_ROLE_KEY={_jwt('service_role')}\n"
+        f"VITE_ADMIN={_jwt('service_role')}\n"
+        "SUPABASE_SERVICE_ROLE_KEY=server-only\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".env.local").write_text(
+        "NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_abc\n"
+        "NEXT_PUBLIC_PAYMENTS=sk_live_0123456789abcdef\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".env.example").write_text(
+        "EXPO_PUBLIC_DB_PASSWORD=\nSECRET=changeme\n", encoding="utf-8"
+    )
+    source = tmp_path / "src" / "lib"
+    source.mkdir(parents=True)
+    (source / "admin.ts").write_text(
+        "const url = import.meta.env.VITE_SUPABASE_URL;\n"
+        "const key = import.meta.env.VITE_SUPABASE_SERVICE_ROLE_KEY;\n"
+        'const s = process.env["NEXT_PUBLIC_WEBHOOK_SECRET"];\n',
+        encoding="utf-8",
+    )
+    fc, found = _launch(tmp_path)
+    assert found == [
+        ("LAUNCH-KEY-002", ".env", 3),
+        ("LAUNCH-KEY-002", ".env", 4),
+        ("LAUNCH-KEY-002", ".env.example", 1),
+        ("LAUNCH-KEY-002", ".env.local", 2),
+        ("LAUNCH-KEY-002", "src/lib/admin.ts", 2),
+        ("LAUNCH-KEY-002", "src/lib/admin.ts", 3),
+        ("LAUNCH-ENV-003", ".env", 5),
+    ]
+    rows = {
+        (r["path"], r["line"]): r for r in fc["findings"] if r["source"] == "launch"
+    }
+    assert "service-role" in rows[(".env", 4)]["message"]
+    assert "Stripe secret key" in rows[(".env.local", 2)]["message"]
+    assert rows[(".env", 5)]["severity"] == "warning"
+    assert ".gitignore" in rows[(".env", 5)]["message"]
+    for row in rows.values():
+        assert "eyJ" not in row["message"] and "sk_live" not in row["message"]
+    assert fc["launch"]["supabase"] is False
+
+
+def test_launch_check_reads_as_a_plain_english_launch_report(tmp_path):
+    (tmp_path / "supabase").mkdir()
+    (tmp_path / "supabase" / "schema.sql").write_text(
+        "create table public.orders (id int);\n", encoding="utf-8"
+    )
+    (tmp_path / ".gitignore").write_text(".env*\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("NEXT_PUBLIC_SECRET=x\n", encoding="utf-8")
+    lines = format_fast_checks(run_fast_checks(tmp_path))
+    assert lines[0] == "launch   : 2 problems to fix before you launch your app."
+    assert any("public.orders" in line and "Anyone" in line for line in lines)
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    assert format_fast_checks(run_fast_checks(clean))[0] == (
+        "launch   : no open Supabase tables or browser-exposed keys found."
+    )
+
+
+def test_launch_check_skips_build_output_and_hidden_folders(tmp_path):
+    for folder in (".next/static", "dist", "node_modules/pkg", "src"):
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / "app.js").write_text(
+            "const k = process.env.NEXT_PUBLIC_API_SECRET;\n", encoding="utf-8"
+        )
+    assert _launch(tmp_path)[1] == [("LAUNCH-KEY-002", "src/app.js", 1)]
+
+
+def test_scan_headline_leads_with_launch_blockers(tmp_path, capsys):
+    (tmp_path / "supabase").mkdir()
+    (tmp_path / "supabase" / "schema.sql").write_text(
+        "create table public.orders (id int);\n", encoding="utf-8"
+    )
+    code = main(["scan", "--root", str(tmp_path), "--no-deps"])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert (
+        "result   : 1 problem to fix before you launch your app; see launch below."
+        in out
+    )
+    assert "No problems found" not in out
