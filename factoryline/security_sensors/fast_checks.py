@@ -11,7 +11,6 @@ api.osv.dev only when the lookup is explicitly requested and a manifest exists.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from fnmatch import fnmatchcase
 from functools import partial
 from itertools import islice
 from pathlib import Path
@@ -472,7 +471,22 @@ def _key_message(name: str, kind: str, reader: str) -> str:
     )
 
 
-def _env_rows(rel: str, text: str, ignored) -> list[dict]:
+def _env_warning(rel: str, name: str, staged: bool) -> str:
+    base = rel.rsplit("/", 1)[-1]
+    if staged:
+        return (
+            f"{rel} holds server keys such as {name} and is staged for commit, so "
+            f"they would be pushed to GitHub. Run `git rm --cached {rel}`, add "
+            f"{base} to .gitignore and rotate any key that was already pushed."
+        )
+    return (
+        f"{rel} holds server keys such as {name}, but .gitignore does not cover "
+        f"it, so they would be pushed to GitHub. Add {base} to .gitignore and "
+        "rotate any key that was already pushed."
+    )
+
+
+def _env_rows(rel: str, text: str, ignored, staged: bool = False) -> list[dict]:
     rows, server_line, server_name = [], 0, ""
     for number, line in enumerate(text.splitlines(), 1):
         match = None if line.lstrip().startswith("#") else _ENV_LINE.match(line)
@@ -485,12 +499,7 @@ def _env_rows(rel: str, text: str, ignored) -> list[dict]:
         elif value and not server_line and not _PUBLIC_NAME.match(name):
             server_line, server_name = number, name
     if server_line and not rel.endswith(_ENV_TEMPLATES) and not ignored(rel):
-        base = rel.rsplit("/", 1)[-1]
-        message = (
-            f"{rel} holds server keys such as {server_name}, but .gitignore does "
-            f"not cover it, so they would be pushed to GitHub. Add {base} to "
-            ".gitignore and rotate any key that was already pushed."
-        )
+        message = _env_warning(rel, server_name, staged)
         rows.append(_launch_row("LAUNCH-ENV-003", rel, server_line, message, "warning"))
     return rows
 
@@ -509,54 +518,102 @@ def _client_rows(rel: str, text: str) -> list[dict]:
     ]
 
 
-def _ignore_rule(line: str) -> tuple[bool, bool, bool, str]:
+def _glob_char(pattern: str, i: int) -> tuple[str, int]:
+    char = pattern[i]
+    if char in "*?":
+        return ("[^/]*" if char == "*" else "[^/]"), i + 1
+    if char == "\\" and i + 1 < len(pattern):
+        return re.escape(pattern[i + 1]), i + 2
+    end = pattern.find("]", i + 2)
+    if char == "[" and end > 0:
+        body = pattern[i + 1 : end].replace("\\", "\\\\").replace("[", "\\[")
+        return "[" + ("^" + body[1:] if body[0] in "!^" else body) + "]", end + 1
+    return re.escape(char), i + 1
+
+
+def _glob_regex(pattern: str) -> re.Pattern:
+    """Git wildmatch: * and ? stop at /, **/ spans zero or more folders."""
+    out, i = [], 0
+    while i < len(pattern):
+        whole = i == 0 or pattern[i - 1] == "/"
+        if whole and pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif whole and pattern[i:] == "**":
+            out.append(".*")
+            i += 2
+        else:
+            part, i = _glob_char(pattern, i)
+            out.append(part)
+    return re.compile("".join(out))
+
+
+def _ignore_rule(line: str):
+    line = line.rstrip()
+    if not line or line.startswith("#"):
+        return None
     negate = line.startswith("!")
     pattern = line[negate:]
     directory = pattern.endswith("/")
     pattern = pattern.rstrip("/")
-    return negate, "/" in pattern, directory, pattern.lstrip("/")
+    return negate, "/" in pattern, directory, _glob_regex(pattern.lstrip("/"))
 
 
-def _ignore_match(rel: str, rule: tuple[bool, bool, bool, str]) -> bool:
-    """Git semantics for the root .gitignore: anchors, globs, directory rules."""
-    _negate, anchored, directory, pattern = rule
-    parts = rel.split("/")
-    if anchored:
-        prefixes = ["/".join(parts[:end]) for end in range(1, len(parts) + 1)]
-        return any(
-            fnmatchcase(prefix, pattern)
-            for prefix in (prefixes[:-1] if directory else prefixes)
-        )
-    names = parts[:-1] if directory else parts
-    return any(fnmatchcase(name, pattern) for name in names)
+def _ignore_state(path: str, is_dir: bool, layers) -> bool | None:
+    """Last matching rule wins; deeper .gitignore files come later."""
+    state = None
+    for base, rules in layers:
+        if base and not path.startswith(base + "/"):
+            continue
+        rel = path[len(base) + 1 :] if base else path
+        for negate, anchored, directory, regex in rules:
+            if (is_dir or not directory) and regex.fullmatch(
+                rel if anchored else rel.rsplit("/", 1)[-1]
+            ):
+                state = not negate
+    return state
 
 
-def _gitignored(root: Path):
-    text = _launch_text(root / ".gitignore") or ""
-    rules = [
-        _ignore_rule(line.strip())
-        for line in text.splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    ]
+def _gitignored(root: Path) -> tuple[Any, set[str]]:
+    """Git's ignore check for one path, with nested .gitignore files."""
+    cache: dict[str, list] = {}
+    unreadable: set[str] = set()
+
+    def rules(folder: str) -> list:
+        if folder not in cache:
+            path = root / folder / ".gitignore"
+            text = _launch_text(path) if path.exists() else ""
+            if text is None:
+                unreadable.add(f"{folder}/.gitignore".lstrip("/"))
+            lines = (text or "").splitlines()
+            cache[folder] = [rule for rule in map(_ignore_rule, lines) if rule]
+        return cache[folder]
 
     def ignored(rel: str) -> bool:
-        state = False
-        for rule in rules:
-            if _ignore_match(rel, rule):
-                state = not rule[0]
-        return state
+        parts = rel.split("/")
+        folders = ["/".join(parts[:end]) for end in range(len(parts))]
+        layers = [(folder, rules(folder)) for folder in folders]
+        if any(_ignore_state(folder, True, layers) for folder in folders[1:]):
+            return True
+        return bool(_ignore_state(rel, False, layers))
 
-    return ignored
+    return ignored, unreadable
 
 
 def _launch_section(root: Path, names=None) -> tuple[dict, list[dict]]:
     """Open Supabase tables, browser-exposed secrets and unignored env files."""
     files, omitted, supabase = _launch_inputs(root, names)
     rls, tables = _rls_rows(files["sql"]) if supabase else ([], 0)
-    ignored = _gitignored(root)
+    staged = names is not None
+    ignored, unreadable = _gitignored(root)
     rows = rls + [
-        row for rel, text in files["env"] for row in _env_rows(rel, text, ignored)
+        row
+        for rel, text in files["env"]
+        for row in _env_rows(
+            rel, text, (lambda _: False) if staged else ignored, staged
+        )
     ]
+    omitted += len(unreadable)
     rows += [row for rel, text in files["client"] for row in _client_rows(rel, text)]
     return {
         "state": "INCOMPLETE" if omitted else "OK",

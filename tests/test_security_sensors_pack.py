@@ -1196,3 +1196,62 @@ def test_launch_check_reports_files_past_the_cap(tmp_path, monkeypatch):
     assert (status["state"], status["omitted_count"]) == ("INCOMPLETE", 1)
     lines = fast_checks.format_fast_checks(fast_checks.run_fast_checks(root))
     assert any("1 file(s)" in line for line in lines)
+
+
+_GIT_IGNORE_CASES = [
+    ({".gitignore": "apps/*.env\n"}, "apps/sub/.env", True),
+    ({".gitignore": "apps/*.env\n"}, "apps/.env", False),
+    ({".gitignore": "/.env*\n"}, "apps/.env", True),
+    ({".gitignore": "apps/**/.env\n"}, "apps/.env", False),
+    ({".gitignore": "apps/**/.env\n"}, "apps/sub/.env", False),
+    ({".gitignore": "**/.env\n"}, "a/b/.env", False),
+    ({".gitignore": "apps/**\n"}, "apps/x/.env", False),
+    ({".gitignore": ".env\n", "apps/.gitignore": "!.env\n"}, "apps/.env", True),
+    ({".gitignore": "apps/\n!apps/.env\n"}, "apps/.env", False),
+    ({".gitignore": ".env.[lp]*\n"}, ".env.local", False),
+    ({".gitignore": ".env.[!l]*\n"}, ".env.local", True),
+    ({".gitignore": "*.env\n", "web/.gitignore": "/x/\n"}, "web/x/.env", False),
+]
+
+
+@pytest.mark.parametrize(("ignores", "env", "flagged"), _GIT_IGNORE_CASES)
+def test_launch_check_matches_git_wildcards_and_nested_ignores(
+    tmp_path, ignores, env, flagged
+):
+    root = _tree(tmp_path, {**ignores, env: "SERVER_KEY=fixture\n"})
+    assert _launch(root)[1] == ([("LAUNCH-ENV-003", env, 1)] if flagged else [])
+
+
+def test_launch_check_gitignore_cases_agree_with_git(tmp_path):
+    import os
+    import shutil
+    import subprocess
+
+    if not shutil.which("git"):
+        pytest.skip("git is not installed")
+    env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "HOME": str(tmp_path)}
+    for number, (ignores, rel, flagged) in enumerate(_GIT_IGNORE_CASES):
+        root = _tree(tmp_path / str(number), {**ignores, rel: "K=v\n"})
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True, env=env)
+        code = subprocess.run(
+            ["git", "-c", f"core.excludesFile={os.devnull}", "check-ignore", "-q"]
+            + ["--no-index", "--", rel],
+            cwd=root,
+            env=env,
+        ).returncode
+        assert code == (1 if flagged else 0), (ignores, rel)
+
+
+def test_launch_check_warns_about_any_staged_env_file(tmp_path):
+    from factoryline import sha256_hex
+
+    root = _tree(tmp_path, {".gitignore": ".env\n", ".env": "SERVER_KEY=x\n"})
+    staged = {".env": sha256_hex((root / ".env").read_bytes())}
+    rows = [r for r in run_fast_checks(root, captured=staged)["findings"]]
+    assert [(r["rule_id"], r["path"], r["line"]) for r in rows] == [
+        ("LAUNCH-ENV-003", ".env", 1)
+    ]
+    assert (
+        "staged" in rows[0]["message"] and "git rm --cached .env" in rows[0]["message"]
+    )
+    assert _launch(root)[1] == []
