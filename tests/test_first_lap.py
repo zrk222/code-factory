@@ -1690,3 +1690,33 @@ def test_doctor_fix_dry_run_and_apply_scaffold_starter_policy(tmp_path, capsys):
     second = json.loads(capsys.readouterr().out)
     assert second["applied_files"] == []
     assert "# custom" in (tmp_path / "factory.policy.toml").read_text(encoding="utf-8")
+
+
+def test_policy_compiler_sarif_onboard_and_scan_waivers_direct_helpers(
+    tmp_path, capsys
+):
+    from types import SimpleNamespace
+    from factoryline.policy_compiler import (
+        apply_scan_waivers_and_sarif,
+        build_onboard_plan,
+        run_doctor_fix_cli,
+        security_scan_to_sarif,
+    )
+
+    sarif = security_scan_to_sarif({"findings": []})
+    assert sarif["version"] == "2.1.0"
+    plan = build_onboard_plan(tmp_path, apply=False)
+    assert plan["dry_run"] is True
+    assert run_doctor_fix_cli(tmp_path, apply=False, as_json=False) == 0
+    assert "DRY-RUN" in capsys.readouterr().out
+
+    policy_file = tmp_path / "factory.policy.toml"
+    policy_file.write_text('schema = "factory.policy.v1"\n', encoding="utf-8")
+    scan_res: dict = {"findings": []}
+    ns = SimpleNamespace(
+        root=str(tmp_path),
+        policy_waivers="factory.policy.toml",
+        sarif_out=".factory/direct.sarif",
+    )
+    assert apply_scan_waivers_and_sarif(ns, scan_res) == 0
+    assert "waiver_evaluation" in scan_res and "sarif_export" in scan_res
