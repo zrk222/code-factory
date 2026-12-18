@@ -7773,6 +7773,49 @@ def test_spawned_scan_chain_across_chunks_matches_serial(
     assert pooled["findings"] == serial["findings"]
 
 
+def test_spawned_provider_fingerprint_transfer(tmp_path, monkeypatch):
+    from factoryline import review_audits as audit
+    from factoryline.credential_role_constructor_provider import security_snapshot_model
+
+    path = tmp_path / "app.py"
+    retained = {path: b"value = 1\n"}
+    trees, fingerprints = scan_pool._spawn_snapshots(audit, retained, (path,))
+    source = security_snapshot_model(tmp_path, trees, retained, fingerprints)
+    known = scan_pool._spawn_precomputed_fingerprints(source)
+    assert known == {(path, source.inventory[path]): fingerprints[path]}
+    calls = []
+    original = audit._oracle_tree_fingerprint
+
+    def observe(tree):
+        calls.append(tree)
+        return original(tree)
+
+    monkeypatch.setattr(audit, "_oracle_tree_fingerprint", observe)
+    fresh, reused = scan_pool._spawn_snapshots(audit, retained, (path,), known)
+    assert fresh[path] is not trees[path] and reused == fingerprints and not calls
+    changed = {path: b"value = 2\n"}
+    after, recomputed = scan_pool._spawn_snapshots(audit, changed, (path,), known)
+    assert calls == [after[path]] and recomputed != fingerprints
+    assert security_snapshot_model(tmp_path, fresh, retained, reused) is not None
+    assert calls[-1] is fresh[path]
+
+
+def test_spawned_provider_rejects_incomplete_or_mismatched_model(tmp_path):
+    import hashlib
+
+    path = tmp_path / "input.py"
+    data = b"result = 1\n"
+    payload = (tmp_path, {path: data}, set(), True, {})
+    wrong = {(path, hashlib.sha256(data).hexdigest()): "a" * 64}
+    assert scan_pool._run_spawned_scan_chunk((*payload, (path,), [], wrong)) is None
+    assert (
+        scan_pool._run_spawned_scan_chunk(
+            (*payload, (path, tmp_path / "missing.py"), [])
+        )
+        is None
+    )
+
+
 def test_spawned_scan_chunk_models_every_retained_source(tmp_path, monkeypatch):
     """A chunk holding only the caller still resolves the transitive shell sink."""
     from factoryline import credential_role_constructor_provider as provider
@@ -7875,3 +7918,33 @@ def test_scan_dispatch_is_detached_and_serial_work_never_starts_pool(monkeypatch
         assert scan_pool._bind_scan_dispatch(plain, record) is plain and not plain
 
     Context().run(observe)
+
+
+def test_spawn_scan_chunks_lpt_balance_and_deterministic_merge_order(tmp_path):
+    p_big1, p_big2, p_s1, p_s2 = (
+        tmp_path / "a_big1.py",
+        tmp_path / "b_big2.py",
+        tmp_path / "c_small1.py",
+        tmp_path / "d_small2.py",
+    )
+    retained = {
+        p_big1: b"x = 1\n" * 4000,
+        p_big2: b"y = 2\n" * 3800,
+        p_s1: b"z = 3\n" * 10,
+        p_s2: b"w = 4\n" * 10,
+    }
+    jobs = [(p, (), {}, {}, None) for p in (p_big1, p_big2, p_s1, p_s2)]
+    chunks = scan_pool._spawn_scan_chunks(
+        jobs, 2, tmp_path, retained, set(), True, {}, tuple(retained)
+    )
+    assert len(chunks) == 2
+    # LPT puts one large file in each bucket rather than clustering both in bucket 0.
+    bucket_paths = [{item[0] for item in ch[6]} for ch in chunks]
+    assert (p_big1 in bucket_paths[0]) != (p_big2 in bucket_paths[0])
+    parts = [
+        ([(p_big2, "r2"), (p_s1, "r3")], None),
+        ([(p_s2, "r4"), (p_big1, "r1")], None),
+    ]
+    order = {p: idx for idx, (p, *_) in enumerate(jobs)}
+    merged = scan_pool._merge_spawned_chunks({}, parts, order=order)
+    assert [p for p, _ in merged] == [p_big1, p_big2, p_s1, p_s2]
