@@ -418,7 +418,7 @@ activate a Solo or Full Suite seat.
 | Operation | What happens |
 |---|---|
 | POST `quote` | Supply exactly `sku` and `audit_id`. Use `report` with an owned audit or `month` / `year` with an empty ID. Reserve one order per audit or one subscription per buyer. No charge. |
-| POST `{order}/checkout` | Confirm the quoted terms with `{"approve":"<quote_sha256>"}`. Return an embedded Stripe session secret only to the trusted payment component. Never expose this operation to a model. |
+| POST `{order}/checkout` | Confirm the quoted terms by setting the `approve` field to the returned `quote_sha256`. Return an embedded Stripe session secret only to the trusted payment component. Never expose this operation to a model. |
 | GET `orders` | Recover up to 50 recent order references and last observed states. These do not grant access. |
 | GET `{order}` | Reconcile with Stripe. Only a matching paid charge can return the report or the current paid-through subscription state. Download the report before the audit expires. A report uses submitted evidence only. |
 | POST `{order}/cancel` | Confirm the latest receipt digest in `approve` to stop renewal at the end of the paid period. |
