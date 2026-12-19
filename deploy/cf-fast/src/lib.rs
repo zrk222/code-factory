@@ -52,7 +52,7 @@ fn version() -> &'static str {
 
 #[pyfunction]
 fn sha256_files_parallel(py: Python<'_>, paths: Vec<String>) -> Vec<(String, Option<String>)> {
-    py.allow_threads(|| {
+    py.detach(|| {
         paths
             .into_par_iter()
             .map(|p| {
@@ -71,14 +71,12 @@ fn python_file_stats_parallel(
     py: Python<'_>,
     paths: Vec<String>,
 ) -> Vec<(String, Option<(usize, String)>)> {
-    py.allow_threads(|| {
+    py.detach(|| {
         paths
             .into_par_iter()
             .map(|p| {
                 let res = catch_unwind(AssertUnwindSafe(|| {
-                    fs::read(&p)
-                        .ok()
-                        .map(|b| (count_lines(&b), hex_sha256(&b)))
+                    fs::read(&p).ok().map(|b| (count_lines(&b), hex_sha256(&b)))
                 }))
                 .unwrap_or(None);
                 (p, res)
@@ -88,11 +86,8 @@ fn python_file_stats_parallel(
 }
 
 #[pyfunction]
-fn scan_text_signals_parallel(
-    py: Python<'_>,
-    paths: Vec<String>,
-) -> Vec<(String, usize, String)> {
-    py.allow_threads(|| {
+fn scan_text_signals_parallel(py: Python<'_>, paths: Vec<String>) -> Vec<(String, usize, String)> {
+    py.detach(|| {
         paths
             .into_par_iter()
             .flat_map_iter(|p| {
