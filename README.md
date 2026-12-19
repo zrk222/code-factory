@@ -10,6 +10,10 @@ Code Factory is a local proof layer for teams shipping AI-assisted code.
 See what your tests actually catch, then carry the evidence from requirements
 through build, design and release review.
 
+**Start with the staged change.** Run `factory check --staged` for offline feedback.
+Use `factory first-proof --mine` on trusted project tests to see which changes they catch.
+[Set up the hook and signed workers](docs/START_HERE.md#daily-checks).
+
 **You can check code quality without a frontier model.** Write code yourself
 or use a local, open-source or hosted model. First Proof and the offline scan
 run without a model API key. [Try the same repair with a smaller model](docs/START_HERE.md#work-with-a-smaller-model)
@@ -102,7 +106,7 @@ Start with First Proof. For a full mission, SpecLine records intent, ForgeLine
 checks the build against it, HSF compiles recurring decisions, Prestige checks
 design, and FactoryLine ties the evidence together. AppForge packages the
 delivery evidence for app and mobile releases.
-The core works on Python 3.10+. The full `[factory]` install requires Python 3.11+.
+Source builds now require Python 3.11+. Published 0.54.0 still supports core-only use on 3.10. The full `[factory]` install requires Python 3.11+.
 The [offline application bundle](docs/RELEASE_CHANNELS.md#install-all-six-bricks-offline)
 installs FactoryLine and all five companions together.
 

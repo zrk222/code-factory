@@ -6,6 +6,17 @@ release-cadence admission. A blocked preflight stops automated publication; it
 does not change the state of an already published GitHub release or a manually
 uploaded artifact.
 
+Keep stable tags within the rolling cadence budget. Between releases, check a
+reviewed, green main commit in an isolated environment. Pin the full commit
+SHA in place of FULL_SHA and use Python 3.11 or later.
+
+```sh
+uvx --python 3.11 --from 'factoryline-code-factory @ git+https://github.com/zrk222/code-factory.git@FULL_SHA' factory check --staged
+```
+
+This builds from source. Record the SHA with the result and use the published,
+attested wheel for release verification. A source snapshot has no release tag.
+
 Required publication checks are the currently configured protected-main CI and
 channel-specific release gates. A scoped AI source review can inform the owner,
 but it is not a required status check, independent human approval, or proof of

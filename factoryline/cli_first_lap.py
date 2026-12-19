@@ -25,6 +25,7 @@ from .repo_coordination import (
     _staged_blob_digests,
     _remaining,
 )
+from .cli_foundations import _check_options
 from .cli_quality import (
     add_scan_parser as add_scan_parser,
     _scan_review_requested as _scan_review_requested,
@@ -34,7 +35,6 @@ from .cli_quality import (
     _write_scan_sarif_out as _write_scan_sarif_out,
     _print_scan_blocking_reason as _print_scan_blocking_reason,
     _print_scan_elapsed as _print_scan_elapsed,
-    _precommit_configuration as _precommit_configuration,
     _print_scan_gate as _print_scan_gate,
     _print_scan_gaps as _print_scan_gaps,
     _print_scan_evidence_command as _print_scan_evidence_command,
@@ -372,147 +372,6 @@ def _add_first_lap(sub):
     first_lap_verify.add_argument("--json", action="store_true")
 
 
-def _check_options(sub: Any) -> None:
-    check = sub.add_parser(
-        "check", help="one bounded local verdict for staged files or a clean PR"
-    )
-    check.add_argument(
-        "--run-bricks",
-        action="store_true",
-        help="run Assembly for approved, trusted --task missions before checking evidence",
-    )
-    check.add_argument(
-        "--autopilot",
-        metavar="FEATURE",
-        help="run a feature mission and its gates with --since BASE --trust-tests",
-    )
-    check.add_argument("--root", default=".")
-    check.add_argument(
-        "--recheck-repair",
-        type=Path,
-        metavar="RECEIPT",
-        help="verify an applied test patch against its pinned prior check",
-    )
-    check.add_argument(
-        "--prior-sha256", help="previous check receipt_sha256 from trusted storage"
-    )
-    check.add_argument(
-        "--watch",
-        action="store_true",
-        help="reuse one staged worker via prepare/check/quit lines on stdin; requires --json",
-    )
-    check.add_argument(
-        "--feature",
-        help="also verify this assembly feature against current local evidence",
-    )
-    check.add_argument(
-        "--physical-matrix",
-        type=Path,
-        help="require physical iOS and Android evidence for this commit",
-    )
-    check.add_argument(
-        "--billing-policy-sha256",
-        help="trusted exemption digest for the explicit or detected physical matrix",
-    )
-    check.add_argument(
-        "--check-deps",
-        action="store_true",
-        help="allow package names and versions to be checked with OSV on a clean revision",
-    )
-    check.add_argument(
-        "--heal-receipt",
-        type=Path,
-        help="approved Journey heal-verify receipt for the current Git patch",
-    )
-    check.add_argument(
-        "--heal-sha256", help="trusted SHA-256 of the full Journey receipt file"
-    )
-    manifests = check.add_mutually_exclusive_group()
-    manifests.add_argument(
-        "--native-manifest", help="reviewed native mutation on the changed paths"
-    )
-    manifests.add_argument(
-        "--typescript-manifest",
-        help="reviewed JavaScript or TypeScript mutation on the changed paths",
-    )
-    workers = check.add_mutually_exclusive_group()
-    workers.add_argument(
-        "--worker-config", help="use local signed native workers on a clean PR revision"
-    )
-    workers.add_argument(
-        "--deep",
-        dest="worker_config",
-        action="store_const",
-        const=".factory/native-worker-config.json",
-        help="run signed workers from .factory/native-worker-config.json with --since BASE",
-    )
-    check.add_argument(
-        "--task",
-        choices=("feature", "fix", "debug", "refactor", "dependency"),
-        help="require an explicit maintenance mission and its change evidence",
-    )
-    check.add_argument(
-        "--incident", type=Path, help="pinned sanitized production regression record"
-    )
-    check.add_argument("--incident-sha256", help="externally retained incident digest")
-    check.add_argument(
-        "--repair-oracle",
-        type=Path,
-        metavar="PATH",
-        help="try one test-only assertion in a disposable copy using sealed expected results",
-    )
-    check.add_argument(
-        "--intent-sha256", help="independently retained Oracle contract digest"
-    )
-    check.add_argument(
-        "--python",
-        type=Path,
-        metavar="PATH",
-        help="project interpreter with pytest (requires --trust-tests)",
-    )
-    scope = check.add_mutually_exclusive_group()
-    scope.add_argument(
-        "--staged", action="store_true", help="offline index scan (default)"
-    )
-    scope.add_argument(
-        "--since",
-        metavar="BASE",
-        help="scan clean checkout and check changes since BASE",
-    )
-    check.add_argument(
-        "--trust-tests",
-        action="store_true",
-        help="allow First Proof to execute project tests with your permissions",
-    )
-    check.add_argument(
-        "--strict", action="store_true", help="block on incomplete requested checks"
-    )
-    check.add_argument(
-        "--agent",
-        action="store_true",
-        help="require a sealed HSF harness, agent contract, complete coverage and a caught mutation",
-    )
-    check.add_argument(
-        "--budget",
-        type=int,
-        help="set a shared 1-300s deadline (default 10s per staged path up to 300s, 300s PR)",
-    )
-    check.add_argument(
-        "--explain", action="store_true", help="show the per-lane verdict and evidence"
-    )
-    for key, meaning in (
-        ("receipt", "imported local audit receipt"),
-        ("sha256", "expected receipt digest"),
-        ("project", "expected project ID"),
-        ("test", "expected audit ID"),
-        ("environment", "expected environment fingerprint"),
-    ):
-        check.add_argument(
-            "--redteam-" + key, help=meaning + " for an offline PR review"
-        )
-    check.add_argument("--json", action="store_true")
-
-
 DAILY_PARSERS = {
     "check": _check_options,
     "adopt": _add_adopt,
@@ -666,7 +525,7 @@ def _print_worker_coverage(rows):
         print("  Static-only scan. Local policy checks do not run native workers.")
     if any(r["state"] != "REVIEW_REQUIRED" for r in rows):
         print(
-            "  Verify the signed plan with factory adopt --verify-workers, then run factory check --since BASE --deep on a clean revision."
+            "  Verify the signed plan with factory adopt --verify-workers, then run factory scan --worktree locally or factory check --since BASE --deep on a clean revision."
         )
     else:
         print(
@@ -1911,6 +1770,11 @@ def _daily_coverage(args, root, deadline, report, snapshot):
         row, scan, paths, report["policy"], compiler=compiler
     )
     blocked = "BLOCKED" in (row["full_scan_state"], row["static_state"])
+    if getattr(args, "require_complete", False) and row["full_scan_state"] != "PASS":
+        blocked = True
+        scan_actions.append(
+            "The full scan must pass. Review missing lanes with factory scan . --deep --explain."
+        )
     if coverage := _worker_coverage(scan):
         row["worker_coverage"] = coverage
     if args.worker_config:
@@ -2381,6 +2245,9 @@ def _run_check(args):
 def _evaluate_check(args, *, preparing=False):
     import time
 
+    if getattr(args, "require_complete", False):
+        args.strict = True
+
     start = time.monotonic()
     budget = args.budget if args.budget is not None else (300 if args.since else 10)
     report = {
@@ -2742,6 +2609,7 @@ def _workspace_scan(args: Any) -> dict:
         source_partition=partition,
         deep=args.deep,
         bind_static_scope=not args.deep,
+        **({"worktree": True} if getattr(args, "worktree", False) else {}),
         worker_config=args.worker_config,
         oracle_options={
             name: getattr(args, name, None)
@@ -2876,12 +2744,27 @@ def _apply_scan_gate(result: dict, args: Any, baseline, completed: bool) -> int:
         result.pop("run_receipt_sha256", None)
         result["scan_sha256"] = compat_sha(result)
         result["run_receipt_sha256"] = compat_sha(result)
+    if getattr(args, "detailed_exit_codes", False):
+        return _detailed_scan_exit(result, gate, completed)
     code = {"PASS": 0, "FAIL": 1 if fail_on else 2}.get(gate["decision"], 2)
     if getattr(args, "require_complete", False) and (
         result.get("state") != "PASS" or result.get("verdict") != "PASS"
     ):
         code = 2
     return code if completed else 2
+
+
+def _detailed_scan_exit(result, gate, completed):
+    coverage = result.get("static_security", {}).get("audit_coverage", {})
+    if coverage.get("python_ast_security", coverage).get("reason") == "BUDGET":
+        return 5
+    if not completed or gate["decision"] == "BLOCKED":
+        return 2
+    if gate["decision"] == "FAIL":
+        return 1
+    if "INCOMPLETE" in (result.get("state"), result.get("verdict")):
+        return 4
+    return 0 if result.get("state") == result.get("verdict") == "PASS" else 2
 
 
 def _update_scan_baseline(args: Any, result: dict, baseline, completed: bool) -> int:
@@ -3012,6 +2895,8 @@ def _quiet_scan(args, result, code, rows):
         code
         or rows
         or result.get("source_partition")
+        or result.get("worktree")
+        or _worker_coverage(result)
         or result.get("fast_checks", {}).get("findings")
     ):
         return False
@@ -3039,6 +2924,27 @@ def _quiet_scan(args, result, code, rows):
         )
     )
     return True
+
+
+def _precommit_configuration() -> str:
+    return """repos:
+  - repo: local
+    hooks:
+      - id: code-factory-check
+        name: Code Factory staged check
+        entry: factory check --staged
+        language: system
+        pass_filenames: false
+        require_serial: true
+        stages: [pre-commit]
+      - id: factory-janitor-guard
+        name: The Janitor staged credential review
+        entry: factory ops janitor guard --staged --pre-commit
+        language: system
+        pass_filenames: false
+        require_serial: true
+        stages: [pre-commit]
+"""
 
 
 def _run_scan(args: Any) -> int:
@@ -3137,7 +3043,17 @@ def _print_scan_summary(result: dict, code: int, findings=lambda: 0) -> int:
     """Print the result, then the findings, then the gate and state lines."""
     gate = result.get("gate") or {}
     text, style = _scan_result_line(result)
-    if code and gate.get("decision") == "PASS":
+    if code == 4:
+        text, style = (
+            "INCOMPLETE · review missing evidence before relying on this result.",
+            "bold",
+        )
+    elif code == 5:
+        text, style = (
+            "BUDGET · file limit exceeded. No Python files were audited.",
+            "red",
+        )
+    elif code and gate.get("decision") == "PASS":
         text, style = (
             "Findings gate passed, but the scan did not meet all requirements.",
             "red",
@@ -3176,7 +3092,8 @@ def _print_scan_exit(code: int, detailed: bool) -> None:
     )
     print(
         f"exit     : {code}; 0=no blocking findings/checks (advisories may remain), "
-        "1=--fail-on met by new findings, 2=blocked/invalid or --strict policy unmet."
+        "1=--fail-on met by new findings, 2=blocked/invalid or --strict policy unmet. "
+        "Detailed codes also distinguish 1=findings, 4=incomplete, 5=budget."
     )
 
 
@@ -3191,6 +3108,14 @@ def _print_repo_scan(
     detailed: bool = True,
 ) -> None:
     print("factory scan\n" + "=" * 44)
+    if result.get("worktree"):
+        print("scope    : UNCOMMITTED working files · local evidence only")
+    workers = _worker_coverage(result)
+    missing = [row["language"] for row in workers if row["state"] == "NOT_RUN"]
+    if missing:
+        print(
+            f"Setup needed · {', '.join(missing)} · verify the signed worker plan with factory adopt --verify-workers"
+        )
     finding_count = _print_scan_summary(
         result, code, lambda: _print_scan_findings(result, hidden)
     )
@@ -3226,7 +3151,7 @@ def _print_repo_scan(
         )
     _print_oracle_hint(result)
     _print_scan_lane_blocks(result)
-    _print_worker_coverage(_worker_coverage(result))
+    _print_worker_coverage(workers)
     _print_scan_next_actions(result, finding_count, root, max_files)
     error = (
         result.get("message")
@@ -3237,7 +3162,7 @@ def _print_repo_scan(
         print(f"error    : {error}", file=sys.stderr)
     if not detailed:
         print(
-            "details  : factory scan --explain adds the coverage scope, "
+            "details  : factory scan . --explain adds the coverage scope, "
             "exit-code legend and evidence notes"
         )
 

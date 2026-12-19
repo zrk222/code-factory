@@ -21,8 +21,8 @@ _QUICK_HELP = """Code Factory - find the tests that would not notice your code b
 
 Start here:
   Check staged files factory check
-  Test my change     factory first-proof --since HEAD
   Try any one test   factory first-proof --mine
+  Test my change     factory first-proof --since HEAD
   Check a PR         factory first-proof --since origin/main
   Scan my code       factory scan --root .
   Get guidance       factory guide
@@ -63,6 +63,8 @@ def main(argv=None) -> int:
     """Show quick help and version probes without loading the command registry."""
     _configure_utf8_streams()
     values = list(sys.argv[1:] if argv is None else argv)
+    if values == ["scan", "--explain"]:
+        return scan_legend()
     if values in (["--help"], ["-h"]):
         print(_QUICK_HELP, end="")
         return 0
@@ -370,3 +372,12 @@ def optimal_worker_count(
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def scan_legend():
+    """Explain scan scope and CI exit codes without opening the workspace."""
+    print("""Scan scope · Python static analysis, advisory local patterns and configured workers.
+Run factory adopt --verify-workers to check the signed plan. Use factory scan . --explain to scan.
+Default exits · 0=no blocking checks, 1=--fail-on findings, 2=blocked, invalid, high findings or unmet strict policy, 3=entitlement.
+With --detailed-exit-codes · 0=PASS, 1=FINDINGS, 2=BLOCKED, 3=ENTITLEMENT, 4=INCOMPLETE, 5=BUDGET.""")
+    return 0

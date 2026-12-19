@@ -1060,7 +1060,7 @@ def test_precommit_hook_uses_staged_unmetered_scan():
     from factoryline.cli_first_lap import _precommit_configuration
 
     config = _precommit_configuration()
-    assert "factory scan --staged --sarif" in config
+    assert "factory check --staged" in config
     assert "--static-only" not in config
 
 
