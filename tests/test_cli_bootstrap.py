@@ -5651,6 +5651,7 @@ def test_t3_app_requires_unique_safe_project(tmp_path, monkeypatch):
     assert not t3_app(tmp_path, web)
     monkeypatch.setenv("T3CODE_THREAD_ID", "private")
     assert t3_app(tmp_path, web) == "web"
+    assert not t3_app(tmp_path, web * 129)
     assert t3_app(tmp_path, ["api/main.py"]) == "api"
     for other in (
         "api/main.py",

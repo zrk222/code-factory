@@ -49,7 +49,7 @@ Live uses a separate local viewer for each T3 thread when the host supplies
 `T3CODE_THREAD_ID`. The title shows a short hash. Reimport the updated project
 actions to wrap the commands. At launch, Live groups a single changed app
 under `apps/<name>/` or a top-level folder with a recognized project manifest.
-Mixed, empty or ambiguous changes stay at workspace scope. To keep the same
+Mixed, empty, ambiguous or large changes (over 256 paths) stay at workspace scope. To keep the same
 view after staging or switching apps, use an explicit public label.
 
 ```sh

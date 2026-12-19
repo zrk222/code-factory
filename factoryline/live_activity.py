@@ -3664,6 +3664,7 @@ def _thread_check(root, row, checkpoint, verified_head):
 
 
 def t3_workspace_summary(activity):
+    """Show attributable thread counters separately from workspace evidence."""
     if not activity:
         return []
     saved = activity["saved_tokens"]

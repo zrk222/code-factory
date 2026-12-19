@@ -37,7 +37,6 @@ from factoryline.studio import (
 
 def test_t3_usage_isolates_sessions_and_withholds_ambiguous_cost(tmp_path, monkeypatch):
     from factoryline import live_activity as live
-    from factoryline.adoption import _t3_workspace_summary
 
     def report(session, count):
         row = dict(
@@ -71,7 +70,7 @@ def test_t3_usage_isolates_sessions_and_withholds_ambiguous_cost(tmp_path, monke
     monkeypatch.setenv("T3CODE_THREAD_ID", "private-a")
     activity = live.workspace_activity(tmp_path, checkpoint=cp)
     assert activity["thread_usage"]["detail"]["usd"] == "0.125"
-    assert "Thread usage · 2 in · 3 out · $0.125" in _t3_workspace_summary(activity)
+    assert "Thread usage · 2 in · 3 out · $0.125" in live.t3_workspace_summary(activity)
     report("b", 7)
     monkeypatch.setenv("T3CODE_THREAD_ID", "private-b")
     report("b", 8)

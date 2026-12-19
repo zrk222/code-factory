@@ -197,6 +197,18 @@ def _app_folder(root, name):
     return folder if folder.is_dir() else ""
 
 
+def _single_app(root, names):
+    if len(names) > 256:
+        return ""
+    folder = None
+    for name in names:
+        current = _app_folder(root, name)
+        if not current or folder and current != folder:
+            return ""
+        folder = current
+    return folder.name if folder else ""
+
+
 def t3_app(root: Path, paths=None, app=None) -> str:
     """Select only an activity label. Never filter audit inputs."""
     selected = app or os.environ.get("FACTORY_LIVE_APP", "")
@@ -207,9 +219,6 @@ def t3_app(root: Path, paths=None, app=None) -> str:
             return ""
         root = root.resolve(strict=True)
         names = _t3_changes(root) if paths is None else paths
-        folders = {_app_folder(root, name) for name in names}
-        if len(folders) == 1 and (folder := folders.pop()):
-            return folder.name
+        return _single_app(root, names)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-        pass
-    return ""
+        return ""
