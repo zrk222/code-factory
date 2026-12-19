@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from factoryline import cli_deep_audit as cda
+import factoryline.cli_deep_audit as cda
 
 APP = "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a - b\n"
 APP_CHANGED = (
