@@ -1530,6 +1530,28 @@ def test_import_coupling_oversized_guard_changelog_and_precommit_hooks(tmp_path)
     assert cl_res["referenced_prs"]
 
 
+def test_coupling_includes_subpackages_and_keys_cache_by_import_context(tmp_path):
+    package = tmp_path / "pkg"
+    for part in ("left", "right"):
+        folder = package / part
+        folder.mkdir(parents=True)
+        (folder / "__init__.py").write_text("from . import worker\n")
+        (folder / "worker.py").write_text("def f():\n    from . import local\n")
+    (package / "left/local.py").write_text("from .. import api\n")
+    (package / "right/local.py").write_text("import pkg.right.worker\n")
+    (package / "api.py").write_text("from pkg.left import worker\n")
+    report = {}
+    stats = architecture_guard.measure_import_coupling(package, report=report)
+    assert stats == {
+        "module_count": 7,
+        "largest_import_cycle": 3,
+        "function_local_imports": 2,
+    }
+    assert report["modules"]["left.worker"]["cycle_size"] == 3
+    assert report["modules"]["right.worker"]["cycle_size"] == 2
+    assert architecture_guard.measure_import_coupling(package) == stats
+
+
 def test_coupling_counts_nested_import_statements_once_and_detects_alias_edges(
     tmp_path,
 ):

@@ -11,7 +11,7 @@ api.osv.dev only when the lookup is explicitly requested and a manifest exists.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from functools import partial
+from functools import cache, partial
 from itertools import islice
 from pathlib import Path
 import base64
@@ -22,9 +22,9 @@ import re
 from typing import Any
 
 from ..protocol import POLYGLOT_SUFFIXES, polyglot_language
-from ..deep_audit_io import source_language
+from ..runtime_audit_process import git_inventory_names
 from . import library_breaches as lb
-from .core import EXT_LANG, iter_source_files, scan_tree
+from .core import EXT_LANG, iter_source_files, scan_tree, source_language
 
 SCHEMA = "factory.fast-checks.v1"
 MAX_SENSOR_FILES = 10000
@@ -520,7 +520,9 @@ def _env_warning(rel: str, name: str, staged: bool) -> str:
     )
 
 
-def _env_rows(rel: str, text: str, ignored, staged: bool = False) -> list[dict]:
+def _env_rows(
+    rel: str, text: str, ignored, staged: bool = False, tracked: bool = False
+) -> list[dict]:
     rows, server_line, server_name = [], 0, ""
     for number, line in enumerate(text.splitlines(), 1):
         match = None if line.lstrip().startswith("#") else _ENV_LINE.match(line)
@@ -532,9 +534,10 @@ def _env_rows(rel: str, text: str, ignored, staged: bool = False) -> list[dict]:
             rows.append(_launch_row("LAUNCH-KEY-002", rel, number, message))
         elif value and not server_line and not _PUBLIC_NAME.match(name):
             server_line, server_name = number, name
-    if server_line and not rel.endswith(_ENV_TEMPLATES) and not ignored(rel):
-        message = _env_warning(rel, server_name, staged)
-        rows.append(_launch_row("LAUNCH-ENV-003", rel, server_line, message, "warning"))
+    if server_line and not rel.endswith(_ENV_TEMPLATES):
+        rows.extend(
+            _env_exposure(rel, server_line, server_name, ignored, staged, tracked)
+        )
     return rows
 
 
@@ -608,13 +611,64 @@ def _ignore_state(path: str, is_dir: bool, layers) -> bool | None:
     return state
 
 
-def _gitignored(root: Path, *, captured=None) -> tuple[Any, set[str]]:
+def _launch_env_finding(rel: str, *, tracked: bool = False) -> dict:
+    if tracked:
+        return dict(
+            id="tracked_env",
+            category="secrets",
+            blocker=True,
+            severity_label="Must fix before launch",
+            title=f"Secret file '{rel}' is tracked by Git",
+            consequence="Ignore rules do not remove files from the Git index.",
+            where=rel,
+            fix_label="Untrack the file and rotate any exposed keys",
+            fix_preview="Use git rm --cached to keep the local file. Keep its path ignored.",
+            undoable=False,
+        )
+    return dict(
+        id="unignored_env",
+        category="secrets",
+        blocker=True,
+        severity_label="Must fix before launch",
+        title=f"Secret file '{rel}' is not protected by .gitignore",
+        consequence="Pushing to GitHub will expose your private keys.",
+        where=rel,
+        fix_label="Add .env files to .gitignore",
+        fix_preview=f"{Path(rel).name}\n",
+        undoable=True,
+    )
+
+
+def _env_exposure(rel, line, name, ignored, staged, tracked):
+    covered = not staged and ignored(rel)
+    if covered and not tracked:
+        return []
+    message = (
+        f"{rel} is tracked by Git. Ignore rules cannot remove it from the index. "
+        "Untrack the file, keep it ignored and rotate any exposed keys."
+        if tracked
+        else _env_warning(rel, name, staged)
+    )
+    return [
+        _launch_row(
+            "LAUNCH-ENV-003",
+            rel,
+            line,
+            message,
+            "warning",
+            tracked=tracked,
+            already_ignored=covered,
+        )
+    ]
+
+
+def _gitignored(root: Path, *, captured=None) -> tuple[Any, set[str], Any]:
     """Git's ignore check for one path, with nested .gitignore files."""
-    cache: dict[str, list] = {}
+    rules_by_folder: dict[str, list] = {}
     unreadable: set[str] = set()
 
     def rules(folder: str) -> list:
-        if folder not in cache:
+        if folder not in rules_by_folder:
             path = root / folder / ".gitignore"
             if captured is not None:
                 text = captured.get(path.relative_to(root).as_posix(), "")
@@ -623,8 +677,10 @@ def _gitignored(root: Path, *, captured=None) -> tuple[Any, set[str]]:
             if text is None:
                 unreadable.add(f"{folder}/.gitignore".lstrip("/"))
             lines = (text or "").splitlines()
-            cache[folder] = [rule for rule in map(_ignore_rule, lines) if rule]
-        return cache[folder]
+            rules_by_folder[folder] = [
+                rule for rule in map(_ignore_rule, lines) if rule
+            ]
+        return rules_by_folder[folder]
 
     def ignored(rel: str) -> bool:
         parts = rel.split("/")
@@ -634,7 +690,17 @@ def _gitignored(root: Path, *, captured=None) -> tuple[Any, set[str]]:
             return True
         return bool(_ignore_state(rel, False, layers))
 
-    return ignored, unreadable
+    @cache
+    def index():
+        if not any(os.path.lexists(p / ".git") for p in (root, *root.parents)):
+            return set()
+        try:
+            return git_inventory_names(root, True, pathspecs=(".env*", "*/.env*"))
+        except (ValueError, OSError):
+            unreadable.add(".git/index")
+            return set()
+
+    return ignored, unreadable, lambda rel: rel in index()
 
 
 def _launch_section(root: Path, names=None) -> tuple[dict, list[dict]]:
@@ -642,13 +708,11 @@ def _launch_section(root: Path, names=None) -> tuple[dict, list[dict]]:
     files, omitted, supabase = _launch_inputs(root, names)
     rls, tables = _rls_rows(files["sql"]) if supabase else ([], 0)
     staged = names is not None
-    ignored, unreadable = _gitignored(root)
+    ignored, unreadable, tracked = _gitignored(root)
     rows = rls + [
         row
         for rel, text in files["env"]
-        for row in _env_rows(
-            rel, text, (lambda _: False) if staged else ignored, staged
-        )
+        for row in _env_rows(rel, text, ignored, staged, not staged and tracked(rel))
     ]
     omitted += len(unreadable)
     rows += [row for rel, text in files["client"] for row in _client_rows(rel, text)]

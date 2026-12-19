@@ -2652,13 +2652,17 @@ def _find_missing_env_refs(
     return referenced
 
 
-def _scan_env_hygiene(workspace, files_text: dict[str, str]) -> list[dict]:
+def _scan_env_hygiene(workspace, files_text: dict[str, str]) -> tuple[list[dict], int]:
     from .appforge_quality_audit import launch_finding
 
-    from .security_sensors.fast_checks import _gitignored, _private_env_name
+    from .security_sensors.fast_checks import (
+        _gitignored,
+        _private_env_name,
+        _launch_env_finding,
+    )
 
     findings: list[dict] = []
-    ignored, _ = _gitignored(workspace, captured=files_text)
+    ignored, unreadable, tracked = _gitignored(workspace, captured=files_text)
     defined_env: set[str] = set()
     has_env = False
     for rel, text in files_text.items():
@@ -2669,22 +2673,16 @@ def _scan_env_hygiene(workspace, files_text: dict[str, str]) -> list[dict]:
         for line in text.splitlines():
             if "=" in line and not line.lstrip().startswith("#"):
                 defined_env.add(line.split("=", 1)[0].strip())
-        if _private_env_name(name) and not ignored(rel):
-            findings.append(
-                launch_finding(
-                    f"unignored_env_{name.replace('.', '_')}",
-                    category="secrets",
-                    blocker=True,
-                    title=f"Secret file '{rel}' is not protected by .gitignore",
-                    consequence="Pushing your project to GitHub will publish your private keys and passwords.",
-                    where=rel,
-                    fix_label="Add .env files to .gitignore",
-                    fix_preview=f"{name}\n",
-                    undoable=True,
-                )
-            )
+        if not _private_env_name(name):
+            continue
+        in_index = tracked(rel)
+        if in_index or not ignored(rel):
+            finding = _launch_env_finding(rel, tracked=in_index)
+            if not in_index:
+                finding["id"] = f"unignored_env_{name.replace('.', '_')}"
+            findings.append(finding)
     if not has_env:
-        return findings
+        return findings, 0
     referenced = _find_missing_env_refs(files_text, defined_env)
     if referenced:
         missing = sorted(referenced)[:6]
@@ -2701,7 +2699,7 @@ def _scan_env_hygiene(workspace, files_text: dict[str, str]) -> list[dict]:
                 undoable=True,
             )
         )
-    return findings
+    return findings, len(unreadable)
 
 
 def _scan_broken_links(files_text: dict[str, str], routes: list[str]) -> list[dict]:
@@ -2753,7 +2751,9 @@ def run_no_test_launch_check(
     findings: list[dict] = []
     for rel, text in files_text.items():
         findings.extend(scan_launch_file_security(rel, text, is_supabase=is_supabase))
-    findings.extend(_scan_env_hygiene(workspace, files_text))
+    env_findings, missing = _scan_env_hygiene(workspace, files_text)
+    findings.extend(env_findings)
+    skipped += missing
     findings.extend(_scan_broken_links(files_text, stack["routes"]))
     return translate_launch_report(
         stack, findings, skipped_files=skipped, live_url=live_url

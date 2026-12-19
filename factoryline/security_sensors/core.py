@@ -18,6 +18,94 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable, Iterator
 
+LANGUAGES = {
+    "python": ".py .pyi",
+    "javascript": ".js .jsx .mjs .cjs",
+    "typescript": ".ts .tsx .mts .cts",
+    "java": ".java",
+    "kotlin": ".kt .kts",
+    "go": ".go",
+    "rust": ".rs",
+    "swift": ".swift",
+    "c": ".c .h",
+    "cpp": ".cpp .cc .cxx .hpp",
+    "csharp": ".cs",
+    "ruby": ".rb .erb .gemspec",
+    "php": ".php .phtml",
+    "shell": ".sh .bash .zsh",
+    "powershell": ".ps1 .psm1 .psd1",
+    "web": ".html .htm .vue .svelte .css .scss",
+    "configuration": ".json .jsonc .yml .yaml .toml .ini .cfg .xml .gradle .tf .tfvars .properties .csproj .props .targets .sln .slnx .qls",
+    "dependency": ".lock .sum .dll .jar",
+    "archive": ".gz",
+    "batch": ".bat .cmd",
+    "codeql": ".ql .qll",
+    "source-fixture": ".fixture",
+    "patch": ".patch .diff",
+    "notebook": ".ipynb",
+    "data": ".md .rst .txt .adoc .csv .tsv .png .jpg .jpeg .gif .ico .webp .pdf .woff .woff2 .ttf .mp4 .wav .mp3",
+    "document-code": ".svg .mdc",
+    "structured-data": ".jsonl .sarif .cff",
+    "log": ".log",
+}
+LANGUAGE_BY_SUFFIX = {
+    ext: lang for lang, group in LANGUAGES.items() for ext in group.split()
+}
+DATA_BASENAMES = frozenset(
+    "license license-apache license-mit sha256sums notice authors codeowners "
+    ".gitignore .gitattributes .dockerignore .editorconfig".split()
+)
+DEPENDENCY_BASENAMES = frozenset(
+    "requirements.txt poetry.lock uv.lock package-lock.json yarn.lock go.mod go.sum cargo.lock packages.config packages.lock.json".split()
+)
+
+
+_SHEBANG_EXECUTABLE = re.compile(
+    rb"(?P<python>python(?:[23](?:\.[0-9]+)?)?)|(?P<javascript>node(?:js)?)|"
+    rb"(?P<php>php)|(?P<ruby>ruby)|(?P<swift>swift)|(?P<kotlin>kotlinc?)|"
+    rb"(?P<powershell>(?:pwsh|powershell)(?:\.exe)?)|"
+    rb"(?P<shell>sh|bash|dash|ash|ksh|zsh)"
+)
+
+
+def _interpreter_language(first: bytes) -> str:
+    """Recognize the explicit executable in a direct or simple env shebang."""
+    directive = first[2:].removesuffix(b"\r").strip(b" \t")
+    if not directive.startswith(b"/") or b"\0" in directive or b"\r" in directive:
+        return "unknown"
+    command, *args = re.split(rb"[ \t]+", directive, maxsplit=3)
+    if command.rsplit(b"/", 1)[-1] == b"env":
+        if len(args) == 1:
+            command = args[0]
+        elif args and args[0] == b"-S":
+            command = args[1]
+        else:
+            return "unknown"
+        # env -S can change the executable through expansion, quoting or escaping.
+        if not re.fullmatch(rb"[A-Za-z0-9_./+-]+", command):
+            return "unknown"
+    match = _SHEBANG_EXECUTABLE.fullmatch(command.rsplit(b"/", 1)[-1])
+    return match.lastgroup if match else "unknown"
+
+
+def source_language(name: str, raw: bytes) -> str:
+    """Classify source paths and interpreter markers."""
+    path = Path(name)
+    suffix, base = path.suffix.lower(), path.name.lower()
+    if base in {"dockerfile", "makefile", "justfile", "procfile"}:
+        return "configuration"
+    if base in DEPENDENCY_BASENAMES:
+        return "dependency"
+    if raw.startswith(b"#!"):
+        line_end = raw.find(b"\n")
+        return _interpreter_language(raw if line_end < 0 else raw[:line_end])
+    if base in {".npmrc", ".vscodeignore", "manifest.in", "env.example"}:
+        return "configuration"
+    if base in DATA_BASENAMES:
+        return "data"
+    return LANGUAGE_BY_SUFFIX.get(suffix, "ruby" if base == "gemfile" else "unknown")
+
+
 # Each rule: rule_id, severity, cwe, message, pattern; optional `unless` is a
 # regex that suppresses the finding when it matches the same line (e.g. an
 # integer cast on the input). Configuration rules use lexical context below.

@@ -30,6 +30,33 @@ MAX_OUTPUT = 8 * 1024 * 1024
 _GO_OFFLINE_BINARY = "/usr/local/go/bin/go"
 
 
+def git_inventory_names(
+    root: Path, tracked: bool, *, ignored: bool = False, pathspecs: tuple[str, ...] = ()
+) -> set[str]:
+    """List Git paths relative to root, rejecting partial, timed-out or truncated output."""
+    with tempfile.TemporaryDirectory(prefix="factory-inventory-") as scratch:
+        output = Path(scratch) / "paths"
+        argv = ["git", "-c", "core.fsmonitor=false", "ls-files", "-z"]
+        argv += ["--cached"] if tracked else ["--others", "--exclude-standard"]
+        if ignored:
+            argv += ["--ignored"]
+        if pathspecs:
+            argv.extend(["--", *pathspecs])
+        facts = run_bounded_command(
+            argv, root, 5 if pathspecs else 30, Path(scratch), stdout_path=output
+        )
+        if (
+            facts["exit_code"] != 0
+            or facts["timed_out"]
+            or facts["output_limit_exceeded"]
+            or not facts["cleanup_confirmed"]
+        ):
+            raise OSError("Git inventory failed or exceeded bounds")
+        return set(output.read_bytes().decode("utf-8", errors="strict").split("\0")) - {
+            ""
+        }
+
+
 def _offline_go_roots(source: Path) -> list[Path]:
     roots = []
     for directory, children, files in os.walk(source):
