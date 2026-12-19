@@ -38,9 +38,19 @@ The repository keeps its acceptance contracts in `specs/ssat/`. Assembly and
 `factory continue` look first in `specs/`, then `specs/ssat/`, then the two
 legacy root locations. Existing projects can leave their files in place.
 
-The `packages/` directory is reserved for Code Factory workspace distributions.
-Local audit must remain usable without installing Assembly. Only an explicit
-feature request can start Assembly. Read-only clients cannot approve a stage.
+Run `factoryd --panel` from the main distribution for local checks. Add the
+companions with `uv tool install 'factoryline-code-factory[assembly]'` when
+you want Assembly. The existing `[factory]` extra uses the same pins.
+Only an explicit feature request can start Assembly.
+
+For contributors, `uv build --all-packages --wheel` builds the main CLI and
+four standalone workspace wheels. The main CLI bundles the same read-only
+`factory_core.contracts` code as `factoryline-core` to keep existing installs
+self-contained. From the monitored project, `factory-audit-ui` prints the
+daemon's local status. `factory-audit-mcp` exposes it over stdio as
+`factory.audit_status`. The `factory.plugins` Assembly entry point can suggest
+a command that rechecks staged changes. These clients cannot approve a stage.
+The standalone wheels are local builds. They do not install a scan engine.
 
 ## Daily checks
 

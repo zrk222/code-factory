@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added an `[assembly]` alias for the pinned companion tools and isolated
+  the local audit status reader from Assembly, MCP and UI dependencies.
+  Stale or malformed telemetry cannot authorize an Assembly handoff.
+
 - Local CLI audits are unlimited, including workspace, static and deep scans. The 0.54.1 wheel retains its scheduled workspace quota. Proof Agent allowances, external service terms and scan verdicts are unchanged.
 
 ## 0.54.1 (2026-12-19)
