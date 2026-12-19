@@ -661,6 +661,7 @@ def test_native_language_group_coverage_keeps_every_member(
 
 def test_polyglot_inventory_matches_worker_suffixes_without_assuming_execution(
     tmp_path,
+    monkeypatch,
 ):
     from factoryline.deep_audit_io import LANGUAGES
     from factoryline.protocol import POLYGLOT_SUFFIXES, polyglot_language
@@ -683,6 +684,25 @@ def test_polyglot_inventory_matches_worker_suffixes_without_assuming_execution(
     assert all(r["local_checked"] == r["sources"] for r in rows)
     assert all(r["worker_reason"] == "STATIC_ONLY" for r in rows)
     assert result["deep_audit"] is None and result["state"] != "PASS"
+
+    # The same inventory with an imported lane must preserve its original evidence.
+    from factoryline import adoption
+
+    finding = {"path": "app.js", "line": 1, "code": "EXAMPLE", "severity": "INFO"}
+    lane = {"findings": [finding], "state": "INCOMPLETE"}
+    evidence = {
+        "state": "INCOMPLETE",
+        "lanes": [],
+        "original": lane,
+        "next_actions": [],
+    }
+    monkeypatch.setattr(
+        adoption, "_scan_security_and_deep_audit", lambda *_: (lane, evidence, None)
+    )
+    deep = run_repo_scan(tmp_path, deep=True)
+    assert deep["static_security"]["findings"][0]["finding_id"]
+    assert "finding_id" not in deep["deep_audit"]["original"]["findings"][0]
+    assert all(row["covered"] == 0 for row in deep["worker_coverage"])
 
 
 def test_worker_coverage_rows_preserve_uncertainty_and_reject_duplicate_claims():
