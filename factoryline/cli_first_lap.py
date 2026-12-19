@@ -2202,6 +2202,10 @@ def _out_of_time(args, report, budget, exc):
 
 
 def _run_check(args):
+    if args.diff or args.lanes or args.install_hooks:
+        from .cli_deep_audit import run_check_lanes
+
+        return run_check_lanes(args)
     if args.watch:
         return _watch_checks(args)
     return _emit_check(args, _seal_check(_evaluate_check(args)))

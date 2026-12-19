@@ -1933,6 +1933,10 @@ def _check_options(sub: Any) -> None:
             "--redteam-" + key, help=meaning + " for an offline PR review"
         )
     check.add_argument("--json", action="store_true")
+    check.add_argument("--diff", action="store_true", help="run every diff lane")
+    check.add_argument("--lanes", help="diff lanes to run: lint,hollow,security")
+    check.add_argument("--install-hooks", action="store_true", help="add Lefthook jobs")
+    check.add_argument("--receipt", help="also write the lane result to this path")
 
 
 def _doctor_failures(checks: list) -> list:

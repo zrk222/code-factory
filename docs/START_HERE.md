@@ -422,6 +422,35 @@ smaller limit; an over-budget scan stops and reports the gap. Fix findings, run
 your existing tests, then rerun the affected checks. Reports show file locations
 and audited/discovered counts.
 
+### Diff lanes
+
+Plain `factory check` stays the fast daily verdict. Three opt-in lanes check
+only the files changed since the merge base with `--since` (default
+`origin/main`). `--diff` runs all three in order; `--lanes hollow,security` picks
+some. The run stops after the first failing lane and prints one plain-English
+verdict per lane:
+
+1. **lint** (target under 5 s): `ruff check`, `ruff format --check` (when the
+   project configures ruff format) and pyright (mypy when the project
+   configures it); `biome check` (eslint without Biome) and `tsc --noEmit` for
+   TS/JS.
+2. **hollow** (target 5 to 20 s): diff coverage, mutation and the hollow-test
+   audit. Coverage runs `diff-cover` when a coverage report exists. Otherwise it
+   traces the related tests and counts the changed lines they ran. Mutation runs
+   mutmut or StrykerJS on the changed functions. Without one, it uses CF's
+   sabotage lane, which breaks one changed function and expects a red test.
+3. **security** (target under 60 s): `semgrep scan --baseline-commit` and CF's
+   fast checks on the changed files.
+
+A missing tool is reported as skipped, with the package to install. It never
+fails the run unless you pass `--strict`. `--json` prints the result, and
+`--receipt PATH` also writes a hash-bound result file. With `--install-hooks`,
+Lefthook gets a `pre-commit` job for the lint lane and a `pre-push` job for the
+hollow lane. They are added to any existing `lefthook.yml`, and the rest of the
+file is left unchanged. Timings depend on the project. The hollow lane runs the
+related tests, and the sabotage fallback runs them twice, so it often exceeds
+the 20 s target.
+
 ## Other ways to install
 
 - With pipx, run `pipx run --spec factoryline-code-factory factory first-proof`.
