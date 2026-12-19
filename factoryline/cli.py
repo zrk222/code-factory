@@ -4736,7 +4736,7 @@ def _dispatch(argv=None) -> int:
 def main(argv=None) -> int:
     """Record one lifecycle receipt around the command dispatcher."""
     from .cli_first_lap import _root_from_argv
-    from .ops_telemetry import is_read_only_command, record_lifecycle
+    from .ops_telemetry import is_read_only_command
 
     started = time.monotonic()
     values = list(sys.argv[1:] if argv is None else argv)
@@ -4750,33 +4750,34 @@ def main(argv=None) -> int:
     except BaseException as exc:
         # Help exits 0 before any command runs: nothing to record.
         if not (read_only or getattr(exc, "code", 1) in (0, None)):
-            try:
-                record_lifecycle(
-                    root,
-                    values,
-                    started_monotonic=started,
-                    exit_code=2,
-                    status="error",
-                    error_code=type(exc).__name__,
-                )
-            except Exception:
-                pass
+            _record_exit(
+                root, values, started, 2, "error", error_code=type(exc).__name__
+            )
         raise
     if values[:2] != ["runtime-audit", "mutation-diff"]:
         _notify_interactive_update(values, code)
     if not read_only:
-        try:
-            record_lifecycle(
-                root,
-                values,
-                started_monotonic=started,
-                exit_code=code,
-                status="completed" if code == 0 else "blocked",
-            )
-        except Exception:
-            # Telemetry must never change the command's release semantics.
-            pass
+        _record_exit(
+            root, values, started, code, "completed" if code == 0 else "blocked"
+        )
     return code
+
+
+def _record_exit(root, values, started, code, status, **details):
+    from .ops_telemetry import record_lifecycle
+
+    try:
+        record_lifecycle(
+            root,
+            values,
+            started_monotonic=started,
+            exit_code=code,
+            status=status,
+            **details,
+        )
+    except Exception:
+        # Telemetry must never change the command's release semantics.
+        pass
 
 
 def _notify_interactive_update(argv, exit_code: int) -> None:

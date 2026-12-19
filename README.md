@@ -453,16 +453,12 @@ establish complete coverage. The default command can return 0 with
 
 **Code Factory 0.54.1**
 
-- **Check while you edit.** Run `factoryd --panel` to watch saves and staged changes locally. Select a named Assembly when you want to build. Tests require explicit trust.
-- **Find the next action.** Senior mode keeps Git context, timing, findings and First Proof in view. Guided mode walks through the required decisions.
-- **Compile web and agent UI starters in one pass.** The compiler writes one final file map and leaves Forge state to ForgeLine.
-
-- **See which check comes next.** Choose Guided, Professional or Mission Control in Live. Follow the seven bricks from the current change to its evidence.
-- **Prove a repair.** Rehearse a First Proof assertion in isolation. Recheck the same change before accepting the repair.
-- **Catch conflicts before merge.** Review interactions between queued changes and inspect local fleet results.
-- **Check account isolation.** Signed test users exercise REST and MCP access in both directions on isolated databases. Public readiness passed. Production account isolation and paid redemption remain unverified.
-- **Keep high-risk findings visible.** Critical and credential findings cannot receive new risk acceptances. Reviewed false-positive disputes require a different approver and expire within 30 days. Existing legacy acceptances lapse on January 20, 2027.
-- **Q16 remains unscored.** This release makes no new held-out recall or precision claim.
+- **Assembly** generates a single final output map for web and agent UI starters and avoids creating disposable Forge state. A missing plan or sequence position now identifies what to restore. Product-specific proof and approvals remain required.
+- **Daily checks** add selectable lint, hollow-test and security lanes for diffs. Senior mode pins project and revision details, scoped findings, First Proof, duration and next action. Missing measurements display a dash.
+- **Analysis** isolates cached syntax trees from mutation and checks helper identity before reuse. Command startup avoids constructing unrelated parsers on the bare path.
+- **Release scope** includes the owner-approved cadence exception for core v0.54.1. Editor releases remain separate. Q16 is unscored. Live paid redemption and production tenant isolation remain unverified.
+- **Local workflows** — choose local Auto-audit, a named Assembly, or both in [Guided or Pro](docs/START_HERE.md#choose-a-workflow). `factoryd --panel` watches saves and staged changes. First Proof requires trusted tests. Agents can read the same status with `factory.audit_status`.
+- **Upgrade requirement** — core and companion installs require Python 3.11+. The 0.54.0 wheel still allows 3.10 for core alone. Doctor now exits nonzero for a failed companion check.
 - [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.54.1)
 
 ## Reference
