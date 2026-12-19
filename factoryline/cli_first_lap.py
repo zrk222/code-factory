@@ -15,6 +15,7 @@ from typing import Any
 from .repo_coordination import (
     CheckDeadline,
     _INDEX_DIFF,
+    _commit_diff,
     _check_digest,
     _check_dirty as _check_dirty,
     _check_git as _check_git,
@@ -566,13 +567,14 @@ def _check_scan(scan, staged):
     security = scan["static_security"]
     coverage = security["audit_coverage"]
     fast = scan.get("fast_checks") or {}
-    scope = scan.get("staged_scope") or {}
+    scope = scan.get("staged_scope") or scan.get("commit_scope") or {}
     if scan["state"] not in {"PASS", "INCOMPLETE", "BLOCKED"}:
         raise ValueError("Unexpected scan state. Check the analysis environment.")
     if staged and scope.get("kind") != "git_index":
         raise ValueError("Missing Git index evidence. Re-run factory scan --staged.")
     row = {
         "lane": "scan",
+        "scan_scope": scope.get("kind", "workspace"),
         "full_scan_state": scan["state"],
         "static_state": security["state"],
         "audited": _evidence_count(coverage.get("files_audited", 0)),
@@ -654,10 +656,10 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
         )
     if row.get("text_integrity", {}).get("omitted_count"):
         gaps.append(
-            "Review staged text omissions. Check the file budget and TOML parser availability."
+            "Review text omissions. Check the file budget and TOML parser availability."
         )
     if row["omitted"]:
-        gaps.append("Inspect excluded, deleted or nonregular staged paths.")
+        gaps.append("Inspect excluded, deleted or nonregular changed paths.")
     if _pattern_status(row) == "incomplete" or (row["leads"] and policy != "observe"):
         gaps.append(
             "Inspect offline pattern coverage and advisory leads with factory scan."
@@ -1409,9 +1411,39 @@ def _watch_verify_blobs(root, deadline, rows, expected):
         raise ValueError("Staged Git blob bytes changed. Retry the check.")
 
 
+def _commit_scan(root, deadline, report, snapshot):
+    """Only ordinary review may use a change-scoped scan."""
+    base, head = snapshot["base"], snapshot["head"]
+    result = _check_child(
+        root, deadline, "scan", "--staged", "--commit-range", base, head
+    )
+    scope = result.get("commit_scope") or {}
+    expected = {
+        "kind": "committed_changes",
+        "base": base,
+        "head": head,
+        "change_sha256": snapshot["change_sha256"],
+    }
+    if any(scope.get(k) != v for k, v in expected.items()):
+        report["snapshot_changed"] = True
+        raise ValueError("Git snapshot changed during capture. Retry the check.")
+    _check_digest(result, "run_receipt_sha256")
+    return result
+
+
 def _daily_scan_lane(args, root, deadline, report, snapshot):
     cache = getattr(args, "_warm", None)
     if cache is None:
+        if args.since and not any(
+            (
+                args.worker_config,
+                args.check_deps,
+                report["policy"] == "block",
+                report["required_security"],
+                report["missions"],
+            )
+        ):
+            return _commit_scan(root, deadline, report, snapshot)
         flags = ["--static-only" if args.since else "--staged"]
         if args.worker_config:
             flags = ["--deep", "--worker-config", args.worker_config]
@@ -1862,11 +1894,14 @@ def _daily_proof(args, root, deadline, report, snapshot, blocked):
     return False
 
 
+_DAILY_DEFAULT_LIMIT = 90
+
+
 def _daily_check(args, root, deadline, report, *, preparing=False):
     snapshot, rules = _daily_inputs(args, root, deadline, report)
     if args.budget is None and not args.since:
         # Extend the original clock once. No new Git reads or second scan.
-        budget = min(300, 10 * max(1, len(snapshot["paths"])))
+        budget = min(_DAILY_DEFAULT_LIMIT, 10 * max(1, len(snapshot["paths"])))
         deadline += budget - report["budget_seconds"]
         report["budget_seconds"] = budget
     report["required_security"] = sorted(
@@ -2174,6 +2209,8 @@ def _print_daily_check(report):
         print("  Required evidence missing: " + ", ".join(missing))
     for lane in report["lanes"]:
         print(f"  {lane['lane']}  {lane['state']}")
+        if lane.get("scan_scope") == "committed_changes":
+            print("  Changed files only. Use --strict for workspace context.")
         _print_text_integrity(lane.get("text_integrity"))
         _print_file_policy(lane.get("file_policy"))
         _print_worker_coverage(lane.get("worker_coverage"))
@@ -2205,7 +2242,7 @@ def _out_of_time(args, report, budget, exc):
         + (
             ""
             if args.since
-            else " Retry the same check with --budget 300 or run a clean PR check with --since origin/main."
+            else " Review the slow lane or run a clean PR check with --since origin/main."
         )
     )
     return "BLOCK" if required else "INCOMPLETE"
@@ -2228,7 +2265,11 @@ def _evaluate_check(args, *, preparing=False):
         args.strict = True
 
     start = time.monotonic()
-    budget = args.budget if args.budget is not None else (300 if args.since else 10)
+    budget = (
+        args.budget
+        if args.budget is not None
+        else (_DAILY_DEFAULT_LIMIT if args.since else 10)
+    )
     report = {
         "schema": "factory.check.v1",
         "scope": "pr" if args.since else "staged",
@@ -2288,8 +2329,15 @@ def _emit_check(args, report):
     elif report["verdict"] != "PASS" or getattr(args, "explain", False) or args.strict:
         _print_daily_check(report)
     else:
+        label = (
+            "changed files only"
+            if any(
+                row.get("scan_scope") == "committed_changes" for row in report["lanes"]
+            )
+            else "local scope"
+        )
         summary = (
-            f"PASS · {report['scope']} check · {report['elapsed_ms']} ms · local scope"
+            f"PASS · {report['scope']} check · {report['elapsed_ms']} ms · {label}"
         )
         print(_paint(summary, "green"))
     return check_exit_code(report["verdict"])
@@ -2474,6 +2522,14 @@ def run(args: Any) -> int:
     return code
 
 
+def _offline_scan_child():
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="cmd")
+    add_scan_parser(commands)
+    commands.choices["scan"].add_argument("--commit-range", nargs=2)
+    return _run_scan(parser.parse_args())
+
+
 def _scan_staged(args: Any) -> dict:
     """Use the Janitor's bounded Git snapshot to scan index bytes offline."""
     from tempfile import TemporaryDirectory
@@ -2505,7 +2561,9 @@ def _scan_staged(args: Any) -> dict:
             "Staged scans use offline source checks on the captured Git index"
         )
     workspace = Path(args.root).resolve()
-    raw = _janitor_git(workspace, *_INDEX_DIFF)
+    commits = getattr(args, "commit_range", None)
+    diff = _commit_diff(*commits) if commits else _INDEX_DIFF
+    raw = _janitor_git(workspace, *diff)
     skipped = []
     changed, rows = _index_changes(raw, skipped=skipped)
     names = set(changed)
@@ -2532,8 +2590,12 @@ def _scan_staged(args: Any) -> dict:
                 captured={packet["path"]: packet["sha256"] for packet in packets},
             )
     result["text_integrity"] = integrity
-    result["staged_scope"] = {
-        "kind": "git_index",
+    result["commit_scope" if commits else "staged_scope"] = {
+        **(
+            dict(kind="committed_changes", base=commits[0], head=commits[1])
+            if commits
+            else dict(kind="git_index")
+        ),
         "change_sha256": hashlib.sha256(raw).hexdigest(),
         "captured": packets,
         "excluded": excluded,
@@ -2542,7 +2604,9 @@ def _scan_staged(args: Any) -> dict:
     }
     result["evidence_limits"].insert(
         0,
-        "Only changed, regular, bounded Git index blobs were available to this offline scan.",
+        "Only changed, regular, bounded Git commit blobs were scanned. Cross-file context outside this diff was not checked."
+        if commits
+        else "Only changed, regular, bounded Git index blobs were available to this offline scan.",
     )
     if integrity["findings"]:
         result.update(state="BLOCKED", verdict="BLOCKED")

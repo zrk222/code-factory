@@ -1271,14 +1271,9 @@ def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed
         if child is not None:
             return child
     launch = "import sys;sys.path.insert(0,sys.argv.pop(1));"
-    if command == "scan" and flags == ("--staged",):
-        # The outer check records the operation. Avoid constructing the entire CLI
-        # a second time for a fixed, offline request. Keep normal scan admission.
-        launch += (
-            "import argparse;from factoryline.cli_first_lap import add_scan_parser,_run_scan;"
-            "p=argparse.ArgumentParser();add_scan_parser(p.add_subparsers(dest='cmd'));"
-            "sys.exit(_run_scan(p.parse_args()))"
-        )
+    if command == "scan" and flags[:1] == ("--staged",):
+        # Commit pins are private to the isolated check child.
+        launch += "from factoryline.cli_first_lap import _offline_scan_child;sys.exit(_offline_scan_child())"
     else:
         launch += "from factoryline.cli_bootstrap import main;sys.exit(main())"
     return run_cli_detailed(

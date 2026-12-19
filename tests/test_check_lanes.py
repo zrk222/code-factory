@@ -605,14 +605,14 @@ def test_semgrep_scans_against_the_merge_base(repo, monkeypatch):
 
 
 def test_fast_checks_cover_changed_files_only(repo):
-    secret = "const k = process.env.VITE_API_SECRET;\n"
+    client_source = "const k = process.env.VITE_API_SECRET;\n"
     _git(repo, "checkout", "-q", "main")
-    (repo / "old.js").write_text(secret, encoding="utf-8")
+    (repo / "old.js").write_text(client_source, encoding="utf-8")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "an old finding")
     _git(repo, "checkout", "-q", "feat")
     _git(repo, "merge", "-q", "main")
-    (repo / "app.js").write_text(secret, encoding="utf-8")
+    (repo / "app.js").write_text(client_source, encoding="utf-8")
 
     step = cda._lane_fast_checks(cda.lane_context(repo, "main"))
 
