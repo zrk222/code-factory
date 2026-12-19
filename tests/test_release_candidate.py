@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 import factoryline.release_candidate as candidate
+from scripts import check_package_contents as contents
 from scripts import prepare_release_contract
 from test_intake_admission import _intake
 from test_supply_chain import _manifest, _write_zip
@@ -39,6 +41,104 @@ def test_source_manifest_keeps_docs_but_excludes_raster_previews(tmp_path, monke
         files.process_template_line(line)
     selected = {Path(name).as_posix() for name in files.files}
     assert selected == set(names) - {"docs/assets/preview.png", "docs/assets/demo.gif"}
+
+
+def _dist(tmp_path: Path, *, sdist_extra=(), wheel_extra=(), drop=()) -> Path:
+    import tarfile
+    import zipfile
+
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    licenses = ("LICENSE", "LICENSE-APACHE", "LICENSE-MIT", "NOTICE")
+    stem = "factoryline_code_factory-1.0.0rc1"
+    sdist_names = ["PKG-INFO", "factoryline/__init__.py", *licenses, *sdist_extra]
+    with tarfile.open(dist / f"{stem}.tar.gz", "w:gz") as archive:
+        for name in sdist_names:
+            if name in drop:
+                continue
+            source = tmp_path / "payload"
+            source.write_text("x", encoding="utf-8")
+            archive.add(source, arcname=f"{stem}/{name}")
+    wheel_names = [
+        "factoryline/__init__.py",
+        f"{stem}.dist-info/METADATA",
+        *(f"{stem}.dist-info/licenses/{name}" for name in licenses),
+        *wheel_extra,
+    ]
+    with zipfile.ZipFile(dist / f"{stem}-py3-none-any.whl", "w") as archive:
+        for name in wheel_names:
+            archive.writestr(name, "x")
+    return dist
+
+
+def test_package_contents_accept_the_allowlisted_archives(tmp_path):
+    assert contents.check_dist(_dist(tmp_path)) == []
+    assert contents.main([str(tmp_path / "dist")]) == 0
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ({"sdist_extra": ("evidence/run.json",)}, "unexpected sdist entry evidence"),
+        ({"sdist_extra": ("plans/next.md",)}, "unexpected sdist entry plans"),
+        ({"sdist_extra": ("docs/.env",)}, "forbidden file docs/.env"),
+        ({"sdist_extra": ("deploy/id_ed25519",)}, "forbidden file deploy/id_ed25519"),
+        (
+            {"sdist_extra": ("plugins/x/node_modules/a.js",)},
+            "forbidden folder in plugins/x/node_modules/a.js",
+        ),
+        ({"wheel_extra": ("tests/test_x.py",)}, "unexpected wheel entry tests"),
+        (
+            {"wheel_extra": ("factoryline/__pycache__/a.cpython-312.pyc",)},
+            "forbidden folder in factoryline/__pycache__/a.cpython-312.pyc",
+        ),
+        ({"drop": ("LICENSE-APACHE",)}, "missing LICENSE-APACHE"),
+    ],
+)
+def test_package_contents_reject_unlisted_or_unsafe_entries(tmp_path, case, expected):
+    problems = contents.check_dist(_dist(tmp_path, **case))
+    assert expected in problems
+    assert contents.main([str(tmp_path / "dist")]) == 1
+
+
+def test_release_archive_member_types_and_paths(tmp_path):
+    import stat
+    import tarfile
+    import zipfile
+
+    dist = _dist(tmp_path)
+    sdist = next(dist.glob("*.tar.gz"))
+    with tarfile.open(sdist, "w:gz") as archive:
+        directory = tarfile.TarInfo(sdist.name[:-7] + "/LICENSE")
+        directory.type = tarfile.DIRTYPE
+        archive.addfile(directory)
+        for kind in (tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE):
+            entry = tarfile.TarInfo(sdist.name[:-7] + "/docs/" + kind.decode())
+            entry.type = kind
+            entry.linkname = "README.md"
+            archive.addfile(entry)
+    with zipfile.ZipFile(next(dist.glob("*.whl")), "a") as archive:
+        entry = zipfile.ZipInfo("factoryline/link")
+        entry.external_attr = (stat.S_IFLNK | 0o777) << 16
+        archive.writestr(entry, "README.md")
+        archive.writestr("factoryline/../elsewhere", "")
+        archive.writestr("factoryline/.GIT/config", "")
+        raw = zipfile.ZipInfo("factoryline/other")
+        raw.filename = "factoryline/other\\path"
+        archive.writestr(raw, "")
+    problems = contents.check_dist(dist)
+    assert "missing LICENSE" in problems
+    assert sum("unsupported member" in p for p in problems) == 4
+    assert sum("unsafe path" in p for p in problems) == 2
+    assert "forbidden folder in factoryline/.GIT/config" in problems
+
+
+def test_package_contents_require_exactly_one_wheel_and_sdist(tmp_path):
+    dist = _dist(tmp_path)
+    next(dist.glob("*.tar.gz")).unlink()
+    assert contents.check_dist(dist) == [
+        "expected one wheel and one sdist, found 1 and 0"
+    ]
 
 
 def test_candidate_tag_must_match_package_version(tmp_path, monkeypatch):
@@ -1124,6 +1224,10 @@ def test_monthly_cap_receipt_flag_rejects_wrong_tag(
             "0.54.1",
             "Approve the v0.54.1 core-only exception",
         ),
+        (
+            "0.54.2",
+            "Publish 0.54.2 with a one-time core-only exception after all checks and signing pass",
+        ),
     ],
 )
 def test_core_cadence_exception_is_owner_source_and_run_bound(
@@ -1397,3 +1501,55 @@ def test_release_preflight_strict_mode_blocks_without_intake(
     assert any(
         item["code"] == "E_INTAKE_BINDING_REQUIRED" for item in result["blockers"]
     )
+
+
+def test_changelog_prs_use_exact_committed_release_and_merge_history(tmp_path):
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(tmp_path), *args], text=True
+        ).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Release Test")
+    git("config", "user.email", "release@example.invalid")
+    git("config", "commit.gpgsign", "false")
+    file = tmp_path / "CHANGELOG.md"
+    valid = "## 1.0.0 (2026-12-19)\n\n- Fix startup (#850).\n"
+    file.write_text(valid + "\n## 0.9.0 (2026-12-15)\n- Older (#5).\n", encoding="utf8")
+    git("add", "CHANGELOG.md")
+    git("commit", "-qm", "fix: startup (#850)")
+    commit = git("rev-parse", "HEAD")
+    file.write_text(valid.replace("#850", "#85"), encoding="utf8")
+    git("commit", "-qam", "docs: mention #85 while investigating")
+    assert candidate.verify_changelog_prs_in_commit(tmp_path, "1.0.0", commit)[
+        "referenced_prs"
+    ] == ["#850"]
+    file.write_text(valid, encoding="utf8")
+    result = candidate.verify_changelog_prs_in_commit(tmp_path, "1.0.0")
+    assert not result["ok"] and result["missing_prs"] == ["#85"]
+    assert not candidate.verify_changelog_prs_in_commit(tmp_path, "1.0.0", "--all")[
+        "ok"
+    ]
+    for broken in (
+        valid * 2,
+        valid.replace("12-19", "02-30"),
+        valid.replace("1.0.0", "1.0.0-rc1"),
+        valid.split("- Fix")[0],
+    ):
+        file.write_text(broken, encoding="utf8")
+        git("commit", "-qam", "docs: invalid release entry")
+        assert not candidate.verify_changelog_prs_in_commit(tmp_path, "1.0.0")["ok"]
+
+
+def test_release_notes_separate_candidates_and_pin_publish_step():
+    notes = "## 1.2.3rc1 (2026-12-19)\n- Preview.\n\n## 1.2.3 (2026-12-20)\n- Stable."
+    assert candidate._release_notes(notes, "1.2.3rc1") == "- Preview."
+    assert candidate._release_notes(notes, "1.2.3") == "- Stable."
+    workflow = (
+        Path(__file__).resolve().parents[1] / ".github/workflows/publish.yml"
+    ).read_text("utf8")
+    step = workflow.split("Verify changelog at the exact release commit", 1)[1].split(
+        "\n      - ", 1
+    )[0]
+    assert "steps.candidate.outputs.commit" in step
+    assert "verify_changelog_prs_in_commit(" in step and 'if not result["ok"]:' in step

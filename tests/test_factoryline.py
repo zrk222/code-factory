@@ -59,6 +59,28 @@ def test_runtime_version_matches_the_release():
     assert factoryline.__version__ == project["project"]["version"]
 
 
+def test_shipped_license_files_carry_the_full_dual_license_texts():
+    root = Path(__file__).resolve().parents[1]
+
+    def text(name):
+        return (root / name).read_text(encoding="utf-8")
+
+    apache_terms = (
+        "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION",
+        "9. Accepting Warranty or Additional Liability.",
+        "END OF TERMS AND CONDITIONS",
+    )
+    mit_grant = "Permission is hereby granted, free of charge"
+    assert all(term in text("LICENSE-APACHE") for term in apache_terms)
+    assert mit_grant in text("LICENSE-MIT")
+    assert "MIT OR Apache-2.0" in text("LICENSE")
+    assert text("NOTICE").startswith("Code Factory")
+    for adapter in ("editors/vscode/LICENSE", "editors/intellij/LICENSE"):
+        shipped = text(adapter)
+        assert mit_grant in shipped
+        assert all(term in shipped for term in apache_terms)
+
+
 def test_cli_mvp_builds_one_contained_web_starter_with_a_proof_path(tmp_path, capsys):
     from factoryline.cli import main
 

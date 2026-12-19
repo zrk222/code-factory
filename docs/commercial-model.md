@@ -1,9 +1,9 @@
 # Code Factory commercial model: decision record
 
-**Local auditing is unlimited on this branch.** Workspace scans, staged checks,
+**Local auditing is unlimited from 0.54.2.** Workspace scans, staged checks,
 Auto-audit, First Proof and Janitor do not consume an allowance.
 In 0.54.1, full workspace scans still count from February 2, 2027 UTC.
-The unlimited workspace change requires a newer build. Basic stays free.
+Upgrade to 0.54.2 for unlimited workspace scans. Basic stays free.
 Commercial allowances begin February 2 at 00:00 UTC. Both
 Full Suite Stripe links are active and the licence service is deployed.
 A live purchase and redemption remain unverified. RED-TEAM Pro is

@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "factoryline-ui"
+version = "0.1.0"
+description = "Read-only Code Factory audit ui adapter"
+requires-python = ">=3.11"
+dependencies = ["factoryline-core==0.1.0"]
+
+[tool.uv.sources]
+factoryline-core = { workspace = true }
+
+[tool.setuptools]
+packages = ["factory_ui"]
+
+[project.scripts]
+factory-audit-ui = "factory_ui:main"

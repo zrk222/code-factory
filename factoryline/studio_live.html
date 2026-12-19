@@ -1533,6 +1533,13 @@
     #auto-audit .audit-controls button { min-height:44px; }
     #audit-command { flex:1; min-width:min(100%,220px); width:auto; font: .8rem/1.5 ui-monospace,Consolas,monospace; }
     #audit-feature { width:min(100%,240px); }
+    #audit-start {background:#07684e;color:white;border:1px solid #00553e;font-weight:650;min-height:40px;padding:8px 16px}
+    #audit-start:hover:not(:disabled) {background:#00553e}
+    #audit-start:disabled {color:var(--muted);background:var(--panel);border-color:currentColor}
+    #audit-options {margin-top:10px}
+    #audit-options summary {font-size:.86rem;color:var(--muted)}
+    #audit-setup,#audit-copy-status {line-height:1.5;max-width:64ch}
+    #audit-start:focus-visible,#audit-options summary:focus-visible {outline:3px solid var(--accent);outline-offset:3px}
     #audit-paths button[aria-pressed="true"] { color:var(--accent); border-color:var(--accent); }
     #audit-paths { display:flex; gap:6px; flex-wrap:wrap; }
     #audit-receipt { font-family:ui-monospace,Consolas,monospace; }
@@ -1765,20 +1772,25 @@
         <ul id="audit-mutants" aria-label="Surviving mutations"></ul>
       </details>
       <details id="audit-launch" open>
-        <summary title="Open workflow commands (A)">Choose your workflow</summary>
+        <summary title="Choose a workflow (A)">Choose your workflow</summary>
         <div id="audit-paths" role="group" aria-label="Factory workflow">
-          <button type="button" data-audit-path="audit" aria-pressed="true">Audit</button>
-          <button type="button" data-audit-path="assembly" aria-pressed="false">Assembly</button>
+          <button type="button" data-audit-path="audit" aria-pressed="true">Check my code</button>
+          <button type="button" data-audit-path="assembly" aria-pressed="false">Build a feature</button>
           <button type="button" data-audit-path="both" aria-pressed="false">Both</button>
         </div>
-        <label id="audit-trust-wrap"><input type="checkbox" id="audit-trust"> Also run First Proof on staged code. Only enable this for trusted tests. They can use your environment and network.</label>
-        <p id="audit-approval">Run once in a terminal, then open the Live link. Local checks run on save and stage at no charge.</p>
-        <div id="audit-feature-wrap" hidden><label for="audit-feature">Feature name</label> <input class="search" id="audit-feature" maxlength="64" spellcheck="false" placeholder="my-feature" autocomplete="off" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}"></div>
-        <div class="audit-controls">
-          <input class="search" id="audit-command" aria-label="Terminal command" readonly value="factoryd --panel">
-          <button type="button" id="audit-copy">Copy command</button>
-          <span id="audit-copy-status" role="status"></span>
-        </div>
+        <p id="audit-approval">Check saved and staged changes on this computer. Local checks are free.</p>
+        <div id="audit-feature-wrap" hidden><label for="audit-feature">Feature name</label> <input class="search" id="audit-feature" maxlength="64" spellcheck="false" placeholder="checkout" autocomplete="off" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" aria-describedby="audit-approval"></div>
+        <button type="button" id="audit-start" aria-describedby="audit-approval">Set up automatic checks</button>
+        <span id="audit-copy-status" role="status"></span>
+        <details id="audit-options">
+          <summary>Terminal options</summary>
+          <p id="audit-setup">Open a terminal in your project folder. Paste the command, press Enter, then open the local link it prints.</p>
+          <label id="audit-trust-wrap"><input type="checkbox" id="audit-trust"> Include First Proof only if you trust this project. Tests can use your environment and network.</label>
+          <div class="audit-controls">
+            <input class="search" id="audit-command" aria-label="Terminal command" readonly value="factoryd --panel">
+            <button type="button" id="audit-copy">Copy command</button>
+          </div>
+        </details>
       </details>
     </section>
     <section id="senior-deck" aria-label="Senior Engineer Deck">
@@ -4340,6 +4352,7 @@
       pilotNode("pilot-info").hidden = mode!=="mission";
       weekly.open = mode==="mission";
       document.documentElement.dataset.view=mode;
+      document.getElementById("audit-options").open=mode!=="guided";
       document.getElementById("audit-details").open = mode!=="guided" || document.documentElement.dataset.cfMode==="senior";
     }
     setMode((compactPanel && query.get("view")==="guided" && displayChoice("view")) || query.get("view") || displayChoice("view"));
@@ -4713,12 +4726,11 @@
       else document.querySelector('[data-show="'+target+'"]')?.click();
     });
     pilotCheck.addEventListener("click",async()=>{
-      if (pilotCheck.disabled || pilotCheck.hidden || paused || failures) return;
+      if (pilotCheck.disabled || pilotCheck.hidden || paused || failures || !agentEpoch) return;
       requestingCheck=true;
       pilotCheck.disabled=true;
       pilotCheck.textContent="Requesting…";
       paintRetry();
-      if (!agentEpoch) return;
       ++checkGeneration;
       agentEpoch=null;
       stopStream();
@@ -4840,14 +4852,42 @@
       auditNode("command").placeholder = needsFeature && !valid ? "Enter a valid feature name" : "";
       auditNode("copy").disabled = !command;
       auditNode("copy-status").textContent = "";
-      auditNode("approval").textContent = auditPath==="audit" ?
-        "Run once in a terminal, then open the Live link. Local checks run on save and stage at no charge." :
-        auditPath==="assembly" ? "Start the Assembly workflow for one feature. Review its human approval checkpoints." :
-        "Watch locally. A passing staged audit starts one named mission when the working tree matches. Existing approvals still apply.";
+      auditNode("setup").textContent="Open a terminal in your project folder. Paste the command and press Enter. "+
+        (auditPath==="assembly" ? "Follow the approval prompts there." : "Open the local link it prints. Keep the terminal running.");
+      paintWorkflowAction();
       for (const b of auditPathButtons) b.setAttribute("aria-pressed", String(b.dataset.auditPath===auditPath));
     }
+    function paintWorkflowAction() {
+      const start=auditNode("start"), ops=latestLive?.ops;
+      const direct=auditPath==="audit" && !auditNode("trust").checked && !pilotCheck.hidden && Boolean(latestLive?.assistant?.state);
+      const resume=direct && ops?.factoryd && (ops.paused || ops.resolution_mode==="human_approval");
+      const valid=Boolean(auditNode("command").value);
+      start.disabled=!valid || (direct && (paused || !!failures || opsBusy || requestingCheck || (!resume && pilotCheck.disabled)));
+      const label=resume ? "Resume automatic checks" : direct ?
+        (pilotCheck.disabled ? pilotCheck.textContent : "Check staged changes now") :
+        auditPath==="assembly" ? "Set up this feature" : auditPath==="both" ? "Set up checks and build" : "Set up automatic checks";
+      if(start.textContent!==label) start.textContent=label;
+      const help=!valid ? "Name the feature first. Use letters, numbers, hyphens or underscores. Start with a letter or number." :
+        resume ? "Resume local checks on save and stage." : direct ?
+        (ops?.factoryd ? "Automatic checks are on. You can also check your staged changes now." : "Check the changes you’ve staged for your next commit. No project tests will run.") :
+        auditPath==="assembly" ? "Build this feature and pause at approval checkpoints." :
+        auditPath==="both" ? "Watch your edits. Start one build after staged checks pass and the project matches." :
+        "One-time terminal setup for this session. Then saved and staged changes are checked automatically, for free.";
+      if(auditNode("approval").textContent!==help) auditNode("approval").textContent=help;
+      return direct ? (resume ? "pause" : "check") : "setup";
+    }
+    auditNode("start").addEventListener("click",()=>{
+      const action=paintWorkflowAction();
+      if (auditNode("start").disabled) return;
+      if(action==="setup") {
+        auditNode("options").open=true;
+        auditNode("copy").click();
+      } else if(action==="pause") auditNode("pause").click();
+      else { pilotCheck.click(); paintWorkflowAction(); }
+    });
     for (const b of auditPathButtons) b.addEventListener("click", () => {
       auditPath=b.dataset.auditPath;
+      if(document.documentElement.dataset.view==="guided" && !auditNode("trust").checked) auditNode("options").open=false;
       updateAuditCommand();
       paintJourney(latestLive || {});
       if (auditPath!=="audit") auditNode("feature").focus();
@@ -4856,11 +4896,13 @@
     auditNode("trust").addEventListener("change", updateAuditCommand);
     auditNode("copy").addEventListener("click", async () => {
       try {
-        await navigator.clipboard.writeText(auditNode("command").value);
-        auditNode("copy-status").textContent="Copied";
+        const command=auditNode("command").value;
+        await navigator.clipboard.writeText(command);
+        if(command===auditNode("command").value) auditNode("copy-status").textContent="Setup copied. Paste in your project terminal and press Enter.";
       } catch {
+        auditNode("command").focus();
         auditNode("command").select();
-        auditNode("copy-status").textContent="Select and copy the command manually.";
+        auditNode("copy-status").textContent="Copy the selected text, then paste in your project terminal and press Enter.";
       }
     });
     const auditGuidance = {
@@ -5177,6 +5219,7 @@
       paintOperations(rows);
       paintCoach(data);
       paintOps(data);
+      paintWorkflowAction();
       paintFoundryFloor();
       drawScope(data);
     }

@@ -1489,6 +1489,51 @@ def test_editor_build_revision_preserves_package_version(channel, tag, valid):
             candidate._validate_channel_tag(source, channel, tag)
 
 
+@pytest.mark.parametrize(
+    "version,tag,valid",
+    [
+        ("1.0.0rc1", "v1.0.0-rc1", True),
+        ("1.0.0rc12", "v1.0.0-rc12", True),
+        ("1.0.0", "v1.0.0", True),
+        ("1.0.0rc1", "v1.0.0rc1", False),
+        ("1.0.0rc1", "v1.0.0-rc2", False),
+        ("1.0.0rc1", "v1.0.0-RC1", False),
+        ("1.0.0rc0", "v1.0.0-rc0", False),
+        ("1.0.0", "v1.0.0-rc1", False),
+    ],
+)
+def test_core_prerelease_tag_maps_to_the_pep440_package_version(version, tag, valid):
+    from factoryline.architecture_health import _candidate_tag_pattern
+
+    source = {"version": version, "platform_versions": {}}
+    if valid:
+        candidate._validate_channel_tag(source, "core", tag)
+        assert candidate.core_tag_version(tag) == version
+        assert re.fullmatch(_candidate_tag_pattern("v", "core"), tag)
+        wheel = f"factoryline_code_factory-{version}-py3-none-any.whl"
+        assert candidate._artifact_version(wheel) == version
+    else:
+        with pytest.raises(ValueError, match="candidate tag must match"):
+            candidate._validate_channel_tag(source, "core", tag)
+
+
+def test_release_workflows_admit_the_same_core_prerelease_tags():
+    root = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+    guards = {
+        "publish.yml": r"RELEASE_TAG\" =~ (\^v\S+\$) \]\]",
+        "attest-release.yml": r"RELEASE_TAG\" =~ (\^v\S+\$) \]\]",
+        "publish-from-tag.yml": r"GITHUB_REF\" =~ \^refs/tags/(v\S+\$) \]\]",
+    }
+    for name, finder in guards.items():
+        pattern = re.search(finder, (root / name).read_text(encoding="utf-8"))
+        assert pattern, name
+        guard = pattern.group(1).lstrip("^").rstrip("$")
+        for tag in ("v1.0.0", "v1.0.0-rc1"):
+            assert re.fullmatch(guard, tag), (name, tag)
+        for tag in ("v1.0.0rc1", "v1.0.0-rc0", "v1.0.0-beta1"):
+            assert not re.fullmatch(guard, tag), (name, tag)
+
+
 def test_release_preflight_cli_writes_machine_receipt(
     monkeypatch, tmp_path: Path, capsys
 ) -> None:

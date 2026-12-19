@@ -3465,9 +3465,8 @@ def _publish_audit(directory, summary, staged=None):
     write_live_record(directory / "status.json", {**summary, "observed": time.time()})
 
 
-def _audit_copy(root, scratch, name):
-    from hashlib import sha256
-
+def _audit_copy(root, name):
+    """Capture one bounded save without writing to the shared workspace."""
     path = Path(name)
     if path.anchor or ".." in path.parts or not path.parts:
         raise ValueError("Unsafe save path")
@@ -3478,10 +3477,7 @@ def _audit_copy(root, scratch, name):
         raw = stream.read(512 * 1024 + 1)
     if len(raw) > 512 * 1024:
         raise ValueError("Oversized save")
-    target = scratch / path
-    target.parent.mkdir(exist_ok=True, parents=True)
-    target.write_bytes(raw)
-    return sha256(raw).hexdigest()
+    return raw
 
 
 def _save_python(root, names):
@@ -3497,7 +3493,9 @@ def _save_python(root, names):
 
 
 def _save_scan(root, names, cache):
+    from hashlib import sha256
     from tempfile import TemporaryDirectory
+    from .live_activity import _scope
     from .security_sensors.fast_checks import (
         check_staged_text,
         run_fast_checks,
@@ -3506,12 +3504,18 @@ def _save_scan(root, names, cache):
 
     if not 0 < len(names) <= 64:
         raise ValueError("Save batch outside capture bounds")
+    # Only digests and counts survive the batch. Bound transient bytes to 64 x 512 KiB.
+    batch = {n: _audit_copy(root, n) for n in sorted(names)}
+    captured = {n: sha256(data).hexdigest() for n, data in batch.items()}
+    key = (root, _scope()[0], tuple(captured.items()))
+    if key in cache:
+        return (*cache[key], True)
     with TemporaryDirectory(prefix="factory-save-") as temp:
         scratch = Path(temp)
-        captured = {n: _audit_copy(root, scratch, n) for n in sorted(names)}
-        key = tuple(captured.items())
-        if key in cache:
-            return (*cache[key], True)
+        for name in captured:
+            target = scratch / name
+            target.parent.mkdir(exist_ok=True, parents=True)
+            target.write_bytes(batch.pop(name))
         text = check_staged_text(scratch, list(captured), 64)
         fast = run_fast_checks(scratch, captured=captured, deps=False)
         python_count, partial = _save_python(scratch, names)

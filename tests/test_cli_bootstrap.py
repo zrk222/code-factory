@@ -5239,6 +5239,144 @@ def test_daily_require_complete_rejects_limited_scan(tmp_path, monkeypatch, caps
     assert any("full scan" in a for a in report["actions"])
 
 
+def test_workspace_members_use_only_the_public_audit_contract():
+    import ast
+    import sys
+    import tomllib
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text("utf8"))
+    extras = project["project"]["optional-dependencies"]
+    assert extras["assembly"] == extras["factory"]
+    for member in project["tool"]["uv"]["workspace"]["members"]:
+        folder = root / member
+        config = tomllib.loads((folder / "pyproject.toml").read_text("utf8"))
+        core = config["project"]["name"] == "factoryline-core"
+        assert config["project"]["dependencies"] == (
+            [] if core else ["factoryline-core==0.1.0"]
+        )
+        for path in folder.rglob("*.py"):
+            if "build" in path.relative_to(folder).parts:
+                continue
+            for node in ast.walk(ast.parse(path.read_bytes())):
+                if isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    assert not node.level, path
+                    names = [node.module]
+                else:
+                    continue
+                for name in names:
+                    assert name.partition(".")[0] in sys.stdlib_module_names or (
+                        not core and name == "factory_core.contracts"
+                    ), (path, name)
+
+
+def test_workspace_adapters_share_advisory_state_without_conferring_authority(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            """
+import sys, time, json
+from pathlib import Path
+base, root = map(Path,sys.argv[1:])
+sys.path.extend([str(base / "factoryline"), *(str(p) for p in (base / "packages").glob("factory-*"))])
+import os
+for key in ("T3CODE_THREAD_ID","FACTORY_LIVE_APP"):
+    os.environ.pop(key, None)
+from factory_mcp import respond
+from factory_ui import summary
+from factory_assembly import next_step
+p = root / ".factory/live/auto-audit/status.json"
+p.parent.mkdir(parents=True)
+def write(row):
+    p.write_text(json.dumps({**row, "observed": time.time(), "raw": "hidden"}))
+def call(arguments):
+    return respond(root, {"jsonrpc":"2.0", "id":7, "method":"tools/call",
+                          "params":{"name":"factory.audit_status","arguments":arguments}})
+write({"state":"PASS", "scope":"save", "staged":{"state":"BLOCK","files":1}})
+assert "BLOCK" in summary(root)
+assert "hidden" not in str(call({}))
+assert call({})["result"]["structuredContent"]["staged"]["state"]=="BLOCK"
+assert "error" in call({"root":".."})
+assert next_step(root, "checkout")["command"] is None
+write({"state":"PASS","scope":"staged","files":2,"security_findings":0,"receipt_sha256":"a"*64})
+row=next_step(root,"checkout")
+assert row["command"]==["factoryd","--once","--assemble","checkout"]
+assert row["approval"] is False
+assert next_step(root,"-bad")["command"] is None
+assert next_step(root,"a"*64)["command"][-1]=="a"*64
+assert next_step(root,"a"*65)["command"] is None
+os.environ["T3CODE_THREAD_ID"]="other"
+assert call({})["result"]["structuredContent"]["state"]=="OFF"
+assert "OFF" in summary(root) and next_step(root,"checkout")["command"] is None
+os.environ.pop("T3CODE_THREAD_ID")
+for extra in ({"first_proof":"HOLLOW_TEST_DETECTED"}, {"surviving_mutants":[{}]}, {"assembly":"RUNNING"},
+              {"surviving_mutants":{}}, {"surviving_mutants":False}, {"assembly":"UNKNOWN"}):
+    write({"state":"PASS","scope":"staged","files":2,"security_findings":0,"receipt_sha256":"a"*64,**extra})
+    assert next_step(root,"checkout")["command"] is None
+write({"state":"PASS","scope":"save","files":2,"security_findings":0,"receipt_sha256":"a"*64})
+assert next_step(root,"checkout")["command"] is None
+assert not any(k.startswith("factoryline") for k in sys.modules)
+""",
+            str(root),
+            str(tmp_path),
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_workspace_core_is_independent_and_rejects_ambiguous_telemetry(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    packages = Path(__file__).resolve().parents[1] / "factoryline"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            """
+import sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from factory_core.contracts import auto_audit_status
+import os
+for key in ("T3CODE_THREAD_ID","FACTORY_LIVE_APP"):
+    os.environ.pop(key, None)
+root = Path(sys.argv[2])
+assert auto_audit_status(root)["state"] == "OFF"
+p = root / ".factory/live/auto-audit/status.json"
+p.parent.mkdir(parents=True)
+p.write_text('{"state":"BLOCK","state":"PASS","observed":' + str(time.time()) + '}')
+assert auto_audit_status(root)["state"] == "INCOMPLETE"
+assert not any(n.split(".")[0] in {"factoryline","factory_assembly","factory_mcp","factory_ui"}
+               for n in sys.modules)
+""",
+            str(packages),
+            str(tmp_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_factoryd_off_stale_and_untrusted_payload(tmp_path):
     import time
     from factoryline.receipt_index import auto_audit_status
@@ -5300,12 +5438,22 @@ def test_factoryd_trusted_proof_and_static_check_are_separate(tmp_path, monkeypa
     assert seen == [(False, True), (True, True)]
 
 
-def test_factoryd_reuses_only_identical_save_inputs(tmp_path):
+def test_factoryd_reuses_only_identical_save_inputs(tmp_path, monkeypatch):
+    import tempfile
     from factoryline.cli_ops import _save_feedback
 
     cache = {}
     file = tmp_path / "main.py"
     file.write_text("x=1\n")
+    assert _save_feedback(tmp_path, {"main.py"}, cache)["reused_scan"] is False
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            tempfile,
+            "TemporaryDirectory",
+            lambda **kw: pytest.fail("cache hit wrote scratch"),
+        )
+        assert _save_feedback(tmp_path, {"main.py"}, cache)["reused_scan"] is True
+    monkeypatch.setenv("T3CODE_THREAD_ID", "another-thread")
     assert _save_feedback(tmp_path, {"main.py"}, cache)["reused_scan"] is False
     assert _save_feedback(tmp_path, {"main.py"}, cache)["reused_scan"] is True
     file.write_text("x=(\n")
@@ -5408,6 +5556,42 @@ def test_factoryd_policy_is_separate_and_survivor_is_source_free(tmp_path, monke
         {"path": "src/a.py", "line": 3, "mutation": "survived"}
     ]
     assert "private_info" not in str(row)
+
+
+def test_audit_scope_matches_existing_app_and_thread_channels(monkeypatch):
+    import hashlib
+    import json
+    import pytest
+    from factoryline.factory_core.contracts import audit_scope
+
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    assert audit_scope() == ("", "")
+    monkeypatch.setenv("FACTORY_LIVE_APP", "billing")
+    monkeypatch.setenv("T3CODE_THREAD_ID", "private-session")
+    digest = hashlib.sha256(
+        json.dumps(["billing", "private-session"]).encode()
+    ).hexdigest()
+    assert audit_scope() == ("-" + digest[:24], "billing · T3 " + digest[:8])
+    assert audit_scope("reports") != audit_scope()
+    assert "private-session" not in str(audit_scope(""))
+    monkeypatch.setenv("FACTORY_LIVE_APP", "../billing")
+    with pytest.raises(ValueError):
+        audit_scope()
+
+
+def test_factoryd_status_obeys_live_scope(tmp_path, monkeypatch, capsys):
+    import json
+    from factoryline import cli_ops
+    from factoryline.cli_studio import factoryd
+
+    monkeypatch.setenv("FACTORY_LIVE_APP", "payments")
+    monkeypatch.setenv("T3CODE_THREAD_ID", "first")
+    cli_ops._publish_audit(cli_ops._audit_directory(tmp_path), {"state": "BLOCK"})
+    for thread, expected in [("first", "BLOCK"), ("second", "OFF")]:
+        monkeypatch.setenv("T3CODE_THREAD_ID", thread)
+        assert factoryd(["--root", str(tmp_path), "--status"]) == 0
+        assert json.loads(capsys.readouterr().out)["state"] == expected
 
 
 def test_factoryd_scoped_status_and_single_writer(tmp_path):

@@ -2137,6 +2137,18 @@ _ROOT = Path(__file__).resolve().parents[1]
 _RECALL_RECORD = _ROOT / "docs/evidence/advisory-recall-factory-20261121.json"
 
 
+def test_readme_precision_claims_name_model_reviewers_and_the_human_audit():
+    receipt = _ROOT / "docs/evidence/heldout-recall-results-20261212-q9-model.json"
+    precision = json.loads(receipt.read_text(encoding="utf-8"))["precision"]
+    readme = " ".join((_ROOT / "README.md").read_text(encoding="utf-8").split())
+    done, required = (
+        precision["human_audit_completed"],
+        precision["human_audit_required"],
+    )
+    assert "Claude model reviewers judged 277 of 310" in readme
+    assert f"human precision audit stands at {done} of {required} labels" in readme
+
+
 @pytest.fixture(scope="module")
 def recall_record():
     return json.loads(_RECALL_RECORD.read_text(encoding="utf-8"))

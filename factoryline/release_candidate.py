@@ -29,13 +29,14 @@ from .release_contract import verify_release_contract
 from .intake_parameters import verify_intake_binding
 from .architecture_health import (
     ArchitectureHealthError,
+    core_tag_version,
     evaluate_architecture_health,
     release_cadence_status,
 )
 
 
 SCHEMA = "factory.release-candidate-preflight.v1"
-SEMVER_RE = re.compile(r"(?<!\d)(\d+\.\d+\.\d+)(?!\d)")
+SEMVER_RE = re.compile(r"(?<!\d)(\d+\.\d+\.\d+(?:rc[1-9]\d*)?)(?!\d)")
 COMMIT_RE = re.compile(r"[0-9a-f]{40,64}")
 ARTIFACT_SUFFIXES = (".whl", ".tar.gz", ".vsix", ".zip", ".tgz")
 DEFAULT_ARTIFACT_DIRS = (Path(".factory/package-check"), Path("dist"))
@@ -508,6 +509,7 @@ def _require_cadence_exceptions_enabled(
         "0.53.1": ["core 0.53.1"],
         "0.54.0": ["core 0.54.0"],
         "0.54.1": ["core 0.54.1"],
+        "0.54.2": ["core 0.54.2"],
     }
     if version in owner_scopes:
         request = value.get("owner_request_record")
@@ -534,6 +536,7 @@ def _require_cadence_exceptions_enabled(
             "0.53.1": "Approve the v0.53.1 core-only exception",
             "0.54.0": "Approve the v0.54.0 core-only exception",
             "0.54.1": "Approve the v0.54.1 core-only exception",
+            "0.54.2": "Publish 0.54.2 with a one-time core-only exception after all checks and signing pass",
         }.get(version, "published now")
         try:
             recorded_at = datetime.fromisoformat(
@@ -576,6 +579,7 @@ def _require_cadence_exceptions_enabled(
         ("core", "0.53.1", "v0.53.1", "pypi"),
         ("core", "0.54.0", "v0.54.0", "pypi"),
         ("core", "0.54.1", "v0.54.1", "pypi"),
+        ("core", "0.54.2", "v0.54.2", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
@@ -649,6 +653,7 @@ def _exception_environments(root: Path, identity: dict, value: dict) -> set[str]
         ("core", "0.53.1", "v0.53.1", "pypi"),
         ("core", "0.54.0", "v0.54.0", "pypi"),
         ("core", "0.54.1", "v0.54.1", "pypi"),
+        ("core", "0.54.2", "v0.54.2", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
@@ -752,6 +757,7 @@ def _cadence_exception_payload(
         ("core", "0.53.1", "v0.53.1", "pypi"),
         ("core", "0.54.0", "v0.54.0", "pypi"),
         ("core", "0.54.1", "v0.54.1", "pypi"),
+        ("core", "0.54.2", "v0.54.2", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
@@ -903,6 +909,7 @@ def _cadence_admission(
                 ("core", "0.53.1", "v0.53.1"),
                 ("core", "0.54.0", "v0.54.0"),
                 ("core", "0.54.1", "v0.54.1"),
+                ("core", "0.54.2", "v0.54.2"),
                 ("core", "0.51.0", "v0.51.0"),
                 ("core", "0.50.1", "v0.50.1"),
                 ("core", "0.50.0", "v0.50.0"),
@@ -1475,10 +1482,17 @@ def _validate_channel_tag(
     if channel not in prefixes:
         raise ValueError("release channel must be core, vscode, or jetbrains")
     expected = f"{prefixes[channel]}{versions[channel]}"
-    revision = r"(?:\+build\.[1-9][0-9]*)?" if channel != "core" else ""
-    if candidate_tag is not None and not re.fullmatch(
-        re.escape(expected) + revision, candidate_tag
-    ):
+    revision = r"(?:\+build\.[1-9][0-9]*)?"
+    if channel == "core":
+        matches = (
+            candidate_tag is None
+            or core_tag_version(candidate_tag) == versions[channel]
+        )
+    else:
+        matches = candidate_tag is None or bool(
+            re.fullmatch(re.escape(expected) + revision, candidate_tag)
+        )
+    if not matches:
         raise ValueError(
             "candidate tag must match the source package version"
             if channel == "core"
@@ -1678,38 +1692,47 @@ def write_release_candidate_preflight(
     return payload
 
 
+def _release_notes(changelog: str, version: str) -> str:
+    sections = re.split(r"^##[ \t]+", changelog, flags=re.M)[1:]
+    entries = [s for s in sections if s.split(maxsplit=1)[:1] == [version]]
+    if len(entries) != 1:
+        raise ValueError(f"expected exactly one CHANGELOG section for {version}")
+    heading, _, notes = entries[0].partition("\n")
+    match = re.fullmatch(
+        re.escape(version) + r" \((\d{4}-\d{2}-\d{2})\)", heading.strip()
+    )
+    if not match or not re.search(r"^- \S", notes, re.M):
+        raise ValueError(f"missing dated heading or changes for {version}")
+    datetime.fromisoformat(match[1])
+    return notes.strip()
+
+
 def verify_changelog_prs_in_commit(
     root: Path, version: str, commit: str = "HEAD"
 ) -> dict[str, Any]:
-    """Verify every (#NNN) PR referenced in CHANGELOG.md for ``version`` exists in git log."""
-    changelog = (Path(root).resolve() / "CHANGELOG.md").read_text(encoding="utf-8")
-    pattern = re.compile(rf"^##\s+{re.escape(version)}\b.*?(?=^##\s+|\Z)", re.M | re.S)
-    match = pattern.search(changelog)
-    if not match:
-        return {
-            "ok": False,
-            "version": version,
-            "referenced_prs": [],
-            "missing_prs": [],
-            "error": f"missing CHANGELOG section for {version}",
-        }
-    pr_refs = list(dict.fromkeys(re.findall(r"#(\d+)\b", match.group(0))))
-    if not pr_refs:
-        return {"ok": True, "version": version, "referenced_prs": [], "missing_prs": []}
-    log = subprocess.run(
-        ["git", "-C", str(Path(root).resolve()), "log", "--format=%s", commit],
-        capture_output=True,
-        text=True,
-        check=False,
+    """Read the candidate's own notes and match whole PR numbers in its ancestry."""
+    result = {"ok": False, "version": version, "referenced_prs": [], "missing_prs": []}
+    if commit != "HEAD" and not COMMIT_RE.fullmatch(commit):
+        return {**result, "error": "expected HEAD or full commit id"}
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            ["git", "-C", str(root), *args], encoding="utf-8", timeout=30
+        )
+
+    try:
+        sha = git("rev-parse", "--verify", commit + "^{commit}").strip()
+        notes = _release_notes(git("show", sha + ":CHANGELOG.md"), version)
+        refs = list(dict.fromkeys(re.findall(r"(?<!\w)#[1-9]\d*\b", notes)))
+        subjects = git("log", "--format=%s", sha, "--") if refs else ""
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return {**result, "error": str(exc)}
+    merged = set(
+        re.findall(r"^(?:Merge pull request|Integrate) (#[1-9]\d*)\b", subjects, re.M)
     )
-    subjects = log.stdout if log.returncode == 0 else ""
-    missing = [f"#{num}" for num in pr_refs if f"#{num}" not in subjects]
-    return {
-        "ok": not missing,
-        "version": version,
-        "referenced_prs": [f"#{num}" for num in pr_refs],
-        "missing_prs": missing,
-    }
+    merged.update(re.findall(r"\((#[1-9]\d*)\)$", subjects, re.M))
+    missing = [ref for ref in refs if ref not in merged]
+    return {**result, "ok": not missing, "referenced_prs": refs, "missing_prs": missing}
 
 
 __all__ = [

@@ -690,8 +690,18 @@ def _matches_release_tag_prefix(name: str, prefix: str) -> bool:
     )
 
 
+def core_tag_version(tag: str) -> str | None:
+    """Return the PEP 440 version a core tag names: v1.0.0-rc1 -> 1.0.0rc1."""
+    match = re.fullmatch(r"v([0-9]+\.[0-9]+\.[0-9]+)(?:-rc([1-9][0-9]*))?", tag)
+    if match is None:
+        return None
+    return match.group(1) + (f"rc{match.group(2)}" if match.group(2) else "")
+
+
 def _candidate_tag_pattern(prefix: str, channel: str) -> str:
-    revision = r"(?:\+build\.[1-9][0-9]*)?" if channel != "core" else ""
+    revision = (
+        r"(?:\+build\.[1-9][0-9]*)?" if channel != "core" else r"(?:-rc[1-9][0-9]*)?"
+    )
     return re.escape(prefix) + r"[0-9]+\.[0-9]+\.[0-9]+" + revision
 
 

@@ -77,8 +77,8 @@ jobs:
             echo "Core-only publication requires a fresh Python build." >&2
             exit 1
           fi
-          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
-            echo "RELEASE_TAG must use vMAJOR.MINOR.PATCH." >&2
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc[1-9][0-9]*)?$ ]] || {
+            echo "RELEASE_TAG must use vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rcN." >&2
             exit 1
           }
           is_draft="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')"
@@ -197,6 +197,24 @@ jobs:
           print("Exact successful validation producers and immutable artifacts verified for reuse")
           PY
       - run: python -m pip install -e .
+      - name: Verify changelog at the exact release commit
+        env:
+          CANDIDATE_COMMIT: ${{ steps.candidate.outputs.commit }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from factoryline.architecture_health import core_tag_version
+          from factoryline.release_candidate import verify_changelog_prs_in_commit
+
+          result = verify_changelog_prs_in_commit(
+              Path.cwd(), core_tag_version(os.environ["RELEASE_TAG"]), os.environ["CANDIDATE_COMMIT"]
+          )
+          print(result)
+          if not result["ok"]:
+              raise SystemExit("Repair the dated release entry or its PR references before publishing.")
+          PY
       - name: Require attested clean-runner evidence for this commit
         id: signed_tests
         env:
@@ -272,6 +290,7 @@ jobs:
               "v0.53.1": "core-only",
               "v0.54.0": "core-only",
               "v0.54.1": "core-only",
+              "v0.54.2": "core-only",
           }
           mode = historical_modes.get(exception)
           if exception:
@@ -385,7 +404,9 @@ jobs:
         run: python -m build
 
       - name: Check distributions
-        run: python -m twine check dist/*
+        run: |
+          python scripts/check_package_contents.py dist
+          python -m twine check dist/*
 
       - name: Clean wheel smoke
         run: |
@@ -741,7 +762,7 @@ jobs:
           tag = os.environ["CADENCE_EXCEPTION_TAG"]
           if tag != os.environ["RELEASE_TAG"] or os.environ["GITHUB_ACTOR"] != "zrk222":
               raise SystemExit("Cadence exception receipt requires the admitted owner dispatch")
-          version = tag[1:]
+          version = tag[1:].replace("-rc", "rc")
           core_requests = {
               "0.50.1": "apply to this one",
               "0.51.0": "bypass cadence and publish",
@@ -759,6 +780,7 @@ jobs:
               "0.53.1": "Approve the v0.53.1 core-only exception",
               "0.54.0": "Approve the v0.54.0 core-only exception",
               "0.54.1": "Approve the v0.54.1 core-only exception",
+              "0.54.2": "Publish 0.54.2 with a one-time core-only exception after all checks and signing pass",
           }
           if version in core_requests and os.environ["CORE_ONLY"] != "true":
               raise SystemExit("The approved cadence exception requires core-only mode")

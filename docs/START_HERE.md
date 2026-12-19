@@ -20,6 +20,12 @@ For an architecture decision, inspect the exact contract before using the ForgeL
 After a checkpoint, run `factory continue checkout` in the project. Check skipped stages
 and changes made by Assembly separately before release.
 
+In Live, open **Choose your workflow**. Choose **Check my code** to recheck
+staged changes in an assisted session. In a read-only tab, **Set up automatic
+checks** prepares the command for you. Paste it into your project terminal
+and press Enter once. Keep that terminal open. **Build a feature** and **Both**
+ask for a feature name and keep the approval steps in your terminal.
+
 Local automatic checks have no monthly allowance. Stop with Ctrl+C. Use
 `factoryd --once` for a single staged audit, or `factoryd --status` for a read-only
 summary. The optional `auto-audit` package extra installs a native event watcher.
@@ -38,9 +44,19 @@ The repository keeps its acceptance contracts in `specs/ssat/`. Assembly and
 `factory continue` look first in `specs/`, then `specs/ssat/`, then the two
 legacy root locations. Existing projects can leave their files in place.
 
-The `packages/` directory is reserved for Code Factory workspace distributions.
-Local audit must remain usable without installing Assembly. Only an explicit
-feature request can start Assembly. Read-only clients cannot approve a stage.
+Run `factoryd --panel` from the main distribution for local checks.
+For Assembly on 0.54.2, run `uv tool install 'factoryline-code-factory[assembly]'`.
+The older `[factory]` extra uses the same pins and also works on 0.54.1.
+Only an explicit feature request can start Assembly.
+
+For contributors, `uv build --all-packages --wheel` builds the main CLI and
+four standalone workspace wheels. The main CLI bundles the same read-only
+`factory_core.contracts` code as `factoryline-core` to keep existing installs
+self-contained. From the monitored project, `factory-audit-ui` prints the
+daemon's local status. `factory-audit-mcp` exposes it over stdio as
+`factory.audit_status`. The `factory.plugins` Assembly entry point can suggest
+a command that rechecks staged changes. These clients cannot approve a stage.
+The standalone wheels are local builds. They do not install a scan engine.
 
 ## Daily checks
 

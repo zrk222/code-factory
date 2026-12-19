@@ -103,13 +103,9 @@ def client_app(host: str) -> str:
 
 
 def _scope() -> tuple[str, str]:
-    app = live_app()
-    thread = os.environ.get("T3CODE_THREAD_ID", "")
-    if not (thread or app):
-        return "", ""
-    identity = sha256(json.dumps([app, thread]).encode()).hexdigest()
-    label = " · ".join(filter(None, (app, "T3 " + identity[:8] if thread else "")))
-    return "-" + identity[:24], label
+    from .factory_core.contracts import audit_scope
+
+    return audit_scope(live_app())
 
 
 def _assembly_path(root: Path) -> Path:
@@ -3358,6 +3354,7 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
     workspace = root.resolve()
     from .receipt_index import auto_audit_status
 
+    suffix, workflow_label = _scope()
     operations, check = _workspace_operations(workspace, locate=_live_directory_at)
     activity = _command_activity(operations)
     window = int(time.monotonic()) // 5
@@ -3365,7 +3362,7 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
     summary = {
         **activity,
         "daily_check": check or None,
-        "auto_audit": auto_audit_status(workspace, _scope()[0]),
+        "auto_audit": auto_audit_status(workspace, suffix),
         "resolved_commands": sum(row.get("resolved", False) for row in operations),
         "assembly": assembly,
         "token_savings": _live_token_savings(workspace, window),
@@ -3383,7 +3380,7 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
         "fleet_snapshot": _fleet_snapshot(workspace),
         "focus": _focus(activity, assembly, check),
         "jev": _jev_advisory(workspace),
-        "workflow_label": _scope()[1],
+        "workflow_label": workflow_label,
         "operations": operations[:24],
         "last_gate_by_brick": _last_gates(operations),
         "weekly": _weekly_view(workspace, window, locate=_live_directory_at),

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "factoryline-code-factory"
-version = "0.54.1"
+version = "0.54.2"
 description = "Local evidence for AI-built code with configured native security workers, SARIF review, signed claims and human-owned release decisions."
 authors = [
   { name = "Richard Katz" },
@@ -74,6 +74,12 @@ Changelog = "https://github.com/zrk222/code-factory/releases"
 [project.optional-dependencies]
 auto-audit = ["watchfiles>=1.1,<2"]
 factory = [
+  "code-factory-1-spec==0.6.1",
+  "code-factory-2-forge==0.10.10",
+  "code-factory-3-compile==0.6.1",
+  "code-factory-4-design==0.9.1",
+]
+assembly = [
   "code-factory-1-spec==0.6.1",
   "code-factory-2-forge==0.10.10",
   "code-factory-3-compile==0.6.1",
@@ -175,8 +181,32 @@ factoryd = "factoryline.cli_studio:factoryd"
 [project.entry-points.pytest11]
 code_factory = "factoryline.cli_first_lap"
 
+[tool.uv.workspace]
+members = ["factoryline/factory_core", "packages/factory-mcp", "packages/factory-assembly", "packages/factory-ui"]
+
+[tool.importlinter]
+root_packages = ["factory_core", "factory_mcp", "factory_assembly", "factory_ui"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Core runs with the standard library alone"
+type = "forbidden"
+source_modules = ["factory_core"]
+forbidden_modules = ["factory_assembly", "factory_mcp", "factory_ui", "factoryline", "integrations"]
+
+[[tool.importlinter.contracts]]
+name = "Standalone adapters cannot import the host or integrations"
+type = "forbidden"
+source_modules = ["factory_assembly", "factory_mcp", "factory_ui"]
+forbidden_modules = ["factoryline", "integrations"]
+
+[[tool.importlinter.contracts]]
+name = "Adapters only depend on Core"
+type = "independence"
+modules = ["factory_assembly", "factory_mcp", "factory_ui"]
+
 [tool.setuptools]
-packages = ["factoryline", "factoryline.builtin_packs", "factoryline.security_sensors"]
+packages = ["factoryline", "factoryline.factory_core", "factoryline.builtin_packs", "factoryline.security_sensors"]
 include-package-data = false
 
 [tool.setuptools.package-data]
