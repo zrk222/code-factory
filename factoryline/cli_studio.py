@@ -1497,7 +1497,16 @@ class LiveAssistant:
             stamp = self._index_stamp()
             result = self.request("prepare")
             state = "EMPTY" if result.get("no_changes") else result["state"]
+            if self._index_stamp() != stamp:
+                state = "WAITING"
             with self.lock:
+                if (
+                    "This scope includes non-Python paths. Run check to review coverage."
+                    in result.get("actions", [])
+                ):
+                    self._record_event_locked(
+                        "coverage", "Non-Python paths require review"
+                    )
                 self._record_event_locked(
                     "prepare", state, elapsed_ms=int((time.monotonic() - t0) * 1000)
                 )
@@ -1611,7 +1620,10 @@ def _assisted_live(root, directory, options):
         raise ValueError("Assisted mode requires the CLI launch policy.")
     options.launch_policy()
     index = _check_git(root, monotonic() + 3, "rev-parse", "--git-path", "index")
-    with staged_session(root) as request, ThreadPoolExecutor(max_workers=1) as pool:
+    with (
+        staged_session(root, turbo=True) as request,
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
         assistant = LiveAssistant(
             root,
             directory,
