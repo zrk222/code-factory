@@ -6494,6 +6494,38 @@ def test_scoped_discovery_prioritizes_changed_module_without_hiding_omissions(
     assert candidates[0]["nodeid"] == "test_zebra.py::test_price"
     assert survey["omitted_python_files"] == 1
     assert "--mine" in str(adoption._discovery_error(survey, None, "HEAD", {}))
+    files, survey = adoption._first_proof_inventory(
+        tmp_path, changed={"test_zebra.py": {1}}
+    )
+    assert [p.name for p in files] == ["test_zebra.py"]
+    assert survey["omitted_python_files"] == 1
+    files, survey = adoption._first_proof_inventory(tmp_path, changed={"unknown.py": {1}})
+    assert [p.name for p in files] == ["test_apple.py"]
+    assert survey["omitted_python_files"] == 1
+
+
+def test_scoped_discovery_finds_unconventional_test_name(tmp_path):
+    from factoryline import adoption
+
+    (tmp_path / "price.py").write_text("def price(x):\n    return x >= 1\n")
+    (tmp_path / "test_contract.py").write_text(
+        "from price import price\ndef test_price():\n    assert price(1)\n"
+    )
+    candidates, survey = adoption._proof_selection(tmp_path, {"price.py": {2}})
+    assert candidates[0]["nodeid"] == "test_contract.py::test_price"
+    assert survey["omitted_python_files"] == 0
+
+
+def test_scoped_empty_change_does_not_run_an_unrelated_test(tmp_path, monkeypatch):
+    from factoryline import adoption
+
+    (tmp_path / "price.py").write_text("def price(x):\n    return x >= 1\n")
+    (tmp_path / "test_price.py").write_text(
+        "from price import price\ndef test_price():\n    assert price(1)\n"
+    )
+    candidates, survey = adoption._proof_selection(tmp_path, {})
+    assert candidates == []
+    assert survey["omitted_python_files"] == 0
 
 
 def test_first_proof_filters_scope_before_candidate_limit_and_reports_truncation(

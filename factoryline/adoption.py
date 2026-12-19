@@ -3212,7 +3212,17 @@ sys.exit(code if seen["loaded"] or code != 0 else 86)
 
 def _first_proof_inventory(root: Path, test=None, *, sources=None, changed=None):
     """Count test-name hints and retain only bounded Python inputs for this invocation."""
-    files, counts, errors = [], Counter(), Counter()
+    files, preferred, counts, errors = [], [], Counter(), Counter()
+    changed_tests = set()
+    stems = set()
+    for name in changed or ():
+        if not name.endswith(".py"):
+            continue
+        path = Path(name)
+        if path.name.startswith("test_") or path.name.endswith("_test.py"):
+            changed_tests.add(name)
+        else:
+            stems.add(path.stem)
     selected = test.split("::", 1)[0] if test else None
     total = 0
     for folder, dirs, names in os.walk(
@@ -3237,19 +3247,20 @@ def _first_proof_inventory(root: Path, test=None, *, sources=None, changed=None)
                 if selected and path.relative_to(root).as_posix() != selected:
                     continue
                 total += 1
-                if changed or len(files) < FIRST_PROOF_MAX_TEST_FILES:
+                if (
+                    changed
+                    and (
+                        path.relative_to(root).as_posix() in changed_tests
+                        or path.stem.removeprefix("test_").removesuffix("_test") in stems
+                    )
+                    and len(preferred) < FIRST_PROOF_MAX_TEST_FILES
+                ):
+                    preferred.append(path)
+                elif len(files) < FIRST_PROOF_MAX_TEST_FILES:
                     files.append(path)
             elif name.endswith(_PROOF_HINT_SUFFIXES):
                 _count_proof_hint(counts, folder, name)
-    if changed:
-        stems = {Path(name).stem for name in changed if name.endswith(".py")}
-        files.sort(
-            key=lambda p: (
-                p.stem.removeprefix("test_").removesuffix("_test") not in stems,
-                p.as_posix(),
-            )
-        )
-        files = files[:FIRST_PROOF_MAX_TEST_FILES]
+    files = (preferred + files)[:FIRST_PROOF_MAX_TEST_FILES]
     return files, {
         "python_test_files": len(files),
         "omitted_python_files": total - len(files),
