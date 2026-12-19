@@ -47,6 +47,31 @@ def test_windows_staging_promotion_retries_transient_access_denied(
     assert attempts == 2
 
 
+@pytest.mark.parametrize("target", ["web", "agent-ui"])
+def test_app_target_emits_only_final_proof(tmp_path, monkeypatch, target):
+    from factoryline import target_compiler
+
+    maps = []
+    real_output_map = app_builder.write_output_map
+
+    def record_output_map(*args, **kwargs):
+        maps.append(kwargs.get("expected_paths"))
+        return real_output_map(*args, **kwargs)
+
+    def unexpected_forge_state(*_args):
+        pytest.fail("target compilation should not initialize ForgeLine state")
+
+    monkeypatch.setattr(app_builder, "write_output_map", record_output_map)
+    monkeypatch.setattr(target_compiler, "write_output_map", record_output_map)
+    monkeypatch.setattr(app_builder, "_forge_state", unexpected_forge_state)
+
+    output = tmp_path / target
+    create_target_from_prompt("Build a review workspace", target=target, out_dir=output)
+
+    assert maps == [[".factory/target-compile-receipt.json"]]
+    assert not (output / ".forge").exists()
+
+
 @pytest.mark.parametrize("target", sorted(TARGETS))
 def test_each_target_has_governance_proof_and_hashes(tmp_path: Path, target: str):
     output = tmp_path / target

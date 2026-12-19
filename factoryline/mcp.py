@@ -113,7 +113,7 @@ from .agui import AguiError, build_review_events
 from .mcp_mrt import McpMrtError, release_gate_completed, release_gate_input_required
 from .mcp_replay import build_stateless_replay_hints
 from .mcp_setup import tool_definitions as _build_tool_definitions
-from .receipt_index import indexed_receipt_paths
+from .receipt_index import auto_audit_status, indexed_receipt_paths
 
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
@@ -2224,6 +2224,12 @@ def _lease_or_receipt_tool(
         raise McpError(str(exc)) from exc
 
 
+def _auto_audit_projection(root):
+    from .live_activity import _scope
+
+    return auto_audit_status(root, _scope()[0])
+
+
 _PROJECTION_STATUS_TOOLS: dict[str, tuple[str, str, Any, str]] = {
     "factory.revenue_status": (
         "MCP_REVENUEFORGE_READ_ONLY",
@@ -2314,6 +2320,12 @@ _PROJECTION_STATUS_TOOLS: dict[str, tuple[str, str, Any, str]] = {
         "Read six senior-engineering audit lanes, their exact findings, consequences, evidence digests, and next repairs.",
         runtime_audit_status,
         "Read-only local receipt facts; no audit, service, database, load test, repair, approval, or release action ran.",
+    ),
+    "factory.audit_status": (
+        "AUTO_AUDIT_MCP_READ_ONLY",
+        "Read bounded local automatic audit status without dispatching checks or changing files.",
+        _auto_audit_projection,
+        "Read-only local status. No tests, checks, edits, approval, or release action ran.",
     ),
     "factory.agent_bridge_status": (
         "AGENT_PROOF_MCP_READ_ONLY",

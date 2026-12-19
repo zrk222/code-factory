@@ -30,7 +30,6 @@ def test_cross_tool_plugin_manifests_are_aligned_and_version_bound() -> None:
     for relative in (
         "code-factory-session-recorder/.claude-plugin/plugin.json",
         "code-factory-devin/.devin-plugin/plugin.json",
-        "muse-code-factory-audit/.muse-plugin/plugin.json",
         "code-factory-opencode/package.json",
     ):
         assert _json(ROOT / "plugins" / relative)["version"] == codex["version"]
@@ -99,6 +98,8 @@ def test_muse_native_plugin_declares_marketplace_hooks_and_safe_routing() -> Non
     capabilities = manifest["capabilities"]
 
     assert manifest["name"] == "code-factory-build-audit"
+    assert manifest["version"] == "2.0.1"
+    assert f"Code Factory {__version__}" in manifest["description"]
     assert manifest["compat"] == {"source": "native", "manifestDir": ".muse-plugin"}
     assert {hook["event"] for hook in capabilities["hooks"]} == {
         "PostToolUse",

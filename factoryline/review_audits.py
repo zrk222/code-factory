@@ -3244,17 +3244,13 @@ def _proven_dispatch_assertion(test, aliases, helpers, apps, invokers):
     ) or _source_invoked_callbacks(test, invokers, undecorated, aliases)
 
 
-def _flask_context_apps(path, tree, snapshots):
+def _fixture_scope(path, index):
+    """Return only ancestor conftests, outermost first, retaining original paths."""
+    return tuple(index[parent] for parent in reversed(path.parents) if parent in index)
+
+
+def _flask_context_apps(path, tree, snapshots, sources):
     declared = {}
-    sources = sorted(
-        (
-            source
-            for source in snapshots
-            if source.name == "conftest.py"
-            and path.parent.is_relative_to(source.parent)
-        ),
-        key=lambda source: len(source.parts),
-    )
     for source in sources:
         target = snapshots[source]
         declared.update(
@@ -3535,7 +3531,9 @@ def _oracle_context_cache_key(
         integrity.flask_fixture_apps,
         integrity.flask_invoked_callbacks,
         integrity.virtual_dispatch_defaults,
+        _fixture_scope,
         _flask_context_apps,
+        mock_fixture_provenance.fixtures_for_file,
         _local_assertion_helpers,
         _local_weak_assertion_helpers,
         oracle_misuse._constant_truth_value,
@@ -4065,21 +4063,15 @@ def _build_oracle_context(
         protocols = protocol_call_context(
             root, files, snapshots, import_resolver=resolve_imports, eligible=eligible
         )
-    fixture_sources = (
-        [
-            (
-                path,
-                _click_runner_fixtures(
-                    tree, _scope_security_aliases(_module_security_aliases(tree), tree)
-                ),
-            )
-            for path, tree in snapshots.items()
-            if path.name == "conftest.py"
-        ]
-        if collection_known
-        else []
-    )
-    fixture_sources.sort(key=lambda item: len(item[0].parts))
+    conftests = {p.parent: p for p in snapshots if p.name == "conftest.py"}
+    order = {p: i for i, p in enumerate(snapshots)}
+    fixture_sources = {
+        path: _click_runner_fixtures(
+            tree, _scope_security_aliases(_module_security_aliases(tree), tree)
+        )
+        for path, tree in snapshots.items()
+        if collection_known and path.name == "conftest.py"
+    }
     requested_fixture_sources = (
         {
             path: _autouse_fixture_names(
@@ -4123,39 +4115,33 @@ def _build_oracle_context(
     for path, tree in snapshots.items():
         caller = path.relative_to(root).as_posix()
         contexts[path]["protocol_observations"] = protocols.get(caller, {})
+        parents = _fixture_scope(path, conftests)
+        # The receipt preserves snapshot order, while fixture overrides follow ancestry.
+        applicable = sorted({*parents, path}, key=order.__getitem__)
         contexts[path]["requested_fixture_lifecycle"] = sorted(
             {
                 name
-                for source, names in requested_fixture_sources.items()
-                if source == path
-                or (
-                    source.name == "conftest.py"
-                    and path.parent.is_relative_to(source.parent)
-                )
-                for name in names
+                for source in applicable
+                for name in requested_fixture_sources.get(source, ())
             }
         )
         contexts[path]["autouse_lifecycle"] = [
             f"{source.relative_to(root).as_posix()}:{name}"
-            for source, names in lifecycle_sources.items()
-            if source == path
-            or (
-                source.name == "conftest.py"
-                and path.parent.is_relative_to(source.parent)
-            )
-            for name in names
+            for source in applicable
+            for name in lifecycle_sources.get(source, ())
         ]
         aliases = _scope_security_aliases(_module_security_aliases(tree), tree)
         contexts[path]["async_runner_fixtures"] = async_fixtures.get(
             path.relative_to(root).as_posix(), {}
         )
         contexts[path]["mock_fixture_provenance"] = (
-            mock_fixture_provenance.fixtures_for_file(path, mock_fixture_sources)
+            mock_fixture_provenance.fixtures_for_file(
+                path, mock_fixture_sources, parents
+            )
         )
         fixtures = {}
-        for source, declared in fixture_sources:
-            if path.parent.is_relative_to(source.parent):
-                fixtures.update(declared)
+        for source in parents:
+            fixtures.update(fixture_sources.get(source, {}))
         fixtures.update(
             _click_runner_fixtures(tree, aliases) if collection_known else {}
         )
@@ -4165,7 +4151,9 @@ def _build_oracle_context(
         contexts[path]["typecheck"] = path in typecheck_sources or path in (
             ty_sources or ()
         )
-        contexts[path]["flask_apps"] = _flask_context_apps(path, tree, snapshots)
+        contexts[path]["flask_apps"] = _flask_context_apps(
+            path, tree, snapshots, parents
+        )
         imports = resolve_imports(root, path, tree, eligible)
         contexts[path]["captured_imports"] = {
             local: (source.relative_to(root).as_posix(), symbol)

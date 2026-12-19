@@ -10,6 +10,13 @@ Code Factory is a local proof layer for teams shipping AI-assisted code.
 See what your tests actually catch, then carry the evidence from requirements
 through build, design and release review.
 
+**Start with one check.** Stage a change, then run
+`uvx --from factoryline-code-factory factory check --staged`.
+It checks the staged bytes locally. Keep your tests and language-specific
+linters in CI. [Pick a test to challenge](docs/START_HERE.md) when you want to
+see whether it catches a regression. The private RED-TEAM service is optional.
+[Set up the hook and signed workers](docs/START_HERE.md#daily-checks).
+
 **You can check code quality without a frontier model.** Write code yourself
 or use a local, open-source or hosted model. First Proof and the offline scan
 run without a model API key. [Try the same repair with a smaller model](docs/START_HERE.md#work-with-a-smaller-model)
@@ -102,7 +109,7 @@ Start with First Proof. For a full mission, SpecLine records intent, ForgeLine
 checks the build against it, HSF compiles recurring decisions, Prestige checks
 design, and FactoryLine ties the evidence together. AppForge packages the
 delivery evidence for app and mobile releases.
-The core works on Python 3.10+. The full `[factory]` install requires Python 3.11+.
+Source builds now require Python 3.11+. Published 0.54.0 still supports core-only use on 3.10. The full `[factory]` install requires Python 3.11+.
 The [offline application bundle](docs/RELEASE_CHANNELS.md#install-all-six-bricks-offline)
 installs FactoryLine and all five companions together.
 
@@ -278,12 +285,24 @@ The CPU and memory shares and optional `FACTORY_MODEL_TOKEN_BUDGET` split
 are advisory. Worker pools reserve process-local slots and run nested work
 inline. They do not control other processes or charge a model account.
 
-For an editor using `check --watch --json`, send `prepare` on its own line
-to warm the staged scan. Then send `check` to request a decision.
-Only an unchanged, complete, passing staged scan can be reused. CF rechecks
-the policy, staged bytes, Git configuration and scanner identity. If any
-staged path is non-Python, `prepare` returns `UNAVAILABLE` before scanning.
-Send `check` to scan the full staged change and see any coverage warnings.
+### Turbo for repeated edits
+
+Start `factory check --watch --json --turbo` once in a trusted workspace.
+Send `prepare` on stdin when staging finishes, then `check` when you need a
+verdict, and `quit` to release the worker. Each request takes one line.
+Assisted Live uses this path automatically. Ordinary watch mode continues
+to defer mixed-language changes until `check`.
+
+Turbo moves eligible work earlier. It can reuse the static scan of a mixed
+change while keeping the coverage warning for other languages. `READY`
+means the worker has prepared inputs. Only `check` issues a verdict. It
+revalidates staged bytes, policy, Git configuration and scanner contents.
+A block clears the cache. A changed index or scanner forces fresh work.
+No tests, model calls, private audits, builds or deployment run in this worker.
+
+Compare `elapsed_ms` for the same staged change with and without preparation.
+Include preparation in total work and check `reused_scan`, actions and scope
+before crediting a faster response. This measures local feedback time only.
 
 ```sh
 factory check --autopilot checkout --since origin/main --trust-tests
@@ -432,15 +451,15 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.54.0**
+**Code Factory 0.54.1**
 
-- **See which check comes next.** Choose Guided, Professional or Mission Control in Live. Follow the seven bricks from the current change to its evidence.
-- **Prove a repair.** Rehearse a First Proof assertion in isolation. Recheck the same change before accepting the repair.
-- **Catch conflicts before merge.** Review interactions between queued changes and inspect local fleet results.
-- **Check account isolation.** Signed test users exercise REST and MCP access in both directions on isolated databases. Public readiness passed. Production account isolation and paid redemption remain unverified.
-- **Keep high-risk findings visible.** Critical and credential findings cannot receive new risk acceptances. Reviewed false-positive disputes require a different approver and expire within 30 days. Existing legacy acceptances lapse on January 20, 2027.
-- **Q16 remains unscored.** This release makes no new held-out recall or precision claim.
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.54.0)
+- **Assembly** generates a single final output map for web and agent UI starters and avoids creating disposable Forge state. A missing plan or sequence position now identifies what to restore. Product-specific proof and approvals remain required.
+- **Daily checks** add selectable lint, hollow-test and security lanes for diffs. Senior mode pins project and revision details, scoped findings, First Proof, duration and next action. Missing measurements display a dash.
+- **Analysis** isolates cached syntax trees from mutation and checks helper identity before reuse. Command startup avoids constructing unrelated parsers on the bare path.
+- **Release scope** includes the owner-approved cadence exception for core v0.54.1. Editor releases remain separate. Q16 is unscored. Live paid redemption and production tenant isolation remain unverified.
+- **Local workflows** — choose local Auto-audit, a named Assembly, or both in [Guided or Pro](docs/START_HERE.md#choose-a-workflow). `factoryd --panel` watches saves and staged changes. First Proof requires trusted tests. Agents can read the same status with `factory.audit_status`.
+- **Upgrade requirement** — core and companion installs require Python 3.11+. The 0.54.0 wheel still allows 3.10 for core alone. Doctor now exits nonzero for a failed companion check.
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.54.1)
 
 ## Reference
 

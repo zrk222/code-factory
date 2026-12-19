@@ -151,7 +151,7 @@ function handle(message) {
   if (!message || message.jsonrpc !== '2.0' || typeof message.method !== 'string') return error(message?.id, -32600, 'Invalid Request');
   if (message.method.startsWith('notifications/')) return null;
   const simpleMethods = {
-    initialize: () => result(message.id, { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'muse-code-factory-audit', version: '2.0.0' } }),
+    initialize: () => result(message.id, { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'muse-code-factory-audit', version: '2.0.1' } }),
     ping: () => result(message.id, {}),
     'tools/list': () => result(message.id, { tools }),
   };

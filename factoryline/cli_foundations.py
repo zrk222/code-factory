@@ -1782,3 +1782,196 @@ COMMON_PARSERS = {
     "plan": _plan_parser,
     "assemble": _add_assemble_subparser,
 }
+
+
+def _check_options(sub: Any) -> None:
+    check = sub.add_parser(
+        "check", help="one bounded local verdict for staged files or a clean PR"
+    )
+    check.add_argument(
+        "--run-bricks",
+        action="store_true",
+        help="run Assembly for approved, trusted --task missions before checking evidence",
+    )
+    check.add_argument(
+        "--autopilot",
+        metavar="FEATURE",
+        help="run a feature mission and its gates with --since BASE --trust-tests",
+    )
+    check.add_argument("--root", default=".")
+    check.add_argument(
+        "--recheck-repair",
+        type=Path,
+        metavar="RECEIPT",
+        help="verify an applied test patch against its pinned prior check",
+    )
+    check.add_argument(
+        "--prior-sha256", help="previous check receipt_sha256 from trusted storage"
+    )
+    check.add_argument(
+        "--turbo",
+        action="store_true",
+        help="prewarm mixed staged changes with --watch --json",
+    )
+    check.add_argument(
+        "--watch",
+        action="store_true",
+        help="reuse one staged worker via prepare/check/quit lines on stdin; requires --json",
+    )
+    check.add_argument(
+        "--feature",
+        help="also verify this assembly feature against current local evidence",
+    )
+    check.add_argument(
+        "--physical-matrix",
+        type=Path,
+        help="require physical iOS and Android evidence for this commit",
+    )
+    check.add_argument(
+        "--billing-policy-sha256",
+        help="trusted exemption digest for the explicit or detected physical matrix",
+    )
+    check.add_argument(
+        "--check-deps",
+        action="store_true",
+        help="allow package names and versions to be checked with OSV on a clean revision",
+    )
+    check.add_argument(
+        "--heal-receipt",
+        type=Path,
+        help="approved Journey heal-verify receipt for the current Git patch",
+    )
+    check.add_argument(
+        "--heal-sha256", help="trusted SHA-256 of the full Journey receipt file"
+    )
+    manifests = check.add_mutually_exclusive_group()
+    manifests.add_argument(
+        "--native-manifest", help="reviewed native mutation on the changed paths"
+    )
+    manifests.add_argument(
+        "--typescript-manifest",
+        help="reviewed JavaScript or TypeScript mutation on the changed paths",
+    )
+    workers = check.add_mutually_exclusive_group()
+    workers.add_argument(
+        "--worker-config", help="use local signed native workers on a clean PR revision"
+    )
+    workers.add_argument(
+        "--deep",
+        dest="worker_config",
+        action="store_const",
+        const=".factory/native-worker-config.json",
+        help="run signed workers from .factory/native-worker-config.json with --since BASE",
+    )
+    check.add_argument(
+        "--task",
+        choices=("feature", "fix", "debug", "refactor", "dependency"),
+        help="require an explicit maintenance mission and its change evidence",
+    )
+    check.add_argument(
+        "--incident", type=Path, help="pinned sanitized production regression record"
+    )
+    check.add_argument("--incident-sha256", help="externally retained incident digest")
+    check.add_argument(
+        "--repair-oracle",
+        type=Path,
+        metavar="PATH",
+        help="try one test-only assertion in a disposable copy using sealed expected results",
+    )
+    check.add_argument(
+        "--intent-sha256", help="independently retained Oracle contract digest"
+    )
+    check.add_argument(
+        "--python",
+        type=Path,
+        metavar="PATH",
+        help="project interpreter with pytest (requires --trust-tests)",
+    )
+    scope = check.add_mutually_exclusive_group()
+    scope.add_argument(
+        "--staged", action="store_true", help="offline index scan (default)"
+    )
+    scope.add_argument(
+        "--since",
+        metavar="BASE",
+        help="scan clean checkout and check changes since BASE",
+    )
+    check.add_argument(
+        "--trust-tests",
+        action="store_true",
+        help="allow First Proof to execute project tests with your permissions",
+    )
+    check.add_argument(
+        "--strict", action="store_true", help="block on incomplete requested checks"
+    )
+    check.add_argument(
+        "--require-complete",
+        action="store_true",
+        help="block unless the full scan passes, even on staged files",
+    )
+    check.add_argument(
+        "--agent",
+        action="store_true",
+        help="require a sealed HSF harness, agent contract, complete coverage and a caught mutation",
+    )
+    check.add_argument(
+        "--budget",
+        type=int,
+        help="set a shared 1-300s deadline (default 10s per staged path up to 300s, 300s PR)",
+    )
+    check.add_argument(
+        "--explain", action="store_true", help="show the per-lane verdict and evidence"
+    )
+    for key, meaning in (
+        ("receipt", "imported local audit receipt"),
+        ("sha256", "expected receipt digest"),
+        ("project", "expected project ID"),
+        ("test", "expected audit ID"),
+        ("environment", "expected environment fingerprint"),
+    ):
+        check.add_argument(
+            "--redteam-" + key, help=meaning + " for an offline PR review"
+        )
+    check.add_argument("--json", action="store_true")
+    check.add_argument("--diff", action="store_true", help="run every diff lane")
+    check.add_argument("--lanes", help="diff lanes to run: lint,hollow,security")
+    check.add_argument("--install-hooks", action="store_true", help="add Lefthook jobs")
+    check.add_argument("--receipt", help="also write the lane result to this path")
+
+
+def _doctor_failures(checks: list) -> list:
+    return [
+        check
+        for check, workflow in checks
+        if not check.ok or not workflow["ok"] or not workflow.get("provenance_ok")
+    ]
+
+
+def _doctor_json(checks: list, strict: bool, live: dict) -> int:
+    installation_ok = live["ok"] and all(item[0].ok for item in checks)
+    workflow_ok = all(item[1]["ok"] for item in checks)
+    provenance_ok = all(item[1].get("provenance_ok", False) for item in checks)
+    print(
+        json.dumps(
+            {
+                "ok": installation_ok and workflow_ok and provenance_ok,
+                "installation_ok": installation_ok,
+                "workflow_ok": workflow_ok,
+                "provenance_ok": provenance_ok,
+                "live": live,
+                "worker_setup": "factory adopt --verify-workers",
+                "modules": [
+                    check.__dict__
+                    | {
+                        "installation_ok": check.ok,
+                        "binary": workflow.get("binary"),
+                        "version_mismatch": workflow.get("version_mismatch", False),
+                        "workflow": workflow,
+                    }
+                    for check, workflow in checks
+                ],
+            },
+            indent=2,
+        )
+    )
+    return int(bool(_doctor_failures(checks)) or (strict and not live["ok"]))

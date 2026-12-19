@@ -1056,6 +1056,11 @@ _TOOL_SPECS: tuple[tuple[str, str, dict[str, object] | None], ...] = (
         None,
     ),
     (
+        "factory.audit_status",
+        "Read bounded local automatic audit status; it never dispatches tests, edits, or changes gates.",
+        None,
+    ),
+    (
         "factory.search_audit_rules",
         "Search the bounded six-lane rejection inventory to select relevant rules without executing an audit or changing a gate.",
         _obj(

@@ -12,6 +12,7 @@ import sys
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from . import SCAN_LEGEND
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -21,8 +22,8 @@ _QUICK_HELP = """Code Factory - find the tests that would not notice your code b
 
 Start here:
   Check staged files factory check
-  Test my change     factory first-proof --since HEAD
   Try any one test   factory first-proof --mine
+  Test my change     factory first-proof --since HEAD
   Check a PR         factory first-proof --since origin/main
   Scan my code       factory scan --root .
   Get guidance       factory guide
@@ -63,8 +64,13 @@ def main(argv=None) -> int:
     """Show quick help and version probes without loading the command registry."""
     _configure_utf8_streams()
     values = list(sys.argv[1:] if argv is None else argv)
-    if values in (["--help"], ["-h"]):
-        print(_QUICK_HELP, end="")
+    quick = {
+        ("--help",): _QUICK_HELP,
+        ("-h",): _QUICK_HELP,
+        ("scan", "--explain"): SCAN_LEGEND + "\n",
+    }
+    if text := quick.get(tuple(values)):
+        print(text, end="")
         return 0
     if values == ["--help-all"]:
         values = ["--help"]

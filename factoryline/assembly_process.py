@@ -9,6 +9,7 @@ process which escapes that unit does not exist.
 from __future__ import annotations
 
 import atexit
+import hashlib
 import json
 import ctypes
 import errno
@@ -1007,6 +1008,9 @@ def _finish_result(
 
 _STAGED_WORKER_SCRIPT = (
     "import argparse,contextlib,io,json,sys\n"
+    # A stale timestamp-based .pyc can survive a same-size source replacement.
+    # A file can never contain a bytecode cache directory.
+    "sys.dont_write_bytecode=True;sys.pycache_prefix=sys.executable\n"
     "sys.path.insert(0,sys.argv.pop(1))\n"
     "from factoryline.cli_first_lap import add_scan_parser,_run_scan\n"
     "real_out=sys.stdout\n"
@@ -1030,15 +1034,83 @@ _STAGED_WORKER_SCRIPT = (
 _WORKER_REPLY_LIMIT = 16 * 1024 * 1024 + 4096
 
 
-def _scanner_stamp(package: Path) -> str:
-    """Size and mtime of every scanner source file, so edits restart the worker."""
-    from .ops_telemetry import _python_file_stats
+def _watch_entries(folder, deadline):
+    from .repo_coordination import _remaining
 
-    rows = sorted(
-        (path.relative_to(package).as_posix(), info.st_size, info.st_mtime_ns)
-        for path, info in _python_file_stats(package / "factoryline")
+    with os.scandir(folder) as entries:
+        for item in sorted(entries, key=lambda e: e.name):
+            if item.name == "__pycache__":
+                continue
+            _remaining(deadline)
+            info = item.stat(follow_symlinks=False)
+            if item.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+                raise ValueError("Cannot reuse a scan with linked package files.")
+            if not (item.is_file() or item.is_dir()):
+                raise ValueError("Unsupported entry in scanner package.")
+            yield item, info.st_size
+
+
+def _source_digest(path, deadline):
+    from .repo_coordination import _remaining
+
+    with open(path, "rb") as stream:
+        file_hash = hashlib.sha256()
+        while block := stream.read(131072):
+            _remaining(deadline)
+            file_hash.update(block)
+        return file_hash.digest()
+
+
+def _watch_package(folder, digest, deadline, batch_hash=None):
+    """Use the same ordered byte identity for watch reuse and worker restarts."""
+    from itertools import islice
+    from .repo_coordination import _remaining
+
+    entries = _watch_entries(folder, deadline)
+    while batch := list(islice(entries, 32)):
+        # Bound the read-ahead even on large workstations. Stream larger files.
+        small = [e.path for e, size in batch if e.is_file() and size <= 262144]
+        hashes = batch_hash(small) if batch_hash else {}
+        if batch_hash and len(hashes) != len(small):
+            raise ValueError("Cannot read every scanner package file.")
+        for item, size in batch:
+            _remaining(deadline)
+            digest.update(
+                (b"D" if item.is_dir() else b"F") + os.fsencode(item.name) + b"\0"
+            )
+            if item.is_dir():
+                _watch_package(item.path, digest, deadline, batch_hash)
+                digest.update(b"\0")
+            elif batch_hash and size <= 262144:
+                digest.update(bytes.fromhex(hashes[item.path]))
+            else:
+                digest.update(_source_digest(item.path, deadline))
+
+
+def _scanner_stamp(folder, deadline):
+    """A changed extension, missing binary or failed batch cannot match Rust credit."""
+    from importlib.machinery import ExtensionFileLoader
+    from importlib.util import find_spec
+    from . import worker_budget as budget
+
+    digest = hashlib.sha256()
+    try:
+        spec = find_spec("_cf_fast")
+    except (ValueError, ImportError):
+        spec = None
+    use_native = (
+        spec
+        and isinstance(spec.loader, ExtensionFileLoader)
+        and not budget._NATIVE_ACCEL_FAILED
     )
-    return sha256_hex(json.dumps(rows, separators=(",", ":")).encode("utf-8"))
+    if use_native:
+        digest.update(_source_digest(spec.origin, deadline))
+    _watch_package(
+        folder, digest, deadline, budget.fast_sha256_files if use_native else None
+    )
+    if use_native and budget._NATIVE_ACCEL_FAILED:
+        raise ValueError("Native hashing failed. Retry the staged check with Python.")
+    return digest.hexdigest()
 
 
 def _drain_quietly(stream) -> None:
@@ -1049,17 +1121,23 @@ def _drain_quietly(stream) -> None:
         pass
 
 
-def _read_reply(stream, deadline: float) -> tuple[bool, str]:
-    """Read one reply line on a daemon thread; never block past the deadline."""
-    from .repo_coordination import _remaining
-
+def _read_reply(streams, root, deadline):
+    """Keep a blocked request write and the reply under one deadline."""
+    writer, reader = streams
     box: list[str] = []
-    reader = threading.Thread(
-        target=lambda: box.append(stream.readline(_WORKER_REPLY_LIMIT)), daemon=True
-    )
-    reader.start()
-    reader.join(timeout=_remaining(deadline))
-    return (not reader.is_alive(), box[0] if box else "")
+
+    def exchange():
+        try:
+            writer.write(json.dumps({"root": str(root)}, separators=(",", ":")) + "\n")
+            writer.flush()
+            box.append(reader.readline(_WORKER_REPLY_LIMIT))
+        except (OSError, ValueError):
+            return
+
+    io_thread = threading.Thread(target=exchange, daemon=True)
+    io_thread.start()
+    io_thread.join(timeout=max(0, deadline - time.monotonic()))
+    return (not io_thread.is_alive(), box[0] if box else "")
 
 
 def _worker_result(reason: str, cleanup: bool, reply: dict | None = None) -> dict:
@@ -1098,12 +1176,13 @@ class _StagedScanWorker:
         if proc is None or unit is None:
             return True
         try:
-            if streams:
-                streams[0].close()
-        except (OSError, ValueError):
-            pass
-        try:
-            return _stop(proc, unit)
+            stopped = _stop(proc, unit)
+            if stopped and streams:
+                try:
+                    streams[0].close()
+                except (OSError, ValueError):
+                    pass
+            return stopped
         finally:
             unit.close()
 
@@ -1128,36 +1207,38 @@ class _StagedScanWorker:
         )
         return True
 
-    def _ensure_locked(self, package: Path) -> bool:
+    def _ensure_locked(self, package: Path, deadline: float) -> bool:
         key = (
             sys.executable,
             str(package),
             os.environ.get("FACTORY_SENSOR_ENGINE", ""),
             os.environ.get("FACTORY_SCAN_CACHE_DIR", ""),
-            _scanner_stamp(package),
+            _scanner_stamp(package / "factoryline", deadline),
         )
         if self._proc is not None and self._proc.poll() is None and self._key == key:
             return True
-        self._kill_locked()
+        if not self._kill_locked():
+            raise ValueError("Staged worker cleanup unconfirmed.")
         return self._start_locked(package, key)
 
     def run_staged(
         self, root: Path, package: Path, deadline: float
     ) -> dict[str, Any] | None:
-        with self._lock:
+        from .repo_coordination import CheckDeadline
+
+        if not self._lock.acquire(timeout=max(0, deadline - time.monotonic())):
+            raise CheckDeadline("Staged worker is busy. Retry the check.")
+        try:
             try:
-                if not self._ensure_locked(package):
+                if not self._ensure_locked(package, deadline):
                     return None
-                writer, reader = self._streams
-                writer.write(
-                    json.dumps({"root": str(root)}, separators=(",", ":")) + "\n"
-                )
-                writer.flush()
+            except CheckDeadline:
+                raise
             except (OSError, ValueError):
                 self._kill_locked()
-                return None
-            finished, line = _read_reply(reader, deadline)
-            if not finished:
+                raise
+            finished, line = _read_reply(self._streams, root, deadline)
+            if not finished or time.monotonic() >= deadline:
                 return _worker_result("stage timed out", self._kill_locked())
             try:
                 reply = (
@@ -1169,6 +1250,8 @@ class _StagedScanWorker:
                 self._kill_locked()
                 return None
             return _worker_result("", True, {"exit_code": 1, **reply})
+        finally:
+            self._lock.release()
 
 
 _STAGED_SCAN_WORKER = _StagedScanWorker()

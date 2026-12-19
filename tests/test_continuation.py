@@ -297,7 +297,7 @@ def test_persisted_package_blocks_incomplete_release_and_changed_inputs(
     result = persist_release_intent(tmp_path, "feature", contract, package)
     assert result["status"] == "BLOCKED"
     assert "strict release" in result["detail"]
-    assert "SEQUENCE_UNVERIFIABLE" in result["detail"]
+    assert "SEQUENCE_PLAN_MISSING" in result["detail"]
     assert not (directory / "completed-run.json").exists()
     assert (directory / "intent.json").is_file()
     assert not (directory / "deliverable").exists()

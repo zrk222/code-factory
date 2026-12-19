@@ -3621,6 +3621,7 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
 
         data = live_view_snapshot(root)
         data["review_context"] = True
+        data["project"] = Path(root).name[:96]
         data["index_pulse"] = self._scope_pulse()
         active = len(data["active_by_brick"])
         if active:

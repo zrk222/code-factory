@@ -1373,15 +1373,15 @@ def _staged_scaffold(out_dir: Path, name: str):
 def scaffold_app(blueprint: AppBlueprint, *, out_dir: Path, prd_text: str) -> dict:
     """Publish a complete app starter without overwriting existing files."""
     with _staged_scaffold(out_dir, blueprint.name) as staging:
-        return _render_app(
-            blueprint, out_dir=staging, prd_text=prd_text, published_dir=out_dir
+        _write_app_files(blueprint, out_dir=staging, prd_text=prd_text)
+        _write(
+            staging / ".forge" / blueprint.name / "state.json", _forge_state(blueprint)
         )
+        return _scaffold_report(blueprint, staging, prd_text, out_dir)
 
 
-def _render_app(
-    blueprint: AppBlueprint, *, out_dir: Path, prd_text: str, published_dir: Path
-) -> dict:
-    """Write an app-shaped starter into the requested output directory."""
+def _write_app_files(blueprint: AppBlueprint, *, out_dir: Path, prd_text: str) -> None:
+    """Write the shared app starter files into a staging directory."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     _write(out_dir / "app_blueprint.json", json.dumps(blueprint.to_dict(), indent=2))
@@ -1390,7 +1390,6 @@ def _render_app(
     _write(out_dir / "docs" / "WORKFLOW.md", _workflow_doc(blueprint))
     _write(out_dir / f"{blueprint.name}.ssat.yaml", _ssat_yaml(blueprint))
     _write(out_dir / "coverage" / "requirements.json", _coverage_manifest(blueprint))
-    _write(out_dir / ".forge" / blueprint.name / "state.json", _forge_state(blueprint))
     if STACKS[blueprint.stack]["frontend"] == "Next.js":
         _write(out_dir / "frontend" / "app" / "page.tsx", _frontend_page(blueprint))
         _write(
@@ -1567,6 +1566,11 @@ export default defineConfig({ plugins: [react()] });
             indent=2,
         ),
     )
+
+
+def _scaffold_report(
+    blueprint: AppBlueprint, out_dir: Path, prd_text: str, published_dir: Path
+) -> dict:
     output_map = write_output_map(
         out_dir,
         name=blueprint.name,

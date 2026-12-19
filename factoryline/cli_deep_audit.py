@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import base64
 import json
@@ -2225,3 +2226,1044 @@ def run(args: Any) -> int:
     if args.cmd == "runtime-audit":
         return _run_runtime(args)
     return _run_senior(args)
+
+
+# --- factory check --lanes: three diff-scoped lanes ------------------------
+# Lint/types, then anti-hollow tests, then security, each on changed files
+# only. External tools are optional: a missing one is a clear skip, and a
+# failure only under --strict. CF's own sabotage lane, oracle audit and fast
+# checks keep each stage useful when nothing extra is installed.
+
+LANES_SCHEMA = "factory.check-lanes.v1"
+_LANE_TITLES = {
+    "lint": "Lint and types",
+    "hollow": "Anti-hollow",
+    "security": "Security",
+}
+_LANE_TARGET_SECONDS = {"lint": 5, "hollow": 20, "security": 60}
+_LANE_TOOL_TIMEOUT = {"lint": 60, "hollow": 300, "security": 300}
+_LANE_PY = frozenset({".py"})
+_LANE_JS = frozenset({".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"})
+_LANE_TS = frozenset({".ts", ".tsx", ".mts", ".cts"})
+_LANE_MIN_DIFF_COVERAGE = 80
+_LANE_COVERAGE_REPORTS = (
+    "coverage.xml",
+    "coverage/cobertura-coverage.xml",
+    "coverage/lcov.info",
+    "lcov.info",
+)
+_LANE_ORACLE_CODES = {
+    "QUALITY_HOLLOW_TEST": "fail",
+    "QUALITY_WEAK_TEST_ORACLE": "warn",
+    "QUALITY_UNKNOWN_TEST_ORACLE": "warn",
+}
+_LANE_FAILING = frozenset({"fail", "error"})
+_LANE_DEFAULT_BASE = "origin/main"
+_LANE_BLOCK_FIELDS = ("body", "orelse", "finalbody", "handlers")
+_LANE_MUTMUT_NATIVE = os.name != "nt"
+_LANE_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_LANE_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_LANE_TEST_NAME = re.compile(r"(^test_.*\.py$|_test\.py$|\.(test|spec)\.[cm]?[jt]sx?$)")
+_LANE_HOOK_FILES = (
+    "lefthook.yml",
+    "lefthook.yaml",
+    ".lefthook.yml",
+    ".lefthook.yaml",
+    ".config/lefthook.yml",
+    ".config/lefthook.yaml",
+)
+_LANE_OTHER_HOOK_FILES = (
+    "lefthook.toml",
+    "lefthook.json",
+    ".lefthook.toml",
+    ".lefthook.json",
+)
+_LANE_HOOKS = (
+    (
+        "pre-commit",
+        "factory-check-lint",
+        "factory check --lanes lint --since HEAD",
+    ),
+    (
+        "pre-push",
+        "factory-check-hollow",
+        "factory check --lanes hollow",
+    ),
+)
+# Runs pytest with a line tracer: sys.monitoring on 3.12+, sys.settrace before.
+_LANE_LINE_TRACER = """
+import json, os, sys, threading
+targets = {os.path.normcase(p) for p in json.loads(sys.argv[1])}
+out, args, seen, names = sys.argv[2], sys.argv[3:], {}, {}
+def keep(filename):
+    if filename not in names:
+        names[filename] = os.path.normcase(os.path.realpath(filename or "?"))
+    return names[filename]
+mon, tool = getattr(sys, "monitoring", None), None
+for candidate in (mon.COVERAGE_ID, mon.PROFILER_ID, mon.OPTIMIZER_ID) if mon else ():
+    try:
+        mon.use_tool_id(candidate, "factory-lanes")
+        tool = candidate
+        break
+    except ValueError:
+        continue
+if tool is not None:
+    def on_line(code, line):
+        path = keep(code.co_filename)
+        if path in targets:
+            seen.setdefault(path, set()).add(line)
+        return mon.DISABLE
+    mon.register_callback(tool, mon.events.LINE, on_line)
+    mon.set_events(tool, mon.events.LINE)
+else:
+    def local(frame, event, arg):
+        if event == "line":
+            seen.setdefault(keep(frame.f_code.co_filename), set()).add(frame.f_lineno)
+        return local
+    def tracer(frame, event, arg):
+        return local if keep(frame.f_code.co_filename) in targets else None
+    sys.settrace(tracer)
+    threading.settrace(tracer)
+import pytest
+code = pytest.main(args)
+with open(out, "w", encoding="utf-8") as handle:
+    json.dump({path: sorted(lines) for path, lines in seen.items()}, handle)
+sys.exit(int(code))
+"""
+
+
+def _lane_git(root: Path, *args: str) -> str:
+    import subprocess
+
+    done = subprocess.run(
+        ["git", "-c", "core.quotePath=false", *args],
+        cwd=root,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=False,
+    )
+    if done.returncode:
+        raise ValueError(done.stderr.strip() or f"git {args[0]} failed")
+    return done.stdout
+
+
+def _lane_changed_lines(patch: str) -> dict[str, set[int]]:
+    """Map each file in a ``git diff -U0`` patch to its added line numbers."""
+    changed: dict[str, set[int]] = {}
+    current = None
+    for line in patch.splitlines():
+        if line.startswith("+++ "):
+            target = _lane_unquote(line[4:].rstrip("\t"))
+            current = target[2:] if target.startswith("b/") else None
+            if current:
+                changed.setdefault(current, set())
+        elif current and (match := _LANE_HUNK.match(line)):
+            start, count = int(match[1]), int(match[2] or 1)
+            changed[current].update(range(start, start + count))
+    return changed
+
+
+def _lane_unquote(name: str) -> str:
+    """Undo Git's C-style quoting of names with quotes or control characters."""
+    if len(name) > 1 and name[0] == name[-1] == '"':
+        import codecs
+
+        return codecs.escape_decode(name[1:-1].encode("utf-8"))[0].decode("utf-8")
+    return name
+
+
+def _lane_merge_base(root: Path, base: str) -> tuple[str, str]:
+    """The merge base; the default base falls back to origin/HEAD, then upstream."""
+    refs = [base]
+    if base == _LANE_DEFAULT_BASE:
+        refs += ["origin/HEAD", "@{upstream}"]
+    for ref in refs:
+        try:
+            return ref, _lane_git(root, "merge-base", ref, "HEAD").strip()
+        except ValueError as exc:
+            error = exc
+    raise ValueError(f"cannot compare with {base}: {error}")
+
+
+def _lane_diff(root: Path, base: str) -> dict:
+    """Changed files and lines from the merge base to the working tree."""
+    base, merge_base = _lane_merge_base(root, base)
+    diff_args = ("--diff-filter=ACMR", "--no-renames", merge_base)
+    names = _lane_git(root, "diff", "--name-only", "-z", *diff_args).split("\0")
+    untracked = _lane_git(root, "ls-files", "-z", "--others", "--exclude-standard")
+    names += untracked.split("\0")
+    files = sorted({name for name in names if name and (root / name).is_file()})
+    lines = _lane_changed_lines(_lane_git(root, "diff", "-U0", *diff_args))
+    # A file missing from the patch is untracked, so new in full (None).
+    return {
+        "base": base,
+        "merge_base": merge_base,
+        "files": files,
+        "lines": {name: lines.get(name) for name in files},
+    }
+
+
+def _lane_is_test(name: str) -> bool:
+    parts = name.split("/")
+    in_test_dir = any(part in {"tests", "test", "__tests__"} for part in parts[:-1])
+    return in_test_dir or bool(_LANE_TEST_NAME.search(parts[-1]))
+
+
+def _lane_tool(root: Path, name: str) -> str | None:
+    """Prefer the project's own copy (node_modules, .venv), then PATH."""
+    import shutil
+
+    folders = (
+        root / "node_modules" / ".bin",
+        root / ".venv" / ("Scripts" if os.name == "nt" else "bin"),
+    )
+    suffixes = (".cmd", ".exe", "") if os.name == "nt" else ("",)
+    for folder in folders:
+        for suffix in suffixes:
+            candidate = folder / f"{name}{suffix}"
+            if candidate.is_file():
+                return str(candidate)
+    return shutil.which(name)
+
+
+def _lane_step(name: str, state: str, detail: str, seconds=0.0, tool=None) -> dict:
+    return {
+        "name": name,
+        "tool": tool,
+        "state": state,
+        "detail": detail,
+        "seconds": round(seconds, 2),
+    }
+
+
+def _lane_missing(name: str, package: str) -> dict:
+    return _lane_step(name, "skip", f"not installed - install {package} to enable")
+
+
+def _lane_na(name: str, detail: str) -> dict:
+    return _lane_step(name, "n/a", detail)
+
+
+def _lane_tail(text: str, lines: int = 12) -> str:
+    text = _LANE_ANSI.sub("", text)
+    kept = [row for row in text.strip().splitlines() if row.strip()][-lines:]
+    return "\n".join(kept)[-1500:] or "no output"
+
+
+def _lane_exec(ctx: dict, name: str, argv: list[str], ok=(0,), env=None) -> dict:
+    """Run one tool under the bounded runner and map its exit code."""
+    import time
+
+    from .assembly_process import run_cli_detailed
+
+    tool = Path(argv[0]).stem
+    started = time.monotonic()
+    result = run_cli_detailed(
+        argv[0],
+        argv[1:],
+        ctx["root"],
+        timeout=ctx["timeout"],
+        max_stream_bytes=512 * 1024,
+        env=env,
+    )
+    seconds = time.monotonic() - started
+    output = (result["stdout"] + result["stderr"]).decode("utf-8", "replace")
+    ctx["last_output"] = result["stdout"].decode("utf-8", "replace")
+    ctx["last_exit"] = result.get("exit_code")
+    if result.get("reason") or result.get("exit_code") is None:
+        reason = result.get("reason") or result.get("output") or "did not start"
+        return _lane_step(name, "error", f"{tool} {reason}", seconds, tool)
+    if result["exit_code"] in ok:
+        return _lane_step(name, "pass", "no problems found", seconds, tool)
+    return _lane_step(name, "fail", _lane_tail(output), seconds, tool)
+
+
+def _lane_ranges(numbers) -> list[tuple[int, int]]:
+    ranges: list[list[int]] = []
+    for number in sorted(numbers):
+        if ranges and number == ranges[-1][1] + 1:
+            ranges[-1][1] = number
+        else:
+            ranges.append([number, number])
+    return [(start, end) for start, end in ranges]
+
+
+def _lane_read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return ""
+
+
+# Stage 1: fast feedback -----------------------------------------------------
+
+
+def _lane_fast(ctx: dict) -> list[dict]:
+    steps = []
+    if ctx["py"]:
+        ruff = _lane_tool(ctx["root"], "ruff")
+        if ruff is None:
+            steps.append(_lane_missing("lint", "ruff"))
+        else:
+            files = ["--force-exclude", *ctx["py"]]
+            steps.append(_lane_exec(ctx, "lint", [ruff, "check", *files]))
+            if _lane_ruff_formats(ctx["root"]):
+                format_check = [ruff, "format", "--check", *files]
+                steps.append(_lane_exec(ctx, "format", format_check))
+        steps.append(_lane_python_types(ctx))
+    if ctx["js"]:
+        steps.append(_lane_js_lint(ctx))
+        steps.append(_lane_tsc(ctx))
+    return steps or [_lane_na("lint", "no Python or TS/JS files changed")]
+
+
+def _lane_ruff_formats(root: Path) -> bool:
+    """Only projects that configure ruff format are held to it."""
+    if "[tool.ruff.format]" in _lane_read(root / "pyproject.toml"):
+        return True
+    return any("[format]" in _lane_read(root / n) for n in ("ruff.toml", ".ruff.toml"))
+
+
+def _lane_type_checker(root: Path) -> str:
+    """pyright unless the project declares mypy."""
+    pyproject = _lane_read(root / "pyproject.toml")
+    if (root / "pyrightconfig.json").is_file() or "[tool.pyright]" in pyproject:
+        return "pyright"
+    declared = (
+        (root / "mypy.ini").is_file()
+        or (root / ".mypy.ini").is_file()
+        or "[tool.mypy]" in pyproject
+        or "[mypy]" in _lane_read(root / "setup.cfg")
+    )
+    return "mypy" if declared else "pyright"
+
+
+def _lane_python_types(ctx: dict) -> dict:
+    checker = _lane_type_checker(ctx["root"])
+    exe = _lane_tool(ctx["root"], checker)
+    if exe is None:
+        return _lane_missing("types", checker)
+    extra = [] if checker == "pyright" else ["--follow-imports=silent"]
+    return _lane_exec(ctx, "types", [exe, *extra, *ctx["py"]])
+
+
+def _lane_js_lint(ctx: dict) -> dict:
+    root = ctx["root"]
+    biome = _lane_tool(root, "biome")
+    if biome:
+        argv = [biome, "check", "--no-errors-on-unmatched", *ctx["js"]]
+        return _lane_exec(ctx, "lint", argv)
+    eslint = _lane_tool(root, "eslint")
+    if eslint:
+        step = _lane_exec(ctx, "lint", [eslint, *ctx["js"]])
+        if ctx.get("last_exit") == 2:  # eslint: configuration problem
+            return _lane_step("lint", "skip", "eslint has no usable config - add one")
+        return step
+    return _lane_missing("lint", "@biomejs/biome (or eslint)")
+
+
+def _lane_tsc(ctx: dict) -> dict:
+    root = ctx["root"]
+    typed = [name for name in ctx["js"] if Path(name).suffix in _LANE_TS]
+    if not typed:
+        return _lane_na("types", "no TypeScript files changed")
+    tsc = _lane_tool(root, "tsc")
+    if tsc is None:
+        return _lane_missing("types", "typescript")
+    # A tsconfig.json decides its own file set; otherwise check the diff only.
+    if (root / "tsconfig.json").is_file():
+        return _lane_exec(ctx, "types", [tsc, "--noEmit", "-p", "tsconfig.json"])
+    return _lane_exec(ctx, "types", [tsc, "--noEmit", *typed])
+
+
+# Stage 2: anti-hollow -------------------------------------------------------
+
+
+def _lane_anti_hollow(ctx: dict) -> list[dict]:
+    return [_lane_coverage(ctx), *_lane_mutation(ctx), _lane_oracles(ctx)]
+
+
+def _lane_sources(ctx: dict, key: str) -> list[str]:
+    return [name for name in ctx[key] if not _lane_is_test(name)]
+
+
+def _lane_coverage(ctx: dict) -> dict:
+    root = ctx["root"]
+    if not _lane_sources(ctx, "py") and not _lane_sources(ctx, "js"):
+        return _lane_na("diff coverage", "no changed source files")
+    report = next(
+        (name for name in _LANE_COVERAGE_REPORTS if (root / name).is_file()), None
+    )
+    tool = _lane_tool(root, "diff-cover") if report else None
+    if report and tool:
+        argv = [tool, report, f"--compare-branch={ctx['merge_base']}"]
+        argv.append(f"--fail-under={_LANE_MIN_DIFF_COVERAGE}")
+        return _lane_exec(ctx, "diff coverage", argv)
+    if _lane_sources(ctx, "py"):
+        return _lane_derived_coverage(ctx)
+    return _lane_missing("diff coverage", "diff-cover and write a coverage report")
+
+
+def _lane_related_tests(ctx: dict, sources: list[str]) -> list[str]:
+    """Changed tests plus test_<name>.py / <name>_test.py for changed modules."""
+    tests = {name for name in ctx["py"] if _lane_is_test(name)}
+    wanted = set()
+    for name in sources:
+        stem = Path(name).stem
+        wanted |= {f"test_{stem}.py", f"{stem}_test.py"}
+    for name in _lane_git(ctx["root"], "ls-files", "*.py").splitlines():
+        if name.rsplit("/", 1)[-1] in wanted and (ctx["root"] / name).is_file():
+            tests.add(name)
+    return sorted(name for name in tests if name.endswith(".py"))
+
+
+def _lane_python(root: Path) -> str:
+    """The project's own .venv interpreter when present, else this one."""
+    folder = "Scripts" if os.name == "nt" else "bin"
+    for name in ("python.exe", "python") if os.name == "nt" else ("python",):
+        candidate = root / ".venv" / folder / name
+        if candidate.is_file():
+            return str(candidate)
+    return sys.executable
+
+
+def _lane_executable_lines(path: Path) -> set[int]:
+    import types
+
+    lines: set[int] = set()
+    pending = [compile(_lane_read(path), str(path), "exec")]
+    while pending:
+        code = pending.pop()
+        lines.update(line for _, _, line in code.co_lines() if line)
+        pending.extend(c for c in code.co_consts if isinstance(c, types.CodeType))
+    return lines
+
+
+def _lane_derived_coverage(ctx: dict) -> dict:
+    """Trace the related tests and keep only the changed executable lines."""
+    import tempfile
+
+    sources = _lane_sources(ctx, "py")
+    tests = _lane_related_tests(ctx, sources)
+    if not tests:
+        detail = "no related test file found for the changed code"
+        return _lane_step("diff coverage", "warn", detail)
+    root = ctx["root"]
+    targets = [os.path.normcase(os.path.realpath(root / name)) for name in sources]
+    with tempfile.TemporaryDirectory(prefix="factory-lanes-") as folder:
+        out = Path(folder) / "lines.json"
+        python = _lane_python(root)
+        argv = [python, "-c", _LANE_LINE_TRACER, json.dumps(targets)]
+        argv += [str(out), "-q", "-x", "-p", "no:cacheprovider", *tests]
+        step = _lane_exec(ctx, "diff coverage", argv)
+        step["tool"] = "pytest + line tracer"
+        if "No module named 'pytest'" in step["detail"]:
+            return _lane_missing("diff coverage", f"pytest for {python}")
+        if step["state"] != "pass":
+            step["detail"] = "related tests did not pass: " + step["detail"]
+            return step
+        executed = json.loads(out.read_text(encoding="utf-8"))
+    return _lane_coverage_verdict(ctx, sources, targets, executed, step)
+
+
+def _lane_coverage_verdict(ctx, sources, targets, executed, step) -> dict:
+    measured = covered = 0
+    missed = []
+    for name, target in zip(sources, targets):
+        try:
+            executable = _lane_executable_lines(ctx["root"] / name)
+        except (SyntaxError, ValueError):
+            continue
+        changed = ctx["lines"].get(name)
+        wanted = executable if changed is None else executable & changed
+        hit = wanted & set(executed.get(target, ()))
+        measured, covered = measured + len(wanted), covered + len(hit)
+        missed += [f"{name}:{a}-{b}" for a, b in _lane_ranges(wanted - hit)]
+    if not measured:
+        return _lane_na("diff coverage", "no changed executable lines")
+    percent = f"{100 * covered / measured:.4g}%"
+    detail = f"{percent} of {measured} changed lines ran under the related tests"
+    if covered * 100 >= measured * _LANE_MIN_DIFF_COVERAGE:
+        return {**step, "detail": detail}
+    shown = ", ".join(missed[:6]) + (" ..." if len(missed) > 6 else "")
+    detail += f" (need {_LANE_MIN_DIFF_COVERAGE}%); never ran: {shown}"
+    return {**step, "state": "fail", "detail": detail}
+
+
+def _lane_changed_functions(ctx: dict, name: str) -> list[tuple]:
+    """(class, function, first line, last line) for functions the diff touches."""
+    try:
+        tree = ast.parse(_lane_read(ctx["root"] / name), filename=name)
+    except (SyntaxError, ValueError):
+        return []
+    changed = ctx["lines"].get(name)
+    found, pending = [], [(node, None) for node in tree.body]
+    while pending:
+        node, owner = pending.pop()
+        if isinstance(node, ast.ClassDef):
+            pending += [(child, node.name) for child in node.body]
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            first = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+            span = range(first, (node.end_lineno or node.lineno) + 1)
+            if changed is None or changed.intersection(span):
+                found.append((owner, node.name, span.start, span.stop - 1))
+        else:
+            # Functions defined inside if/try/with blocks still count.
+            for field in _LANE_BLOCK_FIELDS:
+                value = getattr(node, field, None)
+                if isinstance(value, list):
+                    pending += [(child, owner) for child in value]
+    return sorted(found, key=lambda row: row[2])
+
+
+def _lane_mutation(ctx: dict) -> list[dict]:
+    """mutmut / StrykerJS on changed functions; CF sabotage when neither runs."""
+    steps, missing = [], []
+    for key, runner, package in (
+        ("py", _lane_mutmut, "mutmut"),
+        ("js", _lane_stryker, "@stryker-mutator/core"),
+    ):
+        sources = _lane_sources(ctx, key)
+        if not sources:
+            continue
+        step = runner(ctx, sources)
+        if step is None:
+            missing.append(package)
+        else:
+            steps.append(step)
+    if missing:
+        steps.append(_lane_sabotage(ctx, missing))
+    return steps or [_lane_na("mutation", "no changed source functions")]
+
+
+def _lane_mutmut_patterns(ctx: dict, sources: list[str]) -> list[str]:
+    """mutmut 3 mutant names for the changed functions (class methods use ǁ)."""
+    patterns = []
+    for name in sources:
+        module = ".".join(Path(name).with_suffix("").parts).removeprefix("src.")
+        for owner, function, _, _ in _lane_changed_functions(ctx, name):
+            mangled = f"x\u01c1{owner}\u01c1{function}" if owner else f"x_{function}"
+            patterns.append(f"{module}.{mangled}__mutmut_*")
+    return patterns
+
+
+def _lane_mutmut(ctx: dict, sources: list[str]) -> dict | None:
+    exe = _lane_tool(ctx["root"], "mutmut")
+    # mutmut refuses native Windows; CF's sabotage lane covers that case.
+    if exe is None or not _LANE_MUTMUT_NATIVE:
+        return None
+    patterns = _lane_mutmut_patterns(ctx, sources)
+    if not patterns:
+        return _lane_na("mutation", "no changed Python functions")
+    step = _lane_exec(ctx, "mutation", [exe, "run", *patterns])
+    if step["state"] != "pass":
+        return step
+    results = _lane_exec(ctx, "mutation", [exe, "results"])
+    if results["state"] != "pass":
+        return results
+    return _lane_mutmut_verdict(step, ctx.get("last_output", ""), patterns)
+
+
+def _lane_mutmut_verdict(step: dict, output: str, patterns: list[str]) -> dict:
+    import fnmatch
+
+    names = [row.split(":", 1)[0].strip() for row in output.splitlines()]
+    survived = [
+        name
+        for name, row in zip(names, output.splitlines())
+        if "survived" in row and any(fnmatch.fnmatchcase(name, p) for p in patterns)
+    ]
+    if not survived:
+        return {**step, "detail": "every mutant of the changed functions was killed"}
+    shown = ", ".join(survived[:5]) + (" ..." if len(survived) > 5 else "")
+    detail = f"{len(survived)} mutant(s) survived, so a test would miss them: {shown}"
+    return {**step, "state": "fail", "detail": detail}
+
+
+def _lane_stryker(ctx: dict, sources: list[str]) -> dict | None:
+    import time
+
+    exe = _lane_tool(ctx["root"], "stryker")
+    if exe is None:
+        return None
+    targets = []
+    for name in sources:
+        changed = ctx["lines"].get(name)
+        if changed is None:
+            targets.append(name)
+        else:
+            targets += [f"{name}:{a}-{b}" for a, b in _lane_ranges(changed)]
+    # The command runner cannot see which tests changed, so incremental
+    # results would replay stale survivors; run those projects in full.
+    incremental = _lane_stryker_runner(ctx["root"]) != "command"
+    argv = [exe, "run", *(["--incremental"] if incremental else [])]
+    argv += ["--mutate", ",".join(targets), "--reporters", "json,clear-text"]
+    started = time.time()
+    step = _lane_exec(ctx, "mutation", argv)
+    if step["state"] != "pass":
+        return step
+    return _lane_stryker_verdict(ctx, step, started)
+
+
+def _lane_stryker_runner(root: Path) -> str | None:
+    try:
+        config = json.loads(_lane_read(root / "stryker.config.json") or "{}")
+    except ValueError:
+        return None
+    return config.get("testRunner") if isinstance(config, dict) else None
+
+
+def _lane_stryker_verdict(ctx: dict, step: dict, started: float = 0.0) -> dict:
+    report = ctx["root"] / "reports" / "mutation" / "mutation.json"
+    try:
+        if report.stat().st_mtime < started - 1:
+            raise ValueError("stale report")
+        files = json.loads(report.read_text(encoding="utf-8"))["files"]
+        alive = [
+            f"{name}:{mutant['location']['start']['line']}"
+            for name, row in files.items()
+            for mutant in row.get("mutants", ())
+            if mutant.get("status") in {"Survived", "NoCoverage"}
+        ]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {**step, "state": "error", "detail": "no readable Stryker JSON report"}
+    if not alive:
+        return {**step, "detail": "every mutant of the changed lines was killed"}
+    detail = f"{len(alive)} mutant(s) survived: " + ", ".join(alive[:5])
+    return {**step, "state": "fail", "detail": detail}
+
+
+def _lane_sabotage(ctx: dict, missing: list[str]) -> dict:
+    """CF's red-team sabotage lane: break one changed function, expect a red test."""
+    import importlib.util
+
+    from .redteam_bridge import lane_sabotage
+
+    argv = [sys.executable, "-m", "factoryline.cli", "first-proof"]
+    argv += ["--root", str(ctx["root"]), "--since", ctx["merge_base"], "--json"]
+    python = _lane_python(ctx["root"])
+    if python != sys.executable or importlib.util.find_spec("pytest"):
+        # Naming the interpreter skips first-proof's own (slower) discovery.
+        argv += ["--python", python]
+    # Run the same FactoryLine source as this process, not an installed copy.
+    source = str(Path(__file__).resolve().parent.parent)
+    path = os.pathsep.join(filter(None, (source, os.environ.get("PYTHONPATH"))))
+    env = {**os.environ, "PYTHONPATH": path}
+    step = _lane_exec(ctx, "mutation", argv, ok=(0, 1), env=env)
+    step["tool"] = "factory first-proof (sabotage lane)"
+    why = " and ".join(missing) + " not available (install to enable); "
+    if step["state"] == "error":
+        step["detail"] = why + step["detail"]
+        return step
+    try:
+        payload = json.loads(ctx.get("last_output", "").strip() or "null")
+    except ValueError:
+        payload = None
+    lane = lane_sabotage(payload)
+    state = {"pass": "pass", "fail": "fail"}.get(lane["verdict"], "warn")
+    detail = why + "used CF's sabotage lane: " + lane["detail"]
+    return {**step, "state": state, "detail": detail}
+
+
+def _lane_oracles(ctx: dict) -> dict:
+    """CF's review-audit oracle checks, on changed test functions only."""
+    from . import review_audits
+
+    tests = [name for name in ctx["py"] if _lane_is_test(name)]
+    if not tests:
+        return _lane_na("hollow tests", "no changed Python tests to audit")
+    root, found = ctx["root"], []
+    for name in tests:
+        spans = [range(a, b + 1) for *_, a, b in _lane_changed_functions(ctx, name)]
+        try:
+            tree = ast.parse(_lane_read(root / name), filename=name)
+            rows = review_audits._security_scan_tree(root, root / name, tree)
+        except (SyntaxError, ValueError, RecursionError):
+            continue
+        found += [
+            (_LANE_ORACLE_CODES[row["code"]], f"{name}:{row.get('line')}", row)
+            for row in rows
+            if row.get("code") in _LANE_ORACLE_CODES
+            and any(row.get("line") in span for span in spans)
+        ]
+    tool = "factory review audits"
+    if not found:
+        detail = f"{len(tests)} changed test file(s) assert on results"
+        return _lane_step("hollow tests", "pass", detail, tool=tool)
+    state = "fail" if any(level == "fail" for level, *_ in found) else "warn"
+    shown = "; ".join(f"{where} {row['code']}" for _, where, row in found[:5])
+    return _lane_step("hollow tests", state, shown, tool=tool)
+
+
+# Stage 3: security ----------------------------------------------------------
+
+
+def _lane_security(ctx: dict) -> list[dict]:
+    return [_lane_semgrep(ctx), _lane_fast_checks(ctx)]
+
+
+def _lane_semgrep(ctx: dict) -> dict:
+    root = ctx["root"]
+    exe = _lane_tool(root, "semgrep")
+    if exe is None:
+        return _lane_missing("semgrep", "semgrep")
+    argv = [exe, "scan", "--baseline-commit", ctx["merge_base"], "--error", "--quiet"]
+    for config in (".semgrep.yml", ".semgrep.yaml", ".semgrep"):
+        if (root / config).exists():
+            argv += ["--config", config]
+            break
+    return _lane_exec(ctx, "semgrep", argv)
+
+
+def _lane_fast_checks(ctx: dict) -> dict:
+    import time
+
+    from . import sha256_hex
+    from .security_sensors.fast_checks import run_fast_checks
+
+    if not ctx["files"]:
+        return _lane_na("fast checks", "no changed files")
+    root, started = ctx["root"], time.monotonic()
+    captured = {name: sha256_hex((root / name).read_bytes()) for name in ctx["files"]}
+    report = run_fast_checks(root, patterns=True, deps=False, captured=captured)
+    seconds, tool = time.monotonic() - started, "factory fast checks"
+    rows = report.get("findings") or []
+    if not rows:
+        detail = f"no findings in {len(captured)} changed file(s)"
+        return _lane_step("fast checks", "pass", detail, seconds, tool)
+    shown = "; ".join(
+        f"{row.get('path')}:{row.get('line')} {row.get('rule_id')}" for row in rows[:5]
+    )
+    state = "fail" if any(r.get("severity") == "error" for r in rows) else "warn"
+    return _lane_step("fast checks", state, shown, seconds, tool)
+
+
+# Orchestration, output, receipt and hooks ------------------------------------
+
+_LANE_RUNNERS = {
+    "lint": _lane_fast,
+    "hollow": _lane_anti_hollow,
+    "security": _lane_security,
+}
+
+
+def _lane_stage(stage: str, steps: list[dict], seconds: float, strict: bool) -> dict:
+    """One plain-English verdict for a stage from its step states."""
+    title, target = _LANE_TITLES[stage], _LANE_TARGET_SECONDS[stage]
+    skipped = [s for s in steps if s["state"] == "skip"]
+    failed = [s for s in steps if s["state"] in _LANE_FAILING]
+    failed += skipped if strict else []
+    verdict = f"{title} {'failed' if failed else 'passed'} in {seconds:.1f} s"
+    verdict += f" (target under {target} s)"
+    if failed:
+        reasons = [
+            f"{s['name']} {'skipped (--strict)' if s['state'] == 'skip' else s['state']}"
+            for s in failed
+        ]
+        verdict += ": " + ", ".join(reasons)
+    elif skipped:
+        verdict += f"; {len(skipped)} check(s) skipped"
+    if seconds > target:
+        verdict += f". Over the {target} s target"
+    return {
+        "stage": stage,
+        "title": title,
+        "state": "fail" if failed else "pass",
+        "seconds": round(seconds, 2),
+        "target_seconds": target,
+        "over_target": seconds > target,
+        "verdict": verdict + ".",
+        "steps": steps,
+    }
+
+
+def _lane_not_run(stage: str, blocked: str) -> dict:
+    title = _LANE_TITLES[stage]
+    return {
+        "stage": stage,
+        "title": title,
+        "state": "not-run",
+        "seconds": 0,
+        "target_seconds": _LANE_TARGET_SECONDS[stage],
+        "over_target": False,
+        "verdict": f"{title} did not run because {blocked} failed.",
+        "steps": [],
+    }
+
+
+def lane_context(root: Path, base: str) -> dict:
+    """The diff every stage reads: changed files, lines and their languages."""
+    root = Path(root).resolve()
+    diff = _lane_diff(root, base)
+    files = diff["files"]
+    return {
+        **diff,
+        "root": root,
+        "timeout": _LANE_TOOL_TIMEOUT["lint"],
+        "py": [name for name in files if Path(name).suffix in _LANE_PY],
+        "js": [name for name in files if Path(name).suffix in _LANE_JS],
+    }
+
+
+def run_lanes(root: Path, base: str, stages=None, strict: bool = False) -> dict:
+    """Run the selected diff-scoped gates in order and stop after a failure."""
+    import time
+
+    ctx = lane_context(root, base)
+    results, blocked, began = [], None, time.monotonic()
+    for stage, runner in _LANE_RUNNERS.items():
+        if stages and stage not in stages:
+            continue
+        if blocked:
+            results.append(_lane_not_run(stage, blocked))
+            continue
+        ctx["timeout"], started = _LANE_TOOL_TIMEOUT[stage], time.monotonic()
+        steps = runner(ctx)
+        record = _lane_stage(stage, steps, time.monotonic() - started, strict)
+        results.append(record)
+        blocked = record["title"] if record["state"] == "fail" else None
+    failed = any(record["state"] == "fail" for record in results)
+    return {
+        "schema": LANES_SCHEMA,
+        "base": base,
+        "merge_base": ctx["merge_base"],
+        "changed_files": ctx["files"],
+        "strict": strict,
+        "verdict": "FAIL" if failed else "PASS",
+        "seconds": round(time.monotonic() - began, 2),
+        "stages": results,
+    }
+
+
+def _lane_render(result: dict) -> str:
+    lines = [
+        f"factory check lanes: {len(result['changed_files'])} changed file(s) "
+        f"since {result['base']} ({result['merge_base'][:12]})"
+    ]
+    for stage in result["stages"]:
+        lines.append(stage["verdict"])
+        for step in stage["steps"]:
+            detail = step["detail"].replace("\n", "\n           ")
+            lines.append(f"  {step['state']:>7}  {step['name']}: {detail}")
+    lines.append(f"Verdict: {result['verdict']} in {result['seconds']:.1f} s")
+    if result.get("receipt"):
+        lines.append(f"Receipt: {result['receipt']['path']}")
+    return "\n".join(lines)
+
+
+def _lane_receipt_path(root: Path, relative: str) -> Path:
+    path = (root / relative).resolve()
+    inside = path.is_relative_to(root) and ".git" not in path.relative_to(root).parts
+    if not inside or path.suffix != ".json":
+        raise ValueError("--receipt must be a .json path in the workspace, not .git")
+    if path.exists():
+        try:
+            schema = json.loads(path.read_text(encoding="utf-8")).get("schema")
+        except (OSError, ValueError, AttributeError):
+            schema = None
+        if schema != "factory.check-lanes.receipt.v1":
+            raise ValueError(f"{relative} exists and is not a check-lanes receipt")
+    return path
+
+
+def _lane_write_receipt(root: Path, relative: str, result: dict) -> dict:
+    from . import canonical_sha, sha256_hex
+
+    path = _lane_receipt_path(root, relative)
+    body = {
+        **result,
+        "schema": "factory.check-lanes.receipt.v1",
+        "head": _lane_git(root, "rev-parse", "HEAD").strip(),
+        "file_sha256": {
+            name: sha256_hex((root / name).read_bytes())
+            for name in result["changed_files"]
+            if (root / name).is_file()
+        },
+    }
+    body["sha256"] = canonical_sha(body)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(body, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return {"path": path.relative_to(root).as_posix(), "sha256": body["sha256"]}
+
+
+def _lane_lines(text: str, newline: str) -> list[str]:
+    """Split on the file's own newline only, unlike str.splitlines()."""
+    lines = text.split(newline) if text else []
+    return lines[:-1] if lines and lines[-1] == "" else lines
+
+
+def _lane_hook_block(lines: list[str], text: str, hook: str):
+    """Start and end line of a top-level block-style ``hook:`` key."""
+    header = re.compile(rf"^{re.escape(hook)}\s*:\s*(#.*)?$")
+    start = next((i for i, line in enumerate(lines) if header.match(line)), None)
+    if start is None:
+        if re.search(rf"(?m)^{re.escape(hook)}\s*:", text):
+            raise ValueError(f"{hook} uses inline YAML; add the job by hand")
+        return None
+    later = range(start + 1, len(lines))
+    end = next(
+        (j for j in later if lines[j].strip() and not lines[j][0].isspace()),
+        len(lines),
+    )
+    return start, end
+
+
+def _lane_hook_insert(text: str, hook: str, name: str, command: str) -> str:
+    """Add one command under ``hook.commands`` without touching other lines."""
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = _lane_lines(text, newline)
+    block = _lane_hook_block(lines, text, hook)
+    if block is None:
+        gap = [""] if lines and lines[-1].strip() else []
+        added = [f"{hook}:", "  commands:", f"    {name}:", f"      run: {command}"]
+        return newline.join(lines + gap + added) + newline
+    start, end = block
+    body = [j for j in range(start + 1, end) if lines[j].strip()]
+    depth = {j: len(lines[j]) - len(lines[j].lstrip()) for j in body}
+    indent = min(depth.values(), default=2)
+    commands = re.compile(rf"^ {{{indent}}}commands\s*:\s*(#.*)?$")
+    at = next((j for j in body if commands.match(lines[j])), None)
+    if at is None:
+        pad = " " * indent
+        new = [f"{pad}commands:", f"{pad * 2}{name}:", f"{pad * 3}run: {command}"]
+        lines[start + 1 : start + 1] = new
+    else:
+        child = next((depth[j] for j in body if j > at and depth[j] > indent), None)
+        child = child or indent * 2
+        step = max(child - indent, 2)
+        new = [f"{' ' * child}{name}:", f"{' ' * (child + step)}run: {command}"]
+        lines[at + 1 : at + 1] = new
+    return newline.join(lines) + newline
+
+
+def _lane_hook_config(root: Path) -> Path:
+    for name in _LANE_HOOK_FILES:
+        if (root / name).is_file():
+            return root / name
+    for name in _LANE_OTHER_HOOK_FILES:
+        if (root / name).is_file():
+            raise ValueError(f"{name} is not YAML; add the jobs to it by hand")
+    return root / _LANE_HOOK_FILES[0]
+
+
+def _lane_yaml(text: str, name: str):
+    import yaml
+
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{name} is not valid YAML: {exc}") from exc
+
+
+def _lane_hook_merge(before: dict, original: str) -> tuple[dict, str, list[str]]:
+    """Add each missing job to the parsed config and to its text."""
+    import copy
+
+    expected, text, added = copy.deepcopy(before), original, []
+    for hook, name, command in _LANE_HOOKS:
+        section = expected.get(hook)
+        section = section if isinstance(section, dict) else {}
+        commands = section.get("commands")
+        commands = commands if isinstance(commands, dict) else {}
+        if name in commands:
+            continue
+        expected[hook] = {**section, "commands": {**commands, name: {"run": command}}}
+        text = _lane_hook_insert(text, hook, name, command)
+        added.append(f"{hook}.{name}")
+    return expected, text, added
+
+
+def install_lane_hooks(root: Path) -> dict:
+    """Merge the two jobs into any existing Lefthook config; never overwrite it."""
+    root = Path(root).resolve()
+    path = _lane_hook_config(root)
+    # Bytes, not read_text: universal newlines would hide CRLF line endings.
+    original = path.read_bytes().decode("utf-8") if path.is_file() else ""
+    before = _lane_yaml(original, path.name) or {}
+    if not isinstance(before, dict):
+        raise ValueError(f"{path.name} is not a YAML mapping")
+    expected, text, added = _lane_hook_merge(before, original)
+    # The edit must add exactly our jobs; anything else means a layout we
+    # cannot edit safely, so the file is left as it was.
+    if added and _lane_yaml(text, path.name) != expected:
+        raise ValueError(
+            f"{path.name} could not be merged safely; add the jobs by hand"
+        )
+    if added:
+        path.write_text(text, encoding="utf-8", newline="")
+    return {
+        "schema": "factory.check-hooks.v1",
+        "path": path.relative_to(root).as_posix(),
+        "added": added,
+        "state": "UPDATED" if added else "UNCHANGED",
+        "next_action": "run `lefthook install` to activate the hooks",
+    }
+
+
+def _lane_hooks_text(result: dict) -> str:
+    text = f"{result['path']}: {result['state'].lower()}"
+    text += "".join(f"\n  added {job}" for job in result["added"])
+    return text + f"\nNext: {result['next_action']}"
+
+
+def _lane_print(text: str, stream=None) -> None:
+    """Print tool output on any console encoding instead of crashing."""
+    stream = stream or sys.stdout
+    encoding = getattr(stream, "encoding", None) or "utf-8"
+    print(text.encode(encoding, "replace").decode(encoding), file=stream)
+
+
+def _lane_selection(args: Any) -> list[str] | None:
+    """Return the lanes ``--lanes``/``--diff`` ask for; None means hooks only."""
+    if args.diff:
+        return list(_LANE_RUNNERS)
+    if not args.lanes:
+        return None
+    names = [name.strip() for name in args.lanes.split(",") if name.strip()]
+    unknown = sorted(set(names) - set(_LANE_RUNNERS))
+    if unknown or not names:
+        choices = ",".join(_LANE_RUNNERS)
+        raise ValueError(f"unknown lane {','.join(unknown)!r}; choose from {choices}")
+    return names
+
+
+def _lane_outcome(args: Any, root: Path) -> tuple[dict | None, dict | None]:
+    """Install hooks and/or run the lanes; a None result means hooks only."""
+    lanes = _lane_selection(args)
+    if lanes is None and not args.install_hooks:
+        raise ValueError("give --diff, --lanes or --install-hooks")
+    hooks = install_lane_hooks(root) if args.install_hooks else None
+    if lanes is None:
+        return None, hooks
+    result = run_lanes(root, args.since or _LANE_DEFAULT_BASE, lanes, args.strict)
+    if hooks:
+        result["hooks"] = hooks
+    if args.receipt:
+        result["receipt"] = _lane_write_receipt(root, args.receipt, result)
+    return result, hooks
+
+
+def _lane_output(args: Any, result: dict | None, hooks: dict | None) -> str:
+    if args.json:
+        return json.dumps(hooks if result is None else result, indent=2)
+    if result is None:
+        return _lane_hooks_text(hooks)
+    text = _lane_render(result)
+    return _lane_hooks_text(hooks) + "\n" + text if hooks else text
+
+
+def run_check_lanes(args: Any) -> int:
+    """Entry point for ``factory check --diff``, ``--lanes`` and ``--install-hooks``."""
+    root = Path(args.root).resolve()
+    try:
+        result, hooks = _lane_outcome(args, root)
+    except (OSError, ValueError, ImportError) as exc:
+        message = json.dumps(
+            {"schema": "factory.check-lanes.error.v1", "message": str(exc)}
+        )
+        _lane_print(message if args.json else f"check lanes failed: {exc}", sys.stderr)
+        return 2
+    _lane_print(_lane_output(args, result, hooks))
+    return 0 if result is None or result["verdict"] == "PASS" else 1

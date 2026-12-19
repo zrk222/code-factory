@@ -1,15 +1,28 @@
 # Changelog
 
-## Unreleased
+## 0.54.1 (2026-12-19)
 
-- **Launch Check** flags server keys in browser code, unprotected Supabase tables and private environment files. A tracked `.env` now stays flagged even after an ignore rule is added. A failed index lookup makes coverage incomplete. Use `factory scan --fix` to preview supported edits and review them individually. Removing a file from Git and rotating exposed keys remain manual.
-- **Claude Code** can check completion claims against test results after the last edit. Run `factory agent stop-gate --install` again to consolidate duplicate hooks, including Python fallback commands on machines without `factory` on PATH. Custom commands are preserved.
-- **TypeScript** added opt-in verification of staged, isolated modules against a pinned compiler. See the [setup and limits](docs/START_HERE.md#check-file-coverage).
-- **Live** offers Factory, Balanced and Senior views. Senior shows timings, evidence and resource controls without game effects. Launch Check reports partial coverage when a workspace or batch could not be read in full.
-- **Performance** changed worker scheduling to balance larger files, reused syntax trees within one analysis and cached import summaries by source digest and package. [Measure cold scans separately from cached rechecks](docs/START_HERE.md#measure-scan-time).
-- **Architecture health** now follows imports into subpackages and reports package initializers. The cycle limit remains 40 modules. Earlier reports counted top-level modules only.
-- **Evidence** preserves completed benchmark results for verified replay and validates calibration inputs. Q16 remains unscored.
-- **Installed 0.54.0** still enforces the January 15, 2027 UTC default. The February change below applies to builds containing this update. Existing installations need an updated package.
+- **Assembly** generates a single final output map for web and agent UI starters and avoids creating disposable Forge state. A missing plan or sequence position now identifies what to restore. Product-specific proof and approvals remain required.
+- **Daily checks** add selectable lint, hollow-test and security lanes for diffs. Senior mode pins project and revision details, scoped findings, First Proof, duration and next action. Missing measurements display a dash.
+- **Analysis** isolates cached syntax trees from mutation and checks helper identity before reuse. Command startup avoids constructing unrelated parsers on the bare path.
+- **Release scope** includes the owner-approved cadence exception for core v0.54.1. Editor releases remain separate. Q16 is unscored. Live paid redemption and production tenant isolation remain unverified.
+
+- **Local workflows** — choose local Auto-audit, a named Assembly, or both in [Guided or Pro](docs/START_HERE.md#choose-a-workflow). `factoryd --panel` watches saves and staged changes. First Proof requires trusted tests. Agents can read the same status with `factory.audit_status`.
+- **Upgrade requirement** — core and companion installs require Python 3.11+. The 0.54.0 wheel still allows 3.10 for core alone. Doctor now exits nonzero for a failed companion check.
+- Daily workflow — the generated hook checks staged files across languages. Use `check --require-complete` for a full-scan gate. First Proof prioritizes changed tests and matching modules in large suites.
+- Scan reporting — `scan --explain` gives immediate help. Use `scan . --explain` to scan, `--detailed-exit-codes` for distinct CI outcomes and `--worktree` for explicitly uncommitted evidence. Budget stops remain blocking without a HIGH alert. Missing native plans appear up front. JS test-harness eval leads use INFO in text only.
+- Scan performance — index ancestor test fixtures once per snapshot, retaining fixture precedence and evidence ordering.
+- `factory check --watch --json --turbo` and assisted Live can prepare mixed staged changes while preserving coverage warnings. Live discards stale readiness on index changes. Scanner updates invalidate reuse even if size and timestamps match.
+- `factory first-proof --discover` suggests matching root `mutant.json` and `review.json` paths for review without running project commands.
+
+- Launch Check flags server keys in browser code, unprotected Supabase tables and private environment files. A tracked `.env` now stays flagged even after an ignore rule is added. A failed index lookup makes coverage incomplete. Use `factory scan --fix` to preview supported edits and review them individually. Removing a file from Git and rotating exposed keys remain manual.
+- Claude Code can check completion claims against test results after the last edit. Run `factory agent stop-gate --install` again to consolidate duplicate hooks, including Python fallback commands on machines without `factory` on PATH. Custom commands are preserved.
+- TypeScript added opt-in verification of staged, isolated modules against a pinned compiler. See the [setup and limits](docs/START_HERE.md#check-file-coverage).
+- Live offers Factory, Balanced and Senior views. Senior shows timings, evidence and resource controls without game effects. Launch Check reports partial coverage when a workspace or batch could not be read in full.
+- Performance changed worker scheduling to balance larger files, reused syntax trees within one analysis and cached import summaries by source digest and package. [Measure cold scans separately from cached rechecks](docs/START_HERE.md#measure-scan-time).
+- Architecture health now follows imports into subpackages and reports package initializers. The cycle limit remains 40 modules. Earlier reports counted top-level modules only.
+- Evidence preserves completed benchmark results for verified replay and validates calibration inputs. Q16 remains unscored.
+- Installed 0.54.0 still enforces the January 15, 2027 UTC default. The February change below applies to builds containing this update. Existing installations need an updated package.
 - Live now recovers from stale viewer ports and interrupted streams. The connection indicator shows persistent authorization failures. A tab can renew its session only for the same workspace, viewer build and access mode. Reattach with `factory-live --root . --attach` after changing any of them.
 
 - Basic remains free. Core metering starts February 2, 2027 UTC. Added a separate Solo entitlement for one named user with 25 workflows and 25 scans per month. Solo checkout remains in testing. RED-TEAM Pro stays separate.

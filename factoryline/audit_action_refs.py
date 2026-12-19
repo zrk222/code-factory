@@ -2822,6 +2822,7 @@ def _static_scan_engine_digest() -> str:
         "audit_log_flow.py",
         "captured_security_audit.py",
         "context_efficiency.py",
+        "context_protocol_audit.py",
         "credential_endpoint_admission.py",
         "credential_identity_audit.py",
         "credential_role_constructor_provider.py",
@@ -2833,13 +2834,16 @@ def _static_scan_engine_digest() -> str:
         "intent_quality.py",
         "pickle_model_audit.py",
         "primitive_observation_binding.py",
+        "pytest_collection_audit.py",
         "review_audits.py",
         "review_integrity.py",
         "runtime_audit_common.py",
         "runtime_audit_integrity.py",
         "security_configuration.py",
+        "security_effect_audit.py",
         "semantic_credential_sensor.py",
         "source_provenance.py",
+        "test_oracle_misuse.py",
     ):
         fp = pkg_dir / name
         if fp.is_file():
@@ -3203,7 +3207,7 @@ def blocked_security_scan_report(
             f"Eligible Python source inventory contains {len(files)} files, above "
             f"the {source_limit}-file scan limit. No files were scanned; {advice}"
         ),
-        "HIGH",
+        "INFO",
         files_discovered=len(files),
         files_scanned=0,
     )
@@ -3223,6 +3227,7 @@ def blocked_security_scan_report(
             "audit_rate": 0.0,
             "rate_defined": True,
             "measurement_state": "blocked",
+            "reason": "BUDGET",
             "inventory_complete": True,
             "complete": False,
             "limit": source_limit,

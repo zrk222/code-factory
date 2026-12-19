@@ -23,8 +23,11 @@ from pathlib import Path
 from typing import Any
 from functools import lru_cache
 from importlib import import_module
+from . import SCAN_LEGEND
 from .cli_foundations import (
     COMMON_PARSERS,
+    _doctor_json,
+    _doctor_failures,
     add_app_parser,
     add_deep_audit_parser,
     add_github_parser,
@@ -405,35 +408,6 @@ _D_CANARY = _workflow_canary
 _DEFAULT_RUN_FEATURE_CANARY = _run_feature_canary
 
 
-def _doctor_json(checks: list, strict: bool, live: dict) -> int:
-    installation_ok = live["ok"] and all(item[0].ok for item in checks)
-    workflow_ok = all(item[1]["ok"] for item in checks)
-    provenance_ok = all(item[1].get("provenance_ok", False) for item in checks)
-    print(
-        json.dumps(
-            {
-                "ok": installation_ok and workflow_ok and provenance_ok,
-                "installation_ok": installation_ok,
-                "workflow_ok": workflow_ok,
-                "provenance_ok": provenance_ok,
-                "live": live,
-                "modules": [
-                    check.__dict__
-                    | {
-                        "installation_ok": check.ok,
-                        "binary": workflow.get("binary"),
-                        "version_mismatch": workflow.get("version_mismatch", False),
-                        "workflow": workflow,
-                    }
-                    for check, workflow in checks
-                ],
-            },
-            indent=2,
-        )
-    )
-    return 0 if (installation_ok and workflow_ok and provenance_ok) or not strict else 1
-
-
 def _doctor_module_mark(module: Any, check: Any, workflow: dict) -> str:
     if check.ok and workflow["ok"] and workflow.get("provenance_ok"):
         return "compatible"
@@ -465,16 +439,12 @@ def _print_doctor_module(module: Any, check: Any, workflow: dict) -> None:
         print("                 provenance: source identity is incomplete")
 
 
-def _doctor_failures(checks: list) -> list:
-    return [
-        check
-        for check, workflow in checks
-        if not check.ok or not workflow["ok"] or not workflow.get("provenance_ok")
-    ]
-
-
 def doctor_install_hints(failed: list) -> list[str]:
     """Copy-paste-safe commands: one pinned extra first, then each brick quoted so `>=` is not a shell redirect."""
+    if sys.version_info < (3, 11):
+        return [
+            'Use Python 3.11+ in a fresh environment, then python -m pip install "factoryline-code-factory[factory]"'
+        ]
     own = (
         import_module(".protocol", __package__).package_version(
             "factoryline-code-factory"
@@ -514,7 +484,10 @@ def _doctor_text(
     if failed or live["ok"]:
         _print_doctor_summary(failed)
     print(f"checked in {elapsed:.2f}s")
-    return 1 if strict and (failed or not live["ok"]) else 0
+    print(
+        "Native coverage needs a signed worker plan. Run factory adopt --verify-workers."
+    )
+    return int(bool(failed) or (strict and not live["ok"]))
 
 
 def _doctor(
@@ -4763,10 +4736,13 @@ def _dispatch(argv=None) -> int:
 def main(argv=None) -> int:
     """Record one lifecycle receipt around the command dispatcher."""
     from .cli_first_lap import _root_from_argv
-    from .ops_telemetry import is_read_only_command, record_lifecycle
+    from .ops_telemetry import is_read_only_command
 
     started = time.monotonic()
     values = list(sys.argv[1:] if argv is None else argv)
+    if values == ["scan", "--explain"]:
+        print(SCAN_LEGEND)
+        return 0
     root = _root_from_argv(values, Path.cwd())
     read_only = is_read_only_command(values)
     try:
@@ -4774,33 +4750,34 @@ def main(argv=None) -> int:
     except BaseException as exc:
         # Help exits 0 before any command runs: nothing to record.
         if not (read_only or getattr(exc, "code", 1) in (0, None)):
-            try:
-                record_lifecycle(
-                    root,
-                    values,
-                    started_monotonic=started,
-                    exit_code=2,
-                    status="error",
-                    error_code=type(exc).__name__,
-                )
-            except Exception:
-                pass
+            _record_exit(
+                root, values, started, 2, "error", error_code=type(exc).__name__
+            )
         raise
     if values[:2] != ["runtime-audit", "mutation-diff"]:
         _notify_interactive_update(values, code)
     if not read_only:
-        try:
-            record_lifecycle(
-                root,
-                values,
-                started_monotonic=started,
-                exit_code=code,
-                status="completed" if code == 0 else "blocked",
-            )
-        except Exception:
-            # Telemetry must never change the command's release semantics.
-            pass
+        _record_exit(
+            root, values, started, code, "completed" if code == 0 else "blocked"
+        )
     return code
+
+
+def _record_exit(root, values, started, code, status, **details):
+    from .ops_telemetry import record_lifecycle
+
+    try:
+        record_lifecycle(
+            root,
+            values,
+            started_monotonic=started,
+            exit_code=code,
+            status=status,
+            **details,
+        )
+    except Exception:
+        # Telemetry must never change the command's release semantics.
+        pass
 
 
 def _notify_interactive_update(argv, exit_code: int) -> None:
