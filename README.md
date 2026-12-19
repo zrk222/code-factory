@@ -138,8 +138,9 @@ requires a separate assessment.
 
 Q8 combined review leads reached 81 of 120 registered cases and missed the
 preregistered 80% target. Confirmation reached the fixed lines in [30 of 120 registered cases](docs/evidence/q8-lead-hunter/hunter-confirmed.json).
-Reviewers judged 277 of 310 model-confirmed lines
-correct within that subset. See the [Q8 receipt](docs/evidence/heldout-recall-results-20261206-q8.json)
+Claude model reviewers judged 277 of 310 model-confirmed lines
+correct within that subset; no human has labelled them. The registered blind
+human precision audit stands at 0 of 60 labels. See the [Q8 receipt](docs/evidence/heldout-recall-results-20261206-q8.json)
 and [recall and precision methods](docs/RECALL_PRECISION.md) for the individual
 lanes, denominators and limits.
 
