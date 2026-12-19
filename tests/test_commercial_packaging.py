@@ -230,6 +230,7 @@ def test_add_commercial_parser_and_run_commercial_plan_usage_json(
     plan = json.loads(capsys.readouterr().out)
     assert plan["revision"] == cp.DEFAULT_POLICY["revision"]
     assert plan["activation"] is True
+    assert plan["local_audits"] == "unlimited"
     assert plan["mode"] == "off"
     assert plan["effective_mode"] == "off"  # explicit FACTORY_COMMERCIAL_MODE wins
     assert plan["payment_provider"] == "stripe"
@@ -1808,7 +1809,7 @@ def test_scan_gate_rolls_over_to_a_fresh_month(monkeypatch, tmp_path):
     assert UsageLedger(tmp_path / "scans").load(march).used("rick", "2027-03") == 1
 
 
-def test_run_scan_refuses_before_dispatch_when_over_allowance(
+def test_local_scan_runs_when_explicit_scan_gate_is_exhausted(
     monkeypatch, tmp_path, capsys
 ):
     _scan_env(monkeypatch, tmp_path, free_monthly_scans=0)
@@ -1836,9 +1837,9 @@ def test_run_scan_refuses_before_dispatch_when_over_allowance(
         check_deps=False,
         no_fast_checks=True,
     )
-    assert cli_first_lap._run_scan(args) == 3
-    assert calls["scans"] == 0
-    assert "scan refused" in capsys.readouterr().err
+    assert cli_first_lap._run_scan(args) == 0
+    assert calls["scans"] == 1
+    assert "scan refused" not in capsys.readouterr().err
     assert (
         admit_scan(
             subject="rick",
@@ -1852,12 +1853,10 @@ def test_run_scan_refuses_before_dispatch_when_over_allowance(
     args.staged = True
     monkeypatch.setattr(cli_first_lap, "_scan_staged", _fake_scan)
     assert cli_first_lap._run_scan(args) == 0
-    assert calls["scans"] == 1
+    assert calls["scans"] == 2
 
 
-def test_run_scan_counts_a_completed_scan_and_releases_a_tool_error(
-    monkeypatch, tmp_path
-):
+def test_local_scan_never_reserves_or_charges_even_on_error(monkeypatch, tmp_path):
     _scan_env(monkeypatch, tmp_path)
     _freeze_scan_clock(monkeypatch)
     from factoryline import cli_first_lap
@@ -1882,7 +1881,7 @@ def test_run_scan_counts_a_completed_scan_and_releases_a_tool_error(
     )
     assert cli_first_lap._run_scan(args) == 0
     assert (
-        UsageLedger(tmp_path / "scans").load(LAUNCH_T0).used("rick", LAUNCH_PERIOD) == 1
+        UsageLedger(tmp_path / "scans").load(LAUNCH_T0).used("rick", LAUNCH_PERIOD) == 0
     )
 
     def _boom(args):
@@ -1890,9 +1889,9 @@ def test_run_scan_counts_a_completed_scan_and_releases_a_tool_error(
 
     monkeypatch.setattr(cli_first_lap, "_workspace_scan", _boom)
     assert cli_first_lap._run_scan(args) == 2
-    # the completed scan counted once; the tool error released its reservation
+    # Neither a completed local audit nor a tool error spends an allowance.
     assert (
-        UsageLedger(tmp_path / "scans").load(LAUNCH_T0).used("rick", LAUNCH_PERIOD) == 1
+        UsageLedger(tmp_path / "scans").load(LAUNCH_T0).used("rick", LAUNCH_PERIOD) == 0
     )
     monkeypatch.setattr(
         cli_first_lap,
@@ -1906,7 +1905,7 @@ def test_run_scan_counts_a_completed_scan_and_releases_a_tool_error(
     )
     assert cli_first_lap._run_scan(args) == 2
     assert (
-        UsageLedger(tmp_path / "scans").load(LAUNCH_T0).used("rick", LAUNCH_PERIOD) == 1
+        UsageLedger(tmp_path / "scans").load(LAUNCH_T0).used("rick", LAUNCH_PERIOD) == 0
     )
 
 
@@ -2258,24 +2257,31 @@ def test_scan_settlement_uses_the_admitting_policy_and_ledger(monkeypatch, tmp_p
     settle_scan(admission, outcome="completed")
 
 
-def test_scan_upgrade_refusal_is_rendered_without_traceback(
-    monkeypatch, tmp_path, capsys
+@pytest.mark.parametrize("mode", ["off", "shadow", "enforce"])
+@pytest.mark.parametrize("flags", [[], ["--static-only"], ["--deep"]])
+def test_local_cli_audit_does_not_touch_commercial_services(
+    monkeypatch, tmp_path, capsys, mode, flags
 ):
-    from factoryline.cli_first_lap import _SCAN_REFUSED, _admit_scan
+    from factoryline import cli_bootstrap, cli_first_lap
 
-    def refuse(**_kwargs):
-        raise CommercialAdmissionError("UPGRADE_REQUIRED", "allowance exhausted")
-
-    monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", "enforce")
-    monkeypatch.delenv("FACTORY_CHECKOUT_URL", raising=False)
-    monkeypatch.setattr(cp, "admit_scan", refuse)
-    result = _admit_scan(
-        argparse.Namespace(staged=False, root=str(tmp_path), deep=True)
+    monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", mode)
+    monkeypatch.setenv("FACTORY_COMMERCIAL_HOME", str(tmp_path / "billing"))
+    monkeypatch.setattr(cp, "admit_scan", lambda **_: pytest.fail("local admission"))
+    monkeypatch.setattr(
+        cp, "settle_scan", lambda *a, **kw: pytest.fail("local settlement")
     )
-    captured = capsys.readouterr()
-    assert result is _SCAN_REFUSED
-    assert "scan refused: allowance exhausted" in captured.err
-    assert "Traceback" not in captured.err
+    monkeypatch.setattr(
+        cli_first_lap,
+        "_workspace_scan",
+        lambda _: {
+            "schema": "factory.repo-scan.v1",
+            "state": "PASS",
+            "verdict": "PASS",
+        },
+    )
+    assert cli_bootstrap.main(["scan", str(tmp_path), "--json", *flags]) == 0
+    assert json.loads(capsys.readouterr().out)["verdict"] == "PASS"
+    assert not (tmp_path / "billing").exists()
 
 
 def test_activation_saves_binding_and_refresh_updates_expired_entitlement(
