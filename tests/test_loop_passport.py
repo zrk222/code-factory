@@ -837,25 +837,22 @@ def test_runtime_corrupt_usage_row_returns_incomplete(tmp_path):
     assert "RUNTIME_SESSION_INCOMPLETE" in result["markers"]
 
 
-def test_runtime_malformed_legacy_session_limits_return_incomplete(tmp_path):
-    from factoryline.loop_passport import budget_session_status
-
-    sqlite3, passport_path, run_id, _, database = _seed_admitted_runtime_action(
-        tmp_path
-    )
-    with sqlite3.connect(database) as connection:
-        connection.execute(
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
             "UPDATE session SET limits_json = ?, accounting_version = 1",
-            ('{"iterations": 10}',),
-        )
-
-    result = budget_session_status(tmp_path, passport_path, run_id)
-    assert result["status"] == "INCOMPLETE"
-    assert "RUNTIME_SESSION_INCOMPLETE" in result["markers"]
-    assert result["error"] == "runtime ledger unavailable: ValueError"
-
-
-def test_runtime_malformed_legacy_action_values_return_incomplete(tmp_path):
+            '{"iterations": 10}',
+            id="test_runtime_malformed_legacy_session_limits_return_incomplete",
+        ),
+        pytest.param(
+            "UPDATE action SET estimate_json = ?, accounting_version = 1",
+            "{}",
+            id="test_runtime_malformed_legacy_action_values_return_incomplete",
+        ),
+    ],
+)
+def test_runtime_malformed_legacy(case_0, case_1, tmp_path):
     from factoryline.loop_passport import budget_session_status
 
     sqlite3, passport_path, run_id, _, database = _seed_admitted_runtime_action(
@@ -863,8 +860,8 @@ def test_runtime_malformed_legacy_action_values_return_incomplete(tmp_path):
     )
     with sqlite3.connect(database) as connection:
         connection.execute(
-            "UPDATE action SET estimate_json = ?, accounting_version = 1",
-            ("{}",),
+            case_0,
+            (case_1,),
         )
 
     result = budget_session_status(tmp_path, passport_path, run_id)

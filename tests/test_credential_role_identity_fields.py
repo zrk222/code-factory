@@ -972,12 +972,45 @@ def test_exact_callback_cannot_drop_duplicate_root_actual():
     assert "exact call mapping must cover each actual once" in result.unknowns
 
 
-def test_call_through_unresolved_field_value_is_unknown():
-    result = _summarize(
-        "def caller(backend): opaque(backend.data)", "caller", {"backend": "b"}
-    )
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2", "case_3"),
+    [
+        pytest.param(
+            "def caller(backend): opaque(backend.data)",
+            "caller",
+            "call receives an unresolved tracked value",
+            "backend",
+            id="test_call_through_unresolved_field_value_is_unknown",
+        ),
+        pytest.param(
+            "def f(backend, other, choose): alias = backend if choose else other",
+            "f",
+            "alias receives unresolved tracked expression",
+            "backend",
+            id="test_unsupported_conditional_alias_is_unknown",
+        ),
+        pytest.param(
+            "def f(backend): first = second = backend",
+            "f",
+            "multi-target tracked assignment",
+            "backend",
+            id="test_multi_target_assignment_of_tracked_root_is_unknown",
+        ),
+        pytest.param(
+            "def f(self): self.trigger",
+            "f",
+            "bare tracked attribute read may invoke a descriptor",
+            "self",
+            id="test_bare_tracked_attribute_read_is_unknown_for_descriptor_effects",
+        ),
+    ],
+)
+def test_call_through_unresolved_field_value_is_unknown_cases(
+    case_0, case_1, case_2, case_3
+):
+    result = _summarize(case_0, case_1, {case_3: "b"})
     assert result.status == "UNKNOWN"
-    assert "call receives an unresolved tracked value" in result.unknowns
+    assert case_2 in result.unknowns
 
 
 def test_dict_dynamic_key_containing_root_is_an_escape():
@@ -1007,30 +1040,12 @@ def test_ast_state_budget_exhaustion_is_unknown():
     assert "AST state budget exceeded" in result.unknowns
 
 
-def test_unsupported_conditional_alias_is_unknown():
-    result = _summarize(
-        "def f(backend, other, choose): alias = backend if choose else other",
-        "f",
-        {"backend": "b"},
-    )
-    assert result.status == "UNKNOWN"
-    assert "alias receives unresolved tracked expression" in result.unknowns
-
-
 def test_tracked_root_stored_on_foreign_heap_object_escapes():
     result = _summarize(
         "def f(backend, holder): holder.saved = backend", "f", {"backend": "b"}
     )
     assert result.status == "ESCAPE"
     assert result.escapes == ("b",)
-
-
-def test_multi_target_assignment_of_tracked_root_is_unknown():
-    result = _summarize(
-        "def f(backend): first = second = backend", "f", {"backend": "b"}
-    )
-    assert result.status == "UNKNOWN"
-    assert "multi-target tracked assignment" in result.unknowns
 
 
 def test_implicit_special_method_dispatch_on_root_is_unknown():
@@ -1043,12 +1058,6 @@ def test_implicit_special_method_dispatch_on_root_is_unknown():
         result = _summarize(source, "f", {"backend": "b"})
         assert result.status == "UNKNOWN"
         assert "implicit special-method dispatch on tracked root" in result.unknowns
-
-
-def test_bare_tracked_attribute_read_is_unknown_for_descriptor_effects():
-    result = _summarize("def f(self): self.trigger", "f", {"self": "b"})
-    assert result.status == "UNKNOWN"
-    assert "bare tracked attribute read may invoke a descriptor" in result.unknowns
 
 
 def test_super_calls_and_reflection_are_unknown_for_tracked_receiver():

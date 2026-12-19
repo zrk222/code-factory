@@ -488,8 +488,11 @@ class Client:
     )
 
 
-def test_returned_parameter_alias_uses_the_current_callsite(tmp_path):
-    source = """import requests
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
+            """import requests
 class Client:
     ENDPOINT = "https://service.example/token"
     def identity(self, value):
@@ -499,42 +502,23 @@ class Client:
         return requests.request("GET", self.identity("https://other.example/"))
     def unused(self):
         return self.identity(self.ENDPOINT)
-"""
-    index, tree, path, aliases = _boundary_snapshot(tmp_path, source)
-    fact = declaration_fact(index, path, tree.body[1].body[0])
-    sink = next(
-        n
-        for n in ast.walk(tree)
-        if isinstance(n, ast.Call)
-        and isinstance(n.func, ast.Attribute)
-        and n.func.attr == "request"
-    )
-    classes = {(path, n.name): n for n in tree.body if isinstance(n, ast.ClassDef)}
-    assert (
-        method_url_hops(
-            fact,
-            path,
-            sink,
-            sink.args[1],
-            index,
-            {path: {}},
-            classes,
-            aliases,
-            _boundary_Audit(),
-            SimpleNamespace(bind_source_call=bind_source_call),
-        )
-        is None
-    )
-
-
-def test_formatted_literal_with_substitution_is_not_exact_endpoint_value(tmp_path):
-    source = """import requests
+""",
+            id="test_returned_parameter_alias_uses_the_current_callsite",
+        ),
+        pytest.param(
+            """import requests
 class Client:
     ENDPOINT = "https://service.example/{tenant}/token"
     def endpoint(self): return self.ENDPOINT.format(tenant="alpha")
     def dispatch(self, url): return requests.request("GET", url)
     def send(self): return self.dispatch(self.endpoint())
-"""
+""",
+            id="test_formatted_literal_with_substitution_is_not_exact_endpoint_value",
+        ),
+    ],
+)
+def test_returned_parameter_alias_uses_the_current_callsite_cases(case_0, tmp_path):
+    source = case_0
     index, tree, path, aliases = _boundary_snapshot(tmp_path, source)
     fact = declaration_fact(index, path, tree.body[1].body[0])
     sink = next(
