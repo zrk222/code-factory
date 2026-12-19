@@ -359,6 +359,31 @@ smaller limit; an over-budget scan stops and reports the gap. Fix findings, run
 your existing tests, then rerun the affected checks. Reports show file locations
 and audited/discovered counts.
 
+### Fast diff gates
+
+`factory verify --diff [--base origin/main]` checks only the files changed since
+the merge base, in three stages. It stops after the first failing stage and
+prints one plain-English verdict per stage:
+
+1. **Fast feedback** (target under 5 s): `ruff check`, `ruff format --check` and
+   pyright (mypy when the project configures it); `biome check` (eslint without
+   Biome) and `tsc --noEmit` for TS/JS.
+2. **Anti-hollow** (target 5 to 20 s): diff coverage, mutation and the hollow-test
+   audit. Coverage runs `diff-cover` when a coverage report exists. Otherwise it
+   traces the related tests and counts the changed lines they ran. Mutation runs
+   mutmut or StrykerJS on the changed functions. Without one, it uses CF's
+   sabotage lane, which breaks one changed function and expects a red test.
+3. **Security** (target under 60 s): `semgrep scan --baseline-commit` and CF's
+   fast checks on the changed files.
+
+A missing tool is reported as skipped, with the package to install. It never
+fails the run unless you pass `--strict`. `--stage fast` runs one stage, `--json`
+prints the result, and `--receipt` also writes a hash-bound result file. With
+`--install-hooks`, Lefthook gets a `pre-commit` job for stage 1 and a
+`pre-push` job for stage 2. They are added to any existing `lefthook.yml`, and
+the rest of the file is left unchanged. Timings depend on the project. The
+sabotage lane runs the related tests twice, so it can exceed the 20 s target.
+
 ## Other ways to install
 
 - With pipx, run `pipx run --spec factoryline-code-factory factory first-proof`.
