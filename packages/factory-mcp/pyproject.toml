@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "factoryline-mcp"
+version = "0.1.0"
+description = "Read-only Code Factory audit mcp adapter"
+requires-python = ">=3.11"
+dependencies = ["factoryline-core==0.1.0"]
+
+[tool.uv.sources]
+factoryline-core = { workspace = true }
+
+[tool.setuptools]
+packages = ["factory_mcp"]
+
+[project.scripts]
+factory-audit-mcp = "factory_mcp:main"
