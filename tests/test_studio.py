@@ -7380,11 +7380,10 @@ def test_live_recovers_after_denied_frames_and_token_rotation(tmp_path, monkeypa
                         paused=false;
                         const renewal = refreshSessionToken();
                         stopStream();
-                        paused=true;
                         release(new Response('const viewerBinding = "' + viewerBinding +
                             '"; let token = "stale-session-must-never-win";'));
                         return await renewal;
-                    } finally { window.fetch = native; }
+                    } finally { paused=true; window.fetch = native; }
                 }""")
                 # Each reply must come from the actual replacement viewer.
                 real_identity = studio.activity_identity
