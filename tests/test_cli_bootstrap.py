@@ -5547,6 +5547,28 @@ def test_factoryd_policy_is_separate_and_survivor_is_source_free(tmp_path, monke
     assert "private_info" not in str(row)
 
 
+def test_audit_scope_matches_existing_app_and_thread_channels(monkeypatch):
+    import hashlib
+    import json
+    import pytest
+    from factoryline.factory_core.contracts import audit_scope
+
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    assert audit_scope() == ("", "")
+    monkeypatch.setenv("FACTORY_LIVE_APP", "billing")
+    monkeypatch.setenv("T3CODE_THREAD_ID", "private-session")
+    digest = hashlib.sha256(
+        json.dumps(["billing", "private-session"]).encode()
+    ).hexdigest()
+    assert audit_scope() == ("-" + digest[:24], "billing · T3 " + digest[:8])
+    assert audit_scope("reports") != audit_scope()
+    assert "private-session" not in str(audit_scope(""))
+    monkeypatch.setenv("FACTORY_LIVE_APP", "../billing")
+    with pytest.raises(ValueError):
+        audit_scope()
+
+
 def test_factoryd_status_obeys_live_scope(tmp_path, monkeypatch, capsys):
     import json
     from factoryline import cli_ops
