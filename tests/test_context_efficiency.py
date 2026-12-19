@@ -8029,6 +8029,27 @@ def test_bounded_subtrees_are_memoized_only_inside_one_fingerprint(monkeypatch):
     assert calls == [leaf, leaf]
 
 
+@pytest.mark.parametrize("fault", ["version", "partial"])
+def test_native_batch_rejects_broken_runtime_status(monkeypatch, fault):
+    from types import SimpleNamespace
+    from factoryline import worker_budget as wb
+
+    def unavailable():
+        raise RuntimeError("private failure details")
+
+    native = SimpleNamespace(sha256_files_parallel=list, version=unavailable)
+    if fault == "version":
+        native.python_file_stats_parallel = list
+    monkeypatch.setattr(wb, "_NATIVE_ACCEL_FAILED", None)
+    monkeypatch.setitem(sys.modules, "_cf_fast", native)
+    status = wb.native_accelerator_status()
+    assert status["backend"] == "python" and not status["available"]
+    assert status["fallback_reason"] == (
+        "RuntimeError" if fault == "version" else "AttributeError"
+    )
+    assert wb._native_mod() is None
+
+
 def test_native_file_parity_receipt(tmp_path, monkeypatch):
     """Exercise both real batch paths. CI requires a compiled extension and records raw timings."""
     import hashlib
@@ -8085,6 +8106,21 @@ def test_native_file_parity_receipt(tmp_path, monkeypatch):
         assert wb.fast_python_file_stats(paths) == expected
         assert wb.native_accelerator_status()["fallback_reason"] == "RuntimeError"
     if target:
+        import sysconfig
+        from statistics import median
+
+        crate = root / "deploy" / "cf-fast"
+        signal = tmp_path / "signal.sql"
+        signal.write_bytes(b"SELECT 1;\r\nALTER TABLE demo ENABLE ROW LEVEL SECURITY;")
+        assert native.scan_text_signals_parallel([str(signal)]) == [
+            (str(signal), 2, "supabase_rls_enable")
+        ]
+        version = native.version()
+        assert f'version = "{version}"' in (crate / "Cargo.toml").read_text()
+        source_hashes = {
+            path: hashlib.sha256((crate / path).read_bytes()).hexdigest()
+            for path in ("Cargo.lock", "Cargo.toml", "src/lib.rs")
+        }
         entries = [
             (p.relative_to(root).as_posix(), expected[str(p)]) for p in paths[:-4]
         ]
@@ -8094,7 +8130,14 @@ def test_native_file_parity_receipt(tmp_path, monkeypatch):
             runtime=platform.python_version(),
             platform=platform.system(),
             modules=len(entries),
-            rust_version=native.version(),
+            rust_version=version,
+            abi=sysconfig.get_config_var("SOABI") or sys.implementation.cache_tag,
+            extension_suffix=sysconfig.get_config_var("EXT_SUFFIX"),
+            text_signal_smoke_verified=True,
+            architecture=platform.machine(),
+            crate_sha256=source_hashes,
+            paired_median_ns={k: median(v[-3:]) for k, v in samples.items()},
+            scope="in-process file hashing and line statistics only",
             module_stats_sha256=hashlib.sha256(
                 json.dumps(entries).encode()
             ).hexdigest(),
