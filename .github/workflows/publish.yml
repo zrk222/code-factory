@@ -197,6 +197,24 @@ jobs:
           print("Exact successful validation producers and immutable artifacts verified for reuse")
           PY
       - run: python -m pip install -e .
+      - name: Verify changelog at the exact release commit
+        env:
+          CANDIDATE_COMMIT: ${{ steps.candidate.outputs.commit }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from factoryline.architecture_health import core_tag_version
+          from factoryline.release_candidate import verify_changelog_prs_in_commit
+
+          result = verify_changelog_prs_in_commit(
+              Path.cwd(), core_tag_version(os.environ["RELEASE_TAG"]), os.environ["CANDIDATE_COMMIT"]
+          )
+          print(result)
+          if not result["ok"]:
+              raise SystemExit("Repair the dated release entry or its PR references before publishing.")
+          PY
       - name: Require attested clean-runner evidence for this commit
         id: signed_tests
         env:

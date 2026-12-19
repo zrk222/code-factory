@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -1468,3 +1469,55 @@ def test_release_preflight_strict_mode_blocks_without_intake(
     assert any(
         item["code"] == "E_INTAKE_BINDING_REQUIRED" for item in result["blockers"]
     )
+
+
+def test_changelog_prs_use_exact_committed_release_and_merge_history(tmp_path):
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(tmp_path), *args], text=True
+        ).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Release Test")
+    git("config", "user.email", "release@example.invalid")
+    git("config", "commit.gpgsign", "false")
+    file = tmp_path / "CHANGELOG.md"
+    valid = "## 1.0.0 (2026-12-19)\n\n- Fix startup (#850).\n"
+    file.write_text(valid + "\n## 0.9.0 (2026-12-15)\n- Older (#5).\n", encoding="utf8")
+    git("add", "CHANGELOG.md")
+    git("commit", "-qm", "fix: startup (#850)")
+    commit = git("rev-parse", "HEAD")
+    file.write_text(valid.replace("#850", "#85"), encoding="utf8")
+    git("commit", "-qam", "docs: mention #85 while investigating")
+    assert candidate.verify_changelog_prs_in_commit(tmp_path, "1.0.0", commit)[
+        "referenced_prs"
+    ] == ["#850"]
+    file.write_text(valid, encoding="utf8")
+    result = candidate.verify_changelog_prs_in_commit(tmp_path, "1.0.0")
+    assert not result["ok"] and result["missing_prs"] == ["#85"]
+    assert not candidate.verify_changelog_prs_in_commit(tmp_path, "1.0.0", "--all")[
+        "ok"
+    ]
+    for broken in (
+        valid * 2,
+        valid.replace("12-19", "02-30"),
+        valid.replace("1.0.0", "1.0.0-rc1"),
+        valid.split("- Fix")[0],
+    ):
+        file.write_text(broken, encoding="utf8")
+        git("commit", "-qam", "docs: invalid release entry")
+        assert not candidate.verify_changelog_prs_in_commit(tmp_path, "1.0.0")["ok"]
+
+
+def test_release_notes_separate_candidates_and_pin_publish_step():
+    notes = "## 1.2.3rc1 (2026-12-19)\n- Preview.\n\n## 1.2.3 (2026-12-20)\n- Stable."
+    assert candidate._release_notes(notes, "1.2.3rc1") == "- Preview."
+    assert candidate._release_notes(notes, "1.2.3") == "- Stable."
+    workflow = (
+        Path(__file__).resolve().parents[1] / ".github/workflows/publish.yml"
+    ).read_text("utf8")
+    step = workflow.split("Verify changelog at the exact release commit", 1)[1].split(
+        "\n      - ", 1
+    )[0]
+    assert "steps.candidate.outputs.commit" in step
+    assert "verify_changelog_prs_in_commit(" in step and 'if not result["ok"]:' in step

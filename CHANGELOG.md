@@ -6,7 +6,7 @@
 - **Daily checks** let you choose audit units. The MCP hollow-test loop and stop gate tie repairs to verification (#849).
 - **Live status** follows the selected app and T3 thread. The standalone audit reader keeps other sessions separate and rejects conflicting pass records. Use `factoryd --status` to see the current result (#853).
 - **Assembly** finds acceptance contracts in `specs/ssat/` and still accepts existing project paths. The new `[assembly]` extra uses the same pins as `[factory]` (#851, #853).
-- **Release packaging** includes the full Apache-2.0 terms and updated notices. CI checks archive contents against an allowlist. Release tooling recognizes candidate tags (#852, #854, #855).
+- **Release packaging** includes the full Apache-2.0 terms and updated notices. CI checks archive contents against an allowlist. Release tooling recognizes candidate tags and checks dated changelog entries and PR references at the selected commit (#852, #854, #855).
 - **Benchmark reporting** identifies model reviewers and labels illustrative data. The human audit is still 0/60 and Q16 remains unscored (#856).
 - **Release scope** includes the owner-approved cadence exception for core v0.54.2 only. Editor releases remain separate. Live paid redemption and production tenant isolation remain unverified.
 
