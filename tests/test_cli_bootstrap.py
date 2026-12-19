@@ -3412,13 +3412,17 @@ def test_daily_turbo_prepares_mixed_once_without_granting_proof(
     )
     assert checked.pop("receipt_sha256") == compat_sha(checked)
     assert calls == [("scan", "--staged")]
+    with daily.staged_session(tmp_path, turbo=True) as live:
+        assert live("prepare")["state"] == "READY"
+        assert live("check")["reused_scan"]
+    assert len(calls) == 2
     monkeypatch.setattr(sys, "stdin", io.StringIO("prepare\ncheck\nquit\n"))
     assert main([*cmd, "--strict"]) == 2
     refused, blocked = map(json.loads, capsys.readouterr().out.splitlines())
     assert refused["state"] == "UNAVAILABLE" and not blocked["reused_scan"]
-    assert blocked["verdict"] == "BLOCK" and len(calls) == 3
+    assert blocked["verdict"] == "BLOCK" and len(calls) == 4
     assert main(["check", "--root", str(tmp_path), "--turbo", "--json"]) == 2
-    assert "--watch" in capsys.readouterr().out and len(calls) == 3
+    assert "--watch" in capsys.readouterr().out and len(calls) == 4
     assert main(["check", "--watch", "--turbo"]) == 2
     assert "--json" in capsys.readouterr().err
 

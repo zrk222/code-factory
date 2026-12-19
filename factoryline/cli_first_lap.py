@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import sys
 from contextlib import contextmanager
@@ -1506,31 +1505,6 @@ def _brick_packet(
     return packet
 
 
-def _watch_package(folder, digest, deadline):
-    with os.scandir(folder) as entries:
-        for item in sorted(entries, key=lambda e: e.name):
-            if item.name == "__pycache__":
-                continue
-            _remaining(deadline)
-            info = item.stat(follow_symlinks=False)
-            if item.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
-                raise ValueError("Cannot reuse a scan with linked package files.")
-            digest.update(os.fsencode(item.name) + b"\0")
-            if item.is_dir():
-                _watch_package(item.path, digest, deadline)
-                digest.update(b"\0")
-            elif item.is_file():
-                # An editor can replace equal-length bytes and preserve the timestamp.
-                with open(item.path, "rb") as stream:
-                    file_hash = hashlib.sha256()
-                    while block := stream.read(131072):
-                        _remaining(deadline)
-                        file_hash.update(block)
-                digest.update(file_hash.digest())
-            else:
-                raise ValueError("Unsupported entry in scanner package.")
-
-
 def _watch_identity(root, deadline):
     """Include code, runtime, local Git config and index bytes in cache validity."""
     import os
@@ -1547,7 +1521,9 @@ def _watch_identity(root, deadline):
             installed = "unavailable"
         digest.update((name + ":" + installed + "\n").encode())
     package = Path(__file__).resolve().parent
-    _watch_package(package, digest, deadline)
+    from .assembly_process import _scanner_stamp
+
+    digest.update(_scanner_stamp(package, deadline).encode())
     implementation = digest.hexdigest()
     git_config = _check_git(
         root, deadline, "config", "--null", "--list", "--show-origin"
@@ -1642,7 +1618,9 @@ def staged_session(root: Path, *, turbo=False):
 
     parser = ArgumentParser()
     _check_options(parser.add_subparsers())
-    args = parser.parse_args(["check", "--root", str(root.resolve()), "--json"])
+    args = parser.parse_args(
+        ["check", "--root", str(root.resolve()), "--watch", "--json"]
+    )
     args.turbo = turbo
     with _watch_session(args) as request:
         yield request
