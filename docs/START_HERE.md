@@ -86,11 +86,17 @@ Use `--test path/to/test_file.py::test_name` to target a test that calls a local
 - **Automation** — `factory scan --explain` prints scope and codes without scanning.
   `factory scan . --explain` runs the scan. Add `--detailed-exit-codes` to distinguish
   0 pass, 1 findings, 2 blocked or invalid, 3 entitlement, 4 incomplete and 5 budget.
-  The default keeps the legacy exit codes. A file budget stop still blocks the gate.
+  A completed baseline pass returns 0 even when the receipt retains accepted HIGH
+  findings. Use `--no-baseline` to assess every finding. `--require-complete`
+  still requires a raw pass. A file budget stop still blocks the gate.
   `--partition` splits only Python static analysis.
 - **Test harnesses** — the human report shows TSJS-EVAL-001 as INFO for JS/TS
   `.test` and `.spec` modules. Set `FACTORY_TEST_EVAL_LEVEL=original` for the
   original label. JSON, raw findings and gates are unchanged.
+
+To try the optional security bridge without a private account, use the
+[offline RED-TEAM walkthrough](EXTERNAL_RUNTIME_EVIDENCE.md#run-the-offline-reference-server).
+It exercises the client and returns a synthetic report.
 
 ### Try one test
 

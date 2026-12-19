@@ -240,10 +240,13 @@ action pinned to a reviewed commit, with `mode: check` and
 installs the CLI, then scans offline without executing project tests.
 The default action still verifies LangGraph receipts.
 
-Staged checks share 10 seconds per changed path, capped at 300 seconds.
-A clean checkout with `--since BASE` gets 300 seconds. Set a fixed limit
-from 1 to 300 seconds with `--budget SECONDS`. For a large single file, retry
-the same command with `--budget 300`. Keep the other options unchanged.
+Staged checks share 10 seconds per changed path, capped at 90 seconds.
+On a clean checkout, `--since BASE` defaults to 90 seconds and scans the
+changed Git blobs. This review can miss interactions with unchanged files.
+Use `--strict` for workspace context. Blocking policies, required security
+checks, missions, dependency checks and signed workers retain workspace scope.
+The scan lane records `scan_scope` in JSON. An explicit `--budget SECONDS`
+overrides the default within the existing 1–300 second range.
 Save `--json` output
 outside the worktree to keep a receipt. A PASS covers the requested local
 checks only. The full scan can still be INCOMPLETE. Other languages beyond

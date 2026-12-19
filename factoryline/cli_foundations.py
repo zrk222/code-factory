@@ -1899,7 +1899,7 @@ def _check_options(sub: Any) -> None:
     scope.add_argument(
         "--since",
         metavar="BASE",
-        help="scan clean checkout and check changes since BASE",
+        help="scan changed Git blobs since BASE on a clean checkout (--strict scans the workspace)",
     )
     check.add_argument(
         "--trust-tests",
@@ -1922,7 +1922,7 @@ def _check_options(sub: Any) -> None:
     check.add_argument(
         "--budget",
         type=int,
-        help="set a shared 1-300s deadline (default 10s per staged path up to 300s, 300s PR)",
+        help="set a shared 1-300s deadline (default 10s per staged path up to 90s, 90s PR)",
     )
     check.add_argument(
         "--explain", action="store_true", help="show the per-lane verdict and evidence"

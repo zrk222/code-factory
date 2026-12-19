@@ -2517,7 +2517,9 @@ def _lane_ruff(ctx: dict) -> list[dict]:
         return [_lane_missing("lint", "ruff")] if wanted else []
     files = ["--force-exclude", *ctx["py"]]
     steps = (
-        [_lane_exec(ctx, "lint", [ruff, "check", *files])] if "lint" in wanted else []
+        [_lane_exec(ctx, "lint", [ruff, "check", "--output-format=concise", *files])]
+        if "lint" in wanted
+        else []
     )
     if "format" in wanted and _lane_ruff_formats(ctx["root"]):
         steps.append(_lane_exec(ctx, "format", [ruff, "format", "--check", *files]))

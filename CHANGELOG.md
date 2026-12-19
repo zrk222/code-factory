@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Ordinary `factory check --since BASE` scans changed Git blobs and binds the result to the base, head and diff. Use `--strict` for workspace context. Blocking policy and required security checks retain workspace scope. Default daily deadlines now stop at 90 seconds. Explicit budgets still work.
+
+- Fixed `scan --detailed-exit-codes` returning 2 when a valid baseline accepted every blocking finding. A completed gate pass returns 0. The original findings remain in the receipt. Strict completeness and budget checks still apply.
+- The lint lane requests concise Ruff output so each retained diagnostic includes the rule and location even when Ruff prints extensive fix suggestions by default.
+- Timing correction for commit `10aaa8e2` — architecture health caches import summaries across processes. An empty cache still requires parsing. The commit title's 5× figure is not a general speed guarantee. Compare both builds against the same checkout and distinguish cold runs from repeats.
+- Extended the [offline RED-TEAM fixture](docs/EXTERNAL_RUNTIME_EVIDENCE.md#run-the-offline-reference-server) through job submission and report retrieval. Launch Check logic now lives with the local checks. Existing bridge imports still work.
+
 ## 0.54.2 (2026-12-19)
 
 - **T3 Code** groups activity for a single changed app, separates reported thread usage from workspace totals and adds an opt-in repair action for a missed Python assertion. The action can use a paid agent turn. It rechecks the same challenge on a test-only successor and leaves release decisions with the reviewer (#859).

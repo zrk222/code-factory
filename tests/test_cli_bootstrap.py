@@ -2907,6 +2907,64 @@ def _daily_verdict(repo, capsys, *flags):
     return result
 
 
+def test_daily_pr_scans_exact_committed_blobs_and_rejects_stale_capture(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli_first_lap as daily
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.invalid")
+    git("commit", "-qm", "base")
+    (tmp_path / "changed.py").write_text("value = 2\n", encoding="utf8")
+    git("add", "changed.py")
+    git("commit", "-qm", "edit")
+    monkeypatch.setattr(daily, "_check_child", child)
+    flags = ("--since", "HEAD~1")
+    report = _daily_verdict(tmp_path, capsys, *flags)
+    lane = report["lanes"][0]
+    assert lane["audited"] == 1
+    assert lane["scan_scope"] == "committed_changes"
+    assert report["snapshot"]["paths"] == ["changed.py"]
+    assert report["verdict"] == "WARN"
+
+    def stale(*args):
+        result = child(*args)
+        result["commit_scope"]["change_sha256"] = "0" * 64
+        return result
+
+    monkeypatch.setattr(daily, "_check_child", stale)
+    mismatch = _daily_verdict(tmp_path, capsys, *flags)
+    assert mismatch["verdict"] == "BLOCK" and mismatch["snapshot_changed"]
+    monkeypatch.setattr(daily, "_check_child", child)
+    strict = _daily_verdict(tmp_path, capsys, *flags, "--strict")
+    assert strict["lanes"][0]["audited"] == 2
+    assert strict["lanes"][0]["scan_scope"] == "workspace"
+
+
+def test_daily_pr_keeps_workspace_proof_and_security_requests(tmp_path, monkeypatch):
+    from factoryline import cli_first_lap as daily
+
+    calls = []
+    monkeypatch.setattr(daily, "_check_child", lambda *cmd: calls.append(cmd[3:]))
+    args = argparse.Namespace(since="main", worker_config=None, check_deps=False)
+    plain = dict(policy="warn", required_security=[], missions=[])
+    for change in (
+        dict(policy="block"),
+        dict(required_security=["static"]),
+        dict(missions=["checkout"]),
+    ):
+        daily._daily_scan_lane(args, tmp_path, 100, {**plain, **change}, {})
+        assert calls[-1] == ("--static-only",)
+    args.check_deps = True
+    daily._daily_scan_lane(args, tmp_path, 100, plain, {})
+    assert calls[-1] == ("--static-only", "--check-deps")
+    args.worker_config = "signed.json"
+    daily._daily_scan_lane(args, tmp_path, 100, plain, {})
+    assert calls[-1] == ("--deep", "--worker-config", "signed.json", "--check-deps")
+
+
 def test_daily_check_empty_index_and_generated_receipts(tmp_path, monkeypatch, capsys):
     import time
 
@@ -3084,10 +3142,10 @@ def test_staged_budget_scales_with_snapshot_and_respects_explicit_limit(
     monkeypatch.setattr(daily, "_check_child", measure)
     for size, explicit, seconds in (
         (1, None, 10),
-        (15, None, 150),
+        (15, None, 90),
         (15, 7, 7),
         (15, 240, 240),
-        (31, None, 300),
+        (31, None, 90),
     ):
         for index in range(size - 1):
             (tmp_path / f"part{index}.py").write_text("a = 1\n")
