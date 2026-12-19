@@ -241,7 +241,12 @@ def add_integrations_parser(sub: Any) -> None:
         "serve", help="serve newline-delimited JSON-RPC over stdio"
     )
     mcp_serve.add_argument("--root", default=".")
-    mcp_serve.add_argument("--profile", choices=["full", "devin"], default="full")
+    mcp_serve.add_argument(
+        "--profile",
+        choices=["full", "devin", "hollow"],
+        default="full",
+        help="hollow: only the hollow-test loop tools (hollow_status, mutant_diff, verify_fix)",
+    )
     mcp_http = mcp_sub.add_parser(
         "serve-http", help="serve stateless MCP Streamable HTTP on loopback only"
     )
@@ -1934,7 +1939,15 @@ def _check_options(sub: Any) -> None:
         )
     check.add_argument("--json", action="store_true")
     check.add_argument("--diff", action="store_true", help="run every diff lane")
-    check.add_argument("--lanes", help="diff lanes to run: lint,hollow,security")
+    check.add_argument(
+        "--lanes",
+        help="diff lanes or units to run (lint = lint,format,types; "
+        "hollow = coverage,mutation,oracles; security = semgrep,fast-checks)",
+    )
+    check.add_argument(
+        "--skip",
+        help="lanes or units to leave out; factory.toml [check] lanes/skip set the team default",
+    )
     check.add_argument("--install-hooks", action="store_true", help="add Lefthook jobs")
     check.add_argument("--receipt", help="also write the lane result to this path")
 

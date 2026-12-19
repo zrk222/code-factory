@@ -3560,3 +3560,32 @@ def test_stop_gate_claim_and_tool_classifiers_directly(tmp_path) -> None:
     events = [("edit", "Edit app.py", "app.py"), ("verify", "`pytest`", False)]
     assert "failed" in cli_agent._unverified(events, root)
     assert cli_agent._unverified([*events, ("verify", "`pytest`", True)], root) is None
+
+
+def test_stop_gate_blocks_done_while_hollow_mutants_survive(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    import factoryline.cli_deep_audit as cda
+
+    run = {"survivors": [{"mutant_id": "0" * 16}], "survivor_count": 1}
+    run.update(base="main", merge_base="abc")
+    monkeypatch.setattr(cda, "read_hollow_run", lambda root: run)
+    monkeypatch.setattr(cda, "_lane_merge_base", lambda root, base: (base, "abc"))
+    transcript = _session(
+        tmp_path / "session.jsonl", _prompt("status?"), _said("All done, tests pass.")
+    )
+    decision = _stop_gate(tmp_path, capsys, monkeypatch, transcript)
+    assert decision["decision"] == "block"
+    assert "1 surviving mutant" in decision["reason"]
+    assert "factory.verify_fix" in decision["reason"]
+    honest = _session(
+        tmp_path / "honest.jsonl",
+        _prompt("status?"),
+        _said("One mutant still survives."),
+    )
+    assert _stop_gate(tmp_path, capsys, monkeypatch, honest) == {}
+    monkeypatch.setattr(cda, "_lane_merge_base", lambda root, base: (base, "other"))
+    assert _stop_gate(tmp_path, capsys, monkeypatch, transcript) == {}
+    monkeypatch.setattr(cda, "_lane_merge_base", lambda root, base: (base, "abc"))
+    run["survivors"] = []
+    assert _stop_gate(tmp_path, capsys, monkeypatch, transcript) == {}

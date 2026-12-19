@@ -477,6 +477,25 @@ def _unverified(events: list[tuple], root: Path) -> str | None:
     return None
 
 
+def _hollow_survivors(root: Path) -> str | None:
+    """Surviving mutants from this branch's latest hollow-lane run, if any."""
+    from .cli_deep_audit import _lane_merge_base, read_hollow_run
+
+    run = read_hollow_run(root)
+    try:
+        if not run or not run["survivors"]:
+            return None
+        if _lane_merge_base(root, run["base"])[1] != run["merge_base"]:
+            return None  # a run from another branch
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return (
+        f"the hollow-test lane still reports {run['survivor_count']} surviving "
+        "mutant(s); fix the tests and confirm with factory.verify_fix "
+        "(factory mcp serve --profile hollow) or `factory check --lanes hollow`"
+    )
+
+
 def _stop_gate_decision(event: dict[str, Any]) -> dict[str, Any]:
     """Return the Claude Code Stop hook response for one Stop event."""
     if os.environ.get("FACTORY_STOP_GATE", "").lower() in {"off", "0", "false"}:
@@ -491,7 +510,11 @@ def _stop_gate_decision(event: dict[str, Any]) -> dict[str, Any]:
     latest = event.get("last_assistant_message")
     claims = _claims(latest if isinstance(latest, str) else _final_text(rows))
     root = Path(str(event.get("cwd") or ".")).resolve()
-    problem = _unverified(_session_events(rows), root) if claims else None
+    problem = (
+        (_unverified(_session_events(rows), root) or _hollow_survivors(root))
+        if claims
+        else None
+    )
     if not problem:
         return {}
     quoted = ", ".join(f'"{claim}"' for claim in claims)
