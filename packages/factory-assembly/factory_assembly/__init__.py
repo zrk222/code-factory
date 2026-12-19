@@ -12,6 +12,7 @@ def next_step(root, feature):
         and row.get("files", 0) > 0
         and row.get("security_findings") == 0
         and not row.get("surviving_mutants")
+        and row.get("assembly") is None
         and row.get("receipt_sha256")
         and isinstance(feature, str)
         and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}", feature)

@@ -192,7 +192,13 @@ include_external_packages = true
 name = "Core runs with the standard library alone"
 type = "forbidden"
 source_modules = ["factory_core"]
-forbidden_modules = ["factory_assembly", "factory_mcp", "factory_ui", "factoryline"]
+forbidden_modules = ["factory_assembly", "factory_mcp", "factory_ui", "factoryline", "integrations"]
+
+[[tool.importlinter.contracts]]
+name = "Standalone adapters cannot import the host or integrations"
+type = "forbidden"
+source_modules = ["factory_assembly", "factory_mcp", "factory_ui"]
+forbidden_modules = ["factoryline", "integrations"]
 
 [[tool.importlinter.contracts]]
 name = "Adapters only depend on Core"

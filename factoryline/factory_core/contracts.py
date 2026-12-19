@@ -2,9 +2,25 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
+
+
+def audit_scope(app=None) -> tuple[str, str]:
+    """Derive the same local channel for the daemon and standalone tools."""
+    if app is None:
+        app = os.environ.get("FACTORY_LIVE_APP", "")
+    if app and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}", app):
+        raise ValueError("Invalid live application")
+    thread = os.environ.get("T3CODE_THREAD_ID", "")
+    if not (thread or app):
+        return "", ""
+    identity = sha256(json.dumps([app, thread]).encode()).hexdigest()
+    label = " · ".join(filter(None, (app, "T3 " + identity[:8] if thread else "")))
+    return "-" + identity[:24], label
 
 
 def _unique_fields(pairs):
@@ -75,6 +91,10 @@ def _audit_projection(row):
         result["first_proof"] = row["first_proof"]
     result["reused_scan"] = row.get("reused_scan") is True
     result["surviving_mutants"] = _audit_mutants(row.get("surviving_mutants"))
+    if state == "PASS" and (
+        row.get("first_proof") == "HOLLOW_TEST_DETECTED" or row.get("surviving_mutants")
+    ):
+        raise ValueError("Contradictory passing audit")
     if result["surviving_mutants"]:
         actions.insert(0, "Strengthen the assertion and re-run First Proof.")
     if row.get("assembly") in {"WAITING", "RUNNING", "FINISHED", "BLOCKED"}:
@@ -99,11 +119,13 @@ def _audit_read(path, suffix):
     return json.loads(data, object_pairs_hook=_unique_fields)
 
 
-def auto_audit_status(root: Path, suffix="") -> dict:
+def auto_audit_status(root: Path, suffix=None) -> dict:
     """Read bounded local telemetry. No project code, Git, registration or writes."""
     import time
 
     try:
+        if suffix is None:
+            suffix = audit_scope()[0]
         if not re.fullmatch(r"(?:-[a-f0-9]{24})?", suffix):
             raise ValueError("Invalid workspace scope")
         row = _audit_read(Path(root).resolve(), suffix)
@@ -115,5 +137,5 @@ def auto_audit_status(root: Path, suffix="") -> dict:
         return {**view, "authority": "advisory"}
     except FileNotFoundError:
         return {"state": "OFF", "authority": "advisory"}
-    except (KeyError, OSError, ValueError, TypeError, RecursionError):
+    except (KeyError, OSError, ValueError, TypeError, RecursionError, OverflowError):
         return {"state": "INCOMPLETE", "authority": "advisory"}

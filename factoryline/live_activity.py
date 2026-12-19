@@ -103,13 +103,9 @@ def client_app(host: str) -> str:
 
 
 def _scope() -> tuple[str, str]:
-    app = live_app()
-    thread = os.environ.get("T3CODE_THREAD_ID", "")
-    if not (thread or app):
-        return "", ""
-    identity = sha256(json.dumps([app, thread]).encode()).hexdigest()
-    label = " · ".join(filter(None, (app, "T3 " + identity[:8] if thread else "")))
-    return "-" + identity[:24], label
+    from .factory_core.contracts import audit_scope
+
+    return audit_scope(live_app())
 
 
 def _assembly_path(root: Path) -> Path:
