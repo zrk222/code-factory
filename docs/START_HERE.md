@@ -20,6 +20,12 @@ For an architecture decision, inspect the exact contract before using the ForgeL
 After a checkpoint, run `factory continue checkout` in the project. Check skipped stages
 and changes made by Assembly separately before release.
 
+In Live, open **Choose your workflow**. Choose **Check my code** to recheck
+staged changes in an assisted session. In a read-only tab, **Set up automatic
+checks** prepares the command for you. Paste it into your project terminal
+and press Enter once. Keep that terminal open. **Build a feature** and **Both**
+ask for a feature name and keep the approval steps in your terminal.
+
 Local automatic checks have no monthly allowance. Stop with Ctrl+C. Use
 `factoryd --once` for a single staged audit, or `factoryd --status` for a read-only
 summary. The optional `auto-audit` package extra installs a native event watcher.

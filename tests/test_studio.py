@@ -9377,6 +9377,11 @@ def test_auto_audit_live_progressive_disclosure(tmp_path):
             page.goto("http://studio.test/activity?view=guided&panel=1")
             expect = api.expect
             expect(page.locator("#audit-state")).to_have_text("OFF")
+            expect(page.locator("#audit-start")).to_have_text("Set up automatic checks")
+            expect(page.locator("#audit-copy")).to_be_hidden()
+            expect(page.locator("#audit-command")).to_be_hidden()
+            page.locator("#audit-start").click()
+            expect(page.locator("#audit-setup")).to_be_visible()
             expect(page.locator("#audit-command")).to_have_value("factoryd --panel")
             page.locator("#audit-trust").check()
             expect(page.locator("#audit-command")).to_have_value(
@@ -9464,9 +9469,20 @@ def test_auto_audit_live_progressive_disclosure(tmp_path):
             expect(page.locator("#audit-state")).to_have_text("STALE")
             expect(page.locator("#audit-mutants")).to_be_hidden()
             page.locator("body").press("a")
-            expect(page.locator("#audit-launch summary")).to_be_focused()
+            expect(page.locator("#audit-launch > summary")).to_be_focused()
             assert page.evaluate("document.body.scrollWidth <= innerWidth")
             assert not writes and not errors
+            frame["assistant"] = {"state": "READY"}
+            frame["ops"] = {"factoryd": True, "paused": False}
+            page.reload()
+            expect(page.locator("#audit-start")).to_have_text(
+                "Check staged changes now"
+            )
+            page.evaluate("setMode('guided')")
+            with page.expect_request("**/api/live/recheck"):
+                page.locator("#audit-start").click()
+            expect(page.locator("#audit-copy")).to_be_hidden()
+            assert writes == ["POST"] and not errors
 
 
 def _ops_http(addr, method, path, headers=None, body=None):
