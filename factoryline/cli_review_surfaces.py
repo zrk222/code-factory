@@ -438,6 +438,7 @@ def _handle_resilience(args):
         verify_temporal_resilience_plan,
         write_temporal_resilience_plan,
     )
+    from .graph_lineage import GraphForensicsError
 
     workspace = Path(args.root).resolve()
     try:
@@ -456,7 +457,7 @@ def _handle_resilience(args):
         else:
             plan = _workspace_path(workspace, args.plan)
             payload = verify_temporal_resilience_plan(workspace, plan)
-    except ResilienceError as exc:
+    except (ResilienceError, GraphForensicsError) as exc:
         error = {
             "schema": "factory.temporal-resilience.error.v1",
             "code": exc.code,

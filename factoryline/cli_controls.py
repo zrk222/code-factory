@@ -27,7 +27,8 @@ def _add_identity(parser: Any, *, default_role: str) -> None:
 def add_parser(sub: Any) -> None:
     """Register control-plane and policy controls without loading their engines."""
     control = sub.add_parser(
-        "control", help="manage local tenant-scoped evidence and approvals"
+        "control",
+        help="manage local tenant-scoped evidence and approvals (controls evaluates policy packs)",
     )
     control_sub = control.add_subparsers(required=True, dest="control_cmd")
     control_init = control_sub.add_parser(
@@ -77,7 +78,7 @@ def add_parser(sub: Any) -> None:
 
     controls = sub.add_parser(
         "controls",
-        help="evaluate versioned policy packs and evidence without release authority",
+        help="evaluate versioned policy packs and evidence without release authority (control stores the evidence)",
     )
     controls_sub = controls.add_subparsers(required=True, dest="controls_cmd")
     manifest = controls_sub.add_parser(
@@ -266,7 +267,12 @@ def _run_control(args: Any) -> int:
 
     try:
         result = _dispatch_control(args, EvidenceStore, principal_from_args)
-    except (ControlPlaneError, json.JSONDecodeError, OSError) as exc:
+    except (
+        ControlPlaneError,
+        json.JSONDecodeError,
+        UnicodeDecodeError,
+        OSError,
+    ) as exc:
         print(json.dumps(_control_error(exc), indent=2))
         return 1
     if args.control_cmd == "serve":

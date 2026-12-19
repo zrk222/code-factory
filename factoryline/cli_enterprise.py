@@ -423,7 +423,11 @@ def add_commercial_parser(sub: Any) -> None:
     plan.add_argument(
         "--policy", help="policy JSON path (defaults to the bundled policy)"
     )
-    plan.add_argument("--json", action="store_true")
+    plan.add_argument(
+        "--json",
+        action="store_true",
+        help="accepted for compatibility; output is always JSON",
+    )
 
     usage = commercial_sub.add_parser(
         "usage", help="show local allowance usage for the current period"
