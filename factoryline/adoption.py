@@ -3210,7 +3210,7 @@ sys.exit(code if seen["loaded"] or code != 0 else 86)
 """
 
 
-def _first_proof_inventory(root: Path, test=None, *, sources=None):
+def _first_proof_inventory(root: Path, test=None, *, sources=None, changed=None):
     """Count test-name hints and retain only bounded Python inputs for this invocation."""
     files, counts, errors = [], Counter(), Counter()
     selected = test.split("::", 1)[0] if test else None
@@ -3237,10 +3237,19 @@ def _first_proof_inventory(root: Path, test=None, *, sources=None):
                 if selected and path.relative_to(root).as_posix() != selected:
                     continue
                 total += 1
-                if len(files) < FIRST_PROOF_MAX_TEST_FILES:
+                if changed or len(files) < FIRST_PROOF_MAX_TEST_FILES:
                     files.append(path)
             elif name.endswith(_PROOF_HINT_SUFFIXES):
                 _count_proof_hint(counts, folder, name)
+    if changed:
+        stems = {Path(name).stem for name in changed if name.endswith(".py")}
+        files.sort(
+            key=lambda p: (
+                p.stem.removeprefix("test_").removesuffix("_test") not in stems,
+                p.as_posix(),
+            )
+        )
+        files = files[:FIRST_PROOF_MAX_TEST_FILES]
     return files, {
         "python_test_files": len(files),
         "omitted_python_files": total - len(files),
@@ -3437,7 +3446,7 @@ def find_first_proof_candidates(root: Path) -> list[dict[str, Any]]:
 
 
 def _proof_selection(root, changed=None, test=None):
-    files, survey = _first_proof_inventory(root, test)
+    files, survey = _first_proof_inventory(root, test, changed=changed)
     cache, seen, out = {}, set(), []
     for path in files:
         candidates = _first_proof_test_candidates(root, path, cache, seen, test)
@@ -4068,12 +4077,12 @@ def _discovery_error(survey, test, since, changed_lines):
     ):
         return AdoptionError(
             "E_FIRST_PROOF_INCOMPLETE",
-            "Test discovery was incomplete. Narrow --root or select a readable pytest file with --test.",
+            "Test discovery was incomplete. Select a readable pytest file with --test or use --mine to choose a proof.",
         )
     if test:
         return AdoptionError(
             "E_FIRST_PROOF_TEST_NOT_FOUND",
-            f"{test} is not a pytest test here that calls a function defined in this repository",
+            f"{test} has no eligible pytest test calling a repository function that can be mutated. Use --mine to inspect candidates.",
         )
     if since or changed_lines is not None:
         return AdoptionError(

@@ -6479,6 +6479,23 @@ def test_polyglot_inventory_never_executes_and_mine_does_not_claim_sample(
     )
 
 
+def test_scoped_discovery_prioritizes_changed_module_without_hiding_omissions(
+    tmp_path, monkeypatch
+):
+    from factoryline import adoption
+
+    monkeypatch.setattr(adoption, "FIRST_PROOF_MAX_TEST_FILES", 1)
+    for name in ("apple", "zebra"):
+        (tmp_path / f"{name}.py").write_text("def price(total):\n    return total >= 75\n")
+        (tmp_path / f"test_{name}.py").write_text(
+            f"from {name} import price\ndef test_price():\n    assert price(75)\n"
+        )
+    candidates, survey = adoption._proof_selection(tmp_path, {"zebra.py": {2}})
+    assert candidates[0]["nodeid"] == "test_zebra.py::test_price"
+    assert survey["omitted_python_files"] == 1
+    assert "--mine" in str(adoption._discovery_error(survey, None, "HEAD", {}))
+
+
 def test_first_proof_filters_scope_before_candidate_limit_and_reports_truncation(
     tmp_path, monkeypatch, capsys
 ):
@@ -6520,13 +6537,10 @@ def test_first_proof_filters_scope_before_candidate_limit_and_reports_truncation
                 str(comment),
             ]
         )
-        == 2
+        == 0
     )
-    error = json.loads(capsys.readouterr().err)
-    assert (
-        error["code"] == "E_FIRST_PROOF_INCOMPLETE"
-        and error["discovery"]["omitted_python_files"] == 1
-    )
+    result = json.loads(capsys.readouterr().out)
+    assert result["activation"]["marker"] == "TEST_CAUGHT_BREAK"
     assert "nothing to check" not in comment.read_text(encoding="utf8")
 
 
