@@ -309,7 +309,9 @@ def _python_file_stats(directory: Path) -> list[tuple[Path, os.stat_result]]:
         with os.scandir(pending.pop()) as entries:
             for entry in entries:
                 if entry.is_dir():
-                    pending.append(Path(entry.path))
+                    # Bytecode caches hold no .py files; skipping them keeps the key identical.
+                    if entry.name != "__pycache__":
+                        pending.append(Path(entry.path))
                 elif entry.name.endswith(".py") and entry.is_file():
                     found.append((Path(entry.path), entry.stat()))
     return found
