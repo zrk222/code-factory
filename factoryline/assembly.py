@@ -1687,11 +1687,12 @@ def _prestige_source_challenge(root, receipt):
 def _record_prestige_challenge(root, receipt, action):
     challenge = _prestige_source_challenge(root, receipt)
     killed = challenge.get("mutants_killed") if challenge else None
-    challenge["summary"] = (
+    summary = (
         f"Prestige source challenge: {killed or 0}/{challenge.get('mutants_total', 0)} mutants killed"
         if challenge
         else "Prestige source challenge unavailable"
     )
+    challenge = {**challenge, "summary": summary} if challenge else None
     if (
         not challenge
         or challenge.get("passed") is not True
@@ -1703,7 +1704,7 @@ def _record_prestige_challenge(root, receipt, action):
             state="INCOMPLETE", reason="Prestige did not catch a planted design failure"
         )
         challenge_out = {
-            **(challenge or {}),
+            **(challenge or {"summary": summary}),
             "remediation": "Run `prestige review --strict <html-file>` to inspect surviving mutants.",
         }
         return False, {"design_challenge": challenge_out}

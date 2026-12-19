@@ -148,7 +148,16 @@ def invalidated_stages(path: str) -> tuple[tuple[str, str, str], ...]:
         return (
             ("specline", "strict", "spec contract changed"),
             ("specline", "verify-validators", "spec validator coverage changed"),
-            ("specline", "gate", "sealed spec evidence changed"),
+            ("specline", "gate-spec", "sealed spec evidence changed"),
+            ("specline", "tasks", "task breakdown must match the changed spec"),
+            ("specline", "gate-plan", "sealed plan evidence changed"),
+            *(
+                (("hsf", "compile", "decision spec changed"),)
+                if path.startswith("specs/")
+                and path.endswith((".yaml", ".yml"))
+                and not path.endswith(".ssat.yaml")
+                else ()
+            ),
             ("forgeline", "architect", "architecture may need regeneration"),
             ("forgeline", "review", "architecture review may be stale"),
             ("forgeline", "arch-gate", "architecture gate may be stale"),
@@ -166,6 +175,11 @@ def invalidated_stages(path: str) -> tuple[tuple[str, str, str], ...]:
                 "stub identity and hollow-test proof changed",
             ),
             ("forgeline", "smoke", "runtime evidence may be stale"),
+        )
+    if path.startswith("smoke/") and path.endswith(".ui"):
+        return (
+            ("prestige", "score", "design surface changed"),
+            ("prestige", "states", "design states changed"),
         )
     if path.startswith("smoke/"):
         return (
@@ -273,7 +287,8 @@ def compatibility(
 ) -> Compatibility:
     """Evaluate producer compatibility against explicit minimum and maximum versions."""
     installed = shutil.which(meta["cli"]) is not None
-    version = package_version(meta["pip"]) or reported_version
+    # Assembly runs the CLI on PATH, so its own report outranks this interpreter's metadata.
+    version = reported_version or package_version(meta["pip"])
     minimum = MINIMUM_VERSIONS[module]
     required = REQUIRED_COMMANDS[module]
     advertised = set(re.findall(r"[\w-]+", help_text or ""))

@@ -579,7 +579,12 @@ def proof_delta_status(root: Path, mission_id: str | None = None) -> dict[str, A
     workspace = Path(root).resolve()
     directory = workspace / ".factory" / "proof-deltas"
     rows: list[dict[str, Any]] = []
-    for path in sorted(directory.glob("*.json")) if directory.is_dir() else []:
+    # Names come from --out, so name order is not recency (attempt-9 > attempt-10).
+    paths = sorted(
+        directory.glob("*.json") if directory.is_dir() else [],
+        key=lambda item: (item.stat().st_mtime_ns, item.name),
+    )
+    for path in paths:
         try:
             verification = verify_proof_delta(workspace, path)
         except ProofDeltaError as exc:

@@ -52,6 +52,7 @@ reports its own cost, factoryline aggregates. Numbers are measured, never invent
 
 from __future__ import annotations
 from dataclasses import dataclass, field, asdict
+from glob import escape as glob_escape
 from pathlib import Path
 from typing import Any, Callable
 import datetime as _dt
@@ -727,8 +728,20 @@ def _read_rollup_receipt(path: Path, feature: str) -> tuple[Receipt, bytes, int]
         raise ValueError("receipt changed while being read")
     receipt = Receipt.from_dict(payload)
     if receipt.feature != feature:
-        raise ValueError("receipt feature does not match requested feature")
+        raise _ForeignFeatureReceipt("receipt feature does not match requested feature")
     return receipt, raw, after.st_mtime_ns
+
+
+class _ForeignFeatureReceipt(ValueError):
+    """A well-formed receipt whose file name matched another feature's glob."""
+
+
+def feature_receipt_paths(receipt_dir: Path, feature: str) -> list[Path]:
+    """Return candidate receipt files for a feature with glob metacharacters escaped."""
+    return sorted(
+        Path(receipt_dir).glob(f"*-{glob_escape(feature)}-*.json"),
+        key=lambda item: item.name,
+    )
 
 
 def rollup_receipts(root: Path, feature: str) -> dict:
@@ -742,7 +755,7 @@ def rollup_receipts(root: Path, feature: str) -> dict:
     receipt_dir = Path(root) / "receipts"
     latest: dict[tuple[str, str], tuple[tuple[int, str], dict]] = {}
     invalid: list[dict[str, str]] = []
-    paths = sorted(receipt_dir.glob(f"*-{feature}-*.json"), key=lambda item: item.name)
+    paths = feature_receipt_paths(receipt_dir, feature)
     truncated = len(paths) > MAX_RECEIPT_FILES
     if truncated:
         # We may still show a bounded diagnostic, but a readiness decision must
@@ -757,6 +770,8 @@ def rollup_receipts(root: Path, feature: str) -> dict:
     for path in paths:
         try:
             receipt, raw, mtime_ns = _read_rollup_receipt(path, feature)
+        except _ForeignFeatureReceipt:
+            continue
         except (ValueError, TypeError, OSError) as exc:
             invalid.append({"path": path.name, "reason": str(exc)[:240]})
             continue
