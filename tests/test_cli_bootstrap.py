@@ -3377,6 +3377,58 @@ def test_mixed_prepare_defers_only_speculation(tmp_path, monkeypatch, extra):
         assert calls == [("scan", "--staged")] * 4
 
 
+def test_daily_turbo_prepares_mixed_once_without_granting_proof(
+    tmp_path, monkeypatch, capsys
+):
+    import io
+    from factoryline import compat_sha
+    from factoryline.cli_bootstrap import main
+
+    daily, git, scan = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_watch_identity", lambda *_: "scanner")
+    (tmp_path / "guide.md").write_text("one")
+    git("add", "guide.md")
+    scan["file_policy"] = dict(state="OBSERVED", total=2, leads=[], gaps=0)
+    scan["text_integrity"] = dict(omitted_count=0, findings=[])
+    scan["fast_checks"]["patterns"]["files_scanned"] = 0
+    capture, calls = daily._check_child, []
+
+    def sealed(*args):
+        result = capture(*args)
+        result.pop("run_receipt_sha256")
+        result["run_receipt_sha256"] = compat_sha(result)
+        calls.append(args[2:])
+        return result
+
+    monkeypatch.setattr(daily, "_check_child", sealed)
+    cmd = ["check", "--root", str(tmp_path), "--watch", "--json", "--turbo"]
+    monkeypatch.setattr(sys, "stdin", io.StringIO("prepare\ncheck\nquit\n"))
+    assert main(cmd) == 0
+    ready, checked = map(json.loads, capsys.readouterr().out.splitlines())
+    assert ready["state"] == "READY" and "verdict" not in ready and ready["actions"]
+    assert checked["verdict"] == "WARN" and checked["reused_scan"]
+    assert (
+        checked["actions"] == ready["actions"][:-1]
+        and checked["release_approval"] is False
+    )
+    assert "non-Python paths" in ready["actions"][-1]
+    assert checked.pop("receipt_sha256") == compat_sha(checked)
+    assert calls == [("scan", "--staged")]
+    with daily.staged_session(tmp_path, turbo=True) as live:
+        assert live("prepare")["state"] == "READY"
+        assert live("check")["reused_scan"]
+    assert len(calls) == 2
+    monkeypatch.setattr(sys, "stdin", io.StringIO("prepare\ncheck\nquit\n"))
+    assert main([*cmd, "--strict"]) == 2
+    refused, blocked = map(json.loads, capsys.readouterr().out.splitlines())
+    assert refused["state"] == "UNAVAILABLE" and not blocked["reused_scan"]
+    assert blocked["verdict"] == "BLOCK" and len(calls) == 4
+    assert main(["check", "--root", str(tmp_path), "--turbo", "--json"]) == 2
+    assert "--watch" in capsys.readouterr().out and len(calls) == 4
+    assert main(["check", "--watch", "--turbo"]) == 2
+    assert "--json" in capsys.readouterr().err
+
+
 def test_daily_mixed_recheck_keeps_coverage_warning_and_revalidates(
     tmp_path, monkeypatch
 ):
@@ -4130,8 +4182,12 @@ def test_daily_check_coverage_and_watcher_inputs(tmp_path, monkeypatch):
     monkeypatch.setattr(daily, "__file__", str(code / "cli.py"))
     (code / "cli.py").write_bytes(b"same length a")
     deadline = time.monotonic() + 15
+    import os
+
     baseline = daily._watch_identity(tmp_path, deadline)
+    info = (code / "cli.py").stat()
     (code / "cli.py").write_bytes(b"same length b")
+    os.utime(code / "cli.py", ns=(info.st_atime_ns, info.st_mtime_ns))
     second = daily._watch_identity(tmp_path, deadline)
     assert second != baseline
     git("config", "user.name", "new")

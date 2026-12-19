@@ -2799,6 +2799,58 @@ def _stub_scanner_package(tmp_path, mode):
     return package, module
 
 
+def test_staged_worker_lock_respects_deadline(tmp_path):
+    import time
+    from factoryline.assembly_process import _StagedScanWorker
+    from factoryline.repo_coordination import CheckDeadline
+
+    worker = _StagedScanWorker()
+    with worker._lock, pytest.raises(CheckDeadline, match="busy"):
+        worker.run_staged(tmp_path, tmp_path, time.monotonic() + 0.01)
+
+
+def test_staged_worker_digest_parity_and_identity(tmp_path, monkeypatch):
+    import hashlib
+    import time
+    import importlib.util
+    from importlib.machinery import ExtensionFileLoader
+    from types import SimpleNamespace
+    from factoryline import assembly_process as ap, worker_budget as wb
+    from factoryline.repo_coordination import CheckDeadline
+
+    root = tmp_path / "scanner"
+    root.mkdir()
+    for i in range(9):
+        (root / f"{i}.py").write_bytes(bytes(range(256)) * i)
+    (root / "large").write_bytes(b"x" * 262145)
+    deadline = time.monotonic() + 30
+    a, b = hashlib.sha256(), hashlib.sha256()
+    ap._watch_package(root, a, deadline)
+    ap._watch_package(root, b, deadline, wb.fast_sha256_files)
+    assert a.digest() == b.digest()
+    with pytest.raises(ValueError, match="Cannot read"):
+        ap._watch_package(root, a, deadline, lambda paths: {})
+    with pytest.raises(CheckDeadline):
+        ap._watch_package(root, a, time.monotonic() - 1)
+    binary = tmp_path / "worker.pyd"
+    binary.write_bytes(b"build1")
+    spec = SimpleNamespace(
+        origin=str(binary), loader=ExtensionFileLoader("_cf_fast", str(binary))
+    )
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: spec)
+    monkeypatch.setattr(wb, "_NATIVE_ACCEL_FAILED", None)
+    monkeypatch.setattr(
+        wb,
+        "fast_sha256_files",
+        lambda paths: {
+            p: hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths
+        },
+    )
+    before = ap._scanner_stamp(root, deadline)
+    binary.write_bytes(b"build2")
+    assert ap._scanner_stamp(root, deadline) != before
+
+
 def test_staged_worker_restarts_when_scanner_code_changes(tmp_path):
     import os
     import time
@@ -2810,6 +2862,12 @@ def test_staged_worker_restarts_when_scanner_code_changes(tmp_path):
     try:
         first = worker.run_staged(tmp_path, package, time.monotonic() + 60)
         assert first["stdout"].strip() == "first"
+        original = module.stat()
+        module.write_text("MODE = 'fresh'\n" + _STUB_SCANNER)
+        os.utime(module, ns=(original.st_atime_ns, original.st_mtime_ns))
+        assert module.stat().st_size == original.st_size
+        same_size = worker.run_staged(tmp_path, package, time.monotonic() + 60)
+        assert same_size["stdout"].strip() == "fresh"
         module.write_text("MODE = 'second-build'\n" + _STUB_SCANNER)
         later = time.time() + 5
         os.utime(module, (later, later))

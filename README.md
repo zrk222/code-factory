@@ -10,8 +10,11 @@ Code Factory is a local proof layer for teams shipping AI-assisted code.
 See what your tests actually catch, then carry the evidence from requirements
 through build, design and release review.
 
-**Start with the staged change.** Run `factory check --staged` for offline feedback.
-Use `factory first-proof --mine` on trusted project tests to see which changes they catch.
+**Start with one check.** Stage a change, then run
+`uvx --from factoryline-code-factory factory check --staged`.
+It checks the staged bytes locally. Keep your tests and language-specific
+linters in CI. [Pick a test to challenge](docs/START_HERE.md) when you want to
+see whether it catches a regression. The private RED-TEAM service is optional.
 [Set up the hook and signed workers](docs/START_HERE.md#daily-checks).
 
 **You can check code quality without a frontier model.** Write code yourself
@@ -282,12 +285,24 @@ The CPU and memory shares and optional `FACTORY_MODEL_TOKEN_BUDGET` split
 are advisory. Worker pools reserve process-local slots and run nested work
 inline. They do not control other processes or charge a model account.
 
-For an editor using `check --watch --json`, send `prepare` on its own line
-to warm the staged scan. Then send `check` to request a decision.
-Only an unchanged, complete, passing staged scan can be reused. CF rechecks
-the policy, staged bytes, Git configuration and scanner identity. If any
-staged path is non-Python, `prepare` returns `UNAVAILABLE` before scanning.
-Send `check` to scan the full staged change and see any coverage warnings.
+### Turbo for repeated edits
+
+Start `factory check --watch --json --turbo` once in a trusted workspace.
+Send `prepare` on stdin when staging finishes, then `check` when you need a
+verdict, and `quit` to release the worker. Each request takes one line.
+Assisted Live uses this path automatically. Ordinary watch mode continues
+to defer mixed-language changes until `check`.
+
+Turbo moves eligible work earlier. It can reuse the static scan of a mixed
+change while keeping the coverage warning for other languages. `READY`
+means the worker has prepared inputs. Only `check` issues a verdict. It
+revalidates staged bytes, policy, Git configuration and scanner contents.
+A block clears the cache. A changed index or scanner forces fresh work.
+No tests, model calls, private audits, builds or deployment run in this worker.
+
+Compare `elapsed_ms` for the same staged change with and without preparation.
+Include preparation in total work and check `reused_scan`, actions and scope
+before crediting a faster response. This measures local feedback time only.
 
 ```sh
 factory check --autopilot checkout --since origin/main --trust-tests

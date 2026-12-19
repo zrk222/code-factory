@@ -719,6 +719,39 @@ def _agent_hooks_payload() -> dict[str, Any]:
     }
 
 
+def _review_candidates(root, routes):
+    """Only suggest fixed filenames. Discovery cannot authorize or run commands."""
+    from .adoption import _reviewed_typescript_mutant
+    from .e2e_proof import read_native_manifest
+    from .repo_coordination import workspace_path_without_links
+    from .runtime_audit_process import bounded_file_sha256
+
+    by_language = {r["language"].lower(): r for r in routes}
+    if "javascript/typescript" in by_language:
+        try:
+            path = workspace_path_without_links(root, Path("mutant.json"))
+            if path.is_file():
+                _, raw = bounded_file_sha256(path, 64_000, include_bytes=True)
+                data = json.loads(raw.decode("utf-8"))
+                if isinstance(data, dict):
+                    _reviewed_typescript_mutant(root, data)
+                    workspace_path_without_links(root, Path(data["mutants"][0]["path"]))
+                    by_language["javascript/typescript"]["command"] = (
+                        "factory first-proof --typescript-manifest mutant.json"
+                    )
+        except (OSError, ValueError, RecursionError):
+            pass  # Keep the generic route for invalid or untrusted candidates.
+    if by_language.keys() == {"javascript/typescript"}:
+        return
+    try:
+        _, data = read_native_manifest(root, Path("review.json"))
+    except (OSError, ValueError, RecursionError):
+        return
+    language = data["language"]
+    if route := by_language.get("c++" if language == "cpp" else language):
+        route["command"] = "factory first-proof --native-manifest review.json"
+
+
 def _discover_proof(args):
     from .adoption import first_proof_survey
 
@@ -751,11 +784,14 @@ def _discover_proof(args):
             args, "Choose an existing project folder with --root."
         )
     survey = first_proof_survey(root)
+    routes = list(_proof_routes(survey))
+    if routes:
+        _review_candidates(root, routes)
     packet = {
         "schema": "factory.first-proof.discovery.v1",
         "executed": False,
         "discovery": survey,
-        "routes": list(_proof_routes(survey)),
+        "routes": routes,
     }
     if args.json:
         print(json.dumps(packet, sort_keys=True))
@@ -765,7 +801,7 @@ def _discover_proof(args):
         )
         if survey["python_test_files"]:
             print("  Python  factory first-proof --mine")
-        _show_proof_routes(survey)
+        _show_proof_routes(survey, routes)
     return 0
 
 

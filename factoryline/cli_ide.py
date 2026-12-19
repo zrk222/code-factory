@@ -585,7 +585,7 @@ def _proof_routes(survey):
         }
 
 
-def _show_proof_routes(survey):
+def _show_proof_routes(survey, routes=None):
     for key, label in (
         ("omitted_python_files", "pytest files outside the search limit"),
         ("unreadable_directories", "unreadable directories"),
@@ -597,7 +597,7 @@ def _show_proof_routes(survey):
         print(
             "Other test files detected by name. Review a trusted manifest before running:"
         )
-        for route in _proof_routes(survey):
+        for route in routes if routes is not None else _proof_routes(survey):
             missing = "" if route["on_path"] else f", {route['tool']} missing from PATH"
             print(
                 f"  {route['language']} ({route['file_hints']})  {route['command']}  [{route['requires']}{missing}]"

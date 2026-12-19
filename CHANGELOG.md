@@ -6,6 +6,8 @@
 - **Daily workflow** — the generated hook checks staged files across languages. Use `check --require-complete` for a full-scan gate. First Proof prioritizes changed tests and matching modules in large suites.
 - **Scan reporting** — `scan --explain` gives immediate help. Use `scan . --explain` to scan, `--detailed-exit-codes` for distinct CI outcomes and `--worktree` for explicitly uncommitted evidence. Budget stops remain blocking without a HIGH alert. Missing native plans appear up front. JS test-harness eval leads use INFO in text only.
 - **Scan performance** — index ancestor test fixtures once per snapshot, retaining fixture precedence and evidence ordering.
+- `factory check --watch --json --turbo` and assisted Live can prepare mixed staged changes while preserving coverage warnings. Live discards stale readiness on index changes. Scanner updates invalidate reuse even if size and timestamps match.
+- `factory first-proof --discover` suggests matching root `mutant.json` and `review.json` paths for review without running project commands.
 
 - **Launch Check** flags server keys in browser code, unprotected Supabase tables and private environment files. A tracked `.env` now stays flagged even after an ignore rule is added. A failed index lookup makes coverage incomplete. Use `factory scan --fix` to preview supported edits and review them individually. Removing a file from Git and rotating exposed keys remain manual.
 - **Claude Code** can check completion claims against test results after the last edit. Run `factory agent stop-gate --install` again to consolidate duplicate hooks, including Python fallback commands on machines without `factory` on PATH. Custom commands are preserved.

@@ -32,7 +32,26 @@ Use `--test path/to/test_file.py::test_name` to target a test that calls a local
 
 ### Try one test
 
-Find out whether your tests catch real breaks. In your project, run:
+**Before a commit**, stage the files you want checked and run this from the project root.
+
+```text
+uvx --from factoryline-code-factory factory check --staged
+```
+
+After installation, use `factory check`. It reads the Git index offline.
+No model key, private service or companion installation is required for this
+step. A pass covers the checks that ran. Follow the next action on a warning
+or block. Use `--explain` for coverage and `--strict` to block on warnings.
+
+**To exercise a test**, use a trusted checkout. First Proof runs project
+code. On a Python branch with pytest installed, start with
+`factory first-proof --since origin/main`. For other languages, run
+`factory first-proof --discover` to see the available routes without executing tests.
+Review the source change and test command before using a suggested manifest.
+JavaScript and TypeScript execution requires Node 22 and the factory extra.
+[See a native example](T3_CODE.md#reviewed-project-tests) or the [TypeScript fixture](../examples/first-proof-ts).
+
+**For a first Python walkthrough**, run this from an interactive terminal.
 
 ```text
 uvx --from factoryline-code-factory factory
@@ -40,7 +59,7 @@ uvx --from factoryline-code-factory factory
 
 It finds a pytest test that calls your own code, breaks one line the test runs
 in a temporary copy, and shows whether the test notices. Tests with no assertion
-go first, because they cannot fail. Your files are not changed.
+go first. They can still fail if the code raises an exception. Your files are not changed.
 
 | Next | Run |
 | --- | --- |

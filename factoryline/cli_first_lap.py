@@ -5,10 +5,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import sys
-import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -758,6 +756,8 @@ def _validate_check_args(args, budget, cap):
 
 
 def _validate_check_scope(args, budget, cap):
+    if getattr(args, "turbo", False) and not args.watch:
+        raise ValueError("Use --turbo with --watch --json for staged checks.")
     if args.python and not args.trust_tests:
         raise ValueError(
             "Review the project before enabling --trust-tests with --python."
@@ -1359,53 +1359,6 @@ def _brick_packet(
     return packet
 
 
-_WATCH_FILE_HASH_LOCK = threading.Lock()
-_WATCH_FILE_HASH_CACHE: dict[str, tuple[int, int, bytes]] = {}
-
-
-def _watch_package(folder, digest, deadline):
-    with os.scandir(folder) as entries:
-        for item in sorted(entries, key=lambda e: e.name):
-            if item.name == "__pycache__":
-                continue
-            _remaining(deadline)
-            info = item.stat(follow_symlinks=False)
-            if item.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
-                raise ValueError("Cannot reuse a scan with linked package files.")
-            digest.update(os.fsencode(item.name) + b"\0")
-            if item.is_dir():
-                _watch_package(item.path, digest, deadline)
-                digest.update(b"\0")
-            elif item.is_file():
-                cached_digest = None
-                with _WATCH_FILE_HASH_LOCK:
-                    hit = _WATCH_FILE_HASH_CACHE.get(item.path)
-                    if (
-                        hit is not None
-                        and hit[0] == info.st_mtime_ns
-                        and hit[1] == info.st_size
-                    ):
-                        cached_digest = hit[2]
-                if cached_digest is None:
-                    with open(item.path, "rb") as stream:
-                        file_hash = hashlib.sha256()
-                        while block := stream.read(131072):
-                            _remaining(deadline)
-                            file_hash.update(block)
-                        cached_digest = file_hash.digest()
-                    with _WATCH_FILE_HASH_LOCK:
-                        if len(_WATCH_FILE_HASH_CACHE) >= 1024:
-                            _WATCH_FILE_HASH_CACHE.clear()
-                        _WATCH_FILE_HASH_CACHE[item.path] = (
-                            info.st_mtime_ns,
-                            info.st_size,
-                            cached_digest,
-                        )
-                digest.update(cached_digest)
-            else:
-                raise ValueError("Unsupported entry in scanner package.")
-
-
 def _watch_identity(root, deadline):
     """Include code, runtime, local Git config and index bytes in cache validity."""
     import os
@@ -1422,7 +1375,9 @@ def _watch_identity(root, deadline):
             installed = "unavailable"
         digest.update((name + ":" + installed + "\n").encode())
     package = Path(__file__).resolve().parent
-    _watch_package(package, digest, deadline)
+    from .assembly_process import _scanner_stamp
+
+    digest.update(_scanner_stamp(package, deadline).encode())
     implementation = digest.hexdigest()
     git_config = _check_git(
         root, deadline, "config", "--null", "--list", "--show-origin"
@@ -1511,13 +1466,16 @@ def _watch_checks(args):
 
 
 @contextmanager
-def staged_session(root: Path):
+def staged_session(root: Path, *, turbo=False):
     """Open a workspace-local staged check session for fixed prepare/check requests."""
     from argparse import ArgumentParser
 
     parser = ArgumentParser()
     _check_options(parser.add_subparsers())
-    args = parser.parse_args(["check", "--root", str(root.resolve()), "--json"])
+    args = parser.parse_args(
+        ["check", "--root", str(root.resolve()), "--watch", "--json"]
+    )
+    args.turbo = turbo
     with _watch_session(args) as request:
         yield request
 
@@ -1535,6 +1493,8 @@ def _watch_reusable(report):
         row["lane"] == "scan"
         and policy.get("state") == "OBSERVED"
         and policy.get("total") == len(paths)
+        and policy.get("gaps") == 0
+        and not policy.get("leads")
         and row.get("text_integrity", {}).get("omitted_count") == 0
         and not row["leads"]
         and row["audited"] == sum(Path(p).suffix == ".py" for p in paths)
@@ -1565,7 +1525,17 @@ def _watch_session(args):
                         "schema": "factory.check.prepare.v1",
                         "state": "READY" if args._warm else "UNAVAILABLE",
                         "elapsed_ms": report["elapsed_ms"],
-                        "actions": report["actions"],
+                        "actions": report["actions"]
+                        + (
+                            [
+                                "This scope includes non-Python paths. Run check to review coverage."
+                            ]
+                            if args.turbo
+                            and _non_python_suffixes(
+                                report.get("snapshot", {}).get("paths", [])
+                            )
+                            else []
+                        ),
                         **(
                             {"no_changes": True}
                             if report["verdict"] == "NO_CHANGES"
@@ -1901,8 +1871,7 @@ def _daily_check(args, root, deadline, report, *, preparing=False):
     paths = snapshot["paths"]
     if not paths:
         return _empty_check(args, root, deadline, report, snapshot, rules)
-    # Keep mixed scans on demand. A recheck can reuse the verified scan lane.
-    if preparing and _non_python_suffixes(paths):
+    if preparing and not args.turbo and _non_python_suffixes(paths):
         report["actions"].append(
             "Run check to scan all staged files. This scope includes non-Python paths."
         )
@@ -2189,12 +2158,8 @@ def _print_daily_check(report):
         print("  " + report["actions"][0])
         return
     print("  Next: " + report["review"]["next_action"])
-    print(
-        "  Security scope: "
-        + ", ".join(
-            f"{k}={v}" for k, v in report["security_controls"]["states"].items()
-        )
-    )
+    states = report["security_controls"]["states"]
+    print("  Security scope: " + ", ".join(f"{k}={v}" for k, v in states.items()))
     if missing := report["security_controls"]["missing_required"]:
         print("  Required evidence missing: " + ", ".join(missing))
     for lane in report["lanes"]:
@@ -2304,20 +2269,13 @@ def _emit_check(args, report):
     record_cli_check(Path(args.root).resolve(), report)
     if args.json:
         print(json.dumps(report, sort_keys=True), flush=True)
+    elif report["verdict"] != "PASS" or getattr(args, "explain", False) or args.strict:
+        _print_daily_check(report)
     else:
-        if (
-            report["verdict"] == "PASS"
-            and not getattr(args, "explain", False)
-            and not args.strict
-        ):
-            print(
-                _paint(
-                    f"PASS · {report['scope']} check · {report['elapsed_ms']} ms · local scope",
-                    "green",
-                )
-            )
-        else:
-            _print_daily_check(report)
+        summary = (
+            f"PASS · {report['scope']} check · {report['elapsed_ms']} ms · local scope"
+        )
+        print(_paint(summary, "green"))
     return check_exit_code(report["verdict"])
 
 

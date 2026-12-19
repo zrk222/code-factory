@@ -1809,6 +1809,11 @@ def _check_options(sub: Any) -> None:
         "--prior-sha256", help="previous check receipt_sha256 from trusted storage"
     )
     check.add_argument(
+        "--turbo",
+        action="store_true",
+        help="prewarm mixed staged changes with --watch --json",
+    )
+    check.add_argument(
         "--watch",
         action="store_true",
         help="reuse one staged worker via prepare/check/quit lines on stdin; requires --json",
