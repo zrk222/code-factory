@@ -186,13 +186,6 @@ def _iter_code_files(root: Path) -> list[Path]:
     return files
 
 
-def _read_head(p: Path, limit: int = 220) -> str:
-    try:
-        return p.read_text(encoding="utf-8", errors="replace")[:limit]
-    except OSError:
-        return ""
-
-
 # ======================================================================
 # 1) BLAME — credential provenance
 # ======================================================================

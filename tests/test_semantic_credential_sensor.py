@@ -4796,14 +4796,40 @@ def test_flask_file_storage_nested_sink_uses_actual_save_program_point():
     assert "effect_witness" in path["facts"]["security_precondition"]
 
 
-def test_flask_file_storage_random_prefix_keeps_raw_without_escape_witness():
-    findings = _premise_scan(
-        "from flask import request\nimport os, random\n"
-        "def upload():\n"
-        "    item = request.files['file']\n"
-        "    destination = os.path.join('/srv/uploads', str(random.randrange(1000)) + item.filename)\n"
-        "    item.save(destination)\n"
-    )
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
+            "from flask import request\nimport os, random\n"
+            "def upload():\n"
+            "    item = request.files['file']\n"
+            "    destination = os.path.join('/srv/uploads', str(random.randrange(1000)) + item.filename)\n"
+            "    item.save(destination)\n",
+            id="test_flask_file_storage_random_prefix_keeps_raw_without_escape_witness",
+        ),
+        pytest.param(
+            "from flask import request, abort\nimport os\ndef upload():\n"
+            "    item = request.files['file']\n"
+            "    name = item.filename\n"
+            "    if '/' in name or '\\\\' in name or '..' in name or ':' in name:\n"
+            "        abort(400)\n"
+            "    destination = os.path.join('/srv/uploads', name)\n"
+            "    item.save(destination)\n",
+            id="test_flask_file_storage_full_path_component_guard_has_no_effect_witness",
+        ),
+        pytest.param(
+            "from flask import request\nimport os\ndef upload(flag):\n"
+            "    item = request.files['file']\n"
+            "    if flag:\n"
+            "        destination = os.path.join('/srv/uploads', item.filename)\n"
+            "    if not flag:\n"
+            "        item.save(destination)\n",
+            id="test_flask_file_storage_incompatible_conditional_destination_has_no_witness",
+        ),
+    ],
+)
+def test_flask_file_storage(case_0):
+    findings = _premise_scan(case_0)
     path = next(
         row
         for row in findings
@@ -4868,25 +4894,6 @@ def test_flask_file_storage_safe_filename_or_containment_has_no_effect_witness(
         )
 
 
-def test_flask_file_storage_full_path_component_guard_has_no_effect_witness():
-    findings = _premise_scan(
-        "from flask import request, abort\nimport os\ndef upload():\n"
-        "    item = request.files['file']\n"
-        "    name = item.filename\n"
-        "    if '/' in name or '\\\\' in name or '..' in name or ':' in name:\n"
-        "        abort(400)\n"
-        "    destination = os.path.join('/srv/uploads', name)\n"
-        "    item.save(destination)\n"
-    )
-    path = next(
-        row
-        for row in findings
-        if row["code"] == "SECURITY_PATH_TRAVERSAL"
-        and row["facts"].get("call") == "flask.FileStorage.save"
-    )
-    assert "effect_witness" not in path["facts"].get("security_precondition", {})
-
-
 @pytest.mark.parametrize(
     "mutation",
     [
@@ -4912,24 +4919,6 @@ def test_flask_file_storage_filename_mutation_does_not_keep_raw_effect_witness(
     path = next(
         row
         for row in _premise_scan(source)
-        if row["code"] == "SECURITY_PATH_TRAVERSAL"
-        and row["facts"].get("call") == "flask.FileStorage.save"
-    )
-    assert "effect_witness" not in path["facts"].get("security_precondition", {})
-
-
-def test_flask_file_storage_incompatible_conditional_destination_has_no_witness():
-    findings = _premise_scan(
-        "from flask import request\nimport os\ndef upload(flag):\n"
-        "    item = request.files['file']\n"
-        "    if flag:\n"
-        "        destination = os.path.join('/srv/uploads', item.filename)\n"
-        "    if not flag:\n"
-        "        item.save(destination)\n"
-    )
-    path = next(
-        row
-        for row in findings
         if row["code"] == "SECURITY_PATH_TRAVERSAL"
         and row["facts"].get("call") == "flask.FileStorage.save"
     )
@@ -5251,20 +5240,43 @@ def test_log_effect_allows_standard_django_gate_before_plain_sibling(
     assert witness["effect_facts"]["consumer_handler_key"] == "file"
 
 
-def test_log_effect_keeps_unknown_mutating_filter_before_plain_sibling_unresolved(
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
+            "import logging\nfrom flask import request\n"
+            "def record():\n    logging.warning(request.args.get('x'))\n",
+            " 'filters': {'mask': {'()': 'custom.MutatingFilter'}},\n"
+            " 'handlers': {"
+            "'console': {'class': 'logging.StreamHandler', 'formatter': 'plain', 'level': 'WARNING', 'filters': ['mask']}, "
+            "'file': {'class': 'logging.FileHandler', 'formatter': 'plain', 'level': 'WARNING'}},\n",
+            id="test_log_effect_keeps_unknown_mutating_filter_before_plain_sibling_unresolved",
+        ),
+        pytest.param(
+            "import logging\nimport django.utils.log as django_log\n"
+            "from flask import request\n"
+            "django_log.RequireDebugTrue = replacement\n"
+            "def record():\n    logging.warning(request.args.get('x'))\n",
+            " 'filters': {'gate': {'()': 'django.utils.log.RequireDebugTrue'}},\n"
+            " 'handlers': {"
+            "'console': {'class': 'logging.StreamHandler', 'formatter': 'plain', 'level': 'WARNING', 'filters': ['gate']}, "
+            "'file': {'class': 'logging.FileHandler', 'formatter': 'plain', 'level': 'WARNING'}},\n",
+            id="test_log_effect_rejects_mutated_standard_django_filter_identity",
+        ),
+    ],
+)
+def test_log_effect(
+    case_0,
+    case_1,
     tmp_path,
 ):
     settings = _PLAIN_DJANGO_LOGGING.replace(
         " 'handlers': {'console': {'class': 'logging.StreamHandler', 'formatter': 'plain', 'level': 'WARNING'}},\n",
-        " 'filters': {'mask': {'()': 'custom.MutatingFilter'}},\n"
-        " 'handlers': {"
-        "'console': {'class': 'logging.StreamHandler', 'formatter': 'plain', 'level': 'WARNING', 'filters': ['mask']}, "
-        "'file': {'class': 'logging.FileHandler', 'formatter': 'plain', 'level': 'WARNING'}},\n",
+        case_1,
     ).replace("'handlers': ['console']", "'handlers': ['console', 'file']")
     rows = _captured_log_scan(
         tmp_path,
-        "import logging\nfrom flask import request\n"
-        "def record():\n    logging.warning(request.args.get('x'))\n",
+        case_0,
         settings,
     )
     finding = next(row for row in rows if row["code"] == "SECURITY_LOG_INJECTION")
@@ -5287,26 +5299,6 @@ def test_log_effect_accepted_before_later_unknown_handler(tmp_path):
     finding = next(row for row in rows if row["code"] == "SECURITY_LOG_INJECTION")
     witness = finding["facts"]["security_precondition"]["effect_witness"]
     assert witness["effect_facts"]["consumer_handler_key"] == "file"
-
-
-def test_log_effect_rejects_mutated_standard_django_filter_identity(tmp_path):
-    settings = _PLAIN_DJANGO_LOGGING.replace(
-        " 'handlers': {'console': {'class': 'logging.StreamHandler', 'formatter': 'plain', 'level': 'WARNING'}},\n",
-        " 'filters': {'gate': {'()': 'django.utils.log.RequireDebugTrue'}},\n"
-        " 'handlers': {"
-        "'console': {'class': 'logging.StreamHandler', 'formatter': 'plain', 'level': 'WARNING', 'filters': ['gate']}, "
-        "'file': {'class': 'logging.FileHandler', 'formatter': 'plain', 'level': 'WARNING'}},\n",
-    ).replace("'handlers': ['console']", "'handlers': ['console', 'file']")
-    rows = _captured_log_scan(
-        tmp_path,
-        "import logging\nimport django.utils.log as django_log\n"
-        "from flask import request\n"
-        "django_log.RequireDebugTrue = replacement\n"
-        "def record():\n    logging.warning(request.args.get('x'))\n",
-        settings,
-    )
-    finding = next(row for row in rows if row["code"] == "SECURITY_LOG_INJECTION")
-    assert "security_precondition" not in finding["facts"]
 
 
 @pytest.mark.parametrize(

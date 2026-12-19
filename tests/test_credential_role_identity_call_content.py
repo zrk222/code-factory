@@ -77,8 +77,23 @@ def _analyze(
     )
 
 
-def test_exact_call_result_content_does_not_alias_backend(tmp_path):
-    result = _analyze(tmp_path, "return {}", "self.data = self.strategy.request_data()")
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
+            "self.data = self.strategy.request_data()",
+            id="test_exact_call_result_content_does_not_alias_backend",
+        ),
+        pytest.param(
+            "self.data = self.strategy.request_data()\n"
+            "saved = self.data\n"
+            "container = [{'value': saved}]",
+            id="test_passive_content_alias_and_literal_container_storage_are_allowed",
+        ),
+    ],
+)
+def test_exact_call_result_content_does_not_alias_backend_cases(case_0, tmp_path):
+    result = _analyze(tmp_path, "return {}", case_0)
 
     assert result.status == "NO_CLASS_EFFECT"
     assert not result.escapes
@@ -102,24 +117,43 @@ def test_exact_callee_root_escape_or_mutation_stays_unresolved(tmp_path, strateg
     assert result.status != "NO_CLASS_EFFECT"
 
 
-def test_unknown_call_result_cannot_flow_to_an_opaque_call(tmp_path):
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
+            "self.data = self.strategy.request_data()\nopaque(self.data)",
+            "UNKNOWN",
+            id="test_unknown_call_result_cannot_flow_to_an_opaque_call",
+        ),
+        pytest.param(
+            "self.data = self.strategy.request_data()\nsaved = [self.data]\nopaque(saved)",
+            "UNKNOWN",
+            id="test_unknown_call_result_cannot_hide_in_literal_container_before_escape",
+        ),
+        pytest.param(
+            "self.data = self.strategy.request_data()\nmessage = f'{self.data}'",
+            "UNKNOWN",
+            id="test_formatting_content_unknown_stays_unknown",
+        ),
+        pytest.param(
+            "self.data = self.strategy.request_data()\n"
+            "if self.data is None:\n"
+            "    return {}",
+            "NO_CLASS_EFFECT",
+            id="test_identity_test_of_content_can_control_branch_without_protocol_dispatch",
+        ),
+    ],
+)
+def test_unknown_call_result_cannot_flow_to_an_opaque_call_cases(
+    case_0, case_1, tmp_path
+):
     result = _analyze(
         tmp_path,
         "return {}",
-        "self.data = self.strategy.request_data()\nopaque(self.data)",
+        case_0,
     )
 
-    assert result.status == "UNKNOWN"
-
-
-def test_unknown_call_result_cannot_hide_in_literal_container_before_escape(tmp_path):
-    result = _analyze(
-        tmp_path,
-        "return {}",
-        "self.data = self.strategy.request_data()\nsaved = [self.data]\nopaque(saved)",
-    )
-
-    assert result.status == "UNKNOWN"
+    assert result.status == case_1
 
 
 @pytest.mark.parametrize("projection", ["self.data.callback", "self.data['x']"])
@@ -167,16 +201,6 @@ def test_nested_content_unknown_cannot_escape_in_returned_container(
     assert result.status == "UNKNOWN"
 
 
-def test_formatting_content_unknown_stays_unknown(tmp_path):
-    result = _analyze(
-        tmp_path,
-        "return {}",
-        "self.data = self.strategy.request_data()\nmessage = f'{self.data}'",
-    )
-
-    assert result.status == "UNKNOWN"
-
-
 @pytest.mark.parametrize(
     "consumer",
     [
@@ -197,34 +221,6 @@ def test_unmodeled_content_consumers_stay_unknown(tmp_path, consumer):
     )
 
     assert result.status == "UNKNOWN"
-
-
-def test_passive_content_alias_and_literal_container_storage_are_allowed(tmp_path):
-    result = _analyze(
-        tmp_path,
-        "return {}",
-        "self.data = self.strategy.request_data()\n"
-        "saved = self.data\n"
-        "container = [{'value': saved}]",
-    )
-
-    assert result.status == "NO_CLASS_EFFECT"
-    assert not result.escapes
-    assert not result.unknowns
-
-
-def test_identity_test_of_content_can_control_branch_without_protocol_dispatch(
-    tmp_path,
-):
-    result = _analyze(
-        tmp_path,
-        "return {}",
-        "self.data = self.strategy.request_data()\n"
-        "if self.data is None:\n"
-        "    return {}",
-    )
-
-    assert result.status == "NO_CLASS_EFFECT"
 
 
 def test_source_call_mapping_must_use_the_actual_receiver(tmp_path):

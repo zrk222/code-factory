@@ -2231,8 +2231,27 @@ def test_mcp_config_cli_prints_a_copy_only_codex_command(
     assert "read-only local context" in output
 
 
-def test_mcp_install_cli_writes_only_the_confirmed_junie_project_entry(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2", "case_3"),
+    [
+        pytest.param(
+            "FACTORY_JUNIE_MCP_INSTALLED",
+            ".junie/mcp/mcp.json",
+            "junie",
+            "INSTALL Junie MCP",
+            id="test_mcp_install_cli_writes_only_the_confirmed_junie_project_entry",
+        ),
+        pytest.param(
+            "FACTORY_COPILOT_MCP_INSTALLED",
+            ".github/agents/factoryline-proof.agent.md",
+            "copilot",
+            "INSTALL Copilot MCP",
+            id="test_mcp_install_cli_writes_only_the_confirmed_copilot_agent",
+        ),
+    ],
+)
+def test_mcp_install_cli_writes_only_the_confirmed(
+    case_0, case_1, case_2, case_3, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
     assert (
         main(
@@ -2240,43 +2259,19 @@ def test_mcp_install_cli_writes_only_the_confirmed_junie_project_entry(
                 "mcp",
                 "install",
                 "--client",
-                "junie",
+                case_2,
                 "--root",
                 str(tmp_path),
                 "--confirmation",
-                "INSTALL Junie MCP",
+                case_3,
                 "--json",
             ]
         )
         == 0
     )
     result = json.loads(capsys.readouterr().out)
-    assert result["marker"] == "FACTORY_JUNIE_MCP_INSTALLED"
-    assert result["target"] == ".junie/mcp/mcp.json"
-
-
-def test_mcp_install_cli_writes_only_the_confirmed_copilot_agent(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-):
-    assert (
-        main(
-            [
-                "mcp",
-                "install",
-                "--client",
-                "copilot",
-                "--root",
-                str(tmp_path),
-                "--confirmation",
-                "INSTALL Copilot MCP",
-                "--json",
-            ]
-        )
-        == 0
-    )
-    result = json.loads(capsys.readouterr().out)
-    assert result["marker"] == "FACTORY_COPILOT_MCP_INSTALLED"
-    assert result["target"] == ".github/agents/factoryline-proof.agent.md"
+    assert result["marker"] == case_0
+    assert result["target"] == case_1
 
 
 def test_t3_mcp_install_preserves_settings_and_pins_the_worktree(tmp_path, monkeypatch):

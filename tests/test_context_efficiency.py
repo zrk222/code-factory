@@ -3811,22 +3811,23 @@ def test_protocol_context_demand_builder_duplicate_receiver_argument_unknown(tmp
     assert not any(r["status"] == "WEAK_PROTOCOL" for r in rows), rows
 
 
-def test_protocol_context_demand_unconditional_raise_prevents_return_demand(tmp_path):
-    product = _DEMAND_PRODUCT.replace(
-        "def parse(text):\n", "def parse(text):\n    raise RuntimeError('stop')\n"
-    )
-    rows = _protocol_source_case(
-        tmp_path, "import pkg\ndef test_operation():\n    pkg.parse('data')\n", product
-    )["summaries"]
-    assert not any(r["status"] == "WEAK_PROTOCOL" for r in rows), rows
-
-
-def test_protocol_context_demand_wrapper_receiver_cannot_replace_selected_method(
-    tmp_path,
-):
-    product = _DEMAND_PRODUCT.replace(
-        "        self.enabled = True", "        self.run = lambda *_: iter(())"
-    )
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
+            "def parse(text):\n",
+            "def parse(text):\n    raise RuntimeError('stop')\n",
+            id="test_protocol_context_demand_unconditional_raise_prevents_return_demand",
+        ),
+        pytest.param(
+            "        self.enabled = True",
+            "        self.run = lambda *_: iter(())",
+            id="test_protocol_context_demand_wrapper_receiver_cannot_replace_selected_method",
+        ),
+    ],
+)
+def test_protocol_context_demand(case_0, case_1, tmp_path):
+    product = _DEMAND_PRODUCT.replace(case_0, case_1)
     rows = _protocol_source_case(
         tmp_path, "import pkg\ndef test_operation():\n    pkg.parse('data')\n", product
     )["summaries"]
@@ -4749,17 +4750,43 @@ def test_pickle_generic_v4_models_baseexception_args_before_and_after_init(
     ]
 
 
-def test_pickle_generic_v4_replays_initializer_with_reduced_args(monkeypatch):
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
+            "class Child:\n    pass\n"
+            "class Record(Exception):\n"
+            "    def __init__(self, value):\n"
+            "        if value is None:\n            print('restore effect')\n"
+            "        self.value = value\n        self.args = (None,)\n",
+            'from pkg import Record\ndef build():\n    return Record("fixed")\n',
+            id="test_pickle_generic_v4_replays_initializer_with_reduced_args",
+        ),
+        pytest.param(
+            "class Child:\n    pass\n"
+            "class Record(Exception):\n"
+            "    def __init__(self, value):\n"
+            "        value.append('again')\n        self.value = value\n",
+            "from pkg import Record\ndef build():\n    return Record([])\n",
+            id="test_pickle_exception_restore_does_not_mutate_original_model",
+        ),
+        pytest.param(
+            "class Child:\n    pass\n"
+            "class Record(Exception):\n"
+            "    def __init__(self, value):\n"
+            "        self.args = (list(value),)\n        self.value = self.args[0]\n",
+            "from pkg import Record\ndef build():\n    return Record([])\n",
+            id="test_pickle_exception_restore_preserves_cross_field_alias_topology",
+        ),
+    ],
+)
+def test_pickle_generic_v4_replays_initializer_with_reduced_args_cases(
+    case_0, case_1, monkeypatch
+):
     from factoryline import finite_capture as finite
 
-    provider = (
-        "class Child:\n    pass\n"
-        "class Record(Exception):\n"
-        "    def __init__(self, value):\n"
-        "        if value is None:\n            print('restore effect')\n"
-        "        self.value = value\n        self.args = (None,)\n"
-    )
-    caller = 'from pkg import Record\ndef build():\n    return Record("fixed")\n'
+    provider = case_0
+    caller = case_1
     sources, profile, view, expression = _generic_pickle_v4_fixture(
         provider, caller, monkeypatch
     )
@@ -4808,56 +4835,6 @@ def test_pickle_native_leaf_requires_explicit_current_profile():
     assert model._provider_v4_native_binding({}) is None
     assert (
         model._provider_v4_native_binding({"native_artifacts": {"id": "invented"}})
-        is None
-    )
-
-
-def test_pickle_exception_restore_does_not_mutate_original_model(monkeypatch):
-    from factoryline import finite_capture as finite
-
-    provider = (
-        "class Child:\n    pass\n"
-        "class Record(Exception):\n"
-        "    def __init__(self, value):\n"
-        "        value.append('again')\n        self.value = value\n"
-    )
-    caller = "from pkg import Record\ndef build():\n    return Record([])\n"
-    sources, profile, view, expression = _generic_pickle_v4_fixture(
-        provider, caller, monkeypatch
-    )
-    assert (
-        finite.provider_pickle_graph_record(
-            profile,
-            sources,
-            expression,
-            selected_contract_view=view,
-            source_path="caller.py",
-        )
-        is None
-    )
-
-
-def test_pickle_exception_restore_preserves_cross_field_alias_topology(monkeypatch):
-    from factoryline import finite_capture as finite
-
-    provider = (
-        "class Child:\n    pass\n"
-        "class Record(Exception):\n"
-        "    def __init__(self, value):\n"
-        "        self.args = (list(value),)\n        self.value = self.args[0]\n"
-    )
-    caller = "from pkg import Record\ndef build():\n    return Record([])\n"
-    sources, profile, view, expression = _generic_pickle_v4_fixture(
-        provider, caller, monkeypatch
-    )
-    assert (
-        finite.provider_pickle_graph_record(
-            profile,
-            sources,
-            expression,
-            selected_contract_view=view,
-            source_path="caller.py",
-        )
         is None
     )
 

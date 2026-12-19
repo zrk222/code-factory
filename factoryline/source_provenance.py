@@ -18,34 +18,6 @@ from .finite_capture import (
 )
 
 
-def _ast_pair_matches(parsed, captured, pending, missing):
-    if parsed is captured:
-        return True
-    kind = type(parsed)
-    if kind is not type(captured):
-        return False
-    if isinstance(parsed, ast.AST):
-        if (
-            parsed._fields != captured._fields
-            or parsed._attributes != captured._attributes
-        ):
-            return False
-        pending.extend(
-            (getattr(parsed, field, missing), getattr(captured, field, missing))
-            for field in (*parsed._fields, *parsed._attributes)
-        )
-    elif kind is list:
-        if len(parsed) != len(captured):
-            return False
-        pending.extend(zip(parsed, captured))
-    elif kind in (float, complex):
-        # Python equality collapses signed zero, which persists in a source snapshot.
-        return repr(parsed) == repr(captured)
-    else:
-        return parsed == captured
-    return True
-
-
 @lru_cache(maxsize=512)
 def _reference_ast_for_bytes(raw: bytes):
     """Read-only reference AST parse cached strictly by immutable source bytes."""

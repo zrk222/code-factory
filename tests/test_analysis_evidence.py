@@ -93,8 +93,11 @@ def parse(value: str) -> str: ...
     )
 
 
-def test_implementation_completeness_flags_only_exact_returned_placeholder_strings():
-    source = """def demo():
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2", "case_3", "case_4", "case_5"),
+    [
+        pytest.param(
+            """def demo():
     return "DEMO_ONLY"
 
 def todo():
@@ -113,15 +116,44 @@ def outer():
     def nested():
         return "TODO"
     return nested()
-"""
+""",
+            "demo",
+            "todo",
+            "nested",
+            "symbol",
+            "QUALITY_PLACEHOLDER_OUTPUT",
+            id="test_implementation_completeness_flags_only_exact_returned_placeholder_strings",
+        ),
+        pytest.param(
+            """import unittest.mock as mocking
+from unittest.mock import Mock as MakeMock
+from unittest import mock as unittest_mock
+
+def configure():
+    one = mocking.Mock()
+    two = MakeMock()
+    with unittest_mock.patch.object(one, "send"):
+        pass
+""",
+            "unittest.mock.Mock",
+            "unittest.mock.Mock",
+            "unittest.mock.patch.object",
+            "api",
+            "QUALITY_PRODUCTION_MOCK",
+            id="test_implementation_completeness_resolves_unittest_mock_aliases_and_patch_apis",
+        ),
+    ],
+)
+def test_implementation_completeness(case_0, case_1, case_2, case_3, case_4, case_5):
+    source = case_0
     findings = _implementation_findings(source)
 
-    assert [item["facts"]["symbol"] for item in findings] == [
-        "demo",
-        "todo",
-        "nested",
+    assert [item["facts"][case_4] for item in findings] == [
+        case_1,
+        case_2,
+        case_3,
     ]
-    assert all(item["code"] == "QUALITY_PLACEHOLDER_OUTPUT" for item in findings)
+    assert all(item["code"] == case_5 for item in findings)
 
 
 def test_implementation_completeness_tokenizes_omission_comments_not_strings_or_docstrings():
@@ -139,27 +171,6 @@ def run():
         "QUALITY_OMISSION_MARKER",
     ]
     assert [item["line"] for item in findings] == [3, 5]
-
-
-def test_implementation_completeness_resolves_unittest_mock_aliases_and_patch_apis():
-    source = """import unittest.mock as mocking
-from unittest.mock import Mock as MakeMock
-from unittest import mock as unittest_mock
-
-def configure():
-    one = mocking.Mock()
-    two = MakeMock()
-    with unittest_mock.patch.object(one, "send"):
-        pass
-"""
-    findings = _implementation_findings(source)
-
-    assert [item["facts"]["api"] for item in findings] == [
-        "unittest.mock.Mock",
-        "unittest.mock.Mock",
-        "unittest.mock.patch.object",
-    ]
-    assert all(item["code"] == "QUALITY_PRODUCTION_MOCK" for item in findings)
 
 
 def test_implementation_completeness_resolves_pytest_monkeypatch_constructor_aliases():

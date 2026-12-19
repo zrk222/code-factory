@@ -785,37 +785,36 @@ def test_large_module_global_keeps_parameter_receiver_use_without_fabricating_in
     assert context["structural_context"]["validated_trace_edges"] == 0
 
 
-def test_large_module_global_keeps_with_scope_around_consumer(tmp_path):
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2"),
+    [
+        pytest.param(
+            "with isolated_fixture():",
+            "    with isolated_fixture():\n",
+            "def send():\n",
+            id="test_large_module_global_keeps_with_scope_around_consumer",
+        ),
+        pytest.param(
+            "async with isolated_fixture():",
+            "    async with isolated_fixture():\n",
+            "async def send():\n",
+            id="test_large_module_global_keeps_async_with_scope_around_consumer",
+        ),
+    ],
+)
+def test_large_module_global_keeps(case_0, case_1, case_2, tmp_path):
     source = (
         "credential = 'fixture'\n"
         + "# module padding\n" * 650
-        + "def send():\n"
-        + "    with isolated_fixture():\n"
+        + case_2
+        + case_1
         + "        consume(credential)\n"
         + "import pickle\nx = pickle.loads(b'')\n"
     )
     index, finding = _declaration_fixture(tmp_path, {"sink.py": source})
     context = _declaration_context(index, finding)
     text = "\n".join(row["content"] for row in context["excerpts"])
-    assert "with isolated_fixture():" in text
-    assert "consume(credential)" in text
-    assert context["edges"] == []
-    assert context["authority"]["status"] == "UNKNOWN"
-
-
-def test_large_module_global_keeps_async_with_scope_around_consumer(tmp_path):
-    source = (
-        "credential = 'fixture'\n"
-        + "# module padding\n" * 650
-        + "async def send():\n"
-        + "    async with isolated_fixture():\n"
-        + "        consume(credential)\n"
-        + "import pickle\nx = pickle.loads(b'')\n"
-    )
-    index, finding = _declaration_fixture(tmp_path, {"sink.py": source})
-    context = _declaration_context(index, finding)
-    text = "\n".join(row["content"] for row in context["excerpts"])
-    assert "async with isolated_fixture():" in text
+    assert case_0 in text
     assert "consume(credential)" in text
     assert context["edges"] == []
     assert context["authority"]["status"] == "UNKNOWN"
