@@ -2,6 +2,7 @@
 
 ## 0.54.2 (2026-12-19)
 
+- **T3 Code** groups activity for a single changed app, separates reported thread usage from workspace totals and adds an opt-in repair action for a missed Python assertion. The action can use a paid agent turn. It rechecks the same challenge on a test-only successor and leaves release decisions with the reviewer (#859).
 - **Unlimited local audits** cover workspace, static and deep CLI scans without a paid seat or Assembly setup. Proof Agent allowances and external service terms are unchanged (#850).
 - **Daily checks** let you choose audit units. The MCP hollow-test loop and stop gate tie repairs to verification (#849).
 - **Live status** follows the selected app and T3 thread. Guided mode offers a direct staged check in assisted sessions and setup instructions elsewhere. Unchanged saves reuse results without temporary copies. The reader rejects conflicting pass records. Use `factoryd --status` to see the current result (#853).

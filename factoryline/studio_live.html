@@ -2046,6 +2046,7 @@
         <span class="stat-sub" id="token-pairs">Waiting for a measured pair</span>
         <span class="stat-sub" id="token-totals" hidden></span>
         <span class="token-readout" id="token-usage">Waiting for counters</span>
+        <span class="token-readout" id="thread-usage" hidden></span>
         <span class="stat-sub" role="status" id="meter-warning" hidden></span>
         <button id="meter-open" type="button" aria-controls="token-lab">View meter</button>
         </div>
@@ -3580,7 +3581,7 @@
         "Model family unavailable for recent sessions.";
       if (line.textContent!==text) line.textContent=text;
     }
-    function paintTokenSavings(savings, usage, host, local) {
+    function paintTokenSavings(savings, usage, host, local, thread) {
       sessionUsage = host?.action === "reported" ? host.recent : null;
       showRecentModels();
       showSessionAlerts();
@@ -3589,6 +3590,12 @@
       const has = row => [row?.tokens_in,row?.tokens_out].every(x=>typeof x==="string" && /^\d+$/.test(x));
       const count = n => countFormat.format(BigInt(n));
       const split = row => count(row.tokens_in)+" in · "+count(row.tokens_out)+" out";
+      const scoped = document.getElementById("thread-usage");
+      scoped.hidden = !thread;
+      const cost = thread?.detail?.usd;
+      scoped.textContent = !thread ? "" : thread.sessions && has(thread)
+        ? "T3 thread"+(thread.action==="stale"?" (history)":"")+" · "+split(thread)+" · "+(cost==null?"cost unreported":"US$"+cost)
+        : "T3 thread · "+(thread.action==="invalid"?"check counter records":"usage unmeasured");
       const sources = [
         [host?.action==="stale"?"History":"Host",host,host?.sessions],
         ["Assembly",usage,usage?.measured],["Stages",local,local?.measured]
@@ -5163,7 +5170,7 @@
       paintBridge(data.redteam);
       if (!controls.hidden && Date.now() >= nextCheck) checkReports();
       const {operations: rows, assembly: live, token_savings: savings} = data;
-      paintTokenSavings(savings, data.token_usage, data.host_usage, data.local_usage);
+      paintTokenSavings(savings, data.token_usage, data.host_usage, data.local_usage, data.thread_usage);
       paintEvidence(rows,data.issue_history);
       lastPaint = [rows, live, data.issue_history || rows, data.latest_by_brick, data.active_by_brick];
       const running = Object.values(data.active_by_brick);

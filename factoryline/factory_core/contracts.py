@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 
 
 def audit_scope(app=None) -> tuple[str, str]:
@@ -19,7 +20,9 @@ def audit_scope(app=None) -> tuple[str, str]:
     if not (thread or app):
         return "", ""
     identity = sha256(json.dumps([app, thread]).encode()).hexdigest()
-    label = " · ".join(filter(None, (app, "T3 " + identity[:8] if thread else "")))
+    label = " · ".join(
+        filter(None, (app or "Workspace", "T3 " + identity[:8] if thread else ""))
+    )
     return "-" + identity[:24], label
 
 
@@ -144,3 +147,69 @@ def auto_audit_status(root: Path, suffix=None) -> dict:
         return {"state": "OFF", "authority": "advisory"}
     except (KeyError, OSError, ValueError, TypeError, RecursionError, OverflowError):
         return {"state": "INCOMPLETE", "authority": "advisory"}
+
+
+def _t3_changes(root):
+    if not (root / ".git").exists():
+        return []
+    raw = subprocess.check_output(
+        [
+            "git",
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+        ],
+        cwd=root,
+        env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+        stderr=subprocess.DEVNULL,
+        timeout=2,
+    )
+    return [row[3:] for row in raw.decode().split("\0") if row]
+
+
+def _app_folder(root, name):
+    if not isinstance(name, str):
+        return ""
+    parts = name.split("/")
+    if any(not re.fullmatch(r"[\w. @+-]+", p) or p.endswith((" ", ".")) for p in parts):
+        return ""
+    depth = 2 if parts[0] == "apps" else 1
+    if len(parts) <= depth or not re.fullmatch(
+        r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}", parts[depth - 1]
+    ):
+        return ""
+    path = root
+    for part in parts:
+        path /= part
+        if path.is_symlink() or path.resolve() != path:
+            return ""
+    folder = root.joinpath(*parts[:depth])
+    manifests = ("package.json", "pyproject.toml", "Cargo.toml", "go.mod", "app.json")
+    if depth == 1 and not any(
+        (folder / m).is_file() and not (folder / m).is_symlink() for m in manifests
+    ):
+        return ""
+    return folder if folder.is_dir() else ""
+
+
+def t3_app(root: Path, paths=None, app=None) -> str:
+    """Select only an activity label. Never filter audit inputs."""
+    selected = app or os.environ.get("FACTORY_LIVE_APP", "")
+    if selected or not os.environ.get("T3CODE_THREAD_ID", "").strip():
+        return selected
+    try:
+        if root.is_symlink():
+            return ""
+        root = root.resolve(strict=True)
+        names = _t3_changes(root) if paths is None else paths
+        folders = {_app_folder(root, name) for name in names}
+        if len(folders) == 1 and (folder := folders.pop()):
+            return folder.name
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        pass
+    return ""

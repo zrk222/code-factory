@@ -37,15 +37,20 @@ advisory even when the Git snapshot matches. It cannot replace First Proof.
 
 The mission reader compares the thread, workspace, checkpoint commit and
 current Git inputs. If those inputs have moved, rerun the check. No previous
-verdict is carried over. Token counts are measured across the workspace.
+verdict is carried over. The token meter shows workspace totals alongside a
+separate T3 thread row when a host reports usage in that thread. Sessions
+shared across threads or first seen without an ID stay in workspace totals.
+Cost appears only when each counted session reports it.
 Savings appear only for paired runs with equivalent outcomes.
 
 ### Different apps in the same checkout
 
 Live uses a separate local viewer for each T3 thread when the host supplies
 `T3CODE_THREAD_ID`. The title shows a short hash. Reimport the updated project
-actions to wrap the commands. When thread identity is unavailable or two apps
-share one thread, name each app explicitly. Use a short public label, never a secret.
+actions to wrap the commands. At launch, Live groups a single changed app
+under `apps/<name>/` or a top-level folder with a recognized project manifest.
+Mixed, empty or ambiguous changes stay at workspace scope. To keep the same
+view after staging or switching apps, use an explicit public label.
 
 ```sh
 factory live --root . --app storefront --attach
@@ -58,7 +63,7 @@ Open each printed loopback URL in its own tab. For multiple commands in one
 terminal, set `FACTORY_LIVE_APP` there instead of passing `--app`. This groups
 telemetry only. Keep using the command's own root to select the code to check.
 The active brick shows a sampled basename for supported file operations. Very
-short operations may finish between refreshes. Token totals remain workspace-wide.
+short operations may finish between refreshes. Usage is per thread, not per app.
 These views share local user permissions and do not isolate credentials.
 
 For a T3 or Claude Code turn, use `factory continue FEATURE --root . --summary-json`.
@@ -110,6 +115,25 @@ top-level browser or copy the same brief from an embedded pane. A brief is
 advisory and cannot approve a change.
 
 ## Open the current mission in T3
+
+### Repair one missed assertion
+
+For a trusted Python project, configure the host variables below and set
+`CF_T3_REPAIR_HOME` to the absolute T3 home for that environment. Import the
+updated project actions. First record a checkpoint proof with the watcher
+below. When it reports **MISSED**, choose **Repair missed assertion · send to
+T3 and recheck**. This explicitly starts one agent turn, which may consume
+your subscription or API budget, and runs project tests with your environment.
+
+CF sends the test ID and receipt digest to the current thread. The agent is
+asked to change only that test. CF checks the returned diff before running
+the named test in a temporary snapshot. It compares the same function and
+mutation and stores the scoped result separately from a full checkpoint proof.
+Review the diff before merging. A different file, rewind, ambiguous delivery,
+or no successor within two minutes stops the action. Inspect the thread before
+retrying. The ordinary mission reader sends no message.
+
+### Configure the host
 
 Set these host environment variables once for the installed wheel and Node.
 Keep the private session file outside the project.

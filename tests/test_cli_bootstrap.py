@@ -5637,3 +5637,69 @@ def test_factoryd_paused_and_duplicate_control_requests(tmp_path, monkeypatch):
         assert worker.auto_count == 2 and worker.staged["reused_scan"]
         with pytest.raises(ValueError):
             worker.set_policy(resolution_mode="deploy")
+
+
+def test_t3_app_requires_unique_safe_project(tmp_path, monkeypatch):
+    from factoryline.factory_core.contracts import audit_scope, t3_app
+
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    (tmp_path / "apps/web").mkdir(parents=True)
+    (tmp_path / "api").mkdir()
+    (tmp_path / "api/pyproject.toml").touch()
+    web = ["apps/web/a", "apps/web/src/b"]
+    assert not t3_app(tmp_path, web)
+    monkeypatch.setenv("T3CODE_THREAD_ID", "private")
+    assert t3_app(tmp_path, web) == "web"
+    assert t3_app(tmp_path, ["api/main.py"]) == "api"
+    for other in (
+        "api/main.py",
+        "README",
+        "../web",
+        "/apps/web/a",
+        "apps/web/../a",
+        "apps/web//a",
+        "apps/web/a:b",
+        "apps/web/a\\b",
+        "apps/web",
+    ):
+        assert not t3_app(tmp_path, [*web, other])
+    assert "Workspace" in audit_scope(t3_app(tmp_path, []))[1]
+    monkeypatch.setenv("FACTORY_LIVE_APP", "manual")
+    assert t3_app(tmp_path, web) == "manual"
+    assert t3_app(tmp_path, web, "explicit") == "explicit"
+
+
+def test_t3_app_git_and_links(tmp_path, monkeypatch):
+    from factoryline.factory_core.contracts import t3_app
+
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    app = tmp_path / "apps/mobile"
+    app.mkdir(parents=True)
+    (app / "a").touch()
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    assert t3_app(tmp_path) == "mobile"
+    from factoryline import cli_studio, live_activity
+
+    seen = []
+    monkeypatch.setattr(
+        cli_studio,
+        "_run_live_scope",
+        lambda opts, cmd: seen.append((live_activity.live_app(), cmd)),
+    )
+    command = ["factory", "audit", "workflows"]
+    args = ["--root", str(tmp_path), "--host", "codex"]
+    cli_studio.run_live([*args, "--", *command])
+    cli_studio.run_live([*args, "--app", "manual", "--", *command])
+    assert seen == [("mobile", command), ("manual", command)]
+    assert not live_activity.live_app()
+    (tmp_path / "shared").touch()
+    assert not t3_app(tmp_path)
+    assert not t3_app(app)
+    try:
+        (app / "link").symlink_to(app / "a")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    assert not t3_app(tmp_path, ["apps/mobile/link"])

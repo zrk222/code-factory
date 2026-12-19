@@ -35,6 +35,53 @@ from factoryline.studio import (
 )
 
 
+def test_t3_usage_isolates_sessions_and_withholds_ambiguous_cost(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+    from factoryline.adoption import _t3_workspace_summary
+
+    def report(session, count):
+        row = dict(
+            inputTokens=count,
+            cacheReadInputTokens=0,
+            cacheCreationInputTokens=0,
+            outputTokens=3,
+        )
+        event = dict(
+            type="result",
+            session_id=session,
+            modelUsage={"test": row},
+            total_cost_usd=0.125,
+        )
+        live.record_host_usage(tmp_path, "claude", json.dumps(event).encode())
+
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    report("legacy", 10)
+    assert "thread_usage" not in live.live_view_snapshot(tmp_path)
+    monkeypatch.setenv("T3CODE_THREAD_ID", "private-a")
+    report("legacy", 11)
+    report("a", 2)
+    report("a", 2)
+    monkeypatch.setenv("T3CODE_THREAD_ID", "private-b")
+    report("b", 7)
+    view = live.live_view_snapshot(tmp_path)
+    assert view["host_usage"]["tokens_in"] == "20"
+    assert view["thread_usage"]["tokens_in"] == "7"
+    cp = {"thread_id": "private-a"}
+    assert "thread_usage" not in live.workspace_activity(tmp_path, checkpoint=cp)
+    monkeypatch.setenv("T3CODE_THREAD_ID", "private-a")
+    activity = live.workspace_activity(tmp_path, checkpoint=cp)
+    assert activity["thread_usage"]["detail"]["usd"] == "0.125"
+    assert "Thread usage · 2 in · 3 out · $0.125" in _t3_workspace_summary(activity)
+    report("b", 7)
+    monkeypatch.setenv("T3CODE_THREAD_ID", "private-b")
+    report("b", 8)
+    view = live.live_view_snapshot(tmp_path)
+    assert view["host_usage"]["tokens_in"] == "21"
+    assert view["thread_usage"]["tokens_in"] is None
+    for path in (tmp_path / ".factory/live-usage").glob("*.json"):
+        assert "private-" not in path.read_text()
+
+
 def test_live_reports_subsets_without_double_counting_or_estimating_cost(tmp_path):
     from factoryline import live_activity as live
 
@@ -4380,6 +4427,13 @@ def test_live_session_alerts_never_mix_sessions_or_change_savings(tmp_path):
     payload["host_usage"] = dict(
         sessions=3, tokens_in="9000", tokens_out="400", action="reported", recent=recent
     )
+    payload["thread_usage"] = dict(
+        sessions=1,
+        tokens_in="30",
+        tokens_out="4",
+        action="reported",
+        detail={"usd": "0.012"},
+    )
     url = "http://studio.test/activity?view=guided&panel=1"
     with api.sync_playwright() as playwright:
         if not Path(playwright.chromium.executable_path).is_file():
@@ -4416,6 +4470,9 @@ def test_live_session_alerts_never_mix_sessions_or_change_savings(tmp_path):
             expect(warning).to_contain_text("Limit reached · tokens")
             expect(page.locator("#pair-result")).to_contain_text("100 saved")
             expect(page.locator("#tokens-saved")).to_have_text("9,400 tokens")
+            expect(page.locator("#thread-usage")).to_contain_text(
+                "30 in · 4 out · US$0.012"
+            )
             assert page.evaluate("document.body.scrollWidth <= innerWidth")
             page.evaluate("clearTimeout(timer); sessionUsage = {}; showRecentModels()")
             expect(models).to_contain_text("Model family unavailable")

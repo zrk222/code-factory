@@ -190,6 +190,12 @@ def _add_first_proof(sub):
     )
     mission = first_proof.add_mutually_exclusive_group()
     mission.add_argument(
+        "--repair-thread",
+        action="store_true",
+        help="send one current missed Python assertion to T3 and retest the next checkpoint (trusted projects only)",
+    )
+    mission.add_argument("--recheck-node", help=argparse.SUPPRESS)
+    mission.add_argument(
         "--checkpoint-mission",
         metavar="FEATURE",
         help="bind a feature to this T3 thread",

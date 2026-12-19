@@ -8,7 +8,31 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { pollDelay, resolveCheckpoint } from "./t3_checkpoint_projection.mjs";
+import { pollDelay, resolveCheckpoint, repairOnce } from "./t3_checkpoint_projection.mjs";
+
+test("a repair requires one current miss and a direct successor with the same challenge", async () => {
+  const prior = { generation: "a", candidate_commit: "1", run_id: "one" };
+  const next = { generation: "b", base_commit: "1", candidate_commit: "2", run_id: "two" };
+  const target = { test: "tests/test_a.py::test_a", challenge_sha256: "c".repeat(64) };
+  const miss = { status: "MISSED", receiptSha: "d".repeat(64), target };
+  const calls = [];
+  const run = (before, after, successor = next) => repairOnce(prior, before, {
+    send: async () => calls.push("send"),
+    next: async () => successor,
+    recheck: async () => { calls.push("check"); return after; },
+  });
+  for (const status of ["STALE", "CAUGHT", "SKIPPED", "INCOMPLETE"]) {
+    await assert.rejects(run({ ...miss, status }), /current MISSED/);
+  }
+  await assert.rejects(run({ ...miss, target: { ...target, test: "../a.py::test_a" } }), /current MISSED/);
+  assert.deepEqual(calls, []);
+  await assert.rejects(run(miss, {}, { ...next, base_commit: "wrong" }), /successor/);
+  assert.deepEqual(calls, ["send"]);
+  const caught = { status: "CAUGHT", target, receiptSha: "f".repeat(64) };
+  await assert.rejects(run(miss, { ...caught, target: { ...target, challenge_sha256: "0".repeat(64) } }), /different challenge/);
+  assert.equal((await run(miss, caught)).status, "CAUGHT");
+  assert.equal((await run(miss, { ...caught, status: "MISSED" })).status, "MISSED");
+});
 
 test("unchanged checkpoints back off, reset on changes and respect the watch deadline", () => {
   assert.equal(pollDelay(1500, true, 9000), 3000);
@@ -214,6 +238,10 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
   assert.match(watch.stdout, /^First Proof CAUGHT/);
   assert.doesNotMatch(watch.stdout, /NO_CURRENT_PROOF/);
   const refused = (reason) => (error) => error.code === 2 && reason.test(error.stderr);
+  await assert.rejects(runCurrent(worktree, ["--repair", "--factory", process.execPath]), refused(/dedicated live/));
+  await assert.rejects(runCurrent(worktree, [
+    "--repair", "--factory", process.execPath, "--notify-home", join(folder, "forbidden-notify"),
+  ]), refused(/current MISSED/));
   await assert.rejects(runCurrent(sibling), refused(/does not target/));
   await assert.rejects(runCurrent(main), refused(/linked Git worktree/));
   await assert.rejects(runCurrent(worktree, [], "other-thread"), refused(/HTTP 403/));
