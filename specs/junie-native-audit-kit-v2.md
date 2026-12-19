@@ -155,7 +155,7 @@ Scenario: every known audit area has a measurable state and an agent next action
 
 ## SHOULD - Technical/structural
 - ADR references: `docs/JUNIE_FACTORYLINE.md`, `docs/E2E_PROOF_GATE.md`, and current official JetBrains Junie skill/subagent documentation.
-- Data models: `factory.runtime-coverage.v1`, `factory.audit-trace.v1`, `factory.junie-taxonomy.v1`, `factory.junie-manifest.v2`, `factory.junie-install.v2`.
+- Data models: `factory.runtime-coverage.v1`, `factory.audit-trace.v1`, `factory.junie-taxonomy.v1`, `factory.junie-manifest.v1`, `factory.junie-install.v1` (the schema IDs `factoryline/junie_taxonomy.py` emits).
 - API: MCP `factory.runtime_coverage_status` (optional `module`, `max_locations`); existing `factory.junie_taxonomy` and `factory.junie_contribution`.
 - Validation: `tests/test_runtime_coverage.py`, `tests/test_audit_trace.py`, `tests/test_junie_review.py`, `tests/test_mcp.py`, `tests/test_junie_taxonomy.py`, `tests/test_ci_runtime_coverage.py`, `tests/security_penetration/test_tenant_isolation.py`, and `tests/security_penetration/test_untrusted_agent_input.py`.
 - Compatibility: native skills apply to Junie IDE and CLI; custom agents are optional Junie CLI Early Access and may use the same model as the parent.
