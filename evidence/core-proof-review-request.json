@@ -1532,6 +1532,7 @@
     },
     {
       "name": "muse-signed-read-scope",
+      "absent_inputs": ["deploy/hosted/README.md"],
       "command": [
         "python",
         "-m",
@@ -1575,7 +1576,6 @@
         "public/meta-connector/privacy.html",
         "specs/meta-connector-rest-v1.md",
         "plans/meta-connector-rest-v1.md",
-        "deploy/hosted/README.md",
         "tests/test_cli_bootstrap.py",
         "tests/test_deep_audit.py",
         "tests/test_enterprise_receipts.py",
