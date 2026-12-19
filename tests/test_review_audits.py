@@ -17274,3 +17274,35 @@ def test_fixture_scope_preserves_order_without_reading_siblings(tmp_path):
     assert _fixture_scope(test, index) == (outer, inner)
     assert _fixture_scope(inner, index) == (outer, inner)
     assert _fixture_scope(sibling, index) == (outer, sibling)
+
+
+def test_callback_context_reads_only_imported_workspace_trees(tmp_path, monkeypatch):
+    from factoryline import test_oracle_misuse as oracle
+
+    class ByPath(dict):
+        def items(self):
+            pytest.fail("callback binding must not traverse the entire repository")
+
+    source = (tmp_path / "engine.py").resolve()
+    outside = (tmp_path.parent / "outside.py").resolve()
+    index = ByPath({source: (object(), "stamp"), outside: (object(), "other")})
+    seen = []
+
+    def observe(imports, trees, summaries):
+        seen.append((imports, trees))
+        return {}
+
+    monkeypatch.setattr(oracle, "source_callback_invokers", observe)
+    empty = {"callback_invokers": {}, "_callback_source_trees": {}}
+    assert oracle.source_callback_snapshot_context({}, tmp_path, index) == empty
+    imports = {
+        "app": ("engine.py", "App"),
+        "alias": ("engine.py", "App"),
+        "escape": ("../outside.py", "Other"),
+        "absent": ("missing.py", "Unknown"),
+    }
+    assert oracle.source_callback_snapshot_context(imports, tmp_path, index) == empty
+    assert seen[-1] == (
+        {"app": (source, "App"), "alias": (source, "App")},
+        {source: index[source][0]},
+    )

@@ -2840,6 +2840,7 @@ def _static_scan_engine_digest() -> str:
         "security_configuration.py",
         "semantic_credential_sensor.py",
         "source_provenance.py",
+        "test_oracle_misuse.py",
     ):
         fp = pkg_dir / name
         if fp.is_file():
