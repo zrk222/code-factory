@@ -1032,7 +1032,12 @@ def verify_sequence(
     try:
         directory = _directory(root, feature, run_id)
         result["quarantined"] = _quarantine(directory, feature, run_id)
-        _, manifest = _manifest(root, feature, run_id)
+        try:
+            _, manifest = _manifest(root, feature, run_id)
+        except FileNotFoundError:
+            block("SEQUENCE_PLAN_MISSING", "no declared plan for this run")
+            result["status"] = "unverifiable"
+            return result
         stages = manifest["stages"]
         if not required_stages.issubset(set(stages)):
             raise ValueError("plan omits required native gates")
@@ -1356,7 +1361,16 @@ def _print_sequence_status(result: dict) -> None:
     """Display explicit and default sequence evidence without changing gate outputs."""
     whole = result["whole_run"]
     if result.get("strict_sequence"):
-        print(f"SEQUENCE {result['sequence']['status'].upper()}")
+        status = result["sequence"]["status"].upper()
+        missing = result["sequence"].get("missing_positions") or []
+        if missing:
+            for row in missing:
+                print(
+                    f"SEQUENCE {status} - position {row['position']} {row['stage']} "
+                    f"missing {', '.join(row['missing'])}"
+                )
+        else:
+            print(f"SEQUENCE {status}")
     elif whole["basis"]:
         print(f"SEQUENCE {whole['status'].upper()} (run {whole['basis']})")
     else:

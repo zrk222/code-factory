@@ -1893,6 +1893,17 @@ def test_missing_plan_is_unverifiable(run):
     assert result["sequence"]["status"] == "unverifiable"
 
 
+def test_missing_plan_names_the_missing_plan_without_a_path(run):
+    (run[1] / "manifest.json").unlink()
+    sequence = verify(run)["sequence"]
+    assert sequence["status"] == "unverifiable"
+    assert sequence["blockers"] == [
+        {"code": "SEQUENCE_PLAN_MISSING", "detail": "no declared plan for this run"}
+    ]
+    assert sequence["missing_positions"] == []
+    assert str(run[0]) not in json.dumps(sequence)
+
+
 def test_late_plan_even_with_rebound_hashes_is_unverifiable(run):
     manifest_path = run[1] / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
@@ -2078,6 +2089,30 @@ def test_cli_strict_sequence(run, capsys):
         == 1
     )
     assert "SEQUENCE INCOMPLETE" in capsys.readouterr().out
+
+
+def test_cli_sequence_output_names_missing_position_and_stage(run, capsys):
+    from factoryline.cli import main
+
+    (run[1] / "0003.intent.json").unlink()
+    assert (
+        main(
+            [
+                "verify",
+                "sample",
+                "--root",
+                str(run[0]),
+                "--strict-sequence",
+                "--sequence-run-id",
+                "run1",
+            ]
+        )
+        == 1
+    )
+    assert (
+        f"SEQUENCE INCOMPLETE - position 3 {STAGES[2]} missing intent"
+        in capsys.readouterr().out
+    )
 
 
 def test_explicit_run_selection_implies_strict(run):
