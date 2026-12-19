@@ -447,22 +447,35 @@ def _native_mod():
     global _NATIVE_ACCEL_FAILED
     if _NATIVE_ACCEL_FAILED is not None:
         return None
-    mod = sys.modules.get("_cf_fast")
-    if mod is not None:
-        return mod
-    try:
-        import importlib
+    import importlib
 
-        return importlib.import_module("_cf_fast")
-    except Exception:
-        return None
+    try:
+        mod = sys.modules.get("_cf_fast") or importlib.import_module("_cf_fast")
+        if not all(
+            callable(getattr(mod, name, None))
+            for name in ("python_file_stats_parallel", "sha256_files_parallel")
+        ):
+            raise AttributeError("Incomplete native API")
+        return mod
+    except ModuleNotFoundError as exc:
+        if exc.name != "_cf_fast":
+            _NATIVE_ACCEL_FAILED = type(exc).__name__
+    except Exception as exc:
+        _NATIVE_ACCEL_FAILED = type(exc).__name__
+    return None
 
 
 def native_accelerator_status() -> dict[str, Any]:
-    """Report active native Rust accelerator status with honest fail-closed fallback state."""
+    """Report the actual runtime. Never leak loader diagnostics to a viewer."""
+    global _NATIVE_ACCEL_FAILED
     mod = _native_mod()
-    version_fn = getattr(mod, "version", None) if mod is not None else None
-    ver = version_fn() if callable(version_fn) else None
+    try:
+        ver = mod.version() if mod is not None else None
+        if mod is not None and (not isinstance(ver, str) or not ver.strip()):
+            raise ValueError("Invalid version")
+    except Exception as exc:
+        _NATIVE_ACCEL_FAILED = type(exc).__name__
+        mod = ver = None
     return {
         "schema": "factory.native-accelerator.v1",
         "backend": "rust" if mod is not None else "python",

@@ -1570,6 +1570,7 @@
         "--junitxml=.factory/github-proof-review/daily-runtime-and-handoffs.xml",
         "tests/test_context_efficiency.py::test_provider_analysis_walks_one_snapshot_per_invocation",
         "tests/test_context_efficiency.py::test_native_file_parity_receipt",
+        "tests/test_context_efficiency.py::test_native_batch_rejects_broken_runtime_status",
         "tests/test_context_efficiency.py::test_native_batch_rejects_partial_or_unbound_rows",
         "tests/test_context_efficiency.py::test_bounded_subtrees_are_memoized_only_inside_one_fingerprint",
         "tests/test_context_efficiency.py::test_fast_ast_nodes_matches_python_for_derived_lists_and_shared_nodes",
@@ -2184,6 +2185,7 @@
         "tests/test_hosted_control.py::test_tenant_isolation_control_denials",
         "tests/test_hosted_control.py::test_local_workspace_lease_and_cache_namespaces",
         "tests/test_hosted_control.py::test_isolation_receipt_requires_exact_passes",
+        "tests/test_hosted_control.py::test_isolation_audit_rejects_unsafe_database_target",
         "tests/test_hosted_control.py::test_operations_thresholds_and_support_evidence",
         "tests/test_hosted_control.py::test_operations_routes_require_verified_tenant_authority",
         "tests/test_hosted_adapter.py::test_postgres_schema_forces_tenant_rls_and_transactional_outbox_contract"

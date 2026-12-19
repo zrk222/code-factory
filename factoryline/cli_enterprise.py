@@ -28,6 +28,11 @@ def add_parser(sub: Any) -> None:
         "tenant-isolation-audit",
         help="execute pinned tests in a development checkout with pytest and sign the result",
     )
+    audit.add_argument(
+        "--postgres-test-port",
+        type=int,
+        help="Also test row-level isolation on a disposable local cf_isolation_test database. Creates test rows and a test role.",
+    )
     audit.add_argument("--json", action="store_true", help="emit JSON evidence")
     keygen = enterprise_sub.add_parser(
         "keygen", help="generate Ed25519 key material and a local trust root"
@@ -266,7 +271,7 @@ def _dispatch_enterprise_command(a: Any, engines: dict[str, Any]) -> Any:
     if a.enterprise_cmd == "tenant-isolation-audit":
         from .hosted_control import _tenant_isolation_audit
 
-        return _tenant_isolation_audit()
+        return _tenant_isolation_audit(postgres_test_port=a.postgres_test_port)
     matched, result = _run_receipt_command(
         a,
         generate_key_material=engines["generate_key_material"],
