@@ -220,6 +220,36 @@ def test_expertise_mcp_server_lists_and_routes_each_workflow() -> None:
     assert process.stderr == ""
 
 
+def test_expertise_mcp_server_answers_malformed_and_oversized_lines() -> None:
+    package = ROOT / "plugins" / "muse-expertise-agent-workflows"
+    ping = {"jsonrpc": "2.0", "id": 7, "method": "ping"}
+
+    process = subprocess.run(
+        ["node", "mcp/server.mjs"],
+        cwd=package,
+        input="\n".join(["{invalid", "x" * 32_769, json.dumps(ping)]) + "\n",
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=30,
+        env={**os.environ, "NO_COLOR": "1"},
+    )
+
+    assert [json.loads(line) for line in process.stdout.splitlines()] == [
+        {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32700, "message": "Parse error"},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32600, "message": "Message too large"},
+        },
+        {"jsonrpc": "2.0", "id": 7, "result": {}},
+    ]
+
+
 def test_muse_build_hook_runs_both_audits_and_routes_changed_prd_specs(
     tmp_path: Path,
 ) -> None:

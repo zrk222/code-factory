@@ -1452,6 +1452,25 @@ def test_hollow_canary_manifest_is_rejected_before_install(tmp_path: Path):
     assert "canary manifest must be non-empty" in result["errors"]
 
 
+def test_pack_sub_manifest_with_a_foreign_schema_is_rejected(tmp_path: Path):
+    source = BUILTIN_ROOT / "target-web"
+    broken = tmp_path / "target-web"
+    shutil.copytree(source, broken)
+    goldens = broken / "goldens" / "manifest.json"
+    payload = json.loads(goldens.read_text(encoding="utf-8"))
+    goldens.write_text(
+        json.dumps({**payload, "schema": "factory.pack.canaries.v1"}), encoding="utf-8"
+    )
+
+    result = validate_pack(broken, verify_signature=False, mutate=False)
+
+    assert result["valid"] is False
+    assert (
+        "goldens/manifest.json schema must be factory.pack.goldens.v1"
+        in result["errors"]
+    )
+
+
 def test_install_is_verified_and_refuses_implicit_replacement(tmp_path: Path):
     source = BUILTIN_ROOT / "target-mobile"
     result = install_pack(source, tmp_path)

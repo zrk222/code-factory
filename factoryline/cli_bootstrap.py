@@ -112,20 +112,16 @@ def _unobserved(values, env):
     )
 
 
+def _live_hosts():
+    """Import the host list only when a live host is named, keeping plain startup lean."""
+    from .live_activity import HOSTS
+
+    return HOSTS
+
+
 def _dispatch_local(values, host):
     panel = _auto_panel(values, host)
-    if host in {
-        "muse",
-        "jetbrains",
-        "junie",
-        "claude",
-        "codex",
-        "opencode",
-        "deepseek",
-        "cursor",
-        "vscode",
-        "terminal",
-    }:
+    if host and host in _live_hosts():
         return _local_client(values, host, panel)
     if panel:
         return _local_client(values, _terminal_host() or "terminal", panel)

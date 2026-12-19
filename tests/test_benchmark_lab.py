@@ -4477,6 +4477,35 @@ def test_confirmation_accounting_rejects_inconsistent_pinned_data(tmp_path, faul
         metrics.confirmation_accounting(manifest, record, root)
 
 
+@pytest.mark.parametrize(
+    ("schema", "accepted"),
+    [
+        ("factory.lead-hunter-confirmed.v2", True),
+        ("factory.lead-hunter-confirmed.v3", False),
+    ],
+)
+def test_confirmation_accounting_reads_current_hunter_confirm_schema(
+    tmp_path, schema, accepted
+):
+    from factoryline import run_metrics as metrics
+
+    manifest, record, root = _confirmation_fixture(tmp_path)
+    expected = metrics.confirmation_accounting(manifest, record, root)
+    data = json.loads(record.read_bytes())
+    for target in (root / "q9-confirm").glob("hunter-confirmed-*.json"):
+        payload = json.dumps(dict(json.loads(target.read_bytes()), schema=schema))
+        target.write_text(payload)
+        data["sha256"][target.name] = hashlib.sha256(payload.encode()).hexdigest()
+    record.write_text(json.dumps(data))
+
+    if not accepted:
+        with pytest.raises(metrics.BenchmarkError):
+            metrics.confirmation_accounting(manifest, record, root)
+        return
+    result = metrics.confirmation_accounting(manifest, record, root)
+    assert result["union"] == expected["union"]
+
+
 def test_confirmation_partitions_every_registered_case_exactly_once(tmp_path):
     from factoryline import run_metrics as metrics
     from itertools import product

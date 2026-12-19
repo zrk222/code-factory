@@ -5704,3 +5704,18 @@ def test_t3_app_git_and_links(tmp_path, monkeypatch):
     except OSError:
         pytest.skip("symlinks unavailable")
     assert not t3_app(tmp_path, ["apps/mobile/link"])
+
+
+def test_dispatch_routes_exactly_the_live_hosts_to_the_local_client(monkeypatch):
+    from factoryline import cli_bootstrap
+    from factoryline.live_activity import HOSTS
+
+    monkeypatch.setattr(cli_bootstrap, "_auto_panel", lambda *_: None)
+    monkeypatch.setattr(cli_bootstrap, "_local_client", lambda _v, host, _p: host)
+    monkeypatch.setattr(cli_bootstrap, "_run_command", lambda _v: "direct")
+
+    routed = [cli_bootstrap._dispatch_local(["status"], host) for host in HOSTS]
+
+    assert routed == list(HOSTS)
+    assert cli_bootstrap._dispatch_local(["status"], "unknown-host") == "direct"
+    assert cli_bootstrap._dispatch_local(["status"], None) == "direct"
