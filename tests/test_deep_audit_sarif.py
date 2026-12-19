@@ -1204,15 +1204,34 @@ def test_trivy_missing_or_invalid_control_policy_is_incomplete(policy):
     )
 
 
-def test_semgrep_negative_challenge_rejects_unrelated_detector_findings():
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2"),
+    [
+        pytest.param(
+            "semgrep",
+            "target-rule",
+            "other-rule",
+            id="test_semgrep_negative_challenge_rejects_unrelated_detector_findings",
+        ),
+        pytest.param(
+            "trivy",
+            "DS001",
+            "DS002",
+            id="test_trivy_clean_negative_rejects_unrelated_failure",
+        ),
+    ],
+)
+def test_semgrep_negative_challenge_rejects_unrelated_detector_findings_cases(
+    case_0, case_1, case_2
+):
     from factoryline.deep_audit_sarif import _challenge_findings_valid
 
     with pytest.raises(RuntimeAuditError, match="signed oracle"):
         _challenge_findings_valid(
-            [{"rule_id": "other-rule", "suppressed": False}],
+            [{"rule_id": case_2, "suppressed": False}],
             {},
-            {"engine": "semgrep"},
-            {"detector_rule_id": "target-rule"},
+            {"engine": case_0},
+            {"detector_rule_id": case_1},
             "negative",
         )
 
@@ -3188,19 +3207,6 @@ def test_trivy_challenge_artifacts_bind_actual_native_json_bytes():
         {"detector_rule_id": "DS001"},
         lane,
     )
-
-
-def test_trivy_clean_negative_rejects_unrelated_failure():
-    from factoryline.deep_audit_sarif import _challenge_findings_valid
-
-    with pytest.raises(RuntimeAuditError, match="signed oracle"):
-        _challenge_findings_valid(
-            [{"rule_id": "DS002", "suppressed": False}],
-            {},
-            {"engine": "trivy"},
-            {"detector_rule_id": "DS001"},
-            "negative",
-        )
 
 
 def test_trivy_plain_native_ignore_mutation_has_only_target():

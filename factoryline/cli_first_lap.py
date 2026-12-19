@@ -3425,11 +3425,6 @@ def _test_checks(root: Path) -> list[dict[str, Any]]:
     return out
 
 
-def _latest_test_check(root: Path) -> dict[str, Any] | None:
-    checks = _test_checks(root)
-    return checks[0] if checks else None
-
-
 def _counts(activation: dict[str, Any]) -> tuple[int, int]:
     tried = [row for row in activation.get("tried", []) if isinstance(row, dict)]
     caught = sum(1 for row in tried if row.get("outcome") == "caught")

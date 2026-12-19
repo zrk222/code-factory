@@ -3811,22 +3811,23 @@ def test_protocol_context_demand_builder_duplicate_receiver_argument_unknown(tmp
     assert not any(r["status"] == "WEAK_PROTOCOL" for r in rows), rows
 
 
-def test_protocol_context_demand_unconditional_raise_prevents_return_demand(tmp_path):
-    product = _DEMAND_PRODUCT.replace(
-        "def parse(text):\n", "def parse(text):\n    raise RuntimeError('stop')\n"
-    )
-    rows = _protocol_source_case(
-        tmp_path, "import pkg\ndef test_operation():\n    pkg.parse('data')\n", product
-    )["summaries"]
-    assert not any(r["status"] == "WEAK_PROTOCOL" for r in rows), rows
-
-
-def test_protocol_context_demand_wrapper_receiver_cannot_replace_selected_method(
-    tmp_path,
-):
-    product = _DEMAND_PRODUCT.replace(
-        "        self.enabled = True", "        self.run = lambda *_: iter(())"
-    )
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
+            "def parse(text):\n",
+            "def parse(text):\n    raise RuntimeError('stop')\n",
+            id="test_protocol_context_demand_unconditional_raise_prevents_return_demand",
+        ),
+        pytest.param(
+            "        self.enabled = True",
+            "        self.run = lambda *_: iter(())",
+            id="test_protocol_context_demand_wrapper_receiver_cannot_replace_selected_method",
+        ),
+    ],
+)
+def test_protocol_context_demand(case_0, case_1, tmp_path):
+    product = _DEMAND_PRODUCT.replace(case_0, case_1)
     rows = _protocol_source_case(
         tmp_path, "import pkg\ndef test_operation():\n    pkg.parse('data')\n", product
     )["summaries"]
@@ -4749,17 +4750,43 @@ def test_pickle_generic_v4_models_baseexception_args_before_and_after_init(
     ]
 
 
-def test_pickle_generic_v4_replays_initializer_with_reduced_args(monkeypatch):
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
+            "class Child:\n    pass\n"
+            "class Record(Exception):\n"
+            "    def __init__(self, value):\n"
+            "        if value is None:\n            print('restore effect')\n"
+            "        self.value = value\n        self.args = (None,)\n",
+            'from pkg import Record\ndef build():\n    return Record("fixed")\n',
+            id="test_pickle_generic_v4_replays_initializer_with_reduced_args",
+        ),
+        pytest.param(
+            "class Child:\n    pass\n"
+            "class Record(Exception):\n"
+            "    def __init__(self, value):\n"
+            "        value.append('again')\n        self.value = value\n",
+            "from pkg import Record\ndef build():\n    return Record([])\n",
+            id="test_pickle_exception_restore_does_not_mutate_original_model",
+        ),
+        pytest.param(
+            "class Child:\n    pass\n"
+            "class Record(Exception):\n"
+            "    def __init__(self, value):\n"
+            "        self.args = (list(value),)\n        self.value = self.args[0]\n",
+            "from pkg import Record\ndef build():\n    return Record([])\n",
+            id="test_pickle_exception_restore_preserves_cross_field_alias_topology",
+        ),
+    ],
+)
+def test_pickle_generic_v4_replays_initializer_with_reduced_args_cases(
+    case_0, case_1, monkeypatch
+):
     from factoryline import finite_capture as finite
 
-    provider = (
-        "class Child:\n    pass\n"
-        "class Record(Exception):\n"
-        "    def __init__(self, value):\n"
-        "        if value is None:\n            print('restore effect')\n"
-        "        self.value = value\n        self.args = (None,)\n"
-    )
-    caller = 'from pkg import Record\ndef build():\n    return Record("fixed")\n'
+    provider = case_0
+    caller = case_1
     sources, profile, view, expression = _generic_pickle_v4_fixture(
         provider, caller, monkeypatch
     )
@@ -4808,56 +4835,6 @@ def test_pickle_native_leaf_requires_explicit_current_profile():
     assert model._provider_v4_native_binding({}) is None
     assert (
         model._provider_v4_native_binding({"native_artifacts": {"id": "invented"}})
-        is None
-    )
-
-
-def test_pickle_exception_restore_does_not_mutate_original_model(monkeypatch):
-    from factoryline import finite_capture as finite
-
-    provider = (
-        "class Child:\n    pass\n"
-        "class Record(Exception):\n"
-        "    def __init__(self, value):\n"
-        "        value.append('again')\n        self.value = value\n"
-    )
-    caller = "from pkg import Record\ndef build():\n    return Record([])\n"
-    sources, profile, view, expression = _generic_pickle_v4_fixture(
-        provider, caller, monkeypatch
-    )
-    assert (
-        finite.provider_pickle_graph_record(
-            profile,
-            sources,
-            expression,
-            selected_contract_view=view,
-            source_path="caller.py",
-        )
-        is None
-    )
-
-
-def test_pickle_exception_restore_preserves_cross_field_alias_topology(monkeypatch):
-    from factoryline import finite_capture as finite
-
-    provider = (
-        "class Child:\n    pass\n"
-        "class Record(Exception):\n"
-        "    def __init__(self, value):\n"
-        "        self.args = (list(value),)\n        self.value = self.args[0]\n"
-    )
-    caller = "from pkg import Record\ndef build():\n    return Record([])\n"
-    sources, profile, view, expression = _generic_pickle_v4_fixture(
-        provider, caller, monkeypatch
-    )
-    assert (
-        finite.provider_pickle_graph_record(
-            profile,
-            sources,
-            expression,
-            selected_contract_view=view,
-            source_path="caller.py",
-        )
         is None
     )
 
@@ -8052,6 +8029,27 @@ def test_bounded_subtrees_are_memoized_only_inside_one_fingerprint(monkeypatch):
     assert calls == [leaf, leaf]
 
 
+@pytest.mark.parametrize("fault", ["version", "partial"])
+def test_native_batch_rejects_broken_runtime_status(monkeypatch, fault):
+    from types import SimpleNamespace
+    from factoryline import worker_budget as wb
+
+    def unavailable():
+        raise RuntimeError("private failure details")
+
+    native = SimpleNamespace(sha256_files_parallel=list, version=unavailable)
+    if fault == "version":
+        native.python_file_stats_parallel = list
+    monkeypatch.setattr(wb, "_NATIVE_ACCEL_FAILED", None)
+    monkeypatch.setitem(sys.modules, "_cf_fast", native)
+    status = wb.native_accelerator_status()
+    assert status["backend"] == "python" and not status["available"]
+    assert status["fallback_reason"] == (
+        "RuntimeError" if fault == "version" else "AttributeError"
+    )
+    assert wb._native_mod() is None
+
+
 def test_native_file_parity_receipt(tmp_path, monkeypatch):
     """Exercise both real batch paths. CI requires a compiled extension and records raw timings."""
     import hashlib
@@ -8108,6 +8106,21 @@ def test_native_file_parity_receipt(tmp_path, monkeypatch):
         assert wb.fast_python_file_stats(paths) == expected
         assert wb.native_accelerator_status()["fallback_reason"] == "RuntimeError"
     if target:
+        import sysconfig
+        from statistics import median
+
+        crate = root / "deploy" / "cf-fast"
+        signal = tmp_path / "signal.sql"
+        signal.write_bytes(b"SELECT 1;\r\nALTER TABLE demo ENABLE ROW LEVEL SECURITY;")
+        assert native.scan_text_signals_parallel([str(signal)]) == [
+            (str(signal), 2, "supabase_rls_enable")
+        ]
+        version = native.version()
+        assert f'version = "{version}"' in (crate / "Cargo.toml").read_text()
+        source_hashes = {
+            path: hashlib.sha256((crate / path).read_bytes()).hexdigest()
+            for path in ("Cargo.lock", "Cargo.toml", "src/lib.rs")
+        }
         entries = [
             (p.relative_to(root).as_posix(), expected[str(p)]) for p in paths[:-4]
         ]
@@ -8117,7 +8130,14 @@ def test_native_file_parity_receipt(tmp_path, monkeypatch):
             runtime=platform.python_version(),
             platform=platform.system(),
             modules=len(entries),
-            rust_version=native.version(),
+            rust_version=version,
+            abi=sysconfig.get_config_var("SOABI") or sys.implementation.cache_tag,
+            extension_suffix=sysconfig.get_config_var("EXT_SUFFIX"),
+            text_signal_smoke_verified=True,
+            architecture=platform.machine(),
+            crate_sha256=source_hashes,
+            paired_median_ns={k: median(v[-3:]) for k, v in samples.items()},
+            scope="in-process file hashing and line statistics only",
             module_stats_sha256=hashlib.sha256(
                 json.dumps(entries).encode()
             ).hexdigest(),

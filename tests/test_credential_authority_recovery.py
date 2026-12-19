@@ -1603,21 +1603,43 @@ def test_source_role_setuptools_find_uses_candidate_package_name(
         assert domain is None
 
 
-def test_source_role_setuptools_exact_parent_exclude_does_not_drop_subpackage():
-    from factoryline.captured_security_audit import source_role_distribution_domain
-
-    captured = {
-        "pyproject.toml": (
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
+            "examples/service/settings.py",
             '[build-system]\nrequires=["setuptools"]\n'
             'build-backend="setuptools.build_meta"\n'
             '[tool.setuptools.packages.find]\nwhere=["."]\n'
-            'include=["*"]\nexclude=["examples"]\n'
-        ).encode(),
+            'include=["*"]\nexclude=["examples"]\n',
+            id="test_source_role_setuptools_exact_parent_exclude_does_not_drop_subpackage",
+        ),
+        pytest.param(
+            "examples/service/settings.py",
+            '[build-system]\nrequires=["setuptools"]\n'
+            'build-backend="setuptools.build_meta"\n'
+            '[tool.setuptools.packages.find]\nwhere=["C:/external"]\n',
+            id="test_source_role_package_scope_rejects_windows_distribution_root",
+        ),
+        pytest.param(
+            "src/pkg/examples/settings.py",
+            '[build-system]\nbuild-backend="setuptools.build_meta"\n'
+            '[tool.setuptools]\npackage-dir={""="src"}\n'
+            '[tool.setuptools.packages.find]\nwhere=["src"]\ninclude=["pkg"]\n'
+            '[tool.setuptools.package-data]\npkg=["examples/*.py"]\n',
+            id="test_setuptools_mapped_root_keeps_nested_package_data_candidate",
+        ),
+    ],
+)
+def test_source_role_setuptools_exact_parent_exclude_does_not_drop_subpackage_cases(
+    case_0, case_1
+):
+    from factoryline.captured_security_audit import source_role_distribution_domain
+
+    captured = {
+        "pyproject.toml": (case_1).encode(),
     }
-    assert (
-        source_role_distribution_domain(captured, "examples/service/settings.py")
-        is None
-    )
+    assert source_role_distribution_domain(captured, case_0) is None
 
 
 def test_source_role_setuptools_package_data_keeps_static_package_boundary():
@@ -1874,22 +1896,6 @@ def test_archive_support_capture_stays_outside_python_inventory(tmp_path):
     }
 
 
-def test_source_role_package_scope_rejects_windows_distribution_root():
-    from factoryline.captured_security_audit import source_role_distribution_domain
-
-    captured = {
-        "pyproject.toml": (
-            '[build-system]\nrequires=["setuptools"]\n'
-            'build-backend="setuptools.build_meta"\n'
-            '[tool.setuptools.packages.find]\nwhere=["C:/external"]\n'
-        ).encode(),
-    }
-    assert (
-        source_role_distribution_domain(captured, "examples/service/settings.py")
-        is None
-    )
-
-
 @pytest.mark.parametrize(
     "extra",
     [
@@ -2045,23 +2051,6 @@ def test_setuptools_source_root_does_not_exclude_selected_or_ambiguous_settings(
     }
     assert (
         source_role_distribution_domain(captured, "examples/service/settings.py")
-        is None
-    )
-
-
-def test_setuptools_mapped_root_keeps_nested_package_data_candidate():
-    from factoryline.captured_security_audit import source_role_distribution_domain
-
-    captured = {
-        "pyproject.toml": (
-            '[build-system]\nbuild-backend="setuptools.build_meta"\n'
-            '[tool.setuptools]\npackage-dir={""="src"}\n'
-            '[tool.setuptools.packages.find]\nwhere=["src"]\ninclude=["pkg"]\n'
-            '[tool.setuptools.package-data]\npkg=["examples/*.py"]\n'
-        ).encode()
-    }
-    assert (
-        source_role_distribution_domain(captured, "src/pkg/examples/settings.py")
         is None
     )
 

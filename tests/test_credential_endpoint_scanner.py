@@ -876,20 +876,23 @@ def _finding_key(tmp_path):
     return (tmp_path.resolve() / "common.py", 3, "REGISTER_INVALID_PASSWORD")
 
 
-def test_json_witness_requires_unaliased_test_client(tmp_path):
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
+            "client = app_client\n    response = await client.post",
+            id="test_json_witness_requires_unaliased_test_client",
+        ),
+        pytest.param(
+            "app_client = supplied\n    response = await app_client.post",
+            id="test_json_witness_rejects_test_client_rebinding",
+        ),
+    ],
+)
+def test_json_witness_re(case_0, tmp_path):
     source = _JSON_TEST.replace(
         "response = await app_client.post",
-        "client = app_client\n    response = await client.post",
-    )
-    graph = _json_enum_graph(tmp_path, test_source=source)
-    assert graph.complete
-    assert _finding_key(tmp_path) not in graph.witnesses()
-
-
-def test_json_witness_rejects_test_client_rebinding(tmp_path):
-    source = _JSON_TEST.replace(
-        "response = await app_client.post",
-        "app_client = supplied\n    response = await app_client.post",
+        case_0,
     )
     graph = _json_enum_graph(tmp_path, test_source=source)
     assert graph.complete
