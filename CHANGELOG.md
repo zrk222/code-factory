@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Choose local Auto-audit, a named Assembly, or both in [Guided or Pro](docs/START_HERE.md#choose-a-workflow). `factoryd --panel` watches saves and staged changes. First Proof requires trusted tests. Agents can read the same status with `factory.audit_status`.
 - **Upgrade requirement** — core and companion installs require Python 3.11+. The 0.54.0 wheel still allows 3.10 for core alone. Doctor now exits nonzero for a failed companion check.
 - **Daily workflow** — the generated hook checks staged files across languages. Use `check --require-complete` for a full-scan gate. First Proof prioritizes changed tests and matching modules in large suites.
 - **Scan reporting** — `scan --explain` gives immediate help. Use `scan . --explain` to scan, `--detailed-exit-codes` for distinct CI outcomes and `--worktree` for explicitly uncommitted evidence. Budget stops remain blocking without a HIGH alert. Missing native plans appear up front. JS test-harness eval leads use INFO in text only.

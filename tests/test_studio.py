@@ -9347,6 +9347,128 @@ def test_live_sse_stream_auth_and_instant_push(tmp_path):
             thread.join(timeout=2)
 
 
+def test_auto_audit_live_progressive_disclosure(tmp_path):
+    from factoryline.live_activity import live_view_snapshot
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    frame = live_view_snapshot(tmp_path)
+    errors, writes = [], []
+    with api.sync_playwright() as pw:
+        if not Path(pw.chromium.executable_path).is_file():
+            pytest.skip("Live panel verification requires Chromium")
+        with pw.chromium.launch() as browser:
+            page = browser.new_page(viewport={"width": 360, "height": 800})
+            page.on("pageerror", lambda e: errors.append(str(e)))
+
+            def respond(route):
+                if route.request.method != "GET":
+                    writes.append(route.request.method)
+                if "/activity" in route.request.url:
+                    route.fulfill(
+                        body=_activity_html("fixture"), content_type="text/html"
+                    )
+                else:
+                    route.fulfill(
+                        json=frame if route.request.url.endswith("/api/live") else {}
+                    )
+
+            page.route("**/*", respond)
+            page.goto("http://studio.test/activity?view=guided&panel=1")
+            expect = api.expect
+            expect(page.locator("#audit-state")).to_have_text("OFF")
+            expect(page.locator("#audit-command")).to_have_value("factoryd --panel")
+            page.locator("#audit-trust").check()
+            expect(page.locator("#audit-command")).to_have_value(
+                "factoryd --panel --trust-tests"
+            )
+            page.locator("#audit-trust").uncheck()
+            page.evaluate(
+                """() => paintJourney({assembly:{feature:"checkout",status:"waiting_for_human",paused_at:"architecture_approval"}})"""
+            )
+            page.locator("#audit-accept").click()
+            expect(page.locator("#audit-answer")).to_contain_text(
+                "forge gate architected checkout"
+            )
+            page.locator("#audit-hold").click()
+            expect(page.locator("#audit-answer")).to_contain_text("Still paused")
+            page.evaluate(
+                """() => paintJourney({assembly:{feature:"bad; input",status:"waiting_for_human",paused_at:"architecture_approval"}})"""
+            )
+            expect(page.locator("#audit-decision")).to_be_hidden()
+            page.locator('[data-audit-path="assembly"]').press("Enter")
+            expect(page.locator("#audit-copy")).to_be_disabled()
+            page.locator("#audit-feature").fill("test; whoami")
+            expect(page.locator("#audit-copy")).to_be_disabled()
+            page.locator("#audit-feature").fill("checkout-flow")
+            expect(page.locator("#audit-command")).to_have_value(
+                "factory assemble checkout-flow"
+            )
+            page.locator('[data-audit-path="both"]').click()
+            expect(page.locator("#audit-command")).to_have_value(
+                "factoryd --panel --assemble checkout-flow"
+            )
+            page.evaluate("""() => {
+                clearTimeout(timer);
+                paintAutoAudit({state:"PASS",scope:"save",files:2,elapsed_ms:74,
+                    reused_scan:true,security_findings:0,receipt_sha256:"a".repeat(64),
+                    actions:["<img src=x onerror=alert(1)>"],
+                    surviving_mutants:[{path:"src/foo.py",line:12,mutation:"return false"}],
+                    staged:{state:"BLOCK",scope:"staged",receipt_sha256:"b".repeat(64)}});
+            }""")
+            expect(page.locator("#audit-scope")).to_contain_text("advisory only")
+            expect(page.locator("#audit-staged")).to_contain_text("BLOCK")
+            expect(page.locator("#audit-state")).to_have_text("BLOCK")
+            expect(page.locator("#audit-details summary")).to_be_visible()
+            expect(page.locator("#audit-facts")).to_be_hidden()
+            page.evaluate("() => document.querySelector('[data-mode=pro]').click()")
+            expect(page.locator("#audit-facts")).to_have_text("74 ms · Reused scan")
+            expect(page.locator("#audit-mutants")).to_contain_text("src/foo.py:12")
+            expect(page.locator("#audit-receipt")).to_contain_text("a" * 64)
+            page.locator('[data-cf-set-mode="senior"]').click()
+            strip = page.locator("#senior-strip")
+            expect(strip).to_be_visible()
+            page.evaluate("""() => paintSenior({
+                project:"Checkout",auto_audit:{state:"PASS",scope:"save",files:3,
+                staged:{scope:"staged",state:"BLOCK",security_findings:2,files:1,
+                elapsed_ms:157,first_proof:"HOLLOW"}}},
+                {branch:"feature/"+"x".repeat(100),head:"1234567890"})""")
+            for value in (
+                "Checkout",
+                "BLOCK",
+                "157 ms",
+                "HOLLOW",
+                "Staged",
+                "12345678",
+            ):
+                expect(strip).to_contain_text(value)
+            expect(strip.locator("[data-tone=bad]").first).to_be_visible()
+            expect(page.locator("#senior-findings")).to_have_text("2")
+            page.locator("#senior-next").click()
+            expect(page.locator("#audit-details summary")).to_be_focused()
+            for width in (1280, 390, 320):
+                page.set_viewport_size({"width": width, "height": 800})
+                assert strip.evaluate("el=>el.scrollWidth <= el.clientWidth")
+                assert page.evaluate(
+                    "document.documentElement.scrollWidth <= innerWidth"
+                )
+                page.evaluate("scrollTo(0,900)")
+                assert abs(strip.bounding_box()["y"]) < 2
+            page.evaluate("""() => paintSenior({auto_audit:{state:"STALE"}})""")
+            expect(page.locator("#senior-verdict")).to_have_text("STALE")
+            expect(page.locator("#senior-findings")).to_have_text("—")
+            page.set_viewport_size({"width": 360, "height": 800})
+            page.evaluate("scrollTo(0,0)")
+            assert page.locator("#audit-actions img").count() == 0
+            page.evaluate('() => paintAutoAudit({state:"STALE",scope:"staged"})')
+            expect(page.locator("#audit-state")).to_have_text("STALE")
+            expect(page.locator("#audit-mutants")).to_be_hidden()
+            page.locator("body").press("a")
+            expect(page.locator("#audit-launch summary")).to_be_focused()
+            assert page.evaluate("document.body.scrollWidth <= innerWidth")
+            assert not writes and not errors
+
+
 def _ops_http(addr, method, path, headers=None, body=None):
     import http.client
 

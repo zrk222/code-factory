@@ -5237,3 +5237,219 @@ def test_daily_require_complete_rejects_limited_scan(tmp_path, monkeypatch, caps
     report = _daily_verdict(tmp_path, capsys, "--require-complete")
     assert report["verdict"] == "BLOCK"
     assert any("full scan" in a for a in report["actions"])
+
+
+def test_factoryd_off_stale_and_untrusted_payload(tmp_path):
+    import time
+    from factoryline.receipt_index import auto_audit_status
+    from factoryline.cli_ops import _audit_directory
+    from factoryline.live_activity import write_live_record
+
+    assert auto_audit_status(tmp_path)["state"] == "OFF"
+    assert not (tmp_path / ".factory").exists()
+    path = _audit_directory(tmp_path) / "status.json"
+    row = dict(
+        state="PASS",
+        scope="save",
+        files=1,
+        raw="do not expose",
+        actions=["do not expose"],
+        observed=time.time(),
+        security_findings=0,
+    )
+    write_live_record(path, row)
+    assert "do not expose" not in str(auto_audit_status(tmp_path))
+    write_live_record(path, dict(row, observed=0))
+    assert auto_audit_status(tmp_path)["state"] == "STALE"
+    path.write_text("invalid")
+    assert auto_audit_status(tmp_path)["state"] == "INCOMPLETE"
+
+
+def test_factoryd_saves_advisory_only_and_never_hide_staged_block(tmp_path):
+    from factoryline.cli_ops import _save_feedback, _audit_directory, _publish_audit
+    from factoryline.receipt_index import auto_audit_status
+
+    (tmp_path / "a.py").write_text("def twice(x):\n    return x * 2\n")
+    save = _save_feedback(tmp_path, {"a.py"})
+    assert save["scope"] == "save" and save["files"] == 1
+    assert save["state"] == "PASS"
+    directory = _audit_directory(tmp_path)
+    _publish_audit(directory, save, dict(scope="staged", state="BLOCK", files=2))
+    view = auto_audit_status(tmp_path)
+    assert view["staged"]["state"] == "BLOCK"
+    assert view["authority"] == "advisory"
+    assert _save_feedback(tmp_path, {"missing.py"})["state"] == "INCOMPLETE"
+    assert _save_feedback(tmp_path, {"../a.py"})["state"] == "INCOMPLETE"
+
+
+def test_factoryd_trusted_proof_and_static_check_are_separate(tmp_path, monkeypatch):
+    from factoryline import cli_first_lap as daily
+
+    seen = []
+
+    def evaluate(args, **kw):
+        seen.append((args.trust_tests, args.auto_audit))
+        return {"verdict": "BLOCK", "actions": [], "lanes": []}
+
+    monkeypatch.setattr(daily, "_evaluate_check", evaluate)
+    monkeypatch.setattr(daily, "_seal_check", lambda row: row)
+    with daily.staged_session(tmp_path, auto_audit=True) as check:
+        check("check")
+    with daily.staged_session(tmp_path, auto_audit=True, trust_tests=True) as check:
+        check("check")
+    assert seen == [(False, True), (True, True)]
+
+
+def test_factoryd_reuses_only_identical_save_inputs(tmp_path):
+    from factoryline.cli_ops import _save_feedback
+
+    cache = {}
+    file = tmp_path / "main.py"
+    file.write_text("x=1\n")
+    assert _save_feedback(tmp_path, {"main.py"}, cache)["reused_scan"] is False
+    assert _save_feedback(tmp_path, {"main.py"}, cache)["reused_scan"] is True
+    file.write_text("x=(\n")
+    row = _save_feedback(tmp_path, {"main.py"}, cache)
+    assert row["state"] != "PASS" and not row["reused_scan"]
+    assert (
+        _save_feedback(tmp_path, {"x"} | {str(i) for i in range(64)})["state"]
+        == "INCOMPLETE"
+    )
+
+
+def test_factoryd_disallows_unsafe_features_and_status_side_effects(tmp_path):
+    from factoryline.cli_studio import factoryd
+
+    for options in (
+        ["--assemble", "path/name"],
+        ["--assemble", "-q"],
+        ["--status", "--trust-tests"],
+        ["--status", "--panel"],
+    ):
+        with pytest.raises(SystemExit) as failure:
+            factoryd(["--root", str(tmp_path), *options])
+        assert failure.value.code == 2
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_factoryd_handoff_binds_verdict_and_index_and_records_waiting(
+    tmp_path, monkeypatch
+):
+    from factoryline import assembly_process, cli_ops, compat_sha, repo_coordination
+
+    directory = cli_ops._audit_directory(tmp_path)
+    calls = []
+
+    def run(*args, **kw):
+        calls.append(args)
+        return {
+            "cleanup_confirmed": True,
+            "exit_code": 3,
+            "reason": None,
+            "stdout": b'{"status":"waiting_for_human"}',
+        }
+
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", run)
+    snapshot = {"paths": ["a.py"], "head": "original"}
+
+    def handoff(verdict):
+        data = dict(verdict=verdict, schema="factory.auto-audit.v1", snapshot=snapshot)
+        return cli_ops._audit_handoff(
+            tmp_path, directory, "hello", {**data, "receipt_sha256": compat_sha(data)}
+        )
+
+    assert handoff("WARN") == "BLOCKED"
+    assert handoff("BLOCK") == "BLOCKED"
+    monkeypatch.setattr(
+        repo_coordination, "_check_snapshot", lambda *_: {"head": "moved"}
+    )
+    assert handoff("PASS") == "BLOCKED"
+    assert calls == []
+    monkeypatch.setattr(repo_coordination, "_check_snapshot", lambda *_: snapshot)
+    assert handoff("PASS") == "WAITING"
+    assert len(calls) == 1
+    receipt = json.loads((directory / "handoff.json").read_text())
+    repo_coordination._check_digest(receipt, "receipt_sha256")
+    assert receipt["assembly"] == "WAITING" and not receipt["release_approval"]
+    assert receipt["snapshot_sha256"] == compat_sha(snapshot)
+    versions = iter([snapshot, {"head": "moved"}])
+    monkeypatch.setattr(repo_coordination, "_check_snapshot", lambda *_: next(versions))
+    assert handoff("PASS") == "BLOCKED"
+    assert (
+        cli_ops._assembly_result(
+            {"cleanup_confirmed": True, "exit_code": 0, "reason": None, "stdout": b"{}"}
+        )
+        == "BLOCKED"
+    )
+
+
+def test_factoryd_policy_is_separate_and_survivor_is_source_free(tmp_path, monkeypatch):
+    from factoryline.cli_ops import _staged_feedback
+
+    daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        daily, "_daily_bricks", lambda *_: pytest.fail("unexpected assembly")
+    )
+    with daily.staged_session(tmp_path, auto_audit=True) as check:
+        report = check("check")
+    assert report["schema"] == "factory.auto-audit.v1"
+    assert report["verdict"] == "PASS"
+    report["verdict"] = "BLOCK"
+    report["survivor"] = {
+        "function": "src/a.py:charge",
+        "mutation": {
+            "line": 3,
+            "original": "return private_info",
+            "broken": "return None",
+        },
+    }
+    row = _staged_feedback(report)
+    assert row["surviving_mutants"] == [
+        {"path": "src/a.py", "line": 3, "mutation": "survived"}
+    ]
+    assert "private_info" not in str(row)
+
+
+def test_factoryd_scoped_status_and_single_writer(tmp_path):
+    from factoryline import cli_ops, live_activity
+    from factoryline.cli_studio import _claim_staged_check
+    from factoryline.mcp import _auto_audit_projection
+
+    with live_activity.app_scope("one"):
+        directory = cli_ops._audit_directory(tmp_path)
+        with _claim_staged_check(directory) as first:
+            assert first
+            with _claim_staged_check(directory) as second:
+                assert not second
+        cli_ops._publish_audit(directory, {"state": "CHECKING"})
+        assert _auto_audit_projection(tmp_path)["state"] == "CHECKING"
+    with live_activity.app_scope("two"):
+        assert _auto_audit_projection(tmp_path)["state"] == "OFF"
+
+
+def test_factoryd_paused_and_duplicate_control_requests(tmp_path, monkeypatch):
+    from factoryline import cli_ops
+    from concurrent.futures import ThreadPoolExecutor
+
+    daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    with (
+        daily.staged_session(tmp_path, auto_audit=True) as request,
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        worker = cli_ops.AutoAudit(
+            tmp_path, cli_ops._audit_directory(tmp_path), request, pool, None
+        )
+        worker.set_policy(paused=True)
+        assert not worker.recheck()
+        assert not worker._admit(set())
+        worker.set_policy(paused=False)
+        assert not worker.recheck()
+        worker._admit(set())
+        assert worker.auto_count == 1 and worker.staged["state"] == "PASS"
+        worker.tick(set())
+        assert worker.auto_count == 1
+        assert worker.recheck() and not worker.recheck()
+        worker._admit(set())
+        assert worker.auto_count == 2 and worker.staged["reused_scan"]
+        with pytest.raises(ValueError):
+            worker.set_policy(resolution_mode="deploy")

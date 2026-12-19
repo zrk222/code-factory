@@ -583,6 +583,7 @@ def _check_scan(scan, staged):
         "advisory_sha256": compat_sha(fast),
         **{k: scan[k] for k in ("file_policy", "text_integrity") if k in scan},
         "leads": len(fast.get("findings", [])),
+        "static_findings": len(security.get("findings", [])),
         "receipt_sha256": scan["run_receipt_sha256"],
     }
     database = security.get("database_context") or {}
@@ -890,6 +891,8 @@ def _check_proof(root, deadline, base, report, args):
         report["regression"] = verified_regression(prior, activation)
         report["regression"]["prior_receipt_sha256"] = args.prior_sha256
         return False
+    if marker == "HOLLOW_TEST_DETECTED" and getattr(args, "auto_audit", False):
+        report["survivor"] = activation["subject"]
     if marker == "HOLLOW_TEST_DETECTED" and args.repair_oracle:
         report["repair"] = _reprove_once(root, deadline, args, activation)
         report["actions"].append(
@@ -1466,16 +1469,15 @@ def _watch_checks(args):
 
 
 @contextmanager
-def staged_session(root: Path, *, turbo=False):
+def staged_session(root: Path, *, turbo=False, auto_audit=False, trust_tests=False):
     """Open a workspace-local staged check session for fixed prepare/check requests."""
-    from argparse import ArgumentParser
-
-    parser = ArgumentParser()
+    parser = argparse.ArgumentParser()
     _check_options(parser.add_subparsers())
     args = parser.parse_args(
         ["check", "--root", str(root.resolve()), "--watch", "--json"]
     )
     args.turbo = turbo
+    args.auto_audit, args.trust_tests = auto_audit, trust_tests
     with _watch_session(args) as request:
         yield request
 
@@ -1886,7 +1888,9 @@ def _daily_check(args, root, deadline, report, *, preparing=False):
             "Name the mission with --feature NAME or map its paths in the base .factory/check.json."
         )
     _check_healing(args, root, deadline, report)
-    required_block = _daily_bricks(args, root, deadline, report, missions)
+    required_block = not getattr(args, "auto_audit", False) and _daily_bricks(
+        args, root, deadline, report, missions
+    )
     if args.since and required_block:
         return "BLOCK"
     blocked = _daily_coverage(args, root, deadline, report, snapshot)
@@ -2231,6 +2235,8 @@ def _evaluate_check(args, *, preparing=False):
     try:
         _validate_check_args(args, budget, 300)
         report["task"] = args.task
+        if getattr(args, "auto_audit", False):
+            report["schema"] = "factory.auto-audit.v1"
         report["verdict"] = _daily_check(
             args, Path(args.root).resolve(), start + budget, report, preparing=preparing
         )
