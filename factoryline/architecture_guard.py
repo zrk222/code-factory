@@ -421,7 +421,10 @@ def _package_imports(node: ast.Import | ast.ImportFrom, pkg: str) -> set[str]:
         base = module[len(root) + 1 :]
     else:
         return set()
-    return {f"{base}.{a.name}" if base else a.name for a in node.names}
+    names = {f"{base}.{a.name}" if base else a.name for a in node.names}
+    if base and module:
+        names.add(base)
+    return names
 
 
 def _resolved_edges(edges, modules, current):
@@ -443,7 +446,7 @@ _IMPORT_CACHE: OrderedDict[tuple[str, bytes], tuple[frozenset[str], int]] = (
 _IMPORT_LOCK = Lock()
 _DISK_CACHE_LOADED = False
 _DISK_CACHE_DIRTY = False
-_DISK_CACHE_SCHEMA = f"cf.arch-imports.v2.py{sys.version_info[0]}.{sys.version_info[1]}"
+_DISK_CACHE_SCHEMA = f"cf.arch-imports.v3.py{sys.version_info[0]}.{sys.version_info[1]}"
 
 
 def _import_disk_cache_path() -> Path:

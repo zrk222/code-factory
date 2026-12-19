@@ -18,8 +18,8 @@ import tokenize  # noqa: F401
 from collections import Counter
 from pathlib import Path
 from . import read_bounded
-from .runtime_audit_process import git_inventory_names
-from .security_sensors.core import (
+from .runtime_audit_process import (
+    git_inventory_names,
     LANGUAGES as LANGUAGES,
     LANGUAGE_BY_SUFFIX as LANGUAGE_BY_SUFFIX,
     DATA_BASENAMES as DATA_BASENAMES,

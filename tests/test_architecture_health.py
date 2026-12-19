@@ -1539,7 +1539,7 @@ def test_coupling_includes_subpackages_and_keys_cache_by_import_context(tmp_path
         (folder / "worker.py").write_text("def f():\n    from . import local\n")
     (package / "left/local.py").write_text("from .. import api\n")
     (package / "right/local.py").write_text("import pkg.right.worker\n")
-    (package / "api.py").write_text("from pkg.left import worker\n")
+    (package / "api.py").write_text("from pkg.left.worker import f\n")
     report = {}
     stats = architecture_guard.measure_import_coupling(package, report=report)
     assert stats == {

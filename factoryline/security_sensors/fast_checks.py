@@ -22,9 +22,9 @@ import re
 from typing import Any
 
 from ..protocol import POLYGLOT_SUFFIXES, polyglot_language
-from ..runtime_audit_process import git_inventory_names
+from ..runtime_audit_process import git_inventory_names, source_language
 from . import library_breaches as lb
-from .core import EXT_LANG, iter_source_files, scan_tree, source_language
+from .core import EXT_LANG, iter_source_files, scan_tree
 
 SCHEMA = "factory.fast-checks.v1"
 MAX_SENSOR_FILES = 10000
