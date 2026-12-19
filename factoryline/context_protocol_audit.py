@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import ast
+import hashlib
+from copy import deepcopy
+
 _PROTOCOL_EXTERNAL_BINDINGS = frozenset(
     "abc abc.ABC abc.ABCMeta contextlib contextlib.suppress typing typing.TYPE_CHECKING sys sys.version_info".split()
 )
@@ -64,10 +68,6 @@ def protocol_call_context(
 
 
 def _protocol_context_for_snapshot(path, state):
-    from .context_efficiency import (
-        ast,
-    )
-
     try:
         record = _protocol_source_record(path, state)
     except ValueError as exc:
@@ -108,7 +108,6 @@ def _protocol_source_record(path, state):
         _bounded_ast_nodes,
         _is_sha256,
         _require,
-        ast,
     )
 
     if path in state["records"]:
@@ -140,11 +139,6 @@ def _protocol_source_record(path, state):
 
 
 def _protocol_dependency(path, node, role, state):
-    from .context_efficiency import (
-        ast,
-        hashlib,
-    )
-
     record = _protocol_source_record(path, state)
     return {
         "source": path.relative_to(state["root"]).as_posix(),
@@ -160,11 +154,6 @@ def _protocol_dependency(path, node, role, state):
 
 
 def _protocol_call_summary(path, test, call, state):
-    from .context_efficiency import (
-        ast,
-        deepcopy,
-    )
-
     summary = {
         "status": "UNKNOWN",
         "python_profile": deepcopy(state["profile"]),
@@ -249,10 +238,6 @@ def _protocol_call_summary(path, test, call, state):
 
 
 def _protocol_reachable_repr(path, test, call, state):
-    from .context_efficiency import (
-        ast,
-    )
-
     preceding = _protocol_reachable_call(path, test, call, state)
     _protocol_builtin_unshadowed(path, test, state)
     if len(call.args) != 1 or call.keywords or not isinstance(call.args[0], ast.Call):
@@ -265,10 +250,6 @@ def _protocol_reachable_repr(path, test, call, state):
 
 
 def _protocol_preceding_statement(statement):
-    from .context_efficiency import (
-        ast,
-    )
-
     if isinstance(statement, (ast.ClassDef, ast.Import, ast.ImportFrom)):
         return True
     if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant):
@@ -280,10 +261,7 @@ def _protocol_preceding_statement(statement):
 
 def _protocol_class_reference(expression, path, scope, state, depth=0):
     """Resolve only direct captured imports, class declarations and dotted members."""
-    from .context_efficiency import (
-        _require,
-        ast,
-    )
+    from .context_efficiency import _require
 
     _require(not depth >= 16, "REFERENCE_DEPTH_LIMIT")
     if isinstance(expression, ast.Attribute):
@@ -306,10 +284,7 @@ def _protocol_class_reference(expression, path, scope, state, depth=0):
 
 
 def _protocol_class_name(name, path, scope, state, visited=()):
-    from .context_efficiency import (
-        _require,
-        ast,
-    )
+    from .context_efficiency import _require
 
     if (path, name) in visited or len(visited) >= 16:
         raise ValueError("IMPORT_REFERENCE_CYCLE_OR_DEPTH_LIMIT")
@@ -342,10 +317,7 @@ def _protocol_class_name(name, path, scope, state, visited=()):
 
 
 def _protocol_class_chain(target, state):
-    from .context_efficiency import (
-        _require,
-        ast,
-    )
+    from .context_efficiency import _require
 
     chain, assumptions, visited = [], [], set()
     while (
@@ -383,11 +355,7 @@ def _protocol_class_chain(target, state):
 
 
 def _protocol_class_shape(cls):
-    from .context_efficiency import (
-        _require,
-        _scope_has_reflective_capability_access,
-        ast,
-    )
+    from .context_efficiency import _require, _scope_has_reflective_capability_access
 
     constructors = [n for n in cls.body if "__init__" in _protocol_class_bound_names(n)]
     if any(not isinstance(n, ast.FunctionDef) for n in constructors):
@@ -418,10 +386,6 @@ def _protocol_class_shape(cls):
 
 
 def _protocol_repr_method(chain, name="__repr__"):
-    from .context_efficiency import (
-        ast,
-    )
-
     for path, cls in chain:
         bound = [n for n in cls.body if name in _protocol_class_bound_names(n)]
         if not bound:
@@ -433,10 +397,7 @@ def _protocol_repr_method(chain, name="__repr__"):
 
 
 def _protocol_validate_repr_method(path, method, state):
-    from .context_efficiency import (
-        _async_runner_docstring,
-        ast,
-    )
+    from .context_efficiency import _async_runner_docstring
 
     decorators = [
         _protocol_identity_decorator(item, path, state)
@@ -472,10 +433,6 @@ def _protocol_class_bound_names(node):
 
 def _protocol_executed_nodes(tree, test, state):
     """Walk definition-time effects and this test, excluding deferred bodies."""
-    from .context_efficiency import (
-        ast,
-    )
-
     pending, nodes = [*tree.body, *(test.body if test is not None else ())], []
     while pending:
         node = pending.pop()
@@ -489,10 +446,7 @@ def _protocol_executed_nodes(tree, test, state):
 
 
 def _protocol_dependencies_closed(path, test, chain, state):
-    from .context_efficiency import (
-        _module_has_dynamic_capability_access,
-        ast,
-    )
+    from .context_efficiency import _module_has_dynamic_capability_access
 
     targets = {(p, id(cls)) for p, cls in chain}
     paths = {p for p, _ in chain} | {path}
@@ -515,10 +469,6 @@ def _protocol_dependencies_closed(path, test, chain, state):
 
 
 def _protocol_closed_nodes(path, scope, nodes, targets, paths, state):
-    from .context_efficiency import (
-        ast,
-    )
-
     record = _protocol_source_record(path, state)
     parents = record["parents"]
     for node in nodes:
@@ -577,10 +527,6 @@ def _protocol_target_relevant(target, targets, paths):
 
 
 def _protocol_reference_use_closed(node, parent):
-    from .context_efficiency import (
-        ast,
-    )
-
     match parent:
         case ast.arg(annotation=annotation) | ast.AnnAssign(annotation=annotation):
             return annotation is node
@@ -599,11 +545,7 @@ def _protocol_reference_use_closed(node, parent):
 
 
 def _protocol_constructor_receiver_safe(method):
-    from .context_efficiency import (
-        _ast_parent_map,
-        _require,
-        ast,
-    )
+    from .context_efficiency import _ast_parent_map, _require
 
     _require(method.args.args, "CONSTRUCTOR_RECEIVER_UNKNOWN")
     receiver = method.args.args[0].arg
@@ -628,10 +570,6 @@ def _protocol_constructor_receiver_safe(method):
 
 
 def _protocol_builtin_repr_closed(path, nodes, state):
-    from .context_efficiency import (
-        ast,
-    )
-
     audit = state["audit"]
     record = _protocol_source_record(path, state)
     aliases = audit._module_security_aliases(record["tree"])
@@ -646,10 +584,7 @@ def _protocol_builtin_repr_closed(path, nodes, state):
 
 
 def _protocol_builtin_unshadowed(path, test, state, name="repr"):
-    from .context_efficiency import (
-        _scope_has_reflective_capability_access,
-        ast,
-    )
+    from .context_efficiency import _scope_has_reflective_capability_access
 
     audit = state["audit"]
     if audit._scope_binds_name(test, name) or name in audit._scope_parameters(test):
@@ -664,10 +599,7 @@ def _protocol_builtin_unshadowed(path, test, state, name="repr"):
 
 
 def _protocol_local_class(name, scope, state):
-    from .context_efficiency import (
-        _require,
-        ast,
-    )
+    from .context_efficiency import _require
 
     if scope is None:
         return None
@@ -685,10 +617,7 @@ def _protocol_local_class(name, scope, state):
 def _protocol_constructor_bindings_closed(
     path, cls, targets, paths, state, functions=()
 ):
-    from .context_efficiency import (
-        _scope_has_reflective_capability_access,
-        ast,
-    )
+    from .context_efficiency import _scope_has_reflective_capability_access
 
     pending = [
         (path, n)
@@ -718,10 +647,7 @@ def _protocol_constructor_bindings_closed(
 
 
 def _protocol_constructor_callee(call, path, scope, state):
-    from .context_efficiency import (
-        _leftmost_name,
-        ast,
-    )
+    from .context_efficiency import _leftmost_name
 
     audit = state["audit"]
     module = _protocol_source_record(path, state)["tree"]
@@ -812,10 +738,7 @@ def protocol_call_helpers():
 
 
 def _protocol_active_binding(name, path, state):
-    from .context_efficiency import (
-        _require,
-        ast,
-    )
+    from .context_efficiency import _require
 
     record = _protocol_source_record(path, state)
     pending, matches = list(record["tree"].body), []
@@ -836,10 +759,6 @@ def _protocol_active_binding(name, path, state):
 
 
 def _protocol_profile_truth(test, record, state):
-    from .context_efficiency import (
-        ast,
-    )
-
     audit = state["audit"]
     aliases = audit._module_security_aliases(record["tree"])
     if audit._resolved_ast_name(test, aliases) == "typing.TYPE_CHECKING":
@@ -864,11 +783,7 @@ def _protocol_profile_truth(test, record, state):
 
 
 def _protocol_identity_decorator(expression, path, state, transfer=False, call=None):
-    from .context_efficiency import (
-        _async_runner_docstring,
-        _require,
-        ast,
-    )
+    from .context_efficiency import _async_runner_docstring, _require
 
     target = _protocol_class_reference(expression, path, None, state)
     if (
@@ -922,10 +837,6 @@ def _protocol_identity_decorator(expression, path, state, transfer=False, call=N
 
 
 def _protocol_metadata_statement(statement, parameter, path, state):
-    from .context_efficiency import (
-        ast,
-    )
-
     match statement:
         case ast.With(
             items=[
@@ -970,10 +881,6 @@ def _protocol_metadata_statement(statement, parameter, path, state):
 
 
 def _protocol_annotate_finding(finding, node, context):
-    from .context_efficiency import (
-        deepcopy,
-    )
-
     observations = context.get("protocol_observations", {})
     if not isinstance(observations, dict):
         return finding
@@ -1025,10 +932,7 @@ def _protocol_demand_target(expression, path, scope, state):
 
 def _protocol_reachable_call(path, test, call, state, parameters=False):
     """Require a direct synchronous call; return its preceding statements."""
-    from .context_efficiency import (
-        _require,
-        ast,
-    )
+    from .context_efficiency import _require
 
     active = state.get("active_test_nodes")
     has_yield = (
@@ -1056,11 +960,7 @@ def _protocol_reachable_call(path, test, call, state, parameters=False):
 
 def _protocol_parameter_decorator(decorator, path, test, state):
     """Support only literal ordinary parametrization, with an intact pytest API."""
-    from .context_efficiency import (
-        _leftmost_name,
-        _module_import_binding_origin,
-        ast,
-    )
+    from .context_efficiency import _leftmost_name, _module_import_binding_origin
 
     match decorator:
         case ast.Call(
