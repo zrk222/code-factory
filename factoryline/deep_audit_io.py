@@ -13,6 +13,7 @@ import sys
 import stat
 import threading  # noqa: F401
 import uuid
+import tempfile as tempfile  # Shared with deep-audit adapters.
 import time
 import tokenize  # noqa: F401
 from collections import Counter
