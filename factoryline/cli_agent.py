@@ -507,27 +507,62 @@ def _stop_gate_decision(event: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_STOP_SCRIPT = "import sys; from factoryline.cli import main; sys.exit(main(['agent', 'stop-gate']))"
+
+
 def _stop_gate_command() -> str:
     import shutil
     import sys
 
     if factory := shutil.which("factory"):
         return f'"{Path(factory).resolve()}" agent stop-gate'
-    launch = "import sys; from factoryline.cli import main; "
-    return f"\"{sys.executable}\" -c \"{launch}sys.exit(main(['agent', 'stop-gate']))\""
+    return f'"{sys.executable}" -c "{_STOP_SCRIPT}"'
 
 
-def _with_command(group: object, command: str) -> object:
-    """Point an existing stop-gate hook in one settings group at ``command``."""
-    if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
-        return group
-    hooks = [
-        {**hook, "command": command}
-        if isinstance(hook, dict) and "agent stop-gate" in str(hook.get("command"))
-        else hook
-        for hook in group["hooks"]
-    ]
-    return {**group, "hooks": hooks}
+def _managed_stop_hook(hook: object) -> bool:
+    if not isinstance(hook, dict) or hook.get("type") != "command":
+        return False
+    cmd = str(hook.get("command", "")).strip()
+    return bool(
+        re.fullmatch(r'"[^"]+" -c "' + re.escape(_STOP_SCRIPT) + '"', cmd)
+        or re.fullmatch(
+            r'(?:"(?:[^"]*[\\/])?factory(?:\.exe)?"|factory(?:\.exe)?) agent stop-gate',
+            cmd,
+            re.I,
+        )
+    )
+
+
+def _merge_stop_hooks(stop: list, command: str) -> tuple[list, bool]:
+    """Repair generated entries once; keep other commands and scoped groups intact."""
+    current = []
+    present = False
+    for group in stop:
+        if (
+            not isinstance(group, dict)
+            or not isinstance(group.get("hooks"), list)
+            or group.get("matcher")
+        ):
+            current.append(group)
+            continue
+        hooks = []
+        for hook in group["hooks"]:
+            if not _managed_stop_hook(hook) and not (
+                isinstance(hook, dict)
+                and hook.get("type") == "command"
+                and hook.get("command") == command
+            ):
+                hooks.append(hook)
+            elif not present:
+                hooks.append({**hook, "command": command})
+                present = True
+        if hooks or not group["hooks"] or len(group) > 1:
+            current.append({**group, "hooks": hooks})
+    if not present:
+        current.append(
+            {"hooks": [{"type": "command", "command": command, "timeout": 30}]}
+        )
+    return current, present
 
 
 def _install_stop_gate(root: str) -> dict[str, Any]:
@@ -541,17 +576,7 @@ def _install_stop_gate(root: str) -> dict[str, Any]:
     if not isinstance(stop, list):
         raise ValueError(".claude/settings.json hooks.Stop must be a list")
     command = _stop_gate_command()
-    current = [_with_command(group, command) for group in stop]
-    present = any(
-        "agent stop-gate" in str(hook.get("command"))
-        for group in stop
-        if isinstance(group, dict) and isinstance(group.get("hooks"), list)
-        for hook in group["hooks"]
-        if isinstance(hook, dict)
-    )
-    if not present:
-        entry = {"hooks": [{"type": "command", "command": command, "timeout": 30}]}
-        current = [*stop, entry]
+    current, present = _merge_stop_hooks(stop, command)
     if current != stop:
         merged = {**data, "hooks": {**hooks, "Stop": current}}
         settings.parent.mkdir(parents=True, exist_ok=True)

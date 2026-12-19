@@ -404,23 +404,38 @@ def _tarjan_largest_scc(
 
 
 def _package_imports(node: ast.Import | ast.ImportFrom, pkg: str) -> set[str]:
-    """Resolve static imports to immediate siblings of a top-level module."""
-    prefix = pkg + "."
+    """Collect dotted import candidates relative to the measured package."""
+    root, _, parent = pkg.partition(".")
     if isinstance(node, ast.Import):
         return {
-            alias.name[len(prefix) :].partition(".")[0]
-            for alias in node.names
-            if alias.name.startswith(prefix)
+            a.name[len(root) + 1 :] for a in node.names if a.name.startswith(root + ".")
         }
     module = node.module or ""
-    if node.level == 1:
-        if module:
-            return {module.partition(".")[0]}
-    elif node.level == 0 and module.startswith(prefix):
-        return {module[len(prefix) :].partition(".")[0]}
-    elif node.level or module != pkg:
+    if node.level:
+        parts = parent.split(".") if parent else []
+        keep = len(parts) + 1 - node.level
+        if keep < 0:
+            return set()
+        base = ".".join(parts[:keep] + ([module] if module else []))
+    elif module == root or module.startswith(root + "."):
+        base = module[len(root) + 1 :]
+    else:
         return set()
-    return {alias.name for alias in node.names}
+    names = {f"{base}.{a.name}" if base else a.name for a in node.names}
+    if base and module:
+        names.add(base)
+    return names
+
+
+def _resolved_edges(edges, modules, current):
+    # An imported name may be a module, an attribute, or a re-export.
+    targets = set()
+    for edge in edges:
+        while edge and edge not in modules:
+            edge = edge.rpartition(".")[0]
+        if edge and edge != current:
+            targets.add(edge)
+    return targets
 
 
 # Keep summaries only. File membership and the cycle graph are always rebuilt.
@@ -431,7 +446,7 @@ _IMPORT_CACHE: OrderedDict[tuple[str, bytes], tuple[frozenset[str], int]] = (
 _IMPORT_LOCK = Lock()
 _DISK_CACHE_LOADED = False
 _DISK_CACHE_DIRTY = False
-_DISK_CACHE_SCHEMA = f"cf.arch-imports.v1.py{sys.version_info[0]}.{sys.version_info[1]}"
+_DISK_CACHE_SCHEMA = f"cf.arch-imports.v3.py{sys.version_info[0]}.{sys.version_info[1]}"
 
 
 def _import_disk_cache_path() -> Path:
@@ -601,7 +616,7 @@ def _score_modules(rows, graph, sizes):
         row["drivers"] = [k for k, grade in row["dimensions"].items() if grade != "A"]
     return {
         "schema": "factory.modularity.v1",
-        "scope": "Top-level Python siblings excluding __init__, including function-local imports",
+        "scope": "Recursive Python modules including package initializers and function-local imports",
         "grade": max((row["grade"] for row in rows.values()), default="INCOMPLETE"),
         "counts": counts,
         "limits": {
@@ -620,26 +635,32 @@ def measure_import_coupling(
 
     _load_import_disk_cache()
     root = Path(package_root).resolve()
-    modules = {p.stem: p for p in sorted(root.glob("*.py")) if p.stem != "__init__"}
+    modules = {
+        ".".join(p.relative_to(root).with_suffix("").parts).removesuffix(".__init__"): p
+        for p in sorted(root.rglob("*.py"))
+        if p.is_file() and not p.is_symlink()
+    }
     fast_stats = fast_python_file_stats(modules.values())
     graph: dict[str, set[str]] = {}
     local_imports = 0
     rows = {}
     sizes: dict[str, int] = {}
     for name, path in modules.items():
+        # Identical source bytes can resolve a relative import to different siblings.
+        package = ".".join((root.name, *path.parent.relative_to(root).parts))
         cached_stat = fast_stats.get(str(path))
         if cached_stat is not None:
             line_count, hex_digest = cached_stat
             edges, locals_n = _module_imports_and_locals(
-                path, root.name, digest=bytes.fromhex(hex_digest)
+                path, package, digest=bytes.fromhex(hex_digest)
             )
         else:
             raw = path.read_bytes()
-            edges, locals_n = _module_imports_and_locals(path, root.name, raw)
+            edges, locals_n = _module_imports_and_locals(path, package, raw)
             line_count = raw.count(b"\n") + int(bool(raw) and not raw.endswith(b"\n"))
         if report is not None:
             rows[name] = {"lines": line_count, "local_imports": locals_n}
-        graph[name] = {e for e in edges if e in modules and e != name}
+        graph[name] = _resolved_edges(edges, modules, name)
         local_imports += locals_n
     _flush_import_disk_cache()
     largest = _tarjan_largest_scc(graph, sizes if report is not None else None)

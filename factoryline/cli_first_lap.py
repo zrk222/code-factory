@@ -1671,7 +1671,11 @@ def _watch_session(args):
                         "schema": "factory.check.prepare.v1",
                         "state": "READY" if args._warm else "UNAVAILABLE",
                         "elapsed_ms": report["elapsed_ms"],
-                        "actions": report["actions"],
+                        "actions": report["actions"] + (
+                            ["This scope includes non-Python paths. Run check to review coverage."]
+                            if args.turbo and _non_python_suffixes(report.get("snapshot", {}).get("paths", []))
+                            else []
+                        ),
                         **(
                             {"no_changes": True}
                             if report["verdict"] == "NO_CHANGES"

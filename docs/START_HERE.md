@@ -161,6 +161,8 @@ writes and reasoning tokens are subsets. A subtotal or USD figure is shown
 only when every included session supplied it. Costs cannot be attributed to
 a particular repair from workspace totals. Savings require matched runs.
 
+### Measure scan time
+
 For a local performance check, time a fresh staged change, then repeat it
 in the same assisted session. Check the reuse marker and receipt.
 For mixed changes, the first check runs on demand. If the only warning
@@ -172,6 +174,20 @@ engineering targets are under 100 ms for UI feedback and warm session setup,
 2 s from staging to display, 10 s per typical staged check, 250 ms for
 evidence lookup and 5 s for a cached recheck. Track idle CPU below 1% and
 test separately on an 8 GiB machine. These are targets, not guarantees.
+
+To measure cold static scans from a source checkout, use a new corpus directory
+and run the bundled benchmark with Node and Python 3.11 on PATH.
+
+```sh
+node scripts/scan_benchmark.mjs .factory/bench-30 .factory/bench-30.json --generate 30 --runs 5 --workers 1 --python python
+```
+
+Create the parent `.factory` directory first if missing. Omit `--generate 30`
+to repeat on the same files. Compare the corpus hash, audited count and
+output hashes before interpreting timing. Each sample starts a new process
+on synthetic Python files. The OS cache may be warm. Five samples describe
+local variation only. An `INCOMPLETE` overall verdict still means other
+lanes are missing, even when all static inputs were audited.
 
 ### Check file coverage
 

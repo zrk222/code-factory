@@ -1029,6 +1029,7 @@ def test_fleet_requires_nonzero_incomplete_status(tmp_path, monkeypatch):
 
 
 def test_fleet_runtime_uses_remaining_budget_in_isolated_child(tmp_path, monkeypatch):
+    import math
     import time
     from factoryline import assembly_process, continuous_controls as api
 
@@ -1039,7 +1040,7 @@ def test_fleet_runtime_uses_remaining_budget_in_isolated_child(tmp_path, monkeyp
         assert argv[:2] == ["-I", "-c"]
         assert "_full_repository_scanner_identity" in argv[2]
         assert argv[3:] == [str(cwd)] and cwd != tmp_path
-        assert 0 < timeout <= 2 and max_stream_bytes == 4096
+        assert 0 < timeout <= 2 + math.ulp(deadline) and max_stream_bytes == 4096
         calls.append(1)
         return {
             "reason": "stage timed out",
@@ -1049,8 +1050,9 @@ def test_fleet_runtime_uses_remaining_budget_in_isolated_child(tmp_path, monkeyp
         }
 
     monkeypatch.setattr(assembly_process, "run_cli_detailed", timeout)
+    deadline = time.monotonic() + 2
     with pytest.raises(ControlsError) as err:
-        api._fleet_queue_runtime(tmp_path, "manifest.json", time.monotonic() + 2)
+        api._fleet_queue_runtime(tmp_path, "manifest.json", deadline)
     assert err.value.code == "E_FLEET_RUNTIME_IDENTITY"
     with pytest.raises(ValueError, match="Time budget exhausted"):
         api._fleet_queue_runtime(tmp_path, "manifest.json", time.monotonic() - 1)
