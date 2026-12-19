@@ -456,15 +456,13 @@ establish complete coverage. The default command can return 0 with
 
 **Code Factory 0.54.2**
 
-- **Local scans** are unlimited. Check a workspace without an Assembly install or a paid seat. Use `factoryd --status` to read the current app and T3 thread.
-- **Packaging** includes the full Apache-2.0 terms and checks the contents of both release archives. The `[assembly]` extra uses the same companion versions as `[factory]`.
-
-- **Assembly** generates a single final output map for web and agent UI starters and avoids creating disposable Forge state. A missing plan or sequence position now identifies what to restore. Product-specific proof and approvals remain required.
-- **Daily checks** add selectable lint, hollow-test and security lanes for diffs. Senior mode pins project and revision details, scoped findings, First Proof, duration and next action. Missing measurements display a dash.
-- **Analysis** isolates cached syntax trees from mutation and checks helper identity before reuse. Command startup avoids constructing unrelated parsers on the bare path.
-- **Release scope** includes the owner-approved cadence exception for core v0.54.2. Editor releases remain separate. Q16 is unscored. Live paid redemption and production tenant isolation remain unverified.
-- **Local workflows** — choose local Auto-audit, a named Assembly, or both in [Guided or Pro](docs/START_HERE.md#choose-a-workflow). `factoryd --panel` watches saves and staged changes. First Proof requires trusted tests. Agents can read the same status with `factory.audit_status`.
-- **Upgrade requirement** — core and companion installs require Python 3.11+. The 0.54.0 wheel still allows 3.10 for core alone. Doctor now exits nonzero for a failed companion check.
+- **Unlimited local audits** cover workspace, static and deep CLI scans without a paid seat or Assembly setup. Proof Agent allowances and external service terms are unchanged (#850).
+- **Daily checks** let you choose audit units. The MCP hollow-test loop and stop gate tie repairs to verification (#849).
+- **Live status** follows the selected app and T3 thread. The standalone audit reader keeps other sessions separate and rejects conflicting pass records. Use `factoryd --status` to see the current result (#853).
+- **Assembly** finds acceptance contracts in `specs/ssat/` and still accepts existing project paths. The new `[assembly]` extra uses the same pins as `[factory]` (#851, #853).
+- **Release packaging** includes the full Apache-2.0 terms and updated notices. CI checks archive contents against an allowlist. Release tooling recognizes candidate tags (#852, #854, #855).
+- **Benchmark reporting** identifies model reviewers and labels illustrative data. The human audit is still 0/60 and Q16 remains unscored (#856).
+- **Release scope** includes the owner-approved cadence exception for core v0.54.2 only. Editor releases remain separate. Live paid redemption and production tenant isolation remain unverified.
 - [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.54.2)
 
 ## Reference

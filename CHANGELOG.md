@@ -2,17 +2,13 @@
 
 ## 0.54.2 (2026-12-19)
 
-- Choose audit units for daily checks. The MCP hollow-test loop and stop gate keep repairs tied to verification (#849).
-- Full local CLI scans no longer consume an allowance (#850). Assembly and continuation now find contracts under `specs/ssat/` while keeping existing project paths usable (#851).
-- The distribution includes the full Apache-2.0 terms and updated notices (#852). CLI and standalone clients read the selected app and T3 thread, keeping unrelated audit states separate (#853).
-- Release checks recognize release-candidate tags and verify wheel and source archive contents against an allowlist (#854, #855).
-- Benchmark descriptions distinguish model judgments from the outstanding human audit. The attribution example is illustrative (#856). Q16 remains unscored. Live paid redemption and production tenant isolation remain unverified.
-
-- Added an `[assembly]` alias for the pinned companion tools and isolated
-  the local audit status reader from Assembly, MCP and UI dependencies.
-  Stale or malformed telemetry cannot authorize an Assembly handoff.
-
-- Proof Agent allowances, external service terms and scan verdicts are unchanged. The one-time cadence exception covers core v0.54.2 only.
+- **Unlimited local audits** cover workspace, static and deep CLI scans without a paid seat or Assembly setup. Proof Agent allowances and external service terms are unchanged (#850).
+- **Daily checks** let you choose audit units. The MCP hollow-test loop and stop gate tie repairs to verification (#849).
+- **Live status** follows the selected app and T3 thread. The standalone audit reader keeps other sessions separate and rejects conflicting pass records. Use `factoryd --status` to see the current result (#853).
+- **Assembly** finds acceptance contracts in `specs/ssat/` and still accepts existing project paths. The new `[assembly]` extra uses the same pins as `[factory]` (#851, #853).
+- **Release packaging** includes the full Apache-2.0 terms and updated notices. CI checks archive contents against an allowlist. Release tooling recognizes candidate tags (#852, #854, #855).
+- **Benchmark reporting** identifies model reviewers and labels illustrative data. The human audit is still 0/60 and Q16 remains unscored (#856).
+- **Release scope** includes the owner-approved cadence exception for core v0.54.2 only. Editor releases remain separate. Live paid redemption and production tenant isolation remain unverified.
 
 ## 0.54.1 (2026-12-19)
 
