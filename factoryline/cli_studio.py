@@ -669,27 +669,38 @@ def _run_prestige(args) -> int:
 
 
 def _activity_url(root: Path, directory: Path) -> str | None:
-    import http.client
     from .live_activity import activity_identity, live_record
 
     expected = activity_identity(root)
-    port = live_record(directory / "viewer-builds.json").get(expected["viewer_sha256"])
-    if port is None:
-        port = live_record(directory / "viewer.json").get("port")
-    if type(port) is not int or not 0 < port <= 65535:
+    build = expected["viewer_sha256"]
+    registered = live_record(directory / "viewer-builds.json").get(build)
+    if _viewer_matches(registered, expected):
+        return f"http://127.0.0.1:{registered}/activity"
+    # Either marker can outlive a process. Never reuse on port number alone.
+    marker = live_record(directory / "viewer.json")
+    port = marker.get("port")
+    if marker.get("viewer_sha256", build) != build or port == registered:
         return None
+    return (
+        f"http://127.0.0.1:{port}/activity" if _viewer_matches(port, expected) else None
+    )
+
+
+def _viewer_matches(port, expected) -> bool:
+    import http.client
+
+    if type(port) is not int or not 0 < port <= 65535:
+        return False
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=0.25)
     try:
         connection.request("GET", "/api/live/health")
         response = connection.getresponse()
         health = json.loads(response.read(2048))
-        if response.status == 200 and health == expected:
-            return f"http://127.0.0.1:{port}/activity"
+        return response.status == 200 and health == expected
     except (OSError, ValueError, RecursionError, http.client.HTTPException):
-        pass
+        return False
     finally:
         connection.close()
-    return None
 
 
 def _live_argv(brick: str, arguments: list[str]) -> list[str] | None:
@@ -927,7 +938,9 @@ def _attach_activity(root: Path, directory: Path) -> str:
 
 def _reuse_or_start(root: Path, directory: Path) -> str:
     lock = directory / "viewer.lock"
-    deadline = time.monotonic() + 5
+    # Keep the fast path immediate. A cold import can outlast five seconds
+    # under CPU contention. Give the single launch owner a bounded grace period.
+    deadline = time.monotonic() + 12
     while time.monotonic() < deadline:
         if url := _activity_url(root, directory):
             return url
@@ -948,12 +961,14 @@ def _reuse_or_start(root: Path, directory: Path) -> str:
             child = _spawn_live(
                 _live_argv("factory", ["live", "--root", str(root), "--background"])
             )
+            delay = 0.05
             while time.monotonic() < deadline:
                 if child.poll() is not None:
                     raise OSError("Viewer process stopped during startup")
                 if url := _activity_url(root, directory):
                     return url
-                time.sleep(0.1)
+                time.sleep(delay)
+                delay = min(0.4, delay * 1.5)
         finally:
             lock.unlink(missing_ok=True)
     raise OSError("The local activity viewer could not be reached")
