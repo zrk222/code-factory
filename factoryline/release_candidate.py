@@ -29,13 +29,14 @@ from .release_contract import verify_release_contract
 from .intake_parameters import verify_intake_binding
 from .architecture_health import (
     ArchitectureHealthError,
+    core_tag_version,
     evaluate_architecture_health,
     release_cadence_status,
 )
 
 
 SCHEMA = "factory.release-candidate-preflight.v1"
-SEMVER_RE = re.compile(r"(?<!\d)(\d+\.\d+\.\d+)(?!\d)")
+SEMVER_RE = re.compile(r"(?<!\d)(\d+\.\d+\.\d+(?:rc[1-9]\d*)?)(?!\d)")
 COMMIT_RE = re.compile(r"[0-9a-f]{40,64}")
 ARTIFACT_SUFFIXES = (".whl", ".tar.gz", ".vsix", ".zip", ".tgz")
 DEFAULT_ARTIFACT_DIRS = (Path(".factory/package-check"), Path("dist"))
@@ -1475,10 +1476,17 @@ def _validate_channel_tag(
     if channel not in prefixes:
         raise ValueError("release channel must be core, vscode, or jetbrains")
     expected = f"{prefixes[channel]}{versions[channel]}"
-    revision = r"(?:\+build\.[1-9][0-9]*)?" if channel != "core" else ""
-    if candidate_tag is not None and not re.fullmatch(
-        re.escape(expected) + revision, candidate_tag
-    ):
+    revision = r"(?:\+build\.[1-9][0-9]*)?"
+    if channel == "core":
+        matches = (
+            candidate_tag is None
+            or core_tag_version(candidate_tag) == versions[channel]
+        )
+    else:
+        matches = candidate_tag is None or bool(
+            re.fullmatch(re.escape(expected) + revision, candidate_tag)
+        )
+    if not matches:
         raise ValueError(
             "candidate tag must match the source package version"
             if channel == "core"
