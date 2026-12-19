@@ -560,11 +560,13 @@ def run(a) -> int:
     from .github_proof_review import GitHubProofReviewError
     from .github_account_overview import GitHubOverviewError
     from .plan_proof_review import PlanProofReviewError
+    from .change_review import ChangeReviewError
 
     try:
         payload = _compile_payload(a)
         payload = _write_payload_artifacts(a, payload)
     except (
+        ChangeReviewError,
         PlanProofReviewError,
         GitHubProofReviewError,
         GitHubPlanProofReviewError,

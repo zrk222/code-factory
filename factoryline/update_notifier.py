@@ -130,9 +130,10 @@ def _read_json(path: Path) -> object:
 
 
 def add_parser(sub: argparse._SubParsersAction) -> None:
-    """Register the read-only update-check command."""
+    """Register the read-only local-manifest update command."""
     parser = sub.add_parser(
-        "update", help="check a local release manifest for an available update"
+        "update",
+        help="check a local release manifest for an update (update-check asks PyPI)",
     )
     parser.add_argument(
         "--manifest",

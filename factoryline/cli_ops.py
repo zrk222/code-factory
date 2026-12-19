@@ -58,7 +58,11 @@ def add_parser(sub: Any) -> None:
         help="show evidence, identity, runner, outcome, SLA, and next-action state",
     )
     ops_status.add_argument("--root", default=".")
-    ops_status.add_argument("--json", action="store_true")
+    ops_status.add_argument(
+        "--json",
+        action="store_true",
+        help="accepted for compatibility; output is always JSON",
+    )
     ops_identity = ops_sub.add_parser(
         "identity", help="provision, suspend, or revoke a local identity"
     )

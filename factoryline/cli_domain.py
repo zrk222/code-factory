@@ -51,7 +51,11 @@ def add_parser(sub: Any) -> None:
         "status", help="read local mission-control facts without granting authority"
     )
     status.add_argument("--root", default=".")
-    status.add_argument("--json", action="store_true")
+    status.add_argument(
+        "--json",
+        action="store_true",
+        help="accepted for compatibility; output is always JSON",
+    )
     profile = mission_sub.add_parser(
         "profile", help="measure local evidence readers with body-free fingerprints"
     )
@@ -955,19 +959,20 @@ def _workflow_result(a):
 
 
 def _workflow_domain_error(exc):
+    message = getattr(exc, "message", str(exc))
     print(
         json.dumps(
             {
                 "schema": "factory.workflow_error.v1",
                 "status": "failed",
                 "code": exc.code,
-                "message": exc.message,
+                "message": message,
                 "marker": getattr(exc, "marker", "WORKFLOW_REJECTED"),
                 "failure": getattr(
                     exc,
                     "guidance",
                     _lazy_import("failure_guidance", "explain_failure")(
-                        exc.code, exc.message
+                        exc.code, message
                     ),
                 ),
             },

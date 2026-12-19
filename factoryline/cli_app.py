@@ -17,22 +17,23 @@ def run(a) -> int:
     if a.app_cmd == "stacks":
         print(json.dumps({"stacks": STACKS}, indent=2))
         return 0
-    if a.app_cmd == "from-prd":
-        result = app_from_prd(
-            Path(a.prd),
+    build, source = (
+        (app_from_prd, Path(a.prd))
+        if a.app_cmd == "from-prd"
+        else (app_from_prompt, a.prompt)
+    )
+    try:
+        result = build(
+            source,
             out_dir=Path(a.out) if a.out else None,
             name=a.name,
             stack=a.stack,
             purpose=a.purpose,
         )
-    else:
-        result = app_from_prompt(
-            a.prompt,
-            out_dir=Path(a.out) if a.out else None,
-            name=a.name,
-            stack=a.stack,
-            purpose=a.purpose,
-        )
+    except (OSError, ValueError) as exc:  # unreadable PRD or existing output
+        from .cli_evidence_chain import _input_error
+
+        return _input_error(a, f"app {a.app_cmd}", exc, "factory.app.error.v1")
     if a.json:
         print(json.dumps(result, indent=2))
     else:
