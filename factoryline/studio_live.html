@@ -1577,6 +1577,32 @@
     html[data-cf-mode="senior"] #proof-trail,
     html[data-cf-mode="senior"] .achievements,
     html[data-cf-mode="senior"] .subtitle { display: none !important; }
+    #senior-strip { display:none }
+    html[data-cf-mode="senior"] header.bar {position:relative;top:auto}
+    html[data-cf-mode="senior"] #senior-strip {
+      position:sticky;top:0;z-index:6;display:grid;align-items:center;gap:6px 12px;
+      grid-template-columns:minmax(135px,2fr) 1.1fr .7fr .8fr 1.1fr .9fr .75fr auto;
+      background:var(--panel);border:1px solid var(--border-strong);border-radius:12px;
+      padding:10px 14px;box-shadow:0 4px 12px #102c4910;font-variant-numeric:tabular-nums
+    }
+    #senior-strip div,#senior-strip b,#senior-strip span {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #senior-strip b,#senior-strip span {display:block;font-size:.89rem}
+    #senior-strip span {font-size:.76rem;color:var(--muted)}
+    #senior-strip [data-tone="good"] {color:var(--accent)}
+    #senior-strip [data-tone="bad"] {color:var(--danger)}
+    #senior-strip [data-tone="warn"] {color:var(--warm)}
+    #senior-next {padding:6px 10px;min-width:0;font-size:.82rem}
+    html[data-cf-mode="senior"] main :is(button,summary,input,select,a) {scroll-margin-top:160px}
+    @media(max-width:980px) {
+      html[data-cf-mode="senior"] #senior-strip {grid-template-columns:1.45fr 1fr 1fr 1fr;gap:4px 8px;padding:8px}
+    }
+    @media(max-width:560px) {
+      html[data-cf-mode="senior"] main {padding-inline:8px!important}
+      html[data-cf-mode="senior"] #senior-strip {grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+      #senior-strip div:first-child {grid-column:span 3}
+      #senior-strip b,#senior-next {font-size:.78rem}
+      #senior-next {grid-column:span 3;padding:2px 6px}
+    }
     html[data-cf-mode="senior"] #senior-deck { display: grid; }
     html[data-cf-mode="senior"] main { max-width: 1440px; padding: 12px 20px 28px; }
     html[data-cf-mode="senior"] h1 { font-size: 1.48rem; }
@@ -1690,6 +1716,16 @@
     </header>
 
     <p id="view-hint" role="status"></p>
+    <section id="senior-strip" aria-label="Project and current audit">
+      <div><b id="senior-project">Workspace</b><span id="senior-ref">Checking Git</span></div>
+      <div><span id="senior-scope">Audit</span><b id="senior-verdict">Loading</b></div>
+      <div><span>Files</span><b id="senior-files">—</b></div>
+      <div><span>Findings</span><b id="senior-findings">—</b></div>
+      <div><span>First Proof</span><b id="senior-proof">—</b></div>
+      <div><span>Duration</span><b id="senior-time">—</b></div>
+      <div><span>Open issues</span><b id="senior-open">—</b></div>
+      <button id="senior-next" type="button">Review</button>
+    </section>
     <section id="auto-audit" aria-labelledby="audit-heading">
       <div class="audit-head">
         <h2 id="audit-heading">Auto-audit</h2>
@@ -2981,6 +3017,7 @@
     function signal(state, label) {
       if (state === "offline") focusStep.hidden = true;
       if (state === "offline" || state === "paused") { sessionUsage=null; showSessionAlerts(); showRecentModels(); }
+      paintSenior(latestLive);
       connection.dataset.state = state;
       if (connection.textContent !== label) connection.textContent = label;
     }
@@ -4441,6 +4478,7 @@
         INCOMPLETE:"Evidence incomplete"})[check?.verdict] || "Recheck required";
     }
     function drawScope(data) {
+      paintSenior(data);
       if (!data?.review_context || paused || document.hidden || failures) return;
       const check=data.daily_check, ctx=scopeData;
       const match=currentScope(check);
@@ -4915,6 +4953,57 @@
       } catch { announce("Recheck unavailable. Check the local connection."); }
       finally { auditNode("run").disabled=false; }
     });
+    function paintSenior(data,ctx=scopeData) {
+      if (!data || document.documentElement.dataset.cfMode!=="senior") return;
+      const set=(id,text,tone="")=>{
+        const node=pilotNode("senior-"+id);
+        if(node.textContent!==text) node.title=node.textContent=text;
+        if(node.dataset.tone!==tone) node.dataset.tone=tone;
+      };
+      const daily=data.daily_check;
+      const fallback=(!data.auto_audit || data.auto_audit.state==="OFF") && currentScope(daily);
+      const row=fallback ? {state:dependencyGap(daily)?(daily.dependency_check==="BLOCK"?"BLOCK":"INCOMPLETE"):daily.verdict,
+        scope:daily.scope,files:ctx.count,elapsed_ms:daily.elapsed_ms} : data.auto_audit || {state:"OFF"};
+      const prior=row.scope==="save" && row.staged;
+      const use=prior && ["BLOCK","ERROR","INCOMPLETE","WARN"].includes(prior.state)
+        && !["ERROR","BLOCK","STALE"].includes(row.state) ? prior : row;
+      const state=paused?"Paused":failures?"Offline":auditState(use.state);
+      const bad=["ERROR","BLOCK"].includes(state);
+      const warn=["WARN","INCOMPLETE","STALE","Offline","Paused"].includes(state);
+      const observed=["PASS","WARN","BLOCK","INCOMPLETE"].includes(state);
+      const count=n=>Number.isSafeInteger(n)&&n>=0?String(n):"—";
+      const open=paused||failures?NaN:Number(attentionCount.textContent);
+      const proof=observed && use.first_proof;
+      set("project",data.project || "Workspace");
+      set("ref",[ctx?.head?.slice(0,8),ctx?.branch||data.assembly?.feature].filter(Boolean).join(" · ")||"Git unavailable");
+      set("scope",use.scope==="pr"?"PR":use.scope==="staged"?"Staged":use.scope==="save"?"Save only":"Auto-audit");
+      set("verdict",state==="NO_CHANGES"?"No diff":state,bad?"bad":warn?"warn":state==="PASS"?"good":"");
+      set("files",observed?count(use.files):"—");
+      set("findings",observed?count(use.security_findings):"—",observed&&use.security_findings>0?"warn":"");
+      set("proof",proof?proof.replaceAll("_"," "):"—",proof==="HOLLOW"?"bad":proof==="CAUGHT"?"good":"");
+      set("time",observed&&Number.isFinite(use.elapsed_ms)?use.elapsed_ms+" ms":"—");
+      set("open",count(open),open>0?"bad":"");
+      const [action,label]=paused?["resume","Resume"]:failures?["connect","Reconnect"]:
+        bad||warn?(fallback?["check","Review check"]:["audit","Review audit"]):open>0?["issues","Open issues"]:
+        data.assembly?.status==="waiting_for_human"?["assembly","Review step"]:fallback?["check","View check"]:
+        ["audit",state==="OFF"?"Start here":"View audit"];
+      pilotNode("senior-next").dataset.action=action;
+      set("next",label);
+    }
+    pilotNode("senior-next").addEventListener("click",()=>{
+      const action=pilotNode("senior-next").dataset.action;
+      if(paused) return pause.click();
+      if(failures) return reconnect.click();
+      if(action==="issues") return document.querySelector('.stat-jump[data-show="open"]').click();
+      if(action==="assembly" || action==="check") {
+        const section=pilotNode(action==="assembly"?"assembly":"last-check");
+        return showEvidence(section.hidden ? pilotNode("pilot-title") : section);
+      }
+      const panel=auditNode(auditNode("details").hidden?"launch":"details");
+      panel.open=true;
+      panel.querySelector("summary").focus();
+      panel.scrollIntoView({block:"center"});
+    });
     function paintAutoAudit(input) {
       const row=input || {state:"OFF"};
       const key=JSON.stringify(row);
@@ -4923,7 +5012,8 @@
       lastAuditKey=key;
       const saveState=auditState(row.state);
       const prior = row.scope==="save" ? row.staged : null;
-      const blocked = ["BLOCK","INCOMPLETE","ERROR"].includes(prior?.state);
+      const blocked = ["BLOCK","INCOMPLETE","ERROR","WARN"].includes(prior?.state) &&
+        !["ERROR","BLOCK","STALE"].includes(saveState);
       const state=blocked ? prior.state : saveState, off=state==="OFF";
       const mission = row.assembly || prior?.assembly;
       auditNode("assembly").hidden=!mission;
@@ -6141,6 +6231,7 @@
       let lastLayout;
       const applySettings = () => {
         rootEl.dataset.cfMode = state.mode;
+        paintSenior(latestLive);
         rootEl.dataset.cfPace = state.pace;
         rootEl.dataset.cfComfort = state.comfort;
         if (state.mode!==lastLayout) document.getElementById("audit-details").open = state.mode==="senior" || rootEl.dataset.view!=="guided";

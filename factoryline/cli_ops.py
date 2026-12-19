@@ -3786,6 +3786,7 @@ class AutoAudit:
         self.git = _audit_git_paths(root)
 
     def ops_status(self):
+        """Expose only the local controls available in this monitoring session."""
         with self.control:
             return dict(
                 factoryd=True,
@@ -3798,10 +3799,12 @@ class AutoAudit:
             )
 
     def status(self, *, foreground=False):
+        """Report current work and whether a staged recheck is queued."""
         with self.control:
             return {"state": "CHECKING" if self.busy or self.queued else "READY"}
 
     def set_policy(self, *, resolution_mode=None, paused=None, reset_breaker=False):
+        """Pause or resume the local watcher without granting new execution rights."""
         if resolution_mode not in (None, "human_approval", "auto_resolve_safe"):
             raise ValueError("Unknown audit mode")
         if paused is not None and type(paused) is not bool:
@@ -3817,6 +3820,7 @@ class AutoAudit:
         return self.ops_status()
 
     def recheck(self):
+        """Queue one staged check and coalesce duplicate requests."""
         with self.control:
             if self.paused or self.queued or self.busy:
                 return False
@@ -3839,6 +3843,7 @@ class AutoAudit:
         return True
 
     def publish(self):
+        """Persist a bounded snapshot and refresh the local heartbeat."""
         import time
 
         _publish_audit(self.directory, self.current, self.staged)
@@ -3883,6 +3888,7 @@ class AutoAudit:
         self.publish()
 
     def tick(self, names, *, once=False):
+        """Process one change batch and reconcile staged evidence with the index."""
         import time
 
         stamp = _audit_revision(*self.git)
@@ -3900,6 +3906,7 @@ class AutoAudit:
             self.publish()
 
     def run(self, once):
+        """Drive the audit loop until shutdown or completion of a single pass."""
         if once:
             self.tick(set(), once=True)
             return self.current

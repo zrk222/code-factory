@@ -9395,6 +9395,37 @@ def test_auto_audit_live_progressive_disclosure(tmp_path):
             expect(page.locator("#audit-facts")).to_have_text("74 ms · Reused scan")
             expect(page.locator("#audit-mutants")).to_contain_text("src/foo.py:12")
             expect(page.locator("#audit-receipt")).to_contain_text("a" * 64)
+            page.locator('[data-cf-set-mode="senior"]').click()
+            strip = page.locator("#senior-strip")
+            expect(strip).to_be_visible()
+            page.evaluate("""() => paintSenior({
+                project:"Checkout",auto_audit:{state:"PASS",scope:"save",files:3,
+                staged:{scope:"staged",state:"BLOCK",security_findings:2,files:1,
+                elapsed_ms:157,first_proof:"HOLLOW"}}},
+                {branch:"feature/"+"x".repeat(100),head:"1234567890"})""")
+            for value in (
+                "Checkout",
+                "BLOCK",
+                "157 ms",
+                "HOLLOW",
+                "Staged",
+                "12345678",
+            ):
+                expect(strip).to_contain_text(value)
+            expect(strip.locator("[data-tone=bad]").first).to_be_visible()
+            expect(page.locator("#senior-findings")).to_have_text("2")
+            page.locator("#senior-next").click()
+            expect(page.locator("#audit-details summary")).to_be_focused()
+            for width in (1280, 390, 320):
+                page.set_viewport_size({"width": width, "height": 800})
+                assert strip.evaluate("el=>el.scrollWidth <= el.clientWidth")
+                page.evaluate("scrollTo(0,900)")
+                assert abs(strip.bounding_box()["y"]) < 2
+            page.evaluate("""() => paintSenior({auto_audit:{state:"STALE"}})""")
+            expect(page.locator("#senior-verdict")).to_have_text("STALE")
+            expect(page.locator("#senior-findings")).to_have_text("—")
+            page.set_viewport_size({"width": 360, "height": 800})
+            page.evaluate("scrollTo(0,0)")
             assert page.locator("#audit-actions img").count() == 0
             page.evaluate('() => paintAutoAudit({state:"STALE",scope:"staged"})')
             expect(page.locator("#audit-state")).to_have_text("STALE")

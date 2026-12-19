@@ -10,6 +10,12 @@
 
 Replace `checkout` with your feature. Guided shows the current step, review choices
 and how to resume. Pro shows timings and evidence. Review requests never grant approval.
+
+Choose **Senior** to pin the project, Git revision, branch, audit scope, file and
+finding counts, First Proof result, duration and open issues above your work.
+Select the action on the right to inspect the highest-priority result or resume
+updates. A dash means no measurement. A save checks only the saved files, so
+a passing save leaves a staged warning or block visible.
 For an architecture decision, inspect the exact contract before using the ForgeLine gate.
 After a checkpoint, run `factory continue checkout` in the project. Check skipped stages
 and changes made by Assembly separately before release.
