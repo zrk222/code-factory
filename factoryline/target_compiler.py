@@ -11,7 +11,7 @@ from .app_builder import (
     _app_input,
     ScaffoldOutputExists,
     _extract_name,
-    _render_app,
+    _write_app_files,
     _staged_scaffold,
     _purpose_from_text,
 )
@@ -170,16 +170,6 @@ def _architecture_mermaid(target: str) -> str:
     class G,C proof
     class H human
 '''
-
-
-def _drop_forge_state(root: Path, name: str) -> None:
-    """ForgeLine owns `.forge/`; a compiled target starts with no Forge run (the app renderer writes one)."""
-    state = root / ".forge" / name / "state.json"
-    if state.is_file():
-        state.unlink()
-        for directory in (state.parent, state.parent.parent):
-            if directory.is_dir() and not any(directory.iterdir()):
-                directory.rmdir()
 
 
 MOBILE_VERSION = "0.1.0"
@@ -1106,8 +1096,7 @@ def _scaffold_app_target(
     blueprint, prd_text = _app_input(
         text, source_ref, name, "nextjs-fastapi-postgres", purpose
     )
-    _render_app(blueprint, out_dir=root, prd_text=prd_text, published_dir=root)
-    _drop_forge_state(root, name)
+    _write_app_files(blueprint, out_dir=root, prd_text=prd_text)
     if target == "agent-ui":
         _write(root / "frontend" / "app" / "page.tsx", _agent_page(name))
         _write(root / "frontend" / "app" / "globals.css", _agent_css())
