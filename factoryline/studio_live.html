@@ -1578,7 +1578,10 @@
     html[data-cf-mode="senior"] .achievements,
     html[data-cf-mode="senior"] .subtitle { display: none !important; }
     #senior-strip { display:none }
-    html[data-cf-mode="senior"] header.bar {position:relative;top:auto}
+    html[data-cf-mode="senior"] header.bar {position:relative;top:auto;margin-inline:0;padding-inline:0}
+    html[data-cf-mode="senior"] .controls {gap:6px}
+    html[data-cf-mode="senior"] .controls button {padding-inline:8px}
+    html[data-cf-mode="senior"] #view-hint {margin:2px 0 8px}
     html[data-cf-mode="senior"] #senior-strip {
       position:sticky;top:0;z-index:6;display:grid;align-items:center;gap:6px 12px;
       grid-template-columns:minmax(135px,2fr) 1.1fr .7fr .8fr 1.1fr .9fr .75fr auto;
@@ -4984,7 +4987,7 @@
       set("time",observed&&Number.isFinite(use.elapsed_ms)?use.elapsed_ms+" ms":"—");
       set("open",count(open),open>0?"bad":"");
       const [action,label]=paused?["resume","Resume"]:failures?["connect","Reconnect"]:
-        bad||warn?(fallback?["check","Review check"]:["audit","Review audit"]):open>0?["issues","Open issues"]:
+        bad||warn?(fallback?["check","Review check"]:["audit","Review audit"]):open>0?["issues","Review issues"]:
         data.assembly?.status==="waiting_for_human"?["assembly","Review step"]:fallback?["check","View check"]:
         ["audit",state==="OFF"?"Start here":"View audit"];
       pilotNode("senior-next").dataset.action=action;

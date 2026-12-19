@@ -9419,6 +9419,9 @@ def test_auto_audit_live_progressive_disclosure(tmp_path):
             for width in (1280, 390, 320):
                 page.set_viewport_size({"width": width, "height": 800})
                 assert strip.evaluate("el=>el.scrollWidth <= el.clientWidth")
+                assert page.evaluate(
+                    "document.documentElement.scrollWidth <= innerWidth"
+                )
                 page.evaluate("scrollTo(0,900)")
                 assert abs(strip.bounding_box()["y"]) < 2
             page.evaluate("""() => paintSenior({auto_audit:{state:"STALE"}})""")
