@@ -1634,100 +1634,8 @@ def _run_totals(runs, stamp, refresh_window):
     }
 
 
-def _host_counts(host, event):
-    """Accept cumulative counters, never message text or per-turn deltas."""
-    from .savings import _usage_count, _check_total
-
-    if host == "codex" and event["method"] == "thread/tokenUsage/updated":
-        params = event["params"]
-        total = params["tokenUsage"]["total"]
-        incoming = _usage_count(total, "inputTokens")
-        outgoing = _usage_count(total, "outputTokens")
-        _check_total({"total_tokens": total["totalTokens"]}, incoming + outgoing)
-        return params["threadId"], incoming, outgoing
-    if host == "claude" and event["type"] == "result":
-        models = event["modelUsage"]
-        if not isinstance(models, dict) or not models:
-            raise ValueError("Missing cumulative Claude counters")
-        inputs = ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
-        return (
-            event["session_id"],
-            sum(_usage_count(row, key) for row in models.values() for key in inputs),
-            sum(_usage_count(row, "outputTokens") for row in models.values()),
-        )
-    raise ValueError("Expected a cumulative host usage event")
-
-
-_MODEL_COUNTERS = ("model_sonnet", "model_opus", "model_haiku")
-
-
-def _model_counts(models):
-    """Project validated cumulative usage onto fixed buckets. Drop all host keys."""
-    fields = (
-        "inputTokens",
-        "cacheReadInputTokens",
-        "cacheCreationInputTokens",
-        "outputTokens",
-    )
-    totals = {}
-    for name, row in models.items():
-        match = re.fullmatch(
-            r"claude-(opus|sonnet|haiku)-[0-9](?:-[0-9]{1,2})?(?:-[0-9]{8})?", name
-        )
-        if match:
-            key = "model_" + match[1]
-            totals[key] = totals.get(key, 0) + sum(row[k] for k in fields)
-    return totals
-
-
-def _host_detail(host, event):
-    """Only cumulative subsets and reported USD. Never infer charges from token counts."""
-    if host == "codex":
-        total = event["params"]["tokenUsage"]["total"]
-        return dict(
-            cached=total.get("cachedInputTokens"),
-            reasoning=total.get("reasoningOutputTokens"),
-        )
-    return dict(
-        cached=sum(row["cacheReadInputTokens"] for row in event["modelUsage"].values()),
-        written=sum(
-            row["cacheCreationInputTokens"] for row in event["modelUsage"].values()
-        ),
-        usd=event.get("total_cost_usd"),
-        **_model_counts(event["modelUsage"]),
-    )
-
-
-def _counter_detail(row, incoming, outgoing):
-    detail = {}
-    for key, bound in (
-        ("cached", incoming),
-        ("written", incoming),
-        ("reasoning", outgoing),
-    ):
-        count = row.get(key)
-        if type(count) is int and 0 <= count <= bound:
-            detail[key] = count
-    if detail.get("cached", 0) + detail.get("written", 0) > incoming:
-        raise ValueError("Invalid input subtotals")
-    cost = row.get("usd")
-    if type(cost) in (int, float) and 0 <= cost <= 10**9:
-        detail["usd"] = cost
-    return detail | _validated_models(row, incoming + outgoing)
-
-
-def _validated_models(row, total):
-    models = {key: row[key] for key in _MODEL_COUNTERS if key in row}
-    if (
-        any(type(n) is not int or n < 0 for n in models.values())
-        or sum(models.values()) > total
-    ):
-        raise ValueError("Invalid model subtotals")
-    return models
-
-
 def _host_record(path):
-    from .savings import _usage_count
+    from .savings import _counter_detail, _usage_count
 
     row = live_record(path)
     when = _parse_time(row.get("updated_at"))
@@ -1758,6 +1666,8 @@ def record_host_usage(root, host, raw):
     """Upsert one host snapshot per workspace session, shared across Live tabs."""
     from .enterprise_ops import _acquire_file_lock, _release_file_lock, _thread_lock_for
 
+    from .savings import _host_counts, _host_detail, _counter_detail
+
     if len(raw) > 65536:
         raise ValueError("Oversized counter")
     event = json.loads(raw)
@@ -1782,6 +1692,8 @@ def record_host_usage(root, host, raw):
 
 def _update_host_record(path, incoming, outgoing, detail):
     reported = None
+    from .savings import _counter_detail
+
     thread = _usage_thread()
     if path.exists():
         before_in, before_out, previous, old, bound = _host_record(path)
@@ -1845,6 +1757,7 @@ def _host_rows(store):
 
 
 def _detail_totals(rows):
+    from .savings import _MODEL_COUNTERS
     from decimal import Decimal
 
     keys = set.intersection(*(set(row[3]) for row in rows)).difference(_MODEL_COUNTERS)
@@ -1854,6 +1767,8 @@ def _detail_totals(rows):
 
 
 def _recent_models(recent):
+    from .savings import _MODEL_COUNTERS
+
     totals = {}
     for key in _MODEL_COUNTERS:
         if count := sum(row[3].get(key, 0) for row in recent):
