@@ -805,6 +805,23 @@ def test_failed_batch_never_reports_acceptance(tmp_path):
     assert not state.accepted and memo._analysis_batch is None
 
 
+@pytest.mark.parametrize("width", range(6))
+def test_epoch_comparison_requires_identity_in_every_slot(width):
+    class NeverCompare:
+        def __eq__(self, other):
+            pytest.fail("comparison must not invoke user equality")
+
+    same = provider._same_helper_epoch
+    row = tuple(NeverCompare() for _ in range(width))
+    assert same((row,), (tuple(list(row)),))
+    assert not same(None, None)
+    assert not same((row,), ())
+    assert not same((row,), (row + (NeverCompare(),),))
+    for i in range(width):
+        changed = row[:i] + (NeverCompare(),) + row[i + 1 :]
+        assert not same((row, row), (row, changed))
+
+
 @pytest.mark.parametrize("failure", ["before", "during", "raise"])
 def test_batch_exit_rechecks_helpers_and_retires_invalid_models(
     tmp_path, monkeypatch, failure
