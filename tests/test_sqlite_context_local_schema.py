@@ -68,15 +68,47 @@ def test_executable_sqlite_repro_is_complete_only_in_its_local_scope(source):
     assert all("app_events" in q["scoped_tables"] for q in result["queries"])
 
 
-def test_sqlite_pragma_and_first_comprehension_iterable_keep_receiver_scope():
-    source = """import sqlite3
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
+            """import sqlite3
 with sqlite3.connect(':memory:') as db:
     db.execute('CREATE TABLE things(value TEXT)')
     db.execute('PRAGMA foreign_keys=ON')
     db.execute('BEGIN IMMEDIATE')
     columns = {row[1] for row in db.execute('PRAGMA table_info(things)')}
     db.execute('SELECT value FROM things')
-"""
+""",
+            id="test_sqlite_pragma_and_first_comprehension_iterable_keep_receiver_scope",
+        ),
+        pytest.param(
+            """import sqlite3
+def outer():
+    def inner():
+        with sqlite3.connect(':memory:') as local:
+            local.execute('CREATE TABLE things(value TEXT)')
+            return local.execute('SELECT value FROM things').fetchall()
+    return inner
+""",
+            id="test_nested_function_can_prove_its_own_connection",
+        ),
+        pytest.param(
+            """import sqlite3
+class Reader:
+    def read(self):
+        with sqlite3.connect(':memory:') as db:
+            db.execute('CREATE TABLE things(value TEXT)')
+            return db.execute('SELECT value FROM things').fetchall()
+""",
+            id="test_class_method_with_local_connection_has_its_queries_projected",
+        ),
+    ],
+)
+def test_sqlite_pragma_and_first_comprehension_iterable_keep_receiver_scope_cases(
+    case_0,
+):
+    source = case_0
     result = project(source)
     assert result["status"] == "COMPLETE", result["gaps"]
     assert result["queries"][-1]["tables"] == ["things"]
@@ -167,33 +199,6 @@ db = sqlite3.connect(':memory:')
 db.execute('PRAGMA busy_timeout=5000; PRAGMA writable_schema=ON')
 """)
     assert "python_sqlite_multiple_statements_unsupported:main.py" in result["gaps"]
-
-
-def test_nested_function_can_prove_its_own_connection():
-    source = """import sqlite3
-def outer():
-    def inner():
-        with sqlite3.connect(':memory:') as local:
-            local.execute('CREATE TABLE things(value TEXT)')
-            return local.execute('SELECT value FROM things').fetchall()
-    return inner
-"""
-    result = project(source)
-    assert result["status"] == "COMPLETE", result["gaps"]
-    assert result["queries"][-1]["tables"] == ["things"]
-
-
-def test_class_method_with_local_connection_has_its_queries_projected():
-    source = """import sqlite3
-class Reader:
-    def read(self):
-        with sqlite3.connect(':memory:') as db:
-            db.execute('CREATE TABLE things(value TEXT)')
-            return db.execute('SELECT value FROM things').fetchall()
-"""
-    result = project(source)
-    assert result["status"] == "COMPLETE", result["gaps"]
-    assert result["queries"][-1]["tables"] == ["things"]
 
 
 def test_witnessed_plain_field_context_keeps_unbound_context_explicit():

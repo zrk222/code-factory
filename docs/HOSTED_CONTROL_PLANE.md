@@ -17,6 +17,15 @@ SQLite leases across separate workspaces and explicitly separate disk cache
 directories. They do not certify shared caches, a deployed database or live
 production isolation. Review test changes before refreshing the source pins.
 
+CI also runs `factory enterprise tenant-isolation-audit --postgres-test-port PORT --json`
+against a fresh disposable PostgreSQL service on IPv4 loopback. Use only a
+dedicated test cluster. This option writes test records and creates a test role.
+It uses the `cf_isolation_test` database, the `postgres` account and
+`FACTORY_TEST_POSTGRES_PASSWORD`. It ignores ambient service and host settings.
+The signed `postgres_fixture_verified` flag requires the pinned database checks
+for row visibility, tenant operations and repair ownership to pass. Without
+the flag the local checks still run. Neither mode verifies a production tenant.
+
 ## Authority model
 
 ```mermaid

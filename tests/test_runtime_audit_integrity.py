@@ -1143,38 +1143,31 @@ def test_provider_profile308_ancestor_hooks_cannot_hide_as_absent_constructor(
     )
 
 
-def test_provider_profile308_definition_time_annotation_effect_is_rejected(monkeypatch):
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
+            "def __init__(self, message: effect() = None):\n    self.args = (message,)\n    self.message = message\n",
+            id="test_provider_profile308_definition_time_annotation_effect_is_rejected",
+        ),
+        pytest.param(
+            "def __init__(self, message=None):\n    if message is None:\n        yield message\n    self.args = (message,)\n    self.message = message\n",
+            id="test_provider_profile308_unselected_yield_invalidates_whole_constructor",
+        ),
+        pytest.param(
+            "def __init__(self, message: Registry[LocalBase] = None):\n    self.args = (message,)\n    self.message = message\n",
+            id="test_provider_profile308_custom_annotation_subscription_is_unknown",
+        ),
+        pytest.param(
+            "def __init__(self, /, message):\n    message.args = (self,)\n",
+            id="test_provider_profile308_positional_only_receiver_is_unsupported",
+        ),
+    ],
+)
+def test_provider_profile308(case_0, monkeypatch):
     from factoryline import finite_capture
 
-    constructor = "def __init__(self, message: effect() = None):\n    self.args = (message,)\n    self.message = message\n"
-    profile, sources = _provider_record308(monkeypatch, constructor)
-    assert (
-        finite_capture.provider_exception_record(
-            profile, sources, ast.parse("LocalError('fixed')", mode="eval").body
-        )
-        is None
-    )
-
-
-def test_provider_profile308_unselected_yield_invalidates_whole_constructor(
-    monkeypatch,
-):
-    from factoryline import finite_capture
-
-    constructor = "def __init__(self, message=None):\n    if message is None:\n        yield message\n    self.args = (message,)\n    self.message = message\n"
-    profile, sources = _provider_record308(monkeypatch, constructor)
-    assert (
-        finite_capture.provider_exception_record(
-            profile, sources, ast.parse("LocalError('fixed')", mode="eval").body
-        )
-        is None
-    )
-
-
-def test_provider_profile308_custom_annotation_subscription_is_unknown(monkeypatch):
-    from factoryline import finite_capture
-
-    constructor = "def __init__(self, message: Registry[LocalBase] = None):\n    self.args = (message,)\n    self.message = message\n"
+    constructor = case_0
     profile, sources = _provider_record308(monkeypatch, constructor)
     assert (
         finite_capture.provider_exception_record(
@@ -1218,19 +1211,6 @@ def test_provider_profile308_annotation_kinds_match_definition_semantics(
         profile, sources, ast.parse("LocalError('fixed')", mode="eval").body
     )
     assert (result is not None) is accepted
-
-
-def test_provider_profile308_positional_only_receiver_is_unsupported(monkeypatch):
-    from factoryline import finite_capture
-
-    constructor = "def __init__(self, /, message):\n    message.args = (self,)\n"
-    profile, sources = _provider_record308(monkeypatch, constructor)
-    assert (
-        finite_capture.provider_exception_record(
-            profile, sources, ast.parse("LocalError('fixed')", mode="eval").body
-        )
-        is None
-    )
 
 
 def test_provider_profile308_source_base_must_precede_derived_class(monkeypatch):
@@ -4141,25 +4121,25 @@ def test_public_enum_json_accepts_scalar_detail_comparison(tmp_path):
     ) in graph.witnesses()
 
 
-def test_public_enum_scalar_json_retains_signing_consumer(tmp_path):
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
+            "\nsigned = signer(ErrorCode.REGISTER_INVALID_PASSWORD)\n",
+            id="test_public_enum_scalar_json_retains_signing_consumer",
+        ),
+        pytest.param(
+            "    def __eq__(self, other):\n        return True\n",
+            id="test_public_enum_scalar_json_rejects_custom_equality",
+        ),
+    ],
+)
+def test_public_enum_scalar_json_re(case_0, tmp_path):
     source = _JSON_TEST.replace(
         '{"code": ErrorCode.REGISTER_INVALID_PASSWORD}',
         "ErrorCode.REGISTER_INVALID_PASSWORD",
     )
-    enum_source = (
-        _JSON_ENUM + "\nsigned = signer(ErrorCode.REGISTER_INVALID_PASSWORD)\n"
-    )
-    graph = _json_enum_graph(tmp_path, test_source=source, enum_source=enum_source)
-    assert graph.complete
-    assert not graph.witnesses()
-
-
-def test_public_enum_scalar_json_rejects_custom_equality(tmp_path):
-    source = _JSON_TEST.replace(
-        '{"code": ErrorCode.REGISTER_INVALID_PASSWORD}',
-        "ErrorCode.REGISTER_INVALID_PASSWORD",
-    )
-    enum_source = _JSON_ENUM + "    def __eq__(self, other):\n        return True\n"
+    enum_source = _JSON_ENUM + case_0
     graph = _json_enum_graph(tmp_path, test_source=source, enum_source=enum_source)
     assert graph.complete
     assert not graph.witnesses()
@@ -6277,30 +6257,30 @@ def test_native_helper_flow_reassignment_kills_old_fact_and_aliases_reach_return
     assert result["environment"]["value"] == "fixed"
 
 
-def test_native_helper_flow_fixed_return_kills_prior_input_fact():
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2"),
+    [
+        pytest.param(
+            "def helper(value):\n    value = 'safe'\n    return value\n",
+            "secret-taint",
+            "safe",
+            id="test_native_helper_flow_fixed_return_kills_prior_input_fact",
+        ),
+        pytest.param(
+            "def helper(value):\n    value = value\n    return value\n",
+            "prior-fact",
+            "prior-fact",
+            id="test_native_helper_flow_reads_old_definition_before_strong_update",
+        ),
+    ],
+)
+def test_native_helper_flow(case_0, case_1, case_2):
     from factoryline.finite_capture import evaluate_helper_flow
 
-    helper = _native_flow_function(
-        "def helper(value):\n    value = 'safe'\n    return value\n"
-    )
-    result = evaluate_helper_flow(
-        helper, {"value": "secret-taint"}, _native_flow_expression
-    )
+    helper = _native_flow_function(case_0)
+    result = evaluate_helper_flow(helper, {"value": case_1}, _native_flow_expression)
     assert result["status"] == "COMPLETE"
-    assert result["return_values"] == ("safe",)
-
-
-def test_native_helper_flow_reads_old_definition_before_strong_update():
-    from factoryline.finite_capture import evaluate_helper_flow
-
-    helper = _native_flow_function(
-        "def helper(value):\n    value = value\n    return value\n"
-    )
-    result = evaluate_helper_flow(
-        helper, {"value": "prior-fact"}, _native_flow_expression
-    )
-    assert result["status"] == "COMPLETE"
-    assert result["return_values"] == ("prior-fact",)
+    assert result["return_values"] == (case_2,)
 
 
 @pytest.mark.parametrize(
