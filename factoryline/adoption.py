@@ -83,12 +83,12 @@ from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module e
 from . import compat_sha as _sha
 import importlib.util
 import shutil
-import stat
 import subprocess
 import time
 from .e2e_proof import run_supervised_command
 from .repo_coordination import workspace_path_without_links as _janitor_inside
-from .runtime_audit_common import RuntimeAuditError, _linked_entry
+from .runtime_audit_common import RuntimeAuditError
+from .workspace_advisor import _workspace_inventory
 from itertools import islice
 from subprocess import SubprocessError
 from tempfile import TemporaryDirectory
@@ -156,115 +156,6 @@ def _scan_identity_projection(result: dict[str, Any]) -> dict[str, Any]:
                 if isinstance(finding, dict):
                     finding.pop("run_id", None)
     return identity
-
-
-_INVENTORY_IGNORED_DIRS = frozenset(
-    {
-        ".git",
-        ".hg",
-        ".svn",
-        ".factory",
-        ".venv",
-        "venv",
-        "node_modules",
-        "dist",
-        "build",
-        "__pycache__",
-    }
-)
-
-
-def _inventory_policy_entry(path, relative):
-    try:
-        info = path.lstat()
-    except OSError as exc:
-        return {"path": relative, "reason_code": _inventory_failure(exc)}
-    if _linked_entry(info):
-        return {"path": relative, "reason_code": "linked"}
-    if not stat.S_ISREG(info.st_mode):
-        return {"path": relative, "reason_code": "nonregular"}
-    return {"path": relative, "bytes": info.st_size}
-
-
-def _inventory_failure(exc):
-    if isinstance(exc, PermissionError):
-        return "permission"
-    return "missing" if isinstance(exc, FileNotFoundError) else "read_error"
-
-
-def _inventory_dirs(base, workspace, dirs, policy):
-    selected = []
-    for name in sorted(dirs):
-        path = base / name
-        code = "excluded" if name in _INVENTORY_IGNORED_DIRS else None
-        if not code:
-            try:
-                if not _linked_entry(path.lstat()):
-                    selected.append(name)
-                    continue
-                code = "linked"
-            except OSError as exc:
-                code = _inventory_failure(exc)
-        if policy is not None and name not in {".factory", ".git"}:
-            policy.append(
-                {
-                    "path": path.relative_to(workspace).as_posix(),
-                    "reason_code": code,
-                    "directory": True,
-                }
-            )
-    return selected
-
-
-def _workspace_inventory(
-    workspace: Path, *, limit: int = 10_000, policy=None
-) -> dict[str, Any]:
-    """Collect only relative file metadata for an immediate, safe assessment."""
-    rows: list[dict[str, Any]] = []
-    truncated = False
-
-    def inaccessible(exc):
-        if policy is not None:
-            rel = Path(exc.filename or workspace).relative_to(workspace).as_posix()
-            policy.append(
-                {"path": rel, "reason_code": _inventory_failure(exc), "directory": True}
-            )
-
-    for directory, dirnames, filenames in os.walk(
-        workspace, followlinks=False, onerror=inaccessible
-    ):
-        base = Path(directory)
-        dirnames[:] = _inventory_dirs(base, workspace, dirnames, policy)
-        for name in sorted(filenames):
-            path = base / name
-            entry = _inventory_policy_entry(
-                path, path.relative_to(workspace).as_posix()
-            )
-            if policy is not None:
-                policy.append(entry)
-            rows.append({"path": entry["path"], "bytes": entry.get("bytes", 0)})
-            if len(rows) >= limit:
-                truncated = True
-                break
-        if truncated:
-            break
-    suffixes = {"python": (".py",), **POLYGLOT_SUFFIXES, "docs": (".md", ".rst")}
-    totals = Counter(
-        "." + row["path"].rpartition(".")[2].lower()
-        for row in rows
-        if "." in row["path"]
-    )
-    counts = {
-        lang: sum(totals[ext] for ext in group) for lang, group in suffixes.items()
-    }
-    return {
-        "state": "ASSESSED" if rows else "INCOMPLETE",
-        "files_discovered": len(rows),
-        "files_truncated": truncated,
-        "file_types": counts,
-        "inventory_sha256": _sha(rows),
-        "scope": "relative file names and byte sizes only; source contents were not read",
-    }
 
 
 def _atomic_json(path: Path, payload: dict[str, Any]) -> Path:
@@ -2830,7 +2721,11 @@ def attach_stable_finding_ids(
         )
 
 
-def _validate_scan_profile(worker_config, deep, source_partition, oracle_options):
+def _validate_scan_profile(
+    worker_config, deep, source_partition, oracle_options, worktree
+):
+    if worktree and (not deep or source_partition):
+        raise ValueError("--worktree requires an unpartitioned deep workspace scan")
     if worker_config is not None and not deep:
         raise ValueError("--worker-config requires --deep")
     if source_partition and (deep or oracle_options):
@@ -2848,6 +2743,7 @@ def run_repo_scan(
     max_files: int | None = None,
     source_partition: tuple[int, int] | None = None,
     bind_static_scope: bool = False,
+    worktree: bool = False,
 ) -> dict[str, Any]:
     """Run every local audit lane unless explicitly restricted to static checks.
 
@@ -2855,7 +2751,9 @@ def run_repo_scan(
     workspace, but a clean result remains incomplete until the project supplies
     applicable runtime/test evidence.
     """
-    _validate_scan_profile(worker_config, deep, source_partition, oracle_options)
+    _validate_scan_profile(
+        worker_config, deep, source_partition, oracle_options, worktree
+    )
     from .review_audits import _validate_source_file_limit
 
     max_files = _validate_source_file_limit(max_files)
@@ -2908,6 +2806,15 @@ def run_repo_scan(
     if bind_static_scope and not deep and not source_partition:
         result["static_scope_sha256"] = _sha(["static-only", str(workspace)])
     _bind_file_policy(workspace, result, file_inputs, max_files, source_partition)
+    if worktree:
+        result["worktree"] = {
+            "state": "UNCOMMITTED",
+            "policy_sha256": result["file_policy"]["digest"],
+            "release_approval": False,
+        }
+        result["evidence_limits"].insert(
+            0, "Working files only. No commit binding or release approval."
+        )
     return _seal_repo_scan_result(result, security_error, source_partition, file_inputs)
 
 
@@ -3210,9 +3117,24 @@ sys.exit(code if seen["loaded"] or code != 0 else 86)
 """
 
 
-def _first_proof_inventory(root: Path, test=None, *, sources=None):
+def _changed_test_hints(changed):
+    changed_tests = set()
+    stems = set()
+    for name in changed or ():
+        if not name.endswith(".py"):
+            continue
+        path = Path(name)
+        if path.name.startswith("test_") or path.name.endswith("_test.py"):
+            changed_tests.add(name)
+        else:
+            stems.add(path.stem)
+    return changed_tests, stems
+
+
+def _first_proof_inventory(root: Path, test=None, *, sources=None, changed=None):
     """Count test-name hints and retain only bounded Python inputs for this invocation."""
-    files, counts, errors = [], Counter(), Counter()
+    files, preferred, counts, errors = [], [], Counter(), Counter()
+    changed_tests, stems = _changed_test_hints(changed)
     selected = test.split("::", 1)[0] if test else None
     total = 0
     for folder, dirs, names in os.walk(
@@ -3237,10 +3159,21 @@ def _first_proof_inventory(root: Path, test=None, *, sources=None):
                 if selected and path.relative_to(root).as_posix() != selected:
                     continue
                 total += 1
-                if len(files) < FIRST_PROOF_MAX_TEST_FILES:
+                if (
+                    changed
+                    and (
+                        path.relative_to(root).as_posix() in changed_tests
+                        or path.stem.removeprefix("test_").removesuffix("_test")
+                        in stems
+                    )
+                    and len(preferred) < FIRST_PROOF_MAX_TEST_FILES
+                ):
+                    preferred.append(path)
+                elif len(files) < FIRST_PROOF_MAX_TEST_FILES:
                     files.append(path)
             elif name.endswith(_PROOF_HINT_SUFFIXES):
                 _count_proof_hint(counts, folder, name)
+    files = (preferred + files)[:FIRST_PROOF_MAX_TEST_FILES]
     return files, {
         "python_test_files": len(files),
         "omitted_python_files": total - len(files),
@@ -3437,7 +3370,7 @@ def find_first_proof_candidates(root: Path) -> list[dict[str, Any]]:
 
 
 def _proof_selection(root, changed=None, test=None):
-    files, survey = _first_proof_inventory(root, test)
+    files, survey = _first_proof_inventory(root, test, changed=changed)
     cache, seen, out = {}, set(), []
     for path in files:
         candidates = _first_proof_test_candidates(root, path, cache, seen, test)
@@ -4068,12 +4001,12 @@ def _discovery_error(survey, test, since, changed_lines):
     ):
         return AdoptionError(
             "E_FIRST_PROOF_INCOMPLETE",
-            "Test discovery was incomplete. Narrow --root or select a readable pytest file with --test.",
+            "Test discovery was incomplete. Select a readable pytest file with --test or use --mine to choose a proof.",
         )
     if test:
         return AdoptionError(
             "E_FIRST_PROOF_TEST_NOT_FOUND",
-            f"{test} is not a pytest test here that calls a function defined in this repository",
+            f"{test} has no eligible pytest test calling a repository function that can be mutated. Use --mine to inspect candidates.",
         )
     if since or changed_lines is not None:
         return AdoptionError(

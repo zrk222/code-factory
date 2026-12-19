@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'nod
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { corpusDigest, summarize } from './scan_benchmark.mjs';
+import { corpusDigest, summarize, scanCosts } from './scan_benchmark.mjs';
 
 test('one-worker release timing pools only two matching five-run shards', t => {
   const workflow = readFileSync(new URL('../.github/workflows/audit-benchmark.yml', import.meta.url), 'utf8');
@@ -77,4 +77,17 @@ test('cold samples retain upper tails and resource spikes', () => {
   assert.equal(row.p99_seconds, 99);
   assert.equal(row.peak_parent_rss_bytes, 500);
   assert.throws(() => summarize({}, 1, [], {}), /invalid timings/);
+});
+
+test('one-file reference separates fixed and marginal cost without clipping noise', () => {
+  const base = {python_files:1, median_seconds:2, stable_output:true, sample_count:3,
+    workers:1, static_files_audited:1, host:{python:'3.11'}, overall_state:'INCOMPLETE'};
+  const full = {...base, python_files:101, static_files_audited:101, median_seconds:3};
+  assert.equal(scanCosts(base,full).incremental_ms_per_file,10);
+  assert.equal(scanCosts(base,full).estimated_fixed_seconds,1.99);
+  assert.equal(scanCosts(base,{...full,median_seconds:1}).incremental_ms_per_file,-10);
+  for (const mismatch of [{workers:2},{stable_output:false},{sample_count:2},{static_files_audited:100},
+      {host:{python:'3.12'}},{overall_state:'BLOCKED'},{python_files:1}]) {
+    assert.throws(()=>scanCosts(base,{...full,...mismatch}),/incomparable/);
+  }
 });

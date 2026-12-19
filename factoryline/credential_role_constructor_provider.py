@@ -2186,12 +2186,24 @@ def _helper_identity(value):
 
 
 def _same_helper_epoch(left, right):
+    # A single object and a (tag, function, code) triple dominate each scan.
+    # Compare identities only. Equal-looking replacements must invalidate reuse.
     if left is None or right is None or len(left) != len(right):
         return False
-    return left is right or all(
-        len(a) == len(b) and all(x is y for x, y in zip(a, b))
-        for a, b in zip(left, right)
-    )
+    if left is right:
+        return True
+    for a, b in zip(left, right):
+        if len(a) != len(b):
+            return False
+        if len(a) == 1:
+            same = a[0] is b[0]
+        elif len(a) == 3:
+            same = a[0] is b[0] and a[1] is b[1] and a[2] is b[2]
+        else:
+            same = all(x is y for x, y in zip(a, b))
+        if not same:
+            return False
+    return True
 
 
 _REGISTRY_PATH_HELPERS = (
@@ -2286,12 +2298,18 @@ class ClassChainMemo:
                 completed = True
         finally:
             self._analysis_batch = None
-            fresh = self.valid()
-            state.accepted = (
-                completed and fresh and helper_epochs_valid(state.helper_epoch)
-            )
-            if not state.accepted:
-                self.source_models.clear()
+            # Revalidation itself traverses the snapshot. Reject stale helpers
+            # before calling them and check for changes during validation.
+            try:
+                state.accepted = (
+                    completed
+                    and helper_epochs_valid(state.helper_epoch)
+                    and self.valid()
+                    and helper_epochs_valid(state.helper_epoch)
+                )
+            finally:
+                if not state.accepted:
+                    self.source_models.clear()
 
     def defers_validation(self, index, imports, classes, audit):
         """Allow batched analysis to defer validation only for the memo's matching index and current source views."""

@@ -131,6 +131,7 @@ _STAGES: tuple[dict[str, object], ...] = (
             "factory.langgraph_assurance",
             "factory.deep_audit_status",
             "factory.runtime_audit_status",
+            "factory.audit_status",
             "factory.runtime_coverage_status",
             "factory.search_audit_rules",
             "factory.repair_loop_status",

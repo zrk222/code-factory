@@ -1,5 +1,69 @@
 # Start here
 
+## Choose a workflow
+
+| Goal | Run from the Git root | What happens |
+| --- | --- | --- |
+| Check changes while you edit | `factoryd --panel` | Open the printed local link. Save feedback is advisory. Stage a change to check the actual index. Pause, resume or recheck from this tab. |
+| Build a named feature | `factory assemble checkout` | Run the selected mission and stop for any missing inputs or approvals. |
+| Do both | `factoryd --panel --assemble checkout` | A passing, nonempty staged audit can start the named mission once if the working tree matches. Watching continues during Assembly. |
+
+Replace `checkout` with your feature. Guided shows the current step, review choices
+and how to resume. Pro shows timings and evidence. Review requests never grant approval.
+
+Choose **Senior** to pin the project, Git revision, branch, audit scope, file and
+finding counts, First Proof result, duration and open issues above your work.
+Select the action on the right to inspect the highest-priority result or resume
+updates. A dash means no measurement. A save checks only the saved files, so
+a passing save leaves a staged warning or block visible.
+For an architecture decision, inspect the exact contract before using the ForgeLine gate.
+After a checkpoint, run `factory continue checkout` in the project. Check skipped stages
+and changes made by Assembly separately before release.
+
+Local automatic checks have no monthly allowance. Stop with Ctrl+C. Use
+`factoryd --once` for a single staged audit, or `factoryd --status` for a read-only
+summary. The optional `auto-audit` package extra installs a native event watcher.
+Without it, the daemon polls Git for dirty files. Save feedback covers up to
+64 files of 512 KiB each. An unsupported or unreadable batch reports incomplete.
+
+Trusted projects can add `--trust-tests` to run First Proof on staged changes.
+Project tests can access your environment and network. The default runs static
+checks only. Test and Assembly sessions use a read-only panel. Live never
+starts a paid scan or grants release authority. Keep `factory check` and CI
+as independent gates for required checks, including dependency and mobile evidence.
+
+## Daily checks
+
+For the current source build, install with Python 3.11 or newer. Run `factory check --staged`
+for offline feedback, then `factory first-proof --mine` to try one trusted test in a temporary copy.
+Use `factory first-proof --since HEAD` for a focused edit. Discovery checks changed tests
+and matching module names first within its bounded search. Review any omitted count.
+Use `--test path/to/test_file.py::test_name` to target a test that calls a local function.
+
+- **Hook** — `factory scan --pre-commit-config` prints the staged check and Janitor hooks.
+  Use `code-factory-check` in place of the old Python-only scan hook. An empty stage is
+  a no-op. WARN allows a commit with limitations. BLOCK and INCOMPLETE return 2.
+- **Full evidence** — `factory check --require-complete` also blocks an incomplete full
+  scan. The existing `--strict` requires the requested lanes. Staged analysis alone
+  rarely supplies full evidence. Use a clean revision for the PR gate.
+- **Setup** — `factory doctor` returns 1 for a missing or incompatible companion or
+  failed workflow or provenance check. `--strict` also requires Live readiness.
+  Run `factory adopt --verify-workers` to inspect the signed plan. A local policy
+  check cannot substitute for a native worker.
+- **While editing** — `factory scan --worktree --json` runs the local deep scan and
+  binds the file policy digest to a receipt marked UNCOMMITTED, even in a clean
+  checkout. Review gaps and exclusions. This never grants release approval.
+- **Automation** — `factory scan --explain` prints scope and codes without scanning.
+  `factory scan . --explain` runs the scan. Add `--detailed-exit-codes` to distinguish
+  0 pass, 1 findings, 2 blocked or invalid, 3 entitlement, 4 incomplete and 5 budget.
+  The default keeps the legacy exit codes. A file budget stop still blocks the gate.
+  `--partition` splits only Python static analysis.
+- **Test harnesses** — the human report shows TSJS-EVAL-001 as INFO for JS/TS
+  `.test` and `.spec` modules. Set `FACTORY_TEST_EVAL_LEVEL=original` for the
+  original label. JSON, raw findings and gates are unchanged.
+
+### Try one test
+
 **Before a commit**, stage the files you want checked and run this from the project root.
 
 ```text
@@ -182,6 +246,18 @@ and run the bundled benchmark with Node and Python 3.11 on PATH.
 node scripts/scan_benchmark.mjs .factory/bench-30 .factory/bench-30.json --generate 30 --runs 5 --workers 1 --python python
 ```
 
+To estimate fixed and marginal costs, generate a matching one-file reference
+and compare it to the larger corpus using the same interpreter and worker count.
+
+```sh
+python -m factoryline.runtime_audit_performance --generate .factory/bench-one 1
+node scripts/scan_benchmark.mjs .factory/bench-large .factory/bench-large.json --generate 1000 --reference .factory/bench-one --runs 3 --workers 1 --python python
+```
+
+The optional `costs` record includes the reference measurements, estimated
+fixed seconds and incremental milliseconds per file. This two-point fit is
+sensitive to startup noise and file complexity. It does not measure warm reuse.
+
 Create the parent `.factory` directory first if missing. Omit `--generate 30`
 to repeat on the same files. Compare the corpus hash, audited count and
 output hashes before interpreting timing. Each sample starts a new process
@@ -345,7 +421,7 @@ Text and JSON scans also run two quick advisory checks, shown as `fast` and
 
 They never change the scan state, verdict or exit code and are not part of the
 run receipt. Dependency lookup is off by default. `--no-fast-checks`
-skips both. `--sarif` output and the pre-commit hook do not run them. For PRs, `factory check --since BASE --check-deps` requires coverage for each
+skips both. `--sarif` skips both. The daily hook runs offline patterns without OSV. For PRs, `factory check --since BASE --check-deps` requires coverage for each
 recognized changed dependency file. It compares the file bytes with the input
 used for the lookup. Empty, removed, unsupported or changed manifests need
 review even if packages elsewhere came back clean. An external review alone
@@ -482,7 +558,7 @@ evidence. Other CI providers can invoke the CLI and retain the JSON as an artifa
 
 ### Install the full toolchain
 
-The core wheel supports Python 3.10+. Use Python 3.11+ for the full toolchain.
+Use Python 3.11+ for both core and the full toolchain on this branch.
 The package extra selects the published versions of SpecLine, ForgeLine, HSF,
 and Prestige that match the installed core.
 

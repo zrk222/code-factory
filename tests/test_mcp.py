@@ -218,6 +218,7 @@ def test_mcp_status_declares_default_stdio_and_zero_authority_boundary(tmp_path:
         "factory.intake_parameters_status",
         "factory.deep_audit_status",
         "factory.runtime_audit_status",
+        "factory.audit_status",
         "factory.search_audit_rules",
         "factory.audit_convergence_status",
         "factory.agent_bridge_status",
@@ -2874,6 +2875,22 @@ def test_lease_migration_failure_is_atomic(tmp_path, monkeypatch):
         ).fetchall()
 
 
+def test_factoryd_status_is_read_only_and_parameterless(tmp_path):
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "factory.audit_status"},
+    }
+    before = list(tmp_path.iterdir())
+    response = dispatch(request, tmp_path)
+    data = json.loads(response["result"]["content"][0]["text"])
+    assert data["status"] == {"state": "OFF", "authority": "advisory"}
+    request["params"]["arguments"] = {"root": "../elsewhere"}
+    assert "error" in dispatch(request, tmp_path)
+    assert list(tmp_path.iterdir()) == before
+
+
 def test_hollow_profile_serves_only_the_loop_tools(tmp_path, monkeypatch):
     from factoryline.mcp_setup import dispatch_hollow_profile
 
@@ -2891,7 +2908,7 @@ def test_hollow_profile_serves_only_the_loop_tools(tmp_path, monkeypatch):
     assert "factory.verify_fix" in init["instructions"]
     tools = call("tools/list")["result"]["tools"]
     assert {tool["name"]: tool["annotations"]["readOnlyHint"] for tool in tools} == {
-        "factory.audit_status": True,
+        "factory.hollow_status": True,
         "factory.mutant_diff": True,
         "factory.verify_fix": False,
     }
@@ -2902,12 +2919,12 @@ def test_hollow_profile_serves_only_the_loop_tools(tmp_path, monkeypatch):
     for name, arguments in (
         ("factory.mutant_diff", bad_id),
         ("factory.verify_fix", {}),
-        ("factory.audit_status", {"extra": 1}),
+        ("factory.hollow_status", {"extra": 1}),
         ("factory.verify_fix", {"snapshot_sha": "0" * 64, "mutant_ids": "a"}),
     ):
         response = call("tools/call", {"name": name, "arguments": arguments})
         assert response["error"]["code"] == -32602, name
-    empty = call("tools/call", {"name": "factory.audit_status"})["result"]
+    empty = call("tools/call", {"name": "factory.hollow_status"})["result"]
     assert empty["isError"] is True
     assert (
         "factory check --lanes hollow"
@@ -2916,7 +2933,7 @@ def test_hollow_profile_serves_only_the_loop_tools(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "factoryline.cli_deep_audit.hollow_status", lambda root: {"state": "clean"}
     )
-    done = call("tools/call", {"name": "factory.audit_status", "arguments": {}})[
+    done = call("tools/call", {"name": "factory.hollow_status", "arguments": {}})[
         "result"
     ]
     assert done["structuredContent"] == {"state": "clean"}

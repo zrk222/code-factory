@@ -122,7 +122,7 @@ caches per workspace in its user cache folder, never in the repository.
 
 | Tool | Does | Changes |
 |---|---|---|
-| `factory.audit_status` | Surviving mutants, whether the run is still current, the next step | nothing |
+| `factory.hollow_status` | Surviving mutants, whether the run is still current, the next step | nothing |
 | `factory.mutant_diff` | One survivor's unified diff, line and covering tests | nothing |
 | `factory.verify_fix` | Reruns the hollow lane and reports which mutants are now killed | runs tests |
 
@@ -138,7 +138,7 @@ add this block to `CLAUDE.md` or `AGENTS.md`:
 ```markdown
 ## Hollow-test verification (Code Factory)
 - After changing source code, run `factory check --lanes hollow --json`.
-- If mutants survive, call `factory.audit_status`, then `factory.mutant_diff`
+- If mutants survive, call `factory.hollow_status`, then `factory.mutant_diff`
   for each `mutant_id` with the returned `snapshot_sha`.
 - Fix tests only: make the covering test fail on that mutant. Never edit the
   production file to make a mutant disappear.

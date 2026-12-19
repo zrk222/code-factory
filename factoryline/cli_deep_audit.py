@@ -3193,7 +3193,7 @@ def _hollow_next(state: str, rows: list[dict]) -> str:
 
 
 def hollow_status(root: Path) -> dict:
-    """factory.audit_status: the latest hollow run, and whether it is still current."""
+    """factory.hollow_status: the latest hollow run, and whether it is still current."""
     run, current = _hollow_current(root)
     rows = [{key: row[key] for key in _HOLLOW_SUMMARY} for row in run["survivors"]]
     stale = current != run["snapshot_sha"]
@@ -3218,13 +3218,13 @@ def hollow_mutant(root: Path, mutant_id: str, snapshot_sha: str) -> dict:
     run, current = _hollow_current(root)
     if snapshot_sha != run["snapshot_sha"] or current != snapshot_sha:
         raise HollowUnavailable(
-            "That snapshot is no longer current. Call factory.audit_status for the "
+            "That snapshot is no longer current. Call factory.hollow_status for the "
             "latest snapshot_sha, or factory.verify_fix if you changed tests."
         )
     row = next((r for r in run["survivors"] if r["mutant_id"] == mutant_id), None)
     if row is None:
         raise HollowUnavailable(
-            f"{mutant_id} is not a survivor of this run. Call factory.audit_status."
+            f"{mutant_id} is not a survivor of this run. Call factory.hollow_status."
         )
     tests = ", ".join(row["covering_tests"]) or f"a test that calls {row['file']}"
     return {
@@ -3241,7 +3241,7 @@ def hollow_verify(root: Path, snapshot_sha: str, mutant_ids=None) -> dict:
     run = read_hollow_run(root)
     if run is None or run["snapshot_sha"] != snapshot_sha:
         raise HollowUnavailable(
-            "That snapshot is not the latest hollow run. Call factory.audit_status."
+            "That snapshot is not the latest hollow run. Call factory.hollow_status."
         )
     changed = [
         name

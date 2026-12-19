@@ -2896,6 +2896,8 @@ def _source_class_methods(node, allowed):
 def source_callback_snapshot_context(captured_imports, root, index, summaries=None):
     """Rebuild callback context using the captured in-workspace imports."""
 
+    if not captured_imports:
+        return {"callback_invokers": {}, "_callback_source_trees": {}}
     root = Path(root).resolve()
     imports = {}
     for local, value in captured_imports.items():
@@ -2908,7 +2910,7 @@ def source_callback_snapshot_context(captured_imports, root, index, summaries=No
         source = (root / value[0]).resolve()
         if source in index and source.is_relative_to(root):
             imports[local] = (source, value[1])
-    trees = {path: row[0] for path, row in index.items()}
+    trees = {source: index[source][0] for source, _ in imports.values()}
     invokers = source_callback_invokers(imports, trees, summaries)
     return {
         "callback_invokers": invokers,

@@ -35,6 +35,7 @@ _LIFECYCLE_CACHE_MAX_BYTES = 65_536
 _LIFECYCLE_RECEIPT_MAX_BYTES = 1_048_576
 _LIFECYCLE_READ_WORKERS = 8
 _PHASE_RECORD_LIMIT = 12
+_PROVENANCE_CACHE_ENTRIES = 64  # installs and worktrees share one cache folder
 _PHASE_NAMES = frozenset(
     {
         "entrypoint_startup",
@@ -380,11 +381,11 @@ def _write_provenance_cache(cache: Path, value: dict[str, Any]) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(value, stream, sort_keys=True)
         os.replace(temporary, cache)
-        for stale in cache.parent.glob(
-            "provenance-*.json"
-        ):  # keep only the current build's entry
-            if stale != cache:
-                stale.unlink(missing_ok=True)
+        entries = sorted(
+            cache.parent.glob("provenance-*.json"), key=lambda p: p.stat().st_mtime_ns
+        )
+        for stale in entries[:-_PROVENANCE_CACHE_ENTRIES]:  # oldest builds first
+            stale.unlink(missing_ok=True)
     except OSError:
         pass
 

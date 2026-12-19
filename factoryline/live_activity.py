@@ -3356,6 +3356,8 @@ def _valid_fleet_leases(leases, count, stamp):
 def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, Any]:
     """Project bounded state. Command arguments, logs, and source stay local."""
     workspace = root.resolve()
+    from .receipt_index import auto_audit_status
+
     operations, check = _workspace_operations(workspace, locate=_live_directory_at)
     activity = _command_activity(operations)
     window = int(time.monotonic()) // 5
@@ -3363,6 +3365,7 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
     summary = {
         **activity,
         "daily_check": check or None,
+        "auto_audit": auto_audit_status(workspace, _scope()[0]),
         "resolved_commands": sum(row.get("resolved", False) for row in operations),
         "assembly": assembly,
         "token_savings": _live_token_savings(workspace, window),
@@ -3804,8 +3807,6 @@ _LIVE_SSE_CONFIRM_SECONDS = 2.5  # Below the five-second read freshness limit.
 
 def _package_view(root, persisted_intent_view):
     """Check only the selected Assembly on explicit request, never on a poll."""
-
-    from . import compat_sha
 
     assembly = _assembly_view(root) or {}
     feature = assembly.get("feature")

@@ -1,5 +1,11 @@
 # Local MCP proof-context server
 
+Call `factory.audit_status` without arguments to read the current workspace's
+automatic audit. It reports time, scope, staged evidence hash, coverage state,
+bounded surviving mutation locations and a next action. Check the staged
+result even after a clean save. Missing and stale sessions require a new check.
+The tool cannot start a watcher, run tests, approve work or modify files.
+
 Code Factory exposes its existing local Graph Ops facts through a read-only
 MCP server. Stdio remains the simplest default. An opt-in Streamable HTTP
 adapter supports bounded stateless requests on loopback for local clients that

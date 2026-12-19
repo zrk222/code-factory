@@ -805,6 +805,62 @@ def test_failed_batch_never_reports_acceptance(tmp_path):
     assert not state.accepted and memo._analysis_batch is None
 
 
+@pytest.mark.parametrize("width", range(6))
+def test_epoch_comparison_requires_identity_in_every_slot(width):
+    class NeverCompare:
+        def __eq__(self, other):
+            pytest.fail("comparison must not invoke user equality")
+
+    same = provider._same_helper_epoch
+    row = tuple(NeverCompare() for _ in range(width))
+    assert same((row,), (tuple(list(row)),))
+    assert not same(None, None)
+    assert not same((row,), ())
+    assert not same((row,), (row + (NeverCompare(),),))
+    for i in range(width):
+        changed = row[:i] + (NeverCompare(),) + row[i + 1 :]
+        assert not same((row, row), (row, changed))
+
+
+@pytest.mark.parametrize("failure", ["before", "during", "raise"])
+def test_batch_exit_rechecks_helpers_and_retires_invalid_models(
+    tmp_path, monkeypatch, failure
+):
+    from factoryline import import_context as context
+
+    _, memo = _memo(tmp_path)
+    valid, children = memo.valid, context._direct_ast_children
+    calls = []
+
+    def observed():
+        calls.append(True)
+        if len(calls) == 2:
+            if failure == "raise":
+                raise RuntimeError("freshness check failed")
+            monkeypatch.setattr(
+                context, "_direct_ast_children", lambda *args: children(*args)
+            )
+        return valid()
+
+    def run():
+        with memo.analysis_batch() as state:
+            memo.source_models["temp"] = []
+            if failure == "before":
+                monkeypatch.setattr(
+                    context, "_direct_ast_children", lambda *args: children(*args)
+                )
+        assert not state.accepted
+
+    monkeypatch.setattr(memo, "valid", observed)
+    if failure == "raise":
+        with pytest.raises(RuntimeError, match="freshness check failed"):
+            run()
+    else:
+        run()
+    assert len(calls) == (1 if failure == "before" else 2)
+    assert memo._analysis_batch is None and not memo.source_models
+
+
 def test_candidate_independent_consumer_check_is_reused(tmp_path):
     path, memo = _memo(tmp_path)
     memo.audit._module_security_aliases = lambda tree: {}
@@ -3063,6 +3119,11 @@ def test_fingerprint_epoch_rejects_boundary_source_mutations(
         "_uncached_structural_ast_fingerprint",
         "_structural_ast_leaf_digest",
         "_structural_ast_fields",
+        "_direct_ast_children",
+        "_collect_comp_targets",
+        "_collect_import_bound_names",
+        "leaf-children",
+        "leaf-cardinality",
         "provider_walk",
         "provider_imports",
         "alias-imports",
@@ -3084,7 +3145,11 @@ def test_fingerprint_epoch_rejects_helper_binding_and_code_drift(
     from factoryline import import_context as context
     from factoryline import credential_role_identity_effects as identity
 
+    from factoryline import security_effect_audit as effects
+
     targets = {
+        "leaf-children": (effects, "_direct_ast_children"),
+        "leaf-cardinality": (effects, "_node_subtree_total"),
         "lease-factory": (context.fingerprint_epoch, "__wrapped__"),
         "binding-alias": (identity, "bind_fingerprint_epoch"),
         "alias-imports": (audit, "provider_imports"),

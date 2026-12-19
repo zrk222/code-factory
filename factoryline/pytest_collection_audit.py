@@ -100,10 +100,6 @@ def _pytest_name_matches(name, patterns):
 
 def _pytest_file_matches(relative, patterns):
     """Match basename globs and slash-containing globs against full paths."""
-    from .review_audits import (
-        Path,
-    )
-
     path = Path(relative)
     normalized = path.as_posix()
     return any(
@@ -116,10 +112,6 @@ def _pytest_file_matches(relative, patterns):
 
 def _pytest_test_disabled(node, parents, nodes):
     """Honor statically false module/class/function __test__ markers."""
-    from .review_audits import (
-        ast,
-    )
-
     scopes = [
         nodes[0],
         *(
@@ -136,10 +128,6 @@ def _pytest_test_disabled(node, parents, nodes):
 
 
 def _pytest_scope_test_disabled(scope):
-    from .review_audits import (
-        ast,
-    )
-
     for statement in getattr(scope, "body", ()):
         targets = (
             statement.targets
@@ -162,10 +150,6 @@ def _pytest_scope_test_disabled(scope):
 
 
 def _pytest_function_test_disabled(statement, function_name):
-    from .review_audits import (
-        ast,
-    )
-
     if not isinstance(statement, ast.Assign) or not (
         isinstance(statement.value, ast.Constant) and statement.value.value is False
     ):
@@ -265,7 +249,6 @@ def _pytest_collection_source_identity(
         MAX_BYTES,
         _security_source_bytes,
         _security_source_files,
-        ast,
         sha256,
     )
 
@@ -454,7 +437,7 @@ def _pytest_collection_hook_gap_reason(hooks):
 
 
 def _pytest_collection_hook_names(tree, is_conftest, is_test_module):
-    from .review_audits import ast, _FUNCTION_NODES, _PYTEST_COLLECTION_HOOKS
+    from .review_audits import _FUNCTION_NODES, _PYTEST_COLLECTION_HOOKS
 
     found = []
     for node in ast.walk(tree):
@@ -468,10 +451,6 @@ def _pytest_collection_hook_names(tree, is_conftest, is_test_module):
 
 
 def _pytest_plugin_declaration_active(node):
-    from .review_audits import (
-        ast,
-    )
-
     if not isinstance(node, (ast.Assign, ast.AnnAssign)):
         return False
     targets = node.targets if isinstance(node, ast.Assign) else [node.target]

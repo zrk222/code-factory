@@ -1988,8 +1988,10 @@ def test_cli_replay_execute_refuses_tampered_trace(tmp_path, capsys):
 def test_cli_doctor_is_windows_console_safe(capsys):
     from factoryline.cli import main
 
-    assert main(["doctor"]) == 0
+    code = main(["doctor"])
     out = capsys.readouterr().out
+    assert "factory adopt --verify-workers" in out
+    assert code == int("Install or upgrade incompatible bricks" in out)
     assert any(word in out for word in ("compatible", "incompatible", "missing"))
 
 
@@ -2685,6 +2687,51 @@ def test_provenance_is_cached_across_processes_until_a_source_file_changes(
     telemetry._cached_provenance.cache_clear()
 
 
+def test_provenance_cache_keeps_other_installs_and_prunes_the_oldest(
+    tmp_path, monkeypatch
+):
+    import os
+
+    import factoryline.ops_telemetry as telemetry
+
+    monkeypatch.setattr(telemetry, "_PROVENANCE_CACHE_ENTRIES", 3)
+    for age in range(4):
+        entry = tmp_path / f"provenance-install{age}.json"
+        entry.write_text("{}")
+        os.utime(entry, ns=(age * 10**9, age * 10**9))
+    current = tmp_path / "provenance-current.json"
+    telemetry._write_provenance_cache(current, {"schema": "factoryline.provenance.v1"})
+    assert sorted(path.name for path in tmp_path.glob("provenance-*.json")) == [
+        "provenance-current.json",
+        "provenance-install2.json",
+        "provenance-install3.json",
+    ]
+
+
+def test_bare_factory_parses_without_building_every_command_parser(monkeypatch):
+    from factoryline import cli
+
+    monkeypatch.setattr(cli, "_build_parser", lambda **_: pytest.fail("full parser"))
+    assert cli._parse_command([])[1].cmd is None
+
+
+def test_help_writes_no_lifecycle_receipt_but_a_bad_flag_still_does(
+    tmp_path, monkeypatch
+):
+    from factoryline import cli
+    from factoryline.ops_telemetry import LIFECYCLE_DIR
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FACTORYLINE_CACHE_DIR", str(tmp_path / "cache"))
+    with pytest.raises(SystemExit) as helped:
+        cli.main(["scan", "--help"])
+    assert helped.value.code == 0 and not (tmp_path / LIFECYCLE_DIR).exists()
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["scan", "--no-such-flag"])
+    assert refused.value.code == 2
+    assert len(list((tmp_path / LIFECYCLE_DIR).glob("*.json"))) == 1
+
+
 def test_provenance_key_walks_once_and_matches_the_per_file_stat_key(tmp_path):
     import hashlib
 
@@ -3238,3 +3285,27 @@ def test_contract_shared_primitives_validate_and_persist_atomically(tmp_path):
             error_type=CodedError,
             code="E_CAND",
         )
+
+
+def test_doctor_missing_brick_always_requires_setup(capsys, monkeypatch):
+    from types import SimpleNamespace
+    from factoryline import cli
+
+    module = SimpleNamespace(name="specline")
+    check = SimpleNamespace(
+        ok=False,
+        installed=False,
+        version=None,
+        minimum="0.6.1",
+        missing_commands=[],
+        package="code-factory-1-spec",
+        version_mismatch=False,
+    )
+    workflow = {"ok": False, "reason": "missing", "provenance_ok": False}
+    monkeypatch.setattr(
+        cli, "_doctor_checks", lambda **_: ([module], [(check, workflow)])
+    )
+    assert cli.main(["doctor", "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["ok"] is False
+    assert cli.main(["doctor"]) == 1
+    assert "[factory]" in capsys.readouterr().out

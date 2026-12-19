@@ -1056,6 +1056,11 @@ _TOOL_SPECS: tuple[tuple[str, str, dict[str, object] | None], ...] = (
         None,
     ),
     (
+        "factory.audit_status",
+        "Read bounded local automatic audit status; it never dispatches tests, edits, or changes gates.",
+        None,
+    ),
+    (
         "factory.search_audit_rules",
         "Search the bounded six-lane rejection inventory to select relevant rules without executing an audit or changing a gate.",
         _obj(
@@ -1415,7 +1420,7 @@ def tool_definitions(annotations: dict[str, object]) -> list[dict[str, object]]:
 # Hollow-test loop profile: `factory mcp serve --profile hollow` -----------
 HOLLOW_INSTRUCTIONS = (
     "Hollow-test loop. After `factory check --lanes hollow` reports surviving "
-    "mutants: 1) call factory.audit_status; 2) for each mutant_id call "
+    "mutants: 1) call factory.hollow_status; 2) for each mutant_id call "
     "factory.mutant_diff with the snapshot_sha; 3) change tests only so they fail "
     "on that mutant, never the production file; 4) call factory.verify_fix with the "
     "same snapshot_sha; 5) repeat with the new snapshot_sha until no mutant survives. "
@@ -1426,7 +1431,7 @@ _MUTANT_ID = {"type": "string", "pattern": "^[0-9a-f]{16}$"}
 _HOLLOW_HEX = {"mutant_id": 16, "snapshot_sha": 64}
 _HOLLOW_SPECS = (
     (
-        "factory.audit_status",
+        "factory.hollow_status",
         "Latest hollow-lane run for this workspace: surviving mutants, whether the "
         "snapshot is still current, and the next step. Read-only.",
         dict(_NO_ARGS),
@@ -1513,7 +1518,7 @@ def _hollow_call(root: Path, params: object) -> dict[str, object]:
     name = params["name"]
     arguments = _hollow_arguments(name, params.get("arguments", {}))
     try:
-        if name == "factory.audit_status":
+        if name == "factory.hollow_status":
             payload = lanes.hollow_status(root)
         elif name == "factory.mutant_diff":
             payload = lanes.hollow_mutant(
