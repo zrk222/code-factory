@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 from functools import lru_cache
 from importlib import import_module
+from . import SCAN_LEGEND
 from .cli_foundations import (
     COMMON_PARSERS,
     _doctor_json,
@@ -4739,8 +4740,6 @@ def main(argv=None) -> int:
     started = time.monotonic()
     values = list(sys.argv[1:] if argv is None else argv)
     if values == ["scan", "--explain"]:
-        from .cli_bootstrap import SCAN_LEGEND
-
         print(SCAN_LEGEND)
         return 0
     root = _root_from_argv(values, Path.cwd())

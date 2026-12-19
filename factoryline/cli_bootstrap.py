@@ -12,6 +12,7 @@ import sys
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from . import SCAN_LEGEND
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -375,9 +376,3 @@ def optimal_worker_count(
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
-
-SCAN_LEGEND = """Scan scope · Python static analysis, advisory local patterns and configured workers.
-Run factory adopt --verify-workers to check the signed plan. Use factory scan . --explain to scan.
-Default exits · 0=no blocking checks, 1=--fail-on findings, 2=blocked, invalid, high findings or unmet strict policy, 3=entitlement.
-With --detailed-exit-codes · 0=PASS, 1=FINDINGS, 2=BLOCKED, 3=ENTITLEMENT, 4=INCOMPLETE, 5=BUDGET."""
