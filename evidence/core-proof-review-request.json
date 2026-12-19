@@ -1571,6 +1571,7 @@
         "deploy/meta-connector/checkout.mjs",
         "deploy/meta-connector/checkout.test.mjs",
         "specs/meta-connector-rest-v1.ssat.yaml",
+        "smoke/meta-connector-rest-v1.json",
         "deploy/meta-connector/env.example",
         "public/meta-connector/index.html",
         "public/meta-connector/privacy.html",

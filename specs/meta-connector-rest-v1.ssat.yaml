@@ -24,6 +24,9 @@ modules:
         args: ["environ: Mapping[str, Any]", "start_response: Callable"]
         returns: "list[bytes]"
         doc: "Route the isolated Vercel function to the connector resource."
+dependencies:
+  - from: meta_connector_vercel
+    to: meta_connector_api
 invariants:
   - name: meta_connector_never_runs_repository_code
     forbid_pattern: "subprocess|spawnSync|os.system|shell=True"
