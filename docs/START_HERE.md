@@ -38,9 +38,10 @@ The repository keeps its acceptance contracts in `specs/ssat/`. Assembly and
 `factory continue` look first in `specs/`, then `specs/ssat/`, then the two
 legacy root locations. Existing projects can leave their files in place.
 
-Run `factoryd --panel` from the main distribution for local checks. Add the
-companions with `uv tool install 'factoryline-code-factory[assembly]'` when
-you want Assembly. The existing `[factory]` extra uses the same pins.
+Run `factoryd --panel` from the main distribution for local checks. On
+0.54.1, add the companions with `uv tool install 'factoryline-code-factory[factory]'`
+when you want Assembly. The source checkout adds `[assembly]` as an alias
+with the same pins. It is unavailable in the 0.54.1 wheel.
 Only an explicit feature request can start Assembly.
 
 For contributors, `uv build --all-packages --wheel` builds the main CLI and

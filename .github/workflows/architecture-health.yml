@@ -69,13 +69,16 @@ jobs:
           set -euo pipefail
           env_dir="$RUNNER_TEMP/cf-boundaries"
           python -m venv "$env_dir"
-          "$env_dir/bin/python" -m pip install import-linter==2.5.2
+          "$env_dir/bin/python" -m pip install import-linter==2.5.2 uv==0.12.5
           PYTHONPATH="factoryline:packages/factory-mcp:packages/factory-ui:packages/factory-assembly" "$env_dir/bin/lint-imports" --no-cache
-          cp -R factoryline/factory_core packages/factory-* "$env_dir/"
-          python -m pip wheel --no-deps -w "$env_dir/dist" "$env_dir/factory_core" "$env_dir"/factory-*
+          "$env_dir/bin/uv" build --all-packages --wheel --out-dir "$env_dir/dist"
           for name in core mcp ui assembly; do
             python -m pip install --no-index --find-links "$env_dir/dist" --target "$env_dir/$name" "factoryline-$name"
           done
+          PYTHONPATH="$env_dir/ui" "$env_dir/ui/bin/factory-audit-ui" | grep -F 'OFF'
+          echo '{"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":"factory.audit_status"}}' |
+            PYTHONPATH="$env_dir/mcp" "$env_dir/mcp/bin/factory-audit-mcp" |
+            python -c 'import json,sys; assert json.load(sys.stdin)["result"]["structuredContent"]["state"]=="OFF"'
           "$env_dir/bin/python" -I -S - "$env_dir" <<'PY'
           import sys
           from pathlib import Path
@@ -94,7 +97,7 @@ jobs:
         run: |
           set -euo pipefail
           clean="$RUNNER_TEMP/cf-clean"
-          python -m pip wheel -w "$clean/wheels" .
+          python -m pip wheel -w "$clean/wheels" "$RUNNER_TEMP"/cf-boundaries/dist/factoryline_code_factory-*.whl
           python -m venv "$clean/env"
           "$clean/env/bin/python" -m pip install --no-index --find-links "$clean/wheels" factoryline-code-factory
           git init -q "$clean/app"

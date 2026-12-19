@@ -15,7 +15,7 @@ def next_step(root, feature):
         and row.get("assembly") is None
         and row.get("receipt_sha256")
         and isinstance(feature, str)
-        and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}", feature)
+        and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", feature)
     )
     return {
         "command": ["factoryd", "--once", "--assemble", feature] if ready else None,

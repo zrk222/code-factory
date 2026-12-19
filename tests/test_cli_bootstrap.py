@@ -5314,6 +5314,8 @@ row=next_step(root,"checkout")
 assert row["command"]==["factoryd","--once","--assemble","checkout"]
 assert row["approval"] is False
 assert next_step(root,"-bad")["command"] is None
+assert next_step(root,"a"*64)["command"][-1]=="a"*64
+assert next_step(root,"a"*65)["command"] is None
 os.environ["T3CODE_THREAD_ID"]="other"
 assert call({})["result"]["structuredContent"]["state"]=="OFF"
 assert "OFF" in summary(root) and next_step(root,"checkout")["command"] is None
