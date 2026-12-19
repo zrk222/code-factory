@@ -375,6 +375,13 @@
         "candidate_tag": "v0.54.1",
         "environment": "pypi",
         "owner_request": "Approve the v0.54.1 core-only exception"
+      },
+      {
+        "version": "0.54.2",
+        "channel": "core",
+        "candidate_tag": "v0.54.2",
+        "environment": "pypi",
+        "owner_request": "Publish 0.54.2 with a one-time core-only exception after all checks and signing pass"
       }
     ]
   },

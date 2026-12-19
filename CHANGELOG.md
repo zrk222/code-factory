@@ -1,12 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.54.2 (2026-12-19)
+
+- Choose audit units for daily checks. The MCP hollow-test loop and stop gate keep repairs tied to verification (#849).
+- Full local CLI scans no longer consume an allowance (#850). Assembly and continuation now find contracts under `specs/ssat/` while keeping existing project paths usable (#851).
+- The distribution includes the full Apache-2.0 terms and updated notices (#852). CLI and standalone clients read the selected app and T3 thread, keeping unrelated audit states separate (#853).
+- Release checks recognize release-candidate tags and verify wheel and source archive contents against an allowlist (#854, #855).
+- Benchmark descriptions distinguish model judgments from the outstanding human audit. The attribution example is illustrative (#856). Q16 remains unscored. Live paid redemption and production tenant isolation remain unverified.
 
 - Added an `[assembly]` alias for the pinned companion tools and isolated
   the local audit status reader from Assembly, MCP and UI dependencies.
   Stale or malformed telemetry cannot authorize an Assembly handoff.
 
-- Local CLI audits are unlimited, including workspace, static and deep scans. The 0.54.1 wheel retains its scheduled workspace quota. Proof Agent allowances, external service terms and scan verdicts are unchanged.
+- Proof Agent allowances, external service terms and scan verdicts are unchanged. The one-time cadence exception covers core v0.54.2 only.
 
 ## 0.54.1 (2026-12-19)
 
