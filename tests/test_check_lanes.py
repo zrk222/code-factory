@@ -315,7 +315,7 @@ def test_real_ruff_run_reports_lint_problems_in_changed_files_only(repo):
 
     lint = result["stages"][0]["steps"][0]
     assert (lint["name"], lint["state"]) == ("lint", "fail")
-    assert "F401" in lint["detail"] and "app.py" in lint["detail"]
+    assert "app.py:1:8: F401" in lint["detail"]
     assert result["verdict"] == "FAIL"
 
 

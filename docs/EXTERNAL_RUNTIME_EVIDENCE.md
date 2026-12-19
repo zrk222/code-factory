@@ -124,10 +124,41 @@ literals in recognized destination fields. The server connection setting
 does not widen target scope. This is a mistake guard. The server must still
 validate the signed engagement and enforce scope for every operation.
 
-From a checkout with test dependencies, run the local reference fixture
-without a private service or live key.
+#### Run the offline reference server
 
-    python -m pytest -q tests/test_redteam_bridge.py
+From the repository root with the current package and test dependencies installed, run the
+following in a terminal. It serves synthetic responses on a random loopback
+port. It never runs a probe or forwards a request.
+
+```sh
+python -c "import runpy; runpy.run_path('tests/test_redteam_bridge.py', run_name='__main__')"
+```
+
+In a second terminal, create an empty scratch directory and run the commands
+from inside it. Replace `PORT` with the printed port. Use only the example
+key below. Running `wire` in your usual workspace would replace its binding.
+
+```sh
+factory redteam wire --url http://127.0.0.1:PORT/api/mcp --key offline-fixture
+factory redteam status
+factory redteam doctor
+factory redteam call platform_health --json
+factory redteam submit platform_health --json
+factory redteam jobs --json
+factory redteam report offline-demo --wait --json
+```
+
+Expect 25 simulated tool names and a job called `offline-demo`. Only the
+health and job examples above are implemented. A finished transport job
+returns a **synthetic INCOMPLETE report with exit 5** because no audit ran.
+Stop the fixture with Ctrl+C. For an authorized private service, use a
+protected `--key-file` instead of typing a real key on the command line.
+Use the actual job ID returned by `submit` and review the report's coverage.
+
+For offline CI, run the fixture test. It starts and shuts down its own server
+and checks the synthetic marker and expected exit code.
+
+    python -m pytest -q tests/test_redteam_bridge.py -k offline_cli
 
 The fixture binds a temporary loopback server and returns synthetic results.
 It covers refusal before transport, pending jobs, completion and report

@@ -324,6 +324,10 @@ def _serve_rpc(handler_fn):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             length = int(self.headers.get("content-length", 0))
+            if not 0 < length <= 65536:
+                self.send_error(413)
+                return
+            self.connection.settimeout(3)
             req = json.loads(self.rfile.read(length))
             status_code, content_type, body = handler_fn(
                 req, self.headers.get("authorization")
@@ -1424,25 +1428,54 @@ def test_load_today_ignores_unrelated_checks_and_cancelled_is_not_ready():
     assert "not checked" in actual
 
 
-def _offline_brief(req, _auth):
-    """Return synthetic fixture data only. No tool execution or proxying."""
-    params = req.get("params") or {}
+def _offline_payload(params):
+    name = params.get("name")
     args = params.get("arguments") or {}
-    if (req.get("method"), params.get("name"), args.get("job_id")) != (
-        "tools/call",
-        "job_report",
-        "offline-demo",
-    ):
-        result = {"error": {"code": -32601, "message": "Offline report fixture only"}}
-    else:
-        brief = {
-            "job_id": "offline-demo",
-            "status": "INCOMPLETE",
-            "synthetic": True,
-            "notice": "Fixture only. No audit ran.",
-            "findings": [],
+    job = {"job_id": "offline-demo", "synthetic": True, "status": "DONE"}
+    if name == "platform_health":
+        return {"synthetic": True, "service": "offline fixture"}
+    if name == "job_submit" and args == {"tool": "platform_health", "args": {}}:
+        return dict(job, status="QUEUED")
+    if name == "job_list":
+        return {"synthetic": True, "jobs": [job]}
+    if args == {"job_id": "offline-demo"}:
+        if name == "job_status":
+            return job
+        if name == "job_report":
+            return dict(
+                job,
+                status="INCOMPLETE",
+                notice="Fixture only. No audit ran.",
+                findings=[],
+            )
+    return None
+
+
+def _offline_brief(req, auth):
+    """Loopback protocol fixture. No tool execution, credentials or proxying."""
+    if auth != "Bearer offline-fixture":
+        return 401, "application/json", "{}"
+    result = {
+        "error": {
+            "code": -32601,
+            "message": "Offline fixture supports platform_health only",
         }
-        result = {"result": {"content": [{"type": "text", "text": json.dumps(brief)}]}}
+    }
+    if req.get("method") == "tools/list":
+        result = {
+            "result": {
+                "tools": [
+                    {"name": n, "description": "Synthetic contract fixture only"}
+                    for n in sorted(rb.EXPECTED_TOOLS_V2)
+                ]
+            }
+        }
+    elif req.get("method") == "tools/call":
+        payload = _offline_payload(req.get("params") or {})
+        if payload:
+            result = {
+                "result": {"content": [{"type": "text", "text": json.dumps(payload)}]}
+            }
     return (
         200,
         "application/json",
@@ -1450,10 +1483,36 @@ def _offline_brief(req, _auth):
     )
 
 
+def test_offline_cli_covers_the_whole_transport_without_a_service(tmp_path, capsys):
+    server, url = _serve_rpc(_offline_brief)
+
+    def run(*args, expected=0):
+        assert (
+            factory_main(["redteam", *args, "--workspace", str(tmp_path), "--json"])
+            == expected
+        )
+        return json.loads(capsys.readouterr().out)
+
+    try:
+        run("wire", "--url", url, "--key", "offline-fixture")
+        assert run("doctor")["tools_live"] == 25
+        assert run("call", "platform_health")["result"]["synthetic"]
+        job = run("submit", "platform_health")["result"]["job_id"]
+        assert job == "offline-demo"
+        assert run("jobs")["result"]["jobs"][0]["job_id"] == job
+        brief = run("report", job, "--wait", expected=5)["result"]
+        assert brief["synthetic"] and brief["status"] == "INCOMPLETE"
+        assert rb.submit_job(tmp_path, "route_inventory")["state"] != "OK"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_offline_brief_never_claims_a_real_audit(tmp_path):
     server, url = _serve_rpc(_offline_brief)
     try:
-        ws = _wired(tmp_path, url)
+        ws = tmp_path
+        rb.wire(ws, url=url, key="offline-fixture")
         result = rb.fetch_report(ws, "offline-demo")
         assert result["result"]["synthetic"] is True
         assert result["result"]["status"] == "INCOMPLETE"
@@ -1467,7 +1526,8 @@ if __name__ == "__main__":
     demo, address = _serve_rpc(_offline_brief)
     try:
         print(
-            f"Offline report fixture only at {address} (job offline-demo)", flush=True
+            f"Synthetic loopback service at {address} (use only the literal key offline-fixture)",
+            flush=True,
         )
         demo_thread = threading.Event()
         demo_thread.wait()

@@ -2660,7 +2660,9 @@ def _apply_scan_gate(result: dict, args: Any, baseline, completed: bool) -> int:
         result["scan_sha256"] = compat_sha(result)
         result["run_receipt_sha256"] = compat_sha(result)
     if getattr(args, "detailed_exit_codes", False):
-        return _detailed_scan_exit(result, gate, completed)
+        return _detailed_scan_exit(
+            result, gate, completed, getattr(args, "require_complete", False)
+        )
     code = {"PASS": 0, "FAIL": 1 if fail_on else 2}.get(gate["decision"], 2)
     if getattr(args, "require_complete", False) and (
         result.get("state") != "PASS" or result.get("verdict") != "PASS"
@@ -2669,7 +2671,7 @@ def _apply_scan_gate(result: dict, args: Any, baseline, completed: bool) -> int:
     return code if completed else 2
 
 
-def _detailed_scan_exit(result, gate, completed):
+def _detailed_scan_exit(result, gate, completed, require_complete=False):
     coverage = result.get("static_security", {}).get("audit_coverage", {})
     if coverage.get("python_ast_security", coverage).get("reason") == "BUDGET":
         return 5
@@ -2679,7 +2681,13 @@ def _detailed_scan_exit(result, gate, completed):
         return 1
     if "INCOMPLETE" in (result.get("state"), result.get("verdict")):
         return 4
-    return 0 if result.get("state") == result.get("verdict") == "PASS" else 2
+    # A reviewed baseline can clear the gate without changing the raw receipt.
+    allowed = ("PASS",) if require_complete else ("PASS", "BLOCKED")
+    if gate["decision"] == "PASS" and all(
+        result.get(k) in allowed for k in ("state", "verdict")
+    ):
+        return 0
+    return 2
 
 
 def _update_scan_baseline(args: Any, result: dict, baseline, completed: bool) -> int:
