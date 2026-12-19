@@ -3237,6 +3237,21 @@ def test_capture_workflow_audit_rejects_redirected_evidence(tmp_path):
     assert not recheck()
 
 
+def test_workflow_audit_specforge_loader_keeps_two_value_contract(tmp_path):
+    from factoryline import workflow_audit
+
+    raw = b'{"schema": "test.input.v1", "count": 1}\n'
+    (tmp_path / "sample.json").write_bytes(raw)
+    fields = {"schema", "count"}
+    data, digest = workflow_audit._load_input(
+        tmp_path, "sample.json", "test.input.v1", fields
+    )
+    assert data == json.loads(raw)
+    assert digest == hashlib.sha256(raw).hexdigest()
+    with pytest.raises(workflow_audit.JourneyProofError):
+        workflow_audit._load_input(tmp_path, "sample.json", "test.input.v2", fields)
+
+
 @pytest.mark.parametrize("drift", [False, True])
 def test_workflow_audit_reuses_repeated_artifacts_with_fresh_recheck(
     tmp_path, monkeypatch, drift
