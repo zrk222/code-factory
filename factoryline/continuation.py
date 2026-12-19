@@ -11,7 +11,7 @@ from typing import Any
 
 from .assembly import _bounded_json, assemble, resolve_continuation_release_contract
 from . import compat_sha, file_sha256, is_sha256_hex
-from .contract import publish_file_exclusive, write_atomic_json
+from .contract import _ssat_contract, publish_file_exclusive, write_atomic_json
 from .repo_coordination import workspace_path_without_links
 from .run_metrics import _normalize_usage, retry_count, write_run_receipt
 
@@ -64,15 +64,8 @@ def resolve_feature(root: Path, feature: str | None) -> tuple[str, bool]:
 
 def resolve_ssat(root: Path, feature: str) -> Path | None:
     """Return the first supported exact SSAT contract path, never a fuzzy match."""
-    root = Path(root).resolve()
-    for path in (
-        root / "specs" / f"{feature}.ssat.yaml",
-        root / f"{feature}.ssat.yaml",
-        root / f"{feature}.adoption.ssat.yaml",
-    ):
-        if path.is_file():
-            return path
-    return None
+    path = _ssat_contract(Path(root).resolve(), feature)
+    return path if path.is_file() else None
 
 
 def _next_action(paused_at: str, feature: str) -> dict[str, Any]:

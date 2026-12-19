@@ -3,7 +3,7 @@ name: Validate Full-Stack UX Harness Contract
 on:
   pull_request:
     paths:
-      - "full-stack-ux-harness-v1.ssat.yaml"
+      - "specs/ssat/full-stack-ux-harness-v1.ssat.yaml"
       - "factoryline/full_stack_ux_spec.py"
       - "factoryline/full_stack_ux_harness.py"
       - "tests/test_full_stack_ux_*.py"
@@ -14,7 +14,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "full-stack-ux-harness-v1.ssat.yaml"
+      - "specs/ssat/full-stack-ux-harness-v1.ssat.yaml"
       - "factoryline/full_stack_ux_spec.py"
       - "factoryline/full_stack_ux_harness.py"
       - "tests/test_full_stack_ux_*.py"
@@ -51,7 +51,7 @@ jobs:
       - name: Validate the checked-in SSAT contract
         run: >-
           python -m factoryline.cli quality-harness spec-validate
-          full-stack-ux-harness-v1.ssat.yaml --root .
+          specs/ssat/full-stack-ux-harness-v1.ssat.yaml --root .
           --out .factory/quality-harness/ci-full-stack-ux-harness.json --json
 
       - name: Replay the immutable receipt
