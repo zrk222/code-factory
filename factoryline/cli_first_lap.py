@@ -511,6 +511,10 @@ def _check_options(sub: Any) -> None:
             "--redteam-" + key, help=meaning + " for an offline PR review"
         )
     check.add_argument("--json", action="store_true")
+    check.add_argument("--diff", action="store_true", help="run every diff lane")
+    check.add_argument("--lanes", help="diff lanes to run: lint,hollow,security")
+    check.add_argument("--install-hooks", action="store_true", help="add Lefthook jobs")
+    check.add_argument("--receipt", help="also write the lane result to this path")
 
 
 DAILY_PARSERS = {
@@ -2373,6 +2377,10 @@ def _out_of_time(args, report, budget, exc):
 
 
 def _run_check(args):
+    if args.diff or args.lanes or args.install_hooks:
+        from .cli_deep_audit import run_check_lanes
+
+        return run_check_lanes(args)
     if args.watch:
         return _watch_checks(args)
     return _emit_check(args, _seal_check(_evaluate_check(args)))

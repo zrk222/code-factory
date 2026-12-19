@@ -805,69 +805,10 @@ def _add_deep_audit_execution_parsers(sub: Any) -> None:
             parser.add_argument("--invocation", required=True)
 
 
-VERIFY_STAGES = ("fast", "anti-hollow", "security")
-
-
-def add_verify_parser(sub: Any) -> None:
-    """Register receipt readiness and the diff-scoped fast path on one command."""
-    s = sub.add_parser(
-        "verify",
-        help="check a feature's receipts, or run three fast gates on this diff",
-    )
-    s.add_argument("feature", nargs="?")
-    s.add_argument("--root", default=".")
-    s.add_argument(
-        "--strict-release",
-        action="store_true",
-        help="also require a current Oracle-bound release contract",
-    )
-    s.add_argument(
-        "--release-contract",
-        default=None,
-        help="workspace-relative release contract; defaults to .factory/release-contracts/<feature>.json",
-    )
-    s.add_argument(
-        "--strict-sequence",
-        action="store_true",
-        help="require a declared whole-run sequence and paired evidence",
-    )
-    s.add_argument(
-        "--sequence-run-id", help="explicit run to verify under .factory/run-sequences/"
-    )
-    s.add_argument("--json", action="store_true")
-    s.add_argument(
-        "--diff",
-        action="store_true",
-        help="lint/types, then anti-hollow tests, then security, on changed files only",
-    )
-    s.add_argument("--base", default="origin/main", help="compare against this ref")
-    s.add_argument(
-        "--stage",
-        action="append",
-        choices=VERIFY_STAGES,
-        help="run only this stage; repeat to pick several (default: all three)",
-    )
-    s.add_argument(
-        "--strict", action="store_true", help="treat a missing tool as a failure"
-    )
-    s.add_argument(
-        "--receipt",
-        nargs="?",
-        const=".factory/receipts/verify-diff.json",
-        help="also write a hash-bound result file (optional)",
-    )
-    s.add_argument(
-        "--install-hooks",
-        action="store_true",
-        help="merge Lefthook pre-commit (fast) and pre-push (anti-hollow) jobs",
-    )
-
-
 def add_parser(sub: Any) -> None:
     """Register the foundational proof and architecture command families."""
     version = sub.add_parser("version", help="show package provenance")
     version.add_argument("--json", action="store_true")
-    add_verify_parser(sub)
     architecture = sub.add_parser(
         "architecture", help="measure architecture debt and enforce growth budgets"
     )

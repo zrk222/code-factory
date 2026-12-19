@@ -992,6 +992,31 @@ def _build_parser(
     proof_ingest.add_argument("--root", default=".")
     proof_ingest.add_argument("--json", action="store_true")
 
+    s = sub.add_parser(
+        "verify", help="summarize local receipts into a fail-closed readiness decision"
+    )
+    s.add_argument("feature")
+    s.add_argument("--root", default=".")
+    s.add_argument(
+        "--strict-release",
+        action="store_true",
+        help="also require a current Oracle-bound release contract",
+    )
+    s.add_argument(
+        "--release-contract",
+        default=None,
+        help="workspace-relative release contract; defaults to .factory/release-contracts/<feature>.json",
+    )
+    s.add_argument(
+        "--strict-sequence",
+        action="store_true",
+        help="require a declared whole-run sequence and paired evidence",
+    )
+    s.add_argument(
+        "--sequence-run-id", help="explicit run to verify under .factory/run-sequences/"
+    )
+    s.add_argument("--json", action="store_true")
+
     sequence = sub.add_parser("sequence", help="manage local run-sequence evidence")
     quarantine = sequence.add_subparsers(dest="sequence_cmd", required=True).add_parser(
         "quarantine", help="preserve a run while excluding it from default selection"
@@ -3695,8 +3720,6 @@ def _verification_exit_code(a, result: dict) -> int:
 def _dispatch_route_group_25(a, capture_command, p):
     if a.cmd == "sequence":
         return _lazy_import("verification", "_quarantine_command")(a)
-    if a.cmd == "verify" and (a.diff or a.install_hooks or not a.feature):
-        return _lazy_import("cli_deep_audit", "run_verify_diff")(a)
     if a.cmd == "verify":
         result = _lazy_import("verification", "verify_feature")(
             Path(a.root),
