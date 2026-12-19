@@ -564,6 +564,17 @@ def test_v1_is_readable_but_not_enterprise_verified(tmp_path):
     assert result["verdict"] == "LEGACY_UNVERIFIED"
 
 
+def test_only_exact_v1_schema_is_treated_as_a_legacy_receipt(tmp_path):
+    path = tmp_path / "future.json"
+    path.write_text(json.dumps({"schema": "factory.receipt.v10"}), encoding="utf-8")
+    keys = _keys(tmp_path)
+
+    with pytest.raises(EnterpriseReceiptError) as exc:
+        verify_receipt_v2(path, trust_root_path=Path(keys["trust_root"]))
+
+    assert exc.value.code == "E_INVALID_ENVELOPE"
+
+
 def test_v1_conversion_binds_tenant(tmp_path):
     value = receipt_v2_from_v1(
         {

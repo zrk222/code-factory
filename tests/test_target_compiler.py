@@ -395,6 +395,32 @@ def test_team_pilot_manifest_fails_closed_on_scope_and_governance_errors(
     assert exc.value.code == code
 
 
+def _set_packaging_schema(root: Path, schema: str) -> None:
+    packaging_path = root / "docs" / "COMMERCIAL_PACKAGING.json"
+    packaging = json.loads(packaging_path.read_text(encoding="utf-8"))
+    packaging["schema"] = schema
+    packaging_path.write_text(json.dumps(packaging), encoding="utf-8")
+
+
+def test_team_pilot_accepts_repository_v2_commercial_packaging(tmp_path: Path) -> None:
+    manifest = _manifest(tmp_path)
+    _set_packaging_schema(tmp_path, "factory.commercial-packaging.v2")
+
+    receipt = evaluate_team_pilot_readiness(tmp_path, manifest)
+
+    assert receipt["verdict"] == "READY_FOR_OWNER_REVIEW"
+
+
+def test_team_pilot_rejects_unknown_commercial_packaging_schema(tmp_path: Path) -> None:
+    manifest = _manifest(tmp_path)
+    _set_packaging_schema(tmp_path, "factory.commercial-packaging.v9")
+
+    with pytest.raises(TeamPilotError) as exc:
+        evaluate_team_pilot_readiness(tmp_path, manifest)
+
+    assert exc.value.code == "E_TEAM_PILOT_COMMERCIAL_BOUNDARY"
+
+
 def test_team_pilot_rejects_digest_drift_and_workspace_escape_before_owner_review(
     tmp_path: Path,
 ) -> None:

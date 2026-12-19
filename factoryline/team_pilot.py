@@ -21,7 +21,11 @@ from . import CodedError
 
 TEAM_PILOT_MANIFEST_SCHEMA = "factory.team-pilot-launch.v1"
 TEAM_PILOT_RECEIPT_SCHEMA = "factory.team-pilot-readiness.v1"
-COMMERCIAL_PACKAGING_SCHEMA = "factory.commercial-packaging.v1"
+COMMERCIAL_PACKAGING_SCHEMA = "factory.commercial-packaging.v2"
+# The Team boundary fields are identical in v1 and v2; v1 packets stay valid.
+COMMERCIAL_PACKAGING_SCHEMAS = frozenset(
+    {"factory.commercial-packaging.v1", COMMERCIAL_PACKAGING_SCHEMA}
+)
 REQUIRED_EVIDENCE_KINDS = frozenset(
     {
         "commercial_terms_review",
@@ -158,7 +162,7 @@ def _validate_packaging(root: Path) -> dict[str, str | bool]:
     try:
         team = package["tiers"]["team_proof_hub"]
         valid = (
-            package["schema"] == COMMERCIAL_PACKAGING_SCHEMA
+            package["schema"] in COMMERCIAL_PACKAGING_SCHEMAS
             and package["governance"]["classification"] == "human_controlled"
             and package["governance"]["automation_may_activate"] is False
             and package["current_verdict"] == "COMMERCIALIZATION_STAGED_NOT_SELLABLE"

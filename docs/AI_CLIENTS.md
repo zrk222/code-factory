@@ -12,7 +12,7 @@ Install the published package in the same environment that the client can
 launch, then verify the workspace boundary:
 
 ```powershell
-python -m pip install factoryline-code-factory==0.49.7
+python -m pip install factoryline-code-factory==0.54.2
 factory mcp status --root C:\work\my-mvp --json
 factory mcp config --client generic --root C:\work\my-mvp --json
 ```
@@ -148,11 +148,11 @@ add this block to `CLAUDE.md` or `AGENTS.md`:
 - Do not say the work is done while any mutant survives.
 ```
 
-### Devin evidence profile — 0.50.0 release candidate
+### Devin evidence profile
 
-This checkout adds `factory mcp config --client devin --root <project> --json`
-and `factory mcp serve --profile devin --root <project>`. They are not present
-in the currently published 0.49.7 package. The eight-tool profile prioritizes
+Since 0.50.0, `factory mcp config --client devin --root <project> --json`
+and `factory mcp serve --profile devin --root <project>` select a bounded
+profile for Devin. The eight-tool profile prioritizes
 claim verification, rule discovery, sealed mission context and proof gaps.
 Calls to omitted tools and resource endpoints are rejected, not merely hidden.
 Other clients retain the full read-only inventory.
@@ -166,12 +166,19 @@ The copy-only renderer supplies a concrete path when manual configuration is
 preferred. Local protocol checks are not a live Devin installation, marketplace
 listing or provider acceptance. No auto-install, credentials or hooks are added.
 
-`verify_claim` currently supports `execution_observation`: supply exact
-`attestation_path`, `attestation_sha256`, `trust_root_path`, `trust_root_sha256`,
-`candidate_sha256` and `plan_sha256`, plus `claim_type`. It verifies the captured
-DSSE snapshot against caller-pinned local trust and the declared bindings.
-`PASS` applies only to that predicate; code correctness, test sensitivity,
-workspace currentness, revocation checks and replay admission are not inferred.
+`verify_claim` supports two claim types. For `execution_observation`, supply
+exact `attestation_path`, `attestation_sha256`, `trust_root_path`,
+`trust_root_sha256`, `candidate_sha256` and `plan_sha256`, plus `claim_type`. It
+verifies the captured DSSE snapshot against caller-pinned local trust and the
+declared bindings. `PASS` applies only to that predicate; code correctness, test
+sensitivity, workspace currentness, revocation checks and replay admission are
+not inferred. For `test_sensitivity`, supply the same attestation and trust-root
+paths and digests plus `source_manifest_sha256`, `environment_sha256`,
+`test_path`, `test_symbol` and `case_id`. It verifies a signed v3 test-oracle
+attestation and that the selected test's captured inputs are current at read
+time. `PASS` covers only that test case's attested assertion observation, not
+independent replay, overall test quality, full workspace freshness or code
+correctness.
 Unsupported claim types return `INCOMPLETE`; invalid evidence returns `BLOCKED`.
 The tool never starts tests, writes receipts, approves, merges or releases.
 
@@ -362,7 +369,8 @@ Every configured MCP client can inspect the same bounded surfaces:
   Intake Grill, and workspace-advisor status; and
 - `factory://status` and `factory://graph` resources.
 
-The tools are read-only, idempotent, and closed-world. They do not start
+The tools are read-only and idempotent; all but `factory.github_overview`,
+which reads GitHub through the connected CLI, are closed-world. They do not start
 workers, modify files, execute shell commands, access provider keys, call
 connectors, approve missions, publish releases, deploy services, sign
 artifacts, or send messages. A client can propose or explain the next step,

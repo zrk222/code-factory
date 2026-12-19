@@ -128,11 +128,12 @@ For solo developers: catch an omitted check and see where it belongs. For teams:
 
 ## Published repository quality grading method
 
-CI pins `code-factory-2-forge==0.10.8` and runs
-`forge qa --repo-wide --root . --strict`. Its report lists the actual source
-inventory in `metrics.scope.code_files`; generated, ignored and excluded paths
-are outside that inventory. Compare receipts only when scope and parser versions
-match.
+The PR quality and signed-receipt workflows install ForgeLine from one pinned
+Git commit and run `forge qa --repo-wide --root . --strict`; the architecture
+reassessment reruns it with `code-factory-2-forge==0.10.8`. Its report lists
+the actual source inventory in `metrics.scope.code_files`; generated, ignored
+and excluded paths are outside that inventory. Compare receipts only when
+scope and parser versions match.
 
 The composite score is `35*T + 25*C + 25*S/100 + 15*D`:
 
