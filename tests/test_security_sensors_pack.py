@@ -1242,6 +1242,122 @@ def test_launch_check_gitignore_cases_agree_with_git(tmp_path):
         assert code == (1 if flagged else 0), (ignores, rel)
 
 
+def test_launch_reports_tracked_env_even_after_ignore(tmp_path):
+    import subprocess
+    from factoryline.app_builder import run_no_test_launch_check
+    from factoryline.redteam_bridge import standalone_launch_check
+    from factoryline.security_sensors.fast_checks import _launch_section
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    app = tmp_path / "my app"
+    app.mkdir()
+    (app / ".env").write_text("SERVER_KEY=test_value_never_display")
+    git("add", "--", "my app/.env")
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "fixture",
+    )
+    (app / ".gitignore").write_text(".env*\n")
+    (app / ".env.local").write_text("SERVER_KEY=also_private")
+    for root, expected in [(tmp_path, "my app/.env"), (app, ".env")]:
+        section, rows = _launch_section(root)
+        assert section["state"] == "OK"
+        assert [(r["rule_id"], r["path"]) for r in rows] == [
+            ("LAUNCH-ENV-003", expected)
+        ]
+        from factoryline.repair_loop import launch_repairs
+
+        assert "tracked" in rows[0]["message"]
+        assert "test_value_never_display" not in str(rows)
+        checks = {"fast_checks": {"launch": section, "findings": rows}}
+        plan = launch_repairs(root, checks, None)
+        assert len(plan) == 1 and "git rm --cached" in plan[0]["guidance"]
+        for check in (run_no_test_launch_check, standalone_launch_check):
+            report = check(root)
+            assert report["verdict"] == "not_ready"
+            assert [row["where"] for row in report["blockers"]] == [expected]
+            assert "tracked" in report["blockers"][0]["title"]
+            assert "test_value_never_display" not in str(report)
+    git("rm", "--cached", "--", "my app/.env")
+    assert not _launch_section(tmp_path)[1]
+    assert (app / ".env").exists()
+
+
+def test_launch_batches_index_reads_per_scan_and_skips_staged_snapshots(
+    tmp_path, monkeypatch
+):
+    from factoryline.security_sensors import fast_checks as checks
+
+    root = _tree(
+        tmp_path,
+        {".gitignore": ".env*\n", **{f".env.{i}": "MODE=fixture" for i in range(25)}},
+    )
+    (root / ".git").mkdir()
+    calls = []
+
+    def inventory(path, tracked, *, pathspecs):
+        calls.append((path, tracked, pathspecs))
+        return {".env.1"} if len(calls) == 1 else set()
+
+    monkeypatch.setattr(checks, "git_inventory_names", inventory)
+    assert [r["path"] for r in checks._launch_section(root)[1]] == [".env.1"]
+    assert calls == [(root, True, (".env*", "*/.env*"))]
+    assert checks._launch_section(root)[1] == []
+    assert checks._launch_section(root, [".env.1"])[1][0]["path"] == ".env.1"
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "failure", ["timed_out", "output_limit_exceeded", "cleanup_confirmed"]
+)
+def test_partial_git_inventory_never_clears_private_files(
+    tmp_path, monkeypatch, failure
+):
+    from factoryline import deep_audit_io, runtime_audit_process
+    from factoryline.security_sensors.fast_checks import _launch_section
+
+    def partial(*args, stdout_path):
+        stdout_path.write_bytes(b"other.txt\0")
+        facts = dict(
+            exit_code=0,
+            timed_out=False,
+            output_limit_exceeded=False,
+            cleanup_confirmed=True,
+        )
+        facts[failure] = not facts[failure]
+        return facts
+
+    monkeypatch.setattr(runtime_audit_process, "run_bounded_command", partial)
+    root = _tree(tmp_path, {".env": "MODE=fixture", ".gitignore": ".env\n"})
+    (root / ".git").mkdir()
+    assert _launch_section(root)[0]["state"] == "INCOMPLETE"
+    with pytest.raises(deep_audit_io.RuntimeAuditError, match="E_INVENTORY_LIMIT"):
+        deep_audit_io._git_names(root, True)
+
+
+def test_launch_index_failure_cannot_look_clean(tmp_path):
+    from factoryline.app_builder import run_no_test_launch_check
+    from factoryline.redteam_bridge import standalone_launch_check
+    from factoryline.security_sensors.fast_checks import _launch_section
+
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".gitignore").write_text(".env\n")
+    (tmp_path / ".env").write_text("MODE=private_fixture")
+    assert _launch_section(tmp_path)[0]["state"] == "INCOMPLETE"
+    for check in (run_no_test_launch_check, standalone_launch_check):
+        assert check(tmp_path)["coverage"] == "INCOMPLETE"
+
+
 def test_launch_check_warns_about_any_staged_env_file(tmp_path):
     from factoryline import sha256_hex
 
