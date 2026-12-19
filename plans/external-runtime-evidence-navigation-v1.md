@@ -15,7 +15,7 @@ Architect verdict: PASS
 - [ ] T1 | slice=factoryline | files=factoryline/graph_ops.html | verify=`pytest -q tests/test_graph_ops.py -k visual` | Render the local-only node locator, stable node identifiers, and responsive control.
 - [ ] T2 | slice=tests | files=tests/test_graph_ops.py | verify=`pytest -q tests/test_graph_ops.py -k visual` | Assert navigation markers, missing-target copy, text-node rendering, and scroll behavior.
 - [ ] T3 | slice=docs | files=docs/EXTERNAL_RUNTIME_EVIDENCE.md | verify=`python -c "from pathlib import Path; assert 'Inspect node details' in Path('docs/EXTERNAL_RUNTIME_EVIDENCE.md').read_text()"` | Document the evidence-locator boundary and no-authority behavior.
-- [ ] T4 | slice=external-runtime-evidence-navigation-v1 | files=external-runtime-evidence-navigation-v1.ssat.yaml | verify=`python -c "from pathlib import Path; assert Path('external-runtime-evidence-navigation-v1.ssat.yaml').is_file() and Path('envelopes/external-runtime-evidence-navigation-v1.json').is_file()"` | Bind the four requirements to the sealed intent and non-hollow smoke checks.
+- [ ] T4 | slice=external-runtime-evidence-navigation-v1 | files=specs/ssat/external-runtime-evidence-navigation-v1.ssat.yaml | verify=`python -c "from pathlib import Path; assert Path('specs/ssat/external-runtime-evidence-navigation-v1.ssat.yaml').is_file() and Path('envelopes/external-runtime-evidence-navigation-v1.json').is_file()"` | Bind the four requirements to the sealed intent and non-hollow smoke checks.
 
 ## Non-goals
 

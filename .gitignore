@@ -40,8 +40,5 @@ release-bundle/
 /pr_checks.txt
 /joblog.txt
 /runlog.txt
-/cq631.log
-/nf.log
-/nf2.log
-/s627.log
+*.log
 deploy/cf-fast/target/

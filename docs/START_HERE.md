@@ -32,6 +32,16 @@ checks only. Test and Assembly sessions use a read-only panel. Live never
 starts a paid scan or grants release authority. Keep `factory check` and CI
 as independent gates for required checks, including dependency and mobile evidence.
 
+### Workspace layout
+
+The repository keeps its acceptance contracts in `specs/ssat/`. Assembly and
+`factory continue` look first in `specs/`, then `specs/ssat/`, then the two
+legacy root locations. Existing projects can leave their files in place.
+
+The `packages/` directory is reserved for Code Factory workspace distributions.
+Local audit must remain usable without installing Assembly. Only an explicit
+feature request can start Assembly. Read-only clients cannot approve a stage.
+
 ## Daily checks
 
 For the current source build, install with Python 3.11 or newer. Run `factory check --staged`

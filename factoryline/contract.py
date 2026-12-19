@@ -549,6 +549,7 @@ def _ssat_contract(root: Path, feature: str) -> Path:
     """Resolve the supported SSAT locations without adopting a near match."""
     for path in (
         root / "specs" / f"{feature}.ssat.yaml",
+        root / "specs" / "ssat" / f"{feature}.ssat.yaml",
         root / f"{feature}.ssat.yaml",
         root / f"{feature}.adoption.ssat.yaml",
     ):

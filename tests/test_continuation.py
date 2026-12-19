@@ -452,6 +452,20 @@ def test_feature_inference_requires_exactly_one_candidate(tmp_path):
     assert error.value.candidates == ["only", "other"]
 
 
+def test_assembly_and_resume_share_nested_and_legacy_contract_resolution(tmp_path):
+    from factoryline.contract import _ssat_contract
+
+    nested = tmp_path / "specs" / "ssat" / "feature.ssat.yaml"
+    nested.parent.mkdir(parents=True)
+    legacy = tmp_path / "feature.ssat.yaml"
+    canonical = tmp_path / "specs" / legacy.name
+    for candidate in (legacy, nested, canonical):
+        candidate.write_text("schema: x", encoding="utf-8")
+        assert resolve_ssat(tmp_path, "feature") == candidate
+        assert _ssat_contract(tmp_path, "feature") == candidate
+    assert resolve_ssat(tmp_path, "feat") is None
+
+
 def test_ssat_resolution_prefers_specs_and_never_fuzzy_matches(tmp_path):
     (tmp_path / "specs").mkdir()
     expected = tmp_path / "specs" / "feature.ssat.yaml"

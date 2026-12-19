@@ -1,6 +1,6 @@
 """Strict, provider-neutral validation for the Full-Stack UX Harness SSAT.
 
-The repository's checked-in ``full-stack-ux-harness-v1.ssat.yaml`` predates the
+The repository's checked-in ``specs/ssat/full-stack-ux-harness-v1.ssat.yaml`` predates the
 mobile evidence contract.  This adapter accepts that established SSAT shape and
 the explicit ``code-factory.io/v1alpha1`` shape from the public integration
 blueprint, then emits one canonical, hash-bound receipt.  It validates contract

@@ -1,12 +1,12 @@
 # Full-Stack UX Harness contract
 
-The checked-in [`full-stack-ux-harness-v1.ssat.yaml`](../full-stack-ux-harness-v1.ssat.yaml)
+The checked-in [`specs/ssat/full-stack-ux-harness-v1.ssat.yaml`](../specs/ssat/full-stack-ux-harness-v1.ssat.yaml)
 is the source contract for the full-stack UX workflow. Code Factory validates it
 with `python -m factoryline.cli quality-harness spec-validate` before any downstream mobile
 evidence is considered.
 
 ```text
-python -m factoryline.cli quality-harness spec-validate full-stack-ux-harness-v1.ssat.yaml \
+python -m factoryline.cli quality-harness spec-validate specs/ssat/full-stack-ux-harness-v1.ssat.yaml \
   --out .factory/quality-harness/full-stack-ux-harness.spec-receipt.json --json
 python -m factoryline.cli quality-harness spec-verify \
   .factory/quality-harness/full-stack-ux-harness.spec-receipt.json --json

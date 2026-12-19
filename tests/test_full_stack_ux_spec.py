@@ -76,9 +76,9 @@ def _direct_spec(root: Path) -> Path:
 def test_current_legacy_ssat_projects_to_all_six_mobile_categories(tmp_path: Path):
     source = tmp_path / "full-stack-ux-harness-v1.ssat.yaml"
     source.write_text(
-        (Path(__file__).parents[1] / "full-stack-ux-harness-v1.ssat.yaml").read_text(
-            encoding="utf-8"
-        ),
+        (
+            Path(__file__).parents[1] / "specs/ssat/full-stack-ux-harness-v1.ssat.yaml"
+        ).read_text(encoding="utf-8"),
         encoding="utf-8",
     )
     result = validate_ux_harness_spec(tmp_path, source, out=tmp_path / "receipt.json")
@@ -109,7 +109,9 @@ def test_current_legacy_ssat_projects_to_all_six_mobile_categories(tmp_path: Pat
 )
 def test_legacy_optional_forge_declarations_fail_closed(tmp_path, mutation):
     value = yaml.safe_load(
-        (Path(__file__).parents[1] / "full-stack-ux-harness-v1.ssat.yaml").read_text()
+        (
+            Path(__file__).parents[1] / "specs/ssat/full-stack-ux-harness-v1.ssat.yaml"
+        ).read_text()
     )
     if mutation == "partial":
         del value["language"]
@@ -134,7 +136,9 @@ def test_legacy_optional_forge_declarations_fail_closed(tmp_path, mutation):
 
 def test_legacy_without_any_forge_declaration_remains_compatible(tmp_path):
     value = yaml.safe_load(
-        (Path(__file__).parents[1] / "full-stack-ux-harness-v1.ssat.yaml").read_text()
+        (
+            Path(__file__).parents[1] / "specs/ssat/full-stack-ux-harness-v1.ssat.yaml"
+        ).read_text()
     )
     for key in ("name", "language", "modules", "dependencies"):
         del value[key]

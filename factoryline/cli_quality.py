@@ -52,7 +52,7 @@ def add_quality_parser(sub: Any) -> None:
     )
     quality_spec_validate.add_argument(
         "spec",
-        help="workspace-contained full-stack-ux-harness-v1.ssat.yaml or explicit v1alpha1 contract",
+        help="workspace-contained specs/ssat/full-stack-ux-harness-v1.ssat.yaml or explicit v1alpha1 contract",
     )
     quality_spec_validate.add_argument("--root", default=".")
     quality_spec_validate.add_argument("--out")
