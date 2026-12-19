@@ -3408,7 +3408,8 @@ def test_daily_turbo_prepares_mixed_once_without_granting_proof(
     assert ready["state"] == "READY" and "verdict" not in ready and ready["actions"]
     assert checked["verdict"] == "WARN" and checked["reused_scan"]
     assert (
-        checked["actions"] == ready["actions"][:-1] and checked["release_approval"] is False
+        checked["actions"] == ready["actions"][:-1]
+        and checked["release_approval"] is False
     )
     assert "non-Python paths" in ready["actions"][-1]
     assert checked.pop("receipt_sha256") == compat_sha(checked)

@@ -1500,8 +1500,13 @@ class LiveAssistant:
             if self._index_stamp() != stamp:
                 state = "WAITING"
             with self.lock:
-                if "This scope includes non-Python paths. Run check to review coverage." in result.get("actions", []):
-                    self._record_event_locked("coverage", "Non-Python paths require review")
+                if (
+                    "This scope includes non-Python paths. Run check to review coverage."
+                    in result.get("actions", [])
+                ):
+                    self._record_event_locked(
+                        "coverage", "Non-Python paths require review"
+                    )
                 self._record_event_locked(
                     "prepare", state, elapsed_ms=int((time.monotonic() - t0) * 1000)
                 )
