@@ -993,7 +993,10 @@ def test_hollow_loop_reports_diffs_rejects_stale_snapshots_and_verifies_kills(
 def test_verify_fix_refuses_production_edits_and_opens_the_circuit(repo, monkeypatch):
     survivor, _ = _hollow_repo(repo, monkeypatch)
     cda.run_lanes(repo, "main", ["hollow"])
-    snapshot = cda.hollow_status(repo)["snapshot_sha"]
+    cda.run_lanes(repo, "main", ["hollow"])  # a plain rerun is not a fix attempt
+    status = cda.hollow_status(repo)
+    assert status["survivors"][0]["fix_attempts"] == 0
+    snapshot = status["snapshot_sha"]
     (repo / "app.py").write_text(
         APP_CHANGED.replace("a - b", "b - a"), encoding="utf-8"
     )

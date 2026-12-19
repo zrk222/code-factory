@@ -3029,13 +3029,8 @@ def hollow_snapshot(root: Path, merge_base: str, files) -> str:
     """Contents of the changed and covering files, plus their folders' file names."""
     digest, folders = hashlib.sha256(merge_base.encode("utf-8")), set()
     for name in sorted(set(files)):
-        path = Path(root) / name
-        folders.add(path.parent)
-        try:
-            content = hashlib.sha256(path.read_bytes()).hexdigest()
-        except OSError:
-            content = "-"
-        digest.update(f"\0{name}\0{content}".encode("utf-8"))
+        folders.add((Path(root) / name).parent)
+        digest.update(f"\0{name}\0{_hollow_file_sha(root, name)}".encode("utf-8"))
     for folder in sorted(folders):
         try:
             names = sorted(
@@ -3064,25 +3059,23 @@ def read_hollow_run(root: Path) -> dict | None:
 
 
 def _hollow_file_sha(root: Path, name: str) -> str:
+    """Content hash; a line-ending-only change (an editor's revert) is no edit."""
     try:
-        return hashlib.sha256((Path(root) / name).read_bytes()).hexdigest()
+        data = (Path(root) / name).read_bytes().replace(b"\r\n", b"\n")
     except OSError:
         return "-"
+    return hashlib.sha256(data).hexdigest()
 
 
-def _hollow_tracking(root: Path, survivors: list[dict], previous: dict) -> dict:
-    """Failed fix attempts and production-file drift per surviving mutant."""
-    runs, seen = previous.get("survived_runs", {}), previous.get("first_seen", {})
-    tracked = {"survived_runs": {}, "first_seen": {}}
+def _hollow_attempts(survivors: list[dict], previous: dict, attempt: bool):
+    """Failed test-fix attempts per surviving mutant; only verify_fix reruns count."""
+    earlier, counts, rows = previous.get("fix_attempts", {}), {}, []
     for row in survivors:
-        key = row["mutant_id"]
-        source = seen.get(key) or _hollow_file_sha(root, row["file"])
-        row["fix_attempts"] = int(runs.get(key, 0))
-        row["circuit_open"] = row["fix_attempts"] >= _HOLLOW_MAX_FIX_ATTEMPTS
-        row["production_changed"] = source != _hollow_file_sha(root, row["file"])
-        tracked["survived_runs"][key] = row["fix_attempts"] + 1
-        tracked["first_seen"][key] = source
-    return tracked
+        count = int(earlier.get(row["mutant_id"], 0)) + int(attempt)
+        counts[row["mutant_id"]] = count
+        circuit = count >= _HOLLOW_MAX_FIX_ATTEMPTS
+        rows.append({**row, "fix_attempts": count, "circuit_open": circuit})
+    return rows, counts
 
 
 def record_hollow_run(ctx: dict, stage: dict) -> dict:
@@ -3102,6 +3095,9 @@ def record_hollow_run(ctx: dict, stage: dict) -> dict:
     tests = {test.split("::")[0] for row in survivors for test in row["covering_tests"]}
     files = sorted(set(ctx["files"]) | tests)
     ids = {row["mutant_id"] for row in survivors}
+    rows, attempts = _hollow_attempts(
+        survivors, previous, ctx.get("hollow_attempt", False)
+    )
     earlier = {row["mutant_id"] for row in previous.get("survivors", ())}
     run = {
         "schema": HOLLOW_SCHEMA,
@@ -3120,9 +3116,9 @@ def record_hollow_run(ctx: dict, stage: dict) -> dict:
         "complete": complete,
         "verdict": stage["verdict"],
         "survivor_count": len(survivors),
-        "survivors": survivors[:_HOLLOW_KEEP],
+        "survivors": rows[:_HOLLOW_KEEP],
         "killed": sorted(earlier - ids) if complete else [],
-        **_hollow_tracking(root, survivors, previous),
+        "fix_attempts": attempts,
     }
     try:
         cache = _hollow_cache(root)
@@ -3226,7 +3222,7 @@ def hollow_verify(root: Path, snapshot_sha: str, mutant_ids=None) -> dict:
             f"rerun `{HOLLOW_RERUN}` to start a new run."
         )
     wanted = set(mutant_ids or [row["mutant_id"] for row in run["survivors"]])
-    result = run_lanes(root, run["base"], ["hollow"])
+    result = run_lanes(root, run["base"], ["hollow"], attempt=True)
     after = read_hollow_run(root) or {"survivors": [], "snapshot_sha": None}
     alive = {row["mutant_id"]: row for row in after["survivors"]}
     surviving = [
@@ -3389,11 +3385,13 @@ def lane_context(root: Path, base: str) -> dict:
     }
 
 
-def run_lanes(root: Path, base: str, stages=None, strict: bool = False) -> dict:
+def run_lanes(
+    root: Path, base: str, stages=None, strict: bool = False, attempt: bool = False
+) -> dict:
     """Run the selected diff-scoped gates in order and stop after a failure."""
     import time
 
-    ctx = lane_context(root, base)
+    ctx = {**lane_context(root, base), "hollow_attempt": attempt}
     results, blocked, began = [], None, time.monotonic()
     for stage, runner in _LANE_RUNNERS.items():
         if stages and stage not in stages:
