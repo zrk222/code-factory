@@ -3341,7 +3341,9 @@ def test_trace_and_rollup_ignore_receipts_of_a_feature_sharing_the_prefix(tmp_pa
     Receipt("specline", "strict", "auth-login", True).write(tmp_path)
 
     trace = build_trace(tmp_path, "auth")
-    assert [(node["stage"], node["ok"]) for node in trace["nodes"]] == [("strict", False)]
+    assert [(node["stage"], node["ok"]) for node in trace["nodes"]] == [
+        ("strict", False)
+    ]
     assert all("auth-login" not in node["receipt_path"] for node in trace["nodes"])
     rollup = rollup_receipts(tmp_path, "auth")
     assert rollup["receipt_snapshot"]["invalid_count"] == 0
@@ -3363,7 +3365,8 @@ def test_trace_refuses_a_newer_unreadable_receipt_instead_of_an_older_pass(tmp_p
 def test_replay_plan_covers_every_sealed_gate_and_design_and_decision_inputs(tmp_path):
     trace = _write_proof_fixture(tmp_path)
     stages = lambda paths: [  # noqa: E731
-        f"{item['module']}:{item['stage']}" for item in replay_plan(trace, paths)["commands"]
+        f"{item['module']}:{item['stage']}"
+        for item in replay_plan(trace, paths)["commands"]
     ]
     spec = stages(["specs/f.md"])
     assert {"specline:gate-spec", "specline:tasks", "specline:gate-plan"} <= set(spec)
@@ -3380,12 +3383,17 @@ def test_replay_plan_covers_every_sealed_gate_and_design_and_decision_inputs(tmp
 def test_execute_replay_does_not_pass_when_nothing_ran(tmp_path):
     from factoryline.proof import execute_replay
 
-    for commands in ([], [{"module": "factoryline", "stage": "evidence", "command": None}]):
+    for commands in (
+        [],
+        [{"module": "factoryline", "stage": "evidence", "command": None}],
+    ):
         result = execute_replay({"feature": "f", "commands": commands}, root=tmp_path)
         assert result["ok"] is False
 
 
-def test_prestige_stage_is_incomplete_not_a_crash_when_the_challenge_is_unavailable(tmp_path):
+def test_prestige_stage_is_incomplete_not_a_crash_when_the_challenge_is_unavailable(
+    tmp_path,
+):
     from types import SimpleNamespace
 
     from factoryline.assembly import _record_prestige_challenge
@@ -3395,7 +3403,10 @@ def test_prestige_stage_is_incomplete_not_a_crash_when_the_challenge_is_unavaila
         tmp_path, SimpleNamespace(inputs={}), action
     )
     assert passed is False and action["state"] == "INCOMPLETE"
-    assert evidence["design_challenge"]["summary"] == "Prestige source challenge unavailable"
+    assert (
+        evidence["design_challenge"]["summary"]
+        == "Prestige source challenge unavailable"
+    )
 
 
 def test_proof_delta_status_reports_the_newest_receipt_not_the_last_name(tmp_path):

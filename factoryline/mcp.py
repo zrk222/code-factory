@@ -1564,7 +1564,10 @@ def _update_status(root: Path, arguments: object) -> dict[str, object]:
         _relative, manifest_path = _relative_path(
             root, arguments["manifest_path"], "manifest_path"
         )
-        if manifest_path.is_file() and manifest_path.stat().st_size > _MAX_RECEIPT_BYTES:
+        if (
+            manifest_path.is_file()
+            and manifest_path.stat().st_size > _MAX_RECEIPT_BYTES
+        ):
             raise McpError("manifest_path must be at most 262144 bytes")
     else:
         manifest_path = root / ".factory" / "update-manifest.json"

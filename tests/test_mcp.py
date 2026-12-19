@@ -2950,7 +2950,9 @@ def test_hollow_profile_serves_only_the_loop_tools(tmp_path, monkeypatch):
     assert len(json.loads(output.getvalue())["result"]["tools"]) == 3
 
 
-def test_mcp_stdio_keeps_serving_after_an_unexpected_handler_error(tmp_path, monkeypatch):
+def test_mcp_stdio_keeps_serving_after_an_unexpected_handler_error(
+    tmp_path, monkeypatch
+):
     def broken(_root, _arguments):
         raise RuntimeError("boom")
 
@@ -2974,7 +2976,9 @@ def test_mcp_stdio_keeps_serving_after_an_unexpected_handler_error(tmp_path, mon
 
 
 @pytest.mark.parametrize("profile", ["devin", "hollow"])
-def test_mcp_profiles_answer_ping_and_survive_handler_errors(tmp_path, monkeypatch, profile):
+def test_mcp_profiles_answer_ping_and_survive_handler_errors(
+    tmp_path, monkeypatch, profile
+):
     from factoryline import mcp_setup
 
     monkeypatch.setattr(
@@ -2987,7 +2991,12 @@ def test_mcp_profiles_answer_ping_and_survive_handler_errors(tmp_path, monkeypat
     )
     outgoing = StringIO()
 
-    assert serve_stdio(tmp_path, input_stream=incoming, output_stream=outgoing, profile=profile) == 0
+    assert (
+        serve_stdio(
+            tmp_path, input_stream=incoming, output_stream=outgoing, profile=profile
+        )
+        == 0
+    )
     replies = [json.loads(line) for line in outgoing.getvalue().splitlines()]
     assert replies[0]["result"] == {}
     assert [reply["id"] for reply in replies] == [1, 2, 3]
