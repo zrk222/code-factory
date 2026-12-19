@@ -135,12 +135,12 @@ def test_publish_reuses_only_matching_signed_python_profile(
         ("v0.54.0", "zrk222", "", "true", False),
         ("v0.54.1", "zrk222", "v0.54.0", "true", False),
         ("v0.53.2", "zrk222", "v0.53.1", "true", False),
-        ("v0.54.0", "zrk222", "v0.53.1", "true", False),
-        ("v0.54.0", "zrk222", "v0.54.0", "true", True),
-        ("v0.54.0", "zrk222", "v0.54.0", "false", False),
-        ("v0.54.0", "other-user", "v0.54.0", "true", False),
-        ("v0.54.0", "zrk222", "", "true", False),
         ("v0.54.1", "zrk222", "v0.54.0", "true", False),
+        ("v0.54.1", "zrk222", "v0.54.1", "true", True),
+        ("v0.54.1", "zrk222", "v0.54.1", "false", False),
+        ("v0.54.1", "other-user", "v0.54.1", "true", False),
+        ("v0.54.1", "zrk222", "", "true", False),
+        ("v0.54.2", "zrk222", "v0.54.1", "true", False),
         ("v0.53.2", "zrk222", "v0.53.2", "true", False),
         ("v0.52.13", "zrk222", "v0.52.13", "true", False),
         ("v0.52.3", "zrk222", "v0.52.3", "true", False),
@@ -321,6 +321,7 @@ def test_publish_0496_guard_keeps_cooldown_cap_and_exact_owner(
         "0.53.0",
         "0.53.1",
         "0.54.0",
+        "0.54.1",
     ],
 )
 def test_publish_core_exception_record_binds_request_and_candidate_sha(
@@ -378,6 +379,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
         "0.53.0",
         "0.53.1",
         "0.54.0",
+        "0.54.1",
     }:
         expected_requests = {
             "0.52.5": "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES",
@@ -390,6 +392,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
             "0.53.0": "Approve the v0.53.0 core-only cadence exception for GitHub and PyPI",
             "0.53.1": "Approve the v0.53.1 core-only exception",
             "0.54.0": "Approve the v0.54.0 core-only exception",
+            "0.54.1": "Approve the v0.54.1 core-only exception",
         }
         assert record["request"] == expected_requests[version]
         assert record["scope"] == [f"core {version}"]

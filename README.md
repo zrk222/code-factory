@@ -451,7 +451,11 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.54.0**
+**Code Factory 0.54.1**
+
+- **Check while you edit.** Run `factoryd --panel` to watch saves and staged changes locally. Select a named Assembly when you want to build. Tests require explicit trust.
+- **Find the next action.** Senior mode keeps Git context, timing, findings and First Proof in view. Guided mode walks through the required decisions.
+- **Compile web and agent UI starters in one pass.** The compiler writes one final file map and leaves Forge state to ForgeLine.
 
 - **See which check comes next.** Choose Guided, Professional or Mission Control in Live. Follow the seven bricks from the current change to its evidence.
 - **Prove a repair.** Rehearse a First Proof assertion in isolation. Recheck the same change before accepting the repair.
@@ -459,7 +463,7 @@ establish complete coverage. The default command can return 0 with
 - **Check account isolation.** Signed test users exercise REST and MCP access in both directions on isolated databases. Public readiness passed. Production account isolation and paid redemption remain unverified.
 - **Keep high-risk findings visible.** Critical and credential findings cannot receive new risk acceptances. Reviewed false-positive disputes require a different approver and expire within 30 days. Existing legacy acceptances lapse on January 20, 2027.
 - **Q16 remains unscored.** This release makes no new held-out recall or precision claim.
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.54.0)
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.54.1)
 
 ## Reference
 
