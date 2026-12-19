@@ -7136,6 +7136,32 @@ def test_live_wrapper_preserves_command_when_telemetry_cannot_start(
     assert "telemetry unavailable" in capsys.readouterr().err
 
 
+def test_live_cold_attach_waits_for_one_viewer(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from factoryline import cli_studio as ui
+
+    elapsed = 0.0
+    launches = []
+    url = "http://127.0.0.1:50001/activity"
+
+    def advance(delay):
+        nonlocal elapsed
+        elapsed += delay
+
+    clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=advance)
+    monkeypatch.setattr(ui, "time", clock)
+    monkeypatch.setattr(ui, "_activity_url", lambda *_: url if elapsed > 5 else None)
+
+    def spawn(args):
+        launches.append(args)
+        return SimpleNamespace(poll=lambda: None)
+
+    monkeypatch.setattr(ui, "_spawn_live", spawn)
+    assert ui._reuse_or_start(tmp_path, tmp_path) == url
+    assert len(launches) == 1 and elapsed < 6
+    assert not (tmp_path / "viewer.lock").exists()
+
+
 def test_live_failed_child_stops_waiting_and_preserves_command(
     tmp_path, monkeypatch, capsys
 ):
@@ -7233,6 +7259,104 @@ def test_live_build_identity_covers_assets_and_is_stable_per_process(
             shutil.copyfile(root / name, asset)
     finally:
         live._viewer_bundle.cache_clear()
+
+
+def test_live_attach_uses_verified_marker_when_build_registry_is_stale(tmp_path):
+    from http.server import ThreadingHTTPServer
+    from factoryline import cli_studio, live_activity as live, studio
+
+    directory = live.live_directory(tmp_path, create=True)
+    handler = type("Viewer", (studio._ActivityHandler,), {"studio_root": tmp_path})
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            live.publish_viewer(directory, server.server_port)
+            live.write_live_record(
+                directory / "viewer-builds.json", {live.viewer_fingerprint(): 0}
+            )
+            assert (
+                cli_studio._activity_url(tmp_path, directory)
+                == f"http://127.0.0.1:{server.server_port}/activity"
+            )
+            assert cli_studio._activity_url(tmp_path / "other", directory) is None
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_live_recovers_after_denied_frames_and_token_rotation(tmp_path, monkeypatch):
+    """Require a new authenticated frame after a dropped stream and a restart."""
+    from http.server import ThreadingHTTPServer
+    from factoryline import live_activity as live, studio
+
+    api = pytest.importorskip("playwright.sync_api")
+    denied = threading.Event()
+    unsupported = threading.Event()
+    unsupported.set()
+    monkeypatch.setattr(live, "_LIVE_SSE_MAX_SECONDS", 0.8)
+
+    class Viewer(studio._ActivityHandler):
+        studio_root = tmp_path
+        studio_token = "first-local-test-session"
+
+        def do_GET(self):
+            if unsupported.is_set() and self.path == "/api/live/stream":
+                self._error(404, "NO_STREAM", "Polling only")
+                return
+            if denied.is_set() and self.path in ("/api/live", "/api/live/stream"):
+                self._error(403, "TOKEN_REQUIRED", "Denied")
+                return
+            super().do_GET()
+
+    with (
+        ThreadingHTTPServer(("127.0.0.1", 0), Viewer) as server,
+        api.sync_playwright() as pw,
+    ):
+        if not Path(pw.chromium.executable_path).is_file():
+            pytest.skip("Live reconnect requires Chromium")
+        server.last_view = time.monotonic()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with pw.chromium.launch(
+                executable_path=pw.chromium.executable_path
+            ) as browser:
+                page = browser.new_page()
+                errors = []
+                page.on("pageerror", lambda exc: errors.append(str(exc)))
+                page.add_init_script("""
+                  AbortSignal.timeout = undefined;
+                  const schedule = window.setTimeout.bind(window);
+                  window.setTimeout = (fn, ms, ...args) => {
+                    if (ms >= 30000 && ms < 30250) window.reprobe = fn;
+                    return schedule(fn, ms, ...args);
+                  };
+                """)
+                page.goto(f"http://127.0.0.1:{server.server_port}/activity")
+                page.wait_for_function(
+                    "() => streamDisabled && window.reprobe && idleTag", timeout=10000
+                )
+                unsupported.clear()
+                page.evaluate(
+                    "() => {clearTimeout(streamReconnectTimer);window.reprobe()}"
+                )
+                page.wait_for_function("() => streamActive", timeout=10000)
+                denied.set()
+                api.expect(page.locator("#connection")).to_have_text(
+                    "Disconnected", timeout=9000
+                )
+                Viewer.studio_token = "second-local-test-session"
+                denied.clear()
+                page.wait_for_function(
+                    "() => streamActive && failures === 0 && reconnect.hidden",
+                    timeout=12000,
+                )
+                api.expect(page.locator("#connection")).to_have_text("Idle")
+                assert not errors
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def test_live_attach_rechecks_health_after_older_launcher_replaces_marker(

@@ -2459,17 +2459,18 @@
         try {
           const res = await fetch(location.pathname + location.search, {
             cache: "no-store",
-            signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(3500) : undefined,
+            signal: pollSignal(),
+            redirect: "error",
           });
           if (!res.ok) return false;
           const html = await res.text();
           const match = /\b(?:let|const)\s+token\s*=\s*("(?:[^"\\]|\\.)*")/.exec(html);
           if (!match) return false;
           const next = JSON.parse(match[1]);
-          if (typeof next === "string" && next.length >= 16) {
+          if (typeof next === "string" && next.length >= 16 && next !== token) {
             token = next;
+            idleTag = null;
             streamDisabled = false;
-            failures = 0;
             return true;
           }
         } catch {}
@@ -5230,12 +5231,15 @@
     let streamActive = false;
     let streamDisabled = false;
     let streamReconnectTimer = null;
+    let streamFailures = 0;
     function setStreamState(active) {
       streamActive = active;
       streamBadge.textContent = active ? "SSE Push" : "Polling";
       streamBadge.dataset.tone = active ? "safe" : "locked";
     }
     function stopStream() {
+      ++streamRevision;
+      streamDisabled = false;
       clearTimeout(streamReconnectTimer);
       streamReconnectTimer = null;
       if (streamController) {
@@ -5246,6 +5250,8 @@
     }
     async function startStream() {
       if (streamDisabled || streamController || paused || document.hidden || !agentEpoch) return;
+      clearTimeout(streamReconnectTimer);
+      streamReconnectTimer = null;
       const epoch = agentEpoch, generation = checkGeneration;
       const controller = new AbortController();
       streamController = controller;
@@ -5262,7 +5268,7 @@
       try {
         const response = await fetch("/api/live/stream", {
           headers: {"X-Factory-Studio-Token": token, "Accept": "text/event-stream"},
-          signal: controller.signal,
+          signal: controller.signal, redirect: "error",
         });
         if (!current()) return;
         if (response.status === 403 && await refreshSessionToken()) {
@@ -5270,7 +5276,8 @@
         }
         const isStream = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() === "text/event-stream";
         if (!response.ok || !response.body || !isStream) {
-          if (response.ok || response.status === 404 || response.status === 405) streamDisabled = true;
+          // A restarted server or proxy can temporarily lack the stream route.
+          if (response.status === 404 || response.status === 405) streamDisabled = true;
           throw new Error("stream unavailable");
         }
         // Polling remains authoritative until a complete frame arrives.
@@ -5297,10 +5304,10 @@
             if (!dataLines.length) continue;
             try {
               const frame = JSON.parse(dataLines.join("\n"));
-              failures = 0;
-              reconnect.hidden = true;
               if (current()) {
                 paint(frame);
+                streamFailures = failures = 0;
+                reconnect.hidden = true;
                 frameId = /^event: frame\nid: ([a-f0-9]{64})\n/.exec(chunk)?.[1];
                 ++streamRevision;
                 setStreamState(true);
@@ -5326,17 +5333,20 @@
             clearTimeout(timer);
             timer = setTimeout(poll, isActive ? 350 : 750);
           }
-          if (!streamDisabled) {
-            const delay = Math.min(3000, 500 * 2 ** Math.min(failures, 3)) + Math.floor(Math.random() * 200);
-            streamReconnectTimer = setTimeout(startStream, delay);
-          }
+          // A successful poll must not cause a failing stream to retry at full rate.
+          const backoff = Math.min(15000, 500 * 2 ** Math.min(streamFailures++, 5));
+          const delay = (streamDisabled ? 30000 : backoff) + Math.floor(Math.random() * 250);
+          streamReconnectTimer = setTimeout(() => {
+            streamDisabled = false;
+            startStream();
+          }, delay);
         }
       }
     }
     let failures = 0;
     const reconnect = document.getElementById("reconnect");
     reconnect.addEventListener("click", () => {
-      failures = 0;
+      streamFailures = 0;
       streamDisabled = false;
       clearTimeout(timer);
       stopStream();
@@ -5687,9 +5697,12 @@
         const headers = {"X-Factory-Studio-Token": token};
         if (idleTag && !isActive) headers["If-None-Match"] = idleTag;
         const epoch=agentEpoch;
-        const response = await fetch("/api/live", {headers, signal: pollSignal()});
+        const response = await fetch("/api/live", {headers, signal: pollSignal(), redirect: "error"});
         if (generation!==checkGeneration || readRevision!==streamRevision || streamActive) return;
         if (response.status === 304 && headers["If-None-Match"]) {
+          failures = 0;
+          reconnect.hidden = true;
+          signal("idle", "Idle");
           bindAgentFrame(epoch);
           refreshScope();
           paintAgent();
@@ -5759,6 +5772,8 @@
         }
       } finally {
         inFlight = false;
+        clearTimeout(timer);
+        timer = null;
         const paceKey = document.documentElement.dataset.cfPace || "turbo";
         const paceActive = paceKey === "calm" ? 2500 : paceKey === "balanced" ? 900 : 350;
         const paceIdle = paceKey === "calm" ? 4000 : paceKey === "balanced" ? 1600 : 750;
