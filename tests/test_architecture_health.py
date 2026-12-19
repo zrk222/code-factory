@@ -1537,6 +1537,7 @@ def test_coupling_includes_subpackages_and_keys_cache_by_import_context(tmp_path
         folder.mkdir(parents=True)
         (folder / "__init__.py").write_text("from . import worker\n")
         (folder / "worker.py").write_text("def f():\n    from . import local\n")
+    (package / "left/generated.py").mkdir()  # A suffix alone does not make a module.
     (package / "left/local.py").write_text("from .. import api\n")
     (package / "right/local.py").write_text("import pkg.right.worker\n")
     (package / "api.py").write_text("from pkg.left.worker import f\n")
