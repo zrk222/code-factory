@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Launch Check** flags server keys in browser code, unprotected Supabase tables and private environment files. A tracked `.env` now stays flagged even after an ignore rule is added. A failed index lookup makes coverage incomplete. Use `factory scan --fix` to preview supported edits and review them individually. Removing a file from Git and rotating exposed keys remain manual.
+- **Claude Code** can check completion claims against test results after the last edit. Run `factory agent stop-gate --install` again to consolidate duplicate hooks, including Python fallback commands on machines without `factory` on PATH. Custom commands are preserved.
+- **TypeScript** added opt-in verification of staged, isolated modules against a pinned compiler. See the [setup and limits](docs/START_HERE.md#check-file-coverage).
+- **Live** offers Factory, Balanced and Senior views. Senior shows timings, evidence and resource controls without game effects. Launch Check reports partial coverage when a workspace or batch could not be read in full.
+- **Performance** changed worker scheduling to balance larger files, reused syntax trees within one analysis and cached import summaries by source digest and package. [Measure cold scans separately from cached rechecks](docs/START_HERE.md#measure-scan-time).
+- **Architecture health** now follows imports into subpackages and reports package initializers. The cycle limit remains 40 modules. Earlier reports counted top-level modules only.
+- **Evidence** preserves completed benchmark results for verified replay and validates calibration inputs. Q16 remains unscored.
+- **Installed 0.54.0** still enforces the January 15, 2027 UTC default. The February change below applies to builds containing this update. Existing installations need an updated package.
+- Live now recovers from stale viewer ports and interrupted streams. The connection indicator shows persistent authorization failures. A tab can renew its session only for the same workspace, viewer build and access mode. Reattach with `factory-live --root . --attach` after changing any of them.
+
 - Basic remains free. Core metering starts February 2, 2027 UTC. Added a separate Solo entitlement for one named user with 25 workflows and 25 scans per month. Solo checkout remains in testing. RED-TEAM Pro stays separate.
 
 - Fixed `scan --dispute` and `--update-baseline` copying a new approver or ticket onto unrelated findings in the baseline and SARIF. If you used 0.54.0, compare those fields with your last reviewed baseline before relying on older approvals. Existing records are not rewritten.

@@ -3470,6 +3470,43 @@ def test_stop_gate_ignores_edits_outside_the_project(
     assert _stop_gate(project, capsys, monkeypatch, transcript) == {}
 
 
+def test_stop_gate_install_without_path_repairs_duplicates_and_switches_launchers(
+    tmp_path, monkeypatch
+):
+    from factoryline.cli_agent import _install_stop_gate
+
+    settings = tmp_path / ".claude/settings.json"
+    monkeypatch.setenv("PATH", "")
+    first = _install_stop_gate(tmp_path)
+    assert first["installed"]
+    initial = settings.read_bytes()
+    for _ in range(2):
+        rerun = _install_stop_gate(tmp_path)
+        assert not rerun["installed"] and not rerun["updated"]
+        assert settings.read_bytes() == initial
+    gate = json.loads(initial)["hooks"]["Stop"][0]
+    custom = {"type": "command", "command": "echo agent stop-gate"}
+    mixed = {"hooks": [custom, {**gate["hooks"][0], "timeout": 60}]}
+    settings.write_text(json.dumps({"hooks": {"Stop": [mixed, gate, gate]}}))
+    monkeypatch.setattr(
+        "shutil.which", lambda _: str(tmp_path / "tool bin/factory.exe")
+    )
+    fixed = _install_stop_gate(tmp_path)
+    assert fixed["updated"] and not fixed["installed"]
+    hooks = json.loads(settings.read_bytes())["hooks"]["Stop"]
+    assert hooks == [
+        {
+            "hooks": [
+                custom,
+                {"type": "command", "command": fixed["command"], "timeout": 60},
+            ]
+        }
+    ]
+    monkeypatch.setattr("shutil.which", lambda _: None)
+    assert _install_stop_gate(tmp_path)["updated"]
+    assert json.loads(settings.read_bytes())["hooks"]["Stop"] == [mixed]
+
+
 def test_stop_gate_install_repairs_a_stale_command(tmp_path, capsys) -> None:
     settings = tmp_path / ".claude" / "settings.json"
     settings.parent.mkdir()

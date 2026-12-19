@@ -73,9 +73,9 @@ jobs:
           REVIEW_BASE: ${{ github.event.pull_request.base.sha || 'HEAD^' }}
         run: |
           set -euo pipefail
-          if ! git diff --quiet "$REVIEW_BASE" HEAD -- ':(top,glob)factoryline/*.py'; then
+          if ! git diff --quiet "$REVIEW_BASE" HEAD -- ':(top,glob)factoryline/**/*.py'; then
             snapshot=$(mktemp -d)
-            git archive "$REVIEW_BASE" -- ':(top,glob)factoryline/*.py' | tar -x -C "$snapshot"
+            git archive "$REVIEW_BASE" -- ':(top,glob)factoryline/**/*.py' | tar -x -C "$snapshot"
             export FACTORY_MODULE_BASELINE="$snapshot/factoryline"
           fi
           python -m factoryline.cli architecture health --root . --json
