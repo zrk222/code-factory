@@ -4738,7 +4738,7 @@ def _dispatch(argv=None) -> int:
     from .ops_telemetry import _measure_phase
 
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] == "--version":
+    if argv[:1] == ["--version"] or argv in (["version"], ["version", "--json"]):
         return _emit_version("--json" in argv)
     # Extract child flags before argparse.
     capture_command = None
