@@ -41,7 +41,7 @@ capability-specific document.
 | Constructor binding and identity effects | [constructor bindings](../factoryline/credential_role_constructor_provider.py), [identity effects](../factoryline/credential_role_identity_effects.py) |
 
 The import-coupling regression test counts function-local imports and caps
-the largest strongly connected component at 111 modules. Native source-audit
+the largest strongly connected component at 40 modules. Native source-audit
 consumers use the source-evidence implementation directly. Generic graph lineage
 verification uses [graph_lineage.py](../factoryline/graph_lineage.py). The
 verified mission ledger exporter remains in
@@ -52,21 +52,22 @@ existing Python entry points.
 
 Run `factory architecture health --strict --json` and inspect
 `metrics.modularity`. This project-specific rubric grades the worst dimension
-of each top-level FactoryLine Python module, excluding the package initializer.
+of every Python module under FactoryLine, including subpackages and their initializers.
+The cache keys relative imports by package and source digest.
 The package reports its weakest grade and a distribution. Missing modules yield
 `INCOMPLETE`. Fan-in and local import counts are diagnostic. Fan-out counts
-distinct sibling dependencies. A cycle size of one means no sibling cycle.
+distinct dependencies within the package. A cycle size of one means no sibling cycle.
 
 | Inclusive limit | A | B | C | D |
 | --- | ---: | ---: | ---: | ---: |
 | Lines | 1,000 | 2,000 | 4,000 | 6,000 |
-| Cycle size | 1 | 5 | 25 | 111 |
+| Cycle size | 1 | 5 | 25 | 40 |
 | Fan-out | 10 | 20 | 35 | 60 |
 
 Exceeding any D limit gives F. Review the `drivers` on the weakest modules
 first. Each row includes separate letter grades under `dimensions` for lines,
 cycle size and fan-out. The grade guides refactoring. Architecture policy separately blocks
-cycles above 111 and enforces existing file and size limits. A passing budget
+cycles above 40 and enforces existing file and size limits. A passing budget
 does not certify maintainability or runtime performance.
 
 ### Structural-debt controls

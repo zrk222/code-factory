@@ -1486,7 +1486,11 @@ def _launch_targets(checks, rows):
         return None
     return (
         {r.get("table", "") for r in rows if r["rule_id"] == _LAUNCH_RLS},
-        {r.get("path", "") for r in rows if r["rule_id"] == _LAUNCH_ENV},
+        {
+            r.get("path", "")
+            for r in rows
+            if r["rule_id"] == _LAUNCH_ENV and not r.get("already_ignored")
+        },
     )
 
 
@@ -1503,6 +1507,13 @@ def launch_repairs(root, result, journal, *, stamp=None):
         if any(r["rule_id"] == _LAUNCH_KEY for r in rows)
         else []
     )
+    if any(row.get("tracked") for row in rows):
+        plan.append(
+            dict(
+                rule=_LAUNCH_ENV,
+                guidance="Untrack the affected environment files with git rm --cached before committing. Keep them ignored and rotate any exposed keys.",
+            )
+        )
     targets = _launch_targets(checks, rows)
     if targets is None:
         return [
