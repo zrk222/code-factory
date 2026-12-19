@@ -4739,9 +4739,10 @@ def main(argv=None) -> int:
     started = time.monotonic()
     values = list(sys.argv[1:] if argv is None else argv)
     if values == ["scan", "--explain"]:
-        from .cli_bootstrap import scan_legend
+        from .cli_bootstrap import SCAN_LEGEND
 
-        return scan_legend()
+        print(SCAN_LEGEND)
+        return 0
     root = _root_from_argv(values, Path.cwd())
     read_only = is_read_only_command(values)
     try:

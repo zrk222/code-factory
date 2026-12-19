@@ -2721,7 +2721,11 @@ def attach_stable_finding_ids(
         )
 
 
-def _validate_scan_profile(worker_config, deep, source_partition, oracle_options):
+def _validate_scan_profile(
+    worker_config, deep, source_partition, oracle_options, worktree
+):
+    if worktree and (not deep or source_partition):
+        raise ValueError("--worktree requires an unpartitioned deep workspace scan")
     if worker_config is not None and not deep:
         raise ValueError("--worker-config requires --deep")
     if source_partition and (deep or oracle_options):
@@ -2747,9 +2751,9 @@ def run_repo_scan(
     workspace, but a clean result remains incomplete until the project supplies
     applicable runtime/test evidence.
     """
-    if worktree and (not deep or source_partition):
-        raise ValueError("--worktree requires an unpartitioned deep workspace scan")
-    _validate_scan_profile(worker_config, deep, source_partition, oracle_options)
+    _validate_scan_profile(
+        worker_config, deep, source_partition, oracle_options, worktree
+    )
     from .review_audits import _validate_source_file_limit
 
     max_files = _validate_source_file_limit(max_files)
