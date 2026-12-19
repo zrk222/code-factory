@@ -372,3 +372,81 @@ subscription does not make extra provider usage free.
    Meta's Technical specs and Review steps. Submit the directory listing only
    after the authenticated Meta end-to-end flow passes and any binding terms
    have been confirmed at action time.
+
+## Separate commerce sandbox
+
+This optional deployment exercises purchases without enabling them on the
+directory connector. The public audit API, MCP tool list and read scopes stay
+unchanged. Local audits stay free. The current connector still enforces its
+existing hosted entitlement policy independently of this sandbox.
+
+### Setup
+
+Use an isolated test deployment of `api/index.py`, a disposable database,
+a dedicated test OAuth client and the sandbox variables in
+`deploy/meta-connector/env.example`. Install `stripe==17.2.0` alongside
+the hosted requirements in that deployment. Only `CF_MUSE_COMMERCE=sandbox`
+enables routes. The adapter rejects live keys and live events. Use a separate
+restricted sandbox key for session creation and retrieval, subscription
+retrieval and cancellation, PaymentIntent reads and refunds. Use a distinct
+webhook secret for this endpoint. Do not reuse the seat webhook or deploy the
+sandbox on the read-only production domain.
+
+The site hosting the private buyer surface loads Stripe.js directly from Stripe,
+then imports `mountCommerce` from `deploy/meta-connector/checkout.mjs`.
+Serve it over HTTPS from the same origin as the API. Pass a fresh OAuth
+access token through a callback, never a URL, agent response or web storage.
+The sandbox host supplies the authenticated session and selected audit ID.
+
+```js
+const dispose = mountCommerce(main, {
+  getToken: () => auth.getAccessToken(),
+  stripe: Stripe(sandboxPublishableKey),
+  auditId: selectedAudit.id
+});
+// Call dispose() on logout or account switch.
+```
+
+### Transaction contract
+
+All paths below start with `/api/commerce/v1/`. Status and order history
+require `cf.commerce.read`. Buyer POSTs require `cf.commerce.write`.
+Reports additionally require `cf.audit.read`. Billing can never issue an
+agent key, start a security test, change a finding, approve a release or
+activate a Solo or Full Suite seat.
+
+| Operation | What happens |
+|---|---|
+| POST `quote` | Supply exactly `sku` and `audit_id`. Use `report` with an owned audit or `month` / `year` with an empty ID. Reserve one order per audit or one subscription per buyer. No charge. |
+| POST `{order}/checkout` | Confirm the quoted terms with `{"approve":"<quote_sha256>"}`. Return an embedded Stripe session secret only to the trusted payment component. Never expose this operation to a model. |
+| GET `orders` | Recover up to 50 recent order references and last observed states. These do not grant access. |
+| GET `{order}` | Reconcile with Stripe. Only a matching paid charge can return the report or the current paid-through subscription state. Download the report before the audit expires. A report uses submitted evidence only. |
+| POST `{order}/cancel` | Confirm the latest receipt digest in `approve` to stop renewal at the end of the paid period. |
+| POST `{order}/refund` | Confirm the latest receipt digest in `approve` to request a full report refund. Access stops while a refund is pending. Support handles subscription refunds and uncertain settlements. |
+| POST `webhook` | Verify the original body and Stripe signature. Re-fetch current provider state for session, invoice, subscription and charge events. |
+| GET `metrics` | Separate operator bearer key. Returns aggregate sandbox orders, checkout starts, deliveries, cancellations and last observed states. No personal data or revenue estimate. |
+
+Test totals are US$29 once for one launch report and US$12.95/month or
+US$139.95/year for RED-TEAM Pro. No actual charges or tax collection occur.
+A receipt digest identifies the terms and provider outcome. A separate digest
+identifies the report. Neither is an independent signature. The sandbox
+stores order state, hashed ownership, evidence references and provider IDs.
+Do not put real customer data in this test database. Destroy it after testing.
+
+### Recovery and release checklist
+
+- Subscribe the dedicated endpoint to Checkout completion, asynchronous
+  success and failure, expiration, invoice payment and failure, subscription
+  updates and deletion, charge refunds and disputes. Test repeat delivery,
+  expired approval, account revocation and simulated delayed settlement.
+- On a timeout, retrieve the existing order first. Retry the same approval
+  during its validity window. Never create another order to fix an uncertain
+  payment. Escalate unresolved processing or refunds to rick@sudhi.app.
+- Before any live rollout, validate authenticated checkout, actual Link availability,
+  webhook forwarding, report retrieval, actual Pro provisioning and revocation
+  at the separate service, tax handling and cancellation. Obtain approval for
+  terms, retention and any new tools. Confirm the current Meta payment interface
+  with Meta. A web component alone does not enable native Muse purchases.
+- Keep the directory listing read-only until Meta approves a separate payment
+  flow with explicit permission on every sensitive action. Never send payment
+  credentials through the model or grant an entitlement from a browser callback.
