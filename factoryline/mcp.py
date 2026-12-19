@@ -39,7 +39,7 @@ from .langgraph_assurance import (
 )
 from .proof_delta import proof_delta_status
 from .proof_reuse import verify_proof_receipt
-from .prd_grill import verify_prd_grill
+from .prd_grill import ProductMissionError, verify_prd_grill
 from .intake_grill import intake_status
 from .intake_parameters import intake_parameters_status
 from .gauntlet import gauntlet_status
@@ -600,7 +600,7 @@ def _graph_ops(root: Path, arguments: object) -> dict[str, object]:
     if not isinstance(arguments, dict) or set(arguments) - {"format"}:
         raise McpError("factory.graph_ops accepts only optional format")
     output_format = arguments.get("format", "json")
-    if output_format not in {"json", "summary"}:
+    if not isinstance(output_format, str) or output_format not in {"json", "summary"}:
         raise McpError("format must be json or summary")
     graph = graph_ops_snapshot(root)
     payload: dict[str, object] = {"marker": "MCP_GRAPH_OPS_PARITY"}
@@ -1032,9 +1032,13 @@ def _intake_status(root: Path, arguments: object) -> dict[str, object]:
         if source.stat().st_size > _MAX_RECEIPT_BYTES:
             raise McpError("prd_path must be at most 262144 bytes")
         prd = Path(relative)
+    try:
+        status = intake_status(root, prd)
+    except ProductMissionError as exc:
+        raise McpError(str(exc), exc.code) from exc
     return {
         "marker": "MCP_INTAKE_READ_ONLY",
-        "status": intake_status(root, prd),
+        "status": status,
         "scope": "Read-only local intake projection; it does not infer intent, select a framework, create a mission, execute work, or authorize release actions.",
     }
 
@@ -1245,7 +1249,7 @@ def _read_task_cards(candidates: list[Path]) -> list[dict[str, object]]:
     for path in candidates[:500]:
         try:
             value = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise McpError(
                 f"cannot read task card {path.name}: {exc}", "TASK_BOARD_READ_REFUSED"
             ) from exc
@@ -1346,7 +1350,7 @@ def _read_task_receipts(
             )
         try:
             value = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise McpError(f"cannot read {key}: {exc}", read_code) from exc
         if not isinstance(value, dict):
             raise McpError(f"{key} must contain an object", input_code)
@@ -1449,7 +1453,7 @@ def _read_task_evidence_object(
     path = _task_evidence_path(root, raw_path)
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise McpError(
             f"cannot read {key}: {exc}", "TASK_EVIDENCE_READ_REFUSED"
         ) from exc
@@ -1533,7 +1537,7 @@ def _senior_control_status(root: Path, arguments: object) -> dict[str, object]:
     try:
         bundle = json.loads(path.read_text(encoding="utf-8"))
         status = verify_senior_control_bundle(bundle, base)
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise McpError(str(exc), "SENIOR_CONTROL_READ_REFUSED") from exc
     except Exception as exc:
         if hasattr(exc, "code"):
@@ -1556,11 +1560,14 @@ def _update_status(root: Path, arguments: object) -> dict[str, object]:
         raise McpError(
             "factory.update_status accepts only manifest_path, installed_version, and channel"
         )
-    manifest_path = Path(
-        arguments.get("manifest_path", ".factory/update-manifest.json")
-    )
-    if not manifest_path.is_absolute():
-        manifest_path = root / manifest_path
+    if "manifest_path" in arguments:
+        _relative, manifest_path = _relative_path(
+            root, arguments["manifest_path"], "manifest_path"
+        )
+        if manifest_path.is_file() and manifest_path.stat().st_size > _MAX_RECEIPT_BYTES:
+            raise McpError("manifest_path must be at most 262144 bytes")
+    else:
+        manifest_path = root / ".factory" / "update-manifest.json"
     try:
         from . import __version__
 
@@ -2045,7 +2052,7 @@ def _junie_review(root: Path, arguments: object) -> dict[str, object]:
     try:
         return build_junie_review(root, arguments)
     except JunieReviewError as exc:
-        raise McpError(str(exc), exc.marker) from exc
+        raise McpError(str(exc), exc.code) from exc
 
 
 def _agent_proof_mission(root: Path, arguments: object) -> dict[str, object]:
@@ -2536,6 +2543,7 @@ def _method_result(root: Path, method: str, params: object) -> dict[str, object]
         "tools/call": _tools_call,
         "resources/list": _resources_list,
         "resources/read": _resources_read,
+        "ping": lambda _root, _params: {},
     }
     handler = handlers.get(method)
     if handler is None:
@@ -2579,7 +2587,7 @@ def dispatch(request: object, root: Path | str) -> dict[str, object] | None:
         request_id = request.get("id") if isinstance(request, dict) else None
         return _error(
             request_id,
-            -32602,
+            -32600,
             "invalid JSON-RPC request",
             "MCP_INVALID_PARAMS_REJECTED",
         )
@@ -2599,6 +2607,14 @@ def dispatch(request: object, root: Path | str) -> dict[str, object] | None:
     except McpError as exc:
         return _error_or_notification(
             is_notification, request_id, -32602, str(exc), exc.marker
+        )
+    except Exception:  # noqa: BLE001 - one failing tool must not end the session
+        return _error_or_notification(
+            is_notification,
+            request_id,
+            -32603,
+            "internal MCP handler error",
+            "MCP_INTERNAL_ERROR",
         )
     return _result_or_notification(is_notification, request_id, response)
 
@@ -2656,6 +2672,26 @@ def dispatch_stateless(request: object, root: Path | str) -> dict[str, object]:
     }
 
 
+def _utf8_stream(stream: TextIO, **options: str) -> TextIO:
+    """JSON-RPC over stdio is UTF-8; Windows pipes otherwise default to cp1252."""
+    reconfigure = getattr(stream, "reconfigure", None)
+    if reconfigure is not None:
+        reconfigure(encoding="utf-8", **options)
+    return stream
+
+
+def _dispatch_guarded(dispatcher, request: object, root: Path | str):
+    """Answer an unexpected profile failure as -32603 instead of ending the server."""
+    try:
+        return dispatcher(request, root)
+    except Exception:  # noqa: BLE001 - keep serving the remaining requests
+        if not isinstance(request, dict) or "id" not in request:
+            return None
+        return _error(
+            request["id"], -32603, "internal MCP handler error", "MCP_INTERNAL_ERROR"
+        )
+
+
 def serve_stdio(
     root: Path | str,
     *,
@@ -2674,18 +2710,18 @@ def serve_stdio(
     }.get(profile)
     if dispatcher is None:
         raise McpError("unknown MCP profile")
-    input_stream = input_stream or sys.stdin
-    output_stream = output_stream or sys.stdout
+    input_stream = input_stream or _utf8_stream(sys.stdin)
+    output_stream = output_stream or _utf8_stream(sys.stdout, newline="\n")
     response: dict[str, object] | None
     for raw in input_stream:
         try:
             request = json.loads(raw)
         except json.JSONDecodeError:
             response = _error(
-                None, -32602, "invalid JSON-RPC request", "MCP_INVALID_PARAMS_REJECTED"
+                None, -32700, "invalid JSON-RPC request", "MCP_INVALID_PARAMS_REJECTED"
             )
         else:
-            response = dispatcher(request, root)
+            response = _dispatch_guarded(dispatcher, request, root)
         if response is not None:
             output_stream.write(_canonical(response) + "\n")
             output_stream.flush()

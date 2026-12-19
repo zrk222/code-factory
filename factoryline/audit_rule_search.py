@@ -1915,7 +1915,9 @@ def _validate_query(arguments: dict[str, Any]) -> str:
 
 def _validate_lane(arguments: dict[str, Any]) -> str | None:
     lane = arguments.get("lane")
-    if lane is not None and lane not in {key for key, _, _ in _LANE_SPECS}:
+    if lane is not None and (
+        not isinstance(lane, str) or lane not in {key for key, _, _ in _LANE_SPECS}
+    ):
         raise AuditRuleSearchError(
             "lane must name one of the six mandatory audit lanes"
         )
