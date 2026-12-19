@@ -1,7 +1,10 @@
 # Code Factory commercial model: decision record
 
-Basic remains free for everyone. Core use is unmetered through February 1, 2027
-(`PRELAUNCH_FREE`). Allowances begin February 2 at 00:00 UTC. Both
+**Local auditing is unlimited on this branch.** Workspace scans, staged checks,
+Auto-audit, First Proof and Janitor do not consume an allowance.
+In 0.54.1, full workspace scans still count from February 2, 2027 UTC.
+The unlimited workspace change requires a newer build. Basic stays free.
+Commercial allowances begin February 2 at 00:00 UTC. Both
 Full Suite Stripe links are active and the licence service is deployed.
 A live purchase and redemption remain unverified. RED-TEAM Pro is
 available now as a separate paid service.
@@ -46,7 +49,8 @@ superseded by the launch policy. Its revision binds the exact terms.
 
 ## Approved model
 
-The owner moved the start of core metering to February 2, 2027.
+These allowances apply to Proof Agent workflows and explicitly metered scan
+integrations. They never cap local auditing in the new build.
 
 - **Basic (free):** 5 complete proof workflows **plus 2 full security
   scans** per person per calendar month (UTC).
@@ -62,18 +66,12 @@ The owner moved the start of core metering to February 2, 2027.
   US$15.45 less than twelve payments at the promotional rate. Applicable
   taxes are extra. Annual billing keeps the monthly allowance and reset.
   [Manage your subscription](https://billing.stripe.com/p/login/4gM00d8LP0Bn2F20O95Ne00).
-- **Counting units, precisely.** A `workflow` is one Proof Agent run
-  (`execute_proof_agent`) that reaches a terminal result. A `scan` is one
-  `factory scan` invocation that executes analysis (deep or `--static-only`,
-  workspace only, any output format). A scan that completes — even
-  with blocking findings or an incomplete verdict — counts once. A scan
-  that fails with a tool error, and a rejected start, never counts.
-  Interface-only invocations (`--output-contract`, `--pre-commit-config`)
-  run no analysis and are never counted. `first-proof` is unmetered: it is
-  the free check that shows whether a test catches a deliberate break.
-  `factory scan --staged` and `factory ops janitor guard` stay unmetered.
+- A workflow is one Proof Agent run (`execute_proof_agent`) that reaches
+  a terminal result. The scan ledger remains available to integrations
+  that explicitly call `admit_scan` and `settle_scan`. The local CLI calls
+  neither, including when commercial enforcement is on.
 - Each workflow includes its checks and **2 repair reruns for the same change
-  within 7 days**. Scans have no reruns: each scan run counts.
+  within 7 days**. Each explicitly metered scan counts once.
 - One seat covers that person's **agents and devices**. The seat subject is the
   human owner; an AI agent's declared identity is never proof of subscription.
   The subject resolves from `FACTORY_COMMERCIAL_SUBJECT`, then the local git
@@ -133,17 +131,15 @@ their original labels. A digest identifies the terms without granting approval.
 - `factoryline/runtime_audit.py` — the Proof Agent execution route passes
   through the gate after safety preflight and before dispatch, settling once
   at the terminal result.
-- `factoryline/cli_first_lap.py` — `factory scan` passes through the scan
-  gate after the interface-only branches and before any analysis runs.
-  Over allowance, the scan is refused before dispatch with a clear upgrade
-  message and exit code 3.
+- `factoryline/cli_first_lap.py` runs local scans without resolving a billing
+  identity or opening the commercial ledger. Coverage and exit rules still apply.
 - `factoryline/cli_bootstrap.py` — the launch-default mode: an explicit
   `FACTORY_COMMERCIAL_MODE` always wins; otherwise the CLI defaults to
   `enforce` once the policy is active and the launch date has passed, and
   to `off` before that. Also resolves the human seat subject.
 - `factoryline/enterprise_enforcement.py` — scan metering: the scan policy
   (bundled policy with the scan allowances in place), the separate scan
-  ledger (`~/.factoryline/commercial/scans`), one reservation per workspace invocation, and
+  ledger (`~/.factoryline/commercial/scans`), one reservation per explicit admission, and
   scan-worded refusal messages.
 - `factoryline/cli_enterprise.py` — the hosted Stripe webhook ->
   entitlement service (stdlib HTTP server; no `stripe` package needed).
@@ -165,16 +161,9 @@ their original labels. A digest identifies the terms without granting approval.
   cross-device limits require that hosted service with its own privacy,
   retention, outage and billing design; the webhook/issuance half is built
   (`cli_enterprise.py`), the hosted metering half is not.
-- **Coverage is two routes.** The gate is wired into the Proof Agent
-  execution route (`cli_agent.run` -> `execute_proof_agent`) and the
-  `factory scan` route (`cli_first_lap._run_scan`). Other execution routes
-  (direct runtime-audit commands, assembly/repair paths, IDE subprocesses,
-  CI) are **not** wrapped; no global quota is claimed. Read-only MCP gains
-  no execution authority. The repo's own CI runs `factory first-proof`
-  only, which is unmetered, so metering does not break the repo's CI.
-- **Pre-commit and CI.** Use `factory scan --staged` or the Janitor guard for
-  unmetered checks. A full workspace scan uses quota regardless of output
-  format. An entitlement or quota refusal exits 3 before analysis starts.
+- **Local use and CI.** A local `factory scan` never uses quota, regardless
+  of workspace size, result, or output format. The Proof Agent still requires
+  its own admission. Read-only MCP cannot approve work or execute a scan.
 - **Proof integrity is untouched.** Quota status never changes a finding,
   never skips a check or negative control, never interrupts an admitted run,
   and never hides existing receipts. Payment status never replaces signed-plan

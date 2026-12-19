@@ -523,6 +523,7 @@ def _commercial_plan_payload(args: Any, policy_mod: Any, commercial_mode: Any) -
         "activation": policy.activation,
         "mode": commercial_mode(),
         "effective_mode": effective_commercial_mode(),
+        "local_audits": "unlimited",
         "prelaunch_free_until": policy.prelaunch_free_until.isoformat(),
         "payment_provider": "stripe",
         "checkout_url": os.environ.get("FACTORY_CHECKOUT_URL"),
@@ -548,7 +549,8 @@ def _commercial_plan_payload(args: Any, policy_mod: Any, commercial_mode: Any) -
             "repair_rerun_window_days": policy.repair_rerun_window_days,
         },
         "note": (
-            "reading plans and results is always free; "
+            "Local CLI audits are unlimited. Scan allowances apply only to explicit "
+            "commercial admissions. Reading plans and results stays free. "
             f"Basic stays free. Allowances start {policy.prelaunch_free_until.isoformat()} UTC, "
             "and over allowance is a hard stop with an upgrade path, never a bill"
         ),
