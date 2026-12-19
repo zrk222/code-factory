@@ -623,7 +623,7 @@ precision of confirmed lines of at least 80%. Everything was pinned in the
 | Hunter | 78 (65.0%) | 38.7 | 62 |
 | **Union (target 80%)** | **81 (67.5%, 58.7–75.2%)** | 53.8 | 64 |
 
-| Confirmed lines, all 310 labelled | Real | Wilson 95% |
+| Confirmed lines, all 310 model-labelled | Model-judged true positives | Wilson 95% |
 |---|---|---|
 | **All confirmed lines (target 80%)** | **277 (89.4%)** | 85.4–92.3% |
 | Router-confirmed sink lines | 70 of 76 (92.1%) | 83.8–96.3% |

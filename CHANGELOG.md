@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `factory check --watch --json --turbo` and assisted Live can prepare mixed staged changes while preserving coverage warnings. Live discards stale readiness on index changes. Scanner updates invalidate reuse even if size and timestamps match.
+- `factory first-proof --discover` suggests matching root `mutant.json` and `review.json` paths for review without running project commands.
+
 - Live now recovers from stale viewer ports and interrupted streams. The connection indicator shows persistent authorization failures. A tab can renew its session only for the same workspace, viewer build and access mode. Reattach with `factory-live --root . --attach` after changing any of them.
 
 - Basic remains free. Core metering starts February 2, 2027 UTC. Added a separate Solo entitlement for one named user with 25 workflows and 25 scans per month. Solo checkout remains in testing. RED-TEAM Pro stays separate.

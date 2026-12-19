@@ -6414,6 +6414,64 @@ def test_first_proof_asks_for_the_exact_value_when_the_assert_is_weak(tmp_path):
         assert suggestion["diff"].endswith("+    assert total([10]) == <expected>")
 
 
+def test_discovery_review_suggests_only_matching_safe_root_paths(tmp_path, capsys):
+    from factoryline.cli_bootstrap import main
+
+    def discover(*flags):
+        assert main(["first-proof", "--root", str(tmp_path), "--discover", *flags]) == 0
+        return capsys.readouterr().out
+
+    for name in (
+        "pricing.ts",
+        "price.test.ts",
+        "shipping.go",
+        "shipping_test.go",
+        "other_spec.rb",
+    ):
+        (tmp_path / name).touch()
+    manifest = (
+        Path(__file__).resolve().parents[1] / "examples/first-proof-ts/mutant.json"
+    )
+    ts = tmp_path / "mutant.json"
+    ts.write_bytes(manifest.read_bytes())
+    native = tmp_path / "review.json"
+    native.write_text(
+        json.dumps(
+            dict(
+                schema="factory.native-mutant.v1",
+                language="go",
+                source_path="shipping.go",
+                test_path="shipping_test.go",
+                test_name="TestFree",
+                original="total >= 50",
+                replacement="total > 50",
+            )
+        )
+    )
+    packet = json.loads(discover("--json"))
+    assert packet["executed"] is False
+    rows = {row["language"]: row for row in packet["routes"]}
+    assert rows["Go"]["command"].endswith("--native-manifest review.json")
+    assert rows["JavaScript/TypeScript"]["command"].endswith(
+        "--typescript-manifest mutant.json"
+    )
+    assert rows["Ruby"]["command"].endswith(" PATH")
+    assert all(row["status"] == "MANIFEST_REQUIRED" for row in rows.values())
+    assert "Review" in discover() and "--typescript-manifest mutant.json" in discover()
+    (tmp_path / "shipping_test.go").unlink()
+    no_go = json.loads(discover("--json"))
+    assert no_go["routes"] and all(
+        "review.json" not in row["command"] for row in no_go["routes"]
+    )
+    (tmp_path / "shipping_test.go").touch()
+    ts.write_bytes(b" " * 64001 + manifest.read_bytes())
+    native.write_text(native.read_text().replace("shipping.go", "../shipping.go"))
+    assert all(
+        row["command"].endswith(" PATH")
+        for row in json.loads(discover("--json"))["routes"]
+    )
+
+
 def test_polyglot_inventory_never_executes_and_mine_does_not_claim_sample(
     tmp_path, capsys, monkeypatch
 ):

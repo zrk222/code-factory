@@ -8571,6 +8571,30 @@ def test_live_unscoped_failure_cannot_borrow_a_success(tmp_path, monkeypatch, ac
     assert len(view["issue_history"]) == 1
 
 
+def test_live_index_change_during_prepare_invalidates_ready(tmp_path):
+    from factoryline.cli_studio import LiveAssistant
+    from factoryline.live_activity import live_directory
+
+    index = tmp_path / "index"
+    index.write_bytes(b"a")
+
+    def request(verb):
+        assert verb == "prepare"
+        index.write_bytes(b"updated")
+        return {"state": "READY"}
+
+    pilot = LiveAssistant(
+        tmp_path,
+        live_directory(tmp_path, create=True),
+        "terminal",
+        request,
+        None,
+        index,
+    )
+    stamp, state = pilot._prepare()
+    assert state == "WAITING" and stamp != pilot._index_stamp()
+
+
 def test_live_assist_single_flight_no_prepare_credit(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
