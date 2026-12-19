@@ -4772,8 +4772,8 @@ def main(argv=None) -> int:
     try:
         code = int(_dispatch(values))
     except BaseException as exc:
-        # Help exits 0 before a command runs; there is nothing to record.
-        if not (read_only or isinstance(exc, SystemExit) and exc.code in (0, None)):
+        # Help exits 0 before any command runs: nothing to record.
+        if not (read_only or getattr(exc, "code", 1) in (0, None)):
             try:
                 record_lifecycle(
                     root,
