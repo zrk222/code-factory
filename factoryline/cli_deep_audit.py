@@ -2500,23 +2500,45 @@ def _lane_read(path: Path) -> str:
 # Stage 1: fast feedback -----------------------------------------------------
 
 
+def _lane_wants(ctx: dict, unit: str) -> bool:
+    """Whether a unit was selected (``--lanes``, ``--skip`` or factory.toml)."""
+    return ctx.get("units") is None or unit in ctx["units"]
+
+
+def _lane_units(ctx: dict, units) -> list[dict]:
+    """Run only the selected (unit, runner) pairs; each runner returns steps."""
+    return [step for unit, run in units if _lane_wants(ctx, unit) for step in run()]
+
+
+def _lane_ruff(ctx: dict) -> list[dict]:
+    wanted = [unit for unit in ("lint", "format") if _lane_wants(ctx, unit)]
+    ruff = _lane_tool(ctx["root"], "ruff") if wanted else None
+    if not wanted or ruff is None:
+        return [_lane_missing("lint", "ruff")] if wanted else []
+    files = ["--force-exclude", *ctx["py"]]
+    steps = (
+        [_lane_exec(ctx, "lint", [ruff, "check", *files])] if "lint" in wanted else []
+    )
+    if "format" in wanted and _lane_ruff_formats(ctx["root"]):
+        steps.append(_lane_exec(ctx, "format", [ruff, "format", "--check", *files]))
+    return steps
+
+
 def _lane_fast(ctx: dict) -> list[dict]:
-    steps = []
-    if ctx["py"]:
-        ruff = _lane_tool(ctx["root"], "ruff")
-        if ruff is None:
-            steps.append(_lane_missing("lint", "ruff"))
-        else:
-            files = ["--force-exclude", *ctx["py"]]
-            steps.append(_lane_exec(ctx, "lint", [ruff, "check", *files]))
-            if _lane_ruff_formats(ctx["root"]):
-                format_check = [ruff, "format", "--check", *files]
-                steps.append(_lane_exec(ctx, "format", format_check))
-        steps.append(_lane_python_types(ctx))
-    if ctx["js"]:
-        steps.append(_lane_js_lint(ctx))
-        steps.append(_lane_tsc(ctx))
-    return steps or [_lane_na("lint", "no Python or TS/JS files changed")]
+    py, js = bool(ctx["py"]), bool(ctx["js"])
+    steps = _lane_ruff(ctx) if py else []
+    steps += _lane_units(
+        ctx,
+        (
+            ("types", lambda: [_lane_python_types(ctx)] if py else []),
+            ("lint", lambda: [_lane_js_lint(ctx)] if js else []),
+            ("types", lambda: [_lane_tsc(ctx)] if js else []),
+        ),
+    )
+    detail = (
+        "no selected check applies" if py or js else "no Python or TS/JS files changed"
+    )
+    return steps or [_lane_na("lint", detail)]
 
 
 def _lane_ruff_formats(root: Path) -> bool:
@@ -2582,7 +2604,14 @@ def _lane_tsc(ctx: dict) -> dict:
 
 
 def _lane_anti_hollow(ctx: dict) -> list[dict]:
-    return [_lane_coverage(ctx), *_lane_mutation(ctx), _lane_oracles(ctx)]
+    return _lane_units(
+        ctx,
+        (
+            ("coverage", lambda: [_lane_coverage(ctx)]),
+            ("mutation", lambda: _lane_mutation(ctx)),
+            ("oracles", lambda: [_lane_oracles(ctx)]),
+        ),
+    )
 
 
 def _lane_sources(ctx: dict, key: str) -> list[str]:
@@ -2843,7 +2872,10 @@ def _lane_stryker_verdict(ctx: dict, step: dict, started: float = 0.0) -> dict:
     if not alive:
         return {**step, "detail": "every mutant of the changed lines was killed"}
     detail = f"{len(alive)} mutant(s) survived: " + ", ".join(alive[:5])
-    found = _lane_stryker_survivors(payload)
+    try:
+        found = _lane_stryker_survivors(payload)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        found = []  # records are extra detail; the verdict above stands
     return {**step, "state": "fail", "detail": detail, "survivors": found}
 
 
@@ -2977,7 +3009,8 @@ def _lane_stryker_tests(report: dict) -> dict:
 
 
 def _lane_stryker_survivor(name: str, lines: list[str], mutant: dict, tests) -> dict:
-    start, end = mutant["location"]["start"], mutant["location"]["end"]
+    start = mutant["location"]["start"]
+    end = mutant["location"].get("end") or {**start, "column": start.get("column", 1)}
     old = lines[start["line"] - 1 : end["line"]]
     joined = "\n".join(old)
     cut = sum(len(line) + 1 for line in old[:-1]) + end["column"] - 1
@@ -3279,7 +3312,13 @@ def _lane_oracles(ctx: dict) -> dict:
 
 
 def _lane_security(ctx: dict) -> list[dict]:
-    return [_lane_semgrep(ctx), _lane_fast_checks(ctx)]
+    return _lane_units(
+        ctx,
+        (
+            ("semgrep", lambda: [_lane_semgrep(ctx)]),
+            ("fast-checks", lambda: [_lane_fast_checks(ctx)]),
+        ),
+    )
 
 
 def _lane_semgrep(ctx: dict) -> dict:
@@ -3386,12 +3425,13 @@ def lane_context(root: Path, base: str) -> dict:
 
 
 def run_lanes(
-    root: Path, base: str, stages=None, strict: bool = False, attempt: bool = False
+    root: Path, base: str, stages=None, strict=False, attempt=False, units=None
 ) -> dict:
     """Run the selected diff-scoped gates in order and stop after a failure."""
     import time
 
     ctx = {**lane_context(root, base), "hollow_attempt": attempt}
+    ctx["units"] = frozenset(units) if units else None
     results, blocked, began = [], None, time.monotonic()
     for stage, runner in _LANE_RUNNERS.items():
         if stages and stage not in stages:
@@ -3406,6 +3446,7 @@ def run_lanes(
         blocked = record["title"] if record["state"] == "fail" else None
     failed = any(record["state"] == "fail" for record in results)
     hollow = [r for r in results if r["stage"] == "hollow" and r["state"] != "not-run"]
+    hollow = hollow if _lane_wants(ctx, "mutation") else []  # keep the last full run
     return {
         **({"hollow": record_hollow_run(ctx, hollow[0])} if hollow else {}),
         "schema": LANES_SCHEMA,
@@ -3413,6 +3454,7 @@ def run_lanes(
         "merge_base": ctx["merge_base"],
         "changed_files": ctx["files"],
         "strict": strict,
+        "units": sorted(ctx["units"]) if ctx["units"] else "all",
         "verdict": "FAIL" if failed else "PASS",
         "seconds": round(time.monotonic() - began, 2),
         "stages": results,
@@ -3429,6 +3471,8 @@ def _lane_render(result: dict) -> str:
         for step in stage["steps"]:
             detail = step["detail"].replace("\n", "\n           ")
             lines.append(f"  {step['state']:>7}  {step['name']}: {detail}")
+    if result.get("units", "all") != "all":
+        lines.append(f"Selected units: {', '.join(result['units'])}")
     lines.append(f"Verdict: {result['verdict']} in {result['seconds']:.1f} s")
     if result.get("receipt"):
         lines.append(f"Receipt: {result['receipt']['path']}")
@@ -3597,29 +3641,76 @@ def _lane_print(text: str, stream=None) -> None:
     print(text.encode(encoding, "replace").decode(encoding), file=stream)
 
 
-def _lane_selection(args: Any) -> list[str] | None:
-    """Return the lanes ``--lanes``/``--diff`` ask for; None means hooks only."""
-    if args.diff:
-        return list(_LANE_RUNNERS)
-    if not args.lanes:
+_LANE_UNITS = {
+    "lint": ("lint", "format", "types"),
+    "hollow": ("coverage", "mutation", "oracles"),
+    "security": ("semgrep", "fast-checks"),
+}
+_LANE_CHOICES = "; ".join(f"{lane} = {','.join(u)}" for lane, u in _LANE_UNITS.items())
+
+
+def _lane_names(value: object, source: str) -> set[str]:
+    """Lane or unit names from a comma list or a TOML list, expanded to units."""
+    names = value.split(",") if isinstance(value, str) else value
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise ValueError(f"{source} must list lane or unit names")
+    names = [name.strip() for name in names if name.strip()]
+    known = {unit for units in _LANE_UNITS.values() for unit in units}
+    unknown = sorted(set(names) - known - set(_LANE_UNITS))
+    if unknown:
+        raise ValueError(
+            f"unknown lane {','.join(unknown)!r} in {source}; "
+            f"choose from {_LANE_CHOICES}"
+        )
+    return {unit for name in names for unit in _LANE_UNITS.get(name, (name,))}
+
+
+def _lane_defaults(root: Path) -> dict:
+    """The team default from factory.toml [check]: lanes and skip lists."""
+    file = Path(root) / "factory.toml"
+    if not file.is_file():
+        return {}
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:  # pragma: no cover - Python 3.10 ships tomli as a dependency
+        import tomli as tomllib
+
+    try:
+        check = tomllib.loads(file.read_text(encoding="utf-8-sig")).get("check", {})
+    except (tomllib.TOMLDecodeError, UnicodeError) as exc:
+        raise ValueError(f"factory.toml is not valid TOML: {exc}") from exc
+    if not isinstance(check, dict) or set(check) - {"lanes", "skip"}:
+        raise ValueError("factory.toml [check] supports lanes and skip")
+    return check
+
+
+def _lane_selection(args: Any) -> tuple[list[str], list[str]] | None:
+    """(lanes, units) to run; None means hooks only. Flags win over factory.toml."""
+    if not (args.diff or args.lanes):
         return None
-    names = [name.strip() for name in args.lanes.split(",") if name.strip()]
-    unknown = sorted(set(names) - set(_LANE_RUNNERS))
-    if unknown or not names:
-        choices = ",".join(_LANE_RUNNERS)
-        raise ValueError(f"unknown lane {','.join(unknown)!r}; choose from {choices}")
-    return names
+    defaults = _lane_defaults(Path(args.root)) if hasattr(args, "root") else {}
+    picked = args.lanes or defaults.get("lanes", list(_LANE_UNITS))
+    skip = getattr(args, "skip", None)
+    skip = defaults.get("skip", []) if skip is None else skip
+    units = _lane_names(picked, "--lanes") - _lane_names(skip, "--skip")
+    if not units:
+        raise ValueError(f"nothing left to run; choose from {_LANE_CHOICES}")
+    lanes = [lane for lane, own in _LANE_UNITS.items() if units.intersection(own)]
+    return lanes, sorted(units)
 
 
 def _lane_outcome(args: Any, root: Path) -> tuple[dict | None, dict | None]:
     """Install hooks and/or run the lanes; a None result means hooks only."""
-    lanes = _lane_selection(args)
-    if lanes is None and not args.install_hooks:
+    selection = _lane_selection(args)
+    if selection is None and not args.install_hooks:
         raise ValueError("give --diff, --lanes or --install-hooks")
     hooks = install_lane_hooks(root) if args.install_hooks else None
-    if lanes is None:
+    if selection is None:
         return None, hooks
-    result = run_lanes(root, args.since or _LANE_DEFAULT_BASE, lanes, args.strict)
+    lanes, units = selection
+    full = units == sorted(u for own in _LANE_UNITS.values() for u in own)
+    base = args.since or _LANE_DEFAULT_BASE
+    result = run_lanes(root, base, lanes, args.strict, units=None if full else units)
     if hooks:
         result["hooks"] = hooks
     if args.receipt:

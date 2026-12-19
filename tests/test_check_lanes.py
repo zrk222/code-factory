@@ -115,18 +115,100 @@ def test_unknown_base_is_a_clear_input_error(repo, capsys):
     assert "origin/main" in json.loads(capsys.readouterr().err)["message"]
 
 
-def test_lane_selection_reads_the_check_flags():
-    def pick(**flags):
-        return cda._lane_selection(
-            SimpleNamespace(**{"diff": False, "lanes": None, **flags})
-        )
+def _pick(root, **flags):
+    values = {"diff": False, "lanes": None, "root": str(root), **flags}
+    return cda._lane_selection(SimpleNamespace(**values))
 
-    assert pick(diff=True) == ["lint", "hollow", "security"]
-    assert pick(lanes="hollow, security") == ["hollow", "security"]
-    assert pick() is None
+
+def test_lane_selection_reads_the_check_flags(tmp_path):
+    every = sorted(unit for own in cda._LANE_UNITS.values() for unit in own)
+    assert _pick(tmp_path, diff=True) == (["lint", "hollow", "security"], every)
+    hollow_and_security = ["coverage", "fast-checks", "mutation", "oracles", "semgrep"]
+    assert _pick(tmp_path, lanes="hollow, security") == (
+        ["hollow", "security"],
+        hollow_and_security,
+    )
+    assert _pick(tmp_path) is None
     for bad in (",", "lint,typo"):
-        with pytest.raises(ValueError, match="choose from lint,hollow,security"):
-            pick(lanes=bad)
+        with pytest.raises(ValueError, match="choose from lint = lint,format,types"):
+            _pick(tmp_path, lanes=bad)
+
+
+def test_units_and_skip_pick_a_partial_check_and_factory_toml_sets_the_default(
+    tmp_path,
+):
+    assert _pick(tmp_path, lanes="mutation,semgrep") == (
+        ["hollow", "security"],
+        ["mutation", "semgrep"],
+    )
+    assert _pick(tmp_path, diff=True, skip="hollow,semgrep") == (
+        ["lint", "security"],
+        ["fast-checks", "format", "lint", "types"],
+    )
+    with pytest.raises(ValueError, match="nothing left to run"):
+        _pick(tmp_path, lanes="format", skip="lint")
+    toml = tmp_path / "factory.toml"
+    toml.write_text('[check]\nlanes = ["lint", "coverage"]\nskip = ["format"]\n')
+    assert _pick(tmp_path, diff=True) == (
+        ["lint", "hollow"],
+        ["coverage", "lint", "types"],
+    )
+    # Flags win: --lanes replaces the default lanes, --skip "" clears the default skip.
+    assert _pick(tmp_path, lanes="security") == (
+        ["security"],
+        ["fast-checks", "semgrep"],
+    )
+    assert _pick(tmp_path, diff=True, skip="")[1] == [
+        "coverage",
+        "format",
+        "lint",
+        "types",
+    ]
+    toml.write_text('[check]\nunits = ["lint"]\n')
+    with pytest.raises(ValueError, match="supports lanes and skip"):
+        _pick(tmp_path, diff=True)
+    toml.write_text("[check\n")
+    with pytest.raises(ValueError, match="not valid TOML"):
+        _pick(tmp_path, diff=True)
+
+
+def test_unselected_units_never_run_and_keep_the_last_full_hollow_run(
+    repo, monkeypatch
+):
+    calls = []
+
+    def unit(name, step_name, many=False):
+        def run(ctx):
+            calls.append(name)
+            step = cda._lane_step(step_name, "pass", "stand-in")
+            return [step] if many else step
+
+        return run
+
+    monkeypatch.setattr(cda, "_lane_coverage", unit("coverage", "diff coverage"))
+    monkeypatch.setattr(cda, "_lane_mutation", unit("mutation", "mutation", True))
+    monkeypatch.setattr(cda, "_lane_oracles", unit("oracles", "hollow tests"))
+    (repo / "app.py").write_text(APP_CHANGED, encoding="utf-8")
+    result = cda.run_lanes(repo, "main", ["hollow"], units=["coverage", "oracles"])
+    assert calls == ["coverage", "oracles"]
+    assert result["units"] == ["coverage", "oracles"] and "hollow" not in result
+    assert "Selected units: coverage, oracles" in cda._lane_render(result)
+    assert "hollow" in cda.run_lanes(repo, "main", ["hollow"])
+    assert calls[-3:] == ["coverage", "mutation", "oracles"]
+
+
+def test_skip_flag_reaches_the_check_command(repo, monkeypatch, capsys):
+    from factoryline.cli import _parse_command
+
+    assert _parse_command(["check", "--diff", "--skip", "hollow"])[1].skip == "hollow"
+    _no_tools(monkeypatch)
+    (repo / "app.py").write_text(APP_CHANGED, encoding="utf-8")
+    args = _args(repo, skip="hollow,security,types")
+    assert cda.run_check_lanes(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["units"] == ["format", "lint"]
+    assert [stage["stage"] for stage in result["stages"]] == ["lint"]
+    assert [step["name"] for step in result["stages"][0]["steps"]] == ["lint"]
 
 
 def test_test_files_are_told_apart_from_sources():
