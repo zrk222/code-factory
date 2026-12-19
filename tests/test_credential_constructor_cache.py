@@ -1133,23 +1133,27 @@ def test_inherited_provider_literal_flows_through_constructor_and_client_field(
     assert all("https://" not in str(hop) for hop in hops)
 
 
-def test_unsupported_constructor_assignment_does_not_create_flow(tmp_path):
-    assert (
-        _case(
-            tmp_path,
-            'sess.request("POST", url)',
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
             "self.endpoint = transform(endpoint)",
-        )
-        is None
-    )
-
-
-def test_duplicate_constructor_field_write_is_unresolved(tmp_path):
+            id="test_unsupported_constructor_assignment_does_not_create_flow",
+        ),
+        pytest.param(
+            "self.endpoint = endpoint\n        self.endpoint = other",
+            id="test_duplicate_constructor_field_write_is_unresolved",
+        ),
+    ],
+)
+def test_unsupported_constructor_assignment_does_not_create_flow_cases(
+    case_0, tmp_path
+):
     assert (
         _case(
             tmp_path,
             'sess.request("POST", url)',
-            "self.endpoint = endpoint\n        self.endpoint = other",
+            case_0,
         )
         is None
     )
@@ -1990,12 +1994,37 @@ def test_terminal367_real_namespace_escape_or_provider_write_stays_rejected(
     )
 
 
-def test_terminal367_leaf_capability_escape_is_not_cleared_by_module_prefix(tmp_path):
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2", "case_3", "case_4", "case_5"),
+    [
+        pytest.param(
+            "from library.provider import Base\nclass Case(Base): pass\n",
+            "import library.provider\nconsume(library.provider.Base.endpoint)\n",
+            "Case",
+            "library.provider.Base",
+            "reviewed.base.v1",
+            "Case",
+            id="test_terminal367_leaf_capability_escape_is_not_cleared_by_module_prefix",
+        ),
+        pytest.param(
+            "from framework import Provider\nclass Record(Provider): pass\n",
+            "from framework import Provider\nconsume(Provider.member)\n",
+            "Record",
+            "framework.Provider",
+            "reviewed.class.v1",
+            "Record",
+            id="test_terminal367_imported_class_receiver_does_not_receive_namespace_exemption",
+        ),
+    ],
+)
+def test_terminal367_leaf_capability_escape_is_not_cleared_by_module_prefix_cases(
+    case_0, case_1, case_2, case_3, case_4, case_5, tmp_path
+):
     index, paths = _snapshot(
         tmp_path,
         {
-            "source.py": "from library.provider import Base\nclass Case(Base): pass\n",
-            "peer.py": "import library.provider\nconsume(library.provider.Base.endpoint)\n",
+            "source.py": case_0,
+            "peer.py": case_1,
         },
     )
     path = paths["source.py"]
@@ -2004,11 +2033,11 @@ def test_terminal367_leaf_capability_escape_is_not_cleared_by_module_prefix(tmp_
         provider.resolve_class_chain_with_terminals(
             index,
             path,
-            "Case",
+            case_2,
             {path: {}},
-            {(path, "Case"): owner},
+            {(path, case_5): owner},
             audit,
-            {"library.provider.Base": "reviewed.base.v1"},
+            {case_3: case_4},
         )
         is None
     )
@@ -2060,32 +2089,6 @@ def test_terminal367_contracted_class_module_prefix_is_a_namespace(
             {"canonical": "django.db.models.Model", "contract": "reviewed.model.v1"}
         ],
     }
-
-
-def test_terminal367_imported_class_receiver_does_not_receive_namespace_exemption(
-    tmp_path,
-):
-    index, paths = _snapshot(
-        tmp_path,
-        {
-            "source.py": "from framework import Provider\nclass Record(Provider): pass\n",
-            "peer.py": "from framework import Provider\nconsume(Provider.member)\n",
-        },
-    )
-    path = paths["source.py"]
-    owner = index.snapshots[path].body[1]
-    assert (
-        provider.resolve_class_chain_with_terminals(
-            index,
-            path,
-            "Record",
-            {path: {}},
-            {(path, "Record"): owner},
-            audit,
-            {"framework.Provider": "reviewed.class.v1"},
-        )
-        is None
-    )
 
 
 @pytest.mark.parametrize(

@@ -6,8 +6,8 @@ This overlay reads local facts and never runs gates or grants authority.
 
 from __future__ import annotations
 
-
 from collections import Counter
+from functools import partial
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -3106,17 +3106,12 @@ def _append_operations_receipt(
     _edge(state, f"operations-envelope:{digest[:24]}", control_id, "bounds")
 
 
-def _append_invalid_operations_receipt(
-    state: dict[str, Any], path: object, authority: object
-) -> None:
-    _append_invalid_receipt_node(
-        state,
-        path,
-        authority,
-        prefix="operations-invalid",
-        kind="operations_control",
-        label="Operations control receipt invalid",
-    )
+_append_invalid_operations_receipt = partial(
+    _append_invalid_receipt_node,
+    prefix="operations-invalid",
+    kind="operations_control",
+    label="Operations control receipt invalid",
+)
 
 
 def _append_operations_controls(
@@ -3222,17 +3217,12 @@ def _append_lifecycle_run(
     _edge(state, trace_id, run_id, "traces")
 
 
-def _append_invalid_lifecycle_receipt(
-    state: dict[str, Any], path: object, authority: object
-) -> None:
-    _append_invalid_receipt_node(
-        state,
-        path,
-        authority,
-        prefix="lifecycle-invalid",
-        kind="lifecycle_run",
-        label="Lifecycle receipt invalid",
-    )
+_append_invalid_lifecycle_receipt = partial(
+    _append_invalid_receipt_node,
+    prefix="lifecycle-invalid",
+    kind="lifecycle_run",
+    label="Lifecycle receipt invalid",
+)
 
 
 def _append_lifecycle_events(
@@ -3370,17 +3360,12 @@ def _append_repair_loop_receipt(
     _edge(state, consequence_id, loop_id, "raises_risk")
 
 
-def _append_invalid_repair_loop(
-    state: dict[str, Any], path: object, authority: object
-) -> None:
-    _append_invalid_receipt_node(
-        state,
-        path,
-        authority,
-        prefix="repair-loop-invalid",
-        kind="repair_loop",
-        label="Repair loop receipt invalid",
-    )
+_append_invalid_repair_loop = partial(
+    _append_invalid_receipt_node,
+    prefix="repair-loop-invalid",
+    kind="repair_loop",
+    label="Repair loop receipt invalid",
+)
 
 
 def _append_repair_loops(
