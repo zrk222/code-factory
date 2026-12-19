@@ -3058,7 +3058,7 @@ def _lane_sabotage_survivors(payload: object) -> list[dict]:
     return [_lane_survivor("sabotage", file, symbol, line, what, diff, test)]
 
 
-def hollow_snapshot(root: Path, merge_base: str, files) -> str:
+def _hollow_snapshot(root: Path, merge_base: str, files) -> str:
     """Contents of the changed and covering files, plus their folders' file names."""
     digest, folders = hashlib.sha256(merge_base.encode("utf-8")), set()
     for name in sorted(set(files)):
@@ -3111,7 +3111,7 @@ def _hollow_attempts(survivors: list[dict], previous: dict, attempt: bool):
     return rows, counts
 
 
-def record_hollow_run(ctx: dict, stage: dict) -> dict:
+def _record_hollow_run(ctx: dict, stage: dict) -> dict:
     """Cache this hollow run for the MCP hollow loop; return a short summary."""
     from datetime import datetime, timezone
 
@@ -3137,7 +3137,7 @@ def record_hollow_run(ctx: dict, stage: dict) -> dict:
         "root": str(root),
         "base": ctx["base"],
         "merge_base": ctx["merge_base"],
-        "snapshot_sha": hollow_snapshot(root, ctx["merge_base"], files),
+        "snapshot_sha": _hollow_snapshot(root, ctx["merge_base"], files),
         "files": files,
         "production": {
             name: _hollow_file_sha(root, name)
@@ -3172,7 +3172,7 @@ def _hollow_current(root: Path) -> tuple[dict, str]:
         raise HollowUnavailable(
             f"No hollow-lane run for this workspace yet. Run `{HOLLOW_RERUN}` first."
         )
-    return run, hollow_snapshot(root, run["merge_base"], run["files"])
+    return run, _hollow_snapshot(root, run["merge_base"], run["files"])
 
 
 def _hollow_next(state: str, rows: list[dict]) -> str:
@@ -3424,15 +3424,11 @@ def lane_context(root: Path, base: str) -> dict:
     }
 
 
-def run_lanes(
-    root: Path, base: str, stages=None, strict=False, attempt=False, units=None
-) -> dict:
-    """Run the selected diff-scoped gates in order and stop after a failure."""
+def _lane_run_stages(ctx: dict, stages, strict: bool) -> list[dict]:
+    """Each selected stage in order; a failed stage blocks the later ones."""
     import time
 
-    ctx = {**lane_context(root, base), "hollow_attempt": attempt}
-    ctx["units"] = frozenset(units) if units else None
-    results, blocked, began = [], None, time.monotonic()
+    results, blocked = [], None
     for stage, runner in _LANE_RUNNERS.items():
         if stages and stage not in stages:
             continue
@@ -3444,11 +3440,30 @@ def run_lanes(
         record = _lane_stage(stage, steps, time.monotonic() - started, strict)
         results.append(record)
         blocked = record["title"] if record["state"] == "fail" else None
-    failed = any(record["state"] == "fail" for record in results)
+    return results
+
+
+def _lane_hollow_record(ctx: dict, results: list[dict]) -> dict:
+    """Cache a hollow run for the MCP loop; partial runs keep the last full one."""
     hollow = [r for r in results if r["stage"] == "hollow" and r["state"] != "not-run"]
-    hollow = hollow if _lane_wants(ctx, "mutation") else []  # keep the last full run
+    if not hollow or not _lane_wants(ctx, "mutation"):
+        return {}
+    return {"hollow": _record_hollow_run(ctx, hollow[0])}
+
+
+def run_lanes(
+    root: Path, base: str, stages=None, strict=False, attempt=False, units=None
+) -> dict:
+    """Run the selected diff-scoped gates in order and stop after a failure."""
+    import time
+
+    began = time.monotonic()
+    ctx = {**lane_context(root, base), "hollow_attempt": attempt}
+    ctx["units"] = frozenset(units) if units else None
+    results = _lane_run_stages(ctx, stages, strict)
+    failed = any(record["state"] == "fail" for record in results)
     return {
-        **({"hollow": record_hollow_run(ctx, hollow[0])} if hollow else {}),
+        **_lane_hollow_record(ctx, results),
         "schema": LANES_SCHEMA,
         "base": base,
         "merge_base": ctx["merge_base"],

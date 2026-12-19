@@ -1459,7 +1459,7 @@ _HOLLOW_SPECS = (
 HOLLOW_TOOLS = tuple(spec[0] for spec in _HOLLOW_SPECS)
 
 
-def hollow_tool_definitions(annotations: dict[str, object]) -> list[dict[str, object]]:
+def _hollow_tool_definitions(annotations: dict[str, object]) -> list[dict[str, object]]:
     return [
         {
             "name": name,
@@ -1547,7 +1547,7 @@ def dispatch_hollow_profile(
     try:
         if method == "tools/list":
             mcp._require_no_params(params, "tools/list")
-            result = {"tools": hollow_tool_definitions(mcp._READ_ONLY_ANNOTATIONS)}
+            result = {"tools": _hollow_tool_definitions(mcp._READ_ONLY_ANNOTATIONS)}
         elif method == "tools/call":
             result = _hollow_call(Path(root).resolve(), params)
         else:
