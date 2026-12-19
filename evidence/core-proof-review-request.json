@@ -334,7 +334,11 @@
         "tests/test_redteam_bridge.py::test_publish_updates_the_existing_bot_comment_and_reads_its_state",
         "tests/test_github_proof_review.py::test_receipt_freshness_runs_in_isolation_and_rejects_drift",
         "tests/test_github_proof_review.py::test_advisory_publisher_rechecks_identity_and_limits_writes",
-        "tests/test_github_proof_review.py::test_opt_in_workflow_is_advisory_scoped_and_never_uses_a_privileged_pr_trigger"
+        "tests/test_github_proof_review.py::test_opt_in_workflow_is_advisory_scoped_and_never_uses_a_privileged_pr_trigger",
+        "tests/test_security_sensors_pack.py::test_launch_reports_tracked_env_even_after_ignore",
+        "tests/test_security_sensors_pack.py::test_launch_index_failure_cannot_look_clean",
+        "tests/test_security_sensors_pack.py::test_partial_git_inventory_never_clears_private_files",
+        "tests/test_security_sensors_pack.py::test_launch_batches_index_reads_per_scan_and_skips_staged_snapshots"
       ],
       "inputs": [
         ".github/workflows/advisory-publish.yml",
@@ -354,7 +358,9 @@
         "tests/test_cli_bootstrap.py",
         "tests/test_factoryline.py",
         "tests/test_github_proof_review.py",
-        "tests/test_redteam_bridge.py"
+        "tests/test_redteam_bridge.py",
+        "factoryline/runtime_audit_process.py",
+        "factoryline/repair_loop.py"
       ],
       "outputs": [
         ".factory/github-proof-review/github-first-run-and-scoreboard.xml"
@@ -419,6 +425,9 @@
         "tests/test_studio.py::test_live_reporting_switch_limits_private_reads",
         "tests/test_studio.py::test_live_pane_runs_current_svg_states_and_denies_studio_post",
         "tests/test_studio.py::test_live_brick_depth_tracks_active_operations",
+        "tests/test_studio.py::test_live_attach_uses_verified_marker_when_build_registry_is_stale",
+        "tests/test_studio.py::test_live_cold_attach_waits_for_one_viewer",
+        "tests/test_studio.py::test_live_recovers_after_denied_frames_and_token_rotation",
         "tests/test_studio.py::test_live_error_replay_is_read_only_until_explicit_staged_retry",
         "tests/test_studio.py::test_live_pause_reasons_and_check_retries_are_scoped",
         "tests/test_studio.py::test_live_factory_commands_use_viewer_runtime",
@@ -794,7 +803,8 @@
         "tests/test_credential_constructor_cache.py::test_role_replay_reuses_foreign_parse_only_inside_one_native_check",
         "tests/test_architecture_health.py::test_repository_evidence_specialists_have_owned_contracts",
         "tests/test_architecture_health.py::test_architecture_summary_and_d_share_budget",
-        "tests/test_graph_ops.py::test_graph_impact_preserves_late_edges_and_checks_unprojected_inputs"
+        "tests/test_graph_ops.py::test_graph_impact_preserves_late_edges_and_checks_unprojected_inputs",
+        "tests/test_architecture_health.py::test_coupling_includes_subpackages_and_keys_cache_by_import_context"
       ],
       "inputs": [
         ".github/workflows/architecture-health.yml",
@@ -1699,7 +1709,9 @@
         "tests/test_studio.py::test_hsf_compile_parity_checks_nested_decisions_without_execution",
         "tests/test_cli_bootstrap.py::test_check_staged_text_skips_unavailable_parser_and_budgeted_paths",
         "tests/test_cli_bootstrap.py::test_scan_staged_text_uses_index_bytes_and_preserves_coverage_gaps",
-        "tests/test_cli_bootstrap.py::test_daily_check_polymath_prioritizes_real_gaps_and_preserves_verdict"
+        "tests/test_cli_bootstrap.py::test_daily_check_polymath_prioritizes_real_gaps_and_preserves_verdict",
+        "tests/test_agentic_control.py::test_stop_gate_install_without_path_repairs_duplicates_and_switches_launchers",
+        "tests/test_agentic_control.py::test_stop_gate_install_merges_project_settings_once"
       ],
       "inputs": [
         ".gitattributes",
@@ -1808,7 +1820,9 @@
         "tests/test_deepseek_harness_plugin.py",
         "docs/MCP.md",
         "plugins/code-factory-cursor/rules/cf-live.mdc",
-        "examples/decision-tables/README.md"
+        "examples/decision-tables/README.md",
+        "tests/test_agentic_control.py",
+        "factoryline/cli_agent.py"
       ],
       "outputs": [
         ".factory/github-proof-review/daily-runtime-and-handoffs.xml"

@@ -1907,21 +1907,6 @@ def _is_standalone_test_file(rel: str, name: str) -> bool:
     )
 
 
-def _unignored_env_finding(rel: str) -> dict:
-    return dict(
-        id="unignored_env",
-        category="secrets",
-        blocker=True,
-        severity_label="Must fix before launch",
-        title=f"Secret file '{rel}' is not protected by .gitignore",
-        consequence="Pushing to GitHub will expose your private keys.",
-        where=rel,
-        fix_label="Add .env files to .gitignore",
-        fix_preview=f"{Path(rel).name}\n",
-        undoable=True,
-    )
-
-
 def _standalone_summary(files, tests, blockers, skipped):
     n = len(blockers)
     partial = skipped or not files
@@ -1969,13 +1954,14 @@ def standalone_launch_check(root: Path) -> dict:
     """Bounded read-only local Launch Check fallback when no-tests lane is standalone."""
     from .security_sensors.fast_checks import (
         _gitignored,
+        _launch_env_finding,
         _launch_paths,
         _LAUNCH_SKIP,
         _private_env_name,
     )
 
     ws = Path(root).resolve()
-    ignored, unreadable = _gitignored(ws)
+    ignored, unreadable, tracked = _gitignored(ws)
     errors, blockers = [], []
     files = tests = skipped = 0
     for rel in _launch_paths(ws, _LAUNCH_SKIP | {"venv"}, errors):
@@ -1986,8 +1972,8 @@ def standalone_launch_check(root: Path) -> dict:
             skipped += 1
         else:
             files += 1
-            if _private_env_name(name) and not ignored(rel):
-                blockers.append(_unignored_env_finding(rel))
+            if _private_env_name(name) and (tracked(rel) or not ignored(rel)):
+                blockers.append(_launch_env_finding(rel, tracked=tracked(rel)))
     return _standalone_summary(
         files, tests, blockers, skipped + len(errors) + len(unreadable)
     )
