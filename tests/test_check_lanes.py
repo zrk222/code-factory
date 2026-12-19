@@ -827,6 +827,11 @@ def test_hooks_and_diff_together_print_one_json_document(repo, monkeypatch, caps
     assert result["schema"] == "factory.check-lanes.v1"
 
 
+def test_run_check_lanes_without_any_lane_flag_is_an_input_error(repo, capsys):
+    assert cda.run_check_lanes(_args(repo, diff=False)) == 2
+    assert "give --diff, --lanes or --install-hooks" in capsys.readouterr().err
+
+
 # --- hollow-test loop: survivor records and the MCP tool operations -----------
 
 

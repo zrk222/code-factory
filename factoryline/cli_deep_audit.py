@@ -3539,17 +3539,10 @@ def _lane_yaml(text: str, name: str):
         raise ValueError(f"{name} is not valid YAML: {exc}") from exc
 
 
-def install_lane_hooks(root: Path) -> dict:
-    """Merge the two jobs into any existing Lefthook config; never overwrite it."""
+def _lane_hook_merge(before: dict, original: str) -> tuple[dict, str, list[str]]:
+    """Add each missing job to the parsed config and to its text."""
     import copy
 
-    root = Path(root).resolve()
-    path = _lane_hook_config(root)
-    # Bytes, not read_text: universal newlines would hide CRLF line endings.
-    original = path.read_bytes().decode("utf-8") if path.is_file() else ""
-    before = _lane_yaml(original, path.name) or {}
-    if not isinstance(before, dict):
-        raise ValueError(f"{path.name} is not a YAML mapping")
     expected, text, added = copy.deepcopy(before), original, []
     for hook, name, command in _LANE_HOOKS:
         section = expected.get(hook)
@@ -3561,6 +3554,19 @@ def install_lane_hooks(root: Path) -> dict:
         expected[hook] = {**section, "commands": {**commands, name: {"run": command}}}
         text = _lane_hook_insert(text, hook, name, command)
         added.append(f"{hook}.{name}")
+    return expected, text, added
+
+
+def install_lane_hooks(root: Path) -> dict:
+    """Merge the two jobs into any existing Lefthook config; never overwrite it."""
+    root = Path(root).resolve()
+    path = _lane_hook_config(root)
+    # Bytes, not read_text: universal newlines would hide CRLF line endings.
+    original = path.read_bytes().decode("utf-8") if path.is_file() else ""
+    before = _lane_yaml(original, path.name) or {}
+    if not isinstance(before, dict):
+        raise ValueError(f"{path.name} is not a YAML mapping")
+    expected, text, added = _lane_hook_merge(before, original)
     # The edit must add exactly our jobs; anything else means a layout we
     # cannot edit safely, so the file is left as it was.
     if added and _lane_yaml(text, path.name) != expected:
@@ -3605,31 +3611,41 @@ def _lane_selection(args: Any) -> list[str] | None:
     return names
 
 
+def _lane_outcome(args: Any, root: Path) -> tuple[dict | None, dict | None]:
+    """Install hooks and/or run the lanes; a None result means hooks only."""
+    lanes = _lane_selection(args)
+    if lanes is None and not args.install_hooks:
+        raise ValueError("give --diff, --lanes or --install-hooks")
+    hooks = install_lane_hooks(root) if args.install_hooks else None
+    if lanes is None:
+        return None, hooks
+    result = run_lanes(root, args.since or _LANE_DEFAULT_BASE, lanes, args.strict)
+    if hooks:
+        result["hooks"] = hooks
+    if args.receipt:
+        result["receipt"] = _lane_write_receipt(root, args.receipt, result)
+    return result, hooks
+
+
+def _lane_output(args: Any, result: dict | None, hooks: dict | None) -> str:
+    if args.json:
+        return json.dumps(hooks if result is None else result, indent=2)
+    if result is None:
+        return _lane_hooks_text(hooks)
+    text = _lane_render(result)
+    return _lane_hooks_text(hooks) + "\n" + text if hooks else text
+
+
 def run_check_lanes(args: Any) -> int:
     """Entry point for ``factory check --diff``, ``--lanes`` and ``--install-hooks``."""
     root = Path(args.root).resolve()
     try:
-        lanes = _lane_selection(args)
-        hooks = install_lane_hooks(root) if args.install_hooks else None
-        if lanes is None:
-            _lane_print(
-                json.dumps(hooks, indent=2) if args.json else _lane_hooks_text(hooks)
-            )
-            return 0
-        base = args.since or _LANE_DEFAULT_BASE
-        result = run_lanes(root, base, lanes, args.strict)
-        if hooks:
-            result["hooks"] = hooks
-        if args.receipt:
-            result["receipt"] = _lane_write_receipt(root, args.receipt, result)
+        result, hooks = _lane_outcome(args, root)
     except (OSError, ValueError, ImportError) as exc:
         message = json.dumps(
             {"schema": "factory.check-lanes.error.v1", "message": str(exc)}
         )
         _lane_print(message if args.json else f"check lanes failed: {exc}", sys.stderr)
         return 2
-    text = _lane_render(result)
-    if hooks:
-        text = _lane_hooks_text(hooks) + "\n" + text
-    _lane_print(json.dumps(result, indent=2) if args.json else text)
-    return 0 if result["verdict"] == "PASS" else 1
+    _lane_print(_lane_output(args, result, hooks))
+    return 0 if result is None or result["verdict"] == "PASS" else 1
