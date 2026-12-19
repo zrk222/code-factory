@@ -2286,12 +2286,18 @@ class ClassChainMemo:
                 completed = True
         finally:
             self._analysis_batch = None
-            fresh = self.valid()
-            state.accepted = (
-                completed and fresh and helper_epochs_valid(state.helper_epoch)
-            )
-            if not state.accepted:
-                self.source_models.clear()
+            # Revalidation itself traverses the snapshot. Reject stale helpers
+            # before calling them and check for changes during validation.
+            try:
+                state.accepted = (
+                    completed
+                    and helper_epochs_valid(state.helper_epoch)
+                    and self.valid()
+                    and helper_epochs_valid(state.helper_epoch)
+                )
+            finally:
+                if not state.accepted:
+                    self.source_models.clear()
 
     def defers_validation(self, index, imports, classes, audit):
         """Allow batched analysis to defer validation only for the memo's matching index and current source views."""

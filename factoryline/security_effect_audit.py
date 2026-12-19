@@ -1,4 +1,4 @@
-"""Immutable security effect contracts and pure AST checks for operand slots."""
+"""Security effect contracts, AST traversal and lexical scope helpers."""
 
 import ast
 from types import MappingProxyType
@@ -278,3 +278,194 @@ _YAML_TYPED_CONSUMER_SLOTS = MappingProxyType(
         "yaml.dump_all": ("Dumper", 2),
     }
 )
+
+
+def _node_subtree_total(node, sizes: dict[int, int]) -> int:
+    total = 1
+    ast_cls, list_cls = ast.AST, list
+    ndict = node.__dict__
+    for field in node._fields:
+        val = ndict.get(field)
+        if isinstance(val, list_cls):
+            for item in val:
+                if isinstance(item, ast_cls):
+                    total += sizes[id(item)]
+                    if total > 128:
+                        return 129
+        elif isinstance(val, ast_cls):
+            total += sizes[id(val)]
+            if total > 128:
+                return 129
+    return total
+
+
+def _queue_unmeasured_children(node, sizes: dict[int, int], stack: list) -> None:
+    ast_cls, list_cls = ast.AST, list
+    ndict = node.__dict__
+    for field in node._fields:
+        val = ndict.get(field)
+        if isinstance(val, list_cls):
+            for item in val:
+                if isinstance(item, ast_cls) and id(item) not in sizes:
+                    stack.append((item, False))
+        elif isinstance(val, ast_cls) and id(val) not in sizes:
+            stack.append((val, False))
+
+
+def _subtree_ast_sizes(root) -> dict[int, int]:
+    """Single-pass O(N) DAG-safe bottom-up AST node counts capped at 129."""
+    if not isinstance(root, ast.AST):
+        return {}
+    sizes: dict[int, int] = {}
+    active: set[int] = set()
+    stack: list[tuple[ast.AST, bool]] = [(root, False)]
+    while stack:
+        node, done = stack.pop()
+        nid = id(node)
+        if done:
+            active.discard(nid)
+            sizes[nid] = _node_subtree_total(node, sizes)
+            continue
+        if nid in sizes:
+            continue
+        if nid in active:
+            return {}
+        active.add(nid)
+        stack.append((node, True))
+        _queue_unmeasured_children(node, sizes, stack)
+    return sizes
+
+
+def _bind_security_parents(tree: ast.AST, nodes=None) -> None:
+    _AST, _list = ast.AST, list
+    if nodes is None:
+        stack = [tree]
+        while stack:
+            parent = stack.pop()
+            for child in _direct_ast_children(parent, _AST, _list):
+                child.__dict__["_security_parent"] = parent
+                stack.append(child)
+        return
+    for parent in nodes:
+        for child in _direct_ast_children(parent, _AST, _list):
+            child.__dict__["_security_parent"] = parent
+
+
+def _direct_ast_children(node: ast.AST, ast_cls=ast.AST, list_cls=list):
+    ndict = node.__dict__
+    for field in node._fields:
+        val = ndict.get(field)
+        if isinstance(val, list_cls):
+            for child in val:
+                if isinstance(child, ast_cls):
+                    yield child
+        elif isinstance(val, ast_cls):
+            yield val
+
+
+def _security_ast_span_contains(node, container):
+    return (container.lineno, container.col_offset) <= (
+        node.lineno,
+        node.col_offset,
+    ) and (node.end_lineno, node.end_col_offset) <= (
+        container.end_lineno,
+        container.end_col_offset,
+    )
+
+
+def _record_security_scope_call(node, scope, shadowed, flow_statement) -> None:
+    node._security_shadowed_names = shadowed
+    node._security_lexical_scope = scope
+    node._security_flow_statement = flow_statement
+    calls = getattr(scope, "_security_calls_by_statement", None)
+    if calls is None:
+        calls = {}
+        scope._security_calls_by_statement = calls
+    calls.setdefault(id(flow_statement), []).append(node)
+
+
+def _function_annotations(node):
+    args = node.args
+    values = [
+        arg.annotation for arg in [*args.posonlyargs, *args.args, *args.kwonlyargs]
+    ]
+    values.extend(arg.annotation for arg in (args.vararg, args.kwarg) if arg)
+    if getattr(node, "returns", None) is not None:
+        values.append(node.returns)
+    return [value for value in values if value is not None]
+
+
+def _security_scope_nonlocal_names(scope):
+    return _security_scope_declared_names(scope, ast.Nonlocal)
+
+
+def _security_scope_declared_names(scope, declaration):
+    body = getattr(scope, "body", [])
+    statements = body if isinstance(body, list) else [body]
+    names = set()
+    pending = list(statements)
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, ast.AST) or isinstance(node, ast.expr):
+            continue
+        if node is not scope and isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+        ):
+            continue
+        if isinstance(node, declaration):
+            names.update(node.names)
+        pending.extend(ast.iter_child_nodes(node))
+    return names
+
+
+def _security_module_scope(scope):
+    pending = [scope]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, ast.Module):
+            return current
+        parent = getattr(current, "_security_parent_scope", None)
+        if parent is not None:
+            pending.append(parent)
+        class_scope = getattr(current, "_security_class_scope", None)
+        if class_scope is not None:
+            pending.append(class_scope)
+    return None
+
+
+def _iter_ast_nodes(node: ast.AST):
+    """Walk one AST without allocating or repeating ``ast.walk`` inventories."""
+    pending = [node]
+    while pending:
+        child = pending.pop()
+        yield child
+        pending.extend(_direct_ast_children(child))
+
+
+def _binding_name(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        return node.id
+    if isinstance(node, ast.arg):
+        return node.arg
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return node.name
+    if isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+        return node.name
+    if isinstance(node, ast.MatchMapping):
+        return node.rest
+    return None
+
+
+def _collect_import_bound_names(node: ast.AST, names: set[str]) -> None:
+    is_import = isinstance(node, ast.Import)
+    for item in node.names:
+        if item.name == "*":
+            names.add("*")
+        else:
+            names.add(
+                item.asname or (item.name.split(".")[0] if is_import else item.name)
+            )
+
+
+def _security_call_leaf(node):
+    return node.func.attr if isinstance(node.func, ast.Attribute) else ""
