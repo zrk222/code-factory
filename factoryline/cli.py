@@ -4669,10 +4669,9 @@ def _dispatch_route_group_41(a, capture_command, p):
     return code
 
 
-# X-SPD-1: groups whose module registers only its own top-level commands can be parsed without building the
-# full parser (about 130 ms cold). Unknown arguments fall back to the full parser, as the common fast path does.
-# Derive parser ownership from dispatch. Scan uses the common parser; the
-# redteam bridge registers only its own command. Agent has its own renderer.
+# X-SPD-1: a group whose module registers only its own commands skips the full
+# parser; unknown arguments fall back to it. Ownership derives from dispatch;
+# scan uses the common parser and agent has its own renderer.
 FAST_GROUP_MODULES = {
     command: module
     for command, (module, _) in _DIRECT_ROUTES.items()
@@ -4713,9 +4712,11 @@ def group_parser(command: str) -> argparse.ArgumentParser:
 def _parse_command(argv):
     """Defer global help, unknown commands and leftover arguments to the full CLI."""
     command = argv[0] if argv else None
-    if command in COMMON_PARSERS:
+    if command in COMMON_PARSERS or not argv:  # bare start screen
         parser = _root_parser()
-        COMMON_PARSERS[command](parser.add_subparsers(dest="cmd"))
+        sub = parser.add_subparsers(dest="cmd")
+        if argv:
+            COMMON_PARSERS[command](sub)
     elif command == "scan" or FAST_GROUP_MODULES.get(command) == "cli_first_lap":
         from .cli_first_lap import DAILY_PARSERS
 
@@ -4771,7 +4772,8 @@ def main(argv=None) -> int:
     try:
         code = int(_dispatch(values))
     except BaseException as exc:
-        if not read_only:
+        # Help exits 0 before any command runs: nothing to record.
+        if not (read_only or getattr(exc, "code", 1) in (0, None)):
             try:
                 record_lifecycle(
                     root,
