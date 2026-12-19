@@ -84,19 +84,11 @@ def _source_fixture_binding(tree, name, items, aliases, audit, mock_safe, pytest
     }
 
 
-def fixtures_for_file(path: Path, sources: dict[Path, dict[str, dict]]):
-    """Combine applicable ancestor conftest fixtures with the file's own fixtures, letting the nearer file entries override."""
-    parents = sorted(
-        (
-            p
-            for p in sources
-            if p.name == "conftest.py" and path.parent.is_relative_to(p.parent)
-        ),
-        key=lambda p: len(p.parts),
-    )
+def fixtures_for_file(path: Path, sources: dict[Path, dict[str, dict]], parents):
+    """Apply outer-to-inner fixture scopes and finally the file's own fixtures."""
     result = {}
     for parent in parents:
-        result.update(sources[parent])
+        result.update(sources.get(parent, {}))
     result.update(sources.get(path, {}))
     return result
 

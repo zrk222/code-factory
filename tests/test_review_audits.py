@@ -17378,3 +17378,17 @@ def test_args_and_kwargs_pass_through_wrappers_propagate(tmp_path):
     row = _reach_one(tmp_path, "lib.py", "os.system", "target")
     assert row["reach"] == "entry_reached"
     assert row["reach_chain"][0] == "request.args in web:view"
+
+
+def test_fixture_scope_preserves_order_without_reading_siblings(tmp_path):
+    from factoryline.review_audits import _fixture_scope
+
+    outer = tmp_path / "conftest.py"
+    inner = tmp_path / "pkg" / "conftest.py"
+    sibling = tmp_path / "other" / "conftest.py"
+    test = inner.with_name("test_run.py")
+    snapshots = {inner: 1, sibling: 2, test: 3, outer: 4}
+    index = {p.parent: p for p in snapshots if p.name == "conftest.py"}
+    assert _fixture_scope(test, index) == (outer, inner)
+    assert _fixture_scope(inner, index) == (outer, inner)
+    assert _fixture_scope(sibling, index) == (outer, sibling)
