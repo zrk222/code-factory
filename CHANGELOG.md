@@ -10,6 +10,8 @@
 - **Architecture health** now follows imports into subpackages and reports package initializers. The cycle limit remains 40 modules. Earlier reports counted top-level modules only.
 - **Evidence** preserves completed benchmark results for verified replay and validates calibration inputs. Q16 remains unscored.
 - **Installed 0.54.0** still enforces the January 15, 2027 UTC default. The February change below applies to builds containing this update. Existing installations need an updated package.
+- Live now recovers from stale viewer ports and interrupted streams. The connection indicator shows persistent authorization failures. A tab can renew its session only for the same workspace, viewer build and access mode. Reattach with `factory-live --root . --attach` after changing any of them.
+
 - Basic remains free. Core metering starts February 2, 2027 UTC. Added a separate Solo entitlement for one named user with 25 workflows and 25 scans per month. Solo checkout remains in testing. RED-TEAM Pro stays separate.
 
 - Fixed `scan --dispute` and `--update-baseline` copying a new approver or ticket onto unrelated findings in the baseline and SARIF. If you used 0.54.0, compare those fields with your last reviewed baseline before relying on older approvals. Existing records are not rewritten.
