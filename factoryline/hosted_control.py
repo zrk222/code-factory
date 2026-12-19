@@ -1817,8 +1817,10 @@ _ISOLATION_TESTS = {
         "test_vercel_retention_requires_configured_cron_secret",
     ),
 }
+_POSTGRES_TEST = "tests/test_hosted_postgres.py"
 _ISOLATION_PINS = {
-    "tests/test_hosted_control.py": "b8a3b87a1647ec99714640f3aef6a5a10475be800741b8f442cbf52c58bda042",
+    _POSTGRES_TEST: "e3b4b0853ee18e33a13b5bc3a8b63dac5ac2d0d243954913e40cf076e9ceda14",
+    "tests/test_hosted_control.py": "b50616873cc6e11496edf6687b9e61d5d7aaa83d76995beb3f8ae15fc25f9be3",
     "tests/test_meta_connector_api.py": "74d60c3567118728235b84a7e5011cc0268fa429439cef5dd73ce0f45d49ff00",
 }
 
@@ -1849,7 +1851,7 @@ def _isolation_sources(root):
     from .enterprise_receipts import EnterpriseReceiptError
 
     paths = (
-        *_ISOLATION_TESTS,
+        *_ISOLATION_PINS,
         "factoryline/hosted_api.py",
         "factoryline/hosted_identity.py",
         "factoryline/ops_telemetry.py",
@@ -1873,7 +1875,7 @@ def _isolation_sources(root):
     return hashes
 
 
-def _tenant_isolation_audit():
+def _tenant_isolation_audit(*, postgres_test_port=None):
     import subprocess
     import sys
     from pathlib import Path
@@ -1900,6 +1902,20 @@ def _tenant_isolation_audit():
     nodes = [
         f"{path}::{name}" for path, names in _ISOLATION_TESTS.items() for name in names
     ]
+    database = postgres_test_port is not None
+    if database:
+        if type(postgres_test_port) is not int or not 1 <= postgres_test_port <= 65535:
+            raise EnterpriseReceiptError(
+                "E_ISOLATION_AUDIT", "Invalid local PostgreSQL test port"
+            )
+        nodes.extend(
+            f"{_POSTGRES_TEST}::{name}"
+            for name in (
+                "test_postgres_operations_measures_tenant_scope_and_the_99_percent_boundary",
+                "test_postgres_control_plane_binds_tenant_identity_state_audit_and_redacted_overview",
+                "test_postgres_hosted_repair_registry_is_tenant_scoped_immutable_and_single_use",
+            )
+        )
     schema = "factory.hosted-tenant-isolation-audit.v1"
     with TemporaryDirectory() as directory:
         report = Path(directory) / "observations.xml"
@@ -1928,6 +1944,14 @@ def _tenant_isolation_audit():
             "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
             "PYTHONOPTIMIZE": "0",
         }
+        if database:
+            # Do not inherit libpq host overrides or a configured service.
+            env = {k: v for k, v in env.items() if not k.upper().startswith("PG")}
+            env["PGPASSWORD"] = env.pop("FACTORY_TEST_POSTGRES_PASSWORD", "")
+            env["PGPASSFILE"] = os.devnull
+            env["FACTORY_TEST_POSTGRES_DSN"] = (
+                f"postgresql://postgres@127.0.0.1:{postgres_test_port}/cf_isolation_test?connect_timeout=4"
+            )
         try:
             result = subprocess.run(
                 command, cwd=root, env=env, capture_output=True, timeout=120
@@ -1944,7 +1968,10 @@ def _tenant_isolation_audit():
         _isolation_passes(report, nodes)
         receipt = {
             "schema": schema,
-            "environment": "local_in_process_wsgi_and_store_fixtures",
+            "environment": "local_wsgi_and_postgres_fixture"
+            if database
+            else "local_in_process_wsgi_and_store_fixtures",
+            "postgres_fixture_verified": database,
             "live_production_pen_test_verified": False,
             "checks_passed": nodes,
             "source_sha256_lf": hashes,

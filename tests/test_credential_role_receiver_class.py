@@ -248,44 +248,44 @@ def test_candidate_subclass_getter_override_stays_unknown(tmp_path):
     assert _relation(tmp_path, source) == "UNKNOWN"
 
 
-def test_setting_fallback_getter_classifies_exact_other_field_origin(tmp_path):
-    source = (
-        _BASE.replace(
-            "    def endpoint(self):",
-            "    def setting(self, name, default):\n        return default\n"
-            "    def endpoint(self):",
-        )
-        .replace(
-            "        return self.ACCESS_TOKEN_URL",
-            "        return self.setting('ACCESS_TOKEN_URL', self.ACCESS_TOKEN_URL)",
-        )
-        .replace("        backend = Client()", "        backend = Other()")
-        + """\nclass Other(Client):
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2"),
+    [
+        pytest.param(
+            """\nclass Other(Client):
     ACCESS_TOKEN_URL = "https://other.example/token"
-"""
-    )
-    assert _relation(tmp_path, source) == "UNRELATED"
-
-
-def test_setting_fallback_getter_override_stays_unknown(tmp_path):
-    source = (
-        _BASE.replace(
-            "    def endpoint(self):",
-            "    def setting(self, name, default):\n        return default\n"
-            "    def endpoint(self):",
-        )
-        .replace(
-            "        return self.ACCESS_TOKEN_URL",
-            "        return self.setting('ACCESS_TOKEN_URL', self.ACCESS_TOKEN_URL)",
-        )
-        .replace("        backend = Client()", "        backend = Child()")
-        + """\nclass Child(Client):
+""",
+            "UNRELATED",
+            "        backend = Other()",
+            id="test_setting_fallback_getter_classifies_exact_other_field_origin",
+        ),
+        pytest.param(
+            """\nclass Child(Client):
     ACCESS_TOKEN_URL = "https://other.example/token"
     def endpoint(self):
         return self.setting('ACCESS_TOKEN_URL', self.ACCESS_TOKEN_URL)
-"""
+""",
+            "UNKNOWN",
+            "        backend = Child()",
+            id="test_setting_fallback_getter_override_stays_unknown",
+        ),
+    ],
+)
+def test_setting_fallback_getter(case_0, case_1, case_2, tmp_path):
+    source = (
+        _BASE.replace(
+            "    def endpoint(self):",
+            "    def setting(self, name, default):\n        return default\n"
+            "    def endpoint(self):",
+        )
+        .replace(
+            "        return self.ACCESS_TOKEN_URL",
+            "        return self.setting('ACCESS_TOKEN_URL', self.ACCESS_TOKEN_URL)",
+        )
+        .replace("        backend = Client()", case_2)
+        + case_0
     )
-    assert _relation(tmp_path, source) == "UNKNOWN"
+    assert _relation(tmp_path, source) == case_1
 
 
 # --- Merged from test_credential_role_receiver_boundaries.py; test definitions and fixtures retained ---
@@ -340,13 +340,32 @@ def _identity(tmp_path, raw):
     return session_request_context(call, index, path, {})
 
 
-def test_later_context_target_overwrite_is_unresolved(tmp_path):
-    raw = (
-        "def send():\n"
-        "    with get_adapter().get_requests_session() as session, "
-        "other() as session:\n"
-        "        session.request('GET', endpoint)\n"
-    ).encode()
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
+            "def send():\n"
+            "    with get_adapter().get_requests_session() as session, "
+            "other() as session:\n"
+            "        session.request('GET', endpoint)\n",
+            id="test_later_context_target_overwrite_is_unresolved",
+        ),
+        pytest.param(
+            "async def send():\n"
+            "    async with get_adapter().get_requests_session() as session:\n"
+            "        session.request('GET', endpoint)\n",
+            id="test_async_context_requires_a_separate_factory_contract",
+        ),
+        pytest.param(
+            "with get_adapter().get_requests_session() as session:\n"
+            "    from supplied import *\n"
+            "    session.request('GET', endpoint)\n",
+            id="test_module_star_import_can_replace_receiver",
+        ),
+    ],
+)
+def test_later_context_target_overwrite_is_unresolved_cases(case_0, tmp_path):
+    raw = (case_0).encode()
     assert _identity(tmp_path, raw) is False
 
 
@@ -363,24 +382,6 @@ def test_module_dynamic_namespace_is_unresolved(tmp_path, mutation):
     raw = (
         "with get_adapter().get_requests_session() as session:\n"
         f"    {mutation}\n"
-        "    session.request('GET', endpoint)\n"
-    ).encode()
-    assert _identity(tmp_path, raw) is False
-
-
-def test_async_context_requires_a_separate_factory_contract(tmp_path):
-    raw = (
-        "async def send():\n"
-        "    async with get_adapter().get_requests_session() as session:\n"
-        "        session.request('GET', endpoint)\n"
-    ).encode()
-    assert _identity(tmp_path, raw) is False
-
-
-def test_module_star_import_can_replace_receiver(tmp_path):
-    raw = (
-        "with get_adapter().get_requests_session() as session:\n"
-        "    from supplied import *\n"
         "    session.request('GET', endpoint)\n"
     ).encode()
     assert _identity(tmp_path, raw) is False
@@ -659,22 +660,30 @@ def test_none_literal_has_source_identity_without_exposing_value(tmp_path):
     assert set(result["origin"]) == {"path", "span", "source_sha256"}
 
 
-def test_duplicate_conditional_or_dynamic_binding_is_unknown(tmp_path):
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2"),
+    [
+        pytest.param(
+            'class Child(Base):\n    ENDPOINT = "one"\n    ENDPOINT = "two"\n',
+            'class Child(Base):\n    if flag:\n        ENDPOINT = "one"\n',
+            "class Child(Base):\n    ENDPOINT = make_endpoint()\n",
+            id="test_duplicate_conditional_or_dynamic_binding_is_unknown",
+        ),
+        pytest.param(
+            'class Child(Base):\n    def update(self):\n        self.ENDPOINT = "new"\n',
+            'class Child(Base):\n    def update(self):\n        setattr(self, "ENDPOINT", "new")\n',
+            "class Child(Base):\n    def __getattribute__(self, name):\n        return super().__getattribute__(name)\n",
+            id="test_instance_mutation_and_reflection_block_inherited_origin",
+        ),
+    ],
+)
+def test_duplicate_conditional_or_dynamic_binding_is_unknown_cases(
+    case_0, case_1, case_2, tmp_path
+):
     cases = (
-        'class Child(Base):\n    ENDPOINT = "one"\n    ENDPOINT = "two"\n',
-        'class Child(Base):\n    if flag:\n        ENDPOINT = "one"\n',
-        "class Child(Base):\n    ENDPOINT = make_endpoint()\n",
-    )
-    for child in cases:
-        result = _origin(tmp_path, child, 'class Base:\n    ENDPOINT = "base"\n')
-        assert result["state"] == "UNKNOWN"
-
-
-def test_instance_mutation_and_reflection_block_inherited_origin(tmp_path):
-    cases = (
-        'class Child(Base):\n    def update(self):\n        self.ENDPOINT = "new"\n',
-        'class Child(Base):\n    def update(self):\n        setattr(self, "ENDPOINT", "new")\n',
-        "class Child(Base):\n    def __getattribute__(self, name):\n        return super().__getattribute__(name)\n",
+        case_0,
+        case_1,
+        case_2,
     )
     for child in cases:
         result = _origin(tmp_path, child, 'class Base:\n    ENDPOINT = "base"\n')

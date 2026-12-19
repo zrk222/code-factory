@@ -110,110 +110,110 @@ def test_proven_runtime_assertion_still_suppresses_hollow_finding(tmp_path):
     assert security_scan(tmp_path)["finding_counts"] == {}
 
 
-def test_empty_test_stays_hollow_when_another_function_uses_assert_type(tmp_path):
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2"),
+    [
+        pytest.param(
+            "from typing import assert_type\n"
+            "def helper():\n    assert_type(1, int)\n"
+            "def test_empty():\n    pass\n",
+            "test_empty",
+            "QUALITY_HOLLOW_TEST",
+            id="test_empty_test_stays_hollow_when_another_function_uses_assert_type",
+        ),
+        pytest.param(
+            "import typing\n"
+            "def test_type_only():\n    typing.assert_type(1, int)\n"
+            "def test_runtime():\n    assert actual == expected\n",
+            "test_type_only",
+            "QUALITY_UNKNOWN_TEST_ORACLE",
+            id="test_module_qualified_sibling_runtime_assertion_remains_unknown",
+        ),
+        pytest.param(
+            "from typing import assert_type\n"
+            "def test_type_only():\n    assert_type(1, int)\n"
+            "def test_runtime():\n    assert_type(2, int)\n"
+            "    assert actual == expected\n",
+            "test_type_only",
+            "QUALITY_UNKNOWN_TEST_ORACLE",
+            id="test_mixed_type_only_and_runtime_assertions_preserve_per_test_results",
+        ),
+    ],
+)
+def test_empty_test_stays_hollow_when_another_function_uses_assert_type_cases(
+    case_0, case_1, case_2, tmp_path
+):
     _write_test(
         tmp_path,
-        "from typing import assert_type\n"
-        "def helper():\n    assert_type(1, int)\n"
-        "def test_empty():\n    pass\n",
+        case_0,
     )
 
     report = security_scan(tmp_path)
 
-    assert report["finding_counts"] == {"QUALITY_HOLLOW_TEST": 1}
-    assert report["findings"][0]["facts"]["symbol"] == "test_empty"
+    assert report["finding_counts"] == {case_2: 1}
+    assert report["findings"][0]["facts"]["symbol"] == case_1
 
 
-def test_noncanonical_same_name_call_is_not_promoted_to_hollow(tmp_path):
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
+            "def assert_type(value, expected):\n    return None\n"
+            "def test_types():\n    assert_type(1, int)\n",
+            id="test_noncanonical_same_name_call_is_not_promoted_to_hollow",
+        ),
+        pytest.param(
+            "from typing import assert_type\n"
+            "def runtime_assertion(value, expected):\n"
+            "    if not isinstance(value, expected):\n"
+            "        raise AssertionError('wrong type')\n"
+            "assert_type = runtime_assertion\n"
+            "def test_types():\n    assert_type(1, int)\n",
+            id="test_rebound_canonical_name_is_not_treated_as_typing_assertion",
+        ),
+        pytest.param(
+            "from typing import assert_type\n"
+            "def test_types():\n    assert_type(compute_value(), int)\n",
+            id="test_delegated_argument_keeps_type_assertion_candidate_unknown",
+        ),
+        pytest.param(
+            "def test_delegated():\n    run_behavior()\n",
+            id="test_unresolved_delegated_behavior_keeps_unknown_classification",
+        ),
+        pytest.param(
+            "import typing\n"
+            "def runtime_assertion(value, expected):\n"
+            "    if not isinstance(value, expected):\n"
+            "        raise AssertionError('wrong type')\n"
+            "typing.assert_type = runtime_assertion\n"
+            "def test_types():\n    typing.assert_type(1, int)\n",
+            id="test_non_noop_assert_type_replacement_remains_unresolved",
+        ),
+        pytest.param(
+            "import typing\n"
+            "def runtime_assertion(value, expected):\n"
+            "    if not isinstance(value, expected):\n"
+            "        raise AssertionError('wrong type')\n"
+            "setattr(typing, 'assert_type', runtime_assertion)\n"
+            "def test_types():\n    typing.assert_type(1, int)\n",
+            id="test_reflective_provider_replacement_remains_unresolved",
+        ),
+        pytest.param(
+            "import typing\n"
+            "provider = typing\n"
+            "def runtime_assertion(value, expected):\n"
+            "    if not isinstance(value, expected):\n"
+            "        raise AssertionError('wrong type')\n"
+            "setattr(provider, 'assert_type', runtime_assertion)\n"
+            "def test_types():\n    typing.assert_type(1, int)\n",
+            id="test_provider_alias_escape_remains_unresolved",
+        ),
+    ],
+)
+def test_noncanonical_same_name_call_is_not_promoted_to_hollow_cases(case_0, tmp_path):
     _write_test(
         tmp_path,
-        "def assert_type(value, expected):\n    return None\n"
-        "def test_types():\n    assert_type(1, int)\n",
-    )
-
-    report = security_scan(tmp_path)
-
-    assert report["finding_counts"] == {"QUALITY_UNKNOWN_TEST_ORACLE": 1}
-
-
-def test_rebound_canonical_name_is_not_treated_as_typing_assertion(tmp_path):
-    _write_test(
-        tmp_path,
-        "from typing import assert_type\n"
-        "def runtime_assertion(value, expected):\n"
-        "    if not isinstance(value, expected):\n"
-        "        raise AssertionError('wrong type')\n"
-        "assert_type = runtime_assertion\n"
-        "def test_types():\n    assert_type(1, int)\n",
-    )
-
-    report = security_scan(tmp_path)
-
-    assert report["finding_counts"] == {"QUALITY_UNKNOWN_TEST_ORACLE": 1}
-
-
-def test_delegated_argument_keeps_type_assertion_candidate_unknown(tmp_path):
-    _write_test(
-        tmp_path,
-        "from typing import assert_type\n"
-        "def test_types():\n    assert_type(compute_value(), int)\n",
-    )
-
-    report = security_scan(tmp_path)
-
-    assert report["finding_counts"] == {"QUALITY_UNKNOWN_TEST_ORACLE": 1}
-
-
-def test_unresolved_delegated_behavior_keeps_unknown_classification(tmp_path):
-    _write_test(tmp_path, "def test_delegated():\n    run_behavior()\n")
-
-    report = security_scan(tmp_path)
-
-    assert report["finding_counts"] == {"QUALITY_UNKNOWN_TEST_ORACLE": 1}
-
-
-def test_non_noop_assert_type_replacement_remains_unresolved(tmp_path):
-    _write_test(
-        tmp_path,
-        "import typing\n"
-        "def runtime_assertion(value, expected):\n"
-        "    if not isinstance(value, expected):\n"
-        "        raise AssertionError('wrong type')\n"
-        "typing.assert_type = runtime_assertion\n"
-        "def test_types():\n    typing.assert_type(1, int)\n",
-    )
-
-    report = security_scan(tmp_path)
-
-    assert report["finding_counts"] == {"QUALITY_UNKNOWN_TEST_ORACLE": 1}
-
-
-def test_reflective_provider_replacement_remains_unresolved(tmp_path):
-    _write_test(
-        tmp_path,
-        "import typing\n"
-        "def runtime_assertion(value, expected):\n"
-        "    if not isinstance(value, expected):\n"
-        "        raise AssertionError('wrong type')\n"
-        "setattr(typing, 'assert_type', runtime_assertion)\n"
-        "def test_types():\n    typing.assert_type(1, int)\n",
-    )
-
-    report = security_scan(tmp_path)
-
-    assert report["finding_counts"] == {"QUALITY_UNKNOWN_TEST_ORACLE": 1}
-
-
-def test_provider_alias_escape_remains_unresolved(tmp_path):
-    _write_test(
-        tmp_path,
-        "import typing\n"
-        "provider = typing\n"
-        "def runtime_assertion(value, expected):\n"
-        "    if not isinstance(value, expected):\n"
-        "        raise AssertionError('wrong type')\n"
-        "setattr(provider, 'assert_type', runtime_assertion)\n"
-        "def test_types():\n    typing.assert_type(1, int)\n",
+        case_0,
     )
 
     report = security_scan(tmp_path)
@@ -390,28 +390,49 @@ def test_owner_module_provider_capabilities_keep_type_oracle_unknown(
     }
 
 
-def test_owner_module_checks_sibling_functions_but_skips_selected_test_body(tmp_path):
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
+            "def inert_helper():\n    pass\n"
+            "from typing import assert_type\n"
+            "def test_type():\n    assert_type(1, int)\n",
+            "QUALITY_HOLLOW_TEST",
+            id="test_owner_module_checks_sibling_functions_but_skips_selected_test_body",
+        ),
+        pytest.param(
+            "def possible_fixture_callback():\n    mutate_provider()\n"
+            "from typing import assert_type\n"
+            "def test_type():\n    assert_type(1, int)\n",
+            "QUALITY_UNKNOWN_TEST_ORACLE",
+            id="test_owner_module_non_target_callback_body_keeps_oracle_unknown",
+        ),
+        pytest.param(
+            "import typing\n"
+            "def helper(typing):\n    typing.assert_type(1, int)\n"
+            "def test_type():\n    typing.assert_type(2, int)\n",
+            "QUALITY_UNKNOWN_TEST_ORACLE",
+            id="test_sibling_parameter_shadow_keeps_type_provider_unknown",
+        ),
+        pytest.param(
+            "import unittest as unit\n"
+            "class Checks(unit.TestCase):\n"
+            "    def test_behavior(self):\n"
+            "        self.assertEqual((1,), (1,))\n",
+            "QUALITY_HOLLOW_TEST",
+            id="test_source_proven_unittest_alias_import_is_hollow",
+        ),
+    ],
+)
+def test_owner_module_checks_sibling_functions_but_skips_selected_test_body_cases(
+    case_0, case_1, tmp_path
+):
     _write_test(
         tmp_path,
-        "def inert_helper():\n    pass\n"
-        "from typing import assert_type\n"
-        "def test_type():\n    assert_type(1, int)\n",
+        case_0,
     )
 
-    assert security_scan(tmp_path)["finding_counts"] == {"QUALITY_HOLLOW_TEST": 1}
-
-
-def test_owner_module_non_target_callback_body_keeps_oracle_unknown(tmp_path):
-    _write_test(
-        tmp_path,
-        "def possible_fixture_callback():\n    mutate_provider()\n"
-        "from typing import assert_type\n"
-        "def test_type():\n    assert_type(1, int)\n",
-    )
-
-    assert security_scan(tmp_path)["finding_counts"] == {
-        "QUALITY_UNKNOWN_TEST_ORACLE": 1
-    }
+    assert security_scan(tmp_path)["finding_counts"] == {case_1: 1}
 
 
 @pytest.mark.parametrize(
@@ -439,19 +460,6 @@ def test_multiple_type_only_tests_keep_individual_hollow_findings(
     assert {item["facts"]["symbol"] for item in report["findings"]} == {
         "test_one",
         "test_two",
-    }
-
-
-def test_sibling_parameter_shadow_keeps_type_provider_unknown(tmp_path):
-    _write_test(
-        tmp_path,
-        "import typing\n"
-        "def helper(typing):\n    typing.assert_type(1, int)\n"
-        "def test_type():\n    typing.assert_type(2, int)\n",
-    )
-
-    assert security_scan(tmp_path)["finding_counts"] == {
-        "QUALITY_UNKNOWN_TEST_ORACLE": 1
     }
 
 
@@ -504,46 +512,33 @@ def test_provider_alias_shadowed_by_test_parameter_stays_unknown(
     }
 
 
-def test_module_qualified_sibling_runtime_assertion_remains_unknown(tmp_path):
-    _write_test(
-        tmp_path,
-        "import typing\n"
-        "def test_type_only():\n    typing.assert_type(1, int)\n"
-        "def test_runtime():\n    assert actual == expected\n",
-    )
-
-    report = security_scan(tmp_path)
-
-    assert report["finding_counts"] == {"QUALITY_UNKNOWN_TEST_ORACLE": 1}
-    assert report["findings"][0]["facts"]["symbol"] == "test_type_only"
-
-
-def test_mixed_type_only_and_runtime_assertions_preserve_per_test_results(tmp_path):
-    _write_test(
-        tmp_path,
-        "from typing import assert_type\n"
-        "def test_type_only():\n    assert_type(1, int)\n"
-        "def test_runtime():\n    assert_type(2, int)\n"
-        "    assert actual == expected\n",
-    )
-
-    report = security_scan(tmp_path)
-
-    assert report["finding_counts"] == {"QUALITY_UNKNOWN_TEST_ORACLE": 1}
-    assert report["findings"][0]["facts"]["symbol"] == "test_type_only"
-
-
-def test_imported_unrelated_sys_usage_does_not_close_provider_context(tmp_path):
-    (tmp_path / "patcher.py").write_text(
-        "import sys\nversion = sys.version\n", encoding="utf-8"
-    )
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
+            "import sys\nversion = sys.version\n",
+            "QUALITY_HOLLOW_TEST",
+            id="test_imported_unrelated_sys_usage_does_not_close_provider_context",
+        ),
+        pytest.param(
+            "from builtins import getattr as lookup\n"
+            "lookup(object(), 'assert_type', None)\n",
+            "QUALITY_UNKNOWN_TEST_ORACLE",
+            id="test_imported_reflective_builtin_capability_remains_unknown",
+        ),
+    ],
+)
+def test_imported_unrelated_sys_usage_does_not_close_provider_context_cases(
+    case_0, case_1, tmp_path
+):
+    (tmp_path / "patcher.py").write_text(case_0, encoding="utf-8")
     _write_test(
         tmp_path,
         "import patcher\nfrom typing import assert_type\n"
         "def test_type():\n    assert_type(1, int)\n",
     )
 
-    assert security_scan(tmp_path)["finding_counts"] == {"QUALITY_HOLLOW_TEST": 1}
+    assert security_scan(tmp_path)["finding_counts"] == {case_1: 1}
 
 
 @pytest.mark.parametrize(
@@ -624,23 +619,6 @@ def test_local_package_initializer_effect_is_in_provider_closure(tmp_path):
     }
 
 
-def test_imported_reflective_builtin_capability_remains_unknown(tmp_path):
-    (tmp_path / "patcher.py").write_text(
-        "from builtins import getattr as lookup\n"
-        "lookup(object(), 'assert_type', None)\n",
-        encoding="utf-8",
-    )
-    _write_test(
-        tmp_path,
-        "import patcher\nfrom typing import assert_type\n"
-        "def test_type():\n    assert_type(1, int)\n",
-    )
-
-    assert security_scan(tmp_path)["finding_counts"] == {
-        "QUALITY_UNKNOWN_TEST_ORACLE": 1
-    }
-
-
 @pytest.mark.parametrize(
     "source, expected",
     [
@@ -681,14 +659,54 @@ def _completion(source):
     return inert_test_completion(test)
 
 
-def test_exception_completion_uses_source_local_helper_and_class_identity():
-    assert _completion(
-        "class CustomError(Exception):\n    pass\n"
-        "def operation():\n    pass\n"
-        "def test_behavior():\n"
-        "    try:\n        operation()\n"
-        "    except CustomError:\n        pass\n"
-    ) == ("NORMAL", None)
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2"),
+    [
+        pytest.param(
+            "class CustomError(Exception):\n    pass\n"
+            "def operation():\n    pass\n"
+            "def test_behavior():\n"
+            "    try:\n        operation()\n"
+            "    except CustomError:\n        pass\n",
+            "NORMAL",
+            None,
+            id="test_exception_completion_uses_source_local_helper_and_class_identity",
+        ),
+        pytest.param(
+            "import contextlib as ctx\n"
+            "class CustomError(Exception):\n    pass\n"
+            "def test_behavior():\n"
+            "    try:\n        with ctx.nullcontext():\n"
+            "            raise CustomError()\n"
+            "    except CustomError:\n        pass\n"
+            "    else:\n        raise RuntimeError\n",
+            "NORMAL",
+            None,
+            id="test_exception_completion_accepts_unescaped_qualified_contextlib_provider",
+        ),
+        pytest.param(
+            "import builtins as bi\n"
+            "def test_behavior():\n"
+            "    try:\n        raise bi.RuntimeError\n"
+            "    except bi.RuntimeError:\n        pass\n",
+            "NORMAL",
+            None,
+            id="test_exception_completion_accepts_unescaped_qualified_builtin_provider",
+        ),
+        pytest.param(
+            "def test_behavior():\n"
+            "    def message():\n        return None\n"
+            "    assert False, message()\n",
+            "RAISE",
+            "builtins.AssertionError",
+            id="test_assertion_message_helper_return_does_not_return_from_test",
+        ),
+    ],
+)
+def test_exception_completion_uses_source_local_helper_and_class_identity_cases(
+    case_0, case_1, case_2
+):
+    assert _completion(case_0) == (case_1, case_2)
 
 
 def test_exception_completion_requires_source_for_builtin_identity():
@@ -703,35 +721,6 @@ def test_exception_completion_requires_source_for_builtin_identity():
     ).body[0]
 
     assert inert_test_completion(node) == ("UNKNOWN", None)
-
-
-def test_exception_completion_accepts_unescaped_qualified_contextlib_provider():
-    assert _completion(
-        "import contextlib as ctx\n"
-        "class CustomError(Exception):\n    pass\n"
-        "def test_behavior():\n"
-        "    try:\n        with ctx.nullcontext():\n"
-        "            raise CustomError()\n"
-        "    except CustomError:\n        pass\n"
-        "    else:\n        raise RuntimeError\n"
-    ) == ("NORMAL", None)
-
-
-def test_exception_completion_accepts_unescaped_qualified_builtin_provider():
-    assert _completion(
-        "import builtins as bi\n"
-        "def test_behavior():\n"
-        "    try:\n        raise bi.RuntimeError\n"
-        "    except bi.RuntimeError:\n        pass\n"
-    ) == ("NORMAL", None)
-
-
-def test_assertion_message_helper_return_does_not_return_from_test():
-    assert _completion(
-        "def test_behavior():\n"
-        "    def message():\n        return None\n"
-        "    assert False, message()\n"
-    ) == ("RAISE", "builtins.AssertionError")
 
 
 @pytest.mark.parametrize(
@@ -825,18 +814,6 @@ def test_source_proven_unittest_literal_assertions_are_hollow(tmp_path, assertio
     assert report["finding_counts"] == {"QUALITY_HOLLOW_TEST": 1}
 
 
-def test_source_proven_unittest_alias_import_is_hollow(tmp_path):
-    _write_test(
-        tmp_path,
-        "import unittest as unit\n"
-        "class Checks(unit.TestCase):\n"
-        "    def test_behavior(self):\n"
-        "        self.assertEqual((1,), (1,))\n",
-    )
-
-    assert security_scan(tmp_path)["finding_counts"] == {"QUALITY_HOLLOW_TEST": 1}
-
-
 @pytest.mark.parametrize(
     "source",
     [
@@ -921,24 +898,23 @@ def test_unclosed_unittest_literal_sources_are_not_promoted(tmp_path, source):
     assert "QUALITY_HOLLOW_TEST" not in security_scan(tmp_path)["finding_counts"]
 
 
-def test_local_unittest_source_provider_is_not_credited(tmp_path):
-    (tmp_path / "unittest.py").write_text("class TestCase: pass\n", encoding="utf-8")
-    _write_test(
-        tmp_path,
-        "import unittest\n"
-        "class Checks(unittest.TestCase):\n"
-        "    def test_behavior(self):\n"
-        "        self.assertTrue(True)\n",
-    )
-
-    assert "QUALITY_HOLLOW_TEST" not in security_scan(tmp_path)["finding_counts"]
-
-
-def test_conftest_unittest_provider_mutation_is_not_credited(tmp_path):
-    (tmp_path / "conftest.py").write_text(
-        "import unittest\nunittest.TestCase.assertTrue = lambda self, value: None\n",
-        encoding="utf-8",
-    )
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
+            "class TestCase: pass\n",
+            "unittest.py",
+            id="test_local_unittest_source_provider_is_not_credited",
+        ),
+        pytest.param(
+            "import unittest\nunittest.TestCase.assertTrue = lambda self, value: None\n",
+            "conftest.py",
+            id="test_conftest_unittest_provider_mutation_is_not_credited",
+        ),
+    ],
+)
+def test_local_unittest_source_provider_is_not_credited_cases(case_0, case_1, tmp_path):
+    (tmp_path / case_1).write_text(case_0, encoding="utf-8")
     _write_test(
         tmp_path,
         "import unittest\n"

@@ -94,57 +94,69 @@ def test_exact_imported_holder_mutation_is_not_inert():
     assert not constructor_provider_bindings_inert(_chain(index, trees), index, imports)
 
 
-def test_uncertain_selector_holder_alias_fails_closed():
-    assert not _inert(
-        {
-            "client.py": "class Client: pass\n"
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
+            "class Client: pass\n"
             "class Holder:\n    client_class = Client\n"
             "if condition:\n    holder = Holder()\n"
-            "holder.client_class.__init__ = evil\n"
-        }
-    )
-
-
-def test_inherited_selector_mutation_is_not_inert():
-    assert not _inert(
-        {
-            "client.py": "class Client: pass\n"
+            "holder.client_class.__init__ = evil\n",
+            id="test_uncertain_selector_holder_alias_fails_closed",
+        ),
+        pytest.param(
+            "class Client: pass\n"
             "class Holder:\n    client_class = Client\n"
             "class Child(Holder): pass\n"
-            "Child.client_class.__init__ = evil\n"
-        }
-    )
-
-
-def test_unknown_inherited_selector_override_fails_closed():
-    assert not _inert(
-        {
-            "client.py": "class Client: pass\n"
+            "Child.client_class.__init__ = evil\n",
+            id="test_inherited_selector_mutation_is_not_inert",
+        ),
+        pytest.param(
+            "class Client: pass\n"
             "class Holder:\n    client_class = Client\n"
             "class Child(Holder):\n"
-            "    if enabled:\n        client_class = Other\n"
-        }
-    )
-
-
-def test_escaped_selector_owner_fails_closed():
-    assert not _inert(
-        {
-            "client.py": "class Client: pass\n"
+            "    if enabled:\n        client_class = Other\n",
+            id="test_unknown_inherited_selector_override_fails_closed",
+        ),
+        pytest.param(
+            "class Client: pass\n"
             "class Holder:\n    client_class = Client\n"
-            "def leak():\n    return Holder\n"
-        }
-    )
-
-
-def test_inherited_constructor_code_mutation_is_not_inert():
-    assert not _inert(
-        {
-            "client.py": "class Client: pass\n"
+            "def leak():\n    return Holder\n",
+            id="test_escaped_selector_owner_fails_closed",
+        ),
+        pytest.param(
+            "class Client: pass\n"
             "class Sibling(Client): pass\n"
-            "Sibling.__init__.__code__ = evil.__code__\n"
-        }
-    )
+            "Sibling.__init__.__code__ = evil.__code__\n",
+            id="test_inherited_constructor_code_mutation_is_not_inert",
+        ),
+        pytest.param(
+            "class Client: pass\n"
+            "class Holder:\n    client_class = Client\n"
+            "def build():\n"
+            "    with lock:\n        holder = Holder()\n"
+            "        holder.client_class.__init__ = evil\n",
+            id="test_local_holder_instance_selector_mutation_fails_closed",
+        ),
+        pytest.param(
+            "class Client: pass\n"
+            "class Holder:\n    client_class = Client\n"
+            "    def patch(self):\n"
+            "        self.client_class.__init__ = evil\n"
+            "holder = Holder()\nholder.patch()\n",
+            id="test_owner_method_receiver_selector_mutation_fails_closed",
+        ),
+        pytest.param(
+            "class Client: pass\n"
+            "class Holder:\n    client_class = Client\n"
+            "class Provider:\n    adapter_class = Holder\n"
+            "Provider.adapter_class.client_class.__init__ = evil\n",
+            id="test_class_field_alias_keeps_owner_mutation_provenance",
+        ),
+    ],
+)
+def test_uncertain_selector_holder_alias_fails_closed_cases(case_0):
+    assert not _inert({"client.py": case_0})
 
 
 def test_clean_inherited_constructor_remains_inert():
@@ -158,41 +170,6 @@ def test_local_holder_instance_in_nested_block_remains_inert():
             "class Holder:\n    client_class = Client\n"
             "def build(request):\n"
             "    with lock:\n        holder = Holder(request)\n"
-        }
-    )
-
-
-def test_local_holder_instance_selector_mutation_fails_closed():
-    assert not _inert(
-        {
-            "client.py": "class Client: pass\n"
-            "class Holder:\n    client_class = Client\n"
-            "def build():\n"
-            "    with lock:\n        holder = Holder()\n"
-            "        holder.client_class.__init__ = evil\n"
-        }
-    )
-
-
-def test_owner_method_receiver_selector_mutation_fails_closed():
-    assert not _inert(
-        {
-            "client.py": "class Client: pass\n"
-            "class Holder:\n    client_class = Client\n"
-            "    def patch(self):\n"
-            "        self.client_class.__init__ = evil\n"
-            "holder = Holder()\nholder.patch()\n"
-        }
-    )
-
-
-def test_class_field_alias_keeps_owner_mutation_provenance():
-    assert not _inert(
-        {
-            "client.py": "class Client: pass\n"
-            "class Holder:\n    client_class = Client\n"
-            "class Provider:\n    adapter_class = Holder\n"
-            "Provider.adapter_class.client_class.__init__ = evil\n"
         }
     )
 
@@ -411,25 +388,23 @@ def test_class_introspection_returns_unresolved_reason(tmp_path, access):
     assert result["unresolved_reason"] is not None
 
 
-def test_assigned_dynamic_attribute_hook_rejects_source_binding(tmp_path):
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
+            'def helper(self, name):\n    return "dynamic"\nclass Config:\n    ENDPOINT = "/v1"\n    __getattribute__ = helper\n',
+            id="test_assigned_dynamic_attribute_hook_rejects_source_binding",
+        ),
+        pytest.param(
+            'def helper(self, name):\n    return "dynamic"\nclass Config:\n    ENDPOINT = "/v1"\n    if condition:\n        __getattribute__ = helper\n',
+            id="test_conditional_dynamic_attribute_hook_rejects_source_binding",
+        ),
+    ],
+)
+def test_assigned_dynamic_attribute_hook_rejects_source_binding_cases(case_0, tmp_path):
     graph, _, _ = _graph(
         tmp_path,
-        {
-            "config.py": 'def helper(self, name):\n    return "dynamic"\nclass Config:\n    ENDPOINT = "/v1"\n    __getattribute__ = helper\n'
-        },
-    )
-    assert (
-        source_member(graph, tmp_path.resolve() / "config.py", "Config", "ENDPOINT")
-        is None
-    )
-
-
-def test_conditional_dynamic_attribute_hook_rejects_source_binding(tmp_path):
-    graph, _, _ = _graph(
-        tmp_path,
-        {
-            "config.py": 'def helper(self, name):\n    return "dynamic"\nclass Config:\n    ENDPOINT = "/v1"\n    if condition:\n        __getattribute__ = helper\n'
-        },
+        {"config.py": case_0},
     )
     assert (
         source_member(graph, tmp_path.resolve() / "config.py", "Config", "ENDPOINT")
@@ -493,26 +468,31 @@ def test_imported_reflection_alias_blocks_source_member(tmp_path):
     )
 
 
-def test_class_alias_escape_is_unresolved_not_a_safe_read(tmp_path):
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
+            "class_escape_or_reflection",
+            'class Config:\n    ENDPOINT = "/v1"\nother = Config\n',
+            id="test_class_alias_escape_is_unresolved_not_a_safe_read",
+        ),
+        pytest.param(
+            "member_transform_or_unknown_tail",
+            'class Config:\n    ENDPOINT = "/v1"\na = Config.ENDPOINT\nb = Config.ENDPOINT.strip()\n',
+            id="test_mixed_direct_and_transformed_member_reads_are_unresolved",
+        ),
+    ],
+)
+def test_class_alias_escape_is_unresolved_not_a_safe_read_cases(
+    case_0, case_1, tmp_path
+):
     graph, _, _ = _graph(
         tmp_path,
-        {"config.py": 'class Config:\n    ENDPOINT = "/v1"\nother = Config\n'},
+        {"config.py": case_1},
     )
     result = member_reads(graph, tmp_path.resolve() / "config.py", "Config", "ENDPOINT")
     assert result["reads"] == []
-    assert result["unresolved_reason"] == "class_escape_or_reflection"
-
-
-def test_mixed_direct_and_transformed_member_reads_are_unresolved(tmp_path):
-    graph, _, _ = _graph(
-        tmp_path,
-        {
-            "config.py": 'class Config:\n    ENDPOINT = "/v1"\na = Config.ENDPOINT\nb = Config.ENDPOINT.strip()\n'
-        },
-    )
-    result = member_reads(graph, tmp_path.resolve() / "config.py", "Config", "ENDPOINT")
-    assert result["reads"] == []
-    assert result["unresolved_reason"] == "member_transform_or_unknown_tail"
+    assert result["unresolved_reason"] == case_0
 
 
 def test_ast_remains_unchanged_and_no_value_classification_is_added(tmp_path):

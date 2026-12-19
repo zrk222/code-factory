@@ -1639,6 +1639,18 @@ def test_local_workspace_lease_and_cache_namespaces(tmp_path, monkeypatch):
     assert _read_scan_cache(key) == {"audit_sha256": "b" * 64}
 
 
+@pytest.mark.parametrize("port", [True, 0, 65536, "5432/other"])
+def test_isolation_audit_rejects_unsafe_database_target(port, monkeypatch):
+    from factoryline.hosted_control import _tenant_isolation_audit
+    from factoryline.enterprise_receipts import EnterpriseReceiptError
+
+    monkeypatch.setattr(
+        "subprocess.run", lambda *a, **kw: pytest.fail("started pytest")
+    )
+    with pytest.raises(EnterpriseReceiptError, match="port"):
+        _tenant_isolation_audit(postgres_test_port=port)
+
+
 def test_local_isolation_receipt_binds_observations_and_signer():
     from copy import deepcopy
     from factoryline.hosted_control import _tenant_isolation_audit
@@ -1653,6 +1665,7 @@ def test_local_isolation_receipt_binds_observations_and_signer():
     payload, _, _ = _verify_envelope(envelope, **expected)
     assert payload == result["receipt"]
     assert len(payload["checks_passed"]) == 9
+    assert payload["postgres_fixture_verified"] is False
     assert (
         payload["workspace_storage_scope"] == "distinct_roots_and_explicit_cache_dirs"
     )
