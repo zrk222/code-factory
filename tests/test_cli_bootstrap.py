@@ -5320,7 +5320,8 @@ os.environ["T3CODE_THREAD_ID"]="other"
 assert call({})["result"]["structuredContent"]["state"]=="OFF"
 assert "OFF" in summary(root) and next_step(root,"checkout")["command"] is None
 os.environ.pop("T3CODE_THREAD_ID")
-for extra in ({"first_proof":"HOLLOW_TEST_DETECTED"}, {"surviving_mutants":[{}]}, {"assembly":"RUNNING"}):
+for extra in ({"first_proof":"HOLLOW_TEST_DETECTED"}, {"surviving_mutants":[{}]}, {"assembly":"RUNNING"},
+              {"surviving_mutants":{}}, {"surviving_mutants":False}, {"assembly":"UNKNOWN"}):
     write({"state":"PASS","scope":"staged","files":2,"security_findings":0,"receipt_sha256":"a"*64,**extra})
     assert next_step(root,"checkout")["command"] is None
 write({"state":"PASS","scope":"save","files":2,"security_findings":0,"receipt_sha256":"a"*64})

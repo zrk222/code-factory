@@ -101,6 +101,38 @@ def test_package_contents_reject_unlisted_or_unsafe_entries(tmp_path, case, expe
     assert contents.main([str(tmp_path / "dist")]) == 1
 
 
+def test_release_archive_member_types_and_paths(tmp_path):
+    import stat
+    import tarfile
+    import zipfile
+
+    dist = _dist(tmp_path)
+    sdist = next(dist.glob("*.tar.gz"))
+    with tarfile.open(sdist, "w:gz") as archive:
+        directory = tarfile.TarInfo(sdist.name[:-7] + "/LICENSE")
+        directory.type = tarfile.DIRTYPE
+        archive.addfile(directory)
+        for kind in (tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE):
+            entry = tarfile.TarInfo(sdist.name[:-7] + "/docs/" + kind.decode())
+            entry.type = kind
+            entry.linkname = "README.md"
+            archive.addfile(entry)
+    with zipfile.ZipFile(next(dist.glob("*.whl")), "a") as archive:
+        entry = zipfile.ZipInfo("factoryline/link")
+        entry.external_attr = (stat.S_IFLNK | 0o777) << 16
+        archive.writestr(entry, "README.md")
+        archive.writestr("factoryline/../elsewhere", "")
+        archive.writestr("factoryline/.GIT/config", "")
+        raw = zipfile.ZipInfo("factoryline/other")
+        raw.filename = "factoryline/other\\path"
+        archive.writestr(raw, "")
+    problems = contents.check_dist(dist)
+    assert "missing LICENSE" in problems
+    assert sum("unsupported member" in p for p in problems) == 4
+    assert sum("unsafe path" in p for p in problems) == 2
+    assert "forbidden folder in factoryline/.GIT/config" in problems
+
+
 def test_package_contents_require_exactly_one_wheel_and_sdist(tmp_path):
     dist = _dist(tmp_path)
     next(dist.glob("*.tar.gz")).unlink()

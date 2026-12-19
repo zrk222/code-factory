@@ -10,6 +10,7 @@ the sdist, or a new package to the wheel, must be a deliberate change here.
 from __future__ import annotations
 
 import re
+import stat
 import sys
 import tarfile
 import zipfile
@@ -72,12 +73,23 @@ MAX_WHEEL_BYTES = 5 * 1024 * 1024
 def _hygiene(names: list[str]) -> list[str]:
     """Report cache folders, vendored dependencies and key-like files."""
     problems = []
+    seen = set()
     for name in names:
         parts = name.split("/")
-        if FORBIDDEN_PARTS.intersection(parts):
+        if (
+            "\x00" in name
+            or "\\" in name
+            or ":" in name
+            or {"", ".", ".."}.intersection(parts)
+        ):
+            problems.append(f"unsafe path {name}")
+        elif name.casefold() in seen:
+            problems.append(f"duplicate member {name}")
+        elif FORBIDDEN_PARTS.intersection(part.casefold() for part in parts):
             problems.append(f"forbidden folder in {name}")
         elif FORBIDDEN_NAME.match(parts[-1]):
             problems.append(f"forbidden file {name}")
+        seen.add(name.casefold())
     return problems
 
 
@@ -88,32 +100,50 @@ def _size(path: Path, limit: int) -> list[str]:
 
 def _check_sdist(path: Path) -> list[str]:
     """Return the problems found in one source distribution."""
-    with tarfile.open(path) as archive:
-        members = [m.name for m in archive.getmembers() if m.isfile()]
     prefix = path.name.removesuffix(".tar.gz") + "/"
-    problems = [f"outside {prefix}: {n}" for n in members if not n.startswith(prefix)]
+    members, problems, files = [], [], set()
+    with tarfile.open(path) as archive:
+        for member in archive:
+            if member.isdir() and member.name == prefix[:-1]:
+                continue
+            if not (member.isfile() or member.isdir()):
+                problems.append(f"unsupported member {member.name}")
+            if member.isfile() and member.size > 0:
+                files.add(member.name)
+            members.append(member.name)
+    problems += [f"outside {prefix}: {n}" for n in members if not n.startswith(prefix)]
     names = [n.removeprefix(prefix) for n in members]
     roots = {name.split("/", 1)[0] for name in names}
     problems += [
         f"unexpected sdist entry {root}" for root in sorted(roots - SDIST_ROOTS)
     ]
-    problems += [f"missing {name}" for name in LICENSE_FILES if name not in names]
+    problems += [
+        f"missing {name}" for name in LICENSE_FILES if prefix + name not in files
+    ]
     return problems + _hygiene(names) + _size(path, MAX_SDIST_BYTES)
 
 
 def _check_wheel(path: Path) -> list[str]:
     """Return the problems found in one wheel."""
+    names, problems, files = [], [], set()
     with zipfile.ZipFile(path) as archive:
-        names = [n for n in archive.namelist() if not n.endswith("/")]
+        for member in archive.infolist():
+            name = member.orig_filename.removesuffix("/")
+            expected = stat.S_IFDIR if member.is_dir() else stat.S_IFREG
+            if stat.S_IFMT(member.external_attr >> 16) not in (0, expected):
+                problems.append(f"unsupported member {name}")
+            elif not member.is_dir() and member.file_size > 0:
+                files.add(name)
+            names.append(name)
     stem = "-".join(path.name.split("-")[:2])
     allowed = WHEEL_PACKAGES | {f"{stem}.dist-info", f"{stem}.data"}
     roots = {name.split("/", 1)[0] for name in names}
-    problems = [f"unexpected wheel entry {root}" for root in sorted(roots - allowed)]
+    problems += [f"unexpected wheel entry {root}" for root in sorted(roots - allowed)]
     licenses = f"{stem}.dist-info/licenses/"
     problems += [
         f"missing {licenses}{name}"
         for name in LICENSE_FILES
-        if f"{licenses}{name}" not in names
+        if f"{licenses}{name}" not in files
     ]
     return problems + _hygiene(names) + _size(path, MAX_WHEEL_BYTES)
 

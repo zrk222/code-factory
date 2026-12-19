@@ -46,6 +46,7 @@ _AUTO_ACTIONS = {
     "STALE": "Refresh this workspace with factoryd --once.",
     "ERROR": "Check the repository and restart factoryd.",
 }
+_ASSEMBLY_STATES = {"WAITING", "RUNNING", "FINISHED", "BLOCKED"}
 _AUTO_STATES = {"PASS", "NO_CHANGES", "WATCHING", "CHECKING", "OFF", *_AUTO_ACTIONS}
 
 
@@ -92,12 +93,14 @@ def _audit_projection(row):
     result["reused_scan"] = row.get("reused_scan") is True
     result["surviving_mutants"] = _audit_mutants(row.get("surviving_mutants"))
     if state == "PASS" and (
-        row.get("first_proof") == "HOLLOW_TEST_DETECTED" or row.get("surviving_mutants")
+        row.get("first_proof") == "HOLLOW_TEST_DETECTED"
+        or row.get("surviving_mutants", []) != []
+        or ("assembly" in row and row["assembly"] not in _ASSEMBLY_STATES)
     ):
         raise ValueError("Contradictory passing audit")
     if result["surviving_mutants"]:
         actions.insert(0, "Strengthen the assertion and re-run First Proof.")
-    if row.get("assembly") in {"WAITING", "RUNNING", "FINISHED", "BLOCKED"}:
+    if row.get("assembly") in _ASSEMBLY_STATES:
         result["assembly"] = row["assembly"]
     return result
 
@@ -113,6 +116,8 @@ def _audit_read(path, suffix):
     if not stat.S_ISREG(info.st_mode) or info.st_size > 16384 or info.st_nlink != 1:
         raise ValueError("Invalid telemetry record")
     with path.open("rb") as stream:
+        if not os.path.samestat(info, os.fstat(stream.fileno())):
+            raise ValueError("Replaced telemetry record")
         data = stream.read(16385)
     if len(data) != info.st_size:
         raise ValueError("Changed telemetry record")

@@ -404,7 +404,9 @@ jobs:
         run: python -m build
 
       - name: Check distributions
-        run: python -m twine check dist/*
+        run: |
+          python scripts/check_package_contents.py dist
+          python -m twine check dist/*
 
       - name: Clean wheel smoke
         run: |
