@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import factoryline.release_candidate as candidate
+from scripts import check_package_contents as contents
 from scripts import prepare_release_contract
 from test_intake_admission import _intake
 from test_supply_chain import _manifest, _write_zip
@@ -39,6 +40,72 @@ def test_source_manifest_keeps_docs_but_excludes_raster_previews(tmp_path, monke
         files.process_template_line(line)
     selected = {Path(name).as_posix() for name in files.files}
     assert selected == set(names) - {"docs/assets/preview.png", "docs/assets/demo.gif"}
+
+
+def _dist(tmp_path: Path, *, sdist_extra=(), wheel_extra=(), drop=()) -> Path:
+    import tarfile
+    import zipfile
+
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    licenses = ("LICENSE", "LICENSE-APACHE", "LICENSE-MIT", "NOTICE")
+    stem = "factoryline_code_factory-1.0.0rc1"
+    sdist_names = ["PKG-INFO", "factoryline/__init__.py", *licenses, *sdist_extra]
+    with tarfile.open(dist / f"{stem}.tar.gz", "w:gz") as archive:
+        for name in sdist_names:
+            if name in drop:
+                continue
+            source = tmp_path / "payload"
+            source.write_text("x", encoding="utf-8")
+            archive.add(source, arcname=f"{stem}/{name}")
+    wheel_names = [
+        "factoryline/__init__.py",
+        f"{stem}.dist-info/METADATA",
+        *(f"{stem}.dist-info/licenses/{name}" for name in licenses),
+        *wheel_extra,
+    ]
+    with zipfile.ZipFile(dist / f"{stem}-py3-none-any.whl", "w") as archive:
+        for name in wheel_names:
+            archive.writestr(name, "x")
+    return dist
+
+
+def test_package_contents_accept_the_allowlisted_archives(tmp_path):
+    assert contents.check_dist(_dist(tmp_path)) == []
+    assert contents.main([str(tmp_path / "dist")]) == 0
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ({"sdist_extra": ("evidence/run.json",)}, "unexpected sdist entry evidence"),
+        ({"sdist_extra": ("plans/next.md",)}, "unexpected sdist entry plans"),
+        ({"sdist_extra": ("docs/.env",)}, "forbidden file docs/.env"),
+        ({"sdist_extra": ("deploy/id_ed25519",)}, "forbidden file deploy/id_ed25519"),
+        (
+            {"sdist_extra": ("plugins/x/node_modules/a.js",)},
+            "forbidden folder in plugins/x/node_modules/a.js",
+        ),
+        ({"wheel_extra": ("tests/test_x.py",)}, "unexpected wheel entry tests"),
+        (
+            {"wheel_extra": ("factoryline/__pycache__/a.cpython-312.pyc",)},
+            "forbidden folder in factoryline/__pycache__/a.cpython-312.pyc",
+        ),
+        ({"drop": ("LICENSE-APACHE",)}, "missing LICENSE-APACHE"),
+    ],
+)
+def test_package_contents_reject_unlisted_or_unsafe_entries(tmp_path, case, expected):
+    problems = contents.check_dist(_dist(tmp_path, **case))
+    assert expected in problems
+    assert contents.main([str(tmp_path / "dist")]) == 1
+
+
+def test_package_contents_require_exactly_one_wheel_and_sdist(tmp_path):
+    dist = _dist(tmp_path)
+    next(dist.glob("*.tar.gz")).unlink()
+    assert contents.check_dist(dist) == [
+        "expected one wheel and one sdist, found 1 and 0"
+    ]
 
 
 def test_candidate_tag_must_match_package_version(tmp_path, monkeypatch):
