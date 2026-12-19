@@ -3521,8 +3521,10 @@ def _appforge_gallery_html(token: str) -> str:
 _MEDIA_ID = re.compile(r"[A-Za-z0-9._-]{1,120}")
 
 
-def _activity_html(token: str) -> str:
-    return viewer_template("studio_live.html", token)
+def _activity_html(token: str, binding: str = "") -> str:
+    return viewer_template("studio_live.html", token).replace(
+        "__LIVE_BINDING__", binding
+    )
 
 
 # The activity viewer is read-only (POST is refused), so IDE and agent panes
@@ -3684,7 +3686,10 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             self._json(200, data)
             return True
         if self.path.partition("?")[0] in {"/", "/activity"}:
-            self._serve_html(_activity_html)
+            identity = activity_identity(self.studio_root)
+            identity["assisted"] = getattr(self, "assistant", None) is not None
+            binding = _guided_digest(_guided_canonical(identity))
+            self._serve_html(lambda token: _activity_html(token, binding))
             return True
         routes = {
             "/api/live/reporting": self._serve_reporting,

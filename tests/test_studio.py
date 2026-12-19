@@ -7328,26 +7328,96 @@ def test_live_recovers_after_denied_frames_and_token_rotation(tmp_path, monkeypa
                 page.add_init_script("""
                   AbortSignal.timeout = undefined;
                   const schedule = window.setTimeout.bind(window);
+                  const cancel = window.clearTimeout.bind(window);
+                  let pending = null;
                   window.setTimeout = (fn, ms, ...args) => {
-                    if (ms >= 30000 && ms < 30250) window.reprobe = fn;
-                    return schedule(fn, ms, ...args);
+                    if (ms < 30000 || ms >= 30250) return schedule(fn, ms, ...args);
+                    pending = {fn, ms};
+                    return pending;
+                  };
+                  window.clearTimeout = handle => {
+                    if (pending && handle === pending) pending = null;
+                    else cancel(handle);
+                  };
+                  window.advanceRetry = ms => {
+                    if (!pending || (pending.ms -= ms) > 0) return false;
+                    const {fn} = pending;
+                    pending = null;
+                    fn();
+                    return true;
                   };
                 """)
+                streams = []
+                page.on(
+                    "request",
+                    lambda r: streams.append(r.url)
+                    if r.url.endswith("/api/live/stream")
+                    else None,
+                )
                 page.goto(f"http://127.0.0.1:{server.server_port}/activity")
                 page.wait_for_function(
-                    "() => streamDisabled && window.reprobe && idleTag", timeout=10000
+                    "() => streamDisabled && streamReconnectTimer && idleTag",
+                    timeout=10000,
                 )
+                assert not page.evaluate("advanceRetry(29999)")
+                assert len(streams) == 1
                 unsupported.clear()
-                page.evaluate(
-                    "() => {clearTimeout(streamReconnectTimer);window.reprobe()}"
-                )
+                assert page.evaluate("advanceRetry(251)")
                 page.wait_for_function("() => streamActive", timeout=10000)
+                assert len(streams) == 2
                 denied.set()
                 api.expect(page.locator("#connection")).to_have_text(
                     "Disconnected", timeout=9000
                 )
+                # Isolate the next request from the automatic retries.
+                page.evaluate("() => {paused=true; stopStream(); clearTimeout(timer)}")
+                page.wait_for_function("() => !tokenRefreshPromise && !inFlight")
+                assert not page.evaluate("""async () => {
+                    const native = window.fetch;
+                    let release;
+                    window.fetch = () => new Promise(done => {release = done});
+                    try {
+                        paused=false;
+                        const renewal = refreshSessionToken();
+                        stopStream();
+                        paused=true;
+                        release(new Response('const viewerBinding = "' + viewerBinding +
+                            '"; let token = "stale-session-must-never-win";'));
+                        return await renewal;
+                    } finally { window.fetch = native; }
+                }""")
+                # Each reply must come from the actual replacement viewer.
+                real_identity = studio.activity_identity
+                other = tmp_path / "other"
+                other.mkdir()
+                for kind in ("workspace", "build", "access"):
+                    Viewer.studio_root = other if kind == "workspace" else tmp_path
+                    Viewer.studio_token = "other-local-test-" + kind
+                    with monkeypatch.context() as scoped:
+                        if kind == "build":
+                            scoped.setattr(
+                                studio,
+                                "activity_identity",
+                                lambda root: dict(
+                                    real_identity(root), viewer_sha256="0" * 64
+                                ),
+                            )
+                        if kind == "access":
+                            scoped.setattr(Viewer, "assistant", object(), raising=False)
+                        with page.expect_response(
+                            lambda r: r.url.endswith("/activity")
+                        ) as reply:
+                            assert not page.evaluate("""async () => {
+                                paused=false;
+                                try { return await refreshSessionToken(); }
+                                finally { paused=true; }
+                            }""")
+                        assert Viewer.studio_token in reply.value.text()
+                        assert page.evaluate("token === 'first-local-test-session'")
+                Viewer.studio_root = tmp_path
                 Viewer.studio_token = "second-local-test-session"
                 denied.clear()
+                page.evaluate("() => {paused=false; kickReconnect()}")
                 page.wait_for_function(
                     "() => streamActive && failures === 0 && reconnect.hidden",
                     timeout=12000,
@@ -9944,7 +10014,7 @@ def test_live_ui_resilient_reconnect_and_token_refresh_contract():
 
     html = _activity_html("tok-resilient-1234567890")
     assert 'let token = "tok-resilient-1234567890";' in html
-    assert "async function refreshSessionToken()" in html
+    assert "async function refreshSessionToken(" in html
     assert "if (response.status === 403 && await refreshSessionToken())" in html
     assert 'window.addEventListener("online", kickReconnect)' in html
     assert 'window.addEventListener("focus", kickReconnect)' in html

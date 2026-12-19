@@ -2451,11 +2451,12 @@
   </main>
   <script type="application/x-factory-live">
     "use strict";
+    const viewerBinding = "__LIVE_BINDING__";
     let token = __FACTORY_TOKEN__;
     let tokenRefreshPromise = null;
-    async function refreshSessionToken() {
-      if (tokenRefreshPromise) return tokenRefreshPromise;
-      tokenRefreshPromise = (async () => {
+    async function refreshSessionToken(owns = () => true) {
+      const revision = streamRevision, generation = checkGeneration, epoch = agentEpoch;
+      const pending = tokenRefreshPromise ??= (async () => {
         try {
           const res = await fetch(location.pathname + location.search, {
             cache: "no-store",
@@ -2464,19 +2465,23 @@
           });
           if (!res.ok) return false;
           const html = await res.text();
+          // A replacement process may have reused the port for a different project.
+          const binding = /const viewerBinding = "([a-f0-9]{64})";/.exec(html);
+          if (!binding || binding[1] !== viewerBinding) return false;
           const match = /\b(?:let|const)\s+token\s*=\s*("(?:[^"\\]|\\.)*")/.exec(html);
           if (!match) return false;
-          const next = JSON.parse(match[1]);
-          if (typeof next === "string" && next.length >= 16 && next !== token) {
-            token = next;
-            idleTag = null;
-            streamDisabled = false;
-            return true;
-          }
-        } catch {}
-        return false;
-      })().finally(() => { tokenRefreshPromise = null; });
-      return tokenRefreshPromise;
+          return JSON.parse(match[1]);
+        } catch { return false; }
+      })();
+      const next = await pending;
+      if (tokenRefreshPromise === pending) tokenRefreshPromise = null;
+      if (!owns() || paused || document.hidden || revision !== streamRevision ||
+          generation !== checkGeneration || epoch !== agentEpoch) return false;
+      if (typeof next !== "string" || next.length < 16 || next === token) return false;
+      token = next;
+      idleTag = null;
+      streamDisabled = false;
+      return true;
     }
     const query = new URLSearchParams(location.search);
     const requestedTheme = query.get("theme");
@@ -5239,6 +5244,7 @@
     }
     function stopStream() {
       ++streamRevision;
+      tokenRefreshPromise = null;
       streamDisabled = false;
       clearTimeout(streamReconnectTimer);
       streamReconnectTimer = null;
@@ -5271,7 +5277,7 @@
           signal: controller.signal, redirect: "error",
         });
         if (!current()) return;
-        if (response.status === 403 && await refreshSessionToken()) {
+        if (response.status === 403 && await refreshSessionToken(() => current() && !controller.signal.aborted)) {
           throw new Error("token refreshed");
         }
         const isStream = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() === "text/event-stream";
