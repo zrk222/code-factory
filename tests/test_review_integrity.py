@@ -618,10 +618,11 @@ def test_database_context_duplicate_columns_do_not_establish_complete_schema():
     assert "duplicate_column_declaration:users.id" in graph["gaps"]
 
 
-def test_database_context_rejects_duplicate_declarative_table_in_one_file():
-    from factoryline.intent_quality import database_structure
-
-    source = b"""from sqlalchemy import Column, Integer, String
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
+            b"""from sqlalchemy import Column, Integer, String
 from sqlalchemy.orm import declarative_base
 Base = declarative_base()
 class First(Base):
@@ -630,23 +631,23 @@ class First(Base):
 class Second(Base):
     __tablename__ = "users"
     email = Column(String)
-"""
-    graph = database_structure({"models.py": source}, "sqlite")
-    assert graph["status"] == "INCOMPLETE"
-    assert "duplicate_orm_table_declaration:users" in graph["gaps"]
-    table = graph["tables"][0]
-    assert [column["name"] for column in table["columns"]] == ["id"]
-    assert len(table["models"]) == 1
-
-
-def test_database_context_rejects_duplicate_core_table_in_one_file():
-    from factoryline.intent_quality import database_structure
-
-    source = b"""import sqlalchemy as sa
+""",
+            id="test_database_context_rejects_duplicate_declarative_table_in_one_file",
+        ),
+        pytest.param(
+            b"""import sqlalchemy as sa
 metadata = sa.MetaData()
 first = sa.Table("users", metadata, sa.Column("id", sa.Integer))
 second = sa.Table("users", metadata, sa.Column("email", sa.String))
-"""
+""",
+            id="test_database_context_rejects_duplicate_core_table_in_one_file",
+        ),
+    ],
+)
+def test_database_context_rejects_duplicate(case_0):
+    from factoryline.intent_quality import database_structure
+
+    source = case_0
     graph = database_structure({"models.py": source}, "sqlite")
     assert graph["status"] == "INCOMPLETE"
     assert "duplicate_orm_table_declaration:users" in graph["gaps"]
@@ -5154,39 +5155,51 @@ def test_sql_injection_preserves_parameter_and_provenance_controls(tmp_path, sou
     assert "SECURITY_SQL_INJECTION" not in report["finding_counts"]
 
 
-def test_sqlalchemy_unrelated_branch_preserves_engine_provenance(tmp_path):
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
+            "from sqlalchemy import create_engine, text\n"
+            "from flask import request\n"
+            "engine = create_engine('sqlite://')\n"
+            "def lookup(flag):\n"
+            "    if flag:\n"
+            "        marker = object()\n"
+            "    value = request.args.get('id')\n"
+            "    with engine.connect() as db:\n"
+            "        db.execute(text(f'SELECT * FROM records WHERE id={value}'))\n",
+            id="test_sqlalchemy_unrelated_branch_preserves_engine_provenance",
+        ),
+        pytest.param(
+            "from sqlalchemy import create_engine, text\n"
+            "from flask import request\n"
+            "engine = create_engine('sqlite://')\n"
+            "def lookup():\n"
+            "    def helper():\n"
+            "        engine = object()\n"
+            "    value = request.args.get('id')\n"
+            "    with engine.connect() as db:\n"
+            "        db.execute(text(f'SELECT * FROM records WHERE id={value}'))\n",
+            id="test_sqlalchemy_nested_helper_binding_preserves_outer_engine",
+        ),
+        pytest.param(
+            "from sqlalchemy import create_engine, text\n"
+            "from flask import request\n"
+            "engine = create_engine('sqlite://')\n"
+            "def lookup():\n"
+            "    value = request.args.get('id')\n"
+            "    with engine.connect() as db:\n"
+            "        db.execute(text(f'SELECT * FROM records WHERE id={value}'))\n",
+            id="test_unshadowed_outer_sqlalchemy_engine_provenance_still_flags",
+        ),
+    ],
+)
+def test_sqlalchemy_unrelated_branch_preserves_engine_provenance_cases(
+    case_0, tmp_path
+):
     from factoryline.review_audits import security_scan
 
-    source = (
-        "from sqlalchemy import create_engine, text\n"
-        "from flask import request\n"
-        "engine = create_engine('sqlite://')\n"
-        "def lookup(flag):\n"
-        "    if flag:\n"
-        "        marker = object()\n"
-        "    value = request.args.get('id')\n"
-        "    with engine.connect() as db:\n"
-        "        db.execute(text(f'SELECT * FROM records WHERE id={value}'))\n"
-    )
-    (tmp_path / "app.py").write_text(source, encoding="utf-8")
-    report = security_scan(tmp_path, cache_enabled=False)
-    assert report["finding_counts"].get("SECURITY_SQL_INJECTION") == 1
-
-
-def test_sqlalchemy_nested_helper_binding_preserves_outer_engine(tmp_path):
-    from factoryline.review_audits import security_scan
-
-    source = (
-        "from sqlalchemy import create_engine, text\n"
-        "from flask import request\n"
-        "engine = create_engine('sqlite://')\n"
-        "def lookup():\n"
-        "    def helper():\n"
-        "        engine = object()\n"
-        "    value = request.args.get('id')\n"
-        "    with engine.connect() as db:\n"
-        "        db.execute(text(f'SELECT * FROM records WHERE id={value}'))\n"
-    )
+    source = case_0
     (tmp_path / "app.py").write_text(source, encoding="utf-8")
     report = security_scan(tmp_path, cache_enabled=False)
     assert report["finding_counts"].get("SECURITY_SQL_INJECTION") == 1
@@ -5645,25 +5658,6 @@ def test_sqlalchemy_engine_parameters_block_module_engine_provenance(
 
     assert report["audit_coverage"]["complete"] is True
     assert report["finding_counts"].get("SECURITY_SQL_INJECTION", 0) == 0
-
-
-def test_unshadowed_outer_sqlalchemy_engine_provenance_still_flags(tmp_path):
-    from factoryline.review_audits import security_scan
-
-    source = (
-        "from sqlalchemy import create_engine, text\n"
-        "from flask import request\n"
-        "engine = create_engine('sqlite://')\n"
-        "def lookup():\n"
-        "    value = request.args.get('id')\n"
-        "    with engine.connect() as db:\n"
-        "        db.execute(text(f'SELECT * FROM records WHERE id={value}'))\n"
-    )
-    (tmp_path / "app.py").write_text(source, encoding="utf-8")
-
-    report = security_scan(tmp_path, cache_enabled=False)
-
-    assert report["finding_counts"].get("SECURITY_SQL_INJECTION") == 1
 
 
 def test_import_index_failure_is_measured_without_error_text(monkeypatch):
@@ -6578,35 +6572,23 @@ def test_database_python_sqlite_with_receiver_requires_scoped_provenance(source)
     )
 
 
-def test_database_python_sqlite_nested_execute_scope_is_an_explicit_gap():
-    from factoryline.intent_quality import database_structure
-
-    result = database_structure(
-        {
-            "schema.sql": b"CREATE TABLE actual_users (id INTEGER PRIMARY KEY);",
-            "query.py": b"""import sqlite3 as dbapi
+@pytest.mark.parametrize(
+    ("case_0", "case_1"),
+    [
+        pytest.param(
+            "python_execute_nested_scope_unsupported:query.py",
+            b"""import sqlite3 as dbapi
 def load(path, enabled):
     connection = dbapi.connect(path)
     if enabled:
         def nested():
             return connection.execute("SELECT id FROM actual_users").fetchall()
 """,
-        },
-        "sqlite",
-    )
-
-    assert result["status"] == "INCOMPLETE"
-    assert result["queries"] == []
-    assert "python_execute_nested_scope_unsupported:query.py" in result["gaps"]
-
-
-def test_database_python_sqlite_nested_class_execute_scope_is_an_explicit_gap():
-    from factoryline.intent_quality import database_structure
-
-    result = database_structure(
-        {
-            "schema.sql": b"CREATE TABLE actual_users (id INTEGER PRIMARY KEY);",
-            "query.py": b"""import sqlite3 as dbapi
+            id="test_database_python_sqlite_nested_execute_scope_is_an_explicit_gap",
+        ),
+        pytest.param(
+            "python_execute_nested_scope_unsupported:query.py",
+            b"""import sqlite3 as dbapi
 def load(path, enabled):
     connection = dbapi.connect(path)
     if enabled:
@@ -6614,48 +6596,65 @@ def load(path, enabled):
             def run(self):
                 return connection.execute("SELECT id FROM actual_users").fetchall()
 """,
+            id="test_database_python_sqlite_nested_class_execute_scope_is_an_explicit_gap",
+        ),
+        pytest.param(
+            "python_execute_comprehension_scope_unsupported:query.py",
+            b"""import sqlite3 as dbapi
+def load(path, values):
+    with dbapi.connect(path) as connection:
+        return [connection.execute("SELECT id FROM actual_users") for item in values]
+""",
+            id="test_database_python_sqlite_execute_in_comprehension_is_an_explicit_gap",
+        ),
+    ],
+)
+def test_database_python_sqlite(case_0, case_1):
+    from factoryline.intent_quality import database_structure
+
+    result = database_structure(
+        {
+            "schema.sql": b"CREATE TABLE actual_users (id INTEGER PRIMARY KEY);",
+            "query.py": case_1,
         },
         "sqlite",
     )
 
     assert result["status"] == "INCOMPLETE"
     assert result["queries"] == []
-    assert "python_execute_nested_scope_unsupported:query.py" in result["gaps"]
+    assert case_0 in result["gaps"]
 
 
-def test_database_python_sqlite_with_binding_survives_context_manager_exit():
-    from factoryline.intent_quality import database_structure
-
-    result = database_structure(
-        {
-            "schema.sql": b"CREATE TABLE actual_users (id INTEGER PRIMARY KEY);",
-            "query.py": b"""import sqlite3 as dbapi
+@pytest.mark.parametrize(
+    "case_0",
+    [
+        pytest.param(
+            b"""import sqlite3 as dbapi
 def load(path):
     with dbapi.connect(path) as connection:
         pass
     connection.execute("SELECT id FROM actual_users")
 """,
-        },
-        "sqlite",
-    )
-
-    assert result["status"] == "COMPLETE", result["gaps"]
-    assert len(result["queries"]) == 1
-    assert result["queries"][0]["tables"] == ["actual_users"]
-
-
-def test_database_python_sqlite_with_inside_if_keeps_branch_local_receiver():
-    from factoryline.intent_quality import database_structure
-
-    result = database_structure(
-        {
-            "schema.sql": b"CREATE TABLE actual_users (id INTEGER PRIMARY KEY);",
-            "query.py": b"""import sqlite3 as dbapi
+            id="test_database_python_sqlite_with_binding_survives_context_manager_exit",
+        ),
+        pytest.param(
+            b"""import sqlite3 as dbapi
 def load(path, enabled):
     if enabled:
         with dbapi.connect(path) as connection:
             connection.execute("SELECT id FROM actual_users")
 """,
+            id="test_database_python_sqlite_with_inside_if_keeps_branch_local_receiver",
+        ),
+    ],
+)
+def test_database_python_sqlite_with(case_0):
+    from factoryline.intent_quality import database_structure
+
+    result = database_structure(
+        {
+            "schema.sql": b"CREATE TABLE actual_users (id INTEGER PRIMARY KEY);",
+            "query.py": case_0,
         },
         "sqlite",
     )
@@ -6663,26 +6662,6 @@ def load(path, enabled):
     assert result["status"] == "COMPLETE", result["gaps"]
     assert len(result["queries"]) == 1
     assert result["queries"][0]["tables"] == ["actual_users"]
-
-
-def test_database_python_sqlite_execute_in_comprehension_is_an_explicit_gap():
-    from factoryline.intent_quality import database_structure
-
-    result = database_structure(
-        {
-            "schema.sql": b"CREATE TABLE actual_users (id INTEGER PRIMARY KEY);",
-            "query.py": b"""import sqlite3 as dbapi
-def load(path, values):
-    with dbapi.connect(path) as connection:
-        return [connection.execute("SELECT id FROM actual_users") for item in values]
-""",
-        },
-        "sqlite",
-    )
-
-    assert result["status"] == "INCOMPLETE"
-    assert result["queries"] == []
-    assert "python_execute_comprehension_scope_unsupported:query.py" in result["gaps"]
 
 
 def test_oracle_snapshot_enables_fresh_bound_name_cache(monkeypatch, tmp_path):

@@ -55,7 +55,26 @@ def test_shipped_registry_is_valid():
     assert len(registry["pairs"]) >= 4
 
 
-def test_registry_rejects_modeled_proof_without_assumptions(tmp_path):
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2", "case_3"),
+    [
+        pytest.param(
+            "PAIR_PROOF_ASSUMPTIONS_REQUIRED",
+            "formula",
+            "modeled",
+            "a - b",
+            id="test_registry_rejects_modeled_proof_without_assumptions",
+        ),
+        pytest.param(
+            "PAIR_PROOF_TIER_INVALID",
+            "statement",
+            "vibes",
+            "trust me",
+            id="test_registry_rejects_unknown_proof_tier",
+        ),
+    ],
+)
+def test_registry_rejects(case_0, case_1, case_2, case_3, tmp_path):
     bad = tmp_path / "r.json"
     bad.write_text(
         json.dumps(
@@ -68,7 +87,7 @@ def test_registry_rejects_modeled_proof_without_assumptions(tmp_path):
                         "severity": "high",
                         "left": {"category": "a", "metric": "m", "value_in": ["x"]},
                         "right": {"category": "b", "metric": "n", "value_in": ["y"]},
-                        "proof": {"tier": "modeled", "formula": "a - b"},
+                        "proof": {"tier": case_2, case_1: case_3},
                     }
                 ],
             }
@@ -77,32 +96,7 @@ def test_registry_rejects_modeled_proof_without_assumptions(tmp_path):
     )
     with pytest.raises(CDTEError) as exc:
         load_registry(bad)
-    assert exc.value.code == "PAIR_PROOF_ASSUMPTIONS_REQUIRED"
-
-
-def test_registry_rejects_unknown_proof_tier(tmp_path):
-    bad = tmp_path / "r.json"
-    bad.write_text(
-        json.dumps(
-            {
-                "schema": "factory.lethal-pairs.v1",
-                "version": 1,
-                "pairs": [
-                    {
-                        "id": "p",
-                        "severity": "high",
-                        "left": {"category": "a", "metric": "m", "value_in": ["x"]},
-                        "right": {"category": "b", "metric": "n", "value_in": ["y"]},
-                        "proof": {"tier": "vibes", "statement": "trust me"},
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    with pytest.raises(CDTEError) as exc:
-        load_registry(bad)
-    assert exc.value.code == "PAIR_PROOF_TIER_INVALID"
+    assert exc.value.code == case_0
 
 
 # ---------------------------------------------------------------------------
