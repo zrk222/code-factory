@@ -8515,7 +8515,9 @@ def test_blocked_security_scan_report_keeps_source_limit_incomplete(
     assert report["audit_coverage"]["complete"] is False
     assert not any(report["authority"].values())
     assert [row["code"] for row in report["findings"]] == ["SECURITY_AUDIT_INCOMPLETE"]
-    assert report["findings"][0]["severity"] == "HIGH"
+    assert report["audit_coverage"]["reason"] == "BUDGET"
+    assert report["audit_coverage"]["limit"] == 1
+    assert report["findings"][0]["severity"] == "INFO"
 
 
 @pytest.mark.parametrize("shape", ["terminated_arm", "empty_loop", "live_input"])
