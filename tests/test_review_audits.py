@@ -12487,6 +12487,23 @@ def test_implementation_findings_respects_only_declared_contract_lines():
     assert contract_findings == []
 
 
+@pytest.mark.parametrize(
+    "owner",
+    ["security_effect_audit", "context_protocol_audit", "pytest_collection_audit"],
+)
+def test_static_cache_tracks_ast_helper_owners(tmp_path, monkeypatch, owner):
+    from factoryline import audit_action_refs as refs
+
+    monkeypatch.setattr(refs, "__file__", str(tmp_path / "audit_action_refs.py"))
+    path = tmp_path / f"{owner}.py"
+    digests = set()
+    for change in ("first", "changed"):
+        path.write_text(change, encoding="utf-8")
+        monkeypatch.setattr(refs, "_STATIC_SCAN_ENGINE_DIGEST", None)
+        digests.add(refs._static_scan_engine_digest())
+    assert len(digests) == 2
+
+
 def test_project_contract_helpers_includes_every_resolver_used_for_cache_identity():
     from factoryline.intent_quality import (
         bind_project_contracts,
