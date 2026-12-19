@@ -1410,3 +1410,153 @@ def tool_definitions(annotations: dict[str, object]) -> list[dict[str, object]]:
         }
         for name, description, schema in _TOOL_SPECS
     ]
+
+
+# Hollow-test loop profile: `factory mcp serve --profile hollow` -----------
+HOLLOW_INSTRUCTIONS = (
+    "Hollow-test loop. After `factory check --lanes hollow` reports surviving "
+    "mutants: 1) call factory.audit_status; 2) for each mutant_id call "
+    "factory.mutant_diff with the snapshot_sha; 3) change tests only so they fail "
+    "on that mutant, never the production file; 4) call factory.verify_fix with the "
+    "same snapshot_sha; 5) repeat with the new snapshot_sha until no mutant survives. "
+    "When a mutant has survived 3 fix attempts (circuit_open), stop and ask a human. "
+    "Never claim the work is done while mutants survive."
+)
+_MUTANT_ID = {"type": "string", "pattern": "^[0-9a-f]{16}$"}
+_HOLLOW_HEX = {"mutant_id": 16, "snapshot_sha": 64}
+_HOLLOW_SPECS = (
+    (
+        "factory.audit_status",
+        "Latest hollow-lane run for this workspace: surviving mutants, whether the "
+        "snapshot is still current, and the next step. Read-only.",
+        dict(_NO_ARGS),
+        {},
+    ),
+    (
+        "factory.mutant_diff",
+        "One surviving mutant's unified diff, file, line and covering tests, for the "
+        "current snapshot_sha. A stale snapshot returns isError with a retry hint.",
+        _obj(
+            {"mutant_id": _MUTANT_ID, "snapshot_sha": _SHA},
+            required=["mutant_id", "snapshot_sha"],
+        ),
+        {},
+    ),
+    (
+        "factory.verify_fix",
+        "Rerun the hollow lane after a test-only fix and report which mutants are now "
+        "killed. Refuses when a production file changed since the run. Runs tests.",
+        _obj(
+            {
+                "snapshot_sha": _SHA,
+                "mutant_ids": {"type": "array", "items": _MUTANT_ID, "maxItems": 50},
+            },
+            required=["snapshot_sha"],
+        ),
+        {"readOnlyHint": False, "idempotentHint": False},
+    ),
+)
+HOLLOW_TOOLS = tuple(spec[0] for spec in _HOLLOW_SPECS)
+
+
+def hollow_tool_definitions(annotations: dict[str, object]) -> list[dict[str, object]]:
+    return [
+        {
+            "name": name,
+            "description": description,
+            "inputSchema": schema,
+            "annotations": {**annotations, **override},
+        }
+        for name, description, schema, override in _HOLLOW_SPECS
+    ]
+
+
+def _hollow_hex(value: object, length: int) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == length
+        and set(value) <= set("0123456789abcdef")
+    )
+
+
+def _hollow_arguments(name: str, arguments: object) -> dict:
+    from . import mcp
+
+    schema = next(spec[2] for spec in _HOLLOW_SPECS if spec[0] == name)
+    allowed, required = set(schema["properties"]), set(schema.get("required", ()))
+    if not isinstance(arguments, dict) or set(arguments) - allowed:
+        raise mcp.McpError(
+            f"{name} accepts only: {', '.join(sorted(allowed)) or 'none'}"
+        )
+    if required - set(arguments):
+        raise mcp.McpError(f"{name} requires {', '.join(sorted(required))}")
+    ids = arguments.get("mutant_ids", [])
+    if not isinstance(ids, list) or len(ids) > 50:
+        raise mcp.McpError("mutant_ids must be a list of at most 50 ids")
+    pairs = [
+        (arguments[key], size) for key, size in _HOLLOW_HEX.items() if key in arguments
+    ]
+    if not all(
+        _hollow_hex(value, size) for value, size in pairs + [(i, 16) for i in ids]
+    ):
+        raise mcp.McpError(
+            "a mutant id is 16 and snapshot_sha 64 lowercase hex characters"
+        )
+    return arguments
+
+
+def _hollow_call(root: Path, params: object) -> dict[str, object]:
+    from . import cli_deep_audit as lanes, mcp
+
+    if not isinstance(params, dict) or params.get("name") not in HOLLOW_TOOLS:
+        raise mcp.McpError("outside the hollow-test profile", "MCP_PROFILE_REJECTED")
+    name = params["name"]
+    arguments = _hollow_arguments(name, params.get("arguments", {}))
+    try:
+        if name == "factory.audit_status":
+            payload = lanes.hollow_status(root)
+        elif name == "factory.mutant_diff":
+            payload = lanes.hollow_mutant(
+                root, arguments["mutant_id"], arguments["snapshot_sha"]
+            )
+        else:
+            payload = lanes.hollow_verify(
+                root, arguments["snapshot_sha"], arguments.get("mutant_ids")
+            )
+    except (lanes.HollowUnavailable, OSError, ValueError) as exc:
+        return {**mcp._content({"error": str(exc)}), "isError": True}
+    return {**mcp._content(payload), "structuredContent": payload}
+
+
+def dispatch_hollow_profile(
+    request: object, root: Path | str
+) -> dict[str, object] | None:
+    """Serve only the three hollow-loop tools, with the loop in the instructions."""
+    from . import mcp
+
+    context = mcp._request_context(request)
+    if context is None:
+        return mcp.dispatch(request, root)
+    request_id, notification, method, params = context
+    if method in {"initialize", "ping", "notifications/initialized"}:
+        response = mcp.dispatch(request, root)
+        if response is not None and method == "initialize" and "result" in response:
+            result = {**response["result"], "capabilities": {"tools": {}}}
+            response["result"] = {**result, "instructions": HOLLOW_INSTRUCTIONS}
+        return response
+    try:
+        if method == "tools/list":
+            mcp._require_no_params(params, "tools/list")
+            result = {"tools": hollow_tool_definitions(mcp._READ_ONLY_ANNOTATIONS)}
+        elif method == "tools/call":
+            result = _hollow_call(Path(root).resolve(), params)
+        else:
+            raise mcp.McpError(
+                "outside the hollow-test profile", "MCP_PROFILE_REJECTED"
+            )
+    except mcp.McpError as exc:
+        code = -32601 if exc.marker == "MCP_PROFILE_REJECTED" else -32602
+        return mcp._error_or_notification(
+            notification, request_id, code, str(exc), exc.marker
+        )
+    return mcp._result_or_notification(notification, request_id, result)

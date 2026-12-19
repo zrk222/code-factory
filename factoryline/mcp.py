@@ -2653,11 +2653,15 @@ def serve_stdio(
 ) -> int:
     """Serve newline-delimited JSON-RPC requests over stdio and return 0 at EOF."""
     _workspace_root(root)
-    if profile not in {"full", "devin"}:
-        raise McpError("unknown MCP profile")
-    from .mcp_setup import dispatch_evidence_profile
+    from .mcp_setup import dispatch_evidence_profile, dispatch_hollow_profile
 
-    dispatcher = dispatch_evidence_profile if profile == "devin" else dispatch
+    dispatcher = {
+        "full": dispatch,
+        "devin": dispatch_evidence_profile,
+        "hollow": dispatch_hollow_profile,
+    }.get(profile)
+    if dispatcher is None:
+        raise McpError("unknown MCP profile")
     input_stream = input_stream or sys.stdin
     output_stream = output_stream or sys.stdout
     response: dict[str, object] | None

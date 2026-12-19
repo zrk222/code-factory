@@ -241,7 +241,12 @@ def add_integrations_parser(sub: Any) -> None:
         "serve", help="serve newline-delimited JSON-RPC over stdio"
     )
     mcp_serve.add_argument("--root", default=".")
-    mcp_serve.add_argument("--profile", choices=["full", "devin"], default="full")
+    mcp_serve.add_argument(
+        "--profile",
+        choices=["full", "devin", "hollow"],
+        default="full",
+        help="hollow: only the hollow-test loop tools (audit_status, mutant_diff, verify_fix)",
+    )
     mcp_http = mcp_sub.add_parser(
         "serve-http", help="serve stateless MCP Streamable HTTP on loopback only"
     )
