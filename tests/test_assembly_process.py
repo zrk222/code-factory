@@ -1443,3 +1443,15 @@ def test_coordinator_windows_absence_close_failure_is_unproven(monkeypatch):
         assembly_process._process_identity_absent(42, f"windows:42:{123:016x}") is False
     )
     assert events == ["open", "times"]
+
+
+def test_native_matrix_and_core_share_companion_python_floor():
+    import tomllib
+
+    project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))[
+        "project"
+    ]
+    assert project["requires-python"] == ">=3.11"
+    workflow = Path(".github/workflows/audit-benchmark.yml").read_text(encoding="utf-8")
+    assert '["3.11","3.12","3.13"]' in workflow
+    assert '"3.10"' not in workflow

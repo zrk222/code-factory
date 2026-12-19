@@ -7456,3 +7456,11 @@ def test_fixture_severity_is_only_a_display_choice(monkeypatch):
     assert fc["findings"][0]["severity"] == "error"
     monkeypatch.setenv("FACTORY_TEST_EVAL_LEVEL", "original")
     assert "ERROR TSJS-EVAL-001 one.test.cjs" in " ".join(format_fast_checks(fc))
+
+
+def test_worker_setup_precedes_scan_summary(tmp_path, capsys):
+    (tmp_path / "client.js").write_text("export const total = 2;")
+    assert main(["scan", str(tmp_path), "--static-only"]) == 0
+    text = capsys.readouterr().out
+    assert text.index("factory adopt --verify-workers") < text.index("result   :")
+    assert "javascript" in text and "NOT_RUN" in text
