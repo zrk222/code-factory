@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Choose local Auto-audit, a named Assembly, or both in [Guided or Pro](docs/START_HERE.md#choose-a-workflow). `factoryd --panel` watches saves and staged changes. First Proof requires trusted tests. Agents can read the same status with `factory.audit_status`.
+
 - **Launch Check** flags server keys in browser code, unprotected Supabase tables and private environment files. A tracked `.env` now stays flagged even after an ignore rule is added. A failed index lookup makes coverage incomplete. Use `factory scan --fix` to preview supported edits and review them individually. Removing a file from Git and rotating exposed keys remain manual.
 - **Claude Code** can check completion claims against test results after the last edit. Run `factory agent stop-gate --install` again to consolidate duplicate hooks, including Python fallback commands on machines without `factory` on PATH. Custom commands are preserved.
 - **TypeScript** added opt-in verification of staged, isolated modules against a pinned compiler. See the [setup and limits](docs/START_HERE.md#check-file-coverage).

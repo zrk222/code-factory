@@ -3440,3 +3440,477 @@ def _janitor_ir_direction(body: dict) -> str:
     if body["phase"]["name"] == "lessons":
         return "Review any proposed policy changes through ForgeLine."
     return "Resume the runbook from this verified phase."
+
+
+# Auto-audit owns observation only. A JSON projection never authorizes a build.
+def _audit_directory(root):
+    from .live_activity import _local_directory, live_directory
+    from .repo_coordination import install_local_ignore
+
+    directory = _local_directory(
+        live_directory(root, create=True) / "auto-audit", create=True
+    )
+    install_local_ignore(directory / ".gitignore", b"*\n")
+    return directory
+
+
+def _publish_audit(directory, summary, staged=None):
+    import time
+    from .live_activity import write_live_record
+
+    root = directory.parents[2]
+    _janitor_inside(root, directory)
+    if staged and summary.get("scope") == "save":
+        summary = {**summary, "staged": staged}
+    write_live_record(directory / "status.json", {**summary, "observed": time.time()})
+
+
+def _audit_copy(root, scratch, name):
+    from hashlib import sha256
+
+    path = Path(name)
+    if path.anchor or ".." in path.parts or not path.parts:
+        raise ValueError("Unsafe save path")
+    source = _janitor_inside(root, path)
+    if not source.is_file() or source.stat().st_size > 512 * 1024:
+        raise ValueError("Save outside local capture bounds")
+    with source.open("rb") as stream:
+        raw = stream.read(512 * 1024 + 1)
+    if len(raw) > 512 * 1024:
+        raise ValueError("Oversized save")
+    target = scratch / path
+    target.parent.mkdir(exist_ok=True, parents=True)
+    target.write_bytes(raw)
+    return sha256(raw).hexdigest()
+
+
+def _save_python(root, names):
+    from .review_audits import security_scan
+
+    expected = sum(Path(n).suffix == ".py" for n in names)
+    if not expected:
+        return 0, False
+    result = security_scan(root, security_only=True)
+    coverage = result["audit_coverage"]
+    partial = not coverage["complete"] or coverage["files_audited"] != expected
+    return len(result["findings"]), partial or result["state"] == "INCOMPLETE"
+
+
+def _save_scan(root, names, cache):
+    from tempfile import TemporaryDirectory
+    from .security_sensors.fast_checks import (
+        check_staged_text,
+        run_fast_checks,
+        EXT_LANG,
+    )
+
+    if not 0 < len(names) <= 64:
+        raise ValueError("Save batch outside capture bounds")
+    with TemporaryDirectory(prefix="factory-save-") as temp:
+        scratch = Path(temp)
+        captured = {n: _audit_copy(root, scratch, n) for n in sorted(names)}
+        key = tuple(captured.items())
+        if key in cache:
+            return (*cache[key], True)
+        text = check_staged_text(scratch, list(captured), 64)
+        fast = run_fast_checks(scratch, captured=captured, deps=False)
+        python_count, partial = _save_python(scratch, names)
+    limited = any(fast[k]["state"] != "OK" for k in ("patterns", "launch"))
+    unknown = any(
+        Path(n).suffix.lower() not in EXT_LANG and not n.endswith(".py") for n in names
+    )
+    incomplete = partial or limited or text["omitted_count"] or unknown
+    count = python_count + len(fast["findings"])
+    state = (
+        "INCOMPLETE" if incomplete else "WARN" if count or text["findings"] else "PASS"
+    )
+    if not incomplete:
+        if len(cache) >= 32:
+            cache.pop(next(iter(cache)))
+        cache[key] = (state, count)
+    return state, count, False
+
+
+def _save_feedback(root, names, cache=None):
+    import time
+
+    start = time.monotonic()
+    try:
+        state, count, reused = _save_scan(root, names, {} if cache is None else cache)
+    except (OSError, KeyError, ValueError, RuntimeError):
+        state, count, reused = "INCOMPLETE", None, False
+    return dict(
+        state=state,
+        scope="save",
+        reused_scan=reused,
+        files=len(names),
+        security_findings=count,
+        elapsed_ms=round((time.monotonic() - start) * 1000),
+    )
+
+
+def _audit_survivor(subject):
+    if not subject:
+        return []
+    from .receipt_index import _audit_mutants
+
+    change = subject["mutation"]
+    mutation = f"{change['original']} -> {change['broken']}"
+    return _audit_mutants(
+        [
+            dict(
+                path=subject["function"].rsplit(":", 1)[0],
+                line=change["line"],
+                mutation=mutation,
+            )
+        ]
+    )
+
+
+def _staged_feedback(report):
+    scan = next((row for row in report["lanes"] if row["lane"] == "scan"), {})
+    proof = next(
+        (row["state"] for row in report["lanes"] if row["lane"] == "first-proof"),
+        "NOT_RUN",
+    )
+    return dict(
+        first_proof=proof,
+        state=report["verdict"],
+        scope="staged",
+        files=len(report.get("snapshot", {}).get("paths", [])),
+        security_findings=scan["leads"] + scan.get("static_findings", 0)
+        if scan
+        else None,
+        elapsed_ms=report["elapsed_ms"],
+        reused_scan=report.get("reused_scan", False),
+        surviving_mutants=_audit_survivor(report.get("survivor")),
+        receipt_sha256=report["receipt_sha256"],
+    )
+
+
+def _audit_stamp(path):
+    try:
+        row = path.stat()
+        return row.st_ino, row.st_size, row.st_mtime_ns
+    except FileNotFoundError:
+        return None
+
+
+def _audit_git_paths(root):
+    import os
+    from time import monotonic
+    from .repo_coordination import _check_git
+
+    raw = _check_git(
+        root, monotonic() + 5, "rev-parse", "--absolute-git-dir", "--git-common-dir"
+    )
+    git, common = (root / os.fsdecode(line) for line in raw.splitlines())
+    return git, common
+
+
+def _audit_revision(git, common):
+    # Linked worktrees have their own index/HEAD but share packed and loose refs.
+    head = git / "HEAD"
+    with head.open("rb") as stream:
+        ref = stream.read(1024).strip()
+    paths = [
+        git / "index",
+        head,
+        common / "packed-refs",
+        common / "config",
+        git / "config.worktree",
+    ]
+    if ref.startswith(b"ref: refs/"):
+        name = Path(ref[5:].decode())
+        if name.anchor or ".." in name.parts:
+            raise ValueError("Unsafe Git ref")
+        paths.append(common / name)
+    return tuple(map(_audit_stamp, paths))
+
+
+def _audit_source(relative):
+    ignored = {
+        ".git",
+        ".factory",
+        ".venv",
+        "node_modules",
+        "__pycache__",
+        ".pytest_cache",
+        ".ruff_cache",
+    }
+    return not ignored.intersection(relative.parts) and not relative.name.endswith(
+        ("~", ".swp", ".tmp")
+    )
+
+
+def _audit_poll(root):
+    """No watcher extra installed. Use Git's own tracked and untracked inventory."""
+    import os
+    import time
+    from .repo_coordination import _check_git
+
+    before = {}
+    while True:
+        raw = _check_git(
+            root, time.monotonic() + 5, "ls-files", "-mo", "--exclude-standard", "-z"
+        )
+        names = (Path(os.fsdecode(p)) for p in raw.split(b"\0") if p)
+        current = {
+            p.as_posix(): _audit_stamp(root / p) for p in names if _audit_source(p)
+        }
+        yield {p for p in current if p not in before or before[p] != current[p]} | (
+            before.keys() - current.keys()
+        )
+        before = current
+        time.sleep(1.25)
+
+
+def _audit_events(root):
+    try:
+        from watchfiles import watch
+    except ImportError:
+        yield from _audit_poll(root)
+        return
+    for batch in watch(
+        root, debounce=150, step=50, rust_timeout=300, yield_on_timeout=True
+    ):
+        relative = (Path(path).relative_to(root) for _, path in batch)
+        yield {p.as_posix() for p in relative if _audit_source(p)}
+
+
+def _assembly_result(result):
+    if not result["cleanup_confirmed"] or result["reason"]:
+        return "BLOCKED"
+    try:
+        response = json.loads(result["stdout"])
+        if not isinstance(response, dict):
+            return "BLOCKED"
+        if result["exit_code"] == 3 and response.get("status") == "waiting_for_human":
+            return "WAITING"
+        if result["exit_code"] == 0 and response.get("status") == "completed":
+            return "FINISHED"
+    except (ValueError, RecursionError):
+        pass
+    return "BLOCKED"
+
+
+def _audit_handoff(root, directory, feature, report):
+    """Dispatch at most one selected feature. Never replay a telemetry projection."""
+    import time
+    from hashlib import sha256
+    from .assembly_process import run_cli_detailed
+    from .repo_coordination import _check_snapshot, _check_digest
+    from .live_activity import write_live_record
+    from . import compat_sha
+
+    _check_digest(report, "receipt_sha256")
+    snapshot = report["snapshot"]
+    if (
+        report["schema"] != "factory.auto-audit.v1"
+        or report["verdict"] != "PASS"
+        or not snapshot["paths"]
+    ):
+        return "BLOCKED"
+    if _check_snapshot(root, time.monotonic() + 5, None, True) != snapshot:
+        return "BLOCKED"
+    package = Path(__file__).resolve().parents[1]
+    launch = (
+        "import sys;sys.path.insert(0,sys.argv.pop(1));"
+        "from factoryline.cli_bootstrap import main;sys.exit(main())"
+    )
+    result = run_cli_detailed(
+        sys.executable,
+        ["-I", "-c", launch, str(package), "assemble", feature, "--root", str(root)],
+        package,
+        timeout=300,
+    )
+    state = _assembly_result(result)
+    try:
+        # Assembly may create drafts. They are never covered by the input audit.
+        if _check_snapshot(root, time.monotonic() + 5, None, False) != snapshot:
+            state = "BLOCKED"
+    except (OSError, ValueError, TimeoutError):
+        state = "BLOCKED"
+    facts = dict(
+        schema="factory.auto-audit.handoff.v1",
+        feature=feature,
+        audit_sha256=report["receipt_sha256"],
+        snapshot_sha256=compat_sha(snapshot),
+        output_sha256=sha256(result["stdout"]).hexdigest(),
+        assembly=state,
+        release_approval=False,
+    )
+    _janitor_inside(root, directory)
+    write_live_record(
+        directory / "handoff.json", {**facts, "receipt_sha256": compat_sha(facts)}
+    )
+    return state
+
+
+def _record_auto_audit(root, directory, row, report):
+    """Retain the last bounded staged projection, never feed it back as approval."""
+    from . import compat_sha
+    from .live_activity import write_live_record
+
+    _janitor_inside(root, directory)
+    facts = dict(
+        schema="factory.auto-audit.summary.v1",
+        audit=row,
+        snapshot_sha256=compat_sha(report.get("snapshot", {})),
+        lanes=[
+            {k: v for k, v in lane.items() if k in {"lane", "state", "receipt_sha256"}}
+            for lane in report["lanes"]
+        ],
+        release_approval=False,
+    )
+    write_live_record(
+        directory / "last-staged.json", {**facts, "receipt_sha256": compat_sha(facts)}
+    )
+
+
+class AutoAudit:
+    """Serialize local checks. The opt-in assembly runs in a separate bounded child."""
+
+    def __init__(self, root, directory, request, pool, feature):
+        from threading import Event, Lock
+
+        self.stop, self.control = Event(), Lock()
+        self.paused = self.manual = self.queued = self.busy = False
+        self.auto_count = 0
+        self.saves = {}
+        self.root, self.directory, self.request = root, directory, request
+        self.pool, self.feature = pool, feature
+        self.job = self.staged = self.stamp = None
+        self.current = {"state": "WATCHING"}
+        self.last_update = 0
+        self.git = _audit_git_paths(root)
+
+    def ops_status(self):
+        with self.control:
+            return dict(
+                factoryd=True,
+                paused=self.paused,
+                resolution_mode="human_approval"
+                if self.manual
+                else "auto_resolve_safe",
+                auto_rechecks_triggered=self.auto_count,
+                last_verdict=(self.staged or {}).get("state"),
+            )
+
+    def status(self, *, foreground=False):
+        with self.control:
+            return {"state": "CHECKING" if self.busy or self.queued else "READY"}
+
+    def set_policy(self, *, resolution_mode=None, paused=None, reset_breaker=False):
+        if resolution_mode not in (None, "human_approval", "auto_resolve_safe"):
+            raise ValueError("Unknown audit mode")
+        if paused is not None and type(paused) is not bool:
+            raise ValueError("Invalid pause")
+        if reset_breaker is not False:
+            raise ValueError("No reset available")
+        with self.control:
+            if resolution_mode is not None:
+                self.manual = resolution_mode == "human_approval"
+            if paused is not None:
+                self.paused = paused
+            self.queued = not (self.manual or self.paused)
+        return self.ops_status()
+
+    def recheck(self):
+        with self.control:
+            if self.paused or self.queued or self.busy:
+                return False
+            self.queued = True
+            return True
+
+    def _admit(self, names):
+        with self.control:
+            if self.paused or (self.manual and not self.queued):
+                return not names and self.stamp == _audit_revision(*self.git)
+            if self.queued:
+                self.stamp = None
+                self.queued = False
+            self.busy = True
+        try:
+            self.tick(names)
+        finally:
+            with self.control:
+                self.busy = False
+        return True
+
+    def publish(self):
+        import time
+
+        _publish_audit(self.directory, self.current, self.staged)
+        self.last_update = time.monotonic()
+
+    def _check(self):
+        self.current = {"scope": "staged", "state": "CHECKING"}
+        self.publish()
+        self.staged = None
+        self.auto_count += 1
+        from concurrent.futures import wait
+
+        task = self.pool.submit(self.request, "check")
+        while not wait([task], timeout=4).done:
+            self.publish()
+        report = task.result()
+        if report.get("snapshot_changed") or self.stamp != _audit_revision(*self.git):
+            self.current = {"scope": "staged", "state": "STALE"}
+            self.stamp = None
+            return
+        self.staged = self.current = _staged_feedback(report)
+        _record_auto_audit(self.root, self.directory, self.staged, report)
+        if self.feature and report["verdict"] == "PASS" and not self.job:
+            self.job_receipt = report["receipt_sha256"]
+            self.staged["assembly"] = "RUNNING"
+            self.job = self.pool.submit(
+                _audit_handoff, self.root, self.directory, self.feature, report
+            )
+
+    def _finish(self):
+        try:
+            state = self.job.result()
+        except (OSError, ValueError, RuntimeError, TimeoutError):
+            state = "BLOCKED"
+        if not self.staged or self.staged.get("receipt_sha256") != self.job_receipt:
+            state = "BLOCKED"
+        self.current["assembly"] = state
+        if self.staged:
+            self.staged["assembly"] = state
+        self.job = None
+        self.feature = None
+        self.publish()
+
+    def tick(self, names, *, once=False):
+        import time
+
+        stamp = _audit_revision(*self.git)
+        if stamp != self.stamp:
+            self.stamp = stamp
+            self.saves.clear()
+            self._check()
+            self.publish()
+        if names:
+            self.current = _save_feedback(self.root, names, self.saves)
+            self.publish()
+        if self.job and (once or self.job.done()):
+            self._finish()
+        if time.monotonic() - self.last_update >= 5:
+            self.publish()
+
+    def run(self, once):
+        if once:
+            self.tick(set(), once=True)
+            return self.current
+        for names in _audit_events(self.root):
+            if self.stop.is_set():
+                break
+            try:
+                if not self._admit(names) and self.current["state"] != "STALE":
+                    self.current = {"state": "STALE"}
+                    self.publish()
+            except (ValueError, OSError, RuntimeError, TimeoutError):
+                self.current = {"state": "ERROR"}
+                self.publish()
+        return self.current

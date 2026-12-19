@@ -1,5 +1,31 @@
 # Start here
 
+## Choose a workflow
+
+| Goal | Run from the Git root | What happens |
+| --- | --- | --- |
+| Check changes while you edit | `factoryd --panel` | Open the printed local link. Save feedback is advisory. Stage a change to check the actual index. Pause, resume or recheck from this tab. |
+| Build a named feature | `factory assemble checkout` | Run the selected mission and stop for any missing inputs or approvals. |
+| Do both | `factoryd --panel --assemble checkout` | A passing, nonempty staged audit can start the named mission once if the working tree matches. Watching continues during Assembly. |
+
+Replace `checkout` with your feature. Guided shows the current step, review choices
+and how to resume. Pro shows timings and evidence. Review requests never grant approval.
+For an architecture decision, inspect the exact contract before using the ForgeLine gate.
+After a checkpoint, run `factory continue checkout` in the project. Check skipped stages
+and changes made by Assembly separately before release.
+
+Local automatic checks have no monthly allowance. Stop with Ctrl+C. Use
+`factoryd --once` for a single staged audit, or `factoryd --status` for a read-only
+summary. The optional `auto-audit` package extra installs a native event watcher.
+Without it, the daemon polls Git for dirty files. Save feedback covers up to
+64 files of 512 KiB each. An unsupported or unreadable batch reports incomplete.
+
+Trusted projects can add `--trust-tests` to run First Proof on staged changes.
+Project tests can access your environment and network. The default runs static
+checks only. Test and Assembly sessions use a read-only panel. Live never
+starts a paid scan or grants release authority. Keep `factory check` and CI
+as independent gates for required checks, including dependency and mobile evidence.
+
 Find out whether your tests catch real breaks. In your project, run:
 
 ```text

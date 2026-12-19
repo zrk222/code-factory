@@ -218,6 +218,7 @@ def test_mcp_status_declares_default_stdio_and_zero_authority_boundary(tmp_path:
         "factory.intake_parameters_status",
         "factory.deep_audit_status",
         "factory.runtime_audit_status",
+        "factory.audit_status",
         "factory.search_audit_rules",
         "factory.audit_convergence_status",
         "factory.agent_bridge_status",
@@ -2872,3 +2873,19 @@ def test_lease_migration_failure_is_atomic(tmp_path, monkeypatch):
         assert not conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'"
         ).fetchall()
+
+
+def test_factoryd_status_is_read_only_and_parameterless(tmp_path):
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "factory.audit_status"},
+    }
+    before = list(tmp_path.iterdir())
+    response = dispatch(request, tmp_path)
+    data = json.loads(response["result"]["content"][0]["text"])
+    assert data["status"] == {"state": "OFF", "authority": "advisory"}
+    request["params"]["arguments"] = {"root": "../elsewhere"}
+    assert "error" in dispatch(request, tmp_path)
+    assert list(tmp_path.iterdir()) == before

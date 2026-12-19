@@ -1803,3 +1803,118 @@ def _run_live_scope(options, command):
     except (OSError, ValueError) as error:
         print(f"Factory Live: {error}", file=sys.stderr)
         return 2
+
+
+def _audit_panel(watcher, options):
+    """Only the fixed offline audit can accept requests from the assisted tab."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    serve, _ = _viewer_server()
+    assistant = None if options.assemble or options.trust_tests else watcher
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        work = executor.submit(watcher.run, False)
+        try:
+            serve(
+                watcher.root,
+                watcher.directory,
+                0,
+                background=False,
+                assistant=assistant,
+            )
+        finally:
+            watcher.stop.set()
+        work.result()
+    raise KeyboardInterrupt
+
+
+def _factoryd_session(root, options):
+    from concurrent.futures import ThreadPoolExecutor
+    from .cli_first_lap import staged_session
+    from .cli_ops import AutoAudit, _audit_directory, _publish_audit
+    from .repo_coordination import _check_git
+
+    if _check_git(root, time.monotonic() + 5, "rev-parse", "--show-prefix").strip():
+        raise ValueError("Choose the Git workspace root.")
+    directory = _audit_directory(root)
+    with _claim_staged_check(directory) as owner:
+        if not owner:
+            raise ValueError("Already watching this workspace. Use factoryd --status.")
+        with (
+            staged_session(
+                root, auto_audit=True, trust_tests=options.trust_tests
+            ) as request,
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            watcher = AutoAudit(root, directory, request, pool, options.assemble)
+            try:
+                if options.panel:
+                    return _audit_panel(watcher, options)
+                return watcher.run(options.once)
+            finally:
+                if not options.once:
+                    _publish_audit(directory, {"state": "OFF"})
+
+
+def _factoryd_options(argv):
+    """Entry point for the local foreground daemon. No service installation."""
+    import argparse
+    import re
+
+    parser = argparse.ArgumentParser(
+        prog="factoryd",
+        description="Watch saves and staged changes locally. Stop with Ctrl+C.",
+    )
+    parser.add_argument("--root", type=Path, default=Path("."))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--panel", action="store_true", help="serve local Live controls while watching"
+    )
+    mode.add_argument("--status", action="store_true", help="read advisory state only")
+    mode.add_argument(
+        "--once", action="store_true", help="check the current index once and exit"
+    )
+    parser.add_argument(
+        "--trust-tests",
+        action="store_true",
+        help="allow project First Proof tests to execute with your environment",
+    )
+    parser.add_argument(
+        "--assemble",
+        metavar="FEATURE",
+        help="start one named Assembly after a passing staged audit",
+    )
+    args = parser.parse_args(argv)
+    if args.assemble is not None and not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", args.assemble
+    ):
+        parser.error("Use a simple feature name, up to 64 characters.")
+    if args.status and (args.assemble or args.trust_tests):
+        parser.error("Status is read-only.")
+    return args
+
+
+def factoryd(argv=None):
+    """Run the selected local audit path."""
+    from .receipt_index import auto_audit_status
+
+    args = _factoryd_options(argv)
+    try:
+        root = args.root.resolve(strict=True)
+        if args.status:
+            print(json.dumps(auto_audit_status(root)))
+            return 0
+        result = _factoryd_session(root, args)
+    except KeyboardInterrupt:
+        return 130
+    except (ValueError, OSError, RuntimeError, TimeoutError) as exc:
+        print(f"factoryd: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result))
+    if result.get("assembly") in {"BLOCKED", "WAITING"}:
+        return 3 if result["assembly"] == "WAITING" else 2
+    return (
+        0
+        if result["state"] in {"WARN", "PASS", "NO_CHANGES"}
+        and (not args.assemble or result.get("assembly") == "FINISHED")
+        else 2
+    )
