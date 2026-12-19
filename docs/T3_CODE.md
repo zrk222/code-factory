@@ -201,6 +201,12 @@ current ready Git checkpoints, runs First Proof on a copy, and reports
 `CAUGHT`, `MISSED`, or `SKIPPED`. If the thread rewinds, the watcher clears
 the current result and pauses proof on that thread. Previously issued receipts
 remain available as history.
+Use the same `T3CODE_THREAD_ID`, `FACTORY_LIVE_APP` and Git root in T3, Live and
+the local MCP client. Start one `factoryd --panel` for that scope. Read with
+`factoryd --status` or `factory.audit_status` without starting another watcher.
+Repeated saves recheck file bytes before reusing a result. Changing the app,
+thread or staged revision invalidates reuse. Status cannot authorize Assembly.
+
 Only the live watcher can establish whether a checkpoint is current in T3.
 
 Add `--notify-home /absolute/path/to/t3-home` to send the result back to the

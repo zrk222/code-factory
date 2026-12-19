@@ -5438,12 +5438,22 @@ def test_factoryd_trusted_proof_and_static_check_are_separate(tmp_path, monkeypa
     assert seen == [(False, True), (True, True)]
 
 
-def test_factoryd_reuses_only_identical_save_inputs(tmp_path):
+def test_factoryd_reuses_only_identical_save_inputs(tmp_path, monkeypatch):
+    import tempfile
     from factoryline.cli_ops import _save_feedback
 
     cache = {}
     file = tmp_path / "main.py"
     file.write_text("x=1\n")
+    assert _save_feedback(tmp_path, {"main.py"}, cache)["reused_scan"] is False
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            tempfile,
+            "TemporaryDirectory",
+            lambda **kw: pytest.fail("cache hit wrote scratch"),
+        )
+        assert _save_feedback(tmp_path, {"main.py"}, cache)["reused_scan"] is True
+    monkeypatch.setenv("T3CODE_THREAD_ID", "another-thread")
     assert _save_feedback(tmp_path, {"main.py"}, cache)["reused_scan"] is False
     assert _save_feedback(tmp_path, {"main.py"}, cache)["reused_scan"] is True
     file.write_text("x=(\n")
