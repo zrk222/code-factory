@@ -1,5 +1,9 @@
 # Local MCP proof-context server
 
+Ask for the next check while learning the project, or compare the recorded scope and receipt before reviewing a batch of patches. Run Assembly separately in your trusted workspace.
+
+[10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
+
 Call `factory.audit_status` without arguments to read the current workspace's
 automatic audit. It reports time, scope, staged evidence hash, coverage state,
 bounded surviving mutation locations and a next action. Check the staged

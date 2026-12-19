@@ -1,9 +1,10 @@
 # Code Factory
 
-Code Factory gives engineers who ship AI-assisted code a local way to verify
-what their tests and release gates actually check. Start with one test, then
-carry reviewable evidence from the original requirement through the build,
-design and delivery.
+**Audit existing code** with a local staged check. **Assemble a new feature** from a brief, test the business rules and review the design. **Do both** when a passing staged check should start a named mission.
+
+[10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
+
+[Choose a workflow](START_HERE.md#choose-a-workflow) for a guided first run or a compact review of timings, findings and missing coverage.
 
 [Watch an app go from brief to build in 88 seconds](https://zrk222.github.io/code-factory/sidecourt/) ·
 [Preview the tools](PREVIEW.md) · [Read the Prestige design review (PDF, 3 pages)](assets/prestige-design-review.pdf)

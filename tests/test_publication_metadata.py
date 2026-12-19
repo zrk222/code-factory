@@ -187,7 +187,7 @@ def test_pypi_storefront_has_identity_and_canonical_links():
     }
     assert (
         project["description"]
-        == "Local evidence for AI-built code with configured native security workers, SARIF review, signed claims and human-owned release decisions."
+        == "Audit code locally, challenge tests and assemble features with security checks, SARIF review and evidence tied to each change."
     )
     assert {
         "mvp",

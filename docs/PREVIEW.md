@@ -1,5 +1,9 @@
 # Code Factory preview
 
+Follow a feature from idea to working app, or skip to the [test challenge](#would-your-test-catch-the-break) to audit a change you already have.
+
+[10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
+
 **Two people try to book the last spot. Can both succeed?**
 What would tell you the bug is fixed? Follow the reservation from the
 product brief to a test that can catch the failure, then see the working app.

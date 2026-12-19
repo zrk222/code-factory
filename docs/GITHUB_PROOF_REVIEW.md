@@ -1,5 +1,9 @@
 # GitHub Proof Review
 
+Start with one test that should catch a break. When reviewing many changes, match the proof to the proposed commit and inspect missing coverage before merging.
+
+[10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
+
 ## Inline suggestions
 
 To enable review suggestions, set the repository Actions variable

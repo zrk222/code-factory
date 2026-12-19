@@ -25,6 +25,10 @@ short_description: Polyglot code evidence for AI-assisted teams.
 
 # Code Factory
 
+Try a test challenge here. In your own checkout, use Guided for your first local audit or Pro to review the evidence behind an Assembly mission.
+
+[10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
+
 **Would your tests catch a broken feature?**
 
 Break a checkout rule in the browser and see which assertion catches it.

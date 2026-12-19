@@ -1,5 +1,9 @@
 # FactoryLine for VS Code
 
+Open one finding beside your code, then recheck the repair. For larger reviews, follow a diff through Live and use the companion CLI to assemble a feature against its acceptance criteria.
+
+[10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
+
 ## VS Code 2.0.0
 
 [Preview the full workflow](https://github.com/zrk222/code-factory/blob/main/docs/PREVIEW.md) ·

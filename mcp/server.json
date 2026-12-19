@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.zrk222/code-factory",
-  "description": "Read-only audit evidence for security, tests, native coverage, runtime failures and repair status.",
+  "description": "Read-only evidence for daily code audits and builds. Review tests, security gaps and repairs.",
   "repository": {
     "url": "https://github.com/zrk222/code-factory",
     "source": "github",

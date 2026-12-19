@@ -1,5 +1,9 @@
 # Start here
 
+Checking an edit takes one command. Choose Assembly to build from a brief. Use Guided for the next step or Pro to inspect evidence and timings.
+
+[10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
+
 ## Choose a workflow
 
 | Goal | Run from the Git root | What happens |

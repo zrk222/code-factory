@@ -6,9 +6,11 @@
 [![License](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-b45309)](LICENSE)
 
 **Your tests pass. Would they catch a broken feature?**
-Code Factory is a local proof layer for teams shipping AI-assisted code.
-See what your tests actually catch, then carry the evidence from requirements
-through build, design and release review.
+Use Code Factory every day to **audit a change**, **assemble a feature**, or **do both**.
+Check a small fix locally for free. For a larger build, turn a brief into testable rules,
+challenge the implementation and give reviewers evidence tied to the code they see.
+
+[10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers) · [Choose a workflow](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md#choose-a-workflow)
 
 **Start with one check.** Stage a change, then run
 `uvx --from factoryline-code-factory factory check --staged`.
@@ -77,6 +79,34 @@ uvx --python 3.11 --from 'factoryline-code-factory[factory]' factory first-proof
 In [T3 Code](docs/T3_CODE.md), run First Proof and follow live brick activity beside the thread.
 
 ## Who benefits
+
+### 10 reasons for beginners
+
+1. **Start with a real change.** Stage one edit and run `factory check --staged` to see what needs attention before you commit.
+2. **Get help as you go.** Open `factoryd --panel` in a trusted project. Guided mode explains the next step and when you need to decide.
+3. **Learn why a passing test can miss a bug.** First Proof deliberately breaks a rule in a temporary copy. See whether your test notices.
+4. **Catch a risky upload.** Launch Check can flag a staged environment file containing server keys and explain how to keep it out of the commit.
+5. **Describe what done means.** Use SpecLine to turn “free shipping from $50” into examples for $49.99, $50 and $50.01.
+6. **Build in steps.** Start an Assembly mission for one feature. ForgeLine checks the proposed change against the plan you approved.
+7. **Make tricky rules visible.** HSF turns decisions into a table so you can check exactly who qualifies for a discount.
+8. **Improve the first screen.** Prestige points out design problems you can investigate in a rendered preview.
+9. **Prepare a mobile handoff.** AppForge connects build and device evidence so you can see which tests or store materials are missing.
+10. **Practice without a subscription.** Repeat local CLI audits as often as you like. The offline check works without a model key or private security service.
+
+### 10 reasons for senior engineers
+
+1. **Separate daily checks from the build.** Audit a staged diff without setting up Assembly, signing keys or feature specs.
+2. **Keep up with rapid edits.** Reuse a warm watch process for repeated checks. Save feedback is advisory and the staged verdict covers the Git index.
+3. **Triage new risk first.** Compare stable finding IDs with a baseline. Keep reviewed false positives separate from accepted risks.
+4. **Challenge agent-written tests.** Use First Proof on changed behavior and inspect the surviving mutation before reviewing the entire patch.
+5. **Catch scope drift.** Trace a SpecLine assertion into a ForgeLine review and compare the proposed diff with the approved change.
+6. **Reproduce policy decisions.** Compile HSF decision tables and rerun boundary cases when pricing, eligibility or entitlements change.
+7. **Distinguish missing coverage from a clean result.** Inspect skipped files, signed worker evidence and optional dependency checks before trusting a scan.
+8. **Route findings into review.** Export SARIF for CI or read current audit evidence through MCP. Check the commit before reusing a result.
+9. **Keep parallel work separate.** Follow app and thread status in T3 Code. Use Live Mission control to inspect timings, resource shares and verified repairs.
+10. **Review a release across disciplines.** Combine Prestige critique, AppForge device results and source-bound receipts. Keep the final release decision with the reviewer.
+
+### Choose your first check
 
 | If you | Start with | What you can inspect |
 | --- | --- | --- |

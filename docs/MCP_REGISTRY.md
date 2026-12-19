@@ -1,5 +1,9 @@
 # Official MCP Registry
 
+Ask your coding agent which test missed a regression or which build evidence is missing. Use the local CLI for Assembly. The registry server gives the agent read-only access to evidence.
+
+[10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
+
 Code Factory is published to the Official MCP Registry as
 `io.github.zrk222/code-factory`. The current source descriptor binds
 `factoryline-code-factory==0.54.2` and starts the existing
@@ -56,8 +60,8 @@ service, add write authority, or access credentials.
 ### Code Factory in Muse
 
 [See the Muse preview](https://cf.wizeme.app/meta-connector/). The native
-`code-factory-build-audit` plugin has its own version. Edition **2.0.0**
-updates the review brief. Installing it leaves the core CLI version unchanged.
+`code-factory-build-audit` plugin has its own version. Edition **2.0.1**
+uses Code Factory 0.54.2 for local review. Installing it leaves the core CLI version unchanged.
 
 From the checkout, run `muse plugins validate plugins/muse-code-factory-audit`,
 then `muse plugins install plugins/muse-code-factory-audit --scope user`.
