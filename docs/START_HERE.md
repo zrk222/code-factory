@@ -1,5 +1,37 @@
 # Start here
 
+## Daily checks
+
+For the current source build, install with Python 3.11 or newer. Run `factory check --staged`
+for offline feedback, then `factory first-proof --mine` to try one trusted test in a temporary copy.
+Use `factory first-proof --since HEAD` for a focused edit. Discovery checks changed tests
+and matching module names first within its bounded search. Review any omitted count.
+Use `--test path/to/test_file.py::test_name` to target a test that calls a local function.
+
+- **Hook** — `factory scan --pre-commit-config` prints the staged check and Janitor hooks.
+  Use `code-factory-check` in place of the old Python-only scan hook. An empty stage is
+  a no-op. WARN allows a commit with limitations. BLOCK and INCOMPLETE return 2.
+- **Full evidence** — `factory check --require-complete` also blocks an incomplete full
+  scan. The existing `--strict` requires the requested lanes. Staged analysis alone
+  rarely supplies full evidence. Use a clean revision for the PR gate.
+- **Setup** — `factory doctor` returns 1 for a missing or incompatible companion or
+  failed workflow or provenance check. `--strict` also requires Live readiness.
+  Run `factory adopt --verify-workers` to inspect the signed plan. A local policy
+  check cannot substitute for a native worker.
+- **While editing** — `factory scan --worktree --json` runs the local deep scan and
+  binds the file policy digest to a receipt marked UNCOMMITTED, even in a clean
+  checkout. Review gaps and exclusions. This never grants release approval.
+- **Automation** — `factory scan --explain` prints scope and codes without scanning.
+  `factory scan . --explain` runs the scan. Add `--detailed-exit-codes` to distinguish
+  0 pass, 1 findings, 2 blocked or invalid, 3 entitlement, 4 incomplete and 5 budget.
+  The default keeps the legacy exit codes. A file budget stop still blocks the gate.
+  `--partition` splits only Python static analysis.
+- **Test harnesses** — the human report shows TSJS-EVAL-001 as INFO for JS/TS
+  `.test` and `.spec` modules. Set `FACTORY_TEST_EVAL_LEVEL=original` for the
+  original label. JSON, raw findings and gates are unchanged.
+
+### Try one test
+
 Find out whether your tests catch real breaks. In your project, run:
 
 ```text
@@ -162,6 +194,18 @@ and run the bundled benchmark with Node and Python 3.11 on PATH.
 ```sh
 node scripts/scan_benchmark.mjs .factory/bench-30 .factory/bench-30.json --generate 30 --runs 5 --workers 1 --python python
 ```
+
+To estimate fixed and marginal costs, generate a matching one-file reference
+and compare it to the larger corpus using the same interpreter and worker count.
+
+```sh
+python -m factoryline.runtime_audit_performance --generate .factory/bench-one 1
+node scripts/scan_benchmark.mjs .factory/bench-large .factory/bench-large.json --generate 1000 --reference .factory/bench-one --runs 3 --workers 1 --python python
+```
+
+The optional `costs` record includes the reference measurements, estimated
+fixed seconds and incremental milliseconds per file. This two-point fit is
+sensitive to startup noise and file complexity. It does not measure warm reuse.
 
 Create the parent `.factory` directory first if missing. Omit `--generate 30`
 to repeat on the same files. Compare the corpus hash, audited count and
@@ -326,7 +370,7 @@ Text and JSON scans also run two quick advisory checks, shown as `fast` and
 
 They never change the scan state, verdict or exit code and are not part of the
 run receipt. Dependency lookup is off by default. `--no-fast-checks`
-skips both. `--sarif` output and the pre-commit hook do not run them. For PRs, `factory check --since BASE --check-deps` requires coverage for each
+skips both. `--sarif` skips both. The daily hook runs offline patterns without OSV. For PRs, `factory check --since BASE --check-deps` requires coverage for each
 recognized changed dependency file. It compares the file bytes with the input
 used for the lookup. Empty, removed, unsupported or changed manifests need
 review even if packages elsewhere came back clean. An external review alone
@@ -434,7 +478,7 @@ evidence. Other CI providers can invoke the CLI and retain the JSON as an artifa
 
 ### Install the full toolchain
 
-The core wheel supports Python 3.10+. Use Python 3.11+ for the full toolchain.
+Use Python 3.11+ for both core and the full toolchain on this branch.
 The package extra selects the published versions of SpecLine, ForgeLine, HSF,
 and Prestige that match the installed core.
 

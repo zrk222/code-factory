@@ -1988,8 +1988,10 @@ def test_cli_replay_execute_refuses_tampered_trace(tmp_path, capsys):
 def test_cli_doctor_is_windows_console_safe(capsys):
     from factoryline.cli import main
 
-    assert main(["doctor"]) == 0
+    code = main(["doctor"])
     out = capsys.readouterr().out
+    assert "factory adopt --verify-workers" in out
+    assert code == int("Install or upgrade incompatible bricks" in out)
     assert any(word in out for word in ("compatible", "incompatible", "missing"))
 
 
@@ -3225,3 +3227,27 @@ def test_contract_shared_primitives_validate_and_persist_atomically(tmp_path):
             error_type=CodedError,
             code="E_CAND",
         )
+
+
+def test_doctor_missing_brick_always_requires_setup(capsys, monkeypatch):
+    from types import SimpleNamespace
+    from factoryline import cli
+
+    module = SimpleNamespace(name="specline")
+    check = SimpleNamespace(
+        ok=False,
+        installed=False,
+        version=None,
+        minimum="0.6.1",
+        missing_commands=[],
+        package="code-factory-1-spec",
+        version_mismatch=False,
+    )
+    workflow = {"ok": False, "reason": "missing", "provenance_ok": False}
+    monkeypatch.setattr(
+        cli, "_doctor_checks", lambda **_: ([module], [(check, workflow)])
+    )
+    assert cli.main(["doctor", "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["ok"] is False
+    assert cli.main(["doctor"]) == 1
+    assert "[factory]" in capsys.readouterr().out

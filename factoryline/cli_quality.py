@@ -311,7 +311,7 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
     scan.add_argument(
         "--partition",
         metavar="INDEX/COUNT",
-        help="scan one numbered subset of Python files with --static-only (e.g. 1/3)",
+        help="split only the Python lane with --static-only (e.g. 1/3). Other work is not partitioned",
     )
     scan_scope = scan.add_mutually_exclusive_group()
     scan_scope.add_argument(
@@ -319,6 +319,11 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         action="store_true",
         default=True,
         help="use the default full local scan (retained for compatibility)",
+    )
+    scan_scope.add_argument(
+        "--worktree",
+        action="store_true",
+        help="deep scan of working files. Mark the receipt UNCOMMITTED even on a clean checkout",
     )
     scan_scope.add_argument(
         "--static-only",
@@ -370,7 +375,12 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
     scan.add_argument(
         "--explain",
         action="store_true",
-        help="include detailed evidence, lanes and follow-up",
+        help="alone, show scope and exit codes immediately. With PATH, scan and show evidence",
+    )
+    scan.add_argument(
+        "--detailed-exit-codes",
+        action="store_true",
+        help="separate findings (1), blocked (2), entitlement (3), incomplete (4) and budget (5)",
     )
     review = scan.add_mutually_exclusive_group()
     review.add_argument(
@@ -952,24 +962,6 @@ def _print_scan_next_actions(
                 "Review worker coverage/challenge gaps",
             )
         print(f"next     : {action}")
-
-
-def _precommit_configuration() -> str:
-    return (
-        "repos:\n  - repo: local\n    hooks:\n"
-        "      - id: code-factory-scan\n        name: Code Factory staged scan (unmetered)\n"
-        "        entry: factory scan --staged --sarif\n"
-        "        language: system\n        pass_filenames: false\n"
-        "        require_serial: true\n        types_or: [python]\n"
-        "        stages: [pre-commit]\n"
-        "      - id: factory-janitor-guard\n"
-        "        name: The Janitor staged credential review\n"
-        "        entry: factory ops janitor guard --staged --pre-commit\n"
-        "        language: system\n"
-        "        pass_filenames: false\n"
-        "        require_serial: true\n"
-        "        stages: [pre-commit]\n"
-    )
 
 
 def _print_scan_gate(gate: dict | None) -> None:

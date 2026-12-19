@@ -861,7 +861,7 @@ def _data_inputs(paths):
 
 def _run_data(args):
     """Inspect only explicitly selected local exports. Nothing is posted or executed."""
-    from .adoption import _inventory_policy_entry
+    from .workspace_advisor import _inventory_policy_entry
     from .security_sensors.fast_checks import check_file_policy
 
     files = _data_inputs(args.file)

@@ -869,6 +869,18 @@ def _launch_summary(launch: dict, rows: list[dict]) -> list[str]:
     return lines
 
 
+def _display_level(row):
+    """Keep machine severity and proof inputs intact when grouping test harness noise."""
+    if (
+        row["rule_id"] == "TSJS-EVAL-001"
+        and row.get("source") == "pattern"
+        and re.search(r"\.(?:test|spec)\.[cm]?[jt]sx?\Z", row["path"])
+        and os.environ.get("FACTORY_TEST_EVAL_LEVEL", "info") == "info"
+    ):
+        return "INFO"
+    return row["severity"].upper()
+
+
 def format_fast_checks(fc: dict, limit: int = 20) -> list[str]:
     """Human-readable lines for the scan report."""
     lines = _launch_summary(fc.get("launch", {}), fc.get("findings", []))
@@ -879,7 +891,7 @@ def format_fast_checks(fc: dict, limit: int = 20) -> list[str]:
     for row in fc.get("findings", [])[:limit]:
         where = f"{row['path']}:{row['line']}" if row["path"] else "dependency"
         lines.append(
-            f"  {row['severity'].upper()} {row['rule_id']} {where} - {row['message']}"
+            f"  {_display_level(row)} {row['rule_id']} {where} - {row['message']}"
         )
     extra = len(fc.get("findings", [])) - limit
     if extra > 0:

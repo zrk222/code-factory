@@ -137,11 +137,11 @@ def test_scan_precommit_configuration_is_print_only(
     text = capsys.readouterr().out
     scan_hook, janitor_hook = yaml.safe_load(text)["repos"][0]["hooks"]
     hook = scan_hook
-    assert hook["entry"] == "factory scan --staged --sarif"
+    assert hook["entry"] == "factory check --staged"
     assert janitor_hook["entry"] == "factory ops janitor guard --staged --pre-commit"
     assert hook["language"] == "system"
     assert hook["pass_filenames"] is False and hook["require_serial"] is True
-    assert "python" in hook["types_or"] and hook["stages"] == ["pre-commit"]
+    assert "types_or" not in hook and hook["stages"] == ["pre-commit"]
     assert not list(tmp_path.iterdir())
 
 
@@ -6111,7 +6111,7 @@ def test_scan_leads_with_a_plain_result_and_says_how_to_fix_each_finding(
     assert out.index("findings :") < out.index("gate     :") < out.index("inventory:")
     assert "exit     : 2\n" in out and "evidence :" not in out
     assert lines[-1] == (
-        "details  : factory scan --explain adds the coverage scope, "
+        "details  : factory scan . --explain adds the coverage scope, "
         "exit-code legend and evidence notes"
     )
     assert main(["scan", "--root", str(tmp_path), "--static-only", "--explain"]) == 2
@@ -6479,6 +6479,59 @@ def test_polyglot_inventory_never_executes_and_mine_does_not_claim_sample(
     )
 
 
+def test_scoped_discovery_prioritizes_changed_module_without_hiding_omissions(
+    tmp_path, monkeypatch
+):
+    from factoryline import adoption
+
+    monkeypatch.setattr(adoption, "FIRST_PROOF_MAX_TEST_FILES", 1)
+    for name in ("apple", "zebra"):
+        (tmp_path / f"{name}.py").write_text(
+            "def price(total):\n    return total >= 75\n"
+        )
+        (tmp_path / f"test_{name}.py").write_text(
+            f"from {name} import price\ndef test_price():\n    assert price(75)\n"
+        )
+    candidates, survey = adoption._proof_selection(tmp_path, {"zebra.py": {2}})
+    assert candidates[0]["nodeid"] == "test_zebra.py::test_price"
+    assert survey["omitted_python_files"] == 1
+    assert "--mine" in str(adoption._discovery_error(survey, None, "HEAD", {}))
+    files, survey = adoption._first_proof_inventory(
+        tmp_path, changed={"test_zebra.py": {1}}
+    )
+    assert [p.name for p in files] == ["test_zebra.py"]
+    assert survey["omitted_python_files"] == 1
+    files, survey = adoption._first_proof_inventory(
+        tmp_path, changed={"unknown.py": {1}}
+    )
+    assert [p.name for p in files] == ["test_apple.py"]
+    assert survey["omitted_python_files"] == 1
+
+
+def test_scoped_discovery_finds_unconventional_test_name(tmp_path):
+    from factoryline import adoption
+
+    (tmp_path / "price.py").write_text("def price(x):\n    return x >= 1\n")
+    (tmp_path / "test_contract.py").write_text(
+        "from price import price\ndef test_price():\n    assert price(1)\n"
+    )
+    candidates, survey = adoption._proof_selection(tmp_path, {"price.py": {2}})
+    assert candidates[0]["nodeid"] == "test_contract.py::test_price"
+    assert survey["omitted_python_files"] == 0
+
+
+def test_scoped_empty_change_does_not_run_an_unrelated_test(tmp_path, monkeypatch):
+    from factoryline import adoption
+
+    (tmp_path / "price.py").write_text("def price(x):\n    return x >= 1\n")
+    (tmp_path / "test_price.py").write_text(
+        "from price import price\ndef test_price():\n    assert price(1)\n"
+    )
+    candidates, survey = adoption._proof_selection(tmp_path, {})
+    assert candidates == []
+    assert survey["omitted_python_files"] == 0
+
+
 def test_first_proof_filters_scope_before_candidate_limit_and_reports_truncation(
     tmp_path, monkeypatch, capsys
 ):
@@ -6520,13 +6573,10 @@ def test_first_proof_filters_scope_before_candidate_limit_and_reports_truncation
                 str(comment),
             ]
         )
-        == 2
+        == 0
     )
-    error = json.loads(capsys.readouterr().err)
-    assert (
-        error["code"] == "E_FIRST_PROOF_INCOMPLETE"
-        and error["discovery"]["omitted_python_files"] == 1
-    )
+    result = json.loads(capsys.readouterr().out)
+    assert result["activation"]["marker"] == "TEST_CAUGHT_BREAK"
     assert "nothing to check" not in comment.read_text(encoding="utf8")
 
 
@@ -7331,3 +7381,86 @@ def test_show_launch_recheck_counts_only_absent_rows_in_complete_section(
     assert "clearance unverified" in capsys.readouterr().out
     show_launch_recheck(before, {})
     assert "clearance unverified" in capsys.readouterr().out
+
+
+def test_scan_legend_costs_no_analysis(monkeypatch, capsys):
+    from factoryline import cli_bootstrap, cli_first_lap
+
+    monkeypatch.setattr(
+        cli_first_lap, "_admit_scan", lambda *_: pytest.fail("legend metered")
+    )
+    for entry in (main, cli_bootstrap.main):
+        assert entry(["scan", "--explain"]) == 0
+        text = capsys.readouterr().out
+        assert "5=BUDGET" in text and "4=INCOMPLETE" in text
+
+
+def test_detailed_scan_budget_is_not_a_security_incident(tmp_path, capsys):
+    for name in ("a.py", "b.py"):
+        (tmp_path / name).write_text("value=1")
+    flags = ["scan", str(tmp_path), "--static-only", "--detailed-exit-codes", "--json"]
+    assert main([*flags, "--max-files", "1"]) == 5
+    data = json.loads(capsys.readouterr().out)
+    assert data["gate"]["decision"] == "BLOCKED"
+    assert data["static_security"]["audit_coverage"]["reason"] == "BUDGET"
+    assert not data["gate"]["new_counts"].get("HIGH")
+    assert main(flags) == 4
+
+
+def test_local_worktree_binds_changed_bytes(tmp_path, capsys):
+    source = tmp_path / "app.py"
+    args = ["scan", str(tmp_path), "--worktree", "--json"]
+
+    def snapshot(n):
+        source.write_text(f"val = {n}")
+        assert main(args) == 0
+        report = json.loads(capsys.readouterr().out)
+        binding = report["worktree"]
+        assert (
+            binding["state"] == "UNCOMMITTED" and binding["release_approval"] is False
+        )
+        assert binding["policy_sha256"] == report["file_policy"]["digest"]
+        return report["scan_sha256"], binding["policy_sha256"]
+
+    left = snapshot(1)
+    right = snapshot(2)
+    assert all(a != b for a, b in zip(left, right))
+
+
+def test_fixture_severity_is_only_a_display_choice(monkeypatch):
+    from factoryline.security_sensors.fast_checks import format_fast_checks
+
+    fc = {
+        "patterns": {
+            "state": "OK",
+            "files_matched": 2,
+            "finding_count": 2,
+            "files_scanned": 2,
+        },
+        "findings": [
+            {
+                "source": "pattern",
+                "rule_id": "TSJS-EVAL-001",
+                "severity": "error",
+                "line": 1,
+                "path": name,
+                "message": "example",
+            }
+            for name in ("one.test.cjs", "production.js")
+        ],
+    }
+    monkeypatch.delenv("FACTORY_TEST_EVAL_LEVEL", raising=False)
+    output = " ".join(format_fast_checks(fc))
+    assert "INFO TSJS-EVAL-001 one.test.cjs" in output
+    assert "ERROR TSJS-EVAL-001 production.js" in output
+    assert fc["findings"][0]["severity"] == "error"
+    monkeypatch.setenv("FACTORY_TEST_EVAL_LEVEL", "original")
+    assert "ERROR TSJS-EVAL-001 one.test.cjs" in " ".join(format_fast_checks(fc))
+
+
+def test_worker_setup_precedes_scan_summary(tmp_path, capsys):
+    (tmp_path / "client.js").write_text("export const total = 2;")
+    assert main(["scan", str(tmp_path), "--static-only"]) == 0
+    text = capsys.readouterr().out
+    assert text.index("factory adopt --verify-workers") < text.index("result   :")
+    assert "javascript" in text and "NOT_RUN" in text

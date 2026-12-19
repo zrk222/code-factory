@@ -874,7 +874,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
         "--cov=factoryline --cov-branch --cov-report="
     )
     assert "primary-test-shards" in jobs["test"]["needs"]
-    for platform, count in (("ubuntu", 4), ("windows", 8)):
+    for platform, count in (("ubuntu", 2), ("windows", 8)):
         strategy = jobs[platform + "-shards"]["strategy"]
         matrix = strategy["matrix"]
         assert len(matrix["python"]) * len(matrix["shard"]) == count
@@ -1166,14 +1166,13 @@ def test_candidate_quality_gate_keeps_attribution_floor_and_python_cap() -> None
 
 @pytest.mark.parametrize(
     ("os", "versions", "count"),
-    [("windows", ["3.11", "3.12"], 4), ("ubuntu", ["3.10", "3.12"], 2)],
+    [("windows", ["3.11", "3.12"], 4), ("ubuntu", ["3.12"], 2)],
 )
 def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) -> None:
     import yaml
 
     jobs = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"]
-    # Windows 3.10 legs were dropped: ubuntu-latest 3.10 covers that runtime and
-    # Windows legs bill at ~2x ubuntu, so repeating 3.10 there was pure cost.
+    # Ubuntu 3.11 runs in the separate primary shards.
     shards = jobs[f"{os}-shards"]
     assert shards["runs-on"] == f"{os}-latest"
     assert shards["strategy"]["matrix"] == {
@@ -1199,8 +1198,8 @@ def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) ->
         "${{ needs." + os + "-shards.result }}"
     )
     if os == "ubuntu":
-        assert steps["Preflight symlinked Python 3.10 runtime"]["if"] == (
-            "matrix.python == '3.10' && matrix.shard == 1"
+        assert steps["Preflight symlinked Python 3.12 runtime"]["if"] == (
+            "matrix.python == '3.12' && matrix.shard == 1"
         )
 
 
@@ -1444,3 +1443,15 @@ def test_coordinator_windows_absence_close_failure_is_unproven(monkeypatch):
         assembly_process._process_identity_absent(42, f"windows:42:{123:016x}") is False
     )
     assert events == ["open", "times"]
+
+
+def test_native_matrix_and_core_share_companion_python_floor():
+    import tomllib
+
+    project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))[
+        "project"
+    ]
+    assert project["requires-python"] == ">=3.11"
+    workflow = Path(".github/workflows/audit-benchmark.yml").read_text(encoding="utf-8")
+    assert '["3.11","3.12","3.13"]' in workflow
+    assert '"3.10"' not in workflow

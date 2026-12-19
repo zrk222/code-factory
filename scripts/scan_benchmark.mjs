@@ -1,12 +1,11 @@
 // Cold timing for `factory scan --static-only` (plan milestone M0).
-//   node scripts/scan_benchmark.mjs CORPUS_DIR OUT_JSON [--runs N] [--workers N] [--python BIN] [--generate FILES]
+//   node scripts/scan_benchmark.mjs CORPUS_DIR OUT_JSON [--runs N] [--workers N] [--python BIN] [--generate FILES] [--reference ONE_FILE_DIR]
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { cpus, platform } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { join, relative } from 'node:path';
-
 export function corpusDigest(root) {
   const files = readdirSync(root, { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile() && entry.name.endsWith('.py'))
@@ -20,7 +19,6 @@ export function corpusDigest(root) {
   }
   return { corpus_sha256: digest.digest('hex'), python_files: files.length, lines };
 }
-
 export function summarize(corpus, workers, results, host, expectedRuns = results.length) {
   if (results.length !== expectedRuns) throw new Error('incomplete trial count');
   if (results.some(r => typeof r.digest !== 'string' || !r.digest ||
@@ -42,11 +40,20 @@ export function summarize(corpus, workers, results, host, expectedRuns = results
     lines_per_second: median ? Math.round(corpus.lines / median) : null, output_sha256: outputs,
     stable_output: outputs.length === 1, stable_timing: spread <= 0.10 };
 }
+export function scanCosts(base, full) {
+  const same = key => JSON.stringify(base[key]) === JSON.stringify(full[key]);
+  if (![base, full].every(r => r.stable_output && r.static_files_audited === r.python_files) ||
+      base.python_files !== 1 || full.python_files <= 1 ||
+      !['workers','host','sample_count','overall_state'].every(same)) throw new Error('incomparable scan measurements');
+  const slope = (full.median_seconds - base.median_seconds) / (full.python_files - 1);
+  return { reference: base, estimated_fixed_seconds: Number((base.median_seconds - slope).toFixed(6)),
+    incremental_ms_per_file: Number((1000 * slope).toFixed(4)) };
+}
 
 function main(argv) {
   const [corpus, out, ...rest] = argv;
   const option = (name, fallback) => (rest.includes(name) ? rest[rest.indexOf(name) + 1] : fallback);
-  if (!corpus || !out) throw new Error('Usage: node scripts/scan_benchmark.mjs CORPUS_DIR OUT_JSON [--runs N] [--workers N] [--python BIN] [--generate FILES]');
+  if (!corpus || !out) throw new Error('Usage: scan_benchmark.mjs CORPUS_DIR OUT_JSON [options]');
   const runs = Number(option('--runs', '3')), workers = Number(option('--workers', '0'));
   const python = option('--python', process.platform === 'win32' ? 'python' : 'python3');
   if (!Number.isSafeInteger(runs) || runs < 1 || !Number.isSafeInteger(workers) || workers < 0)
@@ -57,13 +64,17 @@ function main(argv) {
     return result.stdout;
   };
   if (rest.includes('--generate')) invoke(['--generate', corpus, option('--generate')]);
-  const before = corpusDigest(corpus);
-  if (!before.python_files) throw new Error('empty Python corpus');
-  const results = JSON.parse(invoke(['--measure', corpus, String(runs), String(workers)]));
-  if (before.corpus_sha256 !== corpusDigest(corpus).corpus_sha256 ||
-      results.some(r => r.audited !== before.python_files)) throw new Error('input or coverage mismatch');
-  const host = { cpus: cpus().length, system: platform(), python: results[0].version };
-  const receipt = summarize(before, workers, results, { ...host, source_commit: process.env.GITHUB_SHA ?? null }, runs);
+  const measure = root => {
+    const before = corpusDigest(root);
+    if (!before.python_files) throw new Error('empty Python corpus');
+    const results = JSON.parse(invoke(['--measure', root, String(runs), String(workers)]));
+    if (before.corpus_sha256 !== corpusDigest(root).corpus_sha256 ||
+        results.some(r => r.audited !== before.python_files)) throw new Error('input or coverage mismatch');
+    return summarize(before, workers, results, { cpus: cpus().length, system: platform(),
+      python: results[0].version, source_commit: process.env.GITHUB_SHA ?? null }, runs);
+  };
+  const receipt = measure(corpus);
+  if (rest.includes('--reference')) receipt.costs = scanCosts(measure(option('--reference')), receipt);
   receipt.tail_note = runs < 100 ? 'Sample quantiles only. Fewer than 100 cold starts.' : 'Empirical sample quantiles.';
   writeFileSync(out, JSON.stringify(receipt, null, 2) + '\n');
   console.log(JSON.stringify({ median_seconds: receipt.median_seconds, spread: receipt.spread, stable_output: receipt.stable_output, stable_timing: receipt.stable_timing }));

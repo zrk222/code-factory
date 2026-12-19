@@ -5174,3 +5174,10 @@ def test_consolidated_commands_keep_fast_help_and_dispatch(monkeypatch, capsys):
             )
             checked.add(command)
     assert len(checked) == 17
+
+
+def test_daily_require_complete_rejects_limited_scan(tmp_path, monkeypatch, capsys):
+    _daily_fixture(tmp_path, monkeypatch)
+    report = _daily_verdict(tmp_path, capsys, "--require-complete")
+    assert report["verdict"] == "BLOCK"
+    assert any("full scan" in a for a in report["actions"])

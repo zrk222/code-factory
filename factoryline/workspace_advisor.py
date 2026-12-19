@@ -14,7 +14,12 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 import platform as platform_module
-from typing import Mapping
+from typing import Any, Mapping
+from collections import Counter
+import stat
+from .protocol import POLYGLOT_SUFFIXES
+from .runtime_audit_common import _linked_entry
+from . import compat_sha as _sha
 from . import CodedError
 
 
@@ -472,4 +477,113 @@ def write_workspace_advisor_artifacts(
     paths["mermaid"].write_text(_mermaid(report), encoding="utf-8")
     return {
         name: path.relative_to(workspace).as_posix() for name, path in paths.items()
+    }
+
+
+_INVENTORY_IGNORED_DIRS = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        ".factory",
+        ".venv",
+        "venv",
+        "node_modules",
+        "dist",
+        "build",
+        "__pycache__",
+    }
+)
+
+
+def _inventory_policy_entry(path, relative):
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        return {"path": relative, "reason_code": _inventory_failure(exc)}
+    if _linked_entry(info):
+        return {"path": relative, "reason_code": "linked"}
+    if not stat.S_ISREG(info.st_mode):
+        return {"path": relative, "reason_code": "nonregular"}
+    return {"path": relative, "bytes": info.st_size}
+
+
+def _inventory_failure(exc):
+    if isinstance(exc, PermissionError):
+        return "permission"
+    return "missing" if isinstance(exc, FileNotFoundError) else "read_error"
+
+
+def _inventory_dirs(base, workspace, dirs, policy):
+    selected = []
+    for name in sorted(dirs):
+        path = base / name
+        code = "excluded" if name in _INVENTORY_IGNORED_DIRS else None
+        if not code:
+            try:
+                if not _linked_entry(path.lstat()):
+                    selected.append(name)
+                    continue
+                code = "linked"
+            except OSError as exc:
+                code = _inventory_failure(exc)
+        if policy is not None and name not in {".factory", ".git"}:
+            policy.append(
+                {
+                    "path": path.relative_to(workspace).as_posix(),
+                    "reason_code": code,
+                    "directory": True,
+                }
+            )
+    return selected
+
+
+def _workspace_inventory(
+    workspace: Path, *, limit: int = 10_000, policy=None
+) -> dict[str, Any]:
+    """Collect only relative file metadata for an immediate, safe assessment."""
+    rows: list[dict[str, Any]] = []
+    truncated = False
+
+    def inaccessible(exc):
+        if policy is not None:
+            rel = Path(exc.filename or workspace).relative_to(workspace).as_posix()
+            policy.append(
+                {"path": rel, "reason_code": _inventory_failure(exc), "directory": True}
+            )
+
+    for directory, dirnames, filenames in os.walk(
+        workspace, followlinks=False, onerror=inaccessible
+    ):
+        base = Path(directory)
+        dirnames[:] = _inventory_dirs(base, workspace, dirnames, policy)
+        for name in sorted(filenames):
+            path = base / name
+            entry = _inventory_policy_entry(
+                path, path.relative_to(workspace).as_posix()
+            )
+            if policy is not None:
+                policy.append(entry)
+            rows.append({"path": entry["path"], "bytes": entry.get("bytes", 0)})
+            if len(rows) >= limit:
+                truncated = True
+                break
+        if truncated:
+            break
+    suffixes = {"python": (".py",), **POLYGLOT_SUFFIXES, "docs": (".md", ".rst")}
+    totals = Counter(
+        "." + row["path"].rpartition(".")[2].lower()
+        for row in rows
+        if "." in row["path"]
+    )
+    counts = {
+        lang: sum(totals[ext] for ext in group) for lang, group in suffixes.items()
+    }
+    return {
+        "state": "ASSESSED" if rows else "INCOMPLETE",
+        "files_discovered": len(rows),
+        "files_truncated": truncated,
+        "file_types": counts,
+        "inventory_sha256": _sha(rows),
+        "scope": "relative file names and byte sizes only; source contents were not read",
     }
