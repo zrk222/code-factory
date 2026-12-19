@@ -2625,65 +2625,6 @@ def scan_workspace_arg(args: Any) -> str:
     return args.root or getattr(args, "workspace", None) or "."
 
 
-_SCAN_REFUSED = object()
-
-
-def _admit_scan(args: Any) -> Any:
-    """Admit one metered full security scan, or return None when off.
-
-    Returns the admission, None when commercial metering is disabled, or
-    the _SCAN_REFUSED sentinel when the start is refused (the refusal is
-    printed here, before any analysis runs). Interface-only invocations
-    never reach this helper: they return from _run_scan first.
-    """
-    if getattr(args, "staged", False):
-        return None
-
-    import os
-
-    from . import __version__
-    from .enterprise_receipts import resolve_commercial_subject
-    from .enterprise_enforcement import admit_scan
-    from .enterprise_enforcement import CommercialAdmissionError
-
-    try:
-        return admit_scan(
-            subject=resolve_commercial_subject(),
-            root=Path(args.root).resolve(),
-            staged=bool(getattr(args, "staged", False)),
-            deep=bool(getattr(args, "deep", True)),
-            version=__version__,
-        )
-    except CommercialAdmissionError as exc:
-        checkout = os.environ.get("FACTORY_CHECKOUT_URL")
-        print(f"scan refused: {exc.message}", file=sys.stderr)
-        if checkout:
-            print(
-                "Upgrade to the full suite ($12.95/seat/month) for 100 scans a month: "
-                f"{checkout}",
-                file=sys.stderr,
-            )
-        else:
-            print(
-                "Basic is free for 2 full security scans per month. "
-                "Upgrade to the full suite ($12.95/seat/month) for 100 scans a month: "
-                "run `factory commercial plan` for the checkout link.",
-                file=sys.stderr,
-            )
-        return _SCAN_REFUSED
-    except Exception as exc:  # noqa: BLE001 - friendly refusal, no traceback
-        import logging
-
-        logging.getLogger(__name__).warning("commercial admission error: %s", exc)
-        print(
-            f"scan refused: admission error ({type(exc).__name__}); "
-            "no allowance was consumed. Retry, or run "
-            "`factory commercial doctor` for diagnostics.",
-            file=sys.stderr,
-        )
-        return _SCAN_REFUSED
-
-
 def _tty_status(message: str | None) -> None:
     """Show ephemeral single-line progress on interactive stderr without polluting stdout."""
     if not sys.stderr.isatty():
@@ -2935,20 +2876,10 @@ def _run_scan(args: Any) -> int:
     except (OSError, ValueError) as exc:
         print(f"scan refused: {exc}", file=sys.stderr)
         return 2
-    # A completed scan counts even when findings block it; a tool error
-    # releases the reservation and never counts.
-    admission = _admit_scan(args)
-    if admission is _SCAN_REFUSED:
-        return 3
-    from .enterprise_enforcement import settle_scan
-
+    # Local analysis does not reserve a commercial seat or contact billing.
     interactive = not (getattr(args, "sarif", False) or args.json)
     started = time.perf_counter()
-    completed = False
-    try:
-        result, code, completed = _review_and_scan(args, interactive, baseline)
-    finally:
-        settle_scan(admission, outcome="completed" if completed else "tool_error")
+    result, code, completed = _review_and_scan(args, interactive, baseline)
     if getattr(args, "update_baseline", False):
         code = _update_scan_baseline(args, result, baseline, completed)
     if getattr(args, "sarif_out", None):

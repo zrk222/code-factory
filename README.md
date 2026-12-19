@@ -13,13 +13,13 @@ through build, design and release review.
 **Start with one check.** Stage a change, then run
 `uvx --from factoryline-code-factory factory check --staged`.
 It checks the staged bytes locally. Keep your tests and language-specific
-linters in CI. [Pick a test to challenge](docs/START_HERE.md) when you want to
+linters in CI. [Pick a test to challenge](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md) when you want to
 see whether it catches a regression. The private RED-TEAM service is optional.
-[Set up the hook and signed workers](docs/START_HERE.md#daily-checks).
+[Set up the hook and signed workers](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md#daily-checks).
 
 **You can check code quality without a frontier model.** Write code yourself
 or use a local, open-source or hosted model. First Proof and the offline scan
-run without a model API key. [Try the same repair with a smaller model](docs/START_HERE.md#work-with-a-smaller-model)
+run without a model API key. [Try the same repair with a smaller model](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md#work-with-a-smaller-model)
 and compare what its tests catch, how long it takes and what it costs.
 
 [![First Proof demo. A broken checkout still passes a Boolean check. The free-shipping assertion catches the same break.](docs/assets/first-proof-live-demo.gif)](docs/OVERVIEW.md#run-the-demo-yourself)
@@ -86,7 +86,7 @@ In [T3 Code](docs/T3_CODE.md), run First Proof and follow live brick activity be
 | **Build in multiple languages or inside T3 Code** | [Runtime examples](docs/OVERVIEW.md#who-benefits) and [T3 setup](docs/T3_CODE.md) | Proof for supported runtimes and a result bound to the worktree's checkpoint. |
 
 `factory --help` shows the common paths, and `factory guide` helps you choose
-the next step. The [quick guide](docs/START_HERE.md) explains scan results and
+the next step. The [quick guide](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md) explains scan results and
 CI options.
 
 ## Install
@@ -124,7 +124,7 @@ installs FactoryLine and all five companions together.
 **AppForge** connects mobile starters to build identity, device-test results
 and a submission checklist. **Code Factory Live** shows active work and
 handoffs. Open **Graph Ops** to inspect the evidence behind a result.
-[Install the full toolchain](docs/START_HERE.md#install-the-full-toolchain) or see
+[Install the full toolchain](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md#install-the-full-toolchain) or see
 the [proof workflow](docs/PROOF_REVIEW_WORKFLOW.md).
 
 ![The Code Factory operational proof loop](docs/assets/operational-proof-loop.svg)
@@ -145,7 +145,9 @@ lanes, denominators and limits.
 
 ## Full Suite seats
 
-**Basic stays free for everyone.** Core use is unmetered through February 1, 2027. Starting February 2 UTC, Basic includes five workflows and two scans each month. First Proof stays unmetered. No subscription is required.
+**Basic stays free for everyone.** On this branch, local CLI audits are unlimited, including full workspace scans. No subscription or Assembly setup is required. In 0.54.1, full workspace scans still count from February 2, 2027 UTC. Staged checks, Auto-audit and First Proof stay free in both versions.
+
+The allowances below cover Proof Agent workflows and explicitly metered integrations. Basic includes five workflows and two metered scans per month from February 2, 2027 UTC.
 
 **Solo** is an optional plan for one person. It includes 25 workflows and 25 scans each month for US$6.95/month or US$49.95/year. Checkout is in testing. Solo billing will start no earlier than February 2, 2027. RED-TEAM Pro is a separate add-on.
 
@@ -185,7 +187,7 @@ Run `factory check` for a local, offline scan of the staged Git bytes.
 Staged checks catch broken JSON and TOML syntax, invalid UTF-8, NUL bytes and
 merge markers. HTML and Markdown receive text checks only. Review the separate
 security coverage and any skipped files before relying on the result.
-[Offline file coverage](docs/START_HERE.md) explains the local policy checks,
+[Offline file coverage](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md) explains the local policy checks,
 what gets parsed and where to find each skipped file’s reason.
 With nothing staged, a plain check verifies the index twice and returns
 `NO_CHANGES` (exit 0). No proof is granted. An empty selection blocks (exit 2)
@@ -464,7 +466,7 @@ establish complete coverage. The default command can return 0 with
 ## Reference
 
 [Product walkthrough](docs/OVERVIEW.md) ·
-[Quick start](docs/START_HERE.md) ·
+[Quick start](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md) ·
 [Runtime assurance](docs/RUNTIME_ASSURANCE.md) ·
 [GitHub review](docs/GITHUB_PROOF_REVIEW.md) ·
 [Release channels and publication evidence](docs/RELEASE_CHANNELS.md) ·

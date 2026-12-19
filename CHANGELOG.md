@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Local CLI audits are unlimited, including workspace, static and deep scans. The 0.54.1 wheel retains its scheduled workspace quota. Proof Agent allowances, external service terms and scan verdicts are unchanged.
+
 ## 0.54.1 (2026-12-19)
 
 - **Assembly** generates a single final output map for web and agent UI starters and avoids creating disposable Forge state. A missing plan or sequence position now identifies what to restore. Product-specific proof and approvals remain required.

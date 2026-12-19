@@ -7465,7 +7465,7 @@ def test_scan_legend_costs_no_analysis(monkeypatch, capsys):
     from factoryline import cli_bootstrap, cli_first_lap
 
     monkeypatch.setattr(
-        cli_first_lap, "_admit_scan", lambda *_: pytest.fail("legend metered")
+        cli_first_lap, "_workspace_scan", lambda *_: pytest.fail("legend ran analysis")
     )
     for entry in (main, cli_bootstrap.main):
         assert entry(["scan", "--explain"]) == 0
