@@ -588,6 +588,11 @@ with ThreadPoolExecutor(max_workers=2) as executor:
     writeFileSync(report, raw);
     return { report, native_sarif_sha256: hash(raw),
       argv_sha256: hash(Buffer.from(JSON.stringify([...argv, '--exclude-rule', ruleId, '/src']))) };
+  }, ruleId => {
+    const remaining = Math.floor(12 * 60 * 1000 - (performance.now() - mutationStarted));
+    if (remaining <= 0) throw new Error('Native mutation budget exhausted');
+    return Buffer.from(docker([...mounted, engine, id, ...argv, '--exclude-rule', ruleId, '/src'],
+      Math.min(remaining, 120000)));
   });
   receipt.mutation_duration_ms = Math.round(performance.now() - mutationStarted);
   receipt.state = 'PASS';

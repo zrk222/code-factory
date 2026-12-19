@@ -22,6 +22,33 @@ test('disabled detector removes target and preserves unrelated findings', () => 
   });
 });
 
+test('resource exhaustion retries once and preserves both native attempts', () => {
+  const complete = report([finding('other', 2)]);
+  const busy = structuredClone(complete);
+  const issue = { level: 'warning', message: { text: 'Sys_error("Thread.create: Resource temporarily unavailable")' } };
+  busy.runs[0].invocations[0].toolExecutionNotifications = [issue];
+  const retry = (initial, replacement, attempts) => {
+    const row = JSON.stringify(['target', gzipSync(JSON.stringify(initial)).toString('base64')]);
+    const receipt = { native_rule_ids: ['target'] };
+    verifyMutationBatch(baseline, row, receipt,
+      (_, raw, i) => { attempts.push([i, JSON.parse(raw)]); return { native_sarif_sha256: 'digest-' + i }; },
+      id => { assert.equal(id, 'target'); return Buffer.from(JSON.stringify(replacement)); });
+    return receipt.detector_mutations[0];
+  };
+  const attempts = [];
+  const control = retry(busy, complete, attempts);
+  assert.deepEqual(attempts, [['0-resource', busy], [0, complete]]);
+  assert.equal(control.resource_retry.native_sarif_sha256, 'digest-0-resource');
+  assert.equal(control.state, 'PASS');
+  assert.throws(() => retry(busy, busy, []), /incomplete/);
+  assert.throws(() => retry(busy, baseline, []), /Mutation drift/);
+  assert.throws(() => retry(baseline, complete, []), /Mutation drift/);
+  busy.runs[0].invocations[0].toolExecutionNotifications.push({ level: 'warning', message: { text: 'another diagnostic' } });
+  assert.throws(() => retry(busy, complete, []), /incomplete/);
+  busy.runs[0].invocations[0].toolExecutionNotifications.push({ level: 'error' });
+  assert.throws(() => retry(busy, complete, []), /incomplete/);
+});
+
 test('mutationReports restores exact report bytes and rejects missing, reordered or invalid evidence', () => {
   const first = Buffer.from(JSON.stringify(report([finding('other', 2)])) + '\r\n');
   const second = Buffer.from(JSON.stringify(report([finding('target')])) + '\n');

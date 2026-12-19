@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { assertStructuralParity, javaStructuralFixture, rustStructuralFixture, verifyJavaLegacyTls, verifyGoBuildOptions, verifyGoPeerCertificate, verifyStructuralBundle } from './verify_codeql_structural.mjs';
-import { verifyRuleMutation } from './semgrep_mutation_controls.mjs';
+import { retryableThreadFailure, verifyRuleMutation } from './semgrep_mutation_controls.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const jsonHash = value => hash(JSON.stringify(value));
@@ -215,6 +215,10 @@ function patternControls(receipt, load) {
   const baseline = load('.sarif', receipt.native_sarif_sha256);
   assert.deepEqual(receipt.detector_mutations.map(control => control.disabled_rule_id), receipt.native_rule_ids);
   for (const [index, control] of receipt.detector_mutations.entries()) {
+    if (control.resource_retry) {
+      const original = load(`.mutation-${index}-resource.sarif`, control.resource_retry.native_sarif_sha256);
+      assert(retryableThreadFailure(original), 'Invalid native retry evidence');
+    }
     const mutated = load(`.mutation-${index}.sarif`, control.native_sarif_sha256);
     const checked = verifyRuleMutation(baseline, mutated, control.disabled_rule_id);
     assert.deepEqual(checked, Object.fromEntries(Object.keys(checked).map(key => [key, control[key]])));
