@@ -1735,7 +1735,9 @@ def attach_studio(values, panel_selector, shell_host):
     args = parser.parse_args(values)
     host = args.host or _popup_host(shell_host)
     destination = None if args.no_browser else panel_selector(["attach"], host)
-    with app_scope(args.app or client_app(host)):
+    from .factory_core.contracts import t3_app
+
+    with app_scope(t3_app(args.root, app=args.app or client_app(host))):
         try:
             root = args.root.resolve(strict=True)
             directory = live_directory(root, create=True)
@@ -1779,7 +1781,9 @@ def run_live(
     options.destination = (
         panel_selector(signal, options.host) if signal and panel_selector else None
     )
-    with app_scope(options.app or client_app(options.host)):
+    from .factory_core.contracts import t3_app
+
+    with app_scope(t3_app(options.root, app=options.app or client_app(options.host))):
         return _run_live_scope(options, command)
 
 

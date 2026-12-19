@@ -23,7 +23,7 @@ async function git(root, ...args) {
     encoding: "utf8",
     windowsHide: true, timeout: 5000,
   });
-  return stdout.trim();
+  return stdout.endsWith("\0") ? stdout : stdout.trim();
 }
 
 async function canonicalPath(path) {
@@ -42,32 +42,26 @@ function registeredProjection(snapshot, { environmentId, projectId, threadId }) 
   const thread = p?.thread;
   if (!Number.isSafeInteger(snapshot?.snapshotSequence) || snapshot.snapshotSequence < 0
     || snapshot.hasMoreHistory === true || thread?.id !== threadId
-    || thread.projectId !== projectId || thread.deletedAt !== null) {
+    || thread.projectId !== projectId || thread.deletedAt !== null
+    || ![p.runs, p.checkpoints, p.checkpointScopes].every(Array.isArray))
     blocked("expected a full snapshot for the registered thread");
-  }
-  if (![p.runs, p.checkpoints, p.checkpointScopes].every(Array.isArray)) {
-    blocked("expected a full snapshot for the registered thread");
-  }
   // The pinned public release has no request-correlated rewind completion marker.
-  if (thread.rollbackRequestId !== undefined || thread.rollbackCompletedRequestId !== undefined) {
+  if (thread.rollbackRequestId !== undefined || thread.rollbackCompletedRequestId !== undefined)
     blocked("rewind requires event-stream reconciliation");
-  }
   return p;
 }
 
 function requireCurrentHistory({ checkpoints, runs }) {
-  if (checkpoints.some((cp) => cp.status === "stale") || runs.some((run) => run.status === "rolled_back")) {
+  if (checkpoints.some((cp) => cp.status === "stale") || runs.some((run) => run.status === "rolled_back"))
     blocked("snapshot contains rewound checkpoint history");
-  }
 }
 
 async function linkedWorktree(worktree, thread = {}, refs = []) {
   const root = await canonicalPath(worktree);
   // A T3 project opened directly on a linked Git worktree has no T3-managed
   // worktreePath. Its canonical root checkpoint scope is still authoritative.
-  if (thread.worktreePath != null && await canonicalPath(thread.worktreePath) !== root) {
+  if (thread.worktreePath != null && await canonicalPath(thread.worktreePath) !== root)
     blocked("snapshot does not target the registered worktree");
-  }
   // Only exactCheckpoint-generated refs reach rev-parse. Re-read both objects
   // with the worktree identity on every validation, including after proof.
   const fields = (await git(root, "rev-parse", "--path-format=absolute", "--show-toplevel",
@@ -85,9 +79,8 @@ function latestCompletedRun(runs, threadId) {
   const run = latest[0];
   if (!Number.isSafeInteger(ordinal) || ordinal < 1 || latest.length !== 1 || run.threadId !== threadId
     || run.status !== "completed" || ![run.id, run.checkpointId, run.activeAttemptId].every(identifier)
-    || !Number.isFinite(Date.parse(run.completedAt))) {
+    || !Number.isFinite(Date.parse(run.completedAt)))
     blocked("latest run is missing, active, or does not have a checkpoint");
-  }
   return run;
 }
 
@@ -95,9 +88,8 @@ function rootCheckpointScope(checkpointScopes, threadId) {
   const scopes = checkpointScopes.filter((scope) => scope.kind === "root_run");
   const scope = scopes[0];
   if (scopes.length !== 1 || scope.threadId !== threadId || !identifier(scope.id)
-    || checkpointScopes.some((item) => item.repositoryPath !== undefined)) {
+    || checkpointScopes.some((item) => item.repositoryPath !== undefined))
     blocked("expected one root checkpoint scope in the registered worktree");
-  }
   return scope;
 }
 
@@ -105,9 +97,8 @@ function exactCheckpoint(checkpoints, scope, ordinal) {
   const matches = checkpoints.filter((cp) => cp.scopeId === scope.id && cp.ordinalWithinScope === ordinal);
   const cp = matches[0];
   if (matches.length !== 1 || cp.threadId !== scope.threadId || cp.status !== "ready"
-    || cp.conversationOnly !== undefined || !identifier(cp.id) || cp.ref !== checkpointRef(scope.id, ordinal)) {
+    || cp.conversationOnly !== undefined || !identifier(cp.id) || cp.ref !== checkpointRef(scope.id, ordinal))
     blocked("required checkpoint missing, stale, or ambiguous");
-  }
   return cp;
 }
 
@@ -119,9 +110,8 @@ export async function resolveCheckpoint(snapshot, registration) {
   const scope = rootCheckpointScope(p.checkpointScopes, threadId);
   const end = exactCheckpoint(p.checkpoints, scope, run.ordinal);
   const base = exactCheckpoint(p.checkpoints, scope, run.ordinal - 1);
-  if (end.id !== run.checkpointId || end.runId !== run.id || end.appRunOrdinal !== run.ordinal) {
+  if (end.id !== run.checkpointId || end.runId !== run.id || end.appRunOrdinal !== run.ordinal)
     blocked("endpoint checkpoint does not belong to the latest run");
-  }
   const { root, gitDir, common, commits: [baseCommit, candidateCommit] } =
     await linkedWorktree(worktree, p.thread, [base.ref, end.ref]);
   if (await canonicalPath(scope.cwd) !== root) blocked("checkpoint scope does not target this worktree");
@@ -131,25 +121,20 @@ export async function resolveCheckpoint(snapshot, registration) {
     null, base.id, end.id, base.ref, end.ref, baseCommit, candidateCommit,
   ]));
   return {
-    schema: "factory.t3-checkpoint.v1",
-    environment_id: environmentId,
-    project_id: projectId,
-    thread_id: threadId,
-    worktree: root,
-    run_id: run.id,
-    checkpoint_id: end.id,
-    generation,
-    base_commit: baseCommit,
-    candidate_commit: candidateCommit,
+    schema: "factory.t3-checkpoint.v1", environment_id: environmentId, project_id: projectId,
+    thread_id: threadId, worktree: root, run_id: run.id, checkpoint_id: end.id, generation,
+    base_commit: baseCommit, candidate_commit: candidateCommit,
   };
 }
+
+const current = async (args, reg) =>
+  resolveCheckpoint(await readLocalSnapshot(args.url, args["session-file"], reg), reg);
 
 async function readLocalSnapshot(address, sessionFile, registration) {
   const url = new URL(address);
   if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port || url.username
-    || url.password || url.pathname !== "/" || url.search || url.hash) {
+    || url.password || url.pathname !== "/" || url.search || url.hash)
     blocked("live intake requires a loopback HTTP origin with explicit port");
-  }
   const read = async (route, headers) => {
     const response = await fetch(new URL(route, url), {
       headers, redirect: "error", signal: AbortSignal.timeout(8000),
@@ -164,13 +149,11 @@ async function readLocalSnapshot(address, sessionFile, registration) {
 
   const session = await canonicalPath(sessionFile);
   const path = relative(await canonicalPath(registration.worktree), session);
-  if (!isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`)) {
+  if (!isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`))
     blocked("session file must be outside the project worktree");
-  }
   const storage = JSON.parse(await readFile(session, "utf8"));
-  if (!storage.origins?.some((origin) => origin.origin === url.origin)) {
+  if (!storage.origins?.some((origin) => origin.origin === url.origin))
     blocked("session file is not bound to this origin");
-  }
   const cookies = storage.cookies?.filter((entry) =>
     entry.domain === url.hostname && entry.path === "/" && !entry.secure
     && new RegExp(`^t3_session_${url.port}(?:_[a-f0-9]+)?$`).test(entry.name)
@@ -192,6 +175,7 @@ async function proofResult(args, registration, record) {
     const command = ["first-proof", "--root", registration.worktree, "--t3-checkpoint", input, "--json"];
     if (args["checkpoint-store"]) command.push("--checkpoint-store", args["checkpoint-store"]);
     if (args.status) command.push("--checkpoint-status");
+    if (args.recheckNode) command.push("--recheck-node", args.recheckNode);
     if (args.mission) command.push("--current-mission");
     if (args["bind-mission"] !== undefined) command.push("--checkpoint-mission", args["bind-mission"]);
     if (args["strict-spec"]) command.push("--require-strict-spec");
@@ -204,25 +188,19 @@ async function proofResult(args, registration, record) {
       encoding: "utf8", timeout: 180000, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
     });
     const receipt = JSON.parse(output);
-    if (args.url) {
-      const fresh = await resolveCheckpoint(
-        await readLocalSnapshot(args.url, args["session-file"], registration), registration,
-      );
-      if (fresh.generation !== record.generation) blocked("checkpoint changed during proof");
-    }
+    if (args.url && (await current(args, registration)).generation !== record.generation)
+      blocked("checkpoint changed during proof");
     if (args.mission || args["bind-mission"] !== undefined) {
       if (receipt.schema !== "factory.t3-mission.v1" || receipt.generation !== record.generation
         || receipt.thread_id !== registration.threadId || receipt.identity !== "local-checkpoint"
-        || receipt.candidate_commit !== record.candidate_commit || receipt.authority !== "advisory") {
+        || receipt.candidate_commit !== record.candidate_commit || receipt.authority !== "advisory")
         blocked("Mission does not match the current checkpoint");
-      }
       return receipt;
     }
     if (receipt.checkpoint?.generation !== record.generation
-      || !["CAUGHT", "MISSED", "SKIPPED", "INCOMPLETE", "STALE", "NO_CURRENT_PROOF"].includes(receipt.status)) {
+      || !["CAUGHT", "MISSED", "SKIPPED", "INCOMPLETE", "STALE", "NO_CURRENT_PROOF"].includes(receipt.status))
       blocked("First Proof receipt does not match the checkpoint");
-    }
-    return { status: receipt.status, receiptSha: receipt.receipt_sha256 };
+    return { status: receipt.status, receiptSha: receipt.receipt_sha256, target: receipt.repair_target };
   } finally {
     await unlink(input).catch((error) => { if (error?.code !== "ENOENT") throw error; });
     await rmdir(scratch);
@@ -230,48 +208,94 @@ async function proofResult(args, registration, record) {
 }
 
 function feedbackLine(record, result) {
-  const receipt = /^[a-f0-9]{64}$/.test(result.receiptSha ?? "") ? result.receiptSha : "none";
+  const receipt = digest(result.receiptSha) ? result.receiptSha : "none";
   const note = result.status === "MISSED" ? " · the test passed with its function deliberately broken" : "";
   return `First Proof ${result.status}${note} · run ${record.run_id} · checkpoint ${record.checkpoint_id} · receipt ${receipt}`;
 }
 
 async function notifyOnce(args, registration, record, result, line) {
-  if (!args["notify-home"] || !["CAUGHT", "MISSED"].includes(result.status)
-    || !/^[a-f0-9]{64}$/.test(result.receiptSha ?? "")) return;
+  if (!args["notify-home"] || !["CAUGHT", "MISSED"].includes(result.status) || !digest(result.receiptSha)) return;
   const home = await canonicalPath(args["notify-home"]);
   const environment = (await readFile(join(home, "userdata", "environment-id"), "utf8")).trim();
   if (environment !== registration.environmentId) blocked("notification environment mismatch");
   const directory = resolve(args["checkpoint-store"] ?? join(homedir(), ".factoryline", "t3-checkpoints"));
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const claim = join(directory, `${result.receiptSha}.feedback`);
+  const claim = join(directory, result.receiptSha + (args.repair ? ".repair" : ".feedback"));
   try {
     await writeFile(claim, `pending ${record.generation}\n`, { flag: "wx", mode: 0o600 });
   } catch (error) {
     if (error?.code !== "EEXIST") throw error;
-    if ((await readFile(claim, "utf8")).startsWith("sent ")) return;
+    if (!args.repair && (await readFile(claim, "utf8")).startsWith("sent ")) return;
     blocked("feedback delivery is pending reconciliation");
   }
   try {
-    const fresh = await resolveCheckpoint(
-      await readLocalSnapshot(args.url, args["session-file"], registration), registration,
-    );
-    if (fresh.generation !== record.generation) blocked("checkpoint changed before feedback");
+    if ((await current(args, registration)).generation !== record.generation) blocked("checkpoint changed before feedback");
   } catch (error) {
     await unlink(claim);
     throw error;
   }
-  execFileSync(args.t3 ?? "t3", ["thread", "send", "--base-dir", home, registration.threadId,
-    `${line}. Record this evidence in the thread without editing or dispatching work.`],
+  const message = args.repair
+    ? `First Proof missed a regression in ${result.target.test}. Strengthen only this existing test with an assertion on the expected behavior. Do not modify product code, commit, publish, or grant approval. Leave one test-only checkpoint for recheck. Receipt ${result.receiptSha}.`
+    : `${line}. Record this evidence in the thread without editing or dispatching work.`;
+  execFileSync(args.t3 ?? "t3", ["thread", "send", "--base-dir", home, registration.threadId, message],
   { stdio: "ignore", timeout: 15000 });
   await writeFile(claim, `sent ${record.generation}\n`, { mode: 0o600 });
+}
+const digest = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+
+const validTarget = t => digest(t?.challenge_sha256) && typeof t.test === "string"
+  && t.test.length <= 320 && /^(?:[\w-]+\/)*[\w-]+\.py(?:::[a-zA-Z_]\w*){1,2}$/.test(t.test);
+const matches = (miss, result) => ["CAUGHT", "MISSED"].includes(result.status)
+  && digest(result.receiptSha) && result.receiptSha !== miss.receiptSha
+  && result.target?.test === miss.target.test && result.target.challenge_sha256 === miss.target.challenge_sha256;
+export async function repairOnce(prior, miss, ops) {
+  if (miss.status !== "MISSED" || !digest(miss.receiptSha) || !validTarget(miss.target))
+    blocked("repair needs a current MISSED Python proof with a named test");
+  await ops.send();
+  const next = await ops.next();
+  if (next.generation === prior.generation || next.run_id === prior.run_id
+    || next.base_commit !== prior.candidate_commit || next.candidate_commit === prior.candidate_commit)
+    blocked("expected the direct successor checkpoint");
+  const result = await ops.recheck(next, miss.target.test);
+  if (!matches(miss, result)) blocked("incomplete recheck or different challenge");
+  return result;
+}
+async function successor(args, reg, record) {
+  console.log("Sent one test repair request. Waiting for a new checkpoint.");
+  const deadline = Date.now() + 120000;
+  while (Date.now() < deadline) {
+    await delay(2500);
+    try {
+      const next = await current(args, reg);
+      if (next.generation !== record.generation) return next;
+    } catch (error) {
+      if (!(error instanceof Blocked && error.message.startsWith("latest run is missing"))) throw error;
+    }
+  }
+  blocked("repair pending after 120s. Inspect the T3 thread before retrying");
+}
+async function repairThread(args, reg, record) {
+  const miss = await proofResult({ ...args, status: true }, reg, record);
+  const result = await repairOnce(record, miss, {
+    send: () => notifyOnce(args, reg, record, miss),
+    next: () => successor(args, reg, record),
+    recheck: async (next, node) => {
+      const paths = await git(reg.worktree, "diff", "--no-ext-diff", "--no-textconv",
+        "--no-renames", "--name-only", "-z", next.base_commit, next.candidate_commit, "--");
+      if (paths !== node.split("::")[0] + "\0" || (await current(args, reg)).generation !== next.generation)
+        blocked("repair changed scope. Review the patch before testing");
+      return proofResult({ ...args, recheckNode: node }, reg, next);
+    },
+  });
+  console.log(`Repair ${result.status} · original ${miss.receiptSha} · recheck ${result.receiptSha}`);
+  if (result.status !== "CAUGHT") process.exitCode = 1;
 }
 export const pollDelay = (prior, unchanged, remaining) =>
   Math.max(0, Math.min(remaining, unchanged ? Math.min(6000, prior * 2) : 1500));
 async function followCheckpoint(args, registration, firstSnapshot) {
   const seconds = Number(args.watch);
-  if (!args.url || !Number.isSafeInteger(seconds) || seconds < 1 || seconds > 3600) {
+  if (!args.url || !Number.isSafeInteger(seconds) || seconds < 1 || seconds > 3600)
     blocked("watch requires live loopback intake and an integer duration of 1 to 3600 seconds");
-  }
   const deadline = Date.now() + seconds * 1000;
   let previous = "", completedGeneration = "";
   let initialGeneration, lastGeneration, interval = 1500;
@@ -285,9 +309,7 @@ async function followCheckpoint(args, registration, firstSnapshot) {
       generation = record.generation;
       const status = args.status || completedGeneration === record.generation;
       const result = await proofResult({ ...args, status }, registration, record);
-      if (["CAUGHT", "MISSED", "SKIPPED"].includes(result.status)) {
-        completedGeneration = record.generation;
-      }
+      if (["CAUGHT", "MISSED", "SKIPPED"].includes(result.status)) completedGeneration = generation;
       line = feedbackLine(record, result);
       if (!args.status && record.generation !== initialGeneration) {
         await notifyOnce(args, registration, record, result, line);
@@ -304,64 +326,48 @@ async function followCheckpoint(args, registration, firstSnapshot) {
   } while (Date.now() < deadline);
 }
 async function main() {
-  const { values: args } = parseArgs({
-    options: {
-      ...Object.fromEntries(
-        ["environment-id", "project-id", "thread-id", "worktree", "snapshot", "url", "session-file",
-          "checkpoint-store", "factory", "watch", "notify-home", "t3", "bind-mission", "python", "typescript-manifest", "native-manifest"].map((key) => [key, { type: "string" }]),
-      ),
-      help: { type: "boolean", short: "h" },
-      "strict-spec": { type: "boolean" },
-      "current-thread": { type: "boolean" },
-      proof: { type: "boolean" },
-      status: { type: "boolean" },
-      mission: { type: "boolean" },
-      summary: { type: "boolean" },
-    },
-  });
-  if (args.help) {
-    process.stdout.write([
-      "Usage: node t3_checkpoint_projection.mjs --environment-id ID --project-id ID --thread-id ID --worktree PATH",
-      "  --snapshot PATH | --url http://127.0.0.1:PORT --session-file PATH",
-      "  With live intake, --current-thread replaces --project-id and --thread-id in a T3 terminal.",
-      "  --proof | --status | --watch SECONDS | --mission | --bind-mission FEATURE",
-      "  Add --summary to read mission evidence in the T3 terminal.",
-      "  Proof selection: --python PATH | --native-manifest PATH | --typescript-manifest PATH",
-      "  Live watch can send advisory feedback with --notify-home PATH.",
-      "",
-    ].join("\n"));
-    return;
-  }
+  const strings = ["environment-id", "project-id", "thread-id", "worktree", "snapshot", "url", "session-file",
+    "checkpoint-store", "factory", "watch", "notify-home", "t3", "bind-mission", "python", "typescript-manifest", "native-manifest"];
+  const flags = ["strict-spec", "current-thread", "repair", "proof", "status", "mission", "summary"];
+  const options = (keys, type) => Object.fromEntries(keys.map(key => [key, { type }]));
+  const { values: args } = parseArgs({ options: {
+    ...options(strings, "string"), ...options(flags, "boolean"), help: { type: "boolean", short: "h" },
+  } });
+  if (args.help) return console.log(`Usage: node t3_checkpoint_projection.mjs --environment-id ID --worktree PATH
+  --project-id ID --thread-id ID | --current-thread (live T3 terminal)
+  --snapshot PATH | --url http://127.0.0.1:PORT --session-file PATH
+  --proof | --status | --watch SECONDS | --mission [--summary] | --bind-mission FEATURE
+  --python PATH | --native-manifest PATH | --typescript-manifest PATH
+  --notify-home PATH with --watch for feedback or --repair for one test repair`);
   const currentThread = args["current-thread"];
   const registration = {
     environmentId: args["environment-id"], projectId: args["project-id"],
     threadId: currentThread ? process.env.T3CODE_THREAD_ID : args["thread-id"], worktree: args.worktree,
   };
   if (currentThread && (args.snapshot !== undefined || args["thread-id"] !== undefined
-    || args["project-id"] !== undefined || !identifier(registration.threadId))) {
+    || args["project-id"] !== undefined || !identifier(registration.threadId)))
     blocked("current-thread requires live intake and T3CODE_THREAD_ID without explicit project or thread IDs");
-  }
   if (![registration.environmentId, registration.threadId].every(identifier)
     || [".", ".."].includes(registration.threadId)
     || (!currentThread && !identifier(registration.projectId))
     || !registration.worktree
-    || (args.snapshot ? args.url || args["session-file"] : !args.url || !args["session-file"])) {
+    || (args.snapshot ? args.url || args["session-file"] : !args.url || !args["session-file"]))
     blocked("supply registration plus --snapshot or --url with --session-file");
-  }
-  if (args["notify-home"] && (args.watch === undefined || args.status)) {
+  if (args.repair && (!currentThread || !args["notify-home"] || args.watch !== undefined
+    || args.proof || args.status || args.mission || args["bind-mission"] !== undefined
+    || args.python || args["native-manifest"] || args["typescript-manifest"]
+    || registration.threadId.startsWith("-"))) blocked("repair requires a dedicated live T3 action");
+  if (!args.repair && args["notify-home"] && (args.watch === undefined || args.status))
     blocked("feedback delivery requires an explicitly enabled live watch");
-  }
   const wantsMission = args.mission || args["bind-mission"] !== undefined;
   if (args.summary && !wantsMission) blocked("summary requires a mission read or bind");
   if ((args["strict-spec"] && args["bind-mission"] === undefined)
     || (wantsMission && (!args.url || args.watch !== undefined || args.proof || args.status
-    || (args.mission && args["bind-mission"] !== undefined)))) {
+    || (args.mission && args["bind-mission"] !== undefined))))
     blocked("mission requires a live, one-shot checkpoint read or bind");
-  }
   let initialSnapshot;
   if (currentThread) {
-    const { root } = await linkedWorktree(registration.worktree);
-    registration.worktree = root;
+    registration.worktree = (await linkedWorktree(registration.worktree)).root;
     initialSnapshot = await readLocalSnapshot(args.url, args["session-file"], registration);
     registration.projectId = initialSnapshot?.projection?.thread?.projectId;
     registeredProjection(initialSnapshot, registration);
@@ -371,23 +377,16 @@ async function main() {
     ? JSON.parse(await readFile(args.snapshot, "utf8"))
     : initialSnapshot ?? await readLocalSnapshot(args.url, args["session-file"], registration);
   const record = await resolveCheckpoint(snapshot, registration);
+  if (args.repair) return repairThread(args, registration, record);
   // proofResult revalidates after reading. Preflight writes and standalone exports too.
   const readOnly = (args.mission || args.status) && !args.proof && args["bind-mission"] === undefined;
-  if (args.url && !readOnly) {
-    const current = await resolveCheckpoint(
-      await readLocalSnapshot(args.url, args["session-file"], registration), registration,
-    );
-    if (current.generation !== record.generation) blocked("checkpoint changed during resolution");
-  }
+  if (args.url && !readOnly && (await current(args, registration)).generation !== record.generation)
+    blocked("checkpoint changed during resolution");
   const result = wantsMission || args.proof || args.status ? await proofResult(args, registration, record) : record;
-  if (wantsMission) {
-    if (args.summary && typeof result.operator_summary !== "string") blocked("mission summary requires a compatible FactoryLine");
-    process.stdout.write(`${args.summary ? result.operator_summary : JSON.stringify(result)}\n`);
-  } else if (args.proof || args.status) {
-    process.stdout.write(`${feedbackLine(record, result)}\n`);
-  } else {
-    process.stdout.write(`${JSON.stringify(record)}\n`);
-  }
+  if (args.summary && typeof result.operator_summary !== "string") blocked("mission summary requires a compatible FactoryLine");
+  const output = args.proof || args.status ? feedbackLine(record, result)
+    : args.summary ? result.operator_summary : JSON.stringify(result);
+  process.stdout.write(output + "\n");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

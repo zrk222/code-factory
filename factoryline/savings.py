@@ -496,3 +496,94 @@ def export_public_savings_report(root: Path, output: Path) -> Path:
     destination = Path(output).resolve()
     _atomic_json(destination, public_savings_report(root))
     return destination
+
+
+def _host_counts(host, event):
+    """Accept cumulative counters, never message text or per-turn deltas."""
+
+    if host == "codex" and event["method"] == "thread/tokenUsage/updated":
+        params = event["params"]
+        total = params["tokenUsage"]["total"]
+        incoming = _usage_count(total, "inputTokens")
+        outgoing = _usage_count(total, "outputTokens")
+        _check_total({"total_tokens": total["totalTokens"]}, incoming + outgoing)
+        return params["threadId"], incoming, outgoing
+    if host == "claude" and event["type"] == "result":
+        models = event["modelUsage"]
+        if not isinstance(models, dict) or not models:
+            raise ValueError("Missing cumulative Claude counters")
+        inputs = ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
+        return (
+            event["session_id"],
+            sum(_usage_count(row, key) for row in models.values() for key in inputs),
+            sum(_usage_count(row, "outputTokens") for row in models.values()),
+        )
+    raise ValueError("Expected a cumulative host usage event")
+
+
+_MODEL_COUNTERS = ("model_sonnet", "model_opus", "model_haiku")
+
+
+def _model_counts(models):
+    """Project validated cumulative usage onto fixed buckets. Drop all host keys."""
+    fields = (
+        "inputTokens",
+        "cacheReadInputTokens",
+        "cacheCreationInputTokens",
+        "outputTokens",
+    )
+    totals = {}
+    for name, row in models.items():
+        match = re.fullmatch(
+            r"claude-(opus|sonnet|haiku)-[0-9](?:-[0-9]{1,2})?(?:-[0-9]{8})?", name
+        )
+        if match:
+            key = "model_" + match[1]
+            totals[key] = totals.get(key, 0) + sum(row[k] for k in fields)
+    return totals
+
+
+def _host_detail(host, event):
+    """Only cumulative subsets and reported USD. Never infer charges from token counts."""
+    if host == "codex":
+        total = event["params"]["tokenUsage"]["total"]
+        return dict(
+            cached=total.get("cachedInputTokens"),
+            reasoning=total.get("reasoningOutputTokens"),
+        )
+    return dict(
+        cached=sum(row["cacheReadInputTokens"] for row in event["modelUsage"].values()),
+        written=sum(
+            row["cacheCreationInputTokens"] for row in event["modelUsage"].values()
+        ),
+        usd=event.get("total_cost_usd"),
+        **_model_counts(event["modelUsage"]),
+    )
+
+
+def _counter_detail(row, incoming, outgoing):
+    detail = {}
+    for key, bound in (
+        ("cached", incoming),
+        ("written", incoming),
+        ("reasoning", outgoing),
+    ):
+        count = row.get(key)
+        if type(count) is int and 0 <= count <= bound:
+            detail[key] = count
+    if detail.get("cached", 0) + detail.get("written", 0) > incoming:
+        raise ValueError("Invalid input subtotals")
+    cost = row.get("usd")
+    if type(cost) in (int, float) and 0 <= cost <= 10**9:
+        detail["usd"] = cost
+    return detail | _validated_models(row, incoming + outgoing)
+
+
+def _validated_models(row, total):
+    models = {key: row[key] for key in _MODEL_COUNTERS if key in row}
+    if (
+        any(type(n) is not int or n < 0 for n in models.values())
+        or sum(models.values()) > total
+    ):
+        raise ValueError("Invalid model subtotals")
+    return models

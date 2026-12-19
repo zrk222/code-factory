@@ -5340,6 +5340,8 @@ def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generatio
     assert receipt["status"] == "MISSED"
     from factoryline.e2e_proof import validate_e2e_proof_receipt
 
+    assert receipt["repair_target"]["test"].startswith("tests/")
+    assert len(receipt["repair_target"]["challenge_sha256"]) == 64
     validate_e2e_proof_receipt(receipt["proof"])
     assert receipt["checkpoint"] == record
     assert receipt["worktree_head"] == candidate
@@ -5416,6 +5418,40 @@ def test_t3_checkpoint_first_proof_binds_exact_commits_and_retires_old_generatio
     stale_mission = json.loads(capsys.readouterr().out)
     assert stale_mission["feedback"]["status"] == "NO_CURRENT_PROOF"
     assert stale_mission["feedback"]["receipt_sha256"] is None
+    test = root / "tests/test_pricing.py"
+    test.write_text(
+        FIRST_PROOF_STRONG.replace(
+            "test_free_shipping_threshold", "test_free_shipping_returns_bool"
+        ),
+        encoding="utf-8",
+    )
+    git("add", "tests/test_pricing.py")
+    git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-m",
+        "Strengthen the assertion",
+    )
+    after = record | dict(
+        base_commit=candidate,
+        candidate_commit=git("rev-parse", "HEAD"),
+        run_id="run:2",
+        checkpoint_id="checkpoint:2",
+        generation="2",
+    )
+    export.write_text(json.dumps(after), encoding="utf-8")
+    assert main([*args, "--recheck-node", receipt["repair_target"]["test"]]) == 0
+    checked = json.loads(capsys.readouterr().out)
+    assert checked["status"] == "CAUGHT"
+    assert checked["repair_target"] == receipt["repair_target"]
+    assert main([*args, "--checkpoint-status"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "NO_CURRENT_PROOF"
+    export.write_text(json.dumps(record), encoding="utf-8")
     proof.write_bytes(original)
     assert main([*args, "--checkpoint-status"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "STALE"
@@ -5463,6 +5499,14 @@ def test_t3_project_action_uses_installed_reader_and_no_paid_turn(
     args.json = True
     assert _open_t3_thread(args) == 2
     assert "--summary" not in seen[1]
+    args.repair_thread = True
+    args.json = False
+    monkeypatch.delenv("CF_T3_REPAIR_HOME", raising=False)
+    assert _open_t3_thread(args) == 2
+    assert len(seen) == 2
+    monkeypatch.setenv("CF_T3_REPAIR_HOME", str(tmp_path / "private-home"))
+    assert _open_t3_thread(args) == 2
+    assert "--repair" in seen[2] and "--mission" not in seen[2]
 
 
 def test_t3_workspace_aggregates_exclude_other_thread_details(tmp_path, monkeypatch):

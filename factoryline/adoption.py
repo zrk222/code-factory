@@ -4292,7 +4292,9 @@ def _t3_checkpoint_proof(
     checkpoint: dict,
     python: str | None,
     selection: dict[str, str],
-) -> tuple[str, dict | None, list[dict]]:
+    recheck_node: str | None,
+) -> tuple[str, dict | None, list[dict], dict | None]:
+    target = None
     with TemporaryDirectory(prefix="factory-t3-proof-") as directory:
         snapshot = Path(directory)
         changed, packets = _t3_checkpoint_sources(root, checkpoint, snapshot)
@@ -4309,7 +4311,8 @@ def _t3_checkpoint_proof(
                 run = run_first_proof_on_repo(
                     snapshot,
                     python=first_proof_python(root, python),
-                    changed_lines=changed,
+                    changed_lines=None if recheck_node else changed,
+                    test=recheck_node,
                 )
             except AdoptionError as exc:
                 if exc.code != "E_FIRST_PROOF_NO_CHANGED_CANDIDATE":
@@ -4320,9 +4323,16 @@ def _t3_checkpoint_proof(
                     "HOLLOW_TEST_DETECTED": "MISSED",
                 }[run["activation"]["marker"]]
                 proof = run["proof"]
+                subject = run["activation"]["subject"]
+                target = {
+                    "test": subject["test"],
+                    "challenge_sha256": _sha(
+                        [subject["function"], subject["mutation"]]
+                    ),
+                }
     if not _t3_checkpoint_fresh(root, packets):
         raise ValueError("Worktree changed while the checkpoint proof was running")
-    return result, proof, packets
+    return result, proof, packets, target
 
 
 def _t3_reviewed_snapshot(
@@ -4436,6 +4446,22 @@ def _read_selected_t3_proof(
     return receipt
 
 
+def _checkpoint_request(root, checkpoint, store, manifests, recheck_node, status_only):
+    selection = {
+        key: _workspace_path(root, value).relative_to(root).as_posix()
+        for key, value in manifests.items()
+        if value is not None
+    }
+    if len(selection) > 1:
+        raise ValueError("Select one reviewed manifest per checkpoint")
+    path = store.expanduser() / (_sha(checkpoint) + ".json")
+    if recheck_node is not None:
+        if not recheck_node or selection or status_only:
+            raise ValueError("Repair requires one Python test")
+        path = path.with_name(_sha([checkpoint, recheck_node]) + ".repair.json")
+    return path, selection
+
+
 def t3_checkpoint_first_proof(
     root: Path,
     input_path: Path,
@@ -4445,21 +4471,17 @@ def t3_checkpoint_first_proof(
     status_only: bool = False,
     typescript_manifest: Path | None = None,
     native_manifest: Path | None = None,
+    recheck_node: str | None = None,
 ) -> dict:
     """Run once on an exact T3 checkpoint pair or read its still-current outcome."""
     root = root.resolve(strict=True)
     checkpoint = _t3_checkpoint_identity(root, input_path)
-    if typescript_manifest is not None and native_manifest is not None:
-        raise ValueError("Select one reviewed manifest per checkpoint")
-    selection = {
-        key: _workspace_path(root, value).relative_to(root).as_posix()
-        for key, value in (
-            ("typescript_manifest", typescript_manifest),
-            ("native_manifest", native_manifest),
-        )
-        if value is not None
-    }
-    path = store.expanduser() / (_sha(checkpoint) + ".json")
+    manifests = dict(
+        typescript_manifest=typescript_manifest, native_manifest=native_manifest
+    )
+    path, selection = _checkpoint_request(
+        root, checkpoint, store, manifests, recheck_node, status_only
+    )
     if status_only or path.exists():
         return _read_selected_t3_proof(path, root, checkpoint, selection)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -4475,8 +4497,8 @@ def t3_checkpoint_first_proof(
         if path.is_file():
             return _read_selected_t3_proof(path, root, checkpoint, selection)
         worktree_head = _t3_worktree_head(root)
-        result, proof, packets = _t3_checkpoint_proof(
-            root, checkpoint, python, selection
+        result, proof, packets, target = _t3_checkpoint_proof(
+            root, checkpoint, python, selection, recheck_node
         )
         if _t3_worktree_head(root) != worktree_head:
             raise ValueError("Worktree HEAD changed while First Proof was running")
@@ -4488,6 +4510,8 @@ def t3_checkpoint_first_proof(
             "source_packets": packets,
             "worktree_head": worktree_head,
         }
+        if target:
+            receipt["repair_target"] = target
         receipt.update(selection)
         receipt["receipt_sha256"] = _sha(receipt)
         _atomic_json(path, receipt)
@@ -4850,26 +4874,9 @@ def _t3_check_summary(activity):
 
 
 def _t3_workspace_summary(activity):
-    if not activity:
-        return []
-    saved = activity["saved_tokens"]
-    savings = f"{saved} saved tokens" if saved is not None else "savings unmeasured"
-    if saved is not None and int(saved) < 0:
-        savings = f"{-int(saved)} additional tokens"
-    measured = activity.get("measured_runs", 0)
-    return [
-        f"Workspace bricks · {activity['running_bricks']} running · "
-        f"{activity['attention_bricks']} need attention",
-        f"Resolved · commands {activity['resolved_commands']} · stages {activity['resolved_stages']}",
-        f"Worker budget {activity['subprocess_budget']} · {savings}",
-        *(
-            [
-                f"Workspace usage · {activity['tokens_in']} in · {activity['tokens_out']} out · {measured} measured runs"
-            ]
-            if measured
-            else []
-        ),
-    ]
+    from .live_activity import t3_workspace_summary
+
+    return t3_workspace_summary(activity)
 
 
 def _t3_mission_summary(

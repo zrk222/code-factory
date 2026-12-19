@@ -414,7 +414,7 @@ def _first_proof_preflight(args: Any) -> int | None:
 
 
 def _open_t3_thread(args: Any) -> int:
-    """Open the installed read-only watcher from the current T3 project action."""
+    """Open the installed T3 reader or an explicitly requested repair."""
     import os
     import subprocess
     import sysconfig
@@ -425,6 +425,9 @@ def _open_t3_thread(args: Any) -> int:
         "CF_T3_URL",
         "CF_T3_SESSION_FILE",
     )
+    repair = getattr(args, "repair_thread", False)
+    if repair:
+        required += ("CF_T3_REPAIR_HOME",)
     missing = [key for key in required if not os.environ.get(key)]
     if missing:
         print("Open a T3 terminal and configure " + ", ".join(missing), file=sys.stderr)
@@ -446,7 +449,7 @@ def _open_t3_thread(args: Any) -> int:
         "node",
         str(script),
         "--current-thread",
-        "--mission",
+        "--repair" if repair else "--mission",
         "--environment-id",
         os.environ["CF_T3_ENVIRONMENT_ID"],
         "--url",
@@ -458,12 +461,16 @@ def _open_t3_thread(args: Any) -> int:
         "--factory",
         str(factory),
     ]
-    if not args.json:
+    if repair:
+        command.extend(["--notify-home", os.environ["CF_T3_REPAIR_HOME"]])
+    elif not args.json:
         command.append("--summary")
     if args.checkpoint_store:
         command.extend(["--checkpoint-store", str(args.checkpoint_store)])
     try:
-        return subprocess.run(command, timeout=60, check=False).returncode
+        return subprocess.run(
+            command, timeout=540 if repair else 60, check=False
+        ).returncode
     except (OSError, subprocess.TimeoutExpired):
         print(
             "Check Node and the local T3 connection. No mission was verified.",
@@ -531,6 +538,7 @@ def _first_proof_checkpoint(args: Any) -> int:
             store,
             python=args.python,
             status_only=args.checkpoint_status,
+            recheck_node=args.recheck_node,
             typescript_manifest=getattr(args, "typescript_manifest", None),
             native_manifest=getattr(args, "native_manifest", None),
         )
@@ -835,9 +843,29 @@ def _print_proof_hooks(args):
     return 0
 
 
-def _run_first_proof(args: Any) -> int:
-    if getattr(args, "discover", False):
+def _thread_action(args):
+    if getattr(args, "discover", False) and not getattr(args, "repair_thread", False):
         return _discover_proof(args)
+    if getattr(args, "repair_thread", False):
+        flags = (
+            "mine since test t3_checkpoint checkpoint_status json native_manifest "
+            "typescript_manifest python discover print_hooks out_dir require_strict_spec "
+            "repair_oracle intent_sha256 auto_accept trust_tests comment_out strict"
+        )
+        if any(getattr(args, k, None) for k in flags.split()):
+            print(
+                "Run --repair-thread alone in the trusted T3 worktree.", file=sys.stderr
+            )
+            return 2
+        return _open_t3_thread(args)
+    if getattr(args, "recheck_node", None) is not None and not args.t3_checkpoint:
+        return 2
+    return None
+
+
+def _run_first_proof(args: Any) -> int:
+    if (action := _thread_action(args)) is not None:
+        return action
     if getattr(args, "print_hooks", False):
         return _print_proof_hooks(args)
     if getattr(args, "native_manifest", None) and not getattr(

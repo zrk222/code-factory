@@ -1634,100 +1634,8 @@ def _run_totals(runs, stamp, refresh_window):
     }
 
 
-def _host_counts(host, event):
-    """Accept cumulative counters, never message text or per-turn deltas."""
-    from .savings import _usage_count, _check_total
-
-    if host == "codex" and event["method"] == "thread/tokenUsage/updated":
-        params = event["params"]
-        total = params["tokenUsage"]["total"]
-        incoming = _usage_count(total, "inputTokens")
-        outgoing = _usage_count(total, "outputTokens")
-        _check_total({"total_tokens": total["totalTokens"]}, incoming + outgoing)
-        return params["threadId"], incoming, outgoing
-    if host == "claude" and event["type"] == "result":
-        models = event["modelUsage"]
-        if not isinstance(models, dict) or not models:
-            raise ValueError("Missing cumulative Claude counters")
-        inputs = ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
-        return (
-            event["session_id"],
-            sum(_usage_count(row, key) for row in models.values() for key in inputs),
-            sum(_usage_count(row, "outputTokens") for row in models.values()),
-        )
-    raise ValueError("Expected a cumulative host usage event")
-
-
-_MODEL_COUNTERS = ("model_sonnet", "model_opus", "model_haiku")
-
-
-def _model_counts(models):
-    """Project validated cumulative usage onto fixed buckets. Drop all host keys."""
-    fields = (
-        "inputTokens",
-        "cacheReadInputTokens",
-        "cacheCreationInputTokens",
-        "outputTokens",
-    )
-    totals = {}
-    for name, row in models.items():
-        match = re.fullmatch(
-            r"claude-(opus|sonnet|haiku)-[0-9](?:-[0-9]{1,2})?(?:-[0-9]{8})?", name
-        )
-        if match:
-            key = "model_" + match[1]
-            totals[key] = totals.get(key, 0) + sum(row[k] for k in fields)
-    return totals
-
-
-def _host_detail(host, event):
-    """Only cumulative subsets and reported USD. Never infer charges from token counts."""
-    if host == "codex":
-        total = event["params"]["tokenUsage"]["total"]
-        return dict(
-            cached=total.get("cachedInputTokens"),
-            reasoning=total.get("reasoningOutputTokens"),
-        )
-    return dict(
-        cached=sum(row["cacheReadInputTokens"] for row in event["modelUsage"].values()),
-        written=sum(
-            row["cacheCreationInputTokens"] for row in event["modelUsage"].values()
-        ),
-        usd=event.get("total_cost_usd"),
-        **_model_counts(event["modelUsage"]),
-    )
-
-
-def _counter_detail(row, incoming, outgoing):
-    detail = {}
-    for key, bound in (
-        ("cached", incoming),
-        ("written", incoming),
-        ("reasoning", outgoing),
-    ):
-        count = row.get(key)
-        if type(count) is int and 0 <= count <= bound:
-            detail[key] = count
-    if detail.get("cached", 0) + detail.get("written", 0) > incoming:
-        raise ValueError("Invalid input subtotals")
-    cost = row.get("usd")
-    if type(cost) in (int, float) and 0 <= cost <= 10**9:
-        detail["usd"] = cost
-    return detail | _validated_models(row, incoming + outgoing)
-
-
-def _validated_models(row, total):
-    models = {key: row[key] for key in _MODEL_COUNTERS if key in row}
-    if (
-        any(type(n) is not int or n < 0 for n in models.values())
-        or sum(models.values()) > total
-    ):
-        raise ValueError("Invalid model subtotals")
-    return models
-
-
 def _host_record(path):
-    from .savings import _usage_count
+    from .savings import _counter_detail, _usage_count
 
     row = live_record(path)
     when = _parse_time(row.get("updated_at"))
@@ -1738,12 +1646,27 @@ def _host_record(path):
     ):
         raise ValueError("Invalid host counter")
     incoming, outgoing = _usage_count(row, "tokens_in"), _usage_count(row, "tokens_out")
-    return incoming, outgoing, when, _counter_detail(row, incoming, outgoing)
+    return (
+        incoming,
+        outgoing,
+        when,
+        _counter_detail(row, incoming, outgoing),
+        row.get("thread_sha256"),
+    )
+
+
+def _usage_thread():
+    thread = os.getenv("T3CODE_THREAD_ID", "")
+    if thread and thread == thread.strip() and len(thread) <= 512:
+        return sha256(thread.encode()).hexdigest()
+    return None
 
 
 def record_host_usage(root, host, raw):
     """Upsert one host snapshot per workspace session, shared across Live tabs."""
     from .enterprise_ops import _acquire_file_lock, _release_file_lock, _thread_lock_for
+
+    from .savings import _host_counts, _host_detail, _counter_detail
 
     if len(raw) > 65536:
         raise ValueError("Oversized counter")
@@ -1769,21 +1692,28 @@ def record_host_usage(root, host, raw):
 
 def _update_host_record(path, incoming, outgoing, detail):
     reported = None
+    from .savings import _counter_detail
+
+    thread = _usage_thread()
     if path.exists():
-        before_in, before_out, previous, old = _host_record(path)
+        before_in, before_out, previous, old, bound = _host_record(path)
+        # Cumulative totals cannot be split across threads or legacy sessions.
+        if thread != bound:
+            thread = None
         if incoming < before_in or outgoing < before_out:
             raise ValueError("Out-of-order host totals")
         if any(detail[k] < old[k] for k in detail.keys() & old.keys()):
             raise ValueError("Out-of-order host detail")
         if (incoming, outgoing) == (before_in, before_out):
             detail = _counter_detail(old | detail, incoming, outgoing)
-            if detail == old:
+            if detail == old and thread == bound:
                 return
             reported = previous.isoformat()
     write_live_record(
         path,
         dict(
             session_sha256=path.stem,
+            thread_sha256=thread,
             updated_at=reported or _now(),
             tokens_in=incoming,
             tokens_out=outgoing,
@@ -1827,6 +1757,7 @@ def _host_rows(store):
 
 
 def _detail_totals(rows):
+    from .savings import _MODEL_COUNTERS
     from decimal import Decimal
 
     keys = set.intersection(*(set(row[3]) for row in rows)).difference(_MODEL_COUNTERS)
@@ -1836,6 +1767,8 @@ def _detail_totals(rows):
 
 
 def _recent_models(recent):
+    from .savings import _MODEL_COUNTERS
+
     totals = {}
     for key in _MODEL_COUNTERS:
         if count := sum(row[3].get(key, 0) for row in recent):
@@ -1864,17 +1797,32 @@ def _session_peaks(rows, now):
 
 
 def _live_host_usage(root):
+    return _usage_views(root)["host_usage"]
+
+
+def _usage_views(root):
     """Keep host totals separate from Factory execution and paired savings."""
-    empty = dict(sessions=0, tokens_in=None, tokens_out=None, updated_at=None)
+    action = "connect"
     try:
         store = _local_directory(_local_directory(root / ".factory") / "live-usage")
         rows = _host_rows(store)
     except FileNotFoundError:
         rows = []
     except (OSError, ValueError, TypeError):
-        return dict(empty, action="invalid")
+        rows, action = [], "invalid"
+    views = {"host_usage": _usage_totals(rows, action)}
+    if thread := _usage_thread():
+        views["thread_usage"] = _usage_totals(
+            [r for r in rows if r[4] == thread], action
+        )
+    return views
+
+
+def _usage_totals(rows, action):
     if not rows:
-        return dict(empty, action="connect")
+        return dict(
+            sessions=0, tokens_in=None, tokens_out=None, updated_at=None, action=action
+        )
     latest = max(r[2] for r in rows)
     recent = _session_peaks(rows, datetime.now(timezone.utc))
     return dict(
@@ -3400,7 +3348,7 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
             row["status"] == "finished" and row["exit_code"] not in (None, 0)
             for row in operations
         ),
-        "host_usage": _live_host_usage(workspace),
+        **_usage_views(workspace),
         "local_usage": _live_local_usage(workspace),
         "proof_outcomes": _live_proof_outcomes(workspace, window),
     }
@@ -3630,6 +3578,39 @@ def _thread_check(root, row, checkpoint, verified_head):
     }
 
 
+def t3_workspace_summary(activity):
+    """Show attributable thread counters separately from workspace evidence."""
+    if not activity:
+        return []
+    saved = activity["saved_tokens"]
+    savings = f"{saved} saved tokens" if saved is not None else "savings unmeasured"
+    if saved is not None and int(saved) < 0:
+        savings = f"{-int(saved)} additional tokens"
+    measured = activity.get("measured_runs", 0)
+    lines = []
+    if thread := activity.get("thread_usage"):
+        line = "Thread usage · unmeasured"
+        if thread["sessions"]:
+            usd = thread["detail"].get("usd")
+            cost = f"${usd}" if usd is not None else "cost unreported"
+            line = f"Thread usage · {thread['tokens_in']} in · {thread['tokens_out']} out · {cost}"
+        lines.append(line)
+    return [
+        *lines,
+        f"Workspace bricks · {activity['running_bricks']} running · "
+        f"{activity['attention_bricks']} need attention",
+        f"Resolved · commands {activity['resolved_commands']} · stages {activity['resolved_stages']}",
+        f"Worker budget {activity['subprocess_budget']} · {savings}",
+        *(
+            [
+                f"Workspace usage · {activity['tokens_in']} in · {activity['tokens_out']} out · {measured} measured runs"
+            ]
+            if measured
+            else []
+        ),
+    ]
+
+
 def workspace_activity(root: Path, *, checkpoint=None, verified_head=None) -> dict:
     """Advisory aggregates only. No workspace events become thread evidence."""
     from .worker_budget import cpu_kernel_profile
@@ -3639,7 +3620,15 @@ def workspace_activity(root: Path, *, checkpoint=None, verified_head=None) -> di
         assembly = view["assembly"] or {}
         savings, usage = view["token_savings"], view["token_usage"]
         daily = _thread_check(root, view.get("daily_check"), checkpoint, verified_head)
+        thread = {}
+        if (
+            checkpoint
+            and os.getenv("T3CODE_THREAD_ID") == checkpoint.get("thread_id")
+            and _usage_thread()
+        ):
+            thread["thread_usage"] = _usage_views(root)["thread_usage"]
         return {
+            **thread,
             **({"daily_check": daily} if daily else {}),
             "running_bricks": len(view["active_by_brick"]),
             "attention_bricks": sum(

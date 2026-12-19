@@ -7,6 +7,11 @@
       "icon": "play"
     },
     {
+      "name": "Repair missed assertion · send to T3 and recheck",
+      "command": "factory live --root . -- factory first-proof --root . --repair-thread",
+      "icon": "test"
+    },
+    {
       "name": "Daily check · staged",
       "command": "factory live --root . -- factory check --root . --staged",
       "icon": "lint"
