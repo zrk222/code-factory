@@ -81,7 +81,7 @@ def test_marketplace_entry_and_docs_expose_all_supported_coding_agent_installs()
     assert plugins[2] == {
         "name": "code-factory-build-audit",
         "source": "./plugins/muse-code-factory-audit",
-        "description": "Turn a code change into a review brief in Muse. See which checks ran, what they missed and which repair to verify next.",
+        "description": "Review one edit or a busy branch in Muse Code. Check test and security coverage, then choose the next repair to verify.",
         "author": {"name": "Richard Katz", "email": "rkatz22@gmail.com"},
     }
 

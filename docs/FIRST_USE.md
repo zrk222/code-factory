@@ -1,5 +1,9 @@
 # First Use On An Existing Repository
 
+For your first audit, stage one change. For a feature build, [choose Assembly](START_HERE.md#choose-a-workflow) and agree on the acceptance test before implementation.
+
+[10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
+
 Code Factory is most useful when it meets code you already own. Start with one
 small feature or risky workflow, not a whole migration.
 

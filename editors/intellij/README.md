@@ -1,5 +1,9 @@
 # FactoryLine for JetBrains IDEs
 
+New to the project? Follow a finding from the active file to its next check. Reviewing a busy branch? Scope Junie to a Change List and compare results in Live. The companion CLI runs Assembly.
+
+[10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
+
 Your change is ready for a closer look. Open the current diff or active file,
 follow the local findings and evidence, and choose your next repair. Keep an
 agent handoff inside one selected Change List, then bring it back for review

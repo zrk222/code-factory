@@ -1,5 +1,9 @@
 # Product Missions
 
+Use a mission to assemble a named feature. If you only need to audit an existing change, [start with the staged check](START_HERE.md#choose-a-workflow).
+
+[10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
+
 Product Missions turn a PRD into a reviewable path from requirement to outcome.
 The compiler is deterministic and local: it makes no model calls, runs no agent,
 and grants no merge, publish, deploy, connector, credential, or external-message

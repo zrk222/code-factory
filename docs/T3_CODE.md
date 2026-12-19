@@ -1,5 +1,9 @@
 # Run Code Factory in T3 Code
 
+Check a change beside the thread that produced it. For parallel feature work, keep each app’s audit and Assembly progress tied to its own context.
+
+[10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
+
 Install Code Factory and its bricks on the T3 Code environment that owns the
 project. Run `factory doctor --strict` there to check the active installation.
 
