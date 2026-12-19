@@ -9168,7 +9168,7 @@ def test_live_directory_without_file_ids_tracks_replacements(
     from factoryline import live_activity as live
 
     path = tmp_path / name
-    path.write_bytes(b"1")
+    live.write_live_record(path, {"status": "finished", "n": 1})
     initial = path.stat()
     # A Windows DirEntry may report no inode and identical creation/write times.
     metadata = SimpleNamespace(
@@ -9177,7 +9177,7 @@ def test_live_directory_without_file_ids_tracks_replacements(
         st_dev=0,
         st_mtime_ns=1,
         st_ctime_ns=1,
-        st_size=1,
+        st_size=initial.st_size,
     )
     entry = SimpleNamespace(name=name, path=str(path), stat=lambda **kw: metadata)
     with monkeypatch.context() as patch:
@@ -9188,11 +9188,17 @@ def test_live_directory_without_file_ids_tracks_replacements(
             return paths, signature
 
         previous = snapshot()
-        for value in (b"0", b"1"):
-            replacement = tmp_path / "new"
-            replacement.write_bytes(value)
-            os.utime(replacement, ns=(initial.st_atime_ns, initial.st_mtime_ns))
-            os.replace(replacement, path)
+        replace = os.replace
+
+        def preserve_time(source, target):
+            os.utime(source, ns=(initial.st_atime_ns, initial.st_mtime_ns))
+            replace(source, target)
+
+        patch.setattr(os, "replace", preserve_time)
+        for value in (0, 1):
+            live.write_live_record(path, {"status": "finished", "n": value})
+            assert path.stat().st_mtime_ns == initial.st_mtime_ns
+            assert path.stat().st_size == initial.st_size
             current = snapshot()
             assert current[1] != previous[1]
             if name.endswith(".json"):
