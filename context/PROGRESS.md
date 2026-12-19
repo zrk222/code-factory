@@ -1108,3 +1108,8 @@ Durable SpecLine gate receipts for focused feature work.
 - [2026-12-10 15:57] GATE plan mobile-agent-assurance approver=codex tasks=26 sha=afd7252b2f3d33b6
 - [2026-12-10 16:06] GATE spec mobile-agent-assurance approver=codex strict=True sha=a04e0d6b3e9da65a
 - [2026-12-10 16:06] GATE plan mobile-agent-assurance approver=codex tasks=26 sha=a04e0d6b3e9da65a
+- [2026-12-19 14:12] GATE spec meta-connector-rest-v1 approver=codex strict=True sha=100d00eeb6f30458
+- [2026-12-19 14:13] GATE plan meta-connector-rest-v1 approver=codex tasks=5 sha=100d00eeb6f30458
+- [2026-12-19 14:13] Automated Assembly reran the spec gate with the default human label. No human approval was given. Superseded by the explicit Codex record below.
+- [2026-12-19 14:15] GATE spec meta-connector-rest-v1 approver=codex strict=True sha=100d00eeb6f30458
+- [2026-12-19 14:15] GATE plan meta-connector-rest-v1 approver=codex tasks=5 sha=100d00eeb6f30458

@@ -1634,11 +1634,13 @@ def test_published_connector_contract():
 class _StripeSandbox:
     def __init__(self):
         self.sessions = {}
+        self.creates = 0
         self.actions = []
         self.fault = False
         self.charge = dict(paid=True, captured=True, amount_refunded=0, disputed=False)
 
     def create(self, params, key):
+        self.creates += 1
         price = params["line_items"][0]["price"]
         sku = price.removeprefix("price_")
         total, interval = vercel_entrypoint.OFFERS[sku]
@@ -1919,10 +1921,17 @@ def test_commerce_webhook_reconciles_against_current_provider(commerce, monkeypa
     assert "report" not in call(order)[1]
 
 
-def test_commerce_racing_approvals_use_one_session(commerce):
+def test_commerce_racing_approvals_use_one_session(commerce, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
     call, client, _, _ = commerce
+    create = client.create
+
+    def slow_create(*args):
+        time.sleep(0.12)
+        return create(*args)
+
+    monkeypatch.setattr(client, "create", slow_create)
     with ThreadPoolExecutor(max_workers=4) as pool:
         quotes = list(pool.map(lambda _: _order(commerce), range(4)))
         order, approval = quotes[0]
@@ -1931,7 +1940,7 @@ def test_commerce_racing_approvals_use_one_session(commerce):
             pool.map(lambda _: call(order + "/checkout", approval), range(4))
         )
     assert all(s[0] == "200 OK" for s in sessions)
-    assert len(client.sessions) == 1
+    assert len(client.sessions) == client.creates == 1, sessions
     assert len(call("orders")[1]["orders"]) == 1
 
 

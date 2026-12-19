@@ -60,27 +60,7 @@ def app(environ: Mapping[str, Any], start_response: Callable) -> list[bytes]:
     if path.startswith(_PREFIX):
         return _commerce(environ, start_response, path)
     if path == "/api/internal/retention":
-        secret = os.environ.get("CRON_SECRET", "")
-        token = str(environ.get("HTTP_AUTHORIZATION", ""))
-        if (
-            not secret
-            or len(secret) < 32
-            or not compare_digest(token, f"Bearer {secret}")
-        ):
-            body, status = b'{"error":"unauthorized"}', "401 Unauthorized"
-        elif environ.get("REQUEST_METHOD") != "GET":
-            body, status = b'{"error":"not found"}', "404 Not Found"
-        else:
-            deleted = get_meta_connector_app().purge_expired()
-            body = json.dumps(
-                {"schema": "factory.meta.retention.v1", "deleted": deleted}
-            ).encode()
-            status = "200 OK"
-        start_response(
-            status,
-            [("Content-Type", "application/json"), ("Cache-Control", "no-store")],
-        )
-        return [body]
+        return _retention(environ, start_response)
     if path == "/api":
         path = "/"
     elif path.startswith("/api/"):
@@ -184,7 +164,7 @@ def _init_orders(core):
             id TEXT PRIMARY KEY, owner TEXT NOT NULL, slot TEXT UNIQUE, terms TEXT NOT NULL,
             session TEXT UNIQUE, subscription TEXT UNIQUE, payment TEXT UNIQUE,
             refund_pending INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'quoted',
-            revision INTEGER NOT NULL DEFAULT 0,created BIGINT NOT NULL, opened INTEGER NOT NULL DEFAULT 0, delivered INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0)""")
+            lease_until BIGINT NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 0,created BIGINT NOT NULL, opened INTEGER NOT NULL DEFAULT 0, delivered INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0)""")
         db.execute(
             "CREATE INDEX IF NOT EXISTS muse_order_history ON muse_orders(owner,created)"
         )
@@ -381,14 +361,34 @@ def _start_checkout(core, provider, terms):
         "metadata": metadata
     }
     # Reserve before outbound I/O. A timeout cannot free this slot or change price.
+    now = int(time.time())
     with core._db() as db:
-        row = db.execute(
-            "UPDATE muse_orders SET session=? WHERE id=? AND (session IS NULL OR session=?)",
-            ("opening_" + order, order, "opening_" + order),
-        )
-        if row.rowcount != 1:
-            _reject("CHECK_ORDER_STATUS")
-    return _finish_checkout(core, provider, params, order)
+        acquired = db.execute(
+            """UPDATE muse_orders SET session=?,lease_until=?
+            WHERE id=? AND (session IS NULL OR session=?) AND lease_until<=?""",
+            ("opening_" + order, now + 20, order, "opening_" + order, now),
+        ).rowcount
+    if acquired != 1:
+        return _await_checkout(core, order)
+    try:
+        return _finish_checkout(core, provider, params, order)
+    except ProviderUnavailable:
+        with core._db() as db:
+            db.execute(
+                "UPDATE muse_orders SET lease_until=0 WHERE id=? AND session=? AND lease_until=?",
+                (order, "opening_" + order, now + 20),
+            )
+        raise
+
+
+def _await_checkout(core, order):
+    # Never hold a transaction open during Stripe I/O or while waiting on another buyer request.
+    for delay in (0, 0.025, 0.05, 0.1, 0.2, 0.4):
+        time.sleep(delay)
+        session = _read_order(core, order)[1][0]
+        if session and session.startswith("cs_test_"):
+            return session
+    raise ProviderUnavailable
 
 
 def _finish_checkout(core, provider, params, order):
@@ -766,3 +766,23 @@ def _commerce(env, respond, path):
         ],
     )
     return [json.dumps(result).encode()]
+
+
+def _retention(environ, start_response):
+    secret = os.environ.get("CRON_SECRET", "")
+    token = str(environ.get("HTTP_AUTHORIZATION", ""))
+    if not secret or len(secret) < 32 or not compare_digest(token, f"Bearer {secret}"):
+        body, status = b'{"error":"unauthorized"}', "401 Unauthorized"
+    elif environ.get("REQUEST_METHOD") != "GET":
+        body, status = b'{"error":"not found"}', "404 Not Found"
+    else:
+        deleted = get_meta_connector_app().purge_expired()
+        body = json.dumps(
+            {"schema": "factory.meta.retention.v1", "deleted": deleted}
+        ).encode()
+        status = "200 OK"
+    start_response(
+        status,
+        [("Content-Type", "application/json"), ("Cache-Control", "no-store")],
+    )
+    return [body]

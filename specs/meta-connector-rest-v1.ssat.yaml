@@ -18,7 +18,7 @@ modules:
         doc: "Select durable PostgreSQL on stateless hosts and SQLite for local runs."
   - name: meta_connector_vercel
     path: api/index.py
-    imports: [factoryline.meta_connector_api]
+    imports: [factoryline, factoryline.meta_connector_api, factoryline.entitlement_http_server]
     functions:
       - name: app
         args: ["environ: Mapping[str, Any]", "start_response: Callable"]
@@ -37,3 +37,18 @@ invariants:
       - module: meta_connector_vercel
         symbol: app
         max_lines: 30
+  - name: sandbox_only_stripe_keys
+    forbid_pattern: "sk_live|rk_live|os.system|subprocess"
+    scopes:
+      - module: meta_connector_vercel
+        symbol: _provider
+        max_lines: 20
+  - name: checkout_never_runs_security_probes
+    forbid_pattern: "redteam_bridge|subprocess|os.system|agent_key"
+    scopes:
+      - module: meta_connector_vercel
+        symbol: _commerce
+        max_lines: 42
+      - module: meta_connector_vercel
+        symbol: _settled
+        max_lines: 40
