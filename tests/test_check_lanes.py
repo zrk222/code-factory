@@ -115,18 +115,100 @@ def test_unknown_base_is_a_clear_input_error(repo, capsys):
     assert "origin/main" in json.loads(capsys.readouterr().err)["message"]
 
 
-def test_lane_selection_reads_the_check_flags():
-    def pick(**flags):
-        return cda._lane_selection(
-            SimpleNamespace(**{"diff": False, "lanes": None, **flags})
-        )
+def _pick(root, **flags):
+    values = {"diff": False, "lanes": None, "root": str(root), **flags}
+    return cda._lane_selection(SimpleNamespace(**values))
 
-    assert pick(diff=True) == ["lint", "hollow", "security"]
-    assert pick(lanes="hollow, security") == ["hollow", "security"]
-    assert pick() is None
+
+def test_lane_selection_reads_the_check_flags(tmp_path):
+    every = sorted(unit for own in cda._LANE_UNITS.values() for unit in own)
+    assert _pick(tmp_path, diff=True) == (["lint", "hollow", "security"], every)
+    hollow_and_security = ["coverage", "fast-checks", "mutation", "oracles", "semgrep"]
+    assert _pick(tmp_path, lanes="hollow, security") == (
+        ["hollow", "security"],
+        hollow_and_security,
+    )
+    assert _pick(tmp_path) is None
     for bad in (",", "lint,typo"):
-        with pytest.raises(ValueError, match="choose from lint,hollow,security"):
-            pick(lanes=bad)
+        with pytest.raises(ValueError, match="choose from lint = lint,format,types"):
+            _pick(tmp_path, lanes=bad)
+
+
+def test_units_and_skip_pick_a_partial_check_and_factory_toml_sets_the_default(
+    tmp_path,
+):
+    assert _pick(tmp_path, lanes="mutation,semgrep") == (
+        ["hollow", "security"],
+        ["mutation", "semgrep"],
+    )
+    assert _pick(tmp_path, diff=True, skip="hollow,semgrep") == (
+        ["lint", "security"],
+        ["fast-checks", "format", "lint", "types"],
+    )
+    with pytest.raises(ValueError, match="nothing left to run"):
+        _pick(tmp_path, lanes="format", skip="lint")
+    toml = tmp_path / "factory.toml"
+    toml.write_text('[check]\nlanes = ["lint", "coverage"]\nskip = ["format"]\n')
+    assert _pick(tmp_path, diff=True) == (
+        ["lint", "hollow"],
+        ["coverage", "lint", "types"],
+    )
+    # Flags win: --lanes replaces the default lanes, --skip "" clears the default skip.
+    assert _pick(tmp_path, lanes="security") == (
+        ["security"],
+        ["fast-checks", "semgrep"],
+    )
+    assert _pick(tmp_path, diff=True, skip="")[1] == [
+        "coverage",
+        "format",
+        "lint",
+        "types",
+    ]
+    toml.write_text('[check]\nunits = ["lint"]\n')
+    with pytest.raises(ValueError, match="supports lanes and skip"):
+        _pick(tmp_path, diff=True)
+    toml.write_text("[check\n")
+    with pytest.raises(ValueError, match="not valid TOML"):
+        _pick(tmp_path, diff=True)
+
+
+def test_unselected_units_never_run_and_keep_the_last_full_hollow_run(
+    repo, monkeypatch
+):
+    calls = []
+
+    def unit(name, step_name, many=False):
+        def run(ctx):
+            calls.append(name)
+            step = cda._lane_step(step_name, "pass", "stand-in")
+            return [step] if many else step
+
+        return run
+
+    monkeypatch.setattr(cda, "_lane_coverage", unit("coverage", "diff coverage"))
+    monkeypatch.setattr(cda, "_lane_mutation", unit("mutation", "mutation", True))
+    monkeypatch.setattr(cda, "_lane_oracles", unit("oracles", "hollow tests"))
+    (repo / "app.py").write_text(APP_CHANGED, encoding="utf-8")
+    result = cda.run_lanes(repo, "main", ["hollow"], units=["coverage", "oracles"])
+    assert calls == ["coverage", "oracles"]
+    assert result["units"] == ["coverage", "oracles"] and "hollow" not in result
+    assert "Selected units: coverage, oracles" in cda._lane_render(result)
+    assert "hollow" in cda.run_lanes(repo, "main", ["hollow"])
+    assert calls[-3:] == ["coverage", "mutation", "oracles"]
+
+
+def test_skip_flag_reaches_the_check_command(repo, monkeypatch, capsys):
+    from factoryline.cli import _parse_command
+
+    assert _parse_command(["check", "--diff", "--skip", "hollow"])[1].skip == "hollow"
+    _no_tools(monkeypatch)
+    (repo / "app.py").write_text(APP_CHANGED, encoding="utf-8")
+    args = _args(repo, skip="hollow,security,types")
+    assert cda.run_check_lanes(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["units"] == ["format", "lint"]
+    assert [stage["stage"] for stage in result["stages"]] == ["lint"]
+    assert [step["name"] for step in result["stages"][0]["steps"]] == ["lint"]
 
 
 def test_test_files_are_told_apart_from_sources():
@@ -830,3 +912,189 @@ def test_hooks_and_diff_together_print_one_json_document(repo, monkeypatch, caps
 def test_run_check_lanes_without_any_lane_flag_is_an_input_error(repo, capsys):
     assert cda.run_check_lanes(_args(repo, diff=False)) == 2
     assert "give --diff, --lanes or --install-hooks" in capsys.readouterr().err
+
+
+# --- hollow-test loop: survivor records and the MCP tool operations -----------
+
+
+@pytest.fixture(autouse=True)
+def _isolated_cache(tmp_path_factory, monkeypatch):
+    """Hollow runs are cached in the user cache folder; keep tests out of it."""
+    monkeypatch.setenv("FACTORYLINE_CACHE_DIR", str(tmp_path_factory.mktemp("cache")))
+
+
+def test_mutmut_survivors_carry_diff_tests_and_a_stable_id(tmp_path):
+    (tmp_path / "mutants" / "pkg").mkdir(parents=True)
+    (tmp_path / "mutants" / "pkg" / "mod.py").write_text(
+        "def x_sub__mutmut_orig(a, b):\n    return a - b\n\n\n"
+        "def x_sub__mutmut_1(a, b):\n    return a + b\n",
+        encoding="utf-8",
+    )
+    stats = {
+        "tests_by_mangled_function_name": {"pkg.mod.x_sub": ["tests/t.py::test_sub"]}
+    }
+    (tmp_path / "mutants" / "mutmut-stats.json").write_text(json.dumps(stats))
+    targets = [("pkg.mod.x_sub__mutmut_*", "pkg/mod.py", "x_sub", 5)]
+    output = "pkg.mod.x_sub__mutmut_1: survived\npkg.mod.x_sub__mutmut_2: killed\n"
+    step = cda._lane_step("mutation", "pass", "")
+    verdict = cda._lane_mutmut_verdict(step, output, [targets[0][0]], tmp_path, targets)
+    assert verdict["state"] == "fail" and "1 mutant(s) survived" in verdict["detail"]
+    [row] = verdict["survivors"]
+    assert (row["tool"], row["file"], row["symbol"], row["line"]) == (
+        "mutmut",
+        "pkg/mod.py",
+        "sub",
+        5,
+    )
+    assert "-    return a - b" in row["unified_diff"]
+    assert "+    return a + b" in row["unified_diff"]
+    assert row["covering_tests"] == ["tests/t.py::test_sub"]
+    again = cda._lane_mutmut_verdict(step, output, [targets[0][0]], tmp_path, targets)
+    assert again["survivors"][0]["mutant_id"] == row["mutant_id"]
+    assert len(row["mutant_id"]) == 16
+
+
+def test_stryker_survivors_read_the_report_source_and_covering_tests(tmp_path):
+    location = {"start": {"line": 1, "column": 30}, "end": {"line": 1, "column": 35}}
+    mutant = {
+        "id": "1",
+        "mutatorName": "ArithmeticOperator",
+        "replacement": "a - b",
+        "status": "Survived",
+        "coveredBy": ["t1"],
+        "location": location,
+    }
+    test = {
+        "id": "t1",
+        "name": "adds",
+        "location": {"start": {"line": 3}, "end": {"line": 5}},
+    }
+    report = {
+        "files": {
+            "src/math.ts": {
+                "source": "export const add = (a, b) => a + b;\n",
+                "mutants": [mutant, {**mutant, "id": "2", "status": "Killed"}],
+            }
+        },
+        "testFiles": {"test/math.spec.ts": {"tests": [test]}},
+    }
+    folder = tmp_path / "reports" / "mutation"
+    folder.mkdir(parents=True)
+    (folder / "mutation.json").write_text(json.dumps(report), encoding="utf-8")
+    step = cda._lane_step("mutation", "pass", "")
+    verdict = cda._lane_stryker_verdict({"root": tmp_path}, step, started=0)
+    assert verdict["state"] == "fail"
+    [row] = verdict["survivors"]
+    assert (row["tool"], row["file"], row["line"]) == ("stryker", "src/math.ts", 1)
+    assert "-export const add = (a, b) => a + b;" in row["unified_diff"]
+    assert "+export const add = (a, b) => a - b;" in row["unified_diff"]
+    assert row["covering_tests"] == ["test/math.spec.ts::adds"]
+    assert row["test_locations"][0]["start_line"] == 3
+
+
+def test_sabotage_survivor_only_for_a_real_missed_break():
+    act = {
+        "schema": "factory.first-proof.v1",
+        "demo": False,
+        "marker": "HOLLOW_TEST_DETECTED",
+        "subject": {
+            "test": "tests/test_app.py::test_sub",
+            "function": "app.py:sub",
+            "mutation": {
+                "line": 7,
+                "original": "    return result",
+                "broken": "    return None",
+            },
+        },
+    }
+    [row] = cda._lane_sabotage_survivors({"activation": act})
+    assert (row["tool"], row["file"], row["symbol"], row["line"]) == (
+        "sabotage",
+        "app.py",
+        "sub",
+        7,
+    )
+    assert "+    return None" in row["unified_diff"]
+    assert row["covering_tests"] == ["tests/test_app.py::test_sub"]
+    caught = {**act, "marker": "TEST_CAUGHT_BREAK"}
+    assert cda._lane_sabotage_survivors({"activation": caught}) == []
+    assert cda._lane_sabotage_survivors({"activation": {**act, "demo": True}}) == []
+    assert cda._lane_sabotage_survivors(None) == []
+
+
+def _hollow_repo(repo, monkeypatch):
+    """A changed app.py and a stand-in hollow lane whose survivors a test controls."""
+    (repo / "app.py").write_text(APP_CHANGED, encoding="utf-8")
+    survivor = cda._lane_survivor(
+        "sabotage",
+        "app.py",
+        "sub",
+        6,
+        "result -> None",
+        "a diff",
+        ["tests/test_app.py::t"],
+    )
+    alive = [survivor]
+
+    def hollow(ctx):
+        step = cda._lane_step("mutation", "fail" if alive else "pass", "stand-in")
+        return [{**step, "survivors": list(alive)}]
+
+    monkeypatch.setitem(cda._LANE_RUNNERS, "hollow", hollow)
+    return survivor, alive
+
+
+def test_hollow_loop_reports_diffs_rejects_stale_snapshots_and_verifies_kills(
+    repo, monkeypatch
+):
+    survivor, alive = _hollow_repo(repo, monkeypatch)
+    with pytest.raises(cda.HollowUnavailable, match="factory check --lanes hollow"):
+        cda.hollow_status(repo)
+    assert cda.run_lanes(repo, "main", ["hollow"])["hollow"]["survivors"] == 1
+    status = cda.hollow_status(repo)
+    assert status["state"] == "survivors"
+    assert status["survivors"][0]["mutant_id"] == survivor["mutant_id"]
+    snapshot = status["snapshot_sha"]
+    detail = cda.hollow_mutant(repo, survivor["mutant_id"], snapshot)
+    assert (
+        detail["unified_diff"] == "a diff"
+        and "Change tests only" in detail["instruction"]
+    )
+    with pytest.raises(cda.HollowUnavailable, match="not a survivor"):
+        cda.hollow_mutant(repo, "0" * 16, snapshot)
+    # A test-only fix makes the snapshot stale until verify_fix reruns the lane.
+    test_file = repo / "tests" / "test_app.py"
+    test_file.write_text(TEST_ADD + "\n\ndef test_sub():\n    pass\n", encoding="utf-8")
+    assert cda.hollow_status(repo)["state"] == "stale"
+    with pytest.raises(cda.HollowUnavailable, match="no longer current"):
+        cda.hollow_mutant(repo, survivor["mutant_id"], snapshot)
+    alive.clear()
+    verified = cda.hollow_verify(repo, snapshot)
+    assert verified["state"] == "killed"
+    assert verified["killed"] == [survivor["mutant_id"]]
+    assert cda.hollow_status(repo)["state"] == "clean"
+    with pytest.raises(cda.HollowUnavailable, match="not the latest"):
+        cda.hollow_verify(repo, snapshot)
+
+
+def test_verify_fix_refuses_production_edits_and_opens_the_circuit(repo, monkeypatch):
+    survivor, _ = _hollow_repo(repo, monkeypatch)
+    cda.run_lanes(repo, "main", ["hollow"])
+    cda.run_lanes(repo, "main", ["hollow"])  # a plain rerun is not a fix attempt
+    status = cda.hollow_status(repo)
+    assert status["survivors"][0]["fix_attempts"] == 0
+    snapshot = status["snapshot_sha"]
+    (repo / "app.py").write_text(
+        APP_CHANGED.replace("a - b", "b - a"), encoding="utf-8"
+    )
+    with pytest.raises(cda.HollowUnavailable, match="Production file"):
+        cda.hollow_verify(repo, snapshot)
+    (repo / "app.py").write_text(APP_CHANGED, encoding="utf-8")
+    for _ in range(3):
+        verified = cda.hollow_verify(repo, snapshot)
+        snapshot = verified["snapshot_sha"]
+    [row] = verified["surviving"]
+    assert row["mutant_id"] == survivor["mutant_id"]
+    assert row["fix_attempts"] == 3 and row["circuit_open"] is True
+    assert "ask a human" in verified["next_action"]
+    assert "ask a human" in cda.hollow_status(repo)["next_action"]

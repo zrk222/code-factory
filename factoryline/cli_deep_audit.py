@@ -2500,23 +2500,45 @@ def _lane_read(path: Path) -> str:
 # Stage 1: fast feedback -----------------------------------------------------
 
 
+def _lane_wants(ctx: dict, unit: str) -> bool:
+    """Whether a unit was selected (``--lanes``, ``--skip`` or factory.toml)."""
+    return ctx.get("units") is None or unit in ctx["units"]
+
+
+def _lane_units(ctx: dict, units) -> list[dict]:
+    """Run only the selected (unit, runner) pairs; each runner returns steps."""
+    return [step for unit, run in units if _lane_wants(ctx, unit) for step in run()]
+
+
+def _lane_ruff(ctx: dict) -> list[dict]:
+    wanted = [unit for unit in ("lint", "format") if _lane_wants(ctx, unit)]
+    ruff = _lane_tool(ctx["root"], "ruff") if wanted else None
+    if not wanted or ruff is None:
+        return [_lane_missing("lint", "ruff")] if wanted else []
+    files = ["--force-exclude", *ctx["py"]]
+    steps = (
+        [_lane_exec(ctx, "lint", [ruff, "check", *files])] if "lint" in wanted else []
+    )
+    if "format" in wanted and _lane_ruff_formats(ctx["root"]):
+        steps.append(_lane_exec(ctx, "format", [ruff, "format", "--check", *files]))
+    return steps
+
+
 def _lane_fast(ctx: dict) -> list[dict]:
-    steps = []
-    if ctx["py"]:
-        ruff = _lane_tool(ctx["root"], "ruff")
-        if ruff is None:
-            steps.append(_lane_missing("lint", "ruff"))
-        else:
-            files = ["--force-exclude", *ctx["py"]]
-            steps.append(_lane_exec(ctx, "lint", [ruff, "check", *files]))
-            if _lane_ruff_formats(ctx["root"]):
-                format_check = [ruff, "format", "--check", *files]
-                steps.append(_lane_exec(ctx, "format", format_check))
-        steps.append(_lane_python_types(ctx))
-    if ctx["js"]:
-        steps.append(_lane_js_lint(ctx))
-        steps.append(_lane_tsc(ctx))
-    return steps or [_lane_na("lint", "no Python or TS/JS files changed")]
+    py, js = bool(ctx["py"]), bool(ctx["js"])
+    steps = _lane_ruff(ctx) if py else []
+    steps += _lane_units(
+        ctx,
+        (
+            ("types", lambda: [_lane_python_types(ctx)] if py else []),
+            ("lint", lambda: [_lane_js_lint(ctx)] if js else []),
+            ("types", lambda: [_lane_tsc(ctx)] if js else []),
+        ),
+    )
+    detail = (
+        "no selected check applies" if py or js else "no Python or TS/JS files changed"
+    )
+    return steps or [_lane_na("lint", detail)]
 
 
 def _lane_ruff_formats(root: Path) -> bool:
@@ -2582,7 +2604,14 @@ def _lane_tsc(ctx: dict) -> dict:
 
 
 def _lane_anti_hollow(ctx: dict) -> list[dict]:
-    return [_lane_coverage(ctx), *_lane_mutation(ctx), _lane_oracles(ctx)]
+    return _lane_units(
+        ctx,
+        (
+            ("coverage", lambda: [_lane_coverage(ctx)]),
+            ("mutation", lambda: _lane_mutation(ctx)),
+            ("oracles", lambda: [_lane_oracles(ctx)]),
+        ),
+    )
 
 
 def _lane_sources(ctx: dict, key: str) -> list[str]:
@@ -2738,15 +2767,20 @@ def _lane_mutation(ctx: dict) -> list[dict]:
     return steps or [_lane_na("mutation", "no changed source functions")]
 
 
-def _lane_mutmut_patterns(ctx: dict, sources: list[str]) -> list[str]:
-    """mutmut 3 mutant names for the changed functions (class methods use ǁ)."""
-    patterns = []
+def _lane_mutmut_targets(ctx: dict, sources: list[str]) -> list[tuple]:
+    """(name glob, file, mangled function, first line) per changed function."""
+    targets = []
     for name in sources:
         module = ".".join(Path(name).with_suffix("").parts).removeprefix("src.")
-        for owner, function, _, _ in _lane_changed_functions(ctx, name):
+        for owner, function, first, _ in _lane_changed_functions(ctx, name):
             mangled = f"x\u01c1{owner}\u01c1{function}" if owner else f"x_{function}"
-            patterns.append(f"{module}.{mangled}__mutmut_*")
-    return patterns
+            targets.append((f"{module}.{mangled}__mutmut_*", name, mangled, first))
+    return targets
+
+
+def _lane_mutmut_patterns(ctx: dict, sources: list[str]) -> list[str]:
+    """mutmut 3 mutant names for the changed functions (class methods use ǁ)."""
+    return [target[0] for target in _lane_mutmut_targets(ctx, sources)]
 
 
 def _lane_mutmut(ctx: dict, sources: list[str]) -> dict | None:
@@ -2754,7 +2788,8 @@ def _lane_mutmut(ctx: dict, sources: list[str]) -> dict | None:
     # mutmut refuses native Windows; CF's sabotage lane covers that case.
     if exe is None or not _LANE_MUTMUT_NATIVE:
         return None
-    patterns = _lane_mutmut_patterns(ctx, sources)
+    targets = _lane_mutmut_targets(ctx, sources)
+    patterns = [target[0] for target in targets]
     if not patterns:
         return _lane_na("mutation", "no changed Python functions")
     step = _lane_exec(ctx, "mutation", [exe, "run", *patterns])
@@ -2763,10 +2798,13 @@ def _lane_mutmut(ctx: dict, sources: list[str]) -> dict | None:
     results = _lane_exec(ctx, "mutation", [exe, "results"])
     if results["state"] != "pass":
         return results
-    return _lane_mutmut_verdict(step, ctx.get("last_output", ""), patterns)
+    output = ctx.get("last_output", "")
+    return _lane_mutmut_verdict(step, output, patterns, ctx["root"], targets)
 
 
-def _lane_mutmut_verdict(step: dict, output: str, patterns: list[str]) -> dict:
+def _lane_mutmut_verdict(
+    step: dict, output: str, patterns: list[str], root=None, targets=()
+) -> dict:
     import fnmatch
 
     names = [row.split(":", 1)[0].strip() for row in output.splitlines()]
@@ -2779,7 +2817,8 @@ def _lane_mutmut_verdict(step: dict, output: str, patterns: list[str]) -> dict:
         return {**step, "detail": "every mutant of the changed functions was killed"}
     shown = ", ".join(survived[:5]) + (" ..." if len(survived) > 5 else "")
     detail = f"{len(survived)} mutant(s) survived, so a test would miss them: {shown}"
-    return {**step, "state": "fail", "detail": detail}
+    found = _lane_mutmut_survivors(Path(root), survived, targets) if root else []
+    return {**step, "state": "fail", "detail": detail, "survivors": found}
 
 
 def _lane_stryker(ctx: dict, sources: list[str]) -> dict | None:
@@ -2820,7 +2859,8 @@ def _lane_stryker_verdict(ctx: dict, step: dict, started: float = 0.0) -> dict:
     try:
         if report.stat().st_mtime < started - 1:
             raise ValueError("stale report")
-        files = json.loads(report.read_text(encoding="utf-8"))["files"]
+        payload = json.loads(report.read_text(encoding="utf-8"))
+        files = payload["files"]
         alive = [
             f"{name}:{mutant['location']['start']['line']}"
             for name, row in files.items()
@@ -2832,7 +2872,11 @@ def _lane_stryker_verdict(ctx: dict, step: dict, started: float = 0.0) -> dict:
     if not alive:
         return {**step, "detail": "every mutant of the changed lines was killed"}
     detail = f"{len(alive)} mutant(s) survived: " + ", ".join(alive[:5])
-    return {**step, "state": "fail", "detail": detail}
+    try:
+        found = _lane_stryker_survivors(payload)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        found = []  # records are extra detail; the verdict above stands
+    return {**step, "state": "fail", "detail": detail, "survivors": found}
 
 
 def _lane_sabotage(ctx: dict, missing: list[str]) -> dict:
@@ -2864,7 +2908,374 @@ def _lane_sabotage(ctx: dict, missing: list[str]) -> dict:
     lane = lane_sabotage(payload)
     state = {"pass": "pass", "fail": "fail"}.get(lane["verdict"], "warn")
     detail = why + "used CF's sabotage lane: " + lane["detail"]
-    return {**step, "state": state, "detail": detail}
+    found = _lane_sabotage_survivors(payload)
+    return {**step, "state": state, "detail": detail, "survivors": found}
+
+
+# Hollow-lane survivors ------------------------------------------------------
+# Structured records of surviving mutants, cached per workspace in the user
+# cache folder (never in the repository) for `factory mcp serve --profile hollow`.
+
+HOLLOW_SCHEMA = "factory.hollow-run.v1"
+HOLLOW_RERUN = "factory check --lanes hollow --json"
+_HOLLOW_KEEP = 50  # survivor records kept per run; the count stays exact
+_HOLLOW_MAX_FIX_ATTEMPTS = 3
+_HOLLOW_HIDDEN = ("__pycache__", ".")
+_HOLLOW_UNFINISHED = frozenset({"error", "warn", "skip"})
+_HOLLOW_SUMMARY = (
+    "mutant_id",
+    "tool",
+    "file",
+    "symbol",
+    "line",
+    "fix_attempts",
+    "circuit_open",
+)
+
+
+class HollowUnavailable(ValueError):
+    """No current hollow-lane run to answer from; rerun the lane."""
+
+
+def _lane_survivor(tool, file, symbol, line, mutation, diff="", tests=()) -> dict:
+    """One surviving mutant; its id ignores tests, so it holds while tests change."""
+    key = "\0".join((tool, file, symbol, str(line), mutation))
+    return {
+        "mutant_id": hashlib.sha256(key.encode("utf-8")).hexdigest()[:16],
+        "tool": tool,
+        "file": file,
+        "symbol": symbol,
+        "line": int(line or 0),
+        "mutation": mutation,
+        "unified_diff": diff,
+        "covering_tests": sorted({test for test in tests if test}),
+    }
+
+
+def _lane_unified(file: str, old: list[str], new: list[str]) -> str:
+    import difflib
+
+    lines = difflib.unified_diff(old, new, f"a/{file}", f"b/{file}", lineterm="", n=1)
+    return "\n".join(lines) + "\n" if old != new else ""
+
+
+def _lane_mutmut_diff(root: Path, file: str, mutant: str, mangled: str) -> str:
+    """A mutant against its original, read from mutmut's mutants/ copy."""
+    source = _lane_read(root / "mutants" / file)
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return ""
+    wanted, bodies = {mutant, f"{mangled}__mutmut_orig"}, {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name in wanted and node.body:
+                segment = ast.get_source_segment(source, node) or ""
+                bodies[node.name] = segment.splitlines()[1:]
+    old, new = bodies.get(f"{mangled}__mutmut_orig"), bodies.get(mutant)
+    return _lane_unified(file, old, new) if old and new else ""
+
+
+def _lane_mutmut_survivors(root: Path, names: list[str], targets) -> list[dict]:
+    import fnmatch
+
+    try:
+        stats = json.loads(_lane_read(root / "mutants" / "mutmut-stats.json") or "{}")
+        covering = dict(stats.get("tests_by_mangled_function_name") or {})
+    except (ValueError, AttributeError, TypeError):
+        covering = {}
+    rows = []
+    for name in names[:_HOLLOW_KEEP]:
+        match = [row for row in targets if fnmatch.fnmatchcase(name, row[0])]
+        if not match:
+            continue
+        _, file, mangled, line = match[0]
+        symbol = ".".join(mangled.split("\u01c1")[1:]) or mangled.removeprefix("x_")
+        diff = _lane_mutmut_diff(root, file, name.rsplit(".", 1)[-1], mangled)
+        tests = covering.get(name.rsplit("__mutmut_", 1)[0]) or ()
+        rows.append(_lane_survivor("mutmut", file, symbol, line, name, diff, tests))
+    return rows
+
+
+def _lane_stryker_tests(report: dict) -> dict:
+    tests = {}
+    for path, row in (report.get("testFiles") or {}).items():
+        for test in (row or {}).get("tests") or ():
+            start = ((test.get("location") or {}).get("start") or {}).get("line", 0)
+            end = ((test.get("location") or {}).get("end") or {}).get("line", start)
+            node = f"{path}::{test.get('name', test.get('id'))}"
+            tests[test.get("id")] = (node, path, start, end)
+    return tests
+
+
+def _lane_stryker_survivor(name: str, lines: list[str], mutant: dict, tests) -> dict:
+    start = mutant["location"]["start"]
+    end = mutant["location"].get("end") or {**start, "column": start.get("column", 1)}
+    old = lines[start["line"] - 1 : end["line"]]
+    joined = "\n".join(old)
+    cut = sum(len(line) + 1 for line in old[:-1]) + end["column"] - 1
+    replacement = str(mutant.get("replacement", ""))
+    new = (joined[: start["column"] - 1] + replacement + joined[cut:]).split("\n")
+    known = [tests[test] for test in mutant.get("coveredBy") or () if test in tests]
+    mutation = f"{mutant.get('mutatorName', 'mutation')}: {replacement}"
+    diff = _lane_unified(name, old, new) if old else ""
+    row = _lane_survivor("stryker", name, "", start["line"], mutation, diff)
+    row["covering_tests"] = sorted({test[0] for test in known})
+    row["test_locations"] = [
+        {"test_node_id": node, "file": path, "start_line": a, "end_line": b}
+        for node, path, a, b in sorted(set(known))
+    ]
+    return row
+
+
+def _lane_stryker_survivors(report: dict) -> list[dict]:
+    tests, rows = _lane_stryker_tests(report), []
+    for name, row in report["files"].items():
+        lines = str(row.get("source", "")).splitlines()
+        for mutant in row.get("mutants", ()):
+            if mutant.get("status") in {"Survived", "NoCoverage"}:
+                rows.append(_lane_stryker_survivor(name, lines, mutant, tests))
+    return rows[:_HOLLOW_KEEP]
+
+
+def _lane_sabotage_survivors(payload: object) -> list[dict]:
+    """The sabotage lane's missed break, when First Proof found a hollow test."""
+    act = payload.get("activation") if isinstance(payload, dict) else None
+    if not isinstance(act, dict) or act.get("demo") is not False:
+        return []
+    if act.get("marker") != "HOLLOW_TEST_DETECTED":
+        return []
+    subject = act.get("subject") if isinstance(act.get("subject"), dict) else {}
+    mutation = (
+        subject.get("mutation") if isinstance(subject.get("mutation"), dict) else {}
+    )
+    file, _, symbol = str(subject.get("function", "")).partition(":")
+    line = int(mutation.get("line") or 0)
+    old, new = str(mutation.get("original", "")), str(mutation.get("broken", ""))
+    diff = f"--- a/{file}\n+++ b/{file}\n@@ -{line} +{line} @@\n-{old}\n+{new}\n"
+    what = f"{old.strip()} -> {new.strip()}"
+    test = [str(subject["test"])] if subject.get("test") else []
+    return [_lane_survivor("sabotage", file, symbol, line, what, diff, test)]
+
+
+def _hollow_snapshot(root: Path, merge_base: str, files) -> str:
+    """Contents of the changed and covering files, plus their folders' file names."""
+    digest, folders = hashlib.sha256(merge_base.encode("utf-8")), set()
+    for name in sorted(set(files)):
+        folders.add((Path(root) / name).parent)
+        digest.update(f"\0{name}\0{_hollow_file_sha(root, name)}".encode("utf-8"))
+    for folder in sorted(folders):
+        try:
+            names = sorted(
+                n for n in os.listdir(folder) if not n.startswith(_HOLLOW_HIDDEN)
+            )
+        except OSError:
+            names = []
+        digest.update(("\0" + "/".join(names)).encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _hollow_cache(root: Path) -> Path:
+    from .ops_telemetry import _provenance_cache_dir
+
+    tag = hashlib.sha256(str(Path(root).resolve()).encode("utf-8")).hexdigest()[:16]
+    return _provenance_cache_dir() / f"hollow-{tag}.json"
+
+
+def read_hollow_run(root: Path) -> dict | None:
+    """The workspace's latest hollow-lane run, or None."""
+    try:
+        run = json.loads(_hollow_cache(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return run if isinstance(run, dict) and run.get("schema") == HOLLOW_SCHEMA else None
+
+
+def _hollow_file_sha(root: Path, name: str) -> str:
+    """Content hash; a line-ending-only change (an editor's revert) is no edit."""
+    try:
+        data = (Path(root) / name).read_bytes().replace(b"\r\n", b"\n")
+    except OSError:
+        return "-"
+    return hashlib.sha256(data).hexdigest()
+
+
+def _hollow_attempts(survivors: list[dict], previous: dict, attempt: bool):
+    """Failed test-fix attempts per surviving mutant; only verify_fix reruns count."""
+    earlier, counts, rows = previous.get("fix_attempts", {}), {}, []
+    for row in survivors:
+        count = int(earlier.get(row["mutant_id"], 0)) + int(attempt)
+        counts[row["mutant_id"]] = count
+        circuit = count >= _HOLLOW_MAX_FIX_ATTEMPTS
+        rows.append({**row, "fix_attempts": count, "circuit_open": circuit})
+    return rows, counts
+
+
+def _record_hollow_run(ctx: dict, stage: dict) -> dict:
+    """Cache this hollow run for the MCP hollow loop; return a short summary."""
+    from datetime import datetime, timezone
+
+    root, steps = ctx["root"], stage["steps"]
+    survivors = [row for step in steps for row in step.get("survivors", ())]
+    mutation = [step for step in steps if step["name"] == "mutation"]
+    complete = bool(mutation) and all(
+        s["state"] not in _HOLLOW_UNFINISHED for s in mutation
+    )
+    sources = [name for name in ctx["files"] if name in ctx["py"] + ctx["js"]]
+    previous = read_hollow_run(root) or {}
+    if previous.get("merge_base") != ctx["merge_base"]:
+        previous = {}
+    tests = {test.split("::")[0] for row in survivors for test in row["covering_tests"]}
+    files = sorted(set(ctx["files"]) | tests)
+    ids = {row["mutant_id"] for row in survivors}
+    rows, attempts = _hollow_attempts(
+        survivors, previous, ctx.get("hollow_attempt", False)
+    )
+    earlier = {row["mutant_id"] for row in previous.get("survivors", ())}
+    run = {
+        "schema": HOLLOW_SCHEMA,
+        "root": str(root),
+        "base": ctx["base"],
+        "merge_base": ctx["merge_base"],
+        "snapshot_sha": _hollow_snapshot(root, ctx["merge_base"], files),
+        "files": files,
+        "production": {
+            name: _hollow_file_sha(root, name)
+            for name in sources
+            if not _lane_is_test(name)
+        },
+        "observed_at": datetime.now(timezone.utc).isoformat(),
+        "state": stage["state"],
+        "complete": complete,
+        "verdict": stage["verdict"],
+        "survivor_count": len(survivors),
+        "survivors": rows[:_HOLLOW_KEEP],
+        "killed": sorted(earlier - ids) if complete else [],
+        "fix_attempts": attempts,
+    }
+    try:
+        cache = _hollow_cache(root)
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(run, indent=1), encoding="utf-8")
+    except OSError as exc:
+        return {"snapshot_sha": run["snapshot_sha"], "cached": False, "error": str(exc)}
+    return {
+        "snapshot_sha": run["snapshot_sha"],
+        "survivors": len(survivors),
+        "cached": True,
+    }
+
+
+def _hollow_current(root: Path) -> tuple[dict, str]:
+    run = read_hollow_run(root)
+    if run is None:
+        raise HollowUnavailable(
+            f"No hollow-lane run for this workspace yet. Run `{HOLLOW_RERUN}` first."
+        )
+    return run, _hollow_snapshot(root, run["merge_base"], run["files"])
+
+
+def _hollow_next(state: str, rows: list[dict]) -> str:
+    stuck = [row["mutant_id"] for row in rows if row["circuit_open"]]
+    if stuck:
+        return (
+            f"{len(stuck)} mutant(s) survived {_HOLLOW_MAX_FIX_ATTEMPTS} fix attempts "
+            f"({', '.join(stuck)}): stop and ask a human."
+        )
+    return {
+        "incomplete": "The mutation step did not finish; install mutmut or StrykerJS, "
+        f"or read the verdict, then rerun `{HOLLOW_RERUN}`.",
+        "stale": "Files changed since this run. Call factory.verify_fix with this "
+        "snapshot_sha to rerun the hollow lane.",
+        "survivors": "Call factory.mutant_diff for each mutant_id, strengthen the "
+        "covering tests only, then call factory.verify_fix.",
+    }.get(state, "No surviving mutants in the changed functions.")
+
+
+def hollow_status(root: Path) -> dict:
+    """factory.hollow_status: the latest hollow run, and whether it is still current."""
+    run, current = _hollow_current(root)
+    rows = [{key: row[key] for key in _HOLLOW_SUMMARY} for row in run["survivors"]]
+    stale = current != run["snapshot_sha"]
+    state = "stale" if stale else "survivors" if rows else "clean"
+    state = state if run["complete"] or rows else "incomplete"
+    return {
+        "schema": "factory.hollow-status.v1",
+        "state": state,
+        "snapshot_sha": run["snapshot_sha"],
+        "stale": stale,
+        "observed_at": run["observed_at"],
+        "verdict": run["verdict"],
+        "survivor_count": run["survivor_count"],
+        "survivors": rows,
+        "killed": run["killed"],
+        "next_action": _hollow_next(state, rows),
+    }
+
+
+def hollow_mutant(root: Path, mutant_id: str, snapshot_sha: str) -> dict:
+    """factory.mutant_diff: one survivor's diff and tests, for a current snapshot."""
+    run, current = _hollow_current(root)
+    if snapshot_sha != run["snapshot_sha"] or current != snapshot_sha:
+        raise HollowUnavailable(
+            "That snapshot is no longer current. Call factory.hollow_status for the "
+            "latest snapshot_sha, or factory.verify_fix if you changed tests."
+        )
+    row = next((r for r in run["survivors"] if r["mutant_id"] == mutant_id), None)
+    if row is None:
+        raise HollowUnavailable(
+            f"{mutant_id} is not a survivor of this run. Call factory.hollow_status."
+        )
+    tests = ", ".join(row["covering_tests"]) or f"a test that calls {row['file']}"
+    return {
+        "schema": "factory.hollow-mutant.v1",
+        "snapshot_sha": snapshot_sha,
+        **row,
+        "instruction": f"Change tests only: make {tests} fail on this mutant. "
+        f"Do not edit {row['file']}; factory.verify_fix refuses production changes.",
+    }
+
+
+def hollow_verify(root: Path, snapshot_sha: str, mutant_ids=None) -> dict:
+    """factory.verify_fix: refuse production edits, rerun the lane, report kills."""
+    run = read_hollow_run(root)
+    if run is None or run["snapshot_sha"] != snapshot_sha:
+        raise HollowUnavailable(
+            "That snapshot is not the latest hollow run. Call factory.hollow_status."
+        )
+    changed = [
+        name
+        for name, sha in run["production"].items()
+        if _hollow_file_sha(root, name) != sha
+    ]
+    if changed:
+        raise HollowUnavailable(
+            f"Production file(s) changed since the hollow run: {', '.join(changed)}. "
+            "factory.verify_fix accepts test-only fixes: revert those edits, or "
+            f"rerun `{HOLLOW_RERUN}` to start a new run."
+        )
+    wanted = set(mutant_ids or [row["mutant_id"] for row in run["survivors"]])
+    result = run_lanes(root, run["base"], ["hollow"], attempt=True)
+    after = read_hollow_run(root) or {"survivors": [], "snapshot_sha": None}
+    alive = {row["mutant_id"]: row for row in after["survivors"]}
+    surviving = [
+        {k: alive[i][k] for k in _HOLLOW_SUMMARY} for i in sorted(wanted & set(alive))
+    ]
+    state = "survivors" if alive else "killed"
+    return {
+        "schema": "factory.hollow-verify.v1",
+        "state": state,
+        "snapshot_sha": after["snapshot_sha"],
+        "previous_snapshot_sha": snapshot_sha,
+        "verdict": result["verdict"],
+        "seconds": result["seconds"],
+        "killed": sorted(wanted - set(alive)),
+        "surviving": surviving,
+        "new_survivors": sorted(
+            set(alive) - {r["mutant_id"] for r in run["survivors"]}
+        ),
+        "next_action": _hollow_next(state, list(alive.values())),
+    }
 
 
 def _lane_oracles(ctx: dict) -> dict:
@@ -2901,7 +3312,13 @@ def _lane_oracles(ctx: dict) -> dict:
 
 
 def _lane_security(ctx: dict) -> list[dict]:
-    return [_lane_semgrep(ctx), _lane_fast_checks(ctx)]
+    return _lane_units(
+        ctx,
+        (
+            ("semgrep", lambda: [_lane_semgrep(ctx)]),
+            ("fast-checks", lambda: [_lane_fast_checks(ctx)]),
+        ),
+    )
 
 
 def _lane_semgrep(ctx: dict) -> dict:
@@ -3007,12 +3424,11 @@ def lane_context(root: Path, base: str) -> dict:
     }
 
 
-def run_lanes(root: Path, base: str, stages=None, strict: bool = False) -> dict:
-    """Run the selected diff-scoped gates in order and stop after a failure."""
+def _lane_run_stages(ctx: dict, stages, strict: bool) -> list[dict]:
+    """Each selected stage in order; a failed stage blocks the later ones."""
     import time
 
-    ctx = lane_context(root, base)
-    results, blocked, began = [], None, time.monotonic()
+    results, blocked = [], None
     for stage, runner in _LANE_RUNNERS.items():
         if stages and stage not in stages:
             continue
@@ -3024,13 +3440,36 @@ def run_lanes(root: Path, base: str, stages=None, strict: bool = False) -> dict:
         record = _lane_stage(stage, steps, time.monotonic() - started, strict)
         results.append(record)
         blocked = record["title"] if record["state"] == "fail" else None
+    return results
+
+
+def _lane_hollow_record(ctx: dict, results: list[dict]) -> dict:
+    """Cache a hollow run for the MCP loop; partial runs keep the last full one."""
+    hollow = [r for r in results if r["stage"] == "hollow" and r["state"] != "not-run"]
+    if not hollow or not _lane_wants(ctx, "mutation"):
+        return {}
+    return {"hollow": _record_hollow_run(ctx, hollow[0])}
+
+
+def run_lanes(
+    root: Path, base: str, stages=None, strict=False, attempt=False, units=None
+) -> dict:
+    """Run the selected diff-scoped gates in order and stop after a failure."""
+    import time
+
+    began = time.monotonic()
+    ctx = {**lane_context(root, base), "hollow_attempt": attempt}
+    ctx["units"] = frozenset(units) if units else None
+    results = _lane_run_stages(ctx, stages, strict)
     failed = any(record["state"] == "fail" for record in results)
     return {
+        **_lane_hollow_record(ctx, results),
         "schema": LANES_SCHEMA,
         "base": base,
         "merge_base": ctx["merge_base"],
         "changed_files": ctx["files"],
         "strict": strict,
+        "units": sorted(ctx["units"]) if ctx["units"] else "all",
         "verdict": "FAIL" if failed else "PASS",
         "seconds": round(time.monotonic() - began, 2),
         "stages": results,
@@ -3047,6 +3486,8 @@ def _lane_render(result: dict) -> str:
         for step in stage["steps"]:
             detail = step["detail"].replace("\n", "\n           ")
             lines.append(f"  {step['state']:>7}  {step['name']}: {detail}")
+    if result.get("units", "all") != "all":
+        lines.append(f"Selected units: {', '.join(result['units'])}")
     lines.append(f"Verdict: {result['verdict']} in {result['seconds']:.1f} s")
     if result.get("receipt"):
         lines.append(f"Receipt: {result['receipt']['path']}")
@@ -3215,29 +3656,76 @@ def _lane_print(text: str, stream=None) -> None:
     print(text.encode(encoding, "replace").decode(encoding), file=stream)
 
 
-def _lane_selection(args: Any) -> list[str] | None:
-    """Return the lanes ``--lanes``/``--diff`` ask for; None means hooks only."""
-    if args.diff:
-        return list(_LANE_RUNNERS)
-    if not args.lanes:
+_LANE_UNITS = {
+    "lint": ("lint", "format", "types"),
+    "hollow": ("coverage", "mutation", "oracles"),
+    "security": ("semgrep", "fast-checks"),
+}
+_LANE_CHOICES = "; ".join(f"{lane} = {','.join(u)}" for lane, u in _LANE_UNITS.items())
+
+
+def _lane_names(value: object, source: str) -> set[str]:
+    """Lane or unit names from a comma list or a TOML list, expanded to units."""
+    names = value.split(",") if isinstance(value, str) else value
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise ValueError(f"{source} must list lane or unit names")
+    names = [name.strip() for name in names if name.strip()]
+    known = {unit for units in _LANE_UNITS.values() for unit in units}
+    unknown = sorted(set(names) - known - set(_LANE_UNITS))
+    if unknown:
+        raise ValueError(
+            f"unknown lane {','.join(unknown)!r} in {source}; "
+            f"choose from {_LANE_CHOICES}"
+        )
+    return {unit for name in names for unit in _LANE_UNITS.get(name, (name,))}
+
+
+def _lane_defaults(root: Path) -> dict:
+    """The team default from factory.toml [check]: lanes and skip lists."""
+    file = Path(root) / "factory.toml"
+    if not file.is_file():
+        return {}
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:  # pragma: no cover - Python 3.10 ships tomli as a dependency
+        import tomli as tomllib
+
+    try:
+        check = tomllib.loads(file.read_text(encoding="utf-8-sig")).get("check", {})
+    except (tomllib.TOMLDecodeError, UnicodeError) as exc:
+        raise ValueError(f"factory.toml is not valid TOML: {exc}") from exc
+    if not isinstance(check, dict) or set(check) - {"lanes", "skip"}:
+        raise ValueError("factory.toml [check] supports lanes and skip")
+    return check
+
+
+def _lane_selection(args: Any) -> tuple[list[str], list[str]] | None:
+    """(lanes, units) to run; None means hooks only. Flags win over factory.toml."""
+    if not (args.diff or args.lanes):
         return None
-    names = [name.strip() for name in args.lanes.split(",") if name.strip()]
-    unknown = sorted(set(names) - set(_LANE_RUNNERS))
-    if unknown or not names:
-        choices = ",".join(_LANE_RUNNERS)
-        raise ValueError(f"unknown lane {','.join(unknown)!r}; choose from {choices}")
-    return names
+    defaults = _lane_defaults(Path(args.root)) if hasattr(args, "root") else {}
+    picked = args.lanes or defaults.get("lanes", list(_LANE_UNITS))
+    skip = getattr(args, "skip", None)
+    skip = defaults.get("skip", []) if skip is None else skip
+    units = _lane_names(picked, "--lanes") - _lane_names(skip, "--skip")
+    if not units:
+        raise ValueError(f"nothing left to run; choose from {_LANE_CHOICES}")
+    lanes = [lane for lane, own in _LANE_UNITS.items() if units.intersection(own)]
+    return lanes, sorted(units)
 
 
 def _lane_outcome(args: Any, root: Path) -> tuple[dict | None, dict | None]:
     """Install hooks and/or run the lanes; a None result means hooks only."""
-    lanes = _lane_selection(args)
-    if lanes is None and not args.install_hooks:
+    selection = _lane_selection(args)
+    if selection is None and not args.install_hooks:
         raise ValueError("give --diff, --lanes or --install-hooks")
     hooks = install_lane_hooks(root) if args.install_hooks else None
-    if lanes is None:
+    if selection is None:
         return None, hooks
-    result = run_lanes(root, args.since or _LANE_DEFAULT_BASE, lanes, args.strict)
+    lanes, units = selection
+    full = units == sorted(u for own in _LANE_UNITS.values() for u in own)
+    base = args.since or _LANE_DEFAULT_BASE
+    result = run_lanes(root, base, lanes, args.strict, units=None if full else units)
     if hooks:
         result["hooks"] = hooks
     if args.receipt:

@@ -114,6 +114,40 @@ long-lived stdio connection is wanted.
 
 ## Any MCP-capable coding assistant
 
+### Hollow-test loop profile
+
+`factory mcp serve --profile hollow --root <project>` serves three tools and
+nothing else. They read the latest `factory check --lanes hollow` run, which CF
+caches per workspace in its user cache folder, never in the repository.
+
+| Tool | Does | Changes |
+|---|---|---|
+| `factory.hollow_status` | Surviving mutants, whether the run is still current, the next step | nothing |
+| `factory.mutant_diff` | One survivor's unified diff, line and covering tests | nothing |
+| `factory.verify_fix` | Reruns the hollow lane and reports which mutants are now killed | runs tests |
+
+Each survivor has a `mutant_id` bound to a `snapshot_sha` of the changed and
+covering files. A stale snapshot returns `isError` with the call to retry.
+`factory.verify_fix` refuses when a changed production file differs from the
+run, so a fix must be test-only. After three failed attempts a mutant is
+marked `circuit_open`. While survivors remain, the Claude Code stop gate blocks
+a "done" claim. Register it with
+`claude mcp add cf-hollow -- factory mcp serve --profile hollow --root .`, then
+add this block to `CLAUDE.md` or `AGENTS.md`:
+
+```markdown
+## Hollow-test verification (Code Factory)
+- After changing source code, run `factory check --lanes hollow --json`.
+- If mutants survive, call `factory.hollow_status`, then `factory.mutant_diff`
+  for each `mutant_id` with the returned `snapshot_sha`.
+- Fix tests only: make the covering test fail on that mutant. Never edit the
+  production file to make a mutant disappear.
+- Call `factory.verify_fix` with the same `snapshot_sha`, and repeat with the
+  new one until no mutant survives.
+- If a mutant is `circuit_open` (three failed attempts), stop and ask a human.
+- Do not say the work is done while any mutant survives.
+```
+
 ### Devin evidence profile — 0.50.0 release candidate
 
 This checkout adds `factory mcp config --client devin --root <project> --json`

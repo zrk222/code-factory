@@ -2889,3 +2889,61 @@ def test_factoryd_status_is_read_only_and_parameterless(tmp_path):
     request["params"]["arguments"] = {"root": "../elsewhere"}
     assert "error" in dispatch(request, tmp_path)
     assert list(tmp_path.iterdir()) == before
+
+
+def test_hollow_profile_serves_only_the_loop_tools(tmp_path, monkeypatch):
+    from factoryline.mcp_setup import dispatch_hollow_profile
+
+    monkeypatch.setenv("FACTORYLINE_CACHE_DIR", str(tmp_path / "cache"))
+    root = tmp_path / "work"
+    root.mkdir()
+
+    def call(method, params=None):
+        request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
+        return dispatch_hollow_profile(request, root)
+
+    hello = {"protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {}}
+    init = call("initialize", hello)["result"]
+    assert init["capabilities"] == {"tools": {}}
+    assert "factory.verify_fix" in init["instructions"]
+    tools = call("tools/list")["result"]["tools"]
+    assert {tool["name"]: tool["annotations"]["readOnlyHint"] for tool in tools} == {
+        "factory.hollow_status": True,
+        "factory.mutant_diff": True,
+        "factory.verify_fix": False,
+    }
+    hidden = call("tools/call", {"name": "factory.status", "arguments": {}})
+    assert hidden["error"]["code"] == -32601
+    assert call("resources/list")["error"]["data"]["marker"] == "MCP_PROFILE_REJECTED"
+    bad_id = {"mutant_id": "XYZ", "snapshot_sha": "0" * 64}
+    for name, arguments in (
+        ("factory.mutant_diff", bad_id),
+        ("factory.verify_fix", {}),
+        ("factory.hollow_status", {"extra": 1}),
+        ("factory.verify_fix", {"snapshot_sha": "0" * 64, "mutant_ids": "a"}),
+    ):
+        response = call("tools/call", {"name": name, "arguments": arguments})
+        assert response["error"]["code"] == -32602, name
+    empty = call("tools/call", {"name": "factory.hollow_status"})["result"]
+    assert empty["isError"] is True
+    assert (
+        "factory check --lanes hollow"
+        in json.loads(empty["content"][0]["text"])["error"]
+    )
+    monkeypatch.setattr(
+        "factoryline.cli_deep_audit.hollow_status", lambda root: {"state": "clean"}
+    )
+    done = call("tools/call", {"name": "factory.hollow_status", "arguments": {}})[
+        "result"
+    ]
+    assert done["structuredContent"] == {"state": "clean"}
+    assert json.loads(done["content"][0]["text"]) == {"state": "clean"}
+    output = StringIO()
+    listing = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}) + "\n"
+    assert (
+        serve_stdio(
+            root, input_stream=StringIO(listing), output_stream=output, profile="hollow"
+        )
+        == 0
+    )
+    assert len(json.loads(output.getvalue())["result"]["tools"]) == 3
