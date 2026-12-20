@@ -7244,6 +7244,19 @@ def test_live_exact_run_usage_is_separate_from_paired_savings(tmp_path):
     assert _live_run_usage(tmp_path, -1)["tokens_in"] is None
 
 
+def test_live_meter_weekly_delta_needs_timings_and_equivalence_in_window():
+    from factoryline.savings import weekly_delta
+
+    row = dict(baseline=dict(elapsed_ms=9), factory=dict(elapsed_ms=11))
+    assert weekly_delta(row, 0) is None
+    row["equivalence"] = dict(asserted=True, evidence_sha256="b" * 64)
+    assert weekly_delta(row, 6) == -2
+    assert weekly_delta(row, 7) is None
+    assert weekly_delta(row, -1) is None
+    row["factory"]["elapsed_ms"] = False
+    assert weekly_delta(row, 0) is None
+
+
 def test_live_meter_context_is_scoped_deduplicated_and_distinct_from_runs(tmp_path):
     import json
     from factoryline import savings, live_activity as live

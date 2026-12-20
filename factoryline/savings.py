@@ -606,6 +606,17 @@ def _context_digest(value):
     return hashlib.sha256(_compact(value).encode()).hexdigest()
 
 
+def _context_created(path, count):
+    if not path.exists():
+        return datetime.now(timezone.utc).isoformat()
+    if count is None or path.is_symlink() or path.stat().st_size > 1024:
+        return None
+    existing = json.loads(path.read_bytes())
+    if not isinstance(existing, dict) or not _context_values(existing, path.stem):
+        return None
+    return existing["created_at"] if existing["unit"] == "bytes" else None
+
+
 def record_context(directory, report, brief, *, count=None):
     """Measure a report projection locally. Persist only lengths and content hashes."""
     if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
@@ -620,14 +631,9 @@ def record_context(directory, report, brief, *, count=None):
             return
         (directory / "context").mkdir(exist_ok=True)
         path = _context_directory(directory) / (key + ".json")
-        created = datetime.now(timezone.utc).isoformat()
-        if path.exists():
-            if count is None or path.is_symlink() or path.stat().st_size > 1024:
-                return
-            existing = json.loads(path.read_bytes())
-            if not isinstance(existing, dict) or not _context_values(existing, key):
-                return
-            created = existing["created_at"]
+        created = _context_created(path, count)
+        if not created:
+            return
         size = count or (lambda text: len(text.encode()))
         row = dict(
             schema="factory.context-size.v1",
