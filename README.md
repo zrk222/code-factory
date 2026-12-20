@@ -518,6 +518,7 @@ establish complete coverage. The default command can return 0 with
 - **Editor recovery** — The JetBrains integration checks the active workspace and viewer build before reopening Live. A closed listener no longer keeps the panel on a dead connection. This change ships with the next editor update.
 - **CLI startup** — Windows tool discovery reuses executable lookups while the search path stays current. The core also loads fewer dependencies repeatedly inside functions.
 - **Cold Python scans** — The scanner spends less time fingerprinting syntax trees and shares repeated import lookups during one analysis. It rechecks cached paths before accepting the import graph. If those paths change, rerun the check on a stable workspace.
+- **Database checks** — A scan shares syntax and import data only while building one database analysis. Subsequent checks recompute bindings, including changes to an imported database driver. Missing evidence still appears in the result.
 - **Repeat scans** — Cache lookups now hash test files and `conftest.py` without parsing them a second time. Changes to those files or the selected pytest configuration still invalidate the cached scan (#887).
 - [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.55.0)
 

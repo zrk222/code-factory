@@ -7,7 +7,7 @@ from pathlib import Path
 import hashlib
 import json
 
-from . import _bind_source_call
+from . import _bind_source_call, fast_ast_nodes
 from .migration import (
     _db_apply_column_constraint as _db_apply_column_constraint,
     _db_column_check_fact as _db_column_check_fact,
@@ -42,7 +42,7 @@ def _db_module_nodes(tree):
         return tuple(ast.walk(tree))
     if tree in scope.nodes:
         return scope.nodes[tree]
-    nodes = tuple(ast.walk(tree))
+    nodes = tuple(fast_ast_nodes(tree))
     if len(nodes) <= scope.remaining:
         scope.nodes[tree] = nodes
         scope.remaining -= len(nodes)
@@ -840,6 +840,8 @@ def _db_python_forget_escaped_schema(names, sql_bindings):
 
 def _db_python_invalidate_nested_bindings(node, engines, connections, sql_bindings):
     """Invalidate every same-scope write before evaluating uncertain control flow."""
+    if not (engines or connections or sql_bindings):
+        return
     names, wildcard = _db_python_write_names(node)
     if wildcard:
         names.update(engines)

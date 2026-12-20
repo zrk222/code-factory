@@ -1117,6 +1117,10 @@ def test_database_symbols_ignore_stale_sidecars_and_recheck_mutations():
     assert db._db_python_symbols(tree) == ({"local": "sqlite3"}, set())
     db._clear_analysis_sidecars(tree)
     assert not hasattr(tree, "_db_python_symbols_cache")
+    for assignment in ("alias = sqlite3", "alias: object = sqlite3"):
+        assert db._db_python_symbols(ast.parse("import sqlite3\n" + assignment))[1] == {
+            "sqlite3"
+        }
 
 
 def test_db_projection_keeps_walk_local_and_bounded_even_on_error(monkeypatch):
@@ -1145,6 +1149,43 @@ def test_db_projection_keeps_walk_local_and_bounded_even_on_error(monkeypatch):
         db._db_project_sources({}, None, None, "postgres", {}, [])
     assert db._DB_PROJECTION.get() is None
     assert not seen[0].nodes and not seen[0].symbols
+
+
+def test_db_query_plan_skips_only_modules_without_receiver_or_execute(monkeypatch):
+    import ast
+    from factoryline import intent_quality as db
+
+    visited = []
+    original = db._db_python_query_native
+
+    def track(tree, path, *args, **kwargs):
+        visited.append(path)
+        return original(tree, path, *args, **kwargs)
+
+    monkeypatch.setattr(db, "_db_python_query_native", track)
+    monkeypatch.setattr(db, "_DB_CACHE", {})
+    sources = {
+        "plain.py": b"def show(x): return x.upper()",
+        "consumer.py": b"def run(client): client.execute('SELECT 1')",
+        "open_db.py": b"import sqlite3 as driver\ncon = driver.connect(':memory:')\npass_on(con)",
+        "migrate.py": b"op.create_table('items')",
+    }
+    result = db.database_structure(sources, "sqlite")
+    assert set(visited) == {"consumer.py", "open_db.py"}
+    assert "python_execute_receiver_unproven:consumer.py" in result["gaps"]
+    assert "python_migration_unimplemented:migrate.py" in result["gaps"]
+    assert any(gap.endswith(":open_db.py") for gap in result["gaps"])
+    for source, name in (
+        ("read()", "_db_callee_context"),
+        ("def run(): pass", "_db_field_contexts"),
+    ):
+        tree = ast.parse(source)
+        setattr(
+            tree.body[0].value if name == "_db_callee_context" else tree.body[0],
+            name,
+            {"bound": True},
+        )
+        assert db._db_query_candidate(tree)
 
 
 def test_oracle_database_projection_reuses_only_fresh_owned_tree(tmp_path, monkeypatch):

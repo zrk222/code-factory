@@ -152,6 +152,38 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 )
 
 
+def _which_names(name: str) -> tuple[str, ...]:
+    if os.name != "nt":
+        return (name,)
+    extensions = os.environ.get("PATHEXT", "").split(os.pathsep)
+    return (name, *(name + extension for extension in extensions if extension))
+
+
+def _which_candidates(directory: str, names: tuple[str, ...]) -> tuple[str, ...]:
+    # A single small directory read costs less on Windows than a failed stat
+    # for every PATHEXT suffix. Retain direct probes for large or private dirs.
+    if len(names) > 1:
+        try:
+            with os.scandir(directory) as entries:
+                present = set()
+                for index, entry in enumerate(entries):
+                    if index == 256:
+                        break
+                    present.add(os.path.normcase(entry.name))
+                else:
+                    names = tuple(n for n in names if os.path.normcase(n) in present)
+        except (FileNotFoundError, NotADirectoryError):
+            return ()
+        except OSError:
+            pass
+    return tuple(
+        name
+        for name in names
+        if os.path.isfile(candidate := os.path.join(directory, name))
+        and os.access(candidate, os.X_OK)
+    )
+
+
 def windows_reserved_segment(part: str) -> bool:
     """Match PureWindowsPath.is_reserved() for one segment without its 3.13 deprecation cost."""
     stem = part.partition(".")[0].partition(":")[0].rstrip(" ")

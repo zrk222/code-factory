@@ -30,6 +30,7 @@ from .prd_grill import (
     require_clear as require_clear,
 )
 from . import database_context_audit, migration
+from . import fast_ast_nodes
 from .database_context_audit import (
     _DB_PROJECTION,
     _db_module_nodes,
@@ -3673,8 +3674,6 @@ def _oracle_source_snapshots(
             tree._oracle_source_sha256 = sha256(data).hexdigest()
             for node in tree.body:
                 node._oracle_layout = None
-            from . import fast_ast_nodes
-
             for node in fast_ast_nodes(tree):
                 node.__dict__["_scan_bound_names"] = None
             snapshots[path] = tree
@@ -3891,6 +3890,7 @@ def _db_code_identity(inspect, digest_fn):
         _db_code_identity,
         _db_project_sources,
         _db_module_nodes,
+        fast_ast_nodes,
         _db_cache_key,
         _db_cache_read,
         _db_cache_write,
@@ -3930,6 +3930,7 @@ def _db_code_identity(inspect, digest_fn):
         _db_index_fact,
         _DatabaseParserLogFilter,
         _db_read_python,
+        _db_query_candidate,
         _db_python_symbols,
         _db_python_initial_symbols,
         _db_python_direct_module_effect,
@@ -4532,9 +4533,25 @@ def _db_python_check_calls(tree, path, symbols, shadowed, gaps):
             gaps.append("unsupported_sqlalchemy_call:" + path)
 
 
+def _db_query_candidate(tree):
+    """With no driver symbols, only an execute site or bound context can contribute."""
+    for node in _db_module_nodes(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "execute":
+            return True
+        if isinstance(node, ast.Call) and getattr(node, "_db_callee_context", None):
+            return True
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and getattr(
+            node, "_db_field_contexts", None
+        ):
+            return True
+    return False
+
+
 def _db_python_query(
     tree, path, digest, symbols, shadowed, dialect, sqlglot, exp, queries, gaps
 ):
+    if not symbols and not _db_query_candidate(tree):
+        return
     return _db_python_query_native(
         tree,
         path,

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from . import CodedError, __version__
+from . import CodedError, __version__, _which_candidates, _which_names
 from . import compat_sha as _identity_sha
 from ._build_provenance import SOURCE_COMMIT
 from urllib.parse import quote
@@ -211,38 +211,6 @@ def package_version(package: str) -> str | None:
 
 
 _WHICH_CACHE: dict[tuple[object, ...], tuple[tuple, str]] = {}
-
-
-def _which_names(name: str) -> tuple[str, ...]:
-    if os.name != "nt":
-        return (name,)
-    extensions = os.environ.get("PATHEXT", "").split(os.pathsep)
-    return (name, *(name + extension for extension in extensions if extension))
-
-
-def _which_candidates(directory: str, names: tuple[str, ...]) -> tuple[str, ...]:
-    # A single small directory read costs less on Windows than a failed stat
-    # for every PATHEXT suffix. Retain direct probes for large or private dirs.
-    if len(names) > 1:
-        try:
-            with os.scandir(directory) as entries:
-                present = set()
-                for index, entry in enumerate(entries):
-                    if index == 256:
-                        break
-                    present.add(os.path.normcase(entry.name))
-                else:
-                    names = tuple(n for n in names if os.path.normcase(n) in present)
-        except (FileNotFoundError, NotADirectoryError):
-            return ()
-        except OSError:
-            pass
-    return tuple(
-        name
-        for name in names
-        if os.path.isfile(candidate := os.path.join(directory, name))
-        and os.access(candidate, os.X_OK)
-    )
 
 
 def _which_signature(name: str, path: str, hit: str) -> tuple:
