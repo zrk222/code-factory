@@ -6825,6 +6825,78 @@ def test_shared_source_model_rejects_changed_producer_structure(tmp_path):
     )
 
 
+def test_pytest_hook_search_skips_expressions_but_keeps_nested_definitions(monkeypatch):
+    from factoryline import pytest_collection_audit as collection
+
+    tree = ast.parse("""
+if enabled:
+    def pytest_generate_tests(): pass
+try:
+    values = [func(i) for i in range(100)]
+except ValueError:
+    async def pytest_generate_tests(): pass
+match obj:
+    case 1:
+        class Hooks:
+            def pytest_generate_tests(self): pass
+""")
+    original, visited = ast.iter_child_nodes, []
+
+    def traced(node):
+        visited.append(node)
+        yield from original(node)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ast, "iter_child_nodes", traced)
+        actual = collection._pytest_collection_hook_names(tree, False, True)
+    assert actual == ["pytest_generate_tests"] * 3
+    assert not any(isinstance(node, ast.expr) for node in visited)
+
+
+def test_fingerprint_observes_ast_field_descriptors():
+    tree = ast.parse("foo()")
+    original = _audit_refactor._oracle_tree_fingerprint(tree)
+    name = tree.body[0].value.func
+    name.__class__ = type("Name", (ast.Name,), {"id": property(lambda self: "bar")})
+    assert name.id == "bar"
+    assert _audit_refactor._oracle_tree_fingerprint(tree) != original
+
+
+def test_bounded_ast_text_matches_runtime_including_optional_fields(monkeypatch):
+    from factoryline import security_effect_audit as effects
+
+    source = """
+@tag
+async def fetch(x=None, /, *a, mode=None, **kw):
+    async with get(x) as stream:
+        return [f"{v!r}" async for v in stream if v]
+    """
+    cases = [
+        ast.parse(source),
+        ast.parse("match x:\n case {'a': value}: pass\n case _: pass"),
+        ast.parse("try: f(1j, b'bytes', ..., None)\nexcept Exception: raise"),
+        ast.parse("value: list[str] = []"),
+        ast.parse("print('π')\n", mode="single"),
+        ast.Constant(value="missing location"),
+    ]
+    options = dict.fromkeys(
+        {"show_empty"} & (ast.dump.__kwdefaults__ or {}).keys(), True
+    )
+    for tree in cases:
+        tree._scan_parent = tree
+        for node in ast.walk(tree):
+            assert effects.bounded_ast_text(node) == ast.dump(
+                node, include_attributes=True, **options
+            )
+    node = ast.parse("result = a + b").body[0]
+    node.end_lineno = None
+    assert effects.bounded_ast_text(node) == ast.dump(
+        node, include_attributes=True, **options
+    )
+    monkeypatch.setattr(ast, "dump", lambda *args, **kwargs: "instrumented")
+    assert effects.bounded_ast_text(cases[0]) == "instrumented"
+
+
 def test_streaming_ast_fingerprint_keeps_structure_locations_and_ignores_sidecars(
     monkeypatch,
 ):

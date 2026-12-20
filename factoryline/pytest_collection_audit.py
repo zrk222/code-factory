@@ -7,6 +7,7 @@ import configparser
 import hashlib
 import re
 import shlex
+from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 from fnmatch import fnmatchcase
@@ -440,7 +441,15 @@ def _pytest_collection_hook_names(tree, is_conftest, is_test_module):
     from .review_audits import _FUNCTION_NODES, _PYTEST_COLLECTION_HOOKS
 
     found = []
-    for node in ast.walk(tree):
+    queue = deque([tree])
+    while queue:
+        node = queue.popleft()
+        # Function declarations can nest in suites, never in expressions.
+        queue.extend(
+            child
+            for child in ast.iter_child_nodes(node)
+            if not isinstance(child, ast.expr)
+        )
         if not isinstance(node, _FUNCTION_NODES):
             continue
         if (is_conftest and node.name in _PYTEST_COLLECTION_HOOKS) or (
