@@ -2820,41 +2820,10 @@ def _static_scan_engine_digest() -> str:
     if _STATIC_SCAN_ENGINE_DIGEST is not None:
         return _STATIC_SCAN_ENGINE_DIGEST
     pkg_dir = Path(__file__).resolve().parent
-    h = hashlib.sha256(b"cf.static-scan-engine.v1\0")
-    for name in (
-        "adoption.py",
-        "repo_scan_lanes.py",
-        "audit_action_refs.py",
-        "audit_log_flow.py",
-        "captured_security_audit.py",
-        "context_efficiency.py",
-        "context_protocol_audit.py",
-        "credential_endpoint_admission.py",
-        "credential_identity_audit.py",
-        "credential_role_constructor_provider.py",
-        "credential_role_identity_effects.py",
-        "credential_role_method_use_getter_audit.py",
-        "credential_role_paths.py",
-        "finite_capture.py",
-        "import_context.py",
-        "intent_quality.py",
-        "pickle_model_audit.py",
-        "primitive_observation_binding.py",
-        "pytest_collection_audit.py",
-        "review_audits.py",
-        "review_integrity.py",
-        "runtime_audit_common.py",
-        "runtime_audit_integrity.py",
-        "security_configuration.py",
-        "security_effect_audit.py",
-        "semantic_credential_sensor.py",
-        "source_provenance.py",
-        "test_oracle_misuse.py",
-    ):
-        fp = pkg_dir / name
-        if fp.is_file():
-            h.update(name.encode("utf-8") + b"\0")
-            h.update(hashlib.sha256(fp.read_bytes()).digest())
+    h = hashlib.sha256(b"cf.static-scan-engine.v2\0")
+    for source in sorted(pkg_dir.rglob("*.py")):
+        h.update(source.relative_to(pkg_dir).as_posix().encode() + b"\0")
+        h.update(hashlib.sha256(source.read_bytes()).digest())
     _STATIC_SCAN_ENGINE_DIGEST = h.hexdigest()
     return _STATIC_SCAN_ENGINE_DIGEST
 

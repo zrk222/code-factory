@@ -1,5 +1,7 @@
 # Code Factory for DeepSeek Harness
 
+For a shorter handoff, start with a local CF brief. In [three measured reports](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session), the briefs kept all three verdicts and used 35,253 fewer input tokens (36,124 to 871).
+
 An opt-in DeepSeek Harness overlay that exposes Code Factory's **local,
 read-only proof layer** as native Harness tools. It is built around the official
 `@deepseek-ai/dsh-mcp-client` bridge rather than a custom process runner.

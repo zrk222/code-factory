@@ -1,5 +1,7 @@
 # Code Factory for OpenCode
 
+For a shorter handoff, start with a local CF brief. In [three measured reports](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session), the briefs kept all three verdicts and used 35,253 fewer input tokens (36,124 to 871).
+
 Native OpenCode plugin for local Code Factory and ForgeLine checks. It adds
 `cf_audit`, `cf_evidence`, `cf_findings`, and `/cf-audit` to OpenCode. A change
 to the active session triggers a bounded CF + ForgeLine scan when the session

@@ -6,14 +6,27 @@
 [![License](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-b45309)](LICENSE)
 
 **Your tests pass. Would they catch a broken feature?**
-Use Code Factory every day to **audit a change**, **assemble a feature**, or **do both**.
-Check a small fix locally for free. For a larger build, turn a brief into testable rules,
-challenge the implementation and give reviewers evidence tied to the code they see.
+Stage an edit in a trusted Git project. Check it locally, then see whether
+a passing test would catch a deliberate change to your code.
+
+```sh
+uv tool install --python 3.11 factoryline-code-factory
+factory check --staged
+factory first-proof --mine
+```
+
+The last command runs project tests. For a self-contained example, run
+`factory first-proof`. Local checks are free and unlimited.
+
+[![First Proof demo. A broken checkout still passes a Boolean check. The free-shipping assertion catches the same break.](docs/assets/first-proof-live-demo.gif)](docs/OVERVIEW.md#run-the-demo-yourself)
+
+You can **audit a change**, [**assemble a feature**](https://github.com/zrk222/code-factory/blob/main/docs/ASSEMBLY_CONTINUE.md) or **do both**. Daily checks need no Assembly setup.
 
 [10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers) · [Choose a workflow](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md#choose-a-workflow)
 
-**Start with one check.** Stage a change, then run
+**Start with one check.** To try it without installing a tool, run
 `uvx --from factoryline-code-factory factory check --staged`.
+Use Python 3.11+ for current releases. Python 3.10 can silently select 0.54.0.
 It checks the staged bytes locally. Keep your tests and language-specific
 linters in CI. [Pick a test to challenge](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md) when you want to
 see whether it catches a regression. The private RED-TEAM service is optional.
@@ -23,8 +36,6 @@ see whether it catches a regression. The private RED-TEAM service is optional.
 or use a local, open-source or hosted model. First Proof and the offline scan
 run without a model API key. [Try the same repair with a smaller model](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md#work-with-a-smaller-model)
 and compare what its tests catch, how long it takes and what it costs.
-
-[![First Proof demo. A broken checkout still passes a Boolean check. The free-shipping assertion catches the same break.](docs/assets/first-proof-live-demo.gif)](docs/OVERVIEW.md#run-the-demo-yourself)
 
 **[Watch Sidecourt go from PRD to working app in 88 seconds](https://zrk222.github.io/code-factory/sidecourt/)**
 Two players try to book the last spot. See the test that missed the bug and the fix that caught it.
@@ -82,8 +93,8 @@ In [T3 Code](docs/T3_CODE.md), run First Proof and follow live brick activity be
 
 ### 10 reasons for beginners
 
-1. **Start with a real change.** Stage one edit and run `factory check --staged` to see what needs attention before you commit.
-2. **Get one clear next step.** Open `factoryd --panel` in a trusted project. Checks run automatically. Use **Change settings** to switch to manual checks.
+1. **Check your first edit.** Stage a change and run `factory check --staged`. For automatic checks in a trusted project, open `factoryd --panel`.
+2. **Leave more room for your code.** Share a short brief with your AI assistant. In [one real example](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session), three reports shrank from 36,124 to 871 input tokens. That saved **35,253 tokens** and kept the warning about a blocked check.
 3. **Learn why a passing test can miss a bug.** First Proof deliberately breaks a rule in a temporary copy. See whether your test notices.
 4. **Catch a risky upload.** Launch Check can flag a staged environment file containing server keys and explain how to keep it out of the commit.
 5. **Describe what done means.** Use SpecLine to turn “free shipping from $50” into examples for $49.99, $50 and $50.01.
@@ -102,7 +113,7 @@ In [T3 Code](docs/T3_CODE.md), run First Proof and follow live brick activity be
 5. **Catch scope drift.** Trace a SpecLine assertion into a ForgeLine review and compare the proposed diff with the approved change.
 6. **Reproduce policy decisions.** Compile HSF decision tables and rerun boundary cases when pricing, eligibility or entitlements change.
 7. **Distinguish missing coverage from a clean result.** Inspect skipped files, signed worker evidence and optional dependency checks before trusting a scan.
-8. **Route findings into review.** Export SARIF for CI or read current audit evidence through MCP. Check the commit before reusing a result.
+8. **Reduce review context without losing the verdict.** In [three measured reports](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session), CF briefs used **35,253 fewer input tokens** (36,124 → 871, down 97.6%). All three verdicts survived, including a blocked PR check. Open the full evidence through MCP when needed.
 9. **Keep parallel work separate.** Follow app and thread status in T3 Code. Use Live Mission control to inspect timings, resource shares and verified repairs.
 10. **Review a release across disciplines.** Combine Prestige critique, AppForge device results and source-bound receipts. Keep the final release decision with the reviewer.
 
@@ -139,7 +150,7 @@ Start with First Proof. For a full mission, SpecLine records intent, ForgeLine
 checks the build against it, HSF compiles recurring decisions, Prestige checks
 design, and FactoryLine ties the evidence together. AppForge packages the
 delivery evidence for app and mobile releases.
-Source builds now require Python 3.11+. Published 0.54.0 still supports core-only use on 3.10. The full `[factory]` install requires Python 3.11+.
+**Use Python 3.11 or newer.** On Python 3.10 an unpinned install silently stops at core 0.54.0. To require 0.54.2 or later, use `python3.11 -m pip install -U "factoryline-code-factory>=0.54.2"` and check `factory --version`. The full `[factory]` install requires Python 3.11+.
 The [offline application bundle](docs/RELEASE_CHANNELS.md#install-all-six-bricks-offline)
 installs FactoryLine and all five companions together.
 

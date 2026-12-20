@@ -10,6 +10,7 @@
   "version": "0.54.2",
   "_meta": {
     "io.modelcontextprotocol.registry/publisher-provided": {
+      "reviewContextSample": "https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session",
       "discoveryTools": [
         "factory.deep_audit_status",
         "factory.runtime_audit_status",

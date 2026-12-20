@@ -9,6 +9,8 @@ import ast
 import copy
 from collections import Counter, defaultdict
 from hashlib import sha256
+import hmac
+import tempfile
 import io
 import json
 import os
@@ -266,6 +268,87 @@ def _state_for_findings(
     return clean
 
 
+def _read_python_scan(path, key, scope):
+    if (
+        not path.is_file()
+        or path.resolve() != path
+        or path.stat().st_size > 4 * 1024 * 1024
+    ):
+        return None
+    with path.open("rb") as f:
+        tag, body = f.read(32), f.read(4 * 1024 * 1024)
+    if hmac.compare_digest(tag, hmac.digest(key, scope[0] + body, "sha256")):
+        return json.loads(body)
+    return None
+
+
+def _save_python_scan(path, key, scope, result):
+    if (
+        result.get("audit_coverage", {}).get("complete") is not True
+        or result.get("sources") != scope[1]
+        or result.get("state") == "INVALID"
+    ):
+        return
+    body = json.dumps(result, sort_keys=True).encode()
+    if len(body) + 32 > 4 * 1024 * 1024:
+        return
+    fd, tmp = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(hmac.digest(key, scope[0] + body, "sha256") + body)
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def _cached_python_lane(scan, root, **options):
+    """CLI-only local observations. Never persist a baseline decision, worker result or gate."""
+    import time
+    from .context_efficiency import _SCAN_STATS
+
+    stats = _SCAN_STATS.get()
+    if not stats:
+        return scan(root, **options)
+    stats["phase"] = "Python analysis"
+    started = time.perf_counter()
+    try:
+        return _reuse_python_observations(scan, root, options, stats)
+    finally:
+        stats["python_ms"] = round((time.perf_counter() - started) * 1000)
+        stats["phase"] = "checking coverage"
+
+
+def _reuse_python_observations(scan, root, options, stats):
+    from . import review_audits as audit
+    from .context_efficiency import _scan_memo, _scan_input_key
+
+    memo = None
+    errors = (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        RuntimeError,
+        audit.ReviewAuditError,
+    )
+    try:
+        if stats["reuse"] and not any(k.startswith("oracle_") for k in options):
+            memo = _scan_memo(root, options)
+        if memo and (saved := _read_python_scan(*memo)):
+            if memo[2] == _scan_input_key(root, options):
+                stats["python_files_reused"] = saved["audit_coverage"]["files_audited"]
+                return saved
+    except errors:
+        memo = None
+    result = scan(root, **options)
+    try:
+        if memo and memo[2] == _scan_input_key(root, options):
+            _save_python_scan(*memo, result)
+    except errors:
+        pass
+    return result
+
+
 def _python_audit_lanes(
     workspace: Path,
     python_count: int,
@@ -285,7 +368,8 @@ def _python_audit_lanes(
             calls, bindings, contract = load_tenant_read_contract(
                 workspace, tenant_contract
             )
-            security = security_scan(
+            security = _cached_python_lane(
+                security_scan,
                 workspace,
                 max_files=max_files,
                 tenant_read_calls=tuple(calls),
@@ -1201,7 +1285,8 @@ def _scan_static_security(
         calls, bindings, contract = load_tenant_read_contract(
             workspace, ".factory/tenant-read-contract.json"
         )
-        return security_scan(
+        return _cached_python_lane(
+            security_scan,
             workspace,
             max_files=max_files,
             source_partition=source_partition,

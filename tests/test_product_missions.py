@@ -3385,6 +3385,14 @@ def test_factory_redteam_command_end_to_end(tmp_path, capsys, monkeypatch):
 
 
 def _serve_rpc(handler_fn):
+    from socketserver import TCPServer
+
+    class LoopbackServer(HTTPServer):
+        def server_bind(self):
+            # HTTPServer performs a blocking reverse DNS lookup, even for 127.0.0.1.
+            TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address
+
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             length = int(self.headers.get("content-length", 0))
@@ -3406,7 +3414,7 @@ def _serve_rpc(handler_fn):
         def log_message(self, *args):
             pass
 
-    server = HTTPServer(("127.0.0.1", 0), Handler)
+    server = LoopbackServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, f"http://127.0.0.1:{server.server_address[1]}/api/mcp"
 
@@ -4547,6 +4555,51 @@ def _offline_brief(req, auth):
     )
 
 
+def test_offline_cli_startup_never_waits_on_reverse_dns(monkeypatch):
+    import socket
+
+    def reject_dns(*args):
+        pytest.fail("An offline loopback fixture must not resolve hostnames")
+
+    monkeypatch.setattr(socket, "getfqdn", reject_dns)
+    server, url = _serve_rpc(_offline_brief)
+    try:
+        assert url.startswith("http://127.0.0.1:")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_offline_cli_documented_server_starts_from_repository_root():
+    import os
+
+    root = Path(__file__).resolve().parents[1]
+    doc = (root / "docs/EXTERNAL_RUNTIME_EVIDENCE.md").read_text(encoding="utf-8")
+    command = (
+        doc.split("#### Run the offline reference server", 1)[1]
+        .split("```sh\n", 1)[1]
+        .split("\n")[0]
+    )
+    example = "import runpy, sys; sys.path.insert(0, 'tests'); runpy.run_path('tests/test_product_missions.py', run_name='__main__')"
+    assert command == f'python -c "{example}"'
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        part
+        for part in env.get("PYTHONPATH", "").split(os.pathsep)
+        if part and Path(part).resolve() != root / "tests"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", example, "--check"],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    assert "Synthetic loopback service at http://127.0.0.1:" in result.stdout
+
+
 def test_offline_cli_covers_the_whole_transport_without_a_service(tmp_path, capsys):
     server, url = _serve_rpc(_offline_brief)
 
@@ -4593,8 +4646,8 @@ if __name__ == "__main__":
             f"Synthetic loopback service at {address} (use only the literal key offline-fixture)",
             flush=True,
         )
-        demo_thread = threading.Event()
-        demo_thread.wait()
+        if sys.argv[1:] != ["--check"]:
+            threading.Event().wait()
     except KeyboardInterrupt:
         pass
     finally:
