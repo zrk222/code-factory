@@ -1,0 +1,58 @@
+name: Release clean-room verification
+
+# The owner-approved tag bridge dispatches publish.yml on protected main.
+# Only that non-reusable workflow holds the PyPI publisher identity.
+on:
+  workflow_call:
+    inputs:
+      artifact_id:
+        required: true
+        type: string
+      manifest_sha256:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ inputs.artifact_id }}
+          merge-multiple: true
+          path: dist
+      - name: Verify both distributions and the exact file list
+        working-directory: dist/python
+        env:
+          MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          mv ../SHA256SUMS.txt .
+          [[ "$MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  SHA256SUMS.txt\n' "$MANIFEST_SHA256" | sha256sum --check --status
+          shopt -s nullglob dotglob
+          wheels=(*.whl)
+          sources=(*.tar.gz)
+          files=(*)
+          [[ ${#wheels[@]} == 1 && ${#sources[@]} == 1 && ${#files[@]} == 3 ]]
+          for file in "${files[@]}"; do
+            [[ -f "$file" && ! -L "$file" && "$file" =~ ^[A-Za-z0-9][A-Za-z0-9_.+-]+$ ]]
+          done
+          sha256sum -- "${wheels[0]}" "${sources[0]}" | cmp - SHA256SUMS.txt
+          sha256sum --check --strict SHA256SUMS.txt
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.11"
+      - name: Smoke the wheel without the checkout
+        run: |
+          set -euo pipefail
+          python -I -m venv "$RUNNER_TEMP/smoke"
+          "$RUNNER_TEMP/smoke/bin/python" -I -m pip install --disable-pip-version-check dist/python/*.whl
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP"/smoke/bin/factory --version
+          "$RUNNER_TEMP"/smoke/bin/factory check --help
