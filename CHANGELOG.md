@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Claude Code Live** — The optional `code-factory-live` plugin sets up the local workflow at session start. The Stop hook names the successful check in a green CF stamp. It withholds the stamp for timeouts, incomplete results, background jobs and edits made after the last check.
+
 ### Upgrade notes
 
 - **CI scope** — `factory check --since BASE` reads changed Git blobs and records the base, head and diff. Use `--strict` for workspace context. Blocking policy and required security checks retain workspace scope. The default daily deadline is 90 seconds. Explicit budgets still apply (#872).

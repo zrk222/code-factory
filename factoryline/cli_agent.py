@@ -117,6 +117,9 @@ def add_parser(sub: Any) -> None:
     prove.add_argument("--root", default=".")
     prove.add_argument("--out", default=".factory/runtime-audits")
     prove.add_argument("--json", action="store_true")
+    agent_sub.add_parser(
+        "claude-start", help="bind the Claude Code session to local checks"
+    )
     stop_gate = agent_sub.add_parser(
         "stop-gate",
         help="Claude Code Stop hook: block a completion claim that nothing verified "
@@ -341,9 +344,9 @@ _VERIFY = re.compile(
     re.IGNORECASE,
 )
 _FAILED = re.compile(
-    r"\b\d+\s+(?:failed|errors?)\b|\bFAILED\b|FAILURES!|Traceback \(most recent"
+    r"\b[1-9]\d*\s+(?:failed|errors?)\b|\bFAILED\b|FAILURES!|Traceback \(most recent"
     r"|(?i:exit code)\s+[1-9]|npm ERR!|BUILD FAILED|(?i:tests? failed)"
-    r"|\"verdict\":\s*\"BLOCK\""
+    r"|\b(?:BLOCK(?:ED)?|INCOMPLETE|WARN(?:ING)?)\b|(?i:\btimed? out\b|\bno tests ran\b)"
 )
 _MUTATE = re.compile(
     r"\bsed\s+(?:-[a-zA-Z]*i|--in-place)|\btee\b|\bpatch\s+-|\bwrite_(?:text|bytes)\b"
@@ -427,6 +430,26 @@ def _result_text(block: dict[str, Any]) -> str:
     return str(content or "")[-200_000:]
 
 
+def _verification_name(command: str) -> str | None:
+    """Accept direct checks only. Never echo raw shell arguments into chat."""
+    if re.search(
+        r"[\n\r;&\x60]|\|\||\$\(|(?:^|\s)(?:--help|-h|--version|--collect-only)\b",
+        command,
+    ):
+        return None
+    head = re.sub(
+        r"^(?:rtk\s+(?:proxy\s+)?)?(?:factory-live\b[^|]*?\s--\s+)?",
+        "",
+        command.strip(),
+    )
+    head = re.sub(r"^(?:uv\s+run\s+|npx\s+|python(?:3(?:\.\d+)?)?\s+-m\s+)+", "", head)
+    match = _VERIFY.match(head)
+    if not match:
+        return None
+    tool = match.group(0).split()[0]
+    return match.group(0) if tool in {"factory", "forge"} else tool
+
+
 def _tool_event(use: dict[str, Any], results: dict[str, Any]):
     """Classify one tool call as ('edit', label, path) or ('verify', label, ok)."""
     name, inputs = use.get("name"), use.get("input") or {}
@@ -435,9 +458,11 @@ def _tool_event(use: dict[str, Any], results: dict[str, Any]):
         return ("edit", f"{name} {path[-120:] or 'a file'}", path)
     command = str(inputs.get("command") or "") if name in _SHELL_TOOLS else ""
     short = f"`{command.strip()[:80]}`"
-    if _VERIFY.search(command) and not inputs.get("run_in_background"):
+    check_name = _verification_name(command)
+    if check_name and not inputs.get("run_in_background"):
         error, output = results.get(use.get("id"), (True, ""))
-        return ("verify", short, not error and not _FAILED.search(output))
+        passed = bool(output.strip()) and not error and not _FAILED.search(output)
+        return ("verify", check_name, passed and "|" not in command)
     if _MUTATE.search(command):
         return ("edit", f"{name} {short}", "")
     return None
@@ -530,7 +555,7 @@ def _stop_gate_decision(event: dict[str, Any]) -> dict[str, Any]:
         check = _verified_by(events, root)
         return (
             {
-                "systemMessage": f"\u2713 Code Factory checked this claim: {check} "
+                "systemMessage": f"\u2705 [CF VERIFIED] {check} "
                 "passed after the last code edit."
             }
             if check
@@ -635,13 +660,50 @@ def _install_stop_gate(root: str) -> dict[str, Any]:
     }
 
 
+def _claude_start(event):
+    """Install a validated ID for this session only, with no global environment edit."""
+    if not isinstance(event, dict) or event.get("hook_event_name") != "SessionStart":
+        raise ValueError("expected a Claude Code SessionStart event")
+    session = event.get("session_id")
+    target = os.getenv("CLAUDE_ENV_FILE")
+    if (
+        target
+        and isinstance(session, str)
+        and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", session)
+    ):
+        path = Path(target)
+        if (
+            path.is_absolute()
+            and path.is_file()
+            and not path.is_symlink()
+            and path.stat().st_nlink == 1
+        ):
+            with path.open("a", encoding="utf-8", newline="\n") as stream:
+                stream.write(f"export CLAUDE_CODE_SESSION_ID={session}\n")
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": (
+                "Use Code Factory by default for coding. Attach with factory-live --root . --host claude --attach "
+                "and reuse the local Claude Browser pane. Run local CF checks through factory-live --root . "
+                "--host claude -- factory check with the actual edited scope. After the final edit, run a "
+                "foreground check covering that change. In the main reply show ✅ **[CF VERIFIED]** and "
+                "the exact scope only for a demonstrated pass. Report missing, stale, timed out or incomplete "
+                "checks without a stamp. Preserve approval gates. Never start paid checks automatically."
+            ),
+        }
+    }
+
+
 def _run_stop_gate(args: Any) -> dict[str, Any]:
     import sys
 
-    if args.install:
+    if getattr(args, "install", False):
         return _install_stop_gate(args.root)
     raw = sys.stdin.read(1024 * 1024 + 1)
     event = json.loads(raw) if len(raw) <= 1024 * 1024 else None
+    if args.agent_cmd == "claude-start":
+        return _claude_start(event)
     if not isinstance(event, dict) or event.get("hook_event_name") != "Stop":
         raise ValueError("expected one Claude Code Stop event on standard input")
     return _stop_gate_decision(event)
@@ -649,7 +711,7 @@ def _run_stop_gate(args: Any) -> dict[str, Any]:
 
 def run(args: Any) -> dict[str, Any]:
     """Execute one selected agent command after the parser has resolved it."""
-    if args.agent_cmd == "stop-gate":
+    if args.agent_cmd in {"stop-gate", "claude-start"}:
         return _run_stop_gate(args)
     if args.agent_cmd == "prove":
         from .runtime_audit import execute_proof_agent
