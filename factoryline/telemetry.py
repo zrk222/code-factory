@@ -22,6 +22,29 @@ from threading import RLock
 from typing import Any
 
 
+@lru_cache(maxsize=1)
+def _cached_tokenizer():
+    """Use only a preinstalled tokenizer with verified local ranks."""
+
+    cache = os.getenv("TIKTOKEN_CACHE_DIR", os.getenv("DATA_GYM_CACHE_DIR", ""))
+    folder = Path(cache) if cache else Path(tempfile.gettempdir()) / "data-gym-cache"
+    ranks = folder / "fb374d419588a4632f3f557e76b4b70aebbca790"
+    try:
+        if not folder.is_absolute() or ranks.stat().st_size != 3613922:
+            return None
+        if (
+            sha256(ranks.read_bytes()).hexdigest()
+            != "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
+        ):
+            return None
+        import tiktoken
+
+        enc = tiktoken.get_encoding("o200k_base")
+        return lambda text: len(enc.encode_ordinary(text))
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return None
+
+
 def _private_meter(folder):
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = folder / "usage-v1.sqlite3"
@@ -91,7 +114,30 @@ def _record_reports(db, key, reports):
         )
 
 
-def install_totals(folder, app, amount, reports=()):
+def _observed_reply(db, key, reply, amount):
+    """Record only replies with a stable identity. A repeated partial update replaces its peak."""
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS replies (session TEXT, digest TEXT, tokens INTEGER, PRIMARY KEY(session, digest))"
+    )
+    db.execute(
+        "INSERT INTO replies VALUES (?,?,?) ON CONFLICT(session,digest) "
+        "DO UPDATE SET tokens=excluded.tokens WHERE excluded.tokens > replies.tokens",
+        (key, reply, amount),
+    )
+    total = db.execute(
+        "SELECT SUM(tokens) FROM replies WHERE session=?", (key,)
+    ).fetchone()[0]
+    db.execute("INSERT OR IGNORE INTO counters VALUES (?,0,0)", (key,))
+    return _meter_counter(db, key, total)
+
+
+def _measurement(db, key, amount, reply):
+    if reply:
+        return _observed_reply(db, key, reply, amount)
+    return _meter_counter(db, key, amount) if amount is not None else None
+
+
+def install_totals(folder, app, amount, reports=(), *, reply=None):
     """Count observed growth once per host session, across tabs, restarts and worktrees."""
     if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
         return None
@@ -102,7 +148,7 @@ def install_totals(folder, app, amount, reports=()):
         with closing(_private_meter(folder)) as db, db:
             _meter_schema(db)
             db.execute("BEGIN IMMEDIATE")
-            session = _meter_counter(db, key, amount) if amount is not None else None
+            session = _measurement(db, key, amount, reply)
             _record_reports(db, key, reports)
             total = db.execute("SELECT SUM(peak-base) FROM counters").fetchone()[0]
             return dict(
@@ -115,19 +161,26 @@ def install_totals(folder, app, amount, reports=()):
 
 
 @lru_cache(maxsize=16)
-def _observed_meter(folder, app, amount, window):
-    return install_totals(folder, app, amount)
+def _observed_meter(folder, app, amount, reply, window):
+    return install_totals(folder, app, amount, reply=reply)
 
 
 def project_usage(app, views):
-    """Only a verified cumulative host reading can advance the installation meter."""
+    """Keep cumulative host growth separate from individually observed Claude replies."""
     native = views.get("native_usage")
-    if not native or native["source"] != "codex":
+    if not native or native["source"] not in ("codex", "claude"):
         return
+    reply = None
+    if native["source"] == "claude":
+        views["native_usage"] = native = native.copy()
+        reply = native.pop("reply", None)
+        if not reply or native["age"] != "current":
+            return
     totals = _observed_meter(
         Path.home() / ".factoryline",
         app,
         int(native["tokens"]),
+        reply,
         int(time.monotonic()) // 2,
     )
     views["meter_totals"] = totals or {}

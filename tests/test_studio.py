@@ -7383,6 +7383,35 @@ def test_install_meter_rejects_corrupt_state_and_opt_out(tmp_path, monkeypatch):
     assert path.read_bytes() == b"not a database"
 
 
+def test_project_usage_counts_observed_claude_replies_once(tmp_path, monkeypatch):
+    from factoryline import telemetry
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    first, second = "codex-0123456789ab", "claude-987654321000"
+    telemetry.install_totals(tmp_path / ".factoryline", first, 100)
+    telemetry.install_totals(tmp_path / ".factoryline", first, 150)
+
+    def record(digest, amount, age="current"):
+        native = dict(source="claude", tokens=str(amount), age=age, reply=digest)
+        view = {"native_usage": native}
+        telemetry.project_usage(second, view)
+        assert "reply" not in view["native_usage"]
+        return view.get("meter_totals", {})
+
+    assert not record("a" * 64, 10, "history")
+    assert record("b" * 64, 12)["session"] == "12"
+    telemetry._observed_meter.cache_clear()
+    assert record("b" * 64, 12)["install"] == "62"
+    assert record("b" * 64, 14)["session"] == "14"
+    assert record("c" * 64, 3)["install"] == "67"
+    assert record("c" * 64, 3)["session"] == "17"
+    assert (
+        telemetry.install_totals(tmp_path / ".factoryline", first, 155)["install"]
+        == "72"
+    )
+
+
 def test_live_meter_separates_lifetime_from_current_session(tmp_path):
     from datetime import datetime, timezone
     from factoryline import savings

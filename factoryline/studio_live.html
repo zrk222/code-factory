@@ -3853,7 +3853,7 @@
       document.getElementById("usage-comparison").title=unit?"Full JSON minus the CF brief in "+unit:"Without CF minus with CF. Negative means more tokens used.";
       const tracked=totals?.install!=null && !savings?.pairs && (!unit || totals.comparison?.unit===unit);
       document.getElementById("meter-period").textContent=tracked?"Since install":"Workspace";
-      document.getElementById("meter-definition").textContent=(tracked?"Current session follows this IDE session across tabs and restarts. Since install includes recorded sessions on this device. Tracking begins at the first reading and excludes earlier usage. ":"Current session starts when Live opens. ")+(unit?"Used counts host tokens. Other columns compare each distinct CF brief against its full JSON in "+unit+". Smaller reports do not measure billing.":runDefinition);
+      document.getElementById("meter-definition").textContent=(tracked?"Current session follows this IDE session across tabs and restarts. Since install sums observed sessions on this device. Codex counts increases after the first reading. Claude counts only distinct replies seen by Live. Earlier or missed activity is unknown. ":"Current session starts when Live opens. ")+(unit?"Used counts host tokens. Other columns compare each distinct CF brief against its full JSON in "+unit+". Smaller reports do not measure billing.":runDefinition);
       paintComparison(unit?context.lifetime:savings, "lifetime",unit);
       paintComparison(unit?context.session:sessionPairs, "session",unit);
       const has = row => [row?.tokens_in,row?.tokens_out].every(x=>typeof x==="string" && /^\d+$/.test(x));
@@ -3928,7 +3928,7 @@
     function paintMeterUpdate(source, amount, stamp, current, lifetime, observed, installed) {
       const signal=document.getElementById("meter-signal"), change=document.getElementById("usage-delta");
       const valid = lifetime && amount!==null;
-      const session = valid && typeof observed==="string" && /^\d{1,40}$/.test(observed) && BigInt(observed)<=amount ? BigInt(observed) : null;
+      const session = typeof observed==="string" && /^\d{1,40}$/.test(observed) && (installed!=null ? BigInt(observed)<=BigInt(installed) : valid && BigInt(observed)<=amount) ? BigInt(observed) : null;
       meterCell("session-used", session);
       meterCell("lifetime-used", typeof installed==="string" && /^\d+$/.test(installed)?BigInt(installed):installed===undefined && valid && source!=="Codex"?amount:null);
       const time=Number.isFinite(stamp) ? meterClock.format(stamp) : "";

@@ -654,30 +654,6 @@ def _context_host(directory):
     return None
 
 
-@lru_cache(maxsize=1)
-def _cached_tokenizer():
-    """Use only a preinstalled tokenizer with verified local ranks."""
-    import tempfile
-
-    cache = os.getenv("TIKTOKEN_CACHE_DIR", os.getenv("DATA_GYM_CACHE_DIR", ""))
-    folder = Path(cache) if cache else Path(tempfile.gettempdir()) / "data-gym-cache"
-    ranks = folder / "fb374d419588a4632f3f557e76b4b70aebbca790"
-    try:
-        if not folder.is_absolute() or ranks.stat().st_size != 3613922:
-            return None
-        if (
-            hashlib.sha256(ranks.read_bytes()).hexdigest()
-            != "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
-        ):
-            return None
-        import tiktoken
-
-        enc = tiktoken.get_encoding("o200k_base")
-        return lambda text: len(enc.encode_ordinary(text))
-    except (ImportError, OSError, ValueError, RuntimeError):
-        return None
-
-
 def record_context(directory, report, brief, *, count=None):
     """Measure a report projection locally. Persist only lengths and content hashes."""
     if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
@@ -698,7 +674,7 @@ def record_context(directory, report, brief, *, count=None):
 
 
 def _write_context(path, full, short, count, app):
-    from .telemetry import install_totals
+    from .telemetry import _cached_tokenizer, install_totals
 
     count = count or (app and _cached_tokenizer())
     if created := _context_created(path, count):
@@ -797,12 +773,15 @@ def native_usage(root: Path, app: str) -> dict | None:
 @lru_cache(maxsize=16)
 def _native_snapshot(root, host, session, home, window):
     try:
+        identity = {}
         if not home.is_absolute():
             return None
         if host == "codex":
             total, stamp = _codex_total(root, home, session)
         elif host == "claude":
-            total, stamp = _claude_latest(root, home, session)
+            total, stamp, reply = _claude_latest(root, home, session)
+            if isinstance(reply, str) and 0 < len(reply) <= 512:
+                identity["reply"] = hashlib.sha256(reply.encode()).hexdigest()
         else:
             total, stamp = _opencode_latest(root)
         elapsed = time.time() - stamp
@@ -812,6 +791,7 @@ def _native_snapshot(root, host, session, home, window):
                 tokens=str(total),
                 age="current" if elapsed <= 300 else "history",
                 reported_at=int(stamp),
+                **identity,
             )
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RuntimeError):
         pass
@@ -884,7 +864,11 @@ def _claude_latest(root, home, session):
         if not isinstance(message, dict) or message.get("role") != "assistant":
             raise ValueError("Missing assistant counter")
         usage = _provider_usage({"provider": "anthropic", "usage": message["usage"]})
-        return usage["tokens_in"] + usage["tokens_out"], _usage_time(row["timestamp"])
+        return (
+            usage["tokens_in"] + usage["tokens_out"],
+            _usage_time(row["timestamp"]),
+            message.get("id"),
+        )
     raise ValueError("No recent reply")
 
 
