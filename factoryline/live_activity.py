@@ -343,36 +343,16 @@ def activity_snapshot(
     return {**_project_activity(value, stale_after_seconds), "redteam_brief": brief}
 
 
-_PROOF_OUTCOME_MARKERS = {
-    "TEST_CAUGHT_BREAK": "E2E_PROOF_PASS",
-    "HOLLOW_TEST_DETECTED": "HOLLOW_E2E_TEST",
-}
-
-
-def _proof_outcome(directory: Path) -> tuple[datetime, str, bool, list[int]] | None:
+def linked_first_proof(directory: Path):
+    """Read both records once so the exporter and Live verify identical bytes."""
+    from .proof_delta_telemetry import activation_binding
     from .journey_proof import E2EProofError, validate_e2e_proof_receipt
 
     try:
         activation = live_record(_local_directory(directory) / "activation.json")
         when = _parse_time(activation.get("observed_at"))
-        marker = _PROOF_OUTCOME_MARKERS.get(activation.get("marker"))
-        pin = activation.get("proof_receipt_sha256")
-        if (
-            activation.get("schema") != "factory.first-proof.v1"
-            or activation.get("demo") is not False
-            or not when
-            or not marker
-            or not isinstance(pin, str)
-            or not re.fullmatch(r"[a-f0-9]{64}", pin)
-            or activation.get("receipt_sha256")
-            != compat_sha(
-                {
-                    key: value
-                    for key, value in activation.items()
-                    if key != "receipt_sha256"
-                }
-            )
-        ):
+        pin, marker = activation_binding(activation)
+        if not when:
             return None
         evidence = _local_directory(directory / "evidence")
         proof = validate_e2e_proof_receipt(
@@ -380,16 +360,23 @@ def _proof_outcome(directory: Path) -> tuple[datetime, str, bool, list[int]] | N
         )
         if proof["receipt_sha256"] != pin or proof["marker"] != marker:
             return None
-        durations = [
-            row["duration_ms"]
-            for side in ("positive", "negative")
-            if (row := proof["commands"][side]).get("status") == "completed"
-            and type(row.get("duration_ms")) is int
-            and row["duration_ms"] >= 0
-        ]
-        return when.astimezone(timezone.utc), pin, marker == "E2E_PROOF_PASS", durations
+        return when.astimezone(timezone.utc), activation, proof
     except (OSError, ValueError, TypeError, KeyError, E2EProofError):
         return None
+
+
+def _proof_outcome(directory: Path) -> tuple[datetime, str, bool, list[int]] | None:
+    if not (pair := linked_first_proof(directory)):
+        return None
+    when, _, proof = pair
+    durations = [
+        row["duration_ms"]
+        for side in ("positive", "negative")
+        if (row := proof["commands"][side]).get("status") == "completed"
+        and type(row.get("duration_ms")) is int
+        and row["duration_ms"] >= 0
+    ]
+    return when, proof["receipt_sha256"], proof["marker"] == "E2E_PROOF_PASS", durations
 
 
 @lru_cache(maxsize=16)
@@ -629,6 +616,13 @@ def _live_directory_at(workspace: Path, *, create: bool = False) -> Path:
     return directory
 
 
+def _distinct_fields(pairs):
+    row = dict(pairs)
+    if len(row) != len(pairs):
+        raise ValueError("Duplicate field in live evidence")
+    return row
+
+
 def live_record(path: Path) -> dict[str, Any]:
     """Read a bounded local telemetry record and ignore missing or invalid data."""
     try:
@@ -638,7 +632,12 @@ def live_record(path: Path) -> dict[str, Any]:
         if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
             return {}
         with path.open("rb") as stream:
-            value = json.loads(stream.read(65537))
+            raw = stream.read(65537)
+            value = (
+                json.loads(raw, object_pairs_hook=_distinct_fields)
+                if len(raw) <= 65536
+                else None
+            )
     except (OSError, ValueError, RecursionError):
         return {}
     return value if isinstance(value, dict) else {}
@@ -1575,42 +1574,40 @@ def _assembly_view(root: Path) -> dict | None:
 
 
 def _live_token_savings(root: Path, refresh_window: int) -> dict[str, Any]:
-    return _live_savings(root, datetime.now(timezone.utc).date(), refresh_window)[0]
+    return _live_savings(
+        root, datetime.now(timezone.utc).date(), refresh_window, live_app()
+    )[0]
 
 
 @lru_cache(maxsize=16)
-def _live_savings(root, today, refresh_window):
+def _live_savings(root, today, refresh_window, app):
     """Read bounded local pair receipts once per activity refresh window."""
-    recorded = count = baseline = factory = 0
-    pairs = saved = 0
+    from . import savings
+
+    totals = savings.LivePairs(savings.live_meter(root, app).started)
+    recorded = pairs = saved = 0
     try:
         directory = _local_directory(_local_directory(root / ".factory") / "savings")
-        from .savings import MAX_PAIRS, PAIR_SCHEMA, equivalent_token_counts
-
-        paths = sorted(directory.glob("*.json"))[:MAX_PAIRS]
+        paths = sorted(directory.glob("*.json"))[: savings.MAX_PAIRS]
     except (OSError, ValueError):
         paths = []
     for path in paths:
         row = live_record(path)
-        if row.get("schema") != PAIR_SCHEMA or row.get("pair_id") != path.stem:
+        if row.get("schema") != savings.PAIR_SCHEMA or row.get("pair_id") != path.stem:
             continue
         recorded += 1
-        counts = equivalent_token_counts(row)
+        counts = savings.equivalent_token_counts(row)
         if counts is not None:
-            count += 1
-            baseline += counts[0]
-            factory += counts[1]
+            totals.add(counts, row.get("created_at"))
         delta = _weekly_pair_delta(row, today)
         if delta is not None:
             pairs += 1
             saved += delta
-    return {
-        "pairs": count,
-        "recorded_pairs": recorded,
-        "without_factory_tokens": str(baseline) if count else None,
-        "with_factory_tokens": str(factory) if count else None,
-        "saved_tokens": str(baseline - factory) if count else None,
-    }, dict(pairs=pairs, saved_ms=saved if pairs else None)
+    return (
+        dict(totals.all_pairs(), recorded_pairs=recorded),
+        dict(pairs=pairs, saved_ms=saved if pairs else None),
+        totals.session_pairs(),
+    )
 
 
 def _live_run_usage(root: Path, refresh_window: int) -> dict[str, Any]:
@@ -1811,7 +1808,7 @@ def _live_host_usage(root):
 
 
 def _usage_views(root):
-    from .savings import native_usage
+    from .savings import live_meter, native_usage
 
     action = "connect"
     try:
@@ -1824,6 +1821,7 @@ def _usage_views(root):
     views = {"host_usage": _usage_totals(rows, action)}
     if action != "invalid" and views["host_usage"]["action"] != "reported":
         views["native_usage"] = native_usage(root, live_app())
+    views["session_tokens"] = live_meter(root, live_app()).usage(views)
     if thread := _usage_thread():
         views["thread_usage"] = _usage_totals(
             [r for r in rows if r[4] == thread], action
@@ -2820,7 +2818,7 @@ def _weekly_view(root, window, *, locate=live_directory):
         pass
     return {
         **_weekly_checks(directory, stamp, today, root),
-        **_live_savings(root, today, window)[1],
+        **_live_savings(root, today, window, live_app())[1],
     }
 
 
@@ -3095,8 +3093,12 @@ def operations_panel(root: Path, *, local=False) -> dict:
         if local and (active := activity["active_by_brick"].get(brick)):
             bricks[brick]["file"] = active.get("current_file")
     handoff = _panel_assembly(bricks, assembly)
+    pairs = _live_proof_outcomes(root, int(time.monotonic()) // 5)
+    proof = {key: pairs[key] for key in ("caught", "attempted", "latest_caught")}
+    proof.update(scope="recent_local_pairs", release_approval=False)
     return {
         "schema": "factory.operations.v1",
+        "proof": proof,
         "handoff": handoff,
         **_focus(activity, assembly, check),
         "bricks": bricks,
@@ -3313,13 +3315,16 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
     activity = _command_activity(operations)
     window = int(time.monotonic()) // 5
     assembly = _assembly_view(workspace)
+    totals, _, session = _live_savings(
+        workspace, datetime.now(timezone.utc).date(), window, live_app()
+    )
     summary = {
         **activity,
         "daily_check": check or None,
         "auto_audit": auto_audit_status(workspace, suffix),
         "resolved_commands": sum(row.get("resolved", False) for row in operations),
         "assembly": assembly,
-        "token_savings": _live_token_savings(workspace, window),
+        "token_savings": totals,
         "token_usage": _live_run_usage(workspace, window),
     }
     if summary_only:
@@ -3331,6 +3336,7 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
             latest["retry_staged"] = True
     return {
         **summary,
+        "session_savings": session,
         "fleet_snapshot": _fleet_snapshot(workspace),
         "focus": _focus(activity, assembly, check),
         "jev": _jev_advisory(workspace),

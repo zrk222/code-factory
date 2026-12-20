@@ -489,6 +489,29 @@ def proof_card_from_receipt(
     return write_proof_card(receipt, _workspace_path(workspace, out_dir))
 
 
+def _read_verified_pair(root, source):
+    from .live_activity import linked_first_proof
+
+    path = _janitor_inside(root, Path(source))
+    if path.name != "activation.json" or not (pair := linked_first_proof(path.parent)):
+        raise ValueError(
+            "Select a completed non-demo First Proof activation and its linked evidence"
+        )
+    _, activation, proof = pair
+    if activation.get("proof_card_sha256") != _card_facts(proof)["card_sha256"]:
+        raise ValueError("Proof Card and receipt disagree")
+    return activation, proof
+
+
+def export_first_proof_pairs(root, sources, out, *, learn=False):
+    """Require verified activation and proof bytes before writing public data."""
+    from .receipt_index import export_mutations
+
+    return export_mutations(
+        root, sources, out, read_pair=_read_verified_pair, learn=learn
+    )
+
+
 def _completion_card_json(path: Path) -> tuple[dict[str, Any], str]:
     from .product_missions import MAX_DAILY_RECEIPT_BYTES
     from .runtime_audit_process import bounded_file_sha256

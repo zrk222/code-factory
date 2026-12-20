@@ -39,6 +39,146 @@ _TRACE_INPUT = re.compile(r"^sha256:[0-9a-f]{64}$")
 _TRACE_TOKEN = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
 
 
+def _mutation_identity(activation, proof):
+    subject = activation["subject"]
+    mutation = subject["mutation"]
+    fields = ("test", "function", "mutation")
+    if not any(
+        row.get("receipt_sha256") == proof["receipt_sha256"]
+        and row.get("outcome")
+        == ("caught" if proof["marker"] == "E2E_PROOF_PASS" else "hollow")
+        and all(row.get(key) == subject[key] for key in fields)
+        for row in activation["tried"]
+        if isinstance(row, dict)
+    ):
+        raise ValueError("First Proof trial does not match the selected result")
+    if (
+        type(mutation["line"]) is not int
+        or mutation["line"] < 1
+        or mutation["original"] == mutation["broken"]
+        or not all(
+            isinstance(s, str) and s
+            for s in (
+                subject["test"],
+                subject["function"],
+                mutation["original"],
+                mutation["broken"],
+            )
+        )
+    ):
+        raise ValueError("A real test, function and mutation are required")
+    return _digest(_canonical({key: subject[key] for key in fields})), mutation[
+        "original"
+    ]
+
+
+def _mutation_operator(original):
+    import ast
+
+    try:
+        node = ast.parse(original).body[0]
+    except (SyntaxError, ValueError, IndexError, RecursionError):
+        return "other"
+    expr = node.value if isinstance(node, ast.Expr) else node
+    return {
+        ast.Compare: "comparison",
+        ast.BoolOp: "boolean",
+        ast.Return: "return_value",
+    }.get(type(expr), "other")
+
+
+def _selected_mutation(activation, proof):
+    try:
+        trial, original = _mutation_identity(activation, proof)
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("Incomplete First Proof trial") from exc
+    verdict = "CAUGHT" if proof["marker"] == "E2E_PROOF_PASS" else "SURVIVED"
+    return (trial, proof["receipt_sha256"], verdict), original
+
+
+def _mutation_badge(caught, total, pin):
+    # Truncate instead of rounding a near miss up to 100%.
+    label = f"{caught}/{total} · {100 * caught // total}%"
+    colour = "#087354" if caught == total else "#92400e"
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="316" height="24" role="img" aria-label="Selected breaks caught {label}">
+<title>Selected breaks caught {label} · SHA-256 {pin}</title>
+<rect width="316" height="24" rx="5" fill="#17243b"/><rect x="170" width="146" height="24" rx="5" fill="{colour}"/>
+<g font-family="Verdana,sans-serif" font-size="12" fill="white" text-anchor="middle"><text x="85" y="16">Selected breaks caught</text><text x="243" y="16">{label}</text></g></svg>""".encode()
+
+
+def _register_public_set(root, out, pin, raw, summary):
+    from tempfile import TemporaryDirectory
+    from .repo_coordination import workspace_path_without_links
+
+    folder = workspace_path_without_links(root, Path(out) / pin, missing=True)
+    page = (
+        Path(__file__).with_name("mutation_registry.html").read_text(encoding="utf-8")
+    )
+    sdk = Path(__file__).with_name("mutation_proof.mjs").read_text(encoding="utf-8")
+    page = (
+        page.replace("__PROOF_SDK__", sdk)
+        .replace("__PROOF_PIN__", pin)
+        .replace("__PROOF_BYTES__", raw.decode("ascii"))
+        .encode("utf-8")
+    )
+    files = {
+        "index.html": page,
+        "receipt.json": raw,
+        "badge.svg": _mutation_badge(**summary, pin=pin),
+    }
+    if folder.exists():
+        for name, data in files.items():
+            existing = workspace_path_without_links(root, folder / name)
+            if (
+                not existing.is_file()
+                or existing.stat().st_size != len(data)
+                or existing.read_bytes() != data
+            ):
+                raise ValueError(
+                    "Existing registry files differ. Use a fresh output directory."
+                )
+    else:
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=folder.parent) as temp:
+            for name, data in files.items():
+                (Path(temp) / name).write_bytes(data)
+            Path(temp).rename(folder)
+    return {name: str(folder / name) for name in files}
+
+
+def export_mutations(root, sources, out, *, read_pair, learn=False):
+    """Export only selected, fully linked trials. Never silently drop a failed input."""
+    from .proof_delta_telemetry import (
+        build_learning_summary,
+        emit_mutations,
+        verify_mutations,
+    )
+
+    if not 1 <= len(sources) <= 1000:
+        raise ValueError("Select 1 to 1000 proof pairs")
+    entries, operators = [], {}
+    for source in sources:
+        entry, original = _selected_mutation(*read_pair(root, source))
+        entries.append(entry)
+        if learn:
+            operators[entry[0]] = _mutation_operator(original)
+    raw = emit_mutations(entries)
+    pin = _digest(raw)
+    summary = verify_mutations(raw, pin)
+    result = {
+        **summary,
+        "sha256": pin,
+        "scope": "selected_first_proof_pairs",
+        "release_approval": False,
+    }
+    if learn:
+        result["learning"] = build_learning_summary(
+            entries, consent=True, operator_types=operators
+        )
+    result["paths"] = _register_public_set(root, out, pin, raw, summary)
+    return result
+
+
 def _sha_bytes(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:

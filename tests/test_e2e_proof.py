@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import pytest
+from factoryline.proof_delta_telemetry import build_learning_summary
 from factoryline.cli import main
 from factoryline.e2e_proof import (
     E2EProofError,
@@ -4900,3 +4901,41 @@ def test_session_projection_binds_one_read_and_rechecks_bound_files(
         session_recorder.verify_session_receipt(tmp_path, path)["marker"]
         == "OBSERVED_SESSION_STALE"
     )
+
+
+def test_local_aggregate_deduplicates_and_redacts() -> None:
+    rows = [
+        ("a" * 64, "b" * 64, "SURVIVED"),
+        ("a" * 64, "b" * 64, "SURVIVED"),
+        ("c" * 64, "d" * 64, "CAUGHT"),
+    ]
+    result = build_learning_summary(
+        rows, consent=True, operator_types={"a" * 64: "comparison"}
+    )
+    assert result["counts"] == {"caught": 1, "survived": 1}
+    assert result["triagePriority"] == "comparison"
+    assert "boundary" in result["recommendedAction"]
+    serialized = json.dumps(result)
+    for secret in ("a" * 64, "b" * 64, "c" * 64, "d" * 64):
+        assert secret not in serialized
+    assert all(value is False for value in result["authority"].values())
+
+
+def test_local_aggregate_requires_opt_in_and_verified_inputs() -> None:
+    item = ("a" * 64, "b" * 64, "CAUGHT")
+    with pytest.raises(ValueError, match="consent"):
+        build_learning_summary([item])
+    for bad in (
+        ("invalid", "b" * 64, "CAUGHT"),
+        ("a" * 64, "b" * 64, "UNKNOWN"),
+        ("a" * 64,),
+    ):
+        with pytest.raises(ValueError):
+            build_learning_summary([bad], consent=True)
+    with pytest.raises(ValueError, match="conflicting"):
+        build_learning_summary([item, (*item[:2], "SURVIVED")], consent=True)
+    with pytest.raises(ValueError, match="operator"):
+        build_learning_summary(
+            [item], consent=True, operator_types={"a" * 64: "secret"}
+        )
+    assert build_learning_summary([], consent=True)["triagePriority"] is None

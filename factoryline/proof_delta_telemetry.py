@@ -1,4 +1,4 @@
-"""Pure Graph Ops projection for verified Proof-Delta halt telemetry.
+"""Portable mutation receipts and local projections for verified proof telemetry.
 
 This module only hashes already-verified inputs. It does not read files, run
 commands, or grant any authority; Graph Ops owns the read-only node projection.
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 
 from typing import Any
+import re
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _sha
 
@@ -22,6 +23,179 @@ _AUTHORITY = {
     "credential": False,
     "connector": False,
 }
+
+_DIGEST = re.compile(r"^[a-f0-9]{64}$")
+_OPERATORS = ("comparison", "boolean", "return_value", "other")
+_ACTIONS = {
+    "comparison": "Add boundary cases around the changed comparison.",
+    "boolean": "Add cases that exercise both sides of the changed condition.",
+    "return_value": "Add an assertion for the returned value and its downstream effect.",
+    "other": "Inspect the surviving mutation and add a targeted failing check.",
+}
+
+
+def activation_binding(activation):
+    """Return the only supported proof binding for this exact non-demo activation."""
+    marker = {
+        "TEST_CAUGHT_BREAK": "E2E_PROOF_PASS",
+        "HOLLOW_TEST_DETECTED": "HOLLOW_E2E_TEST",
+    }.get(activation.get("marker"))
+    pin = activation.get("proof_receipt_sha256")
+    if (
+        activation.get("schema") != "factory.first-proof.v1"
+        or activation.get("demo") is not False
+        or not marker
+        or not isinstance(pin, str)
+        or not _DIGEST.fullmatch(pin)
+        or activation.get("receipt_sha256")
+        != _sha({k: v for k, v in activation.items() if k != "receipt_sha256"})
+    ):
+        raise ValueError("Expected a sealed First Proof pair")
+    return pin, marker
+
+
+def _validated_row(row):
+    if not isinstance(row, (list, tuple)) or len(row) != 3:
+        raise ValueError("Expected a trial, receipt and outcome")
+    if any(not isinstance(d, str) or not _DIGEST.fullmatch(d) for d in row[:2]):
+        raise ValueError("Invalid proof digest")
+    if row[2] not in ("CAUGHT", "SURVIVED"):
+        raise ValueError("A skipped or unknown trial cannot be scored")
+    return tuple(row)
+
+
+def emit_mutations(entries):
+    """Canonical public projection. A trial and its source receipt each count once."""
+    if not isinstance(entries, (list, tuple)) or not 1 <= len(entries) <= 1000:
+        raise ValueError("Select 1 to 1000 completed proof pairs")
+    rows = sorted(map(_validated_row, entries))
+    if any(len({r[i] for r in rows}) != len(rows) for i in (0, 1)):
+        raise ValueError("Duplicate trial or source receipt")
+    return _canonical({"entries": rows, "schema": "factory.mutation-set.v1"})
+
+
+def _verified_trials(raw, expected):
+    import json
+    from . import sha256_hex
+
+    if not isinstance(raw, bytes) or len(raw) > 160000 or sha256_hex(raw) != expected:
+        raise ValueError("Mutation set size or digest mismatch")
+    try:
+        rows = json.loads(raw)["entries"]
+    except (TypeError, KeyError, RecursionError) as exc:
+        raise ValueError("Invalid mutation set") from exc
+    if emit_mutations(rows) != raw:
+        raise ValueError("Noncanonical mutation set")
+    return {trial: outcome for trial, _, outcome in rows}
+
+
+def verify_mutations(raw, expected):
+    outcomes = _verified_trials(raw, expected)
+    return {
+        "caught": sum(v == "CAUGHT" for v in outcomes.values()),
+        "total": len(outcomes),
+    }
+
+
+def compare_mutations(before, prior_pin, after, current_pin):
+    """Do not credit dropping a difficult trial as a repair."""
+    left = _verified_trials(before, prior_pin)
+    right = _verified_trials(after, current_pin)
+    common = left.keys() & right.keys()
+    changes = [right[t] for t in common if right[t] != left[t]]
+    return dict(
+        added=len(right) - len(common),
+        removed=len(left) - len(common),
+        retained=len(common),
+        repaired=changes.count("CAUGHT"),
+        regressed=changes.count("SURVIVED"),
+    )
+
+
+def _witness_message(pin):
+    return b"factory.mutation-witness.v1\n" + pin.encode("ascii")
+
+
+def sign_mutations(raw, expected, signer):
+    """A witness signs only the selected, externally pinned set."""
+    verify_mutations(raw, expected)
+    return signer.sign(_witness_message(expected))
+
+
+def verify_mutation_witness(raw, expected, public_key, signature):
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    result = verify_mutations(raw, expected)
+    try:
+        Ed25519PublicKey.from_public_bytes(public_key).verify(
+            signature, _witness_message(expected)
+        )
+    except InvalidSignature as exc:
+        raise ValueError("Witness signature mismatch") from exc
+    return result
+
+
+def build_learning_summary(
+    entries: list[tuple[str, str, str]],
+    *,
+    consent: bool = False,
+    operator_types: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Summarize validated real First Proof rows supplied by the caller.
+
+    Caller must validate non-demo receipt-bound rows before invocation. Digests
+    are used only for deduplication and are never returned. No raw data is stored.
+    """
+    if consent is not True:
+        raise ValueError("local learning requires explicit consent")
+    operators = operator_types or {}
+    if any(
+        not isinstance(key, str)
+        or not _DIGEST.fullmatch(key)
+        or value not in _OPERATORS
+        for key, value in operators.items()
+    ):
+        raise ValueError("operator types must be bounded and keyed by trial SHA-256")
+    seen: dict[tuple[str, str], str] = {}
+    counts = {"caught": 0, "survived": 0}
+    by_operator = {key: {"caught": 0, "survived": 0} for key in _OPERATORS}
+    for item in entries:
+        trial, receipt, outcome = _validated_row(item)
+        key = (trial, receipt)
+        if key in seen:
+            if seen[key] != outcome:
+                raise ValueError("conflicting outcomes for one receipt")
+            continue
+        seen[key] = outcome
+        bucket = outcome.lower()
+        counts[bucket] += 1
+        by_operator[operators.get(trial, "other")][bucket] += 1
+    priority = next(
+        (
+            key
+            for key in sorted(
+                _OPERATORS,
+                key=lambda name: (
+                    -by_operator[name]["survived"],
+                    _OPERATORS.index(name),
+                ),
+            )
+            if by_operator[key]["survived"]
+        ),
+        None,
+    )
+    return {
+        "schema": "factory.local-aggregate-learning.v1",
+        "consent": True,
+        "counts": counts,
+        "byOperator": by_operator,
+        "triagePriority": priority,
+        "recommendedAction": _ACTIONS[priority]
+        if priority
+        else "No surviving mutations observed; continue independent review.",
+        "authority": dict(_AUTHORITY),
+    }
 
 
 def build_proof_delta_telemetry(
