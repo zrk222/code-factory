@@ -32,6 +32,7 @@ from .the_janitor_core import (
     _janitor_scope_binding as _janitor_scope_binding,
     _janitor_release_findings as _janitor_release_findings,
     _janitor_complete_guard as _janitor_complete_guard,
+    workspace_headline,
 )
 
 COMMAND_GROUP = "ops"
@@ -3228,10 +3229,11 @@ def _janitor_guard_command(root: Path, args: Any, key: Any) -> int:
         return 2
     result = _janitor_store(root, body, key, args.receipt_out)
     _janitor_emit(args, result)
+    # The hook blocks classified credentials; plain leads stay advisory.
+    if body["blocked"] and (args.ci or args.pre_commit):
+        return 1
     if not args.ci:
         return 0
-    if body["blocked"]:
-        return 1
     return 2 if body["state"] == "INCOMPLETE" else 0
 
 
@@ -3307,13 +3309,12 @@ def janitor_workspace_summary(root: Path) -> dict:
     from . import CodedRuntimeError
 
     root = root.resolve(strict=True)
-    configured = os.getenv("FACTORY_JANITOR_PUBLIC_KEY")
-    if not configured:
-        return {
-            "state": "trust-required",
-            "records": [],
-            "next_action": "Set FACTORY_JANITOR_PUBLIC_KEY to your trusted Janitor public key and reopen Studio.",
-        }
+    # keygen writes the public key beside the private one; trust it by default.
+    configured = os.getenv("FACTORY_JANITOR_PUBLIC_KEY") or str(
+        _janitor_key_directory() / "janitor.public.b64"
+    )
+    if not Path(configured).is_file():
+        return workspace_headline([], state="trust-required")
     try:
         public = _janitor_trust(Path(configured))
         files = _janitor_recent_receipts(root)
@@ -3341,12 +3342,7 @@ def janitor_workspace_summary(root: Path) -> dict:
             CodedRuntimeError,
         ):
             rejected += 1
-    return {
-        "state": "ready",
-        "records": records,
-        "rejected": rejected,
-        "next_action": "Run a Janitor check to see a verified receipt here.",
-    }
+    return {**workspace_headline(records), "rejected": rejected}
 
 
 def _janitor_recent_receipts(root: Path) -> list[Path]:
@@ -3390,7 +3386,7 @@ def _janitor_summary_row(kind: str, body: dict) -> dict:
     }
     match kind:
         case "guard":
-            summary["source"] = body.get("source")
+            summary["source"], summary["blocked"] = body.get("source"), bool(body.get("blocked"))
             summary["counts"] = {
                 "Leads": len(body["leads"]),
                 "Supported findings": len(body["findings"]),

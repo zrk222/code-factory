@@ -1031,6 +1031,11 @@ _TOOL_SPECS: tuple[tuple[str, str, dict[str, object] | None], ...] = (
         None,
     ),
     (
+        "factory.guard_status",
+        "Read the latest verified Janitor guard and Observer forensic drafts with one next action. It never signs, drafts, or promotes.",
+        None,
+    ),
+    (
         "factory.mission_control_status",
         "Read one bounded human/agent control-plane status built from local intent, operations, session, and repair evidence. It never grants authority.",
         None,

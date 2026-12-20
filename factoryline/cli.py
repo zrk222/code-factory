@@ -2184,6 +2184,13 @@ def _build_parser(
     )
     learning_validate.add_argument("--force", action="store_true")
     learning_validate.add_argument("--json", action="store_true")
+    for name, text in (
+        ("status", "show Observer drafts and what waits on the owner"),
+        ("intake", "draft sealed forensic packets from recorded failures"),
+    ):
+        observer = learning_sub.add_parser(name, help=text)
+        observer.add_argument("--root", default=".")
+        observer.add_argument("--json", action="store_true")
     learning_promote = learning_sub.add_parser(
         "promote",
         help="activate a validated instruction candidate under owner authority",

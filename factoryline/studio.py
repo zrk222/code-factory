@@ -3257,9 +3257,9 @@ class _StudioHandler(BaseHTTPRequestHandler):
         self._headers(204, "image/x-icon")
 
     def _janitor_payload(self, root: Path) -> dict[str, Any]:
-        from .cli_ops import janitor_workspace_summary
+        from .learning_loop import janitor_snapshot
 
-        return janitor_workspace_summary(root)
+        return janitor_snapshot(root)
 
     def _serve_html(self, renderer: Callable[[str], str]) -> None:
         if not self._has_local_host():

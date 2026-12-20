@@ -810,6 +810,9 @@ def _workflow_action_50(a):
 
 
 def _workflow_action_51(a):
+    if a.cmd == "learning" and a.learning_cmd in {"status", "intake"}:
+        name = "observer_" + a.learning_cmd
+        return _lazy_import("learning_loop", name)(Path(a.root))
     if a.cmd == "learning":
         if a.restore:
             if not a.task or a.validation:

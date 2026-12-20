@@ -173,6 +173,7 @@ _STAGES: tuple[dict[str, object], ...] = (
             "factory.task_evidence_status",
             "factory.senior_control_status",
             "factory.lifecycle_status",
+            "factory.guard_status",
             "factory.atomic_status",
             "factory.release_readiness",
             "factory.release_decision",

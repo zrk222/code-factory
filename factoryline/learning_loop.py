@@ -4,11 +4,15 @@ from __future__ import annotations
 
 
 from pathlib import Path
+from itertools import zip_longest
 from typing import Any
+import copy
 import json
 import os
 import re
+import sys
 import tempfile
+import time
 
 from .enterprise_receipts import EnterpriseReceiptError, verify_signed_document
 from .failure_guidance import explain_failure
@@ -160,7 +164,12 @@ def _bind_forensic_evidence(
             )
         binding_ids.add(binding["id"])
         _require_digest(binding["sha256"], "evidence sha256")
-        path = _inside(root, Path(binding["path"]), "FORENSIC_EVIDENCE_OUTSIDE_ROOT")
+        relative = Path(binding["path"])
+        path = _inside(
+            root,
+            relative if relative.is_absolute() else Path(root) / relative,
+            "FORENSIC_EVIDENCE_OUTSIDE_ROOT",
+        )
         if _sha(path.read_bytes()) != binding["sha256"]:
             raise LearningLoopError(
                 "HASH_INVALID", f"forensic evidence changed: {binding['id']}"
@@ -247,7 +256,12 @@ def seal_forensic_rejection_packet(root: Path, value: dict[str, Any]) -> dict[st
 
 def validate_forensic_rejection_packet(root: Path, packet_path: Path) -> dict[str, Any]:
     """Load a sealed rejection packet and recheck every source evidence digest."""
-    path = _inside(root, packet_path, "FORENSIC_PACKET_OUTSIDE_ROOT")
+    packet_path = Path(packet_path)
+    path = _inside(
+        root,
+        packet_path if packet_path.is_absolute() else Path(root) / packet_path,
+        "FORENSIC_PACKET_OUTSIDE_ROOT",
+    )
     try:
         packet = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -1292,3 +1306,629 @@ def _validate_experiment_inputs(
             "SEARCH_BUDGET_INVALID",
             "concurrency and sample budgets exceed published bounds",
         )
+
+
+INTAKE_SCHEMA = "factory.observer-intake.v1"
+INTAKE_INDEX_SCHEMA = "factory.observer-intake-index.v1"
+OBSERVER_STATUS_SCHEMA = "factory.observer-status.v1"
+INTAKE_BUDGET = 50
+INTAKE_LISTING_LIMIT = 5000
+INTAKE_RECHECK = 25
+_INTAKE_KINDS = (
+    ("repair-loop", Path(".factory", "repair-loops"), "*.json"),
+    ("first-proof", Path(".factory", "adoption", "first-proof"), "*/activation.json"),
+)
+_REPAIR_RECEIPT_SCHEMA = "factory.repair-loop-receipt.v1"
+_SEVERITY_ORDER = ("low", "medium", "high", "critical")
+_INTAKE_UNKNOWNS = [
+    "The root cause is a lookup-table hypothesis until a signed replay confirms it.",
+    "No instruction patch has been proposed, validated, or approved for this failure.",
+]
+_SNAPSHOTS: dict[str, tuple[Any, dict[str, Any]]] = {}
+
+
+def _intake_dir(root: Path) -> Path:
+    return Path(root).resolve() / ".factory" / "learning" / "intake"
+
+
+def _field(value: object, *keys: str) -> Any:
+    for key in keys:
+        if not isinstance(value, dict) or key not in value:
+            raise LearningLoopError("INTAKE_SOURCE_INVALID", f"missing {key}")
+        value = value[key]
+    return value
+
+
+def _text(value: object, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise LearningLoopError("INTAKE_SOURCE_INVALID", f"{field} must be text")
+    return value
+
+
+def _self_sealed(value: object, field: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise LearningLoopError("INTAKE_SOURCE_INVALID", "source must be an object")
+    core = {key: item for key, item in value.items() if key != field}
+    if value.get(field) != _sha(core):
+        raise LearningLoopError("HASH_INVALID", f"{field} does not match its source")
+    return value
+
+
+def _repair_batches(value: object) -> list[dict[str, Any]]:
+    value = _self_sealed(value, "receipt_sha256")
+    if value.get("schema") != _REPAIR_RECEIPT_SCHEMA:
+        raise LearningLoopError("INTAKE_SOURCE_INVALID", "not a repair-loop receipt")
+    consequences = _field(value, "consequences")
+    if not isinstance(consequences, list) or not all(
+        isinstance(row, dict) and row.get("severity") in _SEVERITY_ORDER
+        for row in consequences
+    ):
+        raise LearningLoopError("INTAKE_SOURCE_INVALID", "consequences are malformed")
+    severity = max(
+        (row["severity"] for row in consequences),
+        key=_SEVERITY_ORDER.index,
+        default="unknown",
+    )
+    code = _text(_field(value, "issue", "failure_code"), "failure_code")
+    loop_id = _text(_field(value, "id"), "id")
+    return [
+        {
+            "candidate_sha256": _require_digest(
+                _field(value, "repair", "candidate", "sha256"), "candidate"
+            ),
+            "source_sha256": _require_digest(
+                _field(value, "reproduction", "sha256"), "reproduction"
+            ),
+            "failure_class": "runtime_failure",
+            "failure_id": f"{code}:{loop_id}",
+            "failed_mutation_seeds": [],
+            "policy_breaches": [
+                {
+                    "id": loop_id,
+                    "rule_id": code,
+                    "severity": severity,
+                    "evidence_id": "repair-loop",
+                }
+            ],
+            "validator_versions": [{"name": "factory.repair-loop", "version": "v1"}],
+        }
+    ]
+
+
+def _first_proof_batches(value: object) -> list[dict[str, Any]]:
+    value = _self_sealed(value, "receipt_sha256")
+    tried = _field(value, "tried")
+    if not isinstance(tried, list) or not all(isinstance(row, dict) for row in tried):
+        raise LearningLoopError("INTAKE_SOURCE_INVALID", "tried rows are malformed")
+    hollow = [row for row in tried if row.get("outcome") == "hollow"]
+    if value.get("demo") is not False or not hollow:
+        return []
+    candidate = _require_digest(_field(value, "receipt_sha256"), "receipt")
+    source = _require_digest(_field(value, "proof_receipt_sha256"), "proof receipt")
+    test = _text(hollow[0].get("test"), "test")
+    chunks = [
+        hollow[start : start + MAX_CRITERIA]
+        for start in range(0, len(hollow), MAX_CRITERIA)
+    ]
+    return [
+        {
+            "candidate_sha256": candidate,
+            "source_sha256": source,
+            "failure_class": "mutation_survivor",
+            "failure_id": f"hollow-test:{test}#{number}/{len(chunks)}",
+            "failed_mutation_seeds": [
+                {
+                    "id": f"seed-{(number - 1) * MAX_CRITERIA + offset}",
+                    "seed_sha256": _sha(row.get("mutation") or {}),
+                    "expected": "caught",
+                    "observed": "hollow",
+                    "evidence_id": "first-proof",
+                }
+                for offset, row in enumerate(chunk)
+            ],
+            "policy_breaches": [],
+            "validator_versions": [{"name": "factory.first-proof", "version": "v1"}],
+        }
+        for number, chunk in enumerate(chunks, start=1)
+    ]
+
+
+_INTAKE_BUILDERS = {"repair-loop": _repair_batches, "first-proof": _first_proof_batches}
+
+
+def observer_commands(packet: str, validation: str = "<validation.json>") -> dict:
+    """Commands an owner runs next; each parses with the real Factory CLI."""
+    return {
+        "propose": "factory learning propose <task.json> --milestone <milestone> "
+        "--worker <worker> --outcome <outcome.json> "
+        f"--instructions <instructions.json> --forensic-packet {packet}",
+        "promote": f"factory learning promote {validation} --owner <owner>",
+    }
+
+
+def _stamp(path: Path) -> list[int]:
+    stat = path.stat()
+    return [stat.st_size, stat.st_mtime_ns]
+
+
+def _read_index(root: Path) -> tuple[dict[str, dict], dict[str, Any]]:
+    try:
+        value = json.loads((_intake_dir(root) / "index.json").read_bytes())
+    except (OSError, ValueError):
+        return {}, {}
+    if not isinstance(value, dict) or value.get("schema") != INTAKE_INDEX_SCHEMA:
+        return {}, {}
+    entries, meta = value.get("entries"), value.get("meta")
+    entries = entries if isinstance(entries, dict) else {}
+    return (
+        {k: v for k, v in entries.items() if isinstance(v, dict)},
+        meta if isinstance(meta, dict) else {},
+    )
+
+
+def _intake_window(paths: list, offset: object) -> tuple[list, list, int]:
+    """A rotating window, so sources past the listing limit are eventually read."""
+    if len(paths) <= INTAKE_LISTING_LIMIT:
+        return paths, [], 0
+    start = offset % len(paths) if isinstance(offset, int) else 0
+    doubled = paths + paths
+    window = doubled[start : start + INTAKE_LISTING_LIMIT]
+    hidden = doubled[start + INTAKE_LISTING_LIMIT : start + len(paths)]
+    return window, hidden, (start + INTAKE_LISTING_LIMIT) % len(paths)
+
+
+def _recheck_due(unchanged: list) -> list:
+    """Rotate a bounded byte recheck over unchanged sources: catches same-size,
+    same-mtime replacement without rereading everything on every call."""
+    if not unchanged:
+        return []
+    start = (time.time_ns() // 1_000_000_000) % len(unchanged)
+    picked = (unchanged + unchanged)[
+        start : start + min(INTAKE_RECHECK, len(unchanged))
+    ]
+    due = []
+    for kind, relative, path, stamp, known in picked:
+        try:
+            if _sha(path.read_bytes()) != known:
+                due.append((kind, relative, path, stamp))
+        except OSError:
+            continue
+    return due
+
+
+def _intake_queue(root: Path, index: dict, meta: dict) -> tuple:
+    """Round-robin across kinds over sources whose stamp or bytes changed."""
+    queues, listed, outside, offsets, unchanged = [], set(), 0, {}, []
+    previous = meta.get("offsets") if isinstance(meta.get("offsets"), dict) else {}
+    for kind, folder, pattern in _INTAKE_KINDS:
+        paths = sorted((root / folder).glob(pattern))
+        listed.update(path.relative_to(root).as_posix() for path in paths)
+        window, hidden, offset = _intake_window(paths, previous.get(kind))
+        outside += sum(
+            path.relative_to(root).as_posix() not in index for path in hidden
+        )
+        offsets[kind] = offset
+        pending = []
+        for path in window:
+            relative = path.relative_to(root).as_posix()
+            try:
+                stamp = _stamp(path)
+            except OSError:
+                continue
+            known = index.get(relative, {})
+            if known.get("stamp") != stamp:
+                pending.append((kind, relative, path, stamp))
+            else:
+                unchanged.append((kind, relative, path, stamp, known.get("sha256")))
+        queues.append(pending)
+    merged = [item for group in zip_longest(*queues) for item in group if item]
+    return merged + _recheck_due(unchanged), listed, outside, offsets
+
+
+def _draft_source(
+    root: Path, kind: str, relative: str, data: bytes, source: str
+) -> dict:
+    try:
+        value = json.loads(data.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise LearningLoopError("INTAKE_SOURCE_INVALID", "source is not JSON") from exc
+    batches = _INTAKE_BUILDERS[kind](value)
+    binding = {"id": kind, "kind": kind, "path": relative, "sha256": source}
+    directory, drafted, seeds = _intake_dir(root), [], 0
+    for number, fields in enumerate(batches):
+        # Sealing rereads the source bytes: the independent check at the trust boundary.
+        packet = seal_forensic_rejection_packet(
+            root,
+            {
+                "schema": FORENSIC_SCHEMA,
+                "counterfactual_profiles": [],
+                "review_corrections": [],
+                "unknowns": list(_INTAKE_UNKNOWNS),
+                "evidence_bindings": [binding],
+                **fields,
+            },
+        )
+        stem = f"{kind}-{source[:16]}-{number}"
+        packet_path = directory / "packets" / f"{stem}.json"
+        _atomic_json(packet_path, packet)
+        packet_rel = packet_path.relative_to(root).as_posix()
+        core = {
+            "schema": INTAKE_SCHEMA,
+            "source": {"kind": kind, "path": relative, "sha256": source},
+            "packet": {"path": packet_rel, "sha256": packet["packet_sha256"]},
+            "batch": {"index": number, "count": len(batches)},
+            "failure_class": packet["failure_class"],
+            "diagnosis": diagnose_forensic_rejection(packet),
+            "commands": observer_commands(packet_rel),
+            "authority": {"edit_skill": False, "approve": False, "promote": False},
+        }
+        _atomic_json(directory / f"{stem}.json", _sealed(core, "intake_sha256"))
+        drafted.append(f"{stem}.json")
+        seeds += len(fields["failed_mutation_seeds"])
+    return {"drafted": drafted, "seeds": seeds}
+
+
+def observer_intake(root: Path, *, budget: int = INTAKE_BUDGET) -> dict[str, Any]:
+    """Draft sealed forensic packets for recorded failures, fairly and resumably.
+
+    Sources already seen with the same stamp are skipped without a read (a
+    small rotating byte recheck catches preserved-stamp replacement), so
+    processed and invalid items never starve new ones. The index is rewritten
+    only when an entry or listing offset changes. Drafts carry no authority.
+    """
+    root = Path(root).resolve()
+    index, meta = _read_index(root)
+    queue, listed, outside, offsets = _intake_queue(root, index, meta)
+    entries = {key: value for key, value in index.items() if key in listed}
+    drafted, seeds, processed = [], 0, queue[:budget]
+    for kind, relative, path, stamp in processed:
+        source = None
+        try:
+            data = path.read_bytes()
+            source = _sha(data)
+            outcome = _draft_source(root, kind, relative, data, source)
+            drafted += outcome["drafted"]
+            seeds += outcome["seeds"]
+            entries[relative] = {"stamp": stamp, "sha256": source, **outcome}
+        except (OSError, ValueError) as exc:
+            code = getattr(exc, "code", type(exc).__name__)
+            entries[relative] = {"stamp": stamp, "sha256": source, "invalid": code}
+    new_meta = {"offsets": offsets}
+    if entries != index or new_meta != meta:
+        _atomic_json(
+            _intake_dir(root) / "index.json",
+            {"schema": INTAKE_INDEX_SCHEMA, "entries": entries, "meta": new_meta},
+            replace=True,
+        )
+    rest = queue[budget:]
+    return {
+        "schema": INTAKE_SCHEMA,
+        "drafted": drafted,
+        "seeds": seeds,
+        "processed": len(processed),
+        "invalid": [
+            {"source": key, "code": value["invalid"]}
+            for key, value in sorted(entries.items())
+            if "invalid" in value
+        ][:MAX_CRITERIA],
+        "unchanged": len(entries) - len(processed),
+        "deferred": len(rest) + outside,
+        "cursor": rest[0][1] if rest else None,
+    }
+
+
+def validate_observer_intake(root: Path, path: Path) -> dict[str, Any]:
+    """Recheck an intake envelope, its separately sealed packet, and the source bytes."""
+    root = Path(root).resolve()
+    envelope = _load(_rooted(root, path), INTAKE_SCHEMA, "intake_sha256")
+    packet = validate_forensic_rejection_packet(
+        root, _rooted(root, _text(_field(envelope, "packet", "path"), "packet path"))
+    )
+    if packet["packet_sha256"] != _field(envelope, "packet", "sha256") or [
+        row["sha256"] for row in packet["evidence_bindings"]
+    ] != [_field(envelope, "source", "sha256")]:
+        raise LearningLoopError(
+            "HASH_INVALID", "intake envelope does not match its packet"
+        )
+    return envelope
+
+
+def _rooted(root: Path, path: object) -> Path:
+    """Resolve a relative path against the workspace root, never the cwd."""
+    path = Path(path)  # type: ignore[arg-type]
+    return _inside(
+        root, path if path.is_absolute() else root / path, "INTAKE_OUTSIDE_ROOT"
+    )
+
+
+_FILE_SUMMARIES: dict[str, tuple[tuple, dict[str, Any]]] = {}
+_SUMMARY_LIMIT = 20000
+
+
+def _summary(path: Path, build) -> dict[str, Any] | None:
+    """Bounded per-file verified summary, rebuilt only when that file changes."""
+    try:
+        stamp = tuple(_stamp(path))
+    except OSError:
+        return None
+    cached = _FILE_SUMMARIES.get(str(path))
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    try:
+        value = build(path)
+    except LearningLoopError as exc:
+        value = (
+            {"ignored": True}
+            if exc.code == "SCHEMA_INVALID"
+            else {"rejected": exc.code}
+        )
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        value = {"rejected": type(exc).__name__}
+    if len(_FILE_SUMMARIES) >= _SUMMARY_LIMIT:
+        _FILE_SUMMARIES.clear()
+    _FILE_SUMMARIES[str(path)] = (stamp, value)
+    return value
+
+
+def _candidate_summary(path: Path) -> dict[str, Any]:
+    row = _load(path, CANDIDATE_SCHEMA, "candidate_sha256")
+    forensic = row.get("forensic_rejection")
+    return {
+        "candidate": row["candidate_sha256"],
+        "packet": forensic["packet_sha256"] if isinstance(forensic, dict) else None,
+    }
+
+
+def _validation_summary(path: Path) -> dict[str, Any]:
+    row = _load(path, VALIDATION_SCHEMA, "validation_sha256")
+    return {
+        "valid": row.get("valid") is True,
+        "candidate": _require_digest(_field(row, "candidate", "sha256"), "candidate"),
+        "validation": row["validation_sha256"],
+    }
+
+
+def _promotion_summary(path: Path) -> dict[str, Any]:
+    row = _load(path, PROMOTION_SCHEMA, "promotion_sha256")
+    return {"pair": [row["candidate_sha256"], row["validation_sha256"]]}
+
+
+def _packet_summary(path: Path) -> dict[str, Any]:
+    packet = json.loads(path.read_bytes())
+    core = {key: value for key, value in packet.items() if key != "packet_sha256"}
+    if _sha(core) != packet["packet_sha256"]:
+        raise LearningLoopError("HASH_INVALID", "packet seal mismatch")
+    return {"sha256": packet["packet_sha256"]}
+
+
+def _draft_summary(root: Path):
+    def build(path: Path) -> dict[str, Any]:
+        envelope = _load(path, INTAKE_SCHEMA, "intake_sha256")
+        packet_path = _rooted(root, _text(_field(envelope, "packet", "path"), "packet"))
+        diagnosis = diagnose_forensic_rejection(
+            {"failure_class": envelope["failure_class"], "failure_id": "display"}
+        )
+        return {
+            "packet_path": packet_path.relative_to(root).as_posix(),
+            "packet_sha256": _require_digest(
+                _field(envelope, "packet", "sha256"), "packet"
+            ),
+            "failure_class": envelope["failure_class"],
+            "cause": diagnosis["cause"],
+            "dimension": diagnosis["dimension"],
+        }
+
+    return build
+
+
+def _intake_drafts(root: Path) -> tuple[list[dict], int]:
+    """Envelope and packet seals from per-file summaries; bytes rechecked on propose."""
+    drafts, rejected = [], 0
+    build = _draft_summary(root)
+    for path in sorted(_intake_dir(root).glob("*-*-*.json"))[:INTAKE_LISTING_LIMIT]:
+        row = _summary(path, build)
+        if row is None or "ignored" in row:
+            rejected += row is not None
+            continue
+        packet = (
+            _summary(root / row["packet_path"], _packet_summary)
+            if "rejected" not in row
+            else None
+        )
+        if not packet or packet.get("sha256") != row["packet_sha256"]:
+            rejected += 1
+            continue
+        drafts.append({**row, "path": path})
+    return drafts, rejected
+
+
+def _summaries(paths, build) -> tuple[list[dict], int]:
+    rows, rejected = [], 0
+    for path in paths:
+        row = _summary(path, build)
+        if row is None or "ignored" in row:
+            continue
+        if "rejected" in row:
+            rejected += 1
+        else:
+            rows.append({**row, "path": path})
+    return rows, rejected
+
+
+def _observer_next(root: Path, new: list[dict], awaiting: list[dict]) -> dict | None:
+    if new:
+        first = new[0]
+        return {
+            "id": "observer_review",
+            "label": "Review a failure the Observer drafted",
+            "command": observer_commands(first["packet_path"])["propose"],
+            "why": f"{len(new)} recorded failure(s) have a sealed forensic packet and a "
+            f"{first['cause'].replace('_', ' ')} hypothesis.",
+        }
+    if awaiting:
+        validation = Path(awaiting[0]["path"]).resolve().relative_to(root).as_posix()
+        return {
+            "id": "observer_promote",
+            "label": "Decide on a validated instruction change",
+            "command": observer_commands("", validation)["promote"],
+            "why": f"{len(awaiting)} validated Observer candidate(s) wait for the owner.",
+        }
+    return None
+
+
+def _observer_status(root: Path) -> dict[str, Any]:
+    base = root / ".factory" / "learning"
+    tasks = [p for p in sorted(base.glob("*")) if p.is_dir() and p.name != "intake"]
+    drafts, bad_drafts = _intake_drafts(root)
+    candidates, bad_candidates = _summaries(
+        [p for t in tasks for p in sorted(t.glob("candidates/*.json"))],
+        _candidate_summary,
+    )
+    validations, bad_validations = _summaries(
+        [p for t in tasks for p in sorted(t.glob("validations/*.json"))],
+        _validation_summary,
+    )
+    promotions, bad_promotions = _summaries(
+        [p for t in tasks for p in sorted(t.glob("promotions/**/*.json"))],
+        _promotion_summary,
+    )
+    forensic = {row["candidate"]: row["packet"] for row in candidates if row["packet"]}
+    promoted = {tuple(row["pair"]) for row in promotions}
+    awaiting = [
+        row
+        for row in validations
+        if row["valid"]
+        and row["candidate"] in forensic
+        and (row["candidate"], row["validation"]) not in promoted
+    ]
+    proposed = set(forensic.values())
+    new = [row for row in drafts if row["packet_sha256"] not in proposed]
+    return {
+        "schema": OBSERVER_STATUS_SCHEMA,
+        "drafts": len(drafts),
+        "new_drafts": len(new),
+        "candidates": len(candidates),
+        "validations": len(validations),
+        "awaiting_owner": len(awaiting),
+        "promotions": len(promotions),
+        "rejected": bad_drafts + bad_candidates + bad_validations + bad_promotions,
+        "latest": [
+            {
+                "path": row["path"].relative_to(root).as_posix(),
+                "failure_class": row["failure_class"],
+                "cause": row["cause"],
+                "dimension": row["dimension"],
+            }
+            for row in new[:5]
+        ],
+        "next": _observer_next(root, new, awaiting),
+        "authority": {"edit_skill": False, "approve": False, "promote": False},
+    }
+
+
+def _tree_stamp(*folders: Path) -> tuple:
+    """Names, sizes and mtimes only: adds, replaces and deletes change it, reads do not."""
+    rows = []
+    for folder in folders:
+        stack = [folder]
+        while stack and len(rows) < INTAKE_LISTING_LIMIT * 4:
+            try:
+                entries = list(os.scandir(stack.pop()))
+            except OSError:
+                continue
+            for entry in entries:
+                if entry.name == "index.json":
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(Path(entry.path))
+                else:
+                    stat = entry.stat(follow_symlinks=False)
+                    rows.append((entry.path, stat.st_size, stat.st_mtime_ns))
+    return tuple(sorted(rows))
+
+
+def _snapshot(key: str, stamp: tuple, build) -> dict[str, Any]:
+    cached = _SNAPSHOTS.get(key)
+    if cached is None or cached[0] != stamp:
+        if len(_SNAPSHOTS) >= 32:
+            _SNAPSHOTS.clear()
+        cached = _SNAPSHOTS[key] = (stamp, build())
+    return copy.deepcopy(cached[1])
+
+
+def observer_status(root: Path) -> dict[str, Any]:
+    """Read-only Observer view shared by daily, Live and MCP; rebuilt only on change."""
+    root = Path(root).resolve()
+    stamp = _tree_stamp(root / ".factory" / "learning")
+    return _snapshot(f"observer:{root}", stamp, lambda: _observer_status(root))
+
+
+def janitor_snapshot(root: Path) -> dict[str, Any]:
+    """Verified Janitor summary, re-verified only when receipts or trust change."""
+    from .cli_ops import _janitor_key_directory, janitor_workspace_summary
+
+    root = Path(root).resolve()
+    trust = os.getenv("FACTORY_JANITOR_PUBLIC_KEY") or str(
+        _janitor_key_directory() / "janitor.public.b64"
+    )
+    stamp = (trust, _tree_stamp(root / ".factory" / "janitor"))
+    try:
+        stamp += (tuple(_stamp(Path(trust))),)
+    except OSError:
+        stamp += (None,)
+    return _snapshot(f"janitor:{root}", stamp, lambda: janitor_workspace_summary(root))
+
+
+_JANITOR_GAPS = {
+    "trust-required": "Janitor is not set up: run factory ops janitor keygen.",
+    "ready": "No verified Janitor check yet for this workspace.",
+}
+
+
+def daily_guards(root: Path) -> dict[str, Any]:
+    """Janitor and Observer lanes for daily, Live and MCP. Read-only."""
+    try:
+        janitor = janitor_snapshot(root)
+    except (OSError, ValueError):
+        janitor = {
+            "state": "unavailable",
+            "summary": "Janitor receipts are unreadable.",
+        }
+    try:
+        observer = observer_status(root)
+    except (OSError, ValueError):
+        observer = {"next": None, "new_drafts": 0}
+    janitor = {key: value for key, value in janitor.items() if key != "records"}
+    urgent = None
+    if janitor.get("blocked"):
+        urgent = {
+            "id": "janitor_blocked",
+            "label": "Remove a hardcoded credential",
+            "command": "factory ops janitor guard --staged",
+            "why": janitor.get("summary")
+            or "The Janitor found a classified credential.",
+        }
+    state = janitor.get("state")
+    return {
+        "janitor": janitor,
+        "observer": observer,
+        "gaps": [_JANITOR_GAPS[state]] if state in _JANITOR_GAPS else [],
+        "urgent": urgent,
+        "review": observer.get("next"),
+    }
+
+
+def observer_capture(root: Path) -> list[str]:
+    """Automatic trigger after a failure is recorded; never fails the caller."""
+    try:
+        result = observer_intake(root)
+    except (OSError, ValueError):
+        return []
+    if result["drafted"] or result["deferred"]:
+        print(
+            f"Observer drafted {len(result['drafted'])} forensic packet(s)"
+            + (f"; {result['deferred']} more queued" if result["deferred"] else "")
+            + ". Review them with: factory learning status",
+            file=sys.stderr,
+        )
+    return result["drafted"]

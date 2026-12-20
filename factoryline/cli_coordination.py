@@ -310,6 +310,9 @@ def _run_repair(args: Any) -> int:
             result = assess_repair_loop(
                 root, Path(args.manifest), Path(args.out) if args.out else None
             )
+            from .learning_loop import observer_capture
+
+            observer_capture(root)
         else:
             result = repair_loop_projection(root)
         code = (

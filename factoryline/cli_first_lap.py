@@ -3710,8 +3710,12 @@ def _daily_changed_proof(changed: dict, tests: dict) -> dict | None:
     return None
 
 
-def _daily_next(changed: dict, tests: dict, scan: dict) -> dict[str, Any]:
+def _daily_next(
+    changed: dict, tests: dict, scan: dict, guards: dict | None = None
+) -> dict[str, Any]:
     """One primary action, highest risk first."""
+    if urgent := (guards or {}).get("urgent"):
+        return urgent
     if tests["missed"]:
         miss = tests["missed"][0]
         return _daily_action(
@@ -3742,6 +3746,8 @@ def _daily_next(changed: dict, tests: dict, scan: dict) -> dict[str, Any]:
             None,
             "First Proof has no route for some changed files.",
         )
+    if review := (guards or {}).get("review"):
+        return review
     if tests["freshness"] == "NOT_CHECKED":
         return _daily_action(
             "check_my_tests",
@@ -3773,14 +3779,20 @@ def daily_view(root: Path) -> dict[str, Any]:
         changed["manifest_required"] = count
     tests = _daily_tests(root, changed["paths"])
     scan = _daily_scan(root, changed["paths"])
+    from .learning_loop import daily_guards
+
+    guards = daily_guards(root)
     return {
         "schema": "factory.daily-view.v1",
         "root": str(root),
         "changed": changed,
         "tests": tests,
         "scan": scan,
-        "gaps": _daily_gaps(changed, (root / ".git").exists(), tests, scan),
-        "next": _daily_next(changed, tests, scan),
+        "janitor": guards["janitor"],
+        "observer": guards["observer"],
+        "gaps": guards["gaps"]
+        + _daily_gaps(changed, (root / ".git").exists(), tests, scan),
+        "next": _daily_next(changed, tests, scan, guards),
         "execution": "NOT_RUN",
         "authority": dict(_DAILY_AUTHORITY),
     }

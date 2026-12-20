@@ -2375,6 +2375,12 @@ def _load_repair_loop_projection(root: Path):
     return repair_loop_projection(root)
 
 
+def _load_guard_status(root: Path):
+    from .learning_loop import daily_guards
+
+    return daily_guards(root)
+
+
 def _load_revenueforge_projection(root: Path):
     from .revenueforge import revenueforge_projection
 
@@ -2465,6 +2471,12 @@ _PROJECTION_STATUS_TOOLS: dict[str, tuple[str, str, Any, str]] = {
         "Read exact issue-to-consequence-to-independent-recheck packets without attempting the candidate or changing any decision.",
         _load_repair_loop_projection,
         "Read-only local repair-loop facts. No repair, agent, provider, approval, merge, publication, deployment, credential, or connector action ran.",
+    ),
+    "factory.guard_status": (
+        "GUARD_STATUS_MCP_READ_ONLY",
+        "Read the verified Janitor guard and the Observer drafts that wait on a human.",
+        _load_guard_status,
+        "Read-only local receipts. Nothing was signed, drafted, proposed, validated, promoted, or approved.",
     ),
     "factory.mission_control_status": (
         "MISSION_CONTROL_MCP_READ_ONLY",

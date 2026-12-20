@@ -626,3 +626,44 @@ def _janitor_complete_guard(body: dict, selection: list) -> bool:
             re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) for item in body["inputs"]
         )
     )
+
+
+_HEADLINE_NEXT = {
+    "trust-required": "Run factory ops janitor keygen, then factory ops janitor guard --staged.",
+    "empty": "Run factory ops janitor guard --staged to record the first verified check.",
+    "blocked": "Remove or rotate the classified credential, then rerun factory ops janitor guard.",
+    "leads": "Review the advisory leads with factory blame <path>; allowlist reviewed ones.",
+    "clean": "No action needed. The pre-commit hook rechecks each staged change.",
+}
+
+
+def workspace_headline(records: list[dict], *, state: str = "ready") -> dict:
+    """Summarize the newest verified guard for Live, Studio, daily and MCP views."""
+    guard = next((row for row in records if row.get("kind") == "guard"), None)
+    if guard is None:
+        key = "trust-required" if state == "trust-required" else "empty"
+        return {
+            "state": state,
+            "records": records,
+            "blocked": False,
+            "summary": "Janitor is not set up yet"
+            if key == "trust-required"
+            else "No verified Janitor check yet",
+            "next_action": _HEADLINE_NEXT[key],
+        }
+    counts = guard.get("counts", {})
+    findings = counts.get("Supported findings", 0)
+    leads = counts.get("Leads", counts.get("Historical leads", 0))
+    blocked = bool(guard.get("blocked")) or findings > 0
+    key = "blocked" if blocked else "leads" if leads else "clean"
+    return {
+        "state": "BLOCKED" if blocked else "ADVISORY" if leads else "CLEAN",
+        "records": records,
+        "blocked": blocked,
+        "findings_count": findings,
+        "leads_count": leads,
+        "checked_at": guard.get("at"),
+        "source": guard.get("source"),
+        "summary": f"{findings} classified findings · {leads} advisory leads · {guard.get('source') or 'workspace'} check",
+        "next_action": _HEADLINE_NEXT[key],
+    }

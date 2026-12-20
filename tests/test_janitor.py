@@ -1568,3 +1568,128 @@ def test_janitor_history_tracks_credential_blob_edits_and_ref_ancestry(tmp_path)
     assert remote_ancestry == {"refs/remotes/demo/observed": introduced}
     assert evidence["historical_push"] == evidence["downstream_exposure"] == "UNKNOWN"
     assert specimen not in json.dumps(body)
+
+
+def test_janitor_pre_commit_blocks_a_classified_credential(
+    tmp_path, janitor_signers, capsys
+):
+    from hashlib import sha256
+
+    from factoryline.cli import main
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _janitor_make_repo(repo)
+    specimen = (
+        "ghp_" + sha256(b"synthetic Janitor scanner test material").hexdigest()[:36]
+    )
+    (repo / "config.py").write_text(f'SECRET_KEY = "{specimen}"\n', encoding="utf-8")
+    (repo / "requirements.txt").write_text("flask\nflask-login\n", encoding="utf-8")
+    (repo / "app.py").write_text(
+        "from flask import *\n"
+        "from flask_login import LoginManager, login_user, login_required\n"
+        "app = Flask(__name__)\n"
+        "app.config.from_object('config')\n"
+        "login_manager = LoginManager()\n"
+        "login_manager.init_app(app)\n"
+        "@app.route('/login', methods=['POST'])\n"
+        "def login():\n"
+        "    if user.check_password(password):\n"
+        "        login_user(user)\n"
+        "        return 'ok'\n"
+        "    return 'denied'\n"
+        "@app.route('/profile')\n"
+        "@login_required\n"
+        "def profile():\n"
+        "    return current_user.id\n",
+        encoding="utf-8",
+    )
+    _janitor._run_git(repo, "add", "config.py", "app.py", "requirements.txt")
+    private, _ = janitor_signers["workspace"]
+    hook = ["ops", "janitor", "guard", "--staged", "--pre-commit", "--root", str(repo)]
+
+    exit_code = main([*hook, "--signing-key", str(private)])
+
+    body = json.loads(capsys.readouterr().out)["body"]
+    assert (exit_code, body["blocked"]) == (1, True)
+    assert any(row["classification"] == "real_secret" for row in body["findings"])
+    assert specimen not in json.dumps(body)
+
+
+def test_janitor_summary_trusts_the_keygen_key_and_reports_a_headline(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli_ops
+    from factoryline.cli_bootstrap import main
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.delenv("FACTORY_JANITOR_PUBLIC_KEY", raising=False)
+    monkeypatch.delenv("FACTORY_JANITOR_SIGNING_KEY", raising=False)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    assert cli_ops.janitor_workspace_summary(repo)["state"] == "trust-required"
+
+    assert main(["ops", "janitor", "keygen", "--json"]) == 0
+    capsys.readouterr()
+    empty = cli_ops.janitor_workspace_summary(repo)
+    assert (empty["state"], empty["blocked"]) == ("ready", False)
+
+    key = cli_ops._janitor_key(None)
+    for findings in ([], [{"path": "config.py"}]):
+        body = cli_ops._janitor_body(
+            "guard",
+            source="staged",
+            blocked=bool(findings),
+            leads=[{"path": "config.py"}],
+            findings=findings,
+            excluded_paths=[],
+            next_action="Review.",
+        )
+        cli_ops._janitor_store(repo, body, key)
+    summary = cli_ops.janitor_workspace_summary(repo)
+    assert summary["state"] in {"BLOCKED", "ADVISORY"}
+    assert summary["findings_count"] in {0, 1} and summary["leads_count"] == 1
+    assert "classified findings" in summary["summary"]
+
+
+def test_daily_guards_rank_a_janitor_block_before_every_other_action(
+    tmp_path, monkeypatch
+):
+    from factoryline import cli_first_lap, learning_loop
+
+    monkeypatch.setattr(
+        learning_loop,
+        "janitor_snapshot",
+        lambda root: {
+            "state": "BLOCKED",
+            "blocked": True,
+            "summary": "1 finding",
+            "records": [],
+        },
+    )
+    guards = learning_loop.daily_guards(tmp_path)
+    tests = {"missed": [{"test": "t", "function": "f", "line": 1}]}
+
+    action = cli_first_lap._daily_next({}, tests, {}, guards)
+
+    assert action["id"] == "janitor_blocked" and "records" not in guards["janitor"]
+    assert guards["gaps"] == [] and guards["review"] is None
+
+
+def test_guard_status_mcp_tool_is_read_only(tmp_path):
+    from factoryline.mcp import dispatch
+
+    reply = dispatch(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "factory.guard_status"},
+        },
+        tmp_path,
+    )
+    text = json.dumps(reply)
+    assert "GUARD_STATUS_MCP_READ_ONLY" in text
+    assert "janitor" in text and "observer" in text

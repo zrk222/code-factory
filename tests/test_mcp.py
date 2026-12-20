@@ -239,6 +239,7 @@ def test_mcp_status_declares_default_stdio_and_zero_authority_boundary(tmp_path:
         "factory.update_status",
         "factory.lifecycle_status",
         "factory.repair_loop_status",
+        "factory.guard_status",
         "factory.mission_control_status",
         "factory.context_efficiency_status",
         "factory.intake_parameters_status",

@@ -2561,3 +2561,271 @@ def test_proof_reads_bound_oversized_files_and_keep_error_contract(tmp_path):
         with pytest.raises(err) as exc:
             module._load(path)
         assert exc.value.code == code + "_SOURCE_UNREADABLE"
+
+
+def _intake_first_proof(root: Path, rows: int = 1, name: str = "run-1") -> Path:
+    from factoryline import canonical_or_bytes_sha
+
+    core = {
+        "schema": "factory.first-proof.v1",
+        "demo": False,
+        "tried": [
+            {
+                "test": "tests/test_cart.py::test_total",
+                "function": "total",
+                "mutation": {"line": index},
+                "outcome": "hollow",
+            }
+            for index in range(rows)
+        ],
+        "proof_receipt_sha256": "d" * 64,
+    }
+    path = root / ".factory" / "adoption" / "first-proof" / name / "activation.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({**core, "receipt_sha256": canonical_or_bytes_sha(core)})
+    )
+    return path
+
+
+def _intake_repair(root: Path, name: str, *, valid: bool = True) -> Path:
+    from factoryline import canonical_or_bytes_sha
+
+    core = {
+        "schema": "factory.repair-loop-receipt.v1",
+        "id": name,
+        "issue": {"failure_code": "E_CHECKOUT_TOTAL"},
+        "consequences": [{"severity": "high"}, {"severity": "low"}],
+        "repair": {"candidate": {"sha256": "e" * 64}},
+        "reproduction": {"sha256": "f" * 64},
+    }
+    path = root / ".factory" / "repair-loops" / f"{name}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = {**core, "receipt_sha256": canonical_or_bytes_sha(core)} if valid else {}
+    path.write_text(json.dumps(body))
+    return path
+
+
+def test_observer_intake_binds_from_root_and_seals_a_separate_packet(
+    tmp_path: Path, monkeypatch
+):
+    from factoryline.learning_loop import observer_intake, validate_observer_intake
+
+    root = tmp_path / "workspace"
+    _intake_first_proof(root)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    result = observer_intake(root)
+
+    assert len(result["drafted"]) == 1 and result["invalid"] == []
+    envelope_rel = f".factory/learning/intake/{result['drafted'][0]}"
+    envelope = validate_observer_intake(root, Path(envelope_rel))
+    packet = validate_forensic_rejection_packet(root, Path(envelope["packet"]["path"]))
+    assert packet["packet_sha256"] == envelope["packet"]["sha256"]
+    assert packet["failure_class"] == "mutation_survivor"
+
+
+def test_observer_intake_rejects_changed_source_bytes(tmp_path: Path):
+    from factoryline.learning_loop import observer_intake, validate_observer_intake
+
+    source = _intake_first_proof(tmp_path)
+    drafted = observer_intake(tmp_path)["drafted"][0]
+    source.write_text(source.read_text() + " ")
+    with pytest.raises(LearningLoopError) as caught:
+        validate_observer_intake(tmp_path, Path(".factory/learning/intake", drafted))
+    assert caught.value.code == "HASH_INVALID"
+
+
+def test_observer_commands_parse_with_the_real_cli(tmp_path: Path):
+    import shlex
+
+    from factoryline.cli import _build_parser
+    from factoryline.learning_loop import observer_commands
+
+    commands = observer_commands(".factory/learning/intake/packets/p.json", "v.json")
+    propose = _build_parser().parse_args(shlex.split(commands["propose"])[1:])
+    promote = _build_parser().parse_args(shlex.split(commands["promote"])[1:])
+
+    assert (propose.learning_cmd, propose.forensic_packet) == (
+        "propose",
+        ".factory/learning/intake/packets/p.json",
+    )
+    assert propose.milestone and propose.worker and propose.outcome
+    assert propose.instructions
+    assert (promote.learning_cmd, promote.validation) == ("promote", "v.json")
+
+
+def test_observer_intake_is_fair_and_resumable(tmp_path: Path):
+    from factoryline.learning_loop import observer_intake
+
+    for index in range(200):
+        _intake_repair(tmp_path, f"loop-{index:03d}", valid=index % 2 == 0)
+    _intake_first_proof(tmp_path)
+
+    first = observer_intake(tmp_path, budget=50)
+
+    assert any(name.startswith("first-proof-") for name in first["drafted"])
+    assert first["deferred"] == 151 and first["cursor"]
+    processed = first["processed"]
+    for _ in range(4):
+        step = observer_intake(tmp_path, budget=50)
+        processed += step["processed"]
+        assert len(step["invalid"]) >= len(first["invalid"])
+    assert processed == 201
+    final = observer_intake(tmp_path, budget=50)
+    assert (final["deferred"], final["unchanged"], final["drafted"]) == (0, 201, [])
+    assert len(final["invalid"]) == 100
+
+
+def test_observer_intake_batches_and_accounts_for_every_hollow_seed(tmp_path: Path):
+    from factoryline.learning_loop import MAX_CRITERIA, observer_intake
+
+    _intake_first_proof(tmp_path, rows=MAX_CRITERIA + 1)
+
+    result = observer_intake(tmp_path)
+
+    assert len(result["drafted"]) == 2 and result["seeds"] == MAX_CRITERIA + 1
+    packets = sorted((tmp_path / ".factory/learning/intake/packets").glob("*.json"))
+    sizes = [len(json.loads(p.read_text())["failed_mutation_seeds"]) for p in packets]
+    assert sorted(sizes) == [1, MAX_CRITERIA]
+
+
+def test_observer_survives_malformed_and_tampered_files(tmp_path: Path):
+    from factoryline.learning_loop import observer_intake, observer_status
+
+    _intake_repair(tmp_path, "good")
+    (tmp_path / ".factory/repair-loops/null.json").write_text("null")
+    (tmp_path / ".factory/repair-loops/list.json").write_text("[]")
+    result = observer_intake(tmp_path)
+    assert len(result["drafted"]) == 1
+    assert {row["source"].rsplit("/", 1)[-1] for row in result["invalid"]} == {
+        "null.json",
+        "list.json",
+    }
+    intake = tmp_path / ".factory/learning/intake"
+    (intake / "bad-0000-0.json").write_text("[]")
+    tampered = json.loads((intake / result["drafted"][0]).read_text())
+    (intake / "tampered-0000-0.json").write_text(
+        json.dumps({**tampered, "failure_class": "policy_breach"})
+    )
+
+    status = observer_status(tmp_path)
+
+    assert status["new_drafts"] == 1 and status["rejected"] >= 1
+    assert status["next"]["id"] == "observer_review"
+
+
+def test_observer_status_snapshot_follows_add_replace_and_delete(tmp_path: Path):
+    from factoryline.learning_loop import observer_intake, observer_status
+
+    assert observer_status(tmp_path)["drafts"] == 0
+    _intake_repair(tmp_path, "one")
+    drafted = observer_intake(tmp_path)["drafted"]
+    assert observer_status(tmp_path)["drafts"] == 1
+    envelope = tmp_path / ".factory/learning/intake" / drafted[0]
+    envelope.write_text(envelope.read_text().replace("runtime_failure", "x", 1))
+    assert observer_status(tmp_path)["drafts"] == 0
+    envelope.unlink()
+    assert observer_status(tmp_path)["rejected"] == 0
+
+
+def test_observer_status_removes_promoted_pairs_from_awaiting_owner(tmp_path: Path):
+    import shlex
+
+    from factoryline.cli import _build_parser
+    from factoryline.learning_loop import observer_status
+
+    task, candidate, packet_path, packet = _observer_candidate(tmp_path)
+    results, trust_root = _observer_gate_evidence(tmp_path, packet)
+    validation = validate_instruction_candidate(
+        Path(candidate["path"]),
+        tmp_path,
+        "specialty-ai:cf-reviewer",
+        results,
+        observer_trust_root=trust_root,
+    )
+
+    waiting = observer_status(tmp_path)
+    assert waiting["awaiting_owner"] == 1
+    command = waiting["next"]["command"]
+    assert (
+        _build_parser().parse_args(shlex.split(command)[1:]).learning_cmd == "promote"
+    )
+
+    promote_instruction_candidate(Path(validation["path"]), "owner")
+    done = observer_status(tmp_path)
+    assert (done["awaiting_owner"], done["promotions"], done["next"]) == (0, 1, None)
+
+
+def test_observer_idle_intake_keeps_index_and_status_cache_untouched(
+    tmp_path: Path, monkeypatch
+):
+    from factoryline import learning_loop
+
+    _intake_repair(tmp_path, "one")
+    learning_loop.observer_intake(tmp_path)
+    index = tmp_path / ".factory/learning/intake/index.json"
+    before = index.stat().st_mtime_ns
+    learning_loop.observer_status(tmp_path)
+    loads = []
+    real = learning_loop._load
+    monkeypatch.setattr(
+        learning_loop, "_load", lambda *a, **k: loads.append(a) or real(*a, **k)
+    )
+
+    learning_loop.observer_intake(tmp_path)
+    learning_loop.observer_intake(tmp_path)
+    status = learning_loop.observer_status(tmp_path)
+
+    assert index.stat().st_mtime_ns == before
+    assert loads == [] and status["drafts"] == 1
+
+
+def test_observer_status_reloads_only_changed_records(tmp_path: Path, monkeypatch):
+    from factoryline import learning_loop
+
+    for name in ("one", "two", "three"):
+        _intake_repair(tmp_path, name)
+    drafted = learning_loop.observer_intake(tmp_path)["drafted"]
+    assert learning_loop.observer_status(tmp_path)["drafts"] == 3
+    loads = []
+    real = learning_loop._load
+    monkeypatch.setattr(
+        learning_loop, "_load", lambda *a, **k: loads.append(a) or real(*a, **k)
+    )
+
+    (tmp_path / ".factory/learning/intake" / drafted[0]).unlink()
+
+    assert learning_loop.observer_status(tmp_path)["drafts"] == 2
+    assert loads == []
+
+
+def test_observer_intake_rechecks_bytes_behind_a_preserved_stamp(tmp_path: Path):
+    from factoryline.learning_loop import observer_intake
+
+    source = _intake_repair(tmp_path, "one")
+    assert len(observer_intake(tmp_path)["drafted"]) == 1
+    stat = source.stat()
+    text = source.read_text()
+    source.write_text(text.replace("E_CHECKOUT_TOTAL", "E_CHECKOUT_TOTAX"))
+    os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+    result = observer_intake(tmp_path)
+
+    assert result["processed"] == 1
+    assert result["invalid"][0]["code"] == "HASH_INVALID"
+
+
+def test_observer_intake_rotates_past_the_listing_limit(tmp_path: Path, monkeypatch):
+    from factoryline import learning_loop
+
+    monkeypatch.setattr(learning_loop, "INTAKE_LISTING_LIMIT", 3)
+    for index in range(7):
+        _intake_repair(tmp_path, f"loop-{index}")
+    seen = 0
+    for _ in range(4):
+        seen += learning_loop.observer_intake(tmp_path)["processed"]
+    final = learning_loop.observer_intake(tmp_path)
+    assert seen == 7 and (final["processed"], final["deferred"]) == (0, 0)

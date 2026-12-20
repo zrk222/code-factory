@@ -982,4 +982,7 @@ def _run_first_proof_on_repo(args: Any) -> int | None:
     _write_step_summary(_step_summary_lines(result["activation"], since))
     _write_first_proof_comment(args, result, since)
     hollow = result["activation"].get("marker") == "HOLLOW_TEST_DETECTED"
+    from .learning_loop import observer_capture
+
+    observer_capture(Path(args.root).resolve())
     return 1 if hollow and getattr(args, "strict", False) else 0
