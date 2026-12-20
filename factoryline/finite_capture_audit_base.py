@@ -2,6 +2,10 @@
 
 import ast
 from . import _fresh_tree_index
+from . import import_context_audit_base as import_context
+from collections import defaultdict
+from .runtime_integrity_audit_base import _late_module
+from functools import lru_cache
 
 
 def _fixed_eval_builtin_aliases(tree, nodes=None):
@@ -505,3 +509,693 @@ def _fixed_eval_builtin_provider_risk(tree, depth=0):
     if _fixed_eval_local_init_call_risk(tree, parents, nodes):
         return True
     return _fixed_eval_nested_interpreter_risk(tree, depth, parents, nodes)
+
+
+def shell_execution_calls():
+    """Return the shared canonical process primitives modeled by this scanner."""
+    return (
+        "os.system subprocess.run subprocess.Popen subprocess.call "
+        "subprocess.check_call subprocess.check_output"
+    ).split()
+
+
+def _provider_mutation_for_node(
+    node,
+    aliases,
+    audit,
+    parents,
+    bindings,
+    facts,
+    capture_predicate,
+    argument_predicate,
+):
+    if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        _record_provider_paths(node.value, node.attr, aliases, audit, bindings, facts)
+    elif isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        _record_provider_paths(node.value, "*", aliases, audit, bindings, facts)
+    elif isinstance(node, ast.Call):
+        _reflective_provider_write(node, aliases, audit, bindings, facts)
+    elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+        if capture_predicate is None or capture_predicate(node):
+            _record_provider_capture(node, aliases, audit, bindings, facts)
+    elif isinstance(node, (ast.Name, ast.Attribute)) and _provider_call_argument(
+        node, parents
+    ):
+        if argument_predicate is None or argument_predicate(node, aliases, parents):
+            _record_provider_paths(node, "*", aliases, audit, bindings, facts)
+    elif isinstance(node, (ast.Return, ast.Yield, ast.YieldFrom)):
+        _record_provider_paths(node.value, "*", aliases, audit, bindings, facts)
+
+
+def finite_provider_mutation_index(
+    nodes,
+    aliases,
+    audit,
+    parents,
+    *,
+    capture_predicate=None,
+    argument_predicate=None,
+    inventory_projector=None,
+    inventory_dependencies=(),
+):
+    """Collect provider mutation facts from writes, reflective calls, captured assignments, passed aliases, and returned aliases."""
+    nodes = tuple(nodes)
+    events, bindings = _local_provider_events(
+        nodes, parents, aliases, audit, capture_predicate, argument_predicate
+    )
+    facts = set()
+    _provider_mutation_facts(
+        events,
+        aliases,
+        audit,
+        parents,
+        bindings,
+        facts,
+        capture_predicate,
+        argument_predicate,
+    )
+    facts.update(
+        _foreign_provider_mutation_facts(
+            nodes,
+            aliases,
+            audit,
+            capture_predicate,
+            argument_predicate,
+            inventory_projector,
+            inventory_dependencies,
+        )
+    )
+    return facts
+
+
+_PROVIDER_EVENT_TYPES = (
+    ast.Call,
+    ast.Assign,
+    ast.AnnAssign,
+    ast.NamedExpr,
+    ast.Return,
+    ast.Yield,
+    ast.YieldFrom,
+)
+
+
+def _provider_events(nodes, parents):
+    """The nodes _provider_mutation_for_node can record from, in order; the rest are inert."""
+    return tuple(
+        node
+        for node in nodes
+        if isinstance(node, _PROVIDER_EVENT_TYPES)
+        or isinstance(node, (ast.Attribute, ast.Subscript))
+        and isinstance(node.ctx, (ast.Store, ast.Del))
+        or isinstance(node, (ast.Name, ast.Attribute))
+        and _provider_call_argument(node, parents)
+    )
+
+
+def _local_provider_events(nodes, parents, aliases, audit, capture=None, argument=None):
+    """Alias-reachable events and the bindings for one node tuple (see provider_reachable_events)."""
+    from .runtime_integrity_audit_base import provider_reachable_events
+
+    return provider_reachable_events(
+        nodes, parents, aliases, audit, capture is not None, argument is not None
+    )
+
+
+def _foreign_provider_batch_aggregate(
+    module,
+    sources,
+    current_hash,
+    audit,
+    aliases,
+    alias_reader,
+    capture_predicate,
+    argument_predicate,
+    inventory_projector,
+    inventory_dependencies,
+):
+    from .runtime_integrity_audit_base import foreign_provider_batch_aggregate
+
+    return foreign_provider_batch_aggregate(
+        _late_module("finite_capture"),
+        module,
+        sources,
+        current_hash,
+        audit,
+        aliases,
+        alias_reader,
+        capture_predicate,
+        argument_predicate,
+        inventory_projector,
+        inventory_dependencies,
+    )
+
+
+def _foreign_provider_mutation_facts(
+    nodes,
+    aliases,
+    audit,
+    capture_predicate,
+    argument_predicate,
+    inventory_projector,
+    inventory_dependencies,
+):
+    facts = set()
+    module = next((node for node in nodes if isinstance(node, ast.Module)), None)
+    context = getattr(module, "_security_source_context", None)
+    current_hash = getattr(module, "_oracle_source_sha256", None)
+    if isinstance(context, tuple) and len(context) == 2 and current_hash:
+        _, sources = context
+        if isinstance(sources, dict):
+            from .review_audits_base import _security_aliases
+
+            fast = _foreign_provider_batch_aggregate(
+                module,
+                sources,
+                current_hash,
+                audit,
+                aliases,
+                _security_aliases,
+                capture_predicate,
+                argument_predicate,
+                inventory_projector,
+                inventory_dependencies,
+            )
+            if fast is not None:
+                return fast
+            if len(sources) > 2048:
+                facts.update((path.partition(".")[0], "*") for path in aliases.values())
+            total = 0
+            for source_path, source in () if len(sources) > 2048 else sources.items():
+                if not str(source_path).lower().endswith(".py"):
+                    continue
+                data = _foreign_provider_source_bytes(source)
+                if data is None:
+                    facts.update(
+                        (path.partition(".")[0], "*") for path in aliases.values()
+                    )
+                    continue
+                total += len(data)
+                if total > 64 * 1024 * 1024:
+                    facts.update(
+                        (path.partition(".")[0], "*") for path in aliases.values()
+                    )
+                    break
+                source_hash = import_context._provider_source_digest(module, data)
+                if source_hash == current_hash:
+                    continue
+                facts.update(
+                    _foreign_provider_source_mutations(
+                        module,
+                        data,
+                        source_hash,
+                        audit,
+                        aliases,
+                        _security_aliases,
+                        capture_predicate,
+                        argument_predicate,
+                        inventory_projector,
+                        inventory_dependencies,
+                    )
+                )
+    return facts
+
+
+def _foreign_provider_source_bytes(source):
+    try:
+        data = source.encode() if isinstance(source, str) else source
+    except (UnicodeError, AttributeError, TypeError, ValueError):
+        return None
+    return data if isinstance(data, bytes) else None
+
+
+def _foreign_provider_source_mutations(
+    module,
+    data,
+    source_hash,
+    audit,
+    aliases,
+    alias_reader,
+    capture_predicate,
+    argument_predicate,
+    inventory_projector,
+    inventory_dependencies,
+):
+    split_capture = (
+        capture_predicate is not None
+        and argument_predicate is None
+        and inventory_projector is None
+    )
+    try:
+        cache, key = _foreign_provider_mutation_cache(
+            module,
+            source_hash,
+            audit,
+            alias_reader,
+            None if split_capture else capture_predicate,
+            argument_predicate,
+            inventory_projector,
+            inventory_dependencies,
+        )
+        key = ("capture-independent", key) if split_capture else key
+        if cache is not None and key in cache and not split_capture:
+            return cache[key]
+        nodes, foreign_aliases, parents, bindings = _foreign_provider_inputs(
+            module, data, source_hash, alias_reader
+        )
+    except (SyntaxError, UnicodeError, AttributeError, TypeError, ValueError):
+        return {(path.partition(".")[0], "*") for path in aliases.values()}
+    nodes, bindings = _project_provider_inventory(
+        nodes, foreign_aliases, parents, bindings, inventory_projector
+    )
+    if inventory_projector is None:
+        nodes = _local_provider_events(
+            nodes,
+            parents,
+            foreign_aliases,
+            audit,
+            capture_predicate,
+            argument_predicate,
+        )[0]
+    captures = ()
+    if split_capture:
+        assignment = (ast.Assign, ast.AnnAssign, ast.NamedExpr)
+        captures = tuple(node for node in nodes if isinstance(node, assignment))
+        nodes = tuple(node for node in nodes if not isinstance(node, assignment))
+    facts = set()
+    if cache is not None and key in cache:
+        facts.update(cache[key])
+    else:
+        _provider_mutation_facts(
+            nodes,
+            foreign_aliases,
+            audit,
+            parents,
+            bindings,
+            facts,
+            capture_predicate,
+            argument_predicate,
+        )
+        if cache is not None and len(cache) < 4096:
+            cache[key] = frozenset(facts)
+    if split_capture:
+        # Full original bindings/parents are needed even for this event subset.
+        _provider_mutation_facts(
+            captures,
+            foreign_aliases,
+            audit,
+            parents,
+            bindings,
+            facts,
+            capture_predicate,
+            argument_predicate,
+        )
+    return facts
+
+
+def _project_provider_inventory(nodes, aliases, parents, bindings, projector):
+    if projector is None or not nodes:
+        return nodes, bindings
+    tree = next(n for n in parents.values() if isinstance(n, ast.Module))
+    from . import test_oracle_misuse_audit_base as contracts
+    from .semantic_credential_sensor_audit_base import _new_security_request_alias_memo
+
+    token = contracts._SECURITY_REQUEST_ALIAS_MEMO.set(
+        _new_security_request_alias_memo(tree)
+    )
+    try:
+        nodes = projector(tree, aliases, list(ast.walk(tree)))
+    finally:
+        contracts._SECURITY_REQUEST_ALIAS_MEMO.reset(token)
+    return nodes, _provider_alias_bindings(nodes)
+
+
+def _foreign_provider_inputs(module, data, source_hash, aliases):
+    """Reuse native parse inputs; predicates and mutation interpretation still run."""
+    context = getattr(module, "_security_oracle_context", {})
+    cache = (
+        context.get("_security_provider_mutation_cache")
+        if isinstance(context, dict)
+        else None
+    )
+    helpers = (
+        ast.parse,
+        ast.walk,
+        ast.iter_child_nodes,
+        aliases,
+        _provider_alias_bindings,
+        _provider_call_argument,
+    )
+    key = (
+        "parsed",
+        source_hash,
+        tuple(
+            (fn, getattr(fn, "__code__", None), id(getattr(fn, "__defaults__", None)))
+            for fn in helpers
+        ),
+    )
+    if isinstance(cache, dict) and key in cache:
+        return cache[key]
+    nodes = tuple(ast.walk(ast.parse(data.decode("utf-8"))))
+    parents = {
+        id(child): node for node in nodes for child in ast.iter_child_nodes(node)
+    }
+    # Keep source order and reevaluate every predicate; only inert nodes are omitted.
+    events = _provider_events(nodes, parents)
+    result = (events, aliases(nodes), parents, _provider_alias_bindings(nodes))
+    if isinstance(cache, dict) and len(cache) < 4096:
+        cache[key] = result
+    return result
+
+
+def _foreign_provider_mutation_cache(
+    module,
+    source_hash,
+    audit,
+    aliases,
+    capture,
+    argument,
+    inventory_projector=None,
+    inventory_dependencies=(),
+):
+    """Reuse only unpredicated, content-bound facts inside one native scan."""
+    context = getattr(module, "_security_oracle_context", {})
+    cache = (
+        context.get("_security_provider_mutation_cache")
+        if isinstance(context, dict)
+        else None
+    )
+    if capture is not None or argument is not None or not isinstance(cache, dict):
+        return None, None
+    helpers = (
+        ast.parse,
+        ast.walk,
+        ast.iter_child_nodes,
+        aliases,
+        audit._resolved_ast_name,
+        _provider_mutation_facts,
+        _provider_mutation_for_node,
+        _record_provider_paths,
+        _record_provider_capture,
+        _provider_alias_bindings,
+        _provider_paths,
+        _provider_call_argument,
+        _reflective_provider_write,
+        _foreign_provider_inputs,
+        _project_provider_inventory,
+    )
+    identity = tuple(
+        (
+            helper,
+            getattr(helper, "__code__", None),
+            id(getattr(helper, "__defaults__", None)),
+        )
+        for helper in helpers
+    )
+    projector_identity = (
+        inventory_projector,
+        getattr(inventory_projector, "__code__", None),
+        inventory_dependencies,
+    )
+    return cache, (source_hash, identity, projector_identity)
+
+
+def _provider_mutation_facts(
+    nodes, aliases, audit, parents, bindings, facts, predicate, argument_predicate
+):
+    for node in nodes:
+        _provider_mutation_for_node(
+            node,
+            aliases,
+            audit,
+            parents,
+            bindings,
+            facts,
+            predicate,
+            argument_predicate,
+        )
+
+
+def _record_provider_paths(node, attribute, aliases, audit, bindings, facts):
+    paths, uncertain = _provider_paths(node, aliases, audit, bindings)
+    facts.update((path, attribute) for path in paths)
+    if uncertain:
+        facts.update((path, "*") for path in paths)
+
+
+def _record_provider_capture(node, aliases, audit, bindings, facts):
+    value = node.value
+    paths, _ = _provider_paths(value, aliases, audit, bindings)
+    facts.update((path, "*") for path in paths)
+
+
+def _provider_alias_bindings(nodes):
+    bindings = defaultdict(list)
+    for node in nodes:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    bindings[target.id].append(node.value)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            if node.value is not None:
+                bindings[node.target.id].append(node.value)
+    return bindings
+
+
+def _provider_paths(
+    node, aliases, audit, bindings, seen=frozenset(), depth=0, _memo=None
+):
+    """Resolve each branch once per query, retaining cycle and depth semantics."""
+    if depth > 16 or not isinstance(node, (ast.Name, ast.Attribute)):
+        if isinstance(node, ast.Subscript):
+            paths, _ = _provider_paths(
+                node.value, aliases, audit, bindings, seen, depth + 1, _memo
+            )
+            return paths, True
+        return set(), True
+    if isinstance(node, ast.Attribute):
+        paths, uncertain = _provider_paths(
+            node.value, aliases, audit, bindings, seen, depth + 1, _memo
+        )
+        return {path + "." + node.attr for path in paths}, uncertain
+    canonical = audit._resolved_ast_name(node, aliases)
+    if "." in canonical or (canonical and aliases.get(node.id) == canonical):
+        return {canonical}, False
+    if node.id in seen:
+        return set(), True
+    values = bindings.get(node.id)
+    if not values:
+        return set(), True
+    # Binding values can converge on the same name many times. Never cache a
+    # result across independent walks, different ancestors or depth cutoffs.
+    memo = {} if _memo is None else _memo
+    key = node.id, frozenset(seen), depth
+    if key in memo:
+        return memo[key]
+    branch = seen | {node.id}
+    paths = set()
+    uncertain = False
+    for value in values:
+        found, unknown = _provider_paths(
+            value, aliases, audit, bindings, branch, depth + 1, memo
+        )
+        paths.update(found)
+        uncertain = uncertain or unknown or not found
+    result = paths, uncertain and bool(paths)
+    if len(memo) < 1024:
+        memo[key] = result
+    return result
+
+
+def _provider_call_argument(node, parents):
+    child = node
+    parent = parents.get(id(child))
+    receiver_only = False
+    reflective = False
+    while parent is not None and not isinstance(parent, ast.Call):
+        if isinstance(parent, ast.Attribute) and parent.value is child:
+            receiver_only = True
+            reflective = reflective or parent.attr.startswith("__")
+        child = parent
+        parent = parents.get(id(parent))
+    return bool(
+        isinstance(parent, ast.Call)
+        and (not receiver_only or reflective)
+        and (
+            any(argument is child for argument in parent.args)
+            or any(
+                keyword is child or keyword.value is child
+                for keyword in parent.keywords
+            )
+        )
+    )
+
+
+def _reflective_provider_write(call, aliases, audit, bindings, facts):
+    function = call.func
+    canonical = audit._resolved_ast_name(function, aliases)
+    receiver = None
+    attribute = None
+    if canonical in {"setattr", "builtins.setattr"} and len(call.args) >= 2:
+        receiver, attribute = call.args[:2]
+    elif (
+        isinstance(function, ast.Attribute)
+        and function.attr == "__setattr__"
+        and call.args
+    ):
+        receiver, attribute = function.value, call.args[0]
+    if receiver is None:
+        return
+    paths, uncertain = _provider_paths(receiver, aliases, audit, bindings)
+    name = (
+        attribute.value
+        if isinstance(attribute, ast.Constant) and type(attribute.value) is str
+        else "*"
+    )
+    facts.update((path, name) for path in paths)
+    if uncertain:
+        facts.update((path, "*") for path in paths)
+
+
+def _fixed_eval_name_hazard(item, selected_func, sensitive_names):
+    if isinstance(item, ast.Name) and item.id in sensitive_names:
+        return item is not selected_func
+    if isinstance(item, ast.arg) and item.arg in sensitive_names:
+        return True
+    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return item.name in sensitive_names
+    return isinstance(item, ast.ExceptHandler) and item.name in sensitive_names
+
+
+def _fixed_eval_import_hazard(item, sensitive_names):
+    if isinstance(item, ast.alias):
+        bound = item.asname or item.name.split(".", 1)[0]
+        return item.name == "builtins" or bound in sensitive_names
+    return isinstance(item, ast.ImportFrom) and (
+        item.module == "builtins" or any(alias.name == "*" for alias in item.names)
+    )
+
+
+def _fixed_eval_attribute_hazard(item):
+    sensitive = {
+        "__dict__",
+        "__globals__",
+        "__builtins__",
+        "__getattribute__",
+        "__setattr__",
+        "import_module",
+    }
+    return isinstance(item, ast.Attribute) and (
+        item.attr in sensitive
+        or (
+            item.attr in {"exec", "eval"} and isinstance(item.ctx, (ast.Store, ast.Del))
+        )
+    )
+
+
+def _fixed_eval_builtin_source_clear(tree, selected_call):
+    names = {
+        "__builtins__",
+        "globals",
+        "locals",
+        "vars",
+        "getattr",
+        "setattr",
+        "delattr",
+        "__import__",
+        "exec",
+        "eval",
+    }
+    selected_func = selected_call.func
+    return not any(
+        _fixed_eval_name_hazard(item, selected_func, names)
+        or _fixed_eval_import_hazard(item, names)
+        or _fixed_eval_attribute_hazard(item)
+        for item in ast.walk(tree)
+    )
+
+
+@lru_cache(maxsize=512)
+def _reference_ast_for_bytes(raw: bytes):
+    """Read-only reference AST parse cached strictly by immutable source bytes."""
+    return ast.parse(raw)
+
+
+def _ast_scalar_or_list_match(parsed, captured, pending) -> bool:
+    kind = type(parsed)
+    if kind is list:
+        if len(parsed) != len(captured):
+            return False
+        pending.extend(zip(parsed, captured))
+        return True
+    if kind is float or kind is complex:
+        return repr(parsed) == repr(captured)
+    return parsed == captured
+
+
+def _ast_values_match(pv, cv, pending, ast_cls, list_cls) -> bool:
+    if pv is cv:
+        return True
+    pk = type(pv)
+    if pk is not type(cv):
+        return False
+    if pk is list_cls:
+        if len(pv) != len(cv):
+            return False
+        pending.extend(zip(pv, cv))
+        return True
+    if isinstance(pv, ast_cls):
+        pending.append((pv, cv))
+        return True
+    if pk is float or pk is complex:
+        return repr(pv) == repr(cv)
+    return pv == cv
+
+
+def _ast_node_fields_match(
+    parsed, captured, pending, missing, ast_cls, list_cls
+) -> bool:
+    fields, attrs = parsed._fields, parsed._attributes
+    if fields != captured._fields or attrs != captured._attributes:
+        return False
+    p_dict, c_dict = parsed.__dict__, captured.__dict__
+    for name in fields:
+        pv, cv = p_dict.get(name, missing), c_dict.get(name, missing)
+        if pv is not cv and not _ast_values_match(pv, cv, pending, ast_cls, list_cls):
+            return False
+    for name in attrs:
+        pv, cv = p_dict.get(name, missing), c_dict.get(name, missing)
+        if pv != cv or type(pv) is not type(cv):
+            return False
+    return True
+
+
+def _ast_matches_source(raw, tree):
+    """Compare the parsed snapshot without serializing either AST."""
+    try:
+        parsed_root = (
+            _reference_ast_for_bytes(raw)
+            if isinstance(raw, bytes) and len(raw) <= 1_000_000
+            else ast.parse(raw)
+        )
+        pending, missing, ast_cls, list_cls = (
+            [(parsed_root, tree)],
+            object(),
+            ast.AST,
+            list,
+        )
+        while pending:
+            parsed, captured = pending.pop()
+            if parsed is captured:
+                continue
+            if type(parsed) is not type(captured):
+                return False
+            if isinstance(parsed, ast_cls):
+                if not _ast_node_fields_match(
+                    parsed, captured, pending, missing, ast_cls, list_cls
+                ):
+                    return False
+            elif not _ast_scalar_or_list_match(parsed, captured, pending):
+                return False
+        return True
+    except (SyntaxError, ValueError, TypeError, RecursionError, MemoryError):
+        return False

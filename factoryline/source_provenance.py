@@ -7,7 +7,9 @@ import hashlib
 import json
 import re
 from collections import defaultdict
-from functools import lru_cache
+from functools import (
+    lru_cache as lru_cache,
+)
 from pathlib import Path
 
 from .finite_capture import (
@@ -16,93 +18,13 @@ from .finite_capture import (
     finite_provider_attribute_write_index,
     finite_scope_binding_candidate,
 )
-
-
-@lru_cache(maxsize=512)
-def _reference_ast_for_bytes(raw: bytes):
-    """Read-only reference AST parse cached strictly by immutable source bytes."""
-    return ast.parse(raw)
-
-
-def _ast_scalar_or_list_match(parsed, captured, pending) -> bool:
-    kind = type(parsed)
-    if kind is list:
-        if len(parsed) != len(captured):
-            return False
-        pending.extend(zip(parsed, captured))
-        return True
-    if kind is float or kind is complex:
-        return repr(parsed) == repr(captured)
-    return parsed == captured
-
-
-def _ast_values_match(pv, cv, pending, ast_cls, list_cls) -> bool:
-    if pv is cv:
-        return True
-    pk = type(pv)
-    if pk is not type(cv):
-        return False
-    if pk is list_cls:
-        if len(pv) != len(cv):
-            return False
-        pending.extend(zip(pv, cv))
-        return True
-    if isinstance(pv, ast_cls):
-        pending.append((pv, cv))
-        return True
-    if pk is float or pk is complex:
-        return repr(pv) == repr(cv)
-    return pv == cv
-
-
-def _ast_node_fields_match(
-    parsed, captured, pending, missing, ast_cls, list_cls
-) -> bool:
-    fields, attrs = parsed._fields, parsed._attributes
-    if fields != captured._fields or attrs != captured._attributes:
-        return False
-    p_dict, c_dict = parsed.__dict__, captured.__dict__
-    for name in fields:
-        pv, cv = p_dict.get(name, missing), c_dict.get(name, missing)
-        if pv is not cv and not _ast_values_match(pv, cv, pending, ast_cls, list_cls):
-            return False
-    for name in attrs:
-        pv, cv = p_dict.get(name, missing), c_dict.get(name, missing)
-        if pv != cv or type(pv) is not type(cv):
-            return False
-    return True
-
-
-def _ast_matches_source(raw, tree):
-    """Compare the parsed snapshot without serializing either AST."""
-    try:
-        parsed_root = (
-            _reference_ast_for_bytes(raw)
-            if isinstance(raw, bytes) and len(raw) <= 1_000_000
-            else ast.parse(raw)
-        )
-        pending, missing, ast_cls, list_cls = (
-            [(parsed_root, tree)],
-            object(),
-            ast.AST,
-            list,
-        )
-        while pending:
-            parsed, captured = pending.pop()
-            if parsed is captured:
-                continue
-            if type(parsed) is not type(captured):
-                return False
-            if isinstance(parsed, ast_cls):
-                if not _ast_node_fields_match(
-                    parsed, captured, pending, missing, ast_cls, list_cls
-                ):
-                    return False
-            elif not _ast_scalar_or_list_match(parsed, captured, pending):
-                return False
-        return True
-    except (SyntaxError, ValueError, TypeError, RecursionError, MemoryError):
-        return False
+from .finite_capture_audit_base import (
+    _reference_ast_for_bytes as _reference_ast_for_bytes,
+    _ast_scalar_or_list_match as _ast_scalar_or_list_match,
+    _ast_values_match as _ast_values_match,
+    _ast_node_fields_match as _ast_node_fields_match,
+    _ast_matches_source as _ast_matches_source,
+)
 
 
 class _LiteralConsumers(_FiniteInputCapture):

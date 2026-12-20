@@ -1,3 +1,5 @@
+from importlib import import_module
+from types import ModuleType
 import factoryline.audit_action_refs as scan_pool
 from factoryline import tree_index
 from types import SimpleNamespace as _Namespace_refactor
@@ -30,6 +32,29 @@ from factoryline.context_efficiency import (
 from factoryline.graph_ops import graph_ops_snapshot
 from factoryline.mission_control_status import mission_control_status
 from factoryline.review_audits import security_scan
+
+
+def _patch_layers(patcher, target, name, value, *args, **kwargs):
+    """Patch a helper where tests reach it and where moved callers now read it."""
+    original = getattr(target, name, None)
+    patcher.setattr(target, name, value, *args, **kwargs)
+    module = getattr(target, "__name__", "")
+    if not isinstance(target, ModuleType) or not module.startswith("factoryline."):
+        return
+    from factoryline.runtime_integrity_audit_base import _LOWER_LAYERS, _owned_names
+
+    owners = {f"factoryline.{lower}" for lower in _LOWER_LAYERS.values()}
+    definer = getattr(original, "__module__", None)
+    if isinstance(definer, str) and definer.startswith("factoryline."):
+        owners.update(_owned_names(definer))
+    owners.discard(module)
+    for owner in sorted(owners):
+        try:
+            lower = import_module(owner)
+        except ModuleNotFoundError:
+            continue
+        if original is not None and vars(lower).get(name) is original:
+            patcher.setattr(lower, name, value)
 
 
 def _request(paths=("README.md",), **overrides):
@@ -3495,7 +3520,7 @@ def test_protocol_parametrize_reuses_one_import_proof_but_rechecks_each_test(
             checked.append(tree)
         return original(tree, target, *args, **kwargs)
 
-    monkeypatch.setattr(ctx, "_module_import_aliases_are_closed", observe)
+    _patch_layers(monkeypatch, ctx, "_module_import_aliases_are_closed", observe)
     header = "import pkg\nimport pytest\nfrom builtins import getattr as lookup\n"
     case = (
         "@pytest.mark.parametrize('num', [1, 2])\n"
@@ -8021,7 +8046,7 @@ def test_bounded_subtrees_are_memoized_only_inside_one_fingerprint(monkeypatch):
         calls.append(node)
         return original(node)
 
-    monkeypatch.setattr(context, "_bounded_dump_digest", counted)
+    _patch_layers(monkeypatch, context, "_bounded_dump_digest", counted)
     first = context._uncached_structural_ast_fingerprint(tree)
     leaf.value.value = 2
     second = context._uncached_structural_ast_fingerprint(tree)

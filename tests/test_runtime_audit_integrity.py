@@ -1,3 +1,5 @@
+from importlib import import_module
+from types import ModuleType
 import hashlib
 import copy
 from factoryline import review_audits
@@ -16,6 +18,29 @@ import json
 from factoryline.runtime_audit_integrity import closed_declaration_input_witness
 from factoryline.runtime_audit_integrity import finite_literal_eval_input_witness
 from factoryline.runtime_audit_integrity import source_generated_eval_input_witness
+
+
+def _patch_layers(patcher, target, name, value, *args, **kwargs):
+    """Patch a helper where tests reach it and where moved callers now read it."""
+    original = getattr(target, name, None)
+    patcher.setattr(target, name, value, *args, **kwargs)
+    module = getattr(target, "__name__", "")
+    if not isinstance(target, ModuleType) or not module.startswith("factoryline."):
+        return
+    from factoryline.runtime_integrity_audit_base import _LOWER_LAYERS, _owned_names
+
+    owners = {f"factoryline.{lower}" for lower in _LOWER_LAYERS.values()}
+    definer = getattr(original, "__module__", None)
+    if isinstance(definer, str) and definer.startswith("factoryline."):
+        owners.update(_owned_names(definer))
+    owners.discard(module)
+    for owner in sorted(owners):
+        try:
+            lower = import_module(owner)
+        except ModuleNotFoundError:
+            continue
+        if original is not None and vars(lower).get(name) is original:
+            patcher.setattr(lower, name, value)
 
 
 def test_staged_command_binding_requires_command_finding_and_bound_source(monkeypatch):
@@ -1503,7 +1528,7 @@ def test_provider_cache386_parsed_entries_do_not_starve_foreign_fact_reuse(
         computations.append(None)
         return original(*args)
 
-    monkeypatch.setattr(finite_capture, "_provider_mutation_facts", observed)
+    _patch_layers(monkeypatch, finite_capture, "_provider_mutation_facts", observed)
     raw = sources["peer.py"]
 
     def scan():
@@ -1548,7 +1573,7 @@ def test_provider_cache351_changed_peer_and_helper_cannot_reuse_stale_facts(
         original(*args)
         args[5].add(("requests", "changed_helper"))
 
-    monkeypatch.setattr(finite_capture, "_provider_mutation_facts", changed)
+    _patch_layers(monkeypatch, finite_capture, "_provider_mutation_facts", changed)
     assert ("requests", "changed_helper") in scan()
 
 
@@ -1663,7 +1688,7 @@ def test_provider_cache351_capture_partition_matches_full_facts_and_bindings(
         visits.append(ast.dump(node))
         return original(node, *args)
 
-    monkeypatch.setattr(finite, "_provider_mutation_for_node", observed)
+    _patch_layers(monkeypatch, finite, "_provider_mutation_for_node", observed)
     repeated_nonassignment_visits = []
     for accepted in (False, True, False):
         expected, expected_calls = set(), []
@@ -1738,7 +1763,7 @@ def test_provider_cache351_capture_partition_invalidates_changed_peer_and_helper
         original(call, aliases, audit, bindings, facts)
         facts.add(("requests", "changed_helper"))
 
-    monkeypatch.setattr(finite, "_reflective_provider_write", changed)
+    _patch_layers(monkeypatch, finite, "_reflective_provider_write", changed)
     assert ("requests", "changed_helper") in scan()
 
 

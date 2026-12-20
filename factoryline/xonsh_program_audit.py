@@ -6,9 +6,9 @@ import ast
 from hashlib import sha256
 from pathlib import PurePosixPath
 
-from .runtime_audit_integrity_base import _declaration_bindings
+from .runtime_integrity_audit_base import _declaration_bindings
 from .runtime_audit_common import canonical_bytes
-from .runtime_audit_integrity_base import _exact_source_call
+from .runtime_integrity_audit_base import _exact_source_call
 
 
 def stage_xonsh_program_refutation(relative, node, finding):

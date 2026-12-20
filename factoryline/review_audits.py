@@ -18,7 +18,7 @@ from .import_context import (
     _iter_ast_nodes as _iter_ast_nodes,
     _binding_name as _binding_name,
     _bound_names as _bound_names,
-    provider_imports,
+    provider_imports as provider_imports,
 )
 from collections import OrderedDict
 from contextlib import contextmanager, nullcontext
@@ -26,7 +26,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from hashlib import sha256
 import json
-import operator
+import operator as operator
 import os
 from pathlib import Path, PureWindowsPath
 import re
@@ -88,6 +88,83 @@ from . import (
     type_intent_provider_provenance,
 )
 from .review_integrity import security_call_name as security_call_name
+from .review_audits_base import (
+    _name as _name,
+    _BODY_SKIP as _BODY_SKIP,
+    _body_nodes as _body_nodes,
+    _call_name as _call_name,
+    _security_aliases as _security_aliases,
+    _module_security_aliases as _module_security_aliases,
+    _scope_body as _scope_body,
+    _scope_parameters as _scope_parameters,
+    _normalized_call_name as _normalized_call_name,
+    _scope_security_aliases as _scope_security_aliases,
+    _test_oracle_body_nodes as _test_oracle_body_nodes,
+    _oracle_ancestor_map as _oracle_ancestor_map,
+    _resolved_ast_name as _resolved_ast_name,
+    _catches_assertion_error as _catches_assertion_error,
+    _exception_type_catches_assertion as _exception_type_catches_assertion,
+    _handler_reraises as _handler_reraises,
+    _catches_oracle_failure as _catches_oracle_failure,
+    _catches_pytest_failure as _catches_pytest_failure,
+    _effective_assertion as _effective_assertion,
+    _unreachable_constant_branch as _unreachable_constant_branch,
+    _constant_short_circuit as _constant_short_circuit,
+    _preceded_by_termination as _preceded_by_termination,
+    _finally_suppresses_exception as _finally_suppresses_exception,
+    _suppresses_assertion as _suppresses_assertion,
+    _assertion_nodes as _assertion_nodes,
+    _warnings_as_errors as _warnings_as_errors,
+    _effective_warning_context as _effective_warning_context,
+    _handler_catches_warning as _handler_catches_warning,
+    _try_swallows_warning as _try_swallows_warning,
+    _warning_filter_mode as _warning_filter_mode,
+    _UNKNOWN_CONSTANT as _UNKNOWN_CONSTANT,
+    _boolean_operation_value as _boolean_operation_value,
+    _comparison_value as _comparison_value,
+    _constant_truth_value as _constant_truth_value,
+    _constant_value as _constant_value,
+    _constant_binary_value as _constant_binary_value,
+    _direct_test_vacuous_assertions as _direct_test_vacuous_assertions,
+    _remember_direct_constant_assignment as _remember_direct_constant_assignment,
+    _vacuous_assertion as _vacuous_assertion,
+    _UNITTEST_ASSERTIONS as _UNITTEST_ASSERTIONS,
+    _assertion_call as _assertion_call,
+    _mock_argument_oracle as _mock_argument_oracle,
+    _UNITTEST_MOCK_CONSTRUCTORS as _UNITTEST_MOCK_CONSTRUCTORS,
+    _mock_receiver_has_provenance as _mock_receiver_has_provenance,
+    _scope_binds_name as _scope_binds_name,
+    _mock_fixture_binding as _mock_fixture_binding,
+    _mock_patch_parameter as _mock_patch_parameter,
+    _default_mock_patch as _default_mock_patch,
+    _mock_context_patch_parameter as _mock_context_patch_parameter,
+    _mock_root_name as _mock_root_name,
+    _mock_getattr_selector as _mock_getattr_selector,
+    _mock_root_was_mutated as _mock_root_was_mutated,
+    _mock_constructor_binding as _mock_constructor_binding,
+    _injected_mock_use as _injected_mock_use,
+    _direct_mock_dependency_use as _direct_mock_dependency_use,
+    _injected_mock_assertion_proven as _injected_mock_assertion_proven,
+    _injected_receiver_call as _injected_receiver_call,
+    _injected_dependency_constructor as _injected_dependency_constructor,
+    _assignment_names as _assignment_names,
+    _receiver_method_call as _receiver_method_call,
+    _in_current_test_body as _in_current_test_body,
+    _name_rebound as _name_rebound,
+    _mock_self_check as _mock_self_check,
+    _click_callback_oracle as _click_callback_oracle,
+    _click_receiver_mutated as _click_receiver_mutated,
+    _propagating_click_decorators as _propagating_click_decorators,
+    _has_local_assertion as _has_local_assertion,
+    _vacuous_unittest_call as _vacuous_unittest_call,
+    _meaningful_local_assertion as _meaningful_local_assertion,
+    _strong_local_assertion as _strong_local_assertion,
+    _oracle_import_source as _oracle_import_source,
+    _oracle_imports as _oracle_imports,
+    _weak_assertion_reason as _weak_assertion_reason,
+    _universal_type_check as _universal_type_check,
+    _has_manual_failure as _has_manual_failure,
+)
 
 _SECURITY_ONLY_SCAN = ContextVar("security_only_scan", default=False)
 
@@ -251,39 +328,6 @@ def _read(root: Path, path: str) -> tuple[bytes, dict]:
         "sha256": sha256(data).hexdigest(),
         "bytes": len(data),
     }
-
-
-def _name(node: ast.AST) -> str:
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        parent = _name(node.value)
-        return f"{parent}.{node.attr}" if parent else ""
-    return ""
-
-
-_BODY_SKIP = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-
-
-def _body_nodes(node: ast.AST):
-    """Nested functions/classes/lambdas are not calls in the inspected body."""
-    ast_cls, list_cls, skip = ast.AST, list, _BODY_SKIP
-    stack = [node]
-    pop, append = stack.pop, stack.append
-    while stack:
-        current = pop()
-        yield current
-        if isinstance(current, skip):
-            continue
-        ndict = current.__dict__
-        for field in reversed(current._fields):
-            val = ndict.get(field)
-            if type(val) is list_cls:
-                for child in reversed(val):
-                    if isinstance(child, ast_cls):
-                        append(child)
-            elif isinstance(val, ast_cls):
-                append(val)
 
 
 def _calls(body: list[ast.stmt]) -> set[str]:
@@ -719,484 +763,6 @@ _TEST_SECRET_FIXTURE_VALUES = frozenset({"config"})
 _URL_QUOTING_CHARSET = frozenset("%!*'();:@&=+$,/?#[]")
 
 
-def _call_name(node: ast.Call) -> str:
-    return _name(node.func)
-
-
-def _security_aliases(nodes: list[ast.AST]) -> dict[str, str]:
-    """Resolve common import aliases before applying security rules."""
-    aliases: dict[str, str] = {}
-    for node in provider_imports(nodes):
-        if isinstance(node, ast.Import):
-            for item in node.names:
-                if item.asname:
-                    aliases[item.asname] = item.name
-                else:
-                    name = item.name.split(".")[0]
-                    aliases[name] = name
-        elif isinstance(node, ast.ImportFrom):
-            for item in node.names:
-                if item.name == "*":
-                    continue
-                module = node.module or item.name
-                aliases[item.asname or item.name] = (
-                    f"{module}.{item.name}" if node.module else item.name
-                )
-    return aliases
-
-
-def _module_security_aliases(tree: ast.Module) -> dict[str, str]:
-    """Resolve only imports in module scope for test-oracle attribution."""
-    return _security_aliases(
-        [node for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom))]
-    )
-
-
-def _scope_body(node: ast.AST) -> list[ast.stmt] | None:
-    if isinstance(node, ast.Module):
-        return node.body
-    if isinstance(node, _FUNCTION_NODES):
-        return node.body
-    return None
-
-
-def _scope_parameters(node: ast.AST) -> set[str]:
-    if not isinstance(node, _FUNCTION_NODES):
-        return set()
-    arguments = node.args
-    names = {
-        argument.arg
-        for argument in (
-            *arguments.posonlyargs,
-            *arguments.args,
-            *arguments.kwonlyargs,
-        )
-    }
-    for argument in (arguments.vararg, arguments.kwarg):
-        if argument:
-            names.add(argument.arg)
-    return names
-
-
-def _normalized_call_name(node: ast.Call, aliases: dict[str, str]) -> str:
-    name = _call_name(node)
-    if not name:
-        return name
-    head, *tail = name.split(".")
-    return ".".join([aliases.get(head, head), *tail])
-
-
-def _scope_security_aliases(aliases: dict[str, str], node: ast.AST) -> dict[str, str]:
-    """Resolve import aliases in source order within one lexical scope."""
-    resolved = dict(aliases)
-    body = _scope_body(node)
-    if body is None:
-        return resolved
-    for name in _scope_parameters(node):
-        resolved.pop(name, None)
-
-    for statement in body:
-        if isinstance(statement, (ast.Import, ast.ImportFrom)):
-            if any(item.name == "*" for item in statement.names):
-                resolved.clear()
-                continue
-            imported = _security_aliases([statement])
-            for name in _bound_names(statement):
-                resolved.pop(name, None)
-                if name in imported:
-                    resolved[name] = imported[name]
-            continue
-        # Bindings in branches, exception handlers, and pattern matches are
-        # conservatively invalidated; only unconditional direct imports restore
-        # a recognized alias later in the scope.
-        bound = _bound_names(statement)
-        if "*" in bound:
-            resolved.clear()
-            continue
-        for name in bound:
-            resolved.pop(name, None)
-    return resolved
-
-
-def _test_oracle_body_nodes(node: ast.AST, aliases: dict[str, str]) -> list[ast.AST]:
-    """Return test-body nodes without calls shadowed by comprehension targets."""
-    layout = getattr(node, "_oracle_layout", None)
-    if layout is None:
-        nodes = [child for statement in node.body for child in _body_nodes(statement)]
-        parents = _oracle_ancestor_map(node.body, node)
-        if hasattr(node, "_oracle_layout"):
-            node._oracle_layout = (nodes, parents)
-    else:
-        nodes, parents = layout
-    for child in nodes:
-        ancestors = parents.get(id(child), ())
-        child._oracle_ancestors = ancestors
-        child._oracle_parent = ancestors[-1][0] if ancestors else None
-        child._oracle_scope = node
-    shadowed_calls: set[int] = set()
-    for child in nodes:
-        if not isinstance(
-            child, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
-        ):
-            continue
-        targets = {
-            target.id
-            for generator in child.generators
-            for target in _iter_ast_nodes(generator.target)
-            if isinstance(target, ast.Name)
-            and isinstance(target.ctx, (ast.Store, ast.Del))
-        }.intersection(aliases)
-        if not targets:
-            continue
-        shadowed_calls.update(
-            id(call)
-            for call in _iter_ast_nodes(child)
-            if isinstance(call, ast.Call)
-            and _call_name(call).split(".", 1)[0] in targets
-        )
-    return [
-        child
-        for child in nodes
-        if not isinstance(child, ast.Call) or id(child) not in shadowed_calls
-    ]
-
-
-def _oracle_ancestor_map(
-    body: list[ast.stmt], scope: ast.AST | None = None
-) -> dict[int, tuple]:
-    parents = {}
-    for statement in body:
-        ancestors = ((scope, statement),) if scope is not None else ()
-        parents[id(statement)] = ancestors
-        pending = [(statement, ancestors)]
-        while pending:
-            parent, ancestors = pending.pop()
-            for child in ast.iter_child_nodes(parent):
-                parents[id(child)] = (*ancestors, (parent, child))
-                pending.append((child, parents[id(child)]))
-    return parents
-
-
-def _resolved_ast_name(node: ast.AST | None, aliases: dict[str, str]) -> str:
-    name = _name(node) if node is not None else ""
-    head, *tail = name.split(".")
-    return ".".join([aliases.get(head, head), *tail])
-
-
-def _catches_assertion_error(
-    handler: ast.ExceptHandler, aliases: dict[str, str]
-) -> bool:
-    if handler.type is None or _exception_type_catches_assertion(
-        handler.type, handler, aliases
-    ):
-        return not (_handler_reraises(handler))
-    return False
-
-
-def _exception_type_catches_assertion(
-    exception_type: ast.AST, handler: ast.ExceptHandler, aliases: dict[str, str]
-) -> bool:
-    if isinstance(exception_type, ast.Tuple):
-        return any(
-            _exception_type_catches_assertion(item, handler, aliases)
-            for item in exception_type.elts
-        )
-    name = _resolved_ast_name(exception_type, aliases)
-    return name in {
-        "AssertionError",
-        "builtins.AssertionError",
-        "Exception",
-        "builtins.Exception",
-        "BaseException",
-        "builtins.BaseException",
-    }
-
-
-def _handler_reraises(handler: ast.ExceptHandler) -> bool:
-    if any(
-        isinstance(child, ast.Return)
-        for stmt in handler.body
-        for child in _body_nodes(stmt)
-    ):
-        return False
-    if not handler.body or not isinstance(handler.body[-1], ast.Raise):
-        return False
-    raised = handler.body[-1].exc
-    return raised is None or (
-        isinstance(raised, ast.Name) and raised.id == handler.name
-    )
-
-
-def _catches_oracle_failure(
-    handler: ast.ExceptHandler, node: ast.AST, aliases: dict
-) -> bool:
-    if (
-        not isinstance(node, ast.Call)
-        or _normalized_call_name(node, aliases) != "pytest.fail"
-    ):
-        return _catches_assertion_error(handler, aliases)
-    if _handler_reraises(handler):
-        return False
-    return handler.type is None or _catches_pytest_failure(handler.type, aliases)
-
-
-def _catches_pytest_failure(exception: ast.AST, aliases: dict) -> bool:
-    if isinstance(exception, ast.Tuple):
-        return any(_catches_pytest_failure(item, aliases) for item in exception.elts)
-    return _resolved_ast_name(exception, aliases) in {
-        "BaseException",
-        "builtins.BaseException",
-        "pytest.fail.Exception",
-        "_pytest.outcomes.Failed",
-    }
-
-
-def _effective_assertion(node: ast.AST, aliases: dict[str, str]) -> bool:
-    """Assertions in a try suite count only when AssertionError is not swallowed."""
-    ancestors = getattr(node, "_oracle_ancestors", ())
-    for parent, child in ancestors:
-        if _preceded_by_termination(parent, child):
-            return False
-        if _unreachable_constant_branch(parent, child):
-            return False
-        try_nodes = (ast.Try, getattr(ast, "TryStar", ast.Try))
-        if isinstance(parent, try_nodes) and child in parent.body:
-            if any(
-                _catches_oracle_failure(handler, node, aliases)
-                for handler in parent.handlers
-            ):
-                return False
-            if any(_finally_suppresses_exception(stmt) for stmt in parent.finalbody):
-                return False
-        if isinstance(parent, ast.With) and child in parent.body:
-            if any(
-                _suppresses_assertion(item.context_expr, aliases, node)
-                for item in parent.items
-            ):
-                return False
-    return True
-
-
-def _unreachable_constant_branch(parent: ast.AST, child: ast.AST) -> bool:
-    if isinstance(parent, (ast.If, ast.IfExp)) and isinstance(
-        parent.test, ast.Constant
-    ):
-        branch = {False: parent.body, True: parent.orelse}.get(parent.test.value, ())
-        return child is branch if isinstance(parent, ast.IfExp) else child in branch
-    if isinstance(parent, (ast.For, ast.While)) and child in parent.body:
-        expression = parent.iter if isinstance(parent, ast.For) else parent.test
-        value = _constant_value(expression)
-        if isinstance(parent, ast.While):
-            return value is not _UNKNOWN_CONSTANT and not bool(value)
-        return isinstance(value, (str, bytes, tuple, list, dict, set)) and not value
-    return _constant_short_circuit(parent, child)
-
-
-def _constant_short_circuit(parent: ast.AST, child: ast.AST) -> bool:
-    if isinstance(parent, ast.BoolOp) and child in parent.values:
-        index = parent.values.index(child)
-        for preceding in parent.values[:index]:
-            if not isinstance(preceding, ast.Constant):
-                continue
-            if bool(preceding.value) == isinstance(parent.op, ast.Or):
-                return True
-    return False
-
-
-def _preceded_by_termination(parent: ast.AST, child: ast.AST) -> bool:
-    """Reject an assertion that follows an unconditional terminal statement."""
-    for attribute in ("body", "orelse", "finalbody"):
-        body = getattr(parent, attribute, None)
-        if not isinstance(body, list) or child not in body:
-            continue
-        index = body.index(child)
-        return any(
-            isinstance(item, (ast.Return, ast.Raise, ast.Break, ast.Continue))
-            for item in body[:index]
-        )
-    for handler in getattr(parent, "handlers", ()):
-        if child not in handler.body:
-            continue
-        index = handler.body.index(child)
-        return any(
-            isinstance(item, (ast.Return, ast.Raise, ast.Break, ast.Continue))
-            for item in handler.body[:index]
-        )
-    return False
-
-
-def _finally_suppresses_exception(node: ast.AST) -> bool:
-    return any(
-        isinstance(child, (ast.Return, ast.Break, ast.Continue))
-        for child in _body_nodes(node)
-    )
-
-
-def _suppresses_assertion(
-    node: ast.AST, aliases: dict[str, str], oracle: ast.AST | None = None
-) -> bool:
-    if (
-        isinstance(oracle, ast.Call)
-        and _normalized_call_name(oracle, aliases) == "pytest.fail"
-    ):
-        return (
-            isinstance(node, ast.Call)
-            and _resolved_ast_name(node.func, aliases) == "contextlib.suppress"
-            and any(
-                _catches_pytest_failure(argument, aliases) for argument in node.args
-            )
-        )
-    return (
-        isinstance(node, ast.Call)
-        and _resolved_ast_name(node.func, aliases) == "contextlib.suppress"
-        and any(
-            _resolved_ast_name(argument, aliases)
-            in {
-                "AssertionError",
-                "builtins.AssertionError",
-                "Exception",
-                "builtins.Exception",
-                "BaseException",
-                "builtins.BaseException",
-            }
-            for argument in node.args
-        )
-    )
-
-
-def _assertion_nodes(node: ast.AST, aliases: dict[str, str]) -> list[ast.AST]:
-    """Collect explicit assertions, raises, and effective warnings-as-errors checks."""
-    from .context_efficiency import _expected_exception_else_failure
-
-    nodes = _test_oracle_body_nodes(node, aliases)
-    return [
-        child
-        for child in nodes
-        if isinstance(child, ast.Assert)
-        and _effective_assertion(child, aliases)
-        or isinstance(child, ast.Raise)
-        and _effective_assertion(child, aliases)
-        and isinstance(child.exc, (ast.Call, ast.Name))
-        and (
-            _name(child.exc.func if isinstance(child.exc, ast.Call) else child.exc)
-            in {"AssertionError", "builtins.AssertionError"}
-            or _expected_exception_else_failure(child, aliases)
-        )
-        or _warnings_as_errors(child, aliases)
-    ]
-
-
-def _warnings_as_errors(node: ast.AST, aliases: dict[str, str]) -> bool:
-    if not isinstance(node, ast.With) or not _effective_warning_context(node, aliases):
-        return False
-    if not any(
-        isinstance(item.context_expr, ast.Call)
-        and _normalized_call_name(item.context_expr, aliases)
-        == "warnings.catch_warnings"
-        for item in node.items
-    ):
-        return False
-    mode = None
-    swallowed_warning = False
-    for statement in node.body:
-        if (
-            mode == "error"
-            and not swallowed_warning
-            and isinstance(statement, ast.ClassDef)
-            and (statement.bases or statement.keywords or statement.decorator_list)
-            and _effective_assertion(statement, aliases)
-        ):
-            # Class construction executes bases, the class suite and metaclass.
-            return True
-        if _try_swallows_warning(statement, aliases):
-            swallowed_warning = True
-            continue
-        calls = (
-            [statement.value]
-            if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)
-            else []
-        )
-        for call in calls:
-            is_filter, filter_mode = _warning_filter_mode(call, aliases)
-            if is_filter:
-                mode = filter_mode
-                continue
-            if _normalized_call_name(call, aliases) == "warnings.resetwarnings":
-                mode = None
-                swallowed_warning = False
-                continue
-            if mode == "error" and (
-                not swallowed_warning
-                or _normalized_call_name(call, aliases) == "warnings.warn"
-            ):
-                return True
-    return False
-
-
-def _effective_warning_context(node: ast.AST, aliases: dict[str, str]) -> bool:
-    if not _effective_assertion(node, aliases):
-        return False
-    try_nodes = (ast.Try, getattr(ast, "TryStar", ast.Try))
-    for parent, child in getattr(node, "_oracle_ancestors", ()):
-        if isinstance(parent, try_nodes) and child in parent.body:
-            if any(
-                _handler_catches_warning(handler, aliases)
-                and not _handler_reraises(handler)
-                for handler in parent.handlers
-            ):
-                return False
-    return True
-
-
-def _handler_catches_warning(
-    handler: ast.ExceptHandler, aliases: dict[str, str]
-) -> bool:
-    if handler.type is None:
-        return True
-    types = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
-    return any(
-        _resolved_ast_name(item, aliases)
-        in {
-            "Warning",
-            "UserWarning",
-            "builtins.Warning",
-            "builtins.UserWarning",
-            "Exception",
-            "builtins.Exception",
-            "BaseException",
-            "builtins.BaseException",
-        }
-        for item in types
-    )
-
-
-def _try_swallows_warning(node: ast.AST, aliases: dict[str, str]) -> bool:
-    """Detect a warning call caught and discarded inside a nested try block."""
-    try_nodes = (ast.Try, getattr(ast, "TryStar", ast.Try))
-    if not isinstance(node, try_nodes):
-        return False
-    if not any(
-        isinstance(child, ast.Call)
-        and _normalized_call_name(child, aliases) == "warnings.warn"
-        for child in _body_nodes(node)
-    ):
-        return False
-    return any(
-        _handler_catches_warning(handler, aliases) and not _handler_reraises(handler)
-        for handler in node.handlers
-    )
-
-
-def _warning_filter_mode(
-    call: ast.Call, aliases: dict[str, str]
-) -> tuple[bool, str | None]:
-    if _normalized_call_name(call, aliases) != "warnings.simplefilter":
-        return False, None
-    if call.args and isinstance(call.args[0], ast.Constant):
-        return True, call.args[0].value
-    return True, None
-
-
 def _security_finding(
     code: str, path: str, node: ast.AST, message: str, severity: str, **facts: Any
 ) -> dict[str, Any]:
@@ -1438,189 +1004,6 @@ def _security_source_files(root: Path) -> list[Path]:
     return sorted(files, key=lambda path: path.relative_to(root).as_posix())
 
 
-_UNKNOWN_CONSTANT = object()
-
-
-def _boolean_operation_value(node: ast.BoolOp, known: dict[str, Any]) -> Any:
-    stop = isinstance(node.op, ast.Or)
-    for expression in node.values:
-        value = _constant_value(expression, known)
-        if value is _UNKNOWN_CONSTANT or bool(value) is stop:
-            return value
-    return value
-
-
-def _comparison_value(node: ast.Compare, known: dict[str, Any]) -> Any:
-    if len(node.ops) != 1:
-        return _UNKNOWN_CONSTANT
-    left = _constant_value(node.left, known)
-    right = _constant_value(node.comparators[0], known)
-    if left is _UNKNOWN_CONSTANT or right is _UNKNOWN_CONSTANT:
-        return _UNKNOWN_CONSTANT
-    operations = {
-        ast.Eq: operator.eq,
-        ast.NotEq: operator.ne,
-        ast.Is: operator.is_,
-        ast.IsNot: operator.is_not,
-        ast.Lt: operator.lt,
-        ast.LtE: operator.le,
-        ast.Gt: operator.gt,
-        ast.GtE: operator.ge,
-        ast.In: lambda value, container: operator.contains(container, value),
-        ast.NotIn: lambda value, container: not operator.contains(container, value),
-    }
-    function = operations.get(type(node.ops[0]))
-    if function is None:
-        return _UNKNOWN_CONSTANT
-    try:
-        return function(left, right)
-    except (TypeError, ValueError):
-        return _UNKNOWN_CONSTANT
-
-
-def _constant_truth_value(node: ast.expr, known: dict[str, Any]) -> bool | None:
-    value = _constant_value(node, known)
-    return None if value is _UNKNOWN_CONSTANT else bool(value)
-
-
-def _constant_value(node: ast.expr, known: dict[str, Any] | None = None) -> Any:
-    known = known or {}
-    if isinstance(node, ast.Name):
-        return known.get(node.id, _UNKNOWN_CONSTANT)
-    if isinstance(node, ast.Attribute):
-        return known.get(ast.dump(node), _UNKNOWN_CONSTANT)
-    if isinstance(node, ast.BinOp):
-        return _constant_binary_value(node, known)
-    if isinstance(node, ast.BoolOp):
-        return _boolean_operation_value(node, known)
-    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
-        truth = _constant_truth_value(node.operand, known)
-        return _UNKNOWN_CONSTANT if truth is None else not truth
-    if isinstance(node, ast.Compare):
-        return _comparison_value(node, known)
-    try:
-        return ast.literal_eval(node)
-    except (ValueError, TypeError, SyntaxError, RecursionError):
-        return _UNKNOWN_CONSTANT
-
-
-def _constant_binary_value(node: ast.BinOp, known: dict[str, Any]) -> Any:
-    """Fold small numeric expressions without evaluating arbitrary Python."""
-    left = _constant_value(node.left, known)
-    right = _constant_value(node.right, known)
-    if (
-        left is _UNKNOWN_CONSTANT
-        or right is _UNKNOWN_CONSTANT
-        or type(left) not in {int, float}
-        or type(right) not in {int, float}
-        or abs(left) > 1_000_000_000_000
-        or abs(right) > 1_000_000_000_000
-    ):
-        return _UNKNOWN_CONSTANT
-    operations = {
-        ast.Add: operator.add,
-        ast.Sub: operator.sub,
-        ast.Mult: operator.mul,
-        ast.Div: operator.truediv,
-        ast.FloorDiv: operator.floordiv,
-        ast.Mod: operator.mod,
-        ast.Pow: operator.pow,
-    }
-    function = operations.get(type(node.op))
-    if function is None or (isinstance(node.op, ast.Pow) and abs(right) > 12):
-        return _UNKNOWN_CONSTANT
-    try:
-        value = function(left, right)
-    except (ArithmeticError, OverflowError, TypeError, ValueError):
-        return _UNKNOWN_CONSTANT
-    if type(value) not in {int, float} or abs(value) > 1_000_000_000_000:
-        return _UNKNOWN_CONSTANT
-    return value
-
-
-def _direct_test_vacuous_assertions(node: ast.AST, aliases=None) -> set[int]:
-    from .review_integrity import _direct_vacuous_assertions
-
-    return _direct_vacuous_assertions(
-        node, aliases or {}, _vacuous_assertion, _remember_direct_constant_assignment
-    )
-
-
-def _remember_direct_constant_assignment(statement, known):
-    from .review_integrity import remember_direct_constant_assignment
-
-    remember_direct_constant_assignment(statement, known)
-
-
-def _vacuous_assertion(node: ast.expr, known: dict[str, Any] | None = None) -> bool:
-    if isinstance(node, ast.Tuple) and any(
-        not isinstance(item, ast.Starred) for item in node.elts
-    ):
-        return True
-    truth = _constant_truth_value(node, known or {})
-    if truth is not None:
-        return truth
-    if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
-        return any(_vacuous_assertion(child, known) for child in node.values)
-    if not isinstance(node, ast.Compare) or len(node.ops) != 1:
-        return False
-    if (
-        isinstance(node.ops[0], ast.GtE)
-        and isinstance(node.left, ast.Call)
-        and _name(node.left.func) == "len"
-        and len(node.left.args) == 1
-        and not node.left.keywords
-        and isinstance(node.comparators[0], ast.Constant)
-        and node.comparators[0].value == 0
-    ):
-        return True
-    if not isinstance(node.ops[0], (ast.Eq, ast.Is, ast.LtE, ast.GtE)):
-        return False
-    operands = [node.left, *node.comparators]
-    # Calls, descriptors and indexed reads can return different values each time.
-    if any(
-        isinstance(n, (ast.Call, ast.Await, ast.Attribute, ast.Subscript))
-        for x in operands
-        for n in ast.walk(x)
-    ):
-        return False
-    return ast.dump(operands[0]) == ast.dump(operands[1])
-
-
-_UNITTEST_ASSERTIONS = {
-    "assertAlmostEqual",
-    "assertCountEqual",
-    "assertDictEqual",
-    "assertEqual",
-    "assertFalse",
-    "assertGreater",
-    "assertGreaterEqual",
-    "assertIn",
-    "assertIs",
-    "assertIsInstance",
-    "assertIsNotNone",
-    "assertIsNone",
-    "assertLess",
-    "assertLessEqual",
-    "assertListEqual",
-    "assertLogs",
-    "assertNoLogs",
-    "assertNotAlmostEqual",
-    "assertNotEqual",
-    "assertNotIn",
-    "assertNotIsInstance",
-    "assertNotIsNone",
-    "assertNotRegex",
-    "assertRaises",
-    "assertRaisesRegex",
-    "assertRegex",
-    "assertSetEqual",
-    "assertSequenceEqual",
-    "assertTrue",
-    "assertTupleEqual",
-    "assertWarns",
-    "assertWarnsRegex",
-}
 _ORACLE_HELPER_PREFIXES = (
     "assert",
     "check",
@@ -1635,39 +1018,6 @@ _ORACLE_HELPER_PREFIXES = (
 def _is_oracle_helper_name(name: str) -> bool:
     return name.lower().startswith(_ORACLE_HELPER_PREFIXES) or name.lower().startswith(
         "test_"
-    )
-
-
-def _assertion_call(
-    node: ast.AST,
-    aliases: dict[str, str],
-    helper_names: set[str] | None = None,
-    *,
-    unittest_context: bool = False,
-) -> bool:
-    if not isinstance(node, ast.Call):
-        return False
-    name = _normalized_call_name(node, aliases)
-    leaf = name.rsplit(".", 1)[-1]
-    return (
-        name in {"pytest.raises", "pytest.warns"}
-        or (name == "pytest.fail" and _call_name(node).split(".", 1)[0] in aliases)
-        or _mock_argument_oracle(node, aliases)
-        or _click_callback_oracle(node, aliases, helper_names) is not None
-        or (
-            unittest_context
-            and leaf in _UNITTEST_ASSERTIONS
-            and isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id in {"self", "cls"}
-        )
-        or (
-            name in (helper_names or set())
-            and (
-                name not in {"typing.assert_type", "typing_extensions.assert_type"}
-                or _call_name(node).split(".", 1)[0] in aliases
-            )
-        )
     )
 
 
@@ -1698,572 +1048,10 @@ def _ty_assertion_helpers(node: ast.AST, aliases: dict[str, str]) -> set[str]:
     return helpers
 
 
-def _mock_argument_oracle(node: ast.AST, aliases: dict, *, uncalled=False) -> bool:
-    methods = {
-        "assert_called_with",
-        "assert_called_once_with",
-        "assert_called",
-        "assert_called_once",
-        "assert_any_call",
-        "assert_has_calls",
-        "assert_not_called",
-        "assert_awaited_with",
-        "assert_awaited_once_with",
-        "assert_any_await",
-        "assert_has_awaits",
-        "assert_not_awaited",
-        "assert_awaited",
-        "assert_awaited_once",
-    }
-    if uncalled:
-        return (
-            isinstance(node, ast.Attribute)
-            and node.attr in methods
-            and (_mock_receiver_has_provenance(node, aliases))
-        )
-    if not isinstance(node.func, ast.Attribute) or node.func.attr not in methods:
-        return False
-    if not _mock_receiver_has_provenance(node, aliases):
-        return False
-    if node.func.attr in {
-        "assert_not_called",
-        "assert_not_awaited",
-        "assert_called",
-        "assert_called_once",
-        "assert_awaited",
-        "assert_awaited_once",
-    } and not _injected_mock_use(node, aliases):
-        return False
-    return not _mock_self_check(node)
-
-
-_UNITTEST_MOCK_CONSTRUCTORS = {
-    "unittest.mock.AsyncMock",
-    "unittest.mock.MagicMock",
-    "unittest.mock.Mock",
-    "unittest.mock.NonCallableMagicMock",
-    "unittest.mock.NonCallableMock",
-    "unittest.mock.PropertyMock",
-    "unittest.mock.create_autospec",
-    "unittest.mock.mock_open",
-}
-
-
-def _mock_receiver_has_provenance(assertion, aliases):
-    """Trust mock assertions only for locally constructed unittest.mock values."""
-    scope = getattr(assertion, "_oracle_scope", None)
-    receiver = _mock_root_name(
-        getattr(assertion, "func", assertion).value, scope, aliases
-    )
-    if receiver is None or scope is None:
-        return False
-    scoped_aliases = _scope_security_aliases(aliases, scope)
-    nodes = _test_oracle_body_nodes(scope, scoped_aliases)
-    from .intent_quality import _mock_scope_binding
-
-    proven = _mock_scope_binding(nodes, receiver, assertion, scoped_aliases)
-    module = getattr(scope, "_oracle_module", None)
-    fixture_proven = bool(
-        module is not None
-        and _mock_fixture_binding(
-            scope,
-            receiver,
-            module,
-            _scope_security_aliases(_module_security_aliases(module), module),
-        )
-    )
-    patch_proven = _mock_patch_parameter(scope, receiver, scoped_aliases)
-    context_proven = _mock_context_patch_parameter(
-        scope, receiver, assertion, scoped_aliases
-    )
-    from .review_integrity import mock_patch_dict_slot
-
-    mapping_proven = mock_patch_dict_slot(
-        getattr(assertion, "func", assertion).value,
-        receiver,
-        assertion,
-        scoped_aliases,
-        nodes,
-        _UNITTEST_MOCK_CONSTRUCTORS,
-        _normalized_call_name,
-        _name_rebound,
-        _effective_assertion,
-        _mock_root_name,
-    )
-    if (
-        not proven
-        and not fixture_proven
-        and not patch_proven
-        and not context_proven
-        and not mapping_proven
-        and not (
-            receiver in _scope_parameters(scope)
-            or any(
-                isinstance(node, ast.stmt)
-                and node.lineno < assertion.lineno
-                and receiver in _bound_names(node)
-                for node in nodes
-            )
-            or _scope_binds_name(scope, receiver)
-        )
-    ):
-        if module is not None:
-            module_aliases = _scope_security_aliases(
-                _module_security_aliases(module), module
-            )
-            proven = _mock_scope_binding(
-                module.body, receiver, assertion, module_aliases
-            )
-    proven = (
-        proven or fixture_proven or patch_proven or context_proven or mapping_proven
-    )
-    return proven and not _mock_root_was_mutated(scope, receiver, assertion, aliases)
-
-
-def _scope_binds_name(scope, name):
-    return any(name in _bound_names(statement) for statement in scope.body)
-
-
-def _mock_fixture_binding(scope, name, module, aliases):
-    if name not in _scope_parameters(scope) or _scope_binds_name(scope, name):
-        return False
-    from .mock_fixture_provenance import fixture_is_mock
-
-    return fixture_is_mock(module, name)
-
-
 def _module_has_rebinding(module, name, fixture):
     return any(
         statement is not fixture and name in _bound_names(statement)
         for statement in module.body
-    )
-
-
-def _mock_patch_parameter(scope, name, aliases):
-    if (
-        not isinstance(scope, _FUNCTION_NODES)
-        or not scope.decorator_list
-        or _scope_binds_name(scope, name)
-        or any(not _default_mock_patch(item, aliases) for item in scope.decorator_list)
-    ):
-        return False
-    parameters = [arg.arg for arg in [*scope.args.posonlyargs, *scope.args.args]]
-    injected = len(scope.decorator_list)
-    return name in parameters[:injected]
-
-
-def _default_mock_patch(decorator, aliases):
-    if not isinstance(decorator, ast.Call) or any(
-        keyword.arg in {"new", "new_callable"} or keyword.arg is None
-        for keyword in decorator.keywords
-    ):
-        return False
-    name = _normalized_call_name(decorator, aliases)
-    if name == "unittest.mock.patch.object":
-        return len(decorator.args) == 2
-    if name == "unittest.mock.patch":
-        return len(decorator.args) == 1
-    return False
-
-
-def _mock_context_patch_parameter(scope, name, assertion, aliases):
-    nodes = _test_oracle_body_nodes(scope, aliases)
-    return isinstance(scope, _FUNCTION_NODES) and any(
-        isinstance(node, ast.With)
-        and _in_current_test_body(node)
-        and any(parent is node for parent, _ in assertion._oracle_ancestors)
-        and not any(
-            isinstance(
-                item,
-                (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr, ast.Delete),
-            )
-            and (item.lineno, item.col_offset)
-            < (assertion.lineno, assertion.col_offset)
-            and name in _bound_names(item)
-            for item in nodes
-        )
-        and any(
-            isinstance(item.optional_vars, ast.Name)
-            and item.optional_vars.id == name
-            and isinstance(item.context_expr, ast.Call)
-            and _default_mock_patch(item.context_expr, aliases)
-            for item in node.items
-        )
-        for node in nodes
-    )
-
-
-def _mock_root_name(node, scope, aliases):
-    while isinstance(node, (ast.Attribute, ast.Subscript)):
-        node = node.value
-    if (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "getattr"
-        and len(node.args) == 2
-        and _mock_getattr_selector(node.args[1], scope)
-        and not node.keywords
-        and not aliases.get("getattr")
-        and scope is not None
-        and "getattr" not in _scope_parameters(scope)
-        and not _scope_binds_name(scope, "getattr")
-        and not _scope_binds_name(
-            getattr(scope, "_oracle_module", ast.Module(body=[], type_ignores=[])),
-            "getattr",
-        )
-    ):
-        return _mock_root_name(node.args[0], scope, aliases)
-    return node.id if isinstance(node, ast.Name) else None
-
-
-def _mock_getattr_selector(selector, scope):
-    if isinstance(selector, ast.Name):
-        return selector.id not in {"__class__", "__dict__", "__getattribute__"}
-    return (
-        isinstance(selector, ast.Constant)
-        and isinstance(selector.value, str)
-        and not (selector.value.startswith("__") and selector.value.endswith("__"))
-    )
-
-
-def _mock_root_was_mutated(scope, root, before, aliases):
-    from .review_integrity import _source_name_aliases
-
-    nodes = _test_oracle_body_nodes(scope, {})
-    origin = next(
-        (
-            node
-            for node in nodes
-            if isinstance(node, ast.Name)
-            and node.id == root
-            and isinstance(node.ctx, ast.Store)
-            and _in_current_test_body(node)
-            and (node.lineno, node.col_offset) < (before.lineno, before.col_offset)
-        ),
-        None,
-    )
-    for node in nodes:
-        if (getattr(node, "lineno", 0), getattr(node, "col_offset", 0)) >= (
-            before.lineno,
-            before.col_offset,
-        ):
-            continue
-        if (
-            isinstance(node, (ast.Name, ast.Attribute, ast.Subscript))
-            and isinstance(node.ctx, (ast.Store, ast.Del))
-            and (not isinstance(node, ast.Name) or node.id == root)
-            and node is not origin
-            and _mock_root_name(node, scope, aliases)
-            in _source_name_aliases(scope, {root}, node)
-        ):
-            return True
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "configure_mock"
-            and _mock_root_name(node.func.value, scope, aliases)
-            in _source_name_aliases(scope, {root}, node)
-        ):
-            return True
-        if (
-            isinstance(node, ast.Call)
-            and _call_name(node)
-            in {
-                "setattr",
-                "delattr",
-            }
-            and node.args
-            and _mock_root_name(node.args[0], scope, aliases)
-            in _source_name_aliases(scope, {root}, node)
-        ):
-            return True
-    return False
-
-
-def _mock_constructor_binding(statement, name, aliases):
-    targets = (
-        statement.targets if isinstance(statement, ast.Assign) else [statement.target]
-    )
-    return (
-        any(isinstance(target, ast.Name) and target.id == name for target in targets)
-        and _effective_assertion(statement, aliases)
-        and isinstance(statement.value, ast.Call)
-        and _normalized_call_name(statement.value, aliases)
-        in _UNITTEST_MOCK_CONSTRUCTORS
-    )
-
-
-def _injected_mock_use(assertion: ast.Call, aliases: dict[str, str]) -> bool:
-    """Track an injected mock through an imported dependency receiver call."""
-    scope = getattr(assertion, "_oracle_scope", None)
-    if scope is None:
-        return False
-    receiver = _name(assertion.func.value)
-    scoped_aliases = _scope_security_aliases(aliases, scope)
-    nodes = _test_oracle_body_nodes(scope, scoped_aliases)
-    return _direct_mock_dependency_use(
-        assertion, receiver, scoped_aliases, nodes
-    ) or any(
-        _injected_mock_assertion_proven(
-            constructor, assertion, receiver, aliases, scoped_aliases, nodes
-        )
-        for constructor in nodes
-    )
-
-
-def _direct_mock_dependency_use(assertion, receiver, aliases, nodes):
-    """Credit interaction checks after passing a mock to an executed dependency."""
-    from .review_integrity import assigned_sync_function_call
-
-    for call in nodes:
-        if not isinstance(call, ast.Call) or call.lineno >= assertion.lineno:
-            continue
-        if not _in_current_test_body(call) or not _effective_assertion(call, aliases):
-            continue
-        name = _normalized_call_name(call, aliases)
-        scope = getattr(assertion, "_oracle_scope", None)
-        if _call_name(call) in getattr(
-            scope, "_oracle_async_functions", set()
-        ) and not isinstance(getattr(call, "_oracle_parent", None), ast.Await):
-            continue
-        if name == receiver or name.startswith(("unittest.mock.", "mock.")):
-            continue
-        parent = getattr(call, "_oracle_parent", None)
-        if isinstance(parent, (ast.Assign, ast.AnnAssign)) and (
-            scope is None
-            or not assigned_sync_function_call(
-                call, scope, getattr(scope, "_oracle_module", ast.Module())
-            )
-        ):
-            continue
-        arguments = [*call.args, *(item.value for item in call.keywords)]
-        if any(
-            isinstance(item, ast.Name) and item.id == receiver for item in arguments
-        ):
-            if not _name_rebound(nodes, receiver, call.lineno, assertion.lineno):
-                return True
-    return False
-
-
-def _injected_mock_assertion_proven(
-    constructor, assertion, receiver, aliases, scoped_aliases, nodes
-):
-    if not _effective_assertion(constructor, aliases):
-        return False
-    if not _injected_dependency_constructor(
-        constructor, receiver, assertion, scoped_aliases
-    ):
-        return False
-    targets = _assignment_names(constructor)
-    injected_at = constructor.lineno
-    if not targets or _name_rebound(nodes, receiver, injected_at, assertion.lineno):
-        return False
-    return any(
-        _injected_receiver_call(call, targets, injected_at, assertion, aliases, nodes)
-        for call in nodes
-    )
-
-
-def _injected_receiver_call(call, targets, injected_at, assertion, aliases, nodes):
-    if not _receiver_method_call(call, targets, assertion, aliases):
-        return False
-    if not _effective_assertion(call, aliases):
-        return False
-    return not any(
-        _name_rebound(nodes, target, injected_at, call.lineno) for target in targets
-    )
-
-
-def _injected_dependency_constructor(call, receiver, assertion, aliases):
-    if not isinstance(call, ast.Call) or call.lineno >= assertion.lineno:
-        return False
-    if not _in_current_test_body(call):
-        return False
-    constructor = _normalized_call_name(call, aliases)
-    if constructor.startswith(("unittest.mock.", "mock.")):
-        return False
-    imported = constructor != _call_name(call)
-    receives_mock = any(
-        isinstance(value, ast.Name) and value.id == receiver
-        for value in [*call.args, *(keyword.value for keyword in call.keywords)]
-    )
-    return (
-        imported
-        and receives_mock
-        and isinstance(getattr(call, "_oracle_parent", None), ast.Assign)
-    )
-
-
-def _assignment_names(call):
-    parent = getattr(call, "_oracle_parent", None)
-    if not isinstance(parent, ast.Assign) or len(parent.targets) != 1:
-        return set()
-    return {
-        target.id
-        for target in getattr(parent, "targets", ())
-        if isinstance(target, ast.Name)
-    }
-
-
-def _receiver_method_call(call, targets, assertion, _aliases):
-    return (
-        isinstance(call, ast.Call)
-        and call.lineno < assertion.lineno
-        and _in_current_test_body(call)
-        and isinstance(call.func, ast.Attribute)
-        and isinstance(call.func.value, ast.Name)
-        and call.func.value.id in targets
-        and call.func.attr not in {"assert", "assert_called", "assert_awaited"}
-    )
-
-
-def _in_current_test_body(node):
-    scope = getattr(node, "_oracle_scope", None)
-    return not any(
-        parent is not scope
-        and isinstance(
-            parent,
-            (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
-        )
-        for parent, _child in getattr(node, "_oracle_ancestors", ())
-    )
-
-
-def _name_rebound(nodes, name, after, before):
-    return any(
-        after < node.lineno < before and name in _bound_names(node)
-        for node in nodes
-        if isinstance(
-            node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr, ast.Delete)
-        )
-    )
-
-
-def _mock_self_check(node: ast.Call) -> bool:
-    scope = getattr(node, "_oracle_scope", None)
-    if scope is None:
-        return False
-    receiver = _name(node.func.value)
-    return any(
-        _call_name(child) == receiver
-        for statement in scope.body
-        for child in _body_nodes(statement)
-        if isinstance(child, ast.Call)
-        and (child.lineno, child.col_offset) < (node.lineno, node.col_offset)
-    )
-
-
-def _click_callback_oracle(
-    call: ast.Call, aliases: dict[str, str], helpers: set[str] | None = None
-) -> str | None:
-    """Follow a local Click callback only through a proven non-catching runner."""
-    scope = getattr(call, "_oracle_scope", None)
-    if (
-        scope is None
-        or not isinstance(call.func, ast.Attribute)
-        or call.func.attr != "invoke"
-        or not isinstance(call.func.value, ast.Name)
-        or not call.args
-        or not isinstance(call.args[0], ast.Name)
-        or not any(
-            kw.arg == "catch_exceptions"
-            and isinstance(kw.value, ast.Constant)
-            and kw.value.value is False
-            for kw in call.keywords
-        )
-        or any(kw.arg is None for kw in call.keywords)
-    ):
-        return None
-    receiver, command = call.func.value.id, call.args[0].id
-    if _click_receiver_mutated(scope, receiver):
-        return None
-    bindings = [stmt for stmt in scope.body if receiver in _bound_names(stmt)]
-    fixture = receiver in _scope_parameters(scope) and receiver in getattr(
-        scope, "_oracle_click_runners", ()
-    )
-    constructed = (
-        len(bindings) == 1
-        and isinstance(bindings[0], (ast.Assign, ast.AnnAssign))
-        and isinstance(bindings[0].value, ast.Call)
-        and _call_name(bindings[0].value).split(".", 1)[0] in aliases
-        and _normalized_call_name(bindings[0].value, aliases)
-        == "click.testing.CliRunner"
-        and bindings[0].lineno < call.lineno
-    )
-    if not ((fixture and not bindings) or constructed):
-        return None
-    declarations = [stmt for stmt in scope.body if command in _bound_names(stmt)]
-    if len(declarations) != 1 or not isinstance(declarations[0], ast.FunctionDef):
-        return None
-    callback = declarations[0]
-    if callback.lineno >= call.lineno or not _propagating_click_decorators(
-        callback, aliases
-    ):
-        return None
-    scoped = _scope_security_aliases(aliases, callback)
-    if not _meaningful_local_assertion(callback, scoped, helpers):
-        return None
-    return "strong" if _strong_local_assertion(callback, scoped, helpers) else "weak"
-
-
-def _click_receiver_mutated(scope: ast.AST, receiver: str) -> bool:
-    for statement in scope.body:
-        for child in _body_nodes(statement):
-            if (
-                isinstance(child, (ast.Assign, ast.AnnAssign))
-                and isinstance(child.value, ast.Name)
-                and child.value.id == receiver
-            ):
-                return True
-            if isinstance(child, ast.Attribute) and isinstance(
-                child.ctx, (ast.Store, ast.Del)
-            ):
-                if _name(child).split(".", 1)[0] == receiver:
-                    return True
-            if isinstance(child, ast.Call) and any(
-                isinstance(argument, ast.Name) and argument.id == receiver
-                for argument in (
-                    *child.args,
-                    *(keyword.value for keyword in child.keywords),
-                )
-            ):
-                return True
-    return False
-
-
-def _propagating_click_decorators(callback: ast.FunctionDef, aliases: dict) -> bool:
-    names = [
-        _resolved_ast_name(
-            decorator.func if isinstance(decorator, ast.Call) else decorator, aliases
-        )
-        for decorator in callback.decorator_list
-    ]
-    return (
-        bool(names)
-        and names[0] == "click.command"
-        and all(
-            _name(
-                decorator.func if isinstance(decorator, ast.Call) else decorator
-            ).split(".", 1)[0]
-            in aliases
-            for decorator in callback.decorator_list
-        )
-        and all(
-            name
-            in {
-                "click.command",
-                "click.option",
-                "click.argument",
-                "click.pass_context",
-                "click.pass_obj",
-            }
-            for name in names
-        )
-        and not any(
-            isinstance(decorator, ast.Call)
-            and any(kw.arg in {None, "cls"} for kw in decorator.keywords)
-            for decorator in callback.decorator_list
-        )
     )
 
 
@@ -2462,97 +1250,6 @@ def _benchmark_fixture_use(node: ast.AST) -> bool:
         isinstance(decorator, ast.Name) and decorator.id == "benchmark"
         for decorator in node.decorator_list
     )
-
-
-def _has_local_assertion(
-    node: ast.AST,
-    aliases: dict[str, str],
-    helper_names: set[str] | None = None,
-    *,
-    unittest_context: bool = False,
-    strong: bool = False,
-    nodes: list[ast.AST] | None = None,
-) -> bool:
-    """Stop at one witness. The diagnostic pass still collects every weak oracle."""
-    nodes = _test_oracle_body_nodes(node, aliases) if nodes is None else nodes
-    vacuous = _direct_test_vacuous_assertions(
-        node, _scope_security_aliases(aliases, node)
-    )
-    for child in nodes:
-        if not isinstance(child, (ast.Assert, ast.Call)) or not _effective_assertion(
-            child, aliases
-        ):
-            continue
-        if isinstance(child, ast.Assert):
-            if id(child) in vacuous or _vacuous_assertion(child.test):
-                continue
-            expression = child.test
-        elif _assertion_call(
-            child, aliases, helper_names, unittest_context=unittest_context
-        ):
-            if unittest_context and _vacuous_unittest_call(child):
-                continue
-            expression = child
-        else:
-            continue
-        if not strong or _weak_assertion_reason(expression, aliases) is None:
-            return True
-    return False
-
-
-def _vacuous_unittest_call(node: ast.Call) -> bool:
-    if not isinstance(node.func, ast.Attribute) or _name(node.func.value) not in {
-        "self",
-        "cls",
-    }:
-        return False
-    method = node.func.attr
-    if method in {"assertTrue", "assertFalse"} and node.args:
-        expression = node.args[0]
-        if method == "assertFalse":
-            expression = ast.UnaryOp(op=ast.Not(), operand=expression)
-        return _vacuous_assertion(expression)
-    if (
-        method
-        in {
-            "assertEqual",
-            "assertTupleEqual",
-            "assertListEqual",
-            "assertDictEqual",
-            "assertSetEqual",
-            "assertSequenceEqual",
-        }
-        and len(node.args) >= 2
-    ):
-        return _vacuous_assertion(
-            ast.Compare(left=node.args[0], ops=[ast.Eq()], comparators=[node.args[1]])
-        )
-    return False
-
-
-def _meaningful_local_assertion(
-    node: ast.AST,
-    aliases: dict[str, str],
-    helper_names: set[str] | None = None,
-    *,
-    unittest_context: bool = False,
-) -> bool:
-    return _has_local_assertion(
-        node, aliases, helper_names, unittest_context=unittest_context
-    ) or _has_manual_failure(node, aliases)
-
-
-def _strong_local_assertion(
-    node: ast.AST,
-    aliases: dict[str, str],
-    helper_names: set[str] | None = None,
-    *,
-    unittest_context: bool = False,
-) -> bool:
-    """Return true only when a helper carries a non-weak oracle."""
-    return _has_local_assertion(
-        node, aliases, helper_names, unittest_context=unittest_context, strong=True
-    ) or _has_manual_failure(node, aliases)
 
 
 def _local_assertion_helpers(
@@ -3272,77 +1969,6 @@ def _invoked_nested_assertion_helpers(
     inherited = _nested_helper_inherited_names(test, definitions, inherited)
     effective = _nested_helper_effective_names(definitions, aliases, inherited)
     return _direct_nested_helper_calls(test, definitions, effective, aliases)
-
-
-def _oracle_import_source(
-    root: Path,
-    path: Path,
-    node: ast.AST,
-    module: str,
-    eligible: set[Path] | dict[Path, Path],
-    imported: str | None = None,
-    *,
-    captured: bool = False,
-) -> Path | None:
-    from .import_context import resolve_import_source
-
-    return resolve_import_source(
-        root,
-        path,
-        node,
-        module,
-        eligible,
-        imported,
-        captured=captured,
-    )
-
-
-def _oracle_imports(
-    root: Path,
-    path: Path,
-    tree: ast.Module,
-    eligible: set[Path] | dict[Path, Path],
-    *,
-    captured=False,
-) -> dict:
-    from .import_context import import_source_symbol
-
-    imports = {}
-    for node in tree.body:
-        if not isinstance(node, (ast.ImportFrom, ast.Import)):
-            continue
-        for item in node.names:
-            if item.name == "*":
-                continue
-            module = (
-                (node.module or "") if isinstance(node, ast.ImportFrom) else item.name
-            )
-            source = _oracle_import_source(
-                root,
-                path,
-                node,
-                module,
-                eligible,
-                item.name if isinstance(node, ast.ImportFrom) else None,
-                captured=captured,
-            )
-            if source is None:
-                continue
-            alias = item.asname or item.name
-            imports[alias] = (
-                source,
-                import_source_symbol(
-                    root,
-                    path,
-                    node,
-                    module,
-                    item.name if isinstance(node, ast.ImportFrom) else None,
-                    source,
-                    captured=captured,
-                    captured_inventory=eligible if captured else None,
-                ),
-            )
-    return imports
 
 
 def _oracle_source_inputs(
@@ -4248,27 +2874,6 @@ def _build_oracle_context(
     return contexts, edges
 
 
-def _weak_assertion_reason(
-    node: ast.AST, aliases: dict[str, str] | None = None
-) -> str | None:
-    from .test_oracle_misuse import weak_assertion_reason
-
-    return weak_assertion_reason(
-        node, aliases or {}, _universal_type_check, _mock_argument_oracle
-    )
-
-
-def _universal_type_check(node: ast.Call) -> bool:
-    from .review_integrity import _builtin_repr_is_call, _builtin_repr_names_shadowed
-
-    return (
-        _builtin_repr_is_call(node, "isinstance", 2)
-        and isinstance(node.args[1], ast.Name)
-        and node.args[1].id == "object"
-        and not _builtin_repr_names_shadowed(node, {"isinstance", "object"})
-    )
-
-
 def _weak_test_oracle_finding(
     relative: str,
     node: ast.AST,
@@ -4432,13 +3037,6 @@ def _hollow_test_finding(
         missing_evidence="meaningful oracle and fixture/lifecycle closure",
     )
     return _protocol_annotate_finding(finding, node, oracle_context or {})
-
-
-def _has_manual_failure(node: ast.AST, aliases: dict[str, str]) -> bool:
-    return any(
-        isinstance(child, (ast.Raise, ast.With))
-        for child in _assertion_nodes(node, aliases)
-    )
 
 
 def _test_oracle_exempt(

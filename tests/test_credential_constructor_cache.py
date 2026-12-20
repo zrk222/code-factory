@@ -1,5 +1,7 @@
 """Constructor-provider reuse stays inside a freshness-checked analysis batch."""
 
+from importlib import import_module
+from types import ModuleType
 import pytest
 from test_credential_role_decorator_boundaries import setup
 from factoryline import credential_role_constructor_provider as provider
@@ -26,6 +28,30 @@ from factoryline.credential_role_constructor_provider import ClassChainMemo
 from factoryline.credential_role_constructor_provider import constructor_url_hops
 from factoryline.credential_role_constructor_provider import declaration_fact
 from factoryline.review_integrity import bind_source_call
+
+
+def _patch_layers(patcher, target, name, value, *args, **kwargs):
+    """Patch a helper where tests reach it and where moved callers now read it."""
+    original = getattr(target, name, None)
+    patcher.setattr(target, name, value, *args, **kwargs)
+    module = getattr(target, "__name__", "")
+    if not isinstance(target, ModuleType) or not module.startswith("factoryline."):
+        return
+    from factoryline.runtime_integrity_audit_base import _LOWER_LAYERS, _owned_names
+
+    owners = {f"factoryline.{lower}" for lower in _LOWER_LAYERS.values()}
+    definer = getattr(original, "__module__", None)
+    if isinstance(definer, str) and definer.startswith("factoryline."):
+        owners.update(_owned_names(definer))
+    owners.discard(module)
+    for owner in sorted(owners):
+        try:
+            lower = import_module(owner)
+        except ModuleNotFoundError:
+            continue
+        if original is not None and vars(lower).get(name) is original:
+            patcher.setattr(lower, name, value)
+
 
 SOURCE = "class Client: pass\nclass Adapter:\n    client_class = Client\n"
 
@@ -117,10 +143,12 @@ def test_terminal_registry_only_skips_complete_owned_registry_free_walks(
         calls.append(nodes)
         return original_inputs(nodes)
 
-    monkeypatch.setattr(import_context, "provider_inputs", observed_inputs)
+    _patch_layers(monkeypatch, import_context, "provider_inputs", observed_inputs)
     if mode == "resolver":
         resolve = audit._resolved_ast_name
-        monkeypatch.setattr(audit, "_resolved_ast_name", lambda *args: resolve(*args))
+        _patch_layers(
+            monkeypatch, audit, "_resolved_ast_name", lambda *args: resolve(*args)
+        )
     memo = ClassChainMemo(index, {}, {}, audit)
     with memo.analysis_batch() as batch:
         callback = bool if mode == "callback" else None
@@ -2891,7 +2919,7 @@ def test_owned_binding_names_reuse_without_escaping_validated_batch(
         calls.append(node)
         return original(node)
 
-    monkeypatch.setattr(context, "_bound_names_uncached", count)
+    _patch_layers(monkeypatch, context, "_bound_names_uncached", count)
     with memo.analysis_batch() as batch:
         assert context._bound_names(statement) == {"helper"}
         returned = context._bound_names(statement)
@@ -2945,7 +2973,7 @@ def test_owned_empty_binding_cache_retires_after_exception(tmp_path, monkeypatch
         calls.append(node)
         return original(node)
 
-    monkeypatch.setattr(context, "_bound_names_uncached", counted)
+    _patch_layers(monkeypatch, context, "_bound_names_uncached", counted)
     with pytest.raises(RuntimeError, match="abort"):
         with memo.analysis_batch() as aborted:
             assert context._bound_names(statement) == set()
@@ -3029,7 +3057,9 @@ def test_fingerprint_epoch_computes_owned_modules_once_and_keeps_fallbacks_fresh
         calls.append(value)
         return original(value)
 
-    monkeypatch.setattr(context, "_uncached_structural_ast_fingerprint", observed)
+    _patch_layers(
+        monkeypatch, context, "_uncached_structural_ast_fingerprint", observed
+    )
     assert not memo.index.validated
     for _ in range(2):
         context.structural_ast_fingerprint(tree)
@@ -3187,7 +3217,9 @@ def test_fingerprint_epoch_reuses_deferred_binding_capture_digests(
         calls.append(tree)
         return original(tree)
 
-    monkeypatch.setattr(context, "_uncached_structural_ast_fingerprint", observed)
+    _patch_layers(
+        monkeypatch, context, "_uncached_structural_ast_fingerprint", observed
+    )
     with memo.analysis_batch() as batch:
         for _ in range(25):
             assert _fingerprint_guard(memo, paths)()
@@ -3474,7 +3506,7 @@ def test_terminal_provider_passes_reuse_only_owned_receiver_bindings(
             queries.append(name)
         return walk(statements, name, per_pass_facts=per_pass_facts)
 
-    monkeypatch.setattr(provider, "_binding_occurrence_events", record)
+    _patch_layers(monkeypatch, provider, "_binding_occurrence_events", record)
     memo = ClassChainMemo(index, {}, {}, audit)
     with memo.analysis_batch() as batch:
         for canonical in ("django.test.TestCase", "django.test.Client"):
@@ -3586,8 +3618,8 @@ def test_query_facts_import_candidates_reuse_but_resolution_stays_fresh(
         resolutions.append(args)
         return resolve(*args, **kwargs)
 
-    monkeypatch.setattr(context, "_captured_import_statement", selected)
-    monkeypatch.setattr(context, "resolve_import_source", resolved)
+    _patch_layers(monkeypatch, context, "_captured_import_statement", selected)
+    _patch_layers(monkeypatch, context, "resolve_import_source", resolved)
     with memo.analysis_batch() as batch:
         for _ in range(10):
             assert context.captured_import_module(source, path, "target") == (
@@ -3667,7 +3699,7 @@ def test_query_facts_import_resolution_ambiguity_remains_fresh(tmp_path, monkeyp
             return None
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(context, "resolve_import_source", resolve)
+    _patch_layers(monkeypatch, context, "resolve_import_source", resolve)
     with memo.analysis_batch() as batch:
         assert context.captured_import_module(index, paths["source.py"], "target") == (
             True,
@@ -3756,7 +3788,7 @@ def test_query_facts_foreign_import_source_stays_uncached(
         calls.append(args)
         return original(*args)
 
-    monkeypatch.setattr(context, "_raw_import_candidates", observed)
+    _patch_layers(monkeypatch, context, "_raw_import_candidates", observed)
     with memo.analysis_batch() as batch:
         for _ in range(2):
             assert context.captured_import_module(

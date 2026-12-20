@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import ast
+from .review_integrity_audit_base import (
+    _canonical as _canonical,
+    _relative_binding as _relative_binding,
+)
 
 
 _SCOPE_TYPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
@@ -12,55 +16,6 @@ _CONTROL_TYPES = tuple(
 _DEFERRED_TYPES = tuple(
     getattr(ast, n) for n in "Lambda ListComp SetComp DictComp GeneratorExp".split()
 )
-
-
-def _canonical(node, aliases, expression=None):
-    from .review_integrity import (
-        _security_flow_bindings,
-        _security_scope_request_aliases,
-    )
-    from .review_audits import _name
-
-    if expression is None:
-        resolved, _ = _security_flow_bindings(node, aliases)
-    else:
-        resolved = _security_scope_request_aliases(
-            getattr(node, "_security_lexical_scope", None),
-            aliases,
-            getattr(node, "_security_flow_statement", None),
-        )
-    raw = _name(node.func if expression is None else expression)
-    head, _, tail = raw.partition(".")
-    if head not in resolved or _relative_binding(node, head):
-        return ""
-    reference = resolved[head]
-    return (
-        raw
-        if raw == reference or raw.startswith(reference + ".")
-        else reference + ("." + tail if tail else "")
-    )
-
-
-def _relative_binding(node, head):
-    from .review_integrity import _security_module_scope, _security_scope_body
-    from .review_audits import _bound_names
-
-    scope = getattr(node, "_security_lexical_scope", None)
-    module = _security_module_scope(scope)
-    for owner in (scope, module):
-        relative = None
-        for statement in _security_scope_body(owner):
-            if owner is scope and statement is getattr(
-                node, "_security_flow_statement", None
-            ):
-                break
-            if isinstance(
-                statement, (ast.Import, ast.ImportFrom)
-            ) and head in _bound_names(statement):
-                relative = bool(getattr(statement, "level", 0))
-        if relative is not None:
-            return relative
-    return False
 
 
 def _expanded(node):

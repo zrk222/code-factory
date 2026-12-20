@@ -1,5 +1,7 @@
 """Coordinator boundaries; mocked rows test admission, not source-flow accuracy."""
 
+from importlib import import_module
+from types import ModuleType
 import ast
 from collections import Counter
 from contextvars import copy_context
@@ -14,6 +16,30 @@ import pytest
 from factoryline import audit_action_refs
 from factoryline import credential_endpoint_admission as admission
 from factoryline.credential_endpoint_admission import endpoint_binding
+
+
+def _patch_layers(patcher, target, name, value, *args, **kwargs):
+    """Patch a helper where tests reach it and where moved callers now read it."""
+    original = getattr(target, name, None)
+    patcher.setattr(target, name, value, *args, **kwargs)
+    module = getattr(target, "__name__", "")
+    if not isinstance(target, ModuleType) or not module.startswith("factoryline."):
+        return
+    from factoryline.runtime_integrity_audit_base import _LOWER_LAYERS, _owned_names
+
+    owners = {f"factoryline.{lower}" for lower in _LOWER_LAYERS.values()}
+    definer = getattr(original, "__module__", None)
+    if isinstance(definer, str) and definer.startswith("factoryline."):
+        owners.update(_owned_names(definer))
+    owners.discard(module)
+    for owner in sorted(owners):
+        try:
+            lower = import_module(owner)
+        except ModuleNotFoundError:
+            continue
+        if original is not None and vars(lower).get(name) is original:
+            patcher.setattr(lower, name, value)
+
 
 ENDPOINT = "https://appleid.apple.com/auth/token"
 
@@ -35,7 +61,7 @@ def test_independent_signing_ledger_binding_memo_revalidates(change, monkeypatch
         calls.append(args[0])
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(binding, "_binding_occurrence_events", counted)
+    _patch_layers(monkeypatch, binding, "_binding_occurrence_events", counted)
 
     def ledger(*, _verifier_native_rows):
         context = audit_action_refs._verifier_signing_inventory(sensor, source, hashes)
@@ -110,7 +136,7 @@ def test_independent_signing_ledger_memo_is_bounded_and_invocation_local(monkeyp
         calls[name] += 1
         return walk(statements, name, **kwargs)
 
-    monkeypatch.setattr(binding, "_binding_occurrence_events", counted)
+    _patch_layers(monkeypatch, binding, "_binding_occurrence_events", counted)
 
     def ledger(*, _verifier_native_rows):
         context = audit_action_refs._verifier_signing_inventory(sensor, source, hashes)

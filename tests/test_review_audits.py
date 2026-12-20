@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 
+from importlib import import_module
+from types import ModuleType
 import json
 import hashlib
 from pathlib import Path
@@ -25,6 +27,29 @@ from factoryline.captured_operand_audit import (
     reach,
 )
 from factoryline.cli import main
+
+
+def _patch_layers(patcher, target, name, value, *args, **kwargs):
+    """Patch a helper where tests reach it and where moved callers now read it."""
+    original = getattr(target, name, None)
+    patcher.setattr(target, name, value, *args, **kwargs)
+    module = getattr(target, "__name__", "")
+    if not isinstance(target, ModuleType) or not module.startswith("factoryline."):
+        return
+    from factoryline.runtime_integrity_audit_base import _LOWER_LAYERS, _owned_names
+
+    owners = {f"factoryline.{lower}" for lower in _LOWER_LAYERS.values()}
+    definer = getattr(original, "__module__", None)
+    if isinstance(definer, str) and definer.startswith("factoryline."):
+        owners.update(_owned_names(definer))
+    owners.discard(module)
+    for owner in sorted(owners):
+        try:
+            lower = import_module(owner)
+        except ModuleNotFoundError:
+            continue
+        if original is not None and vars(lower).get(name) is original:
+            patcher.setattr(lower, name, value)
 
 
 @pytest.mark.parametrize(
@@ -1515,7 +1540,7 @@ def test_security_flow_cache_preserves_per_call_alias_state(monkeypatch):
         visits.append(scope)
         return original(scope, aliases)
 
-    monkeypatch.setattr(integrity, "_security_flow_snapshots", count)
+    _patch_layers(monkeypatch, integrity, "_security_flow_snapshots", count)
     assert security_call_name(calls[0], {"pickle": "pickle"}) == "pickle.loads"
     assert security_call_name(calls[1], {"pickle": "pickle"}) == "reader"
     assert security_call_name(calls[0], {"pickle": "pickle"}) == "pickle.loads"
@@ -5858,7 +5883,7 @@ def test_oracle_layout_reuses_structure_but_restores_annotations(monkeypatch):
         calls.append(None)
         return original(*args)
 
-    monkeypatch.setattr(module, "_oracle_ancestor_map", parents)
+    _patch_layers(monkeypatch, module, "_oracle_ancestor_map", parents)
     first = module._test_oracle_body_nodes(function, {"check": "pytest.fail"})
     assert not any(isinstance(n, ast.Call) for n in first)
     first.clear()
@@ -7127,7 +7152,7 @@ def test_strong_helper_stops_only_after_a_usable_assertion(monkeypatch):
         examined.append(expression.lineno)
         return original(expression, aliases)
 
-    monkeypatch.setattr(audit, "_weak_assertion_reason", record)
+    _patch_layers(monkeypatch, audit, "_weak_assertion_reason", record)
     assert audit._strong_local_assertion(function, {})
     assert examined == [3, 4]
 
@@ -12836,7 +12861,7 @@ def test_protocol_observation_scanner_producer_change_invalidates_cache(
     def replacement(*args, **kwargs):
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(context, "protocol_call_context", replacement)
+    _patch_layers(monkeypatch, context, "protocol_call_context", replacement)
     after = security_scan(tmp_path, cache_enabled=True)
     assert module._oracle_context_cache_info()["misses"] > prior_misses
     assert before == after

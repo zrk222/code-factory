@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from importlib import import_module
+from types import ModuleType
 import json
 import textwrap
 from pathlib import Path
@@ -7,6 +9,29 @@ from pathlib import Path
 import pytest
 
 from factoryline.review_audits import security_scan
+
+
+def _patch_layers(patcher, target, name, value, *args, **kwargs):
+    """Patch a helper where tests reach it and where moved callers now read it."""
+    original = getattr(target, name, None)
+    patcher.setattr(target, name, value, *args, **kwargs)
+    module = getattr(target, "__name__", "")
+    if not isinstance(target, ModuleType) or not module.startswith("factoryline."):
+        return
+    from factoryline.runtime_integrity_audit_base import _LOWER_LAYERS, _owned_names
+
+    owners = {f"factoryline.{lower}" for lower in _LOWER_LAYERS.values()}
+    definer = getattr(original, "__module__", None)
+    if isinstance(definer, str) and definer.startswith("factoryline."):
+        owners.update(_owned_names(definer))
+    owners.discard(module)
+    for owner in sorted(owners):
+        try:
+            lower = import_module(owner)
+        except ModuleNotFoundError:
+            continue
+        if original is not None and vars(lower).get(name) is original:
+            patcher.setattr(lower, name, value)
 
 
 @pytest.mark.parametrize("capture", ["ast-only", "missing", "incomplete"])
@@ -1323,7 +1348,7 @@ def test_consolidated_fixture_live_helpers_invalidate_native_cache(
         return None
 
     if mutation == "binding":
-        monkeypatch.setattr(provider, name, replacement)
+        _patch_layers(monkeypatch, provider, name, replacement)
     else:
         monkeypatch.setattr(original, "__code__", replacement.__code__)
     assert scanner._oracle_context_cache_key(tmp_path, [], {}) != before

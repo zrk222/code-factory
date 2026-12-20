@@ -1,3 +1,5 @@
+from importlib import import_module
+from types import ModuleType
 from factoryline import review_audits
 from factoryline import review_integrity
 from factoryline import primitive_observation_binding as binding
@@ -27,6 +29,29 @@ from factoryline.journey_proof import JourneyProofError, _digest
 from factoryline import workflow_audit as workflow_audit_module
 from factoryline import intent_quality as intent_quality_module
 from factoryline.workflow_audit import CATEGORIES, audit_workflows
+
+
+def _patch_layers(patcher, target, name, value, *args, **kwargs):
+    """Patch a helper where tests reach it and where moved callers now read it."""
+    original = getattr(target, name, None)
+    patcher.setattr(target, name, value, *args, **kwargs)
+    module = getattr(target, "__name__", "")
+    if not isinstance(target, ModuleType) or not module.startswith("factoryline."):
+        return
+    from factoryline.runtime_integrity_audit_base import _LOWER_LAYERS, _owned_names
+
+    owners = {f"factoryline.{lower}" for lower in _LOWER_LAYERS.values()}
+    definer = getattr(original, "__module__", None)
+    if isinstance(definer, str) and definer.startswith("factoryline."):
+        owners.update(_owned_names(definer))
+    owners.discard(module)
+    for owner in sorted(owners):
+        try:
+            lower = import_module(owner)
+        except ModuleNotFoundError:
+            continue
+        if original is not None and vars(lower).get(name) is original:
+            patcher.setattr(lower, name, value)
 
 
 @pytest.mark.parametrize(
@@ -1220,8 +1245,11 @@ def test_request_alias_memo_copies_results_tracks_alias_mutation_and_bounds(
         applications.append(stop)
         return original(body, resolved, stop, audit)
 
-    monkeypatch.setattr(
-        review_integrity, "_security_apply_import_bindings", count_applications
+    _patch_layers(
+        monkeypatch,
+        review_integrity,
+        "_security_apply_import_bindings",
+        count_applications,
     )
     token = intent_quality_module._SECURITY_REQUEST_ALIAS_MEMO.set(
         intent_quality_module._new_security_request_alias_memo(tree)
@@ -1252,8 +1280,8 @@ def test_request_alias_memo_copies_results_tracks_alias_mutation_and_bounds(
     for limit in limits:
         with monkeypatch.context() as local_patch:
             for other, default in defaults.items():
-                local_patch.setattr(intent_quality_module, other, default)
-            local_patch.setattr(intent_quality_module, limit, 0)
+                _patch_layers(local_patch, intent_quality_module, other, default)
+            _patch_layers(local_patch, intent_quality_module, limit, 0)
             token = intent_quality_module._SECURITY_REQUEST_ALIAS_MEMO.set(
                 intent_quality_module._new_security_request_alias_memo(tree)
             )
@@ -1266,8 +1294,8 @@ def test_request_alias_memo_copies_results_tracks_alias_mutation_and_bounds(
                 intent_quality_module._SECURITY_REQUEST_ALIAS_MEMO.reset(token)
 
     with monkeypatch.context() as local_patch:
-        local_patch.setattr(
-            intent_quality_module, "_SECURITY_REQUEST_ALIAS_MAX_BYTES", 2
+        _patch_layers(
+            local_patch, intent_quality_module, "_SECURITY_REQUEST_ALIAS_MAX_BYTES", 2
         )
         tree = ast.parse("pass\n")
         token = intent_quality_module._SECURITY_REQUEST_ALIAS_MEMO.set(
@@ -1300,8 +1328,8 @@ def test_exhausted_request_alias_budget_skips_string_encoding(monkeypatch, limit
         encodings.append(value)
         return str(value)
 
-    monkeypatch.setattr(sensor, "str", counted_string, raising=False)
-    monkeypatch.setattr(intent_quality_module, limit, 0)
+    _patch_layers(monkeypatch, sensor, "str", counted_string, raising=False)
+    _patch_layers(monkeypatch, intent_quality_module, limit, 0)
     memo = intent_quality_module._new_security_request_alias_memo(ast.parse("pass"))
     sensor._security_store_request_alias_bindings(
         memo, ("new",), (("client", "requests"),), {"client": "requests"}
@@ -1462,8 +1490,11 @@ def test_request_alias_memo_other_scope_flows_share_one_module_walk(monkeypatch)
             module_walks.append(stop)
         return original(body, resolved, stop, audit)
 
-    monkeypatch.setattr(
-        review_integrity, "_security_apply_import_bindings", count_applications
+    _patch_layers(
+        monkeypatch,
+        review_integrity,
+        "_security_apply_import_bindings",
+        count_applications,
     )
     token = intent_quality_module._SECURITY_REQUEST_ALIAS_MEMO.set(
         intent_quality_module._new_security_request_alias_memo(tree)
@@ -1503,14 +1534,18 @@ def test_request_alias_memo_matches_uncached_full_findings(monkeypatch):
         tree = ast.parse(source)
         nodes = list(ast.walk(tree))
         aliases = _security_aliases(nodes)
-        monkeypatch.setattr(
-            review_integrity, "_security_apply_import_bindings", base_apply
+        _patch_layers(
+            monkeypatch, review_integrity, "_security_apply_import_bindings", base_apply
         )
-        monkeypatch.setattr(
-            intent_quality_module, "_new_security_request_alias_memo", memo_factory
+        _patch_layers(
+            monkeypatch,
+            intent_quality_module,
+            "_new_security_request_alias_memo",
+            memo_factory,
         )
         if disable_memo:
-            monkeypatch.setattr(
+            _patch_layers(
+                monkeypatch,
                 intent_quality_module,
                 "_new_security_request_alias_memo",
                 lambda _: None,
@@ -1521,8 +1556,11 @@ def test_request_alias_memo_matches_uncached_full_findings(monkeypatch):
             calls.append(stop)
             return base_apply(body, resolved, stop, audit)
 
-        monkeypatch.setattr(
-            review_integrity, "_security_apply_import_bindings", count_applications
+        _patch_layers(
+            monkeypatch,
+            review_integrity,
+            "_security_apply_import_bindings",
+            count_applications,
         )
         findings = review_integrity.security_source_sink_findings(
             "candidate.py", tree, nodes, aliases
@@ -6697,7 +6735,7 @@ def test_oracle_snapshot_enables_fresh_bound_name_cache(monkeypatch, tmp_path):
         walks.append(node)
         yield from original_walk(node)
 
-    monkeypatch.setattr(bindings, "_iter_ast_nodes", counted_walk)
+    _patch_layers(monkeypatch, bindings, "_iter_ast_nodes", counted_walk)
     statement = first_tree.body[0]
     first = module._bound_names(statement)
     first_walk_count = len(walks)
@@ -8241,7 +8279,7 @@ def test_fixed_eval_semantic_helpers_are_bound_into_workspace_epoch(monkeypatch)
 
 def test_fixed_eval_capture_helpers_have_one_source_owner():
     from factoryline import finite_capture as capture
-    from factoryline.runtime_audit_integrity_base import _owned_names
+    from factoryline.runtime_integrity_audit_base import _owned_names
     from factoryline import runtime_audit_integrity as runtime
 
     for name in (
@@ -8258,7 +8296,7 @@ def test_fixed_eval_capture_helpers_have_one_source_owner():
 
 def test_fixed_eval_actual_capture_callees_invalidate_workspace_epoch(monkeypatch):
     from factoryline import finite_capture as capture
-    from factoryline.runtime_audit_integrity_base import _owned_names
+    from factoryline.runtime_integrity_audit_base import _owned_names
     from factoryline import runtime_audit_integrity as runtime
     from factoryline import credential_role_constructor_provider as provider
 

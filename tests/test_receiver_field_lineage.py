@@ -1,5 +1,7 @@
 """Regression coverage for receiver field lineage, identity field transport."""
 
+from importlib import import_module
+from types import ModuleType
 import ast
 import hashlib
 from hashlib import sha256
@@ -18,6 +20,29 @@ from factoryline.credential_role_identity_effects import (
 )
 from factoryline.review_integrity import bind_security_call_scopes
 from factoryline.semantic_credential_sensor import signing_configuration_inventory
+
+
+def _patch_layers(patcher, target, name, value, *args, **kwargs):
+    """Patch a helper where tests reach it and where moved callers now read it."""
+    original = getattr(target, name, None)
+    patcher.setattr(target, name, value, *args, **kwargs)
+    module = getattr(target, "__name__", "")
+    if not isinstance(target, ModuleType) or not module.startswith("factoryline."):
+        return
+    from factoryline.runtime_integrity_audit_base import _LOWER_LAYERS, _owned_names
+
+    owners = {f"factoryline.{lower}" for lower in _LOWER_LAYERS.values()}
+    definer = getattr(original, "__module__", None)
+    if isinstance(definer, str) and definer.startswith("factoryline."):
+        owners.update(_owned_names(definer))
+    owners.discard(module)
+    for owner in sorted(owners):
+        try:
+            lower = import_module(owner)
+        except ModuleNotFoundError:
+            continue
+        if original is not None and vars(lower).get(name) is original:
+            patcher.setattr(lower, name, value)
 
 
 def context(source):
@@ -59,9 +84,9 @@ def test_local_security_snapshot_batch_reuses_receiver_validation(
     validate = Mock(wraps=provider._ast_matches_source)
     select = Mock(wraps=receiver.selected_receiver_field_value)
     batch = Mock(wraps=review_integrity.local_security_snapshot_batch)
-    monkeypatch.setattr(provider, "_ast_matches_source", validate)
-    monkeypatch.setattr(receiver, "selected_receiver_field_value", select)
-    monkeypatch.setattr(review_integrity, "local_security_snapshot_batch", batch)
+    _patch_layers(monkeypatch, provider, "_ast_matches_source", validate)
+    _patch_layers(monkeypatch, receiver, "selected_receiver_field_value", select)
+    _patch_layers(monkeypatch, review_integrity, "local_security_snapshot_batch", batch)
     scan_tree = audit._security_scan_tree
 
     def scan_then_mutate(root, source_path, tree, *args):
@@ -70,7 +95,7 @@ def test_local_security_snapshot_batch_reuses_receiver_validation(
         return rows
 
     if mutate:
-        monkeypatch.setattr(audit, "_security_scan_tree", scan_then_mutate)
+        _patch_layers(monkeypatch, audit, "_security_scan_tree", scan_then_mutate)
         with pytest.raises(audit.RuntimeAuditError, match="Shared batch rejected"):
             audit._security_scan_file(tmp_path, path)
     else:

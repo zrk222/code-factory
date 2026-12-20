@@ -7,7 +7,9 @@ checked independently of artifact signatures. A human still owns approval.
 from __future__ import annotations
 
 import ast
-from contextvars import ContextVar
+from contextvars import (
+    ContextVar as ContextVar,
+)
 from bisect import bisect_left
 import configparser
 from collections import Counter
@@ -149,6 +151,14 @@ from .import_context import (
     import_context_metadata as import_context_metadata,
     native_import_profile as native_import_profile,
 )
+from .test_oracle_misuse_audit_base import (
+    _SECURITY_REQUEST_ALIAS_MEMO as _SECURITY_REQUEST_ALIAS_MEMO,
+    _SECURITY_REQUEST_ALIAS_MAX_ENTRIES as _SECURITY_REQUEST_ALIAS_MAX_ENTRIES,
+    _SECURITY_REQUEST_ALIAS_MAX_PAIRS as _SECURITY_REQUEST_ALIAS_MAX_PAIRS,
+    _SECURITY_REQUEST_ALIAS_MAX_BYTES as _SECURITY_REQUEST_ALIAS_MAX_BYTES,
+    bound_sink_argument as bound_sink_argument,
+    _mock_scope_binding as _mock_scope_binding,
+)
 
 
 try:
@@ -156,7 +166,7 @@ try:
 except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
-from .implementation_audit import (  # noqa: F401
+from .implementation_audit import (
     _bind_resolved_contracts,
     _bind_file_contracts,
     _bind_imported_base,
@@ -165,13 +175,13 @@ from .implementation_audit import (  # noqa: F401
     _contract_body_nodes,
     _declared_stub_method,
     _function_rebinds_module_getattr,
-    _group_decorator,
-    _literal_method,
-    _local_override,
-    _method_contract,
-    _null_io_contract,
+    _group_decorator as _group_decorator,
+    _literal_method as _literal_method,
+    _local_override as _local_override,
+    _method_contract as _method_contract,
+    _null_io_contract as _null_io_contract,
     _placeholder_statement,
-    _recognized_group,
+    _recognized_group as _recognized_group,
     _scope_binds_name,
     _scope_statement_binds_name,
     _shadowed_error,
@@ -180,12 +190,12 @@ from .implementation_audit import (  # noqa: F401
     _stable_import_index,
     _stable_import_contract,
     _track_import_binding,
-    _stable_scope,
-    _typing_io_base,
+    _stable_scope as _stable_scope,
+    _typing_io_base as _typing_io_base,
     _unsafe_project_bases,
     _walk_scope_nodes,
-    click_group_container,
-    intentional_implementation_contract,
+    click_group_container as click_group_container,
+    intentional_implementation_contract as intentional_implementation_contract,
 )
 
 from .semantic_credential_sensor import (
@@ -305,12 +315,6 @@ def implementation_findings(relative, tree, data, context):
         for f in implementation_completeness_findings(relative, tree, data)
         if f["code"] != "QUALITY_EMPTY_IMPLEMENTATION" or f["line"] not in lines
     ]
-
-
-_SECURITY_REQUEST_ALIAS_MEMO = ContextVar("security_request_alias_memo", default=None)
-_SECURITY_REQUEST_ALIAS_MAX_ENTRIES = 512
-_SECURITY_REQUEST_ALIAS_MAX_PAIRS = 8192
-_SECURITY_REQUEST_ALIAS_MAX_BYTES = 524288
 
 
 _SQL_CONNECTORS = {
@@ -2514,16 +2518,6 @@ def sqlalchemy_with_findings(
         cursors.update(old_cursors)
 
 
-def bound_sink_argument(call, position, keywords=()):
-    """Select one declared argument slot; reject ambiguous stars or duplicates."""
-    selected = [item.value for item in call.keywords if item.arg in keywords]
-    if any(isinstance(item, ast.Starred) for item in call.args[: position + 1]):
-        return None
-    if len(call.args) > position:
-        return None if selected else call.args[position]
-    return selected[0] if len(selected) == 1 else None
-
-
 def _parsed_host_parser(call, aliases, call_name, proven_callee):
     guard = getattr(call, "_security_flow_statement", None)
     if not isinstance(guard, ast.If) or not _url_guard_has_direct_sink(guard, call):
@@ -3522,22 +3516,6 @@ def _nested_async_runner_invocations(test, definitions, targets, aliases):
     from .context_efficiency import _nested_async_runner_invocations as prove
 
     return prove(test, definitions, targets, aliases)
-
-
-def _mock_scope_binding(nodes, name, endpoint, aliases):
-    """Recognize an unchanged local mock-constructor binding."""
-    from . import review_audits as audit
-
-    endpoint_line = endpoint.lineno
-    return any(
-        isinstance(statement, (ast.Assign, ast.AnnAssign))
-        and statement.lineno < endpoint_line
-        and audit._in_current_test_body(statement)
-        and audit._mock_constructor_binding(statement, name, aliases)
-        and not audit._name_rebound(nodes, name, 0, statement.lineno)
-        and not audit._name_rebound(nodes, name, statement.lineno, endpoint_line)
-        for statement in nodes
-    )
 
 
 def _read_oracle_input_row(

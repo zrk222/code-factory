@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from importlib import import_module
+from types import ModuleType
 import ast
 import hashlib
 
@@ -9,6 +11,29 @@ from factoryline.mock_fixture_provenance import (
 )
 from factoryline.review_audits import security_scan
 import pytest
+
+
+def _patch_layers(patcher, target, name, value, *args, **kwargs):
+    """Patch a helper where tests reach it and where moved callers now read it."""
+    original = getattr(target, name, None)
+    patcher.setattr(target, name, value, *args, **kwargs)
+    module = getattr(target, "__name__", "")
+    if not isinstance(target, ModuleType) or not module.startswith("factoryline."):
+        return
+    from factoryline.runtime_integrity_audit_base import _LOWER_LAYERS, _owned_names
+
+    owners = {f"factoryline.{lower}" for lower in _LOWER_LAYERS.values()}
+    definer = getattr(original, "__module__", None)
+    if isinstance(definer, str) and definer.startswith("factoryline."):
+        owners.update(_owned_names(definer))
+    owners.discard(module)
+    for owner in sorted(owners):
+        try:
+            lower = import_module(owner)
+        except ModuleNotFoundError:
+            continue
+        if original is not None and vars(lower).get(name) is original:
+            patcher.setattr(lower, name, value)
 
 
 def test_captured_configuration_owns_explicit_pytest_selection(tmp_path):
@@ -2313,7 +2338,7 @@ def test_repair260_actual_closure_callees_invalidate_warm_effect_cache(
         "provider": provider,
         "finite_capture": finite_capture,
     }[module_name]
-    monkeypatch.setattr(module, helper_name, replacement)
+    _patch_layers(monkeypatch, module, helper_name, replacement)
 
     warmed = fixture.application_test_secret_evidence(*args)
     index["profiles"].clear()
@@ -2366,7 +2391,7 @@ def test_repair260_terminal_alias_helpers_invalidate_warm_effect_cache(
             return canonical
         return original(*values)
 
-    monkeypatch.setattr(review_audits, helper_name, replacement)
+    _patch_layers(monkeypatch, review_audits, helper_name, replacement)
     warmed = fixture.application_test_secret_evidence(*args)
     index["profiles"].clear()
     fresh = fixture.application_test_secret_evidence(*args)
@@ -5747,8 +5772,11 @@ def test_presentation352_warm_rebuild_rejects_changed_provider_mutation_helper(
         foreign_calls.append(True)
         raise AssertionError("Presentation rebuild has no foreign source-context cache")
 
-    monkeypatch.setattr(
-        finite_capture, "_foreign_provider_inputs", forbidden_foreign_reparse
+    _patch_layers(
+        monkeypatch,
+        finite_capture,
+        "_foreign_provider_inputs",
+        forbidden_foreign_reparse,
     )
 
     def changed(*args):
@@ -5765,7 +5793,9 @@ def test_presentation352_warm_rebuild_rejects_changed_provider_mutation_helper(
             evidence, hashes, facts, captured
         )
         assert not foreign_calls
-        monkeypatch.setattr(finite_capture, "_provider_mutation_for_node", changed)
+        _patch_layers(
+            monkeypatch, finite_capture, "_provider_mutation_for_node", changed
+        )
         assert not binding._presentation_data_role_recomputes(
             evidence, hashes, facts, captured
         )

@@ -1,3 +1,5 @@
+from importlib import import_module
+from types import ModuleType
 import pytest
 from factoryline.runtime_audit_stateful import evaluate_stateful
 from factoryline.runtime_audit_recovery import evaluate_recovery
@@ -27,6 +29,29 @@ from factoryline.mission_control_status import (
     security_scan_pytest_collection_snapshot,
     write_security_scan_receipt,
 )
+
+
+def _patch_layers(patcher, target, name, value, *args, **kwargs):
+    """Patch a helper where tests reach it and where moved callers now read it."""
+    original = getattr(target, name, None)
+    patcher.setattr(target, name, value, *args, **kwargs)
+    module = getattr(target, "__name__", "")
+    if not isinstance(target, ModuleType) or not module.startswith("factoryline."):
+        return
+    from factoryline.runtime_integrity_audit_base import _LOWER_LAYERS, _owned_names
+
+    owners = {f"factoryline.{lower}" for lower in _LOWER_LAYERS.values()}
+    definer = getattr(original, "__module__", None)
+    if isinstance(definer, str) and definer.startswith("factoryline."):
+        owners.update(_owned_names(definer))
+    owners.discard(module)
+    for owner in sorted(owners):
+        try:
+            lower = import_module(owner)
+        except ModuleNotFoundError:
+            continue
+        if original is not None and vars(lower).get(name) is original:
+            patcher.setattr(lower, name, value)
 
 
 def evidence_digest(observation, fields):
@@ -3406,7 +3431,7 @@ def test_foreign_provider_input_cache_invalidates_source_and_helper_epoch(
             parse_calls.append(hashlib.sha256(source.encode("utf-8")).hexdigest())
         return original_parse(source, filename, *args, **kwargs)
 
-    monkeypatch.setattr(finite_capture.ast, "parse", counted_parse)
+    _patch_layers(monkeypatch, finite_capture.ast, "parse", counted_parse)
     alias_reader = review_audits._security_aliases
     first_hash = hashlib.sha256(first_source).hexdigest()
     changed_hash = hashlib.sha256(changed_source).hexdigest()
@@ -3430,7 +3455,9 @@ def test_foreign_provider_input_cache_invalidates_source_and_helper_epoch(
     def changed_helper(nodes):
         return original_bindings(nodes)
 
-    monkeypatch.setattr(finite_capture, "_provider_alias_bindings", changed_helper)
+    _patch_layers(
+        monkeypatch, finite_capture, "_provider_alias_bindings", changed_helper
+    )
     refreshed = finite_capture._foreign_provider_inputs(
         module, changed_source, changed_hash, alias_reader
     )

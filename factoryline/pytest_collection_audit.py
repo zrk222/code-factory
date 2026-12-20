@@ -27,9 +27,11 @@ from .fixture_scope_value_audit import (
     _reference_local_export,
 )
 from urllib.parse import urlsplit
-from .runtime_audit_integrity_base import _owned_names
 from .pytest_collection_audit_base import (
     _captured_pytest_inputs as _captured_pytest_inputs,
+)
+from .pytest_collection_audit_base import (
+    captured_pytest_documents as captured_pytest_documents,
 )
 
 try:
@@ -634,18 +636,6 @@ def captured_pytest_configuration(
         include_tox_invocations=include_tox_invocations,
     )
     return None if effective is None else {"identity": identity, "options": effective}
-
-
-def captured_pytest_documents(module):
-    """Read configuration from private producer or verifier capture state."""
-    root, captured = _captured_pytest_inputs(module)
-    if root is None:
-        return captured if isinstance(captured, dict) else None
-    return {
-        Path(path).relative_to(root).as_posix(): raw
-        for path, raw in captured.items()
-        if isinstance(path, (str, Path)) and Path(path).is_relative_to(root)
-    }
 
 
 def captured_pytest_function_selected(
@@ -4155,6 +4145,8 @@ _UNMODELED_BUILTIN_COLLECTION = object()
 
 def captured_pytest_helpers():
     """Bind live parser predicates and immutable policies into cache epochs."""
+    from .runtime_integrity_audit_base import _owned_names
+
     return tuple(
         value
         for name, value in globals().items()

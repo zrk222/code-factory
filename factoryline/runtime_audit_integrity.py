@@ -72,12 +72,12 @@ from .finite_capture import (
     finite_provider_attribute_write_index,
     finite_blocked_provider_prefixes,
     finite_scope_binding_candidate,
-    _finite_eval_comprehension,  # noqa: F401
-    _finite_eval_domain,  # noqa: F401
-    _finite_eval_module_prefix,  # noqa: F401
+    _finite_eval_comprehension as _finite_eval_comprehension,
+    _finite_eval_domain as _finite_eval_domain,
+    _finite_eval_module_prefix as _finite_eval_module_prefix,
     _finite_template_program_hash,
     _fixed_literal_value as _fixed_literal_value,
-    finite_literal_eval_input_witness,  # noqa: F401
+    finite_literal_eval_input_witness as finite_literal_eval_input_witness,
     finite_template_program_hashes,
 )
 from .source_provenance import _LiteralConsumers as _LiteralConsumers
@@ -86,10 +86,19 @@ from . import node_span as _source_eval_span
 import json
 import keyword
 from itertools import islice
-from pathlib import PurePosixPath
-from .runtime_audit_integrity_base import (
+from pathlib import (
+    PurePosixPath as PurePosixPath,
+)
+from .runtime_integrity_audit_base import (
     _exact_source_call as _exact_source_call,
     _owned_names,
+)
+from .runtime_integrity_audit_base import (
+    assigned_sync_function_call as assigned_sync_function_call,
+    _oracle_call_candidates as _oracle_call_candidates,
+    _oracle_stable_call as _oracle_stable_call,
+    _oracle_bound_names as _oracle_bound_names,
+    _conditional_module_name as _conditional_module_name,
 )
 
 
@@ -1301,55 +1310,6 @@ def runtime_callback_coverage(
     return result
 
 
-def assigned_sync_function_call(
-    call: ast.Call, scope: ast.AST, module: ast.AST, async_only=False
-) -> bool:
-    """Resolve one stable direct helper; async mode reports discarded coroutines."""
-    if isinstance(call.func, ast.Lambda):
-        return not async_only
-    if not isinstance(call.func, ast.Name):
-        return False
-    kind = ast.AsyncFunctionDef if async_only else ast.FunctionDef
-    candidates, body = _oracle_call_candidates(call.func.id, scope, module, kind)
-    return len(candidates) == 1 and _oracle_stable_call(
-        candidates[0], call, scope, body, async_only
-    )
-
-
-def _oracle_call_candidates(name, scope, module, kind):
-    from .review_audits import _scope_parameters
-
-    local = [
-        item for item in scope.body if isinstance(item, kind) and item.name == name
-    ]
-    body = scope.body if local else module.body
-    if not local and (
-        name in _scope_parameters(scope)
-        or any(name in _oracle_bound_names(stmt) for stmt in scope.body)
-    ):
-        return [], body
-    return local or [
-        item for item in body if isinstance(item, kind) and item.name == name
-    ], body
-
-
-def _oracle_stable_call(candidate, call, scope, body, async_only):
-    from .review_audits import _body_nodes
-
-    if candidate.decorator_list:
-        return False
-    if candidate.lineno >= call.lineno and (body is scope.body or not async_only):
-        return False
-    if async_only and any(
-        isinstance(child, ast.Yield)
-        for stmt in candidate.body
-        for child in _body_nodes(stmt)
-    ):
-        return False
-    bindings = [name for stmt in body for name in _oracle_bound_names(stmt)]
-    return [name for name in bindings if name in {call.func.id, "*"}] == [call.func.id]
-
-
 def _later_test_binding(owner, node):
     for item in getattr(owner, "body", ()):
         if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1515,12 +1475,6 @@ def native_test_probe(relative: str, node: ast.AST) -> dict[str, Any]:
             "No automatic detection change, finding clearance, or execution by static scan",
         ],
     }
-
-
-def _oracle_bound_names(statement):
-    from .review_integrity import _oracle_bound_names as resolve
-
-    return resolve(statement)
 
 
 def native_execution_helpers():
@@ -4375,11 +4329,6 @@ def _conditional_registry_path(node, audit, aliases):
             "pickle.Pickler.dispatch_table",
         )
     )
-
-
-def _conditional_module_name(path):
-    parts = PurePosixPath(path).with_suffix("").parts
-    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
 def _conditional_selected_path(node, aliases, audit, selected_classes):

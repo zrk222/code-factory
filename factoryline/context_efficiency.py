@@ -115,6 +115,39 @@ from .import_context import (
 from . import PrefixedCodedError
 from .import_context import CapturedImportInventory, presentation_role_helpers
 from .runtime_audit_integrity import captured_sink_evidence
+from .context_efficiency_audit_base import (
+    _expected_exception_else_failure as _expected_exception_else_failure,
+    _try_body_has_unmediated_raise as _try_body_has_unmediated_raise,
+    _raise_is_iteration_mediated as _raise_is_iteration_mediated,
+    _retry_factory_is_imported as _retry_factory_is_imported,
+    _leftmost_name as _leftmost_name,
+    _module_import_binding_origin as _module_import_binding_origin,
+    _module_import_origin_module_path as _module_import_origin_module_path,
+    _module_import_aliases_are_closed as _module_import_aliases_are_closed,
+    _ast_parent_map as _ast_parent_map,
+    _module_import_alias_is_closed as _module_import_alias_is_closed,
+    _module_import_lexical_scope as _module_import_lexical_scope,
+    _module_import_binding_reassigned as _module_import_binding_reassigned,
+    _module_alias_uses_are_closed as _module_alias_uses_are_closed,
+    _module_api_alias_uses_are_closed as _module_api_alias_uses_are_closed,
+    _module_api_use_is_closed as _module_api_use_is_closed,
+    _module_api_use_is_fixture_parameter as _module_api_use_is_fixture_parameter,
+    _closed_capability_use_proof as _closed_capability_use_proof,
+    _bounded_ast_nodes as _bounded_ast_nodes,
+    _capability_uses_match as _capability_uses_match,
+    _ast_position as _ast_position,
+    _scope_has_reflective_capability_access as _scope_has_reflective_capability_access,
+    _ASYNC_RUNNER_MAX_FIXTURES as _ASYNC_RUNNER_MAX_FIXTURES,
+    _async_runner_fixture_decorator as _async_runner_fixture_decorator,
+    _async_runner_fixture_imports as _async_runner_fixture_imports,
+    _async_runner_fixture_import_name as _async_runner_fixture_import_name,
+    _async_runner_fixture_consumer_shape as _async_runner_fixture_consumer_shape,
+    _async_runner_fixture_ids as _async_runner_fixture_ids,
+    _async_runner_docstring as _async_runner_docstring,
+    _is_sha256 as _is_sha256,
+    MAX_AST_NODES as MAX_AST_NODES,
+    _require as _require,
+)
 
 _FULL_REPOSITORY_WORKSPACE_PREFIX_CACHE = None
 # 64 MiB source retention plus 16 MiB for measured cache rows and containers.
@@ -1066,485 +1099,7 @@ def _scan_security_source(
     return binding, findings, "audited"
 
 
-def _expected_exception_else_failure(node, aliases):
-    """Recognize a specific expected exception with a failure when absent."""
-    from . import review_audits as audit
-
-    return any(
-        isinstance(parent, ast.Try)
-        and child in parent.orelse
-        and parent.handlers
-        and all(
-            handler.type is not None
-            and not audit._exception_type_catches_assertion(
-                handler.type, handler, aliases
-            )
-            for handler in parent.handlers
-        )
-        and not _try_body_has_unmediated_raise(
-            parent, getattr(node, "_oracle_scope", None), aliases, audit
-        )
-        and any(
-            isinstance(call, ast.Call)
-            and not any(
-                isinstance(ancestor, ast.Raise)
-                for ancestor, _ in getattr(call, "_oracle_ancestors", ())
-            )
-            for statement in parent.body
-            for call in audit._body_nodes(statement)
-        )
-        and not any(
-            audit._finally_suppresses_exception(statement)
-            for statement in parent.finalbody
-        )
-        for parent, child in getattr(node, "_oracle_ancestors", ())
-    )
-
-
-def _try_body_has_unmediated_raise(parent, scope, aliases, audit):
-    """Reject test-owned raises unless a context-managed iteration mediates them."""
-    module = getattr(scope, "_oracle_module", None)
-    return any(
-        isinstance(child, ast.Raise)
-        and not _raise_is_iteration_mediated(child, scope, module, aliases, audit)
-        for statement in parent.body
-        for child in audit._body_nodes(statement)
-    )
-
-
-def _raise_is_iteration_mediated(node, scope, module, aliases, audit):
-    """Recognize a raise inside an imported retry iterator's attempt context."""
-    ancestors = getattr(node, "_oracle_ancestors", ())
-    for index, (parent, _child) in enumerate(ancestors):
-        if not isinstance(
-            parent, (ast.For, ast.AsyncFor)
-        ) or not _retry_factory_is_imported(parent.iter, scope, module, aliases, audit):
-            continue
-        target = parent.target
-        if not isinstance(target, ast.Name) or not isinstance(target.ctx, ast.Store):
-            continue
-        for context, _context_child in ancestors[index + 1 :]:
-            if not isinstance(context, (ast.With, ast.AsyncWith)):
-                continue
-            for item in context.items:
-                use = item.context_expr
-                if (
-                    isinstance(use, ast.Name)
-                    and use.id == target.id
-                    and isinstance(use.ctx, ast.Load)
-                    and _closed_capability_use_proof(
-                        scope,
-                        target.id,
-                        target,
-                        [target, use],
-                        audit=audit,
-                    )
-                ):
-                    return True
-    return False
-
-
-def _retry_factory_is_imported(expression, scope, module, aliases, audit):
-    """Require an intact Tenacity retry factory import for attempt mediation."""
-    if not isinstance(expression, ast.Call):
-        return False
-    api = audit._normalized_call_name(expression, aliases)
-    if api not in {
-        "tenacity.AsyncRetrying",
-        "tenacity.Retrying",
-        "tenacity.asyncio.AsyncRetrying",
-    }:
-        return False
-    root = _leftmost_name(expression.func)
-    head = root.id if root is not None else ""
-    origin = _module_import_binding_origin(module, head, api)
-    capability_module = _module_import_origin_module_path(
-        module, origin[0] if origin is not None else None, api
-    )
-    capability_module = capability_module or api.rpartition(".")[0]
-    return (
-        origin is not None
-        and isinstance(module, ast.Module)
-        and isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and head not in audit._scope_parameters(scope)
-        and not audit._scope_binds_name(scope, head)
-        and not audit._module_has_rebinding(module, head, origin[1])
-        and not audit._click_receiver_mutated(scope, head)
-        and not audit._click_receiver_mutated(module, head)
-        and _module_import_aliases_are_closed(module, capability_module, audit, api=api)
-        and _closed_capability_use_proof(
-            scope, head, origin[0], [root], origin_scope=module, audit=audit
-        )
-    )
-
-
-def _leftmost_name(node):
-    """Return the root Name in a dotted expression, if one exists."""
-    while isinstance(node, ast.Attribute):
-        node = node.value
-    return node if isinstance(node, ast.Name) else None
-
-
-def _module_import_binding_origin(module, binding, api):
-    """Return one imported origin using the shared API binding enumeration."""
-    if not isinstance(module, ast.Module) or not binding or not isinstance(api, str):
-        return None
-    candidates = [
-        (item, statement)
-        for statement in module.body
-        for local, _path, item in (
-            _module_import_alias_candidates(statement, api, api) or ()
-        )
-        if local == binding
-    ]
-    return candidates[0] if len(candidates) == 1 else None
-
-
-def _module_import_origin_module_path(module, origin, api):
-    """Reuse import candidates to resolve the module exposing this exact API."""
-    if not isinstance(module, ast.Module) or origin is None or not isinstance(api, str):
-        return None
-    return next(
-        (
-            path
-            for statement in module.body
-            for _local, path, item in (
-                _module_import_alias_candidates(statement, api, api) or ()
-            )
-            if item is origin and api.startswith(path + ".")
-        ),
-        None,
-    )
-
-
-def _module_import_aliases_are_closed(
-    module, target_module, audit, *, api=None, effect_nodes=None
-):
-    """Fail closed on equivalent imported modules that can mutate this API."""
-    if not isinstance(module, ast.Module) or not isinstance(target_module, str):
-        return False
-    nodes = _bounded_ast_nodes(module)
-    if nodes is None:
-        return False
-    parents = _ast_parent_map(nodes)
-    candidates = []
-    for statement in nodes:
-        bindings = _module_import_alias_candidates(statement, target_module, api)
-        if bindings is None:
-            return False
-        candidates.extend(
-            (statement, binding, imported_path, origin)
-            for binding, imported_path, origin in bindings
-        )
-    return (
-        bool(candidates)
-        and not _module_has_dynamic_capability_access(
-            nodes if effect_nodes is None else effect_nodes
-        )
-        and all(
-            _module_import_alias_is_closed(
-                module, candidate, target_module, parents, audit, api
-            )
-            for candidate in candidates
-        )
-    )
-
-
-def _ast_parent_map(nodes):
-    """Build a bounded child-to-parent index for one AST walk."""
-    parents = {}
-    for parent in nodes:
-        for child in ast.iter_child_nodes(parent):
-            parents[id(child)] = parent
-    return parents
-
-
-def _module_import_alias_is_closed(
-    module, candidate, target_module, parents, audit, api=None
-):
-    """Validate one equivalent module import and every use in its scope."""
-    statement, binding, imported_path, _origin = candidate
-    scope = _module_import_lexical_scope(statement, parents, module)
-    if scope is None or _module_import_binding_reassigned(
-        scope, statement, binding, audit
-    ):
-        return False
-    if (
-        api is not None
-        and imported_path == api
-        and not _module_path_controls_target(imported_path, target_module)
-    ):
-        return _module_api_alias_uses_are_closed(
-            scope, binding, api, module, parents, audit
-        )
-    return _module_alias_uses_are_closed(
-        scope, binding, imported_path, target_module, parents, api, module, audit
-    )
-
-
-def _module_import_lexical_scope(statement, parents, module):
-    """Find the nearest scope owning one import statement."""
-    current = statement
-    while current is not module:
-        if isinstance(
-            current,
-            (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
-        ):
-            return current
-        current = parents.get(id(current))
-        if current is None:
-            return None
-    return module
-
-
-def _module_import_binding_reassigned(scope, origin_statement, binding, audit):
-    """Reject rebinding or a second import of the same local alias."""
-    if isinstance(
-        scope, (ast.FunctionDef, ast.AsyncFunctionDef)
-    ) and binding in audit._scope_parameters(scope):
-        return True
-    return any(
-        statement is not origin_statement and binding in audit._bound_names(statement)
-        for statement in getattr(scope, "body", ())
-    )
-
-
-def _module_alias_uses_are_closed(
-    scope,
-    binding,
-    imported_path,
-    target_module,
-    parents,
-    api=None,
-    module=None,
-    audit=None,
-):
-    """Allow only read-only dotted API access through a module import alias."""
-    reflective_attributes = {
-        "__class__",
-        "__dict__",
-        "__delattr__",
-        "__getattribute__",
-        "__setattr__",
-        "__subclasses__",
-    }
-    nodes = _bounded_ast_nodes(scope)
-    if nodes is None:
-        return False
-    occurrences = [
-        node for node in nodes if isinstance(node, ast.Name) and node.id == binding
-    ]
-    for occurrence in occurrences:
-        if not isinstance(occurrence.ctx, ast.Load):
-            return False
-        current = occurrence
-        current_path = imported_path
-        parent = parents.get(id(current))
-        if _module_path_controls_target(current_path, target_module) and not (
-            isinstance(parent, ast.Attribute) and parent.value is current
-        ):
-            return False
-        while isinstance(parent, ast.Attribute) and parent.value is current:
-            if (
-                not isinstance(parent.ctx, ast.Load)
-                or parent.attr in reflective_attributes
-            ):
-                return False
-            current_path = f"{current_path}.{parent.attr}"
-            current = parent
-            parent = parents.get(id(current))
-            if (
-                api is not None
-                and current_path == api
-                and not _module_api_use_is_closed(
-                    current, parent, parents, module, audit
-                )
-            ):
-                return False
-            if _module_path_controls_target(current_path, target_module) and not (
-                isinstance(parent, ast.Attribute) and parent.value is current
-            ):
-                return False
-    return True
-
-
-def _module_api_alias_uses_are_closed(scope, binding, api, module, parents, audit):
-    """Permit imported API objects only as direct calls or fixture alternatives."""
-    nodes = _bounded_ast_nodes(scope)
-    if nodes is None:
-        return False
-    return all(
-        _module_api_use_is_closed(
-            occurrence, parents.get(id(occurrence)), parents, module, audit
-        )
-        for occurrence in nodes
-        if isinstance(occurrence, ast.Name) and occurrence.id == binding
-    )
-
-
-def _module_api_use_is_closed(node, parent, parents, module, audit):
-    """Require a callable API reference to be invoked or consumed by a fixture."""
-    return bool(
-        isinstance(node, (ast.Name, ast.Attribute))
-        and isinstance(parent, ast.Call)
-        and parent.func is node
-        or _module_api_use_is_fixture_parameter(node, parents, module, audit)
-    )
-
-
-def _module_api_use_is_fixture_parameter(node, parents, module, audit):
-    """Allow an API value only in a recognized pytest fixture parameter list."""
-    current = node
-    function = None
-    while current is not module:
-        current = parents.get(id(current))
-        if current is None:
-            return False
-        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            function = current
-            break
-    if function is None or len(function.decorator_list) != 1:
-        return False
-    aliases = audit._scope_security_aliases(
-        audit._module_security_aliases(module), module
-    )
-    parameters = _async_runner_fixture_consumer_shape(function, module, aliases, audit)
-    return parameters is not None and any(node is item for item in parameters.elts)
-
-
-def _closed_capability_use_proof(
-    scope,
-    binding,
-    origin,
-    uses,
-    *,
-    origin_scope=None,
-    audit=None,
-    source=None,
-    source_sha256=None,
-    api=None,
-):
-    """Prove a bounded binding has one source origin and only exact named uses."""
-    origin_scope = scope if origin_scope is None else origin_scope
-    if not isinstance(scope, ast.AST) or not isinstance(origin_scope, ast.AST):
-        return None
-    scope_nodes = _bounded_ast_nodes(scope)
-    if scope_nodes is None:
-        return None
-    origin_nodes = (
-        scope_nodes if origin_scope is scope else _bounded_ast_nodes(origin_scope)
-    )
-    if origin_nodes is None or origin not in origin_nodes:
-        return None
-    if not _capability_uses_match(scope_nodes, binding, uses):
-        return None
-    if _scope_has_reflective_capability_access(scope_nodes):
-        return None
-    origin_position = _ast_position(origin)
-    use_positions = sorted(
-        (_ast_position(item) for item in uses),
-        key=lambda position: (position["line"], position["column"]),
-    )
-    proof = {
-        "status": "CLOSED",
-        "binding": binding,
-        "origin": origin_position,
-        "uses": use_positions,
-    }
-    if api is not None:
-        proof["api"] = api
-    if source is not None:
-        proof["source"] = source
-    if source_sha256 is not None:
-        if not _is_sha256(source_sha256):
-            return None
-        proof["sha256"] = source_sha256
-    return proof
-
-
-def _bounded_ast_nodes(scope):
-    """Walk an AST only up to the shared proof node limit."""
-    nodes = []
-    for node in ast.walk(scope):
-        if len(nodes) >= MAX_AST_NODES:
-            return None
-        nodes.append(node)
-    return nodes
-
-
-def _capability_uses_match(scope_nodes, binding, uses):
-    """Match every binding occurrence to the exact source-origin uses."""
-    if not isinstance(binding, str) or not binding or not uses:
-        return False
-    if any(
-        not isinstance(use, ast.Name)
-        or use.id != binding
-        or use not in scope_nodes
-        or not isinstance(use.ctx, (ast.Load, ast.Store))
-        for use in uses
-    ):
-        return False
-    occurrences = [
-        item
-        for item in scope_nodes
-        if isinstance(item, ast.Name) and item.id == binding
-    ]
-    return len(occurrences) == len(uses) and {id(item) for item in occurrences} == {
-        id(item) for item in uses
-    }
-
-
-def _ast_position(node):
-    """Serialize a stable source coordinate for a static capability witness."""
-    return {
-        "line": int(getattr(node, "lineno", 0)),
-        "column": int(getattr(node, "col_offset", 0)),
-    }
-
-
-def _scope_has_reflective_capability_access(nodes):
-    """Fail closed on reflective or dynamic binding access within the proof scope."""
-    reflective_modules = {"builtins", "importlib", "inspect", "runpy", "sys"}
-    reflective_names = _capability_reflection_names() | {"compile"}
-    reflective_attributes = {
-        "__code__",
-        "__closure__",
-        "__delattr__",
-        "__globals__",
-        "__setattr__",
-        "__import__",
-        "compile",
-        "delattr",
-        "eval",
-        "exec",
-        "getattr",
-        "import_module",
-        "setattr",
-    }
-    return any(
-        isinstance(node, ast.Name)
-        and node.id in reflective_names | {"builtins", "importlib", "sys"}
-        or isinstance(node, ast.alias)
-        and node.name in reflective_names | {"builtins", "importlib", "runpy", "sys"}
-        or isinstance(node, ast.ImportFrom)
-        and (
-            node.module in reflective_modules
-            or any(
-                item.name == "*" or item.name in reflective_names for item in node.names
-            )
-        )
-        or isinstance(node, ast.Import)
-        and any(item.name.split(".", 1)[0] in reflective_modules for item in node.names)
-        or isinstance(node, ast.Attribute)
-        and node.attr in reflective_attributes
-        or isinstance(node, ast.Attribute)
-        and node.attr == "modules"
-        for node in nodes
-    )
-
-
 _ASYNC_RUNNER_CONTEXT_SCHEMA = "factory.async-runner-fixture-context.v3"
-_ASYNC_RUNNER_MAX_FIXTURES = 16
 
 
 def async_runner_fixture_context(root, files, snapshots):
@@ -1783,90 +1338,6 @@ def _async_runner_fixture_like(function, tree, aliases, audit):
     return False
 
 
-def _async_runner_fixture_decorator(function, tree, aliases, audit):
-    """Recognize only a directly imported pytest fixture decorator."""
-    return any(
-        audit._resolved_ast_name(value, aliases) == "pytest.fixture"
-        and len(imports := _async_runner_fixture_imports(tree, value)) == 1
-        and not audit._module_has_rebinding(
-            tree, _async_runner_fixture_import_name(imports[0], value), imports[0]
-        )
-        for item in function.decorator_list
-        for value in [item.func if isinstance(item, ast.Call) else item]
-    )
-
-
-def _async_runner_fixture_imports(tree, value):
-    """Reuse exact imported origins for pytest module/fixture bindings."""
-    root = _async_runner_fixture_import_name(None, value)
-    return [
-        statement
-        for statement in tree.body
-        if root
-        and any(
-            local == root and path in {"pytest", "pytest.fixture"}
-            for local, path, _item in (
-                _module_import_alias_candidates(statement, "pytest", "pytest.fixture")
-                or ()
-            )
-        )
-    ]
-
-
-def _async_runner_fixture_import_name(statement, value):
-    """Return the root name of a supported pytest fixture expression."""
-    if isinstance(value, ast.Name):
-        return value.id
-    return getattr(value.value, "id", "") if isinstance(value, ast.Attribute) else ""
-
-
-def _async_runner_fixture_consumer_shape(function, tree, aliases, audit):
-    """Prove pure literal parameter transfer without assuming provider trust."""
-    if (
-        not isinstance(function, ast.FunctionDef)
-        or len(function.decorator_list) != 1
-        or not isinstance(function.decorator_list[0], ast.Call)
-        or len(function.args.args) != 1
-        or function.args.args[0].arg != "request"
-        or function.args.posonlyargs
-        or function.args.kwonlyargs
-        or function.args.vararg
-        or function.args.kwarg
-        or function.args.defaults
-        or function.args.kw_defaults
-    ):
-        return None
-    decorator = function.decorator_list[0]
-    parameters = [item.value for item in decorator.keywords if item.arg == "params"]
-    if (
-        len(parameters) != 1
-        or decorator.args
-        or any(item.arg not in {"params", "ids"} for item in decorator.keywords)
-        or not isinstance(parameters[0], (ast.List, ast.Tuple))
-        or not 1 <= len(parameters[0].elts) <= _ASYNC_RUNNER_MAX_FIXTURES
-        or not _async_runner_fixture_ids(decorator, len(parameters[0].elts))
-        or not all(
-            isinstance(item, (ast.Name, ast.Attribute)) for item in parameters[0].elts
-        )
-        or not _async_runner_fixture_decorator(function, tree, aliases, audit)
-    ):
-        return None
-    body = (
-        function.body[1:] if _async_runner_docstring(function.body) else function.body
-    )
-    if (
-        len(body) != 1
-        or not isinstance(body[0], ast.Return)
-        or not isinstance(body[0].value, ast.Attribute)
-        or not isinstance(body[0].value.value, ast.Name)
-        or body[0].value.value.id != "request"
-        or body[0].value.attr != "param"
-        or any("request" in audit._bound_names(item) for item in function.body)
-    ):
-        return None
-    return parameters[0]
-
-
 def _async_runner_fixture_contract(function, tree, functions, aliases, audit):
     """Resolve providers only after the independent consumer shape is proven."""
     parameters = _async_runner_fixture_consumer_shape(function, tree, aliases, audit)
@@ -1883,30 +1354,6 @@ def _async_runner_fixture_contract(function, tree, functions, aliases, audit):
     ):
         return None
     return alternatives
-
-
-def _async_runner_fixture_ids(decorator, count):
-    """Accept only a literal id list aligned with every declared alternative."""
-    ids = [item.value for item in decorator.keywords if item.arg == "ids"]
-    return not ids or (
-        len(ids) == 1
-        and isinstance(ids[0], (ast.List, ast.Tuple))
-        and len(ids[0].elts) == count
-        and all(
-            isinstance(item, ast.Constant) and isinstance(item.value, str)
-            for item in ids[0].elts
-        )
-    )
-
-
-def _async_runner_docstring(body):
-    """Return whether a function begins with a string docstring."""
-    return bool(
-        body
-        and isinstance(body[0], ast.Expr)
-        and isinstance(body[0].value, ast.Constant)
-        and isinstance(body[0].value.value, str)
-    )
 
 
 def _async_runner_alternative(expression, tree, functions, aliases, audit):
@@ -2209,10 +1656,6 @@ def _serialized_source_position(value):
         type(value.get(key)) is int and value[key] >= minimum
         for key, minimum in (("line", 1), ("column", 0))
     )
-
-
-def _is_sha256(value):
-    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 
 def _nested_async_runner_call(call, name, test, module, aliases, nodes, audit):
@@ -2655,7 +2098,6 @@ MAX_SHARD_CLAIMS = 64
 MAX_SHARD_RECORDS = 256
 MAX_SHARD_LOCATOR_BYTES = 16_384
 MAX_SHARD_ARTIFACT_BYTES = 65_536
-MAX_AST_NODES = 20_000
 MAX_AST_SOURCE_BYTES = 65_536
 MAX_SOURCE_BYTES = 1_048_576
 MIN_TOKENS = 256
@@ -5276,11 +4718,6 @@ def _context_read_only_authority():
 
 def _context_project_fields(row, fields):
     return {key: row[key] for key in fields.split()}
-
-
-def _require(condition, reason):
-    if not condition:
-        raise ValueError(reason)
 
 
 def _invalid(code: str, message: str) -> NoReturn:

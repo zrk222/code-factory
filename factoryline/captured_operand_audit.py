@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .runtime_integrity_audit_base import _late_module
 import ast
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -34,7 +35,7 @@ _COOKIE_NAME_ROLE = "http_cookie_name"
 
 def cookie_name_trace(index, checked_uses):
     """Record exact name operands from closed uses, without source literal values."""
-    from .captured_security_audit import _native_span
+    from .captured_security_audit_base import _native_span
 
     steps = []
     for (reference, path, _), role in checked_uses:
@@ -80,10 +81,8 @@ def _registry_trace_operation(call, role):
 
 def _registry_cookie_name_use(reference, parent, aliases, source, path):
     """Bind a public name to an exact cookie slot on a captured HTTP receiver."""
-    from .captured_security_audit import (
-        _captured_argument_definition,
-        _captured_call_provider,
-    )
+    from .captured_operand_audit import _captured_argument_definition
+    from .captured_security_audit_base import _captured_call_provider
 
     parents = source.parents[path]
     call = parents.get(id(parent)) if isinstance(parent, ast.keyword) else parent
@@ -155,13 +154,13 @@ def _registry_cookie_name_use(reference, parent, aliases, source, path):
 
 def _registry_middleware_request(request, call, aliases, source, path):
     """Bind an unrebound first parameter of a captured FastAPI HTTP middleware."""
-    from .credential_role_constructor_provider import (
+    from .credential_role_constructor_provider_audit_base import (
         _direct_terminal_import,
         _scope_scope_bindings,
         binding_occurrences,
     )
-    from .credential_role_identity_effects import source_symbol_index
-    from .captured_security_audit import (
+    from .credential_role_identity_effects_audit_base import source_symbol_index
+    from .captured_security_audit_base import (
         _captured_call_provider,
         _captured_named_provider_unchanged,
         _text_binding_reads,
@@ -352,7 +351,7 @@ def _captured_literal_argument_origin(argument, call, parents, module):
 
 def _captured_argument_definition(argument, call, parents, module, *, aliases=False):
     """Find the assignment that reaches this argument on the captured branch."""
-    from .credential_role_constructor_provider import (
+    from .credential_role_constructor_provider_audit_base import (
         _binding_precedes_sibling,
         _scope_scope_bindings,
         binding_occurrences,
@@ -412,7 +411,7 @@ def _captured_assignment_targets(assignment, target, *, aliases):
 
 
 def _argument_binding_is_parameter_or_external(name, scope):
-    from .review_audits import _scope_parameters
+    from .review_audits_base import _scope_parameters
 
     return isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
         name in _scope_parameters(scope)
@@ -425,7 +424,7 @@ def _argument_binding_is_parameter_or_external(name, scope):
 
 def captured_log_field_text_closed(expression):
     """Prove that the selected record slot can emit only closed scalar text."""
-    from .semantic_credential_sensor import _security_helper_source_context
+    from .semantic_credential_sensor_audit_base import _security_helper_source_context
 
     selected = _captured_record_read(expression)
     if selected is None:
@@ -487,8 +486,10 @@ class _CapturedRecordText:
         self.remaining = 64
 
     def field(self, expression, path, key, formals):
-        from .credential_role_identity_effects import resolve_source_identity_call
-        from .review_integrity import _lexical_nodes
+        from .credential_role_identity_effects_audit_base import (
+            resolve_source_identity_call,
+        )
+        from .review_integrity_audit_base import _lexical_nodes
 
         self.remaining -= 1
         if self.remaining < 0:
@@ -530,7 +531,7 @@ class _CapturedRecordText:
         )
 
     def scalar(self, expression, path, formals):
-        from .credential_role_constructor_provider import (
+        from .credential_role_constructor_provider_audit_base import (
             _scope_scope_bindings,
             binding_occurrences,
         )
@@ -890,7 +891,7 @@ class _CommandOperandProof:
         self.source_bindings = set()
 
     def inventory_closed(self):
-        from .runtime_audit_integrity import _conditional_module_name
+        from .runtime_integrity_audit_base import _conditional_module_name
 
         paths = self.source.module_paths()
         if paths is None:
@@ -926,8 +927,8 @@ class _CommandOperandProof:
         return True
 
     def providers_closed(self, *, readonly_argument=None):
-        from . import review_audits as audit
-        from .credential_role_constructor_provider import (
+        audit = _late_module("review_audits")
+        from .credential_role_constructor_provider_audit_base import (
             _captured_terminal_provider_mutation,
         )
 
@@ -956,7 +957,9 @@ class _CommandOperandProof:
         return True
 
     def scope(self, path, node):
-        from .credential_role_constructor_provider import _scope_scope_bindings
+        from .credential_role_constructor_provider_audit_base import (
+            _scope_scope_bindings,
+        )
 
         return _scope_scope_bindings(
             node, self.source.parents[path], self.source.snapshots[path]
@@ -964,7 +967,7 @@ class _CommandOperandProof:
 
     def resolve(self, path, expression, scope=None):
         """Resolve exact reads, including a captured wildcard re-export."""
-        from .credential_role_constructor_provider import binding_occurrences
+        from .credential_role_constructor_provider_audit_base import binding_occurrences
 
         if not self.reference_scope_closed(path, expression, scope):
             return None
@@ -1027,7 +1030,7 @@ class _CommandOperandProof:
         return self.bindings[key]
 
     def lookup_binding(self, path, name, trail):
-        from .credential_role_constructor_provider import binding_occurrences
+        from .credential_role_constructor_provider_audit_base import binding_occurrences
 
         tree = self.source.snapshots[path]
         bindings = binding_occurrences(tree.body, name)
@@ -1099,7 +1102,7 @@ class _CommandOperandProof:
         return module + "." + selected
 
     def wildcard_binding(self, module, name, trail):
-        from .credential_role_constructor_provider import binding_occurrences
+        from .credential_role_constructor_provider_audit_base import binding_occurrences
 
         target = self.modules.get(module)
         if target is None:
@@ -1148,7 +1151,9 @@ class _CommandOperandProof:
         return True
 
     def call_sites(self, declaration_path, declaration):
-        from .credential_role_constructor_provider import _scope_scope_bindings
+        from .credential_role_constructor_provider_audit_base import (
+            _scope_scope_bindings,
+        )
 
         calls = []
         exact = declaration_path, declaration
@@ -1186,7 +1191,7 @@ class _CommandOperandProof:
         return names
 
     def command(self, path, node):
-        from .intent_quality import bound_sink_argument
+        from .test_oracle_misuse_audit_base import bound_sink_argument
 
         if not self.check_call(path, node, "os.system", 1):
             return None
@@ -1274,7 +1279,7 @@ class _CommandOperandProof:
         )
 
     def generated_actual(self, site, owner, parameter):
-        from .review_integrity import bind_source_call
+        from .review_integrity_audit_base import bind_source_call
 
         path, reference, call = site
         if not isinstance(call, ast.Call) or call.func is not reference:
@@ -1440,7 +1445,7 @@ class _CommandOperandProof:
         return None
 
     def field_before(self, path, constructor, use, receiver, field):
-        from .credential_role_constructor_provider import binding_dominates
+        from .credential_role_constructor_provider_audit_base import binding_dominates
 
         parents = self.source.parents[path]
         writes = self.field_writes(path, constructor, receiver, field)
@@ -1460,7 +1465,7 @@ class _CommandOperandProof:
         return values[0].value
 
     def field_writes(self, path, constructor, receiver, field):
-        from .credential_role_constructor_provider import binding_occurrences
+        from .credential_role_constructor_provider_audit_base import binding_occurrences
 
         cls = self.source.parents[path].get(id(constructor))
         if not isinstance(cls, ast.ClassDef) or binding_occurrences(cls.body, field):
@@ -1570,7 +1575,7 @@ class _CommandOperandProof:
     def startup_actual(
         self, path, reference, call, constructor, formal, key, dictionary_slots
     ):
-        from .review_integrity import bind_source_call
+        from .review_integrity_audit_base import bind_source_call
 
         if not isinstance(call, ast.Call) or call.func is not reference:
             return False
@@ -1684,8 +1689,8 @@ def _command_matching_reference(item, names):
 
 
 def _command_unrebound_parameter(function, name):
-    from .credential_role_constructor_provider import binding_occurrences
-    from .review_audits import _scope_parameters
+    from .credential_role_constructor_provider_audit_base import binding_occurrences
+    from .review_audits_base import _scope_parameters
 
     return (
         name in _scope_parameters(function)
@@ -1698,7 +1703,7 @@ def _command_unrebound_parameter(function, name):
 
 
 def _command_branch_assignment(reference, use, parents, scope):
-    from .credential_role_constructor_provider import binding_occurrences
+    from .credential_role_constructor_provider_audit_base import binding_occurrences
 
     if (
         not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -1745,7 +1750,7 @@ def _command_if_context(use, parents, scope):
 
 
 def _command_direct_class(cls, module):
-    from .credential_role_constructor_provider import binding_occurrences
+    from .credential_role_constructor_provider_audit_base import binding_occurrences
 
     return (
         isinstance(cls, ast.ClassDef)
@@ -1805,7 +1810,7 @@ def _command_name(node, name):
 
 
 def _command_method(cls, name):
-    from .credential_role_constructor_provider import binding_occurrences
+    from .credential_role_constructor_provider_audit_base import binding_occurrences
 
     rows = binding_occurrences(cls.body, name)
     if (
@@ -1968,7 +1973,7 @@ def _command_constructor_receiver_reads(
     constructor, cls, dispatch, receiver, normalizer_arg, formal, parents
 ):
     """Close self access before dispatch and bind built-in dictionary reads."""
-    from .credential_role_constructor_provider import binding_occurrences
+    from .credential_role_constructor_provider_audit_base import binding_occurrences
 
     dictionary_slots = set()
     limit = (dispatch.lineno, dispatch.col_offset)
@@ -2009,7 +2014,7 @@ def _command_inert_receiver_member(member, parents):
 
 
 def _command_receiver_dictionary(member, constructor, receiver, formal, parents):
-    from .credential_role_constructor_provider import binding_dominates
+    from .credential_role_constructor_provider_audit_base import binding_dominates
 
     access = parents.get(id(member))
     call = parents.get(id(access))
@@ -2097,11 +2102,11 @@ _COMMAND_PROOF_METHODS = tuple(
 
 def command_operand_proof_helpers():
     """Fingerprint actual producer and verifier lookup slots used by the proof."""
-    from . import credential_role_constructor_provider as provider
-    from . import intent_quality as intent
-    from . import review_audits as audit
-    from . import review_integrity as binding
-    from . import runtime_audit_integrity as runtime
+    from . import credential_role_constructor_provider_audit_base as provider
+    from . import test_oracle_misuse_audit_base as intent
+    from . import review_audits_base as audit
+    from . import review_integrity_audit_base as binding
+    from . import runtime_integrity_audit_base as runtime
 
     return (
         captured_command_operand_proof,
@@ -2134,8 +2139,8 @@ def captured_installer_prerequisite(index, path, node):
     """Observe the captured manifest prerequisite without resolving the launch cwd."""
     from hashlib import sha256
 
-    from .pytest_collection_audit import captured_pytest_documents
-    from .runtime_audit_integrity import _source_span
+    from .pytest_collection_audit_base import captured_pytest_documents
+    from . import node_span as _source_span
 
     if not _command_call_shape(node, 1) or len(index.snapshots) > 128:
         return None
@@ -2274,7 +2279,7 @@ def _installer_required_header_absent(manifest, expected):
 
 
 def _installer_providers_closed(index, path, node, search, flag):
-    from .credential_role_constructor_provider import binding_occurrences
+    from .credential_role_constructor_provider_audit_base import binding_occurrences
 
     module = index.snapshots[path]
     if any(binding_occurrences(module.body, name) for name in ("open", "ValueError")):
@@ -2299,7 +2304,7 @@ def _installer_providers_closed(index, path, node, search, flag):
 
 
 def _installer_provider_import_precedes(module, expression):
-    from .credential_role_constructor_provider import binding_occurrences
+    from .credential_role_constructor_provider_audit_base import binding_occurrences
 
     root = expression
     while isinstance(root, ast.Attribute):
@@ -2316,9 +2321,9 @@ def installer_prerequisite_helpers():
     """Declare the live prerequisite-analysis dependencies for replay caching."""
     from hashlib import sha256
 
-    from .credential_role_constructor_provider import binding_occurrences
-    from .pytest_collection_audit import captured_pytest_documents
-    from .runtime_audit_integrity import _source_span
+    from .credential_role_constructor_provider_audit_base import binding_occurrences
+    from .pytest_collection_audit_base import captured_pytest_documents
+    from . import node_span as _source_span
 
     return (
         captured_installer_prerequisite,
@@ -2362,7 +2367,8 @@ class _RepresentationValue:
 
 def captured_local_representation_proof(index, path, node):
     """Prove one reconstructive eval operand using only bounded captured Python AST."""
-    from .runtime_audit_integrity import _exact_source_call, _source_span
+    from .runtime_integrity_audit_base import _exact_source_call
+    from . import node_span as _source_span
 
     if _representation_receiver(node) is None or not index.validate(path):
         return None
@@ -2428,7 +2434,7 @@ def _representation_assertion(tree, call):
 
 
 def _representation_providers_closed(index, target, tree, call):
-    from .finite_capture import _fixed_eval_builtin_source_clear
+    from .finite_capture_audit_base import _fixed_eval_builtin_source_clear
 
     for path in index.snapshots:
         if not index.validate(path) or index.relative(path) is None:
@@ -2930,8 +2936,9 @@ _LOCAL_REPRESENTATION_METHODS = tuple(
 
 def captured_local_representation_helpers():
     """Expose the live callable bindings that control representation refutation."""
-    from .finite_capture import _fixed_eval_builtin_source_clear
-    from .runtime_audit_integrity import _exact_source_call, _source_span
+    from .finite_capture_audit_base import _fixed_eval_builtin_source_clear
+    from .runtime_integrity_audit_base import _exact_source_call
+    from . import node_span as _source_span
 
     return (
         captured_local_representation_proof,
@@ -3639,7 +3646,7 @@ def _reach_call_and_parents(func, finding):
 
 
 def _parameter_reaches_read(name, scope, parents, closure_writes):
-    from .credential_role_constructor_provider import (
+    from .credential_role_constructor_provider_audit_base import (
         binding_dominates,
         binding_occurrences,
     )
@@ -3663,8 +3670,8 @@ def _reach_shell_sequence_command(operand, call, finding):
     if finding["code"] != "SECURITY_SHELL_COMMAND" or not operand.elts:
         return None
 
-    from .finite_capture import shell_execution_calls
-    from .review_integrity import shell_execution_enabled
+    from .finite_capture_audit_base import shell_execution_calls
+    from .review_integrity_audit_base import shell_execution_enabled
 
     if finding.get(
         "call"

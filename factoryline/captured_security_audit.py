@@ -35,6 +35,11 @@ from urllib.parse import urlsplit
 from .captured_security_audit_base import (
     _native_span as _native_span,
 )
+from .captured_security_audit_base import (
+    _captured_named_provider_unchanged as _captured_named_provider_unchanged,
+    _captured_call_provider as _captured_call_provider,
+    _text_binding_reads as _text_binding_reads,
+)
 
 
 def captured_django_startup_body(node):
@@ -345,40 +350,6 @@ def _captured_module_text_unchanged(
     )
 
 
-def _captured_named_provider_unchanged(
-    index, owner, name, providers=(), *, readonly_argument=None, readonly_nodes=()
-):
-    from . import review_audits as audit
-    from .credential_role_constructor_provider import (
-        _captured_terminal_provider_mutation,
-    )
-    from .runtime_audit_integrity import _conditional_module_name
-
-    paths = index.module_paths()
-    if paths is None:
-        return False
-    bindings = [
-        (_conditional_module_name(module) + "." + name, (owner, name))
-        for module, path in paths.items()
-        if path == owner
-    ]
-    if not bindings:
-        return False
-    canonical, local = bindings[0]
-    return not _captured_terminal_provider_mutation(
-        index,
-        audit,
-        canonical,
-        local_binding=local,
-        additional_bindings=(
-            *bindings[1:],
-            *((provider, None) for provider in providers),
-        ),
-        readonly_argument=readonly_argument,
-        readonly_nodes=readonly_nodes,
-    )
-
-
 def captured_module_text(site, reference):
     """Read a bound source constant without assuming that a mutable alias is current."""
     source = _captured_immutable_module_text(site, reference.id)
@@ -643,19 +614,6 @@ _CREDENTIAL_LOCATOR_PROVIDERS = frozenset(
     for module in ("fastapi.security", "fastapi.security.api_key")
     for name in ("APIKeyHeader", "APIKeyQuery", "APIKeyCookie")
 )
-
-
-def _captured_call_provider(call, aliases, source, path):
-    """Resolve one imported callable only when its lexical root stays unshadowed."""
-    from . import review_audits as audit
-    from .credential_role_constructor_provider import _presentation_provider_shadow
-    from .mock_fixture_provenance import _root_name
-    from .security_configuration import _canonical
-
-    root = _root_name(call.func)
-    if not root or _presentation_provider_shadow(call.func, root, source, path, audit):
-        return None
-    return _canonical(call, aliases)
 
 
 def _registry_locator_use(keyword, call, aliases, source, path):
@@ -2524,33 +2482,6 @@ def _captured_text_operand(source, symbols, path, function, expression):
         and _captured_module_text_unchanged(source, owner, target, immutable)
         else None
     )
-
-
-def _text_binding_reads(source, symbols, selected, name):
-    from .credential_role_identity_effects import _enclosing_function
-    from .mock_fixture_provenance import _app_source_symbol
-
-    reads = set()
-    for path, tree in source.snapshots.items():
-        if not source.validate(path):
-            return None
-        parents = source.parents[path]
-        for ref in ast.walk(tree):
-            candidate = (
-                ref.id if isinstance(ref, ast.Name) else getattr(ref, "attr", "")
-            )
-            if (name is not None and candidate != name) or not isinstance(
-                getattr(ref, "ctx", None), ast.Load
-            ):
-                continue
-            if (
-                _app_source_symbol(
-                    symbols, path, ref, _enclosing_function(ref, parents)
-                )
-                == selected
-            ):
-                reads.add(ref if name is not None else (ref, path))
-    return reads
 
 
 def _captured_builtin_copy_kind(scope, path, callee):
