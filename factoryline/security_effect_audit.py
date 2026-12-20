@@ -483,11 +483,32 @@ def _declaration_bindings(nodes, names):
     }
 
 
-def _native_span(node):
-    span = [
+def _source_span(node):
+    """Source span as [lineno, col, end_lineno, end_col]; the same as ``node_span``."""
+    return [
         getattr(node, key, None)
         for key in ("lineno", "col_offset", "end_lineno", "end_col_offset")
     ]
+
+
+def _exact_source_call(source_bytes, node):
+    """Return the source call only when its complete AST and span match."""
+    try:
+        tree = ast.parse(source_bytes)
+    except (SyntaxError, ValueError, TypeError, RecursionError):
+        return None
+    matches = [
+        item
+        for item in ast.walk(tree)
+        if isinstance(item, ast.Call) and _source_span(item) == _source_span(node)
+    ]
+    if len(matches) != 1 or ast.dump(matches[0]) != ast.dump(node):
+        return None
+    return tree, matches[0]
+
+
+def _native_span(node):
+    span = _source_span(node)
     if (
         any(type(value) is not int for value in span)
         or span[0] < 1

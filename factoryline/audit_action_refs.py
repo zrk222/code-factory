@@ -17,7 +17,7 @@ from typing import Any
 from pathlib import Path
 
 from .runtime_audit_common import canonical_bytes
-from .security_effect_audit import _declaration_bindings
+from .import_context import _declaration_bindings
 from .repo_coordination import (
     _STATIC_SCAN_DISK_MAX_ENTRIES,
     _static_scan_cache_dir,

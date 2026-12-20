@@ -141,22 +141,6 @@ def node_span(node):
     ]
 
 
-def _exact_source_call(source_bytes, node):
-    """Return the source call only when its complete AST and span match."""
-    try:
-        tree = ast.parse(source_bytes)
-    except (SyntaxError, ValueError, TypeError, RecursionError):
-        return None
-    matches = [
-        item
-        for item in ast.walk(tree)
-        if isinstance(item, ast.Call) and node_span(item) == node_span(node)
-    ]
-    if len(matches) != 1 or ast.dump(matches[0]) != ast.dump(node):
-        return None
-    return tree, matches[0]
-
-
 _WINDOWS_RESERVED_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
     | {

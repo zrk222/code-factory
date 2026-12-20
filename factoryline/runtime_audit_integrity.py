@@ -2,6 +2,7 @@
 
 import ast
 from .import_context import (
+    _exact_source_call as _exact_source_call,
     _full_repository_workspace_security_context as _full_repository_workspace_security_context,
 )
 
@@ -13,7 +14,6 @@ from typing import Any
 from pathlib import Path
 
 from .runtime_audit_common import RuntimeAuditError
-from . import _exact_source_call as _exact_source_call
 from .runtime_audit_policy import (
     LANES as LANES,
     index_executions as index_executions,
