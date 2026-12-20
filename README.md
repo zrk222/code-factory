@@ -83,11 +83,11 @@ In [T3 Code](docs/T3_CODE.md), run First Proof and follow live brick activity be
 ### 10 reasons for beginners
 
 1. **Start with a real change.** Stage one edit and run `factory check --staged` to see what needs attention before you commit.
-2. **Get help as you go.** Open `factoryd --panel` in a trusted project. Guided mode explains the next step and when you need to decide.
+2. **Get one clear next step.** Open `factoryd --panel` in a trusted project. Checks run automatically. Use **Change settings** to switch to manual checks.
 3. **Learn why a passing test can miss a bug.** First Proof deliberately breaks a rule in a temporary copy. See whether your test notices.
 4. **Catch a risky upload.** Launch Check can flag a staged environment file containing server keys and explain how to keep it out of the commit.
 5. **Describe what done means.** Use SpecLine to turn “free shipping from $50” into examples for $49.99, $50 and $50.01.
-6. **Build in steps.** Start an Assembly mission for one feature. ForgeLine checks the proposed change against the plan you approved.
+6. **Build one feature at a time.** Start an Assembly mission. ForgeLine checks the change against your approved plan.
 7. **Make tricky rules visible.** HSF turns decisions into a table so you can check exactly who qualifies for a discount.
 8. **Improve the first screen.** Prestige points out design problems you can investigate in a rendered preview.
 9. **Prepare a mobile handoff.** AppForge connects build and device evidence so you can see which tests or store materials are missing.
@@ -301,14 +301,15 @@ configuration and scanner fingerprint. A blocked request clears the cache.
 ### From a staged change to a local package
 
 Run `factory live --assist` in a trusted Git workspace. Open the printed
-loopback URL and keep the terminal running. This standalone view prepares
-a staged scan when the index changes. An empty index disables **Recheck staged**
+loopback URL and keep the terminal running. By default the assistant checks
+each new staged change locally. **Change settings** lets you switch to manual
+checks. The workspace remembers that choice after a restart. An empty index disables **Recheck staged**
 and earns no credit. The button uses the same
 offline check and revalidates the inputs. Preparation alone awards no credit.
 A click during preparation queues one recheck. Standard Live and embedded IDE
 views remain read-only. Stop the standalone session with Ctrl+C.
 
-**Guided** explains the next action. **Pro** keeps the controls compact.
+**Guided** explains the next action. **Professional** shows timing and evidence.
 **Mission control** shows resource shares, the current package check and
 the last seven UTC days. The streak counts distinct passing changes since
 the last non-pass. A boss win requires a verified repair after at least two

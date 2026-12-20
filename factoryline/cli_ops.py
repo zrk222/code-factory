@@ -3779,11 +3779,14 @@ def _record_auto_audit(root, directory, row, report):
 class AutoAudit:
     """Serialize local checks. The opt-in assembly runs in a separate bounded child."""
 
-    def __init__(self, root, directory, request, pool, feature):
+    def __init__(self, root, directory, request, pool, feature, *, policy=None):
         from threading import Event, Lock
 
         self.stop, self.control = Event(), Lock()
-        self.paused = self.manual = self.queued = self.busy = False
+        self.policy = policy
+        mode, self.paused = policy(root) if policy else ("auto_resolve_safe", False)
+        self.manual = mode == "human_approval"
+        self.queued = self.busy = False
         self.auto_count = 0
         self.saves = {}
         self.root, self.directory, self.request = root, directory, request
@@ -3820,10 +3823,14 @@ class AutoAudit:
         if reset_breaker is not False:
             raise ValueError("No reset available")
         with self.control:
-            if resolution_mode is not None:
-                self.manual = resolution_mode == "human_approval"
-            if paused is not None:
-                self.paused = paused
+            mode = resolution_mode or (
+                "human_approval" if self.manual else "auto_resolve_safe"
+            )
+            next_paused = self.paused if paused is None else paused
+            if self.policy and (resolution_mode is not None or paused is not None):
+                self.policy(self.root, (mode, next_paused))
+            self.manual = mode == "human_approval"
+            self.paused = next_paused
             self.queued = not (self.manual or self.paused)
         return self.ops_status()
 

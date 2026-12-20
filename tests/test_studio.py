@@ -7121,6 +7121,16 @@ def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
             health = connection.getresponse()
             assert health.status == 200
             assert json.loads(health.read()) == activity_identity(tmp_path)
+            from unittest.mock import patch
+
+            with patch("factoryline.studio._viewer_outdated", return_value=True):
+                connection.request("GET", "/api/live/health")
+                stale = connection.getresponse()
+                assert stale.status == 409
+                assert json.loads(stale.read())["code"] == "VIEWER_OUTDATED"
+                connection.request("GET", "/activity?view=guided")
+                page = connection.getresponse().read()
+                assert b"out of date" in page and b"local-proof" not in page
             connection.request("GET", "/api/live")
             response = connection.getresponse()
             assert response.status == 403
@@ -7318,7 +7328,11 @@ def test_live_build_identity_covers_assets_and_is_stable_per_process(
             before = (
                 live.viewer_template(name, "first") if name.endswith(".html") else None
             )
+            from factoryline.studio import _viewer_outdated
+
+            assert not _viewer_outdated()
             asset.write_bytes(asset.read_bytes() + b" ")
+            assert _viewer_outdated()
             assert fingerprint() == original
             if before:
                 assert live.viewer_template(name, "first") == before
@@ -9172,6 +9186,13 @@ def test_live_completed_review_supersedes_only_exact_staged_scan_timeout(
 ):
     from factoryline import live_activity as live
 
+    advice = live.REPAIR_ACTIONS["staged_latency"]
+    assert "--budget 300" not in advice
+    assert "--watch" in advice and "coverage" in advice
+    panel = (
+        Path(live.__file__).with_name("studio_live.html").read_text(encoding="utf-8")
+    )
+    assert "--budget 300" not in panel
     directory = live.live_directory(tmp_path, create=True)
 
     def finish(verdict, lanes, repair=None, scope="staged", legacy=False):
@@ -9446,10 +9467,19 @@ def test_auto_audit_live_progressive_disclosure(tmp_path):
             page.goto("http://studio.test/activity?view=guided&panel=1")
             expect = api.expect
             expect(page.locator("#audit-state")).to_have_text("OFF")
-            expect(page.locator("#audit-start")).to_have_text("Set up automatic checks")
+            expect(page.locator("#audit-start")).to_be_hidden()
+            expect(page.locator("#audit-paths")).to_be_hidden()
+            expect(page.locator("#audit-launch > summary")).to_have_text(
+                "Change settings"
+            )
+            expect(page.locator("#audit-policy")).to_be_hidden()
             for width, height in ((483, 686), (360, 800)):
                 page.set_viewport_size({"width": width, "height": height})
-                for control in ("#factory-reward", ".foundry-scene", "#audit-start"):
+                for control in (
+                    "#factory-reward",
+                    ".foundry-scene",
+                    "#audit-launch > summary",
+                ):
                     expect(page.locator(control)).to_be_in_viewport(ratio=1)
                 assert page.evaluate(
                     "document.documentElement.scrollWidth <= innerWidth"
@@ -9466,6 +9496,8 @@ def test_auto_audit_live_progressive_disclosure(tmp_path):
             expect(page.locator("#factory-reward")).to_be_visible()
             expect(page.locator("#audit-copy")).to_be_hidden()
             expect(page.locator("#audit-command")).to_be_hidden()
+            page.locator("#audit-launch > summary").press("Enter")
+            expect(page.locator("#audit-paths")).to_be_visible()
             page.locator("#audit-start").click()
             expect(page.locator("#audit-setup")).to_be_visible()
             expect(page.locator("#audit-command")).to_have_value("factoryd --panel")
@@ -9558,9 +9590,33 @@ def test_auto_audit_live_progressive_disclosure(tmp_path):
             expect(page.locator("#audit-launch > summary")).to_be_focused()
             assert page.evaluate("document.body.scrollWidth <= innerWidth")
             assert not writes and not errors
+            page.locator('[data-cf-set-mode="factory"]').click()
             frame["assistant"] = {"state": "READY"}
-            frame["ops"] = {"factoryd": True, "paused": False}
+            frame["ops"] = dict(
+                factoryd=True, paused=False, resolution_mode="auto_resolve_safe"
+            )
+            frame["auto_audit"] = {"state": "WATCHING"}
             page.reload()
+            expect(page.locator("#audit-paths")).to_be_hidden()
+            expect(page.locator("#audit-loop")).to_have_text("Automatic checks on")
+            expect(page.locator("#audit-run")).to_be_hidden()
+            page.locator("#audit-launch > summary").click()
+            expect(page.locator("#audit-policy")).to_be_checked()
+            page.evaluate("""() => {
+                clearTimeout(timer);
+                paintAutoAudit({state:"OFF"});
+                paintAuditControls({...latestLive.ops, factoryd:false}, "OFF");
+            }""")
+            expect(page.locator("#audit-heading")).to_have_text("Automatic checks on")
+            expect(page.locator("#audit-state")).to_be_hidden()
+            expect(page.locator("#audit-guidance")).to_contain_text("stage")
+            page.evaluate("""() => {
+                paintAutoAudit({state:"BLOCK",scope:"staged"});
+                paintAuditControls(latestLive.ops,"BLOCK");
+            }""")
+            expect(page.locator("#audit-state")).to_be_visible()
+            expect(page.locator("#audit-state")).to_have_text("BLOCK")
+            assert not writes
             expect(page.locator("#audit-start")).to_have_text(
                 "Check staged changes now"
             )
@@ -9614,7 +9670,7 @@ def test_live_ops_health_and_semi_autonomous_circuit_breaker(tmp_path):
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         assistant = LiveAssistant(tmp_path, directory, "terminal", request, pool, index)
-        assert assistant.ops_status()["resolution_mode"] == "human_approval"
+        assert assistant.ops_status()["resolution_mode"] == "auto_resolve_safe"
         handler = type(
             "AssistedOps",
             (_AssistedActivityHandler,),
@@ -9738,6 +9794,115 @@ def test_live_stream_policy_refuses_invalid_updates_and_wakes_only_on_write(tmp_
     assert live.wait_for_live_change(generation, timeout=0) == generation
     live.write_live_record(tmp_path / "a.json", {"status": "finished"})
     assert live.wait_for_live_change(generation, timeout=0) > generation
+
+
+def test_local_assistant_runs_default_offline_check_once_per_stamp(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from factoryline import compat_sha
+    from factoryline.cli_studio import LiveAssistant
+    from factoryline.live_activity import live_directory
+
+    index = tmp_path / "index"
+    index.write_bytes(b"first")
+    calls = []
+
+    def request(verb):
+        calls.append(verb)
+        if verb == "prepare":
+            return {"state": "READY"}
+        result = dict(
+            schema="factory.check.v1",
+            verdict="BLOCK",
+            scope="staged",
+            task=None,
+            elapsed_ms=5,
+            lanes=[],
+            snapshot={"change_sha256": "a" * 64},
+            release_approval=False,
+        )
+        return dict(result, receipt_sha256=compat_sha(result))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        assistant = LiveAssistant(
+            tmp_path,
+            live_directory(tmp_path, create=True),
+            "terminal",
+            request,
+            pool,
+            index,
+        )
+        assistant.status(now=0)
+        assistant.status(now=2)
+        assistant.pending.result(timeout=4)
+        assistant.status(now=3)
+        assistant.pending.result(timeout=4)
+        assistant.status(now=4)
+        assistant.status(now=5)
+        assert calls == ["prepare", "check"]
+        assert assistant.ops_status()["auto_rechecks_triggered"] == 1
+        assert assistant.ops_status()["last_verdict"] == "BLOCK"
+
+
+def test_local_assistant_policy_remembers_workspace_opt_out(tmp_path, monkeypatch):
+    from factoryline import cli_ops
+    from factoryline.cli_studio import LiveAssistant, _local_check_policy
+    from factoryline.live_activity import app_scope, live_directory
+
+    def assistant():
+        return LiveAssistant(
+            tmp_path,
+            live_directory(tmp_path, create=True),
+            "terminal",
+            None,
+            None,
+            None,
+        )
+
+    first = assistant()
+    assert first.ops_status()["resolution_mode"] == "auto_resolve_safe"
+    first.set_policy(resolution_mode="human_approval", paused=True)
+    with app_scope("another-app"):
+        next_session = assistant()
+        assert next_session.ops_status()["resolution_mode"] == "human_approval"
+        assert next_session.ops_status()["paused"]
+        monkeypatch.setattr(cli_ops, "_audit_git_paths", lambda _: ())
+        watcher = cli_ops.AutoAudit(
+            tmp_path,
+            live_directory(tmp_path),
+            None,
+            None,
+            None,
+            policy=_local_check_policy,
+        )
+        assert watcher.ops_status()["resolution_mode"] == "human_approval"
+        assert watcher.ops_status()["paused"]
+        watcher.set_policy(resolution_mode="auto_resolve_safe", paused=False)
+    restarted = assistant()
+    assert restarted.ops_status()["resolution_mode"] == "auto_resolve_safe"
+    assert not restarted.ops_status()["paused"]
+
+
+def test_local_assistant_policy_rejects_linked_preference(tmp_path):
+    import os
+    from factoryline.cli_studio import LiveAssistant
+    from factoryline.live_activity import live_directory
+
+    directory = live_directory(tmp_path, create=True)
+    assistant = LiveAssistant(tmp_path, directory, "terminal", None, None, None)
+    assistant.set_policy(resolution_mode="human_approval", paused=True)
+    policy = tmp_path / ".factory" / "live-policy" / "checks.json"
+    outside = tmp_path / "outside.json"
+    outside.write_bytes(policy.read_bytes())
+    policy.unlink()
+    os.link(outside, policy)
+    original = outside.read_bytes()
+    restarted = LiveAssistant(tmp_path, directory, "terminal", None, None, None)
+    assert restarted.ops_status()["resolution_mode"] == "human_approval"
+    assert restarted.ops_status()["paused"]
+    with pytest.raises(ValueError):
+        restarted.set_policy(resolution_mode="auto_resolve_safe", paused=False)
+    assert restarted.ops_status()["paused"]
+    assert outside.read_bytes() == original
 
 
 def test_stage_receipt_refuses_an_unrelated_run_manifest(tmp_path):

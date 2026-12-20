@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="light" data-cf-mode="factory" data-view="guided">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -896,7 +896,7 @@
     [data-panel="true"] header.bar {position:static;gap:8px;margin:0;padding:0;background:none;box-shadow:none}
     [data-panel="true"] .brand {gap:8px}
     [data-panel="true"] .brand-mark {width:32px;height:32px;border-radius:9px}
-    [data-panel="true"] h1 {font-size:1.42rem;line-height:1.25}
+    [data-panel="true"] h1 {font-size:1.42rem;line-height:1.5}
     [data-panel="true"] .subtitle,
     [data-panel="true"] :is(.live-flow-tag,.brick-head .kbd) {display:none}
     [data-panel="true"] .controls {width:100%;gap:5px}
@@ -1558,7 +1558,7 @@
       max-width: 1220px; padding: 8px 14px 8px; min-height: 0;
     }
     html[data-cf-mode="balanced"] .bar { gap: 8px; }
-    html[data-cf-mode="balanced"] h1 { font-size: 1.32rem; line-height: 1.2; }
+    html[data-cf-mode="balanced"] h1 { font-size: 1.32rem; line-height: 1.5; }
     html[data-cf-mode="balanced"] .brand-mark { width: 30px; height: 30px; border-radius: 8px; }
     html[data-cf-mode="balanced"] .summary {
       grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 6px;
@@ -1684,7 +1684,16 @@
     [data-cf-mode="factory"] #view-hint,
     [data-cf-mode="factory"] .subtitle,
     [data-cf-mode="factory"] .controls:has(#factory-tools[aria-expanded="false"]) #stream-badge,
-    [data-cf-mode="factory"] #audit-steps[data-selecting="true"] {display:none}
+    [data-cf-mode="factory"] #audit-steps[data-selecting="true"],
+    [data-cf-mode="factory"] #audit-run,
+    [data-cf-mode="factory"] #audit-steps[data-watching="true"],
+    [data-cf-mode="factory"] #auto-audit[data-simple="true"] :is(#audit-scope,#audit-metrics,#audit-loop),
+    [data-cf-mode="factory"]:has(#factory-tools[aria-expanded="false"]) :is(#ops-strip,#ops-explain,#ops-events-wrap) {display:none}
+    [data-cf-mode="factory"] #auto-audit[data-simple="true"] #audit-transport {display:none}
+    [data-cf-mode="factory"] #audit-launch > summary {color:var(--accent);width:fit-content}
+    #audit-setting {display:flex;align-items:center;gap:8px;min-height:44px;cursor:pointer}
+    #audit-policy {width:20px;height:20px;accent-color:var(--accent)}
+    #audit-policy:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
     [data-cf-mode="factory"] #foundry-floor {margin:10px 0;gap:6px;min-width:0}
     [data-cf-mode="factory"] #factory-reward {
       display:flex;align-items:center;gap:10px;min-width:0;min-height:40px;
@@ -1699,7 +1708,14 @@
       #factory-reward .xp-fill {transition:width .4s ease}
       #factory-reward.win .medal {animation:crest-rise .7s ease-out}
     }
-    [data-cf-mode="factory"] #auto-audit {gap:6px;padding:10px 12px;margin:8px 0}
+    [data-cf-mode="factory"] #auto-audit {gap:4px;padding:10px 12px;margin:8px 0}
+    [data-cf-mode="factory"] #audit-guide:has(#audit-decision[hidden]):has(#audit-steps:is([data-selecting="true"],[data-watching="true"])) {display:none}
+    [data-cf-mode="factory"] #audit-heading {display:flex;align-items:center;gap:8px}
+    [data-cf-mode="factory"] #auto-audit[data-auto="true"] #audit-heading::before {content:"";width:8px;height:8px;border-radius:50%;background:var(--accent)}
+    [data-panel="true"][data-cf-mode="factory"] #appforge-gallery span,
+    [data-panel="true"][data-cf-mode="factory"] #theme-toggle .report-track {display:none}
+    [data-panel="true"][data-cf-mode="factory"] .controls :is(#theme-toggle,#appforge-gallery) {min-width:40px;min-height:44px;justify-content:center;padding-inline:6px}
+    [data-panel="true"][data-cf-mode="factory"] .controls button {padding-inline:7px}
     [data-cf-mode="factory"] #audit-launch {margin:0}
     [data-cf-mode="factory"] #audit-options {margin-top:5px}
     [data-cf-mode="factory"] #foundry-floor[data-empty="true"] .foundry-top {display:none}
@@ -1780,7 +1796,7 @@
     </section>
     <section id="auto-audit" aria-labelledby="audit-heading">
       <div class="audit-head">
-        <h2 id="audit-heading">Auto-audit</h2>
+        <h2 id="audit-heading">Local checks</h2>
         <span id="audit-state" role="status">OFF</span>
       </div>
       <div id="audit-guide">
@@ -1813,8 +1829,9 @@
         <ul id="audit-actions" aria-label="Next actions"></ul>
         <ul id="audit-mutants" aria-label="Surviving mutations"></ul>
       </details>
-      <details id="audit-launch" open>
-        <summary title="Choose a workflow (A)">Choose your workflow</summary>
+      <details id="audit-launch">
+        <summary title="Change settings (A)">Change settings</summary>
+        <label id="audit-setting" hidden><input type="checkbox" id="audit-policy" role="switch"> Check changes automatically</label>
         <div id="audit-paths" role="group" aria-label="Factory workflow">
           <button type="button" data-audit-path="audit" aria-pressed="true">Check my code</button>
           <button type="button" data-audit-path="assembly" aria-pressed="false">Build a feature</button>
@@ -3069,7 +3086,7 @@
         return "No alerts recorded. Coverage is incomplete. Check the receipt for missing lanes before relying on this run.";
       }
       if (row.assembly) return "Inspect the failed Assembly stage and recheck it in the same mission.";
-      if (missingScope(row)) return (row.history_only ? "Earlier result. " : "") + "Original scope unavailable. A new check verifies only its own scope." + (row.receipt_sha256 && row.receipt_sha256===daily?.receipt_sha256 && daily?.review?.repair==="staged_latency" ? " The staged scan timed out. Retry with --budget 300." : "");
+      if (missingScope(row)) return (row.history_only ? "Earlier result. " : "") + "Original scope unavailable. A new check verifies only its own scope." + (row.receipt_sha256 && row.receipt_sha256===daily?.receipt_sha256 && daily?.review?.repair==="staged_latency" ? " The staged scan timed out. Check which step took longest before retrying." : "");
       return row.action === "verify-workers" ? "Check the signed manifest and authorization, then run factory adopt --verify-workers"
         : row.action === "scan" && row.verdict==="INCOMPLETE" ? "Read the missing evidence and worker coverage in the scan output. Repeat the same scan after fixing the gaps."
         : row.action === "check" && row.receipt_sha256 && row.receipt_sha256===daily?.receipt_sha256 && row.verdict===daily.verdict && daily.review?.next_action ? daily.review.next_action
@@ -4969,7 +4986,7 @@
     });
     const auditGuidance = {
       OFF:"Start watching your workspace to receive feedback as you edit.",
-      WATCHING:"Waiting for your next save or staged change.",
+      WATCHING:"Keep coding. Your next change will be checked here.",
       CHECKING:"Checking the current change. Wait for the result.",
       STALE:"Changes have arrived since the last check. Earlier evidence may no longer apply.",
       PASS:"The reported checks passed for this scope.",
@@ -5039,14 +5056,40 @@
     }
     auditNode("feature").addEventListener("input",()=>paintJourney(latestLive || {}));
     function paintAuditControls(ops, state) {
+      const auto=ops?.resolution_mode==="auto_resolve_safe";
+      const blocked=ops?.circuit_breaker?.open;
+      const on=auto && !ops.paused && !blocked;
+      auditNode("setting").hidden=!ops;
+      auditNode("policy").checked=Boolean(auto && !ops.paused);
+      auditNode("policy").disabled=opsBusy || paused || Boolean(failures) || !ops;
+      const idle=["WATCHING","NO_CHANGES"].includes(state);
+      const simple=on && idle && auditNode("staged").hidden;
+      auditNode("state").hidden=Boolean(ops && auditNode("state").textContent==="OFF");
+      auditNode("steps").dataset.watching=String(idle);
+      document.getElementById("auto-audit").dataset.simple=String(Boolean(simple));
+      document.getElementById("auto-audit").dataset.auto=String(Boolean(on));
+      const headline=blocked ? "Checks need attention" : ops?.paused ? "Checks paused" :
+        on ? "Automatic checks on" : ops ? "Manual checks" : "Local checks";
+      if(auditNode("heading").textContent!==headline) auditNode("heading").textContent=headline;
+      if ((idle || state==="OFF" || !state) && !["INCOMPLETE","WARN","BLOCK","ERROR","STALE"].includes(auditNode("state").textContent)) {
+        const tip=blocked?"Review the last error before resuming.":ops?.paused?"Resume when you’re ready.":
+          on?(ops.factoryd?"Your changes are checked when you save or stage them.":"Each change you stage is checked here."):
+          ops?"Run a check when you’re ready.":"Viewing activity only. Open settings to turn on local checks.";
+        if(auditNode("guidance").textContent!==tip) auditNode("guidance").textContent=tip;
+      }
       const enabled=ops?.factoryd===true;
       auditNode("transport").hidden=!enabled;
       if(!enabled) return;
       const waiting=ops.paused || ops.resolution_mode==="human_approval";
       auditNode("run").disabled=Boolean(ops.paused || state==="CHECKING" || opsBusy);
       auditNode("pause").textContent=waiting ? "Resume auto-audit" : "Pause";
-      auditNode("loop").textContent=waiting ? "Auto checks paused" : "Auto checks on · local only";
+      auditNode("loop").textContent=waiting ? "Auto checks paused" : "Automatic checks on";
     }
+    auditNode("policy").addEventListener("change",event=>{
+      const enabled=event.target.checked;
+      event.target.checked=!enabled;
+      if (latestLive?.ops) postOpsPolicy({resolution_mode:enabled?"auto_resolve_safe":"human_approval",paused:false});
+    });
     auditNode("pause").addEventListener("click",()=>{
       const ops=latestLive?.ops;
       if (!ops?.factoryd) return;
@@ -5134,6 +5177,7 @@
       const metrics=[auditMetrics(row),row.first_proof ? "First Proof · "+row.first_proof.replaceAll("_"," ").toLowerCase() : ""].filter(Boolean).join(" · ");
       const elapsed=Number.isFinite(row.elapsed_ms) && row.elapsed_ms>=0 ? `${row.elapsed_ms} ms` : "Timing unavailable";
       const receipt=typeof row.receipt_sha256==="string" && /^[a-f0-9]{64}$/.test(row.receipt_sha256) ? row.receipt_sha256 : "Unavailable";
+      auditNode("state").hidden=Boolean(off && latestLive?.ops);
       auditNode("state").textContent=state;
       auditNode("state").dataset.tone=["PASS","WATCHING"].includes(state)?"good":["ERROR","BLOCK"].includes(state)?"bad":["STALE","WARN","INCOMPLETE"].includes(state)?"warn":"neutral";
       auditNode("guidance").textContent=(blocked ? "Staged change still needs attention. " : "")+auditGuidance[state];
@@ -5142,8 +5186,7 @@
       auditNode("metrics").hidden=off || !metrics;
       auditNode("metrics").textContent=metrics;
       auditNode("details").hidden=off;
-      if (off && !wasOff) auditNode("launch").open=true;
-      else if (!off && wasOff) auditNode("launch").open=false;
+      if (document.documentElement.dataset.cfMode!=="factory" && off!==wasOff) auditNode("launch").open=off;
       auditNode("facts").textContent=elapsed+(row.reused_scan===true ? " · Reused scan" : row.reused_scan===false ? " · Fresh scan" : "");
       auditNode("receipt").textContent="Receipt SHA-256 · "+receipt;
       const staged=row.scope==="save" && row.staged;
@@ -5183,7 +5226,7 @@
         check.dataset.audit = auditKey;
         const emptyStage = daily.verdict === "NO_CHANGES";
         const next = emptyStage ? "Stage a change to check it. No proof was recorded." : daily.verdict === "BLOCK" ? "Fix the blocked checks and retry."
-          : daily.verdict === "WARN" ? "Review warnings in the terminal." : daily.review?.repair==="staged_latency" ? "Scan timed out. Retry the same check with --budget 300." : "Recheck after changes.";
+          : daily.verdict === "WARN" ? "Review warnings in the terminal." : daily.review?.repair==="staged_latency" ? "Scan timed out. Check the slowest step, then retry with the same coverage settings." : "Recheck after changes.";
         check.dataset.verdict=daily.verdict;
         const status={PASS:"Passed",WARN:"Warning",BLOCK:"Blocked",INCOMPLETE:"Incomplete",NO_CHANGES:"No staged changes"};
         document.getElementById("check-title").textContent="Last check · "+(status[daily.verdict] || daily.verdict);
@@ -5423,7 +5466,7 @@
       const hint = !ops ? "Read-only. In a trusted project, run factory-live --assist to enable Manual and Auto."
         : ops.circuit_breaker?.open ? "Automatic checks stopped after repeated failures. Fix the cause, then reset."
         : ops.paused ? "Paused. Resume to prepare new changes. A check already running can finish."
-        : ops.resolution_mode!=="auto_resolve_safe" ? "Manual waits for your click. Choose Auto to allow offline checks for this session. No edits or uploads."
+        : ops.resolution_mode!=="auto_resolve_safe" ? "Manual waits for you. Auto checks local changes without editing or uploading files."
         : ops.preflight==="UNAVAILABLE" ? "Preparation failed. Check the Git index, then recheck manually."
         : "Auto checks each prepared staged change once. Pause anytime. Edits and releases still need approval.";
       if(explain.textContent!==hint) explain.textContent=hint;
@@ -5505,7 +5548,11 @@
         announce("Could not update ops policy. Ensure assisted mode is active.");
       } finally {
         opsBusy = false;
-        if (latestLive) paintOps(latestLive);
+        if (latestLive) {
+          paintOps(latestLive);
+          paintAuditControls(latestLive.ops, latestLive.auto_audit?.state);
+          paintWorkflowAction();
+        }
       }
     }
     opsModeHuman.addEventListener("click", () => postOpsPolicy({resolution_mode: "human_approval"}));
@@ -6290,8 +6337,16 @@
       }
     }, 8000);
     setInterval(() => {
-      if (paused || document.hidden) fetch("/api/live/health", {signal: pollSignal()}).catch(() => {});
+      checkViewerBuild();
     }, 60000);
+    async function checkViewerBuild() {
+      if (!viewerBinding) return;
+      try {
+        const response=await fetch("/api/live/health",{cache:"no-store",signal:pollSignal(),redirect:"error"});
+        if (response.status===409 && (await response.json()).code==="VIEWER_OUTDATED") location.reload();
+      } catch { /* The live connection handles transport errors. */ }
+    }
+    window.addEventListener("pageshow",event=>{ if(event.persisted) checkViewerBuild(); });
     document.addEventListener("visibilitychange", () => {
       agentFrameAt=null;
       paintAgent();
@@ -6345,11 +6400,14 @@
         rootEl.dataset.cfMode = state.mode;
         if (state.mode !== lastLayout) {
           const factory = state.mode === "factory";
+          auditNode("launch").open=!factory && (!latestLive?.auto_audit || latestLive.auto_audit.state==="OFF");
+          auditNode("launch").querySelector("summary").textContent=factory?"Change settings":"Choose your workflow";
           (factory ? auditPanel : lineHome).before(floor);
           const status = document.getElementById("connection");
           if (factory) document.querySelector(".bar .brand").append(status);
           else document.getElementById("stream-badge").before(status);
           toolsToggle.setAttribute("aria-expanded", "false");
+          if (factory && rootEl.dataset.view==="guided") auditNode("options").open=false;
         }
         paintSenior(latestLive);
         rootEl.dataset.cfPace = state.pace;
