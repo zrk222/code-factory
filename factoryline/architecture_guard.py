@@ -6,6 +6,7 @@ import ast
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 from collections import OrderedDict
@@ -13,13 +14,20 @@ from pathlib import Path, PurePosixPath
 from threading import Lock
 from typing import Any
 
+from .worker_budget import (
+    SIZE_COVERAGE_MAX_LINES as SIZE_COVERAGE_MAX_LINES,
+    SIZE_COVERAGE_MAX_BYTES as SIZE_COVERAGE_MAX_BYTES,
+    large_module_coverage_gaps as large_module_coverage_gaps,
+    _ALLOWED_LARGE_BINARY_SUFFIXES as _ALLOWED_LARGE_BINARY_SUFFIXES,
+    tracked_file_sizes as tracked_file_sizes,
+    find_oversized_tracked_files as find_oversized_tracked_files,
+)
+
 try:
     import tomllib
 except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
-SIZE_COVERAGE_MAX_LINES = 6_000
-SIZE_COVERAGE_MAX_BYTES = 240_000
 _SELF_SIZE_GUARD_SHA256 = (
     "9cbb4f09836ca740760f5b6c7e92a544a8206262ffbd27e59f46a00d9a3554dd"
 )
@@ -73,57 +81,6 @@ def file_size_guard_is_pinned(guard: object) -> bool:
         repr((inventory, SIZE_COVERAGE_MAX_LINES, SIZE_COVERAGE_MAX_BYTES)).encode()
     ).hexdigest()
     return digest == _SELF_SIZE_GUARD_SHA256
-
-
-def large_module_coverage_gaps(
-    root: Path, tracked_paths: list[Path], covered_paths: set[str]
-) -> list[dict[str, int | str]]:
-    """Find tracked production modules above discovery limits but outside the pin."""
-    root = root.resolve()
-    gaps: list[dict[str, int | str]] = []
-    for path in tracked_paths:
-        candidate, relative, error = _coverage_path(root, path)
-        if error:
-            gaps.append({"path": relative, "error": error})
-            continue
-        if not _uncovered_module(relative, covered_paths):
-            continue
-        gap = _module_size_gap(root, candidate, relative)
-        if gap:
-            gaps.append(gap)
-    return gaps
-
-
-def _coverage_path(root: Path, path: Path) -> tuple[Path | None, str, str | None]:
-    try:
-        candidate = path if path.is_absolute() else root / path
-        return candidate, candidate.relative_to(root).as_posix(), None
-    except (OSError, ValueError):
-        outside = "factoryline" in path.parts and path.suffix == ".py"
-        return None, path.as_posix(), "outside_root" if outside else None
-
-
-def _uncovered_module(relative: str, covered_paths: set[str]) -> bool:
-    return (
-        relative.startswith("factoryline/")
-        and relative.endswith(".py")
-        and relative not in covered_paths
-    )
-
-
-def _module_size_gap(root: Path, candidate: Path, relative: str) -> dict | None:
-    try:
-        resolved = candidate.resolve(strict=True)
-        resolved.relative_to(root)
-        text = resolved.read_bytes().decode("utf-8")
-        lines = len(text.splitlines())
-        normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-        size_bytes = len(normalized.encode("utf-8"))
-    except (OSError, UnicodeDecodeError, RuntimeError, ValueError):
-        return {"path": relative, "error": "unreadable"}
-    if lines > SIZE_COVERAGE_MAX_LINES or size_bytes > SIZE_COVERAGE_MAX_BYTES:
-        return {"path": relative, "lines": lines, "bytes": size_bytes}
-    return None
 
 
 def file_size_report(
@@ -319,62 +276,6 @@ def default_policy_guard_is_pinned(root: Path) -> bool:
     )
 
 
-_ALLOWED_LARGE_BINARY_SUFFIXES = frozenset(
-    {".png", ".jpg", ".jpeg", ".gif", ".mp4", ".vsix", ".zip", ".whl"}
-)
-
-
-def tracked_file_sizes(paths: list[Path]) -> dict[Path, int]:
-    """Stat each path once; paths that cannot be statted are left out."""
-    sizes: dict[Path, int] = {}
-    for path in paths:
-        try:
-            sizes[path] = path.stat().st_size
-        except OSError:
-            continue
-    return sizes
-
-
-def find_oversized_tracked_files(
-    root: Path,
-    tracked_paths: list[Path] | None = None,
-    *,
-    max_bytes: int = 5_000_000,
-    sizes: dict[Path, int] | None = None,
-) -> list[dict[str, Any]]:
-    """Flag tracked text/JSON/code blobs above ``max_bytes`` (catches scratch dumps)."""
-    resolved = Path(root).resolve()
-    candidates = (
-        tracked_paths
-        if tracked_paths is not None
-        else [p for p in resolved.rglob("*") if p.is_file() and ".git" not in p.parts]
-    )
-    oversized: list[dict[str, Any]] = []
-    for path in candidates:
-        if path.suffix.lower() in _ALLOWED_LARGE_BINARY_SUFFIXES:
-            continue
-        if sizes is not None:
-            size = sizes.get(path)
-        else:
-            try:
-                size = path.stat().st_size
-            except OSError:
-                continue
-        if size is None:
-            continue
-        if size > max_bytes:
-            oversized.append(
-                {
-                    "path": path.relative_to(resolved).as_posix()
-                    if path.is_relative_to(resolved)
-                    else path.as_posix(),
-                    "bytes": size,
-                    "max_bytes": max_bytes,
-                }
-            )
-    return sorted(oversized, key=lambda row: row["bytes"], reverse=True)
-
-
 def _pop_component(stack: list[str], on_stack: set[str], root: str) -> list[str]:
     group = []
     while True:
@@ -422,26 +323,33 @@ def _tarjan_largest_scc(
 
 def _package_imports(node: ast.Import | ast.ImportFrom, pkg: str) -> set[str]:
     """Collect dotted import candidates relative to the measured package."""
-    root, _, parent = pkg.partition(".")
+    root = pkg.partition(".")[0]
     if isinstance(node, ast.Import):
         return {
             a.name[len(root) + 1 :] for a in node.names if a.name.startswith(root + ".")
         }
+    base = _import_base(node, pkg)
+    if base is None:
+        return set()
+    names = {f"{base}.{a.name}" if base else a.name for a in node.names}
+    if base and node.module:
+        names.add(base)
+    return names
+
+
+def _import_base(node: ast.ImportFrom, pkg: str) -> str | None:
+    """Package-relative module a ``from`` import reads, or None outside the package."""
+    root, _, parent = pkg.partition(".")
     module = node.module or ""
     if node.level:
         parts = parent.split(".") if parent else []
         keep = len(parts) + 1 - node.level
         if keep < 0:
-            return set()
-        base = ".".join(parts[:keep] + ([module] if module else []))
-    elif module == root or module.startswith(root + "."):
-        base = module[len(root) + 1 :]
-    else:
-        return set()
-    names = {f"{base}.{a.name}" if base else a.name for a in node.names}
-    if base and module:
-        names.add(base)
-    return names
+            return None
+        return ".".join(parts[:keep] + ([module] if module else []))
+    if module == root or module.startswith(root + "."):
+        return module[len(root) + 1 :]
+    return None
 
 
 def _resolved_edges(edges, modules, current):
@@ -463,7 +371,7 @@ _IMPORT_CACHE: OrderedDict[tuple[str, bytes], tuple[frozenset[str], int]] = (
 _IMPORT_LOCK = Lock()
 _DISK_CACHE_LOADED = False
 _DISK_CACHE_DIRTY = False
-_DISK_CACHE_SCHEMA = f"cf.arch-imports.v3.py{sys.version_info[0]}.{sys.version_info[1]}"
+_DISK_CACHE_SCHEMA = f"cf.arch-imports.v4.py{sys.version_info[0]}.{sys.version_info[1]}"
 
 
 def _import_disk_cache_path() -> Path:
@@ -583,13 +491,16 @@ def _parse_module_imports(
     except SyntaxError as exc:
         raise ValueError(f"Cannot measure imports in {path.name}: {exc.msg}") from exc
     edges: set[str] = set()
+    bound: dict[str, str] = {}
     local_count = 0
-    pending = [(tree.body, False)]
+    body = _import_time_body(tree)
+    pending = [(body, False)]
     while pending:
         statements, local = pending.pop()
         for node in statements:
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 edges.update(_package_imports(node, pkg))
+                bound.update(_package_bindings(node, pkg))
                 local_count += int(local)
                 continue
             # Only suites contain import statements. Avoid rewalking expressions
@@ -599,7 +510,368 @@ def _parse_module_imports(
                 suite = getattr(node, field, None)
                 if suite:
                     pending.append((suite, nested))
+    if b"import_module" in source or b"__import__" in source:
+        edges.update(_dynamic_package_imports(body, pkg))
+    else:
+        edges.update(_MAYBE_MARK + origin for origin in _literal_callees(source, bound))
     return frozenset(edges), local_count
+
+
+def _package_bindings(node: ast.Import | ast.ImportFrom, pkg: str) -> dict[str, str]:
+    """Local names an import binds to package objects, with their package paths."""
+    root = pkg.partition(".")[0] + "."
+    if isinstance(node, ast.Import):
+        names = [a for a in node.names if a.asname and a.name.startswith(root)]
+        return {a.asname: a.name[len(root) :] for a in names}
+    base = _import_base(node, pkg)
+    if base is None:
+        return {}
+    return {a.asname or a.name: f"{base}.{a.name}".lstrip(".") for a in node.names}
+
+
+_CALLEE = rb"(?<![\w.])([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))?"
+_CANDIDATES = (  # a literal call, and an alias that may be called later
+    re.compile(_CALLEE + rb"[\s\\]*\((?:[\s\\(]|#[^\n]*)*[rRuU]?['\"]"),
+    re.compile(rb"=[\s\\]*" + _CALLEE + rb"[ \t]*(?:[\n;#),]|$)"),
+)
+_ANY_CALL = re.compile(_CALLEE + rb"[\s\\]*\(")
+_NAME_KEYWORD = re.compile(rb"\bname\s*=\s*[rRuU]?['\"]")
+
+
+def _literal_callees(source: bytes, bound: dict[str, str]) -> set[str]:
+    """Package paths a module may call with a literal (a text superset; rescanned exactly)."""
+    patterns = [*_CANDIDATES, *([_ANY_CALL] if _NAME_KEYWORD.search(source) else [])]
+    found = set()
+    for pattern in patterns if bound else ():
+        for head, attr in pattern.findall(source):
+            if path := bound.get(head.decode()):
+                found.add(f"{path}.{attr.decode()}" if attr else path)
+    return found
+
+
+def _import_time_body(tree: ast.Module) -> list[ast.stmt]:
+    """Top-level statements that run on import; ``__name__ == "__main__"`` code does not."""
+    body: list[ast.stmt] = []
+    for node in tree.body:
+        guard = _main_guard(node)
+        body.extend([node] if guard is None else node.orelse if guard else node.body)
+    return body
+
+
+def _main_guard(node: ast.stmt) -> bool | None:
+    """True for ``if __name__ == "__main__"``, False for ``!=``, else None."""
+    test = getattr(node, "test", None)
+    if not (isinstance(node, ast.If) and isinstance(test, ast.Compare)):
+        return None
+    sides = (test.left, *test.comparators)
+    named = any(isinstance(s, ast.Name) and s.id == "__name__" for s in sides)
+    main = any(isinstance(s, ast.Constant) and s.value == "__main__" for s in sides)
+    if not (named and main and len(test.ops) == 1):
+        return None
+    return {ast.Eq: True, ast.NotEq: False}.get(type(test.ops[0]))
+
+
+_MODULE_LITERAL = re.compile(r"\.*[A-Za-z_][\w.]*")
+# Markers in a module's parsed edge set, resolved once every wrapper is known.
+_WRAPPER_MARK, _CALL_MARK, _MAYBE_MARK = "@wrapper:", "@call:", "@maybe:"
+_OTHER, _IMPORTLIB = ("other",), ("importlib",)
+_MAX_ALIAS_DEPTH = 8
+
+
+def _call_arg(node: ast.Call, index: int, keyword: str) -> ast.expr | None:
+    if len(node.args) > index:
+        return node.args[index]
+    return next((k.value for k in node.keywords if k.arg == keyword), None)
+
+
+def _module_arg(node: ast.Call) -> str | None:
+    target = _call_arg(node, 0, "name")
+    is_text = isinstance(target, ast.Constant) and isinstance(target.value, str)
+    return target.value if is_text else None
+
+
+class _Scope:
+    """Names one scope binds; a name bound anywhere in a scope is local to all of it."""
+
+    def __init__(self, parent=None, function=None, kind="function") -> None:
+        self.parent, self.function, self.kind = parent, function, kind
+        self.bindings: dict[str, list[tuple]] = {}
+        self.declared: dict[str, str] = {}
+
+    def module(self) -> _Scope:
+        return self if self.parent is None else self.parent.module()
+
+    def bind(self, name: str, value: tuple) -> None:
+        scope = self.module() if self.declared.get(name) == "global" else self
+        scope.bindings.setdefault(name, []).append(value)
+
+    def owner(self, name: str) -> _Scope | None:
+        """The scope whose binding ``name`` reads here; class bodies hide from inner code."""
+        current = self
+        while current is not None:
+            declared = current.declared.get(name)
+            if declared == "global":
+                return current.module() if name in current.module().bindings else None
+            visible = current is self or current.kind != "class"
+            if declared is None and visible and name in current.bindings:
+                return current
+            current = current.parent
+        return None
+
+
+class _ScopeScan:
+    """One pass over a module: bind names per scope and collect every call."""
+
+    def __init__(self, body: list[ast.stmt], pkg: str) -> None:
+        self.pkg, self.module = pkg, _Scope(kind="module")
+        self.calls: list[tuple[ast.Call, _Scope]] = []
+        stack = [(node, self.module) for node in reversed(body)]
+        while stack:
+            node, scope = stack.pop()
+            kind = type(node)
+            if kind is ast.Name:
+                if type(node.ctx) is not ast.Load:
+                    scope.bind(node.id, _OTHER)
+                continue
+            if kind is ast.Call:
+                self.calls.append((node, scope))
+            handler = self._HANDLERS.get(kind)
+            visits = handler(self, node, scope) if handler else _children(node, scope)
+            stack.extend(reversed(visits))
+
+    def _function(self, node, scope):
+        args, inner = node.args, _Scope(scope, node)
+        if not isinstance(node, ast.Lambda):
+            scope.bind(
+                node.name, ("def", node.name) if scope.parent is None else _OTHER
+            )
+        for arg in (
+            *args.posonlyargs,
+            *args.args,
+            *args.kwonlyargs,
+            args.vararg,
+            args.kwarg,
+        ):
+            if arg is not None:
+                inner.bind(arg.arg, _OTHER)
+        outer = [*getattr(node, "decorator_list", ()), *args.defaults]
+        outer += [default for default in args.kw_defaults if default is not None]
+        body = node.body if isinstance(node.body, list) else [node.body]
+        return [(n, scope) for n in outer] + [(n, inner) for n in body]
+
+    def _class(self, node, scope):
+        scope.bind(node.name, _OTHER)
+        inner = _Scope(scope, kind="class")
+        outer = [*node.decorator_list, *node.bases, *(k.value for k in node.keywords)]
+        return [(n, scope) for n in outer] + [(n, inner) for n in node.body]
+
+    def _comprehension(self, node, scope):
+        inner = _Scope(scope, scope.function, kind="comprehension")
+        visits = [(node.generators[0].iter, scope)]
+        for index, generator in enumerate(node.generators):
+            parts = (generator.iter,) * bool(index) + (generator.target, *generator.ifs)
+            visits += [(part, inner) for part in parts]
+        parts = (
+            (node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,)
+        )
+        return visits + [(part, inner) for part in parts]
+
+    def _import(self, node, scope):
+        root = self.pkg.partition(".")[0] + "."
+        for alias in node.names:
+            name = alias.asname or alias.name.partition(".")[0]
+            if alias.name == "importlib" or (not alias.asname and name == "importlib"):
+                scope.bind(name, _IMPORTLIB)
+            elif alias.asname and alias.name.startswith(root):
+                scope.bind(name, ("object", alias.name[len(root) :]))
+            else:
+                scope.bind(name, _OTHER)
+        return []
+
+    def _import_from(self, node, scope):
+        paths = _package_bindings(node, self.pkg)
+        importlib = node.module == "importlib" and not node.level
+        for alias in (alias for alias in node.names if alias.name != "*"):
+            name = alias.asname or alias.name
+            if importlib and alias.name == "import_module":
+                scope.bind(name, ("importer", "import_module"))
+            else:
+                scope.bind(name, ("object", paths[name]) if name in paths else _OTHER)
+        return []
+
+    def _assign(self, node, scope):
+        value = getattr(node, "value", None)
+        keep = value is not None and not isinstance(node, ast.AugAssign)
+        visits = []
+        for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+            if isinstance(target, ast.Name):
+                scope.bind(target.id, ("expr", value, scope) if keep else _OTHER)
+            else:
+                visits.append(target)
+        visits += [getattr(node, "annotation", None), value]
+        return [(n, scope) for n in visits if n is not None]
+
+    def _named_expr(self, node, scope):
+        while scope.kind == "comprehension":  # := binds around a comprehension
+            scope = scope.parent
+        scope.bind(node.target.id, ("expr", node.value, scope))
+        return [(node.value, scope)]
+
+    def _declare(self, node, scope):
+        kind = "global" if isinstance(node, ast.Global) else "nonlocal"
+        scope.declared.update(dict.fromkeys(node.names, kind))
+        return []
+
+    def _bound_name(self, node, scope):  # except handlers and match captures
+        name = getattr(node, "name", None) or getattr(node, "rest", None)
+        if name:
+            scope.bind(name, _OTHER)
+        return _children(node, scope)
+
+    _HANDLERS = {
+        **dict.fromkeys((ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda), _function),
+        **dict.fromkeys(
+            (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp), _comprehension
+        ),
+        **dict.fromkeys((ast.Assign, ast.AnnAssign, ast.AugAssign), _assign),
+        **dict.fromkeys((ast.Global, ast.Nonlocal), _declare),
+        **dict.fromkeys(
+            (ast.ExceptHandler, ast.MatchAs, ast.MatchStar, ast.MatchMapping),
+            _bound_name,
+        ),
+        ast.ClassDef: _class,
+        ast.Import: _import,
+        ast.ImportFrom: _import_from,
+        ast.NamedExpr: _named_expr,
+    }
+
+
+# Constants and operators hold no call or binding, and these fields hold no node.
+_LEAF_BASES = (ast.expr_context, ast.operator, ast.boolop, ast.cmpop, ast.unaryop)
+_LEAF_TYPES = frozenset(
+    {ast.Constant}.union(*(b.__subclasses__() for b in _LEAF_BASES))
+)
+_SCALARS = {"ctx", "op", "id", "attr", "arg", "kind", "type_comment", "conversion"}
+_CHILD_FIELDS: dict[type, tuple[str, ...]] = {}
+
+
+def _children(node: ast.AST, scope: _Scope) -> list[tuple[ast.AST, _Scope]]:
+    kind = type(node)
+    if kind not in _CHILD_FIELDS:
+        _CHILD_FIELDS[kind] = tuple(f for f in kind._fields if f not in _SCALARS)
+    visits = []
+    for field in _CHILD_FIELDS[kind]:
+        value = getattr(node, field, None)
+        for item in value if type(value) is list else (value,):
+            if isinstance(item, ast.AST) and type(item) not in _LEAF_TYPES:
+                visits.append((item, scope))
+    return visits
+
+
+def _meaning(expr: ast.expr | None, scope: _Scope, depth: int = 0) -> tuple | None:
+    """What an expression names: an importer, importlib, a package object or a def."""
+    if depth > _MAX_ALIAS_DEPTH:
+        return None
+    if isinstance(expr, ast.Name):
+        owner = scope.owner(expr.id)
+        if owner is None:
+            return ("importer", "__import__") if expr.id == "__import__" else None
+        meanings = {
+            _meaning(v[1], v[2], depth + 1)
+            if v[0] == "expr"
+            else (v, None)[v == _OTHER]
+            for v in owner.bindings[expr.id]
+        }
+        return meanings.pop() if len(meanings) == 1 else None
+    if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+        base = _meaning(expr.value, scope, depth + 1)
+        if base == _IMPORTLIB and expr.attr == "import_module":
+            return ("importer", "import_module")
+        if base and base[0] == "object":
+            return ("object", f"{base[1]}.{expr.attr}")
+    return None
+
+
+def _relative_literal(module: str, anchor: ast.AST | None, pkg: str) -> str:
+    """Resolve ``import_module(".x", package)`` only when ``package`` is this package."""
+    here = (isinstance(anchor, ast.Name) and anchor.id == "__package__") or (
+        isinstance(anchor, ast.Constant) and anchor.value == pkg
+    )
+    level, parts = len(module) - len(module.lstrip(".")), pkg.split(".")[1:]
+    keep = len(parts) + 1 - level
+    if not (here and level and keep >= 0):
+        return ""
+    return ".".join([*parts[:keep], module[level:]]).strip(".")
+
+
+def _call_edge(node: ast.Call, scope: _Scope, pkg: str) -> str:
+    """The edge or marker one call adds, or ""."""
+    meaning, module = _meaning(node.func, scope), _module_arg(node)
+    if meaning is None or (module is None and meaning[0] != "importer"):
+        return ""
+    if meaning[0] != "importer":
+        origin = f".{meaning[1]}" if meaning[0] == "def" else meaning[1]
+        return (
+            f"{_CALL_MARK}{origin}|{module}"
+            if _MODULE_LITERAL.fullmatch(module)
+            else ""
+        )
+    if module is None:
+        return _wrapper_mark(scope)
+    root = pkg.partition(".")[0] + "."
+    if module.startswith(root):
+        return module[len(root) :]
+    if meaning[1] != "import_module":
+        return ""
+    return _relative_literal(module, _call_arg(node, 1, "package"), pkg)
+
+
+def _wrapper_mark(scope: _Scope) -> str:
+    """Mark a module-level function whose body imports a module its caller names."""
+    function = scope.function
+    while scope.parent is not None and scope.parent.function is function:
+        scope = scope.parent
+    top = scope.parent is not None and scope.parent.parent is None
+    named = isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
+    return _WRAPPER_MARK + function.name if named and top else ""
+
+
+def _dynamic_package_imports(body: list[ast.stmt], pkg: str) -> set[str]:
+    """Literal dynamic imports as edges, so no cycle hides behind ``import_module``."""
+    scan = _ScopeScan(body, pkg)
+    return {_call_edge(node, scope, pkg) for node, scope in scan.calls} - {""}
+
+
+def _graph_with_wrapper_calls(
+    parsed: dict[str, frozenset[str]], modules: dict[str, Path], root: Path
+) -> dict[str, set[str]]:
+    """Resolve edges, counting literal calls bound to a package import wrapper's def."""
+    wrappers = {
+        f"{name}.{edge.removeprefix(_WRAPPER_MARK)}"
+        for name, edges in parsed.items()
+        for edge in edges
+        if edge.startswith(_WRAPPER_MARK)
+    }
+    graph: dict[str, set[str]] = {}
+    for name, edges in parsed.items():
+        maybe = {
+            e.removeprefix(_MAYBE_MARK) for e in edges if e.startswith(_MAYBE_MARK)
+        }
+        if maybe & wrappers:
+            edges = edges | _rescan(modules[name], root)
+        plain = {edge for edge in edges if not edge.startswith("@")}
+        for edge in (e for e in edges if e.startswith(_CALL_MARK)):
+            origin, _, module = edge.removeprefix(_CALL_MARK).partition("|")
+            if (name + origin if origin.startswith(".") else origin) in wrappers:
+                plain.add(module.removeprefix(root.name + ".").lstrip("."))
+        graph[name] = _resolved_edges(plain, modules, name)
+    return graph
+
+
+def _rescan(path: Path, root: Path) -> set[str]:
+    package = ".".join((root.name, *path.parent.relative_to(root).parts))
+    tree = ast.parse(path.read_bytes().decode("utf-8-sig"), filename=str(path))
+    return _dynamic_package_imports(_import_time_body(tree), package)
 
 
 # Inclusive upper bounds. The weakest dimension sets the module grade.
@@ -658,7 +930,7 @@ def measure_import_coupling(
         if p.is_file() and not p.is_symlink()
     }
     fast_stats = fast_python_file_stats(modules.values())
-    graph: dict[str, set[str]] = {}
+    parsed: dict[str, frozenset[str]] = {}
     local_imports = 0
     rows = {}
     sizes: dict[str, int] = {}
@@ -677,9 +949,10 @@ def measure_import_coupling(
             line_count = raw.count(b"\n") + int(bool(raw) and not raw.endswith(b"\n"))
         if report is not None:
             rows[name] = {"lines": line_count, "local_imports": locals_n}
-        graph[name] = _resolved_edges(edges, modules, name)
+        parsed[name] = edges
         local_imports += locals_n
     _flush_import_disk_cache()
+    graph = _graph_with_wrapper_calls(parsed, modules, root)
     largest = _tarjan_largest_scc(graph, sizes if report is not None else None)
     if report is not None:
         report.update(_score_modules(rows, graph, sizes))
