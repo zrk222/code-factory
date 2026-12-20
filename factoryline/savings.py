@@ -5,10 +5,13 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
+from functools import lru_cache
 import json
 from math import isfinite
+import os
 from pathlib import Path
 import re
+import time
 from typing import Any
 
 from .run_metrics import RUN_SCHEMA, _atomic_json, _normalize_usage
@@ -496,6 +499,137 @@ def export_public_savings_report(root: Path, output: Path) -> Path:
     destination = Path(output).resolve()
     _atomic_json(destination, public_savings_report(root))
     return destination
+
+
+def native_usage(root: Path, app: str) -> dict | None:
+    """Project only counters for the active host. Never search other sessions."""
+    if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
+        return None
+    if app == "opencode":
+        return _native_snapshot(root, app, "", root, int(time.monotonic()) // 5)
+    for host, key, folder in (
+        ("codex", "CODEX_THREAD_ID", "CODEX_HOME"),
+        ("claude", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR"),
+    ):
+        session = os.getenv(key, "")
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", session):
+            continue
+        if app == host + "-" + hashlib.sha256(session.encode()).hexdigest()[:12]:
+            home = Path(os.getenv(folder) or Path.home() / ("." + host))
+            return _native_snapshot(
+                root, host, session, home, int(time.monotonic()) // 5
+            )
+    return None
+
+
+@lru_cache(maxsize=16)
+def _native_snapshot(root, host, session, home, window):
+    try:
+        if not home.is_absolute():
+            return None
+        if host == "codex":
+            total, stamp = _codex_total(root, home, session)
+        elif host == "claude":
+            total, stamp = _claude_latest(root, home, session)
+        else:
+            total, stamp = _opencode_latest(root)
+        elapsed = time.time() - stamp
+        if type(total) is int and total >= 0 and elapsed >= 0:
+            return dict(
+                source=host,
+                tokens=str(total),
+                age="current" if elapsed <= 300 else "history",
+            )
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, RuntimeError):
+        pass
+    return None
+
+
+def _meter_file(home, path):
+    if not path.is_file() or path.resolve() != home.resolve() / path.relative_to(home):
+        raise ValueError("Unavailable local meter")
+    return path
+
+
+def _codex_total(root, home, session):
+    import sqlite3
+
+    path = _meter_file(home, home / "state_5.sqlite")
+    try:
+        db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.02)
+        try:
+            db.execute("PRAGMA trusted_schema=OFF")
+            total, stamp, cwd = db.execute(
+                "SELECT tokens_used, updated_at, cwd FROM threads WHERE id=? LIMIT 1",
+                (session,),
+            ).fetchone()
+        finally:
+            db.close()
+    except sqlite3.Error as exc:
+        raise ValueError("Host counter unavailable") from exc
+    if _counter_path(cwd) not in (root, root.parent):
+        raise ValueError("Different workspace")
+    return total, stamp
+
+
+def _counter_path(value):
+    if not isinstance(value, str) or not value:
+        raise ValueError("Missing workspace")
+    return Path(value.removeprefix("\\\\?\\") if os.name == "nt" else value)
+
+
+def _usage_time(value):
+    if not isinstance(value, str):
+        raise ValueError("Missing counter time")
+    stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if stamp.tzinfo is None:
+        raise ValueError("Missing timezone")
+    return stamp.timestamp()
+
+
+def _claude_latest(root, home, session):
+    # Only the last complete assistant response. A tail is never a session total.
+    project = re.sub(r"[^a-zA-Z0-9]", "-", str(root))
+    path = home / "projects" / project / (session + ".jsonl")
+    with _meter_file(home, path).open("rb") as stream:
+        offset = max(0, stream.seek(0, 2) - 262144)
+        stream.seek(offset)
+        lines = stream.read(262144).split(b"\n")[int(bool(offset)) : -1]
+    for line in reversed(lines):
+        if b'"usage"' not in line or b'"assistant"' not in line:
+            continue
+        row = json.loads(line)
+        if (
+            not isinstance(row, dict)
+            or row.get("type") != "assistant"
+            or row.get("isSidechain")
+        ):
+            continue
+        if row.get("sessionId") != session or _counter_path(row["cwd"]) != root:
+            raise ValueError("Different session")
+        message = row["message"]
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            raise ValueError("Missing assistant counter")
+        usage = _provider_usage({"provider": "anthropic", "usage": message["usage"]})
+        return usage["tokens_in"] + usage["tokens_out"], _usage_time(row["timestamp"])
+    raise ValueError("No recent reply")
+
+
+def _opencode_latest(root):
+    path = _meter_file(root, root / ".factory" / "opencode-usage.json")
+    with path.open("rb") as stream:
+        raw = stream.read(4097)
+    row = json.loads(raw) if len(raw) <= 4096 else None
+    if (
+        not isinstance(row, dict)
+        or row.get("schema") != "factory.live.opencode-usage.v1"
+    ):
+        raise ValueError("Invalid OpenCode snapshot")
+    if _usage_count(row, "messages") < 1:
+        raise ValueError("No observed messages")
+    return _usage_count(row, "input_tokens") + _usage_count(
+        row, "output_tokens"
+    ), _usage_time(row["updated_at"])
 
 
 def _host_counts(host, event):

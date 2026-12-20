@@ -2140,12 +2140,12 @@
         <div class="meter-usage">
         <div class="stat-label"><span>Token meter</span><span id="meter-source" class="stat-badge">Local</span></div>
         <strong class="stat-value" id="tokens-saved">Listening…</strong>
-        <span class="stat-sub" id="token-pairs">Waiting for a measured pair</span>
+        <span class="stat-sub" id="token-pairs">Automatic metering</span>
         <span class="stat-sub" id="token-totals" hidden></span>
-        <span class="token-readout" id="token-usage">Waiting for counters</span>
+        <span class="token-readout" id="token-usage">No usage reported yet</span>
         <span class="token-readout" id="thread-usage" hidden></span>
         <span class="stat-sub" role="status" id="meter-warning" hidden></span>
-        <button id="meter-open" type="button" aria-controls="token-lab">View meter</button>
+        <button id="meter-open" type="button" aria-controls="token-lab" hidden>Details &amp; savings</button>
         </div>
         <section id="live-progress-card" aria-label="Live run progress" data-state="idle">
           <h2 id="live-progress-title">Progress</h2>
@@ -2638,8 +2638,7 @@
         <output id="session-status" aria-live="off"></output>
         <button type="button" class="chip" id="clear-limits">Clear limits</button>
       </fieldset>
-      <p id="meter-help">Connect a counter stream to see host usage. Forward filtered cumulative token events only. Never send prompts or transcripts.</p>
-      <a href="https://github.com/zrk222/code-factory/blob/main/docs/AI_CLIENTS.md#compare-token-usage" target="_blank" rel="noopener noreferrer">Host connections and measurements</a>
+      <p id="meter-help">Usage appears automatically. Only matched runs measure savings.</p>
       <p>Compare the same task with and without Code Factory. Counts stay in this tab. A preview never changes your measured savings.</p>
       <div class="pair-inputs" id="pair-counts">
         <label>Without CF · tokens<input class="search" id="base-count" inputmode="numeric" maxlength="18" autocomplete="off"></label>
@@ -3683,7 +3682,7 @@
         "Model family unavailable for recent sessions.";
       if (line.textContent!==text) line.textContent=text;
     }
-    function paintTokenSavings(savings, usage, host, local, thread) {
+    function paintTokenSavings(savings, usage, host, local, thread, native) {
       sessionUsage = host?.action === "reported" ? host.recent : null;
       showRecentModels();
       showSessionAlerts();
@@ -3702,26 +3701,32 @@
         [host?.action==="stale"?"History":"Host",host,host?.sessions],
         ["Assembly",usage,usage?.measured],["Stages",local,local?.measured]
       ].filter(([,row,n])=>n>0 && has(row));
-      const [source,row] = sources.find(([name])=>name!=="History") || sources[0] || ["Offline",null];
+      const scope = {codex:"Thread total",claude:"Last reply",opencode:"Observed messages"}[native?.source];
+      const nativeCount = scope && typeof native.tokens==="string" && /^\d+$/.test(native.tokens) && host?.action!=="reported" && host?.action!=="invalid";
+      const useNative = nativeCount && (native.age==="current" || !sources.length);
+      const [source,row] = useNative ? [{codex:"Codex",claude:"Claude",opencode:"OpenCode"}[native.source],null] :
+        sources.find(([name])=>name!=="History") || sources[0] || ["Auto",null];
       const help = host?.action==="invalid" ? "Check damaged meter records" :
-        host?.action==="stale" ? "Host totals are historical" : "Waiting for host counters";
+        host?.action==="stale" ? "Host totals are historical" : "No usage reported yet";
       const zero = source==="Stages" && row.measured===row.model_free;
       tokenSavings.dataset.state = total>0n?"saved":total<0n?"more":"";
-      tokenSavings.dataset.empty = String(!row && !paired);
+      tokenSavings.dataset.empty = String(!row && !paired && !useNative);
       document.getElementById("meter-source").textContent = paired?"Pairs":source;
-      const used = row ? count(BigInt(row.tokens_in)+BigInt(row.tokens_out))+" tokens" : "";
+      const used = useNative ? count(native.tokens)+" tokens" : row ? count(BigInt(row.tokens_in)+BigInt(row.tokens_out))+" tokens" : "";
       tokenValue.textContent = paired ? tokenDifference(BigInt(savings.without_factory_tokens),BigInt(savings.with_factory_tokens))
-        : row ? used : "Connect usage";
-      tokenPairs.textContent = paired ? savings.pairs+" measured pairs" : zero ? local.measured+" model-free stages" : row ? split(row) : "No comparison needed";
+        : used || (host?.action==="invalid" ? "Unavailable" : "Listening…");
+      const label = useNative ? scope+(native.age==="history"?" · History":"") : "";
+      tokenPairs.textContent = paired ? savings.pairs+" measured pairs" : label || (zero ? local.measured+" model-free stages" : row ? split(row) : "Automatic metering");
       tokenTotals.hidden = !paired;
       tokenTotals.textContent = paired ? "With CF "+count(savings.with_factory_tokens)+" · Without CF "+count(savings.without_factory_tokens) : "";
-      tokenUsage.textContent = paired && row ? source+" · "+used :
+      tokenUsage.textContent = useNative ? source+" · "+label+(paired ? " · "+used : "") : paired && row ? source+" · "+used :
         source==="Host" ? host.sessions+(host.sessions===1?" workspace session":" workspace sessions") :
         source==="Assembly" ? usage.measured+"/"+usage.runs+" runs measured" :
         source==="Stages" ? local.unknown+" unreported stages" : help;
-      document.getElementById("meter-open").textContent = row||paired ? "Details & savings" : "How to connect";
+      document.getElementById("meter-open").hidden = !(row || paired || useNative);
+      const nativeLabel = useNative ? source+" · "+label+" · "+used : "";
       document.getElementById("meter-detail").textContent = sources.map(([name,data])=>name+" · "+split(data)).join("  /  ") +
-        (sources.length ? ". Sources can overlap. Totals stay separate." : help+".") +
+        (sources.length ? ". Sources can overlap. Totals stay separate. " : useNative ? "" : help+".") + nativeLabel +
         (local?.unknown ? " Unreported stages: "+local.unknown+"." : "");
       const breakdown=host?.detail || {};
       const subsets=[["cached","cached input"],["written","cache writes"],["reasoning","reasoning output"]]
@@ -3735,9 +3740,7 @@
         "No model tokens allocated per active brick. Run local checks first.":
         "Run the local staged check first. Reserve model review for unresolved questions."+
         (available!=null?" Advisory budget · "+count(available)+" tokens per active brick.":" No active model budget reported.");
-      document.getElementById("meter-help").textContent = host?.action==="reported"
-        ? "Host counts can include work outside Code Factory. Only matched runs measure savings."
-        : help+". Forward filtered totals to factory live --root . --host codex --usage-stdin (or --host claude). Never send prompts or transcripts.";
+      document.getElementById("meter-help").textContent = "Counts update automatically and can include work outside Code Factory. Only matched runs measure savings.";
     }
     const tokenLimit = document.getElementById("limit-tokens");
     const costLimit = document.getElementById("limit-usd");
@@ -5307,7 +5310,7 @@
       paintBridge(data.redteam);
       if (!controls.hidden && Date.now() >= nextCheck) checkReports();
       const {operations: rows, assembly: live, token_savings: savings} = data;
-      paintTokenSavings(savings, data.token_usage, data.host_usage, data.local_usage, data.thread_usage);
+      paintTokenSavings(savings, data.token_usage, data.host_usage, data.local_usage, data.thread_usage, data.native_usage);
       paintEvidence(rows,data.issue_history);
       lastPaint = [rows, live, data.issue_history || rows, data.latest_by_brick, data.active_by_brick];
       const running = Object.values(data.active_by_brick);

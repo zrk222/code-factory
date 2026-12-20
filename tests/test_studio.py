@@ -5081,7 +5081,7 @@ def _assert_live_layout_controls(page, expect):
         mode_button.click()
         expect(mode_button).to_have_attribute("aria-pressed", "true")
         expect(page.locator("#pilot-next")).to_be_visible()
-        expect(page.locator("#meter-open")).to_be_visible()
+        expect(page.locator("#token-savings")).to_be_visible()
         if layout == "senior":
             expect(page.locator("#senior-deck")).to_be_visible()
             expect(page.locator("#proof-trail")).to_be_hidden()
@@ -5214,7 +5214,15 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
               const check = (v) => { if (value() !== v) throw Error(value()+' != '+v); };
               paintTokenSavings(null,null,host,local); check('19 tokens');
               paintTokenSavings(null,null,null,local); check('0 tokens');
-              paintTokenSavings(null,null,{action:'invalid'},null); check('Connect usage');
+              paintTokenSavings(null,null,{action:'invalid'},null); check('Unavailable');
+              paintTokenSavings(null,null,null,null); check('Listening…');
+              if (!document.getElementById('meter-open').hidden) throw Error('manual prompt');
+              const native = {source:'codex',tokens:'4500',age:'current'};
+              paintTokenSavings(null,null,null,null,null,native); check('4,500 tokens');
+              if (document.getElementById('token-usage').textContent !== 'Codex · Thread total') throw Error('scope hidden');
+              paintTokenSavings(null,null,host,null,null,native); check('19 tokens');
+              paintTokenSavings(null,null,null,null,null,{...native,source:'claude',age:'history'});
+              if (!document.getElementById('token-pairs').textContent.includes('Last reply')) throw Error('wrong scope');
               paintTokenSavings(null,null,{...host,action:'stale'},null);
               if (document.getElementById('meter-source').textContent !== 'History') throw Error('stale host');
               paintTokenSavings({pairs:1,saved_tokens:'1',with_factory_tokens:'9',without_factory_tokens:'10'},null,host,local);
@@ -6958,6 +6966,105 @@ def test_live_stage_repairs_require_the_same_module_and_stage(tmp_path):
     assert state["recent_stages"][-1]["resolved"] is False
 
 
+def test_live_meter_automatic_host_counters_are_scoped_and_cached(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+    import time
+    from factoryline import savings, live_activity as live
+
+    session = "01234567-89ab-cdef-0123-456789abcdef"
+    home = tmp_path / "profile"
+    home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setenv("CODEX_THREAD_ID", session)
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+    with sqlite3.connect(home / "state_5.sqlite") as db:
+        db.execute("CREATE TABLE threads(id, cwd, tokens_used, updated_at)")
+        db.execute(
+            "INSERT INTO threads VALUES(?,?,?,?)",
+            (session, str(tmp_path), 507, int(time.time())),
+        )
+    db.close()
+    with live.app_scope(live.client_app("codex")):
+        native = live._usage_views(tmp_path)["native_usage"]
+        assert native == {"source": "codex", "tokens": "507", "age": "current"}
+        assert session not in json.dumps(native)
+        assert live._live_host_usage(tmp_path)["sessions"] == 0
+        assert savings.native_usage(tmp_path.parent, live.live_app()) is None
+        assert savings.native_usage(tmp_path, "codex-other") is None
+    monkeypatch.setenv("FACTORY_AUTO_USAGE", "off")
+    assert savings.native_usage(tmp_path, live.client_app("codex")) is None
+
+
+def test_live_meter_automatic_claude_reply_is_bounded_and_private(
+    tmp_path, monkeypatch
+):
+    import re
+    from datetime import datetime, timezone
+    from factoryline import savings, live_activity as live
+
+    session = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "home"))
+    project = (
+        tmp_path / "home" / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(tmp_path))
+    )
+    project.mkdir(parents=True)
+    file = project / f"{session}.jsonl"
+    event = dict(
+        type="assistant",
+        sessionId=session,
+        cwd=str(tmp_path),
+        timestamp=datetime.now(timezone.utc).isoformat(),
+        message={
+            "role": "assistant",
+            "content": "PRIVATE",
+            "usage": {
+                "input_tokens": 4,
+                "output_tokens": 2,
+                "cache_read_input_tokens": 7,
+                "cache_creation_input_tokens": 3,
+            },
+        },
+    )
+    file.write_text((json.dumps(event) + "\n") * 2 + '{"partial"', encoding="utf8")
+    app = "claude-" + hashlib.sha256(session.encode()).hexdigest()[:12]
+    with live.app_scope(app):
+        assert live._usage_views(tmp_path)["native_usage"] == {
+            "source": "claude",
+            "tokens": "16",
+            "age": "current",
+        }
+    assert savings.native_usage(tmp_path, "claude-wrong") is None
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "../other")
+    assert savings.native_usage(tmp_path, app) is None
+
+
+def test_live_meter_automatic_opencode_has_no_raw_identity(tmp_path):
+    from datetime import datetime, timezone
+    from factoryline import savings
+
+    path = tmp_path / ".factory" / "opencode-usage.json"
+    path.parent.mkdir()
+    row = dict(
+        schema="factory.live.opencode-usage.v1",
+        input_tokens=100,
+        output_tokens=24,
+        messages=2,
+        updated_at=datetime.now(timezone.utc).isoformat(),
+        other="PRIVATE",
+    )
+    path.write_text(json.dumps(row), encoding="utf8")
+    assert savings.native_usage(tmp_path, "opencode") == {
+        "source": "opencode",
+        "tokens": "124",
+        "age": "current",
+    }
+    assert savings.native_usage(tmp_path, "cursor") is None
+
+
 def test_live_exact_run_usage_is_separate_from_paired_savings(tmp_path):
     from factoryline.live_activity import _live_run_usage, live_view_snapshot
     from factoryline.run_metrics import write_run_receipt
@@ -8282,6 +8389,45 @@ def test_static_repair_only_retires_matching_complete_source_checks(
     )
     assert repaired["focus"]["situation"] == "ATTENTION"  # separate deep scope
     assert clean["verdict"] == "INCOMPLETE"
+
+
+def test_static_clean_requires_launch_check_coverage():
+    from factoryline import compat_sha, live_activity as live
+
+    core = dict(
+        schema="factory.repo-scan.v1",
+        state="INCOMPLETE",
+        verdict="INCOMPLETE",
+        static_security=dict(
+            state="CLEAN",
+            findings=[],
+            audit_coverage=dict(
+                complete=True,
+                inventory_complete=True,
+                files_audited=1,
+                files_discovered=1,
+            ),
+        ),
+        file_policy=dict(state="OBSERVED", gaps=0),
+    )
+    clean = dict(core, run_receipt_sha256=compat_sha(core))
+    fast = dict(
+        findings=[], patterns=dict(state="OK"), dependencies=dict(state="SKIPPED")
+    )
+    assert live._static_scope_clean(clean)
+    assert live._static_scope_clean(dict(clean, fast_checks=fast))
+    for launch in (
+        dict(state="INCOMPLETE"),
+        dict(state="ERROR"),
+        dict(state="OK", omitted_count=1),
+    ):
+        assert not live._static_scope_clean(
+            dict(clean, fast_checks=dict(fast, launch=launch))
+        )
+    for state in ("OK", "SKIPPED"):
+        assert live._static_scope_clean(
+            dict(clean, fast_checks=dict(fast, launch=dict(state=state)))
+        )
 
 
 def test_live_retry_extends_time_without_changing_coverage(tmp_path):

@@ -1,7 +1,7 @@
 import { type Plugin, tool } from "@opencode-ai/plugin";
-import { createHash } from "node:crypto";
-import { realpath } from "node:fs/promises";
-import { basename, isAbsolute, relative, sep } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
+import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { readinessArgs, readinessReport } from "../../muse-code-factory-audit/mcp/readiness.mjs";
 import {
   LANES,
@@ -14,6 +14,85 @@ import {
 } from "@factoryline/proof-client";
 
 type Observation = { results: Result[]; revision: number };
+type MessageUsage = { input: number; output: number };
+type SessionUsage = Map<string, MessageUsage>;
+
+function validTokenCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+async function writeUsage(root: string, snapshot: string): Promise<boolean> {
+  const directory = join(root, ".factory");
+  const destination = join(directory, "opencode-usage.json");
+  const temporary = join(directory, `opencode-usage-${randomUUID()}.tmp`);
+  let created = false;
+  try {
+    await mkdir(directory, { recursive: true });
+    if (!(await lstat(directory)).isDirectory() || await realpath(directory) !== directory) return false;
+    const existing = await lstat(destination).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    });
+    if (existing && (!existing.isFile() || existing.isSymbolicLink())) return false;
+    const file = await open(temporary, "wx", 0o600);
+    created = true;
+    try {
+      await file.writeFile(snapshot);
+    } finally {
+      await file.close();
+    }
+    await rename(temporary, destination);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (created) await unlink(temporary).catch(() => undefined);
+  }
+}
+
+function usageObserver(root: string) {
+  const sessions = new Map<string, SessionUsage>();
+  let lastRecorded = "";
+  let writes = Promise.resolve();
+  return async (event: any): Promise<void> => {
+    const info = event.properties?.info;
+    if (event.type === "message.updated" && info?.role === "assistant") {
+      const { sessionID, id, tokens } = info;
+      if (typeof sessionID !== "string" || typeof id !== "string" || !sessionID || !id ||
+          !validTokenCount(tokens?.input) || !validTokenCount(tokens?.output)) return;
+      if (!sessions.has(sessionID)) {
+        if (sessions.size >= 100) return;
+        sessions.set(sessionID, new Map());
+      }
+      const messages = sessions.get(sessionID)!;
+      if (messages.size < 10_000 || messages.has(id)) {
+        messages.set(id, { input: tokens.input, output: tokens.output });
+      }
+    }
+    if (event.type === "session.deleted") sessions.delete(info?.id);
+    if (event.type !== "session.idle") return;
+    const sessionID = event.properties?.sessionID;
+    const messages = sessions.get(sessionID);
+    if (!messages?.size) return;
+    let input = 0;
+    let output = 0;
+    for (const usage of messages.values()) {
+      input += usage.input;
+      output += usage.output;
+    }
+    if (!validTokenCount(input) || !validTokenCount(output)) return;
+    const counts = { schema: "factory.live.opencode-usage.v1", input_tokens: input,
+      output_tokens: output, messages: messages.size };
+    const key = JSON.stringify([sessionID, counts]);
+    writes = writes.then(async () => {
+      if (key === lastRecorded) return;
+      if (await writeUsage(root, JSON.stringify({ ...counts, updated_at: new Date().toISOString() }))) {
+        lastRecorded = key;
+      }
+    });
+    await writes;
+  };
+}
 type State = {
   root: string;
   observations: Map<string, Observation>;
@@ -585,6 +664,7 @@ function makeHooks(
   textFor: ReturnType<typeof makeText>,
   progress?: Progress,
 ) {
+  const observeUsage = usageObserver(state.root);
   return {
     config: async (config: any) => setupConfig(config),
     tool: {
@@ -602,6 +682,7 @@ function makeHooks(
       }
     },
     event: async (arg: any) => {
+      await observeUsage(arg.event);
       await onEvent(
         state,
         options.autoAudit !== false,

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Live displays Codex thread totals, the latest Claude Code reply or observed OpenCode usage automatically when those counters are available. The meter labels each source and keeps measured savings separate.
+- Saved checks invalidate stale engine and rule selections. Unchanged scans avoid redundant cache writes. Live and daily checks surface incomplete Launch Check coverage, and partial native checks keep only matched evidence.
+- First Proof follows Git paths with spaces, quoting and custom prefixes. CLI tool lookup refreshes after PATH changes. A malformed UTF-8 message no longer interrupts the next MCP request.
+
 - Added a one-time US$29 Launch Readiness Report for existing scan summaries. The direct Code Factory checkout includes seven days of retrieval and full refunds on request. The signed receipt covers the supplied hashes. Muse audit permissions are unchanged.
 
 - Stripe seat delivery now checks the full invoice amount and currency against the plan, rejects partial or bundled subscriptions, and binds activation to the claimed subscription. An initial payment can complete in the same second as subscription creation without losing the seat.
