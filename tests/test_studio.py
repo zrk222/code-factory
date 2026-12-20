@@ -672,7 +672,7 @@ def test_studio_audit_http_flow_is_token_bound_and_prepares_selected_proposal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     from factoryline import studio
-    from test_repair_sandbox import _selected_origin
+    from test_product_missions import _selected_origin
 
     run_id, finding_id, _origin = _selected_origin(tmp_path, monkeypatch)
     projection = {
