@@ -3866,15 +3866,14 @@ def _project_oracle_context(
     from .credential_role_constructor_provider import security_source_snapshots
 
     snapshots, snapshot_fingerprints = security_source_snapshots(
-        sys.modules[__name__], root, files, source_bytes, source_bindings
+        sys.modules[__name__],
+        root,
+        files,
+        source_bytes,
+        source_bindings,
+        model_out=producer_source_model_out,
     )
     source_hashes = {root / row["path"]: row["sha256"] for row in source_bindings}
-    if producer_source_model_out is not None:
-        from .credential_role_constructor_provider import security_snapshot_model
-
-        producer_source_model_out["source"] = security_snapshot_model(
-            root, snapshots, source_bytes, snapshot_fingerprints
-        )
     from .context_efficiency import _populate_oracle_database_context
 
     _populate_oracle_database_context(

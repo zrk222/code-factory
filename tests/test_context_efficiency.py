@@ -7849,6 +7849,53 @@ def test_spawned_provider_fingerprint_transfer(tmp_path, monkeypatch):
     assert calls[-1] is fresh[path]
 
 
+def test_captured_snapshot_model_fingerprints_once_and_public_model_revalidates(
+    tmp_path, monkeypatch
+):
+    import ast
+
+    from factoryline import credential_role_constructor_provider as provider
+    from factoryline import review_audits as audit
+
+    path = tmp_path / "app.py"
+    retained = {path: b"value = 1\n"}
+    trees = {path: ast.parse(retained[path])}
+    calls = []
+    original = audit._oracle_tree_fingerprint
+
+    def observe(tree):
+        calls.append(tree)
+        return original(tree)
+
+    monkeypatch.setattr(audit, "_oracle_tree_fingerprint", observe)
+    fingerprints, model = provider._captured_security_snapshot_model(
+        audit, tmp_path, trees, retained, own=True
+    )
+    assert calls == [trees[path]]
+    assert model is not None and model.producer_fingerprints == fingerprints
+    assert provider._captured_security_snapshot_model(
+        audit, tmp_path, trees, retained, own=False
+    ) == (fingerprints, None)
+    text = {path: "value = 1\n"}
+    assert provider._captured_security_snapshot_model(
+        audit, tmp_path, trees, text, own=True
+    ) == (fingerprints, None)
+    # Caller-supplied trees and digests always go through public validation.
+    calls.clear()
+    assert provider.security_snapshot_model(tmp_path, trees, retained, fingerprints)
+    assert calls == [trees[path]]
+    replaced = {path: ast.parse(b"value = 2\n")}
+    assert (
+        provider.security_snapshot_model(tmp_path, replaced, retained, fingerprints)
+        is None
+    )
+    trees[path].body[0].value.value = 2
+    assert (
+        provider.security_snapshot_model(tmp_path, trees, retained, fingerprints)
+        is None
+    )
+
+
 def test_spawned_provider_rejects_incomplete_or_mismatched_model(tmp_path):
     import hashlib
 

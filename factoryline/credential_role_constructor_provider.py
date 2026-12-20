@@ -5251,6 +5251,21 @@ def security_snapshot_model(root, snapshots, sources, fingerprints, *, existing=
         snapshots, selected, fingerprints, _oracle_tree_fingerprint
     ):
         return None
+    return _own_security_snapshot(root, snapshots, selected, fingerprints, existing)
+
+
+def _captured_security_snapshot_model(audit, root, snapshots, sources, *, own):
+    """Fingerprint a just-captured generation once; own the model from those digests."""
+    fingerprints = {
+        path: audit._oracle_tree_fingerprint(tree) for path, tree in snapshots.items()
+    }
+    selected = {path: sources.get(path) for path in snapshots}
+    if not own or not all(isinstance(raw, bytes) for raw in selected.values()):
+        return fingerprints, None
+    return fingerprints, _own_security_snapshot(root, snapshots, selected, fingerprints)
+
+
+def _own_security_snapshot(root, snapshots, selected, fingerprints, existing=None):
     inventory = {
         path: hashlib.sha256(raw).hexdigest() for path, raw in selected.items()
     }
@@ -5337,7 +5352,9 @@ def verified_security_tree(
     return tree
 
 
-def security_source_snapshots(audit, root, files, source_bytes, source_bindings):
+def security_source_snapshots(
+    audit, root, files, source_bytes, source_bindings, *, model_out=None
+):
     """Validate one source-owned AST generation for cold scans and cached contexts."""
     snapshots = audit.contracts.bound_snapshots(
         root, files, source_bytes, source_bindings
@@ -5366,9 +5383,11 @@ def security_source_snapshots(audit, root, files, source_bytes, source_bindings)
                 audit.MAX_BYTES,
             )
         )
-    snapshot_fingerprints = {
-        path: audit._oracle_tree_fingerprint(tree) for path, tree in snapshots.items()
-    }
+    snapshot_fingerprints, model = _captured_security_snapshot_model(
+        audit, root, snapshots, source_bytes, own=model_out is not None
+    )
+    if model_out is not None:
+        model_out["source"] = model
     return snapshots, snapshot_fingerprints
 
 
@@ -5377,12 +5396,8 @@ def consume_cached_security_snapshots(
 ):
     """Reuse cached context data while deriving current scan-local source facts."""
     snapshots, fingerprints = security_source_snapshots(
-        audit, root, files, source_bytes, bindings
+        audit, root, files, source_bytes, bindings, model_out=model_out
     )
-    if model_out is not None:
-        model_out["source"] = security_snapshot_model(
-            root, snapshots, source_bytes, fingerprints
-        )
     try:
         consumer(snapshots, fingerprints, contexts, source_bytes)
     finally:
