@@ -1057,6 +1057,8 @@ def _verify_prestige_artifact(root: Path, artifact: object, rule: str) -> None:
         raise _dossier_error(
             f"Prestige observation artifact unavailable for {rule}"
         ) from exc
+    if digest == hashlib.sha256(b"").hexdigest():
+        raise _dossier_error(f"Prestige observation artifact is empty for {rule}")
     if digest != _digest(artifact["sha256"], "observation artifact hash"):
         raise _dossier_error(f"Prestige observation artifact changed for {rule}")
 

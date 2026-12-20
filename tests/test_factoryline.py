@@ -1479,6 +1479,56 @@ def test_attribution_validation_and_deterministic_tie():
     assert attr.dominant_failure_class() is FailureClass.RUNTIME_CRASH
 
 
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("n_checked", True),
+        ("n_passed", 1.0),
+        ("n_passed", True),
+        ("stage", 42),
+        ("units", None),
+        ("units", {}),
+        ("units", [{}]),
+    ],
+)
+def test_attribution_rejects_malformed_metadata(field, value):
+    payload = Attribution(
+        "smoke", 1, 1, [UnitResult("boot", "smoke", True, "green")]
+    ).to_dict()
+    payload[field] = value
+    with pytest.raises(ValueError):
+        Attribution.from_dict(payload)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("passed", 1),
+        ("passed", "false"),
+        ("passed", None),
+        ("unit", 42),
+        ("stage", ""),
+        ("evidence", None),
+        ("failure_class", ""),
+    ],
+)
+def test_attribution_rejects_malformed_unit_metadata(field, value):
+    payload = Attribution(
+        "smoke", 1, 1, [UnitResult("boot", "smoke", True, "green")]
+    ).to_dict()
+    payload["units"][0][field] = value
+    with pytest.raises(ValueError):
+        Attribution.from_dict(payload)
+
+
+@pytest.mark.parametrize("raw", [{}, [], False])
+def test_rollup_rejects_malformed_attribution(raw):
+    with pytest.raises(ValueError):
+        rollup_attributions(
+            [{"module": "forgeline", "stage": "smoke", "attribution": raw}]
+        )
+
+
 def test_failed_unit_requires_class_and_evidence():
     import pytest
 

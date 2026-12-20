@@ -4541,6 +4541,65 @@ def _assert_live_working_cards(page, snapshot, cards, expect):
         expect(card.locator(".brick-description")).to_have_text(f"src/{brick}.py")
 
 
+def test_live_arrows_stay_between_bricks_at_all_breakpoints():
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    with api.sync_playwright() as browser:
+        if not Path(browser.chromium.executable_path).is_file():
+            pytest.skip("Needs Chromium")
+        with browser.chromium.launch() as chrome:
+            page = chrome.new_page()
+            page.route(
+                "**/*",
+                lambda r: r.fulfill(
+                    body=_activity_html("fixture"), content_type="text/html"
+                )
+                if "/activity" in r.request.url
+                else r.fulfill(json={}),
+            )
+            for width in (360, 566, 1340):
+                page.set_viewport_size({"width": width, "height": 800})
+                page.goto(
+                    "http://studio.test/activity" + ("?panel=1" if width == 360 else "")
+                )
+                failures = page.evaluate("""() => {
+                  clearTimeout(timer);
+                  const keys = ["host", ...slots.keys()], failures=[];
+                  showTransfer({from_module:"host",to_module:"factory",dispatch:"Codex"},true,false);
+                  const svg=routeMap.getBoundingClientRect(), path=routeMap.querySelector(".wire");
+                  const boxes=[...slots.values()].map(s=>s.getBoundingClientRect());
+                  for (const from of keys) for (const to of keys) {
+                    if (from===to) continue;
+                    Object.assign(routeMap.dataset, {from,to});
+                    traceRoute();
+                    const length=path.getTotalLength();
+                    const start=path.getPointAtLength(0), end=path.getPointAtLength(length);
+                    if (Math.abs(start.x-end.x)<1 && Math.abs(start.y-end.y)<45 && length>50)
+                      failures.push([from,to,"detour"]);
+                    for (let i=0; i<length; i+=5) {
+                      const p=path.getPointAtLength(i), x=svg.x+p.x, y=svg.y+p.y;
+                      if (boxes.some(r=>x>r.left && x<r.right && y>r.top && y<r.bottom)) {
+                        failures.push([from,to,"overlap"]); break;
+                      }
+                    }
+                  }
+                  return failures;
+                }""")
+                assert not failures, (width, failures)
+                assert page.evaluate("""() => {
+                    const watch=new MutationObserver(()=>{});
+                    watch.observe(routeMap,{subtree:true,attributes:true});
+                    traceRoute();
+                    return watch.takeRecords().length===0;
+                }""")
+                pulse = page.locator("#route-map .pulse")
+                page.locator("#foundry-style-enterprise").click()
+                api.expect(pulse).to_have_css("animation-name", "none")
+                page.locator("#foundry-style-solo").click()
+                api.expect(pulse).to_have_css("animation-name", "route-pulse")
+
+
 def _assert_arrow_moves(route):
     """Check actual SVG dash movement and direction, not only CSS class names."""
     pulse = route.locator(".pulse")
