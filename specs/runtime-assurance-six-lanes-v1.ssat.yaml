@@ -93,7 +93,7 @@ spec_markdown: |
   changed command/scope/profile/policy/budget and child receipt contradictions.
   Local fixture workloads are not native CodeQL/Pact/k6 qualification, a test-level
   sensitivity certificate, independent signer identity, or production performance.
-  Shared fixture contract: tests/test_runtime_audit_contract.py::_proof_agent_fixture
+  Shared fixture contract: tests/test_signed_receipts.py::_proof_agent_fixture
   reuses test_product_missions._pipeline and owner release-owner's local
   approved_execution decision; it commits candidate.txt and runner.py in a
   candidate Git workspace. _runtime_rehearsal_plan reuses signed_plan and

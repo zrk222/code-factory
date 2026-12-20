@@ -15,9 +15,9 @@ Architect verdict: PASS
 
 - [ ] T1 | slice=specs | files=specs/auditability-hardening.md,specs/auditability-hardening.ssat.yaml | verify=`specline strict auditability-hardening --root .` | Gate the A-grade auditability and explicit non-enterprise scope contract
 - [ ] T2 | slice=plans | files=plans/auditability-hardening.md | verify=`specline tasks auditability-hardening --root .` | Seal atomic implementation packets
-- [ ] T3 | slice=factoryline | files=factoryline/signed_receipts.py | verify=`python -m pytest -q tests/test_receipt_challenge.py` | Implement the offline DSSE receipt mutation gate and canonical receipt
-- [ ] T4 | slice=factoryline | files=factoryline/cli.py | verify=`python -m pytest -q tests/test_receipt_challenge.py tests/test_enterprise_receipts.py` | Expose factory verify-receipts with structured exit semantics
-- [ ] T5 | slice=tests | files=tests/test_receipt_challenge.py | verify=`python -m pytest -q tests/test_receipt_challenge.py` | Prove the gate kills every declared receipt mutation
+- [ ] T3 | slice=factoryline | files=factoryline/signed_receipts.py | verify=`python -m pytest -q tests/test_signed_receipts.py` | Implement the offline DSSE receipt mutation gate and canonical receipt
+- [ ] T4 | slice=factoryline | files=factoryline/cli.py | verify=`python -m pytest -q tests/test_signed_receipts.py tests/test_enterprise_receipts.py` | Expose factory verify-receipts with structured exit semantics
+- [ ] T5 | slice=tests | files=tests/test_signed_receipts.py | verify=`python -m pytest -q tests/test_signed_receipts.py` | Prove the gate kills every declared receipt mutation
 - [ ] T6 | slice=factoryline | files=factoryline/enterprise_receipts.py | verify=`python -m pytest -q tests/test_enterprise_receipts.py tests/test_assembly.py` | Classify Unicode encoding failures as E_INVALID_PAYLOAD
 - [ ] T7 | slice=tests | files=tests/test_assembly.py | verify=`python -m pytest -q tests/test_assembly.py` | Add bounded Hypothesis round-trip, order, Unicode, and invalid-input properties
 - [ ] T8 | slice=factoryline | files=factoryline/app_builder.py,factoryline/assurance.py,factoryline/attribution.py,factoryline/boundary.py | verify=`python -m pytest -q tests/test_publication_metadata.py::test_every_public_function_and_method_has_a_meaningful_docstring` | Document public construction, assurance, attribution, and boundary APIs
