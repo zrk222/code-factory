@@ -49,6 +49,9 @@ import posixpath
 import sys
 from pathlib import PurePosixPath
 from types import SimpleNamespace
+from . import _source_binding_helpers
+from .credential_endpoint_admission import _CredentialHandlerIndex
+from .credential_endpoint_admission import _flask_credential_authority_for_key
 
 _AUTH_HEADER = re.compile(r"(?i)^\s*(?:bearer|basic)\s+(.+?)\s*$")
 _AUTH_TEMPLATE = re.compile(r"(?:^\$\{[^}]+\}$|^<[^>]+>$|^your[-_]$|\{[^{}]+\})", re.I)
@@ -452,7 +455,6 @@ def flask_credential_authority_evidence(finding, context):
     if inputs is None:
         return None
     index, path, declaration, session_secret, key = inputs
-    from .credential_endpoint_admission import _flask_credential_authority_for_key
 
     return _flask_credential_authority_for_key(
         finding, context, index, path, declaration, session_secret, key
@@ -1200,7 +1202,6 @@ def _flask_effective_config_key(context, path, scope, key, seen=()):
 
 def _flask_config_class_closed(context, path, scope, key, seen=()):
     from .mock_fixture_provenance import _django_name
-    from .credential_endpoint_admission import _CredentialHandlerIndex
 
     if (
         id(scope) in seen
@@ -3772,7 +3773,6 @@ _FLASK_BODY_SIGNATURE = ast.parse(
 
 def _flask_request_body_kind(node, aliases, scope, statement, alias_reader):
     """Model only a source-bound body reader with exact boolean call options."""
-    from . import _source_binding_helpers
     from .review_audits import _name
 
     if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):

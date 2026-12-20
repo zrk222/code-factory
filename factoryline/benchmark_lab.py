@@ -25,6 +25,7 @@ from .run_metrics import (
     _wilson as _wilson,
     run_launch_benchmark as run_launch_benchmark,
 )
+from functools import partial
 
 
 SCHEMA = "factory.defect-benchmark.v1"
@@ -373,7 +374,6 @@ def _public_pair(root, case, index, scanner):
 
 
 def _public_observations(cases: list, totals: dict) -> tuple[list, list]:
-    from functools import partial
     from .review_audits import security_scan
 
     rows, sources = [], []

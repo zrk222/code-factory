@@ -34,6 +34,16 @@ from .studio_evidence import (
     _shadow_receipt_path,
     _workflow_id,
 )
+from . import compat_sha
+from . import sha256_hex
+from . import utc_iso
+from .studio_evidence import _guided_path
+from .studio_evidence import verify_hsf_decision
+from threading import Lock
+from urllib.parse import urlsplit
+import errno
+import re
+import stat
 
 
 def add_parser(sub) -> None:
@@ -105,7 +115,6 @@ def add_parser(sub) -> None:
 
 
 def _decision_sources(root: Path, base: str | None) -> list[Path]:
-    import re
     import subprocess
 
     demo = list((root / "examples" / "decision-tables" / "specs").glob("*.yaml"))
@@ -164,7 +173,6 @@ def _decision_sources(root: Path, base: str | None) -> list[Path]:
 
 def _related_decision_sources(root: Path, diff: list[str]) -> set[Path]:
     """Resolve changes to table goldens and pinned oracle evidence."""
-    from .studio_evidence import _guided_path
 
     sources = set()
     for name in diff:
@@ -196,8 +204,6 @@ def _decision_evidence_change(path: Path) -> bool:
 
 
 def _decision_evidence_source(root: Path, path: Path) -> Path:
-    from .studio_evidence import _guided_path
-
     specs = root / path.parents[2] / "specs"
     matches = []
     for source in specs.iterdir() if specs.is_dir() else ():
@@ -244,7 +250,6 @@ def _decision_challenge_record(challenge, compiler, source, goldens, artifact):
 def _compile_decision(root: Path, source: Path, executable: str, compiler: str) -> dict:
     import tempfile
 
-    from . import sha256_hex
     from .assembly_process import run_cli_detailed
     from .contract import write_atomic_json
     from .studio_evidence import _guided_path, _guided_write
@@ -418,9 +423,6 @@ def _run_decisions(root: Path, base: str | None, selected: str | None = None) ->
 
 
 def _shadow_active(root: Path, reference: dict) -> dict:
-    from . import sha256_hex
-    from .studio_evidence import verify_hsf_decision
-
     record = json.loads(_shadow_pin(root, reference), object_pairs_hook=_oracle_object)
     source = record["source"]["path"]
     workflow = record["workflow"]
@@ -813,7 +815,6 @@ def _phone_open(url):
 
 
 def _show_live(root, directory, destination, url, *, explicit=False, trigger=None):
-    from urllib.parse import urlsplit
     from .live_activity import activity_identity, write_live_record
 
     port = urlsplit(url).port
@@ -982,7 +983,6 @@ def _static_scan_scope(target):
         or "--static-only" not in target[1]
     ):
         return None
-    from . import compat_sha
     from .cli_first_lap import _scan_root_from_argv
 
     selected = _scan_root_from_argv(list(target[1]))
@@ -1246,8 +1246,6 @@ def _terminal_view(root, directory):
 @contextmanager
 def _claim_staged_check(directory):
     """Hold a kernel lock for the check, even when a session outlives a lease TTL."""
-    import errno
-    import stat
 
     path = directory / "recheck.lock"
     if path.is_symlink():
@@ -1276,7 +1274,6 @@ def _claim_staged_check(directory):
 
 def _local_check_policy(root, update=None):
     """Share a local operator preference across scopes, failing closed on bad state."""
-    import stat
     from .contract import write_atomic_json
     from .live_activity import _local_directory, live_record
     from .repo_coordination import install_local_ignore
@@ -1324,7 +1321,6 @@ class LiveAssistant:
     DEFAULT_BREAKER_THRESHOLD = 3
 
     def __init__(self, root, directory, host, request, pool, index):
-        from threading import Lock
         from .live_activity import live_app
 
         self.root, self.directory, self.host = root, directory, host
@@ -1360,8 +1356,6 @@ class LiveAssistant:
         verdict: str | None = None,
         elapsed_ms: int | None = None,
     ) -> None:
-        from . import utc_iso
-
         self.history.append(
             {
                 "at": utc_iso(),
@@ -1938,7 +1932,6 @@ def _factoryd_session(root, options):
 def _factoryd_options(argv):
     """Entry point for the local foreground daemon. No service installation."""
     import argparse
-    import re
 
     parser = argparse.ArgumentParser(
         prog="factoryd",

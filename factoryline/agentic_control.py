@@ -52,6 +52,9 @@ from .assurance import (
     compare_agentic_control_drift as compare_agentic_control_drift,
     verify_agentic_control_drift as verify_agentic_control_drift,
 )
+from contextlib import contextmanager
+import math
+import stat
 
 
 HANDOFF_SCHEMA = "factory.agent-handoff.v1"
@@ -3000,8 +3003,6 @@ class CoordinatorRequestStore:
 
     @staticmethod
     def _regular(path, *, directory):
-        import stat
-
         info = path.lstat()
         linked = path.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400
         expected = (
@@ -3013,7 +3014,6 @@ class CoordinatorRequestStore:
             )
 
     def _connect(self):
-        from contextlib import contextmanager
         from .graph_authorization import _authorization_lock, GraphAuthorizationError
         from .deep_audit_io import read_run_json, write_run_json, LIMIT
 
@@ -3402,8 +3402,6 @@ class CoordinatorRequestStore:
 
     @staticmethod
     def _clock(value):
-        import math
-
         try:
             valid = type(value) in (int, float) and math.isfinite(value) and value >= 0
         except OverflowError:

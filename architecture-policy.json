@@ -19,6 +19,7 @@
     "max_cli_command_declarations": 184,
     "max_core_modules": 140,
     "max_import_cycle": 40,
+    "max_function_local_imports": 3202,
     "max_d_module_ratio": 0.142,
     "max_production_script_lines": 14460,
     "max_production_script_module_lines": 3000,

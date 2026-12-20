@@ -46,6 +46,9 @@ from .the_janitor_core import (
     receipt_payload,
 )
 from . import PrefixedCodedRuntimeError
+from . import CodedRuntimeError
+from . import sha256_hex
+from .enterprise_receipts import _load_public_key
 
 RESULT_SCHEMA = "factory.sigstore.result.v1"
 DEFAULT_TIMEOUT_SECONDS = 300
@@ -872,8 +875,6 @@ def _janitor_public(key: Any) -> bytes:
 
 
 def _janitor_trust(path: Path | None) -> Any:
-    from .enterprise_receipts import _load_public_key
-
     if path is None:
         raise ValueError("An independently pinned Ed25519 public key is required")
     return _load_public_key(path.read_text(encoding="ascii").strip())
@@ -882,7 +883,6 @@ def _janitor_trust(path: Path | None) -> Any:
 def _janitor_verify(envelope: dict, key: Any, kind: str) -> dict:
     from cryptography.exceptions import InvalidSignature
 
-    from . import sha256_hex
     from .enterprise_receipts import _b64d, _b64e
 
     body = envelope["body"]
@@ -951,7 +951,6 @@ def verify_janitor_release_guard(
     root: Path, path: Path, commit: str, expected_sha256: str
 ) -> dict:
     """Verify a signed observation of the release candidate's committed tree."""
-    from . import CodedRuntimeError
 
     body, digest = _janitor_release_receipt(root, path, expected_sha256)
     if (body.get("root"), body.get("head"), _janitor_head(root)) != (

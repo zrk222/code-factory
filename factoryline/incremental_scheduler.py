@@ -25,6 +25,9 @@ from .proof_reuse import (
     validate_schedule_manifest,
 )
 from .runtime_audit_common import canonical_bytes
+from .proof_reuse import _path_has_symlink
+from .runtime_audit_common import exact_keys
+import shutil
 
 
 def compare_shadow(
@@ -123,7 +126,6 @@ def _pre_pr_inputs(root: Path, manifest: dict) -> tuple[dict, dict, str]:
 
 def _pre_pr_oracle(root: Path, oracle: dict, contract_sha: str) -> dict:
     from .oracle_firewall import verify_oracle_contract, verify_oracle_challenge_result
-    from .runtime_audit_common import exact_keys
     from .senior_assurance import _inside, _file_digest, load_assurance_json
 
     exact_keys(oracle, {"contract", "challenge", "result"})
@@ -526,7 +528,6 @@ def _pre_pr_output_ownership(live: dict) -> None:
 
 def _pre_pr_report_destination(root: Path, relative: str) -> bool:
     """Reject aliases before touching a destination or creating its parents."""
-    from .proof_reuse import _path_has_symlink
 
     path = root / relative
     if _path_has_symlink(root, relative) or not path.resolve().is_relative_to(root):
@@ -895,7 +896,6 @@ def _pre_pr_executable_identity(check: dict) -> str | None:
 
 def _pre_pr_executable_observation(check: dict) -> dict | None:
     """Observe runner resolution and stable native executable bytes, without execution."""
-    import shutil
     from .proof_reuse import ProofReuseError, _stable_file_read
     from .senior_assurance import _process_environment
 

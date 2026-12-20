@@ -18,6 +18,10 @@ from .runtime_audit_common import canonical_bytes
 from .senior_assurance import SeniorAssuranceError, compare_repair, failure_brief
 from . import is_sha256_hex as _is_digest
 from . import PrefixedCodedError
+import ast
+import hashlib
+import importlib
+import tempfile
 
 SCHEMA = "factory.fix-workflow.v1"
 INTERVENTION_SCHEMA = "factory.behavioral-intervention-summary.v1"
@@ -779,8 +783,6 @@ def _safe_fix_file(root: Path, rel: str) -> Path | None:
 def _verify_fix_in_sandbox(
     rel: str, original_text: str, patched_text: str, code: str, line_no: int
 ) -> dict[str, Any]:
-    import ast
-    import tempfile
     from . import review_audits as audit
 
     try:
@@ -829,7 +831,6 @@ def _build_single_fix_proposal(
     root: Path, finding: dict[str, Any], *, verify: bool
 ) -> dict[str, Any] | None:
     import difflib
-    import hashlib
 
     rel = finding.get("path")
     code, line_no = str(finding.get("code") or ""), finding.get("line")
@@ -915,7 +916,6 @@ def propose_verified_fixes(
 
 
 def _preview_findings(root, paths):
-    import tempfile
     from . import review_audits as audit
 
     with tempfile.TemporaryDirectory(prefix="cf-preview-") as td:
@@ -951,7 +951,6 @@ def live_verified_fixes(
 
 def live_launch_check_bundle(root: Path) -> dict[str, Any]:
     """Return read-only plain-English Launch Check + optional starter smoke preview."""
-    import importlib
 
     ab = importlib.import_module("factoryline.app_builder")
     run_fn = getattr(ab, "run_no_test_launch_check", None)

@@ -16,6 +16,20 @@ from .finite_capture import (
     finite_provider_attribute_write_index,
     finite_scope_binding_candidate,
 )
+from . import captured_security_audit as capture
+from .captured_security_audit import _captured_call_provider
+from .captured_security_audit import _captured_named_provider_unchanged
+from .captured_security_audit import _native_span
+from .captured_security_audit import _text_binding_reads
+from .credential_endpoint_admission import _memo
+from .credential_endpoint_admission import annotate_endpoint_findings
+from .credential_endpoint_admission import public_json_assertion
+from .finite_capture import _fixed_program_span
+from .security_configuration import _canonical
+from .security_configuration import _relative_binding
+from .semantic_credential_sensor import _auth_literal_nodes
+from .semantic_credential_sensor import _signing_source_span
+from collections import deque
 
 
 @lru_cache(maxsize=512)
@@ -1645,8 +1659,6 @@ class _LiteralConsumers(_FiniteInputCapture):
         )
 
     def _router_wrapper_consumers(self, path, owner, method):
-        from .credential_endpoint_admission import _memo
-
         return _memo(
             self,
             "router_wrapper_cache",
@@ -2969,8 +2981,6 @@ class _LiteralConsumers(_FiniteInputCapture):
         return self._provider_is_unmodified("httpx", {"AsyncClient", "ASGITransport"})
 
     def _public_assertion(self, path, node, parent):
-        from .credential_endpoint_admission import public_json_assertion
-
         return public_json_assertion(self, path, node, parent)
 
     def _primitive_assertion(self, path, node, parent):
@@ -3132,8 +3142,6 @@ class _LiteralConsumers(_FiniteInputCapture):
         ]
 
     def _walk(self, node):
-        from collections import deque
-
         skip = (ast.expr_context, ast.operator, ast.unaryop, ast.boolop, ast.cmpop)
         ast_cls, list_cls = ast.AST, list
         todo = deque([node])
@@ -3199,7 +3207,6 @@ def public_symbolic_findings(relative, node, findings, integrity):
     raw, profile = context
     for finding in findings:
         _attach_symbolic_finding(relative, node, finding, raw, profile)
-    from .credential_endpoint_admission import annotate_endpoint_findings
 
     return annotate_endpoint_findings(relative, node, findings, integrity)
 
@@ -3268,8 +3275,6 @@ def _symbolic_finding_facts(relative, node, facts, evidence, raw, profile):
 
 def public_symbolic_binding(finding, sources, bindings):
     """Verify retained evidence integrity, without granting execution authority."""
-    import hashlib
-    import json
     from .review_integrity import _valid_source_span
 
     facts = finding.get("facts", {})
@@ -3421,8 +3426,6 @@ def finite_template_witness(relative, node, call_name, root, sources, profile):
 
 
 def _finite_template_facts(relative, node, call_name, profile):
-    import ast
-
     if call_name not in {"exec", "builtins.exec"} or not isinstance(node, ast.Call):
         return None
     ledger = profile.get("finite_template_inputs", {})
@@ -3458,7 +3461,6 @@ def _finite_template_sources_match(facts, root, sources):
 
 def finite_template_binding(finding, sources, bindings):
     """Check the stated input-closure envelope, not runtime harmlessness."""
-    import re
     from .review_integrity import _valid_source_span
 
     facts = finding.get("facts", {})
@@ -3646,7 +3648,6 @@ def _local_control_reflection(module, scope_nodes, aliases):
 def _local_control_label_witness(audit, node, target, aliases):
     """Prove only a closed fast-local label, never a supplied-value comparison."""
     from .credential_role_constructor_provider import binding_occurrences
-    from .finite_capture import _fixed_program_span
     from .context_efficiency import _SECRET_BYTES
 
     scope = getattr(node, "_security_lexical_scope", None)
@@ -3731,7 +3732,6 @@ def credential_role_witness(audit, node, target, aliases):
         return {}
     if audit.integrity._builtin_repr_names_shadowed(node, {"str"}):
         return {}
-    from .security_configuration import _relative_binding
 
     if not _credential_enum_bases(scope, node, aliases, audit, _relative_binding):
         return {}
@@ -3840,8 +3840,6 @@ def _bind_public_symbolic_evidence(
     root, inventory, contexts, graph, templates, witnesses, demand_enum_only
 ):
     """Seal captured template and consumer facts to their shared source inventory."""
-    import hashlib
-    import json
 
     workspace = hashlib.sha256(
         json.dumps(
@@ -3939,7 +3937,6 @@ _OAUTH_TEMPLATE_UNMODELED_IMPORTS = frozenset(
 
 def captured_oauth_placeholder_proof(index, path, node):
     """Bind a literal to a complete SDK setup template and its exact consumers."""
-    from .captured_security_audit import _native_span
 
     if _oauth_template_assignment(node) is None or not index.validate(path):
         return None
@@ -4178,7 +4175,6 @@ _OAUTH_TEMPLATE_HELPER_NAMES = tuple(
 def oauth_placeholder_proof_helpers():
     """Bind the exact live OAuth template proof and its checked policy slots."""
     from . import review_audits as audit
-    from .captured_security_audit import _native_span
     from .credential_role_constructor_provider import (
         _captured_module_shadows_terminal,
         _captured_terminal_provider_mutation,
@@ -4251,7 +4247,6 @@ def captured_oauth_service_locator_proof(index, path, node):
 
 def _oauth_service_binding(index, path, node):
     from . import review_audits as audit
-    from .captured_security_audit import _text_binding_reads
     from .credential_role_constructor_provider import binding_occurrences
     from .credential_role_identity_effects import source_symbol_index
 
@@ -4333,7 +4328,6 @@ def _oauth_service_namespace_escape(index, path, node):
 
 def _oauth_service_known_method_inspection(index, path, node):
     from . import review_audits as audit
-    from .captured_security_audit import _captured_call_provider
     from .credential_role_constructor_provider import (
         _captured_module_shadows_terminal,
         binding_occurrences,
@@ -4383,8 +4377,6 @@ def _oauth_service_known_method_inspection(index, path, node):
 
 
 def _oauth_service_import_slot_unchanged(index, path, name, providers, *, readonly=()):
-    from .captured_security_audit import _captured_named_provider_unchanged
-
     return _captured_named_provider_unchanged(
         index,
         path,
@@ -4580,7 +4572,6 @@ def _oauth_service_sitemap_constructor(
 
 
 def _oauth_service_transfer(index, path, ref, aliases):
-    from .captured_security_audit import _native_span
     from .credential_role_constructor_provider import function_bindings
     from .credential_role_identity_effects import _enclosing_function
     from . import review_audits as audit
@@ -4792,7 +4783,6 @@ def _oauth_service_post(index, path, assignment, post, function, receiver, alias
 
 
 def _oauth_service_context(index, path, block, function, receiver, aliases, provider):
-    from .captured_security_audit import _captured_call_provider
     from .credential_role_constructor_provider import _captured_module_shadows_terminal
     from .mock_fixture_provenance import _root_name
 
@@ -4821,8 +4811,6 @@ def _oauth_service_context(index, path, block, function, receiver, aliases, prov
 def _oauth_service_http(
     index, path, post, function, receiver, aliases, session, body, response
 ):
-    from .captured_security_audit import _native_span
-
     if [kw.arg for kw in post.keywords] not in ([], ["headers"]):
         return None
     if not _oauth_service_context(
@@ -4893,7 +4881,6 @@ _OAUTH_SERVICE_HELPER_NAMES = tuple(
 def oauth_service_locator_proof_helpers():
     """Bind the live locator proof and its source-role dependencies to the cache."""
     from . import review_audits as audit
-    from . import captured_security_audit as capture
     from .credential_role_constructor_provider import (
         _captured_module_shadows_terminal,
         _presentation_provider_shadow,
@@ -5200,7 +5187,6 @@ def consumed_http_literals(tree, aliases, nodes, findings):
     }
     if not calls:
         return frozenset()
-    from .semantic_credential_sensor import _auth_literal_nodes
 
     return frozenset(
         id(value)
@@ -5371,7 +5357,6 @@ def _sole_binding(tree, declaration) -> bool:
 
 def _smtp_receiver(function, call, aliases) -> bool:
     """``<name>.login`` where the name is bound once, to an SMTP client, before the call."""
-    from .security_configuration import _canonical
 
     func = call.func
     if not (
@@ -5436,8 +5421,6 @@ def _module_functions(tree):
 
 
 def _consumer_witness(tree, declaration, aliases):
-    from .security_configuration import _canonical
-
     name = declaration.targets[0].id
     for function in _module_functions(tree):
         for call in _own_scope(function):
@@ -5456,7 +5439,6 @@ def _consumer_witness(tree, declaration, aliases):
 
 def _consumer_provider_uncertain(context, tree, aliases, witness):
     """A repository module named like the provider, or a rebound provider, voids the proof."""
-    from .security_configuration import _canonical
     from .semantic_credential_sensor import _provider_identity_uncertain
 
     role, _, call = witness
@@ -5486,7 +5468,6 @@ def literal_credential_consumer_evidence(finding, context):
     scope, to a closed-list consumer argument. Deployment and validity stay
     unassessed.
     """
-    from .semantic_credential_sensor import _signing_source_span
 
     if context is None or finding.get("code") != "SECURITY_HARDCODED_SECRET":
         return None

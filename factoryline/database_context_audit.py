@@ -27,11 +27,12 @@ from .migration import (
     _db_validate_autoincrement as _db_validate_autoincrement,
     _db_validate_index_columns as _db_validate_index_columns,
 )
+from bisect import bisect_right
+from functools import partial
 
 
 def _db_sqlite_type_tokens(statements, sqlglot, text):
     """Preserve original SQLite type tokens before SQLGlot normalizes them."""
-    from bisect import bisect_right
 
     tokens = sqlglot.Dialect.get_or_raise("sqlite").tokenize(text)
     starts = [token.start for token in tokens]
@@ -1915,8 +1916,6 @@ def _db_python_server_field_contexts(unique, import_module):
         for node in tree.body:
             if isinstance(node, ast.ClassDef):
                 classes[module, node.name] = (node, path, digest, tree)
-
-    from functools import partial
 
     resolve = partial(_db_python_server_resolve, classes, import_module)
 

@@ -110,6 +110,8 @@ from .repo_scan_lanes import (
     project_readiness as project_readiness,
     scan_gate as scan_gate,
 )
+from . import sha256_hex
+from .contract import write_atomic_json
 
 
 FIRST_PROOF_SCHEMA = "factory.first-proof.v1"
@@ -212,8 +214,6 @@ def run_first_proof_typescript(
     root: Path, manifest_path: Path, *, out_dir: Path | None = None
 ) -> dict[str, Any]:
     """Run one reviewed ForgeLine proof using its disposable workspace."""
-
-    from .contract import write_atomic_json
 
     root = root.resolve(strict=True)
     manifest_file = _workspace_path(root, manifest_path)
@@ -3025,7 +3025,6 @@ def _t3_mission_decision(
     root: Path, feature: str, head: str, candidate: str
 ) -> dict | None:
     """Read the Studio decision receipt for this feature as advisory T3 evidence."""
-    from . import sha256_hex
     from .continuous_proof import _decision_in_force
     from .studio_evidence import StudioRequestError
 

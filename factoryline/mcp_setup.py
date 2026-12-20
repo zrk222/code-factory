@@ -5,6 +5,7 @@ from __future__ import annotations
 from hashlib import sha256
 import json
 from pathlib import Path
+import os
 
 
 MCP_SETUP_SCHEMA = "factory.mcp.setup.v1"
@@ -425,7 +426,6 @@ def _replace_t3_settings(temporary: Path, target: Path, original: bytes | None) 
 def _install_t3_config(
     workspace: Path, home: Path | None, project_id: str | None
 ) -> dict:
-    import os
     from tempfile import NamedTemporaryFile
 
     directory = (

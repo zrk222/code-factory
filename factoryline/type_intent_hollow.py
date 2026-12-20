@@ -7,6 +7,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from . import type_intent_provider_provenance as provider
+from io import StringIO
 
 
 def _provider_context_metadata_closed(context, relative):
@@ -487,7 +488,6 @@ def bind_negative_checker_context(root, contexts, identity):
 
 
 def _negative_type_ignore_comment(statement, lines):
-    from io import StringIO
     import tokenize
 
     try:

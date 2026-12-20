@@ -7,6 +7,8 @@ import json
 import sys
 from pathlib import Path
 from typing import Any
+import ast
+import os
 
 
 def add_parser(sub) -> None:
@@ -414,8 +416,6 @@ def _jetbrains_exit_code(args, payload) -> int:
 
 # First Proof diagnostics, CI summaries and assertion suggestions.
 def _find_test_fn(source: str, func_part: str) -> Any:
-    import ast
-
     try:
         tree = ast.parse(source)
     except SyntaxError:
@@ -434,7 +434,6 @@ def _suggest_assertion_diff(
     workspace: Path, subject: dict[str, Any]
 ) -> dict[str, str] | None:
     """Suggest a concrete 1-line assertion for a missed First Proof test."""
-    import ast
 
     file_part, _, func_part = str(subject.get("test") or "").partition("::")
     fn_name = str(subject.get("function") or "").rsplit(":", 1)[-1].rsplit(".", 1)[-1]
@@ -487,7 +486,6 @@ def _assert_upgrade(
     source: str, lines: list[str], stmt: Any, fn_name: str, orig: str, broken: str
 ) -> dict[str, str] | None:
     """Strengthen an existing assert: check the value, or cross the changed branch."""
-    import ast
 
     line = lines[stmt.lineno - 1]
     indent = line[: len(line) - len(line.lstrip())]
@@ -535,7 +533,6 @@ def _assert_upgrade(
 
 def _type_only_assertion(source: str, stmt: Any, fn_name: str) -> str | None:
     """Return the call inside ``assert isinstance(call, T)`` when it calls fn_name."""
-    import ast
 
     test = stmt.test if isinstance(stmt, ast.Assert) else None
     if not (
@@ -777,7 +774,6 @@ def _step_summary_lines(activation: dict[str, Any], since: str | None) -> list[s
 
 def _write_step_summary(lines: list[str]) -> None:
     """Append to the GitHub Actions job summary when running in Actions."""
-    import os
 
     path = os.environ.get("GITHUB_STEP_SUMMARY", "")
     if not path:
@@ -862,8 +858,6 @@ def _paint(text: str, style: str) -> str:
 
 
 def _color_enabled() -> bool:
-    import os
-
     if os.environ.get("NO_COLOR"):
         return False
     if os.environ.get("FORCE_COLOR"):

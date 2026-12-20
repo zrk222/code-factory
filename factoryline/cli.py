@@ -21,7 +21,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
-from functools import lru_cache
+from functools import lru_cache, partial
 from importlib import import_module
 from . import SCAN_LEGEND
 from .cli_foundations import (
@@ -37,6 +37,10 @@ from .cli_foundations import (
     emit_version as _emit_version,
     project_script_inventory as _project_typescript_inventory,
 )
+from .cli_foundations import _run_canary_batch
+from .cli_foundations import _run_doctor_checks
+from .cli_foundations import add_launch_parser
+from .protocol import cached_which
 
 
 def _run_cli_bounded(cli: str, args: list[str], cwd: Path, *, timeout: float, env=None):
@@ -256,8 +260,6 @@ def _forgeline_feature_canaries(module, payload: dict, provenance_ok: bool) -> d
     def compiler_path():
         return _typescript_node_path(ts_roots)
 
-    from .cli_foundations import _run_canary_batch
-
     with tempfile.TemporaryDirectory(prefix="factory-doctor-") as directory:
         base_root = Path(directory)
 
@@ -365,7 +367,6 @@ def _home(
 
 def _doctor_binary(cli: str) -> str | None:
     """The executable doctor actually probes, resolved, so a non-venv binary is visible."""
-    from .protocol import cached_which
 
     command = _cli_command(cli)
     located = command if os.path.sep in command else cached_which(command)
@@ -395,8 +396,6 @@ def _doctor_module_check(
 
 
 def _doctor_checks(*, no_cache: bool = False) -> tuple[list, list]:
-    from .cli_foundations import _run_doctor_checks
-
     return _run_doctor_checks(
         _lazy_import("assembly", "detect")(),
         _doctor_module_check,
@@ -1097,10 +1096,12 @@ def _build_parser(
     s.add_argument("--out")
     s.add_argument("--json", action="store_true")
 
-    from .cli_enterprise import add_parser as add_enterprise_parser
+    from .cli_enterprise import (
+        add_commercial_parser,
+        add_parser as add_enterprise_parser,
+    )
 
     add_enterprise_parser(sub)
-    from .cli_enterprise import add_commercial_parser
 
     add_commercial_parser(sub)
     from .redteam_bridge import add_parser as add_redteam_parser
@@ -1555,7 +1556,12 @@ def _build_parser(
 
     add_proofsearch_parser(sub)
 
-    from .cli_evidence_chain import add_parser as add_evidence_chain_parser
+    from .cli_evidence_chain import (
+        add_artifacts_parser,
+        add_parser as add_evidence_chain_parser,
+        add_pr_parser,
+        add_verifier_parser,
+    )
 
     add_evidence_chain_parser(sub)
 
@@ -1582,17 +1588,11 @@ def _build_parser(
 
     add_integrations_parser(sub)
 
-    from .cli_evidence_chain import add_artifacts_parser
-
     add_artifacts_parser(sub)
-
-    from .cli_evidence_chain import add_pr_parser
 
     add_pr_parser(sub)
 
     add_app_parser(sub)
-
-    from .cli_foundations import add_launch_parser
 
     add_launch_parser(sub)
 
@@ -1614,8 +1614,6 @@ def _build_parser(
     from .cli_ops import add_parser as add_ops_parser
 
     add_ops_parser(sub)
-
-    from .cli_evidence_chain import add_verifier_parser
 
     add_verifier_parser(sub)
 
@@ -2396,8 +2394,6 @@ def _live_brief(root, action):
         from .cli_review_surfaces import architecture_brief_directory
 
         if directory := architecture_brief_directory(root, action):
-            from functools import partial
-
             return partial(_lazy_import("savings", "record_context"), directory)
     return None
 

@@ -149,6 +149,14 @@ from .import_context import (
     import_context_metadata as import_context_metadata,
     native_import_profile as native_import_profile,
 )
+from .import_context import _db_python_local_refactor_identity_functions
+from .security_configuration import _canonical
+from .security_configuration import _relative_binding
+from .semantic_credential_sensor import literal_exec_rejected as analyze
+from .semantic_credential_sensor import literal_exec_rejected as exec_sensor
+from types import SimpleNamespace
+import inspect
+import sqlite3
 
 
 try:
@@ -857,7 +865,6 @@ def _canary_call_name(call, aliases):
 
 def _canary_resolve_call_name(call, aliases):
     """Resolve one uncached call after the source AST has passed its bound."""
-    from .security_configuration import _canonical
     from .review_audits import _name
 
     resolved = _canonical(call, aliases)
@@ -2294,7 +2301,6 @@ def _canary_reference_binding(context, head, aliases):
     from .review_integrity import (
         _security_scope_request_aliases as resolve_request_aliases,
     )
-    from .security_configuration import _relative_binding
 
     scope = getattr(context, "_security_lexical_scope", None)
     if not isinstance(scope, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -2676,8 +2682,6 @@ def _sanitizer_path_overlaps(path, attribute, expected):
 
 
 def _sanitizer_provider_mutated(module, call, aliases, expected, head, audit):
-    from types import SimpleNamespace
-
     from . import finite_capture, tree_index
 
     nodes, parents = tree_index(module)
@@ -2984,7 +2988,6 @@ def bind_project_contracts(root, snapshots, contexts, edges, resolved_imports=No
 
 def project_contract_helpers():
     """Include every contract resolver in process-local cache identity."""
-    from .semantic_credential_sensor import literal_exec_rejected as exec_sensor
 
     return (
         exec_sensor,
@@ -3712,7 +3715,6 @@ def database_structure(
 def _database_structure(sources, dialect, migration_order, python_trees=None):
     """Project database facts, optionally reusing only invocation-owned trees."""
     from hashlib import sha256 as _sha256
-    import inspect
 
     global _DB_CACHE_BYTES
 
@@ -3873,7 +3875,6 @@ def _db_code_identity(inspect, digest_fn):
         _source_call_signature,
     )
     from .credential_role_constructor_provider import _db_python_model
-    from .import_context import _db_python_local_refactor_identity_functions
 
     helpers = (
         *_db_python_local_refactor_identity_functions(),
@@ -4304,8 +4305,6 @@ def _db_parse_sql(sqlglot, text, dialect):
 
 
 def _db_parse_sqlite(sqlglot, text):
-    import sqlite3
-
     tokens = sqlglot.Dialect.get_or_raise("sqlite").tokenize(text)
     statements, start, semicolons = [], 0, 0
     for token in tokens:
@@ -4704,7 +4703,6 @@ def _db_python_execute(
 
 def literal_exec_rejected(node):
     """Preserve the public source-bound syntax sensor entry point."""
-    from .semantic_credential_sensor import literal_exec_rejected as analyze
 
     return analyze(node)
 

@@ -215,6 +215,10 @@ from .pickle_model_audit import (
     _provider_v2_instance_state_cost as _provider_v2_instance_state_cost,
 )
 from . import node_span as _finite_source_span
+from functools import lru_cache
+from pathlib import PurePosixPath
+import json
+import keyword
 
 _AST_TRY_NODES = (ast.Try, getattr(ast, "TryStar", ast.Try))
 
@@ -730,7 +734,6 @@ def assignment_return_reader(call, requests, aliases):
     if index is None or path is None:
         # The legacy reader also depends on the caller's parameter set.
         return None
-    from functools import lru_cache
 
     @lru_cache(maxsize=1)
     def read(function):
@@ -1102,7 +1105,6 @@ def _captured_field_successors(
     successors = field_successors(function, value, parents)
     if successors is None:
         return None
-    from itertools import islice
 
     try:
         edges = tuple(islice(iter(successors), budget + 1))
@@ -2104,7 +2106,6 @@ def _shell_explicit_vars_read(node, call, provider):
 
 def closed_shell_workspace(sources, provider):
     """Hash the complete consulted source inventory after provider checks."""
-    import json
 
     if not sources or any(
         path.rsplit("/", 1)[-1] in {provider + ".py", "__init__.py"}
@@ -2739,7 +2740,6 @@ def _finite_eval_closed_domain(tree, call):
 
 def _finite_eval_witness_facts(source_bytes, source_path, call, comprehension, domain):
     domain_node, programs = domain
-    import json
 
     return {
         "schema": "factory.finite-eval-input.v1",
@@ -2777,8 +2777,6 @@ def finite_literal_eval_input_witness(node, call_name, *, source_bytes, source_p
 
 
 def _finite_template_program_hash(program, value):
-    import keyword
-
     if (
         not isinstance(value, str)
         or not value.isidentifier()
@@ -3109,7 +3107,6 @@ def _literal_caller_report(finding, inventory, path, sink, programs):
 class _CapturedFileProgramTrace:
     def __init__(self, path, tree, sink, parents, scopes, aliases, binding_occurrences):
         """Store one captured file-input context for bounded path resolution."""
-        from pathlib import PurePosixPath
 
         self.path = path
         self.tree = tree
@@ -3226,7 +3223,6 @@ class _CapturedFileProgramTrace:
 
 def captured_file_program_role(finding, inventory):
     """Trace captured source-file input; never claim runtime file or code safety."""
-    from pathlib import PurePosixPath
     import posixpath
     from .credential_role_constructor_provider import binding_occurrences
 
@@ -4387,7 +4383,6 @@ def _foreign_provider_batch_aggregate(
     inventory_projector,
     inventory_dependencies,
 ):
-    import sys
     from .audit_action_refs import foreign_provider_batch_aggregate
 
     return foreign_provider_batch_aggregate(
@@ -5427,7 +5422,6 @@ def captured_sink_evidence(
     max_output_bytes=64000,
 ):
     """Capture a bounded source-linked sink ledger; never certify safety."""
-    import json
 
     schema = "factory.captured-sink-evidence.v1"
     ctx = _captured_sink_source(
@@ -5830,8 +5824,6 @@ def _fixed_eval_definition_rows(final_state, history):
 
 
 def _fixed_eval_proof(sink, call_span, source_bytes, source_path, states, history):
-    import json
-
     final = states.get(sink.args[0].id)
     if final is None or final["kind"] != "IMMUTABLE_STRING":
         return {}

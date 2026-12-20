@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from http import HTTPStatus
 
 logger = logging.getLogger("factoryline.entitlement-http")
 
@@ -180,7 +181,6 @@ class ServiceConfig:
         private_bytes = self.signing_key_path.read_bytes()
         private_key = serialization.load_pem_private_key(private_bytes, password=None)
         assert isinstance(private_key, Ed25519PrivateKey)
-        import base64
 
         public_b64 = (
             base64.urlsafe_b64encode(
@@ -1579,7 +1579,6 @@ def _billing_dispatch(env):
 
 def app(environ, start_response):
     """WSGI entry point. Never log request bodies, tokens, exceptions or secrets."""
-    from http import HTTPStatus
 
     try:
         status, payload = _billing_dispatch(environ)
@@ -1757,7 +1756,6 @@ def _run_harness_roundtrip(
 
 def verify_commerce_redemption_harness() -> dict[str, Any]:
     """Run an isolated loopback Stripe-webhook -> activate -> Ed25519 verify -> revoke proof."""
-    import threading
 
     with tempfile.TemporaryDirectory() as td:
         config = _make_harness_config(Path(td))

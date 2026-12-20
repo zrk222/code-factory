@@ -14,6 +14,19 @@ from typing import Any
 
 from .cli_foundations import add_deep_audit_parser as add_parser  # noqa: F401 - compatibility
 from .runtime_audit_common import RuntimeAuditError
+from . import sha256_hex
+from collections import deque
+from contextlib import ExitStack
+from types import CodeType
+import copy
+import fnmatch
+import io
+import shutil
+import stat
+import subprocess
+import threading
+import time
+import types
 
 COMMAND_GROUP = "deep-audit"
 OWNER = "senior-audit-maintainers"
@@ -23,7 +36,6 @@ def serve_deep_audit_coordinator(
     root, lease_seconds, session_nonce, input_stream, output_stream
 ) -> dict:
     """Serve owned signed audits; fresh children wait for verified acknowledgement."""
-    import time
     from .agentic_control import CoordinatorRequestStore
     from .assembly_process import _process_identity_absent
 
@@ -78,8 +90,6 @@ def _coordinator_emit(stream, value):
 
 
 def _coordinator_readline(stream, context):
-    import io
-    import time
     from .agentic_control import AgenticControlError
 
     buffer = context.setdefault("input_buffer", bytearray())
@@ -117,7 +127,6 @@ def _coordinator_renew(context, activity=False):
     Idle sessions still expire one TTL after their last request. Renewal never
     revives an expired lease; contention is retried on the next poll.
     """
-    import time
     from .agentic_control import AgenticControlError
 
     ttl, job = context.get("ttl"), context.get("job")
@@ -135,10 +144,6 @@ def _coordinator_renew(context, activity=False):
 
 
 def _coordinator_input_chunk(fd, capacity, context):
-    import os
-    import stat
-    import time
-
     if stat.S_ISREG(os.fstat(fd).st_mode):
         return os.read(fd, min(capacity, 4096))
     if os.name == "nt":
@@ -395,8 +400,6 @@ def _coordinator_code_identity(code):
 
 
 def _coordinator_constant(value):
-    from types import CodeType
-
     if isinstance(value, CodeType):
         return ["code", _coordinator_code_identity(value)]
     if isinstance(value, tuple):
@@ -441,7 +444,6 @@ def _coordinator_constant(value):
 
 
 def _coordinator_owner(root, session_nonce, runtime_sha256=None):
-    import os
     from .assembly_process import _process_creation_identity
 
     creation = _process_creation_identity(os.getpid())
@@ -459,8 +461,6 @@ def _coordinator_owner(root, session_nonce, runtime_sha256=None):
 
 
 def _coordinator_check_owner(root, request, owner, context):
-    import time
-
     expiry = context.get("expires_at")
     if type(expiry) not in (int, float) or not 0 < expiry < float("inf"):
         raise ValueError("invalid coordinator expiry")
@@ -558,7 +558,6 @@ def _coordinator_status(request, context):
 
 
 def _coordinator_admit(root, request, owner, context):
-    import threading
     from .agentic_control import AgenticControlError
     from .deep_audit_io import digest
 
@@ -633,7 +632,6 @@ def _coordinator_admit(root, request, owner, context):
 
 def _coordinator_control_directory(root):
     import tempfile
-    import stat
 
     current = Path(root).resolve(strict=True)
     for name in (".factory", "deep-runs", "requests"):
@@ -720,7 +718,6 @@ def _coordinator_execute(root, request, owner, context, job):
 
 
 def _coordinator_execute_job(root, request, owner, context, job):
-    import time
     from .assembly_process import CLEANUP_TIMEOUT_SECONDS, run_cli_detailed
 
     directory, result = None, None
@@ -840,7 +837,6 @@ def _coordinator_bind_interrupted(root, request, context, job):
 
 def _coordinator_worker(root, directory, encoded):
     """Fixed fresh child entry; no caller-selected executable or run UUID."""
-    import time
     from .deep_audit import scan_deep_audit
     from .deep_audit_io import local_file, digest, strict_json
 
@@ -881,7 +877,6 @@ def _coordinator_worker(root, directory, encoded):
 
 
 def _coordinator_worker_event(root, directory, config, event):
-    import time
     from .deep_audit_io import digest
 
     if event["kind"] != "run_started":
@@ -912,7 +907,6 @@ def _coordinator_worker_event(root, directory, config, event):
 
 
 def _coordinator_heartbeat(root, request, owner, context, job):
-    import time
     from .agentic_control import AgenticControlError
     from .assembly_process import CLEANUP_TIMEOUT_SECONDS
 
@@ -951,8 +945,6 @@ def _coordinator_cancel_grace(job, now):
 
 
 def _coordinator_begin_cancel(root, job, grace_seconds):
-    import time
-
     job["cancel"].set()
     if "cancel_deadline" in job:
         return
@@ -974,8 +966,6 @@ def _coordinator_begin_cancel(root, job, grace_seconds):
 
 
 def _coordinator_live_lease(root, request, owner, context):
-    import os
-    import time
     from .assembly_process import _process_creation_identity
 
     if (
@@ -1070,7 +1060,6 @@ def _coordinator_record_failure(request, context, job):
 
 
 def _coordinator_remove_control(root, directory):
-    import time
     from .assembly_process import CLEANUP_TIMEOUT_SECONDS
 
     deadline = time.monotonic() + CLEANUP_TIMEOUT_SECONDS
@@ -1324,7 +1313,6 @@ def _stage_blade_grammars(grammar_dir, sandbox, host, grammar_limit):
 
 
 def _blade_runtime() -> str:
-    import sys
     from importlib.metadata import PackageNotFoundError, version
     from platform import machine
 
@@ -1349,7 +1337,6 @@ def _blade_runtime() -> str:
 
 def blade_structure(source: Path, grammar_dir: Path) -> dict:
     """Analyze a bounded source snapshot in a fresh parser process."""
-    import sys
     from tempfile import TemporaryDirectory
 
     from .deep_audit_contract import _adapter_command_failed
@@ -1423,7 +1410,6 @@ def _blade_php_expression(parser, raw: bytes):
 
 def blade_view_graph(source: Path, views_root: Path, grammar_dir: Path) -> dict:
     """Follow literal Blade view dependencies within an explicitly supplied root."""
-    from collections import deque
 
     from .deep_audit_io import digest, local_file
 
@@ -1600,8 +1586,6 @@ def _blade_view_reference(node, raw, parser):
 
 def _run_blade_parser(grammar_dir: str) -> None:
     import ctypes
-    import sys
-    from contextlib import ExitStack
     from tree_sitter import Language, Parser
 
     names, identities = _BLADE_GRAMMARS[sys.platform]
@@ -1788,7 +1772,6 @@ def _run_deep(args: Any) -> int:
 
 def _run_coordinator(args: Any) -> int:
     """Hand exclusive raw stdin to the existing foreground coordinator."""
-    import io
     from .agentic_control import AgenticControlError
 
     try:
@@ -2063,7 +2046,6 @@ def _senior_live(args: Any) -> tuple[dict[str, Any], int]:
 
 def _prior_fix_refs(root: Path, paths: list[str]) -> list[dict[str, str]]:
     from .fix_workflow import _repair_history_path, FixWorkflowError
-    import hashlib
 
     refs = []
     for name in paths:
@@ -2333,8 +2315,6 @@ sys.exit(int(code))
 
 
 def _lane_git(root: Path, *args: str) -> str:
-    import subprocess
-
     done = subprocess.run(
         ["git", "-c", "core.quotePath=false", *args],
         cwd=root,
@@ -2413,7 +2393,6 @@ def _lane_is_test(name: str) -> bool:
 
 def _lane_tool(root: Path, name: str) -> str | None:
     """Prefer the project's own copy (node_modules, .venv), then PATH."""
-    import shutil
 
     folders = (
         root / "node_modules" / ".bin",
@@ -2454,7 +2433,6 @@ def _lane_tail(text: str, lines: int = 12) -> str:
 
 def _lane_exec(ctx: dict, name: str, argv: list[str], ok=(0,), env=None) -> dict:
     """Run one tool under the bounded runner and map its exit code."""
-    import time
 
     from .assembly_process import run_cli_detailed
 
@@ -2661,8 +2639,6 @@ def _lane_python(root: Path) -> str:
 
 
 def _lane_executable_lines(path: Path) -> set[int]:
-    import types
-
     lines: set[int] = set()
     pending = [compile(_lane_read(path), str(path), "exec")]
     while pending:
@@ -2807,8 +2783,6 @@ def _lane_mutmut(ctx: dict, sources: list[str]) -> dict | None:
 def _lane_mutmut_verdict(
     step: dict, output: str, patterns: list[str], root=None, targets=()
 ) -> dict:
-    import fnmatch
-
     names = [row.split(":", 1)[0].strip() for row in output.splitlines()]
     survived = [
         name
@@ -2824,8 +2798,6 @@ def _lane_mutmut_verdict(
 
 
 def _lane_stryker(ctx: dict, sources: list[str]) -> dict | None:
-    import time
-
     exe = _lane_tool(ctx["root"], "stryker")
     if exe is None:
         return None
@@ -2979,8 +2951,6 @@ def _lane_mutmut_diff(root: Path, file: str, mutant: str, mangled: str) -> str:
 
 
 def _lane_mutmut_survivors(root: Path, names: list[str], targets) -> list[dict]:
-    import fnmatch
-
     try:
         stats = json.loads(_lane_read(root / "mutants" / "mutmut-stats.json") or "{}")
         covering = dict(stats.get("tests_by_mangled_function_name") or {})
@@ -3337,9 +3307,6 @@ def _lane_semgrep(ctx: dict) -> dict:
 
 
 def _lane_fast_checks(ctx: dict) -> dict:
-    import time
-
-    from . import sha256_hex
     from .security_sensors.fast_checks import run_fast_checks
 
     if not ctx["files"]:
@@ -3428,7 +3395,6 @@ def lane_context(root: Path, base: str) -> dict:
 
 def _lane_run_stages(ctx: dict, stages, strict: bool) -> list[dict]:
     """Each selected stage in order; a failed stage blocks the later ones."""
-    import time
 
     results, blocked = [], None
     for stage, runner in _LANE_RUNNERS.items():
@@ -3457,7 +3423,6 @@ def run_lanes(
     root: Path, base: str, stages=None, strict=False, attempt=False, units=None
 ) -> dict:
     """Run the selected diff-scoped gates in order and stop after a failure."""
-    import time
 
     began = time.monotonic()
     ctx = {**lane_context(root, base), "hollow_attempt": attempt}
@@ -3602,7 +3567,6 @@ def _lane_yaml(text: str, name: str):
 
 def _lane_hook_merge(before: dict, original: str) -> tuple[dict, str, list[str]]:
     """Add each missing job to the parsed config and to its text."""
-    import copy
 
     expected, text, added = copy.deepcopy(before), original, []
     for hook, name, command in _LANE_HOOKS:

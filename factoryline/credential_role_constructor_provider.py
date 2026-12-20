@@ -33,6 +33,13 @@ from . import (
 import json
 from .finite_capture import _provider_call_argument, _provider_paths
 from importlib import import_module
+from . import intent_quality as iq
+from . import review_audits as audit
+from .import_context import binding_walker_epoch
+from .import_context import epoch_binding_occurrences
+from .import_context import provider_walk
+from .runtime_audit_integrity import _conditional_module_name
+from .security_configuration import _canonical
 
 DYNAMIC_HOOKS = set(
     "__getattr__ __getattribute__ __setattr__ __delattr__ __dict__ __mro__ __bases__".split()
@@ -499,7 +506,6 @@ def _binds(node, name):
 
 def binding_occurrences(statements, name, *, per_pass_facts=None):
     """Collect name bindings while respecting nested scopes and named-expression targets in comprehensions."""
-    from .import_context import epoch_binding_occurrences
 
     statements, rows = epoch_binding_occurrences(statements, name, per_pass_facts)
     if rows is not None:
@@ -509,7 +515,6 @@ def binding_occurrences(statements, name, *, per_pass_facts=None):
 
 def _binding_occurrence_events(statements, name, *, per_pass_facts=None):
     """Retain raw traversal and the explicit per-pass structural event cache."""
-    from .import_context import binding_walker_epoch
 
     match per_pass_facts:
         case dict() as cache:
@@ -1114,7 +1119,6 @@ class SourceSnapshotIndex:
 
 def source_session_factories(tree, aliases):
     """Find top-level functions that create and return the same requests.Session local name."""
-    from .security_configuration import _canonical
 
     rows = {}
     for function in tree.body:
@@ -2652,9 +2656,6 @@ def _captured_terminal_provider_mutation(
     additional_bindings=(),
     readonly_nodes=(),
 ):
-    from .import_context import provider_walk
-    from .runtime_audit_integrity import _conditional_module_name
-
     providers = ((canonical, local_binding), *additional_bindings)
     covered_contexts = set()
     for path, tree in index.snapshots.items():
@@ -2955,7 +2956,6 @@ def django_user_identifier_contract(index):
     This contract never validates an arbitrary object or downstream consumer.
     Source-visible model hooks or provider changes decline this bounded profile.
     """
-    from . import review_audits as audit
 
     source = index["source"]
     dependencies = (
@@ -4138,7 +4138,6 @@ def _literal_target(node):
 
 def auth_constructor_password(call, path, aliases):
     """Return the password expression only for the supported requests or httpx basic-auth constructor forms."""
-    from .security_configuration import _canonical
 
     if _canonical(call, aliases[path]) not in {
         "requests.auth.HTTPBasicAuth",
@@ -4340,7 +4339,6 @@ def _owner_container_paths(nodes, aliases, audit, parents, mutations):
 def constructor_provider_helper_epoch():
     """Return semantic helper identities for batch-cache freshness checks."""
     from .mock_fixture_provenance import _django_import_rows
-    from .runtime_audit_integrity import _conditional_module_name
     from .finite_capture import _provider_alias_bindings
     from .import_context import import_source_bases, provider_registry_possible
     from .finite_capture import _provider_mutation_for_node
@@ -5386,7 +5384,6 @@ def consume_cached_security_snapshots(
 
 def model_field_identities(source_index):
     """Return source-bound declared model fields from a validated captured index."""
-    from . import intent_quality as iq
 
     if not isinstance(source_index, SourceSnapshotIndex) or not source_index.bounded:
         return {}
@@ -5419,7 +5416,6 @@ def _db_python_captured_index(source_index):
 
 
 def _db_python_model_field_rows(source_index, parsed, exports, path_lookup, contracted):
-    from . import intent_quality as iq
     from .mock_fixture_provenance import _app_source_symbol
 
     app_index = {
@@ -5499,7 +5495,6 @@ def _db_python_model_field_rows(source_index, parsed, exports, path_lookup, cont
 
 
 def _db_python_flask_contract_classes(source_index):
-    from . import intent_quality as iq
     from .review_audits import (
         _module_security_aliases,
         _security_aliases,
@@ -5579,7 +5574,6 @@ def _db_python_exact_model_source(app_index, source_path, node, model_bases, res
 
 def bind_flask_model_exports(unique):
     """Add only source-bound default Flask-SQLAlchemy member exports."""
-    from . import intent_quality as iq
 
     for module, row in unique.items():
         row[3].update(

@@ -23,6 +23,18 @@ from .fixture_scope_value_audit import (
 )
 import json
 import string
+from . import credential_role_identity_effects as effects
+from . import review_audits
+from . import review_audits as audit
+from .credential_role_constructor_provider import _scope_scope_bindings
+from .credential_role_constructor_provider import application_snapshot_index
+from .credential_role_constructor_provider import effective_method
+from .credential_role_identity_effects import module_fixture_helper_epoch as epoch
+from .credential_role_identity_effects import own_function_nodes
+from .credential_role_identity_effects import summarize_identity_effect
+from .intent_quality import _looks_like_known_credential
+from .intent_quality import _looks_like_known_credential as looks
+from .pytest_collection_audit import captured_pytest_helpers as helpers
 
 _DJANGO_CANONICAL_PROVIDER_ROOTS = frozenset({"django", "urllib"})
 
@@ -34,7 +46,6 @@ _JWT_TEST_FIXTURE_TYPES = {
 
 def fixture_bindings_for_source(tree):
     """Index source fixtures and record closed mock-provider and inert-assertion evidence for each fixture name."""
-    from . import review_audits as audit
 
     aliases = audit._scope_security_aliases(audit._module_security_aliases(tree), tree)
     fixtures = _source_fixture_declarations(tree, aliases, audit)
@@ -111,7 +122,6 @@ def inert_fixture_assertion_reason(call, aliases):
     scope = getattr(call, "_oracle_scope", None)
     module = getattr(scope, "_oracle_module", None)
     profiles = getattr(module, "_oracle_mock_fixture_provenance", {})
-    from . import review_audits as audit
 
     receiver = audit._mock_root_name(call.func.value, scope, aliases)
     profile = profiles.get(receiver, {}) if isinstance(profiles, dict) else {}
@@ -894,7 +904,6 @@ def _django_provider_object(index, path, provider):
         or _class_has_binding(provider_class, "__setattr__")
     ):
         return False
-    from .credential_role_constructor_provider import effective_method
 
     chain = [(path, provider_class.name, provider_class)]
     getter = effective_method(chain, "__getattr__")
@@ -1101,7 +1110,6 @@ def _django_model_field(index, path, model_chain, manager):
         field_chain, _FIELD_AUTHORITY_HOOKS
     ):
         return None
-    from .credential_role_constructor_provider import effective_method
 
     method = effective_method(field_chain, "pre_save")
     if (
@@ -1797,8 +1805,6 @@ def _django_evidence_record(index, path, value, literal, witness):
 
 
 def _review_audit():
-    from . import review_audits
-
     return review_audits
 
 
@@ -3726,7 +3732,6 @@ def application_test_index(
     source_index=None,
 ):
     """Reuse the captured snapshot graph for application credential role slices."""
-    from .credential_role_constructor_provider import application_snapshot_index
 
     source = application_snapshot_index(
         root, modules, source_bytes, inventory, source_index
@@ -4103,7 +4108,6 @@ def _app_dynamic_callable(index, path, function, expression, dynamic_calls, seen
 
 def _app_known_credential_format(value):
     from .context_efficiency import _SECRET_BYTES
-    from .intent_quality import _looks_like_known_credential
 
     if value.startswith("sk_") and _looks_like_known_credential(value):
         return True
@@ -4304,15 +4308,12 @@ def _app_captured_call_preserves(index, path, function, call, tracked):
     }
     if len(roots) != len(tracked):
         return False
-    from .credential_role_identity_effects import summarize_identity_effect
 
     effect = summarize_identity_effect(callee, callee_path, index["source"], roots)
     return effect.preserves_class_identity and not effect.field_writes
 
 
 def _app_direct_returns(index, path, function):
-    from .credential_role_identity_effects import own_function_nodes
-
     if not index["source"].validate(path):
         return []
     rows = [
@@ -4757,8 +4758,6 @@ def _app_source_symbol(
 
 
 def _app_effective_method(chain, name, decorators=()):
-    from .credential_role_constructor_provider import effective_method
-
     return effective_method(chain, name, allowed_decorators=decorators)
 
 
@@ -4976,8 +4975,6 @@ def _app_factory_call_user(index, profile, expression):
 
 
 def _app_wrapper_data_projection(index, path, method):
-    from .credential_role_identity_effects import own_function_nodes
-
     parents = index["source"].parents[path]
     for node in own_function_nodes(method, path, index["source"]):
         if isinstance(node, ast.Name) and node.id == "data":
@@ -5630,7 +5627,6 @@ def application_test_secret_evidence(index, path, line, value):
     if candidate is None:
         return _django_unknown(reason)
     literal, assignment, secret = candidate
-    from . import credential_role_identity_effects as effects
 
     plain = effects.application_value_role_evidence
     fixture = effects.module_fixture_evidence_for_binding
@@ -5683,8 +5679,6 @@ def _application_test_secret_from_local_binding(
 
 
 def _app_test_function_external_uses_clear(index, selected_path, selected_function):
-    from .credential_role_constructor_provider import _scope_scope_bindings
-
     source = index["source"]
     target = _django_name(index, selected_path)
     if not all(source.validate(path) for path in index["modules"]):
@@ -5789,10 +5783,6 @@ def _app_witness_sources(index, witness):
 
 
 def _app_known_credential_cache_dependencies():
-    from .intent_quality import _looks_like_known_credential as looks
-    from .credential_role_identity_effects import module_fixture_helper_epoch as epoch
-    from .pytest_collection_audit import captured_pytest_helpers as helpers
-
     return looks, _APP_SECRET_INVENTORY_CACHE_TOKEN, *epoch(), *helpers()
 
 

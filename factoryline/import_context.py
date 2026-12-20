@@ -92,6 +92,8 @@ from .database_context_audit import (
     _db_server_graph_identity_functions,
     _db_witness_identity_functions,
 )
+from itertools import islice
+import sys
 
 
 _FINGERPRINT_EPOCH = ContextVar("factory_structural_fingerprint_epoch", default=None)
@@ -747,7 +749,6 @@ def application_configuration_names(paths=()):
 
 def application_profile_configuration(root, read_source, limit):
     """Capture unparsed selector bytes; neither presence nor content grants authority."""
-    from itertools import islice
     from .context_efficiency import _has_reparse_ancestor
     from .review_audits import MAX_SECURITY_SOURCE_FILES
 
@@ -2500,8 +2501,6 @@ def eager_import_closure(index, entries, modeled_roots):
 
 
 def _eager_import_model_roots():
-    import sys
-
     return frozenset(sys.stdlib_module_names) | frozenset(sys.builtin_module_names)
 
 
@@ -3163,7 +3162,6 @@ def security_literal_branch_blocks(
     from .review_audits import _constant_truth_value
 
     from .credential_role_identity_effects import _validated_exact_scalar
-    from itertools import islice
 
     nodes = tuple(islice(ast.walk(statement.test), 129))
     if len(nodes) > 128:

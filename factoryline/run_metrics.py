@@ -24,6 +24,7 @@ from . import (
     sha256_hex,
 )
 from .telemetry import RUN_SCHEMA as RUN_SCHEMA, _atomic_json as _atomic_json
+from .telemetry import public_inventory_summary
 
 
 PUBLIC_SCHEMA = "factory.assembly-metrics.public.v1"
@@ -275,7 +276,6 @@ def public_metrics(root: Path) -> dict[str, Any]:
     ]
     all_exact = bool(rows) and len(exact) == len(rows)
     completed = terminals.get("completed", 0)
-    from .telemetry import public_inventory_summary
     from .ops_telemetry import lifecycle_inventory
 
     return {

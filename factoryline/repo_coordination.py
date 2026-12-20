@@ -15,6 +15,10 @@ from typing import Any
 from . import canonical_json_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import canonical_sha as _sha
 from . import CodedError
+from . import compat_sha
+from functools import partial
+from threading import Timer
+import time
 
 
 MANIFEST_SCHEMA = "factory.repo-coordination-manifest.v1"
@@ -44,8 +48,6 @@ class CheckDeadline(ValueError):
 
 
 def _remaining(deadline):
-    import time
-
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise CheckDeadline(
@@ -96,7 +98,6 @@ class _BatchCommandUnavailable(Exception):
 @contextmanager
 def _blob_reader(root, deadline, mode):
     """Bound even a blocked pipe read on Windows. Never fetch missing objects."""
-    from threading import Timer
 
     _remaining(deadline)
     args = [
@@ -425,8 +426,6 @@ def _staged_snapshot(root, deadline, head, staged_rows=None):
 
 
 def _check_snapshot(root, deadline, since, trust, staged_rows=None):
-    from functools import partial
-
     git = partial(_check_git, root, deadline)
     if not since and not trust:
         from concurrent.futures import ThreadPoolExecutor
@@ -491,8 +490,6 @@ def _check_snapshot(root, deadline, since, trust, staged_rows=None):
 
 
 def _check_digest(payload, field):
-    from . import compat_sha
-
     if payload.get(field) != compat_sha(
         {k: v for k, v in payload.items() if k != field}
     ):
@@ -893,8 +890,6 @@ _STATIC_SCAN_DISK_MAX_BYTES = 1024
 
 
 def _static_scan_cache_dir() -> Path | None:
-    import os
-
     raw = os.environ.get("FACTORY_SCAN_CACHE_DIR")
     if raw is not None and raw.strip() in {"0", "false", "off", "none"}:
         return None
@@ -962,8 +957,6 @@ def _static_scan_disk_prune(cache_dir: Path) -> None:
 
 
 def _write_scan_cache(disk_cache_key, encoded_payload, payload_copy):
-    import tempfile
-
     cache_dir = _static_scan_cache_dir()
     if cache_dir is None:
         return

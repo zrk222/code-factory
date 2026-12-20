@@ -17,6 +17,8 @@ from typing import Any
 
 from .run_metrics import RUN_SCHEMA, _atomic_json, _normalize_usage
 from . import CodedError
+from itertools import islice
+import sqlite3
 
 
 PAIR_SCHEMA = "factory.savings-pair.v1"
@@ -721,8 +723,6 @@ def _cached_context(directory, started, read, window):
 
 
 def _context_totals(directory, started, read):
-    from itertools import islice
-
     groups = {unit: LivePairs(started) for unit in ("tokens", "bytes")}
     try:
         paths = _context_directory(directory).glob("*.json")
@@ -805,8 +805,6 @@ def _meter_file(home, path):
 
 
 def _codex_total(root, home, session):
-    import sqlite3
-
     path = _meter_file(home, home / "state_5.sqlite")
     try:
         db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.02)

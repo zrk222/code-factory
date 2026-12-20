@@ -19,6 +19,7 @@ from .factory_core.contracts import (
 )
 from . import canonical_json_bytes as _canonical
 from . import sha256_hex as _digest
+import ast
 
 
 SCHEMA = "factory.receipt-index.v1"
@@ -73,8 +74,6 @@ def _mutation_identity(activation, proof):
 
 
 def _mutation_operator(original):
-    import ast
-
     try:
         node = ast.parse(original).body[0]
     except (SyntaxError, ValueError, IndexError, RecursionError):
