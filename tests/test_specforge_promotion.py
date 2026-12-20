@@ -611,7 +611,15 @@ Scenario: Preserve the refund identifier
             assert len(report["stages"]) == len(chain), report
             assert all(stage["status"] == "ok" for stage in report["stages"]), report
 
+        # The fixture's original non-strict plan predates the rewritten spec.
+        # Supply both explicit test approvals before read-only Assembly verification.
+        from specline.gates import gate, receipt_path
+
+        for phase in ("spec", "plan"):
+            gate(root, phase, "refunds", approver="fixture-reviewer", strict=True)
+        approved = receipt_path(root, "refunds").read_bytes()
         assembly_pass(DEFAULT_CHAIN[:5])
+        assert receipt_path(root, "refunds").read_bytes() == approved
         ssat = {
             "name": "refunds",
             "modules": [

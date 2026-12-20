@@ -213,6 +213,24 @@ def test_assembly_stage_order_accepts_legacy_receipts():
     assert legacy < assembly_stage_order("specline", "unregistered")
 
 
+@pytest.mark.parametrize(
+    "module,argv,expected",
+    [
+        ("specline", ["gate", "spec", "f"], "spec"),
+        ("specline", ["gate", "plan", "f"], "plan"),
+        ("specline", ["gate"], None),
+        ("specline", ["strict", "f"], None),
+        ("forgeline", ["gate", "architected", "f"], None),
+    ],
+)
+def test_manual_gate_phase_distinguishes_approval_from_verification(
+    module, argv, expected
+):
+    from factoryline.contract import manual_gate_phase
+
+    assert manual_gate_phase(module, argv) == expected
+
+
 def test_assembly_manual_gates_verify_existing_approvals_without_signing(
     tmp_path, monkeypatch
 ):
