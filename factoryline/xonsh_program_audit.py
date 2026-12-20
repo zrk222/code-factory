@@ -6,9 +6,9 @@ import ast
 from hashlib import sha256
 from pathlib import PurePosixPath
 
-from .audit_action_refs import _declaration_bindings
+from .runtime_audit_integrity_base import _declaration_bindings
 from .runtime_audit_common import canonical_bytes
-from .runtime_audit_integrity import _exact_source_call
+from .runtime_audit_integrity_base import _exact_source_call
 
 
 def stage_xonsh_program_refutation(relative, node, finding):
@@ -16,9 +16,9 @@ def stage_xonsh_program_refutation(relative, node, finding):
     if finding["facts"].get("security_precondition") is not None:
         return
 
-    from .captured_security_audit import _native_span
-    from .pytest_collection_audit import _captured_pytest_inputs
-    from .semantic_credential_sensor import _security_helper_source_context
+    from .captured_security_audit_base import _native_span
+    from .pytest_collection_audit_base import _captured_pytest_inputs
+    from .semantic_credential_sensor_audit_base import _security_helper_source_context
 
     module, index, path = _security_helper_source_context(node, None)
     staged = getattr(_captured_pytest_inputs(module)[1], "provisional_exclusions", None)
@@ -52,10 +52,10 @@ def stage_xonsh_program_refutation(relative, node, finding):
 def xonsh_program_role_helpers():
     """Bind the proof implementation to the native verifier replay identity."""
     from . import (
-        captured_security_audit,
-        finite_capture,
-        pytest_collection_audit,
-        semantic_credential_sensor,
+        captured_security_audit_base as captured_security_audit,
+        finite_capture_audit_base as finite_capture,
+        pytest_collection_audit_base as pytest_collection_audit,
+        semantic_credential_sensor_audit_base as semantic_credential_sensor,
     )
 
     return (
@@ -880,7 +880,7 @@ def _program_source_inventory(
     class_name,
 ):
     """Reject other captured importers, provider writes, and interpreter effects."""
-    from .finite_capture import _fixed_eval_builtin_provider_risk
+    from .finite_capture_audit_base import _fixed_eval_builtin_provider_risk
 
     peers = set()
     for path in index.snapshots:

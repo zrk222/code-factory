@@ -10,7 +10,7 @@ import pytest
 from test_continuity import _pipeline
 from test_runtime_audit_integrity import _JSON_CLIENT, _json_enum_graph
 
-from factoryline import finite_capture
+from factoryline import finite_capture, finite_capture_audit_base
 from factoryline.provider_router import (
     ProviderRouterError,
     create_provider_policy,
@@ -361,6 +361,7 @@ def test_provider_risk_reuses_parent_map_only_within_one_tree(monkeypatch):
         return result
 
     monkeypatch.setattr(finite_capture, "_fixed_eval_module_scope", observe)
+    monkeypatch.setattr(finite_capture_audit_base, "_fixed_eval_module_scope", observe)
     tree = ast.parse("def handler(value):\n" + "    eval(value)\n" * 12)
     assert finite_capture._fixed_eval_builtin_provider_risk(tree) is False
     first = calls[0][0]

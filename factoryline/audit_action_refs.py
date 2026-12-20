@@ -42,6 +42,10 @@ from .agent_contract import (
     _DENOMINATOR_STATES as _DENOMINATOR_STATES,
     _CODE_RULES as _CODE_RULES,
 )
+from .runtime_audit_integrity_base import (
+    _declaration_bindings as _declaration_bindings,
+    _exact_source_call,
+)
 
 
 def _security_scan_hash(value: Any, *, ensure_ascii: bool) -> str:
@@ -1479,20 +1483,6 @@ def _without_provisional_rows(rows, keys, primitive):
     return [row for row in rows if primitive._native_surface_identity(row) not in keys]
 
 
-def _declaration_bindings(nodes, names):
-    from .import_context import _binding_name
-
-    return {
-        node
-        for node in nodes
-        if _binding_name(node) in names
-        or isinstance(node, ast.alias)
-        and (node.asname or node.name.split(".")[0]) in names
-        or isinstance(node, (ast.Global, ast.Nonlocal))
-        and names.intersection(node.names)
-    }
-
-
 def _declaration_record_field(node, owner):
     match node:
         case ast.Subscript(
@@ -1718,8 +1708,6 @@ def _captured_declaration_domain_clear(tree, call, entry):
 
 
 def _captured_declaration_authority(index, path, node):
-    from .runtime_audit_integrity import _exact_source_call
-
     exact = _exact_source_call(index.source_bytes[path], node)
     if exact is None:
         return None
@@ -2821,6 +2809,7 @@ def _static_scan_engine_digest() -> str:
         "audit_action_refs.py",
         "audit_log_flow.py",
         "captured_security_audit.py",
+        "captured_security_audit_base.py",
         "context_efficiency.py",
         "context_protocol_audit.py",
         "credential_endpoint_admission.py",
@@ -2830,18 +2819,22 @@ def _static_scan_engine_digest() -> str:
         "credential_role_method_use_getter_audit.py",
         "credential_role_paths.py",
         "finite_capture.py",
+        "finite_capture_audit_base.py",
         "import_context.py",
         "intent_quality.py",
         "pickle_model_audit.py",
         "primitive_observation_binding.py",
         "pytest_collection_audit.py",
+        "pytest_collection_audit_base.py",
         "review_audits.py",
         "review_integrity.py",
         "runtime_audit_common.py",
         "runtime_audit_integrity.py",
+        "runtime_audit_integrity_base.py",
         "security_configuration.py",
         "security_effect_audit.py",
         "semantic_credential_sensor.py",
+        "semantic_credential_sensor_audit_base.py",
         "source_provenance.py",
         "test_oracle_misuse.py",
     ):

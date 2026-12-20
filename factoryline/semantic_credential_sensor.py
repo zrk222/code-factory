@@ -49,6 +49,10 @@ import posixpath
 import sys
 from pathlib import PurePosixPath
 from types import SimpleNamespace
+from .semantic_credential_sensor_audit_base import (
+    _security_source_path as _security_source_path,
+    _security_helper_source_context as _security_helper_source_context,
+)
 
 _AUTH_HEADER = re.compile(r"(?i)^\s*(?:bearer|basic)\s+(.+?)\s*$")
 _AUTH_TEMPLATE = re.compile(r"(?:^\$\{[^}]+\}$|^<[^>]+>$|^your[-_]$|\{[^{}]+\})", re.I)
@@ -5643,27 +5647,6 @@ def _legacy_security_value(value):
         step for step in value.trace if isinstance(step, tuple) and len(step) == 3
     )
     return _SecurityFlowValue(bool(value.roots), kind, steps)
-
-
-def _security_source_path(index, module):
-    """Resolve an already captured module by identity, caching only its path map."""
-    snapshots = getattr(index, "snapshots", None)
-    if not isinstance(snapshots, dict) or not isinstance(module, ast.Module):
-        return None
-    cache = getattr(index, "_finite_capture_module_paths", None)
-    if cache is None:
-        cache = {id(tree): path for path, tree in snapshots.items()}
-        index._finite_capture_module_paths = cache
-    path = cache.get(id(module))
-    return path if path is not None and snapshots.get(path) is module else None
-
-
-def _security_helper_source_context(call, function):
-    from . import review_integrity as flow
-
-    module = flow._security_module_scope(getattr(call, "_security_lexical_scope", None))
-    index = getattr(module, "_security_source_model", None)
-    return module, index, _security_source_path(index, module)
 
 
 def source_built_ast_program_witness(node, call_name, *, source_bytes, source_path):

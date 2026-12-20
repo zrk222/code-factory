@@ -27,6 +27,10 @@ from .fixture_scope_value_audit import (
     _reference_local_export,
 )
 from urllib.parse import urlsplit
+from .runtime_audit_integrity_base import _owned_names
+from .pytest_collection_audit_base import (
+    _captured_pytest_inputs as _captured_pytest_inputs,
+)
 
 try:
     import tomllib
@@ -630,20 +634,6 @@ def captured_pytest_configuration(
         include_tox_invocations=include_tox_invocations,
     )
     return None if effective is None else {"identity": identity, "options": effective}
-
-
-def _captured_pytest_inputs(module):
-    explicit = getattr(module, "_security_oracle_context", {}).get(
-        "_security_launch_configs"
-    )
-    if explicit is not None:
-        return None, explicit
-    context = getattr(module, "_security_source_context", None)
-    match context:
-        case (Path() as root, dict() as captured) if isinstance(context, tuple):
-            return root, captured
-        case _:
-            return None, None
 
 
 def captured_pytest_documents(module):
@@ -4168,7 +4158,8 @@ def captured_pytest_helpers():
     return tuple(
         value
         for name, value in globals().items()
-        if callable(value) and getattr(value, "__module__", None) == __name__
+        if callable(value)
+        and getattr(value, "__module__", None) in _owned_names(__name__)
     ) + (
         _PYTEST_CACHE_DISABLE,
         _PYTEST_ARGUMENT_EFFECTS,

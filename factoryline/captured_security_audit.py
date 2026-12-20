@@ -32,6 +32,9 @@ from importlib import import_module
 from importlib.util import resolve_name
 from types import SimpleNamespace
 from urllib.parse import urlsplit
+from .captured_security_audit_base import (
+    _native_span as _native_span,
+)
 
 
 def captured_django_startup_body(node):
@@ -4049,21 +4052,6 @@ class _CapturedHTTPSignatureFlow:
             readonly_argument=lambda node, aliases, parents: id(node) in self.readonly
             or _app_digest_algorithm_argument(node, aliases, parents),
         )
-
-
-def _native_span(node):
-    span = [
-        getattr(node, key, None)
-        for key in ("lineno", "col_offset", "end_lineno", "end_col_offset")
-    ]
-    if (
-        any(type(value) is not int for value in span)
-        or span[0] < 1
-        or min(span[1], span[3]) < 0
-        or tuple(span[:2]) > tuple(span[2:])
-    ):
-        return None
-    return span
 
 
 def _captured_sink_failure(schema, code, reason, base=None):

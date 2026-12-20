@@ -8241,6 +8241,7 @@ def test_fixed_eval_semantic_helpers_are_bound_into_workspace_epoch(monkeypatch)
 
 def test_fixed_eval_capture_helpers_have_one_source_owner():
     from factoryline import finite_capture as capture
+    from factoryline.runtime_audit_integrity_base import _owned_names
     from factoryline import runtime_audit_integrity as runtime
 
     for name in (
@@ -8251,19 +8252,20 @@ def test_fixed_eval_capture_helpers_have_one_source_owner():
         "_fixed_literal_program_kinds",
     ):
         implementation = getattr(capture, name)
-        assert implementation.__module__ == capture.__name__
+        assert implementation.__module__ in _owned_names(capture)
         assert getattr(runtime, name) is implementation
 
 
 def test_fixed_eval_actual_capture_callees_invalidate_workspace_epoch(monkeypatch):
     from factoryline import finite_capture as capture
+    from factoryline.runtime_audit_integrity_base import _owned_names
     from factoryline import runtime_audit_integrity as runtime
     from factoryline import credential_role_constructor_provider as provider
 
     names = {
         helper.__name__
         for helper in runtime.fixed_eval_workspace_helpers()
-        if helper.__module__ == capture.__name__
+        if helper.__module__ in _owned_names(capture)
     }
     assert "_fixed_literal_program_kinds" in names
     assert "_fixed_literal_value" in names

@@ -87,6 +87,10 @@ import json
 import keyword
 from itertools import islice
 from pathlib import PurePosixPath
+from .runtime_audit_integrity_base import (
+    _exact_source_call as _exact_source_call,
+    _owned_names,
+)
 
 
 def _full_repository_workspace_store_prefix(
@@ -300,22 +304,6 @@ def _closed_declaration_binding(tree, call):
         ):
             return False
     return True
-
-
-def _exact_source_call(source_bytes, node):
-    """Return the source call only when its complete AST and span match."""
-    try:
-        tree = ast.parse(source_bytes)
-    except (SyntaxError, ValueError, TypeError, RecursionError):
-        return None
-    matches = [
-        item
-        for item in ast.walk(tree)
-        if isinstance(item, ast.Call) and _source_span(item) == _source_span(node)
-    ]
-    if len(matches) != 1 or ast.dump(matches[0]) != ast.dump(node):
-        return None
-    return tree, matches[0]
 
 
 def _closed_declaration_source_call(node, call_name, source_bytes, source_path):
@@ -1590,7 +1578,8 @@ def credential_validation_helpers():
             value
             for module in modules
             for value in vars(module).values()
-            if callable(value) and getattr(value, "__module__", None) == module.__name__
+            if callable(value)
+            and getattr(value, "__module__", None) in _owned_names(module)
         ),
     )
 
