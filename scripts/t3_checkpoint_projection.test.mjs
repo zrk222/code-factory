@@ -52,6 +52,7 @@ test("watcher help requires no session or worktree", () => {
   assert.match(help, /--native-manifest PATH/);
   assert.match(help, /--python PATH/);
   assert.match(help, /--summary/);
+  assert.match(help, /--status \[--json\]/);
 });
 
 test("T3 full projection resolves exact linked-worktree checkpoint pair", async (t) => {
@@ -189,8 +190,11 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
     if (process.env.T3CODE_THREAD_ID !== cp.thread_id) throw new Error("mismatched Live tab");
     if (!process.argv.includes("--current-mission")) {
       const native = process.argv.indexOf("--native-manifest");
-      const status = native >= 0 && process.argv[native + 1] === "native.json" ? "MISSED" : "CAUGHT";
-      console.log(JSON.stringify({ checkpoint: cp, status, receipt_sha256: "f".repeat(64) }));
+      let status = native >= 0 && process.argv[native + 1] === "native.json" ? "MISSED" : "CAUGHT";
+      if (native >= 0 && process.argv[native + 1] === "array.json") status = ["CAUGHT"];
+      const repair_target = { test: "tests/test_a.py::test_a", challenge_sha256: "b".repeat(64) };
+      if (native >= 0 && process.argv[native + 1] === "bad.json") cp.candidate_commit = "0".repeat(40);
+      console.log(JSON.stringify({ checkpoint: cp, status, receipt_sha256: "f".repeat(64), repair_target }));
       process.exit(0);
     }
     console.log(JSON.stringify({
@@ -232,6 +236,20 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
   const native = await runCurrent(worktree, ["--proof", "--factory", process.execPath, "--native-manifest", "native.json"]);
   assert.match(native.stdout, /MISSED/);
   assert.equal(snapshotReads, 3, "executing tests retains the extra admission check");
+  snapshotReads = 0;
+  const status = JSON.parse((await runCurrent(worktree, ["--status", "--json", "--factory", process.execPath,
+    "--native-manifest", "native.json"])).stdout);
+  assert.deepEqual(status, {
+    schema: "factory.t3-checkpoint-status.v1", scope: "checkpoint", generation: receipt.generation,
+    candidate_commit: candidate, status: "MISSED", receipt_sha256: "f".repeat(64),
+    repair_target: { test: "tests/test_a.py::test_a", challenge_sha256: "b".repeat(64) },
+    next_action: "REVIEW_RECORDED_MISS", release_approval: false,
+  });
+  assert.equal(snapshotReads, 2, "status only reads the current proof and confirms unchanged checkpoint");
+  await assert.rejects(runCurrent(worktree, ["--status", "--json", "--factory", process.execPath,
+    "--native-manifest", "bad.json"]), /receipt does not match/);
+  await assert.rejects(runCurrent(worktree, ["--status", "--json", "--factory", process.execPath,
+    "--native-manifest", "array.json"]), /receipt does not match/);
   const watch = await runCurrent(worktree, [
     "--watch", "1", "--factory", process.execPath, "--notify-home", join(folder, "forbidden-notify"),
   ]);

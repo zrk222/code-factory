@@ -238,7 +238,11 @@ credits, or turn on BYOK on the user's behalf.
 ### Cursor and OpenCode
 
 Use `factory.status` with `{"activity":true}` to read the current brick states,
-last handoff and next action. Use `{"readiness":true}` separately for a bounded
+last handoff and next action. Cursor, Claude Code and Copilot clients that
+connect to this server can also read `proof.caught`, `proof.attempted` and
+`proof.latest_caught` in that response. The scope is recent local pairs.
+Treat zero attempts as missing evidence and never as release approval.
+Use `{"readiness":true}` separately for a bounded
 summary of local worker checks and proof activity. Both reads omit filenames
 and grant no authority. Cursor can install a worktree-specific entry with
 `factory mcp install --client cursor --confirmation "INSTALL Cursor MCP"`.

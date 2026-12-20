@@ -48,6 +48,11 @@ test('readiness rejects changed bytes, extra fields, invented authority and cont
   }
   const valid = encode();
   assert.equal(readinessReport(0,valid).next_action,'CHECK_CHANGES');
+  assert.deepEqual(readinessReport(0, valid).proofSummary.attempted, 0);
+  assert.equal(readinessReport(0, valid).proofSummary.unresolved, 0);
+  const withAttempt = encode({attempted:1, caught:0, active_days:1});
+  assert.equal(readinessReport(0, withAttempt).proofSummary.unresolved, 1);
+  assert.match(readinessReport(0, withAttempt).proofSummary.nextStep, /Inspect/);
   for (const text of [valid.replace('factory"', 'forge"'), encode({secret:'private'}), encode({release_approval:true}),
     encode({next_action:'ASK_HUMAN'}), encode({caught:1}), ' '.repeat(8193), '{']) {
     assert.equal(readinessReport(0,text).status,'INCOMPLETE');

@@ -14,6 +14,11 @@ const identifier = (value) => typeof value === "string" && /^[A-Za-z0-9._:%-]{1,
 const commitId = (value) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
 class Blocked extends Error {}
 const blocked = (reason) => { throw new Blocked(reason); };
+const proofActions = {
+  CAUGHT: "REVIEW_RECEIPT_AND_CONTINUE", MISSED: "REVIEW_RECORDED_MISS",
+  SKIPPED: "SELECT_PROOF_FOR_CHECKPOINT", INCOMPLETE: "INSPECT_MISSING_EVIDENCE",
+  STALE: "RESOLVE_CURRENT_CHECKPOINT", NO_CURRENT_PROOF: "RUN_EXPLICIT_FIRST_PROOF",
+};
 
 async function git(root, ...args) {
   // Ignore repository and index overrides inherited from the caller.
@@ -173,15 +178,14 @@ async function proofResult(args, registration, record) {
   try {
     await writeFile(input, JSON.stringify(record), { flag: "wx", mode: 0o600 });
     const command = ["first-proof", "--root", registration.worktree, "--t3-checkpoint", input, "--json"];
-    if (args["checkpoint-store"]) command.push("--checkpoint-store", args["checkpoint-store"]);
-    if (args.status) command.push("--checkpoint-status");
-    if (args.recheckNode) command.push("--recheck-node", args.recheckNode);
-    if (args.mission) command.push("--current-mission");
-    if (args["bind-mission"] !== undefined) command.push("--checkpoint-mission", args["bind-mission"]);
-    if (args["strict-spec"]) command.push("--require-strict-spec");
-    for (const key of ["python", "typescript-manifest", "native-manifest"]) {
-      if (args[key] !== undefined) command.push(`--${key}`, args[key]);
-    }
+    for (const [flag, enabled] of Object.entries({
+      "--checkpoint-status": args.status, "--current-mission": args.mission, "--require-strict-spec": args["strict-spec"],
+    })) if (enabled) command.push(flag);
+    for (const [flag, value] of Object.entries({
+      "--checkpoint-store": args["checkpoint-store"] || undefined, "--recheck-node": args.recheckNode || undefined,
+      "--checkpoint-mission": args["bind-mission"], "--python": args.python,
+      "--typescript-manifest": args["typescript-manifest"], "--native-manifest": args["native-manifest"],
+    })) if (value !== undefined) command.push(flag, value);
     if (!args.factory) command.unshift("live", "--root", registration.worktree, "--", "factory");
     const output = execFileSync(args.factory ?? "factory", command, {
       env: { ...process.env, T3CODE_THREAD_ID: registration.threadId },
@@ -197,8 +201,9 @@ async function proofResult(args, registration, record) {
         blocked("Mission does not match the current checkpoint");
       return receipt;
     }
-    if (receipt.checkpoint?.generation !== record.generation
-      || !["CAUGHT", "MISSED", "SKIPPED", "INCOMPLETE", "STALE", "NO_CURRENT_PROOF"].includes(receipt.status))
+    if (!Object.entries(record).every(([key, value]) => receipt.checkpoint?.[key] === value)
+      || typeof receipt.status !== "string" || !Object.hasOwn(proofActions, receipt.status)
+      || (["CAUGHT", "MISSED", "SKIPPED"].includes(receipt.status) && !digest(receipt.receipt_sha256)))
       blocked("First Proof receipt does not match the checkpoint");
     return { status: receipt.status, receiptSha: receipt.receipt_sha256, target: receipt.repair_target };
   } finally {
@@ -211,6 +216,17 @@ function feedbackLine(record, result) {
   const receipt = digest(result.receiptSha) ? result.receiptSha : "none";
   const note = result.status === "MISSED" ? " · the test passed with its function deliberately broken" : "";
   return `First Proof ${result.status}${note} · run ${record.run_id} · checkpoint ${record.checkpoint_id} · receipt ${receipt}`;
+}
+
+function checkpointStatus(record, result) {
+  return {
+    schema: "factory.t3-checkpoint-status.v1", scope: "checkpoint", generation: record.generation,
+    candidate_commit: record.candidate_commit, status: result.status,
+    receipt_sha256: digest(result.receiptSha) ? result.receiptSha : null,
+    ...(result.status === "MISSED" && validTarget(result.target) ? { repair_target: {
+      test: result.target.test, challenge_sha256: result.target.challenge_sha256,
+    } } : {}), next_action: proofActions[result.status], release_approval: false,
+  };
 }
 
 async function notifyOnce(args, registration, record, result, line) {
@@ -328,7 +344,7 @@ async function followCheckpoint(args, registration, firstSnapshot) {
 async function main() {
   const strings = ["environment-id", "project-id", "thread-id", "worktree", "snapshot", "url", "session-file",
     "checkpoint-store", "factory", "watch", "notify-home", "t3", "bind-mission", "python", "typescript-manifest", "native-manifest"];
-  const flags = ["strict-spec", "current-thread", "repair", "proof", "status", "mission", "summary"];
+  const flags = ["strict-spec", "current-thread", "repair", "proof", "status", "mission", "summary", "json"];
   const options = (keys, type) => Object.fromEntries(keys.map(key => [key, { type }]));
   const { values: args } = parseArgs({ options: {
     ...options(strings, "string"), ...options(flags, "boolean"), help: { type: "boolean", short: "h" },
@@ -336,7 +352,7 @@ async function main() {
   if (args.help) return console.log(`Usage: node t3_checkpoint_projection.mjs --environment-id ID --worktree PATH
   --project-id ID --thread-id ID | --current-thread (live T3 terminal)
   --snapshot PATH | --url http://127.0.0.1:PORT --session-file PATH
-  --proof | --status | --watch SECONDS | --mission [--summary] | --bind-mission FEATURE
+  --proof | --status [--json] | --watch SECONDS | --mission [--summary] | --bind-mission FEATURE
   --python PATH | --native-manifest PATH | --typescript-manifest PATH
   --notify-home PATH with --watch for feedback or --repair for one test repair`);
   const currentThread = args["current-thread"];
@@ -361,6 +377,8 @@ async function main() {
     blocked("feedback delivery requires an explicitly enabled live watch");
   const wantsMission = args.mission || args["bind-mission"] !== undefined;
   if (args.summary && !wantsMission) blocked("summary requires a mission read or bind");
+  if (args.json && (!args.status || args.proof || args.watch !== undefined))
+    blocked("JSON status requires a one-shot read-only checkpoint status");
   if ((args["strict-spec"] && args["bind-mission"] === undefined)
     || (wantsMission && (!args.url || args.watch !== undefined || args.proof || args.status
     || (args.mission && args["bind-mission"] !== undefined))))
@@ -384,7 +402,8 @@ async function main() {
     blocked("checkpoint changed during resolution");
   const result = wantsMission || args.proof || args.status ? await proofResult(args, registration, record) : record;
   if (args.summary && typeof result.operator_summary !== "string") blocked("mission summary requires a compatible FactoryLine");
-  const output = args.proof || args.status ? feedbackLine(record, result)
+  const output = args.json ? JSON.stringify(checkpointStatus(record, result))
+    : args.proof || args.status ? feedbackLine(record, result)
     : args.summary ? result.operator_summary : JSON.stringify(result);
   process.stdout.write(output + "\n");
 }
