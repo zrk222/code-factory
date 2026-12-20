@@ -65,7 +65,6 @@ import os
 import re
 import shutil
 import subprocess
-import time
 
 COMMAND_GROUP = "ops"
 OWNER = "operations-controls-maintainers"
