@@ -267,6 +267,49 @@ def test_observer_identity_is_independent_of_git_or_directory_order(tmp_path):
         scan_tree(tmp_path, files=paths + [paths[0]])
 
 
+def test_save_cache_requires_current_sensor_profile(tmp_path, monkeypatch):
+    from factoryline.cli_ops import _save_feedback
+    from factoryline.security_sensors import core
+
+    (tmp_path / "a.ts").write_text("export const value = 1;\n", encoding="utf8")
+    cache = {}
+
+    def save():
+        return _save_feedback(tmp_path, {"a.ts"}, cache)
+
+    monkeypatch.setenv("FACTORY_SENSOR_ENGINE", "python")
+    assert save()["state"] == "PASS"
+    assert save()["reused_scan"]
+    monkeypatch.setenv("FACTORY_SENSOR_ENGINE", "unknown")
+    assert save()["state"] == "INCOMPLETE"
+    monkeypatch.setenv("FACTORY_SENSOR_ENGINE", "python")
+    monkeypatch.setattr(core, "_ruleset_fingerprint", lambda: "changed")
+    assert not save()["reused_scan"]
+
+
+def test_sensor_cache_uses_one_fingerprint_and_no_unchanged_write(
+    tmp_path, monkeypatch
+):
+    from unittest.mock import Mock
+    from factoryline.security_sensors import core
+
+    (tmp_path / "a.ts").write_text("export const value = 1;\n", encoding="utf8")
+    cache = tmp_path / "proof.json"
+    first = scan_tree(tmp_path, cache_path=cache)
+    fingerprint = Mock(wraps=core._ruleset_fingerprint)
+    write = Mock(wraps=core._save_cache)
+    monkeypatch.setattr(core, "_ruleset_fingerprint", fingerprint)
+    monkeypatch.setattr(core, "_save_cache", write)
+    assert scan_tree(tmp_path, cache_path=cache) == dict(first, cache_hits=1)
+    fingerprint.assert_called_once_with()
+    write.assert_not_called()
+    data = json.loads(cache.read_bytes())
+    for field in ("engine", "scanner"):
+        cache.write_text(json.dumps({**data, field: "other"}), encoding="utf8")
+        assert scan_tree(tmp_path, cache_path=cache) == first
+    assert write.call_count == 2
+
+
 def test_sensor_cache_binds_offsets_without_preserving_source(tmp_path):
     src = tmp_path / "app.kt"
     src.write_text(

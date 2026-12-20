@@ -528,11 +528,11 @@ def _scan_text(
     rules = RULES.get(lang, [])
     if not rules:
         return findings
+    if cached == []:
+        return findings
     lines = text.splitlines()
     if cached is not None and any(i >= len(lines) for i in cached):
         cached = None
-    if cached == []:
-        return findings
     if lang in {"kotlin", "rust", "shell", "powershell"}:
         hits = sorted(
             _config_hits(lines, lang, rules, native, cached), key=lambda hit: hit[0]
@@ -686,7 +686,10 @@ def scan_tree(
     """Rust selects candidate lines. Both paths apply the same Python rules and guards."""
     root = root.resolve()
     filters = _engine_filters(engine)
-    cache = _load_cache(cache_path) if cache_path else None
+    fingerprint = _ruleset_fingerprint()
+    backend = "sensors-rs" if filters else "python"
+    profile = _cache_profile(backend, fingerprint) if cache_path else None
+    cache = _load_cache(cache_path, profile) if profile else None
     unreadable = []
     source = (
         files
@@ -696,9 +699,8 @@ def scan_tree(
     findings, cached_files, cache_hits, observed, omitted = _scan_files_python(
         root, source, cache, filters
     )
-    fingerprint = _ruleset_fingerprint()
-    if cache_path:
-        _save_cache(cache_path, {"ruleset": fingerprint, "files": cached_files})
+    if profile and cache_path and cached_files != cache:
+        _save_cache(cache_path, {**profile, "files": cached_files})
     findings = _dedupe_sorted(findings)
     return {
         "schema": "factory.security-sensor-findings.v1",
@@ -715,7 +717,7 @@ def scan_tree(
         "omitted": unreadable + omitted,
         "cache_hits": cache_hits,
         "finding_count": len(findings),
-        "engine": "sensors-rs" if filters else "python",
+        "engine": backend,
         "by_language": _by_language(findings),
         "findings": [_finding_dict(f, root) for f in findings],
     }
@@ -767,7 +769,33 @@ def _ruleset_fingerprint() -> str:
     ).hexdigest()
 
 
-def _load_cache(cache_path: Path | None) -> dict:
+@lru_cache(maxsize=2)
+def _scanner_digest(backend):
+    """Fingerprint the installed scanner once for its process lifetime."""
+    digest = hashlib.sha256(Path(__file__).read_bytes())
+    if backend == "sensors-rs":
+        from . import sensors_rs
+
+        digest.update(Path(sensors_rs.__file__).read_bytes())
+    return digest.hexdigest()
+
+
+def _cache_profile(backend, fingerprint):
+    try:
+        return dict(
+            engine=backend, ruleset=fingerprint, scanner=_scanner_digest(backend)
+        )
+    except (OSError, TypeError):
+        return None
+
+
+def save_sensor_identity():
+    """Save feedback never reuses a result across engine or rule changes."""
+    engine = os.environ.get("FACTORY_SENSOR_ENGINE") or "python"
+    return engine, _ruleset_fingerprint(), _scan_text
+
+
+def _load_cache(cache_path: Path | None, profile: dict) -> dict:
     """Per-file results keyed by content hash. Any ruleset change, corrupt file
     or schema mismatch discards the whole cache (never serves stale findings)."""
     if not cache_path or cache_path.is_symlink():
@@ -776,7 +804,9 @@ def _load_cache(cache_path: Path | None) -> dict:
         if cache_path.stat().st_size > 16 * 1024 * 1024:
             return {}
         data = json.loads(Path(cache_path).read_text(encoding="utf-8"))
-        if data.get("ruleset") == _ruleset_fingerprint():
+        if all(data.get(key) == value for key, value in profile.items()) and isinstance(
+            data.get("files"), dict
+        ):
             return data["files"]
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         pass
