@@ -6,6 +6,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
 
 class FactoryLineLivePanelTest {
     private val workspace = "a".repeat(64)
@@ -24,6 +26,35 @@ class FactoryLineLivePanelTest {
         assertNull(LivePanelSignal.parse(marker(started = now + 1), now))
         assertNull(LivePanelSignal.parse(marker(port = "65536"), now))
         assertNull(LivePanelSignal.parse(marker(port = "\"43117\""), now))
+    }
+
+    @Test
+    fun manualReopenRequiresTheSameListeningWorkspaceAndBuild() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val port = server.address.port
+        val build = "c".repeat(64)
+        val health = """{"schema":"factory.live-view.v1","workspace_sha256":"$workspace","viewer_sha256":"$build"}"""
+        val json = marker(port = "$port").dropLast(1) + ""","viewer_sha256":"$build"}"""
+        val signal = assertNotNull(LivePanelSignal.parse(json, now))
+        server.createContext("/api/live/health") { request ->
+            val bytes = health.toByteArray()
+            request.sendResponseHeaders(200, bytes.size.toLong())
+            request.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val later = now + 60_000
+            assertNull(LivePanelSignal.parse(json, later))
+            assertNull(LivePanelSignal.parse(json, later, signal.activity + "other"))
+            assertNull(LivePanelSignal.parse(json, now - 1, signal.activity))
+            val existing = assertNotNull(LivePanelSignal.parse(json, later, signal.activity))
+            assertTrue(existing.healthy())
+            assertFalse(existing.copy(workspace = build).healthy())
+            assertFalse(existing.copy(viewer = workspace).healthy())
+        } finally {
+            server.stop(0)
+        }
+        assertFalse(signal.healthy())
     }
 
     @Test

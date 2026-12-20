@@ -714,7 +714,10 @@ object FactoryLineController {
 
     fun openLive(project: Project) {
         if (!TrustedProjects.isProjectTrusted(project)) return
-        if (project.service<FactoryLineLivePanel>().reopenLoaded()) return
+        project.service<FactoryLineLivePanel>().reopenLoaded { attachLive(project) }
+    }
+
+    private fun attachLive(project: Project) {
         if (!FactoryLineExecutionConfirmation.confirm(project, "Open Code Factory Live")) return
         ProgressManager.getInstance().run(object : Task.Backgroundable(project, "Code Factory Live", true) {
             private lateinit var result: CommandResult
