@@ -818,7 +818,7 @@ precision, with unclear labels counted in its denominator, and kept 22 of
 
 ## Historical Python evidence
 
-[Study225](evidence/fresh-heldout-study225.md) preserves the October 22
+[Study225](evidence/STUDY_NOTES.md#docs-evidence-fresh-heldout-study225-md) preserves the October 22
 held-out assessment of a frozen full-repository Python scanner. The study
 used its own snapshot, cohort, alert endpoint and incomplete coverage. It
 does not measure 0.51.0. The exploratory model-review results above cover
