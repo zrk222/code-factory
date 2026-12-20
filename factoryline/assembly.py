@@ -43,6 +43,8 @@ from .protocol import (
     ASSEMBLY_STAGE_KEYS as ASSEMBLY_STAGE_KEYS,
     DECISION_HANDOFF_ARGS,
     DEFAULT_CHAIN as DEFAULT_CHAIN,
+    manual_gate_phase,
+    verify_manual_gate,
 )
 from .protocol import cached_which, receipt_stage as _receipt_stage
 from .meter import MeterLog, StageTiming, stopwatch
@@ -1021,6 +1023,19 @@ def _assembly_stage_failure(
     report["halted_at"] = stage.stage_id
 
 
+def _manual_gate_pause(root, feature, stage, report, activity):
+    phase = manual_gate_phase(stage.module, stage.args)
+    if phase is None or verify_manual_gate(root, feature, phase) is not None:
+        return False
+    report["paused_at"] = f"{phase}_approval"
+    report["next_command"] = (
+        f"Review current {phase} inputs and sign off using specline gate {phase} {feature} "
+        "--approver <reviewer> --root ."
+    )
+    activity.stage_finished(stage.module, stage.name, "skipped")
+    return True
+
+
 def _assembly_scope_blocked(
     root: Path,
     feature: str,
@@ -1827,13 +1842,25 @@ def _record_stage_evidence(
     root, feature, stage, receipt, result, report, meterlog, run_id, wall_ms
 ):
     """Bind the same CLI evidence to the stage receipt and its separate usage observation."""
-    ok, action_result = _cli_action_result(result)
-    out = result.get("output", "") if isinstance(result, dict) else ""
-    if not isinstance(out, str):
+    if manual_gate_phase(stage.module, stage.args) is not None:
+        evidence = result.get("approval_verification")
+        ok = evidence is not None
+        action_result = {
+            "state": "COMPLETED" if ok else "INCOMPLETE",
+            "execution_kind": "read_only_approval_verification",
+            "command_dispatched": False,
+            "reason": None if ok else "Current approval unavailable",
+        }
+        stage_evidence = {"approval_verification": evidence} if ok else {}
         out = ""
-    ok, stage_evidence = _native_stage_evidence(
-        root, feature, stage, receipt, result, ok, action_result, report, out
-    )
+    else:
+        ok, action_result = _cli_action_result(result)
+        out = result.get("output", "") if isinstance(result, dict) else ""
+        if not isinstance(out, str):
+            out = ""
+        ok, stage_evidence = _native_stage_evidence(
+            root, feature, stage, receipt, result, ok, action_result, report, out
+        )
     ok = _verify_stage_source_binding(root, receipt, out, action_result, ok=ok)
     receipt.ok = ok
     attribution_block, reported_meter, ship_result = _stage_output_evidence(
@@ -1926,9 +1953,15 @@ def _execute_assembly_stage(
     activity.stage_started(stage.module, stage.name)
     with stopwatch() as sw:
         try:
-            result = run_cli_detailed(
-                stage.cli, stage.args, root, heartbeat=activity.heartbeat
-            )
+            phase = manual_gate_phase(stage.module, stage.args)
+            if phase is not None:
+                result = {
+                    "approval_verification": verify_manual_gate(root, feature, phase)
+                }
+            else:
+                result = run_cli_detailed(
+                    stage.cli, stage.args, root, heartbeat=activity.heartbeat
+                )
         except Exception as exc:
             result = {
                 "ok": False,
@@ -2067,6 +2100,8 @@ def _assembly_stage_halts(
     if dry_run:
         _assembly_dry_run(stage, report, activity)
         return False
+    if _manual_gate_pause(root, feature, stage, report, activity):
+        return True
     return _assembly_ship_policy_blocked(
         root, feature, stage, report, activity
     ) or not _execute_assembly_stage(
@@ -2223,6 +2258,8 @@ def _run_assembly_pipeline(
     completed = set((report.get("resumed_sequence") or {}).get("completed", ()))
     for stage in stages:
         if stage.stage_id in completed:
+            if _manual_gate_pause(root, feature, stage, report, activity):
+                break
             continue
         if (
             not dry_run

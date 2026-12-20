@@ -213,6 +213,81 @@ def test_assembly_stage_order_accepts_legacy_receipts():
     assert legacy < assembly_stage_order("specline", "unregistered")
 
 
+def test_assembly_manual_gates_verify_existing_approvals_without_signing(
+    tmp_path, monkeypatch
+):
+    from specline.gates import plan_identity, receipt_path, seal_receipt
+
+    _installed(monkeypatch, spec_gate=False)
+    spec = tmp_path / "specs" / "f.md"
+    spec.parent.mkdir()
+    spec.write_text("reviewed spec", encoding="utf-8")
+    plan = tmp_path / "plans" / "f.md"
+    plan.parent.mkdir()
+    plan.write_text("reviewed plan", encoding="utf-8")
+    progress = tmp_path / "context" / "PROGRESS.md"
+    progress.parent.mkdir()
+    progress.write_text("# Review history", encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(
+        "factoryline.assembly.run_cli_detailed",
+        lambda *args, **kw: calls.append(args) or _detailed_result(""),
+    )
+    chain = [("specline", ["gate", phase, "{f}"]) for phase in ("spec", "plan")]
+    fresh = assemble(tmp_path, "f", chain=chain)
+    assert fresh["paused_at"] == "spec_approval"
+    assert not calls
+    assert progress.read_text() == "# Review history"
+
+    spec_hash = hashlib.sha256(spec.read_bytes()).hexdigest()
+    progress.write_text(
+        f"# Review history\n- [2026-01-01 00:00] GATE spec f approver=Alice strict=True sha={spec_hash[:16]}",
+        encoding="utf-8",
+    )
+    history = progress.read_bytes()
+    partial = assemble(tmp_path, "f", chain=chain)
+    assert partial["paused_at"] == "plan_approval"
+    assert not calls
+    assert progress.read_bytes() == history
+
+    approval = receipt_path(tmp_path, "f")
+    seal_receipt(
+        approval,
+        {
+            "schema": "specline.plan-approval.v2",
+            **plan_identity(tmp_path, "f"),
+            "approver": "Bob",
+            "strict": True,
+            "authority": "local-integrity-only",
+            "issued_at": "2026-01-01T00:00:00+00:00",
+        },
+    )
+    approved_bytes = approval.read_bytes()
+    for _ in range(2):
+        result = assemble(tmp_path, "f", chain=chain)
+        assert result.get("paused_at") is None and result.get("halted_at") is None
+        gates = [
+            row
+            for row in result["stages"]
+            if row.get("stage") in ("gate-spec", "gate-plan")
+        ]
+        assert [row["status"] for row in gates] == ["ok", "ok"]
+        for row, signer in zip(gates, ("Alice", "Bob")):
+            payload = json.loads((tmp_path / row["receipt"]).read_text())
+            checked = payload["outputs"]["approval_verification"]
+            assert checked["verification_principal"] == "factoryline:automation"
+            assert checked["historical_approver"] == signer
+            assert checked["current_approver"] is None
+        assert progress.read_bytes() == history
+        assert approval.read_bytes() == approved_bytes
+    plan.write_text("changed plan", encoding="utf-8")
+    assert assemble(tmp_path, "f", chain=chain)["paused_at"] == "plan_approval"
+    spec.write_text("changed spec", encoding="utf-8")
+    assert assemble(tmp_path, "f", chain=chain)["paused_at"] == "spec_approval"
+    assert not calls
+    assert approval.read_bytes() == approved_bytes
+
+
 def test_assembly_rechecks_spec_gate_before_forge_dispatch(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
@@ -677,6 +752,7 @@ def test_assembly_enrolls_and_records_detailed_cli_attempts(tmp_path, monkeypatc
         ("decision", "hsf", None),
         ("resume", None, "unchanged"),
         ("resume", None, "changed-spec"),
+        ("resume", None, "approval-revoked"),
         ("resume", None, "interrupted"),
         ("resume", None, "scope-change"),
     ],
@@ -701,6 +777,29 @@ def test_default_assembly_binds_whole_run_with_optional_scopes_absent(
     (tmp_path / "plans" / f"{feature}.md").write_text(
         "# Approved Plan", encoding="utf-8"
     )
+    from specline.gates import plan_identity, receipt_path, seal_receipt
+
+    progress = tmp_path / "context" / "PROGRESS.md"
+    progress.parent.mkdir()
+    digest = hashlib.sha256((specs / f"{feature}.md").read_bytes()).hexdigest()
+    progress.write_text(
+        f"# Progress\n- [2026-01-01 00:00] GATE spec {feature} approver=reviewer strict=True sha={digest[:16]}",
+        encoding="utf-8",
+    )
+    # Native SpecLine approval receipts require a valid feature identifier.
+    approval = None
+    if " " not in feature:
+        approval = receipt_path(tmp_path, feature)
+        seal_receipt(
+            approval,
+            {
+                "schema": "specline.plan-approval.v2",
+                **plan_identity(tmp_path, feature),
+                "approver": "reviewer",
+                "strict": True,
+                "authority": "local-integrity-only",
+            },
+        )
     (specs / f"{feature}.ssat.yaml").write_text("version: 1", encoding="utf-8")
     forge = tmp_path / ".forge" / feature
     forge.mkdir(parents=True)
@@ -760,6 +859,11 @@ def test_default_assembly_binds_whole_run_with_optional_scopes_absent(
         "factoryline.contract._validated_forge_acceptance", lambda *_: True
     )
     report = assemble(tmp_path, feature)
+    assert "gate" not in calls
+    if approval is None:
+        assert report["paused_at"] == "plan_approval"
+        assert "architect" not in calls
+        return
     if pause:
         from factoryline.continuation import continue_assembly
 
@@ -781,6 +885,13 @@ def test_default_assembly_binds_whole_run_with_optional_scopes_absent(
             assert "inputs changed" in blocked["next_action"]["label"]
             assert "review" not in calls
             (specs / f"{feature}.md").write_bytes(previous)
+        if pause == "approval-revoked":
+            reviewed = approval.read_bytes()
+            approval.unlink()
+            blocked = continue_assembly(tmp_path, feature)
+            assert blocked["paused_at"] == "plan_approval"
+            assert "review" not in calls
+            approval.write_bytes(reviewed)
         if pause == "interrupted":
             from factoryline.verification import quarantine_sequence
 

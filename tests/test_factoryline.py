@@ -3389,6 +3389,48 @@ def test_replay_plan_covers_every_sealed_gate_and_design_and_decision_inputs(tmp
     assert stages(["smoke/f.ui"]) == ["prestige:score", "prestige:states"]
 
 
+def test_execute_replay_never_signs_spec_or_plan(tmp_path, monkeypatch):
+    from factoryline import proof
+
+    calls = []
+    monkeypatch.setattr(
+        proof.subprocess, "run", lambda *args, **kwargs: calls.append(args)
+    )
+    plan = {
+        "feature": "f",
+        "commands": [
+            {
+                "module": "specline",
+                "stage": "gate-spec",
+                "command": "specline gate spec f",
+            },
+            {
+                "module": "specline",
+                "stage": "gate-plan",
+                "command": "specline gate plan f",
+            },
+        ],
+    }
+    blocked = proof.execute_replay(plan, root=tmp_path)
+    assert not blocked["ok"] and blocked["results"][0]["status"] == "blocked"
+    assert not calls
+    monkeypatch.setattr(
+        proof,
+        "verify_manual_gate",
+        lambda *_: {
+            "verification_principal": "factoryline:automation",
+            "historical_approver": "reviewer",
+            "current_approver": None,
+        },
+    )
+    checked = proof.execute_replay(plan, root=tmp_path)
+    assert checked["ok"] and not calls
+    assert all(
+        row["approval_verification"]["current_approver"] is None
+        for row in checked["results"]
+    )
+
+
 def test_execute_replay_does_not_pass_when_nothing_ran(tmp_path):
     from factoryline.proof import execute_replay
 
