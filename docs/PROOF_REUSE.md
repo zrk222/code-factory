@@ -12,7 +12,7 @@ or external effects.
     {
       "name": "python-tests",
       "command": ["python", "-m", "pytest", "-q"],
-      "inputs": ["factoryline/proof_reuse.py", "tests/test_proof_reuse.py"],
+      "inputs": ["factoryline/proof_reuse.py", "tests/test_e2e_proof.py"],
       "outputs": ["dist/test-receipt.json"],
       "relevant_paths": ["factoryline", "tests"],
       "safe_to_skip": true,

@@ -14,7 +14,11 @@ from factoryline.evidence_frontier import (
 from factoryline.cli import main
 from factoryline.proofsearch import evaluate_proofsearch
 
-from test_continuous_proof import _candidate, _plan, _request as _proofsearch_request
+from test_e2e_proof import (
+    _candidate_continuous_proof as _candidate,
+    _plan_continuous_proof as _plan,
+    _request as _proofsearch_request,
+)
 
 
 def _sha(path: Path) -> str:

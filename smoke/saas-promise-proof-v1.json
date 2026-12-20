@@ -3,7 +3,7 @@
     {
       "name": "saas_proof_lifecycle_and_hostile_boundaries",
       "kind": "python",
-      "run": "import subprocess\nresult = subprocess.run(['python', '-m', 'pytest', '-q', 'tests/test_saas_proof.py'], capture_output=True, text=True, timeout=120, check=False)\nassert result.returncode == 0, result.stdout + result.stderr\nassert '5 passed' in result.stdout\n",
+      "run": "import subprocess\nresult = subprocess.run(['python', '-m', 'pytest', '-q', 'tests/test_e2e_proof.py'], capture_output=True, text=True, timeout=120, check=False)\nassert result.returncode == 0, result.stdout + result.stderr\nassert '5 passed' in result.stdout\n",
       "covers": [
         "SAAS_PROMISE_PERMISSION_VERIFIED",
         "SAAS_PROMISE_PERMISSION_BLOCKED",

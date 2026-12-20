@@ -408,7 +408,7 @@ def test_graph_ops_marks_stale_proof_and_prioritizes_rerun_without_execution(
 
 def test_graph_ops_projects_proof_delta_no_gain_halt_telemetry(tmp_path: Path):
     from test_continuity import _pipeline
-    from test_plan_proof_review import _candidate as make_candidate, _failure
+    from test_e2e_proof import _candidate as make_candidate, _failure
     from factoryline.proof_delta import create_proof_delta, verify_proof_delta
     from factoryline.proof_delta_telemetry import build_proof_delta_telemetry
 
@@ -1377,7 +1377,11 @@ def test_graph_ops_projects_sealed_admission_without_changing_its_base_graph(
 def test_graph_ops_exposes_verified_proofsearch_winner_and_candidate_controls(
     tmp_path: Path,
 ):
-    from test_continuous_proof import _candidate, _plan, _request
+    from test_e2e_proof import (
+        _candidate_continuous_proof as _candidate,
+        _plan_continuous_proof as _plan,
+        _request,
+    )
     from factoryline.proofsearch import evaluate_proofsearch
 
     plan = _plan(tmp_path)
