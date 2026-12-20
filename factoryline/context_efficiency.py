@@ -117,6 +117,7 @@ from .import_context import (
 from . import PrefixedCodedError
 from .import_context import CapturedImportInventory, presentation_role_helpers
 from .runtime_audit_integrity import captured_sink_evidence
+from .import_context import prepared_security_snapshot_batch
 
 _FULL_REPOSITORY_WORKSPACE_PREFIX_CACHE = None
 # 64 MiB source retention plus 16 MiB for measured cache rows and containers.
@@ -910,7 +911,6 @@ def _consume_security_snapshots(
     """Consume trees while retaining an owned source model for later consumers."""
     from . import test_oracle_misuse as oracle
     from . import review_audits as audit
-    from .import_context import prepared_security_snapshot_batch
 
     def scan_one(path, calls, bindings, context, tree):
         fingerprint = fingerprints.get(path)

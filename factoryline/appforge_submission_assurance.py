@@ -32,6 +32,9 @@ from .appforge_oracle import (
 from . import canonical_json_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import canonical_sha as _sha
 from . import file_sha256
+from . import compat_sha
+from .appforge_quality_audit import verify_quality_audit
+from .appforge_store_media import verify_store_media
 
 
 CONTRACT_SCHEMA = "factory.appforge.submission-assurance-contract.v1"
@@ -1088,8 +1091,6 @@ def _packet_privacy(root, privacy, path, candidate, binaries) -> tuple[dict, str
 
 
 def _packet_gate_results(root, blobs, candidate, binaries, intent, billing):
-    from .appforge_quality_audit import verify_quality_audit
-    from .appforge_store_media import verify_store_media
     from .appforge_device_reality import verify_physical_release_matrix
 
     for name in ("store_evidence", "quality_evidence"):
@@ -1378,8 +1379,6 @@ def _prestige_dossier_ready(value: dict) -> bool:
 
 
 def _first_proof_ready(value: dict) -> bool:
-    from . import compat_sha
-
     return value.get("status") == "CAUGHT" and value.get(
         "receipt_sha256"
     ) == compat_sha(

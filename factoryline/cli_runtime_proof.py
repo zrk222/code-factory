@@ -18,6 +18,7 @@ from .cli_ide import (
     _print_repo_result,
     _paint,
 )
+import os
 
 
 def add_parser(sub: Any) -> None:
@@ -415,7 +416,6 @@ def _first_proof_preflight(args: Any) -> int | None:
 
 def _open_t3_thread(args: Any) -> int:
     """Open the installed T3 reader or an explicitly requested repair."""
-    import os
     import subprocess
     import sysconfig
 
@@ -947,9 +947,8 @@ def _run_first_proof(args: Any) -> int:
 
 def _run_first_proof_on_repo(args: Any) -> int | None:
     """Run the proof on the caller's tests; None means fall back to the sample."""
-    from .adoption import AdoptionError
+    from .adoption import AdoptionError, run_first_proof_on_repo
     from .e2e_proof import E2EProofError
-    from .adoption import run_first_proof_on_repo
 
     since = getattr(args, "since", None)
     if not args.json:

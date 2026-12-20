@@ -13,6 +13,10 @@ from .specforge_packet import (
     specforge_digest as _sha,
     validate_delivery_packet as _validate_spec,
 )
+from .contract import write_atomic_json
+from .mission_graph import MAX_EVENT_BYTES
+from .mission_graph import _bound_receipt
+from .protocol import ASSEMBLY_STAGES
 
 
 def _read(root: Path, path: Path) -> tuple[dict[str, Any], Path]:
@@ -199,8 +203,6 @@ def _job_binding(
 
 
 def _job_envelope(root, path, mission_id):
-    from .mission_graph import _bound_receipt
-
     return _bound_receipt(root, _output(root, path), mission_id)
 
 
@@ -458,7 +460,6 @@ def run_factory_mission_proofs(
 
 def factory_forge_action_sha256():
     """Identify the native ForgeLine ship operation in the sealed repair plan."""
-    from .protocol import ASSEMBLY_STAGES
 
     return _sha(
         {"schema": "factory.specforge.forge-action.v1", "stage": ASSEMBLY_STAGES[-1]}
@@ -505,8 +506,6 @@ def run_factory_mission_forge(root, mission_path, driver, owner, run_id, intent)
     """Dispatch the existing Forge ship stage exactly once under a live repair lease."""
     from .agentic_control import DurableIncidentDriver
     from .assembly import assemble
-    from .contract import write_atomic_json
-    from .protocol import ASSEMBLY_STAGES
 
     if not isinstance(driver, DurableIncidentDriver):
         raise RevenueForgeError("SPECFORGE_JOB_DRIVER", "registered driver required")
@@ -665,8 +664,6 @@ def _job_candidate_observed(root, candidate, completion, envelope):
 
 
 def _job_forge_snapshot(root, path):
-    from .mission_graph import MAX_EVENT_BYTES
-
     resolved = _output(root, Path(path))
     with resolved.open("rb") as stream:
         raw = stream.read(MAX_EVENT_BYTES + 1)

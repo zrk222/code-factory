@@ -109,6 +109,13 @@ from .cli_ide import (
     _LABELS as _LABELS,
     _STYLES as _STYLES,
 )
+from . import check_exit_code
+from . import compat_sha
+from . import file_sha256
+from .cli_coordination import _display_value
+import os
+import threading
+import time
 
 
 def add_parser(sub: Any) -> None:
@@ -561,8 +568,6 @@ def _worker_status(scan):
 
 
 def _check_scan(scan, staged):
-    from . import compat_sha
-
     if scan.get("schema") != "factory.repo-scan.v1" or not scan.get(
         "run_receipt_sha256"
     ):
@@ -843,8 +848,6 @@ def _language_result(result, code, flags):
 
 
 def _language_lane(root, deadline, report, args):
-    from . import file_sha256
-
     kind, manifest = (
         ("native", args.native_manifest)
         if args.native_manifest
@@ -1041,7 +1044,6 @@ def _mission_modules(root, feature, ui, run_id, result):
 def _mission_check(root, feature, report, ui, run_id=None):
     """Reuse the strict verifier, including SpecLine, ForgeLine and conditional bricks."""
     from .verification import verify_feature
-    from . import compat_sha
 
     selected = {"sequence_run_id": run_id} if run_id else {}
     result = verify_feature(root, feature, strict_release=True, **selected)
@@ -1269,7 +1271,6 @@ def _prepare_mission(root, feature):
     """Build only from current intent, then require this exact recorded sequence."""
     from .assembly import assemble, _current_spec_gate
     from .continuation import FEATURE_PATTERN
-    from . import compat_sha
 
     if not FEATURE_PATTERN.fullmatch(feature):
         return {"state": "BLOCK", "status": "halted", "reason": "feature"}
@@ -1378,7 +1379,6 @@ def _brick_packet(
 
 def _watch_identity(root, deadline):
     """Include code, runtime, local Git config and index bytes in cache validity."""
-    import os
     from importlib.metadata import version, PackageNotFoundError
 
     digest = hashlib.sha256(sys.version.encode())
@@ -1616,7 +1616,6 @@ def _watch_requests(args, request):
 
 def _daily_economy(report, root):
     """Only count comparable outcomes. No hypothetical token conversion."""
-    import time
 
     report["token_economy"] = {
         "scope": "workspace_pairs",
@@ -2265,8 +2264,6 @@ def _run_check(args):
 
 
 def _evaluate_check(args, *, preparing=False):
-    import time
-
     if getattr(args, "require_complete", False):
         args.strict = True
 
@@ -2316,8 +2313,6 @@ def _evaluate_check(args, *, preparing=False):
 
 
 def _seal_check(report):
-    from . import compat_sha
-
     report["review"] = _review_check(report)
     if report["verdict"] == "NO_CHANGES":
         report["review"]["next_action"] = report["actions"][0]
@@ -2326,7 +2321,6 @@ def _seal_check(report):
 
 
 def _emit_check(args, report):
-    from . import check_exit_code
     from .cli_review_surfaces import record_cli_check
 
     record_cli_check(Path(args.root).resolve(), report)
@@ -2351,7 +2345,6 @@ def _emit_check(args, report):
 
 def _project_outcomes(root):
     """Use the same project-local receipts and matched pairs as Live."""
-    import time
     from .live_activity import _live_proof_outcomes
 
     projection = {}
@@ -2433,7 +2426,6 @@ def _adopt_summary(packet):
 def _adopt(args):
     from .adoption import first_proof_survey
     from .cli_wrap import _HARNESS_GUIDANCE
-    from . import compat_sha
 
     root = Path(args.root).resolve()
     if not root.is_dir():
@@ -2540,7 +2532,6 @@ def _scan_staged(args: Any) -> dict:
     """Use the Janitor's bounded Git snapshot to scan index bytes offline."""
     from tempfile import TemporaryDirectory
 
-    from . import compat_sha
     from .adoption import run_repo_scan
     from .cli_ops import _janitor_capture, _janitor_git
     from .security_sensors.fast_checks import (
@@ -2685,8 +2676,6 @@ def _root_from_argv(argv: list[str], fallback: Path) -> Path:
 
 
 def _scan_root_from_argv(argv: list[str]) -> Path | None:
-    import argparse
-
     parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
     add_scan_parser(parser.add_subparsers(), telemetry=True)
     try:
@@ -2718,7 +2707,6 @@ def _apply_scan_gate(result: dict, args: Any, baseline, completed: bool) -> int:
     Workspace receipts stay unchanged and verifiers skip ``gate``, as they skip
     ``fast_checks``. Staged receipts cover their whole output, so reseal them.
     """
-    from . import compat_sha
     from .adoption import scan_gate
 
     fail_on = getattr(args, "fail_on", None)
@@ -2788,7 +2776,6 @@ def _update_scan_baseline(args: Any, result: dict, baseline, completed: bool) ->
 
 def _scan_heartbeat(stop, started, stats, *, interval=5):
     """Give long jobs a heartbeat even when stdout is redirected."""
-    import time
 
     while not stop.wait(interval):
         try:
@@ -2804,8 +2791,6 @@ def _scan_heartbeat(stop, started, stats, *, interval=5):
 
 @contextmanager
 def _scan_clock(args):
-    import threading
-    import time
     from .context_efficiency import _SCAN_STATS
 
     stats = dict(
@@ -2835,8 +2820,6 @@ def _scan_clock(args):
 
 
 def _record_scan_timing(result, stats, staged):
-    from . import compat_sha
-
     core = dict(result)
     original = core.pop("run_receipt_sha256", None)
     if not staged:
@@ -2893,7 +2876,6 @@ def _execute_scan_request(
 
 
 def _review_and_scan(args, interactive, baseline):
-    from .cli_coordination import _display_value
     from .cli_review_surfaces import review_plan, review_scan
     from .repair_loop import show_launch_recheck
 
@@ -3016,8 +2998,6 @@ def _precommit_configuration() -> str:
 
 
 def _run_scan(args: Any) -> int:
-    import time
-
     if getattr(args, "output_contract", False):
         try:
             contract = scan_output_contract()
@@ -3043,7 +3023,6 @@ def _run_scan(args: Any) -> int:
         code = _update_scan_baseline(args, result, baseline, completed)
     if getattr(args, "sarif_out", None):
         code = _write_scan_sarif_out(args, result, code)
-    import os
 
     if os.environ.get("FACTORY_LIVE_OPERATION") or os.environ.get("FACTORY_LIVE_HOST"):
         from .live_activity import record_scan_result
@@ -3908,8 +3887,6 @@ def run_entry(
     ask: Any = input,
 ) -> int | None:
     """The `factory` start screen. None means: show the regular home status instead."""
-    import argparse
-    import os
 
     from .adoption import _proof_selection
 

@@ -14,6 +14,11 @@ from . import compat_sha, file_sha256, is_sha256_hex
 from .contract import _ssat_contract, publish_file_exclusive, write_atomic_json
 from .repo_coordination import workspace_path_without_links
 from .run_metrics import _normalize_usage, retry_count, write_run_receipt
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
 
 
 FEATURE_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
@@ -110,9 +115,7 @@ def _next_action(paused_at: str, feature: str) -> dict[str, Any]:
 
 def assembly_outcome(report: dict, feature: str) -> dict:
     """Use the same explicit status and recovery action in CLI and Studio."""
-    import os
     import shlex
-    import subprocess
 
     command_line = subprocess.list2cmdline if os.name == "nt" else shlex.join
     if report.get("halted_at"):
@@ -552,10 +555,6 @@ def _strict_package_evidence(root: Path, intent: dict, run_id: str) -> str:
 
 
 def _copy_release_package(root: Path, source: Path, target: Path, digest: str) -> None:
-    import os
-    import shutil
-    import tempfile
-
     target = _intent_path(root, target, missing=True)
     if not target.exists():
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -839,7 +838,6 @@ def _stop_decision(view, event, root, feature):
 
 def intent_readback(args):
     """Read-only editor status or a bounded Claude Code Stop hook response."""
-    import sys
 
     if (
         args.persist_intent

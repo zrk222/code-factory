@@ -29,6 +29,7 @@ import threading
 import time
 from typing import Any
 from . import __version__, check_exit_code, compat_sha, utc_iso as _now
+from decimal import Decimal
 
 
 ACTIVITY_SCHEMA = "factory.live-activity.v1"
@@ -1767,7 +1768,6 @@ def _host_rows(store):
 
 def _detail_totals(rows):
     from .savings import _MODEL_COUNTERS
-    from decimal import Decimal
 
     keys = set.intersection(*(set(row[3]) for row in rows)).difference(_MODEL_COUNTERS)
     return {

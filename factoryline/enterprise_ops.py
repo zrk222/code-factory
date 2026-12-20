@@ -42,6 +42,7 @@ from . import CodedMessageError, canonical_json_bytes as _workflow_bytes
 from . import canonical_or_bytes_sha as _workflow_sha
 from .assurance import AgenticControlError, _AGENTIC_AUTHORITY, _SHA, _agentic_digest
 from . import PrefixedCodedRuntimeError
+from urllib.parse import urlsplit
 
 OPS_SCHEMA = "factory.enterprise-ops.v1"
 EVIDENCE_SCHEMA = "factory.enterprise-ops.evidence.v1"
@@ -1328,7 +1329,6 @@ def export_otel(root: Path, out: Path) -> dict[str, Any]:
 
 def _otlp_endpoint_parts(endpoint: str) -> Any:
     """Parse an endpoint, refusing malformed URLs and URLs without a host."""
-    from urllib.parse import urlsplit
 
     try:
         parts = urlsplit(endpoint)

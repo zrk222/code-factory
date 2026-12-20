@@ -14,6 +14,19 @@ from .captured_security_audit import (
     _captured_hmac_operands,
     source_role_distribution_domain as source_role_distribution_domain,
 )
+from . import review_audits
+from . import review_audits as audit
+from .credential_role_method_use_getter_audit import _member_mutated
+from .credential_role_method_use_getter_audit import _source_test_scope_evidence
+from .finite_capture import captured_call_scalar
+from .finite_capture import captured_literal_branch_field_transfer
+from .finite_capture import captured_scalar_guard
+from .finite_capture import captured_value_use_closure
+from .import_context import captured_django_management_contract
+from .review_audits import tomllib
+from .review_integrity import source_binding_helpers
+from .semantic_credential_sensor import _signing_rejection_or_reflection
+from .semantic_credential_sensor import _signing_resolve_module
 
 
 def application_value_role_evidence(index, path, literal, assignment, secret):
@@ -42,7 +55,6 @@ def application_value_role_evidence(index, path, literal, assignment, secret):
 
 def application_test_scope_role_evidence(index, path, assignment, secret):
     """Recompute test-invocation scope independently of crypto validity."""
-    from .credential_role_method_use_getter_audit import _source_test_scope_evidence
 
     return _source_test_scope_evidence(index, path, assignment, secret)
 
@@ -72,8 +84,6 @@ def django_test_domain_evidence(context, path, observation, selected):
     if not _django_test_domain_routes(index, path):
         return None
     bootstrap = _django_test_domain_wsgi(index, path, roots)
-    from .import_context import captured_django_management_contract
-    from .semantic_credential_sensor import _signing_resolve_module
 
     management = {
         other: source.inventory[other]
@@ -160,7 +170,6 @@ def _django_test_project_settings(index):
         _pytest_config_uses_custom_collection,
         captured_pytest_configuration,
     )
-    from .review_audits import tomllib
 
     captured = index["configuration_bytes"]
     if {
@@ -407,7 +416,6 @@ def _django_transactional_owners(index, roots, patterns):
     if maps is None:
         return None
     from .credential_role_constructor_provider import ClassChainMemo
-    from . import review_audits as audit
 
     source = index["source"]
     previous = getattr(source, "class_chain_memo", None)
@@ -505,8 +513,6 @@ def _django_transactional_local_closure(index, path, roots):
 
 
 def _django_transactional_class_uses_closed(index, classes, fixture):
-    from .semantic_credential_sensor import _signing_rejection_or_reflection
-
     source = index["source"]
     modules = {fixture._django_name(index, path) for path, _ in classes}
     for path, tree in index["modules"].items():
@@ -650,8 +656,6 @@ def _app_digest_call(index, path, owner, call, actual, secret):
 
 
 def _app_digest_provider_closed(index, path, owner, call, target, helper):
-    from . import review_audits as audit
-
     canonical = fixture._app_expression_name(index, path, call.func, owner)
     key = (
         "digest-provider-closed",
@@ -763,7 +767,6 @@ def _app_digest_wrapper_return(helper, values):
 
 def _app_digest_algorithm_argument(node, aliases, parents):
     """Only the stable HMAC digestmod slot borrows a digest constructor."""
-    from . import review_audits as audit
 
     call = parents.get(id(node))
     if isinstance(call, ast.keyword):
@@ -830,7 +833,6 @@ def _app_digest_test_owner(index, path, function, parents, fixture):
         for name in assertions | {"__getattribute__", "__getattr__"}
     ):
         return None
-    from . import review_audits as audit
 
     if any(
         _legacy._class_binding._captured_terminal_provider_mutation(
@@ -857,7 +859,6 @@ def _app_digest_test_owner(index, path, function, parents, fixture):
 
 def _app_digest_unrelated_provider_argument(node, aliases, parents, canonical):
     """An exact sibling API argument does not expose the protected namespace."""
-    from . import review_audits as audit
 
     selected = node
     while (
@@ -962,8 +963,6 @@ def _app_digest_operation_witnesses(index, path, owner, operations, witnesses, p
 
 
 def _app_digest_result_closure(function, call, parents, receiver, assertions):
-    from .finite_capture import captured_value_use_closure
-
     def oracle(scope, value):
         parent = parents.get(id(value))
         if (
@@ -1376,8 +1375,6 @@ def _app_signing_provider_model_closed(index, chain, imports):
 
 
 def _app_class_metadata_operands(index, selected, aliases):
-    from . import review_audits as audit
-
     result = []
     for path, tree in index["modules"].items():
         for node in ast.walk(tree):
@@ -1576,8 +1573,6 @@ def _app_signing_transfer_chain(index, path, owner, seen=()):
 
 
 def _app_signature_terminal(index, path, function, call, actual):
-    from . import review_audits as audit
-
     args = [
         *call.args[:1],
         *(kw.value for kw in call.keywords if kw.arg == "signing_secret"),
@@ -1609,8 +1604,6 @@ def _app_signature_terminal(index, path, function, call, actual):
 
 
 def _app_signing_terminal_stable(index, canonical):
-    from . import review_audits as audit
-
     key = ("signing-terminal-stable", canonical, _app_source_role_epoch(index))
     cache = index.setdefault("profiles", {})
     if key in cache:
@@ -2033,7 +2026,6 @@ def _app_request_transfer_inputs(
     index, test_path, test_method, process_call, process_method
 ):
     from .review_integrity import bind_source_call
-    from .finite_capture import captured_call_scalar
 
     process_args = [
         *process_method.args.posonlyargs,
@@ -2463,7 +2455,6 @@ def _app_request_verification_prefix_closed(
     index, path, method, request, condition, reads
 ):
     """Reject bypasses and intervening writes on the selected request path."""
-    from .finite_capture import captured_scalar_guard
 
     parents = index["source"].parents[path]
     owner = parents.get(id(method))
@@ -2518,8 +2509,6 @@ def _app_request_verification_prefix_closed(
 def _app_literal_branch_field_transfer(
     index, path, constructor, bound, caller_path, caller, field
 ):
-    from .finite_capture import captured_literal_branch_field_transfer
-
     return captured_literal_branch_field_transfer(
         index["source"],
         path,
@@ -2906,8 +2895,6 @@ def _app_object_signing_pair(index, path, owner, operations):
 
 
 def _app_object_pair_results_closed(index, path, owner, signers, verifiers):
-    from .finite_capture import captured_value_use_closure
-
     parents = index["source"].parents[path]
     if not signers or not verifiers:
         return False
@@ -3585,7 +3572,6 @@ def _app_class_signing_scopes(index, path, owner, assignment, secret):
 
 def _app_signing_source_references(index):
     """Build one generation-bound reference view, shared by class-slot demands."""
-    from . import review_audits as audit
 
     key = ("signing-source-references", _app_source_role_epoch(index))
     cache = index.setdefault("profiles", {})
@@ -4199,7 +4185,6 @@ def _app_signing_provider_closed(index):
 
 def _app_signing_provider_module_closed(index, path, tree):
     from .finite_capture import finite_provider_mutation_index
-    from . import review_audits as audit
 
     if fixture._django_provider_root_shadowed(index["module_paths"], "jwt"):
         return False
@@ -5226,8 +5211,6 @@ def _app_crypto_roundtrip_provider(index, pair):
     methods = _app_crypto_methods(path, owner, source)
     if methods is None:
         return None
-    from .credential_role_method_use_getter_audit import _member_mutated
-    from . import review_audits
 
     if (
         any(_member_mutated(owner, name) for name in methods if name != "__init__")
@@ -5672,7 +5655,6 @@ def _app_incomplete_plaintext_evidence(
 
 def application_identity_helper_epoch():
     """Bind every moved application audit predicate and its core callees."""
-    from .review_integrity import source_binding_helpers
 
     return (
         *source_binding_helpers(),

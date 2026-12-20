@@ -26,6 +26,7 @@ from .senior_assurance import (
     validate_capture_outputs,
 )
 from . import PrefixedCodedError, compat_sha
+import shutil
 
 
 SCHEMA = "factory.live-feedback.v1"
@@ -663,7 +664,6 @@ def _incident_blob(root: Path, deadline: float, oid: bytes) -> bytes:
 
 
 def _incident_extract(archive: Path, target: Path, deadline: float) -> None:
-    import shutil
     import tarfile
 
     if archive.stat().st_size > _INCIDENT_COPY_LIMIT:

@@ -46,6 +46,7 @@ from .runtime_audit_common import (
     require_str as require_str,
     sha256_bytes,
 )
+from . import repository_checkpoint_audit as checkpoint_admission
 
 LIMIT = 10_000_000
 NATIVE_COVERAGE_LIMIT = 8 * 1024 * 1024
@@ -736,7 +737,6 @@ def _full_repository_runtime_epoch(
     )
     # Owned profile helpers retain their live binding in the resume-cache identity.
     from . import runtime_audit_integrity as workspace_engine
-    from . import repository_checkpoint_audit as checkpoint_admission
 
     full_repository_workspace_scan_batch = (
         workspace_engine.full_repository_workspace_scan_batch

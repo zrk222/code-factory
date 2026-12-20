@@ -9,6 +9,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any
+from . import CodedRuntimeError
 
 
 COMMAND_GROUP = "controls"
@@ -525,7 +526,6 @@ def _controls_error(exc: Exception) -> dict[str, Any]:
 
 
 def _run_controls(args: Any) -> int:
-    from . import CodedRuntimeError
     from . import continuous_controls as api
 
     try:

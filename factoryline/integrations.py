@@ -37,6 +37,7 @@ from .control_plane import (
     principal_from_verified_oidc as principal_from_verified_oidc,
     roles_from_groups as roles_from_groups,
 )
+from tempfile import mkdtemp
 
 
 SUPPORTED_SCM_PROVIDERS = frozenset({"github", "gitlab", "azure_devops"})
@@ -2043,7 +2044,6 @@ def _sync_scan(root):
 
 
 def _sync_first_proof(root, test, python):
-    from tempfile import mkdtemp
     from .adoption import run_first_proof_on_repo
 
     base = _issue_local(root, ".factory/issues")

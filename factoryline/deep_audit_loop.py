@@ -24,6 +24,14 @@ from .deep_audit_sarif import (
 )
 from .deep_audit_io import digest
 from .runtime_audit_common import RuntimeAuditError
+from .deep_audit_sarif import _osv_challenge_rows
+from .runtime_audit_common import _validate_runner_facts
+from .runtime_audit_common import execute_native_challenge
+from .runtime_audit_common import sha256_bytes as common_sha256
+from urllib.parse import unquote
+import base64
+import sys
+import xml.etree.ElementTree as ET
 
 
 def _hash(value):
@@ -334,8 +342,6 @@ def _fuzz_snapshot(
 
 
 def _fuzz_record_input(state, data):
-    import base64
-
     fingerprint = _deep_audit_io.sha256_bytes(data)
     new_bytes = len(data) if fingerprint not in state["inputs"] else 0
     limits = (
@@ -371,8 +377,6 @@ def _fuzz_corpus_document(state, harness, source_sha):
 
 
 def _fuzz_corpus_entry(entry):
-    import base64
-
     if not isinstance(entry, dict) or set(entry) != {"sha256", "bytes", "data_base64"}:
         raise ValueError("exact corpus entry fields required")
     size = _deep_audit_io.require_int(
@@ -492,7 +496,6 @@ def _fuzz_replay_expected(request, validated_controls=None):
 
 def _fuzz_replay_inputs_main(request_path, source):
     """Image-owned driver; replay unique retained inputs in canonical hash order."""
-    import base64
     import importlib.util
 
     with _deep_audit_io.Path(request_path).open("rb") as stream:
@@ -656,8 +659,6 @@ def _fuzz_replay_remaining(deadline):
 
 
 def _validate_fuzz_replay_observation(raw, facts, expected, controls=None):
-    from .runtime_audit_common import _validate_runner_facts
-
     _validate_runner_facts(facts, facts["timeout_seconds"])
     if _deep_audit_io._adapter_command_failed(facts, [0], float("inf")) or facts.get(
         "cancelled"
@@ -742,8 +743,6 @@ def _is_digest(value):
 
 
 def _finalize_fuzz_report(raw, invocations):
-    from .runtime_audit_common import _validate_runner_facts
-
     if len(invocations) != 1 or raw.get("errors") != []:
         raise RuntimeAuditError(
             "E_FUZZ_REPORT", "one successful bounded fuzz lifecycle required"
@@ -826,7 +825,6 @@ def native_fuzz_main(argv: list[str]) -> int:
     import atheris
     import coverage
     import importlib.util
-    import sys
 
     harness_path, output = _deep_audit_io.Path(argv[0]), _deep_audit_io.Path(argv[1])
     contract = _deep_audit_io.strict_json(
@@ -1544,7 +1542,6 @@ def _run_osv_challenge(
         report = _deep_audit_io._osv_parse_challenge_report(
             raw, challenge_root, manifest, lane, obligation, challenge
         )
-        from .deep_audit_sarif import _osv_challenge_rows
 
         summary.update(
             _osv_challenge_rows(report, lane, manifest, obligation, challenge["kind"])
@@ -1634,8 +1631,6 @@ def _native_challenge_bindings(source, scratch, report, ledger, config, candidat
 
 
 def _osv_execution_bindings(profile, contract, lane, execution, challenge_sha):
-    from .runtime_audit_common import sha256_bytes as common_sha256
-
     version_probe = execution["version_probe"]
     image = _deep_audit_io.require_str(lane.get("image"), "image", maximum=512)
     return {
@@ -2217,8 +2212,6 @@ def _codeql_csharp_reference_inputs(source, inventory):
 
 
 def _codeql_csharp_reference_main():
-    import sys
-
     try:
         with Path("/factory-contract.json").open("rb") as stream:
             contract = _deep_audit_io.strict_json(stream.read(_deep_audit_io.LIMIT + 1))
@@ -2443,8 +2436,6 @@ def _codeql_replay_query_digest(old, new, left, right, coverage):
 
 
 def _codeql_compiler_message_rows(values, required):
-    from urllib.parse import unquote
-
     if (
         set(values) != {"#select"}
         or values["#select"]["columns"] != _CODEQL_COMPILER_MESSAGE_COLUMNS
@@ -2474,8 +2465,6 @@ def _codeql_compiler_message_rows(values, required):
 
 
 def _codeql_extracted_file_rows(values, required):
-    from urllib.parse import unquote
-
     if (
         set(values) != {"#select"}
         or values["#select"]["columns"] != _CODEQL_EXTRACTED_FILES_COLUMNS
@@ -2833,7 +2822,6 @@ def _codeql_challenge_steps(profile, bindings, suite, lane=None):
 
 def _codeql_steps_runner(commands, source, budget, scratch, *, expected_steps=3):
     from .runtime_audit_process import run_bounded_command
-    from .runtime_audit_common import _validate_runner_facts
 
     started, invocations = _deep_audit_io.time.monotonic(), []
     streams = {"stdout": bytearray(), "stderr": bytearray()}
@@ -3247,8 +3235,6 @@ def _run_trivy_challenge(
     case,
     timeout,
 ):
-    from .runtime_audit_common import sha256_bytes as common_sha256
-
     case.mkdir()
     challenge_root = case / "source"
     fixture_map = dict(sorted(fixture_map.items()))
@@ -3425,7 +3411,6 @@ def _gitleaks_challenges_complete(challenges, obligations):
 
 
 def _gitleaks_challenges(profile, contract, source, lane, execution, started):
-    from .runtime_audit_common import execute_native_challenge
     from .runtime_audit_process import run_bounded_command
 
     commands = profile["commands"]
@@ -3507,7 +3492,6 @@ def _gitleaks_challenges(profile, contract, source, lane, execution, started):
 
 
 def _runtime_challenges(profile, contract, source, lane, execution, started):
-    from .runtime_audit_common import execute_native_challenge
     from .runtime_audit_process import run_bounded_command
 
     obligations = _deep_audit_io._runtime_obligations(contract, lane)
@@ -3601,8 +3585,6 @@ def _runtime_challenge(
     case,
     deadline,
 ):
-    from .runtime_audit_common import sha256_bytes as common_sha256
-
     if not _deep_audit_io._gitleaks_challenge_allowed(
         challenge, obligation, source_bindings, command, lane
     ):
@@ -3688,8 +3670,6 @@ def _runtime_challenge(
 
 
 def _runtime_encoded_argv(argv):
-    import base64
-
     result = list(argv)
     try:
         code_index = result.index("-c") + 1
@@ -3763,8 +3743,6 @@ def _runtime_challenge_report(junit, coverage_path, manifest, lane, challenge):
 
 
 def _runtime_has_sentinel(junit, target_path):
-    import xml.etree.ElementTree as ET
-
     root = ET.fromstring(junit)
     target = _deep_audit_io.relative_path(target_path)
     return any(
@@ -3857,8 +3835,6 @@ def _run_gitleaks_challenge(
     case,
     timeout,
 ):
-    from .runtime_audit_common import sha256_bytes as common_sha256
-
     fixture_path = _deep_audit_io.relative_path(challenge["fixture_path"])
     fixture_sha = challenge["fixture_sha256"]
     fixture_manifest = challenge.get("fixture_manifest", {fixture_path: fixture_sha})

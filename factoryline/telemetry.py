@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from threading import RLock
 from typing import Any
+from itertools import islice
 
 
 def bind_meter_cache(env):
@@ -231,7 +232,6 @@ def _shared_checkout(root):
 
 def _linked_session_root(root, home, session):
     """Find the pinned host session's checkout without searching transcript files."""
-    from itertools import islice
     from .repo_coordination import _review_bytes
 
     shared = _shared_checkout(root)

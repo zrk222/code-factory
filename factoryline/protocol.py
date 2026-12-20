@@ -16,6 +16,7 @@ from pathlib import Path
 from . import CodedError, __version__
 from . import compat_sha as _identity_sha
 from ._build_provenance import SOURCE_COMMIT
+from urllib.parse import quote
 
 RECEIPT_SCHEMA = "factory.receipt.v2"
 CHALLENGE_SCHEMA = "factory.challenge.v1"
@@ -720,8 +721,6 @@ def _sarif_message(row: dict) -> str:
 
 
 def _sarif_location(row: dict) -> list:
-    from urllib.parse import quote
-
     path, line = row.get("path"), row.get("line")
     if not isinstance(path, str) or not path or type(line) is not int or line <= 0:
         return []

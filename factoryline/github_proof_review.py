@@ -20,6 +20,7 @@ from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module e
 from . import compat_sha as _sha
 from . import atomic_text as _atomic_text
 from . import CodedError
+from urllib.parse import quote
 
 
 GITHUB_PROOF_REVIEW_SCHEMA = "factory.github_proof_review.v1"
@@ -664,8 +665,6 @@ def _inline(value: object, limit: int = 120, *, nowrap: bool = False) -> str:
 
 
 def _badge(label: str, message: str, color: str, logo: str = "") -> str:
-    from urllib.parse import quote
-
     def part(text: str) -> str:
         return quote(text.replace("-", "--").replace("_", "__"), safe="")
 
@@ -685,7 +684,6 @@ def _strength(caught: int, total: int) -> tuple[str, str]:
 
 def first_proof_share_links(caught: int, total: int) -> dict[str, str]:
     """One-click share URLs whose text holds only counts and the project link."""
-    from urllib.parse import quote
 
     if total and caught == total:
         text = (

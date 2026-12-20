@@ -11,6 +11,8 @@ from .credential_role_constructor_provider import binding_occurrences
 from .credential_role_identity_effects import _Value, _constant_identity_value
 from .credential_role_method_use_getter_audit import _SourceTestScope
 from .fixture_scope_value_audit import _scope_exact_text
+from . import review_audits as audit
+from .import_context import _management_script_contract
 
 
 FIXTURE_CONTRACT = "DRF_CLASS_ACCOUNT_LIFECYCLE"
@@ -334,7 +336,6 @@ def _ci_database_job_evidence(job, env, command_step):
 
 def _runner_settings(index, runner):
     """Bind Django's default runner and default user with stock database backends."""
-    from .import_context import _management_script_contract
 
     source = index["source"]
     manage_path = source.root / "manage.py"
@@ -1068,7 +1069,6 @@ def _match_token_patterns(index, path, patterns, request_path):
 
 def _source_root_view(index, path, expression):
     """A source-bound function at the empty path consumes exactly that path."""
-    from . import review_audits as audit
     from .credential_role_constructor_provider import (
         _captured_terminal_provider_mutation,
     )
@@ -1357,7 +1357,6 @@ def _middleware_metadata_read(parent, operand):
 
 
 def _providers_closed(index, peers, lifecycle):
-    from . import review_audits as audit
     from .credential_role_constructor_provider import (
         _captured_terminal_provider_mutation as mutated,
     )

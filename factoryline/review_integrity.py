@@ -86,6 +86,23 @@ from .captured_security_audit import (
     _security_local_provider_identity_uncertain as _security_local_provider_identity_uncertain,
     _native_input_inventory_epoch as _captured_input_inventory_epoch,
 )
+from .audit_action_refs import _with_captured_operand_proof
+from .audit_action_refs import sqlite_parameter_bindings
+from .finite_capture import security_literal_branch_blocks
+from .primitive_observation_binding import (
+    bind_fixed_program_workspace as bind_workspace,
+)
+from .primitive_observation_binding import closed_declaration_binding
+from .primitive_observation_binding import finite_eval_binding
+from .primitive_observation_binding import fixed_primitive_binding
+from .primitive_observation_binding import fixed_program_builtin_identity
+from .primitive_observation_binding import fixed_program_witness as witness
+from .primitive_observation_binding import (
+    fixed_program_workspace_helpers as workspace_helpers,
+)
+from .source_provenance import credential_consumer_helpers as helpers
+from .source_provenance import public_symbolic_findings
+from functools import partial
 
 _valid_source_span = valid_source_span
 source_signature, bind_source_call = _package_source_binding_helpers()
@@ -2513,7 +2530,6 @@ def _session_tls_constructor_map(scope, node, aliases):
 def security_assignment_findings(relative, node, aliases):
     """Combine literal diagnostics with proven session verification changes."""
     from . import intent_quality, review_audits as audit
-    from .audit_action_refs import _with_captured_operand_proof
 
     literal_findings = intent_quality._literal_assignment_diagnostics(
         relative,
@@ -2521,7 +2537,6 @@ def security_assignment_findings(relative, node, aliases):
         aliases,
         audit._literal_assignment_diagnostics(relative, node, aliases),
     )
-    from .source_provenance import public_symbolic_findings
 
     literal_findings = public_symbolic_findings(
         relative, node, literal_findings, sys.modules[__name__]
@@ -3661,8 +3676,6 @@ def _security_helper_call(node, kind, aliases, helpers):
 
 
 def _security_scope_source_sink_findings(relative, scope, aliases, helpers):
-    from .audit_action_refs import sqlite_parameter_bindings
-
     connections, cursors = sqlite_parameter_bindings(
         scope, _security_module_scope(scope), aliases, _security_scope_request_aliases
     )
@@ -3738,8 +3751,6 @@ def _security_analyze_source_sink_block(
         return _security_statement_call_findings(
             relative, expr, scope, aliases, state[0], *state[2:], helpers
         )
-
-    from functools import partial
 
     bind_targets = partial(_security_bind_flow_targets, aliases=aliases)
     invalidate_structural_statement = _mod(
@@ -3935,8 +3946,6 @@ _security_try_block_flow = _security_try_findings
 
 
 def _security_if_block_findings(statement, flow, walk, inspect, bind_targets):
-    from .finite_capture import security_literal_branch_blocks
-
     findings = inspect(statement.test, flow)
     emitted, exits = _security_alternative_blocks(
         security_literal_branch_blocks(statement, flow[0].values), flow, walk
@@ -3965,8 +3974,6 @@ def _security_with_block_findings(statement, flow, walk, inspect, bind_targets):
 
 
 def _security_match_block_findings(statement, flow, walk, inspect, bind_targets):
-    from .finite_capture import security_literal_branch_blocks
-
     findings, exits = inspect(statement.subject, flow), {}
     remaining = True
     for case in statement.cases:
@@ -4850,7 +4857,6 @@ def _discarded_builtin_assertion_error(statement):
 
 def fixed_program_witness(relative, node, call_name):
     """Build a fixed-program witness through the shared primitive-observation validator."""
-    from .primitive_observation_binding import fixed_program_witness as witness
 
     return witness(sys.modules[__name__], relative, node, call_name)
 
@@ -4859,9 +4865,6 @@ def bind_fixed_program_workspace(
     root, contexts, snapshots, files, source_bytes=None, imports=None
 ):
     """Populate fixed-program workspace evidence through the shared source and consumer binders."""
-    from .primitive_observation_binding import (
-        bind_fixed_program_workspace as bind_workspace,
-    )
 
     return bind_workspace(
         sys.modules[__name__], root, contexts, snapshots, files, source_bytes, imports
@@ -4870,16 +4873,11 @@ def bind_fixed_program_workspace(
 
 def fixed_program_workspace_helpers():
     """Expose the helper functions used to build fixed-program and credential-consumer workspace evidence."""
-    from .primitive_observation_binding import (
-        fixed_program_workspace_helpers as workspace_helpers,
-    )
 
     return workspace_helpers(sys.modules[__name__])
 
 
 def _fixed_program_builtin_identity(node, module, call_name):
-    from .primitive_observation_binding import fixed_program_builtin_identity
-
     return fixed_program_builtin_identity(
         sys.modules[__name__], node, module, call_name
     )
@@ -4895,8 +4893,6 @@ def partition_proven_primitive_observations(core, _verifier_native_rows=None):
 
 
 def _fixed_primitive_binding(finding, sources, bindings, source_bytes=None):
-    from .primitive_observation_binding import fixed_primitive_binding
-
     return fixed_primitive_binding(
         finding, sources, bindings, sys.modules[__name__], source_bytes
     )
@@ -4921,20 +4917,15 @@ def bind_credential_consumers(
 
 def credential_consumer_helpers():
     """Expose the source-binding and evidence helpers required by credential-consumer analysis."""
-    from .source_provenance import credential_consumer_helpers as helpers
 
     return helpers(sys.modules[__name__])
 
 
 def _closed_declaration_binding(finding):
-    from .primitive_observation_binding import closed_declaration_binding
-
     return closed_declaration_binding(finding, sys.modules[__name__])
 
 
 def _finite_eval_binding(finding):
-    from .primitive_observation_binding import finite_eval_binding
-
     return finite_eval_binding(finding, sys.modules[__name__])
 
 

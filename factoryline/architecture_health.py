@@ -1093,6 +1093,7 @@ def _budget_regressions(
         ("cli_command_declarations", "max_cli_command_declarations"),
         ("core_modules", "max_core_modules"),
         ("largest_import_cycle", "max_import_cycle"),
+        ("function_local_imports", "max_function_local_imports"),
         ("production_script_lines", "max_production_script_lines"),
         ("largest_production_script_lines", "max_production_script_module_lines"),
         ("evidence_tree_bytes", "max_evidence_tree_bytes"),
@@ -1345,6 +1346,9 @@ def evaluate_architecture_health(
         root / "factoryline", report=modularity
     )
     metrics["largest_import_cycle"] = metrics["import_coupling"]["largest_import_cycle"]
+    metrics["function_local_imports"] = metrics["import_coupling"][
+        "function_local_imports"
+    ]
     metrics["modularity"] = modularity
     metrics["at_capacity"] = [
         key

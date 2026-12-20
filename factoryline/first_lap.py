@@ -24,6 +24,10 @@ from . import canonical_or_bytes_sha as _sha
 from . import compat_sha as _finding_sha
 from . import file_sha256 as _file_sha
 from . import CodedMessageError
+from datetime import date
+from datetime import timedelta
+from itertools import islice
+from urllib.parse import quote
 
 
 SCHEMA = "factory.first-lap.v1"
@@ -1226,8 +1230,6 @@ def _static_findings(result: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _iso_day(value: object):
-    from datetime import date
-
     # Only calendar dates: week dates such as 2026-W01-1 would sort as strings
     # after any YYYY-MM-DD and never expire.
     try:
@@ -1245,7 +1247,6 @@ def scan_baseline_expiry(
 
     A waiver policy may lower the ceiling (and so the default) further.
     """
-    from datetime import timedelta
 
     day = today or _utc_today()
     if value is None:
@@ -1560,7 +1561,6 @@ def write_scan_sarif(root: Path, relative: str, document: dict[str, Any]) -> Pat
 
 def _legacy_static_finding_id(row: dict[str, Any]) -> str:
     """Compute legacy line-dependent SHA-256 matching prior ``_sarif_result`` hash."""
-    from urllib.parse import quote
 
     severity = row.get("severity", "INFO")
     severity = severity if isinstance(severity, str) and len(severity) <= 32 else "INFO"
@@ -1708,7 +1708,6 @@ def _isolated_ts_source(name, data):
 
 def _copy_ts_lib(lib, target):
     """Execute only an authenticated copy in the private session directory."""
-    from itertools import islice
 
     sources = [lib / "typescript.js", *islice(lib.glob("lib*.d.ts"), 101)]
     if len(sources) != 101:

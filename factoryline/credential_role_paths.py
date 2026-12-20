@@ -45,6 +45,23 @@ from copy import deepcopy
 from pathlib import Path, PurePosixPath
 from string import Formatter
 from urllib.parse import urlsplit
+from . import semantic_credential_sensor as sensors
+from .finite_capture import captured_call_scalar
+from .finite_capture import captured_value_use_closure
+from .import_context import _SecurityFlowState
+from .primitive_observation_binding import _jwt_bound_source_inventory
+from .primitive_observation_binding import _same_rule_span
+from .primitive_observation_binding import valid_source_span
+from .review_audits import _bound_names
+from .review_audits import _module_security_aliases
+from .review_audits import _security_finding
+from .review_integrity import _resolve
+from .review_integrity import _security_flow_bindings
+from .review_integrity import security_call_name
+from .review_integrity import security_precondition_providers_confirmed
+from .security_configuration import _canonical
+from .security_configuration import _keyword
+from .security_configuration import legacy_tls_verification_risk
 
 
 def useful_body(function):
@@ -420,12 +437,8 @@ def _try_forward(attempt, function, wrapper):
 
 
 def _wraps_func(path, decorator, index):
-    from .review_audits import _module_security_aliases
-    from .security_configuration import _canonical
-
     tree = index.snapshots[path]
     aliases = _module_security_aliases(tree)
-    from .review_integrity import _security_flow_bindings
 
     lexical, _ = _security_flow_bindings(decorator, aliases)
     if _provider_identity_uncertain(tree, lexical, roots=("functools",)):
@@ -606,7 +619,6 @@ def alias_value(expression, function):
 
 def cast_value(expression, path, aliases):
     """Return the value position only for canonical, exact typing.cast calls."""
-    from .security_configuration import _canonical
 
     if (
         not isinstance(expression, ast.Call)
@@ -666,7 +678,6 @@ def upload_name_origin(
     node, aliases, requests, scope, flow_statement, effect_evidence, seen
 ):
     """Trace a unique reaching upload assignment without inventing source authority."""
-    from .review_integrity import security_call_name
 
     if ("upload-path", node.id) not in requests:
         return False
@@ -757,7 +768,6 @@ def _upload_definition_reaches(definition, sink, scope, name, before_line):
             return False
     elif (definition.lineno, definition.col_offset) >= (sink.lineno, sink.col_offset):
         return False
-    from .review_audits import _bound_names
 
     if name not in _bound_names(definition):
         return False
@@ -786,7 +796,6 @@ def _upload_receiver_names(scope, call, requests, source_names):
         and _upload_control_path(scope, node) is not None
     }
     receiver_names = source_names & field_receivers
-    from .review_audits import _bound_names
 
     assignments = [
         node
@@ -818,7 +827,6 @@ def _upload_receiver_names(scope, call, requests, source_names):
 
 def _upload_prior_field_write(node, upload_names):
     """Identify a direct, reflective, or unknown-call write-capable upload use."""
-    from .review_integrity import security_call_name
 
     if isinstance(node, ast.Attribute) and node.attr == "filename":
         return (
@@ -886,7 +894,6 @@ def upload_join_effect(
     node, aliases, requests, scope, flow_statement, effect_evidence, seen
 ):
     """Record an escape for a canonical join with one raw filename component."""
-    from .review_integrity import security_call_name
 
     match (node, effect_evidence):
         case (
@@ -1115,7 +1122,6 @@ def _domain_choices(test, classify):
 
 def _domain_corridor(body, sink, classify, facts=frozenset(), aliases=None):
     """Intersect all live branch constraints; unknown control flow fails closed."""
-    from .review_integrity import security_call_name
 
     facts = set(facts)
     for statement in body:
@@ -1156,8 +1162,6 @@ def _domain_corridor(body, sink, classify, facts=frozenset(), aliases=None):
 
 
 def _upload_domain(test, names, aliases):
-    from .review_integrity import security_call_name
-
     finite = _literal_domain(
         test,
         names,
@@ -1225,8 +1229,6 @@ def source_domain_guarded(scope, call, source_names, aliases):
 
 
 def _logging_plain_source(name, reader, call):
-    from .review_integrity import security_precondition_providers_confirmed
-
     if not isinstance(reader.scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return False
     module = reader.module_scope(reader.scope)
@@ -1590,12 +1592,10 @@ def bind_request_sink_precondition(
 
 def bind_staged_command_activation_precondition(finding, call, aliases):
     """Bind an ORM-backed crontab write to the exact later crontab activation call."""
-    from .review_integrity import _bound_names
 
     if finding.get("code") != "SECURITY_OS_COMMAND":
         return
     from .finite_capture import _security_helper_source_context
-    from .review_integrity import security_call_name
 
     module, index, source_path = _security_helper_source_context(call, None)
     scope = getattr(call, "_security_lexical_scope", None)
@@ -1773,8 +1773,6 @@ def _staged_written_name(expression):
 def _staged_file_written_again(
     scope, selected, aliases, root, basename, body, sink_index
 ):
-    from .review_integrity import security_call_name
-
     selected_statement = getattr(selected, "_security_flow_statement", None)
     for candidate in ast.walk(scope):
         if not (
@@ -1799,7 +1797,6 @@ def _staged_file_written_again(
 
 def _staged_configuration_root_is_mutated(source_index, module, expression):
     from .review_audits import _security_aliases
-    from .review_integrity import _resolve
 
     aliases = _security_aliases(list(ast.walk(module)))
     if not isinstance(expression, ast.Attribute):
@@ -2130,8 +2127,6 @@ def _staged_model_identity_mutated(source_index, model_name, field_name):
 
 
 def _staged_admin_registration(source_index, model_path, model_name):
-    from .review_integrity import security_call_name
-
     for path, tree in source_index.snapshots.items():
         if not source_index.validate(path):
             continue
@@ -2275,13 +2270,11 @@ def _conditional_https_url_binding(sink, url):
 def tls_security_finding(call, relative, node, aliases=None):
     """Preserve request TLS findings and add conditional legacy client findings."""
     from .captured_security_audit import tls_transport_relation, bind_urllib_tls_context
-    from .review_audits import _security_finding
     from .review_integrity import (
         _security_module_scope,
         security_precondition_providers_confirmed,
         tls_verification_disabled,
     )
-    from .security_configuration import legacy_tls_verification_risk
 
     if tls_verification_disabled(call, node):
         finding = _security_finding(
@@ -2376,7 +2369,6 @@ def tls_security_finding(call, relative, node, aliases=None):
 
 def regenerate_security_source_model(sources, bindings):
     """Build a verifier-owned graph once from the complete hash-checked Python set."""
-    from .primitive_observation_binding import _jwt_bound_source_inventory
 
     if not isinstance(sources, dict) or not isinstance(bindings, dict):
         return None
@@ -2413,7 +2405,6 @@ def regenerate_security_source_model(sources, bindings):
 
 def matches_regenerated_security_precondition(finding, native_rows, regenerated_proof):
     """Copy only a source-verified proof whose complete stable claims still match."""
-    from .primitive_observation_binding import _same_rule_span
 
     match finding:
         case {"code": code, "facts": dict() as facts}:
@@ -2428,7 +2419,6 @@ def matches_regenerated_security_precondition(finding, native_rows, regenerated_
             premise = {}
         case _:
             return False
-    from . import semantic_credential_sensor as sensors
 
     path_call = {"SECURITY_PATH_TRAVERSAL": "flask.FileStorage.save"}.get(code)
     effect_contract = sensors.SECURITY_EFFECT_CONTRACTS.get(code)
@@ -2533,7 +2523,6 @@ def security_effect_fact_matches(
     key, value, expected, *, allow_missing_activation=False
 ):
     """Check shared evidence value shapes; this grants no source authority."""
-    from .primitive_observation_binding import valid_source_span
 
     if allow_missing_activation:
         if all(
@@ -2573,7 +2562,6 @@ def _precondition_end_span_matches(sink_span, finding):
 
 def valid_security_precondition(premise, finding, *, require_effect_witness=False):
     """Validate the stable schema, roles, spans, and effect facts of a precondition."""
-    from .primitive_observation_binding import valid_source_span
 
     match (premise, finding):
         case [dict(), _] if tuple(
@@ -2582,7 +2570,6 @@ def valid_security_precondition(premise, finding, *, require_effect_witness=Fals
             pass
         case _:
             return False
-    from . import semantic_credential_sensor as sensors
 
     match premise:
         case {
@@ -3494,7 +3481,6 @@ def _logging_filter_provider_uncertain(index, paths, aliases_factory, providers)
 
 def logging_consumer_configuration(index, source_path, call, aliases):
     """Return source-bound active standard logging facts, or None when ambiguous."""
-    from .review_integrity import security_call_name
     from .review_audits import _security_aliases
 
     match index:
@@ -3611,7 +3597,6 @@ def logging_security_effect_witness(
     index, source_path, module, call, provider_id, input_flow, aliases
 ):
     """Build a typed log effect only from a captured request source and active route."""
-    from . import semantic_credential_sensor as sensors
 
     match input_flow:
         case dict() as input_flow if input_flow.get("value_kind") == "text":
@@ -3630,7 +3615,6 @@ def logging_security_effect_witness(
             pass
         case _:
             return None
-    from .primitive_observation_binding import valid_source_span
 
     source = next(
         (
@@ -3769,7 +3753,6 @@ def logging_security_precondition(
     module, call, source_value, provider_id, aliases, tainted=None
 ):
     """Join request-source flow to the captured consumer route before admitting LOG."""
-    from .import_context import _SecurityFlowState
     from .semantic_credential_sensor import (
         _SecurityFlowValue,
         _security_input_flow_evidence,
@@ -4312,8 +4295,6 @@ _default_getter = default_getter
 
 
 def _bound_setting_boundary(statement):
-    from .review_audits import _bound_names
-
     return _bound_names(statement)
 
 
@@ -4431,7 +4412,6 @@ def _setting_boundary_method(root, settings_path, owner, getter_shape, aliases):
     ):
         return None
     call = returns[0].value
-    from .security_configuration import _canonical
 
     getter_path, _ = getter_shape
     canonical_module = _path_module(root, getter_path)
@@ -4761,8 +4741,6 @@ def _returns(function):
 
 
 def _get_adapter(path, tree, aliases, imports, expected_settings_path):
-    from .security_configuration import _canonical
-
     bindings = binding_statements(tree.body, "get_adapter")
     if len(bindings) != 1 or not isinstance(bindings[0], ast.FunctionDef):
         return None
@@ -5140,7 +5118,6 @@ def method_url_hops(
     integrity,
 ):
     """Trace URL arguments through source-defined self-method returns/calls."""
-    from .security_configuration import _keyword
 
     if sink_path not in aliases or _canonical_http_call(
         call, aliases[sink_path]
@@ -5215,7 +5192,6 @@ def method_url_hop_paths(
     integrity,
 ):
     """Return distinct caller/branch paths; status concerns enumeration only."""
-    from .security_configuration import _keyword
 
     if sink_path not in aliases or _canonical_http_call(
         call, aliases[sink_path]
@@ -5397,7 +5373,6 @@ def _context_identity(context, owner, call, receiver, aliases):
         return False
     if not all(_receiver_preserved(stmt, call, receiver) for stmt in owner.body):
         return False
-    from .security_configuration import _canonical
 
     return _canonical(adapter_call, aliases)
 
@@ -5450,7 +5425,6 @@ def _slots(call, path, aliases, session_request=False):
         name = "requests.Session.request"
     if not name:
         return []
-    from .security_configuration import _keyword
 
     url = _keyword(call, "url", 1 if name.endswith(".request") else 0)
     rows = [("http_url", "endpoint_locator", url)] if url is not None else []
@@ -5682,7 +5656,6 @@ def record_use(
 
 def _presentation_local_api_url_uses(role_index, fact, path, declaration):
     """Close local string reads through aliases and verified string operations to mock URL slots."""
-    from .finite_capture import captured_value_use_closure
     from .credential_role_constructor_provider import (
         binding_dominates,
         binding_occurrences,
@@ -5822,8 +5795,6 @@ def _presentation_local_api_url_format_successor(
 def _presentation_local_api_url_format_accepts(
     role_index, path, function, node, arguments, template
 ):
-    from .finite_capture import captured_call_scalar
-
     try:
         fields = Formatter().parse(template)
         values, marker = [], None

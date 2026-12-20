@@ -20,6 +20,8 @@ from .integrations import (
     _linear_wait_callback as _linear_wait_callback,
     connect_linear_connection,
 )
+from urllib.parse import urlsplit
+import os
 
 
 COMMAND_GROUP = "integrations"
@@ -559,8 +561,6 @@ def _http_authentication(args: Any, environ: Any, mcp_error: type[Exception]):
 
 
 def _run_mcp_http(args: Any) -> int:
-    import os
-
     from .mcp import McpError, _resolve_http_origins, create_streamable_http_server
 
     auth_kwargs, auth_description = _http_authentication(args, os.environ, McpError)
@@ -721,7 +721,6 @@ def _oidc_bearer_validator(
     *, issuer: str, audience: str, jwks_url: str, tenant_id: str, required_group: str
 ):
     """Build a cached, fail-closed OIDC token validator for the local MCP adapter."""
-    from urllib.parse import urlsplit
 
     from .hosted_identity import HttpxTransport, JwksCache, get_jwks
     from .mcp import McpError

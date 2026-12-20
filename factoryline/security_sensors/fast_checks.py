@@ -25,6 +25,14 @@ from ..protocol import POLYGLOT_SUFFIXES, polyglot_language
 from ..runtime_audit_process import git_inventory_names, source_language
 from . import library_breaches as lb
 from .core import EXT_LANG, iter_source_files, scan_tree
+from .. import canonical_sha
+from .. import compat_sha
+from .. import sha256_hex
+from collections import Counter
+from io import StringIO
+from itertools import chain
+import codecs
+import hashlib
 
 SCHEMA = "factory.fast-checks.v1"
 MAX_SENSOR_FILES = 10000
@@ -156,8 +164,6 @@ def _sensor_cache_path(root: Path) -> Path | None:
 
 
 def _captured_scan(root, files, sources):
-    from .. import sha256_hex
-
     expected = {sha256_hex(name.encode()): sources[name] for name in files}
     report = scan_tree(root, files=(root / name for name in files))
     seen = set()
@@ -224,7 +230,6 @@ def _sensor_section(root: Path, captured=None) -> tuple[dict, list[dict]]:
 
 def captured_patterns(stage, sources, excluded):
     """Review only already captured, hash-bound Janitor bytes. No cache or network."""
-    from .. import canonical_sha
 
     files = [name for name in sources if Path(name).suffix.lower() in EXT_LANG]
     missed = sum(Path(name).suffix.lower() in EXT_LANG for name in excluded)
@@ -1250,7 +1255,6 @@ def _table_records(reader, headers, columns, row):
 
 def _table_policy(text, suffix, row):
     import csv
-    from io import StringIO
 
     reader = csv.reader(
         StringIO(text, newline=""),
@@ -1329,8 +1333,6 @@ def _json_records(data, row):
 
 
 def _json_policy(text, suffix, row):
-    from itertools import chain
-
     data = json.loads(
         text,
         object_pairs_hook=_policy_pairs,
@@ -1504,9 +1506,6 @@ def _policy_plist(raw):
 
 
 def _policy_format(raw, name, row):
-    import codecs
-    import hashlib
-
     row["sha256"] = hashlib.sha256(raw).hexdigest()
     path = Path(name)
     ext = path.suffix.lower() or path.name.lower()
@@ -1681,8 +1680,6 @@ def _policy_rows(
 
 def policy_receipt(files, leads):
     """Bind the policy ledger including every omission. No authority is inherited."""
-    from collections import Counter
-    from .. import compat_sha
 
     counts = dict(Counter(r["handling"] for r in files))
     gaps = sum(

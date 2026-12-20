@@ -43,6 +43,13 @@ from .agent_contract import (
     _DENOMINATOR_STATES as _DENOMINATOR_STATES,
     _CODE_RULES as _CODE_RULES,
 )
+from . import import_context
+from .import_context import binding_walker_epoch
+from .import_context import prepared_security_snapshot_batch
+from .runtime_audit_common import RuntimeAuditError
+from collections import defaultdict
+from types import MappingProxyType
+import os
 
 
 def _security_scan_hash(value: Any, *, ensure_ascii: bool) -> str:
@@ -1232,7 +1239,6 @@ class _VerifierBindingMemo:
             SourceSnapshotIndex,
             _helper_snapshot,
         )
-        from .import_context import binding_walker_epoch
 
         index = inventory.get("index") if isinstance(inventory, dict) else None
         if (
@@ -1263,7 +1269,6 @@ class _VerifierBindingMemo:
 
     def query(self, statements, name):
         from .credential_role_constructor_provider import _binding_occurrence_events
-        from .import_context import binding_walker_epoch
 
         if (
             not self.active
@@ -1302,7 +1307,6 @@ class _VerifierBindingMemo:
             _helper_snapshot,
             _same_helper_epoch,
         )
-        from .import_context import binding_walker_epoch
 
         if self.inputs is None:
             return not self.changed
@@ -3259,7 +3263,6 @@ def ast_dump_digest(node):
 
 def scan_workers(jobs):
     """Forked workers on Linux for four or more files; FACTORY_SCAN_WORKERS overrides the count."""
-    import os
 
     if jobs < 4 or os.name != "posix" or os.uname().sysname != "Linux":
         return 1
@@ -3339,7 +3342,6 @@ def note_scan_dispatch(**fields):
 
 def spawn_scan_workers(job_count: int, source_bytes: int) -> int:
     """Spawn pool size on Windows and macOS above the measured break-even; 1 is serial."""
-    import os
 
     from .worker_budget import optimal_worker_count, spawn_pool_running
 
@@ -3381,7 +3383,6 @@ def _run_spawned_scan_chunk(payload):
     """Scan one chunk in a spawned worker; return its rows and batch settle state."""
     from . import review_audits as audit
     from .credential_role_constructor_provider import security_snapshot_model
-    from .import_context import prepared_security_snapshot_batch
 
     workspace, retained, patterns, security_only, configs, model_paths, items = payload[
         :7
@@ -3537,8 +3538,6 @@ def _batch_settle(source_model_out):
 
 
 def _batch_absorb(source_model_out, states):
-    from .runtime_audit_common import RuntimeAuditError
-
     current = _batch_memo(source_model_out)
     for item in states:
         if item is not None and (current is None or not item[0]):
@@ -3721,8 +3720,6 @@ _PROTOCOL_CATALOG_CACHE: dict = {}
 
 
 def _cached_protocol_catalog(raw, expected_sha, reader):
-    from types import MappingProxyType
-
     if not isinstance(raw, bytes):
         return (), {}
     key = (raw, expected_sha)
@@ -3816,9 +3813,6 @@ def _foreign_batch_file_facts(
 def _build_foreign_provider_batch_entry(
     fc, module, sources, audit, alias_reader, argument_predicate, inventory_projector
 ):
-    from collections import defaultdict
-    from . import import_context
-
     by_hash, fact_counts, error_hashes = {}, defaultdict(int), set()
     wildcard_for_all, total = False, 0
     for source_path, source in sources.items():

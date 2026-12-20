@@ -10,6 +10,10 @@ from pathlib import Path
 from threading import Condition, Lock, local
 from time import monotonic
 from typing import Any
+from functools import partial
+from itertools import islice
+import hashlib
+import importlib
 
 
 def _positive_env_int(name: str | None, *, maximum: int = 64) -> int | None:
@@ -288,7 +292,6 @@ def ordered_work(
     fn, items, workers: int, *, batch_size: int = 1, kind="io_bound", check=None
 ):
     """Bound ordered work. A supplied deadline check must only read the clock."""
-    from functools import partial
 
     if getattr(_pool_worker, "active", False):
         for item in items:
@@ -296,7 +299,6 @@ def ordered_work(
                 check()
             yield fn(item)
         return
-    from itertools import islice
 
     if workers > 1 and batch_size > 1:
         source = iter(items)
@@ -368,7 +370,6 @@ def _ordered_pool(run, items, workers: int, kind):
 
 def _worker_results(run, items, workers, kind):
     from concurrent.futures import ThreadPoolExecutor
-    from itertools import islice
 
     source = iter(items)
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="cf-work") as pool:
@@ -447,7 +448,6 @@ def _native_mod():
     global _NATIVE_ACCEL_FAILED
     if _NATIVE_ACCEL_FAILED is not None:
         return None
-    import importlib
 
     try:
         mod = sys.modules.get("_cf_fast") or importlib.import_module("_cf_fast")
@@ -507,7 +507,6 @@ def _batch_value(value, stats):
 def _file_batch(paths, *, stats):
     """Require one ordered result per input. Recompute the entire batch on failure."""
     global _NATIVE_ACCEL_FAILED
-    import hashlib
 
     names = list(dict.fromkeys(str(Path(p)) for p in paths))
     method = "python_file_stats_parallel" if stats else "sha256_files_parallel"

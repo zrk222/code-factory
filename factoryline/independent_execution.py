@@ -28,6 +28,7 @@ from .runtime_audit_common import (
     require_str,
 )
 from . import PrefixedCodedError
+from .runtime_audit_common import RuntimeAuditError
 
 
 SCHEMA = "factory.execution-attestation.v1"
@@ -426,7 +427,6 @@ def _claim_document(root: Path, path: object, digest: object) -> dict:
 
 def _claim_test_inputs(workspace: Path, row: dict) -> None:
     """Check only the captured test, baseline origins and configuration inputs."""
-    from .runtime_audit_common import RuntimeAuditError
 
     inputs = [(row["path"], row["test_sha256"])]
     mutation = row["mutation"]
@@ -528,7 +528,6 @@ def _claim_test_sensitivity(root: Path | str, request: dict, result: dict) -> di
 
 def verify_claim(root: Path | str, request: object) -> dict[str, Any]:
     """Authenticate a typed observation; never infer code correctness from a signature."""
-    from .runtime_audit_common import RuntimeAuditError
     from .runtime_attestation import RuntimeAttestationError
 
     result: dict[str, Any] = {

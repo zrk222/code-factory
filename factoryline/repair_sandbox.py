@@ -2309,7 +2309,6 @@ def _attempt_directory(workspace: Path, approval_sha256: str) -> Path:
 
 def _attempt_state_file(workspace: Path, approval_sha256: str) -> dict[str, Any]:
     from .deep_audit_io import local_file
-    from .runtime_audit_common import RuntimeAuditError
 
     try:
         path = local_file(
@@ -2336,7 +2335,6 @@ def _attempt_events(
     workspace: Path, approval_sha256: str, sequence: int
 ) -> tuple[list, str]:
     from .deep_audit_io import local_file
-    from .runtime_audit_common import RuntimeAuditError
 
     events, previous, total_bytes = [], None, 0
     for index in range(1, sequence + 1):

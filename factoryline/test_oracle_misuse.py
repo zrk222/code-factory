@@ -7,6 +7,8 @@ import ast
 from . import review_integrity as ri, test_callback_closure as callbacks
 from hashlib import sha256
 from pathlib import Path
+from . import review_integrity as integrity
+from .import_context import structural_ast_fingerprint
 
 _BUILTIN_RANGE_CALL = object()
 
@@ -2446,8 +2448,6 @@ def _source_test_call_values_closed(call, node):
 
 
 def _source_callback_profile(source, symbol, tree, audit):
-    from . import review_integrity as integrity
-
     classes = [
         item
         for item in tree.body
@@ -2976,8 +2976,6 @@ def _source_virtual_call_binds(call, target, caller, audit):
 
 
 def _source_profile_identity_closed(tree, raw, snapshot_fingerprint, profile):
-    from .import_context import structural_ast_fingerprint
-
     digest = structural_ast_fingerprint(tree)
     return (
         isinstance(raw, bytes)
@@ -3289,7 +3287,6 @@ def _source_virtual_test_shape(
 
 def source_callback_flow_summary(function, methods, aliases, depth=0, active=()):
     """Summarize a closed source callback flow without executing source methods."""
-    from . import review_integrity as integrity
 
     if (
         depth >= 4
@@ -3511,7 +3508,6 @@ def _source_callback_target_closed(callback, sites, aliases, audit, context):
         callback, aliases, set(context.get("helpers", ()))
     ):
         return False
-    from . import review_integrity as integrity
 
     try:
         for site in sites:

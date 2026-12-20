@@ -86,6 +86,15 @@ from .studio_evidence import (
 )
 from .target_compiler import TARGETS, TargetCompileError, create_target_from_prompt
 from . import sha256_hex as _guided_digest
+from .prd_grill import _parse_prd
+from .repo_coordination import _review_marker
+from .repo_coordination import _staged_review_pin
+from .revenueforge import RevenueForgeError
+from collections import Counter
+from contextlib import nullcontext
+from inspect import signature
+from itertools import islice
+import tempfile
 
 STUDIO_SCHEMA = "factory.studio.v1"
 MAX_BODY_BYTES = 64 * 1024
@@ -484,7 +493,6 @@ def _decisions_in_force(root: Path) -> list[dict]:
 
 def _latest_reviewed_proof(root: Path) -> dict:
     """Recheck the newest default-path reviewed receipt without executing project code."""
-    from itertools import islice
 
     try:
         folder = _guided_path(root, ".factory/first-proof")
@@ -626,7 +634,6 @@ def studio_dashboard(root: Path) -> dict[str, Any]:
 def studio_delivery_evidence(root: Path) -> dict:
     """Inspect release evidence only when requested by the local operator."""
     from .appforge_design import appforge_next
-    from .revenueforge import RevenueForgeError
 
     try:
         step = appforge_next(root, include_delivery=True)
@@ -1313,8 +1320,6 @@ def _guided_steps(answer):
 
 
 def _guided_replace_steps(lines, number, steps):
-    from .prd_grill import _parse_prd
-
     source = _parse_prd("\n".join(lines))
     for idx, line in enumerate(source.scenarios[number + 1 :], number + 1):
         if line is None or re.match(r"^\s*Scenario(?: Outline)?:", line, re.I):
@@ -1680,7 +1685,6 @@ def _guided_compile(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _guided_spec_draft(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
-    from inspect import signature
     from tempfile import TemporaryDirectory
 
     if set(payload) != {"action", "name", "prompt"}:
@@ -1748,7 +1752,6 @@ def _prestige_intake_for_studio(root: Path, feature: str) -> dict:
 
 def scaffold_prestige(root: Path, feature: str) -> dict:
     """Generate one local Prestige draft only after the project's intake passes."""
-    import tempfile
     from .assembly_process import run_cli_detailed
 
     intake = _prestige_intake_for_studio(root, feature)
@@ -2944,7 +2947,6 @@ def _studio_tracker_target(provider, payload):
 
 
 def _tracker_import(root, provider, target, issue, criteria):
-    from contextlib import nullcontext
     from . import integrations as api
 
     site = target.get("site", "")
@@ -2973,7 +2975,6 @@ def _tracker_import(root, provider, target, issue, criteria):
 
 
 def _tracker_preview(root, provider, target, payload):
-    from collections import Counter
     from .integrations import sync_proof_issues
 
     fields = ("team",) if provider == "linear" else ("project", "issue_type")
@@ -3580,7 +3581,6 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
 
     def _scope_pulse(self):
         """A local invalidation hint. Only a fresh Git comparison can confirm scope."""
-        from .repo_coordination import _review_marker
 
         paths = getattr(self.server, "review_paths", ())
         if not paths:
@@ -3589,8 +3589,6 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         return hashlib.sha256(str(stamps).encode()).hexdigest()[:16]
 
     def _staged_pin(self, root, daily):
-        from .repo_coordination import _staged_review_pin
-
         if daily.get("scope", "staged") != "staged":
             return None
         pin = _staged_review_pin(root, self.server.review_paths)

@@ -31,6 +31,7 @@ from .hosted_storage import (
 from .integrations import principal_from_verified_oidc
 from .pr_assurance import PRAssuranceError, verify_oidc_token
 from . import utc_now as _utcnow
+import sys
 
 
 CONTROL_SCHEMA = "factory.hosted-control.postgres.v1"
@@ -1877,7 +1878,6 @@ def _isolation_sources(root):
 
 def _tenant_isolation_audit(*, postgres_test_port=None):
     import subprocess
-    import sys
     from pathlib import Path
     from hashlib import sha256
     from tempfile import TemporaryDirectory

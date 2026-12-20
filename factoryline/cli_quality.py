@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .cli_coordination import _display_value, _read_current
+import os
 
 COMMAND_GROUP = "quality-harness"
 OWNER = "quality-assurance"
@@ -922,7 +923,6 @@ def _print_scan_gaps(result: dict) -> None:
 def _print_scan_evidence_command(
     result: dict, root: str, max_files: int | None
 ) -> None:
-    import os
     import shlex
 
     if result.get("staged_scope"):

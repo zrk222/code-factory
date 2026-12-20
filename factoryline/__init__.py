@@ -1,3 +1,6 @@
+import os
+import stat
+
 __version__ = "0.54.2"
 
 import ast
@@ -76,8 +79,6 @@ def read_bounded(stream, limit: int) -> bytes:
     Retain the overflow byte even when the file grows after fstat. Callers
     still check the size, identity and digest before using the result.
     """
-    import os
-    import stat
 
     try:
         info = os.fstat(stream.fileno())

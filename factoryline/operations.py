@@ -15,6 +15,7 @@ from typing import Any, Iterable
 
 from .control_plane import canonical_json, sha256
 from . import CodedRuntimeError
+import json
 
 
 OPERATIONS_SCHEMA = "factory.operations.v1"
@@ -1032,7 +1033,6 @@ class TelemetryRecorder:
         }
         span["span_sha256"] = sha256(canonical_json(span))
         # Copy through canonical bytes so later attribute mutations cannot alter evidence.
-        import json
 
         self.spans.append(json.loads(canonical_json(span)))
         return span

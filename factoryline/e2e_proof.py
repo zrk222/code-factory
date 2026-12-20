@@ -43,6 +43,12 @@ from .repo_coordination import (
     workspace_path_without_links,
 )
 from .run_metrics import AdoptionError, record_adoption_event
+from . import compat_sha
+from .contract import write_atomic_json
+from .runtime_audit_common import validate_production_mutation_trial
+import shutil
+import stat
+import time
 
 
 E2E_PROOF_MANIFEST_SCHEMA = "factory.e2e_proof_manifest.v1"
@@ -571,8 +577,6 @@ def _native_files(root, paths):
 
 
 def _native_inputs_digest(files):
-    from . import compat_sha
-
     return compat_sha(
         [
             {"path": name, "sha256": _sha_bytes(data)}
@@ -583,7 +587,6 @@ def _native_inputs_digest(files):
 
 def native_snapshot_sha256(root: Path, snapshot_paths=None) -> str:
     """Recompute the reviewed project input binding without executing its code."""
-    from . import compat_sha
     from .runtime_audit_process import bounded_file_sha256
 
     resolved = root.resolve(strict=True)
@@ -634,8 +637,6 @@ def _maven_entry_identity(info):
 
 
 def _maven_posix_copy_stream(original, copied_file, expected):
-    import os
-
     copied = 0
     while chunk := original.read(min(1024 * 1024, expected[3] - copied + 1)):
         copied += len(chunk)
@@ -649,8 +650,6 @@ def _maven_posix_copy_stream(original, copied_file, expected):
 
 
 def _maven_posix_copy_file(descriptor, target, expected):
-    import os
-
     output, original, created = None, None, False
     try:
         if _maven_entry_identity(os.fstat(descriptor)) != expected:
@@ -675,8 +674,6 @@ def _maven_posix_copy_file(descriptor, target, expected):
 
 
 def _maven_posix_open_directory(root, relative, identities):
-    import os
-
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     descriptor, current = os.dup(root), Path()
     try:
@@ -1118,8 +1115,6 @@ def _maven_windows_repository(source, destination):
 
 
 def _maven_posix_open_root(source, directory_flags):
-    import os
-
     parent = os.open("/", directory_flags)
     try:
         for name in source.parts[1:-1]:
@@ -1135,8 +1130,6 @@ def _maven_posix_open_root(source, directory_flags):
 def _maven_posix_open_entry(
     current, name, info, is_directory, directory_flags, file_flags
 ):
-    import os
-
     try:
         descriptor = os.open(
             name, directory_flags if is_directory else file_flags, dir_fd=current
@@ -1151,9 +1144,6 @@ def _maven_posix_open_entry(
 
 
 def _maven_posix_copy_entry(current, name, relative, state, pool):
-    import os
-    import stat
-
     try:
         info = os.stat(name, dir_fd=current, follow_symlinks=False)
     except OSError as exc:
@@ -1193,8 +1183,6 @@ def _maven_posix_copy_entry(current, name, relative, state, pool):
 
 
 def _maven_posix_scan_directory(current, relative, expected, state, pool):
-    import os
-
     with os.scandir(current) as children:
         for child in children:
             state["entries"] += 1
@@ -1206,8 +1194,6 @@ def _maven_posix_scan_directory(current, relative, expected, state, pool):
 
 
 def _maven_posix_verify_directories(root, state):
-    import os
-
     for relative, expected in state["identities"].items():
         current = _maven_posix_open_directory(root, relative, state["identities"])
         try:
@@ -1219,7 +1205,6 @@ def _maven_posix_verify_directories(root, state):
 
 def _maven_posix_repository(source, destination):
     import concurrent.futures
-    import os
 
     if not all(hasattr(os, name) for name in ("O_NOFOLLOW", "O_DIRECTORY")):
         raise ValueError("safe Maven-cache isolation is unavailable on this platform")
@@ -1260,7 +1245,6 @@ def _maven_posix_repository(source, destination):
 
 def _private_maven_repository(parent, phase):
     """Copy the bounded offline cache to isolated, identity-checked files."""
-    import os
 
     source = Path.home() / ".m2" / "repository"
     destination = parent / (phase + "-maven-repository")
@@ -1276,8 +1260,6 @@ def _private_maven_repository(parent, phase):
 
 
 def _cargo_proof_tool(tool):
-    import shutil
-
     # A rustup shim cannot find the user's installation under the trial home.
     rustup = Path(tool).with_name("rustup" + Path(tool).suffix)
     if not rustup.is_file():
@@ -1325,8 +1307,6 @@ def _cargo_proof_command(tool, test, name, reports):
 
 
 def _swift_proof_command(tool, test, name, reports):
-    import os
-
     if not test.parts or test.parts[0] != "Tests" or not test.stem.isidentifier():
         raise ValueError("select an XCTest class file under Tests/")
 
@@ -1351,8 +1331,6 @@ def _swift_proof_command(tool, test, name, reports):
 
 
 def _native_command(manifest, reports, maven_repository=None):
-    import shutil
-
     language = manifest["language"]
     test = Path(manifest["test_path"])
     name = manifest["test_name"]
@@ -1616,7 +1594,6 @@ def _write_trial_tree(trial: Path, files: dict[str, bytes]) -> None:
 
 def _windows_swift_sdk() -> Path | None:
     """Locate the installed SDK for SwiftPM's native XCTest discovery."""
-    import os
 
     # SwiftPM discovers the Windows XCTest overlay from SDKROOT. The --sdk
     # option selects a custom toolchain and disables that discovery.
@@ -1640,8 +1617,6 @@ def _windows_c_sdk_args() -> list[str]:
 
 def _c_family_trial(trial, reports, phase, manifest):
     """Build and execute just the two reviewed translation units and a named harness."""
-    import shutil
-    import time
 
     from .runtime_audit_process import (
         bounded_file_sha256,
@@ -1848,8 +1823,6 @@ def run_native_first_proof(
     root: Path, manifest_path: Path, *, out_dir: Path | None = None, snapshot_paths=None
 ) -> dict:
     """Execute baseline, reviewed mutant and clean recheck in separate disposable trees."""
-    from . import compat_sha
-    from .contract import write_atomic_json
     from .runtime_audit_process import bounded_file_sha256
 
     root = root.resolve(strict=True)
@@ -2096,8 +2069,6 @@ def _first_proof_function(
 def _first_proof_copy_one(
     src_file: Path, dst_file: Path, total: int, *, hardlink: bool, max_bytes: int
 ) -> int:
-    import shutil
-
     if src_file.is_symlink():
         if dst_file.exists() or dst_file.is_symlink():
             dst_file.unlink()
@@ -2371,7 +2342,6 @@ def _capture_pair_same_inputs(target, control):
 
 
 def _validate_unaffected_control_capture(control, target, root):
-    from .runtime_audit_common import validate_production_mutation_trial
     from .runtime_audit_process import validate_production_mutation_process
     from .runtime_audit_runner import _candidate_manifest
 
@@ -2419,7 +2389,6 @@ def _validate_unaffected_control_capture(control, target, root):
 
 
 def _validate_target_local_capture(target, root):
-    from .runtime_audit_common import validate_production_mutation_trial
     from .runtime_audit_process import validate_production_mutation_process
     from .runtime_audit_runner import _candidate_manifest
 
