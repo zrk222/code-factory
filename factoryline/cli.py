@@ -260,7 +260,6 @@ def _forgeline_feature_canaries(module, payload: dict, provenance_ok: bool) -> d
     def compiler_path():
         return _typescript_node_path(ts_roots)
 
-
     with tempfile.TemporaryDirectory(prefix="factory-doctor-") as directory:
         base_root = Path(directory)
 
@@ -397,7 +396,6 @@ def _doctor_module_check(
 
 
 def _doctor_checks(*, no_cache: bool = False) -> tuple[list, list]:
-
     return _run_doctor_checks(
         _lazy_import("assembly", "detect")(),
         _doctor_module_check,
@@ -1588,7 +1586,6 @@ def _build_parser(
     add_pr_parser(sub)
 
     add_app_parser(sub)
-
 
     add_launch_parser(sub)
 

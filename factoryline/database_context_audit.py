@@ -29,7 +29,6 @@ from .migration import (
 )
 from bisect import bisect_right
 from functools import partial
-from hashlib import sha256
 
 
 def _db_sqlite_type_tokens(statements, sqlglot, text):
@@ -1918,7 +1917,6 @@ def _db_python_server_field_contexts(unique, import_module):
             if isinstance(node, ast.ClassDef):
                 classes[module, node.name] = (node, path, digest, tree)
 
-
     resolve = partial(_db_python_server_resolve, classes, import_module)
 
     for (store_module, _), (store_cls, store_path, store_hash, _) in classes.items():
@@ -2974,6 +2972,7 @@ def _db_validate_queries(tables, queries, gaps):
 def _db_sqlite_trigger(
     text, sqlglot, exp, path, digest, index, tables, operations, gaps
 ):
+    from hashlib import sha256
 
     tokens = sqlglot.Dialect.get_or_raise("sqlite").tokenize(text)
     words = [token.text.upper() for token in tokens]
@@ -3051,6 +3050,7 @@ def _db_sqlite_trigger(
 
 
 def _db_trigger_condition(text, sqlglot, exp, target, event, table, operations):
+    from hashlib import sha256
 
     try:
         result = sqlglot.parse_one(
@@ -3139,6 +3139,7 @@ def _db_trigger_column(column, event, table, operations, target):
 
 
 def _db_result(status, gaps, manifest, tables, operations, queries, dialect):
+    from hashlib import sha256
 
     result = {
         "status": status,

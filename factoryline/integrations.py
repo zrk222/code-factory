@@ -37,9 +37,7 @@ from .control_plane import (
     principal_from_verified_oidc as principal_from_verified_oidc,
     roles_from_groups as roles_from_groups,
 )
-from tempfile import TemporaryDirectory
 from tempfile import mkdtemp
-from . import __version__
 
 
 SUPPORTED_SCM_PROVIDERS = frozenset({"github", "gitlab", "azure_devops"})
@@ -1122,6 +1120,7 @@ def _jira_executable(root):
 
 def _jira_cli(root, args):
     """Launch only fixed Jira commands. Never relay CLI output to the web page."""
+    from tempfile import TemporaryDirectory
     from .assembly_process import run_cli_detailed
 
     binary = _jira_executable(root)
@@ -2072,6 +2071,7 @@ def _sync_first_proof(root, test, python):
 
 
 def _sync_key(root, branch, organization, team, test, python):
+    from . import __version__
 
     policy = _issue_local(root, ".factory/tenant-read-contract.json")
     policy_hash = (

@@ -26,7 +26,6 @@ from .senior_assurance import (
     validate_capture_outputs,
 )
 from . import PrefixedCodedError, compat_sha
-from tempfile import TemporaryDirectory
 import shutil
 
 
@@ -798,6 +797,7 @@ def _incident_replay(
     test_oid: bytes,
     activation_sha256: str,
 ) -> dict[str, Any]:
+    from tempfile import TemporaryDirectory
     import tarfile
 
     affected = incident["affected_file"]

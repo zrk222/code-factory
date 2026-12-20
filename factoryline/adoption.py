@@ -215,7 +215,6 @@ def run_first_proof_typescript(
 ) -> dict[str, Any]:
     """Run one reviewed ForgeLine proof using its disposable workspace."""
 
-
     root = root.resolve(strict=True)
     manifest_file = _workspace_path(root, manifest_path)
     manifest_bytes, manifest = _read_reviewed_typescript_manifest(manifest_file)

@@ -1805,7 +1805,6 @@ def _django_evidence_record(index, path, value, literal, witness):
 
 
 def _review_audit():
-
     return review_audits
 
 
@@ -4315,7 +4314,6 @@ def _app_captured_call_preserves(index, path, function, call, tracked):
 
 
 def _app_direct_returns(index, path, function):
-
     if not index["source"].validate(path):
         return []
     rows = [
@@ -4760,7 +4758,6 @@ def _app_source_symbol(
 
 
 def _app_effective_method(chain, name, decorators=()):
-
     return effective_method(chain, name, allowed_decorators=decorators)
 
 
@@ -4978,7 +4975,6 @@ def _app_factory_call_user(index, profile, expression):
 
 
 def _app_wrapper_data_projection(index, path, method):
-
     parents = index["source"].parents[path]
     for node in own_function_nodes(method, path, index["source"]):
         if isinstance(node, ast.Name) and node.id == "data":
@@ -5683,7 +5679,6 @@ def _application_test_secret_from_local_binding(
 
 
 def _app_test_function_external_uses_clear(index, selected_path, selected_function):
-
     source = index["source"]
     target = _django_name(index, selected_path)
     if not all(source.validate(path) for path in index["modules"]):
@@ -5788,7 +5783,6 @@ def _app_witness_sources(index, witness):
 
 
 def _app_known_credential_cache_dependencies():
-
     return looks, _APP_SECRET_INVENTORY_CACHE_TOKEN, *epoch(), *helpers()
 
 

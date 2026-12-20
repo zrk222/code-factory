@@ -313,7 +313,6 @@ class _NativeEndpointFacts(dict):
         return dict(self)
 
     def __deepcopy__(self, memo):
-
         return copy.deepcopy(dict(self), memo)
 
 

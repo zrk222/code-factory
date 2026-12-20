@@ -437,7 +437,6 @@ def _try_forward(attempt, function, wrapper):
 
 
 def _wraps_func(path, decorator, index):
-
     tree = index.snapshots[path]
     aliases = _module_security_aliases(tree)
 
@@ -1163,7 +1162,6 @@ def _domain_corridor(body, sink, classify, facts=frozenset(), aliases=None):
 
 
 def _upload_domain(test, names, aliases):
-
     finite = _literal_domain(
         test,
         names,
@@ -1231,7 +1229,6 @@ def source_domain_guarded(scope, call, source_names, aliases):
 
 
 def _logging_plain_source(name, reader, call):
-
     if not isinstance(reader.scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return False
     module = reader.module_scope(reader.scope)
@@ -1776,7 +1773,6 @@ def _staged_written_name(expression):
 def _staged_file_written_again(
     scope, selected, aliases, root, basename, body, sink_index
 ):
-
     selected_statement = getattr(selected, "_security_flow_statement", None)
     for candidate in ast.walk(scope):
         if not (
@@ -2131,7 +2127,6 @@ def _staged_model_identity_mutated(source_index, model_name, field_name):
 
 
 def _staged_admin_registration(source_index, model_path, model_name):
-
     for path, tree in source_index.snapshots.items():
         if not source_index.validate(path):
             continue
@@ -4300,7 +4295,6 @@ _default_getter = default_getter
 
 
 def _bound_setting_boundary(statement):
-
     return _bound_names(statement)
 
 
@@ -4747,7 +4741,6 @@ def _returns(function):
 
 
 def _get_adapter(path, tree, aliases, imports, expected_settings_path):
-
     bindings = binding_statements(tree.body, "get_adapter")
     if len(bindings) != 1 or not isinstance(bindings[0], ast.FunctionDef):
         return None
@@ -5802,7 +5795,6 @@ def _presentation_local_api_url_format_successor(
 def _presentation_local_api_url_format_accepts(
     role_index, path, function, node, arguments, template
 ):
-
     try:
         fields = Formatter().parse(template)
         values, marker = [], None

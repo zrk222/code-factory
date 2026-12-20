@@ -555,7 +555,6 @@ def _strict_package_evidence(root: Path, intent: dict, run_id: str) -> str:
 
 
 def _copy_release_package(root: Path, source: Path, target: Path, digest: str) -> None:
-
     target = _intent_path(root, target, missing=True)
     if not target.exists():
         target.parent.mkdir(parents=True, exist_ok=True)

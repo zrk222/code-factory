@@ -3003,7 +3003,6 @@ class CoordinatorRequestStore:
 
     @staticmethod
     def _regular(path, *, directory):
-
         info = path.lstat()
         linked = path.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400
         expected = (
@@ -3403,7 +3402,6 @@ class CoordinatorRequestStore:
 
     @staticmethod
     def _clock(value):
-
         try:
             valid = type(value) in (int, float) and math.isfinite(value) and value >= 0
         except OverflowError:

@@ -86,19 +86,23 @@ from .captured_security_audit import (
     _security_local_provider_identity_uncertain as _security_local_provider_identity_uncertain,
     _native_input_inventory_epoch as _captured_input_inventory_epoch,
 )
-from functools import partial
 from .audit_action_refs import _with_captured_operand_proof
 from .audit_action_refs import sqlite_parameter_bindings
 from .finite_capture import security_literal_branch_blocks
-from .primitive_observation_binding import bind_fixed_program_workspace as bind_workspace
+from .primitive_observation_binding import (
+    bind_fixed_program_workspace as bind_workspace,
+)
 from .primitive_observation_binding import closed_declaration_binding
 from .primitive_observation_binding import finite_eval_binding
 from .primitive_observation_binding import fixed_primitive_binding
 from .primitive_observation_binding import fixed_program_builtin_identity
 from .primitive_observation_binding import fixed_program_witness as witness
-from .primitive_observation_binding import fixed_program_workspace_helpers as workspace_helpers
+from .primitive_observation_binding import (
+    fixed_program_workspace_helpers as workspace_helpers,
+)
 from .source_provenance import credential_consumer_helpers as helpers
 from .source_provenance import public_symbolic_findings
+from functools import partial
 
 _valid_source_span = valid_source_span
 source_signature, bind_source_call = _package_source_binding_helpers()
@@ -3672,7 +3676,6 @@ def _security_helper_call(node, kind, aliases, helpers):
 
 
 def _security_scope_source_sink_findings(relative, scope, aliases, helpers):
-
     connections, cursors = sqlite_parameter_bindings(
         scope, _security_module_scope(scope), aliases, _security_scope_request_aliases
     )
@@ -3748,7 +3751,6 @@ def _security_analyze_source_sink_block(
         return _security_statement_call_findings(
             relative, expr, scope, aliases, state[0], *state[2:], helpers
         )
-
 
     bind_targets = partial(_security_bind_flow_targets, aliases=aliases)
     invalidate_structural_statement = _mod(
@@ -3944,7 +3946,6 @@ _security_try_block_flow = _security_try_findings
 
 
 def _security_if_block_findings(statement, flow, walk, inspect, bind_targets):
-
     findings = inspect(statement.test, flow)
     emitted, exits = _security_alternative_blocks(
         security_literal_branch_blocks(statement, flow[0].values), flow, walk
@@ -3973,7 +3974,6 @@ def _security_with_block_findings(statement, flow, walk, inspect, bind_targets):
 
 
 def _security_match_block_findings(statement, flow, walk, inspect, bind_targets):
-
     findings, exits = inspect(statement.subject, flow), {}
     remaining = True
     for case in statement.cases:
@@ -4878,7 +4878,6 @@ def fixed_program_workspace_helpers():
 
 
 def _fixed_program_builtin_identity(node, module, call_name):
-
     return fixed_program_builtin_identity(
         sys.modules[__name__], node, module, call_name
     )
@@ -4894,7 +4893,6 @@ def partition_proven_primitive_observations(core, _verifier_native_rows=None):
 
 
 def _fixed_primitive_binding(finding, sources, bindings, source_bytes=None):
-
     return fixed_primitive_binding(
         finding, sources, bindings, sys.modules[__name__], source_bytes
     )
@@ -4924,12 +4922,10 @@ def credential_consumer_helpers():
 
 
 def _closed_declaration_binding(finding):
-
     return closed_declaration_binding(finding, sys.modules[__name__])
 
 
 def _finite_eval_binding(finding):
-
     return finite_eval_binding(finding, sys.modules[__name__])
 
 

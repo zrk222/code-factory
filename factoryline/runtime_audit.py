@@ -31,10 +31,8 @@ from .runtime_audit_policy import (
 )
 from .runtime_attestation import runtime_boundary_decision
 from .audit_action_refs import audit_remediation_packet
-from time import monotonic
 import hashlib
 import os
-from . import __version__ as _package_version
 
 Evaluator = Callable[..., dict[str, Any]]
 EVALUATORS: dict[str, Evaluator] = {
@@ -706,6 +704,7 @@ def _commercial_admission(*, owner: str, binding: dict, verification: dict):
     """
     from datetime import datetime, timezone
 
+    from . import __version__ as _package_version
     from .enterprise_enforcement import (
         CommercialAdmissionError,
         CommercialGate,
@@ -763,6 +762,7 @@ def execute_proof_agent(
     confirmation: str,
 ) -> dict[str, Any]:
     """Execute one approved packet's deterministic checks, never approve the result."""
+    from time import monotonic
     from .product_missions import _mission_repair_snapshot
 
     if confirmation != "RUN Proof Agent":

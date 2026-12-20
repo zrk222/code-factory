@@ -721,7 +721,6 @@ def _sarif_message(row: dict) -> str:
 
 
 def _sarif_location(row: dict) -> list:
-
     path, line = row.get("path"), row.get("line")
     if not isinstance(path, str) or not path or type(line) is not int or line <= 0:
         return []

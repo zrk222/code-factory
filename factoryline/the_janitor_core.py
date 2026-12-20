@@ -579,7 +579,6 @@ def receipt_payload(obj: Any, actor: str = "janitor") -> dict[str, Any]:
 
 
 def _janitor_scope_binding(selection: list, *, staged: bool, base: str | None) -> dict:
-
     def excluded(path: Path) -> bool:
         return bool(
             _SKIP_PARTS.intersection(path.parts[:-1])

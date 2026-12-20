@@ -26,12 +26,19 @@ from .revenue_evidence import (
 from .app_review_gate import app_review_gate_projection
 from .appforge_quality_audit import quality_audit_projection
 from .appforge_submission_assurance import submission_assurance_projection
-from .appforge_evidence_kit import _candidate_input, _mobile_workflow, appforge_init_projection
+from .appforge_evidence_kit import (
+    _candidate_input,
+    _mobile_workflow,
+    appforge_init_projection,
+)
 from .appforge_oracle import appforge_oracle_projection
 from .appforge_eas import appforge_eas_projection
 from .appforge_device_reality import device_reality_projection
 from .appforge_release_rehearsal import release_rehearsal_projection
-from .appforge_native_surface import native_surface_projection, surface_matrix_projection
+from .appforge_native_surface import (
+    native_surface_projection,
+    surface_matrix_projection,
+)
 from .appforge_storefront_story import storefront_story_projection
 from .appforge_fastlane_capture import fastlane_capture_projection
 from .appforge_submission_integrity import submission_integrity_projection

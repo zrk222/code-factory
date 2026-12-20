@@ -14,6 +14,7 @@ from typing import Any
 
 from .cli_foundations import add_deep_audit_parser as add_parser  # noqa: F401 - compatibility
 from .runtime_audit_common import RuntimeAuditError
+from . import sha256_hex
 from collections import deque
 from contextlib import ExitStack
 from types import CodeType
@@ -26,7 +27,6 @@ import subprocess
 import threading
 import time
 import types
-from . import sha256_hex
 
 COMMAND_GROUP = "deep-audit"
 OWNER = "senior-audit-maintainers"
@@ -144,7 +144,6 @@ def _coordinator_renew(context, activity=False):
 
 
 def _coordinator_input_chunk(fd, capacity, context):
-
     if stat.S_ISREG(os.fstat(fd).st_mode):
         return os.read(fd, min(capacity, 4096))
     if os.name == "nt":
@@ -401,7 +400,6 @@ def _coordinator_code_identity(code):
 
 
 def _coordinator_constant(value):
-
     if isinstance(value, CodeType):
         return ["code", _coordinator_code_identity(value)]
     if isinstance(value, tuple):
@@ -463,7 +461,6 @@ def _coordinator_owner(root, session_nonce, runtime_sha256=None):
 
 
 def _coordinator_check_owner(root, request, owner, context):
-
     expiry = context.get("expires_at")
     if type(expiry) not in (int, float) or not 0 < expiry < float("inf"):
         raise ValueError("invalid coordinator expiry")
@@ -948,7 +945,6 @@ def _coordinator_cancel_grace(job, now):
 
 
 def _coordinator_begin_cancel(root, job, grace_seconds):
-
     job["cancel"].set()
     if "cancel_deadline" in job:
         return
@@ -2319,7 +2315,6 @@ sys.exit(int(code))
 
 
 def _lane_git(root: Path, *args: str) -> str:
-
     done = subprocess.run(
         ["git", "-c", "core.quotePath=false", *args],
         cwd=root,
@@ -2644,7 +2639,6 @@ def _lane_python(root: Path) -> str:
 
 
 def _lane_executable_lines(path: Path) -> set[int]:
-
     lines: set[int] = set()
     pending = [compile(_lane_read(path), str(path), "exec")]
     while pending:
@@ -2789,7 +2783,6 @@ def _lane_mutmut(ctx: dict, sources: list[str]) -> dict | None:
 def _lane_mutmut_verdict(
     step: dict, output: str, patterns: list[str], root=None, targets=()
 ) -> dict:
-
     names = [row.split(":", 1)[0].strip() for row in output.splitlines()]
     survived = [
         name
@@ -2805,7 +2798,6 @@ def _lane_mutmut_verdict(
 
 
 def _lane_stryker(ctx: dict, sources: list[str]) -> dict | None:
-
     exe = _lane_tool(ctx["root"], "stryker")
     if exe is None:
         return None
@@ -2959,7 +2951,6 @@ def _lane_mutmut_diff(root: Path, file: str, mutant: str, mangled: str) -> str:
 
 
 def _lane_mutmut_survivors(root: Path, names: list[str], targets) -> list[dict]:
-
     try:
         stats = json.loads(_lane_read(root / "mutants" / "mutmut-stats.json") or "{}")
         covering = dict(stats.get("tests_by_mangled_function_name") or {})
@@ -3316,7 +3307,6 @@ def _lane_semgrep(ctx: dict) -> dict:
 
 
 def _lane_fast_checks(ctx: dict) -> dict:
-
     from .security_sensors.fast_checks import run_fast_checks
 
     if not ctx["files"]:

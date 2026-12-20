@@ -5533,7 +5533,6 @@ def _run_semgrep_challenge(
     execution_context=None,
     cancelled=None,
 ):
-
     fixture_path = _deep_audit_io.relative_path(challenge["fixture_path"])
     fixture_manifest = dict(
         sorted(

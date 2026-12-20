@@ -9,12 +9,11 @@ from pathlib import Path
 from .cli_foundations import (
     add_github_parser as add_parser,  # noqa: F401 - compatibility
 )
+from . import canonical_json_compat_bytes
 from collections import Counter
-from hashlib import sha256
 import os
 import re
 import subprocess
-from . import canonical_json_compat_bytes
 
 
 _BABYSIT_QUERY = """
@@ -49,14 +48,12 @@ _BABYSIT_ACTIONS = {
 
 
 def _babysit_sha(value) -> bool:
-
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) is not None
 
 
 def _babysit_gh(
     command: list[str], env: dict[str, str], *, exit_codes: tuple[int, ...] = (0,)
 ) -> tuple[int, object]:
-
     result = subprocess.run(
         command,
         capture_output=True,
@@ -121,7 +118,6 @@ def _babysit_snapshot(payload: dict, item: object) -> str | None:
 def _babysit_checks(
     payload: dict, gh: str, target: list[str], env: dict[str, str]
 ) -> bool:
-
     command = [gh, "pr", "checks", *target, "--required", "--json", "name,bucket"]
     try:
         exit_code, rows = _babysit_gh(command, env, exit_codes=(0, 1, 8))
@@ -160,7 +156,6 @@ def _babysit_checks(
 def _babysit_wait(
     a, payload: dict, watcher: Path, gh: str, env: dict[str, str]
 ) -> str | None:
-
     command = [
         sys.executable,
         "-I",
@@ -260,7 +255,6 @@ def _babysit_gh_path() -> Path | None:
 
 
 def _babysit_local(a, payload: dict) -> str:
-
     watcher = next(
         (
             candidate
@@ -291,6 +285,7 @@ def _babysit_local(a, payload: dict) -> str:
 
 def _run_babysit(a) -> int:
     from datetime import datetime, timezone
+    from hashlib import sha256
 
     valid = (
         1 <= a.number <= 2_147_483_647
@@ -755,7 +750,6 @@ def _mcp_report(a, root: Path):
 
 
 def _redteam_run(a) -> int:
-
     from .redteam_bridge import append_step_summary, list_comments, run_command
     from .redteam_bridge import (
         SENSOR_EXTENSIONS,

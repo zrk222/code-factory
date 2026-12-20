@@ -27,7 +27,6 @@ from typing import Any, BinaryIO, Callable
 
 from . import sha256_hex
 from importlib.machinery import ExtensionFileLoader
-from importlib.util import find_spec
 from itertools import islice
 import io
 
@@ -1092,6 +1091,7 @@ def _watch_package(folder, digest, deadline, batch_hash=None):
 
 def _scanner_stamp(folder, deadline):
     """A changed extension, missing binary or failed batch cannot match Rust credit."""
+    from importlib.util import find_spec
     from . import worker_budget as budget
 
     digest = hashlib.sha256()
@@ -1188,7 +1188,6 @@ class _StagedScanWorker:
             unit.close()
 
     def _start_locked(self, package: Path, key: tuple[str, ...]) -> bool:
-
         child, unit, _error = _launch(
             sys.executable,
             ["-I", "-c", _STAGED_WORKER_SCRIPT, str(package)],

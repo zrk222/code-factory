@@ -109,16 +109,13 @@ from .cli_ide import (
     _LABELS as _LABELS,
     _STYLES as _STYLES,
 )
-from datetime import datetime
-from fnmatch import fnmatchcase
-from tempfile import TemporaryDirectory
-import os
-import time
 from . import check_exit_code
 from . import compat_sha
 from . import file_sha256
 from .cli_coordination import _display_value
+import os
 import threading
+import time
 
 
 def add_parser(sub: Any) -> None:
@@ -568,7 +565,6 @@ def _worker_status(scan):
 
 
 def _check_scan(scan, staged):
-
     if scan.get("schema") != "factory.repo-scan.v1" or not scan.get(
         "run_receipt_sha256"
     ):
@@ -683,6 +679,7 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
 
 
 def _reprove_once(root, deadline, args, activation):
+    from tempfile import TemporaryDirectory
     from .adoption import _first_proof_copy
     from .repair_loop import (
         assertion_candidate,
@@ -848,7 +845,6 @@ def _language_result(result, code, flags):
 
 
 def _language_lane(root, deadline, report, args):
-
     kind, manifest = (
         ("native", args.native_manifest)
         if args.native_manifest
@@ -2265,7 +2261,6 @@ def _run_check(args):
 
 
 def _evaluate_check(args, *, preparing=False):
-
     if getattr(args, "require_complete", False):
         args.strict = True
 
@@ -2315,7 +2310,6 @@ def _evaluate_check(args, *, preparing=False):
 
 
 def _seal_check(report):
-
     report["review"] = _review_check(report)
     if report["verdict"] == "NO_CHANGES":
         report["review"]["next_action"] = report["actions"][0]
@@ -2533,6 +2527,7 @@ def _offline_scan_child():
 
 def _scan_staged(args: Any) -> dict:
     """Use the Janitor's bounded Git snapshot to scan index bytes offline."""
+    from tempfile import TemporaryDirectory
 
     from .adoption import run_repo_scan
     from .cli_ops import _janitor_capture, _janitor_git
@@ -2678,7 +2673,6 @@ def _root_from_argv(argv: list[str], fallback: Path) -> Path:
 
 
 def _scan_root_from_argv(argv: list[str]) -> Path | None:
-
     parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
     add_scan_parser(parser.add_subparsers(), telemetry=True)
     try:
@@ -2823,7 +2817,6 @@ def _scan_clock(args):
 
 
 def _record_scan_timing(result, stats, staged):
-
     core = dict(result)
     original = core.pop("run_receipt_sha256", None)
     if not staged:
@@ -2904,6 +2897,7 @@ def _review_and_scan(args, interactive, baseline):
 
 def _render_human_scan(args, result, code, elapsed):
     from .cli_review_surfaces import _print_fix_hint, _remember_findings
+    from fnmatch import fnmatchcase
 
     rows = _scan_findings(result)
     detailed = getattr(args, "explain", False) or getattr(
@@ -3001,7 +2995,6 @@ def _precommit_configuration() -> str:
 
 
 def _run_scan(args: Any) -> int:
-
     if getattr(args, "output_contract", False):
         try:
             contract = scan_output_contract()
@@ -3559,6 +3552,7 @@ def _daily_changes(root: Path) -> dict[str, Any]:
 
 
 def _daily_checked_at(latest: dict[str, Any]) -> float | None:
+    from datetime import datetime
 
     try:
         stamp = str(latest.get("observed_at", "")).replace("Z", "+00:00")

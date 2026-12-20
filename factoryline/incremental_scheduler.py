@@ -25,9 +25,9 @@ from .proof_reuse import (
     validate_schedule_manifest,
 )
 from .runtime_audit_common import canonical_bytes
-import shutil
 from .proof_reuse import _path_has_symlink
 from .runtime_audit_common import exact_keys
+import shutil
 
 
 def compare_shadow(

@@ -43,14 +43,13 @@ from .agent_contract import (
     _DENOMINATOR_STATES as _DENOMINATOR_STATES,
     _CODE_RULES as _CODE_RULES,
 )
-from collections import defaultdict
-from tempfile import TemporaryDirectory
-from types import MappingProxyType
-import os
 from . import import_context
 from .import_context import binding_walker_epoch
 from .import_context import prepared_security_snapshot_batch
 from .runtime_audit_common import RuntimeAuditError
+from collections import defaultdict
+from types import MappingProxyType
+import os
 
 
 def _security_scan_hash(value: Any, *, ensure_ascii: bool) -> str:
@@ -679,6 +678,7 @@ def _security_fixture_verifier_bindings(audit, core, root, verified):
 
 def _security_fixture_snapshot_bindings(audit, core, verified):
     """Replay detached, hash-checked bytes through the canonical static verifier."""
+    from tempfile import TemporaryDirectory
 
     try:
         with TemporaryDirectory(prefix="factory-fixture-replay-") as directory:
@@ -3538,7 +3538,6 @@ def _batch_settle(source_model_out):
 
 
 def _batch_absorb(source_model_out, states):
-
     current = _batch_memo(source_model_out)
     for item in states:
         if item is not None and (current is None or not item[0]):
@@ -3721,7 +3720,6 @@ _PROTOCOL_CATALOG_CACHE: dict = {}
 
 
 def _cached_protocol_catalog(raw, expected_sha, reader):
-
     if not isinstance(raw, bytes):
         return (), {}
     key = (raw, expected_sha)
@@ -3815,7 +3813,6 @@ def _foreign_batch_file_facts(
 def _build_foreign_provider_batch_entry(
     fc, module, sources, audit, alias_reader, argument_predicate, inventory_projector
 ):
-
     by_hash, fact_counts, error_hashes = {}, defaultdict(int), set()
     wildcard_for_all, total = False, 0
     for source_path, source in sources.items():

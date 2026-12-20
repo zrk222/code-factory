@@ -6,12 +6,11 @@ import json
 import sys
 from pathlib import Path
 from typing import Any
+from . import compat_sha
 from contextlib import ExitStack
-from hashlib import sha256
 import os
 import stat
 import time
-from . import compat_sha
 
 COMMAND_GROUP = "coordination"
 OWNER = "coordination-maintainers"
@@ -395,6 +394,7 @@ def run(args: Any) -> int:
 # Human-directed changes are recorded outside the worktree. The editor and
 # repository cannot mint undo records by planting files below .factory.
 def _review_dir(root):
+    from hashlib import sha256
 
     key = sha256(str(root.resolve()).encode()).hexdigest()
     path = Path.home() / ".factoryline" / "review" / key
@@ -405,7 +405,6 @@ def _review_dir(root):
 
 
 def _review_target(root, name):
-
     part = Path(name)
     if not part.parts or part.anchor or ".." in part.parts or ":" in str(name):
         raise ValueError("expected a relative project file")
@@ -442,6 +441,7 @@ def _private_replace(path, data, mode=0o600):
 
 
 def _edit_digest(raw):
+    from hashlib import sha256
 
     return sha256(raw).hexdigest() if raw is not None else None
 
@@ -591,7 +591,6 @@ def _review_mode(fd, info):
 
 
 def _publish_review(temp, target, parent, info):
-
     if info is None:
         # Publish a new review file only if the target is still absent.
         if parent is None:

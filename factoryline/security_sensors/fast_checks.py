@@ -25,15 +25,14 @@ from ..protocol import POLYGLOT_SUFFIXES, polyglot_language
 from ..runtime_audit_process import git_inventory_names, source_language
 from . import library_breaches as lb
 from .core import EXT_LANG, iter_source_files, scan_tree
+from .. import canonical_sha
+from .. import compat_sha
+from .. import sha256_hex
 from collections import Counter
 from io import StringIO
 from itertools import chain
 import codecs
 import hashlib
-from .. import canonical_sha
-from .. import compat_sha
-from .. import read_bounded
-from .. import sha256_hex
 
 SCHEMA = "factory.fast-checks.v1"
 MAX_SENSOR_FILES = 10000
@@ -165,7 +164,6 @@ def _sensor_cache_path(root: Path) -> Path | None:
 
 
 def _captured_scan(root, files, sources):
-
     expected = {sha256_hex(name.encode()): sources[name] for name in files}
     report = scan_tree(root, files=(root / name for name in files))
     seen = set()
@@ -371,6 +369,7 @@ def _launch_kind(rel: str) -> str | None:
 
 
 def _launch_text(path: Path, limit: int = _LAUNCH_MAX_BYTES) -> str | None:
+    from .. import read_bounded
 
     try:
         info = path.lstat()
@@ -1334,7 +1333,6 @@ def _json_records(data, row):
 
 
 def _json_policy(text, suffix, row):
-
     data = json.loads(
         text,
         object_pairs_hook=_policy_pairs,
@@ -1508,7 +1506,6 @@ def _policy_plist(raw):
 
 
 def _policy_format(raw, name, row):
-
     row["sha256"] = hashlib.sha256(raw).hexdigest()
     path = Path(name)
     ext = path.suffix.lower() or path.name.lower()

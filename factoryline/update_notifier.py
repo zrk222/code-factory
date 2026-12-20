@@ -9,7 +9,6 @@ import re
 import sys
 from pathlib import Path
 from typing import Any
-from . import __version__
 
 
 UPDATE_MANIFEST_SCHEMA = "factory.update-manifest.v1"
@@ -148,6 +147,7 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
 
 def run(args: argparse.Namespace) -> int:
     """Compare the installed version with local release metadata."""
+    from . import __version__
 
     interactive = not args.json and sys.stdout.isatty()
     try:

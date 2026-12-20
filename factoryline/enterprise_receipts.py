@@ -1227,7 +1227,6 @@ PINNED_COMMERCIAL_TRUST_DIGEST = (
 
 
 def _canonical_root_digest(trust_root: dict[str, Any]) -> str:
-
     body = json.dumps(trust_root, sort_keys=True, separators=(",", ":"))
     return _hashlib.sha256(body.encode("utf-8")).hexdigest()
 

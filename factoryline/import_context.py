@@ -94,7 +94,6 @@ from .database_context_audit import (
 )
 from itertools import islice
 import sys
-from . import _bind_source_call
 
 
 _FINGERPRINT_EPOCH = ContextVar("factory_structural_fingerprint_epoch", default=None)
@@ -2470,7 +2469,6 @@ def eager_import_closure(index, entries, modeled_roots):
 
 
 def _eager_import_model_roots():
-
     return frozenset(sys.stdlib_module_names) | frozenset(sys.builtin_module_names)
 
 
@@ -3831,6 +3829,7 @@ def _db_python_return_driver(call, assignment_target=None):
         for node in ast.walk(call)
     ):
         return None
+    from . import _bind_source_call
 
     try:
         _bind_source_call(call, context["function"])
@@ -3873,6 +3872,7 @@ def _db_python_transfer_call(
     execute,
 ):
     """Analyze one captured callee with only caller-proven receiver bindings."""
+    from . import _bind_source_call
 
     context = getattr(call, "_db_callee_context", None)
     if not isinstance(context, dict):

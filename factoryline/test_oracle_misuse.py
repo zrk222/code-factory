@@ -2448,7 +2448,6 @@ def _source_test_call_values_closed(call, node):
 
 
 def _source_callback_profile(source, symbol, tree, audit):
-
     classes = [
         item
         for item in tree.body
@@ -2977,7 +2976,6 @@ def _source_virtual_call_binds(call, target, caller, audit):
 
 
 def _source_profile_identity_closed(tree, raw, snapshot_fingerprint, profile):
-
     digest = structural_ast_fingerprint(tree)
     return (
         isinstance(raw, bytes)

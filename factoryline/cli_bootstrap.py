@@ -179,7 +179,6 @@ def _editor_host(env):
 
 
 def _auto_panel(values, host):
-
     env = os.environ
     mode = env.get("FACTORY_LIVE_AUTO", "auto").lower()
     if mode not in ("auto", "popup") or not _local_display(env):

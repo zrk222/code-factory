@@ -17,8 +17,8 @@ import tempfile
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _digest
 from . import CodedError
-from functools import cache
 from . import sha256_hex
+from functools import cache
 
 
 LINEAGE_SCHEMA = "factory.graph-lineage.v1"
@@ -105,7 +105,6 @@ def forge_workflow_nodes(root: Path):
 
 
 def _forge_bound_receipt(outputs, hashes, phase) -> str | None:
-
     evidence = outputs.get("native_evidence")
     digest = outputs.get("native_receipt_sha256")
     if hashes.get(digest) != phase or not isinstance(evidence, dict):
@@ -127,7 +126,6 @@ def _forge_workflow_record(root: Path, path: Path) -> dict:
 
 
 def _forge_line_hashes(root: Path, path: Path) -> dict:
-
     if (
         not path.is_file()
         or not path.resolve().is_relative_to(root)

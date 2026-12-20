@@ -416,7 +416,6 @@ def _jetbrains_exit_code(args, payload) -> int:
 
 # First Proof diagnostics, CI summaries and assertion suggestions.
 def _find_test_fn(source: str, func_part: str) -> Any:
-
     try:
         tree = ast.parse(source)
     except SyntaxError:
@@ -859,7 +858,6 @@ def _paint(text: str, style: str) -> str:
 
 
 def _color_enabled() -> bool:
-
     if os.environ.get("NO_COLOR"):
         return False
     if os.environ.get("FORCE_COLOR"):

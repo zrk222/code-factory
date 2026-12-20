@@ -86,16 +86,15 @@ from .studio_evidence import (
 )
 from .target_compiler import TARGETS, TargetCompileError, create_target_from_prompt
 from . import sha256_hex as _guided_digest
-from collections import Counter
-from contextlib import nullcontext
-from inspect import signature
-from itertools import islice
-from tempfile import TemporaryDirectory
-import tempfile
 from .prd_grill import _parse_prd
 from .repo_coordination import _review_marker
 from .repo_coordination import _staged_review_pin
 from .revenueforge import RevenueForgeError
+from collections import Counter
+from contextlib import nullcontext
+from inspect import signature
+from itertools import islice
+import tempfile
 
 STUDIO_SCHEMA = "factory.studio.v1"
 MAX_BODY_BYTES = 64 * 1024
@@ -1321,7 +1320,6 @@ def _guided_steps(answer):
 
 
 def _guided_replace_steps(lines, number, steps):
-
     source = _parse_prd("\n".join(lines))
     for idx, line in enumerate(source.scenarios[number + 1 :], number + 1):
         if line is None or re.match(r"^\s*Scenario(?: Outline)?:", line, re.I):
@@ -1687,6 +1685,7 @@ def _guided_compile(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _guided_spec_draft(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    from tempfile import TemporaryDirectory
 
     if set(payload) != {"action", "name", "prompt"}:
         raise StudioRequestError("REQUEST_INVALID", "spec draft fields are invalid")
@@ -3590,7 +3589,6 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         return hashlib.sha256(str(stamps).encode()).hexdigest()[:16]
 
     def _staged_pin(self, root, daily):
-
         if daily.get("scope", "staged") != "staged":
             return None
         pin = _staged_review_pin(root, self.server.review_paths)

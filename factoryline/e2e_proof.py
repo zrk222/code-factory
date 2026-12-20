@@ -41,13 +41,12 @@ from .repo_coordination import (
     workspace_path_without_links,
 )
 from .run_metrics import AdoptionError, record_adoption_event
-from tempfile import TemporaryDirectory
-import shutil
-import stat
-import time
 from . import compat_sha
 from .contract import write_atomic_json
 from .runtime_audit_common import validate_production_mutation_trial
+import shutil
+import stat
+import time
 
 
 E2E_PROOF_MANIFEST_SCHEMA = "factory.e2e_proof_manifest.v1"
@@ -576,7 +575,6 @@ def _native_files(root, paths):
 
 
 def _native_inputs_digest(files):
-
     return compat_sha(
         [
             {"path": name, "sha256": _sha_bytes(data)}
@@ -637,7 +635,6 @@ def _maven_entry_identity(info):
 
 
 def _maven_posix_copy_stream(original, copied_file, expected):
-
     copied = 0
     while chunk := original.read(min(1024 * 1024, expected[3] - copied + 1)):
         copied += len(chunk)
@@ -651,7 +648,6 @@ def _maven_posix_copy_stream(original, copied_file, expected):
 
 
 def _maven_posix_copy_file(descriptor, target, expected):
-
     output, original, created = None, None, False
     try:
         if _maven_entry_identity(os.fstat(descriptor)) != expected:
@@ -676,7 +672,6 @@ def _maven_posix_copy_file(descriptor, target, expected):
 
 
 def _maven_posix_open_directory(root, relative, identities):
-
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     descriptor, current = os.dup(root), Path()
     try:
@@ -1118,7 +1113,6 @@ def _maven_windows_repository(source, destination):
 
 
 def _maven_posix_open_root(source, directory_flags):
-
     parent = os.open("/", directory_flags)
     try:
         for name in source.parts[1:-1]:
@@ -1134,7 +1128,6 @@ def _maven_posix_open_root(source, directory_flags):
 def _maven_posix_open_entry(
     current, name, info, is_directory, directory_flags, file_flags
 ):
-
     try:
         descriptor = os.open(
             name, directory_flags if is_directory else file_flags, dir_fd=current
@@ -1149,7 +1142,6 @@ def _maven_posix_open_entry(
 
 
 def _maven_posix_copy_entry(current, name, relative, state, pool):
-
     try:
         info = os.stat(name, dir_fd=current, follow_symlinks=False)
     except OSError as exc:
@@ -1189,7 +1181,6 @@ def _maven_posix_copy_entry(current, name, relative, state, pool):
 
 
 def _maven_posix_scan_directory(current, relative, expected, state, pool):
-
     with os.scandir(current) as children:
         for child in children:
             state["entries"] += 1
@@ -1201,7 +1192,6 @@ def _maven_posix_scan_directory(current, relative, expected, state, pool):
 
 
 def _maven_posix_verify_directories(root, state):
-
     for relative, expected in state["identities"].items():
         current = _maven_posix_open_directory(root, relative, state["identities"])
         try:
@@ -1268,7 +1258,6 @@ def _private_maven_repository(parent, phase):
 
 
 def _cargo_proof_tool(tool):
-
     # A rustup shim cannot find the user's installation under the trial home.
     rustup = Path(tool).with_name("rustup" + Path(tool).suffix)
     if not rustup.is_file():
@@ -1276,6 +1265,7 @@ def _cargo_proof_tool(tool):
         if not rustc:
             raise ValueError("rustc unavailable")
         return tool, Path(rustc).resolve()
+    from tempfile import TemporaryDirectory
 
     with TemporaryDirectory(prefix="cf-rustup-") as neutral:
         result = subprocess.run(
@@ -1315,7 +1305,6 @@ def _cargo_proof_command(tool, test, name, reports):
 
 
 def _swift_proof_command(tool, test, name, reports):
-
     if not test.parts or test.parts[0] != "Tests" or not test.stem.isidentifier():
         raise ValueError("select an XCTest class file under Tests/")
 
@@ -1340,7 +1329,6 @@ def _swift_proof_command(tool, test, name, reports):
 
 
 def _native_command(manifest, reports, maven_repository=None):
-
     language = manifest["language"]
     test = Path(manifest["test_path"])
     name = manifest["test_name"]
@@ -1793,6 +1781,7 @@ def _reviewed_native_change(files, manifest, hashes):
 
 def _run_reviewed_trials(files, manifest, mutant, phases):
     from concurrent.futures import ThreadPoolExecutor
+    from tempfile import TemporaryDirectory
 
     source = manifest["source_path"]
     status = "INCOMPLETE"
@@ -2022,7 +2011,6 @@ def _first_proof_function(
 def _first_proof_copy_one(
     src_file: Path, dst_file: Path, total: int, *, hardlink: bool, max_bytes: int
 ) -> int:
-
     if src_file.is_symlink():
         if dst_file.exists() or dst_file.is_symlink():
             dst_file.unlink()

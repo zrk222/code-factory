@@ -27,11 +27,10 @@ from .protocol import RepairConsequence, RepairSeverity
 from . import utc_stamp as _now
 from . import file_sha256 as _file_sha
 from . import CodedError
-from collections import Counter
-from time import monotonic
-import ast
 from . import compat_sha
 from .e2e_proof import _first_proof_copy
+from collections import Counter
+import ast
 
 
 MANIFEST_SCHEMA = "factory.repair-loop-manifest.v1"
@@ -747,7 +746,6 @@ def _compound_assertion(source, stmt, call, indent, end):
 
 
 def _repair_activation(activation, marker):
-
     proof = _hash(activation.get("receipt_sha256"), "activation digest")
     _hash(activation.get("proof_receipt_sha256"), "underlying proof digest")
     if (
@@ -788,7 +786,6 @@ def _repair_rehearsal(candidate):
 
 
 def _pinned_repair(path, expected, intent_pin):
-
     with path.open("rb") as stream:
         raw = stream.read(MAX_BYTES + 1)
     if len(raw) > MAX_BYTES:
@@ -1019,6 +1016,7 @@ def _repair_candidate_files(workspace, candidate):
 
 def _repair_control(copied, subject, candidate, deadline, before, after):
     from .live_feedback import _INCIDENT_RUNNER, _incident_run_copy
+    from time import monotonic
 
     if deadline <= monotonic():
         raise ValueError("Repair re-proof deadline exhausted.")
@@ -1109,7 +1107,6 @@ def verify_assertion_candidate(original, rerun, candidate, copied, *, deadline):
 
 
 def _module_imported(tree, module):
-
     names = list(ast.walk(tree))
     imports = [
         n
@@ -1121,7 +1118,6 @@ def _module_imported(tree, module):
 
 
 def _rebinds(node, name):
-
     if isinstance(node, ast.Name):
         return node.id == name and not isinstance(node.ctx, ast.Load)
     if isinstance(node, ast.Attribute):
@@ -1208,7 +1204,6 @@ def safe_fix_source(source: str, findings: list[dict]) -> tuple[str, list[dict]]
 
 
 def _eligible_fix_rules(tree):
-
     rules = {
         rule
         for rule, module in (
@@ -1228,7 +1223,6 @@ def _eligible_fix_rules(tree):
 
 
 def _finding_edit(source, encoded, nodes, starts, finding):
-
     code, line, column = (finding.get(k) for k in ("code", "line", "column"))
     if code not in _FIXABLE_RULES or type(line) is not int or line < 1:
         return None
@@ -1256,7 +1250,6 @@ def _finding_edit(source, encoded, nodes, starts, finding):
 
 
 def _yaml_fix(source, call):
-
     func = call.func
     if (
         not isinstance(func, ast.Attribute)
@@ -1275,7 +1268,6 @@ def _yaml_fix(source, call):
 
 
 def _replaceable_loader(keyword) -> bool:
-
     value = keyword.value
     return (
         keyword.arg == "Loader"
@@ -1287,7 +1279,6 @@ def _replaceable_loader(keyword) -> bool:
 
 
 def _shell_fix(source, call):
-
     func = call.func
     if not (
         isinstance(func, ast.Attribute)
@@ -1333,7 +1324,6 @@ def _program_name(value):
 
 
 def _literal_program(node):
-
     return (
         isinstance(node, ast.Constant)
         and isinstance(node.value, str)
@@ -1342,7 +1332,6 @@ def _literal_program(node):
 
 
 def _is_true(node) -> bool:
-
     return isinstance(node, ast.Constant) and node.value is True
 
 

@@ -2132,6 +2132,7 @@ _INSTALLER_FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9-]*")
 
 def captured_installer_prerequisite(index, path, node):
     """Observe the captured manifest prerequisite without resolving the launch cwd."""
+    from hashlib import sha256
 
     from .pytest_collection_audit import captured_pytest_documents
     from .runtime_audit_integrity import _source_span
@@ -2313,6 +2314,7 @@ def _installer_provider_import_precedes(module, expression):
 
 def installer_prerequisite_helpers():
     """Declare the live prerequisite-analysis dependencies for replay caching."""
+    from hashlib import sha256
 
     from .credential_role_constructor_provider import binding_occurrences
     from .pytest_collection_audit import captured_pytest_documents

@@ -34,18 +34,18 @@ from .runtime_audit_common import (
     require_str,
 )
 from . import PrefixedCodedError
-from pathlib import PurePosixPath
-import io
-import json
-import re
-import zipfile
-import zlib
 from .deep_audit import apply_retained_native_completion
 from .deep_audit_contract import _semgrep_inventory_ids
 from .deep_audit_sarif import _local_absolute_path
 from .deep_audit_sarif import _local_execution_context
 from .deep_audit_sarif import _osv_challenge_rows
 from .runtime_audit_common import _validate_runner_facts
+from pathlib import PurePosixPath
+import io
+import json
+import re
+import zipfile
+import zlib
 
 SCHEMA = "factory.deep-audit-attestation.v1"
 PAYLOAD_TYPE = "application/vnd.factory.deep-audit-attestation.v1+json"
@@ -1990,7 +1990,6 @@ def verify_trivy_rule_execution(
 
 
 def _trivy_evidence_inputs(evidence, lane, sources, disabled_rule_id):
-
     if (
         not isinstance(evidence, dict)
         or set(evidence)
@@ -2244,7 +2243,6 @@ def _semgrep_rule_json(raw, tool_version):
         if tool_version != "2.1.0" or exc.code != "E_DUPLICATE_FIELD":
             raise
 
-
     def restore(value, path=()):
         if isinstance(value, _NativeRuleJsonPairs):
             items = [(key, restore(item, (*path, key))) for key, item in value]
@@ -2320,7 +2318,6 @@ def _semgrep_rule_runs(
     cancelled=None,
 ):
     from .runtime_audit_process import run_bounded_command
-
 
     execution_context = _local_execution_context(execution_context, lane)
     if execution_context:
@@ -2410,7 +2407,6 @@ def _semgrep_rule_runs(
 
 
 def _verify_semgrep_execution_facts(facts, timeout_seconds):
-
     _validate_runner_facts(facts, facts.get("timeout_seconds"))
     if facts["timeout_seconds"] > timeout_seconds:
         raise RuntimeAuditError("E_SEMGREP_EXECUTION", "rule exceeds signed budget")
@@ -2419,7 +2415,6 @@ def _verify_semgrep_execution_facts(facts, timeout_seconds):
 
 
 def _semgrep_rule_exclusions(rule, eligible, lane):
-
     mode = lane.get("mode")
     sink_coverage = mode == "sink-coverage" and lane["tool_version"] == "2.1.0"
     php_interfile = (
@@ -2522,7 +2517,6 @@ def verify_semgrep_rule_execution(
 
 
 def _semgrep_evidence_inputs(evidence, lane, sources):
-
     if (
         not isinstance(evidence, dict)
         or set(evidence) != {"schema", "ruleset_base64", "observations"}
@@ -2559,7 +2553,6 @@ def _semgrep_evidence_inputs(evidence, lane, sources):
 def _semgrep_observation_identity(
     group, observation, index, tool_version, *, mode=None, execution_context=None
 ):
-
     fields = {
         "rule_id",
         "rule_config_sha256",
@@ -2596,7 +2589,6 @@ def _semgrep_observation_identity(
 def _semgrep_raw_bindings(
     observation, index, tool_version, *, mode=None, execution_context=None
 ):
-
     argv = observation["argv"]
     prefix = _semgrep_rule_prefix(
         observation["native_report"].get("version"), mode=mode
@@ -2642,7 +2634,6 @@ def _semgrep_raw_bindings(
 
 
 def _local_semgrep_raw_argv(observation, index, context, prefix):
-
     prefix = list(prefix)
     prefix[0] = context["executable"]
     argv = observation["argv"]
@@ -2844,7 +2835,6 @@ def _native_profile_coverage(
 
 
 def _codeql_native_blob(raw, maximum=67_108_864):
-
     if not isinstance(raw, bytes) or len(raw) > maximum:
         raise RuntimeAuditError("E_CODEQL_ARTIFACT", "native artifact budget exceeded")
     compressed = zlib.compress(raw)
@@ -2861,7 +2851,6 @@ def _codeql_native_blob(raw, maximum=67_108_864):
 
 
 def _codeql_blob_bytes(blob, maximum=67_108_864):
-
     try:
         if not isinstance(blob, dict) or set(blob) != {
             "encoding",
@@ -3050,7 +3039,6 @@ def _codeql_verify_retained_sessions(execution, records, metadata):
 
 
 def _codeql_retained_invocation(invocation):
-
     facts = invocation["execution"]
     _validate_runner_facts(facts, facts["timeout_seconds"])
     if (
@@ -3139,7 +3127,6 @@ def _codeql_archive_member_sha256(path, captured, seal, *, allow_csharp_bom):
 def _codeql_retained_archive(
     raw, prefix, required, *, copy_to=None, allow_csharp_bom=False
 ):
-
     if (
         not isinstance(prefix, str)
         or not prefix.endswith("/")
@@ -3385,7 +3372,6 @@ def _codeql_source_state(row, archived, seal):
 
 
 def _codeql_archived_sources(source, scratch, required, *, allow_csharp_bom=False):
-
     archive = _deep_audit_io.local_file(scratch / "codeql-db", "src.zip")
     with archive.open("rb") as stream:
         raw = read_bounded(stream, 67_108_864)
@@ -3783,7 +3769,6 @@ def _trivy_coverage_errors(execution, report, inventory, lane, challenges, oblig
 def _trivy_challenge_evidence(
     config, ignore, sources, paired, observation, source_root
 ):
-
     sarif_raw = paired.get("sarif_raw")
     json_raw = paired.get("json_raw")
     if not isinstance(sarif_raw, bytes) or not isinstance(json_raw, bytes):

@@ -203,7 +203,6 @@ def _job_binding(
 
 
 def _job_envelope(root, path, mission_id):
-
     return _bound_receipt(root, _output(root, path), mission_id)
 
 
@@ -665,7 +664,6 @@ def _job_candidate_observed(root, candidate, completion, envelope):
 
 
 def _job_forge_snapshot(root, path):
-
     resolved = _output(root, Path(path))
     with resolved.open("rb") as stream:
         raw = stream.read(MAX_EVENT_BYTES + 1)

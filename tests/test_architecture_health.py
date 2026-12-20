@@ -1850,7 +1850,10 @@ def test_function_local_imports_cannot_grow(tmp_path):
     policy = Path(__file__).resolve().parents[1] / "architecture-policy.json"
     budgets = json.loads(policy.read_bytes())["budgets"]
     limit = budgets["max_function_local_imports"]
-    for value, codes in ((limit, []), (limit + 1, ["E_ARCH_FUNCTION_LOCAL_IMPORTS_GROWTH"])):
+    for value, codes in (
+        (limit, []),
+        (limit + 1, ["E_ARCH_FUNCTION_LOCAL_IMPORTS_GROWTH"]),
+    ):
         reasons = architecture_health._budget_regressions(
             {"function_local_imports": value, "markdown_python_ratio": 0}, budgets
         )

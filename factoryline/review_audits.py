@@ -88,7 +88,6 @@ from . import (
     type_intent_provider_provenance,
 )
 from .review_integrity import security_call_name as security_call_name
-import builtins
 from . import fast_ast_nodes
 from .audit_action_refs import blocked_security_scan_report
 from .audit_action_refs import seal_security_scan
@@ -113,10 +112,13 @@ from .runtime_audit_integrity import reconcile_runtime_oracles
 from .runtime_audit_integrity import tenant_scope_read
 from .runtime_audit_integrity import validate_tenant_scopes
 from .security_configuration import _keyword
-from .semantic_credential_sensor import configuration_and_credential_findings as configuration_findings
+from .semantic_credential_sensor import (
+    configuration_and_credential_findings as configuration_findings,
+)
 from .semantic_credential_sensor import security_evals as evaluate
 from .source_provenance import credential_role_witness
 from .source_provenance import literal_credential_candidate
+import builtins
 
 _SECURITY_ONLY_SCAN = ContextVar("security_only_scan", default=False)
 
@@ -1604,14 +1606,12 @@ def _constant_binary_value(node: ast.BinOp, known: dict[str, Any]) -> Any:
 
 
 def _direct_test_vacuous_assertions(node: ast.AST, aliases=None) -> set[int]:
-
     return _direct_vacuous_assertions(
         node, aliases or {}, _vacuous_assertion, _remember_direct_constant_assignment
     )
 
 
 def _remember_direct_constant_assignment(statement, known):
-
     remember_direct_constant_assignment(statement, known)
 
 
@@ -1988,7 +1988,6 @@ def _mock_getattr_selector(selector, scope):
 
 
 def _mock_root_was_mutated(scope, root, before, aliases):
-
     nodes = _test_oracle_body_nodes(scope, {})
     origin = next(
         (
@@ -2417,7 +2416,6 @@ def _unittest_test_methods(tree: ast.Module, aliases: dict[str, str]) -> set[int
 
 
 def _empty_test_parameters(node, aliases):
-
     for decorator in node.decorator_list:
         if not isinstance(decorator, ast.Call) or any(
             isinstance(arg, ast.Starred) for arg in decorator.args
@@ -2837,7 +2835,6 @@ def _direct_callback_parameter(function):
 
 
 def _callback_argument(call, function, parameter):
-
     return callback_argument(call, function, parameter)
 
 
@@ -3362,7 +3359,6 @@ def _oracle_imports(
     *,
     captured=False,
 ) -> dict:
-
     imports = {}
     for node in tree.body:
         if not isinstance(node, (ast.ImportFrom, ast.Import)):
@@ -5487,7 +5483,6 @@ def _blocked_security_scan_report(
     tenant_policy_applies=False,
     source_limit=None,
 ):
-
     return blocked_security_scan_report(
         sys.modules[__name__],
         workspace,
@@ -5689,7 +5684,6 @@ def _seal_security_scan(
     producer_source_model=None,
     _verified_runtime_rows=None,
 ) -> dict[str, Any]:
-
     return seal_security_scan(
         sys.modules[__name__],
         core,
@@ -5764,7 +5758,6 @@ def _reconcile_runtime_oracles(workspace: Path, core: dict, evidence: tuple) -> 
 
 
 def _validate_tenant_scopes(workspace: Path, scopes: dict | None) -> dict:
-
     return validate_tenant_scopes(sys.modules[__name__], workspace, scopes)
 
 
@@ -5775,7 +5768,6 @@ def _validate_cache_enabled(value: bool) -> bool:
 
 
 def _tenant_scope_read(call: str, bindings: dict) -> dict:
-
     return tenant_scope_read(sys.modules[__name__], call, bindings)
 
 

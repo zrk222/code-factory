@@ -513,7 +513,6 @@ def _django_transactional_local_closure(index, path, roots):
 
 
 def _django_transactional_class_uses_closed(index, classes, fixture):
-
     source = index["source"]
     modules = {fixture._django_name(index, path) for path, _ in classes}
     for path, tree in index["modules"].items():
@@ -657,7 +656,6 @@ def _app_digest_call(index, path, owner, call, actual, secret):
 
 
 def _app_digest_provider_closed(index, path, owner, call, target, helper):
-
     canonical = fixture._app_expression_name(index, path, call.func, owner)
     key = (
         "digest-provider-closed",
@@ -965,7 +963,6 @@ def _app_digest_operation_witnesses(index, path, owner, operations, witnesses, p
 
 
 def _app_digest_result_closure(function, call, parents, receiver, assertions):
-
     def oracle(scope, value):
         parent = parents.get(id(value))
         if (
@@ -1378,7 +1375,6 @@ def _app_signing_provider_model_closed(index, chain, imports):
 
 
 def _app_class_metadata_operands(index, selected, aliases):
-
     result = []
     for path, tree in index["modules"].items():
         for node in ast.walk(tree):
@@ -1577,7 +1573,6 @@ def _app_signing_transfer_chain(index, path, owner, seen=()):
 
 
 def _app_signature_terminal(index, path, function, call, actual):
-
     args = [
         *call.args[:1],
         *(kw.value for kw in call.keywords if kw.arg == "signing_secret"),
@@ -1609,7 +1604,6 @@ def _app_signature_terminal(index, path, function, call, actual):
 
 
 def _app_signing_terminal_stable(index, canonical):
-
     key = ("signing-terminal-stable", canonical, _app_source_role_epoch(index))
     cache = index.setdefault("profiles", {})
     if key in cache:
@@ -2515,7 +2509,6 @@ def _app_request_verification_prefix_closed(
 def _app_literal_branch_field_transfer(
     index, path, constructor, bound, caller_path, caller, field
 ):
-
     return captured_literal_branch_field_transfer(
         index["source"],
         path,
@@ -2902,7 +2895,6 @@ def _app_object_signing_pair(index, path, owner, operations):
 
 
 def _app_object_pair_results_closed(index, path, owner, signers, verifiers):
-
     parents = index["source"].parents[path]
     if not signers or not verifiers:
         return False

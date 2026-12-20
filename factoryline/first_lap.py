@@ -1230,7 +1230,6 @@ def _static_findings(result: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _iso_day(value: object):
-
     # Only calendar dates: week dates such as 2026-W01-1 would sort as strings
     # after any YYYY-MM-DD and never expire.
     try:

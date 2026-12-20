@@ -636,7 +636,6 @@ def _install_stop_gate(root: str) -> dict[str, Any]:
 
 
 def _run_stop_gate(args: Any) -> dict[str, Any]:
-
     if args.install:
         return _install_stop_gate(args.root)
     raw = sys.stdin.read(1024 * 1024 + 1)

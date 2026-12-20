@@ -875,7 +875,6 @@ def _janitor_public(key: Any) -> bytes:
 
 
 def _janitor_trust(path: Path | None) -> Any:
-
     if path is None:
         raise ValueError("An independently pinned Ed25519 public key is required")
     return _load_public_key(path.read_text(encoding="ascii").strip())

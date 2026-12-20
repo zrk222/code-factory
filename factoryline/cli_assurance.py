@@ -9,8 +9,8 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
-import os
 from . import canonical_or_bytes_sha as sha
+import os
 
 COMMAND_GROUP = "assurance"
 OWNER = "assurance-maintainers"
@@ -234,7 +234,6 @@ def _portfolio(receipts, policy):
 
 
 def _local_assurance(args):
-
     if args.assurance_cmd == "differential":
         from .run_metrics import differential_review
 
@@ -296,7 +295,6 @@ def run(args: Any) -> int:
 
 class _Window:
     def __init__(self, root, folder, base, seconds):
-
         self.folder, self.store = folder, folder / "git"
         self.deadline = time.monotonic() + seconds
         self.base = base
@@ -421,7 +419,6 @@ class _Window:
         return target
 
     def replay(self, revision, probe, expected_error):
-
         from .live_feedback import _INCIDENT_RUNNER, _incident_run_copy
 
         target = self.snapshot(revision)
@@ -465,8 +462,6 @@ def _probe(value):
 
 
 def _window_check(window, tree, probe, run, heads):
-
-
     node = probe["test_nodeid"]
     record = dict(
         nodeid_sha256=sha(node),
@@ -524,7 +519,6 @@ def integration_window(
 ):
     """Prove exact Python assertions against a temporary, ordered merge of pinned heads."""
     from tempfile import TemporaryDirectory
-
 
     targets = _window_inputs(base, heads, probes, seconds, trust_tests)
     with TemporaryDirectory(prefix="cf-window-") as folder:

@@ -697,7 +697,6 @@ def _cached_context(directory, started, read, window):
 
 
 def _context_totals(directory, started, read):
-
     groups = {unit: LivePairs(started) for unit in ("tokens", "bytes")}
     try:
         paths = _context_directory(directory).glob("*.json")

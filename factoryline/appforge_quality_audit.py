@@ -25,7 +25,6 @@ from .revenueforge import _artifact_local, _artifact_json
 from .revenueforge import AUTHORITY, RevenueForgeError
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _sha
-from tempfile import TemporaryDirectory
 
 
 CONTRACT_SCHEMA = "factory.appforge.quality-audit-contract.v1"
@@ -812,6 +811,7 @@ def scan_launch_file_security(
 
 
 def _launch_case_findings(case):
+    from tempfile import TemporaryDirectory
     from .security_sensors.fast_checks import _launch_section
 
     if case["sensor"] == "file":

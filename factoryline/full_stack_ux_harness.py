@@ -713,7 +713,6 @@ def _visual_text(value, maximum=512):
 
 
 def _visual_number(value, low, high, *, integer=True):
-
     if (
         isinstance(value, bool)
         or not isinstance(value, int if integer else (int, float))
@@ -724,7 +723,6 @@ def _visual_number(value, low, high, *, integer=True):
 
 
 def _visual_binding(root, binding, *, missing=False):
-
     if not isinstance(binding, dict) or set(binding) not in (
         {"path", "sha256"},
         {"path", "sha256", "kind"},
@@ -746,7 +744,6 @@ def _visual_binding(root, binding, *, missing=False):
 
 
 def _visual_origin(url):
-
     parsed = urlsplit(url)
     if (
         parsed.scheme != "http"
@@ -816,7 +813,6 @@ def _visual_contract_files(root, value):
 
 
 def _visual_browser_contract(browser):
-
     _visual_keys(browser, "executable version platform width height")
     for key in ("executable", "version", "platform"):
         _visual_text(browser[key])
@@ -854,7 +850,6 @@ def _visual_case_contract(root, case):
 
 
 def _visual_action_contract(case):
-
     if case["action"] is not None:
         _visual_keys(case["action"], "selector")
         _visual_text(case["action"]["selector"])
@@ -894,7 +889,6 @@ def _visual_action_contract(case):
 
 
 def _visual_token_contract(token):
-
     _visual_keys(token, "selector property value")
     for value in token.values():
         _visual_text(value)
@@ -1058,7 +1052,6 @@ def _visual_child(root, contract_path, pin, directory):
 
 
 def _visual_capture(browser, root, output, contract, case, index):
-
     settings = contract["browser"]
     setup = time.monotonic()
     context = browser.new_context(
@@ -1238,7 +1231,6 @@ def _visual_action(page, case, target, deadline, responses):
 
 
 def _visual_click(page, case, target, deadline, responses):
-
     if case["action"] is None:
         return
     control = page.locator(case["element"]["selector"]).and_(
@@ -1331,7 +1323,6 @@ def _visual_style(page, token):
 
 
 def _visual_pixel(root, baseline, screenshot, threshold):
-
     from PIL import Image, ImageChops
 
     if baseline is None or not _visual_path(root, baseline["path"]).exists():
@@ -1574,7 +1565,6 @@ def _visual_partial_artifacts(root, directory):
 
 
 def _visual_accessible(snapshot, expected):
-
     match = re.match(r'^- ([a-z][a-z0-9-]*)\s+("(?:[^"\\]|\\.)*")', snapshot)
     return bool(
         match

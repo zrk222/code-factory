@@ -74,7 +74,6 @@ def _mutation_identity(activation, proof):
 
 
 def _mutation_operator(original):
-
     try:
         node = ast.parse(original).body[0]
     except (SyntaxError, ValueError, IndexError, RecursionError):

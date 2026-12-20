@@ -561,7 +561,6 @@ def _http_authentication(args: Any, environ: Any, mcp_error: type[Exception]):
 
 
 def _run_mcp_http(args: Any) -> int:
-
     from .mcp import McpError, _resolve_http_origins, create_streamable_http_server
 
     auth_kwargs, auth_description = _http_authentication(args, os.environ, McpError)

@@ -348,7 +348,6 @@ def _trusted_core_configured_bindings(core, sources, configurations):
 def _trusted_core_source_binding(
     row, *, configuration=False, database_configuration=False
 ):
-
     if not isinstance(row, dict):
         return None
     path, digest = row.get("path"), row.get("sha256")
@@ -476,7 +475,6 @@ def _trusted_core_tenant_arguments(core, audit):
 def _trusted_core_native_security_rows(
     captured, tenant, audit, fixture_bindings=None, *, provisional_exclusions=None
 ):
-
     calls, argument_bindings, applies = tenant
     native_rows = []
     proof = provisional_exclusions if fixture_bindings is not None else None

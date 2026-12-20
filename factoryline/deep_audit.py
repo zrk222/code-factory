@@ -1535,7 +1535,6 @@ def _zap_candidate_report(directory, lane):
 
 
 def _zap_candidate_findings(reports, lane, inventory):
-
     sources = {item["path"]: item["sha256"] for item in inventory["files"]}
     routes = {item["id"]: item for item in lane["native_target"]["routes"]}
     findings = []
@@ -2222,7 +2221,6 @@ def _native_replay_remaining(deadline, engine):
 
 
 def _codeql_replay_receipt(raw, facts, request):
-
     _validate_runner_facts(facts, facts["timeout_seconds"])
     if not _osv_replay_process_valid(raw, facts):
         raise RuntimeAuditError("E_CODEQL_REPLAY", "native replay execution failed")
@@ -3121,7 +3119,6 @@ def _lineage_lane_obligation_accounting(
 
 
 def _lineage_family_accounting(plan, lanes):
-
     result = []
     for family in sorted(EXECUTION_FAMILIES):
         family_lanes = sorted(
@@ -4847,7 +4844,6 @@ def _run_native_profile(
 
 
 def _native_challenge_executor():
-
     return execute_native_challenge
 
 
@@ -5115,7 +5111,6 @@ def _zap_validate_target_watch(watch):
 
 
 def _zap_target_base_url(target):
-
     readiness_url = _zap_target_url(target)
     return readiness_url.removesuffix(target["readiness_path"])
 

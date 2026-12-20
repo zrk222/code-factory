@@ -1379,7 +1379,6 @@ def _prestige_dossier_ready(value: dict) -> bool:
 
 
 def _first_proof_ready(value: dict) -> bool:
-
     return value.get("status") == "CAUGHT" and value.get(
         "receipt_sha256"
     ) == compat_sha(

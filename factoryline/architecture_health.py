@@ -1346,7 +1346,9 @@ def evaluate_architecture_health(
         root / "factoryline", report=modularity
     )
     metrics["largest_import_cycle"] = metrics["import_coupling"]["largest_import_cycle"]
-    metrics["function_local_imports"] = metrics["import_coupling"]["function_local_imports"]
+    metrics["function_local_imports"] = metrics["import_coupling"][
+        "function_local_imports"
+    ]
     metrics["modularity"] = modularity
     metrics["at_capacity"] = [
         key

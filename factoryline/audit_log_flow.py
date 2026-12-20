@@ -27,7 +27,6 @@ def audit_log_source_findings(relative, tree, nodes, aliases):
         security_call_name,
     )
 
-
     tree._security_log_provider_stable = log_security_provider_stable(
         tree, aliases, nodes
     )

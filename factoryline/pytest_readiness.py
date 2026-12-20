@@ -3725,7 +3725,6 @@ def _probe_cli_result(probe, args):
 
 
 def _cli_parser():
-
     parser = argparse.ArgumentParser(
         description=(
             "Run an explicit local assertion, call, attribute, or mypy transfer probe; "

@@ -215,7 +215,6 @@ from .pickle_model_audit import (
     _provider_v2_instance_state_cost as _provider_v2_instance_state_cost,
 )
 from . import node_span as _finite_source_span
-from dataclasses import replace
 from functools import lru_cache
 from pathlib import PurePosixPath
 import json
@@ -494,6 +493,7 @@ def _security_structural_builtin_value(expression, environment, request_aliases)
         or receiver.content_unknown
     ):
         return None
+    from dataclasses import replace
 
     if incoming == outgoing:
         return receiver
@@ -702,6 +702,7 @@ def _structural_helper_invalid_reason(source_index, index, path, callee_path, fu
 
 
 def _structural_unknown_return(summary, call, path, value_type, projection_type):
+    from dataclasses import replace
 
     unknown = value_type(
         unknown=True, trace=(_security_flow_step(call, "NO_RETURN_PROJECTION"),)
@@ -2776,7 +2777,6 @@ def finite_literal_eval_input_witness(node, call_name, *, source_bytes, source_p
 
 
 def _finite_template_program_hash(program, value):
-
     if (
         not isinstance(value, str)
         or not value.isidentifier()
@@ -5824,7 +5824,6 @@ def _fixed_eval_definition_rows(final_state, history):
 
 
 def _fixed_eval_proof(sink, call_span, source_bytes, source_path, states, history):
-
     final = states.get(sink.args[0].id)
     if final is None or final["kind"] != "IMMUTABLE_STRING":
         return {}

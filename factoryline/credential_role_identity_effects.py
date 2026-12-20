@@ -19,9 +19,6 @@ from . import credential_role_constructor_provider as _class_binding
 from . import credential_role_identity_effects as _identity_effects
 from . import credential_role_constructor_provider as _scope_bindings
 from .import_context import bind_fingerprint_epoch
-from dataclasses import replace
-from string import Formatter
-from types import FunctionType
 from . import credential_role_constructor_provider as provider
 from . import credential_role_identity_effects as effects
 from . import finite_capture
@@ -40,6 +37,8 @@ from .finite_capture import captured_value_use_closure
 from .finite_capture import evaluate_helper_flow
 from .import_context import import_resolution_helpers
 from .pytest_collection_audit import captured_pytest_configuration
+from string import Formatter
+from types import FunctionType
 
 
 @dataclass(frozen=True)
@@ -384,7 +383,6 @@ def resolve_source_identity_call(
 def _source_identity_binding_check(
     index, call, path, callee_path, function, providers, audit, deferred
 ):
-
     terminal_provider_mutation = provider._captured_terminal_provider_mutation
 
     def generation():
@@ -490,7 +488,6 @@ def _bind_source_identity_call(call, index, callee_path, function):
 
 
 def _source_call_head_shadowed(call, index, path, audit):
-
     head = call.func
     while isinstance(head, ast.Attribute):
         head = head.value
@@ -894,6 +891,7 @@ def _value_with_trace(value, node, operation):
 
 
 def _unproved_return_binding(value, call):
+    from dataclasses import replace
 
     return replace(
         _value_with_trace(value, call, "UNPROVED_HELPER_PROVIDER"),
@@ -2443,7 +2441,6 @@ def _module_binding_is_exact(class_ref, expression, path, index, imports, classe
 
 
 def _class_chain(index, class_ref, imports, classes, audit):
-
     return class_chain(index, class_ref[0], class_ref[1], imports, classes, audit)
 
 
@@ -3393,7 +3390,6 @@ def _fixture_class_maps(index):
 
 
 def _fixture_chain(index, path, owner, maps, terminal, contract, *, protected=()):
-
     chain = _class_binding.resolve_class_chain_with_terminals(
         index["source"],
         path,
@@ -5777,7 +5773,6 @@ def _security_structural_request_value(expression, leaf, value_type):
 def _security_structural_summary_context(
     call, function, roots, path, index, source_resolved, callee_path
 ):
-
     if (
         not isinstance(call, ast.Call)
         or not isinstance(function, ast.FunctionDef)

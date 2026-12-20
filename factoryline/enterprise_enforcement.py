@@ -1443,7 +1443,6 @@ def _import_service_activation_payload(
     home: str | Path | None = None,
     save_binding: bool = True,
 ) -> tuple[Any, bool]:
-
     with tempfile.TemporaryDirectory() as tmp:
         envelope_path = Path(tmp) / "entitlement.json"
         trust_root_path = Path(tmp) / "trust-root.json"

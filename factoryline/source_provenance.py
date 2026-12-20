@@ -16,7 +16,6 @@ from .finite_capture import (
     finite_provider_attribute_write_index,
     finite_scope_binding_candidate,
 )
-from collections import deque
 from . import captured_security_audit as capture
 from .captured_security_audit import _captured_call_provider
 from .captured_security_audit import _captured_named_provider_unchanged
@@ -30,6 +29,7 @@ from .security_configuration import _canonical
 from .security_configuration import _relative_binding
 from .semantic_credential_sensor import _auth_literal_nodes
 from .semantic_credential_sensor import _signing_source_span
+from collections import deque
 
 
 @lru_cache(maxsize=512)
@@ -1659,7 +1659,6 @@ class _LiteralConsumers(_FiniteInputCapture):
         )
 
     def _router_wrapper_consumers(self, path, owner, method):
-
         return _memo(
             self,
             "router_wrapper_cache",
@@ -2982,7 +2981,6 @@ class _LiteralConsumers(_FiniteInputCapture):
         return self._provider_is_unmodified("httpx", {"AsyncClient", "ASGITransport"})
 
     def _public_assertion(self, path, node, parent):
-
         return public_json_assertion(self, path, node, parent)
 
     def _primitive_assertion(self, path, node, parent):
@@ -3144,7 +3142,6 @@ class _LiteralConsumers(_FiniteInputCapture):
         ]
 
     def _walk(self, node):
-
         skip = (ast.expr_context, ast.operator, ast.unaryop, ast.boolop, ast.cmpop)
         ast_cls, list_cls = ast.AST, list
         todo = deque([node])
@@ -3429,7 +3426,6 @@ def finite_template_witness(relative, node, call_name, root, sources, profile):
 
 
 def _finite_template_facts(relative, node, call_name, profile):
-
     if call_name not in {"exec", "builtins.exec"} or not isinstance(node, ast.Call):
         return None
     ledger = profile.get("finite_template_inputs", {})
@@ -4381,7 +4377,6 @@ def _oauth_service_known_method_inspection(index, path, node):
 
 
 def _oauth_service_import_slot_unchanged(index, path, name, providers, *, readonly=()):
-
     return _captured_named_provider_unchanged(
         index,
         path,
@@ -4816,7 +4811,6 @@ def _oauth_service_context(index, path, block, function, receiver, aliases, prov
 def _oauth_service_http(
     index, path, post, function, receiver, aliases, session, body, response
 ):
-
     if [kw.arg for kw in post.keywords] not in ([], ["headers"]):
         return None
     if not _oauth_service_context(
@@ -5427,7 +5421,6 @@ def _module_functions(tree):
 
 
 def _consumer_witness(tree, declaration, aliases):
-
     name = declaration.targets[0].id
     for function in _module_functions(tree):
         for call in _own_scope(function):

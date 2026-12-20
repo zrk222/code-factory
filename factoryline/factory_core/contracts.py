@@ -111,7 +111,6 @@ def _audit_projection(row):
 
 
 def _audit_read(path, suffix):
-
     for name in (".factory", "live" + suffix, "auto-audit", "status.json"):
         path = path / name
         info = path.lstat()

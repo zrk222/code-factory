@@ -203,7 +203,6 @@ def _jev_workspace_path(root, value, *, required=False):
 
 
 def _jev_review_command(args, root):
-
     from .live_activity import jev_report_name
 
     cases = _jev_workspace_path(root, args.cases, required=True)

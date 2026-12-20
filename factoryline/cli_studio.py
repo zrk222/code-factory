@@ -34,18 +34,16 @@ from .studio_evidence import (
     _shadow_receipt_path,
     _workflow_id,
 )
-from threading import Lock
-from time import monotonic
-from urllib.parse import urlsplit
-import errno
-import re
-import stat
-from . import __version__
 from . import compat_sha
 from . import sha256_hex
 from . import utc_iso
 from .studio_evidence import _guided_path
 from .studio_evidence import verify_hsf_decision
+from threading import Lock
+from urllib.parse import urlsplit
+import errno
+import re
+import stat
 
 
 def add_parser(sub) -> None:
@@ -206,7 +204,6 @@ def _decision_evidence_change(path: Path) -> bool:
 
 
 def _decision_evidence_source(root: Path, path: Path) -> Path:
-
     specs = root / path.parents[2] / "specs"
     matches = []
     for source in specs.iterdir() if specs.is_dir() else ():
@@ -426,7 +423,6 @@ def _run_decisions(root: Path, base: str | None, selected: str | None = None) ->
 
 
 def _shadow_active(root: Path, reference: dict) -> dict:
-
     record = json.loads(_shadow_pin(root, reference), object_pairs_hook=_oracle_object)
     source = record["source"]["path"]
     workflow = record["workflow"]
@@ -885,6 +881,7 @@ class _ViewerUnavailable(OSError):
     """A safe startup diagnostic shared by doctor and the actual Live launcher."""
 
     def __init__(self, reason, state="UNREACHABLE"):
+        from . import __version__
 
         action = "Run factory doctor --strict and retry in the same workspace."
         if state != "UNREACHABLE":
@@ -1356,7 +1353,6 @@ class LiveAssistant:
         verdict: str | None = None,
         elapsed_ms: int | None = None,
     ) -> None:
-
         self.history.append(
             {
                 "at": utc_iso(),
@@ -1662,6 +1658,7 @@ class LiveAssistant:
 def _assisted_live(root, directory, options):
     """Serve one foreground workspace with a fixed, offline staged action."""
     from concurrent.futures import ThreadPoolExecutor
+    from time import monotonic
     from .cli_first_lap import staged_session
     from .repo_coordination import _check_git
 

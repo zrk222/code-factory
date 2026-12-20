@@ -65,7 +65,6 @@ from .credential_role_identity_effects import (
     security_value_helper_epoch,
 )
 from types import FunctionType
-from pathlib import Path
 from . import credential_role_constructor_provider as credential_role_scope_bindings
 from . import credential_role_constructor_provider as provider
 from . import credential_role_constructor_provider as scopes
@@ -169,7 +168,6 @@ class _SelectedReceiverState:
     """Compose existing source, constructor, ownership and effect proofs."""
 
     def __init__(self, field, index, path):
-
         self.field, self.index, self.path = field, index, path
         self.tree, self.parents = index.snapshots[path], index.parents[path]
         self.method, self.owner = source_scope(field, self.parents)
@@ -2286,7 +2284,6 @@ def record_projection(index, path, aliases):
 
 
 def _record_helpers():
-
     values = tuple(
         value
         for module in (consumers, scopes, sensor)
@@ -2536,7 +2533,6 @@ def _module_capabilities(path, imports, classes):
 
 
 def _capability_helpers():
-
     return (
         _capability_uses,
         _module_capabilities,
@@ -4018,7 +4014,6 @@ class CapturedOriginProjection:
     """
 
     def __init__(self, index, project_leaf, max_states=512, max_depth=12):
-
         self.index, self.project_leaf = index, project_leaf
         self.max_states, self.max_depth = max_states, max_depth
         self.context, self._active, self._depth, self._states = (), set(), 0, 0
@@ -4397,6 +4392,7 @@ class CapturedOriginProjection:
 
     def _symbol_bindings(self, chain, inventory=None):
         """Close captured incoming object and callable exports with one bounded graph."""
+        from pathlib import Path
         from .mock_fixture_provenance import _django_name
 
         bindings = {
@@ -4454,7 +4450,6 @@ class CapturedOriginProjection:
         readonly_call=None,
         inventory_projector=None,
     ):
-
         immutable = value.scalar_kind in {"text", "bytes", "integer", "boolean", "none"}
         covered = set()
         inventory = self._finite_import_inventory()
@@ -5606,7 +5601,7 @@ class _SourceTestScope:
 
     def configured_settings_invocations(self, selected, profile=None):
         """Collect source-bound test owners selected by the declared runner."""
-
+        from pathlib import Path
 
         maps = self.audit._legacy._fixture_class_maps(self.index)
         if maps is None:

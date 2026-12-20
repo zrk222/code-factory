@@ -149,15 +149,14 @@ from .import_context import (
     import_context_metadata as import_context_metadata,
     native_import_profile as native_import_profile,
 )
-from hashlib import sha256 as _sha256
-from types import SimpleNamespace
-import inspect
-import sqlite3
 from .import_context import _db_python_local_refactor_identity_functions
 from .security_configuration import _canonical
 from .security_configuration import _relative_binding
 from .semantic_credential_sensor import literal_exec_rejected as analyze
 from .semantic_credential_sensor import literal_exec_rejected as exec_sensor
+from types import SimpleNamespace
+import inspect
+import sqlite3
 
 
 try:
@@ -2683,7 +2682,6 @@ def _sanitizer_path_overlaps(path, attribute, expected):
 
 
 def _sanitizer_provider_mutated(module, call, aliases, expected, head, audit):
-
     from . import finite_capture, tree_index
 
     nodes, parents = tree_index(module)
@@ -3716,6 +3714,7 @@ def database_structure(
 
 def _database_structure(sources, dialect, migration_order, python_trees=None):
     """Project database facts, optionally reusing only invocation-owned trees."""
+    from hashlib import sha256 as _sha256
 
     global _DB_CACHE_BYTES
 
@@ -4306,7 +4305,6 @@ def _db_parse_sql(sqlglot, text, dialect):
 
 
 def _db_parse_sqlite(sqlglot, text):
-
     tokens = sqlglot.Dialect.get_or_raise("sqlite").tokenize(text)
     statements, start, semicolons = [], 0, 0
     for token in tokens:

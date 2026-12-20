@@ -665,7 +665,6 @@ def _inline(value: object, limit: int = 120, *, nowrap: bool = False) -> str:
 
 
 def _badge(label: str, message: str, color: str, logo: str = "") -> str:
-
     def part(text: str) -> str:
         return quote(text.replace("-", "--").replace("_", "__"), safe="")
 

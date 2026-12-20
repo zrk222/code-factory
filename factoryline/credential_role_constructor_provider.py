@@ -2656,7 +2656,6 @@ def _captured_terminal_provider_mutation(
     additional_bindings=(),
     readonly_nodes=(),
 ):
-
     providers = ((canonical, local_binding), *additional_bindings)
     covered_contexts = set()
     for path, tree in index.snapshots.items():

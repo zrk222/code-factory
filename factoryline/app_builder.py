@@ -34,8 +34,8 @@ from .product_missions import (
     execute_mission_repair,
     verify_mission_candidate,
 )
-from itertools import islice
 from .redteam_bridge import lane_sabotage
+from itertools import islice
 
 APP_SCHEMA = "factory.app_blueprint.v1"
 STUDIO_JOURNEY_SCHEMA = "factory.studio.journey.v1"

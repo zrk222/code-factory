@@ -974,7 +974,10 @@ def module_regressions(baseline: Path, current: dict) -> list[str]:
                 drops.append(
                     f"{name}.{key} {old} -> {new} ({before[key]} -> {after[key]})"
                 )
-    old, new = (sum(r["local_imports"] for r in s["modules"].values()) for s in (previous, current))
+    old, new = (
+        sum(r["local_imports"] for r in s["modules"].values())
+        for s in (previous, current)
+    )
     if new > old:
         drops.append(f"function-local imports grew {old} -> {new}")
     return drops

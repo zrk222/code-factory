@@ -7,7 +7,6 @@ from hashlib import sha256
 import json
 from typing import Any, Callable, Mapping
 from . import is_sha256_hex as _is_sha256
-from pathlib import Path
 
 
 class JevClassificationError(ValueError):
@@ -233,6 +232,7 @@ def _span_review_material(
     root: Any, binding_request: Mapping[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Re-read a span request's bound local evidence before constructing review input."""
+    from pathlib import Path
     from .analysis_evidence import (
         SPAN_REQUEST_SCHEMA,
         evaluate_spans,
@@ -297,6 +297,7 @@ def _semantic_criteria(bound):
 
 
 def _semantic_reference(root, bound, descriptor, cache):
+    from pathlib import Path
     from .analysis_evidence import _span_read
 
     _require_fields(

@@ -10,10 +10,10 @@ from threading import Lock
 from typing import Any
 
 from . import sha256_hex as _guided_digest
-import ast
-import re
 from . import canonical_sha
 from . import sha256_hex
+import ast
+import re
 
 
 _ORACLE_INPUTS = {
@@ -380,7 +380,6 @@ def _oracle_object(pairs: list[tuple[str, object]]) -> dict:
 
 
 def _oracle_pins(raw: bytes, source_hash: str) -> dict:
-
     data = json.loads(raw, object_pairs_hook=_oracle_object)
     digests = {"source_sha256", "expected_output_sha256", *_ORACLE_INPUTS}
     if (
@@ -399,7 +398,6 @@ def _oracle_pins(raw: bytes, source_hash: str) -> dict:
 
 
 def _oracle_files(root: Path, source: Path, workflow: str, pins: dict) -> dict:
-
     folder = source.parent.parent / "oracle-evidence" / workflow
     evidence = {}
     for name, (filename, limit) in _ORACLE_INPUTS.items():
@@ -427,7 +425,6 @@ def _oracle_fields(raw: bytes) -> dict:
 
 def _oracle_replay(stage: Path, fields: dict, pins: dict) -> str:
     from hsf.runtime import Orchestrator
-
 
     artifact = stage / _ORACLE_INPUTS["artifact"][0]
     result = Orchestrator(
@@ -535,7 +532,6 @@ def _shadow_read(root: Path, relative: str, limit: int = 1_048_576) -> bytes:
 
 
 def _shadow_pin(root: Path, reference: dict) -> bytes:
-
     if not isinstance(reference, dict) or set(reference) != {"path", "sha256"}:
         raise ValueError("HSF shadow requires exact evidence references")
     raw = _shadow_read(root, reference["path"])
@@ -615,7 +611,6 @@ def _shadow_inputs(root: Path, active: dict, pins: dict) -> dict:
 
 
 def _shadow_cases(raw: bytes) -> dict[str, tuple[str, str]]:
-
     cases = {}
     for line in raw.splitlines():
         if not line.strip():

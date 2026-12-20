@@ -728,7 +728,6 @@ class HostedPRAssuranceService:
         }
 
     def _registered_repair_inputs(self, current, tenant_id, repair_id):
-
         authorize(current, "repair.execute", tenant_id)
         target = self.control.get_hosted_repair(tenant_id, repair_id)
         if target["requester"] != current.subject:

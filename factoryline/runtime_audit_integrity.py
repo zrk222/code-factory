@@ -2073,7 +2073,6 @@ def _pickle_direct_serializer_imports_closed(
     *,
     serializer_namespace_only=False,
 ):
-
     return pickle_serializer_imports_closed(
         module,
         scope,
