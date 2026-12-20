@@ -6,6 +6,7 @@ import json as _json
 import sys as _sys
 from datetime import datetime as _datetime, timezone as _timezone
 from importlib import import_module as _import_module
+from operator import itemgetter as _itemgetter
 from pathlib import Path as _Path
 from types import ModuleType as _ModuleType
 
@@ -345,12 +346,24 @@ def _source_binding_helpers():
     return (_source_call_signature, _bind_source_call)
 
 
+def _live_module(module):
+    """Resolve a module name, waiting while another thread still initializes it.
+
+    A plain sys.modules lookup could return a half-built namespace; the import
+    system's per-module lock (re-entrant for the importing thread) prevents it.
+    """
+    if not isinstance(module, str):
+        return module
+    found = _sys.modules.get(module)
+    if found is None or getattr(
+        getattr(found, "__spec__", None), "_initializing", False
+    ):
+        found = _import_module(module)
+    return found
+
+
 def _namespace(module):
-    if isinstance(module, str):
-        try:
-            module = _sys.modules[module]
-        except KeyError:
-            module = _import_module(module)
+    module = _live_module(module)
     return module.__name__, module.__dict__
 
 
@@ -420,36 +433,37 @@ def module_helpers(
         return _plain_values(modules, prefix, kind, own)
     found = []
     for module in modules:
-        owner, namespace = _namespace(module)
-        # Filter by key first and sort only the matches: same order as sorting
-        # the whole namespace, without paying for it on every cache hit.
+        module = _live_module(module)
+        owner = module.__name__
+        # One atomic C-level copy: a concurrent delete cannot fail the lookup,
+        # and patches made before the call stay visible.
+        snapshot = vars(module).copy()
         if prefix:
-            keys = [k for k in namespace if k.startswith(prefix) or k in names]
-        elif names:
-            keys = (
-                [k for k in names if k in namespace]
-                if ordered
-                else [k for k in namespace if k in names]
-            )
-        else:
-            keys = list(namespace)
-        if ordered:
-            keys.sort()
-        entries = [(k, namespace[k]) for k in keys]
-        if kind is callable:
-            entries = [item for item in entries if callable(item[1])]
-        elif kind is not None:
-            entries = [item for item in entries if isinstance(item[1], kind)]
-        if own:
-            entries = [
-                item
-                for item in entries
-                if getattr(item[1], "__module__", None) == owner
+            pairs = [
+                (k, v)
+                for k, v in snapshot.items()
+                if k.startswith(prefix) or k in names
             ]
-        found += entries
+        elif names and ordered:
+            pairs = [(k, snapshot[k]) for k in names if k in snapshot]
+        elif names:
+            pairs = [(k, v) for k, v in snapshot.items() if k in names]
+        else:
+            pairs = list(snapshot.items())
+        if kind is callable:
+            pairs = [pair for pair in pairs if callable(pair[1])]
+        elif kind is not None:
+            pairs = [pair for pair in pairs if isinstance(pair[1], kind)]
+        if own:
+            pairs = [
+                pair for pair in pairs if getattr(pair[1], "__module__", None) == owner
+            ]
+        if ordered:
+            pairs.sort(key=_itemgetter(0))
+        found += pairs
     if form == "items":
         return tuple(found)
-    return tuple(key if form == "names" else value for key, value in found)
+    return tuple(map(_itemgetter(0 if form == "names" else 1), found))
 
 
 _REQUIRED = object()

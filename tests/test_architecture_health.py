@@ -2258,3 +2258,72 @@ def test_module_helpers_match_the_reference_loop_for_every_filter(monkeypatch):
                                 assert actual == expected, (prefix, options)
                                 checked += 1
     assert checked == 4 * 3 * 2 * 2 * 2 * 3 * 3
+
+
+def test_module_helpers_wait_for_a_module_another_thread_is_importing(
+    tmp_path, monkeypatch
+):
+    import threading
+
+    (tmp_path / "cf_paused_events.py").write_text(
+        "import threading\nstarted = threading.Event()\nrelease = threading.Event()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "cf_paused_module.py").write_text(
+        "import cf_paused_events as events\n"
+        "def f():\n    return 1\n"
+        "events.started.set()\n"
+        "events.release.wait(10)\n"
+        "def g():\n    return 2\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for name in ("cf_paused_events", "cf_paused_module"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    import cf_paused_events as events
+
+    importer = threading.Thread(target=__import__, args=("cf_paused_module",))
+    importer.start()
+    assert events.started.wait(10)
+    seen = {}
+    reader = threading.Thread(
+        target=lambda: seen.update(
+            names=module_helpers(
+                "cf_paused_module", own=True, ordered=True, form="names"
+            )
+        )
+    )
+    reader.start()
+    reader.join(0.2)
+    assert reader.is_alive(), "the reader must wait for the import to finish"
+    events.release.set()
+    importer.join(10)
+    reader.join(10)
+    assert seen["names"] == ("f", "g")
+
+
+def test_ordered_module_helpers_survive_concurrent_rebinding():
+    import threading
+
+    module = types.ModuleType("cf_churn_module")
+    module.__dict__.update({f"h{index}": (lambda: None) for index in range(50)})
+    stop = threading.Event()
+
+    def churn():
+        while not stop.is_set():
+            module.__dict__.pop("h0", None)
+            module.h0 = lambda: None
+
+    worker = threading.Thread(target=churn)
+    previous = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    worker.start()
+    try:
+        for _ in range(2000):
+            names = module_helpers(module, ordered=True, form="names")
+            assert list(names) == sorted(names)
+            module_helpers(module, names=("h0", "h1"), ordered=True)
+    finally:
+        stop.set()
+        worker.join(5)
+        sys.setswitchinterval(previous)
