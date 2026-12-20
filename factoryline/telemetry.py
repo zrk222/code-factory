@@ -165,6 +165,51 @@ def _measurement(db, key, amount, reply):
     return str(row[0]) if row else None
 
 
+def _shared_checkout(root):
+    """Require Git's reciprocal pointers, not just a caller-supplied .git file."""
+    from .repo_coordination import _ordinary_review_files, _review_bytes
+
+    marker = root / ".git"
+    if marker.is_dir() and not marker.is_symlink():
+        return marker.resolve(strict=True)
+    pointer = _review_bytes(root, marker, 4096).strip()
+    if not pointer.startswith(b"gitdir: "):
+        raise ValueError("Not a linked worktree")
+    private = Path(os.fsdecode(pointer[8:]))
+    shared = private.parent.parent
+    if not private.is_absolute() or not _ordinary_review_files(
+        root, private / "index", private / "HEAD", shared
+    ):
+        raise ValueError("Unverified worktree")
+    back = _review_bytes(shared, private / "gitdir", 4096).strip()
+    if Path(os.fsdecode(back)) != marker:
+        raise ValueError("Worktree moved")
+    return shared.resolve(strict=True)
+
+
+def _linked_session_root(root, home, session):
+    """Find the pinned host session's checkout without searching transcript files."""
+    from itertools import islice
+    from .repo_coordination import _review_bytes
+
+    shared = _shared_checkout(root)
+    with os.scandir(home / "sessions") as entries:
+        for entry in islice(entries, 128):
+            path = Path(entry.path)
+            if path.suffix != ".json" or not path.stem.isdecimal():
+                continue
+            try:
+                row = json.loads(_review_bytes(home, path, 32768))
+                if row["sessionId"] != session or str(row["pid"]) != path.stem:
+                    continue
+                source = Path(row["cwd"])
+                if source.is_absolute() and _shared_checkout(source) == shared:
+                    return source
+            except (KeyError, OSError, TypeError, ValueError, RecursionError):
+                continue
+    raise ValueError("No matching Claude workspace")
+
+
 def _reply_page(stream, offset, decode):
     """Advance only over complete rows. Bound both backlog work and row size."""
     stream.seek(offset)

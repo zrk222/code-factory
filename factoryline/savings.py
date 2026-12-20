@@ -841,10 +841,14 @@ def _usage_time(value):
 
 
 def _claude_latest(root, home, session):
-    from .telemetry import read_reply_window
+    from .telemetry import _linked_session_root, read_reply_window
 
     project = re.sub(r"[^a-zA-Z0-9]", "-", str(root))
     path = home / "projects" / project / (session + ".jsonl")
+    if not path.exists():
+        root = _linked_session_root(root, home, session)
+        project = re.sub(r"[^a-zA-Z0-9]", "-", str(root))
+        path = home / "projects" / project / (session + ".jsonl")
 
     def decode(line):
         row = json.loads(line)

@@ -7455,6 +7455,52 @@ def test_install_meter_isolates_editor_usage_and_shared_report_ids(
     assert other["comparison"]["lifetime"]["full"] == "190"
 
 
+def test_claude_live_follows_only_reciprocal_git_worktrees(tmp_path, monkeypatch):
+    import re
+    from datetime import datetime, timezone
+    from factoryline import savings, live_activity as live
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / ".claude"))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "active")
+    home = tmp_path / ".claude"
+    source, linked = tmp_path / "primary", tmp_path / "linked"
+    linked.mkdir()
+    private = source / ".git/worktrees/linked"
+    private.mkdir(parents=True)
+    (private / "commondir").write_bytes(b"../..\n")
+    (private / "gitdir").write_text(
+        (linked / ".git").as_posix() + "\n", encoding="utf8"
+    )
+    (linked / ".git").write_text(
+        "gitdir: " + private.as_posix() + "\n", encoding="utf8"
+    )
+    (home / "sessions").mkdir(parents=True)
+    (home / "sessions/1234.json").write_text(
+        json.dumps(dict(sessionId="active", cwd=str(source), pid=1234)), encoding="utf8"
+    )
+    project = home / "projects" / re.sub("[^a-zA-Z0-9]", "-", str(source))
+    project.mkdir(parents=True)
+    event = dict(
+        type="assistant",
+        sessionId="active",
+        cwd=str(source),
+        timestamp=datetime.now(timezone.utc).isoformat(),
+        message=dict(
+            role="assistant", id="msg-one", usage=dict(input_tokens=24, output_tokens=6)
+        ),
+    )
+    (project / "active.jsonl").write_text(json.dumps(event) + "\n", encoding="utf8")
+    with live.app_scope("claude-" + hashlib.sha256(b"active").hexdigest()[:12]):
+        assert live._usage_views(linked)["session_tokens"] == "30"
+        assert live._usage_views(source)["meter_totals"]["install"] == "30"
+        (private / "gitdir").write_text("elsewhere/.git", encoding="utf8")
+        savings._native_snapshot.cache_clear()
+        assert not live._usage_views(linked).get("native_usage")
+        assert not live._usage_views(tmp_path).get("native_usage")
+
+
 def test_read_reply_window_recovers_rotation_and_anonymous_tail(tmp_path, monkeypatch):
     import time
     from factoryline import telemetry

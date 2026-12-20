@@ -1759,11 +1759,10 @@ def _host_rows(store):
             if len(inputs) >= 4096 or identity is None:
                 raise ValueError("Invalid host counter inventory")
             inputs.append((entry.path, identity))
-    return list(
-        _project_counters(
-            inputs, lambda pair: _display_counter(*pair), _display_counter, batch_size=8
-        )
+    counters = _project_counters(
+        inputs, lambda pair: _display_counter(*pair), _display_counter, batch_size=8
     )
+    return list(counters)
 
 
 def _detail_totals(rows):
