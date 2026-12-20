@@ -194,7 +194,12 @@ Use the same delivery redirect for both. The annual price must recur each
 year at USD 13,995 cents. Automatic tax is off on both links.
 Keep signing material out of version control. Pin the public issuer key separately.
 The adapter targets one named seat, issuer `https://code-factory-entitlements.vercel.app`
-and versions 0.52.7 through 0.53.0. Review these before deploying under a different host.
+and versions 0.52.7 through 0.54.2. Review these before deploying under a different host.
+For both plans the receiver requires one complete subscription item, its configured
+USD price and interval, and a matching paid invoice covering at least the plan price.
+Each claimed key follows its original subscription, including across renewals.
+If a legacy invoice lacks amount or currency, replay the signed paid invoice before
+issuing a new seat. An ambiguous legacy key requires support review.
 
 Initialize the dedicated Neon database with `DATABASE_URL` set only for this process.
 Run the following command from the repository root with the deployment and test
