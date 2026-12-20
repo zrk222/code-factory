@@ -130,7 +130,7 @@ def _decision_rows(workflow: str, raw: bytes) -> list[str]:
     import yaml
 
     try:
-        document = yaml.safe_load(raw)
+        document = yaml.load(raw, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     except yaml.YAMLError as exc:
         raise ValueError("Malformed decision table source") from exc
     return [
@@ -176,7 +176,7 @@ def _workflow_id(text: str) -> str | None:
     import yaml
 
     try:
-        data = yaml.safe_load(text)
+        data = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     except yaml.YAMLError as exc:
         if "workflow_spec" in text:
             raise ValueError("malformed HSF workflow YAML") from exc

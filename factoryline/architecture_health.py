@@ -17,6 +17,7 @@ from .architecture_guard import (
     find_oversized_tracked_files,
     measure_import_coupling,
     module_regressions,
+    tracked_file_sizes,
 )
 
 DEFAULT_POLICY_NAME = "architecture-policy.json"
@@ -58,9 +59,14 @@ def _tracked_files(root: Path) -> list[Path]:
     ]
 
 
-def _relative_tracked_paths(root: Path, files: list[Path] | None = None) -> list[str]:
+def _relative_tracked_paths(
+    root: Path,
+    files: list[Path] | None = None,
+    sizes: dict[Path, int] | None = None,
+) -> list[str]:
     files = _tracked_files(root) if files is None else files
-    return [path.relative_to(root).as_posix() for path in files if path.exists()]
+    present = tracked_file_sizes(files) if sizes is None else sizes
+    return [path.relative_to(root).as_posix() for path in files if path in present]
 
 
 def _version(root: Path) -> str | None:
@@ -845,8 +851,10 @@ def _script_and_evidence_metrics(root: Path, relative: list[str]) -> dict[str, i
     }
 
 
-def _collect_architecture_health(root: Path, files: list[Path]) -> dict[str, Any]:
-    relative = _relative_tracked_paths(root, files)
+def _collect_architecture_health(
+    root: Path, files: list[Path], sizes: dict[Path, int] | None = None
+) -> dict[str, Any]:
+    relative = _relative_tracked_paths(root, files, sizes)
     markdown = [name for name in relative if name.lower().endswith(".md")]
     python = [name for name in relative if name.lower().endswith(".py")]
     implementation_modules = [
@@ -1324,7 +1332,8 @@ def evaluate_architecture_health(
     policy_path = (policy_path or (root / DEFAULT_POLICY_NAME)).resolve()
     policy_bytes, policy = _load_architecture_policy(policy_path)
     tracked_paths = _tracked_files(root)
-    snapshot = _collect_architecture_health(root, tracked_paths)
+    sizes = tracked_file_sizes(tracked_paths)
+    snapshot = _collect_architecture_health(root, tracked_paths, sizes)
     metrics = snapshot["metrics"]
     budgets = policy.get("budgets", {})
     file_size_report, file_size_findings = evaluate_file_size_guard(
@@ -1344,7 +1353,7 @@ def evaluate_architecture_health(
         and value is not None
         and metrics.get(key[4:]) == value
     ]
-    oversized = find_oversized_tracked_files(root, tracked_paths)
+    oversized = find_oversized_tracked_files(root, tracked_paths, sizes=sizes)
     metrics["oversized_tracked_files"] = oversized
     counts = modularity["counts"]
     total = sum(counts.values())

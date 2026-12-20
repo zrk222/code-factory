@@ -7,7 +7,6 @@ makes the factory portable: any IDE/agent/OS that can run a subprocess can drive
 """
 
 from __future__ import annotations
-import shutil
 import json
 import hashlib
 import os
@@ -45,7 +44,7 @@ from .protocol import (
     DECISION_HANDOFF_ARGS,
     DEFAULT_CHAIN as DEFAULT_CHAIN,
 )
-from .protocol import receipt_stage as _receipt_stage
+from .protocol import cached_which, receipt_stage as _receipt_stage
 from .meter import MeterLog, StageTiming, stopwatch
 from .attribution import Attribution, rollup_attributions as rollup_attributions
 from .agent_contract import AgentContractError, validate_agent_contract
@@ -69,7 +68,7 @@ def detect() -> list[ModuleStatus]:
             ModuleStatus(
                 name=name,
                 cli=meta["cli"],
-                installed=shutil.which(meta["cli"]) is not None,
+                installed=cached_which(meta["cli"]) is not None,
                 role=meta["role"],
             )
         )
