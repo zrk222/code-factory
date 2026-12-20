@@ -2882,6 +2882,25 @@ def _stub_scanner_package(tmp_path, mode):
     return package, module
 
 
+def test_whole_workspace_collection_policy_is_confined_to_static_child(tmp_path):
+    import gc
+    import time
+    from factoryline.assembly_process import _spawn_check_child
+
+    def capture(_executable, args, _package, **kwargs):
+        assert args[:2] == ["-I", "-c"]
+        return args[2]
+
+    before = gc.get_threshold()
+    for flags in (("--static-only",), ("--staged",), ("--deep",)):
+        launch = _spawn_check_child(
+            tmp_path, time.monotonic() + 30, "scan", flags, tmp_path, capture
+        )
+        assert ("gc.set_threshold" in launch) == (flags == ("--static-only",))
+        assert "gc.disable" not in launch
+    assert gc.get_threshold() == before
+
+
 def test_staged_worker_lock_respects_deadline(tmp_path):
     import time
     from factoryline.assembly_process import _StagedScanWorker
@@ -2973,9 +2992,12 @@ def test_staged_worker_timeout_confirms_cleanup_of_the_whole_process_tree(tmp_pa
         assert result["reason"] == "stage timed out"
         assert result["cleanup_confirmed"] is True
         time.sleep(0.5)
-        size = beat.stat().st_size if beat.exists() else 0
+        # A directory entry can lag the last closed write on Windows. Read
+        # through a fresh handle and require proof the descendant actually ran.
+        heartbeat = beat.read_bytes()
+        assert heartbeat and heartbeat.strip(b".") == b""
         time.sleep(0.6)
-        assert (beat.stat().st_size if beat.exists() else 0) == size
+        assert beat.read_bytes() == heartbeat
     finally:
         worker.close()
 
@@ -2992,6 +3014,92 @@ def test_wait_briefly_returns_when_the_child_exits():
     while child.poll() is None:
         _wait_briefly(child, [], quantum=5)
     assert time.monotonic() - started < 4
+
+
+@pytest.mark.parametrize("phase", ["launch", "observer"])
+def test_cli_deadline_includes_launch_and_observer(tmp_path, monkeypatch, phase):
+    import sys
+    import time
+    from types import SimpleNamespace
+
+    from factoryline import assembly_process as ap
+
+    offset = 0
+    monkeypatch.setattr(
+        ap,
+        "time",
+        SimpleNamespace(monotonic=lambda: time.monotonic() + offset, sleep=time.sleep),
+    )
+    launch = ap._launch
+
+    def delayed_launch(*args, **kwargs):
+        nonlocal offset
+        result = launch(*args, **kwargs)
+        if phase == "launch":
+            offset = 60
+        return result
+
+    def observer(_identity):
+        nonlocal offset
+        if phase == "observer":
+            offset = 60
+
+    monkeypatch.setattr(ap, "_launch", delayed_launch)
+    monkeypatch.setattr(ap, "_process_creation_identity", lambda _pid: "test identity")
+    result = ap.run_cli_detailed(
+        sys.executable, ["-c", "pass"], tmp_path, timeout=5, started_observer=observer
+    )
+    assert result["reason"] == "stage timed out"
+    assert result["ok"] is False
+    assert result["cleanup_confirmed"] is True
+
+
+def test_cli_monitor_rejects_late_exit_observation(monkeypatch):
+    from threading import Event
+    from types import SimpleNamespace
+
+    from factoryline import assembly_process as ap
+
+    now = 1.0
+
+    def poll():
+        nonlocal now
+        now = 3.0
+        return 0
+
+    monkeypatch.setattr(ap, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(ap, "_observe_descendants", lambda *_: None)
+    assert ap._monitor(SimpleNamespace(poll=poll), None, [], Event(), None, 2) == (
+        "stage timed out"
+    )
+
+
+def test_cli_reader_joins_share_cleanup_budget(monkeypatch):
+    from types import SimpleNamespace
+
+    from factoryline import assembly_process as ap
+
+    now = 10.0
+    waits = []
+
+    class Reader:
+        def join(self, timeout):
+            nonlocal now
+            waits.append(timeout)
+            now += timeout
+
+        def is_alive(self):
+            return True
+
+    monkeypatch.setattr(ap, "_stop", lambda *_: True)
+    monkeypatch.setattr(ap, "time", SimpleNamespace(monotonic=lambda: now))
+    result = ap._finish_result(
+        SimpleNamespace(returncode=0), None, [Reader(), Reader()], [b"", b""], ""
+    )
+    assert waits == [2, 0]
+    assert result["cleanup_confirmed"] is False
+    assert result["streams_closed"] is False
+    assert result["ok"] is False
 
 
 @pytest.mark.parametrize("planned, workers", [(1, 1), (2, 2), (2, 1)])
@@ -3734,6 +3842,60 @@ def test_cached_which_reflects_path_changes(tmp_path, monkeypatch, change):
             # A write in the same clock tick leaves the directory time unchanged.
             os.utime(first, ns=(before.st_atime_ns, before.st_mtime_ns))
         assert protocol.cached_which(name) == str(earlier)
+
+
+@pytest.mark.parametrize("extensions", [None, "", ".CMD;.EXE"])
+def test_cached_which_windows_extension_priority(tmp_path, monkeypatch, extensions):
+    import os
+    import shutil
+    from factoryline.protocol import cached_which
+
+    if os.name != "nt":
+        pytest.skip("Windows PATHEXT semantics")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    if extensions is None:
+        monkeypatch.delenv("PATHEXT", raising=False)
+    else:
+        monkeypatch.setenv("PATHEXT", extensions)
+    (tmp_path / "toolx.exe").touch()
+    assert cached_which("toolx") == shutil.which("toolx")
+    preferred = tmp_path / ("toolx.cmd" if extensions else "toolx.com")
+    before = tmp_path.stat()
+    preferred.touch()
+    os.utime(tmp_path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert Path(cached_which("toolx")) == preferred
+
+
+def test_which_candidates_bound_directory_reads_and_recover(tmp_path, monkeypatch):
+    import os
+    from contextlib import nullcontext
+    from factoryline import protocol
+
+    names = ("toolx.exe", "toolx.cmd")
+    (tmp_path / names[0]).touch(mode=0o755)
+    (tmp_path / names[1]).mkdir()
+    expected = (names[0],)
+    assert protocol._which_candidates(str(tmp_path), names) == expected
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "access", lambda path, mode: False)
+        assert protocol._which_candidates(str(tmp_path), names) == ()
+    with monkeypatch.context() as patch:
+        patch.setattr(os.path, "isfile", lambda _: pytest.fail("redundant probe"))
+        assert protocol._which_candidates(str(tmp_path), ("no.exe", "no.cmd")) == ()
+        assert protocol._which_candidates(str(tmp_path / "absent"), names) == ()
+
+    def crowded():
+        for _ in range(257):
+            yield Path("unrelated")
+        pytest.fail("unbounded PATH enumeration")
+
+    def denied(_):
+        raise PermissionError
+
+    for scan in (lambda _: nullcontext(crowded()), denied):
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "scandir", scan)
+            assert protocol._which_candidates(str(tmp_path), names) == expected
 
 
 @pytest.mark.parametrize("confirmed", [True, False])

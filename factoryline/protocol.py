@@ -14,6 +14,7 @@ from enum import Enum
 from pathlib import Path
 
 from . import CodedError, __version__
+from .worker_budget import _which_candidates, _which_names
 from . import compat_sha as _identity_sha
 from ._build_provenance import SOURCE_COMMIT
 from urllib.parse import quote
@@ -213,40 +214,38 @@ def package_version(package: str) -> str | None:
 _WHICH_CACHE: dict[tuple[object, ...], tuple[tuple, str]] = {}
 
 
-def _which_names(name: str) -> tuple[str, ...]:
-    if os.name != "nt":
-        return (name,)
-    extensions = os.environ.get("PATHEXT", "").split(os.pathsep)
-    return (name, *(name + extension for extension in extensions if extension))
-
-
 def _which_signature(name: str, path: str, hit: str) -> tuple:
     directories = [os.getcwd(), *path.split(os.pathsep)]
     stop = os.path.normcase(os.path.dirname(os.path.abspath(hit)))
     names = _which_names(name)
     signature = []
-    for directory in directories:
-        try:
-            stat = os.stat(directory or ".")
-            stamp = (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns)
-        except OSError:
-            stamp = None
-        # Directory times can miss a write in the same clock tick (Windows),
-        # so each candidate's presence and permission are recorded as well.
-        candidates = tuple(
-            (os.path.isfile(candidate), os.access(candidate, os.X_OK))
-            for candidate in (os.path.join(directory, item) for item in names)
-        )
-        signature.append((stamp, candidates))
+    for directory in dict.fromkeys(directories):
+        signature.append(_which_candidates(directory or ".", names))
         if os.path.normcase(os.path.abspath(directory or ".")) == stop:
             break
     return tuple(signature)
 
 
+def _requires_native_lookup(name: str) -> bool:
+    """Defer default Windows suffixes, explicit paths and 8.3 aliases to Python."""
+    return os.name == "nt" and (
+        not os.getenv("PATHEXT") or bool(os.path.dirname(name)) or "~" in name
+    )
+
+
 def cached_which(name: str) -> str | None:
     """Reuse successful lookups until PATH contents or permissions change."""
+    if _requires_native_lookup(name):
+        return shutil.which(name)
     path = os.environ.get("PATH", os.defpath)
-    key = (shutil.which, name, path, os.environ.get("PATHEXT"), os.getcwd())
+    key = (
+        shutil.which,
+        name,
+        path,
+        os.environ.get("PATHEXT"),
+        os.getcwd(),
+        "NoDefaultCurrentDirectoryInExePath" in os.environ,
+    )
     cached = _WHICH_CACHE.get(key)
     if cached is not None:
         previous, hit = cached

@@ -29,6 +29,9 @@ Try a test challenge here. In your own checkout, use Guided for your first local
 
 [10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
 
+<!-- cf-live-sample -->
+**More room for code in your prompt.** In one Codex session and one Claude Code session, 30 distinct reports used **309,004 tokens** in full. Their briefs used **7,574**. That's [301,430 fewer tokens (97.5%)](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#codex-and-claude-code) for the reports alone.
+
 A short brief can leave more room for code in your next prompt. In a three-report CLI sample, CF briefs used [35,253 fewer input tokens](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session) (36,124 to 871) and kept every verdict.
 
 **Would your tests catch a broken feature?**
@@ -74,7 +77,7 @@ CodeRabbit can consume completed neutral GitHub Check output when configured. PR
 ## Try a local check
 
 ```sh
-python -m pip install factoryline-code-factory==0.54.2
+python -m pip install factoryline-code-factory==0.55.0
 factory first-proof --root .
 ```
 
@@ -88,7 +91,7 @@ The optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/main/
 
 ## Versions and limits
 
-[Code Factory 0.54.2](https://github.com/zrk222/code-factory/releases/tag/v0.54.2)
+[Code Factory 0.55.0](https://github.com/zrk222/code-factory/releases/tag/v0.55.0)
 is the core used in the install example. Editor packages ship separately.
 [Release channels](https://github.com/zrk222/code-factory/blob/main/docs/RELEASE_CHANNELS.md).
 

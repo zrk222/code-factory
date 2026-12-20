@@ -1101,6 +1101,93 @@ def test_oracle_source_input_facade_matches_bound_helper(tmp_path):
     assert review_audits._oracle_source_inputs(tmp_path, [path]) == expected
 
 
+def test_database_symbols_ignore_stale_sidecars_and_recheck_mutations():
+    import ast
+
+    from factoryline import intent_quality as db
+
+    tree = ast.parse("import sqlite3")
+    tree._oracle_source_sha256 = "a" * 64
+    assert db._db_python_symbols(tree) == ({"sqlite3": "sqlite3"}, set())
+    tree.body.extend(ast.parse("sqlite3.connect = fake").body)
+    assert db._db_python_symbols(tree)[1] == {"sqlite3"}
+    tree.body.pop()
+    tree.body[0].names[0].asname = "local"
+    tree._db_python_symbols_cache = ("a" * 64, {"forged": "sqlite3"}, set())
+    assert db._db_python_symbols(tree) == ({"local": "sqlite3"}, set())
+    db._clear_analysis_sidecars(tree)
+    assert not hasattr(tree, "_db_python_symbols_cache")
+    for assignment in ("alias = sqlite3", "alias: object = sqlite3"):
+        assert db._db_python_symbols(ast.parse("import sqlite3\n" + assignment))[1] == {
+            "sqlite3"
+        }
+
+
+def test_db_projection_keeps_walk_local_and_bounded_even_on_error(monkeypatch):
+    import ast
+    from factoryline import intent_quality as db
+
+    tree = ast.parse("import sqlite3")
+    seen = []
+
+    def project(*args):
+        state = db._DB_PROJECTION.get()
+        seen.append(state)
+        nodes = db._db_module_nodes(tree)
+        assert nodes == tuple(ast.walk(tree))
+        assert db._db_module_nodes(tree) is nodes
+        db._db_python_symbols(tree)[0].clear()
+        assert db._db_python_symbols(tree)[0] == {"sqlite3": "sqlite3"}
+        state.remaining = 0
+        other = ast.parse("import sqlite3 as local")
+        assert db._db_python_symbols(other)[0] == {"local": "sqlite3"}
+        assert other not in state.nodes and other not in state.symbols
+        raise RuntimeError("projection interrupted")
+
+    monkeypatch.setattr(db, "_db_extract", project)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        db._db_project_sources({}, None, None, "postgres", {}, [])
+    assert db._DB_PROJECTION.get() is None
+    assert not seen[0].nodes and not seen[0].symbols
+
+
+def test_db_query_plan_skips_only_modules_without_receiver_or_execute(monkeypatch):
+    import ast
+    from factoryline import intent_quality as db
+
+    visited = []
+    original = db._db_python_query_native
+
+    def track(tree, path, *args, **kwargs):
+        visited.append(path)
+        return original(tree, path, *args, **kwargs)
+
+    monkeypatch.setattr(db, "_db_python_query_native", track)
+    monkeypatch.setattr(db, "_DB_CACHE", {})
+    sources = {
+        "plain.py": b"def show(x): return x.upper()",
+        "consumer.py": b"def run(client): client.execute('SELECT 1')",
+        "open_db.py": b"import sqlite3 as driver\ncon = driver.connect(':memory:')\npass_on(con)",
+        "migrate.py": b"op.create_table('items')",
+    }
+    result = db.database_structure(sources, "sqlite")
+    assert set(visited) == {"consumer.py", "open_db.py"}
+    assert "python_execute_receiver_unproven:consumer.py" in result["gaps"]
+    assert "python_migration_unimplemented:migrate.py" in result["gaps"]
+    assert any(gap.endswith(":open_db.py") for gap in result["gaps"])
+    for source, name in (
+        ("read()", "_db_callee_context"),
+        ("def run(): pass", "_db_field_contexts"),
+    ):
+        tree = ast.parse(source)
+        setattr(
+            tree.body[0].value if name == "_db_callee_context" else tree.body[0],
+            name,
+            {"bound": True},
+        )
+        assert db._db_query_candidate(tree)
+
+
 def test_oracle_database_projection_reuses_only_fresh_owned_tree(tmp_path, monkeypatch):
     import ast
 
@@ -7847,6 +7934,53 @@ def test_spawned_provider_fingerprint_transfer(tmp_path, monkeypatch):
     assert calls == [after[path]] and recomputed != fingerprints
     assert security_snapshot_model(tmp_path, fresh, retained, reused) is not None
     assert calls[-1] is fresh[path]
+
+
+def test_captured_snapshot_model_fingerprints_once_and_public_model_revalidates(
+    tmp_path, monkeypatch
+):
+    import ast
+
+    from factoryline import credential_role_constructor_provider as provider
+    from factoryline import review_audits as audit
+
+    path = tmp_path / "app.py"
+    retained = {path: b"value = 1\n"}
+    trees = {path: ast.parse(retained[path])}
+    calls = []
+    original = audit._oracle_tree_fingerprint
+
+    def observe(tree):
+        calls.append(tree)
+        return original(tree)
+
+    monkeypatch.setattr(audit, "_oracle_tree_fingerprint", observe)
+    fingerprints, model = provider._captured_security_snapshot_model(
+        audit, tmp_path, trees, retained, own=True
+    )
+    assert calls == [trees[path]]
+    assert model is not None and model.producer_fingerprints == fingerprints
+    assert provider._captured_security_snapshot_model(
+        audit, tmp_path, trees, retained, own=False
+    ) == (fingerprints, None)
+    text = {path: "value = 1\n"}
+    assert provider._captured_security_snapshot_model(
+        audit, tmp_path, trees, text, own=True
+    ) == (fingerprints, None)
+    # Caller-supplied trees and digests always go through public validation.
+    calls.clear()
+    assert provider.security_snapshot_model(tmp_path, trees, retained, fingerprints)
+    assert calls == [trees[path]]
+    replaced = {path: ast.parse(b"value = 2\n")}
+    assert (
+        provider.security_snapshot_model(tmp_path, replaced, retained, fingerprints)
+        is None
+    )
+    trees[path].body[0].value.value = 2
+    assert (
+        provider.security_snapshot_model(tmp_path, trees, retained, fingerprints)
+        is None
+    )
 
 
 def test_spawned_provider_rejects_incomplete_or_mismatched_model(tmp_path):

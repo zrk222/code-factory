@@ -30,7 +30,10 @@ from .prd_grill import (
     require_clear as require_clear,
 )
 from . import database_context_audit, migration
+from . import fast_ast_nodes
 from .database_context_audit import (
+    _DB_PROJECTION,
+    _db_module_nodes,
     _db_alter,
     _db_alter_action,
     _db_apply_column_constraint,
@@ -2723,6 +2726,14 @@ def sanitizer_provider_unchanged(call, aliases, expected, module_for):
     return not cache[key]
 
 
+def _sql_execute_call(call):
+    return (
+        isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "execute"
+    )
+
+
 def unsafe_sql_driver(
     call,
     requests,
@@ -2746,13 +2757,7 @@ def unsafe_sql_driver(
         scoped_aliases,
         resolve_call,
     )
-    if (
-        driver is None
-        and isinstance(call, ast.Call)
-        and isinstance(call.func, ast.Attribute)
-        and call.func.attr == "execute"
-        and call.args
-    ):
+    if driver is None and _sql_execute_call(call) and call.args:
         driver = proven_cursor(call.func.value)
     if driver is None:
         return None
@@ -2778,6 +2783,8 @@ def scoped_unsafe_sql_driver(
     is_tainted,
 ):
     """Apply scoped aliases before resolving a request-tainted SQL sink."""
+    if not _sql_execute_call(call):
+        return None
     scope = getattr(call, "_security_lexical_scope", None)
     statement = getattr(call, "_security_flow_statement", None)
     return unsafe_sql_driver(
@@ -2820,11 +2827,7 @@ def sql_sink_driver(
     call, aliases, connection_names, cursor_names, scope_aliases, resolve_call
 ):
     """Resolve a supported execute receiver to its proven SQL driver."""
-    if (
-        not isinstance(call, ast.Call)
-        or not isinstance(call.func, ast.Attribute)
-        or call.func.attr != "execute"
-    ):
+    if not _sql_execute_call(call):
         return None
     receiver = call.func.value
     driver = sql_cursor_driver(
@@ -3671,8 +3674,6 @@ def _oracle_source_snapshots(
             tree._oracle_source_sha256 = sha256(data).hexdigest()
             for node in tree.body:
                 node._oracle_layout = None
-            from . import fast_ast_nodes
-
             for node in fast_ast_nodes(tree):
                 node.__dict__["_scan_bound_names"] = None
             snapshots[path] = tree
@@ -3684,7 +3685,7 @@ def _oracle_source_snapshots(
 def _clear_analysis_sidecars(tree):
     """Remove transient oracle and security annotations before tree reuse."""
     preserved = {"_oracle_source_lines", "_oracle_source_sha256"}
-    prefixes = ("_oracle_", "_scan_", "_security_", "_implementation_")
+    prefixes = ("_oracle_", "_scan_", "_security_", "_implementation_", "_db_")
     ast_cls, list_cls = ast.AST, list
     pending = [tree]
     while pending:
@@ -3743,7 +3744,7 @@ def _database_structure(sources, dialect, migration_order, python_trees=None):
     cached = _db_cache_read(cache_key)
     if cached is not None:
         return cached
-    tables, operations, queries = _db_extract(
+    tables, operations, queries = _db_project_sources(
         inputs, sqlglot, exp, dialect_key, python_trees, gaps
     )
     _db_migration_order_gaps(inputs, operations, normalized_order, gaps)
@@ -3887,6 +3888,9 @@ def _db_code_identity(inspect, digest_fn):
         _db_apply_migration_order,
         _db_load_parser,
         _db_code_identity,
+        _db_project_sources,
+        _db_module_nodes,
+        fast_ast_nodes,
         _db_cache_key,
         _db_cache_read,
         _db_cache_write,
@@ -3926,6 +3930,7 @@ def _db_code_identity(inspect, digest_fn):
         _db_index_fact,
         _DatabaseParserLogFilter,
         _db_read_python,
+        _db_query_candidate,
         _db_python_symbols,
         _db_python_initial_symbols,
         _db_python_direct_module_effect,
@@ -4092,6 +4097,18 @@ def _db_cache_write(key, serialized):
             _DB_CACHE_BYTES -= len(removed)
         _DB_CACHE[key] = serialized
         _DB_CACHE_BYTES += len(serialized)
+
+
+def _db_project_sources(inputs, sqlglot, exp, dialect, python_trees, gaps):
+    """Keep at most 3M node references (~23 MiB on 64-bit) for this projection."""
+    scope = SimpleNamespace(nodes={}, symbols={}, remaining=3_000_000)
+    token = _DB_PROJECTION.set(scope)
+    try:
+        return _db_extract(inputs, sqlglot, exp, dialect, python_trees, gaps)
+    finally:
+        _DB_PROJECTION.reset(token)
+        scope.nodes.clear()
+        scope.symbols.clear()
 
 
 def _db_extract(inputs, sqlglot, exp, dialect, python_trees, gaps):
@@ -4408,7 +4425,7 @@ def _db_python_has_unimplemented_migration(tree):
         and isinstance(node.func, ast.Attribute)
         and node.func.attr
         in {"create_table", "add_column", "drop_table", "create_index"}
-        for node in ast.walk(tree)
+        for node in _db_module_nodes(tree)
     )
 
 
@@ -4503,7 +4520,7 @@ def _db_python_check_calls(tree, path, symbols, shadowed, gaps):
         "sqlalchemy.orm.declarative_base",
         "sqlalchemy.ext.declarative.declarative_base",
     }
-    for node in ast.walk(tree):
+    for node in _db_module_nodes(tree):
         if not isinstance(node, ast.Call):
             continue
         resolved = _db_python_resolve(node.func, symbols, shadowed)
@@ -4516,9 +4533,25 @@ def _db_python_check_calls(tree, path, symbols, shadowed, gaps):
             gaps.append("unsupported_sqlalchemy_call:" + path)
 
 
+def _db_query_candidate(tree):
+    """With no driver symbols, only an execute site or bound context can contribute."""
+    for node in _db_module_nodes(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "execute":
+            return True
+        if isinstance(node, ast.Call) and getattr(node, "_db_callee_context", None):
+            return True
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and getattr(
+            node, "_db_field_contexts", None
+        ):
+            return True
+    return False
+
+
 def _db_python_query(
     tree, path, digest, symbols, shadowed, dialect, sqlglot, exp, queries, gaps
 ):
+    if not symbols and not _db_query_candidate(tree):
+        return
     return _db_python_query_native(
         tree,
         path,

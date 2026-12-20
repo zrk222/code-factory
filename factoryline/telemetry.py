@@ -115,6 +115,10 @@ def _bind_meter_host(db, key, host):
     db.execute(
         "CREATE TABLE IF NOT EXISTS brief_owners (session TEXT, digest TEXT, PRIMARY KEY(session,digest))"
     )
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS brief_latest (session TEXT PRIMARY KEY, digest TEXT,"
+        " sequence INTEGER, at_ms INTEGER, repeated INTEGER)"
+    )
     if db.execute(
         "INSERT OR IGNORE INTO meter_hosts VALUES (?,?)", (key, host)
     ).rowcount:
@@ -137,10 +141,24 @@ def _meter_comparison(db, key, host):
     ):
         n, full, brief = db.execute(query + clause, (value,)).fetchone()
         totals[period] = dict(pairs=n, full=str(full or 0), brief=str(brief or 0))
+    latest = db.execute(
+        "SELECT sequence, at_ms, repeated, original, brief FROM brief_latest "
+        "JOIN briefs USING(digest) WHERE brief_latest.session=?",
+        (key,),
+    ).fetchone()
+    if latest:
+        sequence, at_ms, repeated, full, brief = latest
+        totals["latest"] = dict(
+            sequence=sequence,
+            at_ms=at_ms,
+            repeated=bool(repeated),
+            full=str(full),
+            brief=str(brief),
+        )
     return totals if totals["lifetime"]["pairs"] else None
 
 
-def _record_reports(db, key, reports):
+def _record_reports(db, key, reports, live_event):
     for digest, full, brief in reports:
         if not (len(digest) == 64 and bytes.fromhex(digest).hex() == digest):
             raise ValueError("Invalid report digest")
@@ -149,7 +167,17 @@ def _record_reports(db, key, reports):
         db.execute(
             "INSERT OR IGNORE INTO briefs VALUES (?,?,?,?)", (digest, key, full, brief)
         )
-        db.execute("INSERT OR IGNORE INTO brief_owners VALUES (?,?)", (key, digest))
+        added = db.execute(
+            "INSERT OR IGNORE INTO brief_owners VALUES (?,?)", (key, digest)
+        ).rowcount
+        if live_event:
+            # One replaceable sample per editor session. Totals stay deduplicated.
+            db.execute(
+                "INSERT INTO brief_latest VALUES (?,?,1,?,?) ON CONFLICT(session) "
+                "DO UPDATE SET digest=excluded.digest, sequence=sequence+1, "
+                "at_ms=excluded.at_ms, repeated=excluded.repeated",
+                (key, digest, time.time_ns() // 1_000_000, not added),
+            )
 
 
 def _observed_replies(db, key, readings):
@@ -308,7 +336,7 @@ def read_reply_window(path, session, decode):
             return rows[-1] if rows else None
 
 
-def install_totals(folder, app, amount, reports=(), *, reply=None):
+def install_totals(folder, app, amount, reports=(), *, reply=None, live_event=False):
     """Count growth across sessions of the same editor on this installation."""
     if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
         return None
@@ -324,7 +352,7 @@ def install_totals(folder, app, amount, reports=(), *, reply=None):
             db.execute("BEGIN IMMEDIATE")
             _bind_meter_host(db, key, host)
             session = _measurement(db, key, amount, reply)
-            _record_reports(db, key, reports)
+            _record_reports(db, key, reports, live_event)
             total = db.execute(
                 "SELECT SUM(peak-base) FROM counters JOIN meter_hosts USING(session) WHERE host=?",
                 (host,),
@@ -394,6 +422,8 @@ def project_usage(app, views):
     if native and native["source"] in ("codex", "claude"):
         views["native_usage"] = native.copy()
         totals = _native_totals(app, views["native_usage"])
+        if totals is None and native["source"] == "claude" and not native.get("reply"):
+            totals = _session_reports(app)
     else:
         totals = _session_reports(app)
     if not totals:

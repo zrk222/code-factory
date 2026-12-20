@@ -447,6 +447,36 @@ def test_source_factory_uses_canonical_call_contract():
     assert source_session_factories(tree, {"requests": "requests"}) == {"factory"}
 
 
+@pytest.mark.parametrize("change", ["ast", "bytes", "binding"])
+def test_memo_freshness_checks_source_without_rebuilding_parents(
+    tmp_path, monkeypatch, change
+):
+    from factoryline import import_context
+
+    path = tmp_path / "client.py"
+    raw = SOURCE.encode()
+    tree = ast.parse(raw)
+    digest = hashlib.sha256(raw).hexdigest()
+    tree._oracle_source_sha256 = digest
+    index = SourceSnapshotIndex(tmp_path, {path: tree}, {path: raw}, {path: digest})
+    assert index.validate(path)
+    assert index.parents[path][id(tree.body[0])] is tree
+    memo = provider.ClassChainMemo(index, {}, {}, audit)
+
+    def unexpected_walk(node):
+        pytest.fail("freshness revalidation built a throwaway parent map")
+
+    monkeypatch.setattr(import_context, "_direct_ast_children", unexpected_walk)
+    assert memo.valid()
+    if change == "ast":
+        tree.body[0].name = "Different"
+    elif change == "bytes":
+        index.source_bytes[path] += b"# changed"
+    else:
+        tree._oracle_source_sha256 = "0" * 64
+    assert not memo.valid()
+
+
 def test_session_context_validates_lazy_source_before_parent_lookup(tmp_path):
     path = tmp_path / "client.py"
     raw = (

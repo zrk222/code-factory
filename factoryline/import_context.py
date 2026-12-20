@@ -33,6 +33,8 @@ from copy import deepcopy
 from collections import OrderedDict, defaultdict
 
 from .database_context_audit import (
+    _DB_PROJECTION,
+    _db_module_nodes,
     _db_python_call as _db_python_call,
     _db_python_sql_literal as _db_python_sql_literal,
     _db_python_is_text_call as _db_python_is_text_call,
@@ -3390,12 +3392,13 @@ def _security_fixpoint_loop_findings(
 
 
 def _db_python_symbols(tree):
-    source_sha = getattr(tree, "_oracle_source_sha256", None)
-    if source_sha:
-        cached = getattr(tree, "_db_python_symbols_cache", None)
-        if cached is not None and cached[0] == source_sha:
-            return dict(cached[1]), set(cached[2])
-    nodes = tuple(ast.walk(tree))
+    scope = _DB_PROJECTION.get()
+    if scope is not None and tree in scope.symbols:
+        symbols, shadowed = scope.symbols[tree]
+        return dict(symbols), set(shadowed)
+    if not any(_db_import_bindings(stmt) for stmt in tree.body):
+        return {}, set()
+    nodes = _db_module_nodes(tree)
     symbols, seen, import_counts = _db_python_initial_symbols(tree, nodes)
     bound = set()
     mutated_modules = set()
@@ -3435,8 +3438,8 @@ def _db_python_symbols(tree):
         | {name for name, count in seen.items() if count > 1}
         | {name for name, count in import_counts.items() if count > 1}
     ) & symbols.keys()
-    if source_sha:
-        tree._db_python_symbols_cache = (source_sha, dict(symbols), frozenset(mutated))
+    if scope is not None and tree in scope.nodes:
+        scope.symbols[tree] = dict(symbols), frozenset(mutated)
     return symbols, mutated
 
 
@@ -3447,6 +3450,8 @@ def _db_python_initial_symbols(tree, nodes):
             seen[local] = seen.get(local, 0) + 1
             symbols[local] = qualified
     for node in nodes:
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
         for local in _db_python_import_names(node):
             import_counts[local] = import_counts.get(local, 0) + 1
     return symbols, seen, import_counts
@@ -3635,24 +3640,29 @@ def _db_python_call_contexts(unique, import_module):
     rows = [(module, *row[:2]) for module, row in unique.items()]
     project_trees = [(module, tree) for module, _, tree in rows]
     for module, path, tree in rows:
-        for node in ast.walk(tree):
+        nodes = _db_module_nodes(tree)
+        for node in nodes:
             if isinstance(node, ast.Call):
                 node.__dict__.pop("_db_callee_context", None)
         digest = getattr(tree, "_db_source_sha256", None)
         if not isinstance(digest, str):
             continue
         symbols, shadowed = _db_python_symbols(tree)
-        nodes = tuple(ast.walk(tree))
+        has_execute = any(
+            isinstance(n, ast.Attribute) and n.attr == "execute" for n in nodes
+        )
         for node in tree.body:
             if not isinstance(node, ast.FunctionDef) or node.decorator_list:
                 continue
             connect = _db_python_returned_sqlite_connect(node, symbols, shadowed, nodes)
-            if connect is None and not _db_python_resource_function(node, tree):
+            if connect is None and (
+                not has_execute or not _db_python_resource_function(node, tree)
+            ):
                 continue
             functions[module, node.name] = (node, path, digest, tree, module, connect)
     for module, path, tree in rows:
         digest = getattr(tree, "_db_source_sha256", None)
-        if not isinstance(digest, str):
+        if not functions or not isinstance(digest, str):
             continue
         _db_python_bind_tree_calls(
             module, path, tree, digest, functions, project_trees, import_module
@@ -3662,24 +3672,30 @@ def _db_python_call_contexts(unique, import_module):
 def _db_python_bind_tree_calls(
     module, path, tree, digest, functions, project_trees, import_module
 ):
-    if not functions:
-        return
-    parents = {
-        child: parent
-        for parent in ast.walk(tree)
-        for child in ast.iter_child_nodes(parent)
-    }
+    nodes = _db_module_nodes(tree)
     # Resolve only matching imports, preserving duplicates and lexical order.
     imports = defaultdict(list)
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.ImportFrom):
-            for local in {alias.asname or alias.name for alias in node.names}:
+            provider = import_module(module, node)
+            for local in {
+                a.asname or a.name
+                for a in node.names
+                if (provider, a.name) in functions
+            }:
                 imports[local].append(node)
+    parents = {}
+    if imports:
+        parents = {
+            child: parent for parent in nodes for child in ast.iter_child_nodes(parent)
+        }
     stability = {}
-    for call in ast.walk(tree):
+    for call in nodes:
         if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
             continue
         local = call.func.id
+        if local not in imports and (module, local) not in functions:
+            continue
         options = _db_python_call_options(
             module,
             local,
@@ -3762,11 +3778,11 @@ def _db_python_resource_function(node, tree):
             and n.func.attr == "execute"
             and isinstance(n.func.value, ast.Name)
             and n.func.value.id in parameters
-            for n in ast.walk(node)
+            for n in _iter_ast_nodes(node)
         )
         and sum(
             isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name == node.name
-            for n in ast.walk(tree)
+            for n in _db_module_nodes(tree)
         )
         == 1
     )
@@ -4429,7 +4445,7 @@ def _db_python_scope_calls_native(
             )
         pending.extend(
             (child, False, None)
-            for child in reversed(list(ast.iter_child_nodes(current)))
+            for child in reversed(list(_direct_ast_children(current)))
         )
 
 
@@ -4450,6 +4466,8 @@ def _db_python_evaluated_argument_escapes(
     call, before, connections, bindings, gaps, path
 ):
     """Retain escaped argument provenance without reviving a closed receiver."""
+    if not before:
+        return
     arguments = call.args + [keyword.value for keyword in call.keywords]
     escaped = set().union(
         *(_db_python_escaped_receivers(argument, before) for argument in arguments)
@@ -4543,6 +4561,8 @@ def _db_python_call_effects(
     gaps,
     execute,
 ):
+    if not connections:
+        return
     arguments = list(current.args) + [keyword.value for keyword in current.keywords]
     handled, readonly = _db_python_transfer_call(
         current,
@@ -4605,13 +4625,12 @@ def _db_python_comprehension_scope(
 ):
     escaped = set()
     first = current.generators[0].iter if current.generators else None
-    first_nodes = set(ast.walk(first)) if first is not None else set()
+    nodes = tuple(_iter_ast_nodes(current))
+    first_nodes = set(_iter_ast_nodes(first)) if first is not None else set()
     parents = {
-        child: parent
-        for parent in ast.walk(current)
-        for child in ast.iter_child_nodes(parent)
+        child: parent for parent in nodes for child in _direct_ast_children(parent)
     }
-    for candidate in ast.walk(current):
+    for candidate in nodes:
         if (
             isinstance(candidate, ast.Name)
             and isinstance(candidate.ctx, ast.Load)
@@ -4643,23 +4662,12 @@ def _db_python_comprehension_scope(
         gaps.append("python_connection_escape_schema_unknown:" + path)
     executes = [
         candidate
-        for candidate in ast.walk(current)
+        for candidate in nodes
         if isinstance(candidate, ast.Call)
         and isinstance(candidate.func, ast.Attribute)
         and (candidate.func.attr == "execute")
     ]
-    first_executes = (
-        [
-            candidate
-            for candidate in ast.walk(first)
-            if isinstance(candidate, ast.Call)
-            and isinstance(candidate.func, ast.Attribute)
-            and (candidate.func.attr == "execute")
-        ]
-        if first is not None
-        else []
-    )
-    if executes and len(executes) == len(first_executes):
+    if executes and all(candidate in first_nodes for candidate in executes):
         _db_python_scope_calls_native(
             first,
             path,
@@ -4677,14 +4685,7 @@ def _db_python_comprehension_scope(
             execute=execute,
         )
         return
-    if any(
-        (
-            isinstance(candidate, ast.Call)
-            and isinstance(candidate.func, ast.Attribute)
-            and (candidate.func.attr == "execute")
-            for candidate in ast.walk(current)
-        )
-    ):
+    if executes:
         gaps.append("python_execute_comprehension_scope_unsupported:" + path)
     return
 

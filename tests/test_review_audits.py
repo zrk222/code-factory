@@ -6289,6 +6289,31 @@ def test_security_scan_reuses_projected_source_bytes_on_cache_miss_and_hit(
     assert len(reads) == 3
 
 
+@pytest.mark.parametrize(
+    "code,expected",
+    [
+        ("send(x)", False),
+        ("obj.close()", False),
+        ("obj.execute(x)", True),
+        ("get().execute(sql=x)", True),
+    ],
+)
+def test_sql_scope_resolution_only_for_execute(monkeypatch, code, expected):
+    import ast
+    from factoryline import review_integrity as flow
+
+    visits = []
+
+    def record_scope(scope, aliases, statement):
+        visits.append(scope)
+        return aliases
+
+    monkeypatch.setattr(flow, "_security_scope_request_aliases", record_scope)
+    call = ast.parse(code, mode="eval").body
+    assert flow._security_unsafe_sql(call, "", {}, {}, {}, set(), set(), {}) is None
+    assert bool(visits) is expected
+
+
 def test_security_scan_falls_back_to_secure_reads_when_bytes_are_not_retained(
     tmp_path, monkeypatch
 ):
@@ -12819,6 +12844,58 @@ def test_protocol_observation_scanner_dependency_change_invalidates_cache(tmp_pa
     assert original["status"] == "WEAK_PROTOCOL"
     assert changed["status"] == "UNKNOWN"
     assert original["dependencies"] != changed["dependencies"]
+
+
+def test_protocol_observation_scanner_reuses_only_invocation_local_facts(
+    tmp_path, monkeypatch
+):
+    import ast
+
+    from factoryline import context_protocol_audit as protocol
+    from factoryline import review_audits as audit
+
+    model = _protocol_integration_workspace(tmp_path)
+    path = tmp_path / "tests" / "test_protocol.py"
+    path.write_text(path.read_text() + "    repr(Widget())\n", encoding="utf-8")
+
+    def snapshots():
+        trees = {}
+        for source in (model, path):
+            raw = source.read_bytes()
+            tree = ast.parse(raw)
+            tree._oracle_source_sha256 = hashlib.sha256(raw).hexdigest()
+            trees[source] = tree
+        return trees
+
+    trees = snapshots()
+    test = trees[path].body[-1]
+    dumps, aliases = [], []
+    original_dump, original_aliases = ast.dump, audit._module_security_aliases
+
+    def observe_dump(node, *args, **kwargs):
+        if node is test:
+            dumps.append(node)
+        return original_dump(node, *args, **kwargs)
+
+    def observe_aliases(tree):
+        aliases.append(tree)
+        return original_aliases(tree)
+
+    monkeypatch.setattr(ast, "dump", observe_dump)
+    monkeypatch.setattr(audit, "_module_security_aliases", observe_aliases)
+    first = protocol.protocol_call_context(tmp_path, list(trees), trees)
+    summaries = first["tests/test_protocol.py"]["summaries"]
+    assert len(summaries) == 2
+    assert summaries[0]["status"] == "WEAK_PROTOCOL"
+    assert dumps == [test]
+    assert len(aliases) == len(set(aliases))
+
+    model.write_text(
+        model.read_text().replace("f'{self.value}'", "'constant'"), encoding="utf-8"
+    )
+    trees = snapshots()
+    second = protocol.protocol_call_context(tmp_path, list(trees), trees)
+    assert second["tests/test_protocol.py"]["summaries"][0]["status"] == "UNKNOWN"
 
 
 def test_protocol_observation_scanner_producer_change_invalidates_cache(

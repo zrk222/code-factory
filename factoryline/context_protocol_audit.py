@@ -53,6 +53,7 @@ def protocol_call_context(
         if import_resolver is None
         else import_resolver,
         "records": {},
+        "scope_bindings": {},
         "limit": limit,
         "hashes": source_hashes,
         "profile": profile,
@@ -104,7 +105,6 @@ def _protocol_context_for_snapshot(path, state):
 def _protocol_source_record(path, state):
     """Reuse producer trees and the established import resolver without another parser."""
     from .context_efficiency import (
-        _ast_parent_map,
         _bounded_ast_nodes,
         _is_sha256,
         _require,
@@ -114,8 +114,12 @@ def _protocol_source_record(path, state):
         return state["records"][path]
     tree = state["snapshots"].get(path)
     _require(isinstance(tree, ast.Module), "SOURCE_UNAVAILABLE")
+    oversized = state.setdefault("oversized", {})
+    _require(oversized.get(path) is not tree, "AST_NODE_LIMIT")
     nodes = _bounded_ast_nodes(tree)
-    _require(not (nodes is None or len(nodes) > state["limit"]), "AST_NODE_LIMIT")
+    if nodes is None or len(nodes) > state["limit"]:
+        oversized[path] = tree
+        raise ValueError("AST_NODE_LIMIT")
     source_sha = getattr(tree, "_oracle_source_sha256", None)
     _require(_is_sha256(source_sha), "SOURCE_IDENTITY_MISSING")
     expected = state["hashes"]
@@ -128,24 +132,53 @@ def _protocol_source_record(path, state):
     record = {
         "tree": tree,
         "nodes": nodes,
-        "parents": _ast_parent_map(nodes),
         "sha256": source_sha,
         "imports": state["import_resolver"](
             state["root"], path, tree, state["eligible"]
         ),
+        "dependency_digests": {},
     }
     state["records"][path] = record
     return record
 
 
+def _protocol_parents(record):
+    from .context_efficiency import _ast_parent_map
+
+    if "parents" not in record:
+        record["parents"] = _ast_parent_map(record["nodes"])
+    return record["parents"]
+
+
+def _protocol_scope_bindings(scope, state):
+    """Index direct statements once within this bounded producer invocation."""
+    cache = state["scope_bindings"]
+    if scope not in cache:
+        index = {}
+        for statement in scope.body:
+            for name in state["audit"]._bound_names(statement):
+                index.setdefault(name, []).append(statement)
+        cache[scope] = index
+    return cache[scope]
+
+
+def _protocol_aliases(record, state):
+    if "aliases" not in record:
+        record["aliases"] = state["audit"]._module_security_aliases(record["tree"])
+    return record["aliases"]
+
+
 def _protocol_dependency(path, node, role, state):
     record = _protocol_source_record(path, state)
+    digests = record["dependency_digests"]
+    if node not in digests:
+        digests[node] = hashlib.sha256(
+            ast.dump(node, include_attributes=True).encode()
+        ).hexdigest()
     return {
         "source": path.relative_to(state["root"]).as_posix(),
         "sha256": record["sha256"],
-        "ast_sha256": hashlib.sha256(
-            ast.dump(node, include_attributes=True).encode()
-        ).hexdigest(),
+        "ast_sha256": digests[node],
         "symbol": getattr(node, "name", "<module>"),
         "line": getattr(node, "lineno", 1),
         "end_line": getattr(node, "end_lineno", None),
@@ -187,9 +220,9 @@ def _protocol_call_summary(path, test, call, state):
             or not isinstance(target[1], ast.ClassDef)
         ):
             raise ValueError("RECEIVER_CLASS_UNRESOLVED")
-        declaration_parent = _protocol_source_record(target[0], state)["parents"].get(
-            id(target[1])
-        )
+        declaration_parent = _protocol_parents(
+            _protocol_source_record(target[0], state)
+        ).get(id(target[1]))
         if declaration_parent is test and target[1].lineno >= call.lineno:
             raise ValueError("LOCAL_CLASS_NOT_YET_DECLARED")
         chain, assumptions = _protocol_class_chain(target, state)
@@ -289,19 +322,18 @@ def _protocol_class_name(name, path, scope, state, visited=()):
     if (path, name) in visited or len(visited) >= 16:
         raise ValueError("IMPORT_REFERENCE_CYCLE_OR_DEPTH_LIMIT")
     visited = (*visited, (path, name))
-    audit = state["audit"]
     record = _protocol_source_record(path, state)
     local = _protocol_local_class(name, scope, state)
     if local is not None:
         return path, local
-    bound = [n for n in record["tree"].body if name in audit._bound_names(n)]
+    bound = _protocol_scope_bindings(record["tree"], state).get(name, ())
     if not bound and name == "object":
         return "builtins.object"
     if len(bound) != 1 or isinstance(bound[0], ast.If):
         bound = [_protocol_active_binding(name, path, state)]
     if isinstance(bound[0], (ast.ClassDef, ast.FunctionDef)):
         return path, bound[0]
-    resolved = audit._module_security_aliases(record["tree"]).get(name)
+    resolved = _protocol_aliases(record, state).get(name)
     if resolved in _PROTOCOL_EXTERNAL_BINDINGS:
         return resolved
     imported = record["imports"].get(name)
@@ -335,7 +367,7 @@ def _protocol_class_chain(target, state):
         if not cls.bases:
             return chain, assumptions
         _require(not len(cls.bases) != 1, "MULTIPLE_OR_DYNAMIC_BASES")
-        parent = _protocol_source_record(path, state)["parents"].get(id(cls))
+        parent = _protocol_parents(_protocol_source_record(path, state)).get(id(cls))
         scope = parent if isinstance(parent, ast.FunctionDef) else None
         target = _protocol_class_reference(cls.bases[0], path, scope, state)
     if target == "builtins.object":
@@ -433,7 +465,16 @@ def _protocol_class_bound_names(node):
 
 def _protocol_executed_nodes(tree, test, state):
     """Walk definition-time effects and this test, excluding deferred bodies."""
-    pending, nodes = [*tree.body, *(test.body if test is not None else ())], []
+    cache = state.setdefault("executed_module_nodes", {})
+    if tree not in cache:
+        cache[tree] = _protocol_effect_nodes(tree.body)
+    if test is None:
+        return cache[tree]
+    return [*_protocol_effect_nodes(test.body), *cache[tree]]
+
+
+def _protocol_effect_nodes(body):
+    pending, nodes = list(body), []
     while pending:
         node = pending.pop()
         nodes.append(node)
@@ -470,7 +511,7 @@ def _protocol_dependencies_closed(path, test, chain, state):
 
 def _protocol_closed_nodes(path, scope, nodes, targets, paths, state):
     record = _protocol_source_record(path, state)
-    parents = record["parents"]
+    parents = _protocol_parents(record)
     for node in nodes:
         if not isinstance(node, (ast.Name, ast.Attribute)):
             continue
@@ -572,13 +613,13 @@ def _protocol_constructor_receiver_safe(method):
 def _protocol_builtin_repr_closed(path, nodes, state):
     audit = state["audit"]
     record = _protocol_source_record(path, state)
-    aliases = audit._module_security_aliases(record["tree"])
+    aliases = _protocol_aliases(record, state)
     for node in nodes:
         if (
             isinstance(node, (ast.Name, ast.Attribute))
             and audit._resolved_ast_name(node, aliases) == "builtins.repr"
         ):
-            parent = record["parents"].get(id(node))
+            parent = _protocol_parents(record).get(id(node))
             if not isinstance(parent, ast.Call) or parent.func is not node:
                 raise ValueError("BUILTIN_REPR_MUTATED_OR_ESCAPED")
 
@@ -590,7 +631,7 @@ def _protocol_builtin_unshadowed(path, test, state, name="repr"):
     if audit._scope_binds_name(test, name) or name in audit._scope_parameters(test):
         raise ValueError("BUILTIN_SHADOWED")
     record = _protocol_source_record(path, state)
-    if any(name in audit._bound_names(s) for s in record["tree"].body):
+    if name in _protocol_scope_bindings(record["tree"], state):
         raise ValueError("BUILTIN_SHADOWED")
     active = state.get("active_test_nodes")
     nodes = active[1] if active and active[0] is test else list(ast.walk(test))
@@ -605,7 +646,7 @@ def _protocol_local_class(name, scope, state):
         return None
     audit = state["audit"]
     local = [n for n in scope.body if isinstance(n, ast.ClassDef) and n.name == name]
-    bound = [n for n in scope.body if name in audit._bound_names(n)]
+    bound = _protocol_scope_bindings(scope, state).get(name, ())
     _require(name not in audit._scope_parameters(scope), "CONSTRUCTOR_PARAMETER_SHADOW")
     if not bound:
         return None
@@ -655,7 +696,7 @@ def _protocol_constructor_callee(call, path, scope, state):
         if (
             "super" in audit._scope_parameters(scope)
             or audit._scope_binds_name(scope, "super")
-            or any("super" in audit._bound_names(n) for n in module.body)
+            or "super" in _protocol_scope_bindings(module, state)
         ):
             raise ValueError("CONSTRUCTOR_SUPER_SHADOWED")
         return ()
@@ -741,7 +782,10 @@ def _protocol_active_binding(name, path, state):
     from .context_efficiency import _require
 
     record = _protocol_source_record(path, state)
-    pending, matches = list(record["tree"].body), []
+    tree = record["tree"]
+    bound = set(_protocol_scope_bindings(tree, state).get(name, ()))
+    pending = [node for node in tree.body if node in bound or isinstance(node, ast.If)]
+    matches = []
     while pending:
         node = pending.pop()
         if isinstance(node, ast.If):
@@ -760,7 +804,7 @@ def _protocol_active_binding(name, path, state):
 
 def _protocol_profile_truth(test, record, state):
     audit = state["audit"]
-    aliases = audit._module_security_aliases(record["tree"])
+    aliases = _protocol_aliases(record, state)
     if audit._resolved_ast_name(test, aliases) == "typing.TYPE_CHECKING":
         return False
     if (
@@ -845,7 +889,7 @@ def _protocol_metadata_statement(statement, parameter, path, state):
             body=body,
         ):
             record = _protocol_source_record(path, state)
-            aliases = state["audit"]._module_security_aliases(record["tree"])
+            aliases = _protocol_aliases(record, state)
             if (
                 state["audit"]._resolved_ast_name(context.func, aliases)
                 != "contextlib.suppress"
@@ -856,10 +900,7 @@ def _protocol_metadata_statement(statement, parameter, path, state):
             if any(
                 not isinstance(arg, ast.Name)
                 or arg.id not in {"AttributeError", "TypeError"}
-                or any(
-                    arg.id in _protocol_class_bound_names(n)
-                    for n in record["tree"].body
-                )
+                or arg.id in _protocol_scope_bindings(record["tree"], state)
                 for arg in context.args
             ):
                 raise ValueError("DECORATOR_EXCEPTION_BINDING_UNKNOWN")
@@ -993,8 +1034,9 @@ def _protocol_pytest_closed(record, test, state, api):
     )
 
     tree = record["tree"]
-    if "pytest_closed" not in record:
-        record["pytest_closed"] = _module_import_aliases_are_closed(
+    module_checks = record.setdefault("pytest_closed", {})
+    if api not in module_checks:
+        module_checks[api] = _module_import_aliases_are_closed(
             tree,
             "pytest",
             state["audit"],
@@ -1002,9 +1044,14 @@ def _protocol_pytest_closed(record, test, state, api):
             effect_nodes=_protocol_executed_nodes(tree, None, state),
         )
     # Keep both scopes together. A test can use an alias imported by its module.
-    return record["pytest_closed"] and not _module_has_dynamic_capability_access(
-        _protocol_executed_nodes(tree, test, state)
-    )
+    if not module_checks[api]:
+        return False
+    test_checks = record.setdefault("pytest_test_closed", {})
+    if test not in test_checks:
+        test_checks[test] = not _module_has_dynamic_capability_access(
+            _protocol_executed_nodes(tree, test, state)
+        )
+    return test_checks[test]
 
 
 def _protocol_fresh_list_append(call, scope, chain=()):

@@ -24,6 +24,9 @@ You can **audit a change**, [**assemble a feature**](https://github.com/zrk222/c
 
 [10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers) · [Choose a workflow](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md#choose-a-workflow)
 
+<!-- cf-live-sample -->
+**More room for code in your prompt.** In one Codex session and one Claude Code session, 30 distinct reports used **309,004 tokens** in full. Their briefs used **7,574**. That's [301,430 fewer tokens (97.5%)](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#codex-and-claude-code) for the reports alone.
+
 **Start with one check.** To try it without installing a tool, run
 `uvx --from factoryline-code-factory factory check --staged`.
 Use Python 3.11+ for current releases. Python 3.10 can silently select 0.54.0.
@@ -150,7 +153,7 @@ Start with First Proof. For a full mission, SpecLine records intent, ForgeLine
 checks the build against it, HSF compiles recurring decisions, Prestige checks
 design, and FactoryLine ties the evidence together. AppForge packages the
 delivery evidence for app and mobile releases.
-**Use Python 3.11 or newer.** On Python 3.10 an unpinned install silently stops at core 0.54.0. To require 0.54.2 or later, use `python3.11 -m pip install -U "factoryline-code-factory>=0.54.2"` and check `factory --version`. The full `[factory]` install requires Python 3.11+.
+**Use Python 3.11 or newer.** On Python 3.10 an unpinned install silently stops at core 0.54.0. To require 0.55.0 or later, use `python3.11 -m pip install -U "factoryline-code-factory>=0.55.0"` and check `factory --version`. The full `[factory]` install requires Python 3.11+.
 The [offline application bundle](docs/RELEASE_CHANNELS.md#install-all-six-bricks-offline)
 installs FactoryLine and all five companions together.
 
@@ -191,7 +194,7 @@ lanes, denominators and limits.
 
 ## Full Suite seats
 
-**Basic stays free for everyone.** In 0.54.2, local CLI audits are unlimited, including full workspace scans. No subscription or Assembly setup is required. In 0.54.1, full workspace scans still count from February 2, 2027 UTC. Staged checks, Auto-audit and First Proof stay free in both versions.
+**Basic stays free for everyone.** Since 0.54.2, local CLI audits are unlimited, including full workspace scans. No subscription or Assembly setup is required. In 0.54.1, full workspace scans still count from February 2, 2027 UTC. Staged checks, Auto-audit and First Proof stay free.
 
 The allowances below cover Proof Agent workflows and explicitly metered integrations. Basic includes five workflows and two metered scans per month from February 2, 2027 UTC.
 
@@ -505,17 +508,22 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.54.2**
+**Code Factory 0.55.0**
 
-- **T3 Code** groups activity for a single changed app, separates reported thread usage from workspace totals and adds an opt-in repair action for a missed Python assertion. The action can use a paid agent turn. It rechecks the same challenge on a test-only successor and leaves release decisions with the reviewer (#859).
-- **Unlimited local audits** cover workspace, static and deep CLI scans without a paid seat or Assembly setup. Proof Agent allowances and external service terms are unchanged (#850).
-- **Daily checks** let you choose audit units. The MCP hollow-test loop and stop gate tie repairs to verification (#849).
-- **Live status** follows the selected app and T3 thread. Guided mode offers a direct staged check in assisted sessions and setup instructions elsewhere. Unchanged saves reuse results without temporary copies. The reader rejects conflicting pass records. Use `factoryd --status` to see the current result (#853).
-- **Assembly** finds acceptance contracts in `specs/ssat/` and still accepts existing project paths. The new `[assembly]` extra uses the same pins as `[factory]` (#851, #853).
-- **Release packaging** includes the full Apache-2.0 terms and updated notices. CI checks archive contents against an allowlist. Release tooling recognizes candidate tags and checks dated changelog entries and PR references at the selected commit (#852, #854, #855).
-- **Benchmark reporting** identifies model reviewers and labels illustrative data. The human audit is still 0/60 and Q16 remains unscored (#856).
-- **Release scope** includes the owner-approved cadence exception for core v0.54.2 only. Editor releases remain separate. Live paid redemption and production tenant isolation remain unverified.
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.54.2)
+- **Live comparisons** — Codex and Claude Code update the report comparison after a wrapped doctor or architecture check, including JSON output. Each distinct full report and its compact summary count once. The comparison measures report size. Billing depends on the provider (#888).
+- **Claude Code Live** — The optional `code-factory-live` plugin sets up the local workflow at session start. The Stop hook names the successful check in a green CF stamp. It withholds the stamp for timeouts, incomplete results, background jobs and edits made after the last check (#886).
+- **Live token meter** — Current session follows the active IDE session across restarts. Since install and brief comparisons stay separate for each editor. Codex counts increases after the first reading. Claude counts distinct observed replies including cached input, catches up after refresh gaps and keeps totals visible while idle. Earlier or unavailable usage stays unknown. Set `FACTORY_AUTO_USAGE=off` to disable automatic collection (#885).
+- **CI scope** — `factory check --since BASE` reads changed Git blobs and records the base, head and diff. Use `--strict` for workspace context. Blocking policy and required security checks retain workspace scope. The default daily deadline is 90 seconds. Explicit budgets still apply (#872).
+- **Automation** — `factoryd` closes after 15 idle minutes. Queued checks and running builds keep it awake. Restart with `factoryd --panel`. Warm workers retire after replying if peak memory reaches 300 MiB or cannot be measured.
+- **Python support** — Use Python 3.11 or newer for the current package. On Python 3.10, an unpinned install can select 0.54.0. Check `factory --version` after upgrading (#883).
+- **Hosted Muse access** — The connector specification exposes authorized reads. Upload and deletion remain separate operator operations. Hosted audit reads and uploads require an account entitlement from 2027-01-01 00:00 UTC. No automatic enrollment. Local audits remain unlimited (#882).
+- **Live efficiency** — Codex and Claude show the last report's token reduction and time separately from host usage. Repeat reports refresh that reading without increasing saved totals. Automatic editor views hide the manual comparison form.
+- **Editor recovery** — The JetBrains integration checks the active workspace and viewer build before reopening Live. A closed listener no longer keeps the panel on a dead connection. This change ships with the next editor update.
+- **CLI startup** — Windows tool discovery reuses executable lookups while the search path stays current. The core also loads fewer dependencies repeatedly inside functions.
+- **Cold Python scans** — The scanner spends less time fingerprinting syntax trees and shares repeated import lookups during one analysis. It rechecks cached paths before accepting the import graph. If those paths change, rerun the check on a stable workspace.
+- **Database checks** — A scan shares syntax and import data only while building one database analysis. Subsequent checks recompute bindings, including changes to an imported database driver. Missing evidence still appears in the result.
+- **Repeat scans** — Cache lookups now hash test files and `conftest.py` without parsing them a second time. Changes to those files or the selected pytest configuration still invalidate the cached scan (#887).
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.55.0)
 
 ## Reference
 

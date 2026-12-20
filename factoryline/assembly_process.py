@@ -778,7 +778,7 @@ def _monitor(child, unit, readers, failed, heartbeat, deadline: float) -> str:
         ):
             if failed.is_set():
                 return "output limit exceeded or stream read failed"
-            return ""
+            return "stage timed out" if time.monotonic() >= deadline else ""
         _wait_briefly(child, readers)
 
 
@@ -911,6 +911,7 @@ def run_cli_detailed(
         raise ValueError("positive finite execution deadline required")
     if type(max_stream_bytes) is not int or max_stream_bytes <= 0:
         raise ValueError("positive execution bounds required")
+    deadline = time.monotonic() + timeout
     child, unit, launch_error = _measure_call(
         "child_launch", _launch, cli, args, cwd, env=env
     )
@@ -946,7 +947,7 @@ def run_cli_detailed(
             readers,
             failed,
             heartbeat,
-            time.monotonic() + timeout,
+            deadline,
         )
     except BaseException:
         _measure_call("child_cleanup", _cleanup_after_wait_error, child, unit)
@@ -988,8 +989,9 @@ def _finish_result(
 ) -> dict[str, object]:
     """Bound cleanup and never return success without observable tree exit."""
     cleanup_confirmed = _stop(child, unit)
+    reader_deadline = time.monotonic() + 2
     for reader in readers:
-        reader.join(timeout=2)
+        reader.join(timeout=max(0, reader_deadline - time.monotonic()))
     streams_closed = not any(reader.is_alive() for reader in readers)
     output = b"".join(outputs).decode("utf-8", errors="replace")
     cleanup_confirmed = cleanup_confirmed and streams_closed
@@ -1296,6 +1298,14 @@ def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed
         if child is not None:
             return child
     launch = "import sys;sys.path.insert(0,sys.argv.pop(1));"
+    if command == "scan" and flags == ("--static-only",):
+        # Only the disposable CPython scanner retains a workspace of syntax
+        # trees. Avoid repeated full-heap collections while they are still live.
+        launch += (
+            "import gc;"
+            "sys.implementation.name=='cpython' and sys.version_info<(3,14) "
+            "and gc.get_threshold()==(700,10,10) and gc.set_threshold(20000,50,50);"
+        )
     if command == "scan" and flags[:1] == ("--staged",):
         # Commit pins are private to the isolated check child.
         launch += "from factoryline.cli_first_lap import _offline_scan_child;sys.exit(_offline_scan_child())"

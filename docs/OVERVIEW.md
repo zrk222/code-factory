@@ -11,6 +11,9 @@
 
 ## What you get from a change
 
+<!-- cf-live-sample -->
+**More room for code in your prompt.** In one Codex session and one Claude Code session, 30 distinct reports used **309,004 tokens** in full. Their briefs used **7,574**. That's [301,430 fewer tokens (97.5%)](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#codex-and-claude-code) for the reports alone.
+
 **A shorter handoff.** In [one tracked session](SAVINGS_TRACKER.md#tracked-session),
 two architecture reports and one PR check took 36,124 tokens in compact JSON.
 Their briefs took 871, saving **35,253 input tokens**. The PR brief still

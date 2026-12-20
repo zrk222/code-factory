@@ -1071,8 +1071,11 @@ class SourceSnapshotIndex:
             and isinstance(tree, ast.Module)
             and isinstance(raw, bytes)
             and len(raw) <= 1_000_000
-            and self.inventory.get(path) == digest
-            and getattr(tree, "_oracle_source_sha256", None) == digest
+        ):
+            return False
+        if (
+            self.inventory.get(path) != digest
+            or getattr(tree, "_oracle_source_sha256", None) != digest
         ):
             return False
         return _ast_matches_source(raw, tree)
@@ -2355,9 +2358,16 @@ class ClassChainMemo:
             self.index.source_bytes,
             self.index.inventory,
         )
-        return bool(
-            fresh.bounded and all(fresh.validate(path) for path in self.index.validated)
-        )
+        # This index only verifies freshness. No caller consumes its parent maps.
+        if not fresh.bounded:
+            return False
+        for path in self.index.validated:
+            raw = fresh.source_bytes.get(path)
+            if raw is None or not fresh._matches_snapshot(
+                path, fresh.snapshots.get(path), raw, hashlib.sha256(raw).hexdigest()
+            ):
+                return False
+        return True
 
 
 def resolve_class_chain(index, path, name, imports, classes, audit):
@@ -5244,6 +5254,28 @@ def security_snapshot_model(root, snapshots, sources, fingerprints, *, existing=
         snapshots, selected, fingerprints, _oracle_tree_fingerprint
     ):
         return None
+    return _own_security_snapshot(root, snapshots, selected, fingerprints, existing)
+
+
+_DEFAULT_SNAPSHOT_MODEL = security_snapshot_model
+
+
+def _captured_security_snapshot_model(audit, root, snapshots, sources, *, own):
+    """Fingerprint a just-captured generation once; own the model from those digests."""
+    fingerprints = {
+        path: audit._oracle_tree_fingerprint(tree) for path, tree in snapshots.items()
+    }
+    selected = {path: sources.get(path) for path in snapshots}
+    if not own or not all(isinstance(raw, bytes) for raw in selected.values()):
+        return fingerprints, None
+    if security_snapshot_model is not _DEFAULT_SNAPSHOT_MODEL:
+        return fingerprints, security_snapshot_model(
+            root, snapshots, sources, fingerprints
+        )
+    return fingerprints, _own_security_snapshot(root, snapshots, selected, fingerprints)
+
+
+def _own_security_snapshot(root, snapshots, selected, fingerprints, existing=None):
     inventory = {
         path: hashlib.sha256(raw).hexdigest() for path, raw in selected.items()
     }
@@ -5330,7 +5362,9 @@ def verified_security_tree(
     return tree
 
 
-def security_source_snapshots(audit, root, files, source_bytes, source_bindings):
+def security_source_snapshots(
+    audit, root, files, source_bytes, source_bindings, *, model_out=None
+):
     """Validate one source-owned AST generation for cold scans and cached contexts."""
     snapshots = audit.contracts.bound_snapshots(
         root, files, source_bytes, source_bindings
@@ -5359,9 +5393,11 @@ def security_source_snapshots(audit, root, files, source_bytes, source_bindings)
                 audit.MAX_BYTES,
             )
         )
-    snapshot_fingerprints = {
-        path: audit._oracle_tree_fingerprint(tree) for path, tree in snapshots.items()
-    }
+    snapshot_fingerprints, model = _captured_security_snapshot_model(
+        audit, root, snapshots, source_bytes, own=model_out is not None
+    )
+    if model_out is not None:
+        model_out["source"] = model
     return snapshots, snapshot_fingerprints
 
 
@@ -5370,12 +5406,8 @@ def consume_cached_security_snapshots(
 ):
     """Reuse cached context data while deriving current scan-local source facts."""
     snapshots, fingerprints = security_source_snapshots(
-        audit, root, files, source_bytes, bindings
+        audit, root, files, source_bytes, bindings, model_out=model_out
     )
-    if model_out is not None:
-        model_out["source"] = security_snapshot_model(
-            root, snapshots, source_bytes, fingerprints
-        )
     try:
         consumer(snapshots, fingerprints, contexts, source_bytes)
     finally:

@@ -382,6 +382,13 @@
         "candidate_tag": "v0.54.2",
         "environment": "pypi",
         "owner_request": "Publish 0.54.2 with a one-time core-only exception after all checks and signing pass"
+      },
+      {
+        "version": "0.55.0",
+        "channel": "core",
+        "candidate_tag": "v0.55.0",
+        "environment": "pypi",
+        "owner_request": "WHEN DONE ALL REMAINING TASKS, MERGE ALL AND PUBLISH 0.55.0 RELEASE WITH MY EXCEPTION APPROAL FOR GH/PYPI/META MUSE/HF AND REST ON FRIDAY TO ALL OTHER PLATFORMS"
       }
     ]
   },

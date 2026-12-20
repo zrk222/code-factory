@@ -1,12 +1,13 @@
 """Static database evidence from Python bindings, ORM declarations and SQL schema facts."""
 
 import ast
+from contextvars import ContextVar
 from copy import deepcopy
 from pathlib import Path
 import hashlib
 import json
 
-from . import _bind_source_call
+from . import _bind_source_call, fast_ast_nodes
 from .migration import (
     _db_apply_column_constraint as _db_apply_column_constraint,
     _db_column_check_fact as _db_column_check_fact,
@@ -29,6 +30,23 @@ from .migration import (
 )
 from bisect import bisect_right
 from functools import partial
+
+
+_DB_PROJECTION = ContextVar("db_projection", default=None)
+
+
+def _db_module_nodes(tree):
+    """Reuse breadth-first order only inside one synchronous source projection."""
+    scope = _DB_PROJECTION.get()
+    if scope is None or not isinstance(tree, ast.Module):
+        return tuple(ast.walk(tree))
+    if tree in scope.nodes:
+        return scope.nodes[tree]
+    nodes = tuple(fast_ast_nodes(tree))
+    if len(nodes) <= scope.remaining:
+        scope.nodes[tree] = nodes
+        scope.remaining -= len(nodes)
+    return nodes
 
 
 def _db_sqlite_type_tokens(statements, sqlglot, text):
@@ -420,7 +438,7 @@ def _db_python_contextmanagers(tree, symbols, shadowed):
     result = {}
     if not definitions:
         return result
-    nodes = tuple(ast.walk(tree))
+    nodes = _db_module_nodes(tree)
     if any(
         isinstance(n, ast.Call)
         and isinstance(n.func, ast.Name)
@@ -538,7 +556,11 @@ def _db_python_contextmanager_argument(node, body):
 
 def _db_python_guarded_contextmanagers(tree, symbols, shadowed):
     """Prove a simple session/guard/receiver chain, without proving its schema."""
-    nodes = tuple(ast.walk(tree))
+    if not any(
+        isinstance(n, ast.FunctionDef) and len(n.decorator_list) == 1 for n in tree.body
+    ):
+        return {}
+    nodes = _db_module_nodes(tree)
     if any(
         isinstance(n, ast.Call)
         and isinstance(n.func, ast.Name)
@@ -818,6 +840,8 @@ def _db_python_forget_escaped_schema(names, sql_bindings):
 
 def _db_python_invalidate_nested_bindings(node, engines, connections, sql_bindings):
     """Invalidate every same-scope write before evaluating uncertain control flow."""
+    if not (engines or connections or sql_bindings):
+        return
     names, wildcard = _db_python_write_names(node)
     if wildcard:
         names.update(engines)
@@ -1458,7 +1482,7 @@ def _db_python_constructor_called_methods(init, call):
 def _db_python_context_export_stable(trees, provider, name, import_module):
     """Reject reflection, possible module mutation, and imported function escapes."""
     for module, tree in trees:
-        nodes = tuple(ast.walk(tree))
+        nodes = _db_module_nodes(tree)
         imported = _db_python_export_aliases(
             nodes, module, provider, name, import_module
         )
@@ -1667,7 +1691,7 @@ def _db_python_witnessed_field_contexts_impl(
     """Attach bounded, source-bound constructor contexts for plain instance fields."""
     rows = [(module, *row[:2]) for module, row in unique.items()]
     for _, _, tree in rows:
-        for node in ast.walk(tree):
+        for node in _db_module_nodes(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 node.__dict__.pop("_db_field_contexts", None)
     for module, path, tree in rows:
@@ -1765,7 +1789,7 @@ def _db_python_path_import(tree):
         and isinstance(n.ctx, (ast.Store, ast.Del))
         or isinstance(n, ast.arg)
         and n.arg == name
-        for n in ast.walk(tree)
+        for n in _db_module_nodes(tree)
     ):
         return None
     return name
@@ -3516,7 +3540,7 @@ def _db_python_imported_bindings(module, tree, shadowed, unique, import_module):
     symbols, bases, metadatas, model_bases = {}, set(), set(), {}
     bound = {
         node.id
-        for node in ast.walk(tree)
+        for node in _db_module_nodes(tree)
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del))
     }
     for node in tree.body:
