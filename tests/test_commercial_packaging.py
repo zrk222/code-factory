@@ -4873,6 +4873,10 @@ def test_monthly_cap_receipt_flag_rejects_wrong_tag(
             "0.54.2",
             "Publish 0.54.2 with a one-time core-only exception after all checks and signing pass",
         ),
+        (
+            "0.55.0",
+            "WHEN DONE ALL REMAINING TASKS, MERGE ALL AND PUBLISH 0.55.0 RELEASE WITH MY EXCEPTION APPROAL FOR GH/PYPI/META MUSE/HF AND REST ON FRIDAY TO ALL OTHER PLATFORMS",
+        ),
     ],
 )
 def test_core_cadence_exception_is_owner_source_and_run_bound(

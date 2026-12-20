@@ -663,7 +663,8 @@ def test_automatic_core_publication_keeps_existing_release_gates():
     registry = publisher.split("  publish_mcp_registry:", 1)[1]
     assert "uses: ./.github/workflows/mcp-registry.yml" in registry
     assert "candidate_sha: ${{ needs.guard.outputs.candidate_commit }}" in registry
-    assert "needs: [guard, publish]" in registry and "if:" not in registry
+    assert "needs: [guard, publish]" in registry
+    assert "if: ${{ needs.guard.outputs.release_tag != 'v0.55.0' }}" in registry
 
 
 def test_offline_app_is_bound_to_the_validated_release_wheel():
@@ -1705,6 +1706,10 @@ def test_zenodo_metadata_and_visual_evidence_are_publicly_archivable():
 def test_muse_prestige_input_matches_the_public_page():
     page = ROOT / "public/meta-connector/index.html"
     snapshot = ROOT / "smoke/meta-connector-rest-v1.ui"
+    plugin = ROOT / "plugins/muse-code-factory-audit/.muse-plugin/plugin.json"
+    version = json.loads(plugin.read_bytes())["version"]
+    asset = f"/releases/download/v{__version__}/code-factory-build-audit-{version}.zip"
+    assert page.read_text(encoding="utf-8").count(asset) == 2
     assert snapshot.read_bytes() == page.read_bytes(), (
         "Refresh the Prestige snapshot from public/meta-connector/index.html"
     )

@@ -125,7 +125,7 @@ def test_muse_native_plugin_declares_marketplace_hooks_and_safe_routing() -> Non
     capabilities = manifest["capabilities"]
 
     assert manifest["name"] == "code-factory-build-audit"
-    assert manifest["version"] == "2.0.1"
+    assert manifest["version"] == "2.0.2"
     assert f"Code Factory {__version__}" in manifest["description"]
     assert manifest["compat"] == {"source": "native", "manifestDir": ".muse-plugin"}
     assert {hook["event"] for hook in capabilities["hooks"]} == {
