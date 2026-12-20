@@ -56,6 +56,12 @@ def test_t3_usage_isolates_sessions_and_withholds_ambiguous_cost(tmp_path, monke
     monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
     report("legacy", 10)
     assert "thread_usage" not in live.live_view_snapshot(tmp_path)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "legacy")
+    monkeypatch.setenv("CODEX_THREAD_ID", "legacy")
+    with live.app_scope(live.client_app("claude")):
+        assert live._usage_views(tmp_path)["host_usage"]["tokens_in"] == "10"
+    with live.app_scope(live.client_app("codex")):
+        assert live._usage_views(tmp_path)["host_usage"]["sessions"] == 0
     monkeypatch.setenv("T3CODE_THREAD_ID", "private-a")
     report("legacy", 11)
     report("a", 2)
@@ -5192,8 +5198,6 @@ def _assert_live_layout_controls(page, expect):
 
 @pytest.mark.parametrize("theme", ["dark", "light"])
 def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
-    import re
-
     from factoryline.live_activity import BRICKS, live_view_snapshot
 
     playwright_api = pytest.importorskip("playwright.sync_api")
@@ -5372,6 +5376,8 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
               if(cell('session-used')!=='50'||!cell('usage-delta').includes('idle')) throw Error('Claude lost idle totals');
               paintTokenSavings(null,null,null,null,null,{...claude,age:'current',tokens:'4'},'54',null,null,{install:'604'});
               if(cell('lifetime-used')!=='604'||!cell('usage-delta').includes('+4')) throw Error('Claude reply delta');
+              paintTokenSavings({pairs:1,saved_tokens:'9',with_factory_tokens:'1',without_factory_tokens:'10'},null,null,null,null,claude,'54',null,context,{editor:'claude',install:'54',comparison:null});
+              if(cell('lifetime-used')!=='54'||cell('lifetime-saved')!=='—'||cell('pair-count')!=='No Claude reports yet') throw Error('cross-editor totals');
               paintTokenSavings({pairs:1,saved_tokens:'5',with_factory_tokens:'9',without_factory_tokens:'10'},null,host,local);
               if(cell('pair-count')!=='Check pair data'||cell('lifetime-saved')!=='—') throw Error('inconsistent savings shown');
               if(document.getElementById("xp"))throw Error("points should be removed");
@@ -5468,6 +5474,17 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             route = page.locator("#route-map")
             expect(route).to_be_hidden()
             assert len(reports) == 2
+            # Capture the transition as it happens. On busy CI runners the
+            # following Playwright round trips can outlast the 1.8s flash.
+            cards[0].evaluate("""card => {
+                const observer = new MutationObserver(() => {
+                    if (card.classList.contains("result-flash")) {
+                        card.dataset.sawResultFlash = "true";
+                        observer.disconnect();
+                    }
+                });
+                observer.observe(card, {attributes:true, attributeFilter:["class"]});
+            }""")
             snapshot["operations"] = [
                 dict(
                     brick="factory",
@@ -5486,7 +5503,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             expect(page.locator("#work-signal")).to_contain_text("doctor")
             expect(page.locator("#work-signal")).to_contain_text("Complete")
             expect(page.locator("#running-count")).to_have_text("0")
-            expect(cards[0]).to_have_class(re.compile("result-flash"))
+            expect(cards[0]).to_have_attribute("data-saw-result-flash", "true")
             active = dict(
                 brick="forge",
                 host="codex",
@@ -7407,14 +7424,35 @@ def test_project_usage_counts_observed_claude_replies_once(tmp_path, monkeypatch
     assert not record("a" * 64, 10, "history")
     assert record("b" * 64, 12)["session"] == "12"
     telemetry._observed_meter.cache_clear()
-    assert record("b" * 64, 12)["install"] == "62"
+    assert record("b" * 64, 12)["install"] == "12"
     assert record("b" * 64, 14)["session"] == "14"
-    assert record("c" * 64, 3)["install"] == "67"
+    assert record("c" * 64, 3)["install"] == "17"
     assert record("c" * 64, 3)["session"] == "17"
     assert (
         telemetry.install_totals(tmp_path / ".factoryline", first, 155)["install"]
-        == "72"
+        == "55"
     )
+
+
+def test_install_meter_isolates_editor_usage_and_shared_report_ids(
+    tmp_path, monkeypatch
+):
+    from factoryline import telemetry
+
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    codex, claude = "codex-123456789012", "claude-123456789012"
+    report = ("b" * 64, 100, 30)
+    telemetry.install_totals(tmp_path, codex, 100)
+    telemetry.install_totals(tmp_path, codex, 145, [report, ("c" * 64, 90, 20)])
+    own = telemetry.install_totals(tmp_path, claude, 6, reply="d" * 64)
+    assert own["install"] == own["session"] == "6"
+    assert own["comparison"] is None
+    own = telemetry.install_totals(tmp_path, claude, None, [report])
+    assert own["comparison"]["session"] == own["comparison"]["lifetime"]
+    assert own["comparison"]["lifetime"]["full"] == "100"
+    other = telemetry.install_totals(tmp_path, codex, None)
+    assert other["install"] == "45"
+    assert other["comparison"]["lifetime"]["full"] == "190"
 
 
 def test_read_reply_window_recovers_rotation_and_anonymous_tail(tmp_path, monkeypatch):
@@ -7939,7 +7977,15 @@ def test_live_recovers_after_denied_frames_and_token_rotation(tmp_path, monkeypa
     denied = threading.Event()
     unsupported = threading.Event()
     unsupported.set()
-    monkeypatch.setattr(live, "_LIVE_SSE_MAX_SECONDS", 0.8)
+
+    # Drop the accepted stream only after the browser observes the first
+    # frame. A timed close races the assertion on busy runners.
+    def wait_for_drop(generation, timeout):
+        if denied.wait(timeout):
+            raise ConnectionResetError("test stream dropped")
+        return generation
+
+    monkeypatch.setattr(live, "wait_for_live_change", wait_for_drop)
 
     class Viewer(studio._ActivityHandler):
         studio_root = tmp_path

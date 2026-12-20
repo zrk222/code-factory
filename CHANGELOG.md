@@ -4,7 +4,7 @@
 
 ### Upgrade notes
 
-- **Live token meter** — Current session follows the active IDE session across restarts. Since install adds Codex counter increases after the first reading and distinct Claude replies observed on this device. Live catches up on complete Claude replies between refreshes, keeps totals visible while idle and counts repeated updates to a reply once. Earlier or unavailable usage stays unknown. The report comparison measures input size, not charges. Set `FACTORY_AUTO_USAGE=off` to disable automatic collection.
+- **Live token meter** — Current session follows the active IDE session across restarts. Since install and brief comparisons stay separate for each editor. Codex counts increases after the first reading. Claude counts distinct observed replies including cached input, catches up after refresh gaps and keeps totals visible while idle. Earlier or unavailable usage stays unknown. The report comparison measures input size, not charges. Set `FACTORY_AUTO_USAGE=off` to disable automatic collection.
 
 - **CI scope** — `factory check --since BASE` reads changed Git blobs and records the base, head and diff. Use `--strict` for workspace context. Blocking policy and required security checks retain workspace scope. The default daily deadline is 90 seconds. Explicit budgets still apply (#872).
 - **Automation** — `factoryd` closes after 15 idle minutes. Queued checks and running builds keep it awake. Restart with `factoryd --panel`. Warm workers retire after replying if peak memory reaches 300 MiB or cannot be measured.

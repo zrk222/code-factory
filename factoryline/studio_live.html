@@ -1834,6 +1834,18 @@
       html[data-cf-mode="factory"] .bar #turbo-settings-bar button {padding-inline:2px}
       html[data-cf-mode="factory"] .bar .controls #check-settings {min-width:30px;padding-inline:3px}
     }
+    @media(max-width:520px) {
+      html[data-panel="true"] header.bar {gap:4px;padding:0;align-items:center}
+      html[data-panel="true"] .bar .brand {gap:5px;min-width:0}
+      html[data-panel="true"] .bar .brand>div:last-child {min-width:0}
+      html[data-panel="true"] .bar .brand h1 {line-height:1.2;font-size:.9rem}
+      html[data-panel="true"] #workflow-label:not(:empty) {
+        margin:0;padding:0;border:0;background:none;line-height:1.5;
+        font-size:.73rem;letter-spacing:.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis
+      }
+      html[data-panel="true"] .bar .controls #turbo-settings-bar {padding:1px}
+      html[data-panel="true"] .bar .controls #turbo-settings-bar button {min-height:32px}
+    }
     /* Keep the work area compact without shrinking controls or hiding blockers. */
     main .pilot, main .grid-2, main .panel-full, main .proof-outcomes {margin-block:7px;gap:8px}
     main .panel, main .pipeline-wrap {background:var(--panel);box-shadow:none}
@@ -3840,6 +3852,11 @@
     }
     const runDefinition=document.getElementById("meter-definition").textContent;
     function paintTokenSavings(savings, usage, host, local, thread, native, observed, sessionPairs, projection, totals) {
+      const editor=totals?.editor==="claude"?"Claude":totals?.editor==="codex"?"Codex":null;
+      if(editor){
+        savings=sessionPairs=usage=local=null;
+        projection=totals.comparison;
+      }
       const context=!savings?.pairs && !sessionPairs?.pairs && ["bytes","tokens"].includes(projection?.unit) && projection.lifetime?.pairs ? projection : null;
       const unit=context?.unit;
       const short=unit?"CF brief":"With CF", full=unit?"Full":"Without CF";
@@ -3853,9 +3870,14 @@
       document.getElementById("usage-comparison").title=unit?"Full JSON minus the CF brief in "+unit:"Without CF minus with CF. Negative means more tokens used.";
       const tracked=totals?.install!=null;
       document.getElementById("meter-period").textContent=tracked?"Since install":"Workspace";
-      document.getElementById("meter-definition").textContent=(tracked?"Current session follows this IDE session across tabs and restarts. Since install sums observed sessions on this device. Codex counts increases after the first reading. Claude counts only distinct replies seen by Live. Earlier or missed activity is unknown. ":"Current session starts when Live opens. ")+(unit?"Used counts host tokens. Other columns compare each distinct CF brief against its full JSON in "+unit+". Smaller reports do not measure billing.":runDefinition);
+      document.getElementById("meter-definition").textContent=(tracked?"Current session follows this IDE session across tabs and restarts. Since install includes only observed sessions in this editor. Codex counts increases after the first reading. Claude counts distinct replies including cached input. Earlier or missed activity is unknown. ":"Current session starts when Live opens. ")+(unit?"Used counts host tokens. Other columns compare each distinct CF brief against its full JSON in "+unit+". Smaller reports do not measure billing.":runDefinition);
       paintComparison(unit?context.lifetime:savings, "lifetime",unit);
       paintComparison(unit?context.session:sessionPairs, "session",unit);
+      if(editor && !context) {
+        const empty="No "+editor+" reports yet";
+        document.getElementById("pair-count").textContent=empty;
+        document.getElementById("comparison-value").textContent=empty;
+      }
       const has = row => [row?.tokens_in,row?.tokens_out].every(x=>typeof x==="string" && /^\d+$/.test(x));
       const count = n => countFormat.format(BigInt(n));
       const split = row => count(row.tokens_in)+" in · "+count(row.tokens_out)+" out";

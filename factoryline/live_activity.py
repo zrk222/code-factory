@@ -1740,6 +1740,14 @@ def _display_counter(path: str, identity: tuple):
 
 
 def _host_rows(store):
+    host, _, suffix = live_app().partition("-")
+    if host in {"claude", "codex"}:
+        variable = "CLAUDE_CODE_SESSION_ID" if host == "claude" else "CODEX_THREAD_ID"
+        session = os.getenv(variable, "")
+        if not session or sha256(session.encode()).hexdigest()[:12] != suffix:
+            return []
+        path = store / (sha256(f"{host}:{session}".encode()).hexdigest() + ".json")
+        return [_host_record(path)] if path.exists() else []
     inputs = []
     with os.scandir(store) as entries:
         for entry in entries:

@@ -91,14 +91,36 @@ def _meter_counter(db, key, amount):
     return str(amount - base)
 
 
-def _meter_comparison(db, key):
-    query = "SELECT COUNT(*),SUM(original),SUM(brief) FROM briefs"
+def _bind_meter_host(db, key, host):
+    # Old sessions have only an opaque digest. Attribute them on a verified
+    # observation, never by inferring the editor from the remaining rows.
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS meter_hosts (session TEXT PRIMARY KEY, host TEXT)"
+    )
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS brief_owners (session TEXT, digest TEXT, PRIMARY KEY(session,digest))"
+    )
+    if db.execute(
+        "INSERT OR IGNORE INTO meter_hosts VALUES (?,?)", (key, host)
+    ).rowcount:
+        db.execute(
+            "INSERT OR IGNORE INTO brief_owners SELECT session,digest FROM briefs WHERE session=?",
+            (key,),
+        )
+
+
+def _meter_comparison(db, key, host):
+    query = "SELECT COUNT(*),SUM(original),SUM(brief) FROM briefs WHERE digest IN "
     totals = {"unit": "tokens"}
-    for period, clause, args in (
-        ("lifetime", "", ()),
-        ("session", " WHERE session=?", (key,)),
+    for period, clause, value in (
+        (
+            "lifetime",
+            "(SELECT digest FROM brief_owners JOIN meter_hosts USING(session) WHERE host=?)",
+            host,
+        ),
+        ("session", "(SELECT digest FROM brief_owners WHERE session=?)", key),
     ):
-        n, full, brief = db.execute(query + clause, args).fetchone()
+        n, full, brief = db.execute(query + clause, (value,)).fetchone()
         totals[period] = dict(pairs=n, full=str(full or 0), brief=str(brief or 0))
     return totals if totals["lifetime"]["pairs"] else None
 
@@ -112,6 +134,7 @@ def _record_reports(db, key, reports):
         db.execute(
             "INSERT OR IGNORE INTO briefs VALUES (?,?,?,?)", (digest, key, full, brief)
         )
+        db.execute("INSERT OR IGNORE INTO brief_owners VALUES (?,?)", (key, digest))
 
 
 def _observed_replies(db, key, readings):
@@ -227,23 +250,31 @@ def read_reply_window(path, session, decode):
 
 
 def install_totals(folder, app, amount, reports=(), *, reply=None):
-    """Count observed growth once per host session, across tabs, restarts and worktrees."""
+    """Count growth across sessions of the same editor on this installation."""
     if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
         return None
     if amount is not None and (type(amount) is not int or not 0 <= amount < 2**63):
+        return None
+    host = app.partition("-")[0]
+    if host not in {"codex", "claude"}:
         return None
     key = sha256(app.encode()).hexdigest()
     try:
         with closing(_private_meter(folder)) as db, db:
             _meter_schema(db)
             db.execute("BEGIN IMMEDIATE")
+            _bind_meter_host(db, key, host)
             session = _measurement(db, key, amount, reply)
             _record_reports(db, key, reports)
-            total = db.execute("SELECT SUM(peak-base) FROM counters").fetchone()[0]
+            total = db.execute(
+                "SELECT SUM(peak-base) FROM counters JOIN meter_hosts USING(session) WHERE host=?",
+                (host,),
+            ).fetchone()[0]
             return dict(
+                editor=host,
                 session=session,
                 install=str(total) if total is not None else None,
-                comparison=_meter_comparison(db, key),
+                comparison=_meter_comparison(db, key, host),
             )
     except (sqlite3.Error, OSError, TypeError, ValueError, RuntimeError, OverflowError):
         return None
@@ -281,8 +312,7 @@ def project_usage(app, views):
     if not totals:
         return
     views["meter_totals"] = totals
-    if totals["comparison"]:
-        views["context_comparison"] = totals["comparison"]
+    views["context_comparison"] = totals["comparison"]
     views["session_tokens"] = totals["session"]
 
 
