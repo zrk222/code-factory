@@ -29,6 +29,8 @@ Try a test challenge here. In your own checkout, use Guided for your first local
 
 [10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
 
+A short brief can leave more room for code in your next prompt. In a three-report CLI sample, CF briefs used [35,253 fewer input tokens](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session) (36,124 to 871) and kept every verdict.
+
 **Would your tests catch a broken feature?**
 
 Break a checkout rule in the browser and see which assertion catches it.

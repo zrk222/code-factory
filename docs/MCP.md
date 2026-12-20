@@ -4,6 +4,8 @@ Ask for the next check while learning the project, or compare the recorded scope
 
 [10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
 
+Give your agent a short brief before you request the full evidence. In a three-report CLI sample, CF briefs used [35,253 fewer input tokens](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session) (36,124 to 871) and kept every verdict.
+
 Call `factory.audit_status` without arguments to read the current workspace's
 automatic audit. It reports time, scope, staged evidence hash, coverage state,
 bounded surviving mutation locations and a next action. Check the staged
