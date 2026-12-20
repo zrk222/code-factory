@@ -805,7 +805,6 @@ def _meter_file(home, path):
 
 
 def _codex_total(root, home, session):
-
     path = _meter_file(home, home / "state_5.sqlite")
     try:
         db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.02)
