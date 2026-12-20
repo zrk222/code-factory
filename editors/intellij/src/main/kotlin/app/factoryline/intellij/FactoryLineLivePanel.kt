@@ -51,10 +51,26 @@ internal data class LivePanelSignal(val port: Int, val workspace: String, val st
             (build == null || build.isString) && build?.asString == viewer
     }.getOrDefault(false)
 
+    fun healthy(): Boolean = runCatching {
+        val connection = URI("$origin/api/live/health").toURL()
+            .openConnection(Proxy.NO_PROXY) as HttpURLConnection
+        try {
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 500
+            connection.readTimeout = 500
+            connection.responseCode == 200 && connection.inputStream.use { input ->
+                val bytes = input.readNBytes(4_097)
+                bytes.size <= 4_096 && matchesHealth(bytes.toString(Charsets.UTF_8))
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }.getOrDefault(false)
+
     companion object {
         private val digest = Regex("[0-9a-f]{64}")
 
-        fun parse(json: String, now: Long): LivePanelSignal? = runCatching {
+        fun parse(json: String, now: Long, reopen: String? = null): LivePanelSignal? = runCatching {
             val marker = JsonParser.parseString(json).asJsonObject
             if (marker.get("schema")?.asString != "factory.live-panel.v1" ||
                 marker.get("host")?.asString !in setOf("jetbrains", "junie")
@@ -69,7 +85,9 @@ internal data class LivePanelSignal(val port: Int, val workspace: String, val st
                 it.asString
             }
             LivePanelSignal(port, workspace, started, viewer).takeIf {
-                port in 1..65_535 && digest.matches(workspace) && it.isFresh(now)
+                // Only a manual health probe may revisit an older marker for the already loaded URL.
+                port in 1..65_535 && digest.matches(workspace) &&
+                    if (reopen == null) it.isFresh(now) else started in 0..now && it.activity == reopen
             }
         }.getOrNull()
 
@@ -122,7 +140,7 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
         !project.isDisposed && TrustedProjects.isProjectTrusted(project) &&
             FactoryLineSettings.instance().autoOpenLive() && JBCefApp.isSupported()
 
-    private fun currentSignal(): LivePanelSignal? {
+    private fun currentSignal(reopen: String? = null): LivePanelSignal? {
         val root = project.basePath?.let(Path::of)?.toRealPath() ?: return null
         val factory = root.resolve(".factory")
         if (!Files.isDirectory(factory, NOFOLLOW_LINKS) || factory.toRealPath() != factory) return null
@@ -130,46 +148,39 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
         return Files.newDirectoryStream(factory, "live*").use { directories ->
             directories.asSequence().take(32)
                 .filter { liveDirectoryName.matches(it.fileName.toString()) }
-                .mapNotNull { readSignal(it, now) }
+                .mapNotNull { readSignal(it, now, reopen) }
                 .sortedByDescending { it.started }
                 // An attached pane checks its own stream. Never replace it with an
                 // older marker merely because a newer workspace is starting up.
-                .firstOrNull { it.activity == loadedUrl || healthy(it) }
+                .firstOrNull { (reopen == null && it.activity == loadedUrl) || it.healthy() }
         }
     }
 
-    private fun readSignal(directory: Path, now: Long): LivePanelSignal? = runCatching {
+    private fun readSignal(directory: Path, now: Long, reopen: String?): LivePanelSignal? = runCatching {
         if (!Files.isDirectory(directory, NOFOLLOW_LINKS) || directory.toRealPath() != directory) return null
         val marker = directory.resolve("panel.json")
         if (!Files.isRegularFile(marker, NOFOLLOW_LINKS) || marker.toRealPath() != marker) return null
         Files.newInputStream(marker, NOFOLLOW_LINKS).use { input ->
             val bytes = input.readNBytes(4_097)
-            if (bytes.size > 4_096) null else LivePanelSignal.parse(bytes.toString(Charsets.UTF_8), now)
+            if (bytes.size > 4_096) null else LivePanelSignal.parse(bytes.toString(Charsets.UTF_8), now, reopen)
                 ?.takeIf { it.matchesProject(directory.parent.parent.toString(), directory.fileName.toString()) }
         }
     }.getOrNull()
 
-    private fun healthy(signal: LivePanelSignal): Boolean = runCatching {
-        val connection = URI("${signal.origin}/api/live/health").toURL()
-            .openConnection(Proxy.NO_PROXY) as HttpURLConnection
-        try {
-            connection.instanceFollowRedirects = false
-            connection.connectTimeout = 500
-            connection.readTimeout = 500
-            connection.responseCode == 200 && connection.inputStream.use { input ->
-                val bytes = input.readNBytes(4_097)
-                bytes.size <= 4_096 && signal.matchesHealth(bytes.toString(Charsets.UTF_8))
+    /** Check the existing listener off the UI thread before skipping the normal confirmed attach. */
+    fun reopenLoaded(attach: () -> Unit) {
+        val url = loadedUrl ?: return attach()
+        if (browser == null) return attach()
+        AppExecutorUtil.getAppExecutorService().execute {
+            val reusable = runCatching { currentSignal(url) != null }.getOrDefault(false)
+            ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed || !TrustedProjects.isProjectTrusted(project) || loadedUrl != url) return@invokeLater
+                if (!reusable || !show(url)) {
+                    loadedUrl = null
+                    attach()
+                }
             }
-        } finally {
-            connection.disconnect()
         }
-    }.getOrDefault(false)
-
-    /** Return to the existing Live view without starting another CLI command. */
-    fun reopenLoaded(): Boolean {
-        val url = loadedUrl ?: return false
-        if (browser == null) return false
-        return show(url)
     }
 
     /** Select the interactive Live content without activating the window or editor focus. */
