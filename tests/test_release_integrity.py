@@ -1395,9 +1395,6 @@ def test_release_decision_cli_and_mcp_expose_the_same_local_missing_contract_bou
     monkeypatch.setattr(
         "factoryline.cli.release_decision_card", decision.release_decision_card
     )
-    monkeypatch.setattr(
-        "factoryline.mcp.release_decision_card", decision.release_decision_card
-    )
 
     assert (
         main(["release", "decision", "payments", "--root", str(tmp_path), "--json"])
