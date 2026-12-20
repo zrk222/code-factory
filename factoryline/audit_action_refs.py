@@ -2819,6 +2819,7 @@ def _static_scan_engine_digest() -> str:
     h = hashlib.sha256(b"cf.static-scan-engine.v1\0")
     for name in (
         "adoption.py",
+        "repo_scan_lanes.py",
         "audit_action_refs.py",
         "audit_log_flow.py",
         "captured_security_audit.py",

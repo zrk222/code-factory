@@ -48,7 +48,7 @@ from factoryline.first_lap import (
     verify_observed_first_lap,
     verify_verifier_calibration,
 )
-from factoryline.grill_engine import (
+from factoryline.cli_governance import (
     answer_question,
     confirm_grill,
     next_question,

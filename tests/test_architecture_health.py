@@ -1906,7 +1906,7 @@ def test_read_only_evidence_does_not_import_its_executors():
         "intent_ledger": {"intent_quality"},
         "verification": {"assembly"},
         "release_contract": {"cli_ops"},
-        "e2e_proof": {"cli_ops", "adoption"},
+        "e2e_proof": {"cli_ops", "adoption", "repo_scan_lanes"},
     }
     for name, forbidden in excluded.items():
         path = root / f"{name}.py"
