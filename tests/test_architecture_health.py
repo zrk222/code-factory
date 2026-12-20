@@ -1719,6 +1719,28 @@ _IMPORTER = "from importlib import import_module\n"
         ("import pkg\nimport pkg.c\nX = pkg.c._late('a')\n", _WRAPPER, 2),
         (_IMPORTER + "import pkg.c\nX = pkg.c._late('a')\n", _WRAPPER, 2),
         (_IMPORTER + "import pkg.c as w\nX = w._late('a')\n", _WRAPPER, 2),
+        # Parenthesised, spaced and rebound module references reach the wrapper.
+        ("import pkg.c\nX = (pkg.c._late)('a')\n", _WRAPPER, 2),
+        ("from . import c as w\nX = (w._late)('a')\n", _WRAPPER, 2),
+        ("from . import c\nX = c ._late('a')\n", _WRAPPER, 2),
+        ("from . import c\nm = c\nX = m._late('a')\n", _WRAPPER, 2),
+        ("import pkg.c\nm = pkg.c\nX = m._late('a')\n", _WRAPPER, 2),
+        ("from . import c\nm = c\nm = None\nX = m._late('a')\n", _WRAPPER, 1),
+        # One statement binds left to right; a nested import keeps its own scope.
+        ("import pkg.c, os as pkg\nX = pkg.c._late('a')\n", _WRAPPER, 1),
+        ("import os as pkg, pkg.c\nX = pkg.c._late('a')\n", _WRAPPER, 2),
+        ("from . import c as w, x as w\nX = w._late('a')\n", _WRAPPER, 1),
+        ("from . import x as w, c as w\nX = w._late('a')\n", _WRAPPER, 2),
+        (
+            "import pkg.c\ndef f():\n    import pkg.d as pkg\nX = pkg.c._late('a')\n",
+            _WRAPPER,
+            2,
+        ),
+        (
+            "import pkg.c\ndef f():\n    import pkg.d as pkg\n    return pkg.c._late('a')\n",
+            _WRAPPER,
+            1,
+        ),
         # Shadowing the root name, or an unrelated function, adds no edge.
         ("import pkg.c\npkg = None\nX = pkg.c._late('a')\n", _WRAPPER, 1),
         ("import pkg.c\ndef f(pkg):\n    return pkg.c._late('a')\n", _WRAPPER, 1),
@@ -1739,6 +1761,25 @@ def test_coupling_counts_dynamic_imports_and_wrappers_but_not_entry_code(
     (package / "b.py").write_text(body)
     if helper:
         (package / "c.py").write_text(helper)
+    measured = architecture_guard.measure_import_coupling(package)
+    assert measured["largest_import_cycle"] == cycle
+
+
+@pytest.mark.parametrize(
+    ("body", "cycle"),
+    [
+        ("from . import _late\nX = _late('a')\n", 2),
+        ("import pkg\nX = pkg._late('a')\n", 2),
+        ("from pkg import _late\nX = _late('a')\n", 2),
+        ("from . import _late\n_late = None\nX = _late('a')\n", 1),
+    ],
+)
+def test_coupling_counts_wrappers_in_the_package_initializer(tmp_path, body, cycle):
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text(_WRAPPER)
+    (package / "a.py").write_text("from . import b\n")
+    (package / "b.py").write_text(body)
     measured = architecture_guard.measure_import_coupling(package)
     assert measured["largest_import_cycle"] == cycle
 
