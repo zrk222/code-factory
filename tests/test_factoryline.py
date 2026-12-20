@@ -3736,6 +3736,60 @@ def test_cached_which_reflects_path_changes(tmp_path, monkeypatch, change):
         assert protocol.cached_which(name) == str(earlier)
 
 
+@pytest.mark.parametrize("extensions", [None, "", ".CMD;.EXE"])
+def test_cached_which_windows_extension_priority(tmp_path, monkeypatch, extensions):
+    import os
+    import shutil
+    from factoryline.protocol import cached_which
+
+    if os.name != "nt":
+        pytest.skip("Windows PATHEXT semantics")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    if extensions is None:
+        monkeypatch.delenv("PATHEXT", raising=False)
+    else:
+        monkeypatch.setenv("PATHEXT", extensions)
+    (tmp_path / "toolx.exe").touch()
+    assert cached_which("toolx") == shutil.which("toolx")
+    preferred = tmp_path / ("toolx.cmd" if extensions else "toolx.com")
+    before = tmp_path.stat()
+    preferred.touch()
+    os.utime(tmp_path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert Path(cached_which("toolx")) == preferred
+
+
+def test_which_candidates_bound_directory_reads_and_recover(tmp_path, monkeypatch):
+    import os
+    from contextlib import nullcontext
+    from factoryline import protocol
+
+    names = ("toolx.exe", "toolx.cmd")
+    (tmp_path / names[0]).touch(mode=0o755)
+    (tmp_path / names[1]).mkdir()
+    expected = (names[0],)
+    assert protocol._which_candidates(str(tmp_path), names) == expected
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "access", lambda path, mode: False)
+        assert protocol._which_candidates(str(tmp_path), names) == ()
+    with monkeypatch.context() as patch:
+        patch.setattr(os.path, "isfile", lambda _: pytest.fail("redundant probe"))
+        assert protocol._which_candidates(str(tmp_path), ("no.exe", "no.cmd")) == ()
+        assert protocol._which_candidates(str(tmp_path / "absent"), names) == ()
+
+    def crowded():
+        for _ in range(257):
+            yield Path("unrelated")
+        pytest.fail("unbounded PATH enumeration")
+
+    def denied(_):
+        raise PermissionError
+
+    for scan in (lambda _: nullcontext(crowded()), denied):
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "scandir", scan)
+            assert protocol._which_candidates(str(tmp_path), names) == expected
+
+
 @pytest.mark.parametrize("confirmed", [True, False])
 def test_staged_worker_recycles_after_reply(tmp_path, monkeypatch, confirmed):
     import time
