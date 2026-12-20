@@ -611,7 +611,7 @@ def _live_directory_at(workspace: Path, *, create: bool = False) -> Path:
             directory / ".gitignore",
             b"/.gitignore\n/viewer.json\n/viewer-builds.json\n/viewer.lock\n"
             b"/recheck.lock\n/telemetry.sqlite3*\n/panel.json\n/popup-[0-9]*.once\n/fleet-counts.json\n/bridge-report.json\n"
-            b"/operation-*.json\n/operation-*.daily\n",
+            b"/operation-*.json\n/operation-*.daily\n/context/\n",
         )
     return directory
 
@@ -1599,7 +1599,7 @@ def _live_savings(root, today, refresh_window, app):
         counts = savings.equivalent_token_counts(row)
         if counts is not None:
             totals.add(counts, row.get("created_at"))
-        delta = _weekly_pair_delta(row, today)
+        delta = savings.weekly_delta(row, _weekly_day(row.get("created_at"), today))
         if delta is not None:
             pairs += 1
             saved += delta
@@ -1808,7 +1808,7 @@ def _live_host_usage(root):
 
 
 def _usage_views(root):
-    from .savings import live_meter, native_usage
+    from .savings import live_meter, native_usage, context_comparison
 
     action = "connect"
     try:
@@ -1821,7 +1821,12 @@ def _usage_views(root):
     views = {"host_usage": _usage_totals(rows, action)}
     if action != "invalid" and views["host_usage"]["action"] != "reported":
         views["native_usage"] = native_usage(root, live_app())
-    views["session_tokens"] = live_meter(root, live_app()).usage(views)
+    meter = live_meter(root, live_app())
+    views["session_tokens"] = meter.usage(views)
+    directory = root / ".factory" / ("live" + _scope()[0])
+    views["context_comparison"] = context_comparison(
+        directory, meter.started, live_record, int(time.monotonic()) // 5
+    )
     if thread := _usage_thread():
         views["thread_usage"] = _usage_totals(
             [r for r in rows if r[4] == thread], action
@@ -2175,6 +2180,10 @@ def record_scan_result(result: dict, *, static_only: bool = False) -> None:
         _language_summary(view, result.get("worker_coverage"))
         _policy_gap_summary(view, _daily_policy_counts([result]))
         write_live_record(path, view)
+        from .savings import record_context
+
+        if valid:
+            record_context(path.parent, result, view)
     except (OSError, ValueError, TypeError, AttributeError):
         return
 
@@ -2336,6 +2345,9 @@ def record_daily_check(
                 view["base_commit"] = report["snapshot"].get("base")
                 view["summary_sha256"] = compat_sha(view)
         write_live_record(path, view)
+        from .savings import record_context
+
+        record_context(path.parent, report, view)
     except (OSError, ValueError, TypeError, KeyError):
         return
 
@@ -2789,23 +2801,6 @@ def _weekly_checks(directory, stamp, today, root):
         ) = winner
     metrics.update(passes=len(passing), streak=len(streak))
     return metrics
-
-
-def _weekly_pair_delta(row, today):
-    if not 0 <= _weekly_day(row.get("created_at"), today) <= 6:
-        return None
-    equivalence = row.get("equivalence")
-    if not isinstance(equivalence, dict) or equivalence.get("asserted") is not True:
-        return None
-    if not re.fullmatch("[a-f0-9]{64}", str(equivalence.get("evidence_sha256", ""))):
-        return None
-    try:
-        before, after = (row[side]["elapsed_ms"] for side in ("baseline", "factory"))
-    except (TypeError, KeyError):
-        return None
-    if all(type(value) is int and value > 0 for value in (before, after)):
-        return before - after
-    return None
 
 
 def _weekly_view(root, window, *, locate=live_directory):

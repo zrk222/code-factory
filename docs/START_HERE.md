@@ -266,8 +266,16 @@ a particular repair from workspace totals. **Current session** measures the
 change from the Live viewer's first reading. Reloading the tab keeps the
 same baseline. **Lifetime** covers the indicated source, such as the current
 Codex thread or the workspace's recorded sessions. A single Claude reply
-stays labelled as one reply. Each comparison uses matched workspace runs
-with and without CF recorded in that period. A dash means no measurement,
+stays labelled as one reply. A green increase is the last change in the host
+counter. With CF and Without CF compare matched runs in that workspace.
+When there are no matched runs, **CF brief** and **Full** compare the Live
+summary with compact JSON for the same check, scan or architecture report.
+The meter counts each distinct report once. It displays bytes by default
+and uses tokens when measured by a tokenizer. The percentage covers the
+displayed report history. It measures input size, not provider charges.
+Full reports retain the details omitted from the brief. Set
+`FACTORY_AUTO_USAGE=off` to disable automatic context measurement.
+A dash means no measurement,
 zero is a reading, and negative savings mean CF used more. Select **Details**
 for the counts on narrow screens. Cache hits alone earn no savings credit.
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Live shows the latest host token increase and compares each audit brief with its full report. Measured tokens and byte sizes stay separate from matched runs and billing.
+
 - Muse gets a read-only OpenAPI document and access disclosures for the January 2027 hosted audit cutoff. The operator API keeps upload and deletion separate.
 
 - Live puts checks and token performance above the bricks. Current session and lifetime rows separate usage from matched comparisons. Open Proof trail below the bricks for receipts and timing. Header controls now include motion and settings. Handoffs cross idle cards without obscuring the active cards.

@@ -1069,11 +1069,21 @@ def _run_architecture(args: Any) -> int:
         }
         print(json.dumps(error, indent=2, sort_keys=True), file=sys.stderr)
         return 2
-    print(
+    text = (
         json.dumps(result, indent=2, sort_keys=True)
         if args.json
         else _architecture_summary(result)
     )
+    print(text)
+    if not args.json and os.getenv("FACTORY_LIVE_OPERATION"):
+        from .live_activity import _result_path
+        from .savings import record_context
+
+        try:
+            if path := _result_path(Path(args.root), "architecture"):
+                record_context(path.parent, result, text)
+        except (OSError, ValueError):
+            pass  # A viewer closing must not change the architecture verdict.
     return 1 if result.get("decision") == "BLOCKED" else 0
 
 

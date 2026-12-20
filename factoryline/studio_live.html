@@ -1779,6 +1779,9 @@
     #token-totals #cf-bar {accent-color:var(--cyan)}
     #meter-signal {display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--muted);vertical-align:1px}
     #meter-signal[data-active=true] {background:var(--accent)}
+    #usage-delta[data-live=true] {color:var(--accent);font-weight:650}
+    #pair-count {font-variant-numeric:tabular-nums}
+    @container(max-width:390px) {#meter-source:has(+ #usage-delta[data-live=true]) {display:none}}
     @container(max-width:410px) {
       #meter-table {font-size:clamp(.71rem,3.45cqi,.83rem)}
       #meter-table :is(td,th) {padding-inline-start:3px}
@@ -2246,8 +2249,8 @@
           <thead><tr>
             <th scope="col"><i id="meter-signal" aria-hidden="true"></i> Tokens</th>
             <th scope="col" class="meter-usage">Used</th>
-            <th scope="col" class="pair-side">With CF</th>
-            <th scope="col" class="pair-side">Without<span class="qualifier"> CF</span></th>
+            <th scope="col" class="pair-side" id="meter-cf-label">With CF</th>
+            <th scope="col" class="pair-side" id="meter-base-label">Without<span class="qualifier"> CF</span></th>
             <th scope="col" id="usage-comparison" title="Without CF minus with CF. Negative means more tokens used.">Saved</th>
           </tr></thead>
           <tbody>
@@ -2727,9 +2730,9 @@
       <p id="session-comparison"></p>
       <p id="comparison-value"></p>
       <div id="token-totals" hidden>
-        <span>With CF <b id="cf-used"></b></span>
+        <span><span id="detail-cf-label">With CF</span> <b id="cf-used"></b></span>
         <progress id="cf-bar" aria-label="Tokens with Code Factory"></progress>
-        <span>Without CF <b id="baseline-used"></b></span>
+        <span><span id="detail-base-label">Without CF</span> <b id="baseline-used"></b></span>
         <progress id="baseline-bar" aria-label="Tokens without Code Factory"></progress>
       </div>
       <p id="meter-detail"></p>
@@ -3247,6 +3250,7 @@
         document.getElementById("meter-signal").dataset.active="false";
         const change=document.getElementById("usage-delta");
         change.hidden=false;
+        change.dataset.live="false";
         change.textContent=state==="paused"?"Paused":"Offline";
       }
       if (state === "offline" || state === "paused") { sessionUsage=null; showSessionAlerts(); showRecentModels(); }
@@ -3834,9 +3838,24 @@
         "Model family unavailable for recent sessions.";
       if (line.textContent!==text) line.textContent=text;
     }
-    function paintTokenSavings(savings, usage, host, local, thread, native, observed, sessionPairs) {
-      paintComparison(savings, "lifetime");
-      paintComparison(sessionPairs, "session");
+    const runDefinition=document.getElementById("meter-definition").textContent;
+    function paintTokenSavings(savings, usage, host, local, thread, native, observed, sessionPairs, projection) {
+      const context=!savings?.pairs && !sessionPairs?.pairs && ["bytes","tokens"].includes(projection?.unit) && projection.lifetime?.pairs ? projection : null;
+      const unit=context?.unit;
+      const short=unit?"CF brief":"With CF", full=unit?"Full":"Without CF";
+      for(const id of ["meter","detail"]) {
+        const left=document.getElementById(id+"-cf-label"), right=document.getElementById(id+"-base-label");
+        if(left.textContent!==short) left.textContent=short;
+        if(right.textContent!==full) right.textContent=full;
+      }
+      document.getElementById("cf-bar").setAttribute("aria-label",short+" · "+(unit||"tokens"));
+      document.getElementById("baseline-bar").setAttribute("aria-label",full+" · "+(unit||"tokens"));
+      document.getElementById("usage-comparison").title=unit?"Full JSON minus the CF brief in "+unit:"Without CF minus with CF. Negative means more tokens used.";
+      document.getElementById("meter-definition").textContent=unit?
+        "Used counts host tokens. The last three columns compare the CF brief with the same report as compact JSON, in "+unit+
+        ". Each distinct report counts once. Current session starts when Live opens. Lifetime includes earlier reports here. These are smaller inputs, not a billing estimate." : runDefinition;
+      paintComparison(unit?context.lifetime:savings, "lifetime",unit);
+      paintComparison(unit?context.session:sessionPairs, "session",unit);
       const has = row => [row?.tokens_in,row?.tokens_out].every(x=>typeof x==="string" && /^\d+$/.test(x));
       const count = n => countFormat.format(BigInt(n));
       const split = row => count(row.tokens_in)+" in · "+count(row.tokens_out)+" out";
@@ -3894,7 +3913,8 @@
         "No model tokens allocated per active brick. Run local checks first.":
         "Run the local staged check first. Reserve model review for unresolved questions."+
         (available!=null?" Advisory budget · "+count(available)+" tokens per active brick.":" No active model budget reported.");
-      document.getElementById("meter-help").textContent = "Counts update automatically and can include work outside Code Factory. Only matched runs measure savings.";
+      document.getElementById("meter-help").textContent = unit ? "Open the full report for details omitted from the brief. Matched runs take priority when available." :
+        "Counts update automatically and can include work outside Code Factory. Run a local check or scan to see its summary size. Only matched runs measure end-to-end savings.";
     }
     const meterClock=new Intl.DateTimeFormat([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
     function meterCell(id, number, tone="") {
@@ -3912,33 +3932,45 @@
       meterCell("session-used", session);
       meterCell("lifetime-used", valid ? amount : null);
       const time=Number.isFinite(stamp) ? meterClock.format(stamp) : "";
+      const prior=current && valid && meterReading?.source===source ? meterReading : null;
+      const gain=prior && amount>prior.amount ? amount-prior.amount : prior?.amount===amount ? prior.gain : null;
       const note=source==="Claude" && amount!==null ? countFormat.format(amount)+" last reply" :
-        current ? time : amount!==null && valid ? "history" : "";
+        current ? (gain?"+"+countFormat.format(gain)+" · ":"")+time : amount!==null && valid ? "history" : "";
+      change.dataset.live=String(Boolean(gain));
+      change.title=gain?"Tokens added since the previous host reading":"Last host reading";
       change.hidden=!note;
       if(change.textContent!==note) change.textContent=note;
-      const fresh=current && meterReading?.source===source && meterReading.amount!==amount;
-      meterReading=current ? {source,amount} : null;
+      const fresh=prior && amount>prior.amount;
+      meterReading=current && valid ? {source,amount,gain} : null;
       signal.dataset.active=String(current);
       if (fresh && !document.hidden && !paused && !matchMedia("(prefers-reduced-motion: reduce)").matches)
         signal.animate([{transform:"scale(1)"},{transform:"scale(1.65)"},{transform:"scale(1)"}],{duration:360});
     }
-    function paintComparison(savings, period) {
+    function paintComparison(savings, period, unit) {
       const available=Number.isSafeInteger(savings?.pairs) && savings.pairs>0;
-      const counts=available && [savings.without_factory_tokens,savings.with_factory_tokens].every(s=>typeof s==="string" && /^\d{1,40}$/.test(s));
-      const base=counts?BigInt(savings.without_factory_tokens):0n, cf=counts?BigInt(savings.with_factory_tokens):0n;
-      const paired=counts && String(base-cf)===savings.saved_tokens;
-      const label=paired ? tokenDifference(base,cf) : available ? "Check pair data" : "No matched runs";
+      const sides=unit?[savings?.full,savings?.brief]:[savings?.without_factory_tokens,savings?.with_factory_tokens];
+      const counts=available && sides.every(s=>typeof s==="string" && /^\d{1,40}$/.test(s));
+      const base=counts?BigInt(sides[0]):0n, cf=counts?BigInt(sides[1]):0n;
+      const paired=counts && (unit?base>0n && cf>0n:String(base-cf)===savings.saved_tokens);
+      const label=paired ? tokenDifference(base,cf) : available ? "Check pair data" : unit?"No new reports":"No matched runs";
       const tone=base===cf?"":base>cf?"saved":"more";
       meterCell(period+"-cf",paired?cf:null);
       meterCell(period+"-base",paired?base:null);
       meterCell(period+"-saved",paired?base-cf:null,tone);
       if(period==="session") {
         document.getElementById("session-comparison").textContent="Current session · "+(paired ?
-          countFormat.format(cf)+" with CF · "+countFormat.format(base)+" without CF · " : "")+label;
+          countFormat.format(cf)+(unit?" brief":" with CF")+" · "+countFormat.format(base)+(unit?" full":" without CF")+" · " : "")+label;
         return;
       }
       document.getElementById("comparison-value").textContent="Lifetime · "+label;
       document.getElementById("pair-count").textContent=paired ? countFormat.format(savings.pairs)+(savings.pairs===1?" matched run":" matched runs") : label;
+      if(unit && paired){
+        const pct=Number((base>cf?base-cf:cf-base)*1000n/base)/10;
+        const shown=pct===0?"<0.1":pct===100&&cf<base?">99.9":pct;
+        const relative=cf===base?"same size · "+unit:shown+"% "+(cf>base?"more ":"fewer ")+unit;
+        document.getElementById("pair-count").textContent="Brief · "+relative;
+        document.getElementById("comparison-value").textContent+=" · "+savings.pairs+(savings.pairs===1?" report":" reports")+" · "+unit;
+      }
       tokenTotals.hidden=!paired;
       for(const [key,n] of [["cf",cf],["baseline",base]]) {
         document.getElementById(key+"-used").textContent=paired?countFormat.format(n):"";
@@ -5485,7 +5517,7 @@
       paintBridge(data.redteam);
       if (!controls.hidden && Date.now() >= nextCheck) checkReports();
       const {operations: rows, assembly: live, token_savings: savings} = data;
-      paintTokenSavings(savings, data.token_usage, data.host_usage, data.local_usage, data.thread_usage, data.native_usage, data.session_tokens, data.session_savings);
+      paintTokenSavings(savings, data.token_usage, data.host_usage, data.local_usage, data.thread_usage, data.native_usage, data.session_tokens, data.session_savings, data.context_comparison);
       paintEvidence(rows,data.issue_history);
       lastPaint = [rows, live, data.issue_history || rows, data.latest_by_brick, data.active_by_brick];
       const running = Object.values(data.active_by_brick);

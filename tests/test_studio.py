@@ -5348,9 +5348,17 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
               paintTokenSavings(null,null,null,null,null,native);
               paintTokenSavings(null,null,null,null,null,{...native,tokens:'4576'},'76');
               if(cell('session-used')!=='76'||cell('lifetime-used')!=='4,576'||cell('pair-count')!=='No matched runs') throw Error('stuck meter');
+              if(!cell('usage-delta').includes('+76')) throw Error('live increase missing');
+              const context={unit:'tokens',lifetime:{pairs:2,full:'500',brief:'90'},session:{pairs:1,full:'125',brief:'50'}};
+              paintTokenSavings(null,null,null,null,null,{...native,tokens:'4576'},'76',null,context);
+              if(cell('session-saved')!=='75'||cell('lifetime-saved')!=='410'||!cell('usage-delta').includes('+76')||
+                 !cell('pair-count').includes('82%')||cell('meter-base-label')!=='Full') throw Error('context comparison missing');
+              paintTokenSavings(null,null,null,null,null,native,'0',null,{...context,unit:'bytes'});
+              if(!cell('pair-count').includes('bytes')||cell('usage-delta').includes('+76')) throw Error('mixed units or stale delta');
               const all={pairs:2,saved_tokens:'50',with_factory_tokens:'150',without_factory_tokens:'200'};
               const recent={pairs:1,saved_tokens:'-20',with_factory_tokens:'120',without_factory_tokens:'100'};
-              paintTokenSavings(all,null,null,null,null,native,'0',recent);
+              paintTokenSavings(all,null,null,null,null,native,'0',recent,context);
+              if(!cell('meter-base-label').includes('Without')) throw Error('pair must take precedence');
               if(cell('session-used')!=='0'||cell('session-saved')!=='-20'||cell('lifetime-saved')!=='50'||
                  cell('session-cf')!=='120'||cell('lifetime-base')!=='200') throw Error('misattributed tokens');
               paintTokenSavings(null,null,null,null,null,{...native,tokens:'1'});
@@ -7234,6 +7242,43 @@ def test_live_exact_run_usage_is_separate_from_paired_savings(tmp_path):
     assert "private" not in json.dumps(result)
     row.unlink()
     assert _live_run_usage(tmp_path, -1)["tokens_in"] is None
+
+
+def test_live_meter_context_is_scoped_deduplicated_and_distinct_from_runs(tmp_path):
+    import json
+    from factoryline import savings, live_activity as live
+
+    directory = live.live_directory(tmp_path, create=True)
+    first = {"verdict": "WARN", "sensitive": "never persist this string"}
+    brief = {"verdict": "WARN"}
+    savings.record_context(directory, first, brief)
+    savings.record_context(directory, first, brief)
+
+    def read():
+        return savings.context_comparison(directory, 0, live.live_record)
+
+    assert read()["unit"] == "bytes"
+    assert read()["lifetime"]["pairs"] == 1
+    assert read()["lifetime"]["full"] == str(
+        len(json.dumps(first, separators=(",", ":")))
+    )
+    savings.record_context(directory, first, brief, count=lambda s: len(s.split()))
+    summary = read()
+    assert summary["unit"] == "tokens"
+    assert summary["session"]["pairs"] == summary["lifetime"]["pairs"] == 1
+    assert (
+        savings.context_comparison(directory, 10**12, live.live_record)["session"][
+            "pairs"
+        ]
+        == 0
+    )
+    assert savings.load_savings_pairs(tmp_path) == []
+    (path,) = (directory / "context").glob("*.json")
+    assert "never persist" not in path.read_text()
+    damaged = json.loads(path.read_text())
+    damaged["full"] = 999999
+    path.write_text(json.dumps(damaged))
+    assert read() is None
 
 
 def test_live_meter_separates_lifetime_from_current_session(tmp_path):
