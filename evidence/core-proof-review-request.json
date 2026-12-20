@@ -658,7 +658,7 @@
         "tests/test_github_proof_review.py::test_cryptography_runtime_pins_cover_ci_and_entitlements",
         "tests/test_library_breach_gate.py::test_discover_skips_build_dirs_only_below_the_scanned_root",
         "tests/test_operations_control_plane.py::test_optional_cryptographic_backends_fail_closed",
-        "tests/test_target_compiler.py::test_each_target_has_governance_proof_and_hashes"
+        "tests/test_assembly.py::test_each_target_has_governance_proof_and_hashes"
       ],
       "inputs": [
         ".github/workflows/ci.yml",
@@ -709,7 +709,7 @@
         "factoryline/privacy.py",
         "tests/test_operations_control_plane.py",
         "factoryline/target_compiler.py",
-        "tests/test_target_compiler.py"
+        "tests/test_assembly.py"
       ],
       "absent_inputs": [
         "factoryline/optimizer.py",
