@@ -3350,6 +3350,15 @@ def test_trace_and_rollup_ignore_receipts_of_a_feature_sharing_the_prefix(tmp_pa
     assert [row["status"] for row in rollup["stages"]] == ["failed"]
 
 
+def test_feature_receipt_paths_treat_glob_metacharacters_literally(tmp_path):
+    from factoryline.contract import feature_receipt_paths
+
+    for name in ("specline-f[1]-strict-1.json", "specline-f1-strict-2.json"):
+        (tmp_path / name).write_text("{}", encoding="utf-8")
+    found = feature_receipt_paths(tmp_path, "f[1]")
+    assert [path.name for path in found] == ["specline-f[1]-strict-1.json"]
+
+
 def test_trace_refuses_a_newer_unreadable_receipt_instead_of_an_older_pass(tmp_path):
     ensure_layout(tmp_path)
     Receipt("specline", "strict", "f", True).write(tmp_path)

@@ -824,3 +824,87 @@ def rollup_receipts(root: Path, feature: str) -> dict:
             "claim_boundary": "Local stable-read snapshot only; receipt hashes and timestamps do not authenticate a producer or external execution.",
         },
     }
+
+
+_SPEC_STAGES = (
+    ("specline", "strict", "spec contract changed"),
+    ("specline", "verify-validators", "spec validator coverage changed"),
+    ("specline", "gate-spec", "sealed spec evidence changed"),
+    ("specline", "tasks", "task breakdown must match the changed spec"),
+    ("specline", "gate-plan", "sealed plan evidence changed"),
+)
+_ARCHITECTURE_STAGES = (
+    ("forgeline", "architect", "architecture may need regeneration"),
+    ("forgeline", "review", "architecture review may be stale"),
+    ("forgeline", "arch-gate", "architecture gate may be stale"),
+    ("forgeline", "verify-tests", "test instrument must match new spec"),
+    ("forgeline", "smoke", "runtime evidence may be stale"),
+)
+_SSAT_STAGES = (
+    ("forgeline", "architect", "SSAT scaffold changed"),
+    ("forgeline", "review", "SSAT review may be stale"),
+    ("forgeline", "arch-gate", "SSAT gate may be stale"),
+    ("forgeline", "verify-tests", "stub identity and hollow-test proof changed"),
+    ("forgeline", "smoke", "runtime evidence may be stale"),
+)
+# (prefix, suffix, stages); the first match wins and "" matches any path.
+_PATH_STAGE_RULES = (
+    (
+        "smoke/",
+        ".ui",
+        (
+            ("prestige", "score", "design surface changed"),
+            ("prestige", "states", "design states changed"),
+        ),
+    ),
+    (
+        "smoke/",
+        "",
+        (
+            ("forgeline", "verify-tests", "smoke instrument changed"),
+            ("forgeline", "smoke", "runtime smoke evidence changed"),
+        ),
+    ),
+    (
+        "slices/",
+        "",
+        (
+            ("forgeline", "smoke", "implementation behavior changed"),
+            ("forgeline", "ship", "shipping receipt must reflect new implementation"),
+        ),
+    ),
+    (
+        ("registry/", "registry_store/"),
+        "",
+        (("hsf", "compile", "compiled artifact changed"),),
+    ),
+    (
+        "",
+        (".md", ".rst", ".txt"),
+        (("factoryline", "evidence", "public evidence/docs changed"),),
+    ),
+)
+_HARNESS_FILES = frozenset({"harness/harness.yaml", "harness/protected.lock.json"})
+_UNKNOWN_CHANGE_STAGES = (
+    ("specline", "strict", "unknown change; safest minimal entry is input contract"),
+    ("specline", "verify-validators", "unknown change may affect validator coverage"),
+    ("forgeline", "smoke", "unknown change may affect behavior"),
+)
+
+
+def invalidated_stages(path: str) -> tuple[tuple[str, str, str], ...]:
+    """Map a normalized repository path to ordered proof obligations and reasons."""
+    if path.startswith(("specs/", "plans/", "handoff/")):
+        decision_spec = path.startswith("specs/") and path.endswith((".yaml", ".yml"))
+        hsf = (("hsf", "compile", "decision spec changed"),)
+        if decision_spec and not path.endswith(".ssat.yaml"):
+            return _SPEC_STAGES + hsf + _ARCHITECTURE_STAGES
+        return _SPEC_STAGES + _ARCHITECTURE_STAGES
+    if "ssat" in path:
+        return _SSAT_STAGES
+    if path in _HARNESS_FILES:
+        return (("hsf", "harness-check", "harness policy or protection changed"),)
+    for prefix, suffix, stages in _PATH_STAGE_RULES:
+        if path.startswith(prefix) and path.endswith(suffix):
+            return stages
+    return _UNKNOWN_CHANGE_STAGES
