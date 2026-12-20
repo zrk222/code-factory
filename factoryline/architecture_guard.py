@@ -324,11 +324,23 @@ _ALLOWED_LARGE_BINARY_SUFFIXES = frozenset(
 )
 
 
+def tracked_file_sizes(paths: list[Path]) -> dict[Path, int]:
+    """Stat each path once; paths that cannot be statted are left out."""
+    sizes: dict[Path, int] = {}
+    for path in paths:
+        try:
+            sizes[path] = path.stat().st_size
+        except OSError:
+            continue
+    return sizes
+
+
 def find_oversized_tracked_files(
     root: Path,
     tracked_paths: list[Path] | None = None,
     *,
     max_bytes: int = 5_000_000,
+    sizes: dict[Path, int] | None = None,
 ) -> list[dict[str, Any]]:
     """Flag tracked text/JSON/code blobs above ``max_bytes`` (catches scratch dumps)."""
     resolved = Path(root).resolve()
@@ -341,9 +353,14 @@ def find_oversized_tracked_files(
     for path in candidates:
         if path.suffix.lower() in _ALLOWED_LARGE_BINARY_SUFFIXES:
             continue
-        try:
-            size = path.stat().st_size
-        except OSError:
+        if sizes is not None:
+            size = sizes.get(path)
+        else:
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+        if size is None:
             continue
         if size > max_bytes:
             oversized.append(
