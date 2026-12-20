@@ -32,7 +32,7 @@ from factoryline.engineering_memory import (
     receive_knowledge_handoff,
 )
 from factoryline.continuity import ContinuityError
-from test_engineering_memory import setup
+from test_evidence_supply_line import setup
 from test_continuity import _principal, PURPOSE, SCOPE
 
 

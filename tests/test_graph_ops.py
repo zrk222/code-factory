@@ -1418,7 +1418,7 @@ def test_graph_ops_exposes_verified_proofsearch_winner_and_candidate_controls(
 def test_graph_ops_projects_a_verified_evidence_frontier_without_execution(
     tmp_path: Path,
 ):
-    from test_evidence_frontier import _evaluation, _experiment, _request
+    from test_evidence_supply_line import _evaluation, _experiment, _request
     from factoryline.evidence_frontier import plan_evidence_frontier
 
     evaluation = _evaluation(tmp_path)

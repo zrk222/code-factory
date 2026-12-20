@@ -16,7 +16,7 @@ Architect verdict: PASS
 
 ## Tasks
 
-- [ ] T1 | slice=proof contract | files=<=4 | verify=`python -m pytest -q tests/test_evidence_frontier.py` | Implement and test sealed deterministic frontier planning and verification.
-- [ ] T2 | slice=CLI | files=<=3 | verify=`python -m pytest -q tests/test_evidence_frontier.py` | Add `factory proofsearch frontier plan|verify` without execution authority.
-- [ ] T3 | slice=Graph Ops | files=<=4 | verify=`python -m pytest -q tests/test_graph_ops.py tests/test_evidence_frontier.py` | Render verified frontier nodes and safe controls.
+- [ ] T1 | slice=proof contract | files=<=4 | verify=`python -m pytest -q tests/test_evidence_supply_line.py` | Implement and test sealed deterministic frontier planning and verification.
+- [ ] T2 | slice=CLI | files=<=3 | verify=`python -m pytest -q tests/test_evidence_supply_line.py` | Add `factory proofsearch frontier plan|verify` without execution authority.
+- [ ] T3 | slice=Graph Ops | files=<=4 | verify=`python -m pytest -q tests/test_graph_ops.py tests/test_evidence_supply_line.py` | Render verified frontier nodes and safe controls.
 - [ ] T4 | slice=public docs | files=<=4 | verify=`python -m pytest -q tests/test_publication_metadata.py tests/test_graph_ops.py` | Document the contract and update discoverability without unmeasured claims.
