@@ -9,13 +9,356 @@ from __future__ import annotations
 
 from collections import Counter
 from collections import OrderedDict
+from contextlib import closing
+from functools import lru_cache
 from hashlib import sha256
 import json
 import os
+import sqlite3
 import tempfile
+import time
 from pathlib import Path
 from threading import RLock
 from typing import Any
+
+
+@lru_cache(maxsize=1)
+def _cached_tokenizer():
+    """Use only a preinstalled tokenizer with verified local ranks."""
+
+    cache = os.getenv("TIKTOKEN_CACHE_DIR", os.getenv("DATA_GYM_CACHE_DIR", ""))
+    folder = Path(cache) if cache else Path(tempfile.gettempdir()) / "data-gym-cache"
+    ranks = folder / "fb374d419588a4632f3f557e76b4b70aebbca790"
+    try:
+        if not folder.is_absolute() or ranks.stat().st_size != 3613922:
+            return None
+        if (
+            sha256(ranks.read_bytes()).hexdigest()
+            != "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
+        ):
+            return None
+        import tiktoken
+
+        enc = tiktoken.get_encoding("o200k_base")
+        return lambda text: len(enc.encode_ordinary(text))
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return None
+
+
+def _private_meter(folder):
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = folder / "usage-v1.sqlite3"
+    if path.resolve() != path or path.is_symlink():
+        raise ValueError("Linked meter")
+    if not path.exists():
+        try:
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except FileExistsError:
+            pass
+    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+        raise ValueError("Unsafe meter")
+    return sqlite3.connect(path, timeout=0.05)
+
+
+def _meter_schema(db):
+    db.execute("PRAGMA trusted_schema=OFF")
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version not in (0, 1):
+        raise ValueError("Newer meter schema")
+    if not version:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS counters (session TEXT PRIMARY KEY, base INTEGER, peak INTEGER)"
+        )
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS briefs (digest TEXT PRIMARY KEY, session TEXT, original INTEGER, brief INTEGER)"
+        )
+        db.execute("CREATE INDEX IF NOT EXISTS by_session ON briefs(session)")
+        db.execute("PRAGMA user_version=1")
+
+
+def _meter_counter(db, key, amount):
+    row = db.execute(
+        "SELECT base,peak FROM counters WHERE session=?", (key,)
+    ).fetchone()
+    if row is None:
+        db.execute("INSERT INTO counters VALUES (?,?,?)", (key, amount, amount))
+        return "0"
+    base, peak = row
+    if amount < peak:
+        return None
+    if amount > peak:
+        db.execute("UPDATE counters SET peak=? WHERE session=?", (amount, key))
+    return str(amount - base)
+
+
+def _bind_meter_host(db, key, host):
+    # Old sessions have only an opaque digest. Attribute them on a verified
+    # observation, never by inferring the editor from the remaining rows.
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS meter_hosts (session TEXT PRIMARY KEY, host TEXT)"
+    )
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS brief_owners (session TEXT, digest TEXT, PRIMARY KEY(session,digest))"
+    )
+    if db.execute(
+        "INSERT OR IGNORE INTO meter_hosts VALUES (?,?)", (key, host)
+    ).rowcount:
+        db.execute(
+            "INSERT OR IGNORE INTO brief_owners SELECT session,digest FROM briefs WHERE session=?",
+            (key,),
+        )
+
+
+def _meter_comparison(db, key, host):
+    query = "SELECT COUNT(*),SUM(original),SUM(brief) FROM briefs WHERE digest IN "
+    totals = {"unit": "tokens"}
+    for period, clause, value in (
+        (
+            "lifetime",
+            "(SELECT digest FROM brief_owners JOIN meter_hosts USING(session) WHERE host=?)",
+            host,
+        ),
+        ("session", "(SELECT digest FROM brief_owners WHERE session=?)", key),
+    ):
+        n, full, brief = db.execute(query + clause, (value,)).fetchone()
+        totals[period] = dict(pairs=n, full=str(full or 0), brief=str(brief or 0))
+    return totals if totals["lifetime"]["pairs"] else None
+
+
+def _record_reports(db, key, reports):
+    for digest, full, brief in reports:
+        if not (len(digest) == 64 and bytes.fromhex(digest).hex() == digest):
+            raise ValueError("Invalid report digest")
+        if not all(type(n) is int and 0 < n <= 2**40 for n in (full, brief)):
+            raise ValueError("Invalid token counts")
+        db.execute(
+            "INSERT OR IGNORE INTO briefs VALUES (?,?,?,?)", (digest, key, full, brief)
+        )
+        db.execute("INSERT OR IGNORE INTO brief_owners VALUES (?,?)", (key, digest))
+
+
+def _observed_replies(db, key, readings):
+    """Repeated chunks of the same reply update its peak only."""
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS replies (session TEXT, digest TEXT, tokens INTEGER, PRIMARY KEY(session, digest))"
+    )
+    db.executemany(
+        "INSERT INTO replies VALUES (?,?,?) ON CONFLICT(session,digest) "
+        "DO UPDATE SET tokens=excluded.tokens WHERE excluded.tokens > replies.tokens",
+        ((key, digest, count) for digest, count in readings),
+    )
+    total = db.execute(
+        "SELECT SUM(tokens) FROM replies WHERE session=?", (key,)
+    ).fetchone()[0]
+    db.execute("INSERT OR IGNORE INTO counters VALUES (?,0,0)", (key,))
+    return _meter_counter(db, key, total)
+
+
+def _measurement(db, key, amount, reply):
+    if reply:
+        return _observed_replies(db, key, [(reply, amount)])
+    if amount is not None:
+        return _meter_counter(db, key, amount)
+    row = db.execute(
+        "SELECT peak-base FROM counters WHERE session=?", (key,)
+    ).fetchone()
+    return str(row[0]) if row else None
+
+
+def _shared_checkout(root):
+    """Require Git's reciprocal pointers, not just a caller-supplied .git file."""
+    from .repo_coordination import _ordinary_review_files, _review_bytes
+
+    marker = root / ".git"
+    if marker.is_dir() and not marker.is_symlink():
+        return marker.resolve(strict=True)
+    pointer = _review_bytes(root, marker, 4096).strip()
+    if not pointer.startswith(b"gitdir: "):
+        raise ValueError("Not a linked worktree")
+    private = Path(os.fsdecode(pointer[8:]))
+    shared = private.parent.parent
+    if not private.is_absolute() or not _ordinary_review_files(
+        root, private / "index", private / "HEAD", shared
+    ):
+        raise ValueError("Unverified worktree")
+    back = _review_bytes(shared, private / "gitdir", 4096).strip()
+    if Path(os.fsdecode(back)) != marker:
+        raise ValueError("Worktree moved")
+    return shared.resolve(strict=True)
+
+
+def _linked_session_root(root, home, session):
+    """Find the pinned host session's checkout without searching transcript files."""
+    from itertools import islice
+    from .repo_coordination import _review_bytes
+
+    shared = _shared_checkout(root)
+    with os.scandir(home / "sessions") as entries:
+        for entry in islice(entries, 128):
+            path = Path(entry.path)
+            if path.suffix != ".json" or not path.stem.isdecimal():
+                continue
+            try:
+                row = json.loads(_review_bytes(home, path, 32768))
+                if row["sessionId"] != session or str(row["pid"]) != path.stem:
+                    continue
+                source = Path(row["cwd"])
+                if source.is_absolute() and _shared_checkout(source) == shared:
+                    return source
+            except (KeyError, OSError, TypeError, ValueError, RecursionError):
+                continue
+    raise ValueError("No matching Claude workspace")
+
+
+def _reply_page(stream, offset, decode):
+    """Advance only over complete rows. Bound both backlog work and row size."""
+    stream.seek(offset)
+    if offset:
+        stream.seek(offset - 1)
+        if stream.read(1) != b"\n":
+            stream.readline(2**20)
+    start = stream.tell()
+    rows = []
+    while stream.tell() - start < 2**20:
+        before = stream.tell()
+        line = stream.readline(2**20)
+        if not line.endswith(b"\n"):
+            # Retry partial writes. Continue past oversized records in bounded slices.
+            return (before if len(line) < 2**20 else stream.tell()), rows
+        if b'"usage"' not in line or b'"assistant"' not in line:
+            continue
+        try:
+            row = decode(line)
+            if row and 0 <= row[0] < 2**63 and row[1] <= time.time():
+                rows.append(row)
+        except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
+            continue
+    return stream.tell(), rows
+
+
+def _reply_cursor(db, key):
+    return db.execute(
+        "SELECT file_id, position, tokens, stamp, digest FROM reply_offsets WHERE session=?",
+        (key,),
+    ).fetchone()
+
+
+def _sync_replies(db, key, stream, decode):
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS reply_offsets (session TEXT PRIMARY KEY, "
+        "file_id TEXT, position INTEGER, tokens INTEGER, stamp REAL, digest TEXT)"
+    )
+    info = os.fstat(stream.fileno())
+    uid = f"{info.st_dev}:{info.st_ino}"
+    prior = _reply_cursor(db, key)
+    resume = prior and prior[0] == uid and prior[1] <= info.st_size
+    offset = prior[1] if resume else max(0, info.st_size - 262144)
+    if resume and offset == info.st_size:
+        return prior[2:]
+    end, rows = _reply_page(stream, offset, decode)
+    latest = next((row for row in reversed(rows) if row[2]), None)
+    if latest is None:
+        if not resume:
+            return rows[-1] if rows else None
+        latest = prior[2:]
+        if offset == end:
+            return latest
+    db.execute("BEGIN IMMEDIATE")
+    if _reply_cursor(db, key) != prior:
+        return _reply_cursor(db, key)[2:]
+    readings = [
+        (r, n) for n, stamp, r in rows if r and (resume or time.time() - stamp <= 300)
+    ]
+    if readings:
+        _observed_replies(db, key, readings)
+    db.execute(
+        "INSERT OR REPLACE INTO reply_offsets VALUES (?,?,?,?,?,?)",
+        (key, uid, end, *latest),
+    )
+    return latest
+
+
+def read_reply_window(path, session, decode):
+    """Catch up only the pinned Claude file. Never persist paths or message content."""
+    if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
+        return None
+    app = "claude-" + sha256(session.encode()).hexdigest()[:12]
+    key = sha256(app.encode()).hexdigest()
+    with path.open("rb") as stream:
+        try:
+            with closing(_private_meter(Path.home() / ".factoryline")) as db, db:
+                _meter_schema(db)
+                return _sync_replies(db, key, stream, decode)
+        except (sqlite3.Error, OSError, OverflowError, ValueError):
+            _, rows = _reply_page(stream, max(0, stream.seek(0, 2) - 262144), decode)
+            return rows[-1] if rows else None
+
+
+def install_totals(folder, app, amount, reports=(), *, reply=None):
+    """Count growth across sessions of the same editor on this installation."""
+    if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
+        return None
+    if amount is not None and (type(amount) is not int or not 0 <= amount < 2**63):
+        return None
+    host = app.partition("-")[0]
+    if host not in {"codex", "claude"}:
+        return None
+    key = sha256(app.encode()).hexdigest()
+    try:
+        with closing(_private_meter(folder)) as db, db:
+            _meter_schema(db)
+            db.execute("BEGIN IMMEDIATE")
+            _bind_meter_host(db, key, host)
+            session = _measurement(db, key, amount, reply)
+            _record_reports(db, key, reports)
+            total = db.execute(
+                "SELECT SUM(peak-base) FROM counters JOIN meter_hosts USING(session) WHERE host=?",
+                (host,),
+            ).fetchone()[0]
+            return dict(
+                editor=host,
+                session=session,
+                install=str(total) if total is not None else None,
+                comparison=_meter_comparison(db, key, host),
+            )
+    except (sqlite3.Error, OSError, TypeError, ValueError, RuntimeError, OverflowError):
+        return None
+
+
+@lru_cache(maxsize=16)
+def _observed_meter(folder, app, amount, reply, window):
+    return install_totals(folder, app, amount, reply=reply)
+
+
+def _native_totals(app, native):
+    reply = native.pop("reply", None)
+    if native["source"] == "claude" and not reply:
+        return None
+    idle = reply and native["age"] != "current"
+    totals = _observed_meter(
+        Path.home() / ".factoryline",
+        app,
+        None if idle else int(native["tokens"]),
+        None if idle else reply,
+        int(time.monotonic()) // 2,
+    )
+    if idle and (not totals or totals["session"] is None):
+        return None
+    return totals
+
+
+def project_usage(app, views):
+    """Keep cumulative host growth separate from individually observed Claude replies."""
+    native = views.get("native_usage")
+    if not native or native["source"] not in ("codex", "claude"):
+        return
+    views["native_usage"] = native.copy()
+    totals = _native_totals(app, views["native_usage"])
+    if not totals:
+        return
+    views["meter_totals"] = totals
+    views["context_comparison"] = totals["comparison"]
+    views["session_tokens"] = totals["session"]
 
 
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:

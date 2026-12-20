@@ -1740,6 +1740,14 @@ def _display_counter(path: str, identity: tuple):
 
 
 def _host_rows(store):
+    host, _, suffix = live_app().partition("-")
+    if host in {"claude", "codex"}:
+        variable = "CLAUDE_CODE_SESSION_ID" if host == "claude" else "CODEX_THREAD_ID"
+        session = os.getenv(variable, "")
+        if not session or sha256(session.encode()).hexdigest()[:12] != suffix:
+            return []
+        path = store / (sha256(f"{host}:{session}".encode()).hexdigest() + ".json")
+        return [_host_record(path)] if path.exists() else []
     inputs = []
     with os.scandir(store) as entries:
         for entry in entries:
@@ -1751,11 +1759,10 @@ def _host_rows(store):
             if len(inputs) >= 4096 or identity is None:
                 raise ValueError("Invalid host counter inventory")
             inputs.append((entry.path, identity))
-    return list(
-        _project_counters(
-            inputs, lambda pair: _display_counter(*pair), _display_counter, batch_size=8
-        )
+    counters = _project_counters(
+        inputs, lambda pair: _display_counter(*pair), _display_counter, batch_size=8
     )
+    return list(counters)
 
 
 def _detail_totals(rows):
@@ -1804,6 +1811,7 @@ def _live_host_usage(root):
 
 def _usage_views(root):
     from .savings import live_meter, native_usage, context_comparison
+    from .telemetry import project_usage
 
     action = "connect"
     try:
@@ -1822,6 +1830,7 @@ def _usage_views(root):
     views["context_comparison"] = context_comparison(
         directory, meter.started, live_record, int(time.monotonic()) // 5
     )
+    project_usage(live_app(), views)
     if thread := _usage_thread():
         views["thread_usage"] = _usage_totals(
             [r for r in rows if r[4] == thread], action
@@ -3693,6 +3702,8 @@ _VIEWER_INPUTS = (
     "appforge_gallery.html",
     "studio.py",
     "live_activity.py",
+    "telemetry.py",
+    "savings.py",
     "cli_studio.py",
     "cli_ops.py",
     "repo_coordination.py",
