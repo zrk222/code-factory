@@ -3630,6 +3630,17 @@ def test_stop_gate_claim_and_tool_classifiers_directly(tmp_path) -> None:
     events = [("edit", "Edit app.py", "app.py"), ("verify", "`pytest`", False)]
     assert "failed" in cli_agent._unverified(events, root)
     assert cli_agent._unverified([*events, ("verify", "`pytest`", True)], root) is None
+    # The confirmation names the passing check after the latest code edit only.
+    assert cli_agent._verified_by(events, root) is None
+    passed = [*events, ("verify", "`pytest -q`", True)]
+    assert cli_agent._verified_by(passed, root) == "`pytest -q`"
+    assert (
+        cli_agent._verified_by([*passed, ("edit", "Edit app.py", "app.py")], root)
+        is None
+    )
+    assert cli_agent._verified_by([("verify", "`pytest`", True)], root) is None
+    docs_only = [("edit", "Edit README.md", "README.md"), ("verify", "`pytest`", True)]
+    assert cli_agent._verified_by(docs_only, root) is None
 
 
 def test_stop_gate_blocks_done_while_hollow_mutants_survive(
