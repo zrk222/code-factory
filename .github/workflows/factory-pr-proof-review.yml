@@ -139,22 +139,26 @@ jobs:
                   "ci-evidence-continuity": "code-factory-3-compile",
                   "prd-intent-contract": "code-factory-1-spec",
               }
-              # Install a browser whenever a selected test file drives one, so a new
-              # gate that reuses Playwright tests cannot skip them and fail coverage.
-              browser_needed = any(
-                  "playwright" in Path(selector.partition("::")[0]).read_text(encoding="utf-8")
+              # Pytest imports entire modules even for a single selected test.
+              modules = {
+                  Path(selector.partition("::")[0])
                   for gate in gates
                   for selector in gate["command"]
                   if selector.startswith("tests/test_") and "::" in selector
+              }
+              sources = [path.read_text(encoding="utf-8") for path in modules]
+              browser_needed = any("playwright" in source for source in sources)
+              hypothesis_needed = "evidence-boundaries" in selected or any(
+                  "from hypothesis" in source or "import hypothesis" in source for source in sources
               )
               if browser_needed:
                   packages.append("playwright==1.57.0")
               selected_companions = {companion_for_gate[name] for name in selected if name in companion_for_gate}
-              if selected_companions or "evidence-boundaries" in selected:
+              if selected_companions or hypothesis_needed:
                   extras = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]
                   if "mobile-agent-assurance" in selected:
                       packages.extend(extras["pdf"])
-                  if "evidence-boundaries" in selected:
+                  if hypothesis_needed:
                       packages.append(next(pin for pin in extras["dev"] if pin.startswith("hypothesis>")))
                   pins = {
                       requirement.partition("==")[0]: requirement
