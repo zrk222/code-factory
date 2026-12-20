@@ -55,7 +55,9 @@ def audit_action_pins(root: Path) -> dict:
         relative = path.relative_to(root).as_posix()
         sources.append({"path": relative, "sha256": sha256(payload).hexdigest()})
         try:
-            document = yaml.load(payload, Loader=yaml.BaseLoader)
+            document = yaml.load(
+                payload, Loader=getattr(yaml, "CBaseLoader", yaml.BaseLoader)
+            )
             refs = _workflow_action_refs(document)
             for ref in refs:
                 if not ref.startswith("./") and not re.fullmatch(

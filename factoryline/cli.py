@@ -365,8 +365,10 @@ def _home(
 
 def _doctor_binary(cli: str) -> str | None:
     """The executable doctor actually probes, resolved, so a non-venv binary is visible."""
+    from .protocol import cached_which
+
     command = _cli_command(cli)
-    located = command if os.path.sep in command else shutil.which(command)
+    located = command if os.path.sep in command else cached_which(command)
     return str(Path(located).resolve()) if located else None
 
 

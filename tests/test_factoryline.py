@@ -3462,3 +3462,30 @@ def test_survival_card_rejects_an_unsigned_legacy_envelope(tmp_path, monkeypatch
             card, envelope_path=envelope, trust_root_path=tmp_path / "trust.json"
         )
     assert exc.value.code == "SURVIVAL_CARD_SIGNATURE_INVALID"
+
+
+def test_cached_which_looks_up_once_and_never_caches_a_miss(tmp_path, monkeypatch):
+    import os
+
+    import factoryline.protocol as protocol
+
+    exe = tmp_path / "toolx"
+    exe.write_text("x", encoding="utf-8")
+    calls = []
+
+    def fake_which(name):
+        calls.append(name)
+        return str(exe) if name == "toolx" else None
+
+    monkeypatch.setattr(protocol.shutil, "which", fake_which)
+    monkeypatch.setattr(protocol, "_WHICH_CACHE", {})
+    assert protocol.cached_which("toolx") == str(exe)
+    assert protocol.cached_which("toolx") == str(exe)
+    assert calls == ["toolx"]
+    assert protocol.cached_which("absent") is None
+    assert protocol.cached_which("absent") is None
+    assert calls == ["toolx", "absent", "absent"]
+    # A removed binary is looked up again instead of served stale.
+    os.remove(exe)
+    assert protocol.cached_which("toolx") == str(exe)
+    assert calls[-1] == "toolx"

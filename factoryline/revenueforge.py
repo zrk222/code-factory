@@ -154,7 +154,10 @@ def _read_yaml(root: Path, path: Path) -> dict[str, Any]:
             "REVENUEFORGE_INPUT_TOO_LARGE", "products input exceeds 1 MiB"
         )
     try:
-        value = yaml.safe_load(source.read_text(encoding="utf-8-sig"))
+        value = yaml.load(
+            source.read_text(encoding="utf-8-sig"),
+            Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader),
+        )
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise RevenueForgeError(
             "REVENUEFORGE_INPUT_INVALID", "products input is not valid YAML"

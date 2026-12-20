@@ -3486,32 +3486,46 @@ def _first_proof_other_tests(root: Path) -> dict[str, int]:
 def first_proof_changed_lines(root: Path, since: str) -> dict[str, set[int]]:
     """Compare the merge base with current tracked bytes, including index edits."""
 
-    def git(*args: str):
+    def git(*args: str, env: dict[str, str] | None = None):
         return subprocess.run(
             ["git", "-C", str(root), "-c", "core.quotePath=false", *args],
             capture_output=True,
             encoding="utf-8",
             errors="surrogateescape",
             check=False,
+            env=env,
         )
 
+    diff_args = ("-U0", "--no-color", "--no-ext-diff", "--no-textconv")
+    if not since.startswith("-"):
+        # One process: git resolves the revision and its merge base itself. An
+        # unknown revision fails here at once; only a missing merge base falls
+        # back to the slower pinned comparison below.
+        fast = git(
+            "diff",
+            "--merge-base",
+            *diff_args,
+            since + "^{commit}",
+            "--",
+            env={**os.environ, "LC_ALL": "C"},
+        )
+        if fast.returncode == 0:
+            return _first_proof_parse_diff(fast.stdout)
+        if "merge base" not in fast.stderr.lower():
+            raise _first_proof_base_unavailable(since)
     revision = git("rev-parse", "--verify", "--end-of-options", since + "^{commit}")
     if revision.returncode == 0:
         pinned = revision.stdout.strip()
         merge_base = git("merge-base", pinned, "HEAD")
         baseline = merge_base.stdout.strip() if merge_base.returncode == 0 else pinned
-        done = git(
-            "diff",
-            "-U0",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            baseline,
-            "--",
-        )
+        done = git("diff", *diff_args, baseline, "--")
         if done.returncode == 0:
             return _first_proof_parse_diff(done.stdout)
-    raise AdoptionError(
+    raise _first_proof_base_unavailable(since)
+
+
+def _first_proof_base_unavailable(since: str) -> AdoptionError:
+    return AdoptionError(
         "E_FIRST_PROOF_BASE_UNAVAILABLE",
         f"git cannot compare with {since}; fetch it first (for example"
         " actions/checkout with fetch-depth: 0)",

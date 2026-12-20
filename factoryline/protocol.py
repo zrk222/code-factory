@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -208,6 +209,25 @@ def package_version(package: str) -> str | None:
         return None
 
 
+_WHICH_CACHE: dict[tuple[object, ...], str] = {}
+
+
+def cached_which(name: str) -> str | None:
+    """``shutil.which`` once per executable, PATH and PATHEXT.
+
+    A cached hit is served only while the file still exists, and a miss is never
+    cached, so a binary installed or removed mid-run is seen on the next call.
+    """
+    key = (shutil.which, name, os.environ.get("PATH"), os.environ.get("PATHEXT"))
+    hit = _WHICH_CACHE.get(key)
+    if hit is not None and os.path.exists(hit):
+        return hit
+    found = shutil.which(name)
+    if found:
+        _WHICH_CACHE[key] = found
+    return found
+
+
 def compatibility(
     module: str,
     meta: dict,
@@ -216,7 +236,7 @@ def compatibility(
     reported_version: str | None = None,
 ) -> Compatibility:
     """Evaluate producer compatibility against explicit minimum and maximum versions."""
-    installed = shutil.which(meta["cli"]) is not None
+    installed = cached_which(meta["cli"]) is not None
     # Assembly runs the CLI on PATH, so its own report outranks this interpreter's metadata.
     version = reported_version or package_version(meta["pip"])
     minimum = MINIMUM_VERSIONS[module]
