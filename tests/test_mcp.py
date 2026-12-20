@@ -4923,3 +4923,26 @@ def test_mcp_server_import_defers_every_tool_backend() -> None:
     assert dispatch({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, root)[
         "result"
     ]["tools"]
+
+
+@pytest.mark.parametrize("profile", ["full", "devin", "hollow"])
+def test_mcp_stdio_recovers_malformed_utf8_frames(tmp_path, profile):
+    incoming = io.TextIOWrapper(
+        io.BytesIO(
+            b'{"jsonrpc":"2.0","id":1,"method":"ping"}\n'
+            b'{"jsonrpc":"2.0","id":2,"method":"p\xffng"}\n'
+            b'{"jsonrpc":"2.0","id":3,"method":"ping"}\n'
+        ),
+        encoding="utf-8",
+    )
+    outgoing = StringIO()
+    assert (
+        serve_stdio(
+            tmp_path, input_stream=incoming, output_stream=outgoing, profile=profile
+        )
+        == 0
+    )
+    replies = [json.loads(line) for line in outgoing.getvalue().splitlines()]
+    assert replies[0] == {"jsonrpc": "2.0", "id": 1, "result": {}}
+    assert replies[1]["id"] is None and replies[1]["error"]["code"] == -32700
+    assert replies[2] == {"jsonrpc": "2.0", "id": 3, "result": {}}

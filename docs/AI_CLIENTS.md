@@ -466,13 +466,30 @@ The command's own root determines the code it processes.
   several apps share a project. The selected brick shows a sampled basename
   for supported commands. No command arguments or full file paths are shown.
 
-### Connect host counters to Live
+### Automatic token counts in Live
+
+Live uses the current host automatically. A fresh cumulative report takes
+priority. Otherwise the meter labels the scope of the available local counter.
+
+- **Codex** shows the thread total when the local read-only thread index
+  contains a matching ID and working directory. This can include other tasks
+  in the same thread.
+- **Claude Code** shows the last assistant reply, including cache reads and
+  writes once. When Claude supplies its session ID, Live reads at most the
+  last 256 KiB of that project's session file locally. It checks the session
+  and working directory. It retains only the count, source and freshness.
+- **OpenCode** shows the latest idle session's observed assistant input and
+  output. The plugin replaces repeated message updates by ID and publishes a
+  local counter snapshot. It does not reconstruct earlier messages.
+
+These counters never add to one another or establish savings. Missing data
+stays unknown. Set `FACTORY_AUTO_USAGE=off` to disable automatic lookup.
 
 Live shows reported Assembly usage before any comparison. It also reads the
 latest 128 completed stage rows within the last 256 KiB of the local meter.
 Only an explicit exact report can show zero. A missing report stays unknown.
 
-For host usage, route **only cumulative counters for the selected
+For a custom adapter, route **only cumulative counters for the selected
 workspace** to one of these commands, one UTF-8 JSON object per line (64 KiB
 maximum). Keep the pipe open for updates. A host name alone supplies no counts.
 

@@ -1,12 +1,63 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { copyFile, link, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { copyFile, link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import FactoryLinePlugin from "../dist/index.js";
 
 const root = path.resolve("../..");
 const client = { tui: { showToast: async () => ({}) } };
+
+test("idle records only observed native assistant counters, replacing repeated message updates", async (t) => {
+  const folder = await mkdtemp(path.join(tmpdir(), "cf-opencode-usage-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const hooks = await FactoryLinePlugin({ client, directory: folder, worktree: folder },
+    { autoAudit: false, notifications: false });
+  const event = (type, properties) => hooks.event({ event: { type, properties } });
+  const update = (sessionID, id, input, output, role = "assistant") => event("message.updated", {
+    info: { sessionID, id, role, tokens: { input, output, reasoning: 100, cache: { read: 100, write: 100 } },
+      modelID: "private-model", text: "private-message" },
+  });
+  const snapshot = path.join(folder, ".factory", "opencode-usage.json");
+  await update("private-session", "m1", 200, 10);
+  await update("private-session", "m1", 200, 20);
+  await update("private-session", "m2", 100, 5);
+  await update("private-session", "m2", 100, 5);
+  await update("private-session", "bad", -1, 8);
+  await update("private-session", "bad2", Number.MAX_SAFE_INTEGER + 1, 8);
+  await update("private-session", "user", 1000, 1000, "user");
+  await update("other", "m1", 1, 2);
+  await assert.rejects(readFile(snapshot), { code: "ENOENT" });
+  await event("session.idle", { sessionID: "private-session" });
+  const first = await readFile(snapshot, "utf8");
+  const { updated_at, ...counts } = JSON.parse(first);
+  assert.equal(new Date(updated_at).toISOString(), updated_at);
+  assert.deepEqual(counts, { schema: "factory.live.opencode-usage.v1", input_tokens: 300, output_tokens: 25, messages: 2 });
+  assert.doesNotMatch(first, /private-/);
+  await event("session.idle", { sessionID: "private-session" });
+  assert.equal(await readFile(snapshot, "utf8"), first);
+  await event("session.idle", { sessionID: "other" });
+  assert.deepEqual(JSON.parse(await readFile(snapshot, "utf8")).input_tokens, 1);
+  await event("session.deleted", { info: { id: "private-session" } });
+  await event("session.idle", { sessionID: "private-session" });
+  assert.deepEqual(JSON.parse(await readFile(snapshot, "utf8")).input_tokens, 1);
+});
+
+test("usage observer refuses a linked Factory directory and stays operational", async (t) => {
+  const folder = await mkdtemp(path.join(tmpdir(), "cf-opencode-usage-link-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const external = path.join(folder, "external");
+  const worktree = path.join(folder, "workspace");
+  await mkdir(external);
+  await mkdir(worktree);
+  await symlink(external, path.join(worktree, ".factory"), process.platform === "win32" ? "junction" : "dir");
+  const hooks = await FactoryLinePlugin({ client, directory: worktree, worktree },
+    { autoAudit: false, notifications: false });
+  await hooks.event({ event: { type: "message.updated", properties: { info: {
+    sessionID: "a", id: "m1", role: "assistant", tokens: { input: 3, output: 4 } } } } });
+  await hooks.event({ event: { type: "session.idle", properties: { sessionID: "a" } } });
+  await assert.rejects(readFile(path.join(external, "opencode-usage.json")), { code: "ENOENT" });
+});
 
 test("native OpenCode hooks expose an audit command and explicit evidence tools", async () => {
   const hooks = await FactoryLinePlugin({ client, directory: root, worktree: root }, { autoAudit: false, notifications: false, factoryCommand: path.join(root, "missing-factory"), forgeCommand: path.join(root, "missing-forge") });
@@ -62,6 +113,11 @@ test("idle requests drain after a manual audit, without repeating the same revis
   const evidence = sessionID => hooks.tool.cf_evidence.execute({}, {...context, sessionID});
   assert.match(await evidence("b"), /ForgeLine repository inventory: UNAVAILABLE/);
   assert.match(await evidence("gone"), /NOT_RUN/);
+  for (const file of [".factory/opencode-usage.json", path.join(root, ".factory", "opencode-usage.json"),
+    ".factory\\opencode-usage.json"]) {
+    await hooks.event({ event: { type: "file.watcher.updated", properties: { file } } });
+    assert.doesNotMatch(await evidence("b"), /STALE/);
+  }
   await hooks.event({event:{type:"file.edited",properties:{file:".factory/review-audits.json"}}});
   assert.match(await evidence("b"), /STALE/);
 });

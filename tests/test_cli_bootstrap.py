@@ -3280,6 +3280,21 @@ def test_daily_check_index_conflicts_and_language_policy():
         leads=1,
     )
     assert not daily._check_scan_actions(row, {}, ["value.py"], "observe")
+    for launch in (
+        dict(state="INCOMPLETE"),
+        dict(state="ERROR"),
+        dict(state="OK", omitted_count=1),
+    ):
+        scan = dict(fast_checks=dict(launch=launch))
+        gaps = daily._check_scan_actions(row, scan, ["value.py"], "observe")
+        assert any("Launch Check" in gap and "factory scan" in gap for gap in gaps)
+    for state in ("OK", "SKIPPED"):
+        assert not daily._check_scan_actions(
+            row,
+            dict(fast_checks=dict(launch=dict(state=state))),
+            ["value.py"],
+            "observe",
+        )
     assert daily._check_scan_actions(row, {}, ["value.py"], "warn")
     for ext in ("js", "ts", "go", "java", "php", "kt", "swift", "rs"):
         gaps = daily._check_scan_actions(row, {}, ["component." + ext], "observe")

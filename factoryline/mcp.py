@@ -2877,13 +2877,14 @@ def serve_stdio(
     }.get(profile)
     if dispatcher is None:
         raise McpError("unknown MCP profile")
-    input_stream = input_stream or _utf8_stream(sys.stdin)
+    input_stream = input_stream or sys.stdin
+    frames = getattr(input_stream, "buffer", input_stream)
     output_stream = output_stream or _utf8_stream(sys.stdout, newline="\n")
     response: dict[str, object] | None
-    for raw in input_stream:
+    for raw in frames:
         try:
-            request = json.loads(raw)
-        except json.JSONDecodeError:
+            request = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+        except (UnicodeDecodeError, json.JSONDecodeError):
             response = _error(
                 None, -32700, "invalid JSON-RPC request", "MCP_INVALID_PARAMS_REJECTED"
             )

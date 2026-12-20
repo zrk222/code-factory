@@ -3524,6 +3524,7 @@ def test_cached_which_looks_up_once_and_never_caches_a_miss(tmp_path, monkeypatc
 
     exe = tmp_path / "toolx"
     exe.write_text("x", encoding="utf-8")
+    exe.chmod(0o755)
     calls = []
 
     def fake_which(name):
@@ -3648,3 +3649,35 @@ def test_trace_binds_existing_local_absolute_and_nested_inputs(tmp_path):
     assert verify_trace(path, root=tmp_path)["valid"]
     source.unlink()
     assert not verify_trace(path)["valid"]
+
+
+@pytest.mark.parametrize("change", ["earlier", "directory", "permission"])
+def test_cached_which_reflects_path_changes(tmp_path, monkeypatch, change):
+    import os
+    import factoryline.protocol as protocol
+
+    if change == "permission" and os.name == "nt":
+        pytest.skip("POSIX execute permission bits")
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    name = "toolx.exe" if os.name == "nt" else "toolx"
+    previous = second / name
+    previous.touch(mode=0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join(map(str, (first, second))))
+    monkeypatch.setattr(protocol, "_WHICH_CACHE", {})
+    if change == "permission":
+        (first / name).touch(mode=0o644)
+    assert protocol.cached_which(name) == str(previous)
+    if change == "directory":
+        previous.unlink()
+        previous.mkdir()
+        assert protocol.cached_which(name) is None
+    else:
+        earlier = first / name
+        if change == "permission":
+            earlier.chmod(0o755)
+        else:
+            earlier.touch(mode=0o755)
+        assert protocol.cached_which(name) == str(earlier)
