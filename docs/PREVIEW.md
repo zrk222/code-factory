@@ -62,6 +62,11 @@ steps without giving the connector access to your checkout.
 
 ## Follow the work in your editor
 
+**35,253 fewer input tokens across three reports.**
+In a [tracked Code Factory session](SAVINGS_TRACKER.md#tracked-session),
+the briefs used 871 tokens instead of 36,124. The shortest route to a
+decision still showed the blocked check. This measures the reports alone.
+
 Open **Code Factory Live** to follow active files, handoffs and outstanding
 checks. Use **Graph Ops** to trace a result to its inputs and see what
 needs another run. Missing evidence stays visible. You decide what ships.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Live retries brief Windows file locks when recording activity. Assembly can validate an existing feature without replacing its files when `FACTORY_FORGE_ADOPT_EXISTING` names that exact feature.
+
 - Live shows the latest host token increase and compares each audit brief with its full report. Measured tokens and byte sizes stay separate from matched runs and billing.
 
 - Muse gets a read-only OpenAPI document and access disclosures for the January 2027 hosted audit cutoff. The operator API keeps upload and deletion separate.

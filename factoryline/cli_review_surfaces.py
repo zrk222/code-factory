@@ -560,6 +560,17 @@ def _review_command(args):
     return 0
 
 
+def architecture_brief_directory(root):
+    """Return only the directory of this viewer’s running architecture command."""
+    from . import live_activity as live
+
+    try:
+        path = live._result_path(root, "architecture")
+        return path.parent if path else None
+    except (OSError, ValueError):
+        return None
+
+
 def record_cli_check(root, report):
     """A wrapped external check can settle its own attempt, never prove the viewer."""
     from . import compat_sha, live_activity as live

@@ -66,6 +66,26 @@ def register_savings_cli(commands) -> None:
     report.add_argument("--json", action="store_true")
 
 
+def _print_savings_record(a, payload: dict) -> None:
+    if a.json:
+        print(json.dumps(payload, indent=2))
+        return
+    values = payload["savings"]
+    print("factory paired savings")
+    print(f"pair          : {payload['pair_id']}")
+    print(f"time saved    : {values['time_saved_ms']} ms")
+    print(
+        f"tokens saved  : {values['tokens_saved'] if values['tokens_saved'] is not None else 'unknown'}"
+    )
+    print(
+        f"cost saved    : {values['cost_saved_usd'] if values['cost_saved_usd'] is not None else 'unknown'}"
+    )
+    print(
+        f"productivity  : {values['productivity_gain_rate'] if values['productivity_gain_rate'] is not None else 'unknown'}"
+    )
+    print(f"receipt       : {payload['receipt']}")
+
+
 def _positive_elapsed(value: dict[str, Any], label: str) -> int:
     elapsed = value.get("elapsed_ms")
     if not isinstance(elapsed, int) or isinstance(elapsed, bool) or elapsed <= 0:

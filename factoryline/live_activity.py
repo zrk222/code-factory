@@ -133,15 +133,7 @@ class LiveActivity:
 
     def _write(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        encoded = json.dumps(
-            self._state, sort_keys=True, separators=(",", ":"), ensure_ascii=False
-        )
-        with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", dir=self.path.parent, delete=False
-        ) as handle:
-            handle.write(encoded)
-            temporary = Path(handle.name)
-        temporary.replace(self.path)
+        write_live_record(self.path, self._state)
 
     def start(self) -> None:
         """Initialize and persist the active local Assembly projection.
@@ -677,7 +669,10 @@ def write_live_record(path: Path, payload: dict) -> None:
             stream.write(data)
         # A viewer can hold the destination open during a terminal update.
         # A dropped heartbeat heals on the next tick. A dropped exit never does.
-        final = payload.get("status") in ("finished", "interrupted")
+        final = payload.get("schema") == ACTIVITY_SCHEMA or payload.get("status") in (
+            "finished",
+            "interrupted",
+        )
         delays = (0.003, 0.012, 0.035, 0.075, 0.125, 0) if final else (0.003, 0.012, 0)
         for delay in delays:
             try:

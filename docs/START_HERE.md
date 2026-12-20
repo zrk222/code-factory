@@ -6,6 +6,11 @@ Check an edit with one command. To build from a brief, choose Assembly. In Live,
 
 ## Choose a workflow
 
+For an approved feature with existing ForgeLine targets, set
+`FACTORY_FORGE_ADOPT_EXISTING` to the exact feature name for that Assembly
+invocation. ForgeLine validates the existing files and scaffolds missing
+ones. Review the dry run first. Approval and verification gates still apply.
+
 | Goal | Run from the Git root | What happens |
 | --- | --- | --- |
 | Check changes while you edit | `factoryd --panel` | Open the printed local link. Save feedback is advisory. Stage a change to check the actual index. Pause, resume or recheck from this tab. |

@@ -7244,6 +7244,25 @@ def test_live_exact_run_usage_is_separate_from_paired_savings(tmp_path):
     assert _live_run_usage(tmp_path, -1)["tokens_in"] is None
 
 
+def test_live_meter_architecture_brief_directory_requires_own_active_operation(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity as live
+    from factoryline.cli_review_surfaces import architecture_brief_directory
+
+    root = tmp_path.resolve()
+    directory = live.live_directory(root, create=True)
+    path = directory / ("operation-" + "1" * 20 + "-" + "a" * 32 + ".json")
+    monkeypatch.setenv("FACTORY_LIVE_OPERATION", path.name)
+    record = dict(schema=live.OPERATION_SCHEMA, action="architecture", status="running")
+    live.write_live_record(path, record)
+    assert architecture_brief_directory(root) == directory
+    assert architecture_brief_directory(root / "other") is None
+    for delta in (dict(status="finished"), dict(action="scan"), dict(schema="unknown")):
+        live.write_live_record(path, {**record, **delta})
+        assert architecture_brief_directory(root) is None
+
+
 def test_live_meter_weekly_delta_needs_timings_and_equivalence_in_window():
     from factoryline.savings import weekly_delta
 
@@ -8436,6 +8455,39 @@ def test_live_locked_history_keeps_active_record_and_retries(
     assert not previous.path.exists()
     (marker,) = tmp_path.glob("attention-*.json")
     assert live.live_record(marker)["exit_code"] == 1
+
+
+def test_live_assembly_retries_sharing_conflicts_and_preserves_prior_state(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity as live
+
+    activity = live.LiveActivity(tmp_path, "test", "change", 2)
+    replace = live.os.replace
+    attempts = []
+
+    def busy(src, dst):
+        attempts.append(dst)
+        if len(attempts) <= 3:
+            exc = PermissionError("locked by viewer")
+            exc.winerror = 32
+            raise exc
+        replace(src, dst)
+
+    monkeypatch.setattr(live.os, "replace", busy)
+    monkeypatch.setattr(live.time, "sleep", lambda _: None)
+    activity.start()
+    assert len(attempts) == 4
+    before = activity.path.read_bytes()
+
+    def denied(*_):
+        raise PermissionError("access refused")
+
+    monkeypatch.setattr(live.os, "replace", denied)
+    with pytest.raises(PermissionError):
+        activity.start()
+    assert activity.path.read_bytes() == before
+    assert not list(activity.path.parent.glob("tmp*"))
 
 
 def test_live_record_retries_only_short_windows_sharing_conflicts(
