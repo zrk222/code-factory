@@ -8,9 +8,23 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { parseHunks, ruleFamilies, selectCases, wilson, profileArgv, sarifFindings, scoreCase, summarize, gate, gainRetention, controlFindingDeltas,
   familiesFor, isTestPath, caseDigest, priorExposure, sha256, scoreManifest, validateRecallManifest, checkpointArtifactsIntact,
-  publishPreparedCase, checkpointable, controlGapDelta, controlIssue, writeCheckpoint, reviewCapturePath,
+  publishPreparedCase, publishRecall, caseScoreReproduces, checkpointable, controlGapDelta, controlIssue, writeCheckpoint, reviewCapturePath,
   replayCaseScore, lineCoordinatesOnly, sarifTraceThreads, verifiedTraceSteps, anchoredTraceMatches, requireRuleMetadata,
   familiesByRule, verifyPatternRuleInventory } from './recall_harness.mjs';
+
+test('exclusive publication preserves the original and malformed scores never reproduce', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cf-receipt-'));
+  try {
+    const out = join(root, 'receipt');
+    publishRecall(out, 'first', true);
+    assert.throws(() => publishRecall(out, 'second', true), {code: 'EEXIST'});
+    assert.equal(readFileSync(out, 'utf8'), 'first');
+    assert.deepEqual(readdirSync(root), ['receipt']);
+    assert.equal(caseScoreReproduces(root, {}, {}, {}, {}), false);
+  } finally {
+    rmSync(root, {recursive: true, force: true});
+  }
+});
 import { changedFiles, coverageGapEntries, coverageGaps, engineCoverage, fileCoverage, parseEngineCoverage, sarifPath, scannerPath, summarizeCoverage } from './recall_coverage.mjs';
 import { compileScannerPathPolicy, completeFixedCoverage, engineTargetIgnores, readRuleMetadata, scannerPathPolicy } from './recall_coverage.mjs';
 import { replayRegisteredCaptures } from './verify_registered_recall.mjs';

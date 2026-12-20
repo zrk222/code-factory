@@ -2,11 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { findingKeys, verifyMutationBatch, mutationReports, verifyRuleMutation, verifySourceSinkFlows, verifyFlowControlMatrix, verifyFindingCountMatrix,
   verifyNativeControlFindings,
-  fixedReviewedFindingCounts, javascriptControlManifest, verifyJavascriptControlMatrix,
+  fixedReviewedFindingCounts, javascriptControlManifest, verifyJavascriptControlMatrix, retryableThreadFailure,
   tsxQualificationSuffix, appendExtensionControls, typescriptExtensionEndpoints } from './semgrep_mutation_controls.mjs';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+
+test('only isolated thread exhaustion warnings allow retry', () => {
+  const note = {level: 'warning', message: {text: 'Sys_error("Thread.create: Resource temporarily unavailable")'}};
+  const call = {executionSuccessful: true, toolExecutionNotifications: [note]};
+  const report = {version: '2.1.0', runs: [{results: [], invocations: [call]}]};
+  assert.equal(retryableThreadFailure(report), true);
+  call.toolExecutionNotifications.push({...note, level: 'error'});
+  assert.equal(retryableThreadFailure(report), false);
+  assert.equal(retryableThreadFailure(null), false);
+});
 
 const finding = (ruleId, line = 1) => ({ ruleId, locations: [{ physicalLocation: {
   artifactLocation: { uri: '/cases/control.py' }, region: { startLine: line },

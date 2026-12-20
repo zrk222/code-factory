@@ -55,6 +55,21 @@ not turn a source merge into release approval.
 | Codex and Claude Code | Code Factory for LangGraph 2.0.0 | Local MCP plugin for core 0.54.2 | A local install does not establish directory approval |
 | Product Hunt | Product page, gallery, and YouTube link | Signed-in maker editor | Public page visibly reflects the new copy/media |
 
+### Verify the release handoff
+
+The approved tag bridge dispatches `publish.yml` on protected `main`.
+The build and preflight run without publishing permissions. A separate
+runner in `release.yml` checks the exact wheel and sdist against the sealed
+`SHA256SUMS.txt`, installs the wheel outside the checkout and exercises the CLI.
+Signing binds the same files, checksum list and release preflight. PyPI
+receives only the wheel and sdist from the verified artifact ID.
+
+Keep the PyPI Trusted Publisher bound to `zrk222/code-factory`, workflow
+`publish.yml`, environment `pypi`. Restrict that GitHub environment to
+`main`. A successful PyPI upload with attestations unlocks publication of
+the existing draft, then the MCP Registry update. For a downloaded wheel,
+run `gh attestation verify path/to/file.whl --repo zrk222/code-factory`.
+
 ### Review context sample for approved publications
 
 Use the [beginner](https://github.com/zrk222/code-factory#10-reasons-for-beginners) and [senior engineer](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers) lists for GitHub, PyPI and linked previews. When a channel has room for one example, use this excerpt.

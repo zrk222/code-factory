@@ -5971,3 +5971,99 @@ def test_factory_live_script_runs_the_live_command(monkeypatch) -> None:
         .read_text(encoding="utf-8")
     )
     assert 'factory-live = "factoryline.cli_bootstrap:live_main"' in scripts
+
+
+def test_factoryd_idle_ignores_heartbeat_and_waits_for_work(tmp_path, monkeypatch):
+    from factoryline import cli_ops
+
+    monkeypatch.setattr(cli_ops, "_audit_git_paths", lambda root: ())
+    worker = cli_ops.AutoAudit(tmp_path, tmp_path, None, None, None)
+    monkeypatch.setattr(cli_ops, "_publish_audit", lambda *args: None)
+    worker.last_activity -= 901
+    worker.publish()
+    for field in ("busy", "queued", "job"):
+        setattr(worker, field, True)
+        assert not worker._idle()
+        setattr(worker, field, False)
+    assert worker._idle()
+    assert worker.stop.is_set() and not worker.recheck()
+
+
+def test_factoryd_crash_releases_lock(tmp_path):
+    import subprocess
+    import sys
+    from factoryline.cli_studio import _claim_staged_check
+
+    code = """
+import os, sys
+from pathlib import Path
+from factoryline.cli_studio import _claim_staged_check
+with _claim_staged_check(Path(sys.argv[1])) as owner:
+    os._exit(42 if owner else 1)
+"""
+    assert (
+        subprocess.run(
+            [sys.executable, "-c", code, str(tmp_path)], timeout=15
+        ).returncode
+        == 42
+    )
+    assert (tmp_path / "recheck.lock").exists()
+    with _claim_staged_check(tmp_path) as owner:
+        assert owner
+
+
+@pytest.mark.parametrize("assisted", [True, False])
+def test_factoryd_panel_exits_on_idle_after_paused_job(tmp_path, monkeypatch, assisted):
+    from concurrent.futures import Future
+    from types import SimpleNamespace
+    from factoryline import cli_ops, cli_studio, studio
+
+    monkeypatch.setattr(cli_ops, "_audit_git_paths", lambda root: ())
+    monkeypatch.setattr(cli_ops, "_audit_revision", lambda: "modified")
+    monkeypatch.setattr(cli_ops, "_publish_audit", lambda *args: None)
+    worker = cli_ops.AutoAudit(tmp_path, tmp_path, None, None, None)
+    worker.set_policy(paused=True)
+    worker.job = Future()
+    worker.job_receipt = "first"
+    worker.staged = {"receipt_sha256": "first"}
+    worker.job.set_result("BLOCKED")
+
+    def events(root):
+        yield set()
+        assert worker.job is None
+        worker.last_activity -= 901
+        yield set()
+        pytest.fail("watcher did not exit")
+
+    monkeypatch.setattr(cli_ops, "_audit_events", events)
+    monkeypatch.setattr(
+        cli_studio, "_viewer_server", lambda: (studio.serve_activity, None)
+    )
+    options = SimpleNamespace(assemble=None, trust_tests=not assisted)
+    result = cli_studio._audit_panel(worker, options)
+    assert worker.stop.is_set() and result["assembly"] == "BLOCKED"
+
+
+def test_polyglot_language_panel(tmp_path, capsys):
+    from factoryline.cli import main
+    from factoryline.cli_first_lap import _print_worker_coverage
+
+    (tmp_path / "client.js").write_text("export const value = 1;")
+    assert main(["scan", str(tmp_path)]) == 0
+    output = capsys.readouterr().out
+    assert (
+        "javascript · native INCOMPLETE · next: factory adopt --verify-workers"
+        in output
+    )
+    assert "javascript · local policy 1/1" in output
+    _print_worker_coverage(
+        [
+            dict(language="swift", covered=1, sources=2, state="INCOMPLETE"),
+            dict(language="kotlin", covered=0, sources=1, state="BLOCKED"),
+            dict(language="go", covered=1, sources=1, state="REVIEW_REQUIRED"),
+        ]
+    )
+    output = capsys.readouterr().out
+    assert "swift · native INCOMPLETE · next: factory adopt --verify-workers" in output
+    assert "kotlin  0/1  BLOCKED" in output and "go  1/1  REVIEW_REQUIRED" in output
+    assert "local policy" not in output and output.count("native INCOMPLETE") == 1

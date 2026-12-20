@@ -2,34 +2,45 @@
 
 ## Unreleased
 
-- Workspace scans can reuse authenticated Python results when all source and policy inputs match. Long scans report progress on stderr and include timing and reuse counts in JSON.
-- Report exact test-key placeholders local to recognized pytest fixtures at INFO. Importable settings, global variables and other credential-like literals retain their original severity. Installation guidance now calls out the Python 3.10 ceiling.
-- Count dynamic and wrapped imports in the architecture gate (#873). MCP loads tool backends on demand and the package now installs the `factory-live` command (#878).
-- Assembly requires evidence of the expected type and nonempty mobile captures. Benchmarks reject incomplete scans and inconsistent cohort counts. Only verified registered replays can enter the ranking.
+### Upgrade notes
 
-- Live retries brief Windows file locks when recording activity. Assembly can validate an existing feature without replacing its files when `FACTORY_FORGE_ADOPT_EXISTING` names that exact feature.
+- **CI scope** — `factory check --since BASE` reads changed Git blobs and records the base, head and diff. Use `--strict` for workspace context. Blocking policy and required security checks retain workspace scope. The default daily deadline is 90 seconds. Explicit budgets still apply (#872).
+- **Automation** — `factoryd` closes after 15 idle minutes. Queued checks and running builds keep it awake. Restart with `factoryd --panel`. Warm workers retire after replying if peak memory reaches 300 MiB or cannot be measured.
+- **Python support** — Use Python 3.11 or newer for the current package. On Python 3.10, an unpinned install can select 0.54.0. Check `factory --version` after upgrading (#883).
+- **Hosted Muse access** — The connector specification exposes authorized reads. Upload and deletion remain separate operator operations. Hosted audit reads and uploads require an account entitlement from 2027-01-01 00:00 UTC. No automatic enrollment. Local audits remain unlimited (#882).
 
-- Live shows the latest host token increase and compares each audit brief with its full report. Measured tokens and byte sizes stay separate from matched runs and billing.
+### Daily checks and proof
 
-- Muse gets a read-only OpenAPI document and access disclosures for the January 2027 hosted audit cutoff. The operator API keeps upload and deletion separate.
+- A completed baseline pass now exits 0 with `scan --detailed-exit-codes`. Receipts retain the findings. Strict completeness and budget checks still apply. Ruff diagnostics retain the rule, path and line (#872).
+- Workspace scans reuse authenticated Python results only when the inputs match. Engine or rule changes invalidate stale observations. Long scans report progress on stderr and include timing and reuse counts in JSON (#877, #883).
+- Recognized local pytest fixture placeholders are reported at INFO. Global credentials, importable settings and other credential-like values keep their original severity (#883).
+- Missing native checks are reported separately for each language. Run `factory adopt --verify-workers` to check the setup. Partial checks retain only matching evidence. Live and the CLI report incomplete Launch Check coverage (#877).
+- First Proof skips discarded logging calls and typing-only branches. Mark an equivalent mutation with an inline `# factory: ignore-mutant`. Suppressing every candidate produces no proof.
+- The [batch review script](scripts/dogfood_batch_scan.py) inventories local Git history and can run an explicitly trusted probe in a verified copy of each revision. A test-only repair must catch the same mutation. Missing repositories and incomplete checks remain visible.
+- First Proof handles quoted Git paths, custom prefixes and spaces. Export a selected test pair as an offline badge and receipt. Python, JavaScript and Go verifiers check the same bytes and optional Ed25519 witness (#882).
 
-- Live puts checks and token performance above the bricks. Current session and lifetime rows separate usage from matched comparisons. Open Proof trail below the bricks for receipts and timing. Header controls now include motion and settings. Handoffs cross idle cards without obscuring the active cards.
-- First Proof can export a selected set of test results as an offline badge and receipt. Python, JavaScript and Go verifiers check the same bytes and optional Ed25519 witness. The registered benchmark table excludes unverified runs from ranking.
-- T3 can project a checkpoint without rerunning it. OpenCode shares concurrent readiness reads, JetBrains reopens its loaded panel, and Muse and local MCP clients can show scoped proof counts.
-- Live shows Codex thread totals, the latest Claude Code reply or observed OpenCode usage automatically. Token alerts use current counters and label their scope. Writing an OpenCode usage snapshot no longer invalidates the active audit.
-- Saved checks invalidate stale engine and rule selections. Unchanged scans avoid redundant cache writes. Live and daily checks surface incomplete Launch Check coverage, and partial native checks keep only matched evidence.
-- First Proof follows Git paths with spaces, quoting and custom prefixes. CLI tool lookup refreshes after PATH changes. A malformed UTF-8 message no longer interrupts the next MCP request.
+### Live, IDEs and agents
 
-- Added a one-time US$29 Launch Readiness Report for existing scan summaries. The direct Code Factory checkout includes seven days of retrieval and full refunds on request. The signed receipt covers the supplied hashes. Muse audit permissions are unchanged.
+- Live prefers the IDE pane, remembers local-check preferences, retires stale viewers and retries brief Windows file locks. The guided view puts settings below the bricks. Professional views condense status and preserve scan scope (#872, #882).
+- The token meter separates current and lifetime totals, observed increases and matched comparisons. Codex, Claude Code and OpenCode report different scopes. Report size measures input reduction only (#877, #882).
+- T3 can display an existing checkpoint without rerunning it. OpenCode shares readiness reads and avoids invalidating audits on meter updates. JetBrains reuses its loaded panel. Muse and local MCP can display scoped proof counts (#882).
+- The Claude Code stop gate checks a completion claim against a successful check after the last edit. It skips transcript processing when there is no claim to verify (#882).
+- MCP loads tool backends on demand, recovers after malformed UTF-8 messages and includes tool-selection guidance. The package installs `factory-live`. Windows tool discovery detects a new executable earlier on PATH (#878, #881, #882).
 
-- Stripe seat delivery now checks the full invoice amount and currency against the plan, rejects partial or bundled subscriptions, and binds activation to the claimed subscription. An initial payment can complete in the same second as subscription creation without losing the seat.
+### Assembly, access and evidence
 
-- Ordinary `factory check --since BASE` scans changed Git blobs and binds the result to the base, head and diff. Use `--strict` for workspace context. Blocking policy and required security checks retain workspace scope. Default daily deadlines now stop at 90 seconds. Explicit budgets still work.
+- Assembly requires correctly typed evidence and nonempty mobile captures. Set `FACTORY_FORGE_ADOPT_EXISTING` to the exact feature name to validate existing files without replacing them. Approval gates still apply (#880, #882).
+- Trace verification confines evidence to the workspace. SpecLine verifies manual approvals separately. Deep-audit proof and CLI checks now validate their inputs more consistently (#862, #867, #872).
+- The direct US$29 Launch Readiness Report uses a submitted scan summary. Report access and full refund requests last seven days. Its signed receipt binds the supplied hashes. Muse grants no checkout authority (#876).
+- Stripe seat delivery checks the full invoice amount, currency and subscription identity. Partial and bundled subscriptions are rejected. A same-second initial payment can still activate the intended seat (#874).
+- The [offline RED-TEAM fixture](docs/EXTERNAL_RUNTIME_EVIDENCE.md#run-the-offline-reference-server) covers submission and report retrieval without a private service. Existing bridge imports remain available (#872).
 
-- Fixed `scan --detailed-exit-codes` returning 2 when a valid baseline accepted every blocking finding. A completed gate pass returns 0. The original findings remain in the receipt. Strict completeness and budget checks still apply.
-- The lint lane requests concise Ruff output so each retained diagnostic includes the rule and location even when Ruff prints extensive fix suggestions by default.
-- Timing correction for commit `10aaa8e2` — architecture health caches import summaries across processes. An empty cache still requires parsing. The commit title's 5× figure is not a general speed guarantee. Compare both builds against the same checkout and distinguish cold runs from repeats.
-- Extended the [offline RED-TEAM fixture](docs/EXTERNAL_RUNTIME_EVIDENCE.md#run-the-offline-reference-server) through job submission and report retrieval. Launch Check logic now lives with the local checks. Existing bridge imports still work.
+### Verification and release engineering
+
+- Architecture checks count dynamic and wrapped import edges. Tool lookups and YAML reads reuse work. Compare cold and warm timings on the same checkout. The 5× figure in commit `10aaa8e2` is not a general speed guarantee (#863, #873).
+- Consolidated test files and retired duplicate documentation. Use the [start guide](docs/START_HERE.md) for current commands (#864).
+- Benchmark rankings require verified registered replays. Incomplete scans or inconsistent counts cannot qualify. [Local SWE-bench review](docs/RECALL_PRECISION.md#local-swe-bench-functional-review) reports lint, functional judgments and exact locations separately. Independent recall remains unscored (#880, #882).
+- The publisher checks the distribution list and checksums, then smoke-tests the built wheel in an isolated job before signing, PyPI trusted publishing and GitHub release. The protected tag and approval checks still apply.
 
 ## 0.54.2 (2026-12-19)
 

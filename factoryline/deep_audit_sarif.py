@@ -2273,16 +2273,7 @@ def _trivy_challenge_artifacts_match(execution, evidence):
 
 def _challenge_execution_v2_control(execution, bound):
     return (
-        execution.get("schema") == "factory.native-challenge-execution.v2"
-        and execution.get("status") == "VERIFIED"
-        and execution.get("launched") is True
-        and execution.get("completed") is True
-        and execution.get("timed_out") is False
-        and execution.get("cleanup_confirmed") is True
-        and execution.get("scratch_cleanup_verified") is True
-        and type(execution.get("exit_code")) is int
-        and execution["exit_code"] == bound["expected_exit_code"]
-        and execution.get("fixture_sha256") == bound["fixture_sha256"]
+        _challenge_execution_control_valid(execution, bound, version=2)
         and execution.get("fixture_manifest_sha256") == bound["fixture_manifest_sha256"]
     )
 
@@ -2448,16 +2439,13 @@ def _osv_baseline_config_sha256(lane):
         return None
 
 
-def _challenge_execution_budgets_valid_v2(execution, lane):
+def _challenge_execution_budgets_valid_common(execution, lane, version_fields):
     try:
         for key in (
             "argv_sha256",
             "raw_report_sha256",
             "stdout_sha256",
             "stderr_sha256",
-            "fixture_sha256",
-            "fixture_manifest_sha256",
-            "candidate_binding_sha256",
             "challenge_source_sha256",
             "profile_binding_sha256",
             _provider_identity_field(lane),
@@ -2465,10 +2453,9 @@ def _challenge_execution_budgets_valid_v2(execution, lane):
             "baseline_config_sha256",
             "effective_config_sha256",
             "execution_sha256",
+            *version_fields,
         ):
             require_digest(execution.get(key), key)
-        if execution.get("ledger_sha256") is not None:
-            require_digest(execution["ledger_sha256"], "ledger_sha256")
         require_int(
             execution.get("timeout_seconds"),
             "challenge timeout",
@@ -2488,6 +2475,17 @@ def _challenge_execution_budgets_valid_v2(execution, lane):
     return True
 
 
+def _challenge_execution_budgets_valid_v2(execution, lane):
+    version_fields = (
+        "fixture_sha256",
+        "fixture_manifest_sha256",
+        "candidate_binding_sha256",
+    )
+    if execution.get("ledger_sha256") is not None:
+        version_fields += ("ledger_sha256",)
+    return _challenge_execution_budgets_valid_common(execution, lane, version_fields)
+
+
 def _challenge_execution_fields_valid(
     execution, challenge, bound, obligation, identity, lane, coverage, candidate_sha
 ):
@@ -2503,9 +2501,9 @@ def _challenge_execution_fields_valid(
     return _challenge_execution_budgets_valid(execution, bound, lane, identity)
 
 
-def _challenge_execution_control_valid(execution, bound):
+def _challenge_execution_control_valid(execution, bound, *, version=1):
     return (
-        execution.get("schema") == "factory.native-challenge-execution.v1"
+        execution.get("schema") == f"factory.native-challenge-execution.v{version}"
         and execution.get("status") == "VERIFIED"
         and execution.get("launched") is True
         and execution.get("completed") is True
@@ -2574,37 +2572,9 @@ def _challenge_execution_config_valid(execution, bound, obligation, identity, la
 
 
 def _challenge_execution_budgets_valid(execution, bound, lane, identity):
-    try:
-        for key in (
-            "argv_sha256",
-            "raw_report_sha256",
-            "stdout_sha256",
-            "stderr_sha256",
-            "challenge_source_sha256",
-            "profile_binding_sha256",
-            _provider_identity_field(lane),
-            "version_probe_sha256",
-            "baseline_config_sha256",
-            "effective_config_sha256",
-            "ledger_sha256",
-            "execution_sha256",
-        ):
-            require_digest(execution.get(key), key)
-        require_int(
-            execution.get("timeout_seconds"),
-            "challenge timeout",
-            minimum=1,
-            maximum=lane["timeout_seconds"],
-        )
-        require_int(
-            execution.get("duration_ms"),
-            "challenge duration",
-            minimum=0,
-            maximum=execution["timeout_seconds"] * 1000,
-        )
-        for key in ("stdout_bytes", "stderr_bytes"):
-            require_int(execution.get(key), key, minimum=0, maximum=8 * 1024 * 1024)
-    except RuntimeAuditError:
+    if not _challenge_execution_budgets_valid_common(
+        execution, lane, ("ledger_sha256",)
+    ):
         return False
     if identity[1] == "mutation":
         return (

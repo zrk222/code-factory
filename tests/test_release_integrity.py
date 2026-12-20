@@ -831,8 +831,9 @@ def test_reuse_wiring_preserves_protected_normal_and_isolated_recovery_paths():
     )
     for name in ("validate_vscode", "validate_intellij"):
         assert jobs[name]["if"] == f"${{{{ !inputs.core_only && {fresh} }}}}"
-    publisher = jobs["publish"]
-    assert publisher["environment"] == "pypi"
+    publisher = jobs["prepare_release"]
+    assert "environment" not in publisher
+    assert jobs["publish_pypi"]["environment"] == "pypi"
     assert (
         "!cancelled()" in publisher["if"]
         and "needs.guard.result == 'success'" in publisher["if"]
@@ -874,7 +875,7 @@ def test_core_only_dispatch_requires_python_success_and_excludes_editor_artifact
     option = workflow["on"]["workflow_dispatch"]["inputs"]["core_only"]
     assert (option["type"], option["default"]) == ("boolean", "false")
     jobs = workflow["jobs"]
-    publisher = jobs["publish"]
+    publisher = jobs["prepare_release"]
     assert (
         "inputs.core_only && needs.validate_python.result == 'success' "
         "&& needs.validate_vscode.result == 'skipped' "
@@ -892,7 +893,11 @@ def test_core_only_dispatch_requires_python_success_and_excludes_editor_artifact
     preflight = steps[
         "Require sealed release candidate preflight before external publication"
     ]
-    upload = steps["Attach distributions to GitHub release"]
+    upload = next(
+        s
+        for s in jobs["sign_release"]["steps"]
+        if s.get("name") == "Attach distributions to GitHub release"
+    )
     for step, statement in (
         (preflight, "preflight_args+=(--artifact-dir release-bundle/editors)"),
         (upload, "editor_assets=(release-bundle/editors/*)"),

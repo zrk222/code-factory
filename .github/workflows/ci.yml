@@ -566,6 +566,19 @@ jobs:
           node-version: "22"
       - name: Install
         run: python -m pip install -e ".[dev,enterprise]"
+      - name: Use GNU checksum tools for release verification tests
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          set -euo pipefail
+          gnubin="$(brew --prefix coreutils)/libexec/gnubin"
+          if [[ ! -x "$gnubin/sha256sum" ]]; then
+            brew install coreutils
+          fi
+          "$gnubin/sha256sum" --version
+          checksums="$(mktemp -d "$RUNNER_TEMP/cf-checksums.XXXXXX")"
+          ln -s "$gnubin/sha256sum" "$checksums/sha256sum"
+          echo "$checksums" >> "$GITHUB_PATH"
       - name: Test macOS shard without runtime coverage
         run: >-
           python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=35

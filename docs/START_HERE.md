@@ -20,6 +20,15 @@ ones. Review the dry run first. Approval and verification gates still apply.
 Replace `checkout` with your feature. Guided shows the current step, review choices
 and how to resume. Pro shows timings and evidence. Review requests never grant approval.
 
+An idle local audit closes after 15 minutes. Run `factoryd --panel` to restart it.
+Queued checks and active builds keep it awake. A warm worker that reaches 300 MiB
+peak memory retires after replying. If a language shows incomplete native coverage,
+use `factory adopt --verify-workers` to check its setup.
+
+For a mutation that cannot change observable behavior, use an inline
+`# factory: ignore-mutant` on the affected Python line. Skipping all candidates
+leaves no mutation proof. Check the surviving behavior before using this exception.
+
 Choose **Senior** to pin the project, Git revision, branch, audit scope, file and
 finding counts, First Proof result, duration and open issues above your work.
 Select the action on the right to inspect the highest-priority result or resume
@@ -123,6 +132,29 @@ code. On a Python branch with pytest installed, start with
 Review the source change and test command before using a suggested manifest.
 JavaScript and TypeScript execution requires Node 22 and the factory extra.
 [See a native example](T3_CODE.md#reviewed-project-tests) or the [TypeScript fixture](../examples/first-proof-ts).
+
+**To compare recent revisions**, use the source checkout. First inventory Git
+history without running project tests. Replace `demo` with a directory directly
+under your workspace. Each report needs a fresh output directory.
+
+```sh
+python scripts/dogfood_batch_scan.py --workspace ~/cf-dogfood --repo demo --commits 10 --out-dir review-plan
+```
+
+Only run trusted revisions in a disposable test environment without credentials.
+The checkout copies protect local edits but cannot restrict network access or
+isolate a malicious test. Select a test and its installed interpreter explicitly.
+
+```sh
+python scripts/dogfood_batch_scan.py --workspace ~/cf-dogfood --repo demo --commits 10 --out-dir review-run --trust-tests --python /path/to/python --test test_pricing.py::test_qualifies
+```
+
+For JS or TypeScript substitute `--typescript-manifest mutant.json` for the Python
+arguments. A manifest must be reviewed and tracked in the selected revision.
+Only a unique, literal changed-line match can rank. The report keeps unavailable
+repositories, timeouts and inventory-only results separate. A historical miss
+is a lead for one test. Reproduce it on current HEAD and run the entire suite
+before proposing a change upstream.
 
 **For a first Python walkthrough**, run this from an interactive terminal.
 

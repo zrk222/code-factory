@@ -2459,8 +2459,10 @@ def _pre_pr_seed_owned_tool(tmp_path, monkeypatch, manifest, mutation):
     tool_dirs = [tmp_path / ".factory" / name for name in ("tools-a", "tools-b")]
     for directory in tool_dirs:
         directory.mkdir(parents=True)
-        # Preserve runnable bytes/mode, not macOS system-file restriction flags.
-        shutil.copy(executable, directory / Path(executable).name)
+        # The fixture mutates its own copy, even if the source is read-only.
+        owned = directory / Path(executable).name
+        shutil.copyfile(executable, owned)
+        owned.chmod(0o700)
     tool = tool_dirs[0] / Path(executable).name
     manifest["live"]["checks"][0]["argv"] = [
         tool.name if mutation == "executable_resolution" else str(tool),
@@ -2770,6 +2772,7 @@ def test_pre_pr_owned_tool_copy_does_not_copy_system_metadata(tmp_path, monkeypa
     )
     assert tool.is_file()
     assert len(directories) == 2
+    assert tool.stat().st_mode & 0o200
     assert tool.read_bytes() == (directories[1] / tool.name).read_bytes()
 
 

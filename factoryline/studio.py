@@ -3858,8 +3858,26 @@ class _LiveServer(ThreadingHTTPServer):
         super().server_bind()
 
 
+def _watch_activity(server, directory):
+    publish_viewer(directory, server.server_port)
+    server.timeout = 1
+    verify_after = monotonic() + 10
+    while monotonic() - server.last_view < 600:
+        server.handle_request()
+        if monotonic() >= verify_after:
+            if _viewer_outdated():
+                break
+            verify_after = monotonic() + 10
+
+
 def serve_activity(
-    root: Path, directory: Path, port: int, *, background: bool, assistant=None
+    root: Path,
+    directory: Path,
+    port: int,
+    *,
+    background: bool,
+    assistant=None,
+    finished=None,
 ) -> None:
     """Serve local activity. Only foreground assisted sessions permit staged checks."""
     if background and assistant is not None:
@@ -3881,15 +3899,11 @@ def serve_activity(
         print(f"http://{LOOPBACK_HOST}:{server.server_port}/activity", flush=True)
         try:
             if background:
-                publish_viewer(directory, server.server_port)
-                server.timeout = 1
-                verify_after = monotonic() + 10
-                while monotonic() - server.last_view < 600:
+                _watch_activity(server, directory)
+            elif finished is not None:
+                server.timeout = 0.25
+                while not finished():
                     server.handle_request()
-                    if monotonic() >= verify_after:
-                        if _viewer_outdated():
-                            break
-                        verify_after = monotonic() + 10
             else:
                 server.serve_forever()
         except KeyboardInterrupt:
