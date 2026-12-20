@@ -619,6 +619,7 @@ def provider_context_cache_helpers(contracts):
         roles.application_snapshot_index,
         roles.verified_security_tree,
         roles.security_source_snapshots,
+        roles._captured_security_snapshot_model,
         roles.consume_cached_security_snapshots,
         roles.PresentationRoleIndex,
         *presentation_role_helpers(),
