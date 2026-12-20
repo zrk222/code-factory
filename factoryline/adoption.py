@@ -11,6 +11,7 @@ from __future__ import annotations
 
 
 import ast
+import codecs
 import copy
 from collections import Counter, defaultdict
 from datetime import datetime
@@ -2858,8 +2859,8 @@ def _polyglot_coverage(scan, error, file_inputs=()):
             path = row["path"]
             _, dot, extension = path.rpartition(".")
             suffix = dot + extension.lower()
-            if suffix in suffixes and "reason_code" not in row:
-                captured[suffix].append(path)
+            if suffix in suffixes and not row.get("directory"):
+                captured[suffix].append((path, "reason_code" not in row))
     return [
         _language_coverage(name, count, state, groups.get(name, {}), captured)
         for name, count in sorted(inventory["file_types"].items())
@@ -2879,9 +2880,10 @@ def _language_coverage(name, count, status, group, captured):
         or not all(isinstance(row, dict) for row in sources)
     ):
         return dict(language=name, sources=count, covered=covered, state=state)
-    expected = _unique_coverage_paths(
-        [path for suffix in POLYGLOT_SUFFIXES[name] for path in captured[suffix]]
-    )
+    # An unreadable path belongs in the inventory, but never earns coverage.
+    inputs = [pair for suffix in POLYGLOT_SUFFIXES[name] for pair in captured[suffix]]
+    expected = _unique_coverage_paths([path for path, _ in inputs])
+    readable = {path for path, valid in inputs if valid}
     paths = _unique_coverage_paths([row.get("path") for row in sources])
     observed = _unique_coverage_paths(group.get("covered_paths"))
     if (
@@ -2889,7 +2891,7 @@ def _language_coverage(name, count, status, group, captured):
         and len(expected) == count
         and paths == expected
         and observed is not None
-        and observed <= expected
+        and observed <= readable
         and type(measured) is int
         and measured == len(observed)
         and (group_state != "REVIEW_REQUIRED" or measured == count)
@@ -3496,7 +3498,7 @@ def first_proof_changed_lines(root: Path, since: str) -> dict[str, set[int]]:
             env=env,
         )
 
-    diff_args = ("-U0", "--no-color", "--no-ext-diff", "--no-textconv")
+    diff_args = _FIRST_PROOF_DIFF_ARGS
     if not since.startswith("-"):
         # One process: git resolves the revision and its merge base itself. An
         # unknown revision fails here at once; only a missing merge base falls
@@ -3532,12 +3534,33 @@ def _first_proof_base_unavailable(since: str) -> AdoptionError:
     )
 
 
+_FIRST_PROOF_DIFF_ARGS = (
+    "-U0",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+)
+
+
+def _first_proof_diff_path(header: str) -> str | None:
+    name = header.removesuffix("\t")
+    if name.startswith('"') and name.endswith('"'):
+        raw = name[1:-1].encode("utf-8", errors="surrogateescape")
+        name = codecs.escape_decode(raw)[0].decode("utf-8", errors="surrogateescape")
+    return name[2:] if name.startswith("b/") else None
+
+
 def _first_proof_parse_diff(diff: str) -> dict[str, set[int]]:
     changed: dict[str, set[int]] = {}
     path = None
-    for line in diff.splitlines():
-        if line.startswith("+++ "):
-            path = line[6:] if line.startswith("+++ b/") else None
+    in_header = True
+    for line in diff.split("\n"):
+        if line.startswith("diff --git "):
+            path, in_header = None, True
+        elif in_header and line.startswith("+++ "):
+            path, in_header = _first_proof_diff_path(line[4:]), False
         elif line.startswith("@@") and path is not None:
             match = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)
             if match:
@@ -4223,10 +4246,7 @@ def _t3_checkpoint_sources(
     diff = _janitor_git(
         root,
         "diff",
-        "-U0",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
+        *_FIRST_PROOF_DIFF_ARGS,
         base,
         candidate,
         "--",

@@ -3500,6 +3500,7 @@ def _save_scan(root, names, cache):
     from hashlib import sha256
     from tempfile import TemporaryDirectory
     from .live_activity import _scope
+    from .security_sensors.core import save_sensor_identity
     from .security_sensors.fast_checks import (
         check_staged_text,
         run_fast_checks,
@@ -3511,7 +3512,7 @@ def _save_scan(root, names, cache):
     # Only digests and counts survive the batch. Bound transient bytes to 64 x 512 KiB.
     batch = {n: _audit_copy(root, n) for n in sorted(names)}
     captured = {n: sha256(data).hexdigest() for n, data in batch.items()}
-    key = (root, _scope()[0], tuple(captured.items()))
+    key = (root, _scope()[0], save_sensor_identity(), tuple(captured.items()))
     if key in cache:
         return (*cache[key], True)
     with TemporaryDirectory(prefix="factory-save-") as temp:

@@ -1677,9 +1677,8 @@ def _host_record(path):
 
 def _usage_thread():
     thread = os.getenv("T3CODE_THREAD_ID", "")
-    if thread and thread == thread.strip() and len(thread) <= 512:
-        return sha256(thread.encode()).hexdigest()
-    return None
+    valid = thread and thread == thread.strip() and len(thread) <= 512
+    return sha256(thread.encode()).hexdigest() if valid else None
 
 
 def record_host_usage(root, host, raw):
@@ -1756,17 +1755,8 @@ def _host_rows(store):
                 continue
             if not re.fullmatch(r"[a-f0-9]{64}\.json", entry.name):
                 raise ValueError("Invalid counter name")
-            info = entry.stat(follow_symlinks=False)
-            if entry.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
-                raise ValueError("Linked counter")
-            identity = (
-                info.st_dev,
-                info.st_ino,
-                info.st_size,
-                info.st_mtime_ns,
-                info.st_ctime_ns,
-            )
-            if len(inputs) >= 4096 or not stat.S_ISREG(info.st_mode):
+            identity = _live_file_identity(entry)
+            if len(inputs) >= 4096 or identity is None:
                 raise ValueError("Invalid host counter inventory")
             inputs.append((entry.path, identity))
     return list(
@@ -1821,7 +1811,8 @@ def _live_host_usage(root):
 
 
 def _usage_views(root):
-    """Keep host totals separate from Factory execution and paired savings."""
+    from .savings import native_usage
+
     action = "connect"
     try:
         store = _local_directory(_local_directory(root / ".factory") / "live-usage")
@@ -1831,6 +1822,8 @@ def _usage_views(root):
     except (OSError, ValueError, TypeError):
         rows, action = [], "invalid"
     views = {"host_usage": _usage_totals(rows, action)}
+    if action != "invalid" and views["host_usage"]["action"] != "reported":
+        views["native_usage"] = native_usage(root, live_app())
     if thread := _usage_thread():
         views["thread_usage"] = _usage_totals(
             [r for r in rows if r[4] == thread], action
@@ -2135,6 +2128,8 @@ def _static_receipt_current(result):
         fast.get("findings") != []
         or fast.get("patterns", {}).get("state") != "OK"
         or fast.get("dependencies", {}).get("state") not in ("SKIPPED", "NO_MANIFESTS")
+        or fast.get("launch", {}).get("state") in ("INCOMPLETE", "ERROR")
+        or fast.get("launch", {}).get("omitted_count")
     ):
         return False
     return pin == compat_sha(core)
