@@ -808,7 +808,8 @@
     [data-theme="light"] .brick-link {color:#607d92}
     [data-theme="light"] .brief a.primary {box-shadow:0 3px 8px #0a614322}
     .lane {position:relative;isolation:isolate}
-    .lane[data-route] {padding-top:30px;row-gap:34px}
+    /* Keep the arrowhead and the return track clear of every row of bricks. */
+    .pipeline-wrap .lane[data-route] {padding-top:30px;row-gap:28px}
     @media (min-width:580px) and (max-width:900px) and (max-height:900px) {
       .lane {grid-template-columns:repeat(3,minmax(0,1fr))}
       .pipeline-header .live-flow-tag,.brick-head .kbd {display:none}
@@ -829,6 +830,8 @@
     #live-handoff-banner[data-active="false"] .conduit-flow,.handoffs .conduit-flow {animation:none}
     @keyframes route-pulse {from{stroke-dashoffset:64;opacity:1}to{stroke-dashoffset:0;opacity:1}}
     [data-paused="true"] #route-map .pulse {animation-play-state:paused!important}
+    [data-paused="true"] .brick-link path {animation-play-state:paused!important}
+    main:has(#foundry-floor[data-tone-mode="enterprise"]) :is(#route-map .pulse,.brick-link path,.conduit-flow,.handoff-arrow) {animation:none!important}
     @media(prefers-reduced-motion:reduce){#route-map .pulse{animation:none!important}}
     .pilot {margin:14px 0;border:1px solid var(--border);border-radius:16px;background:var(--panel);box-shadow:0 4px 18px #3148820a;overflow:hidden}
     .pilot-head,.pilot-actions,.week-line,.modes {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
@@ -948,7 +951,6 @@
     [data-panel="true"] .handoff-node {padding:4px}
     [data-panel="true"] .conduit-svg {width:25px}
     [data-panel="true"] .lane {grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
-    [data-panel="true"] .lane[data-route] {padding-top:14px;row-gap:15px}
     [data-panel="true"] .brick-slot:last-child {grid-column:1/-1}
     [data-panel="true"] .brick {padding:6px;min-height:65px;border-radius:9px;overflow:hidden}
     [data-panel="true"] .brick:not([data-brick="redteam"]) {display:flex;align-items:flex-start;gap:0}
@@ -1038,7 +1040,6 @@
       .pipeline-wrap {padding:10px;margin-top:10px}
       .pipeline-header {margin-bottom:5px}
       .handoff-banner {padding:6px 9px;margin-bottom:8px}
-      .lane[data-route] {padding-top:16px;row-gap:20px}
       #review-scope {padding:4px 10px}
       #review-scope:not([hidden]) + .pilot-actions {gap:6px}
       #review-scope:not([hidden]) + .pilot-actions #pilot-next {font-size:.84rem}
@@ -2440,7 +2441,7 @@
           <defs><marker id="tip" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
             <path d="M0 0L6 3L0 6Z" fill="currentColor"/></marker></defs>
           <path class="wire" marker-end="url(#tip)"/>
-          <path class="pulse" pathLength="100"/>
+          <path class="pulse"/>
           <circle r="4" fill="currentColor"/>
         </svg>
         <div class="brick-slot">
@@ -2823,7 +2824,8 @@
     function flash(element, name) {
       if (reducedMotion.matches) return;
       element.classList.remove(name);
-      void element.offsetWidth;
+      // SVG has no offsetWidth. Flush the previous pulse before a fast replay.
+      element.getBoundingClientRect();
       element.classList.add(name);
       element.addEventListener("animationend", () => element.classList.remove(name), {once: true});
     }
@@ -3487,7 +3489,7 @@
     const slots = new Map(cards.map(card => [card.dataset.brick, card.parentElement]));
     function traceRoute() {
       const anchor = key => {
-        if (key === "host") return [lane.clientWidth / 2, -8];
+        if (key === "host") return [lane.clientWidth / 2, -2];
         const slot = slots.get(key);
         return slot && [slot.offsetLeft + slot.offsetWidth / 2, slot.offsetTop];
       };
@@ -3496,9 +3498,11 @@
       const [x, y] = from, [end, bottom] = to;
       const rail = x + end > lane.clientWidth ? lane.clientWidth + 6 : -6;
       const startY = y < 0 ? y : y - 2, endY = bottom < 0 ? bottom : bottom - 6;
-      const startRail = y < 0 ? 11 : y - 19, endRail = bottom < 0 ? 11 : bottom - 19;
+      const hostRail = slots.get("factory").offsetTop - 19;
+      const startRail = y < 0 ? hostRail : y - 19, endRail = bottom < 0 ? hostRail : bottom - 19;
       const turn = startRail === endRail ? "" : " H" + rail + " V" + endRail;
       const d = "M" + x + " " + startY + " V" + startRail + turn + " H" + end + " V" + endY;
+      if (routeMap.querySelector(".wire").getAttribute("d") === d) return;
       for (const path of routeMap.querySelectorAll(".wire,.pulse")) path.setAttribute("d", d);
       const source = routeMap.querySelector("circle");
       source.setAttribute("cx", x);
@@ -3645,7 +3649,7 @@
         next();
       };
       replay.onclick = () => play(transfers);
-      if (!replay.hidden && !reducedMotion.matches && burst.length > 1) play(burst, true);
+      if (!replay.hidden && !reducedMotion.matches && floor.dataset.toneMode==="solo" && burst.length > 1) play(burst, true);
       handoffs.hidden = !transfers.length;
       handoffRows.replaceChildren(...transfers.slice().reverse().map(transfer => {
         const row = document.createElement("div");
