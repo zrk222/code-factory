@@ -15,6 +15,8 @@
 
 ### Daily checks and proof
 
+- **Cold Python scans** — The scanner spends less time fingerprinting syntax trees and shares repeated import lookups during one analysis. It rechecks cached paths before accepting the import graph. If those paths change, rerun the check on a stable workspace.
+
 - **Repeat scans** — Cache lookups now hash test files and `conftest.py` without parsing them a second time. Changes to those files or the selected pytest configuration still invalidate the cached scan.
 
 - A completed baseline pass now exits 0 with `scan --detailed-exit-codes`. Receipts retain the findings. Strict completeness and budget checks still apply. Ruff diagnostics retain the rule, path and line (#872).

@@ -1964,6 +1964,122 @@ def test_validated_import_lookup_tracks_source_replacement(tmp_path):
     assert capture.captured_import_module(source, caller, "different") == (True, None)
 
 
+def test_import_probes_are_shared_only_inside_one_generation(tmp_path, monkeypatch):
+    from factoryline import context_efficiency as context, review_audits as audit
+
+    target = tmp_path / "helper.py"
+    target.write_text("value = 1")
+    trees = {
+        tmp_path / f"item_{i}.py": ast.parse("import helper, absent") for i in range(8)
+    }
+    eligible = {p: p for p in (*trees, target)}
+    original, probes = capture.live_import_path, []
+
+    def counted(choice, root):
+        probes.append(choice)
+        return original(choice, root)
+
+    monkeypatch.setattr(capture, "live_import_path", counted)
+    for name in ("helper", "absent"):
+        probes.clear()
+        resolve, _, validate = context.captured_import_resolver(
+            tmp_path, trees, eligible, audit._oracle_imports, with_initializers=True
+        )
+        for path, tree in trees.items():
+            assert resolve(tmp_path, path, tree, eligible) == {name: (target, None)}
+        validate()
+        for candidate in ("helper.py", "absent.py"):
+            assert probes.count(tmp_path / candidate) == 2  # Capture and revalidate.
+        if name == "helper":
+            target = target.rename(tmp_path / "absent.py")
+            eligible[target] = target
+
+
+@pytest.mark.parametrize("existed", [False, True])
+def test_import_capture_rejects_changed_probe(tmp_path, monkeypatch, existed):
+    from factoryline import context_efficiency as context, review_audits as audit
+
+    source, target = tmp_path / "app.py", tmp_path / "helper.py"
+    if existed:
+        target.write_text("value = 1")
+    tree = ast.parse("import helper\nimport helper as alias")
+    original = capture.live_import_path
+
+    def change_after_first_read(choice, root):
+        selected = original(choice, root)
+        if choice == target and (selected is not None) == existed:
+            if existed:
+                target.unlink()
+            else:
+                target.write_text("value = 1")
+        return selected
+
+    monkeypatch.setattr(capture, "live_import_path", change_after_first_read)
+    with pytest.raises(ValueError, match="Import paths changed"):
+        _, _, validate = context.captured_import_resolver(
+            tmp_path,
+            {source: tree},
+            {target: target, source: source},
+            audit._oracle_imports,
+            with_initializers=True,
+        )
+        validate()
+
+
+def test_import_capture_rejects_drift_after_resolution(tmp_path):
+    from factoryline import context_efficiency as context, review_audits as audit
+
+    source, target = tmp_path / "app.py", tmp_path / "helper.py"
+    target.write_text("value = 1")
+    tree = ast.parse("import helper\nimport helper as alias")
+    eligible = {target: target, source: source}
+    resolve, _, validate = context.captured_import_resolver(
+        tmp_path,
+        {source: tree},
+        eligible,
+        audit._oracle_imports,
+        with_initializers=True,
+    )
+    assert resolve(tmp_path, source, tree, eligible)["alias"] == (target, None)
+    target.unlink()
+    with pytest.raises(audit.ReviewAuditError, match="Import paths changed"):
+        validate()
+
+
+@pytest.mark.parametrize("drift", ["inventory", "helper", "code"])
+def test_import_capture_rechecks_generation_after_replay(tmp_path, monkeypatch, drift):
+    from factoryline import context_efficiency as context, review_audits as audit
+
+    source, target = tmp_path / "app.py", tmp_path / "helper.py"
+    target.write_text("value = 1")
+    tree = ast.parse("import helper")
+    eligible = {target: target, source: source}
+    original = capture.live_import_path
+    replay = False
+
+    def probe(path, root):
+        if replay:
+            if drift == "inventory":
+                eligible.clear()
+            elif drift == "helper":
+                monkeypatch.setattr(capture, "live_import_path", original)
+            else:
+                probe.__code__ = probe.__code__.replace()
+        return original(path, root)
+
+    monkeypatch.setattr(capture, "live_import_path", probe)
+    _, _, validate = context.captured_import_resolver(
+        tmp_path,
+        {source: tree},
+        eligible,
+        audit._oracle_imports,
+        with_initializers=True,
+    )
+    replay = True
+    with pytest.raises(ValueError, match="captured generation"):
+        validate()
+
+
 def test_live_import_path_requires_real_contained_file(tmp_path):
     source = tmp_path / "owned.py"
     source.write_text("value = 1\n", encoding="utf-8")
