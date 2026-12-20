@@ -437,26 +437,22 @@ def _confirmed(stage, eligible, consensus):
 def _router_lines(router, ids):
     _require(router["schema"] == "factory.lead-router-evaluation.v2", "router")
     _require(_case_ids(router["cases"], "case") <= ids, "router cases")
-    _require(
-        all(
-            line.get("case", item["case"]) == item["case"]
-            for item in router["cases"]
-            for line in item["confirmed"]
-        ),
-        "router line parent",
-    )
-    lines = (
-        dict(line, case=row["case"])
-        for row in router["cases"]
-        for line in row["confirmed"]
-    )
-    index = _line_index(lines, ids)
+
+    def lines():
+        for row in router["cases"]:
+            case = row["case"]
+            for line in row["confirmed"]:
+                _require(line.get("case", case) == case, "router line parent")
+                yield dict(line, case=case)
+
+    index = _line_index(lines(), ids)
     facts = router["confirmed"]
+    matched = facts["advisories_with_confirmed_fix_hunk"]
     _require(
         len(index) == _count(facts["lines"])
         and sum(index.values()) == _count(facts["fix_hunk_lines"])
-        and len(_matches(index))
-        == _count(facts["advisories_with_confirmed_fix_hunk"]["hits"]),
+        and len(_matches(index)) == _count(matched["hits"])
+        and _count(matched["of"]) == len(ids),
         "router totals",
     )
     return index
@@ -468,7 +464,12 @@ def _bind_stages(manifest, hunter, router, stages):
     _require(ids and digest == manifest["cases_sha256"], "manifest digest")
     _require(hunter["schema"] == "factory.lead-hunter-evaluation.v1", "hunter")
     _require(
-        all(r["manifest_cases_sha256"] == digest for r in (hunter, router)), "cohort"
+        hunter["manifest_cases_sha256"] == router["manifest_cases_sha256"] == digest,
+        "cohort",
+    )
+    _require(
+        all(s.get("manifest_cases_sha256", digest) == digest for s in stages),
+        "stage cohort",
     )
     rows = [hunter, router, *stages]
     _require(all(_count(r["registered"]) == len(ids) for r in rows), "denominator")
@@ -621,12 +622,8 @@ def _check_summary(record, result):
         _check_counts(reports[key], expected["hits"], expected["of"], key)
     labels = record["precision"]
     actual = result["union"]["reported_model_precision"]
-    _check_counts(
-        labels["combined_adjudicated"],
-        actual["hits"],
-        actual["of"],
-        "reported precision",
-    )
+    reported = labels["combined_adjudicated"]
+    _check_counts(reported, actual["hits"], actual["of"], "reported precision")
     result["reviewer_agreement"] = (
         None  # Joint positives alone cannot establish agreement.
     )

@@ -1492,6 +1492,70 @@ def test_manifest_rejects_urls_duplicates_and_unknown_category():
         )
 
 
+@pytest.mark.parametrize(
+    "fault",
+    ["duplicate", "blank", "malformed", "stale", "lost", "empty_map", "invalid_code"],
+)
+def test_public_benchmark_refuses_incomplete_measurements(tmp_path, monkeypatch, fault):
+    from factoryline import review_audits
+
+    case = dict(
+        id="one",
+        category="tenant_isolation",
+        expected_finding=CLEAN_FINDING,
+        source="x = 1",
+        fixed_source="x = 2",
+    )
+    if fault == "blank":
+        case["id"] = " "
+    if fault == "malformed":
+        case["fixed_source"] = "x = "
+    corpus = tmp_path / "public.json"
+    corpus.write_text(
+        json.dumps({"cases": [case] * (2 if fault == "duplicate" else 1)})
+    )
+    scan = review_audits.security_scan
+
+    def simulate(path, **kwargs):
+        result = scan(path, **kwargs)
+        if fault == "stale":
+            result["sources"][0]["sha256"] = "0" * 64
+        if fault == "lost":
+            result["audit_coverage"]["complete"] = False
+        if fault == "empty_map":
+            result["findings"] = {}
+        if fault == "invalid_code":
+            result["findings"] = [{"path": result["sources"][0]["path"], "code": " "}]
+        return result
+
+    monkeypatch.setattr(review_audits, "security_scan", simulate)
+    with pytest.raises(BenchmarkError):
+        run_public_benchmark(corpus)
+
+
+def test_public_benchmark_empty_categories_are_unmeasured(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import benchmark_lab as lab
+
+    path = tmp_path / "clean.json"
+    case = dict(
+        id="clean",
+        category="tenant_isolation",
+        expected_finding=CLEAN_FINDING,
+        source="x = 1",
+        fixed_source="x = 1",
+    )
+    path.write_text(json.dumps({"cases": [case]}))
+    receipt = run_public_benchmark(path)
+    for row in receipt["measured_unsupported_behaviors"].values():
+        assert row["state"] == "UNMEASURED" and row["recall"] is None
+    monkeypatch.setattr(sys, "argv", ["benchmark_lab"])
+    monkeypatch.setattr(lab, "run_public_benchmark", lambda: {"decision": "BLOCKED"})
+    assert lab.main() == 1
+    assert json.loads(capsys.readouterr().out)["decision"] == "BLOCKED"
+
+
 def test_public_seeded_corpus_executes_real_scanner_and_declared_tenant_contract():
     receipt = run_public_benchmark()
     assert receipt["scanner"] == "factoryline.review_audits.security_scan"
@@ -1978,18 +2042,21 @@ def test_public_benchmark_hashes_and_parses_one_corpus_snapshot(tmp_path, monkey
     corpus = tmp_path / "corpus.json"
     snapshot = source.read_bytes()
     corpus.write_bytes(snapshot)
-    real_read_bytes = Path.read_bytes
+    from factoryline import benchmark_lab
+
+    real_read = benchmark_lab.read_bounded
     reads = 0
 
-    def read_then_replace(path: Path) -> bytes:
+    def read_then_replace(stream, limit) -> bytes:
         nonlocal reads
-        payload = real_read_bytes(path)
+        payload = real_read(stream, limit)
+        path = Path(stream.name)
         if path.resolve() == corpus.resolve():
             reads += 1
             path.write_text(json.dumps({"cases": []}), encoding="utf-8")
         return payload
 
-    monkeypatch.setattr(Path, "read_bytes", read_then_replace)
+    monkeypatch.setattr(benchmark_lab, "read_bounded", read_then_replace)
     receipt = run_public_benchmark(corpus)
 
     assert reads == 1
@@ -4300,7 +4367,17 @@ def test_seeded_benchmark_isolates_every_observation_and_hashes_written_bytes(tm
         (source,) = workspace.iterdir()
         data = source.read_bytes()
         seen.append((source, data))
-        return {"findings": [{"path": source.name, "code": "tag"}]}
+        return {
+            "audit_coverage": {"complete": True},
+            "sources": [
+                {
+                    "path": source.name,
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "bytes": len(data),
+                }
+            ],
+            "findings": [{"path": source.name, "code": "tag"}],
+        }
 
     for i in range(3):
         pair, hashes, bindings = _public_pair(
@@ -4401,7 +4478,7 @@ def _confirmation_fixture(tmp_path):
         confirmed={
             "lines": 2,
             "fix_hunk_lines": 2,
-            "advisories_with_confirmed_fix_hunk": {"hits": 2},
+            "advisories_with_confirmed_fix_hunk": {"hits": 2, "of": 4},
         },
     )
     precision = {
@@ -4426,6 +4503,35 @@ def _confirmation_fixture(tmp_path):
     for name, data in [("manifest", manifest), ("record", record)]:
         (tmp_path / name).write_text(json.dumps(data))
     return [tmp_path / "manifest", tmp_path / "record", tmp_path]
+
+
+@pytest.mark.parametrize(
+    "fault", ["router_total", "missing_of", "empty_stage", "wrong_lineage"]
+)
+def test_confirmation_rejects_inconsistent_stage_bindings(tmp_path, fault):
+    from factoryline import run_metrics as metrics
+
+    manifest, record, root = _confirmation_fixture(tmp_path)
+    table = json.loads(record.read_bytes())
+    path = root / "q9-router-evaluation.json"
+    if fault == "empty_stage":
+        path = root / "q9-confirm/hunter-confirmed-p1.json"
+    if fault == "wrong_lineage":
+        path = root / "q9-confirm/hunter-confirmed-single.json"
+    row = json.loads(path.read_bytes())
+    if fault == "router_total":
+        row["confirmed"]["advisories_with_confirmed_fix_hunk"]["of"] = 3
+    elif fault == "missing_of":
+        del row["confirmed"]["advisories_with_confirmed_fix_hunk"]["of"]
+    elif fault == "empty_stage":
+        row["verified"] = 0
+    else:
+        row["manifest_cases_sha256"] = "f" * 64
+    path.write_text(json.dumps(row))
+    table["sha256"][path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    record.write_text(json.dumps(table))
+    with pytest.raises(metrics.BenchmarkError):
+        metrics.confirmation_accounting(manifest, record, root)
 
 
 def test_confirmation_accounting_preserves_denominators_and_deduplicates(
