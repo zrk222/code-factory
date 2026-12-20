@@ -1587,6 +1587,145 @@ def test_coupling_counts_nested_import_statements_once_and_detects_alias_edges(
     )
 
 
+_WRAPPER = "from importlib import import_module\ndef _late(name):\n    return import_module(f'pkg.{name}')\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "helper", "cycle"),
+    [
+        # Entry-only code never runs on import; its import-time branches do.
+        ("if __name__ == '__main__':\n    from . import a\n", "", 1),
+        ("if '__main__' == __name__:\n    import pkg.a\n", "", 1),
+        ("if __name__ != '__main__':\n    from . import a\n", "", 2),
+        ("if __name__ == '__main__':\n    pass\nelse:\n    from . import a\n", "", 2),
+        # Literal dynamic imports, however the importer is reached or called.
+        ("import importlib\nX = importlib.import_module('pkg.a')\n", "", 2),
+        (
+            "import importlib\nX = importlib.import_module('.a', package=__package__)\n",
+            "",
+            2,
+        ),
+        (
+            "from importlib import import_module\nX = import_module('.a', __package__)\n",
+            "",
+            2,
+        ),
+        ("from importlib import import_module as load\nX = load('pkg.a')\n", "", 2),
+        ("import importlib\nX = importlib.import_module(name='pkg.a')\n", "", 2),
+        ("import importlib as il\nload = il.import_module\nX = load('pkg.a')\n", "", 2),
+        ("def f():\n    return __import__('pkg.a', fromlist=['x'])\n", "", 2),
+        # Not imports of this package.
+        ("import importlib\nX = importlib.import_module('pkg2.a')\n", "", 1),
+        (
+            "from importlib import import_module\nX = import_module('.a', 'other')\n",
+            "",
+            1,
+        ),
+        (
+            "from importlib import import_module\ndef f(n):\n    return import_module(n)\n",
+            "",
+            1,
+        ),
+        (
+            "def import_module(name):\n    return name\nX = import_module('pkg.a')\n",
+            "",
+            1,
+        ),
+        (
+            "import importlib\nimport_module = print\nX = import_module('pkg.a')\n",
+            "",
+            1,
+        ),
+        (
+            "from importlib import import_module\n"
+            "if __name__ == '__main__':\n"
+            "    import_module('pkg.a')\n",
+            "",
+            1,
+        ),
+        # Both branches of != : its body runs on import, its else only as a program.
+        ("if __name__ != '__main__':\n    pass\nelse:\n    from . import a\n", "", 1),
+        ("if __name__ != '__main__':\n    import pkg.a\nelse:\n    pass\n", "", 2),
+        # A literal package= counts only when it names this package.
+        ("import importlib\nX = importlib.import_module('.a', package='pkg')\n", "", 2),
+        (
+            "import importlib\nX = importlib.import_module('.a', package='pkg2')\n",
+            "",
+            1,
+        ),
+        # Names resolve lexically: shadowing is per scope, not per module.
+        (
+            "from importlib import import_module as load\ndef f(load):\n    return load('pkg.a')\n",
+            "",
+            1,
+        ),
+        ("import importlib as il\nil = object()\nil.import_module('pkg.a')\n", "", 1),
+        (
+            "from importlib import import_module as load\n"
+            "def f():\n    return load('pkg.a')\n"
+            "def g():\n    load = 1\n",
+            "",
+            2,
+        ),
+        (
+            "def f():\n    from importlib import import_module as go\n    return go('pkg.a')\n",
+            "",
+            2,
+        ),
+        ("from other import import_module\nimport_module('pkg.a')\n", "", 1),
+        (
+            "import importlib\nX = [importlib for importlib in ()]\nimportlib.import_module('pkg.a')\n",
+            "",
+            2,
+        ),
+        (
+            "import importlib\ndef f(importlib):\n    return [importlib.import_module('pkg.a') for _ in ()]\n",
+            "",
+            1,
+        ),
+        ("import importlib.util\nX = importlib.import_module('pkg.a')\n", "", 2),
+        (
+            "import importlib\nclass C:\n    importlib = None\n    def m(self):\n        return importlib.import_module('pkg.a')\n",
+            "",
+            2,
+        ),
+        (
+            "load = None\ndef f():\n    global load\n    from importlib import import_module as load\nload('pkg.a')\n",
+            "",
+            1,
+        ),
+        # Helpers that wrap a dynamic import count where they are bound.
+        (_WRAPPER + "X = _late('a')\n", "", 2),
+        ("from .c import _late\nX = _late('a')\n", _WRAPPER, 2),
+        ("from . import c\nX = c._late('a')\n", _WRAPPER, 2),
+        ("def _late(name):\n    return name\nX = _late('a')\n", _WRAPPER, 1),
+        (
+            "def outer():\n    "
+            + _WRAPPER.replace("\n", "\n    ")
+            + "return _late\nX = outer()('a')\n",
+            "",
+            1,
+        ),
+        (
+            "from .c import other\nX = other('a')\n",
+            _WRAPPER + "def other(n):\n    return n\n",
+            1,
+        ),
+    ],
+)
+def test_coupling_counts_dynamic_imports_and_wrappers_but_not_entry_code(
+    tmp_path, body, helper, cycle
+):
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "a.py").write_text("from . import b\n")
+    (package / "b.py").write_text(body)
+    if helper:
+        (package / "c.py").write_text(helper)
+    measured = architecture_guard.measure_import_coupling(package)
+    assert measured["largest_import_cycle"] == cycle
+
+
 def test_module_comparison_blocks_grade_trades_and_new_debt(tmp_path):
     base = tmp_path / "old" / "demo"
     new = tmp_path / "new" / "demo"
