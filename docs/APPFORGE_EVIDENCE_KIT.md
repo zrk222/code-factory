@@ -201,8 +201,8 @@ Architect verdict: PASS
 - [ ] T4 | slice=tests | files=tests/test_appforge_mobile_evidence.py | verify=`python -m pytest -q tests/test_appforge_mobile_evidence.py` | Exercise missing, stale, and contradictory artifact evidence.
 - [ ] T5 | slice=factoryline | files=factoryline/e2e_proof.py | verify=`python -m pytest -q tests/test_e2e_proof.py` | Support a bounded Kotlin test run through First Proof.
 - [ ] T6 | slice=tests | files=tests/test_e2e_proof.py,tests/qualify_native_first_proof.mjs | verify=`node tests/qualify_native_first_proof.mjs kotlin` | Qualify the real Kotlin fixture.
-- [ ] T7 | slice=factoryline | files=factoryline/langgraph_assurance.py,factoryline/cli_domain.py | verify=`python -m pytest -q tests/test_langgraph_assurance.py` | Capture runtime graph events and evaluate frozen lineages.
-- [ ] T8 | slice=tests | files=tests/test_langgraph_assurance.py | verify=`python -m pytest -q tests/test_langgraph_assurance.py` | Exercise a live graph and reject drift.
+- [ ] T7 | slice=factoryline | files=factoryline/langgraph_assurance.py,factoryline/cli_domain.py | verify=`python -m pytest -q tests/test_langchain_plugin.py` | Capture runtime graph events and evaluate frozen lineages.
+- [ ] T8 | slice=tests | files=tests/test_langchain_plugin.py | verify=`python -m pytest -q tests/test_langchain_plugin.py` | Exercise a live graph and reject drift.
 - [ ] T9 | slice=docs | files=docs/APPFORGE_NATIVE_SURFACE.md,docs/APPFORGE_DEVICE_REALITY.md,docs/LANGGRAPH_ASSURANCE.md,docs/APPFORGE_EVIDENCE_KIT.md | verify=`git diff --check` | Document candidate inputs and acceptance boundaries.
 - [ ] T10 | slice=factoryline | files=factoryline/appforge_submission_assurance.py,factoryline/cli_revenue.py | verify=`python -m pytest -q tests/test_appforge_submission_assurance.py` | Verify a cross-brick dossier, predecessor link and consented outcome cohort.
 - [ ] T11 | slice=tests | files=tests/test_appforge_submission_assurance.py | verify=`python -m pytest -q tests/test_appforge_submission_assurance.py` | Exercise dossier import, independent verification, tampering and diligence regression.

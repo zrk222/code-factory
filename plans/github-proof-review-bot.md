@@ -13,4 +13,4 @@ Architect verdict: PASS
 ## Tasks (atomic - each independently shippable)
 - [ ] T1 | slice=factoryline | files=<=4 | verify=`pytest -q tests/test_github_proof_review.py` | Add the SHA-bound payload renderer, optional artifacts, and deterministic cohort coverage tests.
 - [ ] T2 | slice=factoryline/.github | files=<=4 | verify=`pytest -q tests/test_github_proof_review.py tests/test_publication_metadata.py` | Add the local CLI and opt-in pull-request workflow with a stable comment and advisory Check only.
-- [ ] T3 | slice=docs | files=<=4 | verify=`pytest -q tests/test_publication_metadata.py tests/test_huggingface_surface.py` | Reposition Code Factory as a complementary proof layer for CodeRabbit and a standalone local proof workflow.
+- [ ] T3 | slice=docs | files=<=4 | verify=`pytest -q tests/test_publication_metadata.py tests/test_langchain_plugin.py` | Reposition Code Factory as a complementary proof layer for CodeRabbit and a standalone local proof workflow.

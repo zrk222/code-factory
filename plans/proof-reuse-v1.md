@@ -22,9 +22,9 @@ Architect verdict: PASS
 - [ ] T5c | slice=AKU_STANDARD.md | files=AKU_STANDARD.md | verify=`python -m pytest -q tests/test_publication_metadata.py` | Add the supervised proof-router AKU.
 - [ ] T6 | slice=pyproject.toml | files=pyproject.toml | verify=`python -m build` | Synchronize package version 0.23.0.
 - [ ] T6a | slice=factoryline | files=factoryline/__init__.py | verify=`python -m pytest -q tests/test_factoryline.py` | Synchronize runtime version 0.23.0.
-- [ ] T6b | slice=tests | files=tests/test_publication_metadata.py,tests/test_huggingface_surface.py | verify=`python -m pytest -q tests/test_publication_metadata.py tests/test_huggingface_surface.py` | Enforce public version synchronization.
+- [ ] T6b | slice=tests | files=tests/test_publication_metadata.py,tests/test_langchain_plugin.py | verify=`python -m pytest -q tests/test_publication_metadata.py tests/test_langchain_plugin.py` | Enforce public version synchronization.
 - [ ] T7 | slice=CHANGELOG.md | files=CHANGELOG.md | verify=`python -m build` | Record the v0.23.0 changelog.
 - [ ] T7a | slice=CITATION.cff | files=CITATION.cff | verify=`python -m pytest -q tests/test_publication_metadata.py` | Synchronize citation metadata.
 - [ ] T7b | slice=.zenodo.json | files=.zenodo.json | verify=`python -m pytest -q tests/test_publication_metadata.py` | Synchronize archive metadata.
-- [ ] T8 | slice=deploy | files=deploy/huggingface/README.md,deploy/huggingface/index.html,deploy/hosted/README.md | verify=`python -m pytest -q tests/test_huggingface_surface.py` | Synchronize hosted surfaces.
+- [ ] T8 | slice=deploy | files=deploy/huggingface/README.md,deploy/huggingface/index.html,deploy/hosted/README.md | verify=`python -m pytest -q tests/test_langchain_plugin.py` | Synchronize hosted surfaces.
 - [ ] T8a | slice=. | files=LAUNCH_KIT.md | verify=`python -m pytest -q tests/test_publication_metadata.py` | Synchronize the launch surface.

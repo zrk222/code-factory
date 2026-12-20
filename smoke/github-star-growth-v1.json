@@ -24,7 +24,7 @@
     {
       "name": "public_ctas_and_community_drafts_are_pinned_by_tests",
       "kind": "python",
-      "run": "import subprocess\nimport sys\nresult = subprocess.run([sys.executable, '-m', 'pytest', '-q', 'tests/test_publication_metadata.py', 'tests/test_huggingface_surface.py'], check=False)\nassert result.returncode == 0\n",
+      "run": "import subprocess\nimport sys\nresult = subprocess.run([sys.executable, '-m', 'pytest', '-q', 'tests/test_publication_metadata.py', 'tests/test_langchain_plugin.py'], check=False)\nassert result.returncode == 0\n",
       "covers": [
         "STAR_GITHUB_FIRST_VIEW",
         "STAR_SOCIAL_PREVIEW_SOURCE",
