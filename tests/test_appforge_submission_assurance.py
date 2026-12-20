@@ -720,7 +720,7 @@ def test_completed_fastlane_return_replays_exact_store_media(tmp_path):
     from factoryline.appforge_evidence_kit import CANDIDATE_SCHEMA
     from factoryline.appforge_fastlane_capture import create_fastlane_capture_contract
     from factoryline.revenueforge import RevenueForgeError
-    from test_appforge_fastlane_capture import (
+    from test_appforge_design import (
         _contract as capture_contract,
         _fastlane_sources,
         _receipts as capture_receipts,
