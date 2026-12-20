@@ -45,8 +45,8 @@ invariants:
         symbol: verify_storefront_story
         max_lines: 80
 tests:
-  - path: tests/test_appforge_native_surface.py
-    command: py -3.11 -m pytest -q tests/test_appforge_native_surface.py
+  - path: tests/test_appforge_submission_assurance.py
+    command: py -3.11 -m pytest -q tests/test_appforge_submission_assurance.py
   - path: tests/test_appforge_submission_assurance.py
     command: py -3.11 -m pytest -q tests/test_appforge_submission_assurance.py::test_surface_matrix_expands_the_exact_ready_native_surface_receipt tests/test_appforge_submission_assurance.py::test_surface_matrix_rejects_unsealed_or_mismatched_native_surface tests/test_appforge_submission_assurance.py::test_surface_matrix_projection_excludes_tampered_receipt
   - path: tests/test_appforge_design.py

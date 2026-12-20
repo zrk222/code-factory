@@ -195,8 +195,8 @@ Architect verdict: PASS
 5. Document bounds and verify through existing CLI entry points.
 
 ### Detailed Implementation Plan (atomic — each independently shippable)
-- [ ] T1 | slice=factoryline | files=factoryline/appforge_native_surface.py | verify=`python -m pytest -q tests/test_appforge_native_surface.py` | Add Android static controls.
-- [ ] T2 | slice=tests | files=tests/test_appforge_native_surface.py | verify=`python -m pytest -q tests/test_appforge_native_surface.py` | Exercise Android positives and mutations.
+- [ ] T1 | slice=factoryline | files=factoryline/appforge_native_surface.py | verify=`python -m pytest -q tests/test_appforge_submission_assurance.py` | Add Android static controls.
+- [ ] T2 | slice=tests | files=tests/test_appforge_submission_assurance.py | verify=`python -m pytest -q tests/test_appforge_submission_assurance.py` | Exercise Android positives and mutations.
 - [ ] T3 | slice=factoryline | files=factoryline/appforge_mobile_evidence.py | verify=`python -m pytest -q tests/test_appforge_mobile_evidence.py` | Check candidate-bound tool artifacts.
 - [ ] T4 | slice=tests | files=tests/test_appforge_mobile_evidence.py | verify=`python -m pytest -q tests/test_appforge_mobile_evidence.py` | Exercise missing, stale, and contradictory artifact evidence.
 - [ ] T5 | slice=factoryline | files=factoryline/e2e_proof.py | verify=`python -m pytest -q tests/test_e2e_proof.py` | Support a bounded Kotlin test run through First Proof.
