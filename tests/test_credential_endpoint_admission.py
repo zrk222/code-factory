@@ -1428,3 +1428,18 @@ def test_yaml_effect_owner_and_sensor_bindings_invalidate_warm_proof(
         patch.setattr(effects, "_YAML_TYPED_CONSUMER_SLOTS", {})
         assert key(tmp_path, [], {}) != before
     assert key(tmp_path, [], {}) == before
+
+
+def test_catalog_helpers_fail_closed_when_a_required_binding_is_missing(monkeypatch):
+    from factoryline import credential_endpoint_admission as endpoint
+
+    names = endpoint._CATALOG_HELPER_NAMES
+    assert list(names) == sorted(names)
+    assert [h.__name__ for h in endpoint.catalog_callable_helpers()] == list(names)
+
+    monkeypatch.delattr(endpoint, "_catalog_digest")
+    with pytest.raises(KeyError, match="_catalog_digest"):
+        endpoint.catalog_callable_helpers()
+    assert "_catalog_digest" not in {
+        h.__name__ for h in endpoint.catalog_callable_helpers(complete=True)
+    }

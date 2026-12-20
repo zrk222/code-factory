@@ -1,7 +1,7 @@
 """Admit endpoint proof from fresh source, publication, and fixture evidence."""
 
 import ast
-from . import module_helpers
+from . import module_helpers, module_values
 from collections import OrderedDict
 from copy import deepcopy
 import hashlib
@@ -224,19 +224,26 @@ def endpoint_admission_helpers():
 
 def catalog_callable_helpers(*, complete=False):
     """Return catalog callables, optionally covering every module callable."""
-    names = (
-        ()
-        if complete
-        else frozenset(
-            (
-                "urlsplit _unique_object _public_https endpoint_metadata "
-                "matches_endpoint_declaration _catalog_digest _entry _reviewed_entry "
-                "_declaration _read _catalog_bytes catalog_content_digest "
-                "endpoint_publications endpoint_publication"
-            ).split()
-        )
+    if complete:
+        return module_helpers(__name__, ordered=True)
+    # Required names: a missing binding raises KeyError instead of shrinking the set.
+    return tuple(
+        value
+        for value in module_values(__name__, _CATALOG_HELPER_NAMES)
+        if callable(value)
     )
-    return module_helpers(__name__, names=names, ordered=True)
+
+
+_CATALOG_HELPER_NAMES = tuple(
+    sorted(
+        (
+            "urlsplit _unique_object _public_https endpoint_metadata "
+            "matches_endpoint_declaration _catalog_digest _entry _reviewed_entry "
+            "_declaration _read _catalog_bytes catalog_content_digest "
+            "endpoint_publications endpoint_publication"
+        ).split()
+    )
+)
 
 
 def validation_helpers():

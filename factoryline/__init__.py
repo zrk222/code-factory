@@ -345,13 +345,54 @@ def _source_binding_helpers():
     return (_source_call_signature, _bind_source_call)
 
 
-def _namespaces(modules):
-    if isinstance(modules, (str, _ModuleType)):
-        modules = (modules,)
+def _namespace(module):
+    if isinstance(module, str):
+        try:
+            module = _sys.modules[module]
+        except KeyError:
+            module = _import_module(module)
+    return module.__name__, module.__dict__
+
+
+def _keep(value, kind):
+    return kind is None or (
+        callable(value) if kind is callable else isinstance(value, kind)
+    )
+
+
+def _plain_values(modules, prefix, kind, own):
+    """One pass per namespace for unordered value inventories (the hot path)."""
+    found = []
     for module in modules:
-        if isinstance(module, str):
-            module = _sys.modules.get(module) or _import_module(module)
-        yield module.__name__, vars(module)
+        owner, namespace = _namespace(module)
+        if prefix and kind is callable:
+            values = [
+                v for k, v in namespace.items() if k.startswith(prefix) and callable(v)
+            ]
+        elif prefix:
+            values = [
+                v
+                for k, v in namespace.items()
+                if k.startswith(prefix) and _keep(v, kind)
+            ]
+        elif kind is callable and own:
+            values = [
+                v
+                for v in namespace.values()
+                if callable(v) and getattr(v, "__module__", None) == owner
+            ]
+        elif kind is callable:
+            values = [v for v in namespace.values() if callable(v)]
+        else:
+            values = (
+                list(namespace.values())
+                if kind is None
+                else [v for v in namespace.values() if isinstance(v, kind)]
+            )
+        if own and not (kind is callable and not prefix):
+            values = [v for v in values if getattr(v, "__module__", None) == owner]
+        found += values
+    return tuple(found)
 
 
 def module_helpers(
@@ -373,21 +414,39 @@ def module_helpers(
     kind is callable, a type for isinstance, or None for no value filter;
     form is "values", "names" or "items".
     """
+    if isinstance(modules, (str, _ModuleType)):
+        modules = (modules,)
+    if form == "values" and not (names or ordered):
+        return _plain_values(modules, prefix, kind, own)
     found = []
-    for module, namespace in _namespaces(modules):
-        entries = sorted(namespace.items()) if ordered else list(namespace.items())
-        for key, value in entries:
-            if (prefix or names) and not (
-                prefix and key.startswith(prefix) or key in names
-            ):
-                continue
-            if kind is callable and not callable(value):
-                continue
-            if isinstance(kind, type) and not isinstance(value, kind):
-                continue
-            if own and getattr(value, "__module__", None) != module:
-                continue
-            found.append((key, value))
+    for module in modules:
+        owner, namespace = _namespace(module)
+        # Filter by key first and sort only the matches: same order as sorting
+        # the whole namespace, without paying for it on every cache hit.
+        if prefix:
+            keys = [k for k in namespace if k.startswith(prefix) or k in names]
+        elif names:
+            keys = (
+                [k for k in names if k in namespace]
+                if ordered
+                else [k for k in namespace if k in names]
+            )
+        else:
+            keys = list(namespace)
+        if ordered:
+            keys.sort()
+        entries = [(k, namespace[k]) for k in keys]
+        if kind is callable:
+            entries = [item for item in entries if callable(item[1])]
+        elif kind is not None:
+            entries = [item for item in entries if isinstance(item[1], kind)]
+        if own:
+            entries = [
+                item
+                for item in entries
+                if getattr(item[1], "__module__", None) == owner
+            ]
+        found += entries
     if form == "items":
         return tuple(found)
     return tuple(key if form == "names" else value for key, value in found)
@@ -398,7 +457,7 @@ _REQUIRED = object()
 
 def module_values(module, names, default=_REQUIRED):
     """Resolve named helpers in a live module namespace on every call."""
-    namespace = next(_namespaces(module))[1]
+    namespace = _namespace(module)[1]
     if default is _REQUIRED:
         return tuple(namespace[name] for name in names)
     return tuple(namespace.get(name, default) for name in names)
