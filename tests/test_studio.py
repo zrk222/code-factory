@@ -9447,6 +9447,23 @@ def test_auto_audit_live_progressive_disclosure(tmp_path):
             expect = api.expect
             expect(page.locator("#audit-state")).to_have_text("OFF")
             expect(page.locator("#audit-start")).to_have_text("Set up automatic checks")
+            for width, height in ((483, 686), (360, 800)):
+                page.set_viewport_size({"width": width, "height": height})
+                for control in ("#factory-reward", ".foundry-scene", "#audit-start"):
+                    expect(page.locator(control)).to_be_in_viewport(ratio=1)
+                assert page.evaluate(
+                    "document.documentElement.scrollWidth <= innerWidth"
+                )
+            expect(page.locator("#factory-reward")).to_contain_text("0 / 100 XP")
+            expect(page.locator("#ops-drawer-btn")).to_be_hidden()
+            page.locator("#factory-tools").press("Enter")
+            expect(page.locator("#ops-drawer-btn")).to_be_visible()
+            page.locator("#factory-tools").press("Enter")
+            page.locator('[data-cf-set-mode="senior"]').click()
+            expect(page.locator("#factory-reward")).to_be_hidden()
+            expect(page.locator("#ops-drawer-btn")).to_be_visible()
+            page.locator('[data-cf-set-mode="factory"]').click()
+            expect(page.locator("#factory-reward")).to_be_visible()
             expect(page.locator("#audit-copy")).to_be_hidden()
             expect(page.locator("#audit-command")).to_be_hidden()
             page.locator("#audit-start").click()

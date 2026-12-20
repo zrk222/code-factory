@@ -1675,6 +1675,47 @@
     body:not([data-unbound]) #open-live {display:none}
     #open-live {margin:12vh auto;width:min(92%,36rem);padding:1.5rem;border:1px solid var(--line);border-radius:18px;background:var(--surface)}
     #open-live code {display:block;padding:1rem;border-left:3px solid var(--accent);overflow-wrap:anywhere}
+    /* Factory puts the live line before setup. Other layouts keep the full toolbar. */
+    #factory-tools, #factory-reward {display:none}
+    [data-cf-mode="factory"] #factory-tools {display:inline-flex;align-items:center;gap:6px}
+    #factory-tools::after {content:"+"}
+    #factory-tools[aria-expanded="true"]::after {content:"−"}
+    [data-cf-mode="factory"] #factory-tools[aria-expanded="false"] ~ :is(#launch-drawer-btn,#ops-drawer-btn,#router-drawer-btn),
+    [data-cf-mode="factory"] #view-hint,
+    [data-cf-mode="factory"] .subtitle,
+    [data-cf-mode="factory"] .controls:has(#factory-tools[aria-expanded="false"]) #stream-badge,
+    [data-cf-mode="factory"] #audit-steps[data-selecting="true"] {display:none}
+    [data-cf-mode="factory"] #foundry-floor {margin:10px 0;gap:6px;min-width:0}
+    [data-cf-mode="factory"] #factory-reward {
+      display:flex;align-items:center;gap:10px;min-width:0;min-height:40px;
+      border:0;background:transparent;color:var(--text);font-weight:700;padding:0 4px;
+    }
+    #factory-reward:focus-visible,#factory-tools:focus-visible {outline:3px solid var(--accent);outline-offset:2px}
+    #factory-reward .medal {color:var(--violet);font-size:1.35rem}
+    #factory-reward .xp-rail {flex:1;height:7px;border-radius:8px;background:var(--border);overflow:hidden}
+    #factory-reward .xp-fill {display:block;height:100%;background:linear-gradient(90deg,var(--violet),var(--cyan));width:0}
+    #factory-reward .xp-count {font-variant-numeric:tabular-nums;color:var(--violet)}
+    @media(prefers-reduced-motion:no-preference){
+      #factory-reward .xp-fill {transition:width .4s ease}
+      #factory-reward.win .medal {animation:crest-rise .7s ease-out}
+    }
+    [data-cf-mode="factory"] #auto-audit {gap:6px;padding:10px 12px;margin:8px 0}
+    [data-cf-mode="factory"] #audit-launch {margin:0}
+    [data-cf-mode="factory"] #audit-options {margin-top:5px}
+    [data-cf-mode="factory"] #foundry-floor[data-empty="true"] .foundry-top {display:none}
+    @media(max-width:700px){
+      [data-cf-mode="factory"] .bar {gap:5px}
+      [data-cf-mode="factory"] .bar .brand {width:100%}
+      [data-cf-mode="factory"] #connection {margin-left:auto;flex-shrink:0}
+      [data-cf-mode="factory"] .controls {gap:5px}
+      [data-cf-mode="factory"] #foundry-floor {padding:6px 10px}
+      [data-cf-mode="factory"] .foundry-metrics {gap:4px;padding:0;margin:0}
+      [data-cf-mode="factory"] #foundry-shields {font-size:.78rem}
+      [data-cf-mode="factory"] #foundry-streak {display:none}
+      [data-cf-mode="factory"] #factory-reward {font-size:.9rem}
+      [data-cf-mode="factory"] #audit-paths {gap:5px}
+      [data-cf-mode="factory"] #audit-paths button {padding-inline:7px}
+    }
   </style>
 </head>
 <body data-unbound>
@@ -1707,6 +1748,7 @@
           <button type="button" data-cf-set-mode="balanced" aria-pressed="false" title="Fit more checks into a compact workspace">Balanced</button>
           <button type="button" data-cf-set-mode="senior" aria-pressed="false" title="Inspect performance, evidence and controls without game effects">Senior</button>
         </div>
+        <button id="factory-tools" type="button" aria-expanded="false" aria-controls="launch-drawer-btn ops-drawer-btn router-drawer-btn">Tools</button>
         <button id="launch-drawer-btn" type="button" aria-expanded="false" aria-controls="launch-drawer" title="Plain-English Launch Check & Starter Smoke Preview (L)">Launch Check</button>
         <button id="ops-drawer-btn" type="button" aria-expanded="false" aria-controls="ops-drawer" title="Ops health, scan cache & Workspace Janitor (J)">Ops &amp; Janitor</button>
         <button id="router-drawer-btn" type="button" aria-expanded="false" aria-controls="router-drawer" title="Smart 7-Brick Diff Router & Sandbox-Verified Fix Proposals (F)">Router &amp; Fixes</button>
@@ -2094,6 +2136,11 @@
         <button id="replay-flow" type="button" hidden aria-controls="handoff-banner-chain route-map">Replay handoffs</button>
       </div>
       <section id="foundry-floor" class="foundry-floor" data-cooking="false" data-alert="false" data-tone-mode="solo" aria-label="Live verification line">
+        <button type="button" id="factory-reward" aria-controls="proof-trail" title="View your verified milestones">
+          <span class="medal" aria-hidden="true">★</span><span class="xp-title">Proof trail</span>
+          <span class="xp-rail" aria-hidden="true"><span class="xp-fill"></span></span>
+          <span class="xp-count">Waiting</span><span aria-hidden="true">→</span>
+        </button>
         <div class="foundry-top">
           <div class="foundry-title-wrap">
             <strong id="foundry-status-pill" class="foundry-status-pill">Ready</strong>
@@ -3702,6 +3749,10 @@
       } else if (meterSource) panelJump(meterSource,"center");
     });
     const trail = document.getElementById("proof-trail");
+    const reward = document.getElementById("factory-reward");
+    reward.onclick = () => document.getElementById("award-check").focus();
+    const toolsToggle = document.getElementById("factory-tools");
+    toolsToggle.onclick = () => toolsToggle.setAttribute("aria-expanded", String(toolsToggle.getAttribute("aria-expanded") !== "true"));
     const objective = document.getElementById("trail-step");
     const guide = document.getElementById("trail-guide");
     let goalCopy, chosen;
@@ -3760,9 +3811,13 @@
       if (level !== lastLevel) {
         xp.textContent = (level*25)+" / 100 XP";
         document.getElementById("rank").textContent = "· "+rank;
+        reward.querySelector(".xp-title").textContent = rank;
+        reward.querySelector(".xp-count").textContent = xp.textContent;
+        reward.querySelector(".xp-fill").style.width = (level*25)+"%";
         trail.querySelectorAll(".trail-track i").forEach((part,i) => part.classList.toggle("won",i<level));
         if (!waiting && lastLevel !== undefined && level > lastLevel && !celebrated.has(level)) {
           flash(trail,"win");
+          flash(reward,"win");
           announce("Proof trail · "+rank+" · "+level*25+" XP");
         }
         celebrated.add(level);
@@ -4949,6 +5004,7 @@
       const key=JSON.stringify([steps,active,waiting,m.run_sha256,m.paused_at,known,selected]);
       if(key===journeyKey) return;
       journeyKey=key;
+      auditNode("steps").dataset.selecting=String(step==="Choose");
       auditNode("steps").replaceChildren(...steps.map((label,i)=>{
         const li=document.createElement("li");
         li.textContent=label;
@@ -5305,6 +5361,7 @@
         pace:work.length>1?"turbo":"normal",station,sealed:String(!!sealed)});
       const label=paused?"Paused":failures?"Disconnected":document.hidden?"Away":alert?"Needs attention":
         busy?"Working":waiting?"Review needed":sealed?"Check passed":check?"Last check":"Ready";
+      floor.dataset.empty=String(!stopped && !issues && !check && !busy && !waiting);
       const action=work.map(op=>(names[op.brick] || op.brick)+" · "+actionName(op));
       const advice=stopped?"Live updates stopped.":alert?issues+(issues===1?" open issue":" open issues"):
         waiting?"Waiting for a human decision.":sealed?"Receipt matches your change.":
@@ -6281,9 +6338,19 @@
       const paceMsEl = document.getElementById("sr-pace-ms");
       const PACE_MS = { calm: 2500, balanced: 900, turbo: 350 };
       let healthPending = false;
+      const lineHome = floor.nextElementSibling;
+      const auditPanel = document.getElementById("auto-audit");
       let lastLayout;
       const applySettings = () => {
         rootEl.dataset.cfMode = state.mode;
+        if (state.mode !== lastLayout) {
+          const factory = state.mode === "factory";
+          (factory ? auditPanel : lineHome).before(floor);
+          const status = document.getElementById("connection");
+          if (factory) document.querySelector(".bar .brand").append(status);
+          else document.getElementById("stream-badge").before(status);
+          toolsToggle.setAttribute("aria-expanded", "false");
+        }
         paintSenior(latestLive);
         rootEl.dataset.cfPace = state.pace;
         rootEl.dataset.cfComfort = state.comfort;
