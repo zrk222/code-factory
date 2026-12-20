@@ -4,6 +4,8 @@
 
 ### Upgrade notes
 
+- **Live token meter** — Codex usage now follows the active thread across restarts. Since install adds measured changes across sessions on this device, excluding usage before the first reading. The report comparison counts each distinct full report and brief once. It measures input size, not provider charges. Set `FACTORY_AUTO_USAGE=off` to disable automatic collection.
+
 - **CI scope** — `factory check --since BASE` reads changed Git blobs and records the base, head and diff. Use `--strict` for workspace context. Blocking policy and required security checks retain workspace scope. The default daily deadline is 90 seconds. Explicit budgets still apply (#872).
 - **Automation** — `factoryd` closes after 15 idle minutes. Queued checks and running builds keep it awake. Restart with `factoryd --panel`. Warm workers retire after replying if peak memory reaches 300 MiB or cannot be measured.
 - **Python support** — Use Python 3.11 or newer for the current package. On Python 3.10, an unpinned install can select 0.54.0. Check `factory --version` after upgrading (#883).

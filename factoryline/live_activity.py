@@ -1804,6 +1804,7 @@ def _live_host_usage(root):
 
 def _usage_views(root):
     from .savings import live_meter, native_usage, context_comparison
+    from .telemetry import project_usage
 
     action = "connect"
     try:
@@ -1822,6 +1823,7 @@ def _usage_views(root):
     views["context_comparison"] = context_comparison(
         directory, meter.started, live_record, int(time.monotonic()) // 5
     )
+    project_usage(live_app(), views)
     if thread := _usage_thread():
         views["thread_usage"] = _usage_totals(
             [r for r in rows if r[4] == thread], action
@@ -3693,6 +3695,8 @@ _VIEWER_INPUTS = (
     "appforge_gallery.html",
     "studio.py",
     "live_activity.py",
+    "telemetry.py",
+    "savings.py",
     "cli_studio.py",
     "cli_ops.py",
     "repo_coordination.py",

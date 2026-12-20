@@ -5342,12 +5342,12 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
               paintTokenSavings({pairs:1,saved_tokens:'1',with_factory_tokens:'9',without_factory_tokens:'10'},null,host,local);
               check('19 tokens');
               const comparison = document.getElementById('comparison-value');
-              if(comparison.textContent!=='Lifetime · 1 saved · 10.0% less') throw Error('lost paired result');
+              if(comparison.textContent!=='Workspace · 1 saved · 10.0% less') throw Error('lost paired result');
               const cell = key => document.getElementById(key).textContent;
               if(cell('session-saved')!=='—'||cell('lifetime-saved')!=='1') throw Error('mixed periods');
               paintTokenSavings(null,null,null,null,null,native);
-              paintTokenSavings(null,null,null,null,null,{...native,tokens:'4576'},'76');
-              if(cell('session-used')!=='76'||cell('lifetime-used')!=='4,576'||cell('pair-count')!=='No matched runs') throw Error('stuck meter');
+              paintTokenSavings(null,null,null,null,null,{...native,tokens:'4576'},'76',null,null,{install:'510'});
+              if(cell('session-used')!=='76'||cell('lifetime-used')!=='510'||cell('meter-period')!=='Since install'||cell('pair-count')!=='No matched runs') throw Error('stuck meter');
               if(!cell('usage-delta').includes('+76')) throw Error('live increase missing');
               const context={unit:'tokens',lifetime:{pairs:2,full:'500',brief:'90'},session:{pairs:1,full:'125',brief:'50'}};
               paintTokenSavings(null,null,null,null,null,{...native,tokens:'4576'},'76',null,context);
@@ -7124,6 +7124,7 @@ def test_live_meter_automatic_host_counters_are_scoped_and_cached(
     session = "01234567-89ab-cdef-0123-456789abcdef"
     home = tmp_path / "profile"
     home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setenv("CODEX_HOME", str(home))
     monkeypatch.setenv("CODEX_THREAD_ID", session)
     monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
@@ -7311,6 +7312,75 @@ def test_live_meter_context_is_scoped_deduplicated_and_distinct_from_runs(tmp_pa
     damaged["full"] = 999999
     path.write_text(json.dumps(damaged))
     assert read() is None
+
+
+def test_install_meter_survives_restart_tabs_and_session_change(tmp_path):
+    from factoryline import telemetry
+
+    folder = tmp_path / "profile"
+    first, second = "codex-0123456789ab", "codex-abcdef012345"
+
+    def observe(app, total, reports=()):
+        return telemetry.install_totals(folder, app, total, reports)
+
+    assert observe(first, 5000)["session"] == "0"
+    report = ("a" * 64, 100, 45)
+    values = observe(first, 5060, (report,))
+    assert observe(first, 5060, (report,)) == values
+    assert values["session"] == values["install"] == "60"
+    assert values["comparison"]["lifetime"] == {
+        "pairs": 1,
+        "full": "100",
+        "brief": "45",
+    }
+    assert observe(second, 300)["session"] == "0"
+    second_read = observe(second, 320, (("b" * 64, 20, 10),))
+    assert second_read["session"] == "20" and second_read["install"] == "80"
+    assert second_read["comparison"]["session"]["full"] == "20"
+    assert second_read["comparison"]["lifetime"]["full"] == "120"
+    assert observe(first, 5001)["session"] is None
+    assert observe(first, 5070)["install"] == "90"
+    assert first.encode() not in (folder / "usage-v1.sqlite3").read_bytes()
+    assert observe(first, 5071, (("x", 10, 20),)) is None
+    assert observe(first, 5070)["install"] == "90"
+
+
+def test_project_usage_retains_measured_install_totals_across_tabs(
+    tmp_path, monkeypatch
+):
+    from factoryline import telemetry
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    first, second = "codex-000000000000", "codex-111111111111"
+
+    def sample(app, tokens):
+        data = {"native_usage": {"source": "codex", "tokens": str(tokens)}}
+        telemetry.project_usage(app, data)
+        return data
+
+    assert sample(first, 7_000_000)["session_tokens"] == "0"
+    assert sample(first, 7_000_021)["session_tokens"] == "21"
+    telemetry._observed_meter.cache_clear()
+    assert sample(first, 7_000_021)["meter_totals"]["install"] == "21"
+    assert sample(second, 40)["session_tokens"] == "0"
+    assert sample(second, 42)["meter_totals"]["install"] == "23"
+    assert sample(first, 7_000_031)["meter_totals"]["install"] == "33"
+
+
+def test_install_meter_rejects_corrupt_state_and_opt_out(tmp_path, monkeypatch):
+    from factoryline import telemetry
+
+    folder = tmp_path / "profile"
+    monkeypatch.setenv("FACTORY_AUTO_USAGE", "off")
+    assert telemetry.install_totals(folder, "codex-0123456789ab", 10) is None
+    assert not folder.exists()
+    monkeypatch.delenv("FACTORY_AUTO_USAGE")
+    folder.mkdir()
+    path = folder / "usage-v1.sqlite3"
+    path.write_bytes(b"not a database")
+    assert telemetry.install_totals(folder, "codex-0123456789ab", 11) is None
+    assert path.read_bytes() == b"not a database"
 
 
 def test_live_meter_separates_lifetime_from_current_session(tmp_path):

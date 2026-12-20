@@ -9,13 +9,132 @@ from __future__ import annotations
 
 from collections import Counter
 from collections import OrderedDict
+from contextlib import closing
+from functools import lru_cache
 from hashlib import sha256
 import json
 import os
+import sqlite3
 import tempfile
+import time
 from pathlib import Path
 from threading import RLock
 from typing import Any
+
+
+def _private_meter(folder):
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = folder / "usage-v1.sqlite3"
+    if path.resolve() != path or path.is_symlink():
+        raise ValueError("Linked meter")
+    if not path.exists():
+        try:
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except FileExistsError:
+            pass
+    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+        raise ValueError("Unsafe meter")
+    return sqlite3.connect(path, timeout=0.05)
+
+
+def _meter_schema(db):
+    db.execute("PRAGMA trusted_schema=OFF")
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version not in (0, 1):
+        raise ValueError("Newer meter schema")
+    if not version:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS counters (session TEXT PRIMARY KEY, base INTEGER, peak INTEGER)"
+        )
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS briefs (digest TEXT PRIMARY KEY, session TEXT, original INTEGER, brief INTEGER)"
+        )
+        db.execute("CREATE INDEX IF NOT EXISTS by_session ON briefs(session)")
+        db.execute("PRAGMA user_version=1")
+
+
+def _meter_counter(db, key, amount):
+    row = db.execute(
+        "SELECT base,peak FROM counters WHERE session=?", (key,)
+    ).fetchone()
+    if row is None:
+        db.execute("INSERT INTO counters VALUES (?,?,?)", (key, amount, amount))
+        return "0"
+    base, peak = row
+    if amount < peak:
+        return None
+    if amount > peak:
+        db.execute("UPDATE counters SET peak=? WHERE session=?", (amount, key))
+    return str(amount - base)
+
+
+def _meter_comparison(db, key):
+    query = "SELECT COUNT(*),SUM(original),SUM(brief) FROM briefs"
+    totals = {"unit": "tokens"}
+    for period, clause, args in (
+        ("lifetime", "", ()),
+        ("session", " WHERE session=?", (key,)),
+    ):
+        n, full, brief = db.execute(query + clause, args).fetchone()
+        totals[period] = dict(pairs=n, full=str(full or 0), brief=str(brief or 0))
+    return totals if totals["lifetime"]["pairs"] else None
+
+
+def _record_reports(db, key, reports):
+    for digest, full, brief in reports:
+        if not (len(digest) == 64 and bytes.fromhex(digest).hex() == digest):
+            raise ValueError("Invalid report digest")
+        if not all(type(n) is int and 0 < n <= 2**40 for n in (full, brief)):
+            raise ValueError("Invalid token counts")
+        db.execute(
+            "INSERT OR IGNORE INTO briefs VALUES (?,?,?,?)", (digest, key, full, brief)
+        )
+
+
+def install_totals(folder, app, amount, reports=()):
+    """Count observed growth once per host session, across tabs, restarts and worktrees."""
+    if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
+        return None
+    if amount is not None and (type(amount) is not int or not 0 <= amount < 2**63):
+        return None
+    key = sha256(app.encode()).hexdigest()
+    try:
+        with closing(_private_meter(folder)) as db, db:
+            _meter_schema(db)
+            db.execute("BEGIN IMMEDIATE")
+            session = _meter_counter(db, key, amount) if amount is not None else None
+            _record_reports(db, key, reports)
+            total = db.execute("SELECT SUM(peak-base) FROM counters").fetchone()[0]
+            return dict(
+                session=session,
+                install=str(total) if total is not None else None,
+                comparison=_meter_comparison(db, key),
+            )
+    except (sqlite3.Error, OSError, TypeError, ValueError, RuntimeError, OverflowError):
+        return None
+
+
+@lru_cache(maxsize=16)
+def _observed_meter(folder, app, amount, window):
+    return install_totals(folder, app, amount)
+
+
+def project_usage(app, views):
+    """Only a verified cumulative host reading can advance the installation meter."""
+    native = views.get("native_usage")
+    if not native or native["source"] != "codex":
+        return
+    totals = _observed_meter(
+        Path.home() / ".factoryline",
+        app,
+        int(native["tokens"]),
+        int(time.monotonic()) // 2,
+    )
+    views["meter_totals"] = totals or {}
+    if totals and totals["comparison"]:
+        views["context_comparison"] = totals["comparison"]
+    if totals:
+        views["session_tokens"] = totals["session"]
 
 
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:

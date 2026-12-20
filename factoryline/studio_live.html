@@ -2258,7 +2258,7 @@
               <td id="session-used">—</td><td id="session-cf" class="pair-side">—</td>
               <td id="session-base" class="pair-side">—</td><td id="session-saved">—</td>
             </tr>
-            <tr><th scope="row">Lifetime</th>
+            <tr><th scope="row" id="meter-period">Workspace</th>
               <td id="lifetime-used">—</td><td id="lifetime-cf" class="pair-side">—</td>
               <td id="lifetime-base" class="pair-side">—</td><td id="lifetime-saved">—</td>
             </tr>
@@ -2723,7 +2723,7 @@
     <details id="token-lab" class="panel">
       <summary>Compare token usage</summary>
       <button id="back-meter" type="button" class="panel-only chip" hidden>Back to overview</button>
-      <p id="meter-definition">Current session counts tokens since this Live viewer first read the host counter. Lifetime covers the available thread or workspace counter. With CF and Without CF compare matched workspace runs only. A negative saving means CF used more. A dash means no measurement.</p>
+      <p id="meter-definition">Used shows measured host tokens. With CF and Without CF compare matched workspace runs. A negative saving means CF used more. A dash means no measurement.</p>
       <p><strong id="tokens-saved">Listening…</strong> · <span id="token-usage">No usage reported yet</span></p>
       <p id="token-pairs" hidden></p>
       <p id="thread-usage" hidden></p>
@@ -3839,7 +3839,7 @@
       if (line.textContent!==text) line.textContent=text;
     }
     const runDefinition=document.getElementById("meter-definition").textContent;
-    function paintTokenSavings(savings, usage, host, local, thread, native, observed, sessionPairs, projection) {
+    function paintTokenSavings(savings, usage, host, local, thread, native, observed, sessionPairs, projection, totals) {
       const context=!savings?.pairs && !sessionPairs?.pairs && ["bytes","tokens"].includes(projection?.unit) && projection.lifetime?.pairs ? projection : null;
       const unit=context?.unit;
       const short=unit?"CF brief":"With CF", full=unit?"Full":"Without CF";
@@ -3851,9 +3851,9 @@
       document.getElementById("cf-bar").setAttribute("aria-label",short+" · "+(unit||"tokens"));
       document.getElementById("baseline-bar").setAttribute("aria-label",full+" · "+(unit||"tokens"));
       document.getElementById("usage-comparison").title=unit?"Full JSON minus the CF brief in "+unit:"Without CF minus with CF. Negative means more tokens used.";
-      document.getElementById("meter-definition").textContent=unit?
-        "Used counts host tokens. The last three columns compare the CF brief with the same report as compact JSON, in "+unit+
-        ". Each distinct report counts once. Current session starts when Live opens. Lifetime includes earlier reports here. These are smaller inputs, not a billing estimate." : runDefinition;
+      const tracked=totals?.install!=null && !savings?.pairs && (!unit || totals.comparison?.unit===unit);
+      document.getElementById("meter-period").textContent=tracked?"Since install":"Workspace";
+      document.getElementById("meter-definition").textContent=(tracked?"Current session follows this IDE session across tabs and restarts. Since install includes recorded sessions on this device. Tracking begins at the first reading and excludes earlier usage. ":"Current session starts when Live opens. ")+(unit?"Used counts host tokens. Other columns compare each distinct CF brief against its full JSON in "+unit+". Smaller reports do not measure billing.":runDefinition);
       paintComparison(unit?context.lifetime:savings, "lifetime",unit);
       paintComparison(unit?context.session:sessionPairs, "session",unit);
       const has = row => [row?.tokens_in,row?.tokens_out].every(x=>typeof x==="string" && /^\d+$/.test(x));
@@ -3890,7 +3890,7 @@
       const current=useNative ? native.age==="current" : source==="Host";
       const timestamp=useNative ? native.reported_at*1000 : Date.parse(row?.updated_at);
       const cumulative=useNative ? native.source!=="claude" : source==="Host" || source==="History";
-      paintMeterUpdate(source,amount,timestamp,current,cumulative,observed);
+      paintMeterUpdate(source,amount,timestamp,current,cumulative,observed,tracked?totals.install:totals===undefined?undefined:null);
       tokenPairs.textContent = label || (zero ? local.measured+" model-free stages" : row ? split(row) : "");
       tokenPairs.hidden = useNative || !row;
       tokenUsage.textContent = useNative ? source+" · "+label :
@@ -3925,12 +3925,12 @@
       if(cell.dataset.tone!==state) cell.dataset.tone=state;
     }
     let meterReading;
-    function paintMeterUpdate(source, amount, stamp, current, lifetime, observed) {
+    function paintMeterUpdate(source, amount, stamp, current, lifetime, observed, installed) {
       const signal=document.getElementById("meter-signal"), change=document.getElementById("usage-delta");
       const valid = lifetime && amount!==null;
       const session = valid && typeof observed==="string" && /^\d{1,40}$/.test(observed) && BigInt(observed)<=amount ? BigInt(observed) : null;
       meterCell("session-used", session);
-      meterCell("lifetime-used", valid ? amount : null);
+      meterCell("lifetime-used", typeof installed==="string" && /^\d+$/.test(installed)?BigInt(installed):installed===undefined && valid && source!=="Codex"?amount:null);
       const time=Number.isFinite(stamp) ? meterClock.format(stamp) : "";
       const prior=current && valid && meterReading?.source===source ? meterReading : null;
       const gain=prior && amount>prior.amount ? amount-prior.amount : prior?.amount===amount ? prior.gain : null;
@@ -3962,7 +3962,7 @@
           countFormat.format(cf)+(unit?" brief":" with CF")+" · "+countFormat.format(base)+(unit?" full":" without CF")+" · " : "")+label;
         return;
       }
-      document.getElementById("comparison-value").textContent="Lifetime · "+label;
+      document.getElementById("comparison-value").textContent=document.getElementById("meter-period").textContent+" · "+label;
       document.getElementById("pair-count").textContent=paired ? countFormat.format(savings.pairs)+(savings.pairs===1?" matched run":" matched runs") : label;
       if(unit && paired){
         const pct=Number((base>cf?base-cf:cf-base)*1000n/base)/10;
@@ -5517,7 +5517,7 @@
       paintBridge(data.redteam);
       if (!controls.hidden && Date.now() >= nextCheck) checkReports();
       const {operations: rows, assembly: live, token_savings: savings} = data;
-      paintTokenSavings(savings, data.token_usage, data.host_usage, data.local_usage, data.thread_usage, data.native_usage, data.session_tokens, data.session_savings, data.context_comparison);
+      paintTokenSavings(savings, data.token_usage, data.host_usage, data.local_usage, data.thread_usage, data.native_usage, data.session_tokens, data.session_savings, data.context_comparison, data.meter_totals);
       paintEvidence(rows,data.issue_history);
       lastPaint = [rows, live, data.issue_history || rows, data.latest_by_brick, data.active_by_brick];
       const running = Object.values(data.active_by_brick);

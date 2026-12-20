@@ -637,6 +637,47 @@ def _context_created(path, count):
     return existing["created_at"] if existing["unit"] == "bytes" else None
 
 
+def _context_host(directory):
+    from .factory_core.contracts import audit_scope
+
+    app = os.getenv("FACTORY_LIVE_APP", "")
+    for host, variable in (
+        ("codex", "CODEX_THREAD_ID"),
+        ("claude", "CLAUDE_CODE_SESSION_ID"),
+    ):
+        session = os.getenv(variable)
+        if (
+            session
+            and app == host + "-" + hashlib.sha256(session.encode()).hexdigest()[:12]
+        ):
+            return app if directory.name == "live" + audit_scope(app)[0] else None
+    return None
+
+
+@lru_cache(maxsize=1)
+def _cached_tokenizer():
+    """Use only a preinstalled tokenizer with verified local ranks."""
+    import tempfile
+
+    cache = os.getenv("TIKTOKEN_CACHE_DIR", os.getenv("DATA_GYM_CACHE_DIR", ""))
+    folder = Path(cache) if cache else Path(tempfile.gettempdir()) / "data-gym-cache"
+    ranks = folder / "fb374d419588a4632f3f557e76b4b70aebbca790"
+    try:
+        if not folder.is_absolute() or ranks.stat().st_size != 3613922:
+            return None
+        if (
+            hashlib.sha256(ranks.read_bytes()).hexdigest()
+            != "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
+        ):
+            return None
+        import tiktoken
+
+        enc = tiktoken.get_encoding("o200k_base")
+        return lambda text: len(enc.encode_ordinary(text))
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return None
+
+
 def record_context(directory, report, brief, *, count=None):
     """Measure a report projection locally. Persist only lengths and content hashes."""
     if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
@@ -651,21 +692,29 @@ def record_context(directory, report, brief, *, count=None):
             return
         (directory / "context").mkdir(exist_ok=True)
         path = _context_directory(directory) / (key + ".json")
-        created = _context_created(path, count)
-        if not created:
-            return
+        _write_context(path, full, short, count, _context_host(directory))
+    except (OSError, TypeError, ValueError, KeyError, RecursionError, RuntimeError):
+        return  # Optional measurements must never change the underlying check.
+
+
+def _write_context(path, full, short, count, app):
+    from .telemetry import install_totals
+
+    count = count or (app and _cached_tokenizer())
+    if created := _context_created(path, count):
         size = count or (lambda text: len(text.encode()))
         row = dict(
             schema="factory.context-size.v1",
-            key=key,
+            key=path.stem,
             created_at=created,
             unit="tokens" if count else "bytes",
             full=size(full),
             brief=size(short),
         )
         _atomic_json(path, dict(row, sha256=_context_digest(row)))
-    except (OSError, TypeError, ValueError, KeyError, RecursionError, RuntimeError):
-        return  # Optional measurements must never change the underlying check.
+        if app and count:
+            pair = path.stem, row["full"], row["brief"]
+            install_totals(Path.home() / ".factoryline", app, None, [pair])
 
 
 def _context_values(row, stem):
