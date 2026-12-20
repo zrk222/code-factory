@@ -174,6 +174,10 @@ human precision audit stands at 0 of 60 labels. See the [Q8 receipt](docs/eviden
 and [recall and precision methods](docs/RECALL_PRECISION.md) for the individual
 lanes, denominators and limits.
 
+## Launch Readiness Report
+
+[Preview your scan and get a report](https://code-factory-entitlements.vercel.app/report.html) for **US$29 total, once**. Turn an existing scan into a prioritized repair plan with coverage gaps, printable output and a signed receipt for the file hashes. Your scan stays on your device. [Seven-day access and refund terms](docs/commercial-model.md#launch-readiness-report).
+
 ## Full Suite seats
 
 **Basic stays free for everyone.** In 0.54.2, local CLI audits are unlimited, including full workspace scans. No subscription or Assembly setup is required. In 0.54.1, full workspace scans still count from February 2, 2027 UTC. Staged checks, Auto-audit and First Proof stay free in both versions.

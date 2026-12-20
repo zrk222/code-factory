@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Launch Readiness Report · Code Factory</title>
+<style>
+:root{color-scheme:light;--ink:#112c34;--teal:#006753;--edge:#cbdcd9}
+*{box-sizing:border-box}body{margin:0;background:#f4f7f4;color:var(--ink);line-height:1.65;font:16px/1.65 system-ui,sans-serif}
+main{max-width:1090px;margin:auto;padding:32px 5%}header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{border-bottom:1px solid var(--edge);padding-bottom:22px;font-weight:750}header b{display:inline-block;padding:6px 9px;background:var(--ink);color:white;border-radius:9px;margin-right:8px}
+a{color:var(--teal);text-underline-offset:3px}h1{font-size:clamp(2.35rem,5vw,4.25rem);line-height:1.02;letter-spacing:-.05em;margin:18px 0}
+h2{font-size:1.25rem;margin:0 0 10px}p{max-width:65ch;margin:10px 0 18px}small,footer{color:#3b555c;font-size:.88rem}
+.grid{display:grid;grid-template-columns:1.16fr 1fr;align-items:start;gap:6%;margin:0;padding:64px 0}
+.panel{border-radius:18px;background:white;border:1px solid var(--edge);box-shadow:0 8px 28px #143d3510;padding:26px}
+.tag{color:var(--teal);font-weight:780;letter-spacing:.09em;text-transform:uppercase;font-size:.77rem}
+.price{font-size:1.85rem;letter-spacing:-.04em;font-weight:750}ol{padding-left:1.45em}li{margin:.85em 0;overflow-wrap:anywhere}li::marker{font-weight:bold;color:var(--teal)}
+button,input,summary{min-height:44px}button,input{font:inherit;border-radius:9px;max-width:100%}button{background:var(--teal);color:white;padding:12px 16px;font-weight:680;cursor:pointer;border:1px solid var(--teal);transition:background .15s}
+button.secondary{background:white;color:var(--teal)}button:hover{background:#004a3c}button:disabled{background:#e3eeea;color:#415961;border-color:transparent;cursor:default}
+button:focus-visible,input:focus-visible,summary:focus-visible,a:focus-visible{outline:3px solid #b55700;outline-offset:3px}
+label{font-weight:650;display:block;margin-top:15px}input,code{display:block;width:100%;background:#f1f6f4;padding:10px;border:1px solid var(--edge);margin:6px 0 14px}
+input[type=file]{border:1px dashed #65857b;font-size:.9rem}code{font-size:.84rem;border-radius:9px}
+#pay,#claim{width:100%}summary{cursor:pointer;color:var(--teal);font-weight:650}details{margin-top:16px}
+footer{border-top:1px solid var(--edge);margin-top:28px;padding-top:18px}#status{color:#7d3709;font-weight:600;overflow-wrap:anywhere}#preview{font-size:.92rem}#report{margin-top:25px;overflow-wrap:anywhere}#report p{white-space:pre-wrap}
+@media(max-width:760px){.grid{display:block;padding:28px 0}.panel{padding:19px;margin-top:24px}}
+@media print{body{background:white}.grid,footer,header a,button,#status{display:none}.panel{border:none;box-shadow:none;padding:0}li{break-inside:avoid}}
+</style></head>
+<body>
+<main>
+<header><span><b>CF</b> Code Factory</span><a href="#return" id="recover">Already paid?</a></header>
+<div class="grid">
+<section><span class="tag">Launch Readiness Report</span>
+<h1>Find your top launch risks in one report.</h1>
+<p>Turn a Code Factory scan into a prioritized repair plan for your next release.</p>
+<ol><li><strong>Fix first.</strong> See findings by severity, with the affected files and lines when available.</li>
+<li><strong>Close gaps.</strong> Identify missing checks even when the scan gate passed.</li>
+<li><strong>Share the plan.</strong> Print a PDF or download JSON with a signed receipt for the report and input hashes.</li></ol>
+<details><summary>How to get your scan file</summary><p>Run this in your project and keep the original file for seven days.</p><code>factory scan --root . --json &gt; factory-scan.json</code>
+<p>You can also use a Code Factory Audit Evidence JSON export. Your file stays on this device. Only the checkout reference, email and two hashes go to Code Factory.</p></details></section>
+<section class="panel" aria-label="Purchase or retrieve">
+<div class="row"><span class="price">US$29</span><strong>One report · Pay once</strong></div>
+<p><small>Total includes any applicable tax. No renewal. Seven days of access from payment.</small></p>
+<label for="file">Choose your scan JSON</label>
+<input type="file" id="file" required accept=".json,application/json">
+<p id="preview" aria-live="polite">Preview the scope before paying. Up to 20 MiB.</p>
+<button id="pay" class="primary-cta" disabled>Get my launch report · US$29</button>
+<small>Secure checkout by Stripe. Your scan stays on your device.</small><details id="return"><summary>Retrieve a paid report</summary>
+<p>Use your original file and checkout email. Save the reference below for repeat downloads.</p>
+<label for="session">Private checkout reference</label><input autocomplete="off" type="password" id="session" maxlength="256">
+<button class="secondary" id="save">Save reference</button>
+<label for="email">Checkout email</label><input type="email" required id="email" autocomplete="email" maxlength="320">
+<button class="secondary" id="claim">Get my report</button></details>
+<p id="status" aria-live="polite" role="status"></p>
+<small>For a full refund within seven days of payment, email your Stripe receipt to <a href="mailto:rick@sudhi.app">rick@sudhi.app</a>. A refund ends download access.</small>
+</section></div>
+<section hidden class="panel" id="report" tabindex="-1"><div class="row"><h2>Launch Readiness Report</h2><span class="tag">Code Factory</span></div>
+<div id="results"></div><div class="row"><button class="secondary" id="print">Print or save PDF</button><button class="secondary" id="download">Download signed package</button></div></section>
+<footer><span>Based on your summary only. No fresh scan, certification or release approval.</span><a href="mailto:rick@sudhi.app">Get help</a></footer>
+</main><script src="/report.js"></script></body></html>

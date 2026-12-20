@@ -5670,3 +5670,144 @@ def test_check_manifest_file_rejects_duplicates_even_below_latest_version(tmp_pa
     path.write_text(json.dumps(manifest), encoding="utf8")
     with pytest.raises(UpdateNotifierError, match="unique"):
         check_manifest_file("0.46.7", path)
+
+
+class _ReportDB:
+    """Exercise conflict handling locally using the same unique keys as PostgreSQL."""
+
+    def __init__(self):
+        import sqlite3
+
+        self.db = sqlite3.connect(":memory:")
+        self.db.execute(
+            "CREATE TABLE cf_billing_v1(customer TEXT PRIMARY KEY, key_hash TEXT UNIQUE, payload TEXT)"
+        )
+
+    def execute(self, sql, args):
+        sql = sql.replace(" FOR UPDATE", "").replace("%s", "?").replace("::jsonb", "")
+        return self.db.execute(sql, args)
+
+
+@pytest.fixture
+def report_order(tmp_path, monkeypatch):
+    from factoryline import entitlement_http_server as billing
+
+    monkeypatch.setenv("CF_REPORT_LINK_ID", "plink_report")
+    config = billing._make_harness_config(tmp_path)
+    db = _ReportDB()
+    buyer = dict(
+        session="cs_test_" + "a" * 30,
+        email="Buyer@example.test",
+        summary_sha256="a" * 64,
+        report_sha256="f" * 64,
+    )
+    obj = dict(
+        id=buyer["session"],
+        customer_details={"email": buyer["email"]},
+        mode="payment",
+        payment_status="paid",
+        amount_total=2900,
+        currency="usd",
+        payment_link="plink_report",
+        payment_intent="pi_report",
+    )
+
+    def send(kind="checkout.session.completed", **fields):
+        event = dict(type=kind, created=1700000000, data=dict(object={**obj, **fields}))
+        return billing._billing_transaction(db, "/stripe-webhook", config, event)[1][
+            "handled"
+        ]
+
+    def get(**fields):
+        return billing._billing_transaction(db, "/report", config, {**buyer, **fields})
+
+    monkeypatch.setattr(billing.time, "time", lambda: 1700000010)
+    return get, send, db, config
+
+
+def test_launch_report_binding_and_expiry(report_order, monkeypatch):
+    from factoryline import entitlement_http_server as billing
+    from factoryline.enterprise_receipts import verify_signed_document_value
+
+    get, send, db, config = report_order
+    assert get()[0] == 409
+    assert send()
+    assert get(email="other@example.test")[0] == 409
+    assert get(session="cs_live_" + "a" * 30)[0] == 400
+    assert get(summary_sha256="hi")[0] == 400
+    status, result = get(email="buyer@example.test")
+    assert status == 200 and "license_key" not in result
+    receipt = result["receipt"]
+    signed = verify_signed_document_value(
+        receipt,
+        payload_type="application/vnd.factory.launch-report.v1+json",
+        schema="factory.launch-report.v1",
+        trust_root=config.effective_trust_root(),
+    )["payload"]
+    assert signed["summary_sha256"] == "a" * 64 and signed["report_sha256"] == "f" * 64
+    assert signed["expires"] == 1700604800
+    assert send("checkout.session.async_payment_succeeded")
+    assert get()[0] == 200
+    assert get(summary_sha256="c" * 64)[0] == 409
+    assert get(report_sha256="d" * 64)[0] == 409
+    assert (
+        "buyer@"
+        not in str(db.db.execute("select * from cf_billing_v1").fetchall()).lower()
+    )
+    monkeypatch.setattr(billing.time, "time", lambda: 1700604799)
+    assert get()[0] == 200
+    monkeypatch.setattr(billing.time, "time", lambda: 1700604800)
+    assert get()[0] == 409
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        dict(amount_total=2899),
+        dict(amount_total=2901),
+        dict(currency="cad"),
+        dict(payment_status="unpaid"),
+        dict(payment_link="plink_tip"),
+        dict(payment_intent=None),
+        dict(customer_details={}),
+        dict(mode="subscription"),
+        dict(id="cs_live_" + "x" * 32),
+    ],
+)
+def test_launch_report_invalid_order(report_order, fields):
+    get, send, *_ = report_order
+    assert not send(**fields)
+    assert get()[0] == 409
+
+
+@pytest.mark.parametrize("kind", ["charge.refunded", "charge.dispute.created"])
+@pytest.mark.parametrize("early", [False, True])
+def test_launch_report_reversal_is_final(report_order, kind, early):
+    get, send, *_ = report_order
+    if not early:
+        assert send() and get()[0] == 200
+    assert send(kind, mode=None)
+    send()
+    assert get()[0] == 409
+
+
+def test_launch_report_checkout_rejects_foreign_origin_and_links(
+    report_order, monkeypatch
+):
+    import io
+    from factoryline import entitlement_http_server as billing
+
+    *_, config = report_order
+    assert (
+        billing._billing_payload(
+            {"CONTENT_LENGTH": "2", "wsgi.input": io.BytesIO(b"{}")}, "/report", config
+        )[0]
+        == 403
+    )
+    env = dict(PATH_INFO="/report", REQUEST_METHOD="GET")
+    for url in (
+        "https://buy.stripe.com/test_fake",
+        "https://buy.stripe.com.evil.test/foo",
+    ):
+        monkeypatch.setenv("CF_REPORT_LINK_URL", url)
+        assert billing._billing_dispatch(env)[0] == 503

@@ -10,11 +10,11 @@
   "outputDirectory": "public",
   "routes": [
     {
-      "src": "/(health|stripe-webhook|activate|claim)$",
+      "src": "/(health|stripe-webhook|activate|claim|report)$",
       "dest": "/api/index?route=$1"
     },
     {
-      "src": "/(delivery\\.html|delivery\\.js)$",
+      "src": "/(delivery|report)\\.(html|js)$",
       "headers": {
         "Cache-Control": "no-store",
         "Referrer-Policy": "no-referrer",

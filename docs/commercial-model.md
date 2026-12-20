@@ -9,6 +9,19 @@ Full Suite Stripe links are active and the licence service is deployed.
 A live purchase and redemption remain unverified. RED-TEAM Pro is
 available now as a separate paid service.
 
+## Launch Readiness Report
+
+The [direct Code Factory report](https://code-factory-entitlements.vercel.app/report.html) costs **US$29 total** including applicable tax. One payment covers one summary. There is no subscription. Local scanning remains free.
+
+1. Save a UTF-8 JSON file with `factory scan --root . --json > factory-scan.json`, or use an existing Code Factory Audit Evidence JSON export. Preview the file before checkout.
+2. Pay on Stripe. On return, save your private reference. Keep it separate from any report you share.
+3. Select the original file and enter your checkout email. The first successful retrieval binds that order to the exact file and generated plan. Download JSON with a signed receipt or print to PDF. Review the output for sensitive findings before sharing.
+4. For another download within seven days of payment choose **Already paid?** and use the same file, checkout reference and email. If anything goes wrong, keep your Stripe receipt and contact [support](mailto:rick@sudhi.app) before paying again.
+
+For a full refund, email your receipt to [rick@sudhi.app](mailto:rick@sudhi.app) within seven days of payment. Refunds and payment disputes end online retrieval. Copies you saved remain on your device.
+
+The browser processes your summary locally. Retrieval sends your email, checkout reference and two SHA-256 digests to the billing service. The signed receipt binds the supplied digests to the order terms. It does not validate the underlying findings, perform a new audit, approve a release or grant a seat or RED-TEAM access. Muse remains read-only for audits. Purchases take place directly with Code Factory.
+
 ## Solo deployment
 
 Leave both Solo links inactive in production until the sandbox flow passes
