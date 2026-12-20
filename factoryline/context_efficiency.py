@@ -26,6 +26,7 @@ from math import ceil
 from pathlib import Path
 from statistics import median
 from typing import Any, NoReturn
+from . import import_context
 from .import_context import (
     application_configuration_names,
     context_call_evidence,
@@ -261,18 +262,43 @@ SHARD_REVIEW_SCHEMA = "factory.context-shard-review.v1"
 MODULE_VERSION = "1"
 
 
+def _capture_import_table(root, snapshots, eligible, resolver, with_initializers):
+    """Share live path probes only for a producer that runs final validation."""
+    from . import review_audits as audit
+
+    batch = (
+        import_context._ImportProbeBatch(root, eligible)
+        if with_initializers
+        and type(eligible) is dict
+        and resolver is audit._oracle_imports
+        else None
+    )
+    sources = eligible if batch is None else batch
+    imports = {
+        path: resolver(root, path, tree, sources) for path, tree in snapshots.items()
+    }
+
+    def validate_paths():
+        if batch is not None and not batch.current():
+            raise audit.ReviewAuditError(
+                "Import paths changed during captured generation"
+            )
+
+    return imports, validate_paths
+
+
 def captured_import_resolver(
     root, snapshots, eligible, resolver, *, with_initializers=False
 ):
     """Capture imports and initializer reuse for a producer-owned no-link generation.
 
     Callers must validate initializer requests and reread source bindings before
-    returning a scan receipt; this is not a generic live-filesystem cache.
+    returning a scan receipt. This is not a generic live-filesystem cache.
     """
     captured_trees, captured_eligible = dict(snapshots), eligible.copy()
-    imports = {
-        path: resolver(root, path, tree, eligible) for path, tree in snapshots.items()
-    }
+    imports, validate_paths = _capture_import_table(
+        root, snapshots, eligible, resolver, with_initializers
+    )
 
     def check_generation(request_root, request_eligible):
         if (
@@ -298,7 +324,13 @@ def captured_import_resolver(
     lookup, validate = captured_initializer_lookup(
         root, snapshots, eligible, check_generation
     )
-    return resolve, lookup, validate
+
+    def validate_capture():
+        validate()
+        validate_paths()
+        check_generation(root, eligible)
+
+    return resolve, lookup, validate_capture
 
 
 def oracle_context_cache_context(item, decode_structural_context):
@@ -663,6 +695,7 @@ def provider_context_cache_helpers(contracts):
         bind_provider_inventory,
         bind_provider_context,
         captured_import_resolver,
+        _capture_import_table,
         captured_initializer_lookup,
         captured_local_import_closure,
         _provider_package_initializers,
@@ -5537,7 +5570,6 @@ def _informed_mutation(tree, name):
 
 
 def _informed_import(index, path, binding, name, expr, inventory, capture):
-    from .import_context import resolve_import_source, import_source_symbol
     from .credential_role_constructor_provider import binding_occurrences
 
     alias = next(
@@ -5552,14 +5584,14 @@ def _informed_import(index, path, binding, name, expr, inventory, capture):
         return None
     module = binding.module if isinstance(binding, ast.ImportFrom) else alias.name
     imported = alias.name if isinstance(binding, ast.ImportFrom) else None
-    selected = resolve_import_source(
+    selected = import_context.resolve_import_source(
         index.root, path, binding, module, inventory, imported, captured=True
     )
     if selected is None:
         return None
     if not _informed_admit(index, selected, capture):
         return None
-    symbol = import_source_symbol(
+    symbol = import_context.import_source_symbol(
         index.root,
         path,
         binding,
