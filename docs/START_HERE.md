@@ -236,8 +236,8 @@ an advisory service. Review any additional evidence the policy requires.
   original and retry receipt IDs before handing a repair back to an agent.
 - **Mission control** shows the worker budget, recent verified outcomes,
   recurring review priorities and the package evidence check. Only a human
-  can approve a checkpoint. A passing retry can resolve an issue without
-  earning repair XP.
+  can approve a checkpoint. A passing retry clears the matching issue while
+  preserving the failed attempt in its history.
 
 In **Mission control → Last 7 days**, expand **Last verified retry** to
 compare the last unsuccessful check with its verified repair. Select either
@@ -262,7 +262,14 @@ These are historical observations. Recheck after changing inputs.
 The token meter separates host usage from Assembly. Cache reads, cache
 writes and reasoning tokens are subsets. A subtotal or USD figure is shown
 only when every included session supplied it. Costs cannot be attributed to
-a particular repair from workspace totals. Savings require matched runs.
+a particular repair from workspace totals. **Current session** measures the
+change from the Live viewer's first reading. Reloading the tab keeps the
+same baseline. **Lifetime** covers the indicated source, such as the current
+Codex thread or the workspace's recorded sessions. A single Claude reply
+stays labelled as one reply. Each comparison uses matched workspace runs
+with and without CF recorded in that period. A dash means no measurement,
+zero is a reading, and negative savings mean CF used more. Select **Details**
+for the counts on narrow screens. Cache hits alone earn no savings credit.
 
 ### Measure scan time
 

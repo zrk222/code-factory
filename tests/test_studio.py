@@ -561,6 +561,15 @@ def test_activity_proof_outcomes_require_linked_receipts(tmp_path):
         if day == 14:
             tampered = Path(artifacts["paths"]["json"])
     observed = live_view_snapshot(tmp_path)["proof_outcomes"]
+    from factoryline.live_activity import operations_panel
+
+    assert operations_panel(tmp_path)["proof"] == dict(
+        scope="recent_local_pairs",
+        caught=1,
+        attempted=2,
+        latest_caught=True,
+        release_approval=False,
+    )
     assert observed["attempted"] == 2 and observed["caught"] == 1
     assert observed["repeat_proof"] and observed["active_days"] == 2
     assert observed["time_to_second_seconds"] == 86400
@@ -4565,24 +4574,38 @@ def test_live_arrows_stay_between_bricks_at_all_breakpoints():
                 )
                 failures = page.evaluate("""() => {
                   clearTimeout(timer);
-                  const keys = ["host", ...slots.keys()], failures=[];
+                  const keys = ["host", ...slots.keys()], failures=[], colors=new Set();
                   showTransfer({from_module:"host",to_module:"factory",dispatch:"Codex"},true,false);
                   const svg=routeMap.getBoundingClientRect(), path=routeMap.querySelector(".wire");
                   const boxes=[...slots.values()].map(s=>s.getBoundingClientRect());
+                  let bridges=0;
                   for (const from of keys) for (const to of keys) {
                     if (from===to) continue;
                     Object.assign(routeMap.dataset, {from,to});
                     traceRoute();
+                    if(from!=="host")colors.add(getComputedStyle(path).stroke);
+                    const bridge=routeMap.dataset.bridge==="true";
+                    if(bridge) bridges++;
                     const length=path.getTotalLength();
                     const start=path.getPointAtLength(0), end=path.getPointAtLength(length);
                     if (Math.abs(start.x-end.x)<1 && Math.abs(start.y-end.y)<45 && length>50)
                       failures.push([from,to,"detour"]);
                     for (let i=0; i<length; i+=5) {
                       const p=path.getPointAtLength(i), x=svg.x+p.x, y=svg.y+p.y;
-                      if (boxes.some(r=>x>r.left && x<r.right && y>r.top && y<r.bottom)) {
+                      if (boxes.some((r,j)=>x>r.left && x<r.right && y>r.top && y<r.bottom &&
+                        !(bridge && cards[j].dataset.state==="idle" && y<=r.top+6 &&
+                          cards[j].dataset.brick!==from && cards[j].dataset.brick!==to))) {
                         failures.push([from,to,"overlap"]); break;
                       }
                     }
+                  }
+                  if(colors.size!==slots.size || !bridges) failures.push(["missing route colors or bridges",colors.size,bridges]);
+                  Object.assign(routeMap.dataset,{from:"factory",to:"forge"});
+                  const middle=slots.get("specline").querySelector(".brick");
+                  for (const state of ["running","error","complete","idle"]) {
+                    middle.dataset.state=state;
+                    traceRoute();
+                    if((routeMap.dataset.bridge==="true")!==(state==="idle")) failures.push(["unsafe crossing",state]);
                   }
                   return failures;
                 }""")
@@ -5292,7 +5315,22 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
               paintTokenSavings(null,null,null,local); check('0 tokens');
               paintTokenSavings(null,null,{action:'invalid'},null); check('Unavailable');
               paintTokenSavings(null,null,null,null); check('Listening…');
-              if (!document.getElementById('meter-open').hidden) throw Error('manual prompt');
+              if (document.querySelector('#token-savings input')) throw Error('manual prompt');
+              const log = Array.from({length:12},(_,i)=>({id:'op'+i,brick:'factory',action:'check',
+                status:'finished',exit_code:0,verdict:'PASS',started_at:new Date(1000*i).toISOString()}));
+              log[9].exit_code=1; log[9].verdict='BLOCK';
+              log[10].status='running'; log[11].verdict='INCOMPLETE';
+              paintOperations(log);
+              const countRows = () => document.querySelectorAll('#operations li:not([hidden])').length;
+              if(countRows()!==9 || operations.querySelector('[hidden][data-tone]:not([data-tone=good])'))
+                throw Error('hidden blocker, warning, or active operation');
+              const more=document.getElementById('operations-more');
+              more.click();
+              if(countRows()!==12) throw Error('unreachable command history');
+              more.click();
+              searchQuery='check'; paintOperations(log);
+              if(countRows()!==12||!more.hidden) throw Error('filtered search lost commands');
+              searchQuery=''; paintOperations([]);
               const native = {source:'codex',tokens:'4500',age:'current'};
               paintTokenSavings(null,null,null,null,null,native); check('4,500 tokens');
               if (document.getElementById('token-usage').textContent !== 'Codex · Thread total') throw Error('scope hidden');
@@ -5302,8 +5340,29 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
               paintTokenSavings(null,null,{...host,action:'stale'},null);
               if (document.getElementById('meter-source').textContent !== 'History') throw Error('stale host');
               paintTokenSavings({pairs:1,saved_tokens:'1',with_factory_tokens:'9',without_factory_tokens:'10'},null,host,local);
-              check('1 saved · 10.0% less');
-              const xp = document.getElementById('xp');
+              check('19 tokens');
+              const comparison = document.getElementById('comparison-value');
+              if(comparison.textContent!=='Lifetime · 1 saved · 10.0% less') throw Error('lost paired result');
+              const cell = key => document.getElementById(key).textContent;
+              if(cell('session-saved')!=='—'||cell('lifetime-saved')!=='1') throw Error('mixed periods');
+              paintTokenSavings(null,null,null,null,null,native);
+              paintTokenSavings(null,null,null,null,null,{...native,tokens:'4576'},'76');
+              if(cell('session-used')!=='76'||cell('lifetime-used')!=='4,576'||cell('pair-count')!=='No matched runs') throw Error('stuck meter');
+              const all={pairs:2,saved_tokens:'50',with_factory_tokens:'150',without_factory_tokens:'200'};
+              const recent={pairs:1,saved_tokens:'-20',with_factory_tokens:'120',without_factory_tokens:'100'};
+              paintTokenSavings(all,null,null,null,null,native,'0',recent);
+              if(cell('session-used')!=='0'||cell('session-saved')!=='-20'||cell('lifetime-saved')!=='50'||
+                 cell('session-cf')!=='120'||cell('lifetime-base')!=='200') throw Error('misattributed tokens');
+              paintTokenSavings(null,null,null,null,null,{...native,tokens:'1'});
+              check('1 token');
+              if(cell('session-used')!=='—'||cell('lifetime-saved')!=='—') throw Error('stale session');
+              paintTokenSavings(null,null,null,null,null,{...native,source:'claude',tokens:'5900'});
+              check('5,900 tokens');
+              if(cell('lifetime-used')!=='—'||cell('session-used')!=='—') throw Error('reply inflated into totals');
+              paintTokenSavings({pairs:1,saved_tokens:'5',with_factory_tokens:'9',without_factory_tokens:'10'},null,host,local);
+              if(cell('pair-count')!=='Check pair data'||cell('lifetime-saved')!=='—') throw Error('inconsistent savings shown');
+              if(document.getElementById("xp"))throw Error("points should be removed");
+              const verified = () => document.querySelectorAll('#proof-trail [data-earned="true"]').length;
               paintMilestones(null,null,null,null,{situation:'IDLE'});
               const step=document.getElementById('trail-step');
               if(step.dataset.target!=='first-command') throw Error('missing first check');
@@ -5316,10 +5375,11 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
               if(step.dataset.target!=='focus-step'|| !first.hidden) throw Error('issue displaced');
               paintMilestones({verdict:'PASS',milestone:'repair'},null,null,null,null,null,
                 [{resolved:true,status:"finished",exit_code:1,action:"qa"}]);
-              if(xp.textContent!=='0 / 100 XP')throw Error("unverified retry scored");
+              if(verified()!==0)throw Error("unverified retry scored");
+              if(document.getElementById('award-repair').textContent.includes('succeeded')) throw Error('contradictory retry');
               for(let i=0;i<2;i++){
                 paintMilestones({receipt_bound:true,verdict:'PASS',milestone:'repair'},{latest_caught:true,caught:1},null,{pairs:1,saved_tokens:'5'});
-                if(xp.textContent!=='100 / 100 XP') throw Error('distinct proof trail');
+                if(verified()!==4) throw Error('distinct proof trail');
               }
               const goal = document.getElementById('award-savings');
               goal.click();
@@ -5329,14 +5389,14 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
               if(guide.textContent.includes('5 fewer tokens')) throw Error('stale savings');
               const build = {status:'completed',planned_stages:3,completed_stages:3,skipped_stages:0,failed_stages:0};
               paintMilestones(null,null,build);
-              if(xp.textContent!=='25 / 100 XP') throw Error('missing clean build');
+              if(verified()!==1) throw Error('missing clean build');
               for(const change of [{failed_stages:1},{skipped_stages:1},{status:'active'},{completed_stages:2},{status:'waiting_for_human'}]){
                 paintMilestones(null,null,{...build,...change});
-                if(xp.textContent!=='0 / 100 XP') throw Error('unearned build');
+                if(verified()!==0) throw Error('unearned build');
               }
               goal.click();
               if(!guide.hidden) throw Error('guide did not collapse');
-              if(xp.textContent!=='0 / 100 XP') throw Error('rewarded incomplete');
+              if(verified()!==0) throw Error('rewarded incomplete');
               const gap={status:'finished',exit_code:0,verdict:'INCOMPLETE'};
               const scan={...gap,action:'scan',brick:'factory',observations:0,target_sha256:'c'.repeat(64),receipt_sha256:'a'.repeat(64)};
               const savedLive=latestLive;
@@ -5636,24 +5696,21 @@ def test_live_phone_auto_rewards_receipt_and_real_progress(tmp_path):
             page.evaluate("resetScope()")
             expect(result).not_to_contain_text("Inputs changed")
             page.locator("#panel-coach-label").click()
-            expect(page.locator("#token-savings #live-progress-card")).to_be_visible()
-            expect(page.locator("#live-progress-arc")).to_have_attribute(
-                "stroke-dashoffset", "50"
-            )
+            expect(page.locator("#token-savings #live-progress-card")).to_have_count(0)
+            expect(page.locator("#evidence-card #live-progress-card")).to_have_count(1)
+            expect(page.locator("#live-progress-track")).to_have_attribute("value", "2")
             expect(page.locator("#live-progress-percent")).to_have_text("50%")
             expect(page.locator("#live-progress-eta")).to_contain_text(
                 "2 measured stages"
             )
-            expect(page.locator("#xp")).to_have_text("0 / 100 XP")
+            expect(page.locator("#proof-trail [data-earned=true]")).to_have_count(0)
             for brick in ("prestige", "appforge"):
                 job.stage_finished(brick, "design", "ok", wall_ms=65)
             job.finish("completed")
             payload = live.live_view_snapshot(tmp_path)
             expect(page.locator("#live-progress-percent")).to_have_text("100%")
-            expect(page.locator("#live-progress-arc")).to_have_attribute(
-                "stroke-dashoffset", "0"
-            )
-            expect(page.locator("#xp")).to_have_text("25 / 100 XP")
+            expect(page.locator("#live-progress-track")).to_have_attribute("value", "4")
+            expect(page.locator("#proof-trail [data-earned=true]")).to_have_count(1)
             second = live.LiveActivity(tmp_path, "second", "shop", 3)
             second.start()
             second.finish("waiting_for_human")
@@ -5662,9 +5719,16 @@ def test_live_phone_auto_rewards_receipt_and_real_progress(tmp_path):
             expect(page.locator("#live-progress-card")).to_have_attribute(
                 "data-state", "paused"
             )
-            expect(page.locator("#xp")).to_have_text("25 / 100 XP")
+            expect(page.locator("#proof-trail [data-earned=true]")).to_have_count(1)
+            trail = page.locator("#proof-trail")
+            expect(trail).not_to_have_attribute("open", "")
+            expect(page.locator("#award-repair")).to_be_hidden()
+            assert trail.bounding_box()["height"] <= 54
+            trail.locator("summary").press("Enter")
             page.locator("#award-repair").click()
             expect(page.locator("#trail-guide")).to_contain_text("last seven days")
+            trail.locator("summary").press("Space")
+            expect(page.locator("#award-repair")).to_be_hidden()
             page.set_viewport_size({"width": 320, "height": 780})
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.evaluate("""() => {
@@ -5678,7 +5742,7 @@ def test_live_phone_auto_rewards_receipt_and_real_progress(tmp_path):
                 paint(frame); paint(frame);
             }""")
             # A successful retry isn't evidence of a verified repair.
-            expect(page.locator("#xp")).to_have_text("25 / 100 XP")
+            expect(page.locator("#proof-trail [data-earned=true]")).to_have_count(1)
             page.evaluate(
                 "() => paint({...latestLive,weekly:{...latestLive.weekly,repairs:1}})"
             )
@@ -5686,7 +5750,7 @@ def test_live_phone_auto_rewards_receipt_and_real_progress(tmp_path):
             page.locator("#evidence-count").click()
             page.locator("#evidence-open").click()
             expect(page.locator("#operations details[open]")).to_contain_text("a" * 64)
-            expect(page.locator("#xp")).to_have_text("50 / 100 XP")
+            expect(page.locator("#proof-trail [data-earned=true]")).to_have_count(2)
             page.evaluate("() => paint({...latestLive,operations:[]})")
             expect(page.locator("#evidence-open")).to_have_text(
                 "Inspect earlier receipt"
@@ -7065,6 +7129,7 @@ def test_live_meter_automatic_host_counters_are_scoped_and_cached(
     db.close()
     with live.app_scope(live.client_app("codex")):
         native = live._usage_views(tmp_path)["native_usage"]
+        assert 0 <= time.time() - native.pop("reported_at") < 10
         assert native == {"source": "codex", "tokens": "507", "age": "current"}
         assert session not in json.dumps(native)
         assert live._live_host_usage(tmp_path)["sessions"] == 0
@@ -7111,6 +7176,7 @@ def test_live_meter_automatic_claude_reply_is_bounded_and_private(
         assert live._usage_views(tmp_path)["native_usage"] == {
             "source": "claude",
             "tokens": "16",
+            "reported_at": int(datetime.fromisoformat(event["timestamp"]).timestamp()),
             "age": "current",
         }
     assert savings.native_usage(tmp_path, "claude-wrong") is None
@@ -7136,6 +7202,7 @@ def test_live_meter_automatic_opencode_has_no_raw_identity(tmp_path):
     assert savings.native_usage(tmp_path, "opencode") == {
         "source": "opencode",
         "tokens": "124",
+        "reported_at": int(datetime.fromisoformat(row["updated_at"]).timestamp()),
         "age": "current",
     }
     assert savings.native_usage(tmp_path, "cursor") is None
@@ -7167,6 +7234,33 @@ def test_live_exact_run_usage_is_separate_from_paired_savings(tmp_path):
     assert "private" not in json.dumps(result)
     row.unlink()
     assert _live_run_usage(tmp_path, -1)["tokens_in"] is None
+
+
+def test_live_meter_separates_lifetime_from_current_session(tmp_path):
+    from datetime import datetime, timezone
+    from factoryline import savings
+
+    meter = savings.live_meter(tmp_path, "a")
+    assert meter.observe("codex", 100) == "0"
+    assert meter.observe("codex", 125) == "25"
+    assert savings.live_meter(tmp_path, "b").observe("codex", 200) == "0"
+    assert meter.observe("codex", 130) == "30"
+    assert meter.observe("codex", 2) is None
+    assert meter.observe("codex", 4) is None
+    assert meter.observe("host", 7) == "0"
+    assert meter.observe("host", 9) == "2"
+    pairs = savings.LivePairs(meter.started)
+    for stamp in (meter.started - 10, meter.started + 3600, meter.started):
+        pairs.add((8, 9), datetime.fromtimestamp(stamp, timezone.utc).isoformat())
+    pairs.add((5, 5), "damaged")
+    assert pairs.all_pairs()["pairs"] == 4
+    assert pairs.all_pairs()["saved_tokens"] == "-3"
+    assert pairs.session_pairs() == {
+        "pairs": 1,
+        "without_factory_tokens": "8",
+        "with_factory_tokens": "9",
+        "saved_tokens": "-1",
+    }
 
 
 def test_live_token_savings_ignores_unknown_pairs_and_refreshes(tmp_path):
@@ -7288,7 +7382,7 @@ def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):
             assert body.count('<svg class="glyph"') == len(BRICKS) + 1
             assert "prefers-reduced-motion" in body
             assert 'id="resolved-count"' in body
-            assert 'id="tokens-saved">Listening' in body
+            assert 'id="session-used"' in body and 'id="tokens-saved"' in body
             assert "First Proof outcomes" in body
             for endpoint in ("/api/live/reporting", "/api/live/reporting/summary"):
                 connection.request("GET", endpoint)
@@ -9771,8 +9865,18 @@ def test_auto_audit_live_progressive_disclosure(tmp_path):
             expect(page.locator("#stage-tip")).to_be_hidden()
             for width, height in ((483, 686), (360, 800)):
                 page.set_viewport_size({"width": width, "height": height})
+                assert page.evaluate("""() => {
+                    const rect = s => document.querySelector(s).getBoundingClientRect();
+                    const a=rect(".meter-usage"), b=rect("#usage-comparison");
+                    const card=document.querySelector("#token-savings");
+                    const used=rect("#session-used"), saved=rect("#session-saved");
+                    return a.right <= b.left && b.top < a.bottom && a.top < b.bottom
+                        && used.top===saved.top && rect("#lifetime-used").top===rect("#lifetime-saved").top
+                        && !card.querySelector("#live-progress-card")
+                        && card.scrollWidth<=card.clientWidth;
+                }""")
                 for control in (
-                    "#factory-reward",
+                    "#usage-comparison",
                     ".foundry-scene",
                     "#foundry-floor #summary",
                     "#check-settings",
@@ -9786,19 +9890,19 @@ def test_auto_audit_live_progressive_disclosure(tmp_path):
                 assert page.evaluate(
                     "document.documentElement.scrollWidth <= innerWidth"
                 )
-            expect(page.locator("#factory-reward")).to_contain_text("0 / 100 XP")
+            expect(page.locator("#xp, #factory-reward")).to_have_count(0)
             expect(page.locator("#ops-drawer-btn")).to_be_hidden()
             page.locator("#factory-tools").press("Enter")
             expect(page.locator("#ops-drawer-btn")).to_be_visible()
             page.locator("#factory-tools").press("Enter")
             _check_compact_professional_modes(page, expect)
-            expect(page.locator("#factory-reward")).to_be_hidden()
+            expect(page.locator("#usage-comparison")).to_be_visible()
             expect(page.locator("#foundry-floor #summary")).to_have_count(0)
             expect(page.locator("#ops-drawer-btn")).to_be_visible()
             page.locator('[data-cf-set-mode="factory"]').click()
             expect(page.locator("#summary")).to_have_count(1)
             expect(page.locator("#foundry-floor #summary")).to_be_visible()
-            expect(page.locator("#factory-reward")).to_be_visible()
+            expect(page.locator("#usage-comparison")).to_be_visible()
             expect(page.locator("#audit-copy")).to_be_hidden()
             expect(page.locator("#audit-command")).to_be_hidden()
             page.locator("#check-settings").press("Enter")
@@ -10436,7 +10540,9 @@ def test_live_foundry_modes_and_opt_in_previews(tmp_path):
               paint({...latestLive,operations:[help],weekly:{passes:2,checks:2,streak:2}});
             }""")
             expect(floor).to_have_attribute("data-sealed", "false")
-            expect(page.locator("#foundry-shields")).to_have_text("2 passed · 7 days")
+            expect(page.locator("#foundry-shields, .foundry-metrics")).to_have_count(0)
+            expect(page.locator("header #foundry-mode-switch")).to_be_visible()
+            expect(page.locator("header #check-settings")).to_be_visible()
             page.evaluate("""() => {
               const stage={module:'forge',stage:'test',started_at:'2026-12-12T09:15:00Z'};
               window.liveStage={...latestLive.assembly,status:'active',current_stage:stage};

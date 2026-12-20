@@ -11,6 +11,7 @@ from math import isfinite
 import os
 from pathlib import Path
 import re
+from threading import Lock
 import time
 from typing import Any
 
@@ -501,12 +502,84 @@ def export_public_savings_report(root: Path, output: Path) -> Path:
     return destination
 
 
+class _LiveMeter:
+    """A viewer's baseline survives reconnects without writing usage to the repo."""
+
+    def __init__(self):
+        self.started = datetime.now(timezone.utc).timestamp()
+        self._lock = Lock()
+        self._samples = {}
+
+    def observe(self, source, amount):
+        with self._lock:
+            start, last = self._samples.get(source, (amount, amount))
+            if amount < last:
+                start = None  # A reset or lost receipt breaks session continuity.
+            self._samples[source] = (start, amount)
+            return str(amount - start) if start is not None else None
+
+    def usage(self, views):
+        host = views["host_usage"]
+        native = views.get("native_usage")
+        if host["action"] == "reported":
+            return self.observe(
+                "host", int(host["tokens_in"]) + int(host["tokens_out"])
+            )
+        if native and native["source"] != "claude":
+            return self.observe(native["source"], int(native["tokens"]))
+        return None
+
+
+@lru_cache(maxsize=32)
+def live_meter(root, app):
+    """Keep concurrent worktrees and host scopes separate, including on reload."""
+    return _LiveMeter()
+
+
+class LivePairs:
+    """Count actual paired receipts in one pass. Never subtract two ledger snapshots."""
+
+    def __init__(self, started):
+        self.started, self.now = started, time.time()
+        self._all = [0, 0, 0]
+        self._session = [0, 0, 0]
+
+    def add(self, counts, created):
+        self._add(self._all, counts)
+        try:
+            if self.started <= _usage_time(created) <= self.now:
+                self._add(self._session, counts)
+        except (ValueError, TypeError, OverflowError, OSError):
+            pass  # Undated historical pairs cannot be assigned to this session.
+
+    @staticmethod
+    def _add(totals, counts):
+        totals[0] += 1
+        totals[1] += counts[0]
+        totals[2] += counts[1]
+
+    @staticmethod
+    def _summary(count, baseline, factory):
+        return dict(
+            pairs=count,
+            without_factory_tokens=str(baseline) if count else None,
+            with_factory_tokens=str(factory) if count else None,
+            saved_tokens=str(baseline - factory) if count else None,
+        )
+
+    def all_pairs(self):
+        return self._summary(*self._all)
+
+    def session_pairs(self):
+        return self._summary(*self._session)
+
+
 def native_usage(root: Path, app: str) -> dict | None:
     """Project only counters for the active host. Never search other sessions."""
     if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
         return None
     if app == "opencode":
-        return _native_snapshot(root, app, "", root, int(time.monotonic()) // 5)
+        return _native_snapshot(root, app, "", root, int(time.monotonic()))
     for host, key, folder in (
         ("codex", "CODEX_THREAD_ID", "CODEX_HOME"),
         ("claude", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR"),
@@ -516,9 +589,7 @@ def native_usage(root: Path, app: str) -> dict | None:
             continue
         if app == host + "-" + hashlib.sha256(session.encode()).hexdigest()[:12]:
             home = Path(os.getenv(folder) or Path.home() / ("." + host))
-            return _native_snapshot(
-                root, host, session, home, int(time.monotonic()) // 5
-            )
+            return _native_snapshot(root, host, session, home, int(time.monotonic()))
     return None
 
 
@@ -539,6 +610,7 @@ def _native_snapshot(root, host, session, home, window):
                 source=host,
                 tokens=str(total),
                 age="current" if elapsed <= 300 else "history",
+                reported_at=int(stamp),
             )
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RuntimeError):
         pass

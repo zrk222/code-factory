@@ -35,8 +35,7 @@
     h1, h2, p { margin: 0; }
     h1 {
       font-size: clamp(1.75rem, 3.6vw, 2.5rem); line-height: 1.5; letter-spacing: -.04em;
-      background: linear-gradient(120deg, #ffffff 30%, #9ff8da 78%, #8be0ff 100%);
-      -webkit-background-clip: text; background-clip: text; color: transparent;
+      color: var(--text);
     }
     h2 { font-size: 1.02rem; letter-spacing: -.015em; font-weight: 700; }
     .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
@@ -170,8 +169,6 @@
     .stat-complete .stat-value { color: var(--cyan); }
     .stat-resolved .stat-value { color: var(--stat-accent); }
     .stat-attention .stat-value { color: var(--stat-accent); }
-    .token-savings[data-state="saved"] .stat-value { color: var(--accent); }
-    .token-savings[data-state="more"] .stat-value { color: var(--warm); }
     .stat-sub { font-size: .8rem; color: var(--muted); }
 
     /* Brick-to-brick live pipeline + connectors */
@@ -270,33 +267,11 @@
     #assembly .details { margin:0; overflow-wrap:anywhere }
     #assembly[data-waiting="true"] { border-left:3px solid var(--warm); background:color-mix(in srgb,var(--warm) 7%,var(--panel)) }
     #assembly[data-waiting="true"] .progress {accent-color:var(--warm)}
-    .meter-usage {display:flex;flex-direction:column;min-width:0;gap:3px;align-items:flex-start}
-    .meter-usage .stat-label {width:100%}
-    #live-progress-card {
-      display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;align-content:center;gap:4px;
-      padding-inline-start:10px;border-inline-start:1px solid var(--border);text-align:center;
-      font-variant-numeric:tabular-nums;--gauge:var(--cyan);
-    }
-    #live-progress-card [hidden] {display:none}
-    #live-progress-card[data-state="completed"] {--gauge:var(--accent)}
-    #live-progress-card:is([data-state="paused"],[data-state="stale"],[data-state="limited"]) {--gauge:var(--warm)}
-    #live-progress-card[data-state="failed"] {--gauge:var(--danger)}
-    #live-progress-title {font-size:.72rem;color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
-    .progress-dial {position:relative;display:grid;place-items:center;width:64px;height:64px;color:var(--gauge)}
-    .progress-dial svg {position:absolute;inset:0;transform:rotate(-90deg)}
-    #live-progress-mark {font-size:1.35rem;font-weight:750}
-    #live-progress-percent {font-weight:750;font-size:.91rem}
-    .run-progress-facts {color:var(--muted);font-size:.75rem;line-height:1.5;overflow-wrap:anywhere}
-    .run-progress-facts span {display:block}
-    #live-progress-state {color:var(--gauge);font-weight:700}
-    #live-progress-samples {display:flex;align-items:flex-end;gap:2px;height:13px;max-width:100%;overflow:hidden}
-    #live-progress-samples span {width:6px;min-height:3px;height:var(--sample);border-radius:2px 2px 0 0;background:var(--cyan)}
-    @media(prefers-reduced-motion:no-preference) {
-      #live-progress-arc {transition:stroke-dashoffset .4s ease}
-      #live-progress-card[data-unknown="true"] .progress-dial svg {animation:gauge-turn 1.6s linear infinite}
-      [data-paused="true"] .progress-dial svg {animation-play-state:paused!important}
-    }
-    @keyframes gauge-turn {from{transform:rotate(-90deg)} to{transform:rotate(270deg)}}
+    #live-progress-card {display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;font-size:.84rem;font-variant-numeric:tabular-nums}
+    #live-progress-card[hidden],#live-progress-card [hidden] {display:none}
+    #live-progress-state {font-weight:700}
+    #live-progress-samples {display:flex;align-items:flex-end;gap:2px;height:13px}
+    #live-progress-samples span {width:5px;height:var(--sample);background:var(--cyan)}
     @media(min-width:1081px) {
       .summary {grid-template-columns:repeat(4,minmax(0,1fr)) minmax(300px,2fr)}
     }
@@ -606,30 +581,25 @@
     #meter-models {font-variant-numeric:tabular-nums}
     .achievements {display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin:12px 0 0;font-size:.88rem;color:var(--muted)}
     .achievements strong {color:var(--text)}
-    .trail {position:relative;display:grid;grid-template-columns:auto 1fr auto;gap:8px 13px;
-      align-items:center;margin-top:14px;padding:13px 15px;border-radius:14px;border:1px solid var(--border);
-      background:linear-gradient(110deg,color-mix(in srgb,var(--violet) 7%,var(--panel)),var(--panel))}
-    .trail .crest {width:42px;grid-row:1/3;color:var(--violet);filter:drop-shadow(0 3px 3px #584ca52e)}
-    .trail small {font-size:.78rem;color:var(--muted);font-weight:550}
-    .trail strong {line-height:1.5}
+    .trail {margin-top:8px;border:1px solid var(--border);border-radius:10px;background:var(--panel)}
+    .trail>summary {display:flex;gap:8px;align-items:center;cursor:pointer;min-height:42px;padding:5px 12px;list-style:none;font-size:.87rem}
+    .trail>summary::-webkit-details-marker {display:none}
+    .trail>summary::after {content:"";width:6px;height:6px;flex:none;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 2px 3px 4px}
+    .trail[open]>summary::after {transform:rotate(225deg);margin-bottom:-3px}
+    .trail>summary:focus-visible {outline:2px solid var(--accent);outline-offset:1px;border-radius:10px}
+    #evidence-count {margin-left:auto;text-align:right;color:var(--muted);font-size:.82rem;font-variant-numeric:tabular-nums}
+    #evidence-count[data-limited=true] {color:var(--warm)}
+    .trail-body {display:grid;gap:7px;padding:0 12px 10px}
     .trail .award[aria-expanded=true] {border-color:var(--violet);box-shadow:0 0 0 2px color-mix(in srgb,var(--violet) 25%,transparent)}
     #trail-guide {grid-column:1/-1;margin:0;padding:8px 12px;border-left:3px solid var(--violet);background:var(--panel);border-radius:4px;font-size:.9rem}
-    #evidence-card {grid-column:1/-1;min-width:0;padding:9px 12px;border-radius:12px;border:1px solid var(--border);font-size:.85rem;line-height:1.55;overflow-wrap:anywhere}
-    #evidence-card summary {cursor:pointer;font-weight:700;color:var(--text);padding:4px 0}
+    #evidence-card {min-width:0;border-top:1px solid var(--border);font-size:.84rem;line-height:1.5;overflow-wrap:anywhere}
     #evidence-card p {margin:.5em 0;color:var(--muted)}
     #evidence-open {min-height:38px}
-    .trail #xp {font-variant-numeric:tabular-nums;font-weight:800;color:var(--violet)}
-    .trail-track {grid-column:2/-1;display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
-    .trail-track i {display:block;height:7px;background:var(--border);border-radius:4px}
-    .trail-track i.won {background:linear-gradient(90deg,var(--violet),var(--cyan))}
     .trail .achievements {grid-column:1/-1;margin:2px 0 0}
     #trail-step {grid-column:1/-1;justify-self:start;font-size:.88rem;text-align:left;white-space:normal;max-width:100%}
     #trail-step:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
-    #trail-note {grid-column:1/-1;margin:0;font-size:.8rem;color:var(--muted)}
-    .trail.win .crest {animation:crest-rise .7s ease-out}
     @keyframes crest-rise {50%{transform:translateY(-5px) rotate(-12deg) scale(1.1)}}
-    @media(prefers-reduced-motion:reduce){.trail.win .crest{animation:none}}
-    @media(max-width:530px){.trail{padding:10px;gap:8px}.trail .crest{width:30px}.trail .award{font-size:.76rem;padding:4px 7px}.trail small{display:block}}
+    @media(max-width:530px){.trail .award{font-size:.76rem;padding:4px 7px}}
     .award {padding:6px 11px;border:1px solid var(--border);border-radius:22px;font-weight:650;display:inline-flex;align-items:center;gap:7px}
     .award::before {content:"";width:12px;height:12px;border:1.5px dashed currentColor;border-radius:50%}
     .award[data-earned=true]::before {display:grid;place-content:center;color:#fff;background:#087657;border:0;width:18px;height:18px;font-size:16px}
@@ -704,7 +674,6 @@
         radial-gradient(840px 440px at 90% -10%, rgba(10, 119, 163, 0.08), transparent 58%), var(--bg);
     }
     [data-theme="light"] body::before { background-image: radial-gradient(rgba(12, 22, 32, 0.035) 1px, transparent 1px); }
-    [data-theme="light"] h1 { background-image: linear-gradient(120deg, #0c1620 35%, #047454 80%, #0a77a3 100%); }
     [data-theme="light"] .stat-card, [data-theme="light"] .pipeline-wrap, [data-theme="light"] .panel {
       background: linear-gradient(180deg, #ffffff, #f8fafc); box-shadow: 0 6px 18px rgba(24, 44, 64, 0.08);
     }
@@ -820,7 +789,17 @@
       .brick-description {font-size:.75rem}
     }
     #route-map {position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:4;color:var(--cyan)}
-    #route-map[data-repaired="true"] {color:var(--accent)}
+    #route-map[data-from=factory] {--route:#10b981}
+    #route-map[data-from=specline] {--route:#06b6d4}
+    #route-map[data-from=forge] {--route:#f59e0b}
+    #route-map[data-from=hsf] {--route:#9966ff}
+    #route-map[data-from=prestige] {--route:#ec4899}
+    #route-map[data-from=appforge] {--route:#3980ff}
+    #route-map[data-from=redteam] {--route:#ef4444}
+    #route-map[data-from] {color:color-mix(in srgb,var(--route,var(--cyan)) 72%,var(--text))}
+    #route-map[data-repaired=true] circle {fill:var(--accent)}
+    #route-map[data-bridge=true] .wire {opacity:1;stroke-width:3;filter:drop-shadow(0 1px 0 var(--panel)) drop-shadow(0 4px 2px #10274355)}
+    #route-map[data-bridge=true] .pulse {stroke:color-mix(in srgb,currentColor 58%,white);stroke-width:3.5}
     .wire,.pulse {fill:none;stroke:currentColor;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}
     .wire {opacity:.68}
     .pulse {stroke-dasharray:5 11;stroke-width:5;filter:drop-shadow(0 0 3px currentColor)}
@@ -861,7 +840,6 @@
       #meter-open {min-height:27px}
     }
     @media (max-width:590px) {
-      #token-savings .stat-value {font-size:.93rem}
       .pilot-head strong {display:none}
       .pilot-actions {padding:10px}
     }
@@ -915,14 +893,7 @@
     [data-panel="true"] .stat-value {font-size:1.07rem;line-height:1.5}
     [data-panel="true"] .stat-card:not(.stat-tokens) .stat-sub {display:none}
     [data-panel="true"] #prior-checks:not([hidden]) {font-size:.65rem;overflow-wrap:anywhere}
-    #token-savings,[data-panel="true"] #token-savings {display:grid;grid-template-columns:minmax(0,1.25fr) minmax(110px,1fr);gap:10px;align-items:center}
     [data-panel="true"] #token-savings {grid-column:1/-1}
-    @media(min-width:550px) and (max-width:1080px) {
-      #live-progress-card {grid-template-columns:80px minmax(0,1fr);text-align:left;align-items:center}
-      #live-progress-title {grid-column:1/-1}
-    }
-    [data-panel="true"] #meter-open {min-height:44px;max-width:100%;line-height:1.5}
-    [data-panel="true"] #token-savings :is(.stat-sub,.token-readout) {font-size:.72rem;overflow-wrap:anywhere}
     [data-panel="true"] .pilot {margin:8px 0;border-radius:11px}
     .panel-coach {display:contents}
     #studio-review {display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;grid-column:1/-1;padding:6px 12px;border-bottom:1px solid var(--border)}
@@ -1029,14 +1000,12 @@
     .panel-coach .pilot:has(#review-scope:not([hidden])) .pilot-head {flex-direction:row;align-items:center}
     #scope-lenses:not([hidden]) {padding:6px 0 3px}
     #scope-lenses [data-state=checked]::before {content:"✓ "}
-    #review-meta {font-family:ui-monospace,Consolas,monospace;font-weight:550}
+    #review-meta {font-family: ui-monospace, SFMono-Regular, Consolas, monospace;font-weight:550}
     #review-scope:not([hidden]) + .pilot-actions {border-left:none}
     #review-scope:not([hidden]) + .pilot-actions #pilot-next {color:#fff;background:#07684e;border:1px solid #004c37;font-weight:650}
     #review-scope:not([hidden]) + .pilot-actions #pilot-next:hover {background:#00553e}
-    #token-savings[data-empty=true] #token-pairs {display:none}
     @media(max-width:880px) {
       #summary #token-savings {padding:8px 12px}
-      #token-savings[data-empty=true] #tokens-saved {display:none}
       .pipeline-wrap {padding:10px;margin-top:10px}
       .pipeline-header {margin-bottom:5px}
       .handoff-banner {padding:6px 9px;margin-bottom:8px}
@@ -1166,7 +1135,7 @@
     .fix-card pre {
       margin: 0; padding: 8px 10px; border-radius: 8px; overflow-x: auto;
       background: var(--bg); border: 1px solid var(--border); font-size: .75rem;
-      line-height: 1.5; font-family: ui-monospace, Consolas, monospace;
+      line-height: 1.5; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
     }
     /* Automated Factory Cooking Floor & Solo/Enterprise Gamification */
     .summary .stat-card {box-shadow:none;border-radius:10px;background:var(--panel);padding:11px 14px}
@@ -1175,12 +1144,12 @@
     .summary .stat-card:not([data-alert="true"]) .stat-badge {display:none}
     .summary .stat-card:not([data-alert="true"]) .stat-value {color:var(--text);font-variant-numeric:tabular-nums}
     .modes button[aria-pressed=true] {box-shadow:inset 0 -2px var(--accent)}
-    #pro-inspect:not([hidden]),.foundry-top,.foundry-title-wrap,.foundry-metrics {
+    #pro-inspect:not([hidden]),.foundry-top,.foundry-title-wrap {
       display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;min-width:0;overflow-wrap:anywhere;
     }
-    #pro-inspect:not([hidden]),.foundry-metrics {font-size:.8rem;font-variant-numeric:tabular-nums;color:var(--muted)}
+    #pro-inspect:not([hidden]) {font-size:.8rem;font-variant-numeric:tabular-nums;color:var(--muted)}
     #pro-inspect button,#foundry-mode-switch button {min-height:34px;padding:3px 7px;font-size:.8rem}
-    #pro-summary {font-family:ui-monospace,monospace}
+    #pro-summary {font-family: ui-monospace, SFMono-Regular, Consolas, monospace}
     .foundry-floor {margin:0 0 14px;padding:10px 12px;border-radius:12px;border:1px solid var(--border);background:var(--panel);display:grid;gap:6px}
     .foundry-top {justify-content:space-between;font-size:.9rem}
     .foundry-title-wrap {flex:1 1 160px}
@@ -1201,14 +1170,10 @@
     .foundry-stage-pills [data-lit="done"] {color:var(--accent)}
     .foundry-stage-pills [data-lit="done"]::before {content:"✓ "}
     #stage-tip {margin:0;font-size:.87rem;text-align:center;color:var(--text)}
-    .foundry-metrics {border-top:1px solid var(--border);margin-top:3px;padding-top:4px}
-    #foundry-shields {color:var(--text);font-weight:650}
-    [data-view="pro"] #foundry-rank,[data-tone-mode="enterprise"] #foundry-rank {display:none}
     @media(max-width:620px) {
       .foundry-floor {padding:8px}
       .foundry-stage-pills {font-size:.75rem}
       #foundry-mode-switch button {min-height:40px}
-      #foundry-rank {display:none}
     }
     @media(prefers-reduced-motion:reduce) {#foundry-mode-switch {display:none}}
     /* Blender-style 3D Isometric SVG Foundry Stage */
@@ -1491,7 +1456,6 @@
     /* Keep the same next action, proof, token meter and operational controls in all layouts. */
     html:not([data-cf-mode="senior"]) #senior-deck,
     html[data-cf-mode="balanced"] .foundry-stage-wrap,
-    html[data-cf-mode="balanced"] .foundry-metrics,
     html[data-cf-mode="balanced"] #foundry-mode-switch,
     html[data-cf-mode="balanced"] .subtitle { display:none; }
     .cf-mode-pill { max-width:100%; flex-wrap:wrap; }
@@ -1546,7 +1510,7 @@
     #audit-start:focus-visible,#audit-options summary:focus-visible {outline:3px solid var(--accent);outline-offset:3px}
     #audit-paths button[aria-pressed="true"] { color:var(--accent); border-color:var(--accent); }
     #audit-paths { display:flex; gap:6px; flex-wrap:wrap; }
-    #audit-receipt { font-family:ui-monospace,Consolas,monospace; }
+    #audit-receipt { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
     html[data-view="pro"] #audit-guidance, html[data-cf-mode="senior"] #audit-guidance { display:none; }
     @media(max-width:600px) { #auto-audit { padding:12px; } #audit-command { width:100%; } }
     .pipeline-live-pill[data-tone="warn"] { color:var(--danger); }
@@ -1716,7 +1680,7 @@
       html:not([data-cf-mode="factory"]) .controls {gap:4px}
       html:not([data-cf-mode="factory"]) #appforge-gallery span {display:none}
     }
-    #factory-tools, #factory-reward {display:none}
+    #factory-tools {display:none}
     [data-cf-mode="factory"] #factory-tools {display:inline-flex;align-items:center;gap:6px}
     #factory-tools::after {content:"+"}
     #factory-tools[aria-expanded="true"]::after {content:"−"}
@@ -1734,20 +1698,8 @@
     #audit-setting {display:flex;align-items:center;gap:8px;min-height:44px;cursor:pointer}
     #audit-policy {width:20px;height:20px;accent-color:var(--accent)}
     #audit-policy:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
-    [data-cf-mode="factory"] #foundry-floor {margin:10px 0;gap:6px;min-width:0}
-    [data-cf-mode="factory"] #factory-reward {
-      display:flex;align-items:center;gap:10px;min-width:0;min-height:40px;
-      border:0;background:transparent;color:var(--text);font-weight:700;padding:0 4px;
-    }
-    #factory-reward:focus-visible,#factory-tools:focus-visible {outline:3px solid var(--accent);outline-offset:2px}
-    #factory-reward .medal {color:var(--violet);font-size:1.35rem}
-    #factory-reward .xp-rail {flex:1;height:7px;border-radius:8px;background:var(--border);overflow:hidden}
-    #factory-reward .xp-fill {display:block;height:100%;background:linear-gradient(90deg,var(--violet),var(--cyan));width:0}
-    #factory-reward .xp-count {font-variant-numeric:tabular-nums;color:var(--violet)}
-    @media(prefers-reduced-motion:no-preference){
-      #factory-reward .xp-fill {transition:width .4s ease}
-      #factory-reward.win .medal {animation:crest-rise .7s ease-out}
-    }
+    [data-cf-mode="factory"] #foundry-floor {margin:6px 0;gap:4px;min-width:0}
+    #factory-tools:focus-visible {outline:3px solid var(--accent);outline-offset:2px}
     [data-cf-mode="factory"] #auto-audit {gap:4px;padding:10px 12px;margin:8px 0}
     [data-cf-mode="factory"] #audit-guide:has(#audit-decision[hidden]):has(#audit-steps:is([data-selecting="true"],[data-watching="true"])) {display:none}
     [data-cf-mode="factory"] #audit-heading {display:flex;align-items:center;gap:8px}
@@ -1759,10 +1711,6 @@
     [data-cf-mode="factory"] #audit-launch {margin:0}
     [data-cf-mode="factory"] #audit-options {margin-top:5px}
     [data-cf-mode="factory"] #foundry-floor[data-empty="true"] .foundry-top {display:none}
-    #first-goal {display:none}
-    [data-cf-mode="factory"] #first-goal {display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:.85rem;color:var(--muted)}
-    #check-settings {flex:none;border:0;padding:5px 10px;min-height:36px;background:#07684e;color:white;font-weight:650}
-    #check-settings:hover {background:#00553e}
     #foundry-floor #summary {margin:0;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
     #foundry-floor #summary .stat-card:not(.stat-tokens) {
       display:flex;align-items:center;flex-direction:column;justify-content:center;gap:0;
@@ -1778,8 +1726,6 @@
     #foundry-floor #token-savings {grid-column:1/-1;background:none;box-shadow:none;border:none;padding:6px 2px 0}
     #foundry-floor #token-savings .stat-value {order:0;color:var(--text);font-size:1rem}
     #foundry-floor #meter-warning:not([hidden]) {display:block}
-    #foundry-floor .meter-usage {gap:1px}
-    #foundry-floor #meter-open {min-height:30px;margin:0}
     @media(min-width:980px){
       #foundry-floor #summary {grid-template-columns:repeat(4,minmax(0,1fr)) minmax(365px,2.8fr);gap:8px}
       #foundry-floor #token-savings {grid-column:auto;padding:0 6px}
@@ -1791,21 +1737,133 @@
       [data-cf-mode="factory"] .controls {display:contents}
       [data-cf-mode="factory"] #turbo-settings-bar {margin-right:auto}
       [data-cf-mode="factory"] #foundry-floor {padding:6px 10px}
-      [data-cf-mode="factory"] .foundry-metrics {gap:4px;padding:0;margin:0}
-      [data-cf-mode="factory"] #foundry-shields {font-size:.78rem}
-      [data-cf-mode="factory"] #foundry-streak {display:none}
-      [data-cf-mode="factory"] #factory-reward {font-size:.9rem}
       [data-cf-mode="factory"] #audit-paths {gap:5px}
       [data-cf-mode="factory"] #audit-paths button {padding-inline:7px}
       [data-cf-mode="factory"] #pause {order:-1;padding:5px;font-size:.8rem}
       [data-cf-mode="factory"] #foundry-floor #summary .stat-jump {font-size:.75rem}
       [data-cf-mode="factory"] #foundry-floor {gap:4px}
-      [data-cf-mode="factory"] #first-goal {font-size:.8rem}
       [data-cf-mode="factory"] .controls #turbo-settings-bar button {padding-inline:4px}
     }
     @media(max-width:375px) {
       [data-cf-mode="factory"] #factory-tools::after {display:none}
     }
+    /* Keep readings and their comparator aligned at IDE pane widths. */
+    .bar .controls {gap:6px}
+    html .bar :is(#connection,#appforge-gallery) {height:36px;min-height:36px}
+    .bar #theme-toggle .report-track {display:none}
+    .bar #turbo-settings-bar {gap:1px;padding:2px}
+    html .bar #turbo-settings-bar button {padding-inline:7px;min-height:35px;font-size:.8rem}
+    html .bar .controls :is(#factory-tools,#theme-toggle,#appforge-gallery,#pause) {padding-inline:8px;font-size:.86rem;min-height:36px}
+    html .bar #connection {padding-inline:8px}
+    #summary #token-savings {display:block;container-type:inline-size;min-width:0;color:var(--text);text-align:left;font-variant-numeric:tabular-nums}
+    #meter-table {border-collapse:collapse;width:100%;font-size:clamp(.75rem,2.85cqi,.91rem);line-height:1.5}
+    #meter-table :is(td,th) {text-align:right;padding:.5px 0 .5px clamp(3px,1.15cqi,10px);font-weight:600;overflow-wrap:anywhere}
+    #meter-table th:first-child {text-align:left;padding-left:0}
+    #meter-table thead {font-size:max(11px,.91em);color:var(--muted)}
+    #meter-table thead th:first-child {color:var(--text);font-weight:750}
+    #meter-table tr {border-bottom:1px solid var(--border)}
+    #meter-table tbody th {font-size:max(11px,.94em)}
+    #meter-table tbody th::first-letter {text-transform:uppercase}
+    #meter-table tbody tr+tr {color:var(--muted)}
+    #meter-table [data-tone=missing] {color:var(--muted);font-weight:400}
+    #meter-table [data-tone=saved] {color:var(--accent)}
+    #meter-table [data-tone=more] {color:var(--warm)}
+    #meter-table :is(td:nth-child(2),td:last-child):not([data-tone=missing]) {font-weight:750}
+    #meter-table td:nth-child(2) {color:var(--text)}
+    .meter-foot {display:flex;align-items:center;justify-content:space-between;gap:2px 6px;flex-wrap:wrap;font-size:clamp(11px,2.65cqi,.8rem);color:var(--muted);line-height:1.5}
+    #summary #token-savings #meter-open {margin:0;min-height:25px;padding:0 2px;font:inherit;font-weight:650}
+    #meter-warning {font-size:.78rem}
+    #token-totals:not([hidden]) {display:grid;gap:4px;max-width:28rem;font-size:.86rem}
+    #token-totals span {display:flex;justify-content:space-between;gap:4px}
+    #token-totals progress {display:block;width:100%;height:6px;accent-color:var(--muted)}
+    #token-totals #cf-bar {accent-color:var(--cyan)}
+    #meter-signal {display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--muted);vertical-align:1px}
+    #meter-signal[data-active=true] {background:var(--accent)}
+    @container(max-width:410px) {
+      #meter-table {font-size:clamp(.71rem,3.45cqi,.83rem)}
+      #meter-table :is(td,th) {padding-inline-start:3px}
+      #meter-table .qualifier {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+      #meter-table tbody th {font-weight:550}
+      #meter-table td {letter-spacing:-.015em}
+    }
+    @container(max-width:300px) {
+      #meter-table .pair-side {display:none}
+      #meter-table .qualifier {position:static;clip-path:none}
+    }
+    #foundry-floor .foundry-scene {max-height:96px}
+    html[data-cf-mode="factory"] #foundry-floor {margin:6px 0;gap:4px}
+    @media(min-width:980px) {#foundry-floor #summary {grid-template-columns:repeat(4,minmax(0,1fr)) minmax(430px,3.6fr)}}
+    @media(max-width:880px) {
+      html .bar .controls #theme-toggle {font-size:0;min-width:34px;gap:0}
+      html .bar #turbo-settings-bar button {padding-inline:4px;font-size:.76rem}
+      html .bar .controls :is(#factory-tools,#appforge-gallery,#pause) {padding-inline:5px;font-size:.76rem}
+    }
+    @media(max-width:510px) {
+      html .bar #turbo-settings-bar button {min-height:36px;font-size:.73rem;padding-inline:3px}
+      html .bar .controls :is(#theme-toggle,#appforge-gallery,#pause,#factory-tools) {min-width:32px;padding-inline:4px;min-height:36px}
+      html .bar #connection {min-height:30px;padding-inline:6px}
+      html[data-panel="true"][data-cf-mode] .bar .controls :is(#appforge-gallery,#theme-toggle) {width:32px;min-width:32px;min-height:36px;padding:3px}
+      html[data-panel="true"][data-cf-mode] .bar .controls #pause {padding-inline:3px}
+      .bar #factory-tools::after {display:none}
+      #foundry-floor #foundry-mode-switch button {min-height:32px;padding:3px 5px}
+    }
+    html .bar #foundry-mode-switch {margin:0;border-radius:8px;background:var(--panel);border:1px solid var(--border);overflow:hidden}
+    html .bar #foundry-mode-switch button {font-size:.78rem;min-height:34px;padding:3px 6px;line-height:1.5}
+    .bar #foundry-mode-switch button:focus-visible {outline-offset:-3px}
+    html .bar #check-settings {display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:36px;font-size:.8rem}
+    html:not([data-cf-mode="factory"]) .bar :is(#check-settings,#foundry-mode-switch) {display:none}
+    @media(max-width:1240px) {
+      .bar #check-settings span,.bar .controls #appforge-gallery span {display:none}
+      html .bar .controls #check-settings {min-width:32px;padding:4px}
+    }
+    @media(max-width:700px) {
+      html[data-cf-mode="factory"] .bar .brand {flex:1 0 calc(100% - 135px)}
+      html[data-cf-mode="factory"] .bar .controls :is(#appforge-gallery,#theme-toggle,#pause) {order:-1}
+      html[data-cf-mode="factory"] .bar .controls #foundry-mode-switch button {min-height:34px;padding-inline:4px;font-size:.73rem}
+      html[data-cf-mode="factory"] .bar #connection {margin-left:auto}
+      html .bar .controls #factory-tools {font-size:.76rem;min-width:32px}
+    }
+    @media(max-width:400px) {
+      html[data-cf-mode="factory"] .bar .brand {gap:4px}
+      html[data-cf-mode="factory"] .bar .brand h1 {font-size:.9rem}
+      html[data-cf-mode="factory"] .bar .brand-mark {width:24px;height:24px}
+      html[data-cf-mode="factory"] .bar .controls #foundry-mode-switch button {padding-inline:3px}
+      html[data-cf-mode="factory"] .bar #turbo-settings-bar button {padding-inline:2px}
+      html[data-cf-mode="factory"] .bar .controls #check-settings {min-width:30px;padding-inline:3px}
+    }
+    /* Keep the work area compact without shrinking controls or hiding blockers. */
+    main .pilot, main .grid-2, main .panel-full, main .proof-outcomes {margin-block:7px;gap:8px}
+    main .panel, main .pipeline-wrap {background:var(--panel);box-shadow:none}
+    main .panel {padding:9px 12px;border-radius:11px}
+    main .panel-head, main .brief .actions, main .pilot-actions {gap:5px 9px}
+    main .panel h2 {font-size:.94rem}
+    main .pilot :is(.pilot-actions,.pilot-head,#studio-review) {padding:5px 10px;gap:5px 9px}
+    main .pilot-head strong {text-transform:none;letter-spacing:normal;font-size:.86rem}
+    main .pilot :is(button,summary),main .brief :is(a,button), main .filters .chip {min-height:34px;padding-block:4px}
+    main .filters .chip {padding-inline:8px}
+    main #weekly {background:var(--panel);padding-inline:10px}
+    main #project-impact,main footer.bar {padding-inline:8px}
+    main #weekly summary {min-height:36px;padding-block:7px}
+    main :is(.details,.brief .details) {font-size:.84rem;line-height:1.5;margin-block:3px}
+    main .brief .details {max-width:94ch}
+    main .proof-outcomes p {font-size:.86rem;margin:2px 0}
+    main .proof-trend:empty {display:none}
+    main .timeline {margin-top:4px}
+    main .timeline li.run {padding:6px 0;gap:2px 8px}
+    main .timeline li[hidden] {display:none}
+    main .run strong {font-size:.9rem}
+    main .run .run-meta, main .run summary {font-size:.82rem}
+    main .run .run-state {padding:2px 7px}
+    main .run summary {padding:4px 0}
+    .history-toggle {min-height:36px;margin-top:6px;padding:5px 10px;font-size:.84rem}
+    @media(min-width:720px) {
+      main #operations li.run {grid-template-columns:minmax(140px,1.1fr) minmax(120px,1fr) auto}
+      main #operations .run-meta {grid-column:2;grid-row:1}
+      main #operations .run-state {grid-column:3;grid-row:1}
+    }
+    @media(max-width:880px) {#theme-toggle .mode-text {display:none}}
+    [data-panel=true] #theme-toggle .mode-text {display:none}
+    @media(pointer:coarse) {main :is(.pilot,.brief,.filters) :is(button,summary,a),.history-toggle {min-height:44px}}
   </style>
 </head>
 <body data-unbound>
@@ -1834,10 +1892,19 @@
         <span id="connection" class="pill" data-state="idle" role="status">Connecting</span>
         <span id="stream-badge" class="ops-badge" data-tone="locked" title="Live update transport">Polling</span>
         <div id="turbo-settings-bar" class="cf-mode-pill" role="group" aria-label="Workspace mode">
-          <button type="button" data-cf-set-mode="factory" aria-pressed="true" title="Follow the seven bricks and earn XP for verified work">Factory</button>
+          <button type="button" data-cf-set-mode="factory" aria-pressed="true" title="Follow the seven bricks and see the next step">Factory</button>
           <button type="button" data-cf-set-mode="balanced" aria-pressed="false" title="Fit more checks into a compact workspace">Balanced</button>
           <button type="button" data-cf-set-mode="senior" aria-pressed="false" title="Inspect performance, evidence and controls without game effects">Senior</button>
         </div>
+          <div id="foundry-mode-switch" role="group" aria-label="Work animation">
+            <button type="button" id="foundry-style-solo" aria-pressed="true">Animated</button>
+            <button type="button" id="foundry-style-enterprise" aria-pressed="false">Calm</button>
+          </div>
+        <button type="button" id="check-settings" aria-controls="audit-launch" aria-label="Check settings" title="Check settings">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h6m4 0h8"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="11" cy="18" r="2"/>
+          </svg><span>Settings</span>
+        </button>
         <button id="factory-tools" type="button" aria-expanded="false" aria-controls="launch-drawer-btn ops-drawer-btn router-drawer-btn">Tools</button>
         <button id="launch-drawer-btn" type="button" aria-expanded="false" aria-controls="launch-drawer" title="Plain-English Launch Check & Starter Smoke Preview (L)">Launch Check</button>
         <button id="ops-drawer-btn" type="button" aria-expanded="false" aria-controls="ops-drawer" title="Ops health, scan cache & Workspace Janitor (J)">Ops &amp; Janitor</button>
@@ -1846,12 +1913,12 @@
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
             <rect x="1" y="1" width="5.5" height="5.5" rx="1.2"/><rect x="9.5" y="1" width="5.5" height="5.5" rx="1.2"/>
             <rect x="1" y="9.5" width="5.5" height="5.5" rx="1.2"/><rect x="9.5" y="9.5" width="5.5" height="5.5" rx="1.2"/>
-          </svg><span>AppForge designs</span>
+          </svg><span>AppForge</span>
         </a>
         <button id="reconnect" type="button" hidden>Reconnect</button>
         <button id="theme-toggle" type="button" role="switch" aria-label="Dark mode" aria-checked="false">
           <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg>
-          Dark mode <span class="report-track" aria-hidden="true"></span>
+          <span class="mode-text">Dark mode</span><span class="report-track" aria-hidden="true"></span>
         </button>
         <button id="pause" type="button">Pause updates</button>
       </div>
@@ -2175,34 +2242,31 @@
         <span class="stat-sub">Matched retries · retained history</span>
       </article>
       <article id="token-savings" class="stat-card stat-tokens token-savings" data-empty="true">
-        <div class="meter-usage">
-        <div class="stat-label"><span>Token meter</span><span id="meter-source" class="stat-badge">Local</span></div>
-        <strong class="stat-value" id="tokens-saved">Listening…</strong>
-        <span class="stat-sub" id="token-pairs">Automatic metering</span>
-        <span class="stat-sub" id="token-totals" hidden></span>
-        <span class="token-readout" id="token-usage">No usage reported yet</span>
-        <span class="token-readout" id="thread-usage" hidden></span>
-        <span class="stat-sub" role="status" id="meter-warning" hidden></span>
-        <button id="meter-open" type="button" aria-controls="token-lab" hidden>Details &amp; savings</button>
+        <table id="meter-table" aria-label="Code Factory token performance">
+          <thead><tr>
+            <th scope="col"><i id="meter-signal" aria-hidden="true"></i> Tokens</th>
+            <th scope="col" class="meter-usage">Used</th>
+            <th scope="col" class="pair-side">With CF</th>
+            <th scope="col" class="pair-side">Without<span class="qualifier"> CF</span></th>
+            <th scope="col" id="usage-comparison" title="Without CF minus with CF. Negative means more tokens used.">Saved</th>
+          </tr></thead>
+          <tbody>
+            <tr><th scope="row"><span class="qualifier">Current </span>session</th>
+              <td id="session-used">—</td><td id="session-cf" class="pair-side">—</td>
+              <td id="session-base" class="pair-side">—</td><td id="session-saved">—</td>
+            </tr>
+            <tr><th scope="row">Lifetime</th>
+              <td id="lifetime-used">—</td><td id="lifetime-cf" class="pair-side">—</td>
+              <td id="lifetime-base" class="pair-side">—</td><td id="lifetime-saved">—</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="meter-foot">
+          <span><span id="meter-source">Local</span> <span id="usage-delta" hidden></span></span>
+          <span id="pair-count">No matched runs</span>
+          <button id="meter-open" type="button" aria-controls="token-lab" aria-label="Usage details">Details</button>
         </div>
-        <section id="live-progress-card" aria-label="Live run progress" data-state="idle">
-          <h2 id="live-progress-title">Progress</h2>
-          <div class="progress-dial">
-            <svg viewBox="0 0 80 80" aria-hidden="true" fill="none" stroke-width="7">
-              <circle cx="40" cy="40" r="34" stroke="var(--border)"/>
-              <circle id="live-progress-arc" cx="40" cy="40" r="34" stroke="currentColor" stroke-linecap="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
-            </svg>
-            <strong id="live-progress-percent" hidden></strong><span id="live-progress-mark" aria-hidden="true">–</span>
-          </div>
-          <progress id="live-progress-track" class="sr-only" aria-label="Share of planned Assembly stages passed" hidden></progress>
-          <div class="run-progress-facts">
-            <span id="live-progress-state">Ready</span>
-            <span id="live-progress-label">Waiting for a run</span>
-            <span id="live-progress-elapsed"></span>
-            <span id="live-progress-eta"></span>
-          </div>
-          <div id="live-progress-samples" role="img" hidden></div>
-        </section>
+        <span id="meter-warning" role="status" hidden></span>
       </article>
     </section>
 
@@ -2229,11 +2293,6 @@
         <button id="replay-flow" type="button" hidden aria-controls="handoff-banner-chain route-map">Replay handoffs</button>
       </div>
       <section id="foundry-floor" class="foundry-floor" data-cooking="false" data-alert="false" data-tone-mode="solo" aria-label="Live verification line">
-        <button type="button" id="factory-reward" aria-controls="proof-trail" title="View your verified milestones">
-          <span class="medal" aria-hidden="true">★</span><span class="xp-title">Proof trail</span>
-          <span class="xp-rail" aria-hidden="true"><span class="xp-fill"></span></span>
-          <span class="xp-count">Waiting</span><span aria-hidden="true">→</span>
-        </button>
         <div class="foundry-top">
           <div class="foundry-title-wrap">
             <strong id="foundry-status-pill" class="foundry-status-pill">Ready</strong>
@@ -2424,17 +2483,6 @@
           <button type="button" data-stage="seal" data-tip="A receipt records what ran, what passed and what’s missing.">Receipt</button>
         </div>
         <p id="stage-tip" role="status" hidden></p>
-        <div id="first-goal">
-          <span>Each new goal earns 25 XP. Select a step for help.</span>
-          <button type="button" id="check-settings" aria-controls="audit-launch">Set up checks</button>
-        </div>
-        <div class="foundry-metrics">
-          <span id="foundry-shields"></span><span id="foundry-streak"></span><span id="foundry-rank"></span>
-          <div id="foundry-mode-switch" role="group" aria-label="Work animation">
-            <button type="button" id="foundry-style-solo" aria-pressed="true">Animated</button>
-            <button type="button" id="foundry-style-enterprise" aria-pressed="false">Calm</button>
-          </div>
-        </div>
       </section>
       <div class="lane">
         <svg id="route-map" aria-hidden="true" style="display:none">
@@ -2524,13 +2572,9 @@
           </button>
         </div>
       </div>
-      <section class="trail" id="proof-trail" aria-label="Proof trail">
-        <svg class="crest" viewBox="0 0 48 52" aria-hidden="true"><path d="M24 2 45 10v14q0 15-21 26Q3 39 3 24V10Z" fill="currentColor"/>
-          <path d="M24 6v39Q7 36 7 24V13Z" fill="white" fill-opacity=".2"/>
-          <path d="m24 11 4.5 9 10 1.4-7.3 7 1.7 10L24 33.5l-8.9 4.9 1.7-10-7.3-7 10-1.4Z" fill="#fff"/></svg>
-        <strong>Proof trail <small id="rank">Start a mission</small></strong>
-        <span id="xp" aria-live="polite">0 / 100 XP</span>
-        <div class="trail-track" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      <details class="trail" id="proof-trail">
+        <summary><strong>Proof trail</strong><span id="evidence-count">View evidence</span></summary>
+        <div class="trail-body">
         <div class="achievements" aria-label="Recent proof milestones" role="group">
         <button type="button" class="award" aria-controls="trail-guide" aria-expanded="false" id="award-check">Daily check</button>
         <button type="button" class="award" aria-controls="trail-guide" aria-expanded="false" id="award-proof">Catch a break</button>
@@ -2541,14 +2585,20 @@
         <p id="trail-guide" role="status" hidden></p>
         <button id="trail-step" type="button">View next objective →</button>
         <input id="first-command" class="search" style="grid-column:1/-1;width:100%" readonly aria-label="First check command" hidden>
-        <p id="trail-note">Earn 25 XP automatically per goal. Repeats earn no extra points. XP never approves a release.</p>
-        <details id="evidence-card">
-          <summary id="evidence-count">Inspect local evidence</summary>
+        <div id="evidence-card">
           <p id="evidence-basis"></p>
+          <div id="live-progress-card" hidden>
+            <span id="live-progress-state"></span><span id="live-progress-label"></span>
+            <strong id="live-progress-percent" hidden></strong>
+            <progress id="live-progress-track" class="sr-only" aria-label="Share of planned Assembly stages passed" hidden></progress>
+            <span id="live-progress-elapsed"></span><span id="live-progress-eta"></span>
+            <span id="live-progress-samples" role="img" hidden></span>
+          </div>
           <p>Local receipts link results to inputs. A hash alone cannot verify who ran the check or prove the software is correct. Review coverage and unresolved issues before shipping.</p>
           <button type="button" id="evidence-open" hidden>Inspect latest receipt</button>
-        </details>
-      </section>
+        </div>
+        </div>
+      </details>
       <section id="assembly" hidden aria-label="Current Assembly stage">
         <p id="assembly-stage" class="details"></p>
         <progress id="assembly-progress" class="progress" aria-label="Assembly stages passed" hidden></progress>
@@ -2619,6 +2669,7 @@
         <p id="brick-remedy" class="details" hidden></p>
         <button type="button" class="chip" id="brick-retry" hidden>Recheck staged files</button>
         <ul id="brick-work" class="timeline"></ul>
+        <button class="history-toggle" id="brick-work-more" type="button" aria-expanded="false" aria-controls="brick-work" hidden>Show earlier</button>
       </section>
       <section id="handoffs" class="panel" hidden aria-labelledby="handoffs-title">
         <h2 id="handoffs-title">Assembly handoffs</h2>
@@ -2651,8 +2702,8 @@
       <p id="bridge-audit" class="report" role="status" hidden></p>
       <p id="bridge-report" class="report" hidden></p>
       <p class="details" id="bridge-offer">Free basic audit and two free deep reports per agent key. Pro adds repair guidance and retests beyond the trial.</p>
-      <p id="report-purpose" class="details">Configured local keys show existing jobs automatically. Monitoring starts no scan and uses no free report.</p>
       <details class="access-note"><summary>Access and privacy</summary>
+        <p id="report-purpose" class="details">Configured local keys show existing jobs automatically. Monitoring starts no scan and uses no free report.</p>
         <p class="details">The suite stays private to limit misuse. Authorized reviews only. Basic reports have limited output.</p>
       <p class="details" id="bridge-privacy">Opens an email to rick@sudhi.app. No project data is attached.</p>
       </details>
@@ -2669,6 +2720,18 @@
     <details id="token-lab" class="panel">
       <summary>Compare token usage</summary>
       <button id="back-meter" type="button" class="panel-only chip" hidden>Back to overview</button>
+      <p id="meter-definition">Current session counts tokens since this Live viewer first read the host counter. Lifetime covers the available thread or workspace counter. With CF and Without CF compare matched workspace runs only. A negative saving means CF used more. A dash means no measurement.</p>
+      <p><strong id="tokens-saved">Listening…</strong> · <span id="token-usage">No usage reported yet</span></p>
+      <p id="token-pairs" hidden></p>
+      <p id="thread-usage" hidden></p>
+      <p id="session-comparison"></p>
+      <p id="comparison-value"></p>
+      <div id="token-totals" hidden>
+        <span>With CF <b id="cf-used"></b></span>
+        <progress id="cf-bar" aria-label="Tokens with Code Factory"></progress>
+        <span>Without CF <b id="baseline-used"></b></span>
+        <progress id="baseline-bar" aria-label="Tokens without Code Factory"></progress>
+      </div>
       <p id="meter-detail"></p>
       <p id="meter-subsets" hidden></p>
       <p id="meter-models" hidden></p>
@@ -2723,6 +2786,7 @@
       </div>
       <p id="empty" class="details">Waiting for the first local command.</p>
       <ul id="operations" class="timeline"></ul>
+      <button class="history-toggle" id="operations-more" type="button" aria-expanded="false" aria-controls="operations" hidden>Show earlier</button>
     </section>
 
     <footer class="bar">
@@ -2848,7 +2912,6 @@
     const resolvedCount = document.getElementById("resolved-count");
     const failureHistory = document.getElementById("failure-history");
     const stageFailureHistory = document.getElementById("stage-failure-history");
-    const tokenSavings = document.getElementById("token-savings");
     const tokenValue = document.getElementById("tokens-saved");
     const tokenPairs = document.getElementById("token-pairs");
     const tokenTotals = document.getElementById("token-totals");
@@ -3179,6 +3242,13 @@
     }
     function signal(state, label) {
       if (state === "offline") focusStep.hidden = true;
+      if (state==="offline" || state==="paused" || label==="Reconnecting…") {
+        meterReading=null;
+        document.getElementById("meter-signal").dataset.active="false";
+        const change=document.getElementById("usage-delta");
+        change.hidden=false;
+        change.textContent=state==="paused"?"Paused":"Offline";
+      }
       if (state === "offline" || state === "paused") { sessionUsage=null; showSessionAlerts(); showRecentModels(); }
       paintSenior(latestLive);
       connection.dataset.state = state;
@@ -3387,15 +3457,32 @@
       }
       return item;
     }
+    function foldHistory(list) {
+      const toggle=document.getElementById(list.id+"-more");
+      const expanded=toggle.getAttribute("aria-expanded")==="true";
+      const folding=list===work || (activeFilter==="all" && !searchQuery);
+      let older=0;
+      for (const [index,item] of Array.from(list.children).entries()) {
+        const past=folding && index>=6 && item.dataset.tone==="good" && !item.querySelector("details[open]");
+        if(past) older++;
+        item.hidden=!!past && !expanded;
+      }
+      toggle.hidden=!older && !expanded;
+      toggle.textContent=expanded?"Show fewer commands":"Show "+older+" earlier";
+    }
+    for(const toggle of document.querySelectorAll(".history-toggle")) toggle.onclick=()=>{
+      toggle.setAttribute("aria-expanded", String(toggle.getAttribute("aria-expanded")!=="true"));
+      foldHistory(document.getElementById(toggle.getAttribute("aria-controls")));
+    };
     function updateRuns(list, content) {
       const opened=new Set(Array.from(list.querySelectorAll("details[open]"),d=>d.dataset.pin));
       const focus=list.contains(document.activeElement) ? document.activeElement.closest("details")?.dataset.pin : null;
       list.replaceChildren(content);
-      if (!opened.size && !focus) return;
-      for (const d of list.querySelectorAll("details")) {
+      if (opened.size || focus) for (const d of list.querySelectorAll("details")) {
         d.open=opened.has(d.dataset.pin);
         if (focus===d.dataset.pin) d.querySelector("summary").focus({preventScroll:true});
       }
+      foldHistory(list);
     }
     function makeConduitSvg() {
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -3487,6 +3574,21 @@
     const routeMap = document.getElementById("route-map");
     const lane = routeMap.parentElement;
     const slots = new Map(cards.map(card => [card.dataset.brick, card.parentElement]));
+    function idleBridge(x, end, y) {
+      const between = cards.filter(card => {
+        const slot=card.parentElement;
+        const center=slot.offsetLeft+slot.offsetWidth/2;
+        return slot.offsetTop===y && center>Math.min(x,end) && center<Math.max(x,end);
+      });
+      if (!between.length || between.some(card => card.dataset.state!=="idle" || card.dataset.running==="true")) return "";
+      const dir = Math.sign(end - x);
+      const exit = x + dir * slots.get(routeMap.dataset.from).offsetWidth / 2;
+      const enter = end - dir * slots.get(routeMap.dataset.to).offsetWidth / 2;
+      // Cross only the top lip of idle cards. Clear both live endpoints at any column width.
+      return `M${x} ${y-2} C${x} ${y-23} ${exit-dir*12} ${y-17} ${exit} ${y-6}` +
+        ` Q${exit+dir*9} ${y+2} ${exit+dir*20} ${y+2} H${enter-dir*20}` +
+        ` Q${enter-dir*9} ${y+2} ${enter} ${y-6} C${enter+dir*12} ${y-17} ${end} ${y-23} ${end} ${y-6}`;
+    }
     function traceRoute() {
       const anchor = key => {
         if (key === "host") return [lane.clientWidth / 2, -2];
@@ -3501,8 +3603,10 @@
       const hostRail = slots.get("factory").offsetTop - 19;
       const startRail = y < 0 ? hostRail : y - 19, endRail = bottom < 0 ? hostRail : bottom - 19;
       const turn = startRail === endRail ? "" : " H" + rail + " V" + endRail;
-      const d = "M" + x + " " + startY + " V" + startRail + turn + " H" + end + " V" + endY;
+      const bridge = y===bottom && y>=0 && idleBridge(x,end,y);
+      const d = bridge || "M" + x + " " + startY + " V" + startRail + turn + " H" + end + " V" + endY;
       if (routeMap.querySelector(".wire").getAttribute("d") === d) return;
+      routeMap.dataset.bridge=String(!!bridge);
       for (const path of routeMap.querySelectorAll(".wire,.pulse")) path.setAttribute("d", d);
       const source = routeMap.querySelector("circle");
       source.setAttribute("cx", x);
@@ -3730,9 +3834,9 @@
         "Model family unavailable for recent sessions.";
       if (line.textContent!==text) line.textContent=text;
     }
-    function paintTokenSavings(savings, usage, host, local, thread, native) {
-      const paired = savings?.pairs > 0 && /^-?\d+$/.test(savings.saved_tokens);
-      const total = paired ? BigInt(savings.saved_tokens) : 0n;
+    function paintTokenSavings(savings, usage, host, local, thread, native, observed, sessionPairs) {
+      paintComparison(savings, "lifetime");
+      paintComparison(sessionPairs, "session");
       const has = row => [row?.tokens_in,row?.tokens_out].every(x=>typeof x==="string" && /^\d+$/.test(x));
       const count = n => countFormat.format(BigInt(n));
       const split = row => count(row.tokens_in)+" in · "+count(row.tokens_out)+" out";
@@ -3758,21 +3862,22 @@
       const help = host?.action==="invalid" ? "Check damaged meter records" :
         host?.action==="stale" ? "Host totals are historical" : "No usage reported yet";
       const zero = source==="Stages" && row.measured===row.model_free;
-      tokenSavings.dataset.state = total>0n?"saved":total<0n?"more":"";
-      tokenSavings.dataset.empty = String(!row && !paired && !useNative);
-      document.getElementById("meter-source").textContent = paired?"Pairs":source;
-      const used = useNative ? count(native.tokens)+" tokens" : row ? count(BigInt(row.tokens_in)+BigInt(row.tokens_out))+" tokens" : "";
-      tokenValue.textContent = paired ? tokenDifference(BigInt(savings.without_factory_tokens),BigInt(savings.with_factory_tokens))
-        : used || (host?.action==="invalid" ? "Unavailable" : "Listening…");
+      document.getElementById("meter-source").textContent = useNative && source==="Codex" ? "Codex thread" :
+        source==="Host" ? "Workspace" : source==="Auto" ? host?.action==="invalid"?"Unavailable":"Listening…" : source;
+      const amount=useNative ? BigInt(native.tokens) : row ? BigInt(row.tokens_in)+BigInt(row.tokens_out) : null;
+      const used=amount===null ? "" : count(amount)+(amount===1n?" token":" tokens");
+      tokenValue.textContent = used || (host?.action==="invalid" ? "Unavailable" : "Listening…");
       const label = useNative ? scope+(native.age==="history"?" · History":"") : "";
-      tokenPairs.textContent = paired ? savings.pairs+" measured pairs" : label || (zero ? local.measured+" model-free stages" : row ? split(row) : "Automatic metering");
-      tokenTotals.hidden = !paired;
-      tokenTotals.textContent = paired ? "With CF "+count(savings.with_factory_tokens)+" · Without CF "+count(savings.without_factory_tokens) : "";
-      tokenUsage.textContent = useNative ? source+" · "+label+(paired ? " · "+used : "") : paired && row ? source+" · "+used :
+      const current=useNative ? native.age==="current" : source==="Host";
+      const timestamp=useNative ? native.reported_at*1000 : Date.parse(row?.updated_at);
+      const cumulative=useNative ? native.source!=="claude" : source==="Host" || source==="History";
+      paintMeterUpdate(source,amount,timestamp,current,cumulative,observed);
+      tokenPairs.textContent = label || (zero ? local.measured+" model-free stages" : row ? split(row) : "");
+      tokenPairs.hidden = useNative || !row;
+      tokenUsage.textContent = useNative ? source+" · "+label :
         source==="Host" ? host.sessions+(host.sessions===1?" workspace session":" workspace sessions") :
         source==="Assembly" ? usage.measured+"/"+usage.runs+" runs measured" :
         source==="Stages" ? local.unknown+" unreported stages" : help;
-      document.getElementById("meter-open").hidden = !(row || paired || useNative);
       const nativeLabel = useNative ? source+" · "+label+" · "+used : "";
       document.getElementById("meter-detail").textContent = sources.map(([name,data])=>name+" · "+split(data)).join("  /  ") +
         (sources.length ? ". Sources can overlap. Totals stay separate. " : useNative ? "" : help+".") + nativeLabel +
@@ -3790,6 +3895,57 @@
         "Run the local staged check first. Reserve model review for unresolved questions."+
         (available!=null?" Advisory budget · "+count(available)+" tokens per active brick.":" No active model budget reported.");
       document.getElementById("meter-help").textContent = "Counts update automatically and can include work outside Code Factory. Only matched runs measure savings.";
+    }
+    const meterClock=new Intl.DateTimeFormat([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
+    function meterCell(id, number, tone="") {
+      const cell=document.getElementById(id);
+      const text=number===null ? "—" : countFormat.format(number);
+      if (cell.textContent!==text) cell.textContent=text;
+      const state=number===null ? "missing" : tone;
+      if(cell.dataset.tone!==state) cell.dataset.tone=state;
+    }
+    let meterReading;
+    function paintMeterUpdate(source, amount, stamp, current, lifetime, observed) {
+      const signal=document.getElementById("meter-signal"), change=document.getElementById("usage-delta");
+      const valid = lifetime && amount!==null;
+      const session = valid && typeof observed==="string" && /^\d{1,40}$/.test(observed) && BigInt(observed)<=amount ? BigInt(observed) : null;
+      meterCell("session-used", session);
+      meterCell("lifetime-used", valid ? amount : null);
+      const time=Number.isFinite(stamp) ? meterClock.format(stamp) : "";
+      const note=source==="Claude" && amount!==null ? countFormat.format(amount)+" last reply" :
+        current ? time : amount!==null && valid ? "history" : "";
+      change.hidden=!note;
+      if(change.textContent!==note) change.textContent=note;
+      const fresh=current && meterReading?.source===source && meterReading.amount!==amount;
+      meterReading=current ? {source,amount} : null;
+      signal.dataset.active=String(current);
+      if (fresh && !document.hidden && !paused && !matchMedia("(prefers-reduced-motion: reduce)").matches)
+        signal.animate([{transform:"scale(1)"},{transform:"scale(1.65)"},{transform:"scale(1)"}],{duration:360});
+    }
+    function paintComparison(savings, period) {
+      const available=Number.isSafeInteger(savings?.pairs) && savings.pairs>0;
+      const counts=available && [savings.without_factory_tokens,savings.with_factory_tokens].every(s=>typeof s==="string" && /^\d{1,40}$/.test(s));
+      const base=counts?BigInt(savings.without_factory_tokens):0n, cf=counts?BigInt(savings.with_factory_tokens):0n;
+      const paired=counts && String(base-cf)===savings.saved_tokens;
+      const label=paired ? tokenDifference(base,cf) : available ? "Check pair data" : "No matched runs";
+      const tone=base===cf?"":base>cf?"saved":"more";
+      meterCell(period+"-cf",paired?cf:null);
+      meterCell(period+"-base",paired?base:null);
+      meterCell(period+"-saved",paired?base-cf:null,tone);
+      if(period==="session") {
+        document.getElementById("session-comparison").textContent="Current session · "+(paired ?
+          countFormat.format(cf)+" with CF · "+countFormat.format(base)+" without CF · " : "")+label;
+        return;
+      }
+      document.getElementById("comparison-value").textContent="Lifetime · "+label;
+      document.getElementById("pair-count").textContent=paired ? countFormat.format(savings.pairs)+(savings.pairs===1?" matched run":" matched runs") : label;
+      tokenTotals.hidden=!paired;
+      for(const [key,n] of [["cf",cf],["baseline",base]]) {
+        document.getElementById(key+"-used").textContent=paired?countFormat.format(n):"";
+        const bar=document.getElementById(key+"-bar");
+        bar.max=paired?Math.max(1,Number(cf),Number(base)):1;
+        bar.value=paired?Number(n):0;
+      }
     }
     const tokenLimit = document.getElementById("limit-tokens");
     const costLimit = document.getElementById("limit-usd");
@@ -3859,8 +4015,6 @@
       } else if (meterSource) panelJump(meterSource,"center");
     });
     const trail = document.getElementById("proof-trail");
-    const reward = document.getElementById("factory-reward");
-    reward.onclick = () => document.getElementById("award-check").focus();
     const toolsToggle = document.getElementById("factory-tools");
     toolsToggle.onclick = () => toolsToggle.setAttribute("aria-expanded", String(toolsToggle.getAttribute("aria-expanded") !== "true"));
     const objective = document.getElementById("trail-step");
@@ -3870,7 +4024,7 @@
       guide.hidden = !chosen;
       if (!chosen || !goalCopy) return;
       const badge = document.getElementById("award-"+chosen);
-      const text = (badge.dataset.earned==="true" ? "Earned · 25 XP. " : "Next step · ") + goalCopy[chosen];
+      const text = (badge.dataset.earned==="true" ? "Verified · " : "Next step · ") + goalCopy[chosen];
       if (guide.textContent !== text) guide.textContent = text;
     }
     for (const button of trail.querySelectorAll(".award")) {
@@ -3882,8 +4036,6 @@
         showGoal();
       });
     }
-    const celebrated = new Set();
-    let lastLevel;
     const firstCommand = document.getElementById("first-command");
     function starterCommand(label,base) {
       const app = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(label || "") ? " --app "+label : "";
@@ -3915,24 +4067,7 @@
       target.focus();
       target.scrollIntoView({block:"center"});
     });
-    function paintTrail(level, next, target, waiting) {
-      const rank = ["Explorer", "Builder", "Verifier", "Guardian", "Proof master"][level];
-      const xp = document.getElementById("xp");
-      if (level !== lastLevel) {
-        xp.textContent = (level*25)+" / 100 XP";
-        document.getElementById("rank").textContent = "· "+rank;
-        reward.querySelector(".xp-title").textContent = rank;
-        reward.querySelector(".xp-count").textContent = xp.textContent;
-        reward.querySelector(".xp-fill").style.width = (level*25)+"%";
-        trail.querySelectorAll(".trail-track i").forEach((part,i) => part.classList.toggle("won",i<level));
-        if (!waiting && lastLevel !== undefined && level > lastLevel && !celebrated.has(level)) {
-          flash(trail,"win");
-          flash(reward,"win");
-          announce("Proof trail · "+rank+" · "+level*25+" XP");
-        }
-        celebrated.add(level);
-        lastLevel=level;
-      }
+    function paintTrail(next, target) {
       objective.dataset.target = target;
       if (target!=="first-command") firstCommand.hidden=true;
       if(objective.textContent !== next+" →") objective.textContent = next+" →";
@@ -3963,11 +4098,12 @@
       const basis = document.getElementById("evidence-basis");
       const inspect = document.getElementById("evidence-open");
       const row = receipts[0] || earlier[0];
-      const title = "Evidence · "+unique+(unique===1?" receipt":" receipts")+" · "+limited+" with limits";
+      const title = unique ? unique+(unique===1?" receipt":" receipts")+(limited?" · "+limited+" with limits":"") : "No receipts yet";
+      summary.dataset.limited=String(limited>0);
       if (summary.textContent!==title) summary.textContent=title;
       const text = "Recent commands and issue history. "+receipts.length+" of "+finished.length+" recent completions have receipts. "+
         (row ? (receipts.length ? "Latest recent result" : "Earlier issue")+" · "+row.action+" · "+outcome(row)+" · "+row.receipt_sha256.slice(0,12)
-             : "No receipt attached. Exit codes alone earn no XP.");
+             : "No receipt attached. Check the original result.");
       if (basis.textContent!==text) basis.textContent=text;
       inspect.hidden=!row;
       if(row) inspect.textContent=receipts.length?"Inspect latest receipt":"Inspect earlier receipt";
@@ -3989,7 +4125,7 @@
       const recovered=history.find(row=>row.resolved===true && row.status==="finished" &&
         row.exit_code===1 && ["qa","architecture","strict","challenge","gate","verify"].includes(row.action));
       const buildTitle = clean ? "Clean build · "+done+"/"+total+(combo>1?" · "+combo+"-brick combo":"") : repaired ? "Repair verified"
-        : recovered ? "Retry succeeded" : measured ? "Build · "+done+"/"+total+" passed" : "Build or repair";
+        : measured ? "Build · "+done+"/"+total+" passed" : "Build or repair";
       if (buildBadge.textContent!==buildTitle) buildBadge.textContent=buildTitle;
       // Retained achievements do not change the latest verdict or its next action.
       const priorCheck = Number.isSafeInteger(week?.passes) && week.passes>0;
@@ -4000,12 +4136,12 @@
                      ["repair",!!(repaired||clean||priorRepair||priorBuild)],["savings",saved]];
       const step = focus?.next_action==="INSPECT_LAST_CHECK" && daily ? [daily.verdict==="WARN"?"Review last warning":"Review last check","last-check"]
         : focus && focus.situation !== "IDLE" ? [waiting ? "Review checkpoint" : focus.next_action==="WAIT_FOR_RESULT" ? "Follow current work" : "Review the open issue","focus-step"]
-        : !daily || daily.verdict==="NO_CHANGES" ? ["Copy first check command · 25 XP on pass","first-command"]
+        : !daily || daily.verdict==="NO_CHANGES" ? ["Copy first check command","first-command"]
         : !pass ? ["Inspect the daily check","last-check"]
         : !caught ? ["Find a test to challenge","proof-heading"]
         : !(repaired||clean||priorRepair||priorBuild) ? ["Review build progress",live?.available?"assembly":"operations-title"]
         : !saved ? ["Measure a matched pair","token-lab"] : ["Inspect your proof trail","operations-title"];
-      paintTrail(goals.filter(([,earned])=>earned).length,step[0],step[1],waiting);
+      paintTrail(...step);
       for (const [name,earned] of goals) {
         const badge=document.getElementById("award-"+name);
         const before=badge.dataset.earned;
@@ -4030,12 +4166,12 @@
       if (!clean && !repaired && (priorBuild || priorRepair))
         goalCopy.repair=(priorRepair?"A verified repair":"A complete build")+" was recorded in the last seven days. Current work is judged separately.";
       if (recovered && !clean && !repaired && !priorRepair && !priorBuild)
-        goalCopy.repair="A matching "+recovered.action+" retry succeeded. This records recovery only. Open issues still need review.";
+        goalCopy.repair="The "+recovered.action+" retry succeeded. Verify the repair on the same target to record proof.";
       showGoal();
       const note=waiting?"Human checkpoint · Review before resuming":
         daily?.verdict==="BLOCK"?"Paused · Review the blocked check":
         clean?"Clean build · all "+total+" stages passed":repaired?"Regression caught on recheck":caught?"Latest proof caught the break":
-        pass?"Latest local check passed":recovered?"Gate recovered · see Resolved for the attempt":step[1]==="first-command"?"Stage one change and paste the command in this workspace.":"Earn milestones with a check or a proof";
+        pass?"Latest local check passed":recovered?"Retry succeeded · repair proof pending":step[1]==="first-command"?"Stage one change and paste the command in this workspace.":"Run a check or a proof to start";
       const status=document.getElementById("reward-note");
       status.dataset.human=String(waiting);
       if(status.textContent!==note) status.textContent=note;
@@ -4927,19 +5063,8 @@
       const useAssembly = hasAssembly && (!running.length ||
         ["active","waiting_for_human"].includes(live.status));
       const card = node("card");
-      if(!useAssembly && !command) {
-        card.dataset.state="idle";
-        card.dataset.unknown="false";
-        node("title").textContent="Progress";
-        node("state").textContent="Ready";
-        node("label").textContent="Waiting for a run";
-        node("elapsed").textContent=node("eta").textContent="";
-        node("percent").hidden=node("track").hidden=node("samples").hidden=true;
-        node("mark").hidden=false;
-        node("mark").textContent="–";
-        node("arc").setAttribute("stroke-dashoffset","100");
-        return;
-      }
+      card.hidden = !useAssembly && !command;
+      if (card.hidden) return;
       const integer = n => Number.isSafeInteger(n) && n >= 0;
       const ago = value => {
         const start = typeof value === "string" ? Date.parse(value) : NaN;
@@ -4971,12 +5096,8 @@
       const eta = useAssembly && status === "running" && validTotal && remaining > 0 && measured.length >= 2
         && (stageTime === null || stageTime < average) ? average*remaining-(stageTime ?? 0) : null;
       card.dataset.state = status;
-      node("title").textContent = useAssembly ? "Assembly" : "Progress";
       const active = status==="running" || status==="preparing" || status==="queued";
       card.dataset.unknown=String(active && percent===null);
-      node("arc").setAttribute("stroke-dashoffset",String(percent===null ? (active?74:status==="completed"?0:100) : 100-percent));
-      node("mark").hidden=percent!==null;
-      node("mark").textContent=({completed:"✓",failed:"!",limited:"!",paused:"Ⅱ",running:"…",preparing:"…",queued:"…"})[status] || "–";
       node("label").textContent = useAssembly
         ? [current?.stage || live.feature, validTotal ? passed+"/"+total+" stages passed" : "Stage total unmeasured",
           failed ? failed+" failed" : "", skipped ? skipped+" skipped or previewed" : ""].filter(Boolean).join(" · ")
@@ -5165,7 +5286,7 @@
         on ? "Automatic checks on" : ops ? "Manual checks" : "Local checks";
       if(auditNode("heading").textContent!==headline) auditNode("heading").textContent=headline;
       const shortcut=pilotNode("check-settings"), caption=ops?"Check settings":"Set up checks";
-      if(shortcut.textContent!==caption) shortcut.textContent=caption;
+      if(shortcut.title!==caption) shortcut.title=caption;
       if ((idle || state==="OFF" || !state) && !["INCOMPLETE","WARN","BLOCK","ERROR","STALE"].includes(auditNode("state").textContent)) {
         const tip=blocked?"Review the last error before resuming.":ops?.paused?"Resume when you’re ready.":
           on?(ops.factoryd?"Your changes are checked when you save or stage them.":"Each change you stage is checked here."):
@@ -5364,7 +5485,7 @@
       paintBridge(data.redteam);
       if (!controls.hidden && Date.now() >= nextCheck) checkReports();
       const {operations: rows, assembly: live, token_savings: savings} = data;
-      paintTokenSavings(savings, data.token_usage, data.host_usage, data.local_usage, data.thread_usage, data.native_usage);
+      paintTokenSavings(savings, data.token_usage, data.host_usage, data.local_usage, data.thread_usage, data.native_usage, data.session_tokens, data.session_savings);
       paintEvidence(rows,data.issue_history);
       lastPaint = [rows, live, data.issue_history || rows, data.latest_by_brick, data.active_by_brick];
       const running = Object.values(data.active_by_brick);
@@ -5480,7 +5601,7 @@
     function paintFoundryFloor() {
       const data=latestLive;
       if (!data) return;
-      const check=data.daily_check, week=data.weekly;
+      const check=data.daily_check;
       const {last,current,active}=assemblyRoute(data.assembly);
       const ops=new Map(Object.entries(data.active_by_brick||{}));
       const owner=brickOf(current?.module);
@@ -5495,14 +5616,13 @@
       const sealed=!!currentCheck && !waiting && !issues && check.verdict==="PASS" && !dependencyGap(check) && !auditGap(check);
       const pin=sealed ? check.receipt_sha256 : null;
       const transition=!stopped && active ? last : null;
-      const passes=week?.passes, streak=week?.streak;
       const summary=stopped ? "Updates stopped" : busy ? "Updating scope" : !check ? "No check recorded"
         : (currentCheck?"Current":"Previous")+" · "+check.verdict+(pinOK(check.receipt_sha256)?" · "+check.receipt_sha256.slice(0,10):"");
       const elapsedMs=data.operations?.find(o=>o.receipt_sha256 && o.receipt_sha256===check?.receipt_sha256)?.elapsed_ms;
       const context=data.workflow_label?.replace(/^(codex|claude|cursor|opencode|t3)-([0-9a-f]{12})$/i,(_,app,id)=>(host[app]||app)+" · "+id.slice(-5));
       const detail=(context?context+" · ":"")+summary+(!stopped && !busy && Number.isFinite(elapsedMs)?" · "+elapsed(elapsedMs):"");
       const line=JSON.stringify([work.map(o=>[o.brick,o.action]),detail,busy,issues,waiting,paused,failures>0,
-        transition?.started_at,pin,passes,streak,check?.receipt_sha256,scopeData?.state]);
+        transition?.started_at,pin,check?.receipt_sha256,scopeData?.state]);
       if (line===lastLine) return;
       lastLine=line;
       pilotNode("pro-summary").textContent=detail;
@@ -5543,11 +5663,6 @@
         sealTimer=setTimeout(()=>delete floor.dataset.justSealed,950);
       }
       if (pin || lastReceipt===undefined) lastReceipt=pin || check?.receipt_sha256 || null;
-      const counted=Number.isSafeInteger(passes) && passes>=0;
-      pilotNode("foundry-shields").textContent=(counted?passes:"—")+" passed · 7 days";
-      pilotNode("foundry-streak").textContent=Number.isSafeInteger(streak)?streak+" in a row":"Streak unavailable";
-      const next=[1,5,10,25].find(n=>n>passes);
-      pilotNode("foundry-rank").textContent=!counted?"":next?"Next milestone · "+next:"25+ changes passed";
       for (const item of steps) {
         const lit=item.dataset.stage==="seal" ? (sealed?"done":"idle") : stations.has(item.dataset.stage)?"active":"idle";
         item.dataset.lit=lit;
@@ -6516,7 +6631,7 @@
           auditNode("launch").querySelector("summary").textContent=factory?"Change settings":"Choose your workflow";
           if (factory) {
             auditPanel.before(floor,bricks);
-            floor.querySelector(".foundry-metrics").before(stats);
+            floor.append(stats);
           } else {
             pipelineAnchor.before(stats,bricks);
             lineHome.before(floor);
@@ -6543,7 +6658,7 @@
         summaryEl.textContent = state.comfort.charAt(0).toUpperCase() + state.comfort.slice(1);
         paceMsEl.textContent = ms + " ms active polling";
         document.getElementById("view-hint").textContent = {
-          factory: "Follow each brick. Verified work earns XP. Open the next step to see what changed.",
+          factory: "Follow each brick. Open the next step to see what changed.",
           balanced: "Compact view. Inspect a brick for its latest check and next action.",
           senior: "Evidence and performance. Refresh speed affects this display only."
         }[state.mode];
