@@ -35,13 +35,14 @@ jobs:
           mv ../SHA256SUMS.txt .
           [[ "$MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]
           printf '%s  SHA256SUMS.txt\n' "$MANIFEST_SHA256" | sha256sum --check --status
+          unset GLOBIGNORE
           shopt -s nullglob dotglob
           wheels=(*.whl)
           sources=(*.tar.gz)
           files=(*)
-          [[ ${#wheels[@]} == 1 && ${#sources[@]} == 1 && ${#files[@]} == 3 ]]
+          [[ ${#wheels[@]} == 1 && ${#sources[@]} == 1 && ${#files[@]} == 3 ]] || exit 1
           for file in "${files[@]}"; do
-            [[ -f "$file" && ! -L "$file" && "$file" =~ ^[A-Za-z0-9][A-Za-z0-9_.+-]+$ ]]
+            [[ -f "$file" && ! -L "$file" && "$file" =~ ^[A-Za-z0-9][A-Za-z0-9_.+-]+$ ]] || exit 1
           done
           sha256sum -- "${wheels[0]}" "${sources[0]}" | cmp - SHA256SUMS.txt
           sha256sum --check --strict SHA256SUMS.txt
