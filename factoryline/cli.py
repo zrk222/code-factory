@@ -21,7 +21,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
-from functools import lru_cache
+from functools import lru_cache, partial
 from importlib import import_module
 from . import SCAN_LEGEND
 from .cli_foundations import (
@@ -2394,8 +2394,6 @@ def _live_brief(root, action):
         from .cli_review_surfaces import architecture_brief_directory
 
         if directory := architecture_brief_directory(root, action):
-            from functools import partial
-
             return partial(_lazy_import("savings", "record_context"), directory)
     return None
 
