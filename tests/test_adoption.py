@@ -7855,8 +7855,8 @@ def test_scan_progress_is_limited_to_stderr(capsys):
 @pytest.mark.parametrize(
     "relative,value,expected",
     [
-        ("tests/conftest.py", "test key", "INFO"),
-        ("tests/test_config.py", "test key", "INFO"),
+        ("tests/conftest.py", "test key", "CRITICAL"),
+        ("tests/test_config.py", "test key", "CRITICAL"),
         ("service/settings.py", "test key", "CRITICAL"),
         ("tests/test_config.py", "test key plus private material", "CRITICAL"),
         ("tests/test_config.py", "A91m2Zp8notAPlaceholder", "CRITICAL"),
@@ -7873,6 +7873,34 @@ def test_python_fixture_key_does_not_exempt_real_credentials(
     assert gate["new_counts"] == {expected: 1}
     assert result["static_security"]["findings"][0]["severity"] == expected
     assert value not in json.dumps(result)
+
+
+@pytest.mark.parametrize("exported", [False, True])
+def test_python_fixture_key_requires_scoped_fixture(tmp_path, capsys, exported):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_config.py").write_text(
+        "import pytest\n@pytest.fixture\ndef config():\n"
+        + ("    global SECRET_KEY\n" if exported else "")
+        + "    SECRET_KEY = 'test key'\n    return {'key': SECRET_KEY}\n"
+    )
+    code, gate, result, _ = _gate_scan(tmp_path, capsys)
+    assert code == (2 if exported else 0)
+    assert gate["new_counts"].get("CRITICAL", 0) == int(exported)
+    assert any(
+        row["severity"] == ("CRITICAL" if exported else "INFO")
+        for row in result["static_security"]["findings"]
+    )
+
+
+def test_python_fixture_key_imported_into_production_is_blocking(tmp_path, capsys):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_config.py").write_text("SECRET_KEY = 'test key'\n")
+    (tmp_path / "settings.py").write_text("from tests.test_config import SECRET_KEY\n")
+    (tmp_path / "pytest.ini").write_text("[pytest]\npython_files = check_*.py\n")
+    code, gate, _, _ = _gate_scan(tmp_path, capsys)
+    assert code == 2 and gate["new_counts"]["CRITICAL"] == 1
 
 
 def test_fixture_severity_is_only_a_display_choice(monkeypatch):

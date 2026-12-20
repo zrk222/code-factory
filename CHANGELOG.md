@@ -3,7 +3,9 @@
 ## Unreleased
 
 - Workspace scans can reuse authenticated Python results when all source and policy inputs match. Long scans report progress on stderr and include timing and reuse counts in JSON.
-- Report exact test-key placeholders in Python test configurations at INFO. Other credential-like literals retain their original severity. Installation guidance now calls out the Python 3.10 ceiling.
+- Report exact test-key placeholders local to recognized pytest fixtures at INFO. Importable settings, global variables and other credential-like literals retain their original severity. Installation guidance now calls out the Python 3.10 ceiling.
+- Count dynamic and wrapped imports in the architecture gate (#873). MCP loads tool backends on demand and the package now installs the `factory-live` command (#878).
+- Assembly requires evidence of the expected type and nonempty mobile captures. Benchmarks reject incomplete scans and inconsistent cohort counts. Only verified registered replays can enter the ranking.
 
 - Live retries brief Windows file locks when recording activity. Assembly can validate an existing feature without replacing its files when `FACTORY_FORGE_ADOPT_EXISTING` names that exact feature.
 

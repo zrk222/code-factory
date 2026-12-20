@@ -1355,9 +1355,10 @@ def _literal_assignment_diagnostic(
             "SECURITY_TEST_KEY_PLACEHOLDER",
             relative,
             node,
-            "Test-only key placeholder. Keep this configuration out of deployments.",
+            "Local pytest fixture key placeholder. Keep this configuration out of deployments.",
             "INFO",
             name=target.id,
+            **_credential_role_witness(node, target, aliases or {}),
         )
     return _security_finding(
         "SECURITY_HARDCODED_SECRET",
@@ -1379,7 +1380,27 @@ def _fixture_secret_key(relative, node, target):
         and target.id == "SECRET_KEY"
         and isinstance(node.value, ast.Constant)
         and node.value.value in {"test key", "test-key", "test_key"}
+        and _local_pytest_key(node)
     )
+
+
+def _local_pytest_key(node):
+    from . import mock_fixture_provenance as provenance
+
+    func = _security_parent(node)
+    if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    tree = _security_parent(func)
+    if not isinstance(tree, ast.Module) or len(func.decorator_list) != 1:
+        return False
+    if any(isinstance(n, (ast.Global, ast.Nonlocal)) for n in ast.walk(func)):
+        return False
+    audit = sys.modules[__name__]
+    aliases = _scope_security_aliases(_module_security_aliases(tree), tree)
+    fixtures = provenance._source_fixture_declarations(tree, aliases, audit)
+    return fixtures.get(func.name) == [
+        (func, True)
+    ] and provenance._pytest_fixture_provider_safe(tree, audit)
 
 
 def _security_parent(node: ast.AST) -> ast.AST | None:
