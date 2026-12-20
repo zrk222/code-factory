@@ -2792,12 +2792,12 @@ def _seat_events(term="year"):
     obj["latest_invoice"] = "in_1"
     item = obj["items"]["data"][0]
     item.update(quantity=1, price={"id": f"price_{term}"})
+    item["price"].update(
+        currency="usd",
+        unit_amount=13995 if term == "year" else 1295,
+        recurring={"interval": term, "interval_count": 1},
+    )
     if term == "year":
-        item["price"].update(
-            currency="usd",
-            unit_amount=13995,
-            recurring={"interval": "year", "interval_count": 1},
-        )
         item["current_period_end"] = item["current_period_start"] + 365 * 86400
     paid = _billing_event(
         "invoice.paid",
@@ -2807,13 +2807,78 @@ def _seat_events(term="year"):
             "id": "in_1",
             "status": "paid",
             "amount_paid": 13995 if term == "year" else 1295,
+            "currency": "usd",
         },
     )
     return checkout, active, paid
 
 
 @pytest.mark.parametrize("term", ["year", "month"])
-@pytest.mark.parametrize("order", [(0, 1, 2), (1, 2, 0), (2, 0, 1)])
+@pytest.mark.parametrize("bad", ["short", "currency", "price", "extra", "paged"])
+def test_full_suite_requires_one_matching_paid_item(hosted_billing, term, bad):
+    state, _, apply = hosted_billing
+    checkout, active, paid = _seat_events(term)
+    items = active["data"]["object"]["items"]
+    invoice = paid["data"]["object"]
+    if bad == "short":
+        invoice["amount_paid"] -= 1
+    elif bad == "currency":
+        invoice["currency"] = "cad"
+    elif bad == "price":
+        items["data"][0]["price"]["unit_amount"] -= 1
+    elif bad == "extra":
+        items["data"].append({"price": {"id": "price_other"}, "quantity": 1})
+    else:
+        items["has_more"] = True
+    for event in (checkout, paid, active):
+        apply(event)
+    assert state.entitlement_for("cus_1") is None
+
+
+def test_same_second_initial_payment_recovers_only_matching_invoice(hosted_billing):
+    state, _, apply = hosted_billing
+    checkout, initial, paid = _seat_events()
+    initial["data"]["object"]["status"] = "incomplete"
+    updated = dict(_seat_events()[1], type="customer.subscription.updated")
+    assert apply(initial) and apply(paid) and apply(checkout)
+    assert state.entitlement_for("cus_1") is None
+    assert apply(updated) and state.entitlement_for("cus_1")
+    assert not apply(initial) and not apply(updated)
+    assert apply(dict(updated, type="customer.subscription.deleted"))
+    assert not apply(updated) and state.entitlement_for("cus_1") is None
+
+
+def test_same_second_different_invoice_cannot_replace_pending(hosted_billing):
+    state, _, apply = hosted_billing
+    checkout, initial, paid = _seat_events()
+    initial["data"]["object"].update(status="incomplete", latest_invoice="in_other")
+    updated = dict(_seat_events()[1], type="customer.subscription.updated")
+    assert apply(initial) and apply(paid) and apply(checkout)
+    assert not apply(updated)
+    assert state.entitlement_for("cus_1") is None
+
+
+def test_key_cannot_switch_to_another_subscription(hosted_billing):
+    from factoryline import entitlement_http_server as billing
+    from unittest.mock import Mock
+
+    state, config, apply = hosted_billing
+    for event in _seat_events():
+        apply(event)
+    state._data["hosted_seat"] = {
+        "customer_id": "cus_1",
+        "subject": "other@example.invalid",
+        "subscription": "sub_other",
+    }
+    db = Mock()
+    db.execute.return_value.fetchone.return_value = (state._data,)
+    assert billing._billing_activate(db, config, {"license_key": "k" * 43})[0] == 409
+
+
+@pytest.mark.parametrize("term", ["year", "month"])
+@pytest.mark.parametrize(
+    "order", [(0, 1, 2), (1, 2, 0), (2, 0, 1), (0, 2, 1), (1, 0, 2), (2, 1, 0)]
+)
 def test_hosted_billing_binds_paid_seat_to_term(hosted_billing, term, order):
     from factoryline.enterprise_receipts import verify_entitlement_envelope
 
@@ -3115,7 +3180,12 @@ def _billing_exercise(db):
         "items": {
             "data": [
                 {
-                    "price": {"id": "price_test"},
+                    "price": {
+                        "id": "price_test",
+                        "currency": "usd",
+                        "unit_amount": 1295,
+                        "recurring": {"interval": "month", "interval_count": 1},
+                    },
                     "quantity": 1,
                     "current_period_start": now - 30,
                     "current_period_end": now + 86400,
@@ -3155,6 +3225,7 @@ def _billing_exercise(db):
             {
                 "status": "paid",
                 "amount_paid": 1295,
+                "currency": "usd",
                 "id": name,
                 "parent": {"subscription_details": {"subscription": sub}},
             },

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Stripe seat delivery now checks the full invoice amount and currency against the plan, rejects partial or bundled subscriptions, and binds activation to the claimed subscription. An initial payment can complete in the same second as subscription creation without losing the seat.
+
 - Ordinary `factory check --since BASE` scans changed Git blobs and binds the result to the base, head and diff. Use `--strict` for workspace context. Blocking policy and required security checks retain workspace scope. Default daily deadlines now stop at 90 seconds. Explicit budgets still work.
 
 - Fixed `scan --detailed-exit-codes` returning 2 when a valid baseline accepted every blocking finding. A completed gate pass returns 0. The original findings remain in the receipt. Strict completeness and budget checks still apply.

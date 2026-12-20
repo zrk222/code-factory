@@ -957,6 +957,7 @@ class _PostgresState(ServiceState):
 
 
 _SOLO_CENTS = {"month": 695, "year": 4995}
+_FULL_CENTS = {"month": 1295, "year": 13995}
 
 
 def _solo_prices(prices):
@@ -1020,7 +1021,8 @@ def _billing_reconcile(state, config, event):
             sub
             and invoice
             and obj.get("status") == "paid"
-            and obj.get("amount_paid", 0) > 0
+            and type(obj.get("amount_paid")) is int
+            and obj["amount_paid"] > 0
         ):
             return False
         invoices = state._data.setdefault("paid_invoices", {})
@@ -1051,7 +1053,8 @@ def _billing_reconcile(state, config, event):
                 return False
             pending.pop(sub, None)
             return True
-        return _billing_stage_subscription(state, config, event, sub)
+        if not _billing_stage_subscription(state, config, event, sub):
+            return False
     else:
         sub = _billing_bind_checkout(state, config, event)
         if not sub:
@@ -1082,30 +1085,33 @@ def _billing_bind_checkout(state, config, event):
     return sub
 
 
+def _can_stage_subscription(event, watermark, prior, invoice):
+    created = event["created"]
+    if watermark.get("deleted") or created <= watermark.get("last_event_created", -1):
+        return False
+    if created != prior.get("created"):
+        return created > prior.get("created", -1)
+    # Stripe timestamps have second precision. Only the initial unpaid snapshot
+    # may advance on a tie, for its own invoice. A cancellation always wins.
+    return (
+        event["type"] == "customer.subscription.updated"
+        and event["data"]["object"].get("status") == "active"
+        and bool(invoice)
+        and prior.get("initial_invoice") == invoice
+    )
+
+
 def _billing_stage_subscription(state, config, event, sub):
     obj = event["data"]["object"]
     pending = state._data.setdefault("pending", {})
     watermark = state._data.get("subscription_state", {}).get(sub, {})
-    if watermark.get("deleted") or event["created"] <= max(
-        watermark.get("last_event_created", -1), pending.get(sub, {}).get("created", -1)
-    ):
+    invoice = _customer_id(obj.get("latest_invoice"))
+    if not _can_stage_subscription(event, watermark, pending.get(sub, {}), invoice):
         return False
     item, error = _matched_subscription_item(obj, config.stripe_price_ids)
     price = _stripe_price_id(item) if item else None
     period = _subscription_period(obj, item) if item else None
-    invoice = _customer_id(obj.get("latest_invoice"))
-    if (
-        error
-        or obj.get("status") not in ISSUABLE_SUBSCRIPTION_STATUSES
-        or type(item.get("quantity")) is not int
-        or item["quantity"] != 1
-        or not period
-        or not invoice
-        or (
-            price != config.hosted_prices[config.stripe_payment_link]
-            and not _seat_price_matches(item.get("price"), config.solo_terms.get(price))
-        )
-    ):
+    if not (period and invoice and _eligible_seat_item(obj, item, config, price)):
         # A later ineligible update supersedes any unpaid snapshot.
         if (
             error == "unrecognized_price"
@@ -1115,6 +1121,11 @@ def _billing_stage_subscription(state, config, event, sub):
         ):
             return False
         pending[sub] = {"created": event["created"]}
+        if (
+            event["type"] == "customer.subscription.created"
+            and obj.get("status") == "incomplete"
+        ):
+            pending[sub]["initial_invoice"] = invoice
         return True
     pending[sub] = {
         "created": event["created"],
@@ -1123,11 +1134,32 @@ def _billing_stage_subscription(state, config, event, sub):
         "period": period,
         "price": price,
     }
-    _billing_issue_if_ready(state, config, sub)
     return True
 
 
-def _seat_price_matches(price, solo_term):
+def _seat_terms(config, price):
+    if term := config.solo_terms.get(price):
+        return term, _SOLO_CENTS[term]
+    term = (
+        "month" if price == config.hosted_prices[config.stripe_payment_link] else "year"
+    )
+    return term, _FULL_CENTS[term]
+
+
+def _eligible_seat_item(obj, item, config, price):
+    items = obj.get("items") or {}
+    return (
+        item is not None
+        and obj.get("status") in ISSUABLE_SUBSCRIPTION_STATUSES
+        and items.get("has_more", False) is False
+        and len(items["data"]) == 1
+        and type(item.get("quantity")) is int
+        and item["quantity"] == 1
+        and _seat_price_matches(item.get("price"), *_seat_terms(config, price))
+    )
+
+
+def _seat_price_matches(price, term, cents):
     if not isinstance(price, dict):
         return False
     recurring = price.get("recurring") or {}
@@ -1135,24 +1167,21 @@ def _seat_price_matches(price, solo_term):
         isinstance(recurring, dict)
         and price.get("currency") == "usd"
         and type(price.get("unit_amount")) is int
-        and price.get("unit_amount") == (_SOLO_CENTS[solo_term] if solo_term else 13995)
-        and recurring.get("interval") == (solo_term or "year")
+        and price.get("unit_amount") == cents
+        and recurring.get("interval") == term
         and type(recurring.get("interval_count")) is int
         and recurring.get("interval_count") == 1
     )
 
 
-def _paid_for_seat(invoice, sub, entry, term):
-    if not isinstance(invoice, dict):
-        return term is None and invoice == sub  # legacy Full Suite records
-    if invoice["subscription"] != sub or invoice["customer"] != entry["customer"]:
-        return False
-    if term is None:
-        return True
+def _paid_for_seat(invoice, sub, entry, cents):
     return (
-        invoice["currency"] == "usd"
-        and type(invoice["amount"]) is int
-        and invoice["amount"] >= _SOLO_CENTS[term]
+        isinstance(invoice, dict)
+        and invoice.get("subscription") == sub
+        and invoice.get("customer") == entry["customer"]
+        and invoice.get("currency") == "usd"
+        and type(invoice.get("amount")) is int
+        and invoice["amount"] >= cents
     )
 
 
@@ -1168,7 +1197,7 @@ def _billing_issue_if_ready(state, config, sub):
     if not state.checkout_subject(entry["customer"], sub):
         return
     invoice = state._data.get("paid_invoices", {}).get(entry["invoice"])
-    if not _paid_for_seat(invoice, sub, entry, config.solo_terms.get(entry["price"])):
+    if not _paid_for_seat(invoice, sub, entry, _seat_terms(config, entry["price"])[1]):
         return
     start, end = entry["period"]
     item = {
@@ -1259,6 +1288,11 @@ def _billing_claim(db, config, payload):
     if seat.subject != state.checkout_subject(customer, sub):
         return unavailable
     del delivery["digest"]
+    state._data["hosted_seat"] = {
+        "customer_id": customer,
+        "subject": seat.subject,
+        "subscription": sub,
+    }
     key = secrets.token_urlsafe(32)
     state._data["token_hash"] = hashlib.sha256(key.encode()).hexdigest()
     state._data.pop("legacy_key", None)
@@ -1291,6 +1325,33 @@ def _billing_apply_event(db, config, event):
     return 200, {"received": True, "handled": handled}
 
 
+def _claimed_envelope(state, record, config):
+    from .enterprise_receipts import verify_entitlement_envelope
+
+    customer = record["customer_id"]
+    sub = record.get("subscription")
+    records = state._data["entitlements"]
+    # Pre-binding keys may be upgraded only when there is one unambiguous binding.
+    if not sub and len(state._data.get("checkout_bindings", {})) == 1:
+        sub = next(iter(state._data["checkout_bindings"]))
+    entry = records.get(sub)
+    if (
+        not entry
+        or entry.get("customer_id") != customer
+        or state.subscription_state(sub).get("deleted")
+    ):
+        return None
+    seat = verify_entitlement_envelope(
+        entry["envelope"], trust_root=config.effective_trust_root()
+    )
+    if (
+        seat.subject == record.get("subject") == state.checkout_subject(customer, sub)
+        and seat.not_before <= datetime.now(timezone.utc) < seat.not_after
+    ):
+        return entry["envelope"]
+    return None
+
+
 def _billing_activate(db, config, payload):
     key = payload.get("license_key")
     if not isinstance(key, str) or not 20 <= len(key) <= 128:
@@ -1306,7 +1367,7 @@ def _billing_activate(db, config, payload):
     record = state._data.get("hosted_seat") or state.customer_for_license_key(key)
     if not record:
         return 404, {"error": "unknown_license_key"}
-    envelope = state.entitlement_for(record["customer_id"])
+    envelope = _claimed_envelope(state, record, config)
     if not envelope:
         return 409, {"error": "no_active_entitlement"}
     return 200, {
