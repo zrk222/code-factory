@@ -5939,3 +5939,20 @@ def test_dispatch_routes_exactly_the_live_hosts_to_the_local_client(monkeypatch)
     assert routed == list(HOSTS)
     assert cli_bootstrap._dispatch_local(["status"], "unknown-host") == "direct"
     assert cli_bootstrap._dispatch_local(["status"], None) == "direct"
+
+
+def test_factory_live_script_runs_the_live_command(monkeypatch) -> None:
+    from factoryline import cli_bootstrap
+
+    seen = []
+    monkeypatch.setattr(cli_bootstrap, "main", lambda values: seen.append(values) or 7)
+    assert cli_bootstrap.live_main(["--root", ".", "--attach"]) == 7
+    assert seen == [["live", "--root", ".", "--attach"]]
+    scripts = (
+        Path(__file__)
+        .resolve()
+        .parents[1]
+        .joinpath("pyproject.toml")
+        .read_text(encoding="utf-8")
+    )
+    assert 'factory-live = "factoryline.cli_bootstrap:live_main"' in scripts

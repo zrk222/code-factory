@@ -27,99 +27,18 @@ from threading import RLock
 from typing import Any, Callable, NamedTuple, TextIO
 
 from . import __version__
-from .developer_memory import developer_memory_brief
-from .intent_ledger import IntentLedgerError, inspect_intent_ledger
-from .judgment import JudgmentError, judgment_status, safety_case
-from .graph_ops import graph_ops_impact, graph_ops_snapshot
-from .journey_proof import journey_proof_status
-from .langgraph_assurance import (
-    MCP_MARKER,
-    LangGraphAssuranceError,
-    verify_langgraph_resume_parity,
-)
-from .proof_delta import proof_delta_status
-from .proof_reuse import verify_proof_receipt
-from .prd_grill import ProductMissionError, verify_prd_grill
-from .intake_grill import intake_status
-from .intake_parameters import intake_parameters_status
-from .gauntlet import gauntlet_status
-from .agent_license import (
-    AgentLicenseError,
-    derive_license,
-    license_projection,
-    normalize_agent_identity,
-)
-from .combine import combine_projection
-from .workspace_advisor import inspect_workspace
-from .ide_playbook import ide_playbook
-from .revenueforge import RevenueForgeError, revenueforge_projection
-from .revenue_evidence import query_evidence_memory
-from .appforge_design import appforge_design_projection, appforge_stage_status
-from .release_contract import release_readiness_projection
-from .release_decision import release_decision_card
-from .oracle_firewall import oracle_firewall_projection
-from .proof_continuity_ledger import proof_continuity_projection
-from .semantic_authority import semantic_authority_projection
-from .enterprise_enforcement import enterprise_enforcement_projection
-from .atomic_proof_adapter import atomic_proof_projection
-from .agent_proof_bridge import (
-    AgentProofBridgeError,
-    agent_handoff_brief,
-    agent_proof_projection,
-)
-from .proof_worklog import proof_worklog_projection
-from .operations_control import operations_control_projection
-from .agentic_control import (
-    AgenticControlError,
-    align_candidate_to_task,
-    agentic_control_projection,
-    audit_model_route_policy,
-    bind_task_card_handoff,
-    SENIOR_CONTROL_SLICES,
-    verify_task_evidence,
-    verify_senior_control_bundle,
-    project_task_board,
-)
-from .blueprint import blueprint_projection
-from .update_notifier import UpdateNotifierError, check_manifest_file
-from .lifecycle_ledger import lifecycle_projection
-from .repair_loop import repair_loop_projection
-from .mission_control_status import mission_control_status
-from .context_efficiency import context_efficiency_status
-from .runtime_audit import runtime_audit_status
-from .deep_audit import deep_audit_status
-from .codex_metadata import MetadataAuditError, audit_metadata
-from .audit_taxonomy import (
-    agent_taxonomy_context,
-    audit_taxonomy as audit_taxonomy_document,
-)
-from .saas_proof import saas_proof_projection
-from .junie_taxonomy import (
-    JunieTaxonomyError,
-    junie_taxonomy,
-    validate_junie_contribution,
-)
-from .junie_review import JunieReviewError, build_junie_review
-from .runtime_coverage import read_runtime_coverage_report
-from .jetbrains_handshake import (
-    JetBrainsHandshakeError,
-    build_agent_proof_mission,
-    evaluate_jetbrains_handshake,
-    jetbrains_handshake_projection,
-)
-from .audit_rule_search import AuditRuleSearchError, search_audit_rules
-from .first_lap import FirstLapError, first_lap_status
-from .agui import AguiError, build_review_events
-from .mcp_mrt import McpMrtError, release_gate_completed, release_gate_input_required
-from .mcp_replay import build_stateless_replay_hints
 from .mcp_setup import tool_definitions as _build_tool_definitions
-from .receipt_index import auto_audit_status, indexed_receipt_paths
 
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
 MCP_STREAMABLE_HTTP_VERSION = "2026-07-28"
 MCP_STATUS_SCHEMA = "factory.mcp.status.v1"
 MCP_SERVER_NAME = "code-factory"
+_SERVER_INSTRUCTIONS = (
+    "Code Factory returns read-only local evidence. It does not run code, approve, "
+    "publish, deploy, sign, message, or grant credentials. Start with "
+    "factory.next_action for the one next step, then factory.status."
+)
 _AUTHORITY = {
     "execution": False,
     "approval": False,
@@ -305,6 +224,8 @@ def _receipt_path(
 
 
 def _receipt_files(root: Path) -> list[Path]:
+    from .receipt_index import indexed_receipt_paths
+
     workspace = Path(root).resolve()
     candidates = indexed_receipt_paths(
         workspace,
@@ -597,6 +518,8 @@ def _graph_summary(graph: dict[str, Any]) -> dict[str, object]:
 
 
 def _graph_ops(root: Path, arguments: object) -> dict[str, object]:
+    from .graph_ops import graph_ops_snapshot
+
     if not isinstance(arguments, dict) or set(arguments) - {"format"}:
         raise McpError("factory.graph_ops accepts only optional format")
     output_format = arguments.get("format", "json")
@@ -611,6 +534,8 @@ def _graph_ops(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _developer_memory(root: Path, arguments: object) -> dict[str, object]:
+    from .developer_memory import developer_memory_brief
+
     if not isinstance(arguments, dict) or set(arguments) - {"changed_paths", "base"}:
         raise McpError(
             "factory.developer_memory accepts only optional changed_paths and base"
@@ -680,6 +605,8 @@ def _intent_ledger_arguments(
 
 
 def _intent_ledger(root: Path, arguments: object) -> dict[str, object]:
+    from .intent_ledger import IntentLedgerError, inspect_intent_ledger
+
     change_list, changed, base = _intent_ledger_arguments(arguments)
     try:
         ledger = inspect_intent_ledger(
@@ -695,6 +622,8 @@ def _intent_ledger(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _judgment_status(root: Path, arguments: object) -> dict[str, object]:
+    from .judgment import judgment_status
+
     _require_empty(arguments, "factory.judgment_status")
     return {
         "marker": "MCP_JUDGMENT_STATUS_READ_ONLY",
@@ -704,6 +633,8 @@ def _judgment_status(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _judgment_safety_case(root: Path, arguments: object) -> dict[str, object]:
+    from .judgment import JudgmentError, safety_case
+
     if (
         not isinstance(arguments, dict)
         or set(arguments) - {"changed_paths", "proof_receipts", "change_profile"}
@@ -741,6 +672,12 @@ def _judgment_safety_case(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _langgraph_assurance(root: Path, arguments: object) -> dict[str, object]:
+    from .langgraph_assurance import (
+        LangGraphAssuranceError,
+        MCP_MARKER,
+        verify_langgraph_resume_parity,
+    )
+
     if not isinstance(arguments, dict) or set(arguments) != {"reference", "resumed"}:
         raise McpError(
             "factory.langgraph_assurance requires only reference and resumed"
@@ -825,6 +762,8 @@ def _verifier_status(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _proof_reuse(root: Path, arguments: object) -> dict[str, object]:
+    from .proof_reuse import verify_proof_receipt
+
     if (
         not isinstance(arguments, dict)
         or set(arguments) - {"gate", "changed_paths"}
@@ -864,6 +803,8 @@ def _proof_reuse(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _proof_delta_status(root: Path, arguments: object) -> dict[str, object]:
+    from .proof_delta import proof_delta_status
+
     if not isinstance(arguments, dict) or set(arguments) - {"mission"}:
         raise McpError("factory.proof_delta_status accepts only optional mission")
     mission = (
@@ -877,6 +818,8 @@ def _proof_delta_status(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _first_lap_status(root: Path, arguments: object) -> dict[str, object]:
+    from .first_lap import FirstLapError, first_lap_status
+
     _require_empty(arguments, "factory.first_lap_status")
     try:
         status = first_lap_status(root)
@@ -890,6 +833,9 @@ def _first_lap_status(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _agui_review_events(root: Path, arguments: object) -> dict[str, object]:
+    from .agui import AguiError, build_review_events
+    from .first_lap import FirstLapError, first_lap_status
+
     _require_empty(arguments, "factory.agui_review_events")
     try:
         status = first_lap_status(root)
@@ -991,6 +937,8 @@ def _matching_prd_grill(
 
 
 def _prd_grill_status(root: Path, arguments: object) -> dict[str, object]:
+    from .prd_grill import verify_prd_grill
+
     relative, source_sha = _prd_source(root, arguments)
     match = _matching_prd_grill(root, source_sha)
     if match is None:
@@ -1012,6 +960,8 @@ def _prd_grill_status(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _workspace_advisor(root: Path, arguments: object) -> dict[str, object]:
+    from .workspace_advisor import inspect_workspace
+
     _require_empty(arguments, "factory.workspace_advisor")
     report = inspect_workspace(root)
     return {
@@ -1022,6 +972,9 @@ def _workspace_advisor(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _intake_status(root: Path, arguments: object) -> dict[str, object]:
+    from .intake_grill import intake_status
+    from .prd_grill import ProductMissionError
+
     if not isinstance(arguments, dict) or set(arguments) - {"prd_path"}:
         raise McpError("factory.intake_status accepts only optional prd_path")
     prd: Path | None = None
@@ -1044,6 +997,8 @@ def _intake_status(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _gauntlet_status(root: Path, arguments: object) -> dict[str, object]:
+    from .gauntlet import gauntlet_status
+
     if not isinstance(arguments, dict) or set(arguments) - {"source_id"}:
         raise McpError("factory.gauntlet_status accepts only optional source_id")
     source_id = (
@@ -1059,6 +1014,13 @@ def _gauntlet_status(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _agent_license_status(root: Path, arguments: object) -> dict[str, object]:
+    from .agent_license import (
+        AgentLicenseError,
+        derive_license,
+        license_projection,
+        normalize_agent_identity,
+    )
+
     if not isinstance(arguments, dict) or set(arguments) - {"agent"}:
         raise McpError("factory.agent_license_status accepts only optional agent")
     try:
@@ -1077,6 +1039,8 @@ def _agent_license_status(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _combine_status(root: Path, arguments: object) -> dict[str, object]:
+    from .combine import combine_projection
+
     _require_empty(arguments, "factory.combine_status")
     return {
         "marker": "MCP_COMBINE_READ_ONLY",
@@ -1086,6 +1050,8 @@ def _combine_status(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _ide_playbook(root: Path, arguments: object) -> dict[str, object]:
+    from .ide_playbook import ide_playbook
+
     _require_empty(arguments, "factory.ide_playbook")
     return ide_playbook()
 
@@ -1129,6 +1095,9 @@ def _revenue_memory_arguments(arguments: object) -> tuple[str, str, str | None]:
 
 
 def _revenue_memory(root: Path, arguments: object) -> dict[str, object]:
+    from .revenue_evidence import query_evidence_memory
+    from .revenueforge import RevenueForgeError
+
     app_id, journey, at = _revenue_memory_arguments(arguments)
     try:
         status = query_evidence_memory(root, app_id, journey, at)
@@ -1202,6 +1171,8 @@ _APPFORGE_READS = {
 
 
 def _appforge_read(root: Path, name: str, arguments: object) -> dict[str, object]:
+    from .appforge_design import appforge_stage_status
+
     _require_empty(arguments, name)
     stage, marker, summary, scope = _APPFORGE_READS[name]
     return {
@@ -1262,6 +1233,8 @@ def _read_task_cards(candidates: list[Path]) -> list[dict[str, object]]:
 
 
 def _project_task_cards(cards: list[dict[str, object]]) -> dict[str, object]:
+    from .agentic_control import project_task_board
+
     try:
         return project_task_board(cards)
     except Exception as exc:
@@ -1359,6 +1332,8 @@ def _read_task_receipts(
 
 
 def _bind_task_handoff(values: list[dict[str, object]]) -> dict[str, object]:
+    from .agentic_control import bind_task_card_handoff
+
     try:
         return bind_task_card_handoff(values[0], values[1])
     except Exception as exc:
@@ -1386,6 +1361,8 @@ def _task_handoff_status(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _candidate_alignment_status(root: Path, arguments: object) -> dict[str, object]:
+    from .agentic_control import align_candidate_to_task
+
     values = _task_receipt_arguments(arguments, candidate=True)
     base = root.resolve()
     receipts = _read_task_receipts(
@@ -1477,6 +1454,8 @@ def _read_task_alignment(root: Path, raw_path: str) -> object:
 
 
 def _task_evidence_status(root: Path, arguments: object) -> dict[str, object]:
+    from .agentic_control import verify_task_evidence
+
     values = _validate_task_evidence_arguments(arguments)
     base = root.resolve()
     try:
@@ -1508,6 +1487,8 @@ def _task_evidence_status(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _senior_control_status(root: Path, arguments: object) -> dict[str, object]:
+    from .agentic_control import SENIOR_CONTROL_SLICES, verify_senior_control_bundle
+
     if not isinstance(arguments, dict) or set(arguments) - {"bundle_path"}:
         raise McpError(
             "factory.senior_control_status accepts only bundle_path",
@@ -1552,6 +1533,8 @@ def _senior_control_status(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _update_status(root: Path, arguments: object) -> dict[str, object]:
+    from .update_notifier import UpdateNotifierError, check_manifest_file
+
     if not isinstance(arguments, dict) or set(arguments) - {
         "manifest_path",
         "installed_version",
@@ -1591,6 +1574,8 @@ def _update_status(root: Path, arguments: object) -> dict[str, object]:
 
 def _deep_audit_status(root: Path, arguments: object) -> dict[str, object]:
     """Read local deep audit findings without execution or approval authority."""
+    from .deep_audit import deep_audit_status
+
     if not isinstance(arguments, dict) or set(arguments) - {"run_id"}:
         raise McpError("factory.deep_audit_status accepts only optional run_id")
     if "run_id" in arguments:
@@ -1660,6 +1645,8 @@ def _audit_convergence_status(root: Path, arguments: object) -> dict[str, object
 
 
 def _agent_handoff_brief(root: Path, arguments: object) -> dict[str, object]:
+    from .agent_proof_bridge import AgentProofBridgeError, agent_handoff_brief
+
     if (
         not isinstance(arguments, dict)
         or set(arguments) != {"contract"}
@@ -1698,6 +1685,8 @@ def _codex_metadata_paths(arguments: object) -> list[Path] | None:
 
 
 def _codex_metadata_audit(root: Path, arguments: object) -> dict[str, object]:
+    from .codex_metadata import MetadataAuditError, audit_metadata
+
     paths = _codex_metadata_paths(arguments)
     try:
         audit = audit_metadata(root, paths)
@@ -1712,6 +1701,13 @@ def _codex_metadata_audit(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _release_decision_status(root: Path, arguments: object) -> dict[str, object]:
+    from .mcp_mrt import (
+        McpMrtError,
+        release_gate_completed,
+        release_gate_input_required,
+    )
+    from .release_decision import release_decision_card
+
     allowed = {"feature", "human_input", "tool_call_id", "proof_card_hash"}
     if (
         not isinstance(arguments, dict)
@@ -1835,6 +1831,9 @@ def _matched_scope_terms(
 
 
 def _project_scope_review(root: Path, arguments: object) -> dict[str, object]:
+    from .appforge_design import appforge_design_projection
+    from .saas_proof import saas_proof_projection
+
     sources, source_bytes = _read_scope_sources(root, arguments)
     appforge_terms = _matched_scope_terms(_APPFORGE_SCOPE, sources)
     saas_terms = _matched_scope_terms(_SAAS_SCOPE, sources)
@@ -1868,6 +1867,8 @@ def _project_scope_review(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _junie_taxonomy(root: Path, arguments: object) -> dict[str, object]:
+    from .junie_taxonomy import JunieTaxonomyError, junie_taxonomy
+
     _require_empty(arguments, "factory.junie_taxonomy")
     try:
         taxonomy = junie_taxonomy(root)
@@ -1881,6 +1882,8 @@ def _junie_taxonomy(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _audit_taxonomy(arguments: object) -> dict[str, object]:
+    from .audit_taxonomy import audit_taxonomy as audit_taxonomy_document
+
     _require_empty(arguments, "factory.audit_taxonomy")
     return {
         "marker": "MCP_AUDIT_TAXONOMY_READ_ONLY",
@@ -1912,6 +1915,8 @@ def _github_overview(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _audit_agent_context(arguments: object) -> dict[str, object]:
+    from .audit_taxonomy import agent_taxonomy_context
+
     if not isinstance(arguments, dict) or set(arguments) - {"specialist_role"}:
         raise McpError("factory.audit_agent_context accepts only specialist_role")
     role = arguments.get("specialist_role")
@@ -1931,6 +1936,8 @@ def _audit_agent_context(arguments: object) -> dict[str, object]:
 
 
 def _junie_contribution(root: Path, arguments: object) -> dict[str, object]:
+    from .junie_taxonomy import JunieTaxonomyError, validate_junie_contribution
+
     try:
         contribution = validate_junie_contribution(root, arguments)
     except JunieTaxonomyError as exc:
@@ -1943,6 +1950,8 @@ def _junie_contribution(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _runtime_coverage_status(root: Path, arguments: object) -> dict[str, object]:
+    from .runtime_coverage import read_runtime_coverage_report
+
     if (
         not isinstance(arguments, dict)
         or set(arguments) - {"module", "max_locations"}
@@ -2052,6 +2061,8 @@ def _runtime_coverage_status(root: Path, arguments: object) -> dict[str, object]
 
 
 def _junie_review(root: Path, arguments: object) -> dict[str, object]:
+    from .junie_review import JunieReviewError, build_junie_review
+
     try:
         return build_junie_review(root, arguments)
     except JunieReviewError as exc:
@@ -2059,6 +2070,8 @@ def _junie_review(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _agent_proof_mission(root: Path, arguments: object) -> dict[str, object]:
+    from .jetbrains_handshake import JetBrainsHandshakeError, build_agent_proof_mission
+
     if (
         not isinstance(arguments, dict)
         or set(arguments) - {"scope", "changed_paths"}
@@ -2083,6 +2096,11 @@ def _agent_proof_mission(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _jetbrains_handshake(root: Path, arguments: object) -> dict[str, object]:
+    from .jetbrains_handshake import (
+        JetBrainsHandshakeError,
+        evaluate_jetbrains_handshake,
+    )
+
     required = {"scope", "changed_paths"}
     allowed = required | {
         "analysis_sarif",
@@ -2130,6 +2148,8 @@ def _jetbrains_handshake(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _jetbrains_handshake_status(root: Path, arguments: object) -> dict[str, object]:
+    from .jetbrains_handshake import jetbrains_handshake_projection
+
     _require_empty(arguments, "factory.jetbrains_handshake_status")
     return {
         "marker": "MCP_JETBRAINS_HANDSHAKE_STATUS_READ_ONLY",
@@ -2145,11 +2165,15 @@ def _verify_claim_tool(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _journey_status_tool(root: Path, arguments: object) -> dict[str, object]:
+    from .journey_proof import journey_proof_status
+
     _require_empty(arguments, "factory.journey_status")
     return journey_proof_status(root)
 
 
 def _graph_impact_tool(root: Path, arguments: object) -> dict[str, object]:
+    from .graph_ops import graph_ops_impact
+
     return {
         "marker": "MCP_GRAPH_IMPACT_PARITY",
         "impact": graph_ops_impact(root, _changed_paths(arguments)),
@@ -2183,6 +2207,8 @@ def _evaluate_trace_tool(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _model_route_audit_tool(_root: Path, arguments: object) -> dict[str, object]:
+    from .agentic_control import AgenticControlError, audit_model_route_policy
+
     if not isinstance(arguments, dict) or set(arguments) != {"route"}:
         raise McpError("factory.model_route_audit requires one route object")
     route = arguments["route"]
@@ -2195,6 +2221,8 @@ def _model_route_audit_tool(_root: Path, arguments: object) -> dict[str, object]
 
 
 def _next_action_tool(root: Path, arguments: object) -> dict[str, object]:
+    from .graph_ops import graph_ops_snapshot
+
     _require_empty(arguments, "factory.next_action")
     graph = graph_ops_snapshot(root)
     return {
@@ -2207,6 +2235,8 @@ def _next_action_tool(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _search_audit_rules_tool(_root: Path, arguments: object) -> dict[str, object]:
+    from .audit_rule_search import AuditRuleSearchError, search_audit_rules
+
     try:
         return search_audit_rules(arguments)
     except AuditRuleSearchError as exc:
@@ -2235,100 +2265,223 @@ def _lease_or_receipt_tool(
 
 
 def _auto_audit_projection(root):
+    from .receipt_index import auto_audit_status
+
     from .live_activity import _scope
 
     return auto_audit_status(root, _scope()[0])
+
+
+# Tool backends load on first call, so session start and tools/list stay fast.
+def _load_agent_proof_projection(root: Path):
+    from .agent_proof_bridge import agent_proof_projection
+
+    return agent_proof_projection(root)
+
+
+def _load_agentic_control_projection(root: Path):
+    from .agentic_control import agentic_control_projection
+
+    return agentic_control_projection(root)
+
+
+def _load_appforge_design_projection(root: Path):
+    from .appforge_design import appforge_design_projection
+
+    return appforge_design_projection(root)
+
+
+def _load_atomic_proof_projection(root: Path):
+    from .atomic_proof_adapter import atomic_proof_projection
+
+    return atomic_proof_projection(root)
+
+
+def _load_blueprint_projection(root: Path):
+    from .blueprint import blueprint_projection
+
+    return blueprint_projection(root)
+
+
+def _load_context_efficiency_status(root: Path):
+    from .context_efficiency import context_efficiency_status
+
+    return context_efficiency_status(root)
+
+
+def _load_enterprise_enforcement_projection(root: Path):
+    from .enterprise_enforcement import enterprise_enforcement_projection
+
+    return enterprise_enforcement_projection(root)
+
+
+def _load_intake_parameters_status(root: Path):
+    from .intake_parameters import intake_parameters_status
+
+    return intake_parameters_status(root)
+
+
+def _load_lifecycle_projection(root: Path):
+    from .lifecycle_ledger import lifecycle_projection
+
+    return lifecycle_projection(root)
+
+
+def _load_mission_control_status(root: Path):
+    from .mission_control_status import mission_control_status
+
+    return mission_control_status(root)
+
+
+def _load_operations_control_projection(root: Path):
+    from .operations_control import operations_control_projection
+
+    return operations_control_projection(root)
+
+
+def _load_oracle_firewall_projection(root: Path):
+    from .oracle_firewall import oracle_firewall_projection
+
+    return oracle_firewall_projection(root)
+
+
+def _load_proof_continuity_projection(root: Path):
+    from .proof_continuity_ledger import proof_continuity_projection
+
+    return proof_continuity_projection(root)
+
+
+def _load_proof_worklog_projection(root: Path):
+    from .proof_worklog import proof_worklog_projection
+
+    return proof_worklog_projection(root)
+
+
+def _load_release_readiness_projection(root: Path):
+    from .release_contract import release_readiness_projection
+
+    return release_readiness_projection(root)
+
+
+def _load_repair_loop_projection(root: Path):
+    from .repair_loop import repair_loop_projection
+
+    return repair_loop_projection(root)
+
+
+def _load_revenueforge_projection(root: Path):
+    from .revenueforge import revenueforge_projection
+
+    return revenueforge_projection(root)
+
+
+def _load_runtime_audit_status(root: Path):
+    from .runtime_audit import runtime_audit_status
+
+    return runtime_audit_status(root)
+
+
+def _load_saas_proof_projection(root: Path):
+    from .saas_proof import saas_proof_projection
+
+    return saas_proof_projection(root)
+
+
+def _load_semantic_authority_projection(root: Path):
+    from .semantic_authority import semantic_authority_projection
+
+    return semantic_authority_projection(root)
 
 
 _PROJECTION_STATUS_TOOLS: dict[str, tuple[str, str, Any, str]] = {
     "factory.revenue_status": (
         "MCP_REVENUEFORGE_READ_ONLY",
         "Read current local RevenueForge receipts and surface mismatches or unknowns; no provider action ran.",
-        revenueforge_projection,
+        _load_revenueforge_projection,
         "Read-only local projection; no Apple request, credential access, pricing, offer, reply, publication, deployment, or approval action ran.",
     ),
     "factory.appforge_status": (
         "MCP_APPFORGE_READ_ONLY",
         "Read hash-verified local AppForge design, strict quality-audit, and submission-dossier receipts while preserving human design and release authority.",
-        appforge_design_projection,
+        _load_appforge_design_projection,
         "Read-only local design projection; no design creation, intent override, render, App Store write, publication, deployment, or approval ran.",
     ),
     "factory.oracle_firewall_status": (
         "MCP_ORACLE_FIREWALL_READ_ONLY",
         "Read local source-to-decision facts, preserve blocked oracle weakening, and expose no mutation or approval surface.",
-        oracle_firewall_projection,
+        _load_oracle_firewall_projection,
         "Read-only local proof-of-the-oracle projection; no contract sealing, candidate mutation, challenge execution, agent action, approval, or provider action ran.",
     ),
     "factory.semantic_authority_status": (
         "MCP_SEMANTIC_AUTHORITY_READ_ONLY",
         "Read sealed context-bound handoffs, expiring least-privilege leases, and local decision receipts without treating a message as permission.",
-        semantic_authority_projection,
+        _load_semantic_authority_projection,
         "Read-only local proof projection. It does not validate open-ended semantics, authenticate a real-world identity, run a sandbox, invoke a tool, execute code, approve work, or contact a provider.",
     ),
     "factory.enterprise_enforcement_status": (
         "MCP_ENTERPRISE_ENFORCEMENT_READ_ONLY",
         "Read local signed workload/policy admission decisions and decision-bound runner packets without treating either as execution or a production deployment control.",
-        enterprise_enforcement_projection,
+        _load_enterprise_enforcement_projection,
         "Read-only local PEP-reference projection. It does not perform OIDC federation, identify a live workload, invoke a tool, enforce an Envoy/eBPF/container boundary, approve work, or contact a provider.",
     ),
     "factory.atomic_status": (
         "ATOMIC_MCP_READ_ONLY",
         "Read local Atomic mechanics receipts only; retain the Oracle Contract, declared scope, and zero authority boundary.",
-        atomic_proof_projection,
+        _load_atomic_proof_projection,
         "Read-only imported evidence. No Atomic runtime, intercom message, checkpoint resume, code mutation, approval, provider call, or release action ran.",
     ),
     "factory.operations_control_status": (
         "OPS_CONTROL_MCP_READ_ONLY",
         "Read local operational-precondition receipts without creating a worktree, running a reproduction, dispatching an agent, or changing a release decision.",
-        operations_control_projection,
+        _load_operations_control_projection,
         "Read-only local operations facts. No execution, provider call, approval, repair, merge, publication, deployment, credential, or connector action ran.",
     ),
     "factory.agentic_control_status": (
         "AGENTIC_CONTROL_MCP_READ_ONLY",
         "Read deterministic agentic-control metadata for role capabilities, durable task cards, route traces, lazy cookbook context, reusable workflows, and sandbox boundaries.",
-        agentic_control_projection,
+        _load_agentic_control_projection,
         "Read-only local control-plane facts. No model, source, branch, merge, approval, repair, publication, deployment, credential, or connector action ran.",
     ),
     "factory.blueprint_status": (
         "BLUEPRINT_MCP_READ_ONLY",
         "Read local AI-native blueprint receipt inventory; no memory promotion, signal intake, access enforcement, task dispatch, model call, or release action ran.",
-        blueprint_projection,
+        _load_blueprint_projection,
         "Read-only local contracts. External memory engines, providers, Docker/kernel enforcement, workers, and human release authority remain separate.",
     ),
     "factory.lifecycle_status": (
         "LIFECYCLE_MCP_READ_ONLY",
         "Read hash-linked local harness lifecycle facts while preserving the sealed intent and zero-authority boundary.",
-        lifecycle_projection,
+        _load_lifecycle_projection,
         "Read-only local lifecycle facts. No task dispatch, broadcast, agent resume, execution, approval, provider, credential, connector, or release action ran.",
     ),
     "factory.repair_loop_status": (
         "REPAIR_LOOP_MCP_READ_ONLY",
         "Read exact issue-to-consequence-to-independent-recheck packets without attempting the candidate or changing any decision.",
-        repair_loop_projection,
+        _load_repair_loop_projection,
         "Read-only local repair-loop facts. No repair, agent, provider, approval, merge, publication, deployment, credential, or connector action ran.",
     ),
     "factory.mission_control_status": (
         "MISSION_CONTROL_MCP_READ_ONLY",
         "Read the shared human and agent control-plane state without granting an agent, human, or provider any action authority.",
-        mission_control_status,
+        _load_mission_control_status,
         "Read-only local control-plane facts. No agent execution, repair, approval, merge, publication, deployment, credential, or connector action ran.",
     ),
     "factory.context_efficiency_status": (
         "CONTEXT_EFFICIENCY_MCP_READ_ONLY",
         "Read bounded context-packet/cache metadata and estimated token accounting without reading source bodies or running any action.",
-        context_efficiency_status,
+        _load_context_efficiency_status,
         "Read-only local metadata. No source execution, approval, repair, merge, publication, deployment, credential, or connector action ran.",
     ),
     "factory.intake_parameters_status": (
         "INTAKE_PARAMETERS_MCP_READ_ONLY",
         "Read bounded intake parameters, provenance, expiry, and six-lane coverage without changing the intake or granting authority.",
-        intake_parameters_status,
+        _load_intake_parameters_status,
         "Read-only local metadata. No intent change, execution, approval, repair, merge, publication, deployment, credential, or connector action ran.",
     ),
     "factory.runtime_audit_status": (
         "RUNTIME_AUDIT_MCP_READ_ONLY",
         "Read six senior-engineering audit lanes, their exact findings, consequences, evidence digests, and next repairs.",
-        runtime_audit_status,
+        _load_runtime_audit_status,
         "Read-only local receipt facts; no audit, service, database, load test, repair, approval, or release action ran.",
     ),
     "factory.audit_status": (
@@ -2340,31 +2493,31 @@ _PROJECTION_STATUS_TOOLS: dict[str, tuple[str, str, Any, str]] = {
     "factory.agent_bridge_status": (
         "AGENT_PROOF_MCP_READ_ONLY",
         "Read locally bound provider-neutral agent proof facts while retaining the sealed Oracle Contract and zero-authority boundary.",
-        agent_proof_projection,
+        _load_agent_proof_projection,
         "Read-only imported evidence. No Eve, Junie, Grok Build, Vercel, IDE, model, checkpoint, code, approval, provider, credential, or release action ran.",
     ),
     "factory.proof_worklog_status": (
         "PROOF_WORKLOG_MCP_READ_ONLY",
         "Read local review-required worklog drafts from sealed contracts and receipt summaries without posting or messaging anyone.",
-        proof_worklog_projection,
+        _load_proof_worklog_projection,
         "Read-only local draft evidence. No ticket, pull request, chat message, release note, provider, credential, approval, or deployment action ran.",
     ),
     "factory.release_readiness": (
         "MCP_RELEASE_READINESS_READ_ONLY",
         "Project local release contracts through the same strict evidence-binding verifier used by CLI Mission control.",
-        release_readiness_projection,
+        _load_release_readiness_projection,
         "Read-only local projection; no agent, test, approval, signature, provider, credential, publication, deployment, or release action ran.",
     ),
     "factory.proof_continuity_status": (
         "MCP_PROOF_CONTINUITY_READ_ONLY",
         "Read source-to-obligation-to-forbidden-behavior-to-gate-to-test-to-evidence continuity and any reopened incident; do not change any gate, code, test, agent, credential, or release.",
-        proof_continuity_projection,
+        _load_proof_continuity_projection,
         "Read-only local senior-engineering audit status; not evidence collection, execution, real credential revocation, provider action, release, or approval evidence.",
     ),
     "factory.saas_status": (
         "MCP_SAAS_PROOF_READ_ONLY",
         "Read hash-valid local identity-to-entitlement proof status; no provider request or mutation ran.",
-        saas_proof_projection,
+        _load_saas_proof_projection,
         "Read-only local receipt metadata; not OAuth provider certification, payment settlement, production proof, legal advice, or deploy authority.",
     ),
 }
@@ -2455,6 +2608,8 @@ def _tool_call(root: Path, params: object) -> dict[str, object]:
 
 
 def _resource_read(root: Path, params: object) -> dict[str, object]:
+    from .graph_ops import graph_ops_snapshot
+
     if (
         not isinstance(params, dict)
         or set(params) != {"uri"}
@@ -2495,6 +2650,7 @@ def _initialize(_root: Path, params: object) -> dict[str, object]:
         "protocolVersion": MCP_PROTOCOL_VERSION,
         "serverInfo": {"name": MCP_SERVER_NAME, "version": __version__},
         "capabilities": {"tools": {}, "resources": {}},
+        "instructions": _SERVER_INSTRUCTIONS,
     }
 
 
@@ -2631,6 +2787,8 @@ def dispatch_stateless(request: object, root: Path | str) -> dict[str, object]:
     history.  The returned envelope is local/read-only metadata around the
     normal JSON-RPC response; it does not add execution or provider authority.
     """
+    from .mcp_replay import build_stateless_replay_hints
+
     try:
         encoded = _canonical(request).encode("utf-8")
     except (TypeError, ValueError, UnicodeEncodeError) as exc:
@@ -3017,7 +3175,7 @@ class _McpHttpHandler(BaseHTTPRequestHandler):
             result: dict[str, object] = {
                 "supportedVersions": [MCP_STREAMABLE_HTTP_VERSION],
                 "capabilities": {"tools": {}, "resources": {}},
-                "instructions": "Code Factory returns read-only local evidence. It does not run code, approve, publish, deploy, sign, message, or grant credentials.",
+                "instructions": _SERVER_INSTRUCTIONS,
                 "ttlMs": 0,
                 "cacheScope": "private",
                 "resultType": "complete",

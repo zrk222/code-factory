@@ -298,8 +298,10 @@ def test_mcp_protocol_parity_is_read_only(tmp_path: Path, monkeypatch):
             "protocolVersion": MCP_PROTOCOL_VERSION,
             "serverInfo": {"name": "code-factory", "version": __version__},
             "capabilities": {"tools": {}, "resources": {}},
+            "instructions": mcp._SERVER_INSTRUCTIONS,
         },
     }
+    assert "factory.next_action" in mcp._SERVER_INSTRUCTIONS
 
     inventory = dispatch({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, tmp_path)
     assert inventory["result"]["marker"] == "FACTORY_MCP_TOOL_INVENTORY"
@@ -2068,7 +2070,10 @@ def test_factory_release_decision_bridges_both_stateless_mrt_legs(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
     card = {"feature": "payments", "state": "EXTERNAL_GATES_UNOBSERVED"}
-    monkeypatch.setattr(mcp, "release_decision_card", lambda _root, _feature: card)
+    monkeypatch.setattr(
+        "factoryline.release_decision.release_decision_card",
+        lambda _root, _feature: card,
+    )
     challenge = mcp._release_decision_status(tmp_path, {"feature": "payments"})
     challenge_payload = challenge["mcp2"]
     completed = mcp._release_decision_status(
@@ -4890,3 +4895,25 @@ def test_webmcp_unknown_fix_and_malformed_coverage_do_not_claim_success(tmp_path
         assert read_review(invalid, {"limit": "bounded"}) is None
     compact["items"][0][2] = "secret"
     assert read_review(compact, {}) is None
+
+
+def test_mcp_server_import_defers_every_tool_backend() -> None:
+    # Claude Code starts the server at session start; tool backends load on first call.
+    import sys
+
+    probe = (
+        "import sys; import factoryline.mcp; "
+        "print(sorted(k for k in sys.modules if k.startswith('factoryline')))"
+    )
+    root = Path(mcp.__file__).resolve().parents[1]
+    loaded = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert loaded == "['factoryline', 'factoryline.mcp', 'factoryline.mcp_setup']"
+    assert dispatch({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, root)[
+        "result"
+    ]["tools"]

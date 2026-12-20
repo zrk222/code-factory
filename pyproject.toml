@@ -177,6 +177,7 @@ indent-style = "space"
 
 [project.scripts]
 factory = "factoryline.cli_bootstrap:main"
+factory-live = "factoryline.cli_bootstrap:live_main"
 factoryd = "factoryline.cli_studio:factoryd"
 
 [project.entry-points.pytest11]

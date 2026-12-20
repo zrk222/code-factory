@@ -67,6 +67,11 @@ def _configure_utf8_streams() -> None:
                 pass
 
 
+def live_main(argv=None) -> int:
+    """``factory-live ARGS`` is ``factory live ARGS``, for hosts that call it by that name."""
+    return main(["live", *(sys.argv[1:] if argv is None else argv)])
+
+
 def main(argv=None) -> int:
     """Show quick help and version probes without loading the command registry."""
     _configure_utf8_streams()
