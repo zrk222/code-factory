@@ -16,7 +16,7 @@ Architect verdict: PASS
 <!-- Rules enforced by `specline tasks`: one slice each, <=4 files,
      explicit verify command, no forward references. -->
 - [x] T1 | slice=factoryline | files=factoryline/atomic_proof_adapter.py,tests/test_atomic_proof_adapter.py | verify=`py -3.11 -m pytest -q tests/test_atomic_proof_adapter.py` | Implement typed DAG, scoped intercom handoffs, checkpoint continuity, artifact preconditions, strict import, projection, and focused tests.
-- [x] T2 | slice=factoryline | files=factoryline/cli.py,factoryline/graph_ops.py,factoryline/mcp.py,factoryline/webmcp.py | verify=`py -3.11 -m pytest -q tests/test_atomic_proof_adapter.py tests/test_graph_ops.py tests/test_mcp.py tests/test_webmcp.py` | Add bounded CLI, Graph Ops, MCP, and WebMCP status projections.
+- [x] T2 | slice=factoryline | files=factoryline/cli.py,factoryline/graph_ops.py,factoryline/mcp.py,factoryline/webmcp.py | verify=`py -3.11 -m pytest -q tests/test_atomic_proof_adapter.py tests/test_graph_ops.py tests/test_mcp.py tests/test_mcp.py` | Add bounded CLI, Graph Ops, MCP, and WebMCP status projections.
 - [x] T3 | slice=specs | files=specs/atomic-proof-adapter-v1.ssat.yaml | verify=`py -3.11 -m specline.cli strict atomic-proof-adapter-v1 --root .` | Add the executable adapter contract.
 - [x] T4 | slice=docs | files=docs/ATOMIC_PROOF_ADAPTER.md | verify=`py -3.11 -m pytest -q tests/test_atomic_proof_adapter.py` | Add exact user guidance and authority boundaries.
 - [x] T5 | slice=README.md | files=README.md | verify=`py -3.11 -m pytest -q tests/test_atomic_proof_adapter.py` | Add concise discovery copy without unsupported claims.

@@ -16,8 +16,8 @@ Architect verdict: PASS
    package metadata, and platform verification before any later release action.
 
 ## Tasks
-- [ ] T1 | slice=repair-scope-contract | files=<=4 | verify=`python -m pytest -q tests/test_repair_sandbox.py` | Implement deterministic scope construction, drift checking, and opt-in artifacts.
-- [ ] T2 | slice=repair-candidate-contract | files=<=3 | verify=`python -m pytest -q tests/test_repair_sandbox.py` | Bind only current scope-bound textual patches and fail closed on unsafe forms.
+- [ ] T1 | slice=repair-scope-contract | files=<=4 | verify=`python -m pytest -q tests/test_product_missions.py` | Implement deterministic scope construction, drift checking, and opt-in artifacts.
+- [ ] T2 | slice=repair-candidate-contract | files=<=3 | verify=`python -m pytest -q tests/test_product_missions.py` | Bind only current scope-bound textual patches and fail closed on unsafe forms.
 - [ ] T3 | slice=jetbrains-changelist-ui | files=<=5 | verify=`cd editors/intellij; .\gradlew.bat test` | Add native Change List selection, direct commands, schemas, and visible human-owned apply boundary.
 - [ ] T4 | slice=professional-docs | files=<=4 | verify=`python -m pytest -q tests/test_publication_metadata.py` | Update professional-team surfaces without unsupported quality, autonomy, or download claims.
 - [ ] T5 | slice=proof | files=<=5 | verify=`specline strict jetbrains-repair-sandbox --root .; forge verify-tests jetbrains-repair-sandbox specs/ssat/jetbrains-repair-sandbox.ssat.yaml --root .; python -m pytest -q; cd editors/intellij; .\gradlew.bat check buildPlugin marketplacePreflight verifyPlugin` | Run gates and record outcomes locally.

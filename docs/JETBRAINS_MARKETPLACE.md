@@ -75,12 +75,12 @@ generated ZIP, including Marketplace metadata, icons, and change notes. Compatib
 WebStorm, Rider, CLion, GoLand, RustRover, and DataGrip from the 2025.2 platform
 baseline forward.
 
-The release candidate also carries a concise [JetBrains reviewer summary](JETBRAINS_REVIEWER_SUMMARY_0_9_4.md)
+The release candidate also carries a concise [JetBrains reviewer summary](archive/JETBRAINS_MARKETPLACE_REVIEWS.md#docs-jetbrains-reviewer-summary-0-9-4-md)
 that maps each local claim to its guardrail and source-level or package-level
 evidence. Marketplace account-side requirements and manual moderation remain
 external gates, never local claims.
 
-Use the strict [0.9.5 compliance checklist](JETBRAINS_MARKETPLACE_COMPLIANCE_0_9_5.md)
+Use the strict [0.9.5 compliance checklist](archive/JETBRAINS_MARKETPLACE_REVIEWS.md#docs-jetbrains-marketplace-compliance-0-9-5-md)
 before a dispatch, and keep post-approval discovery/review work inside the
 prepared, policy-compliant [growth plan](JETBRAINS_POST_RELEASE_GROWTH.md).
 

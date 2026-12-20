@@ -1,7 +1,7 @@
 name: visual-listing-v0172
 modules:
   - name: visual_listing_tests
-    path: tests/test_huggingface_surface.py
+    path: tests/test_langchain_plugin.py
     functions:
       - name: test_current_product_visuals_are_real_capture_shapes
         args: []

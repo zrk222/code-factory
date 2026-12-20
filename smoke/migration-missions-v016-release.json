@@ -12,7 +12,7 @@
     {
       "name": "release_behavioral_tests",
       "kind": "python",
-      "run": "import subprocess\nresult = subprocess.run(['py', '-3.11', '-m', 'pytest', '-q', 'tests/test_compliance.py::test_migration_readiness_separates_registration_from_executable_proof', 'tests/test_compliance.py::test_autowiki_and_lore_are_bound_to_tracked_facts', 'tests/test_compliance.py::test_readiness_rejects_invalid_argv_and_implicit_replacement', 'tests/test_compliance.py::test_migration_verifiers_fail_closed_on_malformed_records', 'tests/test_compliance.py::test_readiness_evidence_cannot_escape_the_repository', 'tests/test_product_missions.py'], capture_output=True, text=True, timeout=90, check=False)\nassert result.returncode == 0, result.stdout + result.stderr\n",
+      "run": "import subprocess\nresult = subprocess.run(['py', '-3.11', '-m', 'pytest', '-q', 'tests/test_operations_control_plane.py::test_migration_readiness_separates_registration_from_executable_proof', 'tests/test_operations_control_plane.py::test_autowiki_and_lore_are_bound_to_tracked_facts', 'tests/test_operations_control_plane.py::test_readiness_rejects_invalid_argv_and_implicit_replacement', 'tests/test_operations_control_plane.py::test_migration_verifiers_fail_closed_on_malformed_records', 'tests/test_operations_control_plane.py::test_readiness_evidence_cannot_escape_the_repository', 'tests/test_product_missions.py'], capture_output=True, text=True, timeout=90, check=False)\nassert result.returncode == 0, result.stdout + result.stderr\n",
       "covers": [
         "MISSION_NO_FINISH_ENFORCED",
         "BROWSER_CONTROL_CRITERION_BOUND",

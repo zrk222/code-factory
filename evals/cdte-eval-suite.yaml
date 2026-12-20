@@ -18,7 +18,7 @@
 #      metric that decides whether developers keep the tool switched on.
 #
 # CDTE Phase 2 (detection) is NOT evaluated here. It is a deterministic table
-# lookup with no model involved; it is covered by tests/test_cdte.py, where a
+# lookup with no model involved; it is covered by tests/test_assembly.py, where a
 # unit test is both cheaper and stricter than an eval.
 # ==============================================================================
 

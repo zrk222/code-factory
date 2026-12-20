@@ -1,9 +1,8 @@
 from __future__ import annotations
+
 import json
 from pathlib import Path
 from factoryline.assembly import DEFAULT_CHAIN, assemble
-
-
 import sys
 import pytest
 from factoryline.assurance import (
@@ -65,6 +64,52 @@ from factoryline.verification import (
     sequence_binding,
     verify_feature,
     verify_sequence,
+)
+from hashlib import sha256
+from factoryline.target_compiler import (
+    GENERATOR_ADAPTERS,
+    TARGETS,
+    TargetCompileError,
+    create_target_from_prd,
+    create_target_from_prompt,
+)
+from factoryline import app_builder
+from factoryline.team_pilot import (
+    TeamPilotError,
+    evaluate_team_pilot_readiness,
+    validate_team_pilot_manifest,
+    validate_team_pilot_receipt,
+    write_team_pilot_artifacts,
+)
+from factoryline.verifier_plane import (
+    RESULT_SCHEMA,
+    WORKER_RESULT_SCHEMA,
+    VerifierPlaneError,
+    create_verifier_session,
+    evaluate_progress,
+    verify_verifier_result,
+)
+from factoryline.graph_ops import graph_ops_snapshot
+from factoryline.cdte import (
+    BLOCKING_SEVERITIES,
+    CDTEError,
+    SCAN_SCHEMA,
+    detect_conflicts,
+    draft_adr,
+    load_registry,
+    normalize_constraints,
+    public_cdte_report,
+    record_scan,
+    resolve_conflict,
+)
+import math
+import string
+from hypothesis import HealthCheck, given, settings, strategies as st
+from factoryline.enterprise_receipts import EnterpriseReceiptError, canonical_json
+import textwrap
+from factoryline.capability_evidence import (
+    CapabilityEvidenceError,
+    audit_capability_evidence,
 )
 
 
@@ -3633,3 +3678,1885 @@ def test_live_weekly_savings_measures_only_equivalent_pairs(tmp_path):
     pair("invalid", True, 1)
     weekly = live.live_view_snapshot(tmp_path)["weekly"]
     assert (weekly["pairs"], weekly["saved_ms"]) == (2, -100)
+
+
+# Consolidated tests from tests/test_assembly.py
+
+
+def test_windows_staging_promotion_retries_transient_access_denied(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    attempts = 0
+
+    def deny_replace(*_args):
+        raise PermissionError("Windows cannot replace a directory")
+
+    def transient_rename(*_args):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            error = PermissionError("Windows file scan temporarily holds staging")
+            error.winerror = 5
+            raise error
+
+    monkeypatch.setattr(app_builder.os, "name", "nt")
+    monkeypatch.setattr(app_builder.os, "replace", deny_replace)
+    monkeypatch.setattr(app_builder.os, "rename", transient_rename)
+    monkeypatch.setattr(app_builder.time, "sleep", lambda _seconds: None)
+
+    app_builder._promote_staging(tmp_path / "staging", tmp_path / "target")
+
+    assert attempts == 2
+
+
+@pytest.mark.parametrize("target", ["web", "agent-ui"])
+def test_app_target_emits_only_final_proof(tmp_path, monkeypatch, target):
+    from factoryline import target_compiler
+
+    maps = []
+    real_output_map = app_builder.write_output_map
+
+    def record_output_map(*args, **kwargs):
+        maps.append(kwargs.get("expected_paths"))
+        return real_output_map(*args, **kwargs)
+
+    def unexpected_forge_state(*_args):
+        pytest.fail("target compilation should not initialize ForgeLine state")
+
+    monkeypatch.setattr(app_builder, "write_output_map", record_output_map)
+    monkeypatch.setattr(target_compiler, "write_output_map", record_output_map)
+    monkeypatch.setattr(app_builder, "_forge_state", unexpected_forge_state)
+
+    output = tmp_path / target
+    create_target_from_prompt("Build a review workspace", target=target, out_dir=output)
+
+    assert maps == [[".factory/target-compile-receipt.json"]]
+    assert not (output / ".forge").exists()
+
+
+@pytest.mark.parametrize("target", sorted(TARGETS))
+def test_each_target_has_governance_proof_and_hashes(tmp_path: Path, target: str):
+    output = tmp_path / target
+    result = create_target_from_prompt(
+        "Build a receipt review workspace with explicit approval boundaries.",
+        target=target,
+        out_dir=output,
+        name=f"review-{target}",
+        purpose="developer",
+    )
+
+    assert result["status"] == "compiled_blocked"
+    assert result["target_kind"] == target
+    assert "SOURCE_EXACTLY_ONE" in result["markers"]
+    assert "COMPILE_RECEIPT_BOUND" in result["markers"]
+    assert "OUTPUT_MERMAID_MAP_WRITTEN" in result["markers"]
+    assert "TARGET_DEPLOYMENT_PROFILE_BOUND" in result["markers"]
+    assert "TARGET_PACK_GENERATOR_DISPATCHED" in result["markers"]
+    assert TARGETS[target]["generator_adapter"] in GENERATOR_ADAPTERS
+    manifest = json.loads((output / "target_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["schema"] == "factory.target.v1"
+    assert manifest["promotion"]["state"] == "blocked"
+    assert manifest["privacy"]["network_egress"] == "not_granted"
+    assert (
+        manifest["deployment"]["selected_profile_id"]
+        == TARGETS[target]["deployment_profiles"][0]["id"]
+    )
+    assert manifest["deployment"]["external_effects_authorized"] is False
+    assert {"deploy", "publish", "sign", "external_message"}.issubset(
+        manifest["approvals"]["required_for"]
+    )
+
+    receipt = json.loads(
+        (output / ".factory" / "target-compile-receipt.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert receipt["schema"] == "factory.target_compile_receipt.v1"
+    assert (
+        receipt["manifest_sha256"]
+        == sha256((output / "target_manifest.json").read_bytes()).hexdigest()
+    )
+    for relative, expected in receipt["files"].items():
+        assert sha256((output / relative).read_bytes()).hexdigest() == expected
+    output_map = output / "docs" / "CODE_FACTORY_OUTPUT_MAP.md"
+    map_text = output_map.read_text(encoding="utf-8")
+    assert result["output_map"] == str(output_map)
+    assert result["output_map_sha256"] == sha256(output_map.read_bytes()).hexdigest()
+    assert receipt["output_map"] == {
+        "path": "docs/CODE_FACTORY_OUTPUT_MAP.md",
+        "sha256": result["output_map_sha256"],
+    }
+    assert "CODE_FACTORY_OUTPUT_MAP_V1" in map_text
+    assert "flowchart TD" in map_text
+    assert "Promotion: **compiled_blocked**" in map_text
+    assert "## Optional sharing" in map_text
+    share_section = map_text.split("## Optional sharing", maxsplit=1)[1]
+    assert (
+        "[Built with Code Factory](https://github.com/zrk222/code-factory)"
+        in share_section
+    )
+    assert "does not post it, edit other files, or send output data" in share_section
+    assert str(output) not in share_section
+    assert "approval-tracker" not in share_section
+    mapped = {
+        line[3:-1]
+        for line in map_text.splitlines()
+        if line.startswith("- `") and line.endswith("`")
+    }
+    assert mapped == set(result["files"])
+    assert ".factory/target-compile-receipt.json" in mapped
+
+    assert (output / f"review-{target}.ssat.yaml").is_file()
+    assert (output / "smoke" / f"review-{target}.json").is_file()
+    assert (output / ".factory" / "target-architecture.mmd").is_file()
+    assert 'pythonpath = ["."]' in (output / "pyproject.toml").read_text(
+        encoding="utf-8"
+    )
+    workflow = (output / "docs" / "TARGET_WORKFLOW.md").read_text(encoding="utf-8")
+    assert manifest["deployment"]["profile"]["verify"] in workflow
+    assert manifest["deployment"]["profile"]["approval"] in workflow
+
+
+def test_selected_external_deployment_profile_is_bound_but_not_authorized(
+    tmp_path: Path,
+):
+    output = tmp_path / "web-external"
+    result = create_target_from_prompt(
+        "Build a review dashboard.",
+        target="web",
+        out_dir=output,
+        name="review-dashboard",
+        deployment_profile="split-hosting",
+    )
+
+    assert result["deployment"]["selected_profile_id"] == "split-hosting"
+    assert result["deployment"]["external_effects_authorized"] is False
+    assert "two external deploys" in result["deployment"]["profile"]["approval"]
+
+
+def test_unknown_deployment_profile_fails_before_writing(tmp_path: Path):
+    output = tmp_path / "invalid-route"
+    with pytest.raises(TargetCompileError, match="DEPLOYMENT_PROFILE_UNSUPPORTED"):
+        create_target_from_prompt(
+            "Build a worker.",
+            target="worker",
+            out_dir=output,
+            deployment_profile="mystery-cloud",
+        )
+    assert not output.exists()
+
+
+def test_missing_pack_generator_fails_closed_before_promotion(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setitem(TARGETS["worker"], "generator_adapter", "missing-adapter")
+    output = tmp_path / "missing-generator"
+
+    with pytest.raises(TargetCompileError, match="PACK_GENERATOR_UNSUPPORTED"):
+        create_target_from_prompt("Build a worker.", target="worker", out_dir=output)
+
+    assert not output.exists()
+
+
+def test_target_specific_runtime_shapes(tmp_path: Path):
+    cli = tmp_path / "cli"
+    create_target_from_prompt(
+        "Build a receipt CLI.", target="cli", out_dir=cli, name="receipt-cli"
+    )
+    assert "def render" in (cli / "cli_app" / "main.py").read_text(encoding="utf-8")
+
+    api = tmp_path / "api"
+    create_target_from_prompt(
+        "Build a receipt API.", target="api", out_dir=api, name="receipt-api"
+    )
+    api_source = (api / "backend" / "main.py").read_text(encoding="utf-8")
+    assert '@app.post("/v1/echo")' in api_source
+    assert "class EchoRequest" in api_source
+
+    mcp = tmp_path / "mcp"
+    create_target_from_prompt(
+        "Build a receipt MCP server.", target="mcp", out_dir=mcp, name="receipt-mcp"
+    )
+    mcp_source = (mcp / "mcp_server" / "main.py").read_text(encoding="utf-8")
+    assert 'method == "tools/list"' in mcp_source
+    assert 'method == "tools/call"' in mcp_source
+
+    worker = tmp_path / "worker"
+    create_target_from_prompt(
+        "Build a deterministic receipt worker.",
+        target="worker",
+        out_dir=worker,
+        name="receipt-worker",
+    )
+    assert "def run_task" in (worker / "worker" / "main.py").read_text(encoding="utf-8")
+
+    mobile = tmp_path / "mobile"
+    create_target_from_prompt(
+        "Build a mobile receipt inbox.",
+        target="mobile",
+        out_dir=mobile,
+        name="receipt-mobile",
+    )
+    package = json.loads(
+        (mobile / "mobile" / "package.json").read_text(encoding="utf-8")
+    )
+    assert package["dependencies"]["expo"] == "~57.0.0"
+    assert package["dependencies"]["expo-status-bar"] == "~57.0.1"
+    assert package["dependencies"]["react-native"] == "0.86.0"
+    assert package["overrides"]["uuid"] == "11.1.1"
+    assert package["devDependencies"]["expo-doctor"] == "1.20.1"
+    assert package["devDependencies"]["typescript"] == "~6.0.3"
+    app_config = json.loads(
+        (mobile / "mobile" / "app.json").read_text(encoding="utf-8")
+    )
+    assert "newArchEnabled" not in app_config["expo"]
+    assert not (mobile / "mobile" / "android").exists()
+    assert not (mobile / "mobile" / "ios").exists()
+
+    operator = tmp_path / "operator"
+    create_target_from_prompt(
+        "Build a supervised release operator.",
+        target="agent-ui",
+        out_dir=operator,
+        name="release-operator",
+    )
+    backend = (operator / "backend" / "main.py").read_text(encoding="utf-8")
+    assert '"approval_required": True' in backend
+    assert '"executed": False' in backend
+    assert (operator / "frontend" / "app" / "layout.tsx").is_file()
+
+
+def test_non_empty_output_is_unchanged(tmp_path: Path):
+    output = tmp_path / "existing"
+    output.mkdir()
+    sentinel = output / "service.ts"
+    sentinel.write_text("export const intact = true;\n", encoding="utf-8")
+
+    with pytest.raises(TargetCompileError, match="OUTPUT_EXISTS"):
+        create_target_from_prompt("Build a worker.", target="worker", out_dir=output)
+
+    assert sentinel.read_text(encoding="utf-8") == "export const intact = true;\n"
+    assert list(output.iterdir()) == [sentinel]
+
+
+def test_prd_is_the_single_bound_source(tmp_path: Path):
+    prd = tmp_path / "PRD.md"
+    prd.write_text(
+        "# Audit Mobile\n\nBuild a governed audit inbox.\n", encoding="utf-8"
+    )
+    output = tmp_path / "audit-mobile"
+    create_target_from_prd(prd, target="mobile", out_dir=output, name="audit-mobile")
+
+    manifest = json.loads((output / "target_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["intent"]["source_kind"] == "prd"
+    assert manifest["intent"]["source_sha256"] == sha256(prd.read_bytes()).hexdigest()
+
+
+REQUIRED_KINDS = [
+    "commercial_terms_review",
+    "data_retention_decision",
+    "deployment_security_review",
+    "design_partner_selection",
+    "support_and_incident_owner",
+]
+
+
+def _sha(path: Path) -> str:
+    return sha256(path.read_bytes()).hexdigest()
+
+
+def _packaging(root: Path, *, team_purchasable: bool = False) -> None:
+    docs = root / "docs"
+    docs.mkdir(parents=True)
+    payload = {
+        "schema": "factory.commercial-packaging.v1",
+        "governance": {
+            "classification": "human_controlled",
+            "automation_may_activate": False,
+        },
+        "current_verdict": "COMMERCIALIZATION_STAGED_NOT_SELLABLE",
+        "tiers": {
+            "team_proof_hub": {
+                "availability": "design_partner_only",
+                "purchasable": team_purchasable,
+            }
+        },
+    }
+    (docs / "COMMERCIAL_PACKAGING.json").write_text(
+        json.dumps(payload), encoding="utf-8"
+    )
+
+
+def _manifest_target_compiler(root: Path, **overrides: object) -> Path:
+    _packaging(root)
+    evidence: list[dict[str, str]] = []
+    for kind in REQUIRED_KINDS:
+        path = root / f"{kind}.json"
+        path.write_text(json.dumps({"kind": kind, "reviewed": True}), encoding="utf-8")
+        evidence.append({"kind": kind, "path": path.name, "sha256": _sha(path)})
+    payload: dict[str, object] = {
+        "schema": "factory.team-pilot-launch.v1",
+        "pilot_id": "team-alpha",
+        "owner": "pilot-owner",
+        "partner_count": 3,
+        "governance": "human_controlled",
+        "delivery_mode": "customer_managed_reference",
+        "evidence": evidence,
+    }
+    payload.update(overrides)
+    path = root / "team-pilot.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def test_team_pilot_readiness_binds_all_required_evidence_and_writes_public_receipt(
+    tmp_path: Path,
+) -> None:
+    manifest = _manifest_target_compiler(tmp_path)
+
+    validated = validate_team_pilot_manifest(tmp_path, manifest)
+    receipt = evaluate_team_pilot_readiness(tmp_path, manifest)
+
+    assert [entry["kind"] for entry in validated["evidence"]] == REQUIRED_KINDS
+    assert receipt["schema"] == "factory.team-pilot-readiness.v1"
+    assert receipt["marker"] == "TEAM_PILOT_READY_FOR_OWNER_REVIEW"
+    assert receipt["verdict"] == "READY_FOR_OWNER_REVIEW"
+    assert receipt["commercial_boundary"]["purchasable"] is False
+    assert receipt["authority"]["payment"] is False
+    assert receipt["authority"]["marketplace_activation"] is False
+    assert "does not accept a customer" in receipt["receipt_markdown"]
+    assert validate_team_pilot_receipt(receipt) is receipt
+
+    artifacts = write_team_pilot_artifacts(receipt, tmp_path / "packet")
+    assert artifacts["marker"] == "TEAM_PILOT_ARTIFACTS_WRITTEN"
+    assert set(artifacts["paths"]) == {"json", "markdown", "mermaid"}
+    written = json.loads(Path(artifacts["paths"]["json"]).read_text(encoding="utf-8"))
+    assert written["receipt_sha256"] == receipt["receipt_sha256"]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "code"),
+    [
+        ({"partner_count": 4}, "E_TEAM_PILOT_PARTNER_CAP"),
+        ({"partner_count": True}, "E_TEAM_PILOT_PARTNER_CAP"),
+        ({"governance": "supervised"}, "E_TEAM_PILOT_GOVERNANCE"),
+        ({"delivery_mode": "factory_managed"}, "E_TEAM_PILOT_DELIVERY_MODE"),
+        ({"evidence": []}, "E_TEAM_PILOT_EVIDENCE_KIND"),
+    ],
+)
+def test_team_pilot_manifest_fails_closed_on_scope_and_governance_errors(
+    tmp_path: Path,
+    overrides: dict[str, object],
+    code: str,
+) -> None:
+    manifest = _manifest_target_compiler(tmp_path, **overrides)
+
+    with pytest.raises(TeamPilotError) as exc:
+        evaluate_team_pilot_readiness(tmp_path, manifest)
+
+    assert exc.value.code == code
+
+
+def _set_packaging_schema(root: Path, schema: str) -> None:
+    packaging_path = root / "docs" / "COMMERCIAL_PACKAGING.json"
+    packaging = json.loads(packaging_path.read_text(encoding="utf-8"))
+    packaging["schema"] = schema
+    packaging_path.write_text(json.dumps(packaging), encoding="utf-8")
+
+
+def test_team_pilot_accepts_repository_v2_commercial_packaging(tmp_path: Path) -> None:
+    manifest = _manifest_target_compiler(tmp_path)
+    _set_packaging_schema(tmp_path, "factory.commercial-packaging.v2")
+
+    receipt = evaluate_team_pilot_readiness(tmp_path, manifest)
+
+    assert receipt["verdict"] == "READY_FOR_OWNER_REVIEW"
+
+
+def test_team_pilot_rejects_unknown_commercial_packaging_schema(tmp_path: Path) -> None:
+    manifest = _manifest_target_compiler(tmp_path)
+    _set_packaging_schema(tmp_path, "factory.commercial-packaging.v9")
+
+    with pytest.raises(TeamPilotError) as exc:
+        evaluate_team_pilot_readiness(tmp_path, manifest)
+
+    assert exc.value.code == "E_TEAM_PILOT_COMMERCIAL_BOUNDARY"
+
+
+def test_team_pilot_rejects_digest_drift_and_workspace_escape_before_owner_review(
+    tmp_path: Path,
+) -> None:
+    manifest = _manifest_target_compiler(tmp_path)
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    first = tmp_path / payload["evidence"][0]["path"]
+    first.write_text("changed after review", encoding="utf-8")
+
+    with pytest.raises(TeamPilotError) as exc:
+        evaluate_team_pilot_readiness(tmp_path, manifest)
+    assert exc.value.code == "E_TEAM_PILOT_EVIDENCE_DIGEST"
+
+    manifest = _manifest_target_compiler(tmp_path / "escaped")
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    payload["evidence"][0]["path"] = "../outside.json"
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(TeamPilotError) as exc:
+        evaluate_team_pilot_readiness(manifest.parent, manifest)
+    assert exc.value.code == "E_TEAM_PILOT_EVIDENCE_PATH"
+
+
+def test_team_pilot_rejects_commercial_boundary_drift_and_tampered_receipts(
+    tmp_path: Path,
+) -> None:
+    manifest = _manifest_target_compiler(tmp_path)
+    packaging_path = tmp_path / "docs" / "COMMERCIAL_PACKAGING.json"
+    packaging = json.loads(packaging_path.read_text(encoding="utf-8"))
+    packaging["tiers"]["team_proof_hub"]["purchasable"] = True
+    packaging_path.write_text(json.dumps(packaging), encoding="utf-8")
+
+    with pytest.raises(TeamPilotError) as exc:
+        evaluate_team_pilot_readiness(tmp_path, manifest)
+    assert exc.value.code == "E_TEAM_PILOT_COMMERCIAL_BOUNDARY"
+
+    manifest = _manifest_target_compiler(tmp_path / "tampered")
+    receipt = evaluate_team_pilot_readiness(manifest.parent, manifest)
+    receipt["authority"]["payment"] = True
+    with pytest.raises(TeamPilotError) as exc:
+        validate_team_pilot_receipt(receipt)
+    assert exc.value.code == "E_TEAM_PILOT_RECEIPT_INVALID"
+
+
+def test_team_pilot_cli_is_json_safe_and_receipt_verifiable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    manifest = _manifest_target_compiler(tmp_path)
+
+    code = main(
+        [
+            "team-pilot",
+            "readiness",
+            "--root",
+            str(tmp_path),
+            "--manifest",
+            manifest.name,
+            "--out-dir",
+            str(tmp_path / "packet"),
+            "--json",
+        ]
+    )
+    output = json.loads(capsys.readouterr().out)
+    receipt_path = Path(output["artifacts"]["paths"]["json"])
+    assert code == 0
+    assert output["receipt"]["marker"] == "TEAM_PILOT_READY_FOR_OWNER_REVIEW"
+
+    code = main(["team-pilot", "verify", str(receipt_path), "--json"])
+    verified = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert verified["receipt"]["verdict"] == "READY_FOR_OWNER_REVIEW"
+
+
+def test_direct_app_scaffold_preserves_existing_output(tmp_path):
+    dest = tmp_path / "app"
+    dest.mkdir()
+    marker = dest / "README.md"
+    marker.write_text("keep", encoding="utf-8")
+    with pytest.raises(app_builder.ScaffoldOutputExists, match="OUTPUT_EXISTS"):
+        app_builder.app_from_prompt("Demo app", out_dir=dest)
+    assert marker.read_text(encoding="utf-8") == "keep"
+    assert list(tmp_path.iterdir()) == [dest]
+
+
+def test_direct_app_scaffold_cleans_partial_generation(tmp_path, monkeypatch):
+    def fail(*_args):
+        raise RuntimeError("generation failed")
+
+    monkeypatch.setattr(app_builder, "_backend_main", fail)
+    dest = tmp_path / "app"
+    with pytest.raises(RuntimeError, match="generation failed"):
+        app_builder.app_from_prompt("Demo app", out_dir=dest)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_direct_app_scaffold_restores_empty_output_on_publish_failure(
+    tmp_path, monkeypatch
+):
+    def fail(*_args):
+        raise PermissionError("publish failed")
+
+    monkeypatch.setattr(app_builder, "_promote_staging", fail)
+    dest = tmp_path / "app"
+    dest.mkdir()
+    with pytest.raises(PermissionError, match="publish failed"):
+        app_builder.app_from_prompt("Demo app", out_dir=dest)
+    assert dest.is_dir() and not list(dest.iterdir())
+    assert list(tmp_path.iterdir()) == [dest]
+
+
+def _forge_ssat_api():
+    ssat = pytest.importorskip("forgeline.ssat")
+    if not hasattr(ssat, "parse_ssat"):
+        pytest.skip("installed ForgeLine predates parse_ssat")
+    return ssat
+
+
+@pytest.mark.parametrize("target", sorted(TARGETS))
+def test_generated_ssat_parses_and_has_no_erosion(tmp_path: Path, target: str):
+    import yaml
+
+    output = tmp_path / target
+    create_target_from_prompt(
+        "Build a receipt review workspace with explicit approval boundaries.",
+        target=target,
+        out_dir=output,
+        name=f"review-{target}",
+        purpose="developer",
+    )
+    raw = (output / f"review-{target}.ssat.yaml").read_bytes()
+    document = yaml.safe_load(raw)
+    assert all(invariant["scopes"] for invariant in document["invariants"])
+    assert not (output / ".forge").exists()
+    receipt = json.loads(
+        (output / ".factory" / "target-compile-receipt.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert receipt["forge"]["state"] == "not_started"
+    ssat = _forge_ssat_api()
+    assert ssat.check_erosion(ssat.parse_ssat(raw), output) == []
+
+
+@pytest.mark.parametrize("target", ["web", "worker"])
+def test_documented_forge_commands_reach_scaffolded(tmp_path: Path, target: str):
+    import re
+    import subprocess
+    import sys
+
+    _forge_ssat_api()
+    output = tmp_path / target
+    name = f"review-{target}"
+    create_target_from_prompt(
+        "Build a receipt review workspace with explicit approval boundaries.",
+        target=target,
+        out_dir=output,
+        name=name,
+        purpose="developer",
+    )
+    workflow = (output / "docs" / "TARGET_WORKFLOW.md").read_text(encoding="utf-8")
+    commands = re.findall(r"^forge (.+)$", workflow, flags=re.M)
+    assert [command.split()[0] for command in commands] == [
+        "expand",
+        "gate",
+        "architect",
+        "status",
+    ]
+    for command in commands:
+        done = subprocess.run(
+            [sys.executable, "-m", "forgeline.cli", *command.split()],
+            cwd=output,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert done.returncode == 0, (command, done.stdout[-400:], done.stderr[-400:])
+    assert json.loads(done.stdout)["state"] == "scaffolded"
+    assert f"hsf harness init {name} --target {target}" in workflow
+    assert f"hsf harness seed --from all --feature {name}" in workflow
+
+
+def test_ssat_yaml_scopes_every_invariant_to_every_function():
+    import yaml
+
+    from factoryline.app_builder import NO_EVAL, NO_SECRET, ssat_module, ssat_yaml
+
+    module = ssat_module(
+        "svc",
+        "svc/main.py",
+        ["json"],
+        [("run", ["x: int"], "int", "Run."), ("stop", [], "None", "Stop.")],
+    )
+    assert module["functions"][1] == {
+        "name": "stop",
+        "args": [],
+        "returns": "None",
+        "doc": "Stop.",
+    }
+    document = yaml.safe_load(ssat_yaml("svc", [module], [NO_EVAL, NO_SECRET]))
+    assert [invariant["forbid_pattern"] for invariant in document["invariants"]] == [
+        NO_EVAL[1],
+        NO_SECRET[1],
+    ]
+    assert all(
+        [scope["symbol"] for scope in invariant["scopes"]] == ["run", "stop"]
+        for invariant in document["invariants"]
+    )
+    assert "&id" not in ssat_yaml("svc", [module], [NO_EVAL, NO_SECRET])
+
+
+def test_mobile_workflow_prints_a_runnable_appforge_init(
+    tmp_path: Path, monkeypatch, capsys
+):
+    import os
+    import re
+    import shlex
+    import subprocess
+
+    output = tmp_path / "mobile"
+    create_target_from_prompt(
+        "Build a receipt review workspace with explicit approval boundaries.",
+        target="mobile",
+        out_dir=output,
+        name="review-mobile",
+        purpose="developer",
+    )
+    workflow = (output / "docs" / "TARGET_WORKFLOW.md").read_text(encoding="utf-8")
+    line = re.search(r"^factory (appforge init .+)$", workflow, flags=re.M).group(1)
+    app = json.loads((output / "mobile" / "app.json").read_text(encoding="utf-8"))[
+        "expo"
+    ]
+    assert app["ios"]["bundleIdentifier"] in line and app["version"] in line
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@e",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@e",
+    }
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "target"]):
+        subprocess.run(["git", *args], cwd=output, check=True, env=env)
+    monkeypatch.chdir(output)
+    assert main(shlex.split(line)) == 0, capsys.readouterr()
+    receipt = json.loads(capsys.readouterr().out)
+    assert (
+        receipt["source_commit_derived"] is True
+        and receipt["candidate"]["build_number"] == "1"
+    )
+
+
+# Consolidated tests from tests/test_assembly.py
+
+
+def _sha_verifier_plane(path: Path) -> str:
+    return sha256(path.read_bytes()).hexdigest()
+
+
+def _tree(path: Path) -> str:
+    from factoryline.verifier_plane import _tree_digest
+
+    return _tree_digest(path)
+
+
+def _setup(tmp_path: Path) -> tuple[Path, dict, Path, Path, Path]:
+    root = tmp_path / "repo"
+    candidate = root / "candidate"
+    bundle = root / "verification" / "checks.json"
+    evidence = root / "evidence" / "tests.json"
+    mission = root / "mission.json"
+    candidate.mkdir(parents=True)
+    bundle.parent.mkdir()
+    evidence.parent.mkdir()
+    (candidate / "main.py").write_text(
+        "def approved():\n    return True\n", encoding="utf-8"
+    )
+    bundle.write_text('{"checks":["unit","policy"]}\n', encoding="utf-8")
+    evidence.write_text('{"unit": "passed"}\n', encoding="utf-8")
+    mission.write_text(
+        json.dumps({"schema": "factory.mission.v1", "id": "checkout-proof"}),
+        encoding="utf-8",
+    )
+    session = create_verifier_session(root, mission, candidate, [bundle], "owner-1")
+    return root, session, candidate, bundle, evidence
+
+
+def _worker(
+    root: Path,
+    session: dict,
+    candidate: Path,
+    *,
+    worker_id: str = "worker-1",
+    writes: list[str] | None = None,
+) -> Path:
+    path = root / "worker-result.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema": WORKER_RESULT_SCHEMA,
+                "session_sha256": session["session_sha256"],
+                "worker_id": worker_id,
+                "candidate_tree_sha256": _tree(candidate),
+                "declared_writes": writes if writes is not None else ["main.py"],
+                "usage": {
+                    "attempt": 1,
+                    "wall_seconds": 12,
+                    "tokens": 120,
+                    "cost_usd": 0.01,
+                },
+                "failure_signature": "unit:previous-failure",
+                "progress": {
+                    "passed_checks": 2,
+                    "failed_checks": 0,
+                    "criteria_covered": 3,
+                },
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _verifier(
+    root: Path,
+    session: dict,
+    worker: Path,
+    bundle: Path,
+    evidence: Path,
+    *,
+    verifier_id: str = "verifier-1",
+    verdict: str = "passed",
+    checks: list[dict] | None = None,
+) -> Path:
+    path = root / "verifier-result.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema": RESULT_SCHEMA,
+                "session_sha256": session["session_sha256"],
+                "worker_result_sha256": _sha_verifier_plane(worker),
+                "verifier_id": verifier_id,
+                "fresh_session": True,
+                "context_wall": "isolated",
+                "verifier_bundle_sha256": session["verifier_bundle_sha256"],
+                "toolchain_sha256": "a" * 64,
+                "evidence": [
+                    {
+                        "path": "evidence/tests.json",
+                        "sha256": _sha_verifier_plane(evidence),
+                    }
+                ],
+                "checks": checks
+                if checks is not None
+                else [{"id": "unit", "passed": True}, {"id": "policy", "passed": True}],
+                "verdict": verdict,
+                "harness_attestation": {
+                    "runner": "external-supervised",
+                    "network": "declared-deny",
+                },
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_verifier_plane_binds_distinct_worker_bundle_and_evidence(
+    tmp_path: Path,
+) -> None:
+    root, session, candidate, bundle, evidence = _setup(tmp_path)
+    worker = _worker(root, session, candidate)
+    verifier = _verifier(root, session, worker, bundle, evidence)
+
+    result = verify_verifier_result(Path(session["path"]), worker, verifier, root)
+
+    assert result["valid"] is True
+    assert result["verdict"] == "passed"
+    assert result["worker_id"] == "worker-1"
+    assert result["verifier_id"] == "verifier-1"
+    assert result["authority"] == {
+        "merge": False,
+        "publish": False,
+        "deploy": False,
+        "credentials": False,
+    }
+    assert "VERIFIER_HARNESS_ATTESTATION_BOUND" in result["markers"]
+
+
+def test_verifier_plane_rejects_self_verification(tmp_path: Path) -> None:
+    root, session, candidate, bundle, evidence = _setup(tmp_path)
+    worker = _worker(root, session, candidate)
+    verifier = _verifier(
+        root, session, worker, bundle, evidence, verifier_id="worker-1"
+    )
+
+    with pytest.raises(VerifierPlaneError, match="VERIFIER_IDENTITY_DISTINCT"):
+        verify_verifier_result(Path(session["path"]), worker, verifier, root)
+
+
+def test_verifier_plane_rejects_verifier_bundle_drift(tmp_path: Path) -> None:
+    root, session, candidate, bundle, evidence = _setup(tmp_path)
+    worker = _worker(root, session, candidate)
+    verifier = _verifier(root, session, worker, bundle, evidence)
+    bundle.write_text('{"checks":["unit","policy","tampered"]}\n', encoding="utf-8")
+
+    with pytest.raises(VerifierPlaneError, match="VERIFIER_BUNDLE_DRIFT"):
+        verify_verifier_result(Path(session["path"]), worker, verifier, root)
+
+
+def test_verifier_plane_rejects_candidate_path_escape(tmp_path: Path) -> None:
+    root, session, candidate, bundle, evidence = _setup(tmp_path)
+    worker = _worker(root, session, candidate, writes=["../verification/checks.json"])
+    verifier = _verifier(root, session, worker, bundle, evidence)
+
+    with pytest.raises(VerifierPlaneError, match="VERIFIER_PATH_REJECTED"):
+        verify_verifier_result(Path(session["path"]), worker, verifier, root)
+
+
+def test_verifier_plane_classifies_worker_rejection_for_the_cli(tmp_path: Path) -> None:
+    root, session, candidate, bundle, evidence = _setup(tmp_path)
+    worker = _worker(root, session, candidate, writes=["../verification/checks.json"])
+    verifier = _verifier(root, session, worker, bundle, evidence)
+
+    with pytest.raises(VerifierPlaneError) as caught:
+        verify_verifier_result(Path(session["path"]), worker, verifier, root)
+
+    assert caught.value.marker == "VERIFIER_WORKER_RESULT_REJECTED"
+
+
+def test_verifier_plane_rejects_usage_above_the_bound_token_ceiling(
+    tmp_path: Path,
+) -> None:
+    root, session, candidate, bundle, evidence = _setup(tmp_path)
+    worker = _worker(root, session, candidate)
+    payload = json.loads(worker.read_text(encoding="utf-8"))
+    payload["usage"]["tokens"] = 100001
+    worker.write_text(json.dumps(payload), encoding="utf-8")
+    verifier = _verifier(root, session, worker, bundle, evidence)
+
+    with pytest.raises(VerifierPlaneError, match="VERIFIER_BUDGET_EXCEEDED") as caught:
+        verify_verifier_result(Path(session["path"]), worker, verifier, root)
+
+    assert caught.value.marker == "VERIFIER_WORKER_RESULT_REJECTED"
+
+
+def test_verifier_plane_rejects_an_overlong_verifier_identity(tmp_path: Path) -> None:
+    root, session, candidate, bundle, evidence = _setup(tmp_path)
+    worker = _worker(root, session, candidate)
+    verifier = _verifier(root, session, worker, bundle, evidence, verifier_id="v" * 97)
+
+    with pytest.raises(VerifierPlaneError, match="VERIFIER_INPUT_INVALID") as caught:
+        verify_verifier_result(Path(session["path"]), worker, verifier, root)
+
+    assert caught.value.marker == "VERIFIER_RESULT_REJECTED"
+
+
+def test_verifier_plane_rejects_passed_verdict_with_failed_check(
+    tmp_path: Path,
+) -> None:
+    root, session, candidate, bundle, evidence = _setup(tmp_path)
+    worker = _worker(root, session, candidate)
+    verifier = _verifier(
+        root,
+        session,
+        worker,
+        bundle,
+        evidence,
+        checks=[{"id": "unit", "passed": False}],
+    )
+
+    with pytest.raises(VerifierPlaneError, match="VERIFIER_VERDICT_INVALID"):
+        verify_verifier_result(Path(session["path"]), worker, verifier, root)
+
+
+def test_progress_stalls_on_repeated_signature_without_improvement() -> None:
+    result = evaluate_progress(
+        [
+            {
+                "attempt": 1,
+                "failure_signature": "pytest:17",
+                "progress": {
+                    "passed_checks": 1,
+                    "failed_checks": 2,
+                    "criteria_covered": 1,
+                },
+            },
+            {
+                "attempt": 2,
+                "failure_signature": "pytest:17",
+                "progress": {
+                    "passed_checks": 1,
+                    "failed_checks": 2,
+                    "criteria_covered": 1,
+                },
+            },
+        ]
+    )
+
+    assert result["verdict"] == "stalled"
+    assert result["owner_review_required"] is True
+    assert result["markers"] == ["VERIFIER_PROGRESS_STALLED"]
+
+
+def test_progress_continues_when_deterministic_check_count_improves() -> None:
+    result = evaluate_progress(
+        [
+            {
+                "attempt": 1,
+                "failure_signature": "pytest:17",
+                "progress": {
+                    "passed_checks": 1,
+                    "failed_checks": 2,
+                    "criteria_covered": 1,
+                },
+            },
+            {
+                "attempt": 2,
+                "failure_signature": "pytest:17",
+                "progress": {
+                    "passed_checks": 2,
+                    "failed_checks": 1,
+                    "criteria_covered": 2,
+                },
+            },
+        ]
+    )
+
+    assert result["verdict"] == "continue"
+    assert result["deterministic_progress"] is True
+
+
+def test_verifier_cli_reports_stalled_progress_without_claiming_execution(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    attempts = tmp_path / "attempts.json"
+    attempts.write_text(
+        json.dumps(
+            [
+                {
+                    "attempt": 1,
+                    "failure_signature": "pytest:17",
+                    "progress": {
+                        "passed_checks": 1,
+                        "failed_checks": 2,
+                        "criteria_covered": 1,
+                    },
+                },
+                {
+                    "attempt": 2,
+                    "failure_signature": "pytest:17",
+                    "progress": {
+                        "passed_checks": 1,
+                        "failed_checks": 2,
+                        "criteria_covered": 1,
+                    },
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    code = main(["verifier", "progress", str(attempts), "--json"])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert payload["verdict"] == "stalled"
+    assert payload["next_action"] == "owner_review"
+
+
+def test_verifier_cli_returns_zero_only_for_bound_evidence(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, session, candidate, bundle, evidence = _setup(tmp_path)
+    worker = _worker(root, session, candidate)
+    verifier = _verifier(root, session, worker, bundle, evidence)
+
+    code = main(
+        [
+            "verifier",
+            "verify",
+            session["path"],
+            str(worker),
+            str(verifier),
+            "--root",
+            str(root),
+            "--json",
+        ]
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert payload["valid"] is True
+    assert "VERIFIER_RESULT_BOUND" in payload["markers"]
+
+
+def test_graph_ops_shows_bound_verifier_sessions_as_runtime_unattested(
+    tmp_path: Path,
+) -> None:
+    root, session, _candidate, _bundle, _evidence = _setup(tmp_path)
+
+    snapshot = graph_ops_snapshot(root)
+
+    session_node = next(
+        node for node in snapshot["nodes"] if node["kind"] == "verifier_session"
+    )
+    assert session_node["status"] == "runtime-unattested"
+    assert snapshot["facts"]["verifier_session_count"] == 1
+    assert (
+        snapshot["recommendation"]["action"] == "collect_independent_verifier_evidence"
+    )
+    assert "GRAPH_OPS_VERIFIER_SESSIONS_READ_ONLY" in snapshot["markers"]
+    assert session["session_sha256"][:24] in session_node["id"]
+
+
+# Consolidated tests from tests/test_assembly.py
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+def c(cid, category, metric, value=None, operator=None):
+    return {
+        "constraintId": cid,
+        "category": category,
+        "metric": metric,
+        "value": value,
+        "operator": operator,
+    }
+
+
+LATENCY = c("c-001", "performance", "p95_latency_ms", 50, "lt")
+ENCRYPTION = c("c-002", "security", "field_level_encryption", "aes-256")
+RESIDENCY = c("c-003", "compliance", "data_residency", "eu-only")
+ROUTING = c("c-004", "infrastructure", "provider_routing", "multi-region")
+SCALE = c("c-005", "scalability", "max_websocket_sessions", 5000, "gte")
+
+
+# ---------------------------------------------------------------------------
+# Registry integrity
+# ---------------------------------------------------------------------------
+def test_shipped_registry_is_valid():
+    registry = load_registry()
+    assert registry["schema"] == "factory.lethal-pairs.v1"
+    assert len(registry["pairs"]) >= 4
+
+
+@pytest.mark.parametrize(
+    ("case_0", "case_1", "case_2", "case_3"),
+    [
+        pytest.param(
+            "PAIR_PROOF_ASSUMPTIONS_REQUIRED",
+            "formula",
+            "modeled",
+            "a - b",
+            id="test_registry_rejects_modeled_proof_without_assumptions",
+        ),
+        pytest.param(
+            "PAIR_PROOF_TIER_INVALID",
+            "statement",
+            "vibes",
+            "trust me",
+            id="test_registry_rejects_unknown_proof_tier",
+        ),
+    ],
+)
+def test_registry_rejects(case_0, case_1, case_2, case_3, tmp_path):
+    bad = tmp_path / "r.json"
+    bad.write_text(
+        json.dumps(
+            {
+                "schema": "factory.lethal-pairs.v1",
+                "version": 1,
+                "pairs": [
+                    {
+                        "id": "p",
+                        "severity": "high",
+                        "left": {"category": "a", "metric": "m", "value_in": ["x"]},
+                        "right": {"category": "b", "metric": "n", "value_in": ["y"]},
+                        "proof": {"tier": case_2, case_1: case_3},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(CDTEError) as exc:
+        load_registry(bad)
+    assert exc.value.code == case_0
+
+
+# ---------------------------------------------------------------------------
+# Detection: deterministic, no model
+# ---------------------------------------------------------------------------
+def test_detects_latency_versus_encryption():
+    found = detect_conflicts(normalize_constraints([LATENCY, ENCRYPTION]))
+    assert [f["pair_id"] for f in found] == ["latency_vs_field_encryption"]
+    assert found[0]["constraints"] == ["c-001", "c-002"]
+
+
+def test_detects_structural_residency_conflict():
+    found = detect_conflicts(normalize_constraints([RESIDENCY, ROUTING]))
+    assert found[0]["proof"]["tier"] == "structural"
+    assert found[0]["proof"]["quantified"] is False
+
+
+def test_aligned_requirements_do_not_conflict():
+    """The research's pass case: scalability plus an approved pattern."""
+    assert (
+        detect_conflicts(
+            normalize_constraints(
+                [SCALE, c("c-006", "infrastructure", "event_driven", "sqs-lambda")]
+            )
+        )
+        == []
+    )
+
+
+def test_latency_above_threshold_does_not_trigger():
+    relaxed = c("c-001", "performance", "p95_latency_ms", 250, "lt")
+    assert detect_conflicts(normalize_constraints([relaxed, ENCRYPTION])) == []
+
+
+def test_detection_is_deterministic_across_input_order():
+    a = detect_conflicts(
+        normalize_constraints([LATENCY, ENCRYPTION, RESIDENCY, ROUTING])
+    )
+    b = detect_conflicts(
+        normalize_constraints([ROUTING, RESIDENCY, ENCRYPTION, LATENCY])
+    )
+    assert [x["pair_id"] for x in a] == [x["pair_id"] for x in b]
+    assert a == b
+
+
+def test_conflicts_sorted_by_severity():
+    found = detect_conflicts(
+        normalize_constraints([LATENCY, ENCRYPTION, RESIDENCY, ROUTING])
+    )
+    severities = [f["severity"] for f in found]
+    assert severities == sorted(
+        severities, key=["critical", "high", "medium", "low"].index
+    )
+
+
+def test_single_constraint_cannot_conflict_with_itself():
+    """A registry pair both of whose sides match one constraint is a modelling
+    error, not a contradiction."""
+    weird = c("c-solo", "security", "access_model", "zero-trust")
+    assert detect_conflicts(normalize_constraints([weird])) == []
+
+
+def test_metric_and_category_are_canonicalized():
+    messy = {
+        "constraintId": "c-1",
+        "category": " Performance ",
+        "metric": "P95_Latency_MS",
+        "value": 50,
+    }
+    found = detect_conflicts(normalize_constraints([messy, ENCRYPTION]))
+    assert found, "canonicalization must not cause a silent miss"
+
+
+# ---------------------------------------------------------------------------
+# Constraint validation
+# ---------------------------------------------------------------------------
+def test_boolean_value_rejected():
+    """bool is an int subclass; True would silently compare as 1."""
+    with pytest.raises(CDTEError) as exc:
+        normalize_constraints([c("c-1", "performance", "p95_latency_ms", True)])
+    assert exc.value.code == "VALUE_INVALID"
+
+
+def test_duplicate_constraint_ids_rejected():
+    with pytest.raises(CDTEError) as exc:
+        normalize_constraints([LATENCY, dict(LATENCY)])
+    assert exc.value.code == "CONSTRAINT_ID_DUPLICATE"
+
+
+def test_missing_metric_rejected():
+    with pytest.raises(CDTEError) as exc:
+        normalize_constraints([{"constraintId": "c-1", "category": "performance"}])
+    assert exc.value.code == "CONSTRAINT_FIELD_MISSING"
+
+
+# ---------------------------------------------------------------------------
+# Proof discipline — the rule the product is built on
+# ---------------------------------------------------------------------------
+def test_modeled_proof_is_withheld_when_inputs_absent():
+    """A modeled number without its inputs must be withheld, never estimated."""
+    found = detect_conflicts(normalize_constraints([LATENCY, ENCRYPTION]))
+    analysis = found[0]["proof"]
+    assert analysis["tier"] == "modeled"
+    assert analysis["withheld"] is True
+    assert "not supplied" in analysis["withheld_reason"]
+    assert analysis["quantified"] is False
+
+
+def test_withheld_proof_still_reports_the_conflict():
+    """Withholding quantification must not withhold the finding."""
+    found = detect_conflicts(normalize_constraints([LATENCY, ENCRYPTION]))
+    assert found[0]["pair_id"] == "latency_vs_field_encryption"
+    assert found[0]["severity"] == "critical"
+
+
+def test_structural_proof_carries_no_numbers():
+    found = detect_conflicts(normalize_constraints([RESIDENCY, ROUTING]))
+    analysis = found[0]["proof"]
+    assert analysis["inputs"] == {}
+    assert analysis["assumptions"] == []
+    assert analysis["quantified"] is False
+
+
+def test_modeled_proof_always_ships_assumptions(tmp_path):
+    scan = record_scan(tmp_path, "run-a", [LATENCY, ENCRYPTION])
+    analysis = scan["conflicts"][0]["incompatibility_analysis"]
+    assert analysis["assumptions"], "a modeled tier must never ship without assumptions"
+
+
+def test_evidence_binding_requires_a_real_file(tmp_path):
+    with pytest.raises(CDTEError) as exc:
+        record_scan(
+            tmp_path, "run-a", [LATENCY, ENCRYPTION], evidence=tmp_path / "nope.json"
+        )
+    assert exc.value.code == "EVIDENCE_MISSING"
+
+
+def test_evidence_binding_promotes_tier_and_hashes(tmp_path):
+    bench = tmp_path / "bench.json"
+    bench.write_text('{"encrypt_ms": 3.2}', encoding="utf-8")
+    scan = record_scan(tmp_path, "run-a", [LATENCY, ENCRYPTION], evidence=bench)
+    analysis = scan["conflicts"][0]["incompatibility_analysis"]
+    assert analysis["tier"] == "measured"
+    assert len(analysis["evidence_sha256"]) == 64
+
+
+# ---------------------------------------------------------------------------
+# Receipts and the fail-closed boundary
+# ---------------------------------------------------------------------------
+def test_scan_receipt_is_written_atomically(tmp_path):
+    scan = record_scan(tmp_path, "run-a", [LATENCY, ENCRYPTION])
+    written = json.loads(Path(scan["receipt"]).read_text(encoding="utf-8"))
+    assert written["schema"] == SCAN_SCHEMA
+    assert written["run_id"] == "run-a"
+
+
+def test_critical_conflict_engages_fail_closed(tmp_path):
+    scan = record_scan(tmp_path, "run-a", [LATENCY, ENCRYPTION])
+    assert scan["requires_hitl_escalation"] is True
+    assert scan["fail_closed"] is True
+    assert "FAIL_CLOSED_ENGAGED" in scan["markers"]
+
+
+def test_clean_spec_does_not_engage_fail_closed(tmp_path):
+    scan = record_scan(tmp_path, "run-b", [SCALE])
+    assert scan["requires_hitl_escalation"] is False
+    assert "NO_LETHAL_PAIR_MATCHED" in scan["markers"]
+    assert "FAIL_CLOSED_NOT_ENGAGED" in scan["markers"]
+
+
+def test_all_blocking_severities_engage_the_boundary(tmp_path):
+    """Guards against a severity being added to the registry that silently
+    fails open because nobody updated BLOCKING_SEVERITIES."""
+    assert BLOCKING_SEVERITIES == frozenset({"critical", "high"})
+    registry = load_registry()
+    for pair in registry["pairs"]:
+        assert pair["severity"] in ("critical", "high", "medium", "low")
+
+
+def test_scan_overwrite_refused_without_replace(tmp_path):
+    record_scan(tmp_path, "run-a", [LATENCY, ENCRYPTION])
+    with pytest.raises(CDTEError) as exc:
+        record_scan(tmp_path, "run-a", [LATENCY, ENCRYPTION])
+    assert exc.value.code == "SCAN_OVERWRITE_REFUSED"
+    record_scan(tmp_path, "run-a", [LATENCY, ENCRYPTION], replace=True)
+
+
+def test_invalid_run_id_rejected(tmp_path):
+    with pytest.raises(CDTEError) as exc:
+        record_scan(tmp_path, "Run A!", [LATENCY])
+    assert exc.value.code == "RUN_ID_INVALID"
+
+
+# ---------------------------------------------------------------------------
+# Resolution and overrides
+# ---------------------------------------------------------------------------
+def test_override_without_expiry_is_refused(tmp_path):
+    scan = record_scan(tmp_path, "run-a", [LATENCY, ENCRYPTION])
+    with pytest.raises(CDTEError) as exc:
+        resolve_conflict(
+            tmp_path,
+            "run-a",
+            scan["conflicts"][0]["conflict_id"],
+            decision="accept the risk",
+            approved_by="rick",
+            override=True,
+        )
+    assert exc.value.code == "OVERRIDE_EXPIRY_REQUIRED"
+
+
+def test_override_requires_named_approver(tmp_path):
+    scan = record_scan(tmp_path, "run-a", [LATENCY, ENCRYPTION])
+    with pytest.raises(CDTEError) as exc:
+        resolve_conflict(
+            tmp_path,
+            "run-a",
+            scan["conflicts"][0]["conflict_id"],
+            decision="accept",
+            approved_by="  ",
+            override=True,
+            expires="2026-12-31",
+        )
+    assert exc.value.code == "APPROVER_REQUIRED"
+
+
+def test_resolution_receipt_records_approver_and_expiry(tmp_path):
+    scan = record_scan(tmp_path, "run-a", [LATENCY, ENCRYPTION])
+    receipt = resolve_conflict(
+        tmp_path,
+        "run-a",
+        scan["conflicts"][0]["conflict_id"],
+        decision="Relax SLA to 250ms",
+        approved_by="rick",
+        override=True,
+        expires="2026-12-31",
+    )
+    assert receipt["approved_by"] == "rick"
+    assert receipt["expires"] == "2026-12-31"
+    assert "OVERRIDE_RECORDED" in receipt["markers"]
+
+
+def test_resolution_rejects_unknown_conflict(tmp_path):
+    record_scan(tmp_path, "run-a", [LATENCY, ENCRYPTION])
+    with pytest.raises(CDTEError) as exc:
+        resolve_conflict(tmp_path, "run-a", "nope-99", decision="d", approved_by="a")
+    assert exc.value.code == "CONFLICT_UNKNOWN"
+
+
+# ---------------------------------------------------------------------------
+# ADR drafting
+# ---------------------------------------------------------------------------
+def test_adr_is_drafted_with_tier_labelled(tmp_path):
+    scan = record_scan(tmp_path, "run-a", [RESIDENCY, ROUTING])
+    path = draft_adr(tmp_path, scan, scan["conflicts"][0]["conflict_id"], number=7)
+    text = path.read_text(encoding="utf-8")
+    assert "ADR-0007" in text
+    assert "Structural incompatibility" in text
+    # The template hard-wraps, so compare on collapsed whitespace.
+    assert "CDTE did not measure this system" in " ".join(text.split())
+
+
+def test_adr_for_modeled_conflict_states_it_is_a_model(tmp_path):
+    bench = tmp_path / "b.json"
+    bench.write_text("{}", encoding="utf-8")
+    scan = record_scan(tmp_path, "run-a", [LATENCY, ENCRYPTION])
+    path = draft_adr(tmp_path, scan, scan["conflicts"][0]["conflict_id"])
+    text = path.read_text(encoding="utf-8")
+    assert "Quantification withheld" in text
+
+
+# ---------------------------------------------------------------------------
+# Public report — disclosure boundary
+# ---------------------------------------------------------------------------
+def test_public_report_leaks_no_constraint_text(tmp_path):
+    record_scan(tmp_path, "run-a", [LATENCY, ENCRYPTION])
+    record_scan(tmp_path, "run-b", [RESIDENCY, ROUTING])
+    blob = json.dumps(public_cdte_report(tmp_path))
+    for secret in ("p95_latency_ms", "c-001", "run-a", "eu-only"):
+        assert secret not in blob, f"public report leaked {secret}"
+
+
+def test_public_report_counts_are_exact(tmp_path):
+    record_scan(tmp_path, "run-a", [LATENCY, ENCRYPTION])
+    record_scan(tmp_path, "run-b", [SCALE])
+    report = public_cdte_report(tmp_path)
+    assert report["scans"] == 2
+    assert report["scans_fail_closed"] == 1
+    assert report["fail_closed_rate"] == 0.5
+    assert report["conflicts_total"] == 1
+    assert report["quantification_withheld"] == 1
+
+
+def test_public_report_on_empty_store(tmp_path):
+    report = public_cdte_report(tmp_path)
+    assert report["scans"] == 0
+    assert report["fail_closed_rate"] is None
+    assert report["quantification_withheld_rate"] is None
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["scan", "r1", "missing.json", "--json"],
+        ["resolve", "r1", "c1", "--decision", "d", "--approved-by", "me", "--json"],
+    ],
+)
+def test_cdte_refusals_honor_json(args, tmp_path, monkeypatch, capsys):
+    from factoryline.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    assert main(["cdte", *args]) == 2
+    captured = capsys.readouterr()
+    error = json.loads(captured.err)
+    assert error["code"] and error["message"] and not captured.out
+
+
+# Consolidated tests from tests/test_assembly.py
+
+
+def test_write_atomic_json_preserves_target_on_replace_failure(tmp_path, monkeypatch):
+    from factoryline.contract import write_atomic_json
+    import factoryline.contract as contract
+
+    target = tmp_path / "receipt.json"
+    write_atomic_json(target, {"value": "original"}, durable=True)
+    original = target.read_bytes()
+
+    def fail_replace(*args):
+        raise OSError("replacement unavailable")
+
+    monkeypatch.setattr(contract.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="replacement unavailable"):
+        write_atomic_json(target, {"value": "new"})
+    assert target.read_bytes() == original
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_receipt_stage_keeps_spec_and_plan_proof_keys_distinct():
+    from factoryline.protocol import receipt_stage
+
+    assert receipt_stage("specline", ["gate", "spec", "feature"]) == "gate-spec"
+    assert receipt_stage("specline", ["gate", "plan", "feature"]) == "gate-plan"
+    assert receipt_stage("forgeline", ["arch_gate", "feature"]) == "arch-gate"
+
+
+UNICODE_TEXT = st.text(
+    alphabet=string.ascii_letters + string.digits + " -_./", max_size=24
+)
+JSON_SCALARS = st.one_of(
+    st.none(),
+    st.booleans(),
+    st.integers(min_value=-(10**12), max_value=10**12),
+    st.floats(
+        min_value=-1_000_000.0,
+        max_value=1_000_000.0,
+        allow_nan=False,
+        allow_infinity=False,
+        width=32,
+    ),
+    UNICODE_TEXT,
+)
+JSON_VALUES = st.recursive(
+    JSON_SCALARS,
+    lambda children: st.one_of(
+        st.lists(children, max_size=3),
+        st.dictionaries(UNICODE_TEXT, children, max_size=3),
+    ),
+    max_leaves=4,
+)
+
+
+@given(JSON_VALUES)
+@settings(suppress_health_check=[HealthCheck.too_slow])
+def test_canonical_json_round_trip_is_byte_identical(value: object) -> None:
+    first = canonical_json(value)
+    parsed = json.loads(first)
+
+    assert canonical_json(parsed) == first
+
+
+@given(st.dictionaries(UNICODE_TEXT, JSON_VALUES, max_size=12))
+def test_canonical_json_ignores_dictionary_insertion_order(
+    value: dict[str, object],
+) -> None:
+    reversed_value = dict(reversed(list(value.items())))
+
+    assert canonical_json(value) == canonical_json(reversed_value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"value": math.nan},
+        {"value": math.inf},
+        {"value": -math.inf},
+        {"value": "\ud800"},
+        {"value": object()},
+    ],
+)
+def test_canonical_json_classifies_unsupported_values(value: object) -> None:
+    with pytest.raises(EnterpriseReceiptError) as error:
+        canonical_json(value)
+
+    assert error.value.code == "E_INVALID_PAYLOAD"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"emoji": "🧪🔐"},
+        {"combining": "e\u0301"},
+        {"separators": "\u2028\u2029"},
+        {"nul": "\u0000"},
+    ],
+)
+def test_canonical_json_preserves_supported_unicode(value: object) -> None:
+    encoded = canonical_json(value)
+
+    assert canonical_json(json.loads(encoded)) == encoded
+
+
+@pytest.mark.parametrize(
+    "module_name",
+    [
+        "agentic_control",
+        "agui",
+        "appforge_mobile_evidence",
+        "appforge_oracle",
+        "appforge_submission_assurance",
+        "audit_trace",
+        "blueprint",
+        "continuous_proof",
+        "first_lap",
+        "full_stack_ux_harness",
+        "full_stack_ux_spec",
+        "gauntlet",
+        "intake_grill",
+        "jetbrains_handshake",
+        "junie_review",
+        "junie_taxonomy",
+        "learning_loop",
+        "proof_review_workflow",
+        "release_contract",
+        "repair_sandbox",
+        "repo_coordination",
+        "service_boundaries",
+        "verifier_plane",
+    ],
+)
+def test_shared_canonical_preserves_bytes_errors_and_deletes_duplicate_bodies(
+    module_name,
+):
+    import ast
+    import importlib
+    import inspect
+    from factoryline import canonical_json_bytes
+
+    module = importlib.import_module("factoryline." + module_name)
+    assert module._canonical is canonical_json_bytes
+    tree = ast.parse(inspect.getsource(module))
+    assert not any(
+        isinstance(n, ast.FunctionDef) and n.name == "_canonical" for n in tree.body
+    )
+    values = [
+        None,
+        True,
+        0,
+        -0.0,
+        {"z": [1, None, False], "a": "é🧪"},
+        {"\u2028": "\u0000"},
+    ]
+    for value in values:
+        expected = json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+        assert module._canonical(value) == expected
+    for value in [math.nan, math.inf, -math.inf, object(), "\ud800"]:
+        try:
+            json.dumps(
+                value,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+        except (ValueError, TypeError, UnicodeError) as original:
+            with pytest.raises(type(original)):
+                module._canonical(value)
+        else:
+            pytest.fail("negative control unexpectedly serialized")
+
+
+@pytest.mark.parametrize(
+    "module_name, profile, parameter",
+    [
+        ("adoption", "unicode", "value"),
+        ("agent_license", "unicode", "value"),
+        ("appforge_device_reality", "unicode", "value"),
+        ("appforge_eas", "unicode", "value"),
+        ("appforge_fastlane_capture", "unicode", "value"),
+        ("appforge_native_surface", "unicode", "value"),
+        ("appforge_quality_audit", "unicode", "value"),
+        ("appforge_release_rehearsal", "unicode", "value"),
+        ("appforge_storefront_story", "unicode", "value"),
+        ("appforge_store_media", "unicode", "value"),
+        ("appforge_submission_integrity", "unicode", "v"),
+        ("audit_taxonomy", "strict", "value"),
+        ("capability_packs", "ascii", "value"),
+        ("change_review", "unicode", "value"),
+        ("codex_metadata", "unicode", "value"),
+        ("continuous_controls", "unicode", "value"),
+        ("counterexample", "unicode", "value"),
+        ("developer_memory", "unicode", "value"),
+        ("e2e_proof", "unicode", "value"),
+        ("evidence_frontier", "unicode", "value"),
+        ("gauntlet_draft", "unicode", "value"),
+        ("github_assurance_dossier", "unicode", "value"),
+        ("github_plan_proof_review", "unicode", "value"),
+        ("github_proof_review", "unicode", "value"),
+        ("graph_authorization", "unicode", "value"),
+        ("graph_forensics", "unicode", "value"),
+        ("graph_ops", "unicode", "value"),
+        ("graph_portfolio", "ascii", "value"),
+        ("guardrails", "unicode", "value"),
+        ("index_continuity", "unicode", "value"),
+        ("intent_ledger", "unicode", "value"),
+        ("journey_proof", "unicode", "value"),
+        ("judgment", "ascii", "value"),
+        ("loop_passport", "unicode", "value"),
+        ("mcp_mrt", "unicode", "value"),
+        ("migration", "ascii", "value"),
+        ("oracle_firewall", "unicode", "value"),
+        ("plan_proof_review", "unicode", "value"),
+        ("prd_grill", "unicode", "value"),
+        ("product_missions", "unicode", "value"),
+        ("proof", "ascii", "payload"),
+        ("proofsearch", "unicode", "value"),
+        ("proof_continuity_ledger", "unicode", "value"),
+        ("proof_delta_telemetry", "unicode", "value"),
+        ("proof_reuse", "ascii", "value"),
+        ("reality_check", "unicode", "value"),
+        ("release_candidate", "strict", "value"),
+        ("resilience", "unicode", "value"),
+        ("revenueforge", "unicode", "value"),
+        ("revenue_evidence", "unicode", "value"),
+        ("revenue_integrity", "unicode", "value"),
+        ("run_admission", "ascii", "value"),
+        ("saas_proof", "unicode", "value"),
+        ("semantic_authority", "unicode", "value"),
+        ("session_recorder", "unicode", "value"),
+        ("signal_loop", "ascii", "value"),
+        ("team_pilot", "unicode", "value"),
+        ("atomic_review_audit", "unicode", "value"),
+        ("app_builder:_studio_json", "ascii", "value"),
+        ("hosted_api:_json_bytes", "unicode", "value"),
+        ("studio:_guided_canonical", "unicode", "value"),
+    ],
+)
+def test_remaining_shared_encoder_keeps_byte_error_and_keyword_contract(
+    module_name, profile, parameter
+):
+    import ast
+    import importlib
+    import inspect
+    import factoryline
+
+    module_name, _, symbol = module_name.partition(":")
+    symbol = symbol or "_canonical"
+    module = importlib.import_module("factoryline." + module_name)
+    encoder = getattr(module, symbol)
+    helpers = {
+        "strict": factoryline.canonical_json_bytes,
+        "unicode": factoryline.canonical_json_compat_bytes,
+        "ascii": factoryline.canonical_ascii_json_compat_bytes,
+    }
+    encoders = [
+        n
+        for n in ast.parse(inspect.getsource(module)).body
+        if isinstance(n, ast.FunctionDef) and n.name == symbol
+    ]
+    if parameter == "value":
+        assert encoder is helpers[profile]
+        assert encoders == []
+    else:
+        assert module._canonical_encode is helpers[profile]
+        assert len(encoders) == 1 and len(encoders[0].body) == 1
+        assert isinstance(encoders[0].body[0], ast.Return)
+        assert ast.unparse(encoders[0].body[0].value.func) == "_canonical_encode"
+    options = {
+        "ensure_ascii": profile == "ascii",
+        "sort_keys": True,
+        "separators": (",", ":"),
+        "allow_nan": profile != "strict",
+    }
+    values = [
+        None,
+        True,
+        -0.0,
+        {"z": [1, None], "a": "é🧪"},
+        "\u2028\u0000",
+        math.nan,
+        math.inf,
+        -math.inf,
+        object(),
+        "\ud800",
+        {1: "a", "b": "c"},
+    ]
+    for value in values:
+        try:
+            expected = json.dumps(value, **options).encode("utf-8")
+        except (ValueError, TypeError, UnicodeError) as original:
+            with pytest.raises(type(original)):
+                encoder(value)
+            with pytest.raises(type(original)):
+                encoder(**{parameter: value})
+        else:
+            assert encoder(value) == expected
+            assert encoder(**{parameter: value}) == expected
+
+
+# Consolidated tests from tests/test_assembly.py
+
+
+def _manifest_capability_evidence(root: Path, test_body: str = "assert True\n") -> Path:
+    (root / "implementation.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (root / "test_claim.py").write_text(
+        "def test_claim():\n" + textwrap.indent(test_body, "    "), encoding="utf-8"
+    )
+    path = root / "claims.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema": "factory.capability-evidence-manifest.v1",
+                "capabilities": [
+                    {
+                        "id": "claim",
+                        "maturity": "controlled_pilot",
+                        "implementation": ["implementation.py"],
+                        "tests": ["test_claim.py"],
+                        "verify": {
+                            "argv": ["python", "-m", "pytest", "-q", "test_claim.py"],
+                            "timeout_seconds": 30,
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_structural_audit_hashes_files_without_execution_or_inflated_claim(
+    tmp_path: Path,
+):
+    _manifest_capability_evidence(tmp_path)
+    result = audit_capability_evidence(tmp_path, Path("claims.json"))
+    assert result["marker"] == "CAPABILITY_EVIDENCE_BOUND"
+    assert result["execution_count"] == 0
+    assert len(result["claims"][0]["implementation"][0]["sha256"]) == 64
+    assert "not independent battle-testing" in result["claim_boundary"]
+    assert all(value is False for value in result["authority"].values())
+
+
+def test_explicit_execution_reports_verified_only_for_zero_exit(tmp_path: Path):
+    _manifest_capability_evidence(tmp_path)
+    result = audit_capability_evidence(tmp_path, Path("claims.json"), execute=True)
+    assert result["marker"] == "CAPABILITY_EVIDENCE_VERIFIED"
+    assert result["execution_count"] == 1
+    assert result["executions"][0]["passed"] is True
+
+
+@pytest.mark.parametrize(
+    ("path", "code"),
+    [
+        ("../outside.py", "E_CAPABILITY_EVIDENCE_PATH"),
+        ("missing.py", "E_CAPABILITY_EVIDENCE_MISSING"),
+    ],
+)
+def test_detached_evidence_fails_closed(tmp_path: Path, path: str, code: str):
+    manifest = _manifest_capability_evidence(tmp_path)
+    raw = json.loads(manifest.read_text(encoding="utf-8"))
+    raw["capabilities"][0]["tests"] = [path]
+    manifest.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(CapabilityEvidenceError) as caught:
+        audit_capability_evidence(tmp_path, Path("claims.json"))
+    assert caught.value.code == code
+
+
+def test_empty_evidence_fails_closed(tmp_path: Path):
+    _manifest_capability_evidence(tmp_path)
+    (tmp_path / "test_claim.py").write_bytes(b"")
+    with pytest.raises(CapabilityEvidenceError) as caught:
+        audit_capability_evidence(tmp_path, Path("claims.json"))
+    assert caught.value.code == "E_CAPABILITY_EVIDENCE_HOLLOW"
+
+
+def test_nonzero_verification_is_blocked(tmp_path: Path):
+    _manifest_capability_evidence(tmp_path, "assert False\n")
+    result = audit_capability_evidence(tmp_path, Path("claims.json"), execute=True)
+    assert result["marker"] == "CAPABILITY_EVIDENCE_BLOCKED"
+    assert result["ok"] is False
+    assert result["executions"][0]["returncode"] == 1
+
+
+def test_evidence_changed_during_verification_is_blocked(tmp_path: Path):
+    _manifest_capability_evidence(
+        tmp_path,
+        "from pathlib import Path\nPath('implementation.py').write_text('VALUE = 2\\n')\n",
+    )
+    result = audit_capability_evidence(tmp_path, Path("claims.json"), execute=True)
+    assert result["marker"] == "CAPABILITY_EVIDENCE_BLOCKED"
+    assert result["executions"][0]["evidence_changed"] is True
+
+
+def test_whole_manifest_is_validated_before_any_command_runs(
+    tmp_path: Path, monkeypatch
+):
+    manifest = _manifest_capability_evidence(tmp_path)
+    raw = json.loads(manifest.read_text(encoding="utf-8"))
+    invalid = dict(raw["capabilities"][0], id="later", tests=["missing.py"])
+    raw["capabilities"].append(invalid)
+    manifest.write_text(json.dumps(raw), encoding="utf-8")
+    monkeypatch.setattr(
+        "factoryline.capability_evidence.run_bounded_command",
+        lambda *args, **kwargs: pytest.fail("command ran before validation completed"),
+    )
+    with pytest.raises(CapabilityEvidenceError) as caught:
+        audit_capability_evidence(tmp_path, Path("claims.json"), execute=True)
+    assert caught.value.code == "E_CAPABILITY_EVIDENCE_MISSING"
+
+
+def test_cli_returns_stable_json_and_nonzero_for_failed_execution(
+    tmp_path: Path, capsys
+):
+    _manifest_capability_evidence(tmp_path, "assert False\n")
+    code = main(
+        [
+            "evidence-audit",
+            "claims.json",
+            "--root",
+            str(tmp_path),
+            "--execute",
+            "--json",
+        ]
+    )
+    result = json.loads(capsys.readouterr().out)
+    assert code == 1
+    assert result["marker"] == "CAPABILITY_EVIDENCE_BLOCKED"
+
+
+def test_repository_manifest_binds_all_public_maturity_classes():
+    root = Path(__file__).parents[1]
+    result = audit_capability_evidence(root, Path("evidence/capability-evidence.json"))
+    assert {item["maturity"] for item in result["claims"]} == {
+        "locally_verified_core",
+        "controlled_pilot",
+        "reference_pilot",
+        "candidate_bound_preflight",
+    }
+
+
+def test_oversized_verifier_output_is_bounded_and_blocks(tmp_path: Path):
+    _manifest_capability_evidence(tmp_path, "print('x' * 9000000)\nassert False\n")
+    result = audit_capability_evidence(tmp_path, Path("claims.json"), execute=True)
+    execution = result["executions"][0]
+    assert result["marker"] == "CAPABILITY_EVIDENCE_BLOCKED"
+    assert execution["output_limit_exceeded"] is True
+    assert execution["stdout_bytes"] > 8 * 1024 * 1024
+    assert "x" * 100 not in json.dumps(execution)
+
+
+def test_timeout_kills_descendant_that_inherits_streams(tmp_path: Path):
+    manifest = _manifest_capability_evidence(
+        tmp_path,
+        "import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\ntime.sleep(30)\n",
+    )
+    raw = json.loads(manifest.read_text(encoding="utf-8"))
+    raw["capabilities"][0]["verify"]["timeout_seconds"] = 1
+    manifest.write_text(json.dumps(raw), encoding="utf-8")
+    started = __import__("time").monotonic()
+    result = audit_capability_evidence(tmp_path, Path("claims.json"), execute=True)
+    execution = result["executions"][0]
+    assert execution["timed_out"] is True
+    assert execution["cleanup_confirmed"] is True
+    assert __import__("time").monotonic() - started < 10

@@ -127,7 +127,7 @@ validate the signed engagement and enforce scope for every operation.
 From a checkout with test dependencies, run the local reference fixture
 without a private service or live key.
 
-    python -m pytest -q tests/test_redteam_bridge.py
+    python -m pytest -q tests/test_product_missions.py
 
 The fixture binds a temporary loopback server and returns synthetic results.
 It covers refusal before transport, pending jobs, completion and report
@@ -135,7 +135,7 @@ parsing. It measures neither detection quality nor the hosted paywall.
 A security effectiveness result would need independently labelled cases,
 false-positive counts and explicit coverage. Those measurements are pending.
 
-**Verification scope.** The bridge [transport tests](../tests/test_redteam_bridge.py) exercise real HTTP on loopback with simulated responses. The local stub review covered setup, the tool list, submission, polling, remote refusal and rejected credentials. It did not exercise `jobs` or `drop-zone` against the private service. No live server validation or independent security rating follows from these tests.
+**Verification scope.** The bridge [transport tests](../tests/test_product_missions.py) exercise real HTTP on loopback with simulated responses. The local stub review covered setup, the tool list, submission, polling, remote refusal and rejected credentials. It did not exercise `jobs` or `drop-zone` against the private service. No live server validation or independent security rating follows from these tests.
 
 ### Bind a defensive audit to a PR check
 

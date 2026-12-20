@@ -209,7 +209,7 @@ spec_markdown: |
   | T1–T2 engine | `evaluate_review_round(root, contract_path, round_path, out_path, *, previous_path=None)`; checkpoint `pytest tests/test_atomic_review_convergence.py` |
   | T3 contract | Canonical YAML materialized by `py -3.11 scripts/verify_atomic_review_convergence.py`; its SpecLine strict, validate, verify-validators and task checks are the checkpoint, not a nonexistent root Markdown file |
   | T4 CLI | `factory audit convergence --contract contract.json --round round.json --out receipt.json --root .`; optional flags `--previous previous.json`, `--a2a`, `--json`; checkpoint the CLI and lazy-dispatch tests below |
-  | T5 MCP/WebMCP/Junie | MCP `factory.audit_convergence_status` accepts optional `receipt` and boolean `includeA2aMessage`; WebMCP uses the same name with an empty object schema, returning loaded-snapshot state/latest/a2a_handoff/invalid_count and false authority; checkpoint `pytest tests/test_mcp.py tests/test_webmcp.py tests/test_junie_taxonomy.py` |
+  | T5 MCP/WebMCP/Junie | MCP `factory.audit_convergence_status` accepts optional `receipt` and boolean `includeA2aMessage`; WebMCP uses the same name with an empty object schema, returning loaded-snapshot state/latest/a2a_handoff/invalid_count and false authority; checkpoint `pytest tests/test_mcp.py tests/test_mcp.py tests/test_junie_taxonomy.py` |
   | T6 Graph Ops | `review_convergence_projection` reads only `.factory/review-convergence/latest.json`; MISSING has zero receipts, INVALID has invalid_count=1, valid latest includes coverage/findings/review_delta/a2a_handoff; `append_review_convergence` adds a digest-addressed advisory node; checkpoint `test_graph_ops_reads_conventional_latest_receipt` |
   | T7 CI | Inputs `.factory/review-convergence/contract.json` and `round.json`; outputs `.factory/github-proof-review/review-convergence.json` and `review-convergence-receipt.json`. Missing/empty inputs yield NOT_CONFIGURED, invalid inputs yield UNAVAILABLE_ADVISORY, valid inputs retain evaluator state; checkpoint `test_ci_convergence_executes_without_changing_main_proof` checks all three and unchanged `github-proof-review.json` bytes |
 
@@ -229,7 +229,7 @@ spec_markdown: |
   | correlated_a2a_messages | `test_a2a_message_round_trip_preserves_declared_identity_and_handoff`: imported/exported context and task correlation survive follow-up |
   | a2a_export_boundary | `test_mcp_reads_convergence_and_exports_a2a_without_writing`: exported message is data and local reads do not write |
   | lazy_cli_dispatch | `test_audit_convergence_engine_is_lazy_in_cli_process`: other CLI routing does not import the convergence engine |
-  | bounded_status_reads | `test_mcp_reads_convergence_and_exports_a2a_without_writing`, `tests/test_webmcp.py::test_review_convergence_webmcp_is_registered_as_read_only_snapshot_tool`: read-only tool registration and bounded status projection |
+  | bounded_status_reads | `test_mcp_reads_convergence_and_exports_a2a_without_writing`, `tests/test_mcp.py::test_review_convergence_webmcp_is_registered_as_read_only_snapshot_tool`: read-only tool registration and bounded status projection |
   | graph_handoff_summary | `test_graph_ops_reads_conventional_latest_receipt`: conventional receipt projects advisory digest and handoff |
   | optional_ci_artifacts | `test_ci_convergence_executes_without_changing_main_proof`: valid, missing and invalid fixtures preserve main proof bytes |
 
@@ -258,8 +258,8 @@ plan_markdown: |
   - [x] T2 | slice=tests | files=tests/test_atomic_review_convergence.py | verify=`pytest tests/test_atomic_review_convergence.py` | Cover positive, adversarial, drift, CLI, A2A follow-up correlation, MCP export, and Graph Ops projection.
   - [x] T3 | slice=specs | files=specs/atomic-review-convergence-v1.ssat.yaml | verify=`specline validate atomic-audit-convergence --root .` | Define module boundaries, inputs, outputs, and authority exclusions.
   - [x] T4 | slice=factoryline | files=factoryline/cli_audit.py | verify=`pytest tests/test_atomic_review_convergence.py` | Add lazy explicit-output CLI command, A2A Message export, and stable error mapping.
-  - [x] T5 | slice=factoryline | files=factoryline/mcp.py,factoryline/webmcp.py,factoryline/junie_taxonomy.py | verify=`pytest tests/test_mcp.py tests/test_webmcp.py tests/test_junie_taxonomy.py` | Add bounded receipt export, WebMCP discovery, and Junie taxonomy.
-  - [x] T6 | slice=factoryline | files=factoryline/graph_ops.py,factoryline/graph_ops.html | verify=`pytest tests/test_atomic_review_convergence.py tests/test_webmcp.py` | Project the advisory receipt and correlated handoff into Graph Ops.
+  - [x] T5 | slice=factoryline | files=factoryline/mcp.py,factoryline/webmcp.py,factoryline/junie_taxonomy.py | verify=`pytest tests/test_mcp.py tests/test_mcp.py tests/test_junie_taxonomy.py` | Add bounded receipt export, WebMCP discovery, and Junie taxonomy.
+  - [x] T6 | slice=factoryline | files=factoryline/graph_ops.py,factoryline/graph_ops.html | verify=`pytest tests/test_atomic_review_convergence.py tests/test_mcp.py` | Project the advisory receipt and correlated handoff into Graph Ops.
   - [x] T7 | slice=.github | files=.github/workflows/factory-pr-proof-review.yml | verify=`pytest tests/test_atomic_review_convergence.py` | Emit optional receipt artifacts without changing the main CI gate.
 system: atomic-review-convergence-v1
 version: 1

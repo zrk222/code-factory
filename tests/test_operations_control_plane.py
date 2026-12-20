@@ -1,4 +1,5 @@
 from __future__ import annotations
+
 import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -15,8 +16,6 @@ from factoryline.lifecycle_ledger import (
     lifecycle_projection,
     record_lifecycle_event,
 )
-
-
 from factoryline.mission_control_status import mission_control_status
 from factoryline.operations_control import (
     assess_operations_control,
@@ -50,6 +49,134 @@ from factoryline.signal_loop import (
 )
 from factoryline.run_metrics import write_run_receipt
 from factoryline.telemetry import telemetry_inventory, public_inventory_summary
+import os
+from contextlib import contextmanager
+import time
+from typing import Any
+from factoryline.enterprise_ops import (
+    EnterpriseOpsError,
+    _execute_runner,
+    evaluate_required_checks,
+    evaluate_sla,
+    export_evidence,
+    export_otel,
+    push_otel,
+    initialize_workspace,
+    outcome_summary,
+    provision_identity,
+    put_evidence,
+    record_outcome,
+    run_proof,
+    verify_workspace,
+    workspace_status,
+)
+import yaml
+from factoryline.revenue_integrity import (
+    evaluate_revenue_integrity,
+    plan_revenue_experiment,
+    reconcile_billing_events,
+    revenue_integrity_projection,
+)
+from factoryline.revenueforge import RevenueForgeError
+import factoryline.revenueforge as revenueforge_module
+from factoryline.revenueforge import (
+    benchmark_cell,
+    build_revenue_bundle,
+    plan_growth,
+    revenueforge_projection,
+    validate_products,
+)
+from factoryline.revenue_evidence import (
+    FAILURE_SCENARIOS,
+    evaluate_failure_matrix,
+    promote_evidence_memory,
+    query_evidence_memory,
+    replay_purchase_journey,
+    sync_testflight_evidence,
+    watch_policy_drift,
+)
+from factoryline.compliance import ComplianceError, build_oscal_assessment
+from factoryline.privacy import (
+    PrivacyError,
+    bbs_status,
+    issue_bbs_credential,
+    merkle_disclosure,
+    verify_merkle_disclosure,
+    zkvm_pilot_status,
+)
+from factoryline.migration import (
+    READINESS_CATEGORIES,
+    MigrationError,
+    assess_migration_readiness,
+    build_repository_context,
+    verify_migration_readiness,
+    verify_repository_context,
+)
+from factoryline.agent_license import AUTONOMY_RANK
+from factoryline.agent_proof_bridge import (
+    _AUTONOMY,
+    _CAPABILITIES,
+    _ISOLATION,
+    _NODE_KINDS,
+    _PROVIDERS,
+    _STATUS,
+)
+from factoryline.atomic_proof_adapter import _AUTONOMY as ATOMIC_AUTONOMY
+from factoryline.atomic_proof_adapter import _CAPABILITIES as ATOMIC_CAPABILITIES
+from factoryline.atomic_proof_adapter import _ISOLATION as ATOMIC_ISOLATION
+from factoryline.atomic_proof_adapter import _STAGE_KINDS, _STAGE_STATUS
+from factoryline.lifecycle_ledger import _EVENTS, _TRACE_STAGES
+from factoryline.operations_control import _TIERS, _WORK_KINDS
+from factoryline.oracle_firewall import AUTHORITY_ORIGINS, EFFECTS, ORIGINS
+from factoryline.protocol import (
+    AgentCapability,
+    AgentProvider,
+    AgentRunStatus,
+    AuthorityOrigin,
+    AutonomyLevel,
+    IsolationBoundary,
+    LifecycleEvent,
+    OperationsEvidenceTier,
+    OperationsWorkKind,
+    RepairConsequence,
+    RepairSeverity,
+    RuleEffect,
+    SessionTraceStage,
+    WorkflowNodeKind,
+)
+from factoryline.repair_loop import _CONSEQUENCES, _SEVERITIES
+from factoryline.workspace_advisor import (
+    WORKSPACE_ADVISOR_MARKER,
+    WORKSPACE_ADVISOR_SCHEMA,
+    WorkspaceAdvisorError,
+    _path_classification,
+    inspect_workspace,
+    write_workspace_advisor_artifacts,
+)
+from factoryline.resilience import (
+    compile_temporal_resilience_plan,
+    verify_temporal_resilience_plan,
+    write_temporal_resilience_plan,
+)
+from factoryline.continuity import ContinuityPrincipal, ContinuityStore
+from factoryline.enterprise_receipts import generate_key_material
+from factoryline.gauntlet import (
+    GauntletError,
+    _card_from_core,
+    admit_gauntlet,
+    challenge_survival_card,
+    compile_gauntlet_proposal,
+    gauntlet_status,
+    run_gauntlet,
+    seal_survival_card,
+    validate_survival_card,
+    verify_gauntlet_admission,
+    verify_gauntlet_proposal,
+    verify_survival_card,
+    write_gauntlet_proposal,
+    write_survival_card_artifacts,
+)
+
 
 AGENT = {
     "schema": "factory.agent-identity.v1",
@@ -1715,3 +1842,3217 @@ def test_fleet_service_backpressure_and_aging(monkeypatch):
         service._service_submit(
             state, "tenant", "old", "caller", ({"risk": "LOW"}, "old", "input")
         )
+
+
+# Consolidated tests from tests/test_operations_control_plane.py
+
+
+def _init(tmp_path: Path) -> Path:
+    initialize_workspace(tmp_path, "acme", "owner@example.com")
+    return tmp_path
+
+
+def test_workspace_identity_and_evidence_are_tenant_bound(tmp_path: Path):
+    root = _init(tmp_path)
+    provision_identity(
+        root, "acme", "operator@example.com", "operator", actor="owner@example.com"
+    )
+    evidence = put_evidence(
+        root,
+        "acme",
+        "operator@example.com",
+        {"schema": "factory.test.v1", "tenant_id": "acme", "verdict": "PASS"},
+    )
+    assert evidence["marker"] == "EVIDENCE_RECORDED"
+    assert evidence["eops_marker"] == "EOPS_EVIDENCE_READY"
+    assert verify_workspace(root)["eops_marker"] == "EOPS_EVIDENCE_READY"
+    assert verify_workspace(root)["valid"] is True
+    with pytest.raises(EnterpriseOpsError, match="tenant"):
+        put_evidence(
+            root,
+            "other",
+            "operator@example.com",
+            {"schema": "factory.test.v1", "tenant_id": "other"},
+        )
+
+
+def test_suspended_identity_is_denied_before_mutation(tmp_path: Path):
+    root = _init(tmp_path)
+    provision_identity(
+        root,
+        "acme",
+        "operator@example.com",
+        "operator",
+        actor="owner@example.com",
+        status="suspended",
+    )
+    with pytest.raises(EnterpriseOpsError) as error:
+        put_evidence(
+            root,
+            "acme",
+            "operator@example.com",
+            {"schema": "factory.test.v1", "tenant_id": "acme"},
+        )
+    assert error.value.code == "E_IDENTITY_INACTIVE"
+    assert verify_workspace(root)["evidence"] == 0
+
+
+def test_evidence_tamper_is_detected(tmp_path: Path):
+    root = _init(tmp_path)
+    put_evidence(
+        root,
+        "acme",
+        "owner@example.com",
+        {"schema": "factory.test.v1", "tenant_id": "acme", "verdict": "PASS"},
+    )
+    db = root / ".factory" / "ops" / "evidence.db"
+    import sqlite3
+
+    with sqlite3.connect(db) as connection:
+        connection.execute(
+            "UPDATE evidence SET payload_json = ?",
+            ('{"schema":"factory.test.v1","tenant_id":"acme","verdict":"FAIL"}',),
+        )
+    result = verify_workspace(root)
+    assert result["marker"] == "OPS_WORKSPACE_TAMPERED"
+    assert any("payload hash mismatch" in item for item in result["errors"])
+
+
+def test_process_runner_requires_explicit_boundary_and_is_labelled(tmp_path: Path):
+    root = _init(tmp_path)
+    with pytest.raises(EnterpriseOpsError) as error:
+        run_proof(root, [sys.executable, "-c", "print('ok')"], backend="process")
+    assert error.value.code == "E_RUNNER_ISOLATION_REQUIRED"
+    receipt = run_proof(
+        root,
+        [
+            sys.executable,
+            "-c",
+            "import sys; print('out'); print('err', file=sys.stderr)",
+        ],
+        backend="process",
+        allow_process_boundary=True,
+    )
+    assert receipt["marker"] == "RUNNER_NOT_ISOLATED"
+    assert receipt["eops_marker"] == "EOPS_RUNNER_READY"
+    assert receipt["status"] == "passed"
+    assert receipt["authority"]["deploy"] is False
+    assert receipt["output"] == f"out{os.linesep}\nerr{os.linesep}"
+    assert receipt["output_complete"] is True
+    stdout = f"out{os.linesep}".encode()
+    stderr = f"err{os.linesep}".encode()
+    assert receipt["process_facts"]["stdout_bytes"] == len(stdout)
+    assert receipt["process_facts"]["stderr_bytes"] == len(stderr)
+    assert (
+        receipt["process_facts"]["stdout_sha256"] == hashlib.sha256(stdout).hexdigest()
+    )
+    assert (
+        receipt["process_facts"]["stderr_sha256"] == hashlib.sha256(stderr).hexdigest()
+    )
+    assert receipt["process_facts"]["cleanup_confirmed"] is True
+    assert receipt["process_facts"]["capture_cleanup_confirmed"] is True
+    assert receipt["process_facts"]["capture_limit_bytes_per_stream"] == 8 * 1024 * 1024
+    assert receipt["container_cleanup"] == "NOT_APPLICABLE"
+
+
+def test_docker_unavailable_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    root = _init(tmp_path)
+    monkeypatch.setattr("factoryline.enterprise_ops.shutil.which", lambda name: None)
+    with pytest.raises(EnterpriseOpsError) as error:
+        run_proof(root, ["python", "-c", "print('ok')"], backend="docker")
+    assert error.value.code == "E_RUNNER_BACKEND_UNAVAILABLE"
+
+
+@pytest.mark.parametrize("length,status", [(1024, "passed"), (1025, "incomplete")])
+def test_proof_runner_truncated_output_cannot_pass(
+    tmp_path, monkeypatch, length, status
+):
+    root = _init(tmp_path)
+    monkeypatch.setattr(
+        "factoryline.enterprise_ops._execute_runner",
+        lambda *args: {
+            "facts": {
+                "exit_code": 0,
+                "timed_out": False,
+                "launch_error": False,
+                "output_limit_exceeded": False,
+                "cleanup_confirmed": True,
+            },
+            "stdout": "x" * length,
+            "stderr": "",
+            "capture_cleanup_confirmed": True,
+            "capture_read_complete": True,
+        },
+    )
+    receipt = run_proof(
+        root,
+        ["python", "-c", "pass"],
+        backend="process",
+        allow_process_boundary=True,
+        output_limit=1024,
+    )
+    assert receipt["status"] == status
+    assert receipt["output_truncated"] is (length > 1024)
+    assert receipt["output_complete"] is (length <= 1024)
+
+
+def test_process_runner_output_overflow_is_bounded_and_incomplete(tmp_path: Path):
+    root = _init(tmp_path)
+    command = (
+        "import sys; chunk=b'x'*65536; "
+        "[sys.stdout.buffer.write(chunk) for _ in range(129)]"
+    )
+    receipt = run_proof(
+        root,
+        [sys.executable, "-c", command],
+        backend="process",
+        allow_process_boundary=True,
+        timeout_seconds=30,
+    )
+    facts = receipt["process_facts"]
+    assert receipt["status"] == "incomplete"
+    assert facts["output_limit_exceeded"] is True
+    assert facts["stdout_bytes"] > facts["capture_limit_bytes_per_stream"]
+    assert len(facts["stdout_sha256"]) == 64
+    if not facts["cleanup_confirmed"]:
+        print("process_facts=" + json.dumps(facts, sort_keys=True))
+    assert facts["cleanup_confirmed"] is True, facts
+    assert facts["capture_cleanup_confirmed"] is True
+    assert receipt["output_complete"] is False
+    assert not list((root / ".factory" / "ops").glob(".proof-capture-*"))
+
+
+def test_reader_join_uses_one_cleanup_deadline_and_preserves_unknown_cleanup(
+    monkeypatch,
+):
+    import factoryline.runtime_audit_process as runtime_process
+
+    class Reader:
+        def __init__(self, finishes_at):
+            self.finishes_at = finishes_at
+            self.join_timeouts = []
+
+        def join(self, timeout):
+            self.join_timeouts.append(timeout)
+            if clock[0] < self.finishes_at:
+                clock[0] = min(self.finishes_at, clock[0] + timeout)
+
+        def is_alive(self):
+            return clock[0] < self.finishes_at
+
+    clock = [0.0]
+    monkeypatch.setattr(runtime_process.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(runtime_process.time, "sleep", lambda duration: None)
+    monkeypatch.setattr(
+        runtime_process.assembly_process, "CLEANUP_TIMEOUT_SECONDS", 10.0
+    )
+    cleanup_calls = []
+    monkeypatch.setattr(
+        runtime_process, "_stop", lambda child: cleanup_calls.append(child) or True
+    )
+    child = object()
+    readers = [Reader(5.0), Reader(11.0)]
+
+    cleanup, closed = runtime_process._join_stream_readers(child, readers, False)
+
+    assert cleanup is False
+    assert closed is False
+    assert cleanup_calls == [child]
+    assert readers[0].join_timeouts == [10.0, 0.0]
+    assert readers[1].join_timeouts == [5.0, 0.0]
+
+    clock[0] = 0.0
+    ready_readers = [Reader(2.0), Reader(4.0)]
+    cleanup, closed = runtime_process._join_stream_readers(child, ready_readers, True)
+    assert cleanup is True
+    assert closed is True
+    assert cleanup_calls == [child]
+
+
+@contextmanager
+def _ready_timeout_child(root, monkeypatch):
+    """Test output retention after readiness; startup deadline is tested separately."""
+    from factoryline import runtime_audit_process as runtime_process
+
+    ready = root / "child-ready"
+    argv = [
+        sys.executable,
+        "-I",
+        "-S",
+        "-c",
+        "import time; from pathlib import Path; print('started', flush=True); "
+        f"Path({str(ready)!r}).write_text('ready'); time.sleep(30)",
+    ]
+    environment = os.environ.copy()
+    child = runtime_process._launch(argv, root, environment)
+    unit = runtime_process._cleanup_unit(child)
+    handed_off = False
+    try:
+        readiness_deadline = time.monotonic() + 10
+        while not ready.exists() and child.poll() is None:
+            assert time.monotonic() < readiness_deadline, "fixture child never ready"
+            time.sleep(0.01)
+        assert ready.exists() and child.poll() is None
+
+        def handoff(actual, cwd, env):
+            nonlocal handed_off
+            assert actual == argv and cwd == root and env == environment
+            assert not handed_off and child.poll() is None
+            handed_off = True
+            return child
+
+        with monkeypatch.context() as launch_patch:
+            launch_patch.setattr(runtime_process, "_launch", handoff)
+            yield argv
+        assert handed_off
+    finally:
+        # Restore the launch surface before cleaning the real owned process.
+        try:
+            try:
+                if child.poll() is None:
+                    runtime_process._stop(child)
+            finally:
+                child.wait(timeout=10)
+        finally:
+            try:
+                try:
+                    if child.stdout is not None:
+                        child.stdout.close()
+                finally:
+                    if child.stderr is not None:
+                        child.stderr.close()
+            finally:
+                if unit is not None:
+                    unit.close()
+
+
+def test_process_runner_timeout_is_not_a_pass(tmp_path: Path, monkeypatch):
+    root = _init(tmp_path)
+    with _ready_timeout_child(root, monkeypatch) as argv:
+        receipt = run_proof(
+            root,
+            argv,
+            backend="process",
+            allow_process_boundary=True,
+            timeout_seconds=1,
+        )
+    assert receipt["status"] == "timeout"
+    assert receipt["process_facts"]["timed_out"] is True
+    assert receipt["process_facts"]["cleanup_confirmed"] is True
+    assert receipt["output"].startswith("started")
+    assert receipt["output_complete"] is False
+
+
+def test_bounded_runner_delivers_binary_stdin_and_closes_it(tmp_path):
+    from factoryline.runtime_audit_process import run_bounded_command
+
+    payload = b"first\x00second\x00"
+    target = tmp_path / "stdout.bin"
+    facts = run_bounded_command(
+        [
+            sys.executable,
+            "-c",
+            "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())",
+        ],
+        tmp_path,
+        10,
+        tmp_path,
+        stdout_path=target,
+        stdin_data=payload,
+    )
+    assert target.read_bytes() == payload
+    assert (facts["exit_code"], facts["cleanup_confirmed"]) == (0, True)
+
+
+def test_bounded_runner_refuses_oversized_stdin_before_capture(tmp_path, monkeypatch):
+    from factoryline import runtime_audit_process
+
+    monkeypatch.setattr(runtime_audit_process, "MAX_OUTPUT", 8)
+    target = tmp_path / "stdout.bin"
+    with pytest.raises(
+        runtime_audit_process.RuntimeAuditError,
+        match="E_NATIVE_BUDGET.*command input exceeds byte budget",
+    ):
+        runtime_audit_process.run_bounded_command(
+            [sys.executable, "-c", "pass"],
+            tmp_path,
+            10,
+            tmp_path,
+            stdout_path=target,
+            stdin_data=b"oversized input",
+        )
+    assert not target.exists()
+
+
+def test_process_runner_deadline_is_established_before_launch(tmp_path, monkeypatch):
+    """A slow unprepared launch consumes the signed wall deadline."""
+    from factoryline import enterprise_ops as ops
+    from types import SimpleNamespace
+
+    root = _init(tmp_path)
+    clock = [100.0]
+    child = SimpleNamespace(poll=lambda: 0, stdout=None, stderr=None)
+    argv = [sys.executable, "-c", "pass"]
+    monkeypatch.setattr(ops.time, "monotonic", lambda: clock[0])
+
+    def delayed_launch(actual, cwd, environment):
+        assert actual == argv and cwd == root and environment == os.environ.copy()
+        clock[0] = 102.0
+        return child
+
+    def observe_deadline(
+        actual, facts, timeout, deadline, started, stdout, stderr, cancel
+    ):
+        assert actual is child and timeout == 1 and cancel is None
+        assert deadline == 101.0 and started == 102.0
+        assert deadline < started
+        stdout.close()
+        stderr.close()
+        return {**facts, "timed_out": True, "cleanup_confirmed": True}
+
+    monkeypatch.setattr(ops._runtime_process, "_launch", delayed_launch)
+    monkeypatch.setattr(ops._runtime_process, "_run_child_bounded", observe_deadline)
+    execution = ops._execute_runner(argv, root, timeout_seconds=1)
+    assert execution["facts"]["timed_out"] is True
+    assert execution["capture_cleanup_confirmed"] is True
+
+
+@pytest.mark.parametrize(
+    "fact_changes,cleanup,read_complete,expected",
+    [
+        ({"output_limit_exceeded": True}, True, True, "incomplete"),
+        ({"output_limit_exceeded": True, "exit_code": 120}, True, True, "incomplete"),
+        ({"cleanup_confirmed": False}, True, True, "incomplete"),
+        ({}, False, True, "incomplete"),
+        ({}, True, False, "incomplete"),
+    ],
+)
+def test_runner_terminal_facts_gate_green_status(
+    tmp_path, monkeypatch, fact_changes, cleanup, read_complete, expected
+):
+    root = _init(tmp_path)
+    facts = {
+        "exit_code": 0,
+        "timed_out": False,
+        "launch_error": False,
+        "output_limit_exceeded": False,
+        "cleanup_confirmed": True,
+    }
+    facts.update(fact_changes)
+    monkeypatch.setattr(
+        "factoryline.enterprise_ops._execute_runner",
+        lambda *args: {
+            "facts": facts,
+            "stdout": "ok\n",
+            "stderr": "",
+            "capture_cleanup_confirmed": cleanup,
+            "capture_read_complete": read_complete,
+        },
+    )
+    receipt = run_proof(
+        root,
+        [sys.executable, "-c", "pass"],
+        backend="process",
+        allow_process_boundary=True,
+    )
+    assert receipt["status"] == expected
+
+
+def test_aborted_docker_cli_does_not_claim_container_cleanup(tmp_path, monkeypatch):
+    root = _init(tmp_path)
+    monkeypatch.setattr(
+        "factoryline.enterprise_ops._runner_argv",
+        lambda *args: (
+            ["docker", "run", "--rm", "image", "command"],
+            {"backend": "docker", "isolation": "container"},
+        ),
+    )
+    monkeypatch.setattr(
+        "factoryline.enterprise_ops._execute_runner",
+        lambda *args: {
+            "facts": {
+                "exit_code": 0,
+                "timed_out": True,
+                "launch_error": False,
+                "output_limit_exceeded": False,
+                "cleanup_confirmed": True,
+            },
+            "stdout": "",
+            "stderr": "",
+            "capture_cleanup_confirmed": True,
+            "capture_read_complete": True,
+        },
+    )
+    receipt = run_proof(
+        root,
+        ["command"],
+        backend="docker",
+        timeout_seconds=1,
+    )
+    assert receipt["status"] == "timeout"
+    assert receipt["container_cleanup"] == "NOT_INDEPENDENTLY_VERIFIED"
+
+
+def test_spawn_error_does_not_disclose_absolute_path(tmp_path: Path):
+    root = _init(tmp_path)
+    missing = tmp_path / "missing-proof-executable.exe"
+    with pytest.raises(EnterpriseOpsError) as error:
+        run_proof(
+            root,
+            [str(missing)],
+            backend="process",
+            allow_process_boundary=True,
+        )
+    assert error.value.code == "E_RUNNER_EXECUTION"
+    assert str(tmp_path) not in str(error.value)
+
+
+def test_runner_rejects_capture_root_symlink_before_creating_outside(
+    tmp_path: Path,
+):
+    workspace = tmp_path / "workspace"
+    outside = tmp_path / "outside"
+    workspace.mkdir()
+    outside.mkdir()
+    try:
+        (workspace / ".factory").symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlinks are unavailable: {exc}")
+
+    with pytest.raises(EnterpriseOpsError) as error:
+        _execute_runner([sys.executable, "-c", "pass"], workspace, 1)
+
+    assert error.value.code == "E_RUNNER_CAPTURE"
+    assert not (outside / "ops").exists()
+
+
+def test_required_checks_reject_truncated_passed_receipt(tmp_path):
+    root = _init(tmp_path)
+    (root / "src.py").write_text("value = 1\n")
+    receipt = root / "proof.json"
+    receipt.write_text(
+        json.dumps(
+            {
+                "status": "passed",
+                "output_truncated": True,
+                "changed_paths": ["src.py"],
+            }
+        )
+    )
+    result = evaluate_required_checks(root, ["src.py"], proof_receipts=["proof.json"])
+    assert result["decision"] == "REVIEW_REQUIRED"
+    assert result["missing"] == ["src.py"]
+
+
+def test_required_checks_report_missing_and_ready(tmp_path: Path):
+    root = _init(tmp_path)
+    changed = root / "src.py"
+    changed.write_text("print('x')", encoding="utf-8")
+    missing = evaluate_required_checks(root, ["src.py"])
+    assert missing["decision"] == "REVIEW_REQUIRED"
+    assert missing["eops_marker"] == "EOPS_CHECK_READY"
+    receipt = root / "receipt.json"
+    receipt.write_text(
+        json.dumps(
+            {
+                "verified": True,
+                "changed_paths": ["src.py"],
+                "created_at": "2999-01-01T00:00:00+00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    ready = evaluate_required_checks(root, ["src.py"], proof_receipts=[str(receipt)])
+    assert ready["decision"] == "READY_FOR_HUMAN_REVIEW"
+    assert ready["authority"]["merge"] is False
+
+
+def test_outcomes_are_hash_linked_and_otel_export_is_metadata_only(tmp_path: Path):
+    root = _init(tmp_path)
+    record_outcome(
+        root,
+        "acme",
+        "owner@example.com",
+        service="api",
+        environment="prod",
+        result="deployed",
+        duration_ms=42,
+        deployed=True,
+    )
+    record_outcome(
+        root,
+        "acme",
+        "owner@example.com",
+        service="api",
+        environment="prod",
+        result="rolled_back",
+        duration_ms=12,
+        rollback=True,
+    )
+    summary = outcome_summary(root)
+    assert summary["integrity"]["valid"] is True
+    assert summary["deployments"] == 1
+    assert summary["rollbacks"] == 1
+    assert (
+        record_outcome(
+            root,
+            "acme",
+            "owner@example.com",
+            service="api",
+            environment="prod",
+            result="success",
+            duration_ms=1,
+        )["eops_marker"]
+        == "EOPS_OUTCOME_READY"
+    )
+    exported = export_otel(root, root / "otel.json")
+    assert exported["events"] == 3
+    assert "prompts" in exported["disclosure"]
+
+
+def _one_outcome_root(tmp_path: Path) -> Path:
+    root = _init(tmp_path)
+    record_outcome(
+        root,
+        "acme",
+        "owner@example.com",
+        service="api",
+        environment="prod",
+        result="deployed",
+        duration_ms=42,
+        deployed=True,
+    )
+    return root
+
+
+def _loopback_collector(received: list, reply: bytes = b"") -> Any:
+    import http.server
+
+    class Collector(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            received.append((self.path, json.loads(body)))
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+
+        def log_message(self, *args):
+            return None
+
+    return http.server.HTTPServer(("127.0.0.1", 0), Collector)
+
+
+def test_otel_push_posts_only_resource_spans_to_v1_traces(tmp_path: Path):
+    import threading
+
+    root, received = _one_outcome_root(tmp_path), []
+    server = _loopback_collector(received)
+    thread = threading.Thread(target=server.handle_request)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    pushed = push_otel(root, root / "otel.json", url)
+    thread.join(5)
+    server.server_close()
+    assert (pushed["marker"], pushed["status"]) == ("OTEL_EXPORT_PUSHED", 200)
+    assert [(path, set(body)) for path, body in received] == [
+        ("/v1/traces", {"resourceSpans"})
+    ]
+
+
+def _push_once(root: Path, reply: bytes = b"") -> tuple[Any, list]:
+    import threading
+
+    received: list = []
+    server = _loopback_collector(received, reply)
+    thread = threading.Thread(target=server.handle_request)
+    thread.start()
+    try:
+        return push_otel(
+            root, root / "otel.json", f"http://127.0.0.1:{server.server_port}"
+        ), received
+    finally:
+        thread.join(5)
+        server.server_close()
+
+
+def test_otel_push_to_loopback_ignores_an_environment_proxy(tmp_path, monkeypatch):
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    pushed, received = _push_once(_one_outcome_root(tmp_path))
+    assert pushed["status"] == 200 and len(received) == 1
+
+
+def test_otel_push_fails_when_the_collector_rejects_spans(tmp_path: Path):
+    from factoryline.enterprise_ops import _otlp_rejected_spans
+
+    reply = json.dumps({"partialSuccess": {"rejectedSpans": "1"}}).encode()
+    with pytest.raises(EnterpriseOpsError) as error:
+        _push_once(_one_outcome_root(tmp_path), reply)
+    assert error.value.code == "E_OTEL_PUSH_FAILED"
+    assert (_otlp_rejected_spans(b""), _otlp_rejected_spans(b"not json")) == (0, 0)
+
+
+def test_otel_spans_carry_otlp_ids_and_end_time(tmp_path: Path):
+    root = _one_outcome_root(tmp_path)
+    exported = export_otel(root, root / "otel.json")
+    span = exported["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+    assert (len(span["traceId"]), len(span["spanId"])) == (32, 16)
+    assert span["endTimeUnixNano"] - span["startTimeUnixNano"] == 42_000_000
+    assert (span["kind"], span["status"]["code"]) == (1, 1)  # OTLP/JSON integer enums
+
+
+def test_otel_push_fails_instead_of_following_a_redirect(tmp_path: Path):
+    import http.server
+    import threading
+
+    from factoryline.enterprise_ops import _RefuseRedirect
+
+    class Redirector(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.1:9/elsewhere")
+            self.end_headers()
+
+        def log_message(self, *args):
+            return None
+
+    root = _one_outcome_root(tmp_path)
+    server = http.server.HTTPServer(("127.0.0.1", 0), Redirector)
+    thread = threading.Thread(target=server.handle_request)
+    thread.start()
+    with pytest.raises(EnterpriseOpsError) as error:
+        push_otel(root, root / "otel.json", f"http://127.0.0.1:{server.server_port}")
+    thread.join(5)
+    server.server_close()
+    assert error.value.code == "E_OTEL_PUSH_FAILED"
+    assert _RefuseRedirect().redirect_request(None, None, 302, "", {}, "x") is None
+
+
+def test_otlp_traces_url_appends_the_traces_path_once():
+    from factoryline.enterprise_ops import _otlp_endpoint_parts, _otlp_traces_url
+
+    assert (
+        _otlp_endpoint_parts("https://collector.example.com").hostname
+        == "collector.example.com"
+    )
+
+    base = "https://collector.example.com:4318"
+    assert _otlp_traces_url(base + "/") == base + "/v1/traces"
+    assert _otlp_traces_url(base + "/v1/traces") == base + "/v1/traces"
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://collector.example.com",
+        "https://user:pw@collector.example.com",
+        "https://collector.example.com/?token=x",
+        "https:///v1/traces",
+        "https://[::1/v1/traces",
+    ],
+)
+def test_otel_push_rejects_unsafe_endpoints(tmp_path: Path, endpoint: str):
+    root = _one_outcome_root(tmp_path)
+    with pytest.raises(EnterpriseOpsError) as error:
+        push_otel(root, root / "otel.json", endpoint)
+    assert error.value.code == "E_OTEL_ENDPOINT_INVALID"
+
+
+def test_sla_requires_all_seven_explicit_gates(tmp_path: Path):
+    root = _init(tmp_path)
+    proposed = evaluate_sla(root)
+    assert proposed["status"] == "PROPOSED"
+    assert proposed["eops_marker"] == "EOPS_SLA_READY"
+    assert len(proposed["missing_gates"]) == 7
+    manifest = {
+        "gates": {
+            name: {"verified": True, "evidence": f"receipt-{name}"}
+            for name in proposed["gates"]
+        }
+    }
+    manifest["gates"]["signed_acceptance"]["signature_sha256"] = "a" * 64
+    path = tmp_path / "sla.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    ready = evaluate_sla(root, path)
+    assert ready["status"] == "READY_FOR_CONTRACT"
+    assert ready["active"] is False
+
+
+def test_export_and_status_keep_authority_explicit(tmp_path: Path):
+    root = _init(tmp_path)
+    output = export_evidence(root, tmp_path / "evidence-export.json")
+    assert output["marker"] == "OPS_EXPORT_WRITTEN"
+    status = workspace_status(root)
+    assert status["marker"] == "OPS_STATUS_READY"
+    assert status["eops_marker"] == "EOPS_GOLDEN_READY"
+    assert set(status["markers"]) == {
+        "EOPS_EVIDENCE_READY",
+        "EOPS_IDENTITY_READY",
+        "EOPS_RUNNER_READY",
+        "EOPS_CHECK_READY",
+        "EOPS_OUTCOME_READY",
+        "EOPS_SLA_READY",
+        "EOPS_GOLDEN_READY",
+    }
+    assert status["checks"]["decision"] == "NOT_EVALUATED"
+    assert status["authority"]["merge"] is False
+    assert status["authority"]["sla_activation"] is False
+
+
+# ---------------------------------------------------------------------------
+# Entitlement webhook hardening (ordering, deletion-wins, sub-scoped revoke,
+# trust-root pinning) — review-driven regression coverage.
+# ---------------------------------------------------------------------------
+
+
+def _state(tmp_path):
+    from factoryline.cli_enterprise import ServiceState
+
+    st = ServiceState(tmp_path / "state.json")
+    st.load()
+    return st
+
+
+def _env(envelope_id: str = "e1"):
+    return {
+        "schema": "factory.commercial.entitlement.v1",
+        "entitlement_id": envelope_id,
+        "payload": {},
+        "signatures": [],
+    }
+
+
+def test_late_active_after_deletion_never_restores(tmp_path):
+    st = _state(tmp_path)
+    # deletion at t=200
+    r = st.apply_subscription_event(
+        subscription_id="sub_A", created=200, customer_id="cus_1", kind="deleted"
+    )
+    assert r["applied"] is True
+    # late ACTIVE update created at t=100 arrives after: must be refused
+    r = st.apply_subscription_event(
+        subscription_id="sub_A",
+        created=100,
+        customer_id="cus_1",
+        kind="active",
+        envelope=_env(),
+    )
+    assert r["applied"] is False and r["reason"] == "deletion_wins"
+    assert st.entitlement_for("cus_1") is None
+
+
+def test_stale_replay_of_older_active_is_ignored(tmp_path):
+    st = _state(tmp_path)
+    assert st.apply_subscription_event(
+        subscription_id="sub_A",
+        created=100,
+        customer_id="cus_1",
+        kind="active",
+        envelope=_env("v1"),
+    )["applied"]
+    # replay of an older event must not overwrite newer state
+    r = st.apply_subscription_event(
+        subscription_id="sub_A",
+        created=50,
+        customer_id="cus_1",
+        kind="active",
+        envelope=_env("v0"),
+    )
+    assert r["applied"] is False and r["reason"] == "stale_event"
+    assert st.entitlement_for("cus_1")["entitlement_id"] == "v1"
+
+
+def test_newer_active_after_deletion_restores(tmp_path):
+    st = _state(tmp_path)
+    st.apply_subscription_event(
+        subscription_id="sub_A", created=200, customer_id="cus_1", kind="deleted"
+    )
+    r = st.apply_subscription_event(
+        subscription_id="sub_A",
+        created=300,
+        customer_id="cus_1",
+        kind="active",
+        envelope=_env("v2"),
+    )
+    assert r["applied"] is True
+    assert st.entitlement_for("cus_1")["entitlement_id"] == "v2"
+
+
+def test_revocation_is_subscription_scoped_not_customer(tmp_path):
+    st = _state(tmp_path)
+    st.apply_subscription_event(
+        subscription_id="sub_A",
+        created=10,
+        customer_id="cus_1",
+        kind="active",
+        envelope=_env("A"),
+    )
+    st.apply_subscription_event(
+        subscription_id="sub_B",
+        created=11,
+        customer_id="cus_1",
+        kind="active",
+        envelope=_env("B"),
+    )
+    # deleting sub A must NOT revoke the still-active sub B
+    r = st.apply_subscription_event(
+        subscription_id="sub_A", created=12, customer_id="cus_1", kind="deleted"
+    )
+    assert r["applied"] is True
+    active = st.entitlement_for("cus_1")
+    assert active is not None and active["entitlement_id"] == "B"
+
+
+def test_service_state_helpers_persist_subject_and_entitlement_lifecycle(tmp_path):
+    st = _state(tmp_path)
+    st.record_subject(customer_id="cus_1", subject="owner@example.test")
+    envelope = _env("active")
+    st.store_entitlement(
+        customer_id="cus_1", subscription_id="sub_1", envelope=envelope
+    )
+    assert st.subject_for("cus_1") == "owner@example.test"
+    assert st.active_entitlements_for("cus_1") == envelope
+
+    st.apply_subscription_event(
+        subscription_id="sub_1",
+        created=100,
+        customer_id="cus_1",
+        kind="active",
+        envelope=envelope,
+    )
+    assert st.subscription_state("sub_1")["last_event_created"] == 100
+    assert st.is_stale_subscription_event("sub_1", 100)
+    assert not st.is_stale_subscription_event("sub_1", 101)
+
+    st.store_entitlement(customer_id="cus_legacy", envelope=_env("legacy"))
+    assert st.revoke_entitlement(customer_id="cus_legacy")
+    assert not st.revoke_entitlement(customer_id="cus_missing")
+    assert st.entitlement_for("cus_legacy") is None
+
+    reloaded = _state(tmp_path)
+    assert reloaded.subject_for("cus_1") == "owner@example.test"
+    assert reloaded.active_entitlements_for("cus_1") == envelope
+
+
+def test_cli_enterprise_service_delegates_to_http_server(monkeypatch):
+    from types import SimpleNamespace
+
+    from factoryline import cli_enterprise, entitlement_http_server
+
+    config = SimpleNamespace(host="127.0.0.1", port=0)
+    received = []
+    monkeypatch.setattr(
+        entitlement_http_server, "run_service", lambda value: received.append(value)
+    )
+
+    cli_enterprise.run_service(config)
+
+    assert received == [config]
+
+
+def test_entitlement_http_server_closes_after_keyboard_interrupt(monkeypatch):
+    from types import SimpleNamespace
+
+    from factoryline import entitlement_http_server
+
+    instances = []
+
+    class InterruptedServer:
+        def __init__(self, config):
+            self.config = config
+            self.closed = False
+            instances.append(self)
+
+        def serve_forever(self):
+            raise KeyboardInterrupt
+
+        def server_close(self):
+            self.closed = True
+
+    monkeypatch.setattr(
+        entitlement_http_server, "EntitlementHTTPServer", InterruptedServer
+    )
+    entitlement_http_server.run_service(SimpleNamespace(host="127.0.0.1", port=0))
+
+    assert len(instances) == 1
+    assert instances[0].closed
+
+
+def test_scan_home_and_scan_workflow_id_are_stable_and_scope_aware(tmp_path):
+    from factoryline.enterprise_enforcement import scan_home, scan_workflow_id
+
+    root = tmp_path / "workspace"
+    expected_home = tmp_path / "commercial" / "scans"
+    assert scan_home(tmp_path / "commercial") == expected_home
+
+    identity = scan_workflow_id(root=root, staged=True, deep=False, period="2026-12")
+    assert identity == scan_workflow_id(
+        root=root, staged=True, deep=False, period="2026-12"
+    )
+    assert identity != scan_workflow_id(
+        root=root, staged=False, deep=False, period="2026-12"
+    )
+    assert identity != scan_workflow_id(
+        root=root, staged=True, deep=True, period="2026-12"
+    )
+    assert identity != scan_workflow_id(
+        root=root, staged=True, deep=False, period="2027-01"
+    )
+
+
+def test_concurrent_out_of_order_delivery_keeps_deletion_wins(tmp_path):
+    import threading
+
+    st = _state(tmp_path)
+    results = []
+
+    def deliver(kind, created):
+        results.append(
+            st.apply_subscription_event(
+                subscription_id="sub_A",
+                created=created,
+                customer_id="cus_1",
+                kind=kind,
+                envelope=_env(f"v{created}") if kind == "active" else None,
+            )
+        )
+
+    threads = [
+        threading.Thread(target=deliver, args=("deleted", 200)),
+        threading.Thread(target=deliver, args=("active", 100)),
+        threading.Thread(target=deliver, args=("active", 150)),
+        threading.Thread(target=deliver, args=("active", 120)),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    # regardless of arrival order, the t=200 deletion wins over all older actives
+    assert st.entitlement_for("cus_1") is None
+    applied_active = [
+        r
+        for r in results
+        if r.get("applied") and r.get("reason") == "entitlement_stored"
+    ]
+    # no older active may survive the tombstone
+    for _ in applied_active:
+        assert st.entitlement_for("cus_1") is None
+
+
+def test_import_entitlement_rejects_unpinned_trust_root(tmp_path, monkeypatch):
+    import json
+
+    from factoryline.enterprise_receipts import (
+        CommercialEntitlementError,
+        import_entitlement,
+    )
+
+    envelope = tmp_path / "env.json"
+    root = tmp_path / "root.json"
+    envelope.write_text(json.dumps({"x": 1}), encoding="utf-8")
+    root.write_text(json.dumps({"keys": []}), encoding="utf-8")
+
+    # An unrecognized root must fail even without any environment settings.
+    monkeypatch.delenv("FACTORY_COMMERCIAL_ALLOW_UNPINNED", raising=False)
+    monkeypatch.delenv("FACTORY_COMMERCIAL_TRUST_PIN", raising=False)
+    try:
+        import_entitlement(envelope, trust_root_path=root, home=tmp_path / "h")
+        raise AssertionError("expected E_TRUST_ROOT_UNPINNED")
+    except CommercialEntitlementError as exc:
+        assert exc.code == "E_TRUST_ROOT_UNPINNED"
+
+    # a supplied root != pin must be rejected even with a pin configured
+    monkeypatch.setenv("FACTORY_COMMERCIAL_TRUST_PIN", "0" * 64)
+    try:
+        import_entitlement(envelope, trust_root_path=root, home=tmp_path / "h")
+        raise AssertionError("expected E_TRUST_ROOT_UNPINNED for mismatch")
+    except CommercialEntitlementError as exc:
+        assert exc.code == "E_TRUST_ROOT_UNPINNED"
+
+
+def test_precommit_hook_uses_staged_unmetered_scan():
+    from factoryline.cli_first_lap import _precommit_configuration
+
+    config = _precommit_configuration()
+    assert "factory check --staged" in config
+    assert "--static-only" not in config
+
+
+def test_subject_matching_is_case_and_space_insensitive():
+    from factoryline.enterprise_receipts import subject_matches
+
+    assert subject_matches("User@Example.COM ", "user@example.com")
+    assert subject_matches("user@example.com", " USER@example.com")
+    assert not subject_matches("a@example.com", "b@example.com")
+
+
+def test_expired_entitlement_is_diagnosed_separately(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    from factoryline import enterprise_receipts as er
+
+    now = datetime.now(timezone.utc)
+    ent = er.Entitlement(
+        entitlement_id="ent-1",
+        subject="a@example.com",
+        product=er.PRODUCT,
+        version_min="0.0.0",
+        version_max="99.99.99",
+        seats=1,
+        not_before=now - timedelta(days=40),
+        not_after=now - timedelta(days=1),
+        payload_sha256="x",
+    )
+    found = er.expired_entitlement_for(
+        [ent], subject="A@example.com ", product=er.PRODUCT, version="0.52.4"
+    )
+    assert found is not None
+    covering = er.covering_entitlement(
+        [ent], subject="a@example.com", product=er.PRODUCT, version="0.52.4", now=now
+    )
+    assert covering is None
+
+
+# Consolidated tests from tests/test_operations_control_plane.py
+
+
+@pytest.mark.parametrize("schema", [None, "contract"])
+@pytest.mark.parametrize("extra_byte", [0, 1])
+def test_shared_appforge_reader_keeps_exact_size_boundary(tmp_path, schema, extra_byte):
+    from factoryline.appforge_device_reality import _read
+
+    source = tmp_path / "evidence.json"
+    raw = json.dumps({"schema": schema}).encode("utf-8")
+    source.write_bytes(raw + b" " * (1_048_576 + extra_byte - len(raw)))
+    if extra_byte:
+        with pytest.raises(
+            RevenueForgeError, match="JSON input exceeds 1 MiB"
+        ) as error:
+            _read(tmp_path, source, schema)
+        assert error.value.code == "APPFORGE_DEVICE_REALITY_INPUT_TOO_LARGE"
+    else:
+        assert _read(tmp_path, source, schema) == ({"schema": schema}, source.resolve())
+
+
+@pytest.mark.parametrize("raw", ["[]", '{"schema":"different"}'])
+def test_explicit_none_schema_still_checks_shape_and_value(tmp_path, raw):
+    from factoryline.appforge_device_reality import _read
+
+    source = tmp_path / "evidence.json"
+    source.write_text(raw, encoding="utf-8")
+    with pytest.raises(RevenueForgeError, match="expected None") as error:
+        _read(tmp_path, source, None)
+    assert error.value.code == "APPFORGE_DEVICE_REALITY_SCHEMA_REJECTED"
+
+
+def _manifest() -> dict:
+    """Return a valid monetization manifest."""
+    return {
+        "app": {"name": "Example", "bundle_id": "com.example.app"},
+        "products": [
+            {
+                "id": "com.example.pro.monthly",
+                "display_name": "Pro",
+                "type": "auto_renewable",
+                "duration": "P1M",
+                "group": "pro",
+                "entitlements": ["pro"],
+            }
+        ],
+        "paywall": {
+            "value_before_price": True,
+            "price_and_duration_before_cta": True,
+            "single_primary_cta": True,
+            "restore_purchases": True,
+            "patterns": [],
+        },
+        "legal": {
+            "privacy_policy_url": "https://example.com/privacy",
+            "terms_url": "https://example.com/terms",
+        },
+        "privacy": {"purchase_history_linked": True, "purpose": "app_functionality"},
+    }
+
+
+def _write_yaml(path: Path, value: dict) -> Path:
+    """Write a YAML fixture."""
+    path.write_text(yaml.safe_dump(value, sort_keys=True), encoding="utf-8")
+    return path
+
+
+def _write_json(path: Path, value: object) -> Path:
+    """Write a JSON fixture."""
+    path.write_text(json.dumps(value, indent=2, sort_keys=True), encoding="utf-8")
+    return path
+
+
+def _events(*, conflict: bool = False, refund: bool = False) -> dict:
+    """Build verified, build-bound billing observations."""
+    events = [
+        {
+            "event_id": "purchase-1",
+            "provider": "app_store",
+            "transaction_id": "tx-1",
+            "event_type": "purchase",
+            "product_id": "com.example.pro.monthly",
+            "entitlement": "pro",
+            "occurred_at": "2026-09-13T12:00:00Z",
+            "verified": True,
+        },
+        {
+            "event_id": "purchase-1-retry",
+            "provider": "app_store",
+            "transaction_id": "tx-1",
+            "event_type": "purchase",
+            "product_id": "com.example.pro.monthly",
+            "entitlement": "pro",
+            "occurred_at": "2026-09-13T12:00:00Z",
+            "verified": True,
+        },
+    ]
+    if conflict:
+        events[1]["product_id"] = "com.example.other"
+    if refund:
+        events.append(
+            {
+                "event_id": "refund-1",
+                "provider": "app_store",
+                "transaction_id": "tx-1",
+                "event_type": "refund",
+                "product_id": "com.example.pro.monthly",
+                "entitlement": "pro",
+                "occurred_at": "2026-09-14T12:00:00Z",
+                "verified": True,
+            }
+        )
+    return {
+        "build": {
+            "id": "build-42",
+            "bundle_id": "com.example.app",
+            "environment": "testflight",
+        },
+        "events": events,
+    }
+
+
+def test_reconcile_collapses_retry_and_revokes_refund(tmp_path: Path) -> None:
+    """Collapse an exact retry and apply a refund transition deterministically."""
+    products = _write_yaml(tmp_path / "products.yaml", _manifest())
+    events = _write_json(tmp_path / "events.json", _events(refund=True))
+    result = reconcile_billing_events(
+        tmp_path,
+        products,
+        events,
+        Path(".factory/revenueforge/default/billing-ledger.json"),
+    )
+    assert result["marker"] == "REVENUEFORGE_BILLING_RECONCILED"
+    assert result["verdict"] == "PASS"
+    assert result["summary"]["duplicates"] == 1
+    assert result["grant_candidates"] == []
+    assert result["entitlement_states"][0]["state"] == "inactive"
+    assert all(value is False for value in result["authority"].values())
+
+
+def test_reconcile_conflict_emits_no_grant(tmp_path: Path) -> None:
+    """Block a conflicting idempotency retry and suppress grant candidates."""
+    value = _manifest()
+    value["products"].append(
+        {
+            "id": "com.example.team.monthly",
+            "display_name": "Team",
+            "type": "auto_renewable",
+            "duration": "P1M",
+            "group": "team",
+            "entitlements": ["team"],
+        }
+    )
+    products = _write_yaml(tmp_path / "products.yaml", value)
+    events_value = _events()
+    events_value["events"][1]["product_id"] = "com.example.team.monthly"
+    events_value["events"][1]["entitlement"] = "team"
+    events = _write_json(tmp_path / "events.json", events_value)
+    result = reconcile_billing_events(tmp_path, products, events, Path("ledger.json"))
+    assert result["marker"] == "REVENUEFORGE_BILLING_CONFLICT"
+    assert result["grant_candidates"] == []
+    assert result["conflicts"][0]["type"] == "idempotency_conflict"
+
+
+def test_reconcile_transaction_product_conflict(tmp_path: Path) -> None:
+    """Block one transaction id observed for different declared products."""
+    value = _manifest()
+    value["products"].append(
+        {
+            "id": "com.example.team.monthly",
+            "display_name": "Team",
+            "type": "auto_renewable",
+            "duration": "P1M",
+            "group": "team",
+            "entitlements": ["team"],
+        }
+    )
+    products = _write_yaml(tmp_path / "products.yaml", value)
+    events_value = _events()
+    events_value["events"][1]["event_id"] = "other-event"
+    events_value["events"][1]["occurred_at"] = "2026-09-14T12:00:00Z"
+    events_value["events"][1]["product_id"] = "com.example.team.monthly"
+    events_value["events"][1]["entitlement"] = "team"
+    events = _write_json(tmp_path / "events.json", events_value)
+    result = reconcile_billing_events(tmp_path, products, events, Path("ledger.json"))
+    assert result["marker"] == "REVENUEFORGE_BILLING_CONFLICT"
+    assert result["grant_candidates"] == []
+    assert result["conflicts"][0]["type"] == "transaction_product_conflict"
+
+
+def _experiment(approved: bool = False) -> dict:
+    """Return a valid experiment input."""
+    value = {
+        "id": "paywall-copy-v1",
+        "proposed_by": "agent-1",
+        "provenance": "agent_proposed",
+        "hypothesis": "Clearer benefit-first copy improves purchase conversion without raising refunds.",
+        "primary_metric": "purchase_conversion",
+        "treatments": [
+            {
+                "id": "control",
+                "role": "control",
+                "product_ids": ["com.example.pro.monthly"],
+                "label": "Current",
+            },
+            {
+                "id": "variant",
+                "role": "variant",
+                "product_ids": ["com.example.monthly"],
+                "label": "Benefit first",
+            },
+        ],
+        "guardrails": [{"metric": "refund_rate", "operator": "lte", "threshold": 0.05}],
+        "cohort": {"name": "new_subscribers", "allocation_percent": 50},
+        "window_days": 14,
+        "minimum_sample_size": 100,
+    }
+    value["treatments"][1]["product_ids"] = ["com.example.pro.monthly"]
+    if approved:
+        approved_at = "2026-09-13T12:00:00Z"
+        value["approval"] = {
+            "approved_by": "human-1",
+            "decision": "approved",
+            "approved_at": approved_at,
+            "approval_sha256": hashlib.sha256(
+                json.dumps(
+                    {
+                        "approved_by": "human-1",
+                        "approved_at": approved_at,
+                        "experiment_id": value["id"],
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode()
+            ).hexdigest(),
+        }
+    return value
+
+
+def test_experiment_requires_separate_approval(tmp_path: Path) -> None:
+    """Keep agent-proposed experiments non-startable until approved."""
+    products = _write_yaml(tmp_path / "products.yaml", _manifest())
+    experiment = _write_json(tmp_path / "experiment.json", _experiment())
+    result = plan_revenue_experiment(
+        tmp_path,
+        products,
+        experiment,
+        Path(".factory/revenueforge/default/experiment-plan.json"),
+    )
+    assert result["status"] == "AWAITING_HUMAN_APPROVAL"
+    assert result["next_action"] == "obtain_independent_human_approval"
+    assert result["receipt_sha256"]
+    assert all(value is False for value in result["authority"].values())
+
+
+def test_approved_experiment_is_ready_but_not_started(tmp_path: Path) -> None:
+    """Allow a separately approved plan to reach a human-start boundary only."""
+    products = _write_yaml(tmp_path / "products.yaml", _manifest())
+    experiment = _write_json(tmp_path / "experiment.json", _experiment(approved=True))
+    result = plan_revenue_experiment(tmp_path, products, experiment, Path("plan.json"))
+    assert result["status"] == "READY_FOR_HUMAN_START"
+    assert result["authority"]["experiment_start"] is False
+
+
+def test_experiment_rejects_price_or_winner_instruction(tmp_path: Path) -> None:
+    """Reject agent attempts to turn planning into a provider mutation."""
+    products = _write_yaml(tmp_path / "products.yaml", _manifest())
+    value = _experiment()
+    value["winner"] = "variant"
+    with pytest.raises(RevenueForgeError) as error:
+        plan_revenue_experiment(
+            tmp_path,
+            products,
+            _write_json(tmp_path / "experiment.json", value),
+            Path("plan.json"),
+        )
+    assert error.value.code == "REVENUEFORGE_EXPERIMENT_AUTHORITY_REJECTED"
+
+
+def test_integrity_evaluation_surfaces_manifest_drift_and_projection(
+    tmp_path: Path,
+) -> None:
+    """Bind a ledger to its manifest and project integrity receipts read-only."""
+    products = _write_yaml(tmp_path / "products.yaml", _manifest())
+    events = _write_json(tmp_path / "events.json", _events())
+    ledger = reconcile_billing_events(
+        tmp_path,
+        products,
+        events,
+        Path(".factory/revenueforge/default/billing-ledger.json"),
+    )
+    baseline = _write_json(tmp_path / "baseline.json", {"manifest_sha256": "f" * 64})
+    result = evaluate_revenue_integrity(
+        tmp_path,
+        products,
+        Path(ledger["path"]),
+        baseline_path=baseline,
+        out=Path(".factory/revenueforge/default/integrity.json"),
+    )
+    assert result["decision"] == "REVIEW_REQUIRED"
+    assert result["next_action"] == "human_manifest_reassessment"
+    projection = revenue_integrity_projection(tmp_path)
+    assert projection["counts"]["ledger"] == 1
+    assert projection["counts"]["integrity"] == 1
+
+
+def test_integrity_rejects_tampered_ledger(tmp_path: Path) -> None:
+    """Reject a ledger whose canonical receipt digest no longer matches."""
+    products = _write_yaml(tmp_path / "products.yaml", _manifest())
+    events = _write_json(tmp_path / "events.json", _events())
+    ledger = reconcile_billing_events(tmp_path, products, events, Path("ledger.json"))
+    path = tmp_path / ledger["path"]
+    value = json.loads(path.read_text(encoding="utf-8"))
+    value["grant_candidates"] = [{"product_id": "forged"}]
+    path.write_text(json.dumps(value), encoding="utf-8")
+    with pytest.raises(RevenueForgeError, match="receipt hash or schema"):
+        evaluate_revenue_integrity(tmp_path, products, Path(ledger["path"]))
+
+
+"""CLI tests for RevenueForge integrity controls."""
+
+
+def test_revenue_integrity_cli_commands(tmp_path: Path) -> None:
+    """Run billing, experiment, and integrity commands through the public CLI."""
+    manifest = {
+        "app": {"name": "Example", "bundle_id": "com.example.app"},
+        "products": [
+            {
+                "id": "com.example.pro.monthly",
+                "display_name": "Pro",
+                "type": "auto_renewable",
+                "duration": "P1M",
+                "group": "pro",
+                "entitlements": ["pro"],
+            }
+        ],
+        "paywall": {
+            "value_before_price": True,
+            "price_and_duration_before_cta": True,
+            "single_primary_cta": True,
+            "restore_purchases": True,
+            "patterns": [],
+        },
+        "legal": {
+            "privacy_policy_url": "https://example.com/privacy",
+            "terms_url": "https://example.com/terms",
+        },
+        "privacy": {"purchase_history_linked": True, "purpose": "app_functionality"},
+    }
+    (tmp_path / "products.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    events = {
+        "build": {"id": "42", "bundle_id": "com.example.app", "environment": "sandbox"},
+        "events": [
+            {
+                "event_id": "e1",
+                "provider": "app_store",
+                "transaction_id": "tx",
+                "event_type": "purchase",
+                "product_id": "com.example.pro.monthly",
+                "entitlement": "pro",
+                "occurred_at": "2026-09-13T12:00:00Z",
+                "verified": True,
+            }
+        ],
+    }
+    (tmp_path / "events.json").write_text(json.dumps(events), encoding="utf-8")
+    billing = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "factoryline.cli",
+            "revenue",
+            "billing-reconcile",
+            "--root",
+            str(tmp_path),
+            "--products",
+            "products.yaml",
+            "--events",
+            "events.json",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert billing.returncode == 0, billing.stderr
+    ledger = json.loads(billing.stdout)
+    assert ledger["marker"] == "REVENUEFORGE_BILLING_RECONCILED"
+    experiment = {
+        "id": "x",
+        "proposed_by": "agent",
+        "hypothesis": "test",
+        "primary_metric": "purchase_conversion",
+        "treatments": [
+            {
+                "id": "control",
+                "role": "control",
+                "product_ids": ["com.example.pro.monthly"],
+            },
+            {
+                "id": "variant",
+                "role": "variant",
+                "product_ids": ["com.example.pro.monthly"],
+            },
+        ],
+        "guardrails": [{"metric": "refund_rate", "operator": "lte", "threshold": 0.05}],
+        "cohort": {"name": "new", "allocation_percent": 50},
+        "window_days": 7,
+        "minimum_sample_size": 20,
+    }
+    (tmp_path / "experiment.json").write_text(json.dumps(experiment), encoding="utf-8")
+    planned = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "factoryline.cli",
+            "revenue",
+            "experiment-plan",
+            "--root",
+            str(tmp_path),
+            "--products",
+            "products.yaml",
+            "--experiment",
+            "experiment.json",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert planned.returncode == 0, planned.stderr
+    assert json.loads(planned.stdout)["status"] == "AWAITING_HUMAN_APPROVAL"
+    integrity = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "factoryline.cli",
+            "revenue",
+            "integrity",
+            "--root",
+            str(tmp_path),
+            "--products",
+            "products.yaml",
+            "--ledger",
+            ledger["path"],
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert integrity.returncode == 0, integrity.stderr
+    assert json.loads(integrity.stdout)["decision"] == "READY_FOR_HUMAN_REVIEW"
+
+
+"""Deterministic coverage for RevenueForge generation and authority boundaries."""
+
+
+def manifest() -> dict:
+    """Return one complete products manifest."""
+    return {
+        "app": {"name": "Example", "bundle_id": "com.example.app"},
+        "products": [
+            {
+                "id": "com.example.pro.monthly",
+                "display_name": "Pro",
+                "type": "auto_renewable",
+                "duration": "P1M",
+                "group": "pro",
+                "entitlements": ["pro"],
+                "offers": [{"id": "trial", "type": "free_trial", "duration": "P1W"}],
+            }
+        ],
+        "paywall": {
+            "value_before_price": True,
+            "price_and_duration_before_cta": True,
+            "single_primary_cta": True,
+            "restore_purchases": True,
+            "patterns": [],
+        },
+        "legal": {
+            "privacy_policy_url": "https://example.com/privacy",
+            "terms_url": "https://example.com/terms",
+        },
+        "privacy": {"purchase_history_linked": True, "purpose": "app_functionality"},
+    }
+
+
+def write_yaml(path: Path, value: dict) -> Path:
+    """Write test YAML and return its path."""
+    path.write_text(yaml.safe_dump(value, sort_keys=True), encoding="utf-8")
+    return path
+
+
+def write_json(path: Path, value: object) -> Path:
+    path.write_text(json.dumps(value, indent=2), encoding="utf-8")
+    return path
+
+
+def test_validate_and_build_full_bundle(tmp_path: Path) -> None:
+    """Generate every requested local artifact from one valid manifest."""
+    source = write_yaml(tmp_path / "products.yaml", manifest())
+    validated = validate_products(tmp_path, source)
+    assert validated["marker"] == "REVENUEFORGE_MANIFEST_VALIDATED"
+    assert validated["ok"] is True
+    receipt = build_revenue_bundle(
+        tmp_path, source, Path(".factory/revenueforge/example")
+    )
+    assert receipt["marker"] == "REVENUEFORGE_BUNDLE_WRITTEN"
+    for relative in receipt["artifacts"].values():
+        assert (tmp_path / relative).is_file()
+    swift = (tmp_path / receipt["artifacts"]["revenuekit"]).read_text(encoding="utf-8")
+    server = (tmp_path / receipt["artifacts"]["server"]).read_text(encoding="utf-8")
+    paywall = (tmp_path / receipt["artifacts"]["paywall"]).read_text(encoding="utf-8")
+    assert "Transaction.currentEntitlements" in swift
+    assert ".pending" in swift
+    assert "verifyAndDecodeNotification" in server
+    assert server.index("verifyAndDecodeNotification") < server.index(
+        "entitlementTransition"
+    )
+    assert "Restore Purchases" in paywall
+    assert "Privacy Policy" in paywall and "Terms of Use" in paywall
+
+
+def test_repeated_bundle_skips_identical_replacements_and_repairs_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = write_yaml(tmp_path / "products.yaml", manifest())
+    output = Path(".factory/revenueforge/example")
+    first = build_revenue_bundle(tmp_path, source, output)
+    artifact_paths = [tmp_path / path for path in first["artifacts"].values()]
+    original = {path: path.read_bytes() for path in artifact_paths}
+
+    def reject_replace(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("an unchanged RevenueForge artifact was replaced")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(revenueforge_module.os, "replace", reject_replace)
+        repeated = build_revenue_bundle(tmp_path, source, output)
+
+    assert repeated["receipt_sha256"] == first["receipt_sha256"]
+    assert {path: path.read_bytes() for path in artifact_paths} == original
+
+    changed_path = artifact_paths[0]
+    changed_path.write_bytes(b"tampered")
+    repaired = build_revenue_bundle(tmp_path, source, output)
+    assert repaired["receipt_sha256"] == first["receipt_sha256"]
+    assert {path: path.read_bytes() for path in artifact_paths} == original
+
+
+@pytest.mark.parametrize(
+    "pattern", ["countdown", "false_scarcity", "hidden_cancel", "preselected_upsell"]
+)
+def test_dark_patterns_fail_closed(tmp_path: Path, pattern: str) -> None:
+    """Reject each explicitly forbidden paywall manipulation."""
+    value = manifest()
+    value["paywall"]["patterns"] = [pattern]
+    with pytest.raises(RevenueForgeError, match="dark-pattern") as error:
+        validate_products(tmp_path, write_yaml(tmp_path / "products.yaml", value))
+    assert error.value.code == "REVENUEFORGE_DARK_PATTERN_REJECTED"
+
+
+def test_missing_restore_blocks_generation(tmp_path: Path) -> None:
+    """Withhold the bundle when restore purchases is not declared."""
+    value = manifest()
+    value["paywall"]["restore_purchases"] = False
+    source = write_yaml(tmp_path / "products.yaml", value)
+    assert validate_products(tmp_path, source)["ok"] is False
+    with pytest.raises(RevenueForgeError) as error:
+        build_revenue_bundle(tmp_path, source, Path("out"))
+    assert error.value.code == "REVENUEFORGE_GATES_BLOCKED"
+
+
+def test_duplicate_product_id_is_rejected(tmp_path: Path) -> None:
+    """Reject ambiguous duplicate product identifiers."""
+    value = manifest()
+    value["products"].append(dict(value["products"][0]))
+    with pytest.raises(RevenueForgeError) as error:
+        validate_products(tmp_path, write_yaml(tmp_path / "products.yaml", value))
+    assert error.value.code == "REVENUEFORGE_MANIFEST_INVALID"
+
+
+def test_phase8_is_bounded_and_human_governed(tmp_path: Path) -> None:
+    """Compile at most three PPO treatments and lock consequential actions."""
+    products = write_yaml(tmp_path / "products.yaml", manifest())
+    growth = write_yaml(
+        tmp_path / "growth.yaml",
+        {
+            "experiments": [
+                {"id": "hero", "treatments": [{"id": "a"}, {"id": "b"}, {"id": "c"}]}
+            ],
+            "offers": [{"id": "return"}],
+            "custom_product_pages": [{"id": "teams"}],
+        },
+    )
+    result = plan_growth(tmp_path, products, growth)
+    assert result["marker"] == "REVENUEFORGE_PHASE8_PLANNED"
+    assert result["experiments"][0]["promotion"] == "human_required"
+    assert result["offers"][0]["send"] == "human_required"
+    assert all(value is False for value in result["authority"].values())
+
+
+def test_four_ppo_treatments_are_rejected(tmp_path: Path) -> None:
+    """Reject experiments beyond Apple's three-treatment bound."""
+    products = write_yaml(tmp_path / "products.yaml", manifest())
+    growth = write_yaml(
+        tmp_path / "growth.yaml",
+        {
+            "experiments": [
+                {"id": "hero", "treatments": [{"id": str(i)} for i in range(4)]}
+            ]
+        },
+    )
+    with pytest.raises(RevenueForgeError) as error:
+        plan_growth(tmp_path, products, growth)
+    assert error.value.code == "REVENUEFORGE_EXPERIMENT_REJECTED"
+
+
+def test_benchmark_withheld_below_k20_and_published_at_k20() -> None:
+    """Prevent re-identifying small fleet cells while allowing bounded medians."""
+    assert (
+        benchmark_cell([{"app_id": f"a{i}", "value": i} for i in range(19)])["median"]
+        is None
+    )
+    result = benchmark_cell([{"app_id": f"a{i}", "value": i} for i in range(20)])
+    assert result["published"] is True
+    assert result["median"] == 9.5
+
+
+def test_graph_projection_rejects_tampered_receipt(tmp_path: Path) -> None:
+    """Exclude a generated receipt after its bound content changes."""
+    source = write_yaml(tmp_path / "products.yaml", manifest())
+    receipt = build_revenue_bundle(
+        tmp_path, source, Path(".factory/revenueforge/example")
+    )
+    assert revenueforge_projection(tmp_path)["current_count"] == 1
+    path = tmp_path / receipt["artifacts"]["receipt"]
+    value = json.loads(path.read_text(encoding="utf-8"))
+    value["manifest"]["app"]["name"] = "Tampered"
+    path.write_text(json.dumps(value), encoding="utf-8")
+    projection = revenueforge_projection(tmp_path)
+    assert projection["current_count"] == 0
+    assert projection["invalid_count"] == 1
+
+
+def test_paths_cannot_escape_workspace(tmp_path: Path) -> None:
+    """Reject generation targets outside the selected workspace."""
+    source = write_yaml(tmp_path / "products.yaml", manifest())
+    with pytest.raises(RevenueForgeError) as error:
+        build_revenue_bundle(tmp_path, source, tmp_path.parent / "outside")
+    assert error.value.code == "REVENUEFORGE_PATH_REJECTED"
+
+
+def test_purchase_replay_requires_complete_verified_ordered_journey(
+    tmp_path: Path,
+) -> None:
+    products = write_yaml(tmp_path / "products.yaml", manifest())
+    types = [
+        "paywall_presented",
+        "purchase_started",
+        "transaction_verified",
+        "server_notification_verified",
+        "entitlement_active",
+        "app_restarted",
+        "entitlement_restored",
+    ]
+    events = []
+    for sequence, event_type in enumerate(types, 1):
+        events.append(
+            {
+                "id": f"e{sequence}",
+                "sequence": sequence,
+                "type": event_type,
+                "product_id": "com.example.pro.monthly",
+                "verified": True,
+                "entitlement": "pro",
+            }
+        )
+    source = write_json(
+        tmp_path / "events.json",
+        {
+            "build": {
+                "id": "42",
+                "bundle_id": "com.example.app",
+                "environment": "testflight",
+            },
+            "events": events,
+        },
+    )
+    result = replay_purchase_journey(
+        tmp_path, products, source, Path(".factory/revenueforge/example/replay.json")
+    )
+    assert result["verdict"] == "matched"
+    assert result["summary"] == {"matched": 7, "mismatch": 0, "unknown": 0}
+    assert result["action_summary"].startswith("Compare one sandbox")
+    events[2]["verified"] = False
+    source = write_json(
+        tmp_path / "events.json",
+        {
+            "build": {
+                "id": "42",
+                "bundle_id": "com.example.app",
+                "environment": "testflight",
+            },
+            "events": events,
+        },
+    )
+    result = replay_purchase_journey(
+        tmp_path, products, source, Path(".factory/revenueforge/example/replay.json")
+    )
+    assert result["verdict"] == "blocked"
+    assert result["summary"]["mismatch"] == 1
+
+
+def test_testflight_inbox_redacts_identity_and_groups_journey(tmp_path: Path) -> None:
+    feedback = {
+        "items": [
+            {
+                "id": "abc",
+                "build_id": "42",
+                "kind": "feedback",
+                "comment": "Restore did not unlock access",
+                "tester_email": "private@example.com",
+                "device_family": "iPhone",
+                "os_version": "19.0",
+                "app_version": "1.0",
+            },
+            {"id": "abc", "build_id": "42", "kind": "feedback", "comment": "duplicate"},
+            {
+                "id": "crash",
+                "build_id": "42",
+                "kind": "crash",
+                "summary": "Crash after purchase",
+            },
+        ]
+    }
+    result = sync_testflight_evidence(
+        tmp_path,
+        write_json(tmp_path / "feedback.json", feedback),
+        Path(".factory/revenueforge/example/testflight-inbox.json"),
+    )
+    assert len(result["items"]) == 2
+    assert result["groups"]["restore"] == 1
+    assert all("tester_email" not in item for item in result["items"])
+    assert "de-identified" in result["action_summary"]
+
+
+def test_failure_matrix_never_promotes_unknown_to_pass(tmp_path: Path) -> None:
+    products = write_yaml(tmp_path / "products.yaml", manifest())
+    incomplete = write_json(
+        tmp_path / "matrix.json",
+        {"scenarios": {"cancel": {"observed": True, "passed": True}}},
+    )
+    result = evaluate_failure_matrix(
+        tmp_path,
+        products,
+        incomplete,
+        Path(".factory/revenueforge/example/failure-matrix.json"),
+    )
+    assert result["verdict"] == "blocked"
+    assert result["summary"] == {"pass": 1, "fail": 0, "unknown": 9}
+    assert "ten monetization failure paths" in result["action_summary"]
+    complete = {
+        name: {"observed": True, "passed": True, "evidence_ref": f"test:{name}"}
+        for name in FAILURE_SCENARIOS
+    }
+    result = evaluate_failure_matrix(
+        tmp_path,
+        products,
+        write_json(tmp_path / "matrix.json", {"scenarios": complete}),
+        Path(".factory/revenueforge/example/failure-matrix.json"),
+    )
+    assert result["verdict"] == "pass"
+
+
+def test_policy_watch_invalidates_only_impacted_rules(tmp_path: Path) -> None:
+    impact = [
+        {
+            "rule_id": "subscription-disclosure",
+            "apps": ["com.example.app"],
+            "artifacts": ["DSPaywall.swift"],
+        }
+    ]
+    baseline = {
+        "sources": [
+            {
+                "id": "subscriptions",
+                "url": "https://developer.apple.com/app-store/subscriptions/",
+                "retrieved_at": "2026-08-29",
+                "sha256": "a" * 64,
+                "impacts": impact,
+            },
+            {
+                "id": "testflight",
+                "url": "https://developer.apple.com/testflight/",
+                "retrieved_at": "2026-08-29",
+                "sha256": "b" * 64,
+                "impacts": [
+                    {"rule_id": "beta-feedback", "apps": [], "artifacts": ["inbox"]}
+                ],
+            },
+        ]
+    }
+    current = json.loads(json.dumps(baseline))
+    current["sources"][0]["sha256"] = "c" * 64
+    result = watch_policy_drift(
+        tmp_path,
+        write_json(tmp_path / "registry.json", baseline),
+        write_json(tmp_path / "snapshot.json", current),
+        Path(".factory/revenueforge/example/policy-drift.json"),
+    )
+    assert result["verdict"] == "reassessment_required"
+    assert result["affected"]["rules"] == ["subscription-disclosure"]
+    assert result["affected"]["apps"] == ["com.example.app"]
+    assert "human reassessment" in result["action_summary"]
+
+
+def test_graph_projection_reads_all_revenue_evidence_receipts(tmp_path: Path) -> None:
+    products = write_yaml(tmp_path / "products.yaml", manifest())
+    build_revenue_bundle(tmp_path, products, Path(".factory/revenueforge/example"))
+    scenarios = {name: {"observed": True, "passed": True} for name in FAILURE_SCENARIOS}
+    evaluate_failure_matrix(
+        tmp_path,
+        products,
+        write_json(tmp_path / "matrix.json", {"scenarios": scenarios}),
+        Path(".factory/revenueforge/example/failure-matrix.json"),
+    )
+    projection = revenueforge_projection(tmp_path)
+    assert projection["evidence"]["matrix"]["count"] == 1
+    assert projection["evidence"]["matrix"]["latest"]["verdict"] == "pass"
+
+
+def test_evidence_memory_requires_sealed_receipt_and_quarantines_contradictions(
+    tmp_path: Path,
+) -> None:
+    products = write_yaml(tmp_path / "products.yaml", manifest())
+    scenarios = {name: {"observed": True, "passed": True} for name in FAILURE_SCENARIOS}
+    matrix = evaluate_failure_matrix(
+        tmp_path,
+        products,
+        write_json(tmp_path / "matrix.json", {"scenarios": scenarios}),
+        Path(".factory/revenueforge/example/failure-matrix.json"),
+    )
+    for index, decision in enumerate(("retry restore", "do not retry restore"), 1):
+        entry = {
+            "app_id": "com.example.app",
+            "journey": "restore",
+            "decision": decision,
+            "resolution": "show an explicit recovery path",
+            "approved_by": "reviewer",
+            "expires_at": "2027-01-01T00:00:00Z",
+            "evidence_receipts": [matrix["path"]],
+        }
+        promote_evidence_memory(
+            tmp_path,
+            write_json(tmp_path / f"entry-{index}.json", entry),
+            Path(f".factory/revenueforge/memory/{index}.json"),
+        )
+    result = query_evidence_memory(
+        tmp_path, "com.example.app", "restore", "2026-08-29T00:00:00Z"
+    )
+    assert result["status"] == "quarantined"
+    assert result["matches"] == []
+    assert result["next_action"] == "human contradiction review"
+    assert "quarantine contradictory decisions" in result["action_summary"]
+
+
+def test_revenue_shared_local_preserves_path_and_error_contract(tmp_path):
+    import ast
+    import inspect
+    import factoryline.revenue_evidence as evidence
+    import factoryline.revenueforge as forge
+
+    assert evidence._local is forge._local
+    assert not any(
+        isinstance(n, ast.FunctionDef) and n.name == "_local"
+        for n in ast.parse(inspect.getsource(evidence)).body
+    )
+    source = tmp_path / "input.json"
+    source.write_text("{}", encoding="utf-8")
+    assert evidence._local(tmp_path, Path("input.json")) == source.resolve()
+    assert evidence._local(tmp_path, source) == source.resolve()
+    assert (
+        evidence._local(tmp_path, Path("new.json"), exists=False)
+        == tmp_path / "new.json"
+    )
+    with pytest.raises(forge.RevenueForgeError) as missing:
+        evidence._local(tmp_path, Path("missing.json"))
+    assert missing.value.code == "REVENUEFORGE_INPUT_UNAVAILABLE"
+    with pytest.raises(forge.RevenueForgeError) as escaping:
+        evidence._local(tmp_path, Path("../outside.json"), exists=False)
+    assert escaping.value.code == "REVENUEFORGE_PATH_REJECTED"
+
+
+"""CLI coverage for the approachable RevenueForge command family."""
+
+
+def test_revenue_dispatch_covers_exactly_registered_commands(
+    tmp_path, monkeypatch, capsys
+):
+    import argparse
+    from types import SimpleNamespace
+    from factoryline import cli_revenue
+
+    parser = argparse.ArgumentParser()
+    groups = parser.add_subparsers()
+    cli_revenue.add_parser(groups)
+    revenue = groups.choices["revenue"]
+    subcommands = next(
+        action
+        for action in revenue._actions
+        if isinstance(action, argparse._SubParsersAction)
+    )
+    assert set(subcommands.choices) == set(cli_revenue._COMMANDS)
+    calls = []
+    for command in subcommands.choices:
+        args = SimpleNamespace(revenue_cmd=command, root=str(tmp_path), json=True)
+
+        def handler(received, root):
+            calls.append((received, root))
+            return {"ok": True, "command": received.revenue_cmd}
+
+        monkeypatch.setitem(cli_revenue._COMMANDS, command, handler)
+        assert cli_revenue.run(args) == 0
+        assert calls[-1] == (args, tmp_path.resolve())
+        assert json.loads(capsys.readouterr().out)["command"] == command
+    args.revenue_cmd = "unknown"
+    assert cli_revenue.run(args) == 2
+    assert json.loads(capsys.readouterr().err)["code"] == "REVENUEFORGE_INPUT_INVALID"
+
+
+def test_revenue_dispatch_and_private_handlers_stay_bounded():
+    import ast
+    import inspect
+    from factoryline import cli_revenue
+
+    for function in [cli_revenue.run, *cli_revenue._COMMANDS.values()]:
+        tree = ast.parse(inspect.getsource(function))
+        count = 1
+        for node in ast.walk(tree):
+            if isinstance(
+                node,
+                (
+                    ast.If,
+                    ast.For,
+                    ast.While,
+                    ast.ExceptHandler,
+                    ast.With,
+                    ast.Assert,
+                    ast.IfExp,
+                ),
+            ):
+                count += 1
+            elif isinstance(node, ast.BoolOp):
+                count += len(node.values) - 1
+        assert count <= 10, (function.__name__, count)
+
+
+def test_revenue_validate_and_build_cli(tmp_path: Path) -> None:
+    """Validate and build a local bundle through the shipped CLI."""
+    manifest = {
+        "app": {"name": "Example", "bundle_id": "com.example.app"},
+        "products": [
+            {
+                "id": "com.example.monthly",
+                "display_name": "Pro",
+                "type": "auto_renewable",
+                "duration": "P1M",
+                "group": "main",
+                "entitlements": ["pro"],
+            }
+        ],
+        "paywall": {
+            "value_before_price": True,
+            "price_and_duration_before_cta": True,
+            "single_primary_cta": True,
+            "restore_purchases": True,
+            "patterns": [],
+        },
+        "legal": {
+            "privacy_policy_url": "https://example.com/privacy",
+            "terms_url": "https://example.com/terms",
+        },
+        "privacy": {"purchase_history_linked": True, "purpose": "app_functionality"},
+    }
+    (tmp_path / "products.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    validate = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "factoryline.cli",
+            "revenue",
+            "validate",
+            "--root",
+            str(tmp_path),
+            "--products",
+            "products.yaml",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert validate.returncode == 0, validate.stderr
+    assert json.loads(validate.stdout)["marker"] == "REVENUEFORGE_MANIFEST_VALIDATED"
+    build = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "factoryline.cli",
+            "revenue",
+            "build",
+            "--root",
+            str(tmp_path),
+            "--products",
+            "products.yaml",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert build.returncode == 0, build.stderr
+    assert json.loads(build.stdout)["marker"] == "REVENUEFORGE_BUNDLE_WRITTEN"
+
+
+def test_revenue_evidence_cli_commands(tmp_path: Path) -> None:
+    manifest = {
+        "app": {"name": "Example", "bundle_id": "com.example.app"},
+        "products": [
+            {
+                "id": "com.example.monthly",
+                "display_name": "Pro",
+                "type": "auto_renewable",
+                "duration": "P1M",
+                "group": "main",
+                "entitlements": ["pro"],
+            }
+        ],
+        "paywall": {
+            "value_before_price": True,
+            "price_and_duration_before_cta": True,
+            "single_primary_cta": True,
+            "restore_purchases": True,
+            "patterns": [],
+        },
+        "legal": {
+            "privacy_policy_url": "https://example.com/privacy",
+            "terms_url": "https://example.com/terms",
+        },
+        "privacy": {"purchase_history_linked": True, "purpose": "app_functionality"},
+    }
+    (tmp_path / "products.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    events = {
+        "build": {"id": "1", "bundle_id": "com.example.app", "environment": "sandbox"},
+        "events": [{"id": "e1", "sequence": 1, "type": "paywall_presented"}],
+    }
+    (tmp_path / "events.json").write_text(json.dumps(events), encoding="utf-8")
+    replay = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "factoryline.cli",
+            "revenue",
+            "replay",
+            "--root",
+            str(tmp_path),
+            "--products",
+            "products.yaml",
+            "--events",
+            "events.json",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert replay.returncode == 0, replay.stderr
+    assert json.loads(replay.stdout)["verdict"] == "blocked"
+    feedback = {
+        "items": [
+            {
+                "id": "f1",
+                "build_id": "1",
+                "kind": "feedback",
+                "summary": "Restore failed",
+            }
+        ]
+    }
+    (tmp_path / "feedback.json").write_text(json.dumps(feedback), encoding="utf-8")
+    sync = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "factoryline.cli",
+            "revenue",
+            "testflight-sync",
+            "--root",
+            str(tmp_path),
+            "--feedback",
+            "feedback.json",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert sync.returncode == 0, sync.stderr
+    assert (
+        json.loads(sync.stdout)["marker"] == "REVENUEFORGE_TESTFLIGHT_EVIDENCE_SYNCED"
+    )
+
+
+# Consolidated tests from tests/test_operations_control_plane.py
+
+
+@pytest.mark.parametrize("pack", ["nist-ssdf", "owasp-asvs", "soc2", "iso27001"])
+def test_builtin_control_packs_emit_non_certifying_oscal_evidence(pack):
+    result = build_oscal_assessment(pack, tenant_id="acme", evidence=[])
+    assert result["schema"] == "factory.compliance.v1"
+    assert (
+        result["assessment-results"]["metadata"]["props"][-1]["value"]
+        == "not-a-certification"
+    )
+    assert result["assessment_sha256"]
+
+
+def test_customer_pack_accepts_reviewed_controls_and_maps_evidence():
+    result = build_oscal_assessment(
+        "customer",
+        tenant_id="acme",
+        custom_controls=[
+            {"id": "ACME-1", "title": "Release approval", "evidence": ["approval"]}
+        ],
+        evidence=[{"control_ids": ["ACME-1"]}],
+    )
+    observation = result["assessment-results"]["results"][0]["observations"][0]
+    assert observation["props"][0]["value"] == "satisfied"
+
+
+def test_unknown_pack_is_rejected():
+    with pytest.raises(ComplianceError) as error:
+        build_oscal_assessment("unknown", tenant_id="acme", evidence=[])
+    assert error.value.code == "E_CONTROL_PACK"
+
+
+def test_merkle_disclosure_proves_one_leaf_without_disclosing_siblings():
+    disclosure = merkle_disclosure(["a" * 64, "b" * 64, "c" * 64], "b" * 64)
+    assert verify_merkle_disclosure(disclosure) is True
+    assert "c" * 64 not in str(disclosure)
+    disclosure["leaf"] = "d" * 64
+    assert verify_merkle_disclosure(disclosure) is False
+
+
+def test_merkle_rejects_unknown_leaf():
+    with pytest.raises(PrivacyError) as error:
+        merkle_disclosure(["a" * 64], "b" * 64)
+    assert error.value.code == "E_LEAF_NOT_FOUND"
+
+
+def test_optional_cryptographic_backends_fail_closed():
+    assert bbs_status()["available"] is False
+    assert zkvm_pilot_status()["available"] is False
+    with pytest.raises(PrivacyError) as error:
+        issue_bbs_credential()
+    assert error.value.code == "E_BBS_UNAVAILABLE"
+
+
+def _manifest_compliance(root: Path, *, complete: bool = True) -> Path:
+    evidence = root / "proof.json"
+    evidence.write_text('{"passed": true}\n', encoding="utf-8")
+    categories = READINESS_CATEGORIES if complete else READINESS_CATEGORIES[:-1]
+    payload = {
+        "schema": "factory.migration.readiness-input.v1",
+        "project": "legacy-modernization",
+        "checks": [
+            {
+                "id": f"check-{category}",
+                "category": category,
+                "command": ["tool", "verify", category],
+                "passed": True,
+                "evidence": [str(evidence)],
+                **(
+                    {"reproducibility_runs": {"passed": 2, "total": 2}}
+                    if category == "environment"
+                    else {}
+                ),
+            }
+            for category in categories
+        ],
+    }
+    path = root / "readiness-input.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def test_migration_readiness_separates_registration_from_executable_proof(
+    tmp_path: Path,
+):
+    partial = assess_migration_readiness(
+        _manifest_compliance(tmp_path, complete=False), tmp_path
+    )
+    assert partial["ready"] is False
+    assert partial["lane_registration_pct"] < 100
+    assert partial["executable_proof_pct"] < 100
+    full = assess_migration_readiness(
+        _manifest_compliance(tmp_path), tmp_path, force=True
+    )
+    assert full["ready"] is True
+    assert full["lane_registration_pct"] == 100
+    assert full["executable_proof_pct"] == 100
+    assert verify_migration_readiness(Path(full["path"]))["ready"] is True
+    (tmp_path / "proof.json").write_text('{"passed": false}\n', encoding="utf-8")
+    assert verify_migration_readiness(Path(full["path"]))["valid"] is False
+
+
+def test_autowiki_and_lore_are_bound_to_tracked_facts(tmp_path: Path):
+    subprocess.run(["git", "init", str(tmp_path)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "config", "user.email", "tests@example.com"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "config", "user.name", "Tests"], check=True
+    )
+    (tmp_path / "adr").mkdir()
+    (tmp_path / "adr" / "0001-choice.md").write_text(
+        "# Keep migrations reversible\n", encoding="utf-8"
+    )
+    (tmp_path / "app.py").write_text("print('ok')\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True)
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "commit", "-m", "record reversible migration"],
+        check=True,
+        capture_output=True,
+    )
+    receipt = build_repository_context(tmp_path)
+    assert receipt["tracked_files"] == 2
+    assert verify_repository_context(Path(receipt["path"]))["valid"] is True
+    lore = tmp_path / ".factory" / "context" / "LORE.md"
+    assert "Keep migrations reversible" in lore.read_text(encoding="utf-8")
+    lore.write_text("tampered\n", encoding="utf-8")
+    assert verify_repository_context(Path(receipt["path"]))["valid"] is False
+
+
+def test_readiness_rejects_invalid_argv_and_implicit_replacement(tmp_path: Path):
+    manifest = _manifest_compliance(tmp_path)
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    payload["checks"][0]["command"] = "tool verify"
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(MigrationError, match="argv command") as invalid:
+        assess_migration_readiness(manifest, tmp_path)
+    assert invalid.value.code == "MIGRATION_READINESS_INPUT"
+
+    manifest = _manifest_compliance(tmp_path)
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    environment = next(
+        check for check in payload["checks"] if check["category"] == "environment"
+    )
+    environment["reproducibility_runs"] = {"passed": 1, "total": 1}
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+    insufficient = assess_migration_readiness(manifest, tmp_path)
+    assert insufficient["ready"] is False
+    assert "environment" in insufficient["unverified_categories"]
+
+    manifest = _manifest_compliance(tmp_path)
+    assess_migration_readiness(manifest, tmp_path, force=True)
+    with pytest.raises(MigrationError) as replay:
+        assess_migration_readiness(manifest, tmp_path)
+    assert replay.value.code == "MIGRATION_ARTIFACT_EXISTS"
+
+
+def test_migration_verifiers_fail_closed_on_malformed_records(tmp_path: Path):
+    readiness = assess_migration_readiness(_manifest_compliance(tmp_path), tmp_path)
+    readiness_path = Path(readiness["path"])
+    payload = json.loads(readiness_path.read_text(encoding="utf-8"))
+    payload["evidence"] = [
+        None,
+        {"path": "", "sha256": "bad"},
+        {"path": str(tmp_path / "proof.json"), "sha256": "bad"},
+    ]
+    readiness_path.write_text(json.dumps(payload), encoding="utf-8")
+    result = verify_migration_readiness(readiness_path)
+    assert result["valid"] is False
+    assert any("must be an object" in error for error in result["errors"])
+    assert any("path is invalid" in error for error in result["errors"])
+    assert any("sha256 is invalid" in error for error in result["errors"])
+
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    subprocess.run(["git", "init", str(repository)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(repository), "config", "user.email", "tests@example.com"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repository), "config", "user.name", "Tests"], check=True
+    )
+    (repository / "app.py").write_text("print('ok')\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
+    subprocess.run(
+        ["git", "-C", str(repository), "commit", "-m", "initial"],
+        check=True,
+        capture_output=True,
+    )
+    context = build_repository_context(repository)
+    context_path = Path(context["path"])
+    context_payload = json.loads(context_path.read_text(encoding="utf-8"))
+    context_payload["artifacts"] = "not-a-list"
+    context_path.write_text(json.dumps(context_payload), encoding="utf-8")
+    context_result = verify_repository_context(context_path)
+    assert context_result["valid"] is False
+    assert "context artifact records must be a list" in context_result["errors"]
+
+
+def test_readiness_evidence_cannot_escape_the_repository(tmp_path: Path):
+    manifest = _manifest_compliance(tmp_path)
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    outside = tmp_path.parent / "outside-proof.json"
+    outside.write_text("{}\n", encoding="utf-8")
+    payload["checks"][0]["evidence"] = [str(outside)]
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(MigrationError) as rejected:
+        assess_migration_readiness(manifest, tmp_path)
+    assert rejected.value.code == "MIGRATION_EVIDENCE_OUTSIDE_ROOT"
+
+
+"""Compatibility checks for shared Factoryline protocol enumerations."""
+
+
+def test_shared_protocol_enums_preserve_existing_wire_values() -> None:
+    """Keep persisted manifest strings stable while centralizing validators."""
+    assert ORIGINS == AuthorityOrigin.values()
+    assert EFFECTS == RuleEffect.values()
+    assert AUTHORITY_ORIGINS == {"human_confirmed", "trusted_source"}
+    assert AUTONOMY_RANK == {"human_controlled": 0, "supervised": 1, "autonomous": 2}
+    assert _PROVIDERS == AgentProvider.values()
+    assert _STATUS == AgentRunStatus.values() == _STAGE_STATUS
+    assert _AUTONOMY == AutonomyLevel.values() == ATOMIC_AUTONOMY
+    assert _ISOLATION == IsolationBoundary.values() == ATOMIC_ISOLATION
+    assert _NODE_KINDS == WorkflowNodeKind.values() == _STAGE_KINDS
+    assert _CAPABILITIES == AgentCapability.values() == ATOMIC_CAPABILITIES
+    assert tuple(item.value for item in LifecycleEvent) == _EVENTS
+    assert tuple(item.value for item in SessionTraceStage) == _TRACE_STAGES
+    assert _TIERS == OperationsEvidenceTier.values()
+    assert _WORK_KINDS == OperationsWorkKind.values()
+    assert _SEVERITIES == RepairSeverity.values()
+    assert _CONSEQUENCES == RepairConsequence.values()
+
+
+def test_protocol_enum_members_are_json_strings() -> None:
+    """Require string-compatible members for backwards-compatible JSON artifacts."""
+    assert isinstance(AgentProvider.CODERABBIT, str)
+    assert AgentProvider.CODERABBIT == "coderabbit"
+    assert AutonomyLevel.SUPERVISED == "supervised"
+    assert RepairConsequence.DATA_INTEGRITY == "data_integrity"
+
+
+def _files(root: Path) -> dict[str, bytes]:
+    return {
+        item.relative_to(root).as_posix(): item.read_bytes()
+        for item in root.rglob("*")
+        if item.is_file()
+    }
+
+
+def test_workspace_advisor_is_bounded_read_only_and_reports_reviewable_facts(
+    tmp_path: Path,
+):
+    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / "bundle.js").write_bytes(b"x" * 12)
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "module.js").write_bytes(b"y" * 7)
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "ignored").write_bytes(b"z" * 99)
+    before = _files(tmp_path)
+
+    report = inspect_workspace(tmp_path, platform_name="Windows", environ={})
+
+    assert report["schema"] == WORKSPACE_ADVISOR_SCHEMA
+    assert report["marker"] == WORKSPACE_ADVISOR_MARKER
+    assert {
+        "WORKSPACE_ADVISOR_SCHEMA_BOUND",
+        "WORKSPACE_ADVISOR_NO_WRITE_DEFAULT",
+        "WORKSPACE_ADVISOR_ZERO_AUTHORITY",
+    } <= set(report["markers"])
+    assert report["scan"]["files_scanned"] == 3
+    assert report["scan"]["bytes_scanned"] == 21
+    assert report["scan"]["git_directory_skipped"] is True
+    assert report["workspace"]["path_classification"] == "windows_local"
+    assert report["workspace"]["ecosystems"] == ["node"]
+    assert {item["path"] for item in report["managed_directory_summary"]} == {
+        "build",
+        "node_modules",
+    }
+    assert {item["id"] for item in report["recommendations"]} >= {
+        "review_generated_directories",
+        "review_dependency_directory_visibility",
+    }
+    assert set(report["authority"]) == {
+        "execution",
+        "ide_settings",
+        "cache_mutation",
+        "indexing_mutation",
+        "remote_connection",
+        "credential",
+        "publication",
+        "deployment",
+    }
+    assert all(value is False for value in report["authority"].values())
+    assert _files(tmp_path) == before
+
+
+def test_workspace_advisor_detects_remote_path_classes_without_connecting():
+    assert (
+        _path_classification(r"\\wsl$\Ubuntu\home\dev\app", "Windows", {}) == "wsl_unc"
+    )
+    assert _path_classification(r"\\server\share\app", "Windows", {}) == "windows_unc"
+    assert (
+        _path_classification("/home/dev/app", "Linux", {"WSL_DISTRO_NAME": "Ubuntu"})
+        == "linux_wsl"
+    )
+    assert _path_classification("C:\\work\\app", "Windows", {}) == "windows_local"
+
+
+def test_workspace_advisor_marks_a_bounded_scan_and_never_fabricates_a_performance_diagnosis(
+    tmp_path: Path,
+):
+    for index in range(3):
+        (tmp_path / f"source-{index}.py").write_text("pass\n", encoding="utf-8")
+
+    report = inspect_workspace(tmp_path, max_files=2, platform_name="Linux", environ={})
+
+    assert report["scan"]["files_scanned"] == 2
+    assert report["scan"]["scan_limited"] is True
+    assert any(
+        item["id"] == "evaluate_shared_indexes" for item in report["recommendations"]
+    )
+    assert any("IDE freeze" in item for item in report["limitations"])
+
+    exact_cap = inspect_workspace(
+        tmp_path, max_files=3, platform_name="Linux", environ={}
+    )
+    assert exact_cap["scan"]["files_scanned"] == 3
+    assert exact_cap["scan"]["scan_limited"] is True
+
+
+def test_workspace_advisor_writes_explicit_local_artifacts_only(tmp_path: Path):
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname='demo'\n", encoding="utf-8"
+    )
+    report = inspect_workspace(tmp_path, platform_name="Linux", environ={})
+
+    paths = write_workspace_advisor_artifacts(
+        report, tmp_path, tmp_path / ".factory" / "workspace-advice"
+    )
+
+    assert paths == {
+        "json": ".factory/workspace-advice/workspace-advisor.json",
+        "markdown": ".factory/workspace-advice/workspace-advisor.md",
+        "mermaid": ".factory/workspace-advice/workspace-advisor.mmd",
+    }
+    assert "not an IDE performance diagnosis" in (
+        tmp_path / paths["markdown"]
+    ).read_text(encoding="utf-8")
+    assert "flowchart LR" in (tmp_path / paths["mermaid"]).read_text(encoding="utf-8")
+    with pytest.raises(WorkspaceAdvisorError, match="artifact directory"):
+        write_workspace_advisor_artifacts(report, tmp_path, tmp_path.parent / "outside")
+
+
+def test_workspace_advisor_refuses_invalid_roots_and_scan_limits(tmp_path: Path):
+    with pytest.raises(WorkspaceAdvisorError, match="existing directory"):
+        inspect_workspace(tmp_path / "missing")
+    with pytest.raises(WorkspaceAdvisorError, match="max_files"):
+        inspect_workspace(tmp_path, max_files=0)
+
+
+def test_workspace_cli_returns_the_read_only_contract_without_artifacts(
+    tmp_path: Path, capsys
+):
+    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    before = _files(tmp_path)
+
+    assert main(["workspace", "inspect", "--root", str(tmp_path), "--json"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["marker"] == WORKSPACE_ADVISOR_MARKER
+    assert "WORKSPACE_ADVISOR_NO_WRITE_DEFAULT" in payload["markers"]
+    assert payload["artifacts"] == {}
+    assert _files(tmp_path) == before
+
+    out_dir = tmp_path / ".factory" / "workspace-advice"
+    assert (
+        main(
+            [
+                "workspace",
+                "inspect",
+                "--root",
+                str(tmp_path),
+                "--out-dir",
+                str(out_dir),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    written = json.loads(capsys.readouterr().out)
+    assert "WORKSPACE_ADVISOR_ARTIFACTS_EXPLICIT" in written["markers"]
+    assert set(written["artifacts"]["paths"]) == {"json", "markdown", "mermaid"}
+
+
+# Consolidated tests from tests/test_operations_control_plane.py
+
+H0 = hashlib.sha256(b"zero").hexdigest()
+H1 = hashlib.sha256(b"one").hexdigest()
+H2 = hashlib.sha256(b"two").hexdigest()
+
+
+def _digest_resilience(value: object) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+def _write_lineage(path: Path, steps: list[dict]) -> Path:
+    core = {
+        "schema": "factory.graph-lineage.v1",
+        "run_id": "checkout-run",
+        "graph_id": "checkout",
+        "steps": steps,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({**core, "lineage_sha256": _digest_resilience(core)}),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _step(
+    sequence: int, node: str, *, superstep: int, reads=None, writes=None, effects=None
+) -> dict:
+    return {
+        "sequence": sequence,
+        "superstep": superstep,
+        "node_id": node,
+        "checkpoint_id": f"cp-{sequence}",
+        "reads": reads or [],
+        "writes": writes or [],
+        "evidence": [{"path": f"evidence/{node}.json", "sha256": H2}],
+        "side_effects": effects or [],
+        "decision": {"route": "next", "reason": "fixture"},
+    }
+
+
+def _read(key: str, version: int, value: str) -> dict:
+    return {"key": key, "version": version, "sha256": value}
+
+
+def _write_resilience(
+    key: str, before: int, after: int, before_sha: str, after_sha: str
+) -> dict:
+    return {
+        "key": key,
+        "previous_version": before,
+        "version": after,
+        "before_sha256": before_sha,
+        "after_sha256": after_sha,
+        "mode": "replace",
+        "reducer": None,
+    }
+
+
+def _steps() -> list[dict]:
+    effect = {
+        "effect_id": "payment-1",
+        "idempotency_key": "payment-key",
+        "status": "completed",
+    }
+    return [
+        _step(
+            1,
+            "seed",
+            superstep=1,
+            writes=[_write_resilience("shared", 0, 1, H0, H1)],
+            effects=[effect],
+        ),
+        _step(
+            2,
+            "worker-a",
+            superstep=2,
+            reads=[_read("shared", 0, H0)],
+            writes=[_write_resilience("shared", 1, 2, H1, H2)],
+            effects=[effect],
+        ),
+        _step(
+            3,
+            "worker-b",
+            superstep=2,
+            reads=[_read("shared", 1, H1)],
+            writes=[_write_resilience("shared", 1, 3, H1, H0)],
+        ),
+    ]
+
+
+def _reseal(plan: dict) -> dict:
+    core = {key: value for key, value in plan.items() if key != "plan_sha256"}
+    return {**core, "plan_sha256": _digest_resilience(core)}
+
+
+def test_temporal_resilience_compiler_covers_declared_concurrency_and_is_locked(
+    tmp_path: Path,
+):
+    lineage = _write_lineage(
+        tmp_path / ".factory" / "graph-runs" / "checkout.json", _steps()
+    )
+    plan = compile_temporal_resilience_plan(tmp_path, lineage)
+    out = tmp_path / ".factory" / "resilience" / "checkout.plan.json"
+    write_temporal_resilience_plan(plan, out)
+
+    result = verify_temporal_resilience_plan(tmp_path, out)
+    assert result["ok"] is True
+    assert {
+        "stale_read",
+        "parallel_write",
+        "duplicate_effect",
+        "retry_replay",
+        "checkpoint_replay",
+    } <= set(plan["facts"]["kinds"])
+    assert all(schedule["execution"] == "locked" for schedule in plan["schedules"])
+    assert all(value is False for value in plan["authority"].values())
+
+
+def test_temporal_resilience_verifier_rejects_missing_schedule_tamper_and_stale_lineage(
+    tmp_path: Path,
+):
+    lineage = _write_lineage(tmp_path / "checkout.json", _steps())
+    out = tmp_path / "resilience.json"
+    write_temporal_resilience_plan(
+        compile_temporal_resilience_plan(tmp_path, lineage), out
+    )
+
+    incomplete = json.loads(out.read_text(encoding="utf-8"))
+    incomplete["schedules"] = incomplete["schedules"][:-1]
+    out.write_text(json.dumps(_reseal(incomplete)), encoding="utf-8")
+    assert (
+        verify_temporal_resilience_plan(tmp_path, out)["marker"]
+        == "TEMPORAL_RESILIENCE_PLAN_INCOMPLETE"
+    )
+
+    tampered = json.loads(out.read_text(encoding="utf-8"))
+    tampered["plan_sha256"] = "0" * 64
+    out.write_text(json.dumps(tampered), encoding="utf-8")
+    assert (
+        verify_temporal_resilience_plan(tmp_path, out)["marker"]
+        == "TEMPORAL_RESILIENCE_PLAN_TAMPERED"
+    )
+
+    write_temporal_resilience_plan(
+        compile_temporal_resilience_plan(tmp_path, lineage), out
+    )
+    changed = _steps()
+    changed[0]["decision"]["reason"] = "changed lineage meaning"
+    _write_lineage(lineage, changed)
+    assert (
+        verify_temporal_resilience_plan(tmp_path, out)["marker"]
+        == "TEMPORAL_RESILIENCE_SOURCE_STALE"
+    )
+
+
+def test_resilience_cli_writes_only_explicit_output_and_verifies(
+    tmp_path: Path, capsys
+):
+    lineage = _write_lineage(tmp_path / "checkout.json", _steps())
+    out = tmp_path / ".factory" / "resilience" / "checkout.plan.json"
+    assert (
+        main(
+            [
+                "resilience",
+                "plan",
+                str(lineage.relative_to(tmp_path)),
+                "--root",
+                str(tmp_path),
+                "--out",
+                str(out),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert (
+        json.loads(capsys.readouterr().out)["marker"]
+        == "TEMPORAL_RESILIENCE_PLAN_COMPILED"
+    )
+    assert (
+        main(
+            [
+                "resilience",
+                "verify",
+                str(out.relative_to(tmp_path)),
+                "--root",
+                str(tmp_path),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert (
+        json.loads(capsys.readouterr().out)["marker"]
+        == "TEMPORAL_RESILIENCE_PLAN_VERIFIED"
+    )
+
+
+# Consolidated tests from tests/test_operations_control_plane.py
+
+
+def _e2e(*, hollow: bool = False) -> dict[str, object]:
+    return {
+        "schema": "factory.e2e_proof_manifest.v1",
+        "id": "approval-sabotage",
+        "approval": {"state": "approved", "approved_by": "qa-owner"},
+        "working_directory": ".",
+        "timeout_seconds": 10,
+        "network_egress": "not_granted",
+        "positive": {
+            "argv": [
+                sys.executable,
+                "-c",
+                "from pathlib import Path; Path('proof.txt').write_text('ok')",
+            ]
+        },
+        "negative": {
+            "argv": [sys.executable, "-c", "pass"]
+            if hollow
+            else [sys.executable, "-c", "import sys; sys.exit(1)"]
+        },
+        "artifact_paths": ["proof.txt"],
+    }
+
+
+def _reality() -> dict[str, object]:
+    return {
+        "schema": "factory.reality-check-manifest.v1",
+        "id": "approval-promise",
+        "approval": {"state": "approved", "approved_by": "qa-owner"},
+        "behavior": {
+            "promise": "Only a manager can approve a request.",
+            "happy_path": "A manager approval is recorded.",
+            "failure_case": "A non-manager approval is rejected.",
+        },
+        "intent_assertions": [
+            {
+                "id": "manager-approved",
+                "statement": "Manager approval is recorded.",
+                "evidence": "positive",
+            },
+            {
+                "id": "non-manager-blocked",
+                "statement": "Non-manager approval is rejected.",
+                "evidence": "negative",
+            },
+        ],
+        "e2e_manifest": "approval.e2e.json",
+    }
+
+
+def _source() -> dict[str, object]:
+    return {
+        "schema": "factory.gauntlet-source.v1",
+        "id": "approval-gauntlet",
+        "promises": [
+            {
+                "id": "approval-authorization",
+                "statement": "Only a manager can approve a request.",
+                "reality_manifest": "approval.reality.json",
+                "sabotage_cases": [
+                    {
+                        "id": "wrong-role",
+                        "risk_tag": "authorization",
+                        "summary": "A non-manager approval must be rejected.",
+                        "e2e_manifest": "approval.e2e.json",
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def _write_gauntlet(
+    root: Path, *, hollow: bool = False, continuity: dict[str, object] | None = None
+) -> Path:
+    (root / "approval.e2e.json").write_text(
+        json.dumps(_e2e(hollow=hollow)), encoding="utf-8"
+    )
+    (root / "approval.reality.json").write_text(
+        json.dumps(_reality()), encoding="utf-8"
+    )
+    source = root / "gauntlet.json"
+    payload = _source()
+    if continuity is not None:
+        payload["continuity"] = continuity
+    source.write_text(json.dumps(payload), encoding="utf-8")
+    return source
+
+
+def _proposal(root: Path, *, hollow: bool = False) -> Path:
+    source = _write_gauntlet(root, hollow=hollow)
+    proposal = compile_gauntlet_proposal(root, source)
+    return write_gauntlet_proposal(root, proposal)
+
+
+def _admission(root: Path, proposal: Path) -> Path:
+    result = admit_gauntlet(
+        root,
+        proposal,
+        approved_by="qa-owner",
+        rationale="Run the declared local approval failure proof.",
+        confirmation="ADMIT approval-gauntlet",
+        valid_for_minutes=10,
+    )
+    return Path(result["path"])
+
+
+def _verified_continuity(root: Path) -> dict[str, object]:
+    store = ContinuityStore(root / ".factory" / "continuity.sqlite3")
+    purpose = "delivery-review@1"
+    writer = ContinuityPrincipal("continuity-writer", "team-a", ("writer",), (purpose,))
+    promoter = ContinuityPrincipal(
+        "continuity-promoter", "team-a", ("promoter",), (purpose,)
+    )
+    store.record(
+        writer,
+        {
+            "schema": "factory.continuity.record.v1",
+            "tenant_id": "team-a",
+            "record_type": "decision",
+            "memory_ref": "opaque://approved-proof-context",
+            "purpose": {"id": "delivery-review", "version": "1"},
+            "scope": {"repository_ref": "repo:approval"},
+            "evidence_refs": ["receipt:approved-context"],
+            "summary": "private continuity summary that must never enter the Gauntlet artifact",
+            "expires_at": "2030-01-01T00:00:00Z",
+        },
+        idempotency_key="approved-context",
+        record_id="approved-context",
+    )
+    store.promote(promoter, "team-a", "approved-context", reason="independent review")
+    return {
+        "db": ".factory/continuity.sqlite3",
+        "tenant_id": "team-a",
+        "purpose_ref": purpose,
+        "scope_ref": "repo:approval",
+        "principal": {
+            "subject": "continuity-reader",
+            "roles": ["reader"],
+            "purposes": [purpose],
+        },
+        "record_ids": ["approved-context"],
+    }
+
+
+def test_gauntlet_proposal_binds_declared_intent_taxonomy_and_exact_e2e_bytes_without_execution(
+    tmp_path: Path,
+) -> None:
+    proposal_path = _proposal(tmp_path)
+
+    verification = verify_gauntlet_proposal(tmp_path, proposal_path)
+
+    assert verification["ok"] is True
+    assert verification["facts"]["case_count"] == 1
+    payload = json.loads(proposal_path.read_text(encoding="utf-8"))
+    case = payload["proposals"][0]
+    assert case["sabotage"]["mutation"] == "missing_or_wrong_authority"
+    assert case["e2e"]["negative_argv"][-1] == "import sys; sys.exit(1)"
+    assert not (tmp_path / "proof.txt").exists()
+    assert all(value is False for value in payload["authority"].values())
+
+
+def test_gauntlet_proposal_fails_closed_when_declared_e2e_bytes_drift(
+    tmp_path: Path,
+) -> None:
+    proposal_path = _proposal(tmp_path)
+    e2e = _e2e(hollow=True)
+    (tmp_path / "approval.e2e.json").write_text(json.dumps(e2e), encoding="utf-8")
+
+    verification = verify_gauntlet_proposal(tmp_path, proposal_path)
+
+    assert (verification["ok"], verification["marker"]) == (
+        False,
+        "GAUNTLET_PROPOSAL_STALE",
+    )
+
+
+def test_gauntlet_optionally_binds_only_verified_redacted_continuity_metadata(
+    tmp_path: Path,
+) -> None:
+    source = _write_gauntlet(tmp_path, continuity=_verified_continuity(tmp_path))
+    proposal = compile_gauntlet_proposal(tmp_path, source)
+    proposal_path = write_gauntlet_proposal(tmp_path, proposal)
+
+    binding = proposal["continuity"]
+    assert binding["marker"] == "GAUNTLET_CONTINUITY_METADATA_BOUND"
+    assert binding["records"][0]["record_type"] == "decision"
+    assert "private continuity summary" not in json.dumps(proposal)
+    assert "opaque://approved-proof-context" not in json.dumps(proposal)
+    assert verify_gauntlet_proposal(tmp_path, proposal_path)["ok"] is True
+    result = run_gauntlet(tmp_path, proposal_path, _admission(tmp_path, proposal_path))
+    assert result["card"]["continuity"]["records"][0]["record_type"] == "decision"
+    assert (
+        gauntlet_status(tmp_path, "approval-gauntlet")["entries"][0]["continuity"][
+            "bound"
+        ]
+        is True
+    )
+
+    store = ContinuityStore(tmp_path / ".factory" / "continuity.sqlite3")
+    with (
+        store._session() as db
+    ):  # Test only: force stale metadata after a sealed proposal.
+        db.execute(
+            "UPDATE continuity_records SET expires_at = ? WHERE record_id = ?",
+            ("2020-01-01T00:00:00Z", "approved-context"),
+        )
+    stale = verify_gauntlet_proposal(tmp_path, proposal_path)
+    assert (stale["ok"], stale["reason"]) == (False, "GAUNTLET_CONTINUITY_STALE")
+
+
+def test_gauntlet_requires_named_admission_before_running_any_command(
+    tmp_path: Path,
+) -> None:
+    proposal_path = _proposal(tmp_path)
+
+    with pytest.raises(GauntletError) as exc:
+        run_gauntlet(tmp_path, proposal_path, None)
+
+    assert exc.value.code == "GAUNTLET_ADMISSION_REQUIRED"
+    assert not (tmp_path / "proof.txt").exists()
+
+
+def test_admitted_gauntlet_survives_and_emits_public_offline_verifiable_card(
+    tmp_path: Path,
+) -> None:
+    proposal_path = _proposal(tmp_path)
+    admission = _admission(tmp_path, proposal_path)
+    assert verify_gauntlet_admission(tmp_path, admission, proposal_path)["ok"] is True
+    result = run_gauntlet(tmp_path, proposal_path, admission)
+
+    card = result["card"]
+    assert (card["marker"], card["ok"]) == ("GAUNTLET_SURVIVED", True)
+    assert card["summary"] == {
+        "case_count": 1,
+        "survived_count": 1,
+        "hollow_count": 0,
+        "blocked_count": 0,
+        "unproven_promise_count": 0,
+    }
+    assert validate_survival_card(card) is card
+    verification = verify_survival_card(Path(result["path"]))
+    assert verification["signature"] == "not_supplied"
+    assert (
+        Path(result["artifacts"]["svg"]).read_text(encoding="utf-8").startswith("<svg")
+    )
+    assert Path(
+        write_survival_card_artifacts(card, tmp_path / "copied-card")["markdown"]
+    ).is_file()
+    assert (
+        challenge_survival_card(Path(result["path"]))["marker"]
+        == "GAUNTLET_CARD_MUTATION_REJECTED"
+    )
+    with pytest.raises(GauntletError) as exc:
+        run_gauntlet(tmp_path, proposal_path, admission)
+    assert exc.value.code == "GAUNTLET_ADMISSION_CONSUMED"
+
+
+def test_hollow_case_is_visible_on_card_and_never_claims_survival(
+    tmp_path: Path,
+) -> None:
+    proposal_path = _proposal(tmp_path, hollow=True)
+    result = run_gauntlet(tmp_path, proposal_path, _admission(tmp_path, proposal_path))
+
+    card = result["card"]
+    assert (card["marker"], card["ok"]) == ("GAUNTLET_HOLLOW", False)
+    assert card["outcomes"][0]["status"] == "hollow"
+    assert card["unproven_promises"] == ["approval-authorization"]
+    assert "production readiness" in card["scope_limits"][1]
+
+
+def test_survival_card_rejects_tamper_and_optional_dsse_binds_exact_card_hash(
+    tmp_path: Path,
+) -> None:
+    proposal_path = _proposal(tmp_path)
+    result = run_gauntlet(tmp_path, proposal_path, _admission(tmp_path, proposal_path))
+    card_path = Path(result["path"])
+    tampered = json.loads(card_path.read_text(encoding="utf-8"))
+    tampered["summary"]["survived_count"] = 2
+    with pytest.raises(GauntletError) as exc:
+        validate_survival_card(tampered)
+    assert exc.value.code == "SURVIVAL_CARD_INVALID"
+
+    try:
+        material = generate_key_material(
+            out_dir=tmp_path / "keys",
+            keyid="qa-key",
+            identity="qa@example.test",
+            issuer="https://issuer.example.test",
+        )
+    except (
+        Exception
+    ) as exc:  # pragma: no cover - optional enterprise extra may be absent.
+        pytest.skip(f"enterprise crypto unavailable: {exc}")
+    envelope = tmp_path / "gauntlet.dsse.json"
+    seal_survival_card(
+        card_path,
+        private_key_path=Path(material["private_key"]),
+        keyid="qa-key",
+        identity="qa@example.test",
+        issuer="https://issuer.example.test",
+        tenant_id="local",
+        out=envelope,
+    )
+    verified = verify_survival_card(
+        card_path, envelope_path=envelope, trust_root_path=Path(material["trust_root"])
+    )
+    assert verified["signature"]["verification"] == "offline_dsse_ed25519"
+
+
+def test_survival_card_rejects_resealed_promise_reality_mismatch(
+    tmp_path: Path,
+) -> None:
+    proposal_path = _proposal(tmp_path)
+    result = run_gauntlet(tmp_path, proposal_path, _admission(tmp_path, proposal_path))
+    card = result["card"]
+    core = {
+        key: value
+        for key, value in card.items()
+        if key not in {"card_sha256", "card_markdown", "card_svg"}
+    }
+    core["outcomes"][0]["promise"]["statement"] = "A different promise is being tested."
+    forged = _card_from_core(core)
+    with pytest.raises(GauntletError) as exc:
+        validate_survival_card(forged)
+    assert exc.value.code == "SURVIVAL_CARD_INVALID"
+    assert "Reality Check promise" in str(exc.value)
+
+
+def test_gauntlet_status_is_read_only_and_projects_existing_card(
+    tmp_path: Path,
+) -> None:
+    proposal_path = _proposal(tmp_path)
+    run_gauntlet(tmp_path, proposal_path, _admission(tmp_path, proposal_path))
+
+    status = gauntlet_status(tmp_path, "approval-gauntlet")
+
+    assert status["marker"] == "GAUNTLET_STATUS_READ_ONLY"
+    assert status["entries"][0]["marker"] == "GAUNTLET_SURVIVED"
+    assert status["entries"][0]["continuity"] == {
+        "bound": False,
+        "marker": "GAUNTLET_CONTINUITY_NOT_BOUND",
+        "record_count": 0,
+    }
+    assert all(value is False for value in status["authority"].values())
+
+
+def test_gauntlet_cli_requires_admission_then_exposes_only_public_card_facts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = _write_gauntlet(tmp_path)
+    assert (
+        main(
+            [
+                "gauntlet",
+                "plan",
+                "--root",
+                str(tmp_path),
+                "--source",
+                source.name,
+                "--json",
+            ]
+        )
+        == 0
+    )
+    planned = json.loads(capsys.readouterr().out)
+    proposal = Path(planned["path"])
+    assert (
+        main(
+            [
+                "gauntlet",
+                "run",
+                str(proposal.relative_to(tmp_path)),
+                "--root",
+                str(tmp_path),
+                "--json",
+            ]
+        )
+        == 2
+    )
+    assert (
+        json.loads(capsys.readouterr().err)["marker"] == "GAUNTLET_ADMISSION_REQUIRED"
+    )
+    assert (
+        main(
+            [
+                "gauntlet",
+                "admit",
+                str(proposal.relative_to(tmp_path)),
+                "--root",
+                str(tmp_path),
+                "--approved-by",
+                "qa-owner",
+                "--rationale",
+                "Run the declared local proof.",
+                "--confirmation",
+                "ADMIT approval-gauntlet",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    admission = Path(json.loads(capsys.readouterr().out)["path"])
+    assert (
+        main(
+            [
+                "gauntlet",
+                "run",
+                str(proposal.relative_to(tmp_path)),
+                "--root",
+                str(tmp_path),
+                "--admission",
+                str(admission.relative_to(tmp_path)),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    card = json.loads(capsys.readouterr().out)["card"]
+    assert card["marker"] == "GAUNTLET_SURVIVED"
+    assert "_captures" not in json.dumps(card)

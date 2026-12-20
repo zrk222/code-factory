@@ -672,7 +672,7 @@ def test_studio_audit_http_flow_is_token_bound_and_prepares_selected_proposal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     from factoryline import studio
-    from test_repair_sandbox import _selected_origin
+    from test_product_missions import _selected_origin
 
     run_id, finding_id, _origin = _selected_origin(tmp_path, monkeypatch)
     projection = {
@@ -2908,7 +2908,7 @@ def test_unauthorized_partial_body_has_bounded_drain_deadline(tmp_path: Path):
 def test_http_graph_ops_authorization_requires_token_and_consumes_one_reality_check(
     tmp_path: Path,
 ):
-    from test_first_lap import _write
+    from test_adoption_guide import _write
 
     from factoryline.graph_ops import graph_ops_snapshot
     from factoryline.reality_check import (

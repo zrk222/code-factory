@@ -3,7 +3,7 @@
     {
       "name": "semantic_authority_rejects_scope_escape_and_replay",
       "kind": "command",
-      "run": "python -m pytest -q tests/test_semantic_authority.py",
+      "run": "python -m pytest -q tests/test_oracle_firewall.py",
       "expect_exit": 0,
       "expect_stdout": "4 passed",
       "timeout_s": 45,
