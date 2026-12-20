@@ -194,3 +194,22 @@ verified human authority, and the GitHub callback has one bounded transition.
 It proves the declared tenant, identity, RLS, replay, redaction, and audit-chain
 contracts in the supplied environment. It does not claim SCIM, SAML enrollment,
 managed KMS, HA, disaster recovery, SOC 2, or an SLA.
+
+## Hosted adapter container
+
+Build from the repository root:
+
+```bash
+docker build -f deploy/hosted/Dockerfile -t code-factory-hosted:local .
+```
+
+Inject every required variable through a managed secret store. Do not commit
+database credentials, webhook secrets, OIDC tokens, or the GitHub App key.
+See [Hosted PR assurance](HOSTED_PR_ASSURANCE.md) for the configuration contract.
+The Muse connector is a separate deployment with its own [Assembly plan](../plans/meta-connector-rest-v1.md).
+
+The web process serves authenticated ingress. Run outbox dispatch from a
+separate supervised worker by constructing `HostedPRAssuranceService` with the
+same configuration and invoking `dispatch(tenant_id)` on a schedule. The
+adapter intentionally does not create a schedule or obtain infrastructure
+credentials by itself.

@@ -2852,6 +2852,34 @@ def test_scan_baseline_accepts_known_findings_until_they_expire(tmp_path, capsys
     assert code == 2 and "scan refused: scan baseline" in err
 
 
+def test_detailed_scan_uses_reviewed_gate_without_rewriting_receipt(tmp_path, capsys):
+    for name, code in (
+        ("a.py", "import pickle\ndef load(b): return pickle.loads(b)\n"),
+        ("b.py", "import yaml\ndef cfg(s): return yaml.load(s)\n"),
+    ):
+        (tmp_path / name).write_text(code, encoding="utf-8")
+    flags = ["--detailed-exit-codes"]
+    assert _gate_scan(tmp_path, capsys, *flags)[0] == 1
+    assert (
+        _gate_scan(
+            tmp_path,
+            capsys,
+            "--update-baseline",
+            "--owner",
+            "alice",
+            "--reason",
+            "legacy accepted",
+        )[0]
+        == 0
+    )
+    code, gate, raw, _ = _gate_scan(tmp_path, capsys, *flags)
+    assert gate["decision"] == "PASS" and gate["accepted"] == 2
+    assert raw["state"] == raw["verdict"] == "BLOCKED"
+    assert code == 0
+    assert _gate_scan(tmp_path, capsys, *flags, "--no-baseline")[0] == 1
+    assert _gate_scan(tmp_path, capsys, *flags, "--require-complete")[0] == 2
+
+
 def test_scan_baseline_never_accepts_a_scan_that_could_not_judge(tmp_path, capsys):
     for name in ("a.py", "b.py"):
         (tmp_path / name).write_text("value = 1\n", encoding="utf-8")

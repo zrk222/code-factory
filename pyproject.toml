@@ -88,6 +88,7 @@ assembly = [
 issues = ["keyring>=25,<26", "truststore>=0.10,<1"]
 blade = ["tree-sitter==0.27.0; python_version >= '3.11'"]
 dev = [
+  "code-factory-1-spec==0.6.1",
   "psycopg[binary]>=3.2,<4",
   "reportlab>=4,<5",
   "Pillow==13.0.0; python_version >= '3.11'",

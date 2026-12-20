@@ -138,6 +138,7 @@ jobs:
                   "mobile-agent-assurance": "code-factory-3-compile",
                   "ci-evidence-continuity": "code-factory-3-compile",
                   "prd-intent-contract": "code-factory-1-spec",
+                  "assembly-brick-gates": "code-factory-1-spec",
               }
               # Pytest imports entire modules even for a single selected test.
               modules = {

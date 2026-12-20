@@ -1733,3 +1733,168 @@ def index_policy(root, policy, packets, omitted, limit):
         rows,
         list(policy["leads"]),
     )
+
+
+def _is_standalone_test_file(rel: str, name: str) -> bool:
+    low = rel.lower()
+    return (
+        low.startswith(("test/", "tests/"))
+        or ".test." in low
+        or name.startswith("test_")
+    )
+
+
+def _standalone_summary(files, tests, blockers, skipped):
+    n = len(blockers)
+    partial = skipped or not files
+    headline = (
+        "Launch Check incomplete — review coverage before launch"
+        if partial
+        else "Ready to launch"
+    )
+    limits = [
+        "Live preview URL and hosted dashboard secrets cannot be checked locally."
+    ]
+    if partial:
+        limits.append(
+            f"Checked {files} files. Skipped {skipped} input(s) due to limits, links, or unreadable data."
+        )
+    return dict(
+        schema="factory.launch-check.v1",
+        coverage="INCOMPLETE" if partial else "OK",
+        skipped_files=skipped,
+        verdict="not_ready" if n else "review" if partial else "ready",
+        headline=f"Not ready to launch — {n} blocker(s)" if n else headline,
+        blocker_count=n,
+        warning_count=0,
+        blockers=blockers,
+        warnings=[],
+        stack=dict(
+            stacks=[],
+            has_tests=bool(tests),
+            test_file_count=tests,
+            source_file_count=files,
+            routes=[],
+        ),
+        no_tests_detected=not tests,
+        what_we_checked=[
+            f"Checked {files} local workspace files and .gitignore secret protection."
+        ],
+        what_we_could_not_check=limits,
+        authority=dict(
+            auto_apply=False, workspace_modified=False, publish=False, deploy=False
+        ),
+    )
+
+
+def standalone_launch_check(root: Path) -> dict:
+    """Bounded read-only local Launch Check fallback when no-tests lane is standalone."""
+    ws = Path(root).resolve()
+    ignored, unreadable, tracked = _gitignored(ws)
+    errors, blockers = [], []
+    files = tests = skipped = 0
+    for rel in _launch_paths(ws, _LAUNCH_SKIP | {"venv"}, errors):
+        name = rel.rsplit("/", 1)[-1]
+        if _is_standalone_test_file(rel, name) and not name.startswith(".env"):
+            tests += 1
+        elif files >= 256:
+            skipped += 1
+        else:
+            files += 1
+            if _private_env_name(name) and (tracked(rel) or not ignored(rel)):
+                blockers.append(_launch_env_finding(rel, tracked=tracked(rel)))
+    return _standalone_summary(
+        files, tests, blockers, skipped + len(errors) + len(unreadable)
+    )
+
+
+def _launch_row_lines(items: list[dict], heading: str, md_cell) -> list[str]:
+    if not items:
+        return []
+    out = [
+        f"### {heading}",
+        "",
+        "| What will happen | Where | Suggested fix |",
+        "| --- | --- | --- |",
+    ]
+    for item in items[:12]:
+        title = md_cell(str(item.get("title") or "Issue"))
+        consequence = md_cell(str(item.get("consequence") or ""))
+        where = md_cell(str(item.get("where") or "workspace"))
+        fix = md_cell(str(item.get("fix_label") or "Review before launch"))
+        out.append(f"| **{title}** — {consequence} | `{where}` | {fix} |")
+    out.append("")
+    return out
+
+
+def _launch_header_lines(
+    report: dict, app_name: str | None, md_cell, marker
+) -> list[str]:
+    verdict = str(report.get("verdict") or "review")
+    icon = {"ready": "READY", "not_ready": "NOT READY", "review": "REVIEW"}.get(
+        verdict, "REVIEW"
+    )
+    headline = str(report.get("headline") or "Launch Check summary")
+    title = f"{app_name} — {headline}" if app_name else headline
+    lines = [
+        marker,
+        f"## [{icon}] Launch Check: {md_cell(title)}",
+        "",
+    ]
+    tags = [md_cell(s) for s in ((report.get("stack") or {}).get("stacks") or [])]
+    if tags:
+        lines.append(f"**Detected stack:** {', '.join(tags)}")
+    if report.get("no_tests_detected"):
+        lines.append(
+            "**Tests:** No automated tests were found yet — this check still ran full static, secret, and database-rule checks."
+        )
+    lines.append("")
+    return lines
+
+
+def _launch_bullet_section(heading: str, items: list, md_cell) -> list[str]:
+    return [f"### {heading}", *(f"- {md_cell(item)}" for item in items[:6]), ""]
+
+
+def _render_launch_pr_comment(
+    report: dict,
+    *,
+    md_cell,
+    marker,
+    smoke: dict | None = None,
+    app_name: str | None = None,
+) -> str:
+    """Render a plain-English, zero-jargon sticky GitHub PR Launch Check comment."""
+    blockers = list(report.get("blockers") or [])
+    warnings = list(report.get("warnings") or [])
+    lines = _launch_header_lines(report, app_name, md_cell, marker)
+    lines.extend(_launch_row_lines(blockers, "Must fix before launch", md_cell))
+    lines.extend(_launch_row_lines(warnings, "Worth reviewing", md_cell))
+    if not blockers and not warnings:
+        lines.extend(
+            ["No launch blockers or warnings were found in the checked files.", ""]
+        )
+    if smoke and smoke.get("target_path"):
+        lines.extend(
+            [
+                "### Starter smoke test ready to preview",
+                f"Add `{md_cell(str(smoke['target_path']))}` and run `{md_cell(str(smoke.get('run_command') or ''))}` to guard desktop & mobile (`390x844`) routes.",
+                "",
+            ]
+        )
+    lines.extend(
+        _launch_bullet_section(
+            "What we checked", list(report.get("what_we_checked") or []), md_cell
+        )
+    )
+    lines.extend(
+        _launch_bullet_section(
+            "What we couldn't check",
+            list(report.get("what_we_could_not_check") or []),
+            md_cell,
+        )
+    )
+    lines.append(
+        "_Proof report generated read-only by Code Factory. Fixes are never applied or deployed without your approval, and every applied fix can be undone._\n"
+    )
+    return "\n".join(lines)

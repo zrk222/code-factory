@@ -1628,3 +1628,428 @@ def test_published_connector_contract():
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(receipt, sort_keys=True) + "\n", encoding="utf-8")
     assert all(checks.values()), checks
+
+
+# Commerce is a distinct sandbox resource, never an audit/MCP capability.
+class _StripeSandbox:
+    def __init__(self):
+        self.sessions = {}
+        self.creates = 0
+        self.actions = []
+        self.fault = False
+        self.charge = dict(paid=True, captured=True, amount_refunded=0, disputed=False)
+
+    def create(self, params, key):
+        self.creates += 1
+        price = params["line_items"][0]["price"]
+        sku = price.removeprefix("price_")
+        total, interval = vercel_entrypoint.OFFERS[sku]
+        item = {
+            "quantity": 1,
+            "price": {
+                "id": price,
+                "currency": "usd",
+                "unit_amount": total,
+                "recurring": {"interval": interval, "interval_count": 1}
+                if interval
+                else None,
+            },
+        }
+        session = self.sessions.setdefault(
+            key,
+            {
+                "id": "cs_test_" + key,
+                "livemode": False,
+                "status": "open",
+                "client_secret": "FOR_BROWSER_ONLY",
+                "currency": "usd",
+                "amount_total": total,
+                "amount_subtotal": total,
+                "payment_status": "unpaid",
+                "client_reference_id": params["client_reference_id"],
+                "metadata": params["metadata"],
+                "mode": params["mode"],
+                "line_items": {"data": [item], "has_more": False},
+                "subscription": "sub_123" if interval else None,
+                "customer": "cus_123",
+                "payment_intent": "pi_123" if not interval else None,
+            },
+        )
+        if self.fault:
+            raise vercel_entrypoint.ProviderUnavailable
+        return session
+
+    def retrieve(self, session):
+        return self.sessions[session.removeprefix("cs_test_")]
+
+    def payment(self, payment):
+        return {
+            "id": payment,
+            "status": "succeeded",
+            "amount_received": self.current["amount_total"],
+            "currency": "usd",
+            "latest_charge": self.charge,
+        }
+
+    @property
+    def current(self):
+        return next(iter(self.sessions.values()))
+
+    def paid(self):
+        self.current.update(status="complete", payment_status="paid")
+        self.sub = dict(
+            id="sub_123",
+            status="active",
+            customer="cus_123",
+            metadata=self.current["metadata"],
+            items={
+                "data": [
+                    dict(
+                        self.current["line_items"]["data"][0],
+                        current_period_end=int(time.time()) + 500,
+                    )
+                ],
+                "has_more": False,
+            },
+            cancel_at_period_end=False,
+            latest_invoice=dict(
+                paid=True,
+                status="paid",
+                amount_paid=self.current["amount_total"],
+                currency="usd",
+                payments={
+                    "data": [
+                        dict(
+                            status="paid",
+                            payment=dict(
+                                type="payment_intent", payment_intent="pi_123"
+                            ),
+                        )
+                    ],
+                    "has_more": False,
+                },
+            ),
+        )
+
+    def subscription(self, sub):
+        return self.sub
+
+    def cancel(self, sub, key):
+        self.actions.append(key)
+        self.sub["cancel_at_period_end"] = True
+
+    def refund(self, payment, key):
+        self.actions.append(key)
+        return {"status": "pending"}
+
+
+@pytest.fixture
+def commerce(tmp_path, monkeypatch):
+    claims = _claims(
+        scopes="cf.audit.read cf.audit.write cf.commerce.read cf.commerce.write"
+    )
+    core = _app(tmp_path, claims)
+    audit = _call(core, "POST", "/v1/audits", _snapshot())[1]["id"]
+    client = _StripeSandbox()
+    monkeypatch.setattr(vercel_entrypoint, "get_meta_connector_app", lambda: core)
+    monkeypatch.setattr(vercel_entrypoint, "_provider", lambda: client)
+    monkeypatch.setenv("CF_MUSE_COMMERCE", "sandbox")
+    for sku in ("report", "month", "year"):
+        monkeypatch.setenv("CF_MUSE_PRICE_" + sku.upper(), "price_" + sku)
+
+    def call(path, body=None):
+        return _call(
+            vercel_entrypoint.app,
+            "GET" if body is None else "POST",
+            "/api/commerce/v1/" + path,
+            body,
+        )[:2]
+
+    return call, client, claims, audit
+
+
+def _order(consumer, sku="report"):
+    call, _, _, audit = consumer
+    status, quote = call(
+        "quote", {"sku": sku, "audit_id": audit if sku == "report" else ""}
+    )
+    assert status == "200 OK", quote
+    return quote["order"], {"approve": quote["quote_sha256"]}
+
+
+def test_commerce_report_delivery_and_refund(commerce):
+    call, client, _, _ = commerce
+    order, approval = _order(commerce)
+    assert call(order + "/checkout", {"approve": "0" * 64})[0].startswith("409")
+    assert not client.sessions
+    assert call(order + "/checkout", approval)[1]["client_secret"] == "FOR_BROWSER_ONLY"
+    assert call(order)[1]["state"] == "pending"
+    assert "client_secret" not in call(order)[1]
+    client.paid()
+    receipt = call(order)[1]
+    assert receipt["state"] == "report_ready"
+    assert receipt["report"]["commit_sha"] == "a" * 40
+    assert receipt["report"]["decision"] == "review"
+    assert receipt["report"]["priorities"][0]["line"] == 12
+    assert (
+        call(order + "/refund", {"approve": receipt["receipt_sha256"]})[1]["state"]
+        == "refund_pending"
+    )
+    assert "report" not in call(order)[1]
+    client.charge["amount_refunded"] = 2900
+    assert call(order)[1]["state"] == "reversed"
+    assert len(client.actions) == 1
+
+
+@pytest.mark.parametrize("sku", ["month", "year"])
+def test_commerce_subscription(commerce, sku):
+    call, client, _, _ = commerce
+    order, approval = _order(commerce, sku)
+    call(order + "/checkout", approval)
+    client.paid()
+    receipt = call(order)[1]
+    assert receipt["state"] == "subscription_active"
+    assert "report" not in receipt
+    assert call(order + "/cancel", {"approve": receipt["receipt_sha256"]})[1][
+        "cancel_at_period_end"
+    ]
+    assert call(order + "/cancel", {"approve": receipt["receipt_sha256"]})[
+        0
+    ].startswith("409")
+    assert len(client.actions) == 1
+    client.sub["status"] = "canceled"
+    assert call(order)[1]["state"] == "inactive"
+
+
+def test_commerce_no_audit_authority_or_lateral_access(commerce, monkeypatch):
+    call, client, claims, _ = commerce
+    order, approval = _order(commerce)
+    claims["sub"] = "two"
+    assert call(order)[0].startswith("404")
+    claims.update(sub="one", tenant_id="second")
+    assert call(order + "/checkout", approval)[0].startswith("404")
+    claims.update(tenant_id="team", scope="cf.audit.read cf.audit.write")
+    assert call(order + "/checkout", approval)[0].startswith("403")
+    monkeypatch.delenv("CF_MUSE_COMMERCE")
+    assert call(order)[0].startswith("404")
+    assert not client.sessions
+
+
+def test_commerce_ambiguous_retry(commerce):
+    call, client, _, _ = commerce
+    order, approval = _order(commerce)
+    client.fault = True
+    assert call(order + "/checkout", approval)[0].startswith("503")
+    client.fault = False
+    assert call(order + "/checkout", approval)[0] == "200 OK"
+    assert len(client.sessions) == 1
+    assert _order(commerce) == (order, approval)
+
+
+@pytest.mark.parametrize(
+    ("field", "bad"),
+    [
+        ("amount_total", 1),
+        ("currency", "cad"),
+        ("livemode", True),
+        ("client_reference_id", "other"),
+        ("payment_status", "unpaid"),
+    ],
+)
+def test_commerce_mismatch_never_delivers(commerce, field, bad):
+    call, client, _, _ = commerce
+    order, approval = _order(commerce)
+    call(order + "/checkout", approval)
+    client.paid()
+    client.current[field] = bad
+    assert "report" not in call(order)[1]
+
+
+def _signed_event(monkeypatch, kind, obj, valid=True, live=False):
+    import hashlib
+    import hmac
+
+    secret = "whsec_" + uuid4().hex
+    monkeypatch.setenv("CF_MUSE_WEBHOOK_SECRET", secret)
+    payload = json.dumps(
+        {"type": kind, "livemode": live, "data": {"object": obj}}
+    ).encode()
+    stamp = int(time.time()) - (0 if valid else 600)
+    signature = hmac.new(
+        secret.encode(), str(stamp).encode() + b"." + payload, hashlib.sha256
+    ).hexdigest()
+    result = []
+    vercel_entrypoint.app(
+        dict(
+            REQUEST_METHOD="POST",
+            PATH_INFO="/api/commerce/v1/webhook",
+            CONTENT_LENGTH=str(len(payload)),
+            HTTP_STRIPE_SIGNATURE=f"t={stamp},v1={signature}",
+            **{"wsgi.input": BytesIO(payload)},
+        ),
+        lambda code, headers: result.append(code),
+    )
+    return result[0]
+
+
+def test_commerce_webhook_reconciles_against_current_provider(commerce, monkeypatch):
+    call, client, _, _ = commerce
+    order, approval = _order(commerce)
+    call(order + "/checkout", approval)
+    args = (
+        monkeypatch,
+        "checkout.session.completed",
+        {"id": client.current["id"], "payment_status": "paid"},
+    )
+    assert _signed_event(*args, valid=False).startswith("400")
+    assert _signed_event(*args, live=True).startswith("400")
+    assert _signed_event(*args) == "200 OK"
+    assert call("orders")[1]["orders"][0]["last_observed"] == "pending"
+    client.paid()
+    assert _signed_event(*args) == "200 OK"
+    assert _signed_event(*args) == "200 OK"
+    assert call("orders")[1]["orders"][0]["last_observed"] == "report_ready"
+    client.charge["disputed"] = True
+    assert (
+        _signed_event(
+            monkeypatch, "charge.dispute.created", {"payment_intent": "pi_123"}
+        )
+        == "200 OK"
+    )
+    assert _signed_event(*args) == "200 OK"
+    assert call("orders")[1]["orders"][0]["last_observed"] == "reversed"
+    assert "report" not in call(order)[1]
+
+
+def test_commerce_racing_approvals_use_one_session(commerce, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    call, client, _, _ = commerce
+    create = client.create
+
+    def slow_create(*args):
+        time.sleep(0.12)
+        return create(*args)
+
+    monkeypatch.setattr(client, "create", slow_create)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        quotes = list(pool.map(lambda _: _order(commerce), range(4)))
+        order, approval = quotes[0]
+        assert all(x == quotes[0] for x in quotes)
+        sessions = list(
+            pool.map(lambda _: call(order + "/checkout", approval), range(4))
+        )
+    assert all(s[0] == "200 OK" for s in sessions)
+    assert len(client.sessions) == client.creates == 1, sessions
+    assert len(call("orders")[1]["orders"]) == 1
+
+
+def test_commerce_does_not_leak_deleted_audit(commerce):
+    call, client, claims, audit = commerce
+    order, approval = _order(commerce)
+    call(order + "/checkout", approval)
+    client.paid()
+    core = vercel_entrypoint.get_meta_connector_app()
+    assert _call(core, "DELETE", "/v1/audits/" + audit)[0].startswith("2")
+    receipt = call(order)[1]
+    assert "report" not in receipt and receipt["delivery"] == "evidence_unavailable"
+    assert _call(core, "DELETE", "/v1/account")[0].startswith("2")
+    assert call(order)[0].startswith("401")
+    assert call("orders")[0].startswith("401")
+
+
+def test_commerce_subscription_renewal_and_no_cross_upgrade(commerce):
+    call, client, _, _ = commerce
+    order, approval = _order(commerce, "year")
+    call(order + "/checkout", approval)
+    assert call("quote", {"sku": "month", "audit_id": ""})[0].startswith("409")
+    client.paid()
+    client.sub["latest_invoice"]["status"] = "open"
+    assert call(order)[1]["state"] == "inactive"
+    client.sub["latest_invoice"]["status"] = "paid"
+    item = client.sub["items"]["data"][0]
+    item["current_period_end"] = int(time.time()) - 10
+    assert call(order)[1]["state"] == "inactive"
+    item["current_period_end"] += 100
+    assert call(order)[1]["state"] == "subscription_active"
+    item["price"]["recurring"]["interval"] = "month"
+    assert call(order)[0].startswith("409")
+
+
+def test_commerce_no_confused_deputy(commerce, monkeypatch):
+    call, client, claims, audit = commerce
+    assert call("quote", {"sku": "report", "amount": 0, "audit_id": audit})[
+        0
+    ].startswith("400")
+    order, approval = _order(commerce)
+    claims["scope"] = "cf.commerce.write cf.commerce.read"
+    assert call(order + "/checkout", approval)[0].startswith("403")
+    claims["sub"] = "unrelated"
+    assert call("orders")[1] == {"orders": []}
+    monkeypatch.setenv("CF_MUSE_COMMERCE", "live")
+    assert call("orders")[0].startswith("404")
+    assert not client.sessions
+
+
+def test_commerce_real_keys_disallowed(monkeypatch):
+    monkeypatch.setenv("CF_MUSE_STRIPE_KEY", "sk_" + "live_" + uuid4().hex)
+    monkeypatch.setenv("CF_MUSE_WEBHOOK_SECRET", "whsec_" + uuid4().hex)
+    with pytest.raises(vercel_entrypoint.ProviderUnavailable):
+        vercel_entrypoint._provider()
+
+
+def test_commerce_metrics_are_operator_only_and_count_once(commerce, monkeypatch):
+    call, client, _, _ = commerce
+    token = uuid4().hex
+    monkeypatch.setenv("CF_MUSE_ANALYTICS_KEY", token)
+    assert call("metrics")[0].startswith("401")
+    order, approval = _order(commerce)
+    call(order + "/checkout", approval)
+    client.paid()
+    for _ in range(2):
+        assert call(order)[1]["delivery"] == "available"
+    status, data, _ = _call(
+        vercel_entrypoint.app, "GET", "/api/commerce/v1/metrics", token=token
+    )
+    assert status == "200 OK"
+    assert data == dict(
+        environment="sandbox",
+        orders=1,
+        checkout=1,
+        delivered=1,
+        cancelled=0,
+        last_observed={"report_ready": 1},
+    )
+
+
+def test_commerce_postgres_and_sqlite_storage(tmp_path, monkeypatch):
+    database = os.getenv("FACTORY_META_TEST_DATABASE") or str(tmp_path / "commerce.db")
+    claims = _claims(subject=uuid4().hex, scopes="cf.commerce.read cf.commerce.write")
+    core = MetaConnectorAPI(
+        database,
+        lambda _: claims,
+        authorization_url="https://id.example/authorize",
+        token_url="https://id.example/token",
+    )
+    monkeypatch.setattr(vercel_entrypoint, "get_meta_connector_app", lambda: core)
+    client = _StripeSandbox()
+    monkeypatch.setattr(vercel_entrypoint, "_provider", lambda: client)
+    monkeypatch.setenv("CF_MUSE_COMMERCE", "sandbox")
+    for sku in ("report", "month", "year"):
+        monkeypatch.setenv("CF_MUSE_PRICE_" + sku.upper(), "price_" + sku)
+
+    def call(path, body=None):
+        return _call(
+            vercel_entrypoint.app,
+            "GET" if body is None else "POST",
+            "/api/commerce/v1/" + path,
+            body,
+        )[:2]
+
+    order, approval = _order((call, client, claims, ""), "month")
+    assert call(order + "/checkout", approval)[0] == "200 OK"
+    client.paid()
+    assert call(order)[1]["state"] == "subscription_active"
+    claims["sub"] = uuid4().hex
+    assert call(order)[0].startswith("404")
+    assert call("orders")[1] == {"orders": []}

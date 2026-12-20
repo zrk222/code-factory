@@ -34,6 +34,20 @@ def test_codeql_actions_share_one_immutable_release():
     assert re.fullmatch(r"[0-9a-f]{40}", commits.pop())
 
 
+def test_assembly_dev_and_proof_review_use_the_factory_spec_pin():
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    extras = project["project"]["optional-dependencies"]
+    spec = next(
+        pin for pin in extras["factory"] if pin.startswith("code-factory-1-spec==")
+    )
+    assert spec in extras["dev"]
+    assert spec not in project["project"]["dependencies"]
+    workflow = (ROOT / ".github/workflows/factory-pr-proof-review.yml").read_text(
+        encoding="utf-8"
+    )
+    assert '"assembly-brick-gates": "code-factory-1-spec"' in workflow
+
+
 def test_mypy_transfer_checker_is_pinned_in_the_dev_extra():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 

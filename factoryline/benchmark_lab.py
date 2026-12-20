@@ -203,7 +203,9 @@ def _evaluate_case(
     correct = buggy_correct and fixed_correct
     metric = totals[case["category"]]
     metric.update(
-        cases=metric["cases"] + 1, correct_cases=metric["correct_cases"] + int(correct)
+        cases=metric["cases"] + 1,
+        correct_cases=metric["correct_cases"] + int(correct),
+        fixed_residuals=metric["fixed_residuals"] + int(not fixed_correct),
     )
     key = "tn" if clean else "tp"
     metric[key] += int(buggy_correct)
@@ -221,17 +223,44 @@ def _evaluate_case(
     }
 
 
+def _ratio(count: int, denominator: int) -> float | None:
+    return count / denominator if denominator else None
+
+
+def _rate_summary(name: str, count: int, denominator: int, rate: str) -> dict[str, Any]:
+    return {name: count, "denominator": denominator, rate: _ratio(count, denominator)}
+
+
 def _metrics(totals: dict[str, dict[str, int]]) -> dict[str, Any]:
-    result = {}
-    for category, metric in totals.items():
-        recall_den = metric["tp"] + metric["fn"]
-        precision_den = metric["tp"] + metric["fp"]
-        result[category] = {
-            **metric,
-            "recall": metric["tp"] / recall_den if recall_den else None,
-            "precision": metric["tp"] / precision_den if precision_den else None,
-        }
-    return result
+    overall = {
+        k: sum(r[k] for r in totals.values()) for k in next(iter(totals.values()))
+    }
+    all_counts = totals | {"overall": overall}
+    return {category: _metric(counts) for category, counts in all_counts.items()}
+
+
+def _metric(counts: dict[str, int]) -> dict[str, Any]:
+    cases = counts["cases"]
+    detection = counts.copy()
+    del detection["fixed_residuals"]
+    detection["recall"] = _ratio(counts["tp"], counts["tp"] + counts["fn"])
+    detection["precision"] = _ratio(counts["tp"], counts["tp"] + counts["fp"])
+    return {
+        **detection,
+        "detection": detection,
+        "pair": _rate_summary(
+            "pass_count", counts["correct_cases"], cases, "pass_rate"
+        ),
+        "fixed_side": _rate_summary(
+            "residual_count", counts["fixed_residuals"], cases, "residual_rate"
+        ),
+        "control_fpr": _rate_summary(
+            "false_positive_count",
+            counts["fp"],
+            counts["tn"] + counts["fp"],
+            "rate",
+        ),
+    }
 
 
 def evaluate_benchmark(
@@ -251,15 +280,9 @@ def evaluate_benchmark(
             "E_BENCHMARK_RESULT",
             f"case observations differ; missing={missing}, extra={extra}",
         )
-    rows = []
-    totals = {
-        category: {"cases": 0, "correct_cases": 0, "tp": 0, "fn": 0, "tn": 0, "fp": 0}
-        for category in CATEGORIES
-    }
-    rows = [
-        _evaluate_case(case, observations[case["id"]], totals)
-        for case in contract["cases"]
-    ]
+    metric_keys = ("cases", "correct_cases", "fixed_residuals", "tp", "fn", "tn", "fp")
+    totals = {category: dict.fromkeys(metric_keys, 0) for category in CATEGORIES}
+    rows = [_evaluate_case(c, observations[c["id"]], totals) for c in contract["cases"]]
     metrics = _metrics(totals)
     core = {
         "schema": "factory.defect-benchmark-receipt.v1",
@@ -267,10 +290,17 @@ def evaluate_benchmark(
         "benchmark": contract,
         "cases": rows,
         "metrics": metrics,
+        "metrics_scope": {
+            "detection": "buggy",
+            "pair": "both pass",
+            "fixed_side": "fixed flags",
+            "control_fpr": "buggy clean controls",
+        },
+        "observation_provenance": "supplied; execution not verified",
         "decision": "PASS" if all(row["correct"] for row in rows) else "BLOCKED",
         "authority": "none",
         "release_approval": False,
-        "claim_boundary": "Evaluates supplied replay observations; does not execute commands or prove production readiness.",
+        "claim_boundary": "Supplied observations only; replay not executed.",
     }
     receipt = {
         **core,
@@ -379,40 +409,29 @@ def _public_observations(cases: list, totals: dict) -> tuple[list, list]:
 def _public_agent_actions(
     rows: list[dict[str, Any]], corpus_sha256: str
 ) -> list[dict[str, Any]]:
-    actions = []
-    for row in rows:
-        if row["buggy_correct"] and row["fixed_clean"]:
-            continue
-        miss_kind = (
-            "false negative"
-            if not row["buggy_correct"]
-            else "fixed-case false positive"
-        )
-        high_risk = row["category"] in {"tenant_isolation", "test_oracle_strength"}
-        actions.append(
-            {
-                "id": f"benchmark-{row['id']}",
-                "priority": "P1" if high_risk else "P2",
-                "agent_role": "specialty_ai_security_reviewer"
-                if row["category"] in {"tenant_isolation", "stateful_invariant"}
-                else "specialty_ai_test_reviewer",
-                "category": row["category"],
-                "action": f"Investigate the measured {miss_kind} for seeded case {row['id']}; improve detection or reduce the false alarm without changing the public case labels.",
-                "evidence_to_attach": "Candidate scanner rule/source hash, case and corpus hashes, observed finding codes, and a rerun receipt showing buggy/fixed discrimination.",
-                "case_sha256": row["buggy_sha256"],
-                "corpus_sha256": corpus_sha256,
-                "stop_condition": "Keep the benchmark BLOCKED while a required seeded case is missed or a fixed control is falsely flagged.",
-            }
-        )
-    return actions
+    return [
+        {
+            "id": f"benchmark-{row['id']}",
+            "priority": "P1"
+            if row["category"] in {"tenant_isolation", "test_oracle_strength"}
+            else "P2",
+            "agent_role": "specialty_ai_security_reviewer"
+            if row["category"] in {"tenant_isolation", "stateful_invariant"}
+            else "specialty_ai_test_reviewer",
+            "category": row["category"],
+            "action": f"Investigate the {'false negative' if not row['buggy_correct'] else 'fixed-case false positive'} in seeded case {row['id']}; improve detection without changing public labels.",
+            "evidence_to_attach": "Scanner, case and corpus hashes; findings and rerun receipt.",
+            "case_sha256": row["buggy_sha256"],
+            "corpus_sha256": corpus_sha256,
+            "stop_condition": "Keep BLOCKED if a required seeded case is missed or a fixed control is falsely flagged.",
+        }
+        for row in rows
+        if not (row["buggy_correct"] and row["fixed_clean"])
+    ]
 
 
 def run_public_benchmark(corpus: Path | None = None) -> dict[str, Any]:
-    """Run the seeded public corpus through review_audits.security_scan.
-
-    Corpus truth is hand-labeled and public. The isolated source snippets are
-    temporary inputs; the production scanner is the only observation engine.
-    """
+    """Scan the public seeded corpus with review_audits.security_scan."""
     corpus = corpus or Path(__file__).parent / "data" / "public_defect_corpus.json"
     corpus_bytes = Path(corpus).read_bytes()
     corpus_sha256 = hashlib.sha256(corpus_bytes).hexdigest()
@@ -473,7 +492,7 @@ def run_public_benchmark(corpus: Path | None = None) -> dict[str, Any]:
         else "BLOCKED",
         "authority": "none",
         "release_approval": False,
-        "claim_boundary": "Public hand-labeled seeded Python AST cases; not independently held out, runtime, or production validation. The configured db.get binding is syntax-only and cannot establish tenant identity or isolation. Results are per-category counts for these cases only.",
+        "claim_boundary": "Public hand-labeled seeded Python AST cases; not independently held out, runtime, or production validation. The db.get binding is syntax-only; tenant identity and isolation are unverified. Counts are per category for these cases.",
     }
     core["receipt_sha256"] = hashlib.sha256(canonical_bytes(core)).hexdigest()
     return core

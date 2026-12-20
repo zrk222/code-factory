@@ -1271,6 +1271,49 @@ def _claim_staged_check(directory):
             yield True
 
 
+def _local_check_policy(root, update=None):
+    """Share a local operator preference across scopes, failing closed on bad state."""
+    import stat
+    from .contract import write_atomic_json
+    from .live_activity import _local_directory, live_record
+    from .repo_coordination import install_local_ignore
+
+    try:
+        state = _local_directory(
+            root.resolve(strict=True) / ".factory", create=update is not None
+        )
+        directory = _local_directory(state / "live-policy", create=update is not None)
+        path = directory / "checks.json"
+        if os.path.lexists(path):
+            info = path.lstat()
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or getattr(info, "st_file_attributes", 0) & 0x400
+            ):
+                raise ValueError("Invalid local check preference file")
+        elif update is None:
+            return "auto_resolve_safe", False
+        if update is not None:
+            install_local_ignore(directory / ".gitignore", b"*\n")
+            write_atomic_json(
+                path, {"resolution_mode": update[0], "paused": update[1]}, durable=True
+            )
+            return update
+        row = live_record(path)
+        mode, paused = row.get("resolution_mode"), row.get("paused")
+        if mode in ("human_approval", "auto_resolve_safe") and type(paused) is bool:
+            return mode, paused
+    except FileNotFoundError:
+        if update is None:
+            return "auto_resolve_safe", False
+        raise ValueError("Local check preference could not be saved") from None
+    except (OSError, ValueError) as exc:
+        if update is not None:
+            raise ValueError("Local check preference could not be saved") from exc
+    return "human_approval", True
+
+
 class LiveAssistant:
     """Serialize a single staged worker. Index metadata is a hint, never evidence."""
 
@@ -1288,9 +1331,7 @@ class LiveAssistant:
         self.stamp = self.pending = None
         self.mode = "WAITING"
         self.after = 0.0
-        # Semi-autonomous ops controls (default fail-closed: human_approval).
-        self.resolution_mode = "human_approval"
-        self.ops_paused = False
+        self.resolution_mode, self.ops_paused = _local_check_policy(root)
         self.max_consecutive_failures = self.DEFAULT_BREAKER_THRESHOLD
         self.consecutive_failures = 0
         self.breaker_open = False
@@ -1378,7 +1419,7 @@ class LiveAssistant:
             return self._progress()
 
     def _maybe_recheck(self, stamp, foreground):
-        # Opt-in safe auto-recheck: triggers at most once per distinct staged index
+        # Safe auto-recheck: triggers at most once per distinct staged index
         # stamp after prepare settles, strictly offline, halted by circuit breaker.
         if (
             self.resolution_mode == "auto_resolve_safe"
@@ -1484,11 +1525,15 @@ class LiveAssistant:
         """Update bounded local ops policy; never grants external or publish authority."""
         self._validate_policy(resolution_mode, paused, reset_breaker)
         with self.lock:
+            if resolution_mode is not None or paused is not None:
+                self.resolution_mode, self.ops_paused = _local_check_policy(
+                    self.root,
+                    (
+                        resolution_mode or self.resolution_mode,
+                        self.ops_paused if paused is None else paused,
+                    ),
+                )
             self.policy_revision += 1
-            if resolution_mode is not None:
-                self.resolution_mode = resolution_mode
-            if paused is not None:
-                self.ops_paused = paused
             if reset_breaker:
                 self.consecutive_failures = 0
                 self.breaker_open = False
@@ -1870,7 +1915,16 @@ def _factoryd_session(root, options):
             ) as request,
             ThreadPoolExecutor(max_workers=2) as pool,
         ):
-            watcher = AutoAudit(root, directory, request, pool, options.assemble)
+            watcher = AutoAudit(
+                root,
+                directory,
+                request,
+                pool,
+                options.assemble,
+                policy=_local_check_policy
+                if options.panel and not (options.assemble or options.trust_tests)
+                else None,
+            )
             try:
                 if options.panel:
                     return _audit_panel(watcher, options)
