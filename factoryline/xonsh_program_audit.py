@@ -6,29 +6,31 @@ import ast
 from hashlib import sha256
 from pathlib import PurePosixPath
 
-from .audit_action_refs import _declaration_bindings
 from .runtime_audit_common import canonical_bytes
-from .runtime_audit_integrity import _exact_source_call
+from .security_effect_audit import (
+    _declaration_bindings,
+    _exact_source_call,
+    _native_span,
+)
 
 
-def stage_xonsh_program_refutation(relative, node, finding):
-    """Refute captured source injection while preserving the eval observation."""
+def stage_xonsh_program_refutation(relative, node, finding, source_stage, builtin_risk):
+    """Refute captured source injection while preserving the eval observation.
+
+    The caller passes its source-stage lookup and the fixed-eval builtin check, so
+    this proof imports no scanner module.
+    """
     if finding["facts"].get("security_precondition") is not None:
         return
 
-    from .captured_security_audit import _native_span
-    from .pytest_collection_audit import _captured_pytest_inputs
-    from .semantic_credential_sensor import _security_helper_source_context
-
-    module, index, path = _security_helper_source_context(node, None)
-    staged = getattr(_captured_pytest_inputs(module)[1], "provisional_exclusions", None)
+    index, path, staged = source_stage(node)
     if path is None or len(index.snapshots) > 128:
         return
     span = _native_span(node)
     if span is None or index.relative(path) != relative or not index.validate(path):
         return
     try:
-        authority = _xonsh_program_authority(index, path, node)
+        authority = _xonsh_program_authority(index, path, node, builtin_risk)
     except (SyntaxError, TypeError, ValueError, RecursionError):
         return
     if authority is None:
@@ -51,22 +53,12 @@ def stage_xonsh_program_refutation(relative, node, finding):
 
 def xonsh_program_role_helpers():
     """Bind the proof implementation to the native verifier replay identity."""
-    from . import (
-        captured_security_audit,
-        finite_capture,
-        pytest_collection_audit,
-        semantic_credential_sensor,
-    )
-
     return (
         *(globals()[name] for name in _XONSH_HELPER_NAMES),
         _declaration_bindings,
         _exact_source_call,
         canonical_bytes,
-        captured_security_audit._native_span,
-        finite_capture._fixed_eval_builtin_provider_risk,
-        pytest_collection_audit._captured_pytest_inputs,
-        semantic_credential_sensor._security_helper_source_context,
+        _native_span,
     )
 
 
@@ -100,7 +92,7 @@ def _same(node, expression):
     )
 
 
-def _xonsh_program_authority(index, path, node):
+def _xonsh_program_authority(index, path, node, builtin_risk):
     """Verify the class, worker call, and every captured allocator of the class."""
     relative = PurePosixPath(index.relative(path))
     if len(relative.parts) != 3 or relative.parts[0] != "xontrib":
@@ -139,6 +131,7 @@ def _xonsh_program_authority(index, path, node):
         installations,
         demo,
         class_node.name,
+        builtin_risk,
     ):
         return None
     manifest = sorted(
@@ -878,10 +871,9 @@ def _program_source_inventory(
     installations,
     demo,
     class_name,
+    builtin_risk,
 ):
     """Reject other captured importers, provider writes, and interpreter effects."""
-    from .finite_capture import _fixed_eval_builtin_provider_risk
-
     peers = set()
     for path in index.snapshots:
         relative = index.relative(path)
@@ -924,9 +916,7 @@ def _program_source_inventory(
                 for statement in body
             ]
         projected = ast.Module(body=body, type_ignores=[])
-        if _opaque_program_access(projected) or _fixed_eval_builtin_provider_risk(
-            projected
-        ):
+        if _opaque_program_access(projected) or builtin_risk(projected):
             return False
     return True
 

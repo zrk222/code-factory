@@ -4,6 +4,8 @@ import ast
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
+from . import node_span as _source_span
+
 HTTP_CLIENT_METHODS = frozenset(
     {"get", "post", "put", "patch", "delete", "head", "options", "request"}
 )
@@ -469,3 +471,46 @@ def _collect_import_bound_names(node: ast.AST, names: set[str]) -> None:
 
 def _security_call_leaf(node):
     return node.func.attr if isinstance(node.func, ast.Attribute) else ""
+
+
+def _declaration_bindings(nodes, names):
+    return {
+        node
+        for node in nodes
+        if _binding_name(node) in names
+        or isinstance(node, ast.alias)
+        and (node.asname or node.name.split(".")[0]) in names
+        or isinstance(node, (ast.Global, ast.Nonlocal))
+        and names.intersection(node.names)
+    }
+
+
+def _exact_source_call(source_bytes, node):
+    """Return the source call only when its complete AST and span match."""
+    try:
+        tree = ast.parse(source_bytes)
+    except (SyntaxError, ValueError, TypeError, RecursionError):
+        return None
+    matches = [
+        item
+        for item in ast.walk(tree)
+        if isinstance(item, ast.Call) and _source_span(item) == _source_span(node)
+    ]
+    if len(matches) != 1 or ast.dump(matches[0]) != ast.dump(node):
+        return None
+    return tree, matches[0]
+
+
+def _native_span(node):
+    span = [
+        getattr(node, key, None)
+        for key in ("lineno", "col_offset", "end_lineno", "end_col_offset")
+    ]
+    if (
+        any(type(value) is not int for value in span)
+        or span[0] < 1
+        or min(span[1], span[3]) < 0
+        or tuple(span[:2]) > tuple(span[2:])
+    ):
+        return None
+    return span

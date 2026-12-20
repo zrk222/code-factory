@@ -5499,10 +5499,8 @@ def captured_local_serialization_proof(index, path, node):
         captured_pytest_documents,
         captured_pytest_function_selected,
     )
-    from .runtime_audit_integrity import (
-        _closed_pickle_provider_source,
-        _exact_source_call,
-    )
+    from .runtime_audit_integrity import _closed_pickle_provider_source
+    from .security_effect_audit import _exact_source_call
 
     if len(index.snapshots) > 128 or not index.validate(path):
         return None

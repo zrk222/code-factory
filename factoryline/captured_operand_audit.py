@@ -34,7 +34,7 @@ _COOKIE_NAME_ROLE = "http_cookie_name"
 
 def cookie_name_trace(index, checked_uses):
     """Record exact name operands from closed uses, without source literal values."""
-    from .captured_security_audit import _native_span
+    from .security_effect_audit import _native_span
 
     steps = []
     for (reference, path, _), role in checked_uses:
@@ -2362,7 +2362,8 @@ class _RepresentationValue:
 
 def captured_local_representation_proof(index, path, node):
     """Prove one reconstructive eval operand using only bounded captured Python AST."""
-    from .runtime_audit_integrity import _exact_source_call, _source_span
+    from .runtime_audit_integrity import _source_span
+    from .security_effect_audit import _exact_source_call
 
     if _representation_receiver(node) is None or not index.validate(path):
         return None
@@ -2931,7 +2932,8 @@ _LOCAL_REPRESENTATION_METHODS = tuple(
 def captured_local_representation_helpers():
     """Expose the live callable bindings that control representation refutation."""
     from .finite_capture import _fixed_eval_builtin_source_clear
-    from .runtime_audit_integrity import _exact_source_call, _source_span
+    from .runtime_audit_integrity import _source_span
+    from .security_effect_audit import _exact_source_call
 
     return (
         captured_local_representation_proof,
