@@ -263,9 +263,16 @@ SHARD_REVIEW_SCHEMA = "factory.context-shard-review.v1"
 MODULE_VERSION = "1"
 
 
+def _review_backend():
+    """Keep the shared scanner dependency lazy during mutual module initialization."""
+    from . import review_audits
+
+    return review_audits
+
+
 def _capture_import_table(root, snapshots, eligible, resolver, with_initializers):
     """Share live path probes only for a producer that runs final validation."""
-    from . import review_audits as audit
+    audit = _review_backend()
 
     batch = (
         import_context._ImportProbeBatch(root, eligible)
@@ -473,7 +480,8 @@ def bind_application_fixture_context(
         mock_fixture_provenance as fixture,
         credential_role_constructor_provider as roles,
     )
-    from . import review_audits as audit
+
+    audit = _review_backend()
 
     for path in snapshots:
         contexts.setdefault(path, {})["application_fixture_evidence"] = {}
@@ -577,7 +585,8 @@ def bind_django_fixture_context(
 ):
     """Use existing byte bindings and parse trees; cache only evidence projections."""
     from . import mock_fixture_provenance as fixture
-    from . import review_audits as audit
+
+    audit = _review_backend()
 
     if not isinstance(source_bytes, dict) or not isinstance(source_inventory, dict):
         return
@@ -788,7 +797,7 @@ def _scan_auth_key(workspace):
 
 def _scan_input_key(root, options):
     """Use all per-file bindings. A changed dependency invalidates the whole graph."""
-    from . import review_audits as audit
+    audit = _review_backend()
     from .audit_action_refs import _static_scan_engine_digest
 
     files = audit._security_source_files(root)
@@ -910,7 +919,8 @@ def _consume_security_snapshots(
 ):
     """Consume trees while retaining an owned source model for later consumers."""
     from . import test_oracle_misuse as oracle
-    from . import review_audits as audit
+
+    audit = _review_backend()
 
     def scan_one(path, calls, bindings, context, tree):
         fingerprint = fingerprints.get(path)
@@ -1064,7 +1074,7 @@ def _security_source_failure(
 
 def _undeclared_tenant_read_findings(relative, nodes, aliases, declared_reads, applies):
     """Report ORM reads outside an explicitly applicable declaration."""
-    from . import review_audits as audit
+    audit = _review_backend()
 
     if not declared_reads and not applies:
         return []
@@ -1103,7 +1113,7 @@ def _scan_security_source(
     fingerprint=None,
 ):
     """Scan one bounded source, consuming only an internal producer-owned AST."""
-    from . import review_audits as audit
+    audit = _review_backend()
     from .review_integrity import local_security_snapshot_batch
     from .live_activity import processing_file
 
@@ -1208,7 +1218,7 @@ def _scan_security_source(
 
 def _expected_exception_else_failure(node, aliases):
     """Recognize a specific expected exception with a failure when absent."""
-    from . import review_audits as audit
+    audit = _review_backend()
 
     return any(
         isinstance(parent, ast.Try)
@@ -1689,7 +1699,7 @@ _ASYNC_RUNNER_MAX_FIXTURES = 16
 
 def async_runner_fixture_context(root, files, snapshots):
     """Build bounded, JSON-safe provenance for inherited async runner fixtures."""
-    from . import review_audits as audit
+    audit = _review_backend()
 
     if len(snapshots) > audit.MAX_SECURITY_SOURCE_FILES:
         return {}
@@ -2194,7 +2204,7 @@ def _async_runner_wrapper_receiver(function, tree, aliases, audit):
 
 def _nested_async_runner_invocations(test, definitions, targets, aliases):
     """Return nested assertions consumed by a proven event-loop runner."""
-    from . import review_audits as audit
+    audit = _review_backend()
 
     module = getattr(test, "_oracle_module", None)
     if not isinstance(module, ast.Module):
