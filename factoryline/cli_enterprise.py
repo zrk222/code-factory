@@ -564,8 +564,8 @@ def _commercial_plan_payload(args: Any, policy_mod: Any, commercial_mode: Any) -
 def _commercial_entitlements_payload(
     args: Any, now: datetime, product: str, load_entitlements: Any
 ) -> dict:
-    from .enterprise_receipts import resolve_commercial_subject_info
     from .enterprise_receipts import (
+        resolve_commercial_subject_info,
         SOLO_PRODUCT,
         entitlement_lifecycle,
         load_activation_binding,

@@ -750,8 +750,10 @@ def _mcp_report(a, root: Path):
 
 
 def _redteam_run(a) -> int:
-    from .redteam_bridge import append_step_summary, list_comments, run_command
     from .redteam_bridge import (
+        append_step_summary,
+        list_comments,
+        run_command,
         SENSOR_EXTENSIONS,
         build_scoreboard,
         exit_code,

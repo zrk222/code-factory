@@ -947,9 +947,8 @@ def _run_first_proof(args: Any) -> int:
 
 def _run_first_proof_on_repo(args: Any) -> int | None:
     """Run the proof on the caller's tests; None means fall back to the sample."""
-    from .adoption import AdoptionError
+    from .adoption import AdoptionError, run_first_proof_on_repo
     from .e2e_proof import E2EProofError
-    from .adoption import run_first_proof_on_repo
 
     since = getattr(args, "since", None)
     if not args.json:

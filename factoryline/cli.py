@@ -1092,10 +1092,12 @@ def _build_parser(
     s.add_argument("--out")
     s.add_argument("--json", action="store_true")
 
-    from .cli_enterprise import add_parser as add_enterprise_parser
+    from .cli_enterprise import (
+        add_commercial_parser,
+        add_parser as add_enterprise_parser,
+    )
 
     add_enterprise_parser(sub)
-    from .cli_enterprise import add_commercial_parser
 
     add_commercial_parser(sub)
     from .redteam_bridge import add_parser as add_redteam_parser
@@ -1550,7 +1552,12 @@ def _build_parser(
 
     add_proofsearch_parser(sub)
 
-    from .cli_evidence_chain import add_parser as add_evidence_chain_parser
+    from .cli_evidence_chain import (
+        add_artifacts_parser,
+        add_parser as add_evidence_chain_parser,
+        add_pr_parser,
+        add_verifier_parser,
+    )
 
     add_evidence_chain_parser(sub)
 
@@ -1577,11 +1584,7 @@ def _build_parser(
 
     add_integrations_parser(sub)
 
-    from .cli_evidence_chain import add_artifacts_parser
-
     add_artifacts_parser(sub)
-
-    from .cli_evidence_chain import add_pr_parser
 
     add_pr_parser(sub)
 
@@ -1607,8 +1610,6 @@ def _build_parser(
     from .cli_ops import add_parser as add_ops_parser
 
     add_ops_parser(sub)
-
-    from .cli_evidence_chain import add_verifier_parser
 
     add_verifier_parser(sub)
 

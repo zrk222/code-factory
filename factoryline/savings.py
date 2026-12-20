@@ -18,6 +18,7 @@ from typing import Any
 from .run_metrics import RUN_SCHEMA, _atomic_json, _normalize_usage
 from . import CodedError
 from itertools import islice
+import sqlite3
 
 
 PAIR_SCHEMA = "factory.savings-pair.v1"
@@ -638,6 +639,23 @@ def _context_created(path, count):
     return existing["created_at"] if existing["unit"] == "bytes" else None
 
 
+def _context_host(directory):
+    from .factory_core.contracts import audit_scope
+
+    app = os.getenv("FACTORY_LIVE_APP", "")
+    for host, variable in (
+        ("codex", "CODEX_THREAD_ID"),
+        ("claude", "CLAUDE_CODE_SESSION_ID"),
+    ):
+        session = os.getenv(variable)
+        if (
+            session
+            and app == host + "-" + hashlib.sha256(session.encode()).hexdigest()[:12]
+        ):
+            return app if directory.name == "live" + audit_scope(app)[0] else None
+    return None
+
+
 def record_context(directory, report, brief, *, count=None):
     """Measure a report projection locally. Persist only lengths and content hashes."""
     if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
@@ -652,21 +670,29 @@ def record_context(directory, report, brief, *, count=None):
             return
         (directory / "context").mkdir(exist_ok=True)
         path = _context_directory(directory) / (key + ".json")
-        created = _context_created(path, count)
-        if not created:
-            return
+        _write_context(path, full, short, count, _context_host(directory))
+    except (OSError, TypeError, ValueError, KeyError, RecursionError, RuntimeError):
+        return  # Optional measurements must never change the underlying check.
+
+
+def _write_context(path, full, short, count, app):
+    from .telemetry import _cached_tokenizer, install_totals
+
+    count = count or (app and _cached_tokenizer())
+    if created := _context_created(path, count):
         size = count or (lambda text: len(text.encode()))
         row = dict(
             schema="factory.context-size.v1",
-            key=key,
+            key=path.stem,
             created_at=created,
             unit="tokens" if count else "bytes",
             full=size(full),
             brief=size(short),
         )
         _atomic_json(path, dict(row, sha256=_context_digest(row)))
-    except (OSError, TypeError, ValueError, KeyError, RecursionError, RuntimeError):
-        return  # Optional measurements must never change the underlying check.
+        if app and count:
+            pair = path.stem, row["full"], row["brief"]
+            install_totals(Path.home() / ".factoryline", app, None, [pair])
 
 
 def _context_values(row, stem):
@@ -747,12 +773,15 @@ def native_usage(root: Path, app: str) -> dict | None:
 @lru_cache(maxsize=16)
 def _native_snapshot(root, host, session, home, window):
     try:
+        identity = {}
         if not home.is_absolute():
             return None
         if host == "codex":
             total, stamp = _codex_total(root, home, session)
         elif host == "claude":
-            total, stamp = _claude_latest(root, home, session)
+            total, stamp, reply = _claude_latest(root, home, session)
+            if reply:
+                identity["reply"] = reply
         else:
             total, stamp = _opencode_latest(root)
         elapsed = time.time() - stamp
@@ -762,6 +791,7 @@ def _native_snapshot(root, host, session, home, window):
                 tokens=str(total),
                 age="current" if elapsed <= 300 else "history",
                 reported_at=int(stamp),
+                **identity,
             )
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RuntimeError):
         pass
@@ -775,7 +805,6 @@ def _meter_file(home, path):
 
 
 def _codex_total(root, home, session):
-    import sqlite3
 
     path = _meter_file(home, home / "state_5.sqlite")
     try:
@@ -811,31 +840,39 @@ def _usage_time(value):
 
 
 def _claude_latest(root, home, session):
-    # Only the last complete assistant response. A tail is never a session total.
+    from .telemetry import _linked_session_root, read_reply_window
+
     project = re.sub(r"[^a-zA-Z0-9]", "-", str(root))
     path = home / "projects" / project / (session + ".jsonl")
-    with _meter_file(home, path).open("rb") as stream:
-        offset = max(0, stream.seek(0, 2) - 262144)
-        stream.seek(offset)
-        lines = stream.read(262144).split(b"\n")[int(bool(offset)) : -1]
-    for line in reversed(lines):
-        if b'"usage"' not in line or b'"assistant"' not in line:
-            continue
+    if not path.exists():
+        root = _linked_session_root(root, home, session)
+        project = re.sub(r"[^a-zA-Z0-9]", "-", str(root))
+        path = home / "projects" / project / (session + ".jsonl")
+
+    def decode(line):
         row = json.loads(line)
         if (
             not isinstance(row, dict)
             or row.get("type") != "assistant"
             or row.get("isSidechain")
+            or row.get("sessionId") != session
+            or _counter_path(row["cwd"]) != root
         ):
-            continue
-        if row.get("sessionId") != session or _counter_path(row["cwd"]) != root:
-            raise ValueError("Different session")
+            return None
         message = row["message"]
         if not isinstance(message, dict) or message.get("role") != "assistant":
-            raise ValueError("Missing assistant counter")
+            return None
         usage = _provider_usage({"provider": "anthropic", "usage": message["usage"]})
-        return usage["tokens_in"] + usage["tokens_out"], _usage_time(row["timestamp"])
-    raise ValueError("No recent reply")
+        identifier = message.get("id")
+        if not isinstance(identifier, str) or not 0 < len(identifier) <= 512:
+            identifier = None
+        return (
+            usage["tokens_in"] + usage["tokens_out"],
+            _usage_time(row["timestamp"]),
+            hashlib.sha256(identifier.encode()).hexdigest() if identifier else None,
+        )
+
+    return read_reply_window(_meter_file(home, path), session, decode)
 
 
 def _opencode_latest(root):

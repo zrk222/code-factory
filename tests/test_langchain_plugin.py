@@ -160,6 +160,19 @@ def test_muse_native_plugin_declares_marketplace_hooks_and_safe_routing() -> Non
     )
 
 
+def test_claude_live_plugin_has_scoped_start_and_stop_hooks():
+    market = _json(ROOT / ".claude-plugin/marketplace.json")
+    plugin = next(p for p in market["plugins"] if p["name"] == "code-factory-live")
+    home = ROOT / plugin["source"]
+    assert _json(home / ".claude-plugin/plugin.json")["name"] == plugin["name"]
+    hooks = _json(home / "hooks/hooks.json")["hooks"]
+    assert set(hooks) == {"SessionStart", "Stop"}
+    for event, command in (("SessionStart", "claude-start"), ("Stop", "stop-gate")):
+        assert hooks[event][0]["hooks"] == [
+            {"type": "command", "command": "factory agent " + command, "timeout": 10}
+        ]
+
+
 def test_expertise_muse_plugin_manifest_and_catalog_cover_three_workflows() -> None:
     package = ROOT / "plugins" / "muse-expertise-agent-workflows"
     manifest = _json(package / ".muse-plugin" / "plugin.json")
