@@ -4160,7 +4160,7 @@ def test_live_direct_ide_launches_once_without_changing_the_command(
     assert not opened
     for _ in range(2):
         assert cli.main(["scan"]) == 7
-    assert opened == [url] and len(calls) == 3
+    assert not opened and len(calls) == 3
     monkeypatch.setenv("TERM_PROGRAM", "vscode")
     assert cli.main(["doctor"]) == 7
     with live.app_scope(live.client_app("claude")):
@@ -4176,7 +4176,7 @@ def test_live_direct_ide_launches_once_without_changing_the_command(
         assert marker["port"] == 41999 and "sensitive-session" not in str(marker)
         assert live.live_view_snapshot(tmp_path)["operations"][0]["exit_code"] == 7
     assert cli.main(["live", "--popup"]) == 0
-    assert opened == [url, url]
+    assert opened == [url]
     monkeypatch.setenv("FACTORY_LIVE_OPERATION", "parent")
     assert cli.main(["scan"]) == 7 and len(calls) == 5
 
@@ -4211,11 +4211,11 @@ def test_live_studio_activation_routes_to_the_current_host_and_keeps_json_small(
         packet = json.loads(raw)
         assert packet["url"] == url + "?view=guided&panel=1"
         assert packet["read_only"] is True
-    assert opened == [url]
+    assert not opened
     assert (
         cli.main(["live", "--host", "deepseek", "--root", str(root), "--attach"]) == 0
     )
-    assert capsys.readouterr().out.strip() == url and opened == [url, url]
+    assert capsys.readouterr().out.strip() == url and not opened
     monkeypatch.setattr(cli, "_editor_host", lambda env: "cursor")
     assert cli.main(args) == 0
     with live.app_scope("opencode"):
@@ -4226,7 +4226,7 @@ def test_live_studio_activation_routes_to_the_current_host_and_keeps_json_small(
             == live.activity_identity(root)["workspace_sha256"]
         )
     assert not (tmp_path / ".factory").exists()
-    assert len(opened) == 2
+    assert not opened
     monkeypatch.setattr(cli, "_run_command", lambda _: 7)
     monkeypatch.setattr(ui, "_activity_url", lambda *_: url)
     assert cli.main(["check", "--root", str(root)]) == 7
@@ -4238,7 +4238,7 @@ def test_live_studio_activation_routes_to_the_current_host_and_keeps_json_small(
     assert not (tmp_path / ".factory").exists()
     monkeypatch.setenv("FACTORY_LIVE_AUTO", "popup")
     assert cli.main([*args, "--app", "other", "--no-browser"]) == 0
-    assert len(opened) == 2
+    assert not opened
     assert cli._auto_panel(["studio", "--check"], "terminal") is None
     assert cli._auto_panel(["studio", "--no-browser"], "terminal") is None
     with pytest.raises(SystemExit) as exc:
@@ -4270,8 +4270,11 @@ def test_live_piped_ide_can_present_only_on_a_local_desktop(monkeypatch):
     monkeypatch.setattr(cli, "_terminal_host", lambda: None)
     monkeypatch.setattr(cli, "_editor_host", lambda _: None)
     assert cli._auto_panel(["scan"], "terminal") is None
-    for host in ("opencode", "deepseek", "claude"):
+    for host in ("opencode", "deepseek", "claude", "codex"):
+        assert cli._auto_panel(["scan"], host) is None
+        monkeypatch.setenv("FACTORY_LIVE_AUTO", "popup")
         assert cli._auto_panel(["scan"], host) == "popup"
+        monkeypatch.setenv("FACTORY_LIVE_AUTO", "auto")
     assert cli._auto_panel(["check"], "vscode") == "vscode"
     monkeypatch.setenv("SSH_CLIENT", "remote")
     assert cli._auto_panel(["check"], "opencode") is None
@@ -7043,6 +7046,16 @@ def test_live_reporting_is_independent_and_display_only(tmp_path):
         assert "current_file" not in active["redteam"]
         op.record(status="finished", exit_code=0)
     assert set(live_view_snapshot(tmp_path)["active_by_brick"]) == {"factory"}
+
+
+def test_exclusive_live_port_rejects_a_second_viewer():
+    from http.server import ThreadingHTTPServer
+    from factoryline import studio
+
+    with studio._LiveServer(("127.0.0.1", 0), studio._ActivityHandler) as active:
+        with pytest.raises(OSError):
+            with ThreadingHTTPServer(active.server_address, studio._ActivityHandler):
+                pass
 
 
 def test_live_pane_runs_current_svg_states_and_denies_studio_post(tmp_path):

@@ -3849,6 +3849,17 @@ class _AssistedActivityHandler(_ActivityHandler):
         self._json(202 if accepted else 409, {"accepted": accepted})
 
 
+class _LiveServer(ThreadingHTTPServer):
+    """One process owns a Live port, including on Windows."""
+
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self):
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def serve_activity(
     root: Path, directory: Path, port: int, *, background: bool, assistant=None
 ) -> None:
@@ -3865,7 +3876,7 @@ def serve_activity(
             "assistant": assistant,
         },
     )
-    with ThreadingHTTPServer((LOOPBACK_HOST, port), handler) as server:
+    with _LiveServer((LOOPBACK_HOST, port), handler) as server:
         server.workflow_scope = live_app()
         server.daemon_threads = True
         server.last_view = monotonic()

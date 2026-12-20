@@ -31,7 +31,7 @@ Start here:
 Go further:
   Python-only scan   factory scan --static-only --root .
   Open Studio        factory studio --root .  or  factory studio --attach
-  Watch live work    factory live --popup  or  factory live --attach --root .
+  Watch live work    factory live --attach --root .  or  factory live --popup
   Check the 5 bricks factory doctor
   Preview the chain  factory init && factory assemble <feature> --dry-run
   All commands       factory --help-all
@@ -135,6 +135,14 @@ def _dispatch_local(values, host):
         return _local_client(values, host, panel)
     if panel:
         return _local_client(values, _terminal_host() or "terminal", panel)
+    if values[:1] in (["scan"], ["check"]) and (client := _terminal_host()):
+        import os
+
+        if (
+            _local_display(os.environ)
+            and os.getenv("FACTORY_LIVE_AUTO", "auto").lower() == "auto"
+        ):
+            return _local_client(values, client, None)
     return _run_command(values)
 
 
@@ -182,10 +190,7 @@ def _auto_panel(values, host):
         "--pre-commit-config",
     }.intersection(values):
         return None
-    if values[0] in ("mcp", "live", "completion", "studio", "pulse") or host in (
-        "muse",
-        "codex",
-    ):
+    if values[0] in ("mcp", "live", "completion", "studio", "pulse") or host == "muse":
         return None
     if (
         env.get("TERM") == "dumb"
@@ -197,18 +202,8 @@ def _auto_panel(values, host):
         return "popup"
     if host in ("vscode", "cursor", "jetbrains", "junie"):
         return host
-    return _editor_host(env) or ("popup" if _interactive_host(host) else None)
-
-
-def _interactive_host(host):
-    if host in (None, "terminal"):
-        host = _terminal_host()
-    return host in ("claude", "opencode", "deepseek") or (
-        sys.stdin is not None
-        and sys.stdin.isatty()
-        and sys.stderr is not None
-        and sys.stderr.isatty()
-    )
+    # Codex consumes the loopback address in its own browser pane.
+    return None if host == "codex" else _editor_host(env)
 
 
 def _local_display(env):
@@ -248,9 +243,7 @@ def _local_client(values, host, panel=None):
             _live_action(values),
             lambda: _run_command(values),
             arguments=values,
-            workspace=_root_from_argv
-            if panel and values[0] in ("scan", "check")
-            else None,
+            workspace=_root_from_argv if values[:1] in (["scan"], ["check"]) else None,
             scan_scope=_static_scan_scope,
             panel=(
                 lambda root, directory: present_live(
