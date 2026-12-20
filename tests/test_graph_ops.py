@@ -1480,7 +1480,7 @@ def test_graph_ops_projects_a_supervised_reality_check_without_rerunning_it(
 def test_graph_ops_projects_survival_cards_without_running_or_signing_them(
     tmp_path: Path,
 ):
-    from test_gauntlet import _admission, _proposal
+    from test_operations_control_plane import _admission, _proposal
     from factoryline.gauntlet import run_gauntlet
 
     proposal = _proposal(tmp_path)
@@ -1525,7 +1525,7 @@ def test_graph_ops_projects_counterexamples_guardrails_and_temporal_resilience_r
         _principal as guardrail_principal,
         _store as guardrail_store,
     )
-    from test_resilience import _steps as resilience_steps, _write_lineage
+    from test_operations_control_plane import _steps as resilience_steps, _write_lineage
     from factoryline.counterexample import (
         compile_counterexample_plan,
         write_counterexample_plan,

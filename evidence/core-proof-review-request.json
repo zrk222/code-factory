@@ -657,7 +657,7 @@
         "tests/test_factoryline.py::test_report_card_holds_incomplete_sensors_despite_passing_tests",
         "tests/test_github_proof_review.py::test_cryptography_runtime_pins_cover_ci_and_entitlements",
         "tests/test_library_breach_gate.py::test_discover_skips_build_dirs_only_below_the_scanned_root",
-        "tests/test_compliance.py::test_optional_cryptographic_backends_fail_closed",
+        "tests/test_operations_control_plane.py::test_optional_cryptographic_backends_fail_closed",
         "tests/test_target_compiler.py::test_each_target_has_governance_proof_and_hashes"
       ],
       "inputs": [
@@ -707,7 +707,7 @@
         "factoryline/security_sensors/library_breaches.py",
         "tests/test_library_breach_gate.py",
         "factoryline/privacy.py",
-        "tests/test_compliance.py",
+        "tests/test_operations_control_plane.py",
         "factoryline/target_compiler.py",
         "tests/test_target_compiler.py"
       ],
@@ -1972,7 +1972,7 @@
         "tests/test_adoption.py::test_first_proof_uses_one_snapshot_and_only_executed_sites",
         "tests/test_adoption.py::test_cli_mine_text_and_sample_fallback",
         "tests/test_enterprise_receipts.py::test_commercial_pin_matches_delivery_and_ignores_environment",
-        "tests/test_enterprise_ops.py::test_import_entitlement_rejects_unpinned_trust_root",
+        "tests/test_operations_control_plane.py::test_import_entitlement_rejects_unpinned_trust_root",
         "tests/test_commercial_packaging.py::test_commercial_seat_rechecks_issuer_at_every_entry",
         "tests/test_runtime_audit.py::test_trace_regression_reuses_metrics_and_preserves_cost_boundaries",
         "tests/test_commercial_packaging.py::test_tampered_stored_copy_is_dropped",
@@ -2024,7 +2024,7 @@
         "tests/test_benchmark_lab.py",
         "tests/test_commercial_packaging.py",
         "tests/test_deep_audit.py",
-        "tests/test_enterprise_ops.py",
+        "tests/test_operations_control_plane.py",
         "tests/test_enterprise_receipts.py",
         "tests/test_operations_control_plane.py",
         "tests/test_product_missions.py",

@@ -3,7 +3,7 @@
     {
       "name": "workspace_advisor_is_bounded_local_and_artifact_explicit",
       "kind": "python",
-      "run": "import pytest\nassert pytest.main(['-q', 'tests/test_compliance.py::test_workspace_advisor_is_bounded_read_only_and_reports_reviewable_facts', 'tests/test_compliance.py::test_workspace_advisor_detects_remote_path_classes_without_connecting', 'tests/test_compliance.py::test_workspace_advisor_marks_a_bounded_scan_and_never_fabricates_a_performance_diagnosis', 'tests/test_compliance.py::test_workspace_advisor_writes_explicit_local_artifacts_only', 'tests/test_compliance.py::test_workspace_advisor_refuses_invalid_roots_and_scan_limits', 'tests/test_compliance.py::test_workspace_cli_returns_the_read_only_contract_without_artifacts']) == 0\n",
+      "run": "import pytest\nassert pytest.main(['-q', 'tests/test_operations_control_plane.py::test_workspace_advisor_is_bounded_read_only_and_reports_reviewable_facts', 'tests/test_operations_control_plane.py::test_workspace_advisor_detects_remote_path_classes_without_connecting', 'tests/test_operations_control_plane.py::test_workspace_advisor_marks_a_bounded_scan_and_never_fabricates_a_performance_diagnosis', 'tests/test_operations_control_plane.py::test_workspace_advisor_writes_explicit_local_artifacts_only', 'tests/test_operations_control_plane.py::test_workspace_advisor_refuses_invalid_roots_and_scan_limits', 'tests/test_operations_control_plane.py::test_workspace_cli_returns_the_read_only_contract_without_artifacts']) == 0\n",
       "covers": [
         "WORKSPACE_ADVISOR_LOCAL_READ_ONLY",
         "WORKSPACE_ADVISOR_NO_IDE_MUTATION",
