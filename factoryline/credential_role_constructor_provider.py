@@ -1047,8 +1047,7 @@ class SourceSnapshotIndex:
         cached = self._validation_inputs.get(path)
         if cached and cached[0] is tree and cached[1] is raw and cached[2] == signature:
             return self.validated[path]
-        digest = hashlib.sha256(raw).hexdigest() if isinstance(raw, bytes) else None
-        valid = self._matches_snapshot(path, tree, raw, digest)
+        valid = self._matches_snapshot(path, tree, raw)
         self.validated[path] = valid
         self._validation_inputs[path] = tree, raw, signature
         self.parents.pop(path, None)
@@ -1065,14 +1064,18 @@ class SourceSnapshotIndex:
             self.parents[path] = parents_map
         return valid
 
-    def _matches_snapshot(self, path, tree, raw, digest):
+    def _matches_snapshot(self, path, tree, raw):
         if not (
             self.bounded
             and isinstance(tree, ast.Module)
             and isinstance(raw, bytes)
             and len(raw) <= 1_000_000
-            and self.inventory.get(path) == digest
-            and getattr(tree, "_oracle_source_sha256", None) == digest
+        ):
+            return False
+        digest = hashlib.sha256(raw).hexdigest()
+        if (
+            self.inventory.get(path) != digest
+            or getattr(tree, "_oracle_source_sha256", None) != digest
         ):
             return False
         return _ast_matches_source(raw, tree)
@@ -2355,8 +2358,12 @@ class ClassChainMemo:
             self.index.source_bytes,
             self.index.inventory,
         )
-        return bool(
-            fresh.bounded and all(fresh.validate(path) for path in self.index.validated)
+        # This index only verifies freshness. No caller consumes its parent maps.
+        return fresh.bounded and all(
+            fresh._matches_snapshot(
+                path, fresh.snapshots.get(path), fresh.source_bytes.get(path)
+            )
+            for path in self.index.validated
         )
 
 

@@ -2973,9 +2973,12 @@ def test_staged_worker_timeout_confirms_cleanup_of_the_whole_process_tree(tmp_pa
         assert result["reason"] == "stage timed out"
         assert result["cleanup_confirmed"] is True
         time.sleep(0.5)
-        size = beat.stat().st_size if beat.exists() else 0
+        # A directory entry can lag the last closed write on Windows. Read
+        # through a fresh handle and require proof the descendant actually ran.
+        heartbeat = beat.read_bytes()
+        assert heartbeat and heartbeat.strip(b".") == b""
         time.sleep(0.6)
-        assert (beat.stat().st_size if beat.exists() else 0) == size
+        assert beat.read_bytes() == heartbeat
     finally:
         worker.close()
 
