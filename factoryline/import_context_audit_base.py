@@ -1,6 +1,6 @@
 """Lower-layer helpers re-exported by :mod:`factoryline.import_context`."""
 
-from .runtime_integrity_audit_base import _late_module
+from .late_binding_audit_base import _late_module
 from types import MappingProxyType, SimpleNamespace
 from contextvars import ContextVar
 from dataclasses import dataclass

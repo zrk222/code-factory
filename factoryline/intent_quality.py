@@ -19,7 +19,7 @@ import os
 from pathlib import Path
 import re
 import json
-import logging
+import logging as logging
 import threading
 
 # Keep the original text-validation API available to existing callers.
@@ -158,6 +158,56 @@ from .test_oracle_misuse_audit_base import (
     _SECURITY_REQUEST_ALIAS_MAX_BYTES as _SECURITY_REQUEST_ALIAS_MAX_BYTES,
     bound_sink_argument as bound_sink_argument,
     _mock_scope_binding as _mock_scope_binding,
+)
+from .test_oracle_misuse_audit_base import (
+    _SQL_CONNECTORS as _SQL_CONNECTORS,
+    sql_connection_driver as sql_connection_driver,
+    sql_cursor_driver as sql_cursor_driver,
+    scoped_sql_driver as scoped_sql_driver,
+    clear_sql_provenance as clear_sql_provenance,
+    bind_sql_provenance as bind_sql_provenance,
+    track_sql_assignment as track_sql_assignment,
+    _canary_main_guard_test as _canary_main_guard_test,
+    _canary_main_name_constant as _canary_main_name_constant,
+    _canary_written_names as _canary_written_names,
+    _sql_assignment_names as _sql_assignment_names,
+    _parsed_host_parser as _parsed_host_parser,
+    _url_guard_has_no_intervening_effect as _url_guard_has_no_intervening_effect,
+    parsed_host_allowlist as parsed_host_allowlist,
+    _url_host_allowlist_test as _url_host_allowlist_test,
+    _url_guard_has_direct_sink as _url_guard_has_direct_sink,
+    _url_literal_host_allowlist as _url_literal_host_allowlist,
+    _url_expr_same as _url_expr_same,
+    unsafe_request_url as unsafe_request_url,
+    _fixed_absolute_path_root as _fixed_absolute_path_root,
+    _secure_filename_leaf as _secure_filename_leaf,
+    fixed_root_filename_path as fixed_root_filename_path,
+    sql_sink_driver as sql_sink_driver,
+    sql_statement_argument as sql_statement_argument,
+    _sqlalchemy_engine_bound as _sqlalchemy_engine_bound,
+    _sqlalchemy_assignment_before as _sqlalchemy_assignment_before,
+    sql_sink_label as sql_sink_label,
+    sql_injection_finding as sql_injection_finding,
+    _ty_negative_expectation_sources as _ty_negative_expectation_sources,
+    _ty_invocation_profile as _ty_invocation_profile,
+    _ty_safe_passenv as _ty_safe_passenv,
+    _ty_selected_paths as _ty_selected_paths,
+    _static_type_edges as _static_type_edges,
+    _ty_paths as _ty_paths,
+    _ty_default_excluded as _ty_default_excluded,
+    _ty_assertion_provider_mutated as _ty_assertion_provider_mutated,
+    _DB_LOG_FILTER_LOCK as _DB_LOG_FILTER_LOCK,
+    _read_oracle_input_row as _read_oracle_input_row,
+    _oracle_source_snapshots as _oracle_source_snapshots,
+    _db_inventory as _db_inventory,
+    _db_python_local_reexports as _db_python_local_reexports,
+    _db_python_update_module_reexports as _db_python_update_module_reexports,
+    _db_read_sql as _db_read_sql,
+    _DatabaseParserLogFilter as _DatabaseParserLogFilter,
+    _db_parse_sql as _db_parse_sql,
+    _db_parse_sqlite as _db_parse_sqlite,
+    _db_sqlite_parse_segment as _db_sqlite_parse_segment,
+    unsafe_open as unsafe_open,
 )
 
 
@@ -317,32 +367,6 @@ def implementation_findings(relative, tree, data, context):
     ]
 
 
-_SQL_CONNECTORS = {
-    "mysql.connector.connect": "mysql.connector",
-    "psycopg.connect": "psycopg",
-    "sqlite3.connect": "sqlite3",
-}
-
-
-def sql_connection_driver(node, aliases, connections, scope_aliases, resolve_call):
-    """Return a narrowly proven SQL connection driver for a call or name."""
-    if isinstance(node, ast.Call):
-        return _SQL_CONNECTORS.get(resolve_call(node, aliases))
-    if not isinstance(node, ast.Name):
-        return None
-    for binding in connections:
-        if (
-            isinstance(binding, tuple)
-            and len(binding) == 3
-            and binding[0] == "sql-connection"
-            and binding[2] == node.id
-        ):
-            return binding[1]
-    if scope_aliases.get(node.id) == "django.db.connection":
-        return "django"
-    return None
-
-
 def scoped_sql_connection_driver(
     node, aliases, connections, scope_aliases_for, resolve_call
 ):
@@ -356,57 +380,6 @@ def scoped_sql_connection_driver(
         scope_aliases_for(scope, aliases, statement),
         resolve_call,
     )
-
-
-def sql_cursor_driver(node, aliases, connections, scope_aliases, resolve_call):
-    """Return the proven driver for a cursor expression or tracked cursor name."""
-    if isinstance(node, ast.Name):
-        for binding in connections:
-            if (
-                isinstance(binding, tuple)
-                and len(binding) == 3
-                and binding[0] == "sql-cursor"
-                and binding[2] == node.id
-            ):
-                return binding[1]
-        return None
-    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
-        return None
-    if node.func.attr != "cursor":
-        return None
-    return sql_connection_driver(
-        node.func.value, aliases, connections, scope_aliases, resolve_call
-    )
-
-
-def scoped_sql_driver(
-    node,
-    aliases,
-    connections,
-    cursors,
-    helpers,
-    scope_aliases_for,
-    resolve_call,
-    helper_call,
-    call_leaf,
-):
-    """Resolve driver provenance for a SQL connection or cursor expression."""
-    scope = getattr(node, "_security_lexical_scope", None)
-    statement = getattr(node, "_security_flow_statement", None)
-    scoped_aliases = scope_aliases_for(scope, aliases, statement)
-    driver = sql_cursor_driver(node, aliases, cursors, scoped_aliases, resolve_call)
-    driver = driver or helper_call(node, "cursor", aliases, helpers)
-    if (
-        not driver
-        and isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and call_leaf(node) == "cursor"
-    ):
-        receiver = node.func.value
-        return sql_connection_driver(
-            receiver, aliases, connections, scoped_aliases, resolve_call
-        ) or helper_call(receiver, "connection", aliases, helpers)
-    return driver
 
 
 def sql_return_kind(
@@ -430,56 +403,6 @@ def sql_return_kind(
         return "connection", driver
     driver = cursor_driver(value, aliases, connections, cursors, helpers)
     return ("cursor", driver) if driver else ""
-
-
-def clear_sql_provenance(connection_names, cursor_names, bound_names):
-    """Remove driver tags when ordinary flow rebinds a connection or cursor."""
-    for names, tag in (
-        (connection_names, "sql-connection"),
-        (cursor_names, "sql-cursor"),
-    ):
-        names.difference_update(bound_names)
-        names.difference_update(
-            binding
-            for binding in tuple(names)
-            if isinstance(binding, tuple)
-            and len(binding) == 3
-            and binding[0] == tag
-            and binding[2] in bound_names
-        )
-
-
-def bind_sql_provenance(
-    connection_names, cursor_names, name, connection_driver, cursor_driver
-):
-    """Bind only the SQL object kinds proven by the current assignment."""
-    if connection_driver:
-        connection_names.update({name, ("sql-connection", connection_driver, name)})
-    if cursor_driver:
-        cursor_names.update({name, ("sql-cursor", cursor_driver, name)})
-
-
-def track_sql_assignment(
-    statement,
-    aliases,
-    helpers,
-    connections,
-    cursors,
-    connection_driver,
-    cursor_driver,
-    helper_call,
-):
-    """Track a straight-line SQL connection/cursor assignment with rebinds."""
-    if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
-        return
-    value = getattr(statement, "value", None)
-    driver = connection_driver(value) or helper_call(
-        value, "connection", aliases, helpers
-    )
-    cursor = cursor_driver(value)
-    for name in _sql_assignment_names(statement):
-        clear_sql_provenance(connections, cursors, {name})
-        bind_sql_provenance(connections, cursors, name, driver, cursor)
 
 
 def _literal_assignment_diagnostics(relative, node, aliases, diagnostics):
@@ -1474,31 +1397,6 @@ def _canary_exit_target(call, aliases):
     return entry.func.id
 
 
-def _canary_main_guard_test(test):
-    """Require the exact module-name equals-main guard without extra tests."""
-    return (
-        isinstance(test, ast.Compare)
-        and len(test.ops) == len(test.comparators) == 1
-        and isinstance(test.ops[0], ast.Eq)
-        and _canary_main_name_constant(test.left, test.comparators[0])
-    )
-
-
-def _canary_main_name_constant(left, right):
-    """Match __name__ and __main__ on either side of one equality."""
-    return (
-        isinstance(left, ast.Name)
-        and left.id == "__name__"
-        and isinstance(right, ast.Constant)
-        and right.value == "__main__"
-    ) or (
-        isinstance(right, ast.Name)
-        and right.id == "__name__"
-        and isinstance(left, ast.Constant)
-        and left.value == "__main__"
-    )
-
-
 def _canary_canonical_return(value, function, aliases):
     """Match canonical JSON serialization with deterministic compact options."""
     if not isinstance(value, ast.Call) or not isinstance(value.func, ast.Attribute):
@@ -2437,36 +2335,6 @@ def _canary_index_bindings(node, writes, attrs, subscripts):
         subscripts.append(node)
 
 
-def _canary_written_names(node):
-    """Return lexical names introduced or written by one AST node."""
-    if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-        return (node.id,)
-    if isinstance(node, (ast.Import, ast.ImportFrom)):
-        return tuple(
-            item.asname or item.name.split(".", 1)[0]
-            for item in node.names
-            if item.name != "*"
-        )
-    if isinstance(node, ast.arg):
-        return (node.arg,)
-    if isinstance(
-        node,
-        (
-            ast.FunctionDef,
-            ast.AsyncFunctionDef,
-            ast.ClassDef,
-            ast.ExceptHandler,
-            ast.MatchAs,
-            ast.MatchStar,
-        ),
-    ):
-        name = getattr(node, "name", None)
-        return (name,) if name else ()
-    if isinstance(node, (ast.Global, ast.Nonlocal)):
-        return tuple(node.names)
-    return ()
-
-
 def _canary_nodes(root, kind=None):
     """Read an indexed subtree or typed view without restarting an AST walk."""
     index = _canary_index(root)
@@ -2490,13 +2358,6 @@ def _canary_parent(root, child):
     return index["parents"].get(id(child))
 
 
-def _sql_assignment_names(statement):
-    targets = (
-        statement.targets if isinstance(statement, ast.Assign) else [statement.target]
-    )
-    return [target.id for target in targets if isinstance(target, ast.Name)]
-
-
 def sqlalchemy_with_findings(
     statement, aliases, scope, connections, cursors, resolve_call, analyze_body
 ):
@@ -2516,131 +2377,6 @@ def sqlalchemy_with_findings(
         connections.update(old_connections)
         cursors.clear()
         cursors.update(old_cursors)
-
-
-def _parsed_host_parser(call, aliases, call_name, proven_callee):
-    guard = getattr(call, "_security_flow_statement", None)
-    if not isinstance(guard, ast.If) or not _url_guard_has_direct_sink(guard, call):
-        return None
-    test = _url_host_allowlist_test(guard.test)
-    if test is None:
-        return None
-    hostname = test.left
-    if not isinstance(hostname, ast.Attribute) or hostname.attr != "hostname":
-        return None
-    parser = hostname.value
-    if not isinstance(parser, ast.Call) or not parser.args:
-        return None
-    parser_name = call_name(parser, aliases)
-    if parser_name not in {"urllib.parse.urlparse", "urllib.parse.urlsplit"}:
-        return None
-    return guard, parser, parser_name
-
-
-def _url_guard_has_no_intervening_effect(call):
-    return not any(
-        node is not call
-        and isinstance(
-            node, (ast.Call, ast.NamedExpr, ast.Await, ast.Yield, ast.YieldFrom)
-        )
-        for node in ast.walk(call)
-    )
-
-
-def parsed_host_allowlist(call, aliases, call_name, proven_callee):
-    """Confirm the parsed URL guard matches the sink without intervening effects."""
-    parsed = _parsed_host_parser(call, aliases, call_name, proven_callee)
-    if parsed is None:
-        return False
-    _guard, parser, parser_name = parsed
-    return (
-        _url_guard_has_no_intervening_effect(call)
-        and proven_callee(parser, aliases, parser_name)
-        and _url_expr_same(parser.args[0], bound_sink_argument(call, 0, ("url",)))
-    )
-
-
-def _url_host_allowlist_test(test):
-    return (
-        test
-        if isinstance(test, ast.Compare)
-        and len(test.ops) == 1
-        and isinstance(test.ops[0], ast.In)
-        and _url_literal_host_allowlist(test.comparators[0])
-        else None
-    )
-
-
-def _url_guard_has_direct_sink(guard, call):
-    if len(guard.body) != 1:
-        return False
-    statement = guard.body[0]
-    value = getattr(statement, "value", None)
-    return (
-        isinstance(statement, (ast.Expr, ast.Assign, ast.AnnAssign, ast.Return))
-        and value is call
-    )
-
-
-def _url_literal_host_allowlist(node):
-    return (
-        isinstance(node, (ast.Set, ast.Tuple, ast.List))
-        and bool(node.elts)
-        and all(
-            isinstance(item, ast.Constant)
-            and isinstance(item.value, str)
-            and item.value
-            for item in node.elts
-        )
-    )
-
-
-def _url_expr_same(left, right):
-    return ast.dump(left, include_attributes=False) == ast.dump(
-        right, include_attributes=False
-    )
-
-
-def unsafe_request_url(call, name, tainted, aliases, is_tainted, allowed):
-    """Identify a tainted URL passed to a supported requests verb when no accepted guard proves it safe."""
-    if name not in {
-        "requests." + verb
-        for verb in ("get", "post", "put", "patch", "delete", "head", "options")
-    }:
-        return False
-    argument = bound_sink_argument(call, 0, ("url",))
-    return is_tainted(argument, tainted, set(), aliases) and not allowed(call, aliases)
-
-
-def _fixed_absolute_path_root(root):
-    return (
-        isinstance(root, ast.Constant)
-        and isinstance(root.value, str)
-        and re.match(r"^(?:/|[A-Za-z]:[\\/]|\\\\)", root.value) is not None
-    )
-
-
-def _secure_filename_leaf(leaf, requests, aliases, proven):
-    if isinstance(leaf, ast.Name):
-        return ("secure-upload-leaf", leaf.id) in requests
-    return isinstance(leaf, ast.Call) and proven(
-        leaf, aliases, "werkzeug.utils.secure_filename"
-    )
-
-
-def fixed_root_filename_path(node, requests, aliases, proven):
-    """A basename barrier proves lexical traversal only, not filesystem safety."""
-    if not isinstance(node, ast.Call):
-        return False
-    if (
-        len(node.args) < 2
-        or node.keywords
-        or not _fixed_absolute_path_root(node.args[0])
-    ):
-        return False
-    return proven(node, aliases, "os.path.join") and all(
-        _secure_filename_leaf(leaf, requests, aliases, proven) for leaf in node.args[1:]
-    )
 
 
 def _sanitizer_capture_allowed(node, call, head, expected, aliases, audit):
@@ -2806,59 +2542,6 @@ def _proven_sql_cursor(
     ) or helper_call(receiver, "cursor", aliases, helpers)
 
 
-def sql_sink_driver(
-    call, aliases, connection_names, cursor_names, scope_aliases, resolve_call
-):
-    """Resolve a supported execute receiver to its proven SQL driver."""
-    if (
-        not isinstance(call, ast.Call)
-        or not isinstance(call.func, ast.Attribute)
-        or call.func.attr != "execute"
-    ):
-        return None
-    receiver = call.func.value
-    driver = sql_cursor_driver(
-        receiver, aliases, cursor_names, scope_aliases, resolve_call
-    )
-    if driver:
-        return driver
-    driver = sql_connection_driver(
-        receiver, aliases, connection_names, scope_aliases, resolve_call
-    )
-    if driver in {"sqlite3", "psycopg", "sqlalchemy"}:
-        return driver
-    if isinstance(receiver, ast.Call) and isinstance(receiver.func, ast.Attribute):
-        if receiver.func.attr == "cursor":
-            return sql_connection_driver(
-                receiver.func.value,
-                aliases,
-                connection_names,
-                scope_aliases,
-                resolve_call,
-            )
-    return None
-
-
-def sql_statement_argument(call, driver, aliases, resolve_call):
-    """Unwrap only SQLAlchemy text() around the SQL statement argument."""
-    names = {
-        "psycopg": ("query",),
-        "django": ("sql",),
-        "sqlalchemy": ("statement",),
-        "mysql.connector": ("operation",),
-        "sql": ("operation", "query", "statement", "sql"),
-    }
-    statement = bound_sink_argument(call, 0, names.get(driver, ()))
-    if (
-        driver == "sqlalchemy"
-        and isinstance(statement, ast.Call)
-        and resolve_call(statement, aliases) == "sqlalchemy.text"
-        and statement.args
-    ):
-        return statement.args[0]
-    return statement
-
-
 def sqlalchemy_with_connection_targets(statement, aliases, scope, resolve_call):
     """Return `with engine.connect() as conn` targets backed by create_engine."""
     if not isinstance(statement, (ast.With, ast.AsyncWith)):
@@ -2880,87 +2563,6 @@ def sqlalchemy_with_connection_targets(statement, aliases, scope, resolve_call):
             continue
         targets.append(target.id)
     return tuple(targets)
-
-
-def _sqlalchemy_engine_bound(name, scope, before, aliases, resolve_call):
-    """Prove a straight-line create_engine assignment visible at this with."""
-    from .review_audits import _bound_names
-
-    current = scope
-    anchor = before
-    while isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
-        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if name in getattr(current, "_security_parameter_names", set()):
-                return False
-            local = set(getattr(current, "_security_local_names", set()))
-            if name in local:
-                if anchor not in current.body:
-                    return False
-                return _sqlalchemy_assignment_before(
-                    name, current.body, anchor, aliases, resolve_call
-                )
-            if anchor not in current.body or any(
-                name in _bound_names(statement)
-                for statement in current.body[: current.body.index(anchor)]
-            ):
-                return False
-            anchor = current
-        else:
-            if anchor not in current.body:
-                return False
-            return _sqlalchemy_assignment_before(
-                name, current.body, anchor, aliases, resolve_call
-            )
-        current = getattr(current, "_security_parent_scope", None)
-    return False
-
-
-def _sqlalchemy_assignment_before(name, body, stop, aliases, resolve_call):
-    from .review_audits import _bound_names
-
-    proven = False
-    for statement in body:
-        if statement is stop:
-            break
-        value = getattr(statement, "value", None)
-        targets = (
-            statement.targets
-            if isinstance(statement, ast.Assign)
-            else [statement.target]
-            if isinstance(statement, ast.AnnAssign)
-            else []
-        )
-        direct_binding = (
-            len(targets) == 1
-            and isinstance(targets[0], ast.Name)
-            and targets[0].id == name
-        )
-        if direct_binding:
-            proven = (
-                isinstance(value, ast.Call)
-                and resolve_call(value, aliases) == "sqlalchemy.create_engine"
-            )
-            continue
-        if name in _bound_names(statement):
-            proven = False
-    return proven
-
-
-def sql_sink_label(call, driver):
-    """Return descriptive, driver-specific SQL sink facts."""
-    return f"{driver}.execute"
-
-
-def sql_injection_finding(make_finding, relative, call, driver):
-    """Build a driver-specific SQL injection finding."""
-    return make_finding(
-        "SECURITY_SQL_INJECTION",
-        relative,
-        call,
-        f"Interpolated SQL reaches a proven {driver} sink without parameter binding.",
-        "HIGH",
-        call=sql_sink_label(call, driver),
-    )
 
 
 def bind_project_contracts(root, snapshots, contexts, edges, resolved_imports=None):
@@ -3088,36 +2690,6 @@ def _declared_typecheck_sources(
         return set(), bindings, identity, False
 
 
-def _ty_negative_expectation_sources(
-    root, files, config, local_file, source_error, limit
-):
-    """Select explicit negative-error checks; alternate checker configs earn no credit."""
-    if not isinstance(config, dict) or config.get("extends"):
-        return []
-    report = config.get("reportUnnecessaryTypeIgnoreComment")
-    if report is not True and report != "error":
-        return []
-    if config.get("enableTypeIgnoreComments", True) is not True:
-        return []
-    for name in ("pyrightconfig.json", "basedpyrightconfig.json"):
-        try:
-            local_file(root, name)
-        except source_error as exc:
-            if getattr(exc, "code", None) != "E_SOURCE_MISSING":
-                return []
-            continue
-        return []
-    included = _ty_paths(root, config.get("include"), limit)
-    excluded = _ty_paths(root, config.get("exclude", []), limit)
-    ignored = _ty_paths(root, config.get("ignore", []), limit)
-    if included is None or excluded is None or ignored is None:
-        return []
-    return sorted(
-        path.relative_to(root).as_posix()
-        for path in _ty_selected_paths(root, files, included, excluded + ignored, {})
-    )
-
-
 def _ty_sources(
     root, files, config, read_bytes, local_file, source_error, limit, max_paths
 ):
@@ -3177,58 +2749,6 @@ def _ty_sources(
         return set(), state, False
 
 
-def _ty_invocation_profile(root, read_bytes, local_file, source_error, limit):
-    try:
-        path = local_file(root, "tox.ini")
-        if path.stat().st_size > limit:
-            return None
-        data = read_bytes(root, "tox.ini")
-        parser = configparser.ConfigParser(interpolation=None, strict=False)
-        parser.read_string(data.decode("utf-8"))
-        if any(
-            parser.has_option(section, option)
-            for section in parser.sections()
-            for option in (
-                "changedir",
-                "setenv",
-                "commands_pre",
-                "commands_post",
-            )
-        ):
-            return None
-        if not _ty_safe_passenv(parser):
-            return None
-        commands = [
-            command.strip()
-            for section in parser.sections()
-            for command in parser.get(section, "commands", fallback="").splitlines()
-            if re.search(r"\bty\s+check\b", command)
-        ]
-        if not commands or any(command != "ty check" for command in commands):
-            return None
-        return {
-            "path": "tox.ini",
-            "sha256": sha256(data).hexdigest(),
-            "bytes": len(data),
-            "command": "ty check",
-        }
-    except source_error:
-        return None
-    except (OSError, UnicodeError, configparser.Error):
-        return None
-
-
-def _ty_safe_passenv(parser):
-    """Accept only explicitly named non-checker environment passthroughs."""
-    return all(
-        name in {"PYTEST_ADDOPTS", "FORCE_COLOR", "CI"}
-        for section in parser.sections()
-        for line in parser.get(section, "passenv", fallback="").splitlines()
-        for name in line.split()
-        if not line.lstrip().startswith("#")
-    )
-
-
 def _ty_external_config_state(root):
     user = Path(os.environ.get("APPDATA", Path.home() / ".config")) / "ty" / "ty.toml"
     if (
@@ -3280,67 +2800,6 @@ def _ty_assertion_rules(rules):
     if any(rules.get(name) not in (None, "error", "warn") for name in names):
         return None
     return True
-
-
-def _ty_selected_paths(root, files, includes, excludes, ignored):
-    return {
-        path
-        for path in files
-        if any(path == target or path.is_relative_to(target) for target in includes)
-        and not any(
-            path == target or path.is_relative_to(target) for target in excludes
-        )
-        and not _ty_default_excluded(path.relative_to(root))
-        and not ignored.get(path, False)
-    }
-
-
-def _static_type_edges(root, sources, config_bindings, ty_sources=None):
-    """Describe declared static-type scopes without implying checker execution."""
-    ty_sources = ty_sources or set()
-    return [
-        {
-            "caller": path.relative_to(root).as_posix(),
-            "target": binding["path"],
-            "kind": "static_type_configuration",
-            "symbol": "type_checker.sources",
-            "strength": "declared",
-            "execution_state": "NOT_VERIFIED",
-            **({"checker": "ty"} if path in ty_sources else {}),
-            "sha256": binding["sha256"],
-        }
-        for path in sorted(sources)
-        for binding in config_bindings
-    ]
-
-
-def _ty_paths(root, values, limit):
-    if not isinstance(values, list) or len(values) > limit:
-        return None
-    result = []
-    for value in values:
-        if (
-            not isinstance(value, str)
-            or not value
-            or any(char in value for char in "*?[]!")
-        ):
-            return None
-        path = Path(value)
-        if path.is_absolute() or ".." in path.parts:
-            return None
-        target = (root / path).resolve()
-        if not target.is_relative_to(root.resolve()):
-            return None
-        result.append(target)
-    return result
-
-
-def _ty_default_excluded(path):
-    return any(
-        part
-        in {".git", ".venv", "venv", "__pycache__", "site-packages", "dist-packages"}
-        for part in path.parts
-    )
 
 
 def _ty_global_git_configuration(limit):
@@ -3486,28 +2945,11 @@ def _ty_matches_ignore(relative, patterns):
     return False
 
 
-def _ty_assertion_provider_mutated(module, aliases):
-    """Reject writes to canonical assertion-provider attributes anywhere in scope."""
-    return (
-        any(
-            isinstance(item, ast.Attribute)
-            and isinstance(item.ctx, (ast.Store, ast.Del))
-            and item.attr == "assert_type"
-            and isinstance(item.value, ast.Name)
-            and aliases.get(item.value.id) in {"typing", "typing_extensions"}
-            for item in ast.walk(module)
-        )
-        if module is not None
-        else True
-    )
-
-
 # Native database context is a static projection only.  Its cache stores canonical
 # JSON bytes (never parser objects or source text) so callers cannot mutate entries.
 _DB_CACHE: dict[str, bytes] = {}
 _DB_CACHE_BYTES = 0
 _DB_CACHE_LOCK = threading.RLock()
-_DB_LOG_FILTER_LOCK = threading.RLock()
 _DB_EXTRACTOR_ID = "native-db-v1"
 
 
@@ -3516,40 +2958,6 @@ def _nested_async_runner_invocations(test, definitions, targets, aliases):
     from .context_efficiency import _nested_async_runner_invocations as prove
 
     return prove(test, definitions, targets, aliases)
-
-
-def _read_oracle_input_row(
-    root,
-    path,
-    source_reader,
-    safe_local_file,
-    measure_hash,
-    hash_bytes,
-    runtime_error,
-    max_bytes,
-):
-    relative = path.relative_to(root).as_posix()
-    try:
-        if path.is_symlink():
-            return path, relative, "symlink", None, None, None
-        resolved = safe_local_file(root, relative)
-        initial = os.lstat(resolved)
-        if initial.st_size > max_bytes:
-            return (
-                path,
-                relative,
-                "oversized_init",
-                int(initial.st_size),
-                int(initial.st_mtime_ns),
-                None,
-            )
-        data = source_reader(root, relative)
-        if len(data) > max_bytes:
-            return path, relative, "oversized_read", len(data), None, None
-        digest = measure_hash("source_hash", hash_bytes, data)
-        return path, relative, "read", len(data), digest, data
-    except (OSError, SyntaxError, UnicodeError, runtime_error):
-        return path, relative, "unreadable", None, None, None
 
 
 def _oracle_source_inputs(
@@ -3620,40 +3028,6 @@ def _oracle_source_inputs(
             cacheable = False
     manifest.sort(key=lambda item: item["path"])
     return source_bytes, bindings, manifest, cacheable
-
-
-def _oracle_source_snapshots(
-    root,
-    files,
-    source_bytes,
-    source_reader,
-    measure_parse,
-    runtime_error,
-    max_bytes,
-):
-    """Parse bounded retained oracle inputs while preserving their exact byte identity."""
-    snapshots = {}
-    for path in files:
-        try:
-            data = source_bytes.get(path)
-            if data is None:
-                relative = path.relative_to(root).as_posix()
-                data = source_reader(root, relative)
-                if len(data) > max_bytes:
-                    continue
-            tree = measure_parse(ast.parse, data, root, path)
-            tree._oracle_source_lines = data.decode("utf-8").splitlines()
-            tree._oracle_source_sha256 = sha256(data).hexdigest()
-            for node in tree.body:
-                node._oracle_layout = None
-            from . import fast_ast_nodes
-
-            for node in fast_ast_nodes(tree):
-                node.__dict__["_scan_bound_names"] = None
-            snapshots[path] = tree
-        except (OSError, SyntaxError, UnicodeError, runtime_error):
-            continue
-    return snapshots
 
 
 def _clear_analysis_sidecars(tree):
@@ -3772,38 +3146,6 @@ def _db_migration_order_gaps(inputs, operations, normalized_order, gaps):
     )
     if cross_file_order_unknown:
         gaps.append("cross_file_migration_order_unknown")
-
-
-def _db_inventory(sources, digest_fn):
-    manifest, inputs, gaps = [], [], []
-    sql_count = sql_bytes = 0
-    for path, raw in sorted(sources.items()):
-        normalized = str(path).replace("\\", "/")
-        kind = (
-            "sql"
-            if normalized.lower().endswith(".sql")
-            else "python"
-            if normalized.lower().endswith(".py")
-            else None
-        )
-        if kind is None:
-            continue
-        if not isinstance(raw, bytes):
-            gaps.append("invalid_source_bytes")
-            continue
-        digest = digest_fn(raw).hexdigest()
-        manifest.append({"path": normalized, "sha256": digest, "size": len(raw)})
-        inputs.append((normalized, raw, digest, kind))
-        if kind == "sql":
-            sql_count += 1
-            sql_bytes += len(raw)
-            if len(raw) > 1_000_000:
-                gaps.append("source_size_limit")
-    if sql_count > 256:
-        gaps.append("sql_input_limit")
-    if sql_bytes > 16_000_000:
-        gaps.append("total_source_limit")
-    return manifest, inputs, gaps, sql_count
 
 
 def _db_apply_migration_order(inputs, migration_order):
@@ -4153,38 +3495,6 @@ def _db_python_export_bindings(tree, symbols, shadowed):
     return exports
 
 
-def _db_python_local_reexports(unique):
-    for _ in range(min(32, len(unique) + 1)):
-        changed = False
-        for module, (_, tree, shadowed, exports) in unique.items():
-            changed |= _db_python_update_module_reexports(
-                module, tree, shadowed, exports, unique
-            )
-        if not changed:
-            break
-
-
-def _db_python_update_module_reexports(module, tree, shadowed, exports, unique):
-    changed = False
-    for node in tree.body:
-        if not isinstance(node, ast.ImportFrom):
-            continue
-        provider = unique.get(_db_python_import_module(module, node))
-        if provider is None:
-            continue
-        for alias in node.names:
-            local = alias.asname or alias.name
-            value = provider[3].get(alias.name)
-            if (
-                value is not None
-                and local not in shadowed
-                and exports.get(local) != value
-            ):
-                exports[local] = value
-                changed = True
-    return changed
-
-
 def _db_python_export_result(paths, unique):
     from .credential_role_constructor_provider import database_project_exports
 
@@ -4201,122 +3511,6 @@ def _db_python_project_exports(inputs, *, modules=None, paths=None):
 
     bind_flask_model_exports(unique)
     return _db_python_export_result(paths, unique)
-
-
-def _db_read_sql(
-    path, text, digest, sqlglot, exp, dialect, tables, operations, queries, gaps
-):
-    try:
-        statements = _db_parse_sql(sqlglot, text, dialect)
-    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
-        gaps.append("sql_parse_error:" + path)
-        return
-    if len(statements) > 2000:
-        gaps.append("statement_limit:" + path)
-        return
-    for index, statement in enumerate(statements, 1):
-        if isinstance(statement, dict) and "sqlite_trigger" in statement:
-            _db_sqlite_trigger(
-                statement["sqlite_trigger"],
-                sqlglot,
-                exp,
-                path,
-                digest,
-                index,
-                tables,
-                operations,
-                gaps,
-            )
-        elif statement is not None:
-            _db_read_statement(
-                statement,
-                exp,
-                path,
-                digest,
-                index,
-                dialect,
-                tables,
-                operations,
-                queries,
-                gaps,
-            )
-
-
-class _DatabaseParserLogFilter(logging.Filter):
-    def __init__(self, thread_id):
-        super().__init__()
-        self.thread_id = thread_id
-
-    def filter(self, record):
-        """Suppress parser messages only on the thread extracting private SQL."""
-        return not (
-            threading.get_ident() == self.thread_id
-            and record.name.startswith("sqlglot")
-        )
-
-
-def _db_parse_sql(sqlglot, text, dialect):
-    thread_filter = _DatabaseParserLogFilter(threading.get_ident())
-    loggers = [logging.getLogger()]
-    loggers.extend(
-        value
-        for value in list(logging.Logger.manager.loggerDict.values())
-        if isinstance(value, logging.Logger) and value.name.startswith("sqlglot")
-    )
-    handlers = {handler for logger in loggers for handler in logger.handlers}
-    if logging.lastResort is not None:
-        handlers.add(logging.lastResort)
-    with _DB_LOG_FILTER_LOCK:
-        for handler in handlers:
-            handler.addFilter(thread_filter)
-        try:
-            if dialect == "sqlite":
-                return _db_parse_sqlite(sqlglot, text)
-            statements = sqlglot.parse(
-                text, read=dialect, error_level=sqlglot.ErrorLevel.RAISE
-            )
-            return statements
-        finally:
-            for handler in handlers:
-                handler.removeFilter(thread_filter)
-
-
-def _db_parse_sqlite(sqlglot, text):
-    import sqlite3
-
-    tokens = sqlglot.Dialect.get_or_raise("sqlite").tokenize(text)
-    statements, start, semicolons = [], 0, 0
-    for token in tokens:
-        if token.token_type.name != "SEMICOLON":
-            continue
-        semicolons += 1
-        part = text[start : token.end + 1]
-        if semicolons > 32:
-            raise sqlglot.errors.ParseError("SQLite statement boundary limit")
-        try:
-            complete = sqlite3.complete_statement(part)
-        except ValueError as exc:
-            raise sqlglot.errors.ParseError("invalid SQLite statement") from exc
-        if not complete:
-            continue
-        _db_sqlite_parse_segment(sqlglot, part, statements)
-        if len(statements) > 2000:
-            raise sqlglot.errors.ParseError("SQLite statement limit")
-        start, semicolons = token.end + 1, 0
-    if text[start:].strip():
-        _db_sqlite_parse_segment(sqlglot, text[start:], statements)
-    return statements
-
-
-def _db_sqlite_parse_segment(sqlglot, text, statements):
-    tokens = sqlglot.Dialect.get_or_raise("sqlite").tokenize(text)
-    words = [token.text.upper() for token in tokens[:4]]
-    if words and words[0] == "CREATE" and "TRIGGER" in words[1:4]:
-        statements.append({"sqlite_trigger": text})
-        return
-    parsed = sqlglot.parse(text, read="sqlite", error_level=sqlglot.ErrorLevel.RAISE)
-    _db_sqlite_type_tokens(parsed, sqlglot, text)
-    statements.extend(row for row in parsed if row is not None)
 
 
 def _db_read_python(
@@ -4685,16 +3879,3 @@ def literal_exec_rejected(node):
     from .semantic_credential_sensor import literal_exec_rejected as analyze
 
     return analyze(node)
-
-
-def unsafe_open(call, requests, aliases, is_tainted, proven_callee):
-    """Identify a tainted path passed to the unshadowed open builtin unless a fixed-root filename proof applies."""
-    from .review_audits import _call_name
-
-    path = bound_sink_argument(call, 0, ("file",))
-    return (
-        _call_name(call) == "open"
-        and "open" not in getattr(call, "_security_shadowed_names", set())
-        and is_tainted(path, requests, set(), aliases)
-        and not fixed_root_filename_path(path, requests, aliases, proven_callee)
-    )

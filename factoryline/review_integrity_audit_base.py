@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .runtime_integrity_audit_base import _late_module
+from .late_binding_audit_base import _late_module
 import ast
 from .import_context_audit_base import (
     _security_scope_local_names as _security_scope_local_names,

@@ -12,6 +12,12 @@ from .security_effect_audit import _iter_ast_nodes as _iter_ast_nodes
 import operator
 from pathlib import Path
 from typing import Any
+from .atomic_review_audit import ReviewAuditError as ReviewAuditError
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+import json
+import re
 
 
 def _name(node: ast.AST) -> str:
@@ -1496,3 +1502,768 @@ def _has_manual_failure(node: ast.AST, aliases: dict[str, str]) -> bool:
         isinstance(child, (ast.Raise, ast.With))
         for child in _assertion_nodes(node, aliases)
     )
+
+
+_SECURITY_ONLY_SCAN = ContextVar("security_only_scan", default=False)
+
+
+@contextmanager
+def _security_only_scan_context(enabled=False):
+    token = _SECURITY_ONLY_SCAN.set(type(enabled) is bool and enabled is True)
+    try:
+        yield
+    finally:
+        _SECURITY_ONLY_SCAN.reset(token)
+
+
+MAX_RULES = 128
+
+
+MAX_PATHS = 64
+
+
+NAME = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
+
+
+def _finding(code: str, rule: dict, target: dict, message: str, **facts) -> dict:
+    return {
+        "code": code,
+        "rule_id": rule["id"],
+        "declared_origin": rule["origin"],
+        "target": target,
+        "message": message,
+        "facts": facts,
+        "severity": "review",
+    }
+
+
+@dataclass(frozen=True)
+class _Path:
+    guarded: bool = False
+    branches: tuple[str, ...] = ()
+
+
+class _GuardPaths:
+    def __init__(self, rule: dict, target: dict):
+        self.rule, self.target = rule, target
+        self.guard, self.effect = rule["guard_call"], rule["effect_call"]
+        self.findings: list[dict] = []
+        self.gaps: set[str] = set()
+        self.effects = 0
+        self.steps = 0
+
+    def expressions(self, node: ast.AST, paths: list[_Path]) -> None:
+        """Collect conservative effect witnesses without promoting expression guards."""
+        # Presence below expressions is conservative: no expression call establishes
+        # a guard. Short-circuit, comprehensions, lambdas and rebinding need review.
+        nodes = list(_body_nodes(node))
+        for item in nodes:
+            if isinstance(
+                item,
+                (ast.BoolOp, ast.IfExp, ast.comprehension, ast.Lambda, ast.NamedExpr),
+            ):
+                self.gaps.add(
+                    f"expression semantics at line {item.lineno if hasattr(item, 'lineno') else node.lineno}"
+                )
+            if isinstance(item, ast.Call) and _name(item.func) == self.effect:
+                self.effects += 1
+                for path in paths:
+                    if not path.guarded:
+                        self.findings.append(
+                            _finding(
+                                "GUARD_PATH_BYPASS",
+                                self.rule,
+                                self.target,
+                                f"{self.effect} at line {item.lineno} can precede the declared guard statement.",
+                                effect_line=item.lineno,
+                                guard_call=self.guard,
+                                effect_call=self.effect,
+                                structural_witness=list(path.branches),
+                            )
+                        )
+            if isinstance(item, ast.Call) and _name(item.func) in {
+                "exec",
+                "eval",
+                "setattr",
+                "delattr",
+                "globals",
+                "locals",
+                "__import__",
+            }:
+                self.gaps.add(f"dynamic code or binding at line {item.lineno}")
+
+    def block(
+        self, body: list[ast.stmt], paths: list[_Path], depth: int = 0
+    ) -> list[_Path]:
+        """Walk sequential statements with explicit exploration budgets."""
+        if depth > 32:
+            self.gaps.add("branch depth limit")
+            return []
+        for stmt in body:
+            self.steps += len(paths)
+            if self.steps > 4096 or len(paths) > MAX_PATHS:
+                self.gaps.add("path exploration limit")
+                return []
+            if not paths:
+                break
+            paths = self.statement(stmt, paths, depth)
+        return paths
+
+    def statement(self, stmt: ast.stmt, paths: list[_Path], depth: int) -> list[_Path]:
+        """Branch supported statements and retain unsupported semantics as gaps."""
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            self.gaps.add(
+                f"nested definition/decorator semantics at line {stmt.lineno}"
+            )
+            return paths
+        if isinstance(stmt, ast.If):
+            self.expressions(stmt.test, paths)
+            yes = [
+                _Path(p.guarded, p.branches + (f"line {stmt.lineno}: condition true",))
+                for p in paths
+            ]
+            no = [
+                _Path(p.guarded, p.branches + (f"line {stmt.lineno}: condition false",))
+                for p in paths
+            ]
+            return self.block(stmt.body, yes, depth + 1) + self.block(
+                stmt.orelse, no, depth + 1
+            )
+        supported = (
+            ast.Expr,
+            ast.Assign,
+            ast.AnnAssign,
+            ast.Return,
+            ast.Raise,
+            ast.Pass,
+        )
+        if not isinstance(stmt, supported):
+            self.gaps.add(f"unsupported {type(stmt).__name__} at line {stmt.lineno}")
+            self.expressions(stmt, [_Path(False, p.branches) for p in paths])
+            return [_Path(False, p.branches) for p in paths]
+        return self.simple_statement(stmt, paths)
+
+    def simple_statement(self, stmt: ast.stmt, paths: list[_Path]) -> list[_Path]:
+        """Check effects before advancing an unconditional guard on live paths."""
+        self.expressions(stmt, paths)
+        if isinstance(stmt, (ast.Return, ast.Raise)):
+            return []
+        if self.rebinds_identity(stmt):
+            self.gaps.add(f"call identity assignment at line {stmt.lineno}")
+            return [_Path(False, p.branches) for p in paths]
+        expr = stmt.value if isinstance(stmt, ast.Expr) else None
+        expr = expr.value if isinstance(expr, ast.Await) else expr
+        if isinstance(expr, ast.Call) and _name(expr.func) == self.guard:
+            return [_Path(True, p.branches) for p in paths]
+        return paths
+
+    def rebinds_identity(self, stmt: ast.stmt) -> bool:
+        """Detect local assignment that invalidates the declared call identity."""
+        if not isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            return False
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+        roots = {self.guard.split(".")[0], self.effect.split(".")[0]}
+        names = {
+            n.id
+            for target in targets
+            for n in ast.walk(target)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+        }
+        return bool(names & roots) or any(isinstance(t, ast.Attribute) for t in targets)
+
+    def analyze(self, node: ast.AST) -> dict:
+        """Return findings and coverage gaps for one declared function body."""
+        if node.decorator_list:
+            self.gaps.add("decorator runtime semantics not analyzed")
+        roots = {self.guard.split(".")[0], self.effect.split(".")[0]}
+        if any(
+            arg.arg in roots for arg in ast.walk(node.args) if isinstance(arg, ast.arg)
+        ):
+            self.gaps.add("call identity shadowed by parameter")
+        self.block(node.body, [_Path()])
+        if not self.effects:
+            self.gaps.add("declared effect not observed on analyzed paths")
+        unique = {json.dumps(f, sort_keys=True): f for f in self.findings}
+        return {
+            "rule_id": self.rule["id"],
+            "tool": "guard-paths",
+            "target": self.target,
+            "state": "incomplete"
+            if self.gaps
+            else "findings"
+            if unique
+            else "no_structural_findings",
+            "findings": list(unique.values()),
+            "analysis_gaps": sorted(self.gaps),
+            "effect_occurrences": self.effects,
+        }
+
+
+_PLACEHOLDER_SECRET = re.compile(
+    r"(?i)^(?:$|changeme|replace[-_ ]?me|example|placeholder|your[-_ ]|<[^>]+>|\$\{[^}]+\})$"
+)
+
+
+def _security_finding(
+    code: str, path: str, node: ast.AST, message: str, severity: str, **facts: Any
+) -> dict[str, Any]:
+    finding = {
+        "code": code,
+        "severity": severity,
+        "path": path,
+        "line": int(getattr(node, "lineno", 0) or 0),
+        "column": int(getattr(node, "col_offset", 0) or 0),
+        "message": message,
+        "facts": facts,
+    }
+    end_line = getattr(node, "end_lineno", None)
+    end_column = getattr(node, "end_col_offset", None)
+    if (
+        type(end_line) is int
+        and type(end_column) is int
+        and end_line >= finding["line"]
+        and end_column >= 0
+        and (end_line > finding["line"] or end_column >= finding["column"])
+    ):
+        finding["end_line"] = end_line
+        finding["end_column"] = end_column
+    return finding
+
+
+def _source_methods_are_stable(methods):
+    if {
+        "__getattribute__",
+        "__getattr__",
+        "__setattr__",
+        "__delattr__",
+    } & methods.keys():
+        return False
+    for method in methods.values():
+        for node in ast.walk(method):
+            if isinstance(node, ast.Attribute) and isinstance(
+                node.ctx, (ast.Store, ast.Del)
+            ):
+                if _name(node.value) == "self" and node.attr in methods:
+                    return False
+            if isinstance(node, ast.Call) and _call_name(node) in {
+                "setattr",
+                "delattr",
+            }:
+                if node.args and _name(node.args[0]) == "self":
+                    return False
+    return True
+
+
+def _source_invoked_callbacks(test, invokers, strong, aliases):
+    nodes = _test_oracle_body_nodes(test, aliases)
+    constructors = {
+        statement.targets[0].id: (
+            invokers[_call_name(statement.value)],
+            statement.lineno,
+        )
+        for statement in test.body
+        if isinstance(statement, ast.Assign)
+        and len(statement.targets) == 1
+        and isinstance(statement.targets[0], ast.Name)
+        and isinstance(statement.value, ast.Call)
+        and _call_name(statement.value) in invokers
+        and _call_name(statement.value).split(".", 1)[0] in aliases
+    }
+    for call in (item for item in nodes if isinstance(item, ast.Call)):
+        binding = constructors.get(_call_name(call))
+        if (
+            binding is None
+            or not isinstance(getattr(call, "_oracle_parent", None), ast.Await)
+            or not _effective_assertion(call, aliases)
+        ):
+            continue
+        profile, constructed_at = binding
+        if (
+            call.lineno <= constructed_at
+            or _name_rebound(nodes, _call_name(call), constructed_at, call.lineno)
+            or _click_receiver_mutated(test, _call_name(call))
+        ):
+            continue
+        for parameter in profile["invoked"]:
+            index = (
+                profile["parameters"].index(parameter)
+                if parameter in profile["parameters"]
+                else len(call.args)
+            )
+            arguments = [item.value for item in call.keywords if item.arg == parameter]
+            if index < len(call.args):
+                arguments.append(call.args[index])
+            if any(
+                isinstance(item, ast.Name) and item.id in strong for item in arguments
+            ):
+                return True
+    return False
+
+
+def _local_virtual_dispatch_classes(test, invokers, aliases, helpers):
+    profiles = {}
+    for cls in (item for item in test.body if isinstance(item, ast.ClassDef)):
+        if (
+            len(cls.bases) != 1
+            or cls.decorator_list
+            or cls.keywords
+            or _click_receiver_mutated(test, cls.name)
+        ):
+            continue
+        if any(
+            not isinstance(
+                item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Pass, ast.Expr)
+            )
+            for item in cls.body
+        ):
+            continue
+        if any(
+            item is not cls
+            and isinstance(item, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and item.name == cls.name
+            for item in ast.walk(test)
+        ):
+            continue
+        base = _name(cls.bases[0])
+        profile = invokers.get(base, {}).get("virtual_dispatch", {})
+        if (
+            not profile
+            or base.split(".", 1)[0] not in aliases
+            or _click_receiver_mutated(test, base)
+        ):
+            continue
+        if any(
+            isinstance(item, ast.Expr) and not isinstance(item.value, ast.Constant)
+            for item in cls.body
+        ):
+            continue
+        methods = {
+            item.name: item for item in cls.body if isinstance(item, _FUNCTION_NODES)
+        }
+        if (
+            "__init__" in methods
+            or "__call__" in methods
+            or not _source_methods_are_stable(methods)
+            or any(method.decorator_list for method in methods.values())
+            or set(methods) - set(profile["methods"])
+        ):
+            continue
+        if any(
+            _strong_local_assertion(
+                methods[name], _scope_security_aliases(aliases, methods[name]), helpers
+            )
+            for name in profile["methods"]
+            if name in methods and not methods[name].decorator_list
+        ):
+            profiles[cls.name] = {"profile": profile, "line": cls.lineno}
+    return profiles
+
+
+def _tenant_contract_calls(value: tuple[str, ...]) -> tuple[str, ...]:
+    if not isinstance(value, tuple) or len(value) > MAX_RULES:
+        raise ReviewAuditError(
+            "Tenant read calls must be a bounded tuple of qualified names."
+        )
+    if any(not isinstance(x, str) or not NAME.fullmatch(x) for x in value):
+        raise ReviewAuditError("Tenant read calls must contain qualified Python names.")
+    return tuple(sorted(set(value)))
+
+
+def _tenant_contract_bindings(
+    values: tuple[str, ...], calls: tuple[str, ...]
+) -> dict[str, tuple[str, ...]]:
+    """Validate declared call-argument to enclosing-parameter tenant bindings."""
+    if not isinstance(values, tuple) or len(values) > MAX_RULES:
+        raise ReviewAuditError("Tenant read bindings must be a bounded tuple.")
+    result: dict[str, list[str]] = {}
+    seen: set[str] = set()
+    for value in values:
+        call, binding = _tenant_binding_entry(value, calls, seen)
+        if call in result:
+            raise ReviewAuditError(
+                "Each read call may have only one tenant argument binding."
+            )
+        result.setdefault(call, []).append(binding)
+    return {call: tuple(bindings) for call, bindings in sorted(result.items())}
+
+
+def _tenant_binding_entry(
+    value: str, calls: tuple[str, ...], seen: set[str]
+) -> tuple[str, str]:
+    """Validate one declared call binding and return its normalized form."""
+    if not isinstance(value, str) or value in seen:
+        raise ReviewAuditError("Tenant read bindings must be unique strings.")
+    seen.add(value)
+    call, separator, binding = value.partition("=")
+    if not separator or call not in calls or not NAME.fullmatch(call):
+        raise ReviewAuditError(
+            "Each tenant binding must name a declared qualified read call."
+        )
+    kind, selector, parameter = _tenant_binding_parts(binding)
+    selector = _normalize_tenant_selector(kind, selector)
+    return call, f"{kind}:{selector}:{parameter}"
+
+
+def _tenant_binding_parts(binding: str) -> tuple[str, str, str]:
+    parts = binding.split(":")
+    if len(parts) != 3 or not NAME.fullmatch(parts[2]):
+        raise ReviewAuditError(
+            "Tenant bindings use call=position:INDEX:PARAMETER or "
+            "call=keyword:NAME:PARAMETER."
+        )
+    return parts[0], parts[1], parts[2]
+
+
+def _normalize_tenant_selector(kind: str, selector: str) -> str:
+    if kind == "position":
+        if not selector.isdecimal() or int(selector) > 255:
+            raise ReviewAuditError("Tenant positional binding index must be 0-255.")
+        return str(int(selector))
+    if kind == "keyword":
+        if not selector.isidentifier():
+            raise ReviewAuditError("Tenant keyword binding must name an identifier.")
+        return selector
+    raise ReviewAuditError("Tenant binding kind must be position or keyword.")
+
+
+def _tenant_comprehension_targets(function: ast.AST) -> set[int]:
+    return {
+        id(target)
+        for statement in function.body
+        for expression in _body_nodes(statement)
+        if isinstance(
+            expression,
+            (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp),
+        )
+        for generator in expression.generators
+        for target in _body_nodes(generator.target)
+        if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store)
+    }
+
+
+def _tenant_discard_captures(statement: ast.stmt, names: set[str]) -> None:
+    for child in _body_nodes(statement):
+        if isinstance(child, (ast.MatchAs, ast.MatchStar)) and child.name:
+            names.difference_update(
+                name for name in tuple(names) if name.split(".")[0] == child.name
+            )
+        elif isinstance(child, ast.MatchMapping) and child.rest:
+            names.discard(child.rest)
+        elif isinstance(child, ast.ExceptHandler) and child.name:
+            names.difference_update(
+                name for name in tuple(names) if name.split(".")[0] == child.name
+            )
+
+
+def _tenant_discard_written_names(
+    statement: ast.AST, names: set[str], comprehension_targets: set[int]
+) -> None:
+    for child in _body_nodes(statement):
+        if (
+            isinstance(child, ast.Name)
+            and id(child) not in comprehension_targets
+            and isinstance(child.ctx, (ast.Store, ast.Del))
+        ):
+            names.difference_update(
+                name for name in tuple(names) if name.split(".")[0] == child.id
+            )
+        elif isinstance(child, (ast.Attribute, ast.Subscript)) and isinstance(
+            child.ctx, (ast.Store, ast.Del)
+        ):
+            reference = (
+                _tenant_reference(child.value)
+                if isinstance(child, ast.Subscript)
+                else _tenant_reference(child)
+            )
+            if any(
+                name == reference or name.startswith(reference + ".") for name in names
+            ):
+                names.clear()
+
+
+def _tenant_track_assignment(
+    statement: ast.stmt, names: set[str], comprehension_targets: set[int]
+) -> bool:
+    target: ast.Name | None = None
+    value: ast.expr | None = None
+    if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+        candidate = statement.targets[0]
+        if isinstance(candidate, ast.Name):
+            target, value = candidate, statement.value
+    elif isinstance(statement, ast.AnnAssign) and isinstance(
+        statement.target, ast.Name
+    ):
+        target, value = statement.target, statement.value
+    if target is None:
+        return False
+    reference = _tenant_reference(value)
+    replacement = {
+        target.id + name[len(reference) :]
+        for name in names
+        if reference and (name == reference or name.startswith(reference + "."))
+    }
+    names.difference_update(
+        name
+        for name in tuple(names)
+        if name == target.id or name.startswith(target.id + ".")
+    )
+    if replacement:
+        names.update(replacement)
+    else:
+        if value is not None:
+            _tenant_discard_written_names(value, names, comprehension_targets)
+    return True
+
+
+def _tenant_reference(value: ast.AST | None) -> str:
+    """Return only an explicit name/attribute chain; calls and indexing are unbound."""
+    if isinstance(value, ast.Name):
+        return value.id
+    if isinstance(value, ast.Attribute):
+        head = _tenant_reference(value.value)
+        return f"{head}.{value.attr}" if head else ""
+    return ""
+
+
+def _tenant_discard_mutations(statement: ast.stmt, names: set[str]) -> None:
+    """Invalidate explicit setattr/delattr writes to declared attribute scopes."""
+    for node in _body_nodes(statement):
+        if not isinstance(node, ast.Call) or _call_name(node) not in {
+            "setattr",
+            "delattr",
+            "builtins.setattr",
+            "builtins.delattr",
+        }:
+            continue
+        if len(node.args) < 2 or not isinstance(node.args[1], ast.Constant):
+            names.clear()
+            continue
+        reference = _tenant_reference(node.args[0])
+        attribute = node.args[1].value
+        if (
+            isinstance(attribute, str)
+            and reference
+            and f"{reference}.{attribute}" in names
+        ):
+            names.clear()
+
+
+def _tenant_bound_names(function: ast.AST, parameter: str, use: ast.Call) -> set[str]:
+    """Track simple, unconditional tenant aliases and invalidate later writes."""
+    names = {parameter}
+    comprehension_targets = _tenant_comprehension_targets(function)
+    for statement in function.body:
+        if (statement.lineno, statement.col_offset) >= (use.lineno, use.col_offset):
+            break
+        _tenant_discard_captures(statement, names)
+        _tenant_discard_mutations(statement, names)
+        if _tenant_track_assignment(statement, names, comprehension_targets):
+            continue
+        _tenant_discard_written_names(statement, names, comprehension_targets)
+    return names
+
+
+def _tenant_argument_bound(
+    node: ast.Call,
+    function: ast.AST,
+    parameters: set[str],
+    bindings: tuple[str, ...],
+) -> bool:
+    if not bindings:
+        value = next(
+            (item.value for item in node.keywords if item.arg == "tenant_id"), None
+        )
+        return (
+            isinstance(value, ast.Name)
+            and "tenant_id" in parameters
+            and value.id in _tenant_bound_names(function, "tenant_id", node)
+        )
+    for binding in bindings:
+        kind, selector, parameter = binding.split(":", 2)
+        value = (
+            next((item.value for item in node.keywords if item.arg == selector), None)
+            if kind == "keyword"
+            else node.args[int(selector)]
+            if int(selector) < len(node.args)
+            and not any(
+                isinstance(item, ast.Starred) for item in node.args[: int(selector)]
+            )
+            else None
+        )
+        if (
+            _tenant_reference(value) in _tenant_bound_names(function, parameter, node)
+            and parameter.split(".")[0] in parameters
+        ):
+            return True
+    return False
+
+
+def _orm_read_candidates(
+    nodes: list[ast.AST], aliases: dict[str, str]
+) -> list[tuple[str, ast.Call]]:
+    modules = {
+        node.module
+        for node in nodes
+        if isinstance(node, ast.ImportFrom) and node.module
+    }
+    modules.update(
+        item.name
+        for node in nodes
+        if isinstance(node, ast.Import)
+        for item in node.names
+    )
+    sql_orm = any(module.startswith(("sqlalchemy", "sqlmodel")) for module in modules)
+    django_orm = any(module.startswith("django.db.models") for module in modules)
+    other_orm = any(module.startswith(("peewee", "tortoise")) for module in modules)
+    candidates = []
+    for node in nodes:
+        if not isinstance(node, ast.Call):
+            continue
+        name = _normalized_call_name(node, aliases)
+        leaf = name.rsplit(".", 1)[-1]
+        manager_read = ".objects." in f".{name}." and leaf in {
+            "all",
+            "aggregate",
+            "dates",
+            "datetimes",
+            "earliest",
+            "exclude",
+            "filter",
+            "filter_by",
+            "get",
+            "get_or_create",
+            "first",
+            "in_bulk",
+            "iterator",
+            "latest",
+            "one",
+            "order_by",
+            "raw",
+            "reverse",
+            "select_related",
+            "update_or_create",
+            "values",
+            "values_list",
+            "exists",
+            "count",
+        }
+        orm_query = (
+            (
+                sql_orm
+                and leaf
+                in {"query", "execute", "exec", "scalars", "scalar", "select", "get"}
+            )
+            or (
+                other_orm
+                and leaf
+                in {
+                    "select",
+                    "filter",
+                    "filter_by",
+                    "get",
+                    "get_or_none",
+                    "exclude",
+                    "first",
+                    "all",
+                    "exists",
+                    "count",
+                    "fetch",
+                }
+            )
+            or (
+                django_orm
+                and leaf
+                in {
+                    "get",
+                    "filter",
+                    "exclude",
+                    "all",
+                    "first",
+                    "last",
+                    "exists",
+                    "count",
+                    "values",
+                    "values_list",
+                    "iterator",
+                    "get_or_create",
+                    "update_or_create",
+                    "latest",
+                    "earliest",
+                    "in_bulk",
+                    "raw",
+                }
+            )
+        )
+        if manager_read or orm_query:
+            candidates.append((name, node))
+    return candidates
+
+
+def _tenant_function_findings(
+    relative: str,
+    function: ast.AST,
+    calls: tuple[str, ...],
+    aliases: dict,
+    bindings: dict[str, tuple[str, ...]],
+) -> list[dict]:
+    findings = []
+    positional = [*function.args.posonlyargs, *function.args.args]
+    required_positional = positional[: len(positional) - len(function.args.defaults)]
+    parameters = {argument.arg for argument in required_positional}
+    parameters.update(
+        argument.arg
+        for argument, default in zip(
+            function.args.kwonlyargs, function.args.kw_defaults
+        )
+        if default is None
+    )
+    nodes = (n for statement in function.body for n in _body_nodes(statement))
+    for node in nodes:
+        if not isinstance(node, ast.Call):
+            continue
+        call = _normalized_call_name(node, aliases)
+        if call in calls and not _tenant_argument_bound(
+            node, function, parameters, bindings.get(call, ())
+        ):
+            findings.append(
+                _security_finding(
+                    "SECURITY_MISSING_TENANT_ISOLATION",
+                    relative,
+                    node,
+                    (
+                        f"Declared tenant read {call} lacks its configured argument "
+                        "bound to the declared function parameter. Configure "
+                        f"--tenant-read-binding {call}=position:INDEX:PARAMETER or "
+                        f"{call}=keyword:NAME:PARAMETER, then independently challenge "
+                        "cross-tenant access; this static check does not authenticate identity."
+                    ),
+                    "HIGH",
+                    call=call,
+                    symbol=function.name,
+                )
+            )
+    return findings
+
+
+_TEST_FILE_PATTERNS = ("test_*.py", "*_test.py")
+
+
+_TEST_FUNCTION_PATTERNS = ("test",)
+
+
+_TEST_CLASS_PATTERNS = ("Test",)
+
+
+_PYTEST_COLLECTION_HOOKS = {
+    "pytest_collect_directory",
+    "pytest_collect_file",
+    "pytest_collection",
+    "pytest_collection_finish",
+    "pytest_collection_modifyitems",
+    "pytest_deselected",
+    "pytest_ignore_collect",
+    "pytest_itemcollected",
+    "pytest_make_collect_report",
+    "pytest_pycollect_makeitem",
+    "pytest_pycollect_makemodule",
+}

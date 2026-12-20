@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .runtime_integrity_audit_base import _late_module
+from .late_binding_audit_base import _late_module
 import ast
 
 from . import review_integrity_audit_base as ri, test_callback_closure as callbacks
@@ -20,8 +20,110 @@ from .test_oracle_misuse_audit_base import (
     _protocol_receiver_transfer as _protocol_receiver_transfer,
     _protocol_chain_bindings as _protocol_chain_bindings,
 )
-
-_BUILTIN_RANGE_CALL = object()
+from .test_oracle_misuse_audit_base import (
+    _BUILTIN_RANGE_CALL as _BUILTIN_RANGE_CALL,
+    _inert_literal_call as _inert_literal_call,
+    _inert_range_call as _inert_range_call,
+    _inert_lambda_call as _inert_lambda_call,
+    _static_inert_literal as _static_inert_literal,
+    _inert_literal as _inert_literal,
+    _inert_boolean_expression as _inert_boolean_expression,
+    _inert_equality_expression as _inert_equality_expression,
+    _inert_starred_list as _inert_starred_list,
+    _inert_integer_arithmetic as _inert_integer_arithmetic,
+    _inert_integer_operation as _inert_integer_operation,
+    _inert_definition as _inert_definition,
+    _captured_star_module_unambiguous as _captured_star_module_unambiguous,
+    _closed_star_import_source as _closed_star_import_source,
+    _module_namespace_access_closed as _module_namespace_access_closed,
+    _completion_provider_captured as _completion_provider_captured,
+    _docstring as _docstring,
+    _local_bindings as _local_bindings,
+    _source_profile_tree as _source_profile_tree,
+    _source_none_guard as _source_none_guard,
+    _source_virtual_call_is_hollow as _source_virtual_call_is_hollow,
+    _source_callback_if as _source_callback_if,
+    _source_virtual_test_case as _source_virtual_test_case,
+    _source_method_completion as _source_method_completion,
+    _source_scope_mapping_assignment as _source_scope_mapping_assignment,
+    _source_self_method as _source_self_method,
+    _source_virtual_base_closed as _source_virtual_base_closed,
+    _source_test_call_values_closed as _source_test_call_values_closed,
+    _source_virtual_init_bindings_closed as _source_virtual_init_bindings_closed,
+    _source_module_creation_closed as _source_module_creation_closed,
+    source_hollow_completion as source_hollow_completion,
+    _source_callback_signature_closed as _source_callback_signature_closed,
+    _source_import_rebinding as _source_import_rebinding,
+    _source_partial_binding as _source_partial_binding,
+    _source_callback_suite as _source_callback_suite,
+    _source_profile_import_bound as _source_profile_import_bound,
+    _source_import_binding_closed as _source_import_binding_closed,
+    _source_forwarded_bindings as _source_forwarded_bindings,
+    _source_call_actuals_closed as _source_call_actuals_closed,
+    _source_virtual_dispatch_stmt as _source_virtual_dispatch_stmt,
+    _source_callback_instance as _source_callback_instance,
+    _source_callback_test_shape as _source_callback_test_shape,
+    _source_callback_targets_closed as _source_callback_targets_closed,
+    _source_scope_item_target as _source_scope_item_target,
+    _source_callback_class_closed as _source_callback_class_closed,
+    _source_method_signature_closed as _source_method_signature_closed,
+    _source_virtual_order_closed as _source_virtual_order_closed,
+    _source_virtual_constructors as _source_virtual_constructors,
+    _source_partial_shape as _source_partial_shape,
+    _source_class_methods as _source_class_methods,
+    _source_assignment_target as _source_assignment_target,
+    _source_test_import_closed as _source_test_import_closed,
+    _source_literal_string_mapping as _source_literal_string_mapping,
+    _source_virtual_call_binds as _source_virtual_call_binds,
+    _source_profile_identity_closed as _source_profile_identity_closed,
+    _source_virtual_test_flow as _source_virtual_test_flow,
+    _source_virtual_dead_dispatch as _source_virtual_dead_dispatch,
+    _source_virtual_class_closed as _source_virtual_class_closed,
+    _source_class_creation_shape as _source_class_creation_shape,
+    _source_method_reference_closed as _source_method_reference_closed,
+    _source_callback_call as _source_callback_call,
+    _source_virtual_call_binding as _source_virtual_call_binding,
+    _source_virtual_dispatched_without_await as _source_virtual_dispatched_without_await,
+    _source_arguments as _source_arguments,
+    _source_safe_value as _source_safe_value,
+    _source_virtual_hollow_test as _source_virtual_hollow_test,
+    _source_callback_test as _source_callback_test,
+    _source_callback_invocation as _source_callback_invocation,
+    _source_virtual_guard_mismatch as _source_virtual_guard_mismatch,
+    _source_callback_method_flow as _source_callback_method_flow,
+    _source_init_completion_closed as _source_init_completion_closed,
+    _source_virtual_test_shape as _source_virtual_test_shape,
+    source_callback_flow_summary as source_callback_flow_summary,
+    _source_init_value_closed as _source_init_value_closed,
+    _source_callback_expression as _source_callback_expression,
+    _source_test_definitions_closed as _source_test_definitions_closed,
+    _source_virtual_signatures_closed as _source_virtual_signatures_closed,
+    _source_plain_import_names as _source_plain_import_names,
+    _source_virtual_scope_binding as _source_virtual_scope_binding,
+    _source_virtual_dispatch_call as _source_virtual_dispatch_call,
+    _source_name_rebound as _source_name_rebound,
+    _source_virtual_scope_assignment as _source_virtual_scope_assignment,
+    _source_formals_unique as _source_formals_unique,
+    _source_default_closed as _source_default_closed,
+    _source_virtual_weak_assertion as _source_virtual_weak_assertion,
+    _source_virtual_constructor_bound as _source_virtual_constructor_bound,
+    _source_method_defaults_closed as _source_method_defaults_closed,
+    _source_virtual_empty_body as _source_virtual_empty_body,
+    _source_single_import as _source_single_import,
+    _source_virtual_call_values_closed as _source_virtual_call_values_closed,
+    _source_callback_target_closed as _source_callback_target_closed,
+    _source_virtual_scope_item_write as _source_virtual_scope_item_write,
+    _source_virtual_test_calls as _source_virtual_test_calls,
+    _source_virtual_return_branch as _source_virtual_return_branch,
+    _source_virtual_base_structure as _source_virtual_base_structure,
+    _source_virtual_guard_returns as _source_virtual_guard_returns,
+    _source_module_statement_names as _source_module_statement_names,
+    _source_callback_profile_hollow as _source_callback_profile_hollow,
+    _source_virtual_scope_mapping as _source_virtual_scope_mapping,
+    _source_init_assignment_closed as _source_init_assignment_closed,
+    imported_testcase_subclasses as imported_testcase_subclasses,
+    uninvoked_click_callback as uninvoked_click_callback,
+)
 
 
 def _exception_names():
@@ -58,186 +160,6 @@ def retain_local_oracle_diagnostics(weak):
         "local command callback with assertions is never invoked",
     )
     return [(child, reason) for child, reason in weak if reason.startswith(prefixes)]
-
-
-def _inert_literal_call(node, literal_calls, known):
-    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
-        return None
-    if node.func.id not in (literal_calls or {}):
-        return None
-    result = literal_calls[node.func.id]
-    if result is _BUILTIN_RANGE_CALL:
-        return _inert_range_call(node, known, literal_calls)
-    if (
-        isinstance(result, tuple)
-        and len(result) == 2
-        and isinstance(result[0], ast.Lambda)
-    ):
-        return _inert_lambda_call(node, result, known, literal_calls)
-    if not node.args and not node.keywords:
-        return True, result
-    return None
-
-
-def _inert_range_call(node, known, literal_calls):
-    if not 1 <= len(node.args) <= 3 or node.keywords:
-        return None
-    if any(isinstance(arg, ast.Starred) for arg in node.args):
-        return None
-    values = []
-    for arg in node.args:
-        closed, value = _inert_literal(arg, known, literal_calls)
-        if not closed or type(value) is not int or abs(value).bit_length() > 31:
-            return None
-        values.append(value)
-    try:
-        value = range(*values)
-        if len(value) > 128:
-            return None
-    except (OverflowError, TypeError, ValueError):
-        return None
-    return True, value
-
-
-def _inert_lambda_call(node, summary, known, literal_calls):
-    function, value = summary
-    parameters = (*function.args.posonlyargs, *function.args.args)
-    if len(parameters) != 1 or function.args.vararg or function.args.kwonlyargs:
-        return None
-    if function.args.kwarg or function.args.defaults or function.args.kw_defaults:
-        return None
-    if len(node.args) != 1 or node.keywords or isinstance(node.args[0], ast.Starred):
-        return None
-    closed, _ = _inert_literal(node.args[0], known, literal_calls)
-    return (True, list(value)) if closed else None
-
-
-def _static_inert_literal(node):
-    if sum(1 for _ in ast.walk(node)) > 128 or not _static_expression(node):
-        return False, None
-    try:
-        return True, ast.literal_eval(node)
-    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
-        return False, None
-
-
-def _inert_literal(node, known=None, literal_calls=None):
-    if node is None:
-        return True, None
-    if isinstance(node, ast.Name):
-        return (True, known[node.id]) if node.id in (known or {}) else (False, None)
-    if isinstance(node, ast.BinOp):
-        return _inert_integer_arithmetic(node, known, literal_calls)
-    if isinstance(node, (ast.BoolOp, ast.IfExp)):
-        return _inert_boolean_expression(node, known, literal_calls)
-    if (
-        isinstance(node, ast.Compare)
-        and len(node.ops) == 1
-        and isinstance(node.ops[0], ast.Eq)
-    ):
-        return _inert_equality_expression(node, known, literal_calls)
-    if isinstance(node, ast.List) and any(
-        isinstance(element, ast.Starred) for element in node.elts
-    ):
-        return _inert_starred_list(node, known, literal_calls)
-    call_value = _inert_literal_call(node, literal_calls, known)
-    if call_value is not None:
-        return call_value
-    return _static_inert_literal(node)
-
-
-def _inert_boolean_expression(node, known, literal_calls):
-    if isinstance(node, ast.IfExp):
-        closed, value = _inert_literal(node.test, known, literal_calls)
-        if not closed:
-            return False, None
-        return _inert_literal(node.body if value else node.orelse, known, literal_calls)
-    for part in node.values:
-        closed, value = _inert_literal(part, known, literal_calls)
-        if not closed or bool(value) == isinstance(node.op, ast.Or):
-            return closed, value
-    return True, value
-
-
-def _inert_equality_expression(node, known, literal_calls):
-    left = _inert_literal(node.left, known, literal_calls)
-    right = _inert_literal(node.comparators[0], known, literal_calls)
-    if left[0] and right[0]:
-        return True, left[1] == right[1]
-    return False, None
-
-
-def _inert_starred_list(node, known, literal_calls):
-    values = []
-    for element in node.elts:
-        value_node = element.value if isinstance(element, ast.Starred) else element
-        closed, value = _inert_literal(value_node, known, literal_calls)
-        if not closed:
-            return False, None
-        if isinstance(element, ast.Starred):
-            if type(value) not in (tuple, list) or len(values) + len(value) > 128:
-                return False, None
-            values.extend(value)
-        else:
-            values.append(value)
-    return True, values
-
-
-def _inert_integer_arithmetic(node, known, literal_calls):
-    if not isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.FloorDiv, ast.Mod)):
-        return False, None
-    left_ok, left = _inert_literal(node.left, known, literal_calls)
-    right_ok, right = _inert_literal(node.right, known, literal_calls)
-    if not (left_ok and right_ok and type(left) is int and type(right) is int):
-        return False, None
-    if max(left.bit_length(), right.bit_length()) > 128:
-        return False, None
-    if isinstance(node.op, (ast.FloorDiv, ast.Mod)) and right == 0:
-        return False, None
-    value = _inert_integer_operation(node.op, left, right)
-    return (True, value) if value.bit_length() <= 128 else (False, None)
-
-
-def _inert_integer_operation(operation, left, right):
-    if isinstance(operation, ast.Add):
-        return left + right
-    if isinstance(operation, ast.Sub):
-        return left - right
-    if isinstance(operation, ast.Mult):
-        return left * right
-    if isinstance(operation, ast.FloorDiv):
-        return left // right
-    return left % right
-
-
-def _inert_definition(node):
-    if isinstance(node, ast.ClassDef):
-        return not any(
-            (
-                node.bases,
-                node.keywords,
-                node.decorator_list,
-                getattr(node, "type_params", ()),
-            )
-        ) and all(isinstance(stmt, ast.Pass) or _docstring(stmt) for stmt in node.body)
-    args = node.args
-    annotations = [
-        arg.annotation for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)
-    ]
-    annotations.extend(arg.annotation for arg in (args.vararg, args.kwarg) if arg)
-    return (
-        not getattr(node, "decorator_list", ())
-        and not getattr(node, "type_params", ())
-        and all(
-            _inert_literal(value)[0]
-            for value in (
-                *args.defaults,
-                *args.kw_defaults,
-                *annotations,
-                getattr(node, "returns", None),
-            )
-        )
-    )
 
 
 def _builtins_completion_context():
@@ -295,33 +217,6 @@ def _module_bindings(module):
                     alias.asname or alias.name.split(".", 1)[0], []
                 ).append(None)
     return definitions, imports
-
-
-def _captured_star_module_unambiguous(root, sources, name, selected):
-    for path in sources:
-        if path == selected:
-            continue
-        if path.name == name + ".py" or name in path.relative_to(root).parts[:-1]:
-            return False
-    return True
-
-
-def _closed_star_import_source(module, statement):
-    source = getattr(module, "_security_source_context", None)
-    profile = getattr(module, "_security_oracle_context", {})
-    if not source or not profile.get("provider_source_inventory_complete"):
-        return None
-    if statement.level or not (statement.module or "").isidentifier():
-        return None
-    root, sources = source
-    # Admit a captured top-level module only; package initializers need their
-    # own effect proof and are not silently treated as this simple case.
-    path = root / (statement.module + ".py")
-    if path not in sources or not _captured_star_module_unambiguous(
-        root, sources, statement.module, path
-    ):
-        return None
-    return sources[path]
 
 
 def _canonical_star_export(statement):
@@ -1113,33 +1008,6 @@ def _literal_return_scope(test, namespace_closed=None):
     return scope, nodes, test_nodes
 
 
-def _module_namespace_access_closed(module):
-    from .type_intent_provider_provenance import _module_has_dynamic_capability_access
-
-    nodes = []
-    for node in ast.walk(module):
-        nodes.append(node)
-        if len(nodes) > 2048:
-            return False
-    return not any(
-        isinstance(node, ast.Attribute)
-        and node.attr
-        in {
-            "__builtins__",
-            "__closure__",
-            "__dict__",
-            "__globals__",
-            "ag_frame",
-            "cr_frame",
-            "f_globals",
-            "f_locals",
-            "func_globals",
-            "gi_frame",
-        }
-        for node in nodes
-    ) and not _module_has_dynamic_capability_access(nodes)
-
-
 def _literal_return_function_summary(
     function,
     definition_counts,
@@ -1288,21 +1156,6 @@ def _class_creation_context_closed(module, providers, stores):
             for item in ast.walk(module)
             if isinstance(item, (ast.Import, ast.ImportFrom))
         )
-    )
-
-
-def _completion_provider_captured(module, provider):
-    """Keep AST-only provider assumptions separate from native capture proof."""
-    if not hasattr(module, "_security_source_context"):
-        return True
-    source = getattr(module, "_security_source_context", None)
-    profile = getattr(module, "_security_oracle_context", {})
-    if not source or not profile.get("provider_source_inventory_complete"):
-        return False
-    root, sources = source
-    return not any(
-        path.name == provider + ".py" or provider in path.relative_to(root).parts[:-1]
-        for path in sources
     )
 
 
@@ -1525,32 +1378,6 @@ def _completion_catches(raised, caught, bases):
             return True
         raised = bases.get(raised)
     return False
-
-
-def _docstring(statement):
-    return (
-        isinstance(statement, ast.Expr)
-        and isinstance(statement.value, ast.Constant)
-        and isinstance(statement.value.value, str)
-    )
-
-
-def _local_bindings(test):
-    bound = set()
-    for node in ast.walk(test):
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            bound.add(node.id)
-        elif isinstance(node, ast.arg):
-            bound.add(node.arg)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            bound.add(node.name)
-        elif isinstance(node, ast.alias) and node.name != "*":
-            bound.add(node.asname or node.name.split(".", 1)[0])
-        elif isinstance(node, ast.ExceptHandler) and node.name:
-            bound.add(node.name)
-        elif isinstance(node, (ast.Global, ast.Nonlocal)):
-            bound.update(node.names)
-    return bound
 
 
 def _helper_alias(stmt, helpers):
@@ -2213,174 +2040,6 @@ def inert_test_body(node):
     return inert_test_completion(node)[0] in {"NORMAL", "RETURN"}
 
 
-def _source_profile_tree(profile, context):
-    captured = context.get("_security_source_context")
-    if not isinstance(captured, tuple) or len(captured) != 2:
-        return None
-    root, sources = captured
-    source = Path(profile.get("source", "")).resolve()
-    entry = context.get("_callback_source_trees", {}).get(source.as_posix())
-    if not isinstance(entry, tuple) or len(entry) != 2:
-        return None
-    tree, snapshot_fingerprint = entry
-    if not isinstance(tree, ast.Module):
-        return None
-    key = source if source in sources else root / source
-    raw = sources.get(key)
-    return (
-        tree
-        if _source_profile_identity_closed(tree, raw, snapshot_fingerprint, profile)
-        else None
-    )
-
-
-def _source_none_guard(test, parameters):
-    return (
-        isinstance(test, ast.Compare)
-        and isinstance(test.left, ast.Name)
-        and test.left.id in parameters
-        and len(test.ops) == 1
-        and isinstance(test.ops[0], ast.Is)
-        and len(test.comparators) == 1
-        and isinstance(test.comparators[0], ast.Constant)
-        and test.comparators[0].value is None
-    )
-
-
-def _source_virtual_call_is_hollow(
-    invoke, overrides, call_method, call_statement, call, instance, node, audit
-):
-    if not isinstance(call_statement.value, ast.Await):
-        return True
-    if "__call__" in overrides:
-        return _source_virtual_empty_body(call_method)
-    if _source_virtual_dead_dispatch(invoke):
-        return True
-    if _source_virtual_dispatched_without_await(invoke, overrides, audit):
-        return True
-    if _source_virtual_guard_returns(
-        invoke, call_statement, call, call_method, instance, node, audit
-    ):
-        return True
-    return _source_virtual_weak_assertion(invoke, overrides, audit)
-
-
-def _source_callback_if(
-    statement, function, methods, aliases, bindings, result, depth, active, integrity
-):
-    closed, selected = _inert_literal(statement.test, {})
-    if not closed:
-        return False
-    branch = statement.body if selected else statement.orelse
-    return _source_callback_suite(
-        branch, function, methods, aliases, bindings, result, depth, active, integrity
-    )
-
-
-def _source_virtual_test_case(node, subclass, init, audit):
-    constructors = _source_virtual_constructors(node, subclass.name)
-    calls = _source_virtual_test_calls(node)
-    if len(constructors) != 1 or len(calls) != 1:
-        return None
-    constructor_row, (call_statement, call) = constructors[0], calls[0]
-    constructor, instance = constructor_row[0], constructor_row[1]
-    if not _source_virtual_test_shape(
-        node, subclass, constructor, call_statement, call, instance
-    ):
-        return None
-    if _source_name_rebound(node, instance, constructor.lineno, call.lineno, audit):
-        return None
-    if not _source_virtual_constructor_bound(constructor_row, init, instance, audit):
-        return None
-    return constructor_row, instance, call_statement, call
-
-
-def _source_method_completion(
-    call,
-    awaited,
-    target,
-    caller,
-    methods,
-    aliases,
-    bindings,
-    result,
-    depth,
-    active,
-    integrity,
-):
-    if not _source_method_reference_closed(call, target):
-        return False
-    try:
-        actuals = integrity.bind_source_call(
-            call, target, receiver=ast.Name(id="self"), apply_defaults=False
-        )
-    except (TypeError, ValueError):
-        return False
-    actual_bindings = _source_forwarded_bindings(actuals, caller, bindings)
-    if isinstance(target, ast.AsyncFunctionDef) and not awaited:
-        return True
-    child = source_callback_flow_summary(target, methods, aliases, depth + 1, active)
-    if child is None:
-        return False
-    for parameter, sites in child["calls"].items():
-        forwarded = actual_bindings.get(parameter)
-        if forwarded is not None:
-            result["calls"].setdefault(forwarded, []).extend(sites)
-    return True
-
-
-def _source_scope_mapping_assignment(statement, name, mapping):
-    target = statement.targets[0]
-    if isinstance(target, ast.Name) and target.id == name:
-        result = _source_literal_string_mapping(statement.value)
-        return result is not None and mapping is None, result
-    if _source_scope_item_target(target, name) and mapping is not None:
-        closed, result = _inert_literal(statement.value, {})
-        if not closed:
-            return False, None
-        mapping[target.slice.value] = result
-    return True, mapping
-
-
-def _source_self_method(value):
-    return (
-        value.attr
-        if isinstance(value, ast.Attribute)
-        and isinstance(value.value, ast.Name)
-        and value.value.id == "self"
-        else None
-    )
-
-
-def _source_virtual_base_closed(tree, profile, methods, init, invoke, audit):
-    if not _source_virtual_base_structure(tree, profile, methods):
-        return False
-    if not isinstance(init, ast.FunctionDef) or not isinstance(
-        invoke, ast.AsyncFunctionDef
-    ):
-        return False
-    return _source_init_completion_closed(
-        init, methods
-    ) and _source_virtual_init_bindings_closed(methods, init, invoke, audit)
-
-
-def _source_test_call_values_closed(call, node):
-    functions = {
-        item.name: item
-        for item in node.body
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and item.end_lineno < call.lineno
-    }
-    values = [*call.args, *(item.value for item in call.keywords)]
-    return all(
-        _inert_literal(value, {})[0]
-        or isinstance(value, ast.Name)
-        and value.id in functions
-        and _inert_definition(functions[value.id])
-        for value in values
-    )
-
-
 def _source_callback_profile(source, symbol, tree, audit):
     from . import review_integrity_audit_base as integrity
 
@@ -2416,90 +2075,6 @@ def _source_callback_profile(source, symbol, tree, audit):
     }
 
 
-def _source_virtual_init_bindings_closed(methods, init, invoke, audit):
-    if not audit.integrity._virtual_init_supported(init, invoke):
-        return False
-    arguments = [*init.args.posonlyargs, *init.args.args][1:]
-    defaults = {
-        item.arg
-        for item, value in zip(
-            arguments[-len(init.args.defaults) :], init.args.defaults
-        )
-        if isinstance(value, ast.Constant) and value.value is None
-    }
-    bindings, invalid = audit.integrity._virtual_init_bindings(init, defaults)
-    return (
-        "dispatch" in defaults
-        and not invalid
-        and bindings.get("self.dispatch_func") == "dispatch"
-        and not audit.integrity._virtual_binding_mutations(methods, bindings)
-        and _source_virtual_signatures_closed(methods)
-    )
-
-
-def _source_module_creation_closed(tree, consumer):
-    names = set()
-    for statement in tree.body:
-        if _docstring(statement) or isinstance(statement, ast.Pass):
-            continue
-        if isinstance(statement, ast.ImportFrom) and not _completion_provider_captured(
-            consumer, "functools"
-        ):
-            return False
-        bound = _source_module_statement_names(statement)
-        if bound is None or names.intersection(bound):
-            return False
-        names.update(bound)
-    return True
-
-
-def source_hollow_completion(node, context):
-    """Prove a closed source callback cannot execute the test's local assertion."""
-    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return False
-    module = getattr(node, "_oracle_module", None)
-    if not isinstance(module, ast.Module):
-        return False
-    audit = _late_module("review_audits")
-
-    aliases = audit._scope_security_aliases(
-        audit._module_security_aliases(module), node
-    )
-    return any(
-        _source_callback_profile_hollow(node, local, profile, aliases, audit, context)
-        for local, profile in context.get("callback_invokers", {}).items()
-    )
-
-
-def _source_callback_signature_closed(callback):
-    args = callback.args
-    return not any(
-        (
-            callback.decorator_list,
-            getattr(callback, "type_params", ()),
-            args.vararg,
-            args.kwarg,
-            args.kwonlyargs,
-            args.defaults,
-            args.kw_defaults,
-            callback.returns is not None,
-            any(arg.annotation is not None for arg in _source_arguments(callback)),
-        )
-    )
-
-
-def _source_import_rebinding(item, local):
-    if isinstance(item, ast.Name) and item.id == local:
-        return isinstance(item.ctx, (ast.Store, ast.Del))
-    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        return item.name == local
-    if isinstance(item, (ast.Import, ast.ImportFrom)):
-        return any(
-            (alias.asname or alias.name.split(".")[0]) == local for alias in item.names
-        )
-    return isinstance(item, (ast.Global, ast.Nonlocal)) and local in item.names
-
-
 def source_callback_invokers(imports, snapshots, summaries=None):
     """Derive callback profiles from captured imported class definitions."""
     audit = _late_module("review_audits")
@@ -2520,77 +2095,6 @@ def source_callback_invokers(imports, snapshots, summaries=None):
     return invokers
 
 
-def _source_partial_binding(
-    statement, function, methods, aliases, bindings, result, integrity
-):
-    if not _source_partial_shape(statement, aliases, bindings):
-        return False
-    name = statement.targets[0].id
-    target_expr = statement.value.args[0]
-    method_name = _source_self_method(target_expr)
-    target = methods.get(method_name)
-    if not method_name or not isinstance(
-        target, (ast.FunctionDef, ast.AsyncFunctionDef)
-    ):
-        return False
-    actuals = statement.value.args[1:]
-    if not all(_source_safe_value(value, function, bindings) for value in actuals):
-        return False
-    try:
-        probe = ast.Call(func=ast.Name(id=method_name), args=list(actuals), keywords=[])
-        integrity.bind_source_call(
-            probe, target, receiver=ast.Name(id="self"), apply_defaults=False
-        )
-    except (TypeError, ValueError):
-        return False
-    bound = {
-        arg.id: bindings.get(arg.id) for arg in actuals if isinstance(arg, ast.Name)
-    }
-    bindings[name] = (target, tuple(actuals), bound)
-    return True
-
-
-def _source_callback_suite(
-    statements, function, methods, aliases, bindings, result, depth, active, integrity
-):
-    for statement in statements:
-        if isinstance(statement, ast.Pass) or _docstring(statement):
-            continue
-        if isinstance(statement, ast.If):
-            if not _source_callback_if(
-                statement,
-                function,
-                methods,
-                aliases,
-                bindings,
-                result,
-                depth,
-                active,
-                integrity,
-            ):
-                return False
-            continue
-        if isinstance(statement, ast.Assign):
-            if not _source_partial_binding(
-                statement, function, methods, aliases, bindings, result, integrity
-            ):
-                return False
-            continue
-        if not _source_callback_expression(
-            statement,
-            function,
-            methods,
-            aliases,
-            bindings,
-            result,
-            depth,
-            active,
-            integrity,
-        ):
-            return False
-    return True
-
-
 def source_callback_snapshot_state(snapshots, fingerprints):
     """Retain captured callback trees with their source fingerprints."""
     return (
@@ -2600,233 +2104,6 @@ def source_callback_snapshot_state(snapshots, fingerprints):
         },
         {},
     )
-
-
-def _source_profile_import_bound(node, local, profile):
-    if profile.get("call_method") != "__call__":
-        return False
-    module = getattr(node, "_oracle_module", None)
-    statement = _source_single_import(module, local, profile.get("symbol"))
-    if statement is None:
-        return False
-    raw = _closed_star_import_source(module, statement)
-    context = getattr(module, "_security_source_context", None)
-    if not isinstance(raw, bytes) or not context:
-        return False
-    expected = context[0] / (statement.module + ".py")
-    return expected.resolve() == Path(profile.get("source", "")).resolve() and sha256(
-        raw
-    ).hexdigest() == profile.get("source_sha256")
-
-
-def _source_import_binding_closed(node, local):
-    if not _source_test_import_closed(node, local):
-        return False
-    arguments = [*_source_arguments(node), *node.args.kwonlyargs]
-    arguments.extend(arg for arg in (node.args.vararg, node.args.kwarg) if arg)
-    if any(arg.arg == local for arg in arguments):
-        return False
-    for item in ast.walk(node):
-        if _source_import_rebinding(item, local):
-            return False
-    return True
-
-
-def _source_forwarded_bindings(actuals, caller, bindings):
-    names = {arg.arg for arg in _source_arguments(caller)}
-    return {
-        parameter: bindings.get(value.id)
-        if isinstance(value, ast.Name) and value.id in names
-        else None
-        for parameter, value in actuals.items()
-    }
-
-
-def _source_call_actuals_closed(call, function, bindings):
-    return not call.keywords and all(
-        _source_safe_value(value, function, bindings) for value in call.args
-    )
-
-
-def _source_virtual_dispatch_stmt(statement):
-    return (
-        isinstance(statement, ast.Expr)
-        and isinstance(statement.value, ast.Await)
-        and isinstance(statement.value.value, ast.Call)
-        and _source_self_method(statement.value.value.func) == "dispatch_func"
-    )
-
-
-def _source_callback_instance(node, local, aliases, audit):
-    constructors = [
-        statement
-        for statement in node.body
-        if isinstance(statement, (ast.Assign, ast.AnnAssign))
-        and _source_assignment_target(statement) is not None
-        and isinstance(getattr(statement, "value", None), ast.Call)
-        and isinstance(statement.value.func, ast.Name)
-        and statement.value.func.id == local
-    ]
-    if (
-        len(constructors) != 1
-        or constructors[0].value.args
-        or constructors[0].value.keywords
-    ):
-        return None
-    name = _source_assignment_target(constructors[0])
-    return (name, constructors[0]) if isinstance(name, str) else None
-
-
-def _source_callback_test_shape(node, constructor, call, body_nodes):
-    operations = [
-        statement
-        for statement in node.body
-        if statement is not constructor
-        and not isinstance(statement, ast.AsyncFunctionDef)
-        and not _docstring(statement)
-    ]
-    if len(operations) != 1 or not isinstance(operations[0], ast.Expr):
-        return False
-    if constructor.end_lineno >= call.lineno:
-        return False
-    if node.body[-1] is not operations[0]:
-        return False
-    value = operations[0].value
-    return (
-        value is call or isinstance(value, ast.Await) and value.value is call
-    ) and not any(isinstance(item, ast.Assert) for item in body_nodes)
-
-
-def _source_callback_targets_closed(
-    actuals, method, flow, node, aliases, audit, context
-):
-    callback_names = {
-        item.arg: actuals.get(item.arg)
-        for item in [*method.args.posonlyargs, *method.args.args][1:]
-        if isinstance(actuals.get(item.arg), ast.Name)
-    }
-    definitions = {
-        item.name: item for item in node.body if isinstance(item, ast.AsyncFunctionDef)
-    }
-    sites = flow.get("calls", {})
-    if any(site.get("awaited") for values in sites.values() for site in values):
-        return False
-    hollow = False
-    for parameter, actual in callback_names.items():
-        calls = sites.get(parameter, ())
-        callback = definitions.get(actual.id) if isinstance(actual, ast.Name) else None
-        if not calls and callback is None:
-            continue
-        if callback is None or not _source_callback_target_closed(
-            callback, calls, aliases, audit, context
-        ):
-            return False
-        hollow = True
-    return hollow
-
-
-def _source_scope_item_target(target, name):
-    return (
-        isinstance(target, ast.Subscript)
-        and isinstance(target.value, ast.Name)
-        and target.value.id == name
-        and isinstance(target.slice, ast.Constant)
-        and isinstance(target.slice.value, str)
-    )
-
-
-def _source_callback_class_closed(node, methods, audit):
-    names = {name for name in methods if not name.startswith("__")}
-    names.update({"__call__", "__init__"})
-    return (
-        not node.bases
-        and not node.keywords
-        and not node.decorator_list
-        and not getattr(node, "type_params", ())
-        and _source_class_methods(node, names) is not None
-        and audit._source_methods_are_stable(methods)
-    )
-
-
-def _source_method_signature_closed(function):
-    args = function.args
-    return (
-        not function.decorator_list
-        and not getattr(function, "type_params", ())
-        and not args.vararg
-        and not args.kwarg
-        and not args.kwonlyargs
-        and _source_formals_unique(function)
-        and not function.returns
-        and all(arg.annotation is None for arg in _source_arguments(function))
-        and _source_method_defaults_closed(args)
-    )
-
-
-def _source_virtual_order_closed(
-    node, subclass, constructor, call_statement, call, instance
-):
-    return (
-        _source_test_definitions_closed(node)
-        and isinstance(call.func, ast.Name)
-        and call.func.id == instance
-        and not call.keywords
-        and subclass.end_lineno < constructor.lineno
-        and constructor.end_lineno < call_statement.lineno
-        and node.body[-1] is call_statement
-    )
-
-
-def _source_virtual_constructors(node, class_name):
-    rows = []
-    for statement in node.body:
-        value = getattr(statement, "value", None)
-        target = (
-            _source_assignment_target(statement)
-            if isinstance(statement, (ast.Assign, ast.AnnAssign))
-            else None
-        )
-        if (
-            target
-            and isinstance(value, ast.Call)
-            and isinstance(value.func, ast.Name)
-            and value.func.id == class_name
-        ):
-            rows.append((statement, target, value))
-    return rows
-
-
-def _source_partial_shape(statement, aliases, bindings):
-    return not (
-        len(statement.targets) != 1
-        or not isinstance(statement.targets[0], ast.Name)
-        or not isinstance(statement.value, ast.Call)
-        or not isinstance(statement.value.func, ast.Name)
-        or statement.value.func.id in bindings
-        or aliases.get(statement.value.func.id) != "functools.partial"
-        or len(statement.value.args) < 1
-        or statement.value.keywords
-    )
-
-
-def _source_class_methods(node, allowed):
-    functions = [
-        item
-        for item in node.body
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-    ]
-    names = [item.name for item in functions]
-    if len(names) != len(set(names)) or set(names) - allowed:
-        return None
-    if not all(_inert_definition(item) for item in functions):
-        return None
-    if not all(
-        isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Pass))
-        or _docstring(item)
-        for item in node.body
-    ):
-        return None
-    return {item.name: item for item in functions}
 
 
 def source_callback_snapshot_context(captured_imports, root, index, summaries=None):
@@ -2859,336 +2136,6 @@ def source_callback_snapshot_context(captured_imports, root, index, summaries=No
     }
 
 
-def _source_assignment_target(statement):
-    targets = (
-        statement.targets if isinstance(statement, ast.Assign) else [statement.target]
-    )
-    return (
-        targets[0].id
-        if len(targets) == 1 and isinstance(targets[0], ast.Name)
-        else None
-    )
-
-
-def _source_test_import_closed(node, local):
-    module = getattr(node, "_oracle_module", None)
-    if not isinstance(module, ast.Module) or not _module_namespace_access_closed(
-        module
-    ):
-        return False
-    definitions = []
-    providers = []
-    for statement in module.body:
-        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            definitions.append(statement)
-        elif isinstance(statement, ast.ImportFrom):
-            providers.extend(_source_plain_import_names(statement))
-        elif not _docstring(statement) and not isinstance(statement, ast.Pass):
-            return False
-    return definitions == [node] and providers == [local]
-
-
-def _source_literal_string_mapping(value):
-    closed, result = _inert_literal(value, {})
-    if not closed or not isinstance(result, dict):
-        return None
-    return result if all(isinstance(key, str) for key in result) else None
-
-
-def _source_virtual_call_binds(call, target, caller, audit):
-    try:
-        audit.integrity.bind_source_call(
-            call, target, receiver=ast.Name(id="instance"), apply_defaults=False
-        )
-    except (TypeError, ValueError):
-        return False
-    caller_names = {item.arg for item in _source_arguments(caller)}
-    return not call.keywords and all(
-        _inert_literal(value, {})[0]
-        or isinstance(value, ast.Name)
-        and value.id in caller_names
-        for value in call.args
-    )
-
-
-def _source_profile_identity_closed(tree, raw, snapshot_fingerprint, profile):
-    from .import_context_audit_base import structural_ast_fingerprint
-
-    digest = structural_ast_fingerprint(tree)
-    return (
-        isinstance(raw, bytes)
-        and sha256(raw).hexdigest() == profile.get("source_sha256")
-        and digest == profile.get("source_ast_sha256")
-        and digest == snapshot_fingerprint
-    )
-
-
-def _source_virtual_test_flow(
-    node, subclass, overrides, profile, tree, methods, aliases, audit
-):
-    init, invoke = methods.get("__init__"), methods.get("__call__")
-    if not _source_virtual_base_closed(tree, profile, methods, init, invoke, audit):
-        return False
-    if "__init__" in overrides:
-        return False
-    call_method = overrides.get("__call__", invoke)
-    case = _source_virtual_test_case(node, subclass, init, audit)
-    if case is None:
-        return False
-    constructor_row, instance, call_statement, call = case
-    if not _source_virtual_call_binding(call, call_method, instance, audit):
-        return False
-    return _source_virtual_call_is_hollow(
-        invoke, overrides, call_method, call_statement, call, instance, node, audit
-    )
-
-
-def _source_virtual_dead_dispatch(invoke):
-    statements = [item for item in invoke.body if not _docstring(item)]
-    if len(statements) != 1 or not isinstance(statements[0], ast.If):
-        return False
-    closed, selected = _inert_literal(statements[0].test, {})
-    return closed and not selected and not statements[0].orelse
-
-
-def _source_virtual_class_closed(node, audit):
-    methods = _source_class_methods(node, {"dispatch", "__call__"})
-    return (
-        not node.decorator_list
-        and not node.keywords
-        and not getattr(node, "type_params", ())
-        and methods is not None
-        and all(isinstance(item, ast.AsyncFunctionDef) for item in methods.values())
-        and _source_virtual_signatures_closed(methods)
-        and audit._source_methods_are_stable(methods)
-    )
-
-
-def _source_class_creation_shape(statement):
-    return isinstance(statement, ast.ClassDef) and not any(
-        (
-            statement.bases,
-            statement.keywords,
-            statement.decorator_list,
-            getattr(statement, "type_params", ()),
-        )
-    )
-
-
-def _source_method_reference_closed(call, target):
-    if not isinstance(target, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return False
-    if isinstance(call.func, ast.Attribute):
-        return _source_self_method(call.func) == target.name
-    return isinstance(call.func, ast.Name) and call.func.id == target.name
-
-
-def _source_callback_call(
-    call,
-    awaited,
-    function,
-    methods,
-    aliases,
-    bindings,
-    result,
-    depth,
-    active,
-    integrity,
-):
-    if not _source_call_actuals_closed(call, function, bindings):
-        return False
-    partial = bindings.get(call.func.id) if isinstance(call.func, ast.Name) else None
-    if isinstance(partial, tuple):
-        target, prefix, captured = partial
-        if call.args or not isinstance(target, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            return False
-        probe = ast.Call(
-            func=ast.Name(id=target.name),
-            args=list(prefix) + list(call.args),
-            keywords=[],
-        )
-        return _source_method_completion(
-            probe,
-            awaited,
-            target,
-            function,
-            methods,
-            aliases,
-            captured,
-            result,
-            depth,
-            active,
-            integrity,
-        )
-    if isinstance(call.func, ast.Name) and call.func.id in {
-        arg.arg for arg in _source_arguments(function)
-    }:
-        root = bindings.get(call.func.id)
-        if root is None:
-            return False
-        result["calls"].setdefault(root, []).append(
-            {"positional": len(call.args), "keywords": (), "awaited": awaited}
-        )
-        return True
-    method_name = _source_self_method(call.func)
-    target = methods.get(method_name) if method_name else None
-    return _source_method_completion(
-        call,
-        awaited,
-        target,
-        function,
-        methods,
-        aliases,
-        bindings,
-        result,
-        depth,
-        active,
-        integrity,
-    )
-
-
-def _source_virtual_call_binding(call, call_method, instance, audit):
-    if not isinstance(call_method, ast.AsyncFunctionDef):
-        return False
-    try:
-        audit.integrity.bind_source_call(
-            call, call_method, receiver=ast.Name(id=instance), apply_defaults=False
-        )
-    except (TypeError, ValueError):
-        return False
-    return True
-
-
-def _source_virtual_dispatched_without_await(invoke, overrides, audit):
-    call = _source_virtual_dispatch_call(invoke)
-    target = overrides.get("dispatch")
-    return (
-        isinstance(call, ast.Call)
-        and not isinstance(invoke.body[0].value, ast.Await)
-        and _source_self_method(call.func) == "dispatch_func"
-        and isinstance(target, ast.AsyncFunctionDef)
-        and _source_virtual_signatures_closed({"dispatch": target})
-        and _source_virtual_call_binds(call, target, invoke, audit)
-    )
-
-
-def _source_arguments(function):
-    return [*function.args.posonlyargs, *function.args.args]
-
-
-def _source_safe_value(value, function, bindings):
-    if isinstance(value, ast.Name):
-        return value.id in bindings or value.id in {
-            arg.arg for arg in _source_arguments(function)
-        }
-    return _inert_literal(value, {})[0]
-
-
-def _source_virtual_hollow_test(
-    node, local, profile, tree, base_methods, aliases, audit
-):
-    classes = [
-        item
-        for item in node.body
-        if isinstance(item, ast.ClassDef)
-        and len(item.bases) == 1
-        and isinstance(item.bases[0], ast.Name)
-        and item.bases[0].id == local
-    ]
-    if len(classes) != 1 or not _source_virtual_class_closed(classes[0], audit):
-        return False
-    subclass = classes[0]
-    overrides = {
-        item.name: item
-        for item in subclass.body
-        if isinstance(item, ast.AsyncFunctionDef)
-    }
-    if len(overrides) != sum(
-        isinstance(item, ast.AsyncFunctionDef) for item in subclass.body
-    ):
-        return False
-    return _source_virtual_test_flow(
-        node, subclass, overrides, profile, tree, base_methods, aliases, audit
-    )
-
-
-def _source_callback_test(node, local, flow, method, aliases, audit, context):
-    if (
-        not isinstance(flow, dict)
-        or not flow.get("closed")
-        or not isinstance(method, ast.AsyncFunctionDef)
-        or not _source_formals_unique(method)
-    ):
-        return False
-    instance = _source_callback_instance(node, local, aliases, audit)
-    if instance is None:
-        return False
-    name, constructor = instance
-    call = _source_callback_invocation(node, name, constructor, aliases, audit)
-    if call is None:
-        return False
-    try:
-        actuals = audit.integrity.bind_source_call(
-            call, method, receiver=ast.Name(id=name), apply_defaults=False
-        )
-    except (TypeError, ValueError):
-        return False
-    return _source_callback_targets_closed(
-        actuals, method, flow, node, aliases, audit, context
-    )
-
-
-def _source_callback_invocation(node, name, constructor, aliases, audit):
-    if any(
-        item.name == name
-        for item in node.body
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-    ):
-        return None
-    body_nodes = audit._test_oracle_body_nodes(node, aliases)
-    calls = [
-        call
-        for call in body_nodes
-        if isinstance(call, ast.Call) and audit._name(call.func) == name
-    ]
-    if (
-        len(calls) != 1
-        or not _source_callback_test_shape(node, constructor, calls[0], body_nodes)
-        or not _source_test_definitions_closed(node)
-        or not _source_test_call_values_closed(calls[0], node)
-        or audit._name_rebound(body_nodes, name, constructor.lineno, calls[0].lineno)
-    ):
-        return None
-    return calls[0]
-
-
-def _source_virtual_guard_mismatch(node, call_statement, value, guard):
-    mapping = _source_virtual_scope_mapping(node, call_statement, value)
-    if mapping is None:
-        return False
-    return mapping.get(guard["key"]) != guard["value"]
-
-
-def _source_callback_method_flow(method, methods, aliases):
-    if isinstance(method, ast.AsyncFunctionDef) and "__init__" not in methods:
-        return source_callback_flow_summary(method, methods, aliases)
-    return None
-
-
-def _source_init_completion_closed(init, methods):
-    parameters = _source_arguments(init)
-    if not parameters or parameters[0].arg != "self":
-        return False
-    names = {item.arg for item in parameters[1:]}
-    fields = set()
-    for statement in init.body:
-        if isinstance(statement, ast.Pass) or _docstring(statement):
-            continue
-        if not _source_init_assignment_closed(statement, names, fields, methods):
-            return False
-    return True
-
-
 def source_node_reachable(node):
     """Exclude calls in a branch whose literal condition proves it cannot run."""
     for parent, child in getattr(node, "_oracle_ancestors", ()):
@@ -3199,447 +2146,6 @@ def source_node_reachable(node):
             child in parent.body and not selected or child in parent.orelse and selected
         ):
             return False
-    return True
-
-
-def _source_virtual_test_shape(
-    node, subclass, constructor, call_statement, call, instance
-):
-    if not _source_virtual_order_closed(
-        node, subclass, constructor, call_statement, call, instance
-    ):
-        return False
-    scope_names = {item.id for item in call.args if isinstance(item, ast.Name)}
-    bound_scopes = set()
-    for statement in node.body:
-        if statement is call_statement:
-            return _source_virtual_call_values_closed(call, bound_scopes)
-        if statement in (subclass, constructor) or _docstring(statement):
-            continue
-        if isinstance(statement, ast.AsyncFunctionDef):
-            continue
-        if not _source_virtual_scope_assignment(statement, scope_names, bound_scopes):
-            return False
-    return False
-
-
-def source_callback_flow_summary(function, methods, aliases, depth=0, active=()):
-    """Summarize a closed source callback flow without executing source methods."""
-    integrity = _late_module("review_integrity")
-
-    if (
-        depth >= 4
-        or id(function) in active
-        or not _source_method_signature_closed(function)
-    ):
-        return None
-    lexical_names = _local_bindings(function)
-    aliases = {
-        name: value for name, value in aliases.items() if name not in lexical_names
-    }
-    parameters = {arg.arg: arg.arg for arg in _source_arguments(function)}
-    result = {"closed": False, "calls": {}}
-    if _source_callback_suite(
-        function.body,
-        function,
-        methods,
-        aliases,
-        parameters,
-        result,
-        depth,
-        (*active, id(function)),
-        integrity,
-    ):
-        result["closed"] = True
-        return result
-    return None
-
-
-def _source_init_value_closed(value, parameters, methods):
-    if isinstance(value, ast.Name):
-        return value.id in parameters
-    if not isinstance(value, ast.IfExp):
-        return _inert_literal(value, {})[0]
-    test = value.test
-    if not _source_none_guard(test, parameters):
-        return False
-    return (
-        isinstance(value.orelse, ast.Name)
-        and value.orelse.id == test.left.id
-        and _source_self_method(value.body) in methods
-    )
-
-
-def _source_callback_expression(
-    statement, function, methods, aliases, bindings, result, depth, active, integrity
-):
-    if not isinstance(statement, ast.Expr):
-        return False
-    expression = statement.value
-    awaited = isinstance(expression, ast.Await)
-    call = expression.value if awaited else expression
-    return isinstance(call, ast.Call) and _source_callback_call(
-        call,
-        awaited,
-        function,
-        methods,
-        aliases,
-        bindings,
-        result,
-        depth,
-        active,
-        integrity,
-    )
-
-
-def _source_test_definitions_closed(node):
-    definitions = [
-        item
-        for item in node.body
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-    ]
-    names = [item.name for item in definitions]
-    return (
-        _inert_definition(node)
-        and len(names) == len(set(names))
-        and all(_inert_definition(item) for item in definitions)
-    )
-
-
-def _source_virtual_signatures_closed(methods):
-    for name, method in methods.items():
-        if (
-            not _inert_definition(method)
-            or not _source_formals_unique(method)
-            or method.args.vararg
-            or method.args.kwarg
-            or method.args.kwonlyargs
-        ):
-            return False
-    return True
-
-
-def _source_plain_import_names(statement):
-    if statement.level or statement.module is None:
-        return [None]
-    return [
-        None if alias.name == "*" else alias.asname or alias.name
-        for alias in statement.names
-    ]
-
-
-def _source_virtual_scope_binding(value, name, bound_scopes):
-    closed, mapping = _inert_literal(value, {})
-    if not closed or not isinstance(mapping, dict) or name in bound_scopes:
-        return False
-    if any(not isinstance(key, str) for key in mapping):
-        return False
-    bound_scopes.add(name)
-    return True
-
-
-def _source_virtual_dispatch_call(invoke):
-    statements = [item for item in invoke.body if not _docstring(item)]
-    if len(statements) != 1 or not isinstance(statements[0], ast.Expr):
-        return None
-    value = statements[0].value
-    call = value.value if isinstance(value, ast.Await) else value
-    return call if isinstance(call, ast.Call) else None
-
-
-def _source_name_rebound(node, name, start, end, audit):
-    return audit._name_rebound(
-        audit._test_oracle_body_nodes(node, {}), name, start, end
-    )
-
-
-def _source_virtual_scope_assignment(statement, scope_names, bound_scopes):
-    if not isinstance(statement, ast.Assign) or len(statement.targets) != 1:
-        return False
-    target = statement.targets[0]
-    if isinstance(target, ast.Name) and target.id in scope_names:
-        return _source_virtual_scope_binding(statement.value, target.id, bound_scopes)
-    return _source_virtual_scope_item_write(
-        statement, target, scope_names, bound_scopes
-    )
-
-
-def _source_formals_unique(function):
-    args = function.args
-    names = [item.arg for item in (*args.posonlyargs, *args.args, *args.kwonlyargs)]
-    names.extend(item.arg for item in (args.vararg, args.kwarg) if item is not None)
-    return len(names) == len(set(names))
-
-
-def _source_default_closed(value):
-    return _inert_literal(value, {})[0]
-
-
-def _source_virtual_weak_assertion(invoke, overrides, audit):
-    call = _source_virtual_dispatch_call(invoke)
-    target = overrides.get("dispatch")
-    return (
-        isinstance(call, ast.Call)
-        and isinstance(invoke.body[0].value, ast.Await)
-        and _source_self_method(call.func) == "dispatch_func"
-        and isinstance(target, ast.AsyncFunctionDef)
-        and len(target.body) == 1
-        and isinstance(target.body[0], ast.Assert)
-        and isinstance(target.body[0].test, ast.Constant)
-        and target.body[0].test.value is True
-        and _source_virtual_call_binds(call, target, invoke, audit)
-    )
-
-
-def _source_virtual_constructor_bound(constructor, init, instance, audit):
-    statement, _, call = constructor
-    try:
-        bound = audit.integrity.bind_source_call(
-            call, init, receiver=ast.Name(id=instance), apply_defaults=True
-        )
-    except (TypeError, ValueError):
-        return False
-    return (
-        all(
-            name == "self" or _inert_literal(value, {})[0]
-            for name, value in bound.items()
-        )
-        and isinstance(bound.get("dispatch"), ast.Constant)
-        and bound["dispatch"].value is None
-    )
-
-
-def _source_method_defaults_closed(args):
-    return all(_source_default_closed(value) for value in args.defaults) and all(
-        value is None or _source_default_closed(value) for value in args.kw_defaults
-    )
-
-
-def _source_virtual_empty_body(method):
-    return all(isinstance(item, ast.Pass) or _docstring(item) for item in method.body)
-
-
-def _source_single_import(module, local, symbol):
-    if not isinstance(module, ast.Module):
-        return None
-    for statement in module.body:
-        if not isinstance(statement, ast.ImportFrom) or len(statement.names) != 1:
-            continue
-        (alias,) = statement.names
-        if alias.name == symbol and (alias.asname or alias.name) == local:
-            return statement
-    return None
-
-
-def _source_virtual_call_values_closed(call, bound_scopes):
-    return all(
-        _inert_literal(value, {})[0]
-        or isinstance(value, ast.Name)
-        and value.id in bound_scopes
-        for value in call.args
-    )
-
-
-def _source_callback_target_closed(callback, sites, aliases, audit, context):
-    if not _source_callback_signature_closed(callback):
-        return False
-    if not audit._strong_local_assertion(
-        callback, aliases, set(context.get("helpers", ()))
-    ):
-        return False
-    from . import review_integrity_audit_base as integrity
-
-    try:
-        for site in sites:
-            probe = ast.Call(
-                func=ast.Name(id=callback.name),
-                args=[ast.Constant(value=None)] * site["positional"],
-                keywords=[
-                    ast.keyword(arg=name, value=ast.Constant(value=None))
-                    for name in site["keywords"]
-                ],
-            )
-            integrity.bind_source_call(probe, callback, apply_defaults=False)
-    except (KeyError, TypeError, ValueError):
-        return False
-    return True
-
-
-def _source_virtual_scope_item_write(statement, target, scope_names, bound_scopes):
-    return (
-        isinstance(target, ast.Subscript)
-        and isinstance(target.value, ast.Name)
-        and target.value.id in scope_names
-        and target.value.id in bound_scopes
-        and isinstance(target.slice, ast.Constant)
-        and isinstance(target.slice.value, str)
-        and _inert_literal(statement.value, {})[0]
-    )
-
-
-def _source_virtual_test_calls(node):
-    return [
-        (
-            statement,
-            statement.value.value
-            if isinstance(statement.value, ast.Await)
-            else statement.value,
-        )
-        for statement in node.body
-        if isinstance(statement, ast.Expr)
-        and isinstance(statement.value, (ast.Call, ast.Await))
-        and isinstance(
-            statement.value.value
-            if isinstance(statement.value, ast.Await)
-            else statement.value,
-            ast.Call,
-        )
-        and isinstance(
-            (
-                statement.value.value
-                if isinstance(statement.value, ast.Await)
-                else statement.value
-            ).func,
-            ast.Name,
-        )
-    ]
-
-
-def _source_virtual_return_branch(branch):
-    if not isinstance(branch, ast.If) or branch.orelse or len(branch.body) != 1:
-        return False
-    return isinstance(branch.body[0], ast.Return) and branch.body[0].value is None
-
-
-def _source_virtual_base_structure(tree, profile, methods):
-    declarations = [
-        item
-        for item in tree.body
-        if isinstance(item, ast.ClassDef) and item.name == profile.get("symbol")
-    ]
-    if len(declarations) != 1:
-        return False
-    declaration = declarations[0]
-    source_methods = _source_class_methods(
-        declaration, {"__init__", "__call__", "dispatch"}
-    )
-    if (
-        declaration.bases
-        or declaration.decorator_list
-        or declaration.keywords
-        or getattr(declaration, "type_params", ())
-        or source_methods is None
-        or set(methods) - {"__init__", "__call__", "dispatch"}
-    ):
-        return False
-    return True
-
-
-def _source_virtual_guard_returns(
-    invoke, call_statement, call, call_method, instance, node, audit
-):
-    guards = audit.integrity._virtual_scope_guards(invoke)
-    if not guards or len(invoke.body) != 2:
-        return False
-    branch, dispatch = invoke.body
-    if not _source_virtual_return_branch(branch) or not _source_virtual_dispatch_stmt(
-        dispatch
-    ):
-        return False
-    try:
-        bound = audit.integrity.bind_source_call(
-            call, call_method, receiver=ast.Name(id=instance), apply_defaults=False
-        )
-    except (TypeError, ValueError):
-        return False
-    return any(
-        _source_virtual_guard_mismatch(
-            node, call_statement, bound.get(guard["parameter"]), guard
-        )
-        for guard in guards
-    )
-
-
-def _source_module_statement_names(statement):
-    if isinstance(statement, ast.ImportFrom):
-        if statement.level or statement.module != "functools":
-            return None
-        if any(alias.name != "partial" for alias in statement.names):
-            return None
-        return {alias.asname or alias.name for alias in statement.names}
-    if not _source_class_creation_shape(statement):
-        return None
-    methods = {
-        item.name
-        for item in statement.body
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
-    if _source_class_methods(statement, methods) is None:
-        return None
-    return {statement.name}
-
-
-def _source_callback_profile_hollow(node, local, profile, aliases, audit, context):
-    if not _source_profile_import_bound(node, local, profile):
-        return False
-    tree = _source_profile_tree(profile, context)
-    if (
-        tree is None
-        or not _source_module_creation_closed(
-            tree, getattr(node, "_oracle_module", None)
-        )
-        or not _source_import_binding_closed(node, local)
-    ):
-        return False
-    classes = [
-        item
-        for item in tree.body
-        if isinstance(item, ast.ClassDef) and item.name == profile.get("symbol")
-    ]
-    if len(classes) != 1:
-        return False
-    methods = audit._inherited_source_methods(classes[0], tree)
-    if not _source_callback_class_closed(classes[0], methods, audit):
-        return False
-    method = methods.get("__call__")
-    source_aliases = audit._module_security_aliases(tree)
-    flow = _source_callback_method_flow(method, methods, source_aliases)
-    return _source_callback_test(
-        node, local, flow, method, aliases, audit, context
-    ) or (
-        _source_virtual_hollow_test(node, local, profile, tree, methods, aliases, audit)
-    )
-
-
-def _source_virtual_scope_mapping(node, call_statement, value):
-    if isinstance(value, ast.Dict):
-        return _source_literal_string_mapping(value)
-    if not isinstance(value, ast.Name):
-        return None
-    mapping = None
-    for statement in node.body:
-        if statement is call_statement:
-            break
-        if not isinstance(statement, ast.Assign) or len(statement.targets) != 1:
-            continue
-        valid, mapping = _source_scope_mapping_assignment(statement, value.id, mapping)
-        if not valid:
-            return None
-    return mapping
-
-
-def _source_init_assignment_closed(statement, parameters, fields, methods):
-    if not isinstance(statement, ast.Assign) or len(statement.targets) != 1:
-        return False
-    target = statement.targets[0]
-    if not _source_self_method(target):
-        return False
-    name = target.attr
-    if name.startswith("_") or name in fields or name in methods:
-        return False
-    if not _source_init_value_closed(statement.value, parameters, methods):
-        return False
-    fields.add(name)
     return True
 
 
@@ -4014,70 +2520,6 @@ INERT_BODY_HELPERS = (
     _project_swallowed_function,
     _swallow_projection_statement,
 )
-
-
-def imported_testcase_subclasses(tree, imports, snapshots, testcase_info) -> set[str]:
-    """Return local classes deriving from a ``unittest.TestCase`` class that another scanned module defines.
-
-    ``testcase_info(module)`` returns ``(classes, base_names, testcase_classes)``.
-    """
-    classes, base_names, testcase_classes = testcase_info(tree)
-    cases: dict = {}
-
-    def imported_testcase(base_name: str) -> bool:
-        reference = imports.get(base_name) or imports.get(base_name.rsplit(".", 1)[-1])
-        target = snapshots.get(reference[0]) if reference and reference[1] else None
-        if target is None:
-            return False
-        if reference[0] not in cases:
-            cases[reference[0]] = testcase_info(target)[2]
-        return reference[1] in cases[reference[0]]
-
-    derived: set[str] = set()
-    changed = True
-    while changed:
-        changed = False
-        for name in classes:
-            if name in testcase_classes or name in derived:
-                continue
-            if any(
-                base in derived or imported_testcase(base)
-                for base in base_names.get(name, ())
-            ):
-                derived.add(name)
-                changed = True
-    return derived
-
-
-def uninvoked_click_callback(test, aliases, helper_names):
-    """Apply the callback check only to source-closed Click command callbacks with meaningful assertions and no provider escape."""
-    audits = _late_module("review_audits")
-
-    def eligible(callback):
-        return callbacks._default_click_command(
-            callback, aliases, audits
-        ) and audits._meaningful_local_assertion(
-            callback,
-            audits._scope_security_aliases(aliases, callback),
-            helper_names,
-        )
-
-    eligible_ids = {
-        id(child)
-        for child in test.body
-        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and eligible(child)
-    }
-    if not eligible_ids:
-        return None
-    module = getattr(test, "_oracle_module", None)
-    if module is None or ri._click_provider_escapes(module, aliases):
-        return None
-    return callbacks.uninvoked_callback_reason(
-        test,
-        lambda callback: id(callback) in eligible_ids,
-        lambda callback: id(callback) in eligible_ids,
-    )
 
 
 def _registry_kind(test, register, registry, callback, functions):

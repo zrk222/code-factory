@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .runtime_integrity_audit_base import _late_module
+from .late_binding_audit_base import _late_module
 import ast
 import hashlib as hashlib
 from copy import deepcopy

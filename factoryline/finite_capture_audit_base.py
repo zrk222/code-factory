@@ -4,8 +4,10 @@ import ast
 from . import _fresh_tree_index
 from . import import_context_audit_base as import_context
 from collections import defaultdict
-from .runtime_integrity_audit_base import _late_module
+from .late_binding_audit_base import _late_module
 from functools import lru_cache
+import hashlib
+import re
 
 
 def _fixed_eval_builtin_aliases(tree, nodes=None):
@@ -1199,3 +1201,1080 @@ def _ast_matches_source(raw, tree):
         return True
     except (SyntaxError, ValueError, TypeError, RecursionError, MemoryError):
         return False
+
+
+def _finite_membership_reference(use, parent):
+    if not isinstance(parent, ast.Compare) or use not in parent.comparators:
+        return False
+    index = parent.comparators.index(use)
+    return isinstance(parent.ops[index], (ast.In, ast.NotIn))
+
+
+def _finite_container_reference(use, parent, parents):
+    if not isinstance(parent, ast.Starred):
+        return False
+    container = parents.get(id(parent))
+    return isinstance(container, ast.Set) and parent.value is use
+
+
+def _finite_call_reference(use, parent):
+    if not isinstance(parent, ast.Call) or use not in parent.args or parent.keywords:
+        return False
+    target = parent.func
+    if not isinstance(target, ast.Attribute):
+        return False
+    if target.attr == "intersection" and isinstance(
+        target.value, (ast.Set, ast.SetComp)
+    ):
+        return True
+    return (
+        target.attr == "join"
+        and isinstance(target.value, ast.Constant)
+        and type(target.value.value) is str
+    )
+
+
+def finite_domain_reference_allowed(
+    path, use, tail, capture_path, capture_name, capture, parents
+):
+    """Allow only modeled finite-domain capture and read shapes."""
+    parent = parents.get(id(use))
+    if not tail and path == capture_path and use is capture_name:
+        return parent is capture and capture.args[0] is use
+    if tail:
+        return False
+    return (
+        _finite_membership_reference(use, parent)
+        or _finite_container_reference(use, parent, parents)
+        or _finite_call_reference(use, parent)
+    )
+
+
+def _finite_capture_decorator(function, aliases, audit):
+    if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return None
+    if len(function.decorator_list) != 1 or len(function.args.args) != 1:
+        return None
+    decorator = function.decorator_list[0]
+    if not isinstance(decorator, ast.Call) or len(decorator.args) != 2:
+        return None
+    if (
+        decorator.keywords
+        or audit._resolved_ast_name(decorator.func, aliases)
+        != "pytest.mark.parametrize"
+    ):
+        return None
+    return decorator
+
+
+def _finite_capture_parameter(function, decorator):
+    if len(function.args.args) != 1 or len(decorator.args) != 2:
+        return None
+    if (
+        not isinstance(decorator.args[0], ast.Constant)
+        or type(decorator.args[0].value) is not str
+        or function.args.args[0].arg != decorator.args[0].value
+    ):
+        return None
+    return decorator.args[0].value
+
+
+def _finite_sorted_capture(capture, integrity):
+    if not isinstance(capture, ast.Call) or not isinstance(capture.func, ast.Name):
+        return None
+    if capture.func.id != "sorted" or len(capture.args) != 1 or capture.keywords:
+        return None
+    if integrity._builtin_repr_names_shadowed(capture, {"sorted"}):
+        return None
+    return capture
+
+
+def finite_template_capture_shape(function, aliases, audit, integrity):
+    """Recognize one pytest parameter capturing a sorted finite domain."""
+    decorator = _finite_capture_decorator(function, aliases, audit)
+    if decorator is None:
+        return None
+    parameter = _finite_capture_parameter(function, decorator)
+    if parameter is None:
+        return None
+    capture = decorator.args[1]
+    capture = _finite_sorted_capture(capture, integrity)
+    return (parameter, capture) if capture is not None else None
+
+
+class _FiniteInputCapture:
+    def finite_template_inputs(self):
+        """Build source-hashed finite-template witnesses only when snapshots, parameter domains, call sites, and template hashes are complete."""
+        if not self.snapshot_complete:
+            return {}
+        rows = {}
+        for path, tree in self.trees.items():
+            for function in tree.body:
+                profile = self._finite_template_profile(path, function)
+                if profile is None:
+                    continue
+                parameter, capture, domain_path, domain_name, domain, values = profile
+                calls = self._finite_template_exec_calls(function)
+                if not calls:
+                    continue
+                for call in calls:
+                    template_node = call.args[0]
+                    program_proof = finite_template_program_hashes(
+                        template_node, parameter, values
+                    )
+                    if program_proof is None:
+                        continue
+                    _, program_hashes = program_proof
+                    rows[path, call.lineno, call.col_offset] = {
+                        "schema": "factory.finite-template-input.v1",
+                        "disposition": "PROVEN_FINITE_TEMPLATE_INPUT",
+                        "hypothesis": "ARGUMENT_CODE_INJECTION",
+                        "input_effect": "FINITE_SOURCE_TEMPLATE_INPUT",
+                        "runtime_assurance": "INCOMPLETE",
+                        "execution_effects": "UNASSESSED",
+                        "target_execution": "not_performed",
+                        "source_path": path.relative_to(self.root).as_posix(),
+                        "source_sha256": self.inventory[path],
+                        "capture_path": path.relative_to(self.root).as_posix(),
+                        "capture_sha256": self.inventory[path],
+                        "capture_span": self._finite_span(capture),
+                        "domain_path": domain_path.relative_to(self.root).as_posix(),
+                        "domain_sha256": self.inventory[domain_path],
+                        "domain_span": self._finite_span(domain),
+                        "call_span": self._finite_span(call),
+                        "template_span": self._finite_span(template_node),
+                        "template_sha256": hashlib.sha256(
+                            ast.dump(template_node, include_attributes=False).encode()
+                        ).hexdigest(),
+                        "domain_size": len(values),
+                        "program_hashes": program_hashes,
+                        "scope_profile": "pytest-collection-finite-parameter",
+                    }
+        return rows if self.snapshot_complete else {}
+
+    def _finite_template_profile(self, path, function):
+        candidate = finite_template_capture_shape(
+            function, self.aliases[path], self.audit, self.integrity
+        )
+        if candidate is None:
+            return None
+        parameter_name, capture = candidate
+        if (
+            not self._finite_pytest_provider_closed(path)
+            or not self._provider_is_unmodified("builtins", {"sorted", "exec"})
+            or not self._finite_module_initializer_safe(self.trees[path])
+        ):
+            return None
+        if not isinstance(capture.args[0], ast.Name):
+            return None
+        name = capture.args[0].id
+        origin = self.resolve(path, (name,))
+        if (
+            not origin
+            or origin[0] != "value"
+            or origin[3]
+            or (path, name) in self.blocked
+        ):
+            return None
+        domain_path, domain_name = origin[1:3]
+        if not self._finite_module_initializer_safe(self.trees[domain_path]):
+            return None
+        domain = self.objects.get((domain_path, domain_name))
+        declaration = self._finite_domain_declaration(domain_path, domain_name, domain)
+        values = self._finite_domain_values(domain)
+        if (
+            not declaration
+            or values is None
+            or not self._finite_domain_uses(
+                domain_path, domain_name, path, capture.args[0], capture
+            )
+        ):
+            return None
+        if not self._finite_function_closed(path, function, parameter_name):
+            return None
+        return (
+            parameter_name,
+            capture,
+            domain_path,
+            domain_name,
+            declaration,
+            values,
+        )
+
+    def _finite_domain_declaration(self, path, name, value):
+        binding = self._unique_name_assignment(self.trees[path], name)
+        target = (
+            binding.targets[0]
+            if isinstance(binding, ast.Assign) and len(binding.targets) == 1
+            else binding.target
+            if isinstance(binding, ast.AnnAssign)
+            else None
+        )
+        return (
+            value
+            if isinstance(value, ast.Set)
+            and (path, name) not in self.blocked
+            and isinstance(binding, (ast.Assign, ast.AnnAssign))
+            and binding.value is value
+            and isinstance(target, ast.Name)
+            and target.id == name
+            else None
+        )
+
+    def _finite_domain_values(self, domain):
+        if not isinstance(domain, ast.Set) or not 1 <= len(domain.elts) <= 64:
+            return None
+        if any(
+            not isinstance(node, ast.Constant) or type(node.value) is not str
+            for node in domain.elts
+        ):
+            return None
+        values = [node.value for node in domain.elts]
+        return sorted(values) if len(set(values)) == len(values) else None
+
+    def _finite_domain_uses(
+        self, domain_path, domain_name, capture_path, capture_name, capture
+    ):
+        refs = self.refs.get(("value", domain_path, domain_name), [])
+        if not refs or any(
+            source == domain_path and symbol in {None, domain_name}
+            for source, symbol in self.unmodeled_imports
+        ):
+            return False
+        return all(
+            finite_domain_reference_allowed(
+                path, use, tail, capture_path, capture_name, capture, self.parents
+            )
+            for path, use, tail in refs
+        )
+
+    def _finite_function_closed(self, path, function, parameter_name):
+        return not (
+            self.refs.get(("function", path, function.name))
+            or any(
+                source == path and symbol in {None, function.name}
+                for source, symbol in self.unmodeled_imports
+            )
+            or any(
+                item == (path, function.name) or item == (path, None)
+                for view in self.imports.values()
+                for item in view.values()
+            )
+            or any(
+                argument.arg == parameter_name
+                for statement in function.body
+                for argument in ast.walk(statement)
+                if isinstance(argument, ast.arg)
+            )
+            or any(
+                parameter_name in self.audit._bound_names(statement)
+                for statement in function.body
+            )
+        )
+
+    def _finite_template_exec_calls(self, function):
+        calls = [
+            node
+            for node in self._walk(function)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "exec"
+        ]
+        if not 1 <= len(calls) <= 64:
+            return None
+        for call in calls:
+            if (
+                not call.args
+                or not isinstance(call.args[0], ast.JoinedStr)
+                or self.integrity._builtin_repr_names_shadowed(call, {"exec"})
+            ):
+                return None
+        return calls
+
+    @staticmethod
+    def _finite_span(node):
+        return [
+            getattr(node, name, None)
+            for name in ("lineno", "col_offset", "end_lineno", "end_col_offset")
+        ]
+
+
+def _fixed_literal_value(node):
+    literal_types = (str, bytes, int, float, complex, bool, type(None), type(Ellipsis))
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, ast.Constant):
+            if type(current.value) not in literal_types:
+                return False
+        elif isinstance(current, ast.UnaryOp):
+            if (
+                not isinstance(current.op, (ast.UAdd, ast.USub))
+                or not isinstance(current.operand, ast.Constant)
+                or type(current.operand.value) not in {int, float, complex}
+            ):
+                return False
+            stack.append(current.operand)
+        elif isinstance(current, ast.Dict):
+            if any(key is None for key in current.keys):
+                return False
+            stack.extend(ast.iter_child_nodes(current))
+        elif isinstance(current, (ast.List, ast.Tuple, ast.Set, ast.Load)):
+            stack.extend(ast.iter_child_nodes(current))
+        else:
+            return False
+    try:
+        ast.literal_eval(node)
+    except (
+        ValueError,
+        TypeError,
+        SyntaxError,
+        MemoryError,
+        RecursionError,
+        OverflowError,
+    ):
+        return False
+    return True
+
+
+def _finite_eval_domain(cursor, call):
+    if cursor is None:
+        return None
+    generator = cursor.generators[0]
+    if (
+        generator.is_async
+        or generator.ifs
+        or not isinstance(generator.target, ast.Tuple)
+        or not all(isinstance(n, ast.Name) for n in generator.target.elts)
+        or not isinstance(generator.iter, (ast.List, ast.Tuple))
+        or not 1 <= len(generator.iter.elts) <= 64
+    ):
+        return None
+    names = [n.id for n in generator.target.elts]
+    if len(set(names)) != len(names) or call.args[0].id not in names:
+        return None
+    target = generator.target.elts[names.index(call.args[0].id)]
+    if any(
+        n.id == target.id and n is not target and n is not call.args[0]
+        for n in ast.walk(cursor)
+        if isinstance(n, ast.Name)
+    ):
+        return None
+    programs = []
+    for row in generator.iter.elts:
+        if (
+            not isinstance(row, (ast.Tuple, ast.List))
+            or len(row.elts) != len(names)
+            or not _fixed_literal_value(row)
+        ):
+            return None
+        value = row.elts[names.index(target.id)]
+        if (
+            not isinstance(value, ast.Constant)
+            or type(value.value) is not str
+            or len(value.value) > 4096
+        ):
+            return None
+        try:
+            expression = ast.parse(value.value, mode="eval")
+        except (SyntaxError, ValueError, RecursionError):
+            return None
+        allowed = (
+            ast.Expression,
+            ast.Name,
+            ast.Subscript,
+            ast.Tuple,
+            ast.List,
+            ast.Load,
+            ast.Constant,
+            ast.BinOp,
+            ast.BitOr,
+        )
+        if any(not isinstance(n, allowed) for n in ast.walk(expression)):
+            return None
+        programs.append(value.value)
+    return generator.iter, programs
+
+
+def _finite_template_program_hash(program, value):
+    import keyword
+
+    if (
+        not isinstance(value, str)
+        or not value.isidentifier()
+        or keyword.iskeyword(value)
+    ):
+        return None
+    try:
+        if len(program.encode("utf-8")) > 4096:
+            return None
+        tree = ast.parse(program, mode="exec")
+    except (SyntaxError, ValueError, MemoryError, RecursionError, UnicodeError):
+        return None
+    if len(tree.body) != 1 or not isinstance(tree.body[0], ast.AsyncFunctionDef):
+        return None
+    function = tree.body[0]
+    args = function.args
+    if (
+        function.decorator_list
+        or args.posonlyargs
+        or len(args.args) != 1
+        or args.args[0].arg != value
+        or args.vararg is not None
+        or args.kwonlyargs
+        or args.kwarg is not None
+        or args.defaults
+        or args.kw_defaults
+        or not isinstance(function.returns, ast.Constant)
+        or function.returns.value is not None
+        or len(function.body) != 1
+        or not isinstance(function.body[0], ast.Pass)
+    ):
+        return None
+    args.args[0].arg = "FINITE_PARAMETER"
+    return hashlib.sha256(program.encode("utf-8")).hexdigest(), ast.dump(
+        tree, include_attributes=False
+    )
+
+
+def _source_built_ast_scope(node, parents):
+    current = parents.get(node)
+    while current is not None and not isinstance(
+        current, (ast.FunctionDef, ast.AsyncFunctionDef)
+    ):
+        current = parents.get(current)
+    return current
+
+
+def _source_built_ast_builder(tree, builder, sink, parents):
+    if (
+        not isinstance(builder, ast.FunctionDef)
+        or builder.decorator_list
+        or ast.unparse(builder.returns) != "t.Callable[..., tuple[str, str]]"
+    ):
+        return False
+
+    def name(item):
+        return ast.unparse(item.func) if isinstance(item, ast.Call) else ""
+
+    calls = [item for item in ast.walk(tree) if isinstance(item, ast.Call)]
+    helper_calls = [item for item in calls if name(item).endswith("_get_func_code")]
+    compile_calls = [item for item in calls if name(item) == "compile"]
+    if (
+        len(helper_calls) != 1
+        or len(compile_calls) != 1
+        or _source_built_ast_scope(helper_calls[0], parents) is not builder
+        or not isinstance(helper_calls[0].func, ast.Attribute)
+        or ast.unparse(helper_calls[0]) != "self._get_func_code(code, func_ast.name)"
+        or not isinstance(helper_calls[0], ast.Call)
+        or helper_calls[0]
+        not in [item for item in ast.walk(builder) if isinstance(item, ast.Call)]
+        or not isinstance(parents.get(helper_calls[0]), ast.Return)
+        or parents[helper_calls[0]].value is not helper_calls[0]
+    ):
+        return False
+    compiled = compile_calls[0]
+    if (
+        _source_built_ast_scope(compiled, parents) is not builder
+        or ast.unparse(compiled) != "compile(module, '<werkzeug routing>', 'exec')"
+        or not isinstance(compiled.args[0], ast.Name)
+        or compiled.args[0].id != "module"
+        or not isinstance(parents.get(compiled), ast.Assign)
+        or len(parents[compiled].targets) != 1
+        or not isinstance(parents[compiled].targets[0], ast.Name)
+        or parents[compiled].targets[0].id != "code"
+    ):
+        return False
+    if not any(
+        isinstance(item, ast.Assign)
+        and len(item.targets) == 1
+        and isinstance(item.targets[0], ast.Name)
+        and item.targets[0].id == "module"
+        and ast.unparse(item.value) == "ast.parse('')"
+        for item in ast.walk(builder)
+    ):
+        return False
+    if not any(
+        isinstance(item, ast.Assign)
+        and isinstance(item.targets[0], ast.Attribute)
+        and ast.unparse(item.targets[0]) == "module.body"
+        and ast.unparse(item.value) == "[func_ast]"
+        for item in ast.walk(builder)
+        if isinstance(item, ast.Assign) and len(item.targets) == 1
+    ):
+        return False
+    if not any(
+        isinstance(item, ast.Assign)
+        and isinstance(item.targets[0], ast.Name)
+        and item.targets[0].id == "func_ast"
+        and ast.unparse(item.value) == "_prefix_names('def _(): pass', ast.FunctionDef)"
+        for item in ast.walk(builder)
+        if isinstance(item, ast.Assign) and len(item.targets) == 1
+    ):
+        return False
+    if not _source_built_ast_effects_closed(tree, builder, sink, parents):
+        return False
+    if not _source_built_ast_owned_values(builder, compiled, parents):
+        return False
+    return True
+
+
+def _source_built_ast_owned_values(builder, compiled, parents):
+    """Keep generated code and its AST inputs under one closed set of writes."""
+    writes = [
+        item
+        for item in ast.walk(builder)
+        if isinstance(item, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr))
+    ]
+
+    def targets(statement):
+        if isinstance(statement, ast.Assign):
+            return statement.targets
+        if isinstance(statement, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+            return [statement.target]
+        return []
+
+    def name_writes(name):
+        return [
+            statement
+            for statement in writes
+            if any(
+                isinstance(target, ast.Name) and target.id == name
+                for target in targets(statement)
+            )
+        ]
+
+    def exact_name_write(name, value):
+        found = name_writes(name)
+        return len(found) == 1 and ast.unparse(found[0].value) == value
+
+    if not (
+        exact_name_write("code", "compile(module, '<werkzeug routing>', 'exec')")
+        and name_writes("code")[0].value is compiled
+        and exact_name_write("module", "ast.parse('')")
+        and exact_name_write(
+            "func_ast", "_prefix_names('def _(): pass', ast.FunctionDef)"
+        )
+    ):
+        return False
+
+    return _source_built_ast_owned_mutations_closed(writes, compiled)
+
+
+def _source_built_ast_owned_mutations_closed(writes, compiled):
+    """Close writes and aliases over the owned generated AST objects."""
+    observed = _source_built_ast_observed_writes(writes)
+    allowed = {
+        "module.body": 1,
+        "func_ast.name": 1,
+        "func_ast.args.kwarg": 1,
+        "func_ast.body": 1,
+    }
+    if observed is None or observed != allowed:
+        return False
+    return _source_built_ast_aliases_closed(writes, compiled)
+
+
+def _source_built_ast_targets(statement):
+    if isinstance(statement, ast.Assign):
+        return statement.targets
+    if isinstance(statement, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+        return [statement.target]
+    return []
+
+
+def _source_built_ast_observed_writes(writes):
+    observed = {}
+    for statement in writes:
+        for root in _source_built_ast_targets(statement):
+            for target in ast.walk(root):
+                if isinstance(target, ast.Attribute) and isinstance(
+                    target.ctx, (ast.Store, ast.Del)
+                ):
+                    text = ast.unparse(target)
+                    if text.startswith(("module", "func_ast")):
+                        observed[text] = observed.get(text, 0) + 1
+                if isinstance(target, ast.Subscript) and isinstance(
+                    target.ctx, (ast.Store, ast.Del)
+                ):
+                    if any(
+                        isinstance(part, ast.Name)
+                        and part.id in {"module", "func_ast", "code"}
+                        for part in ast.walk(target.value)
+                    ):
+                        return None
+    return observed
+
+
+def _source_built_ast_aliases_closed(writes, compiled):
+    # Reject copied aliases of owned objects. Their later mutation or use in a
+    # different call would otherwise escape the local write inventory.
+    for statement in writes:
+        value = getattr(statement, "value", None)
+        if value is None:
+            continue
+        owned_loads = {
+            item.id
+            for item in ast.walk(value)
+            if isinstance(item, ast.Name)
+            and isinstance(item.ctx, ast.Load)
+            and item.id in {"module", "func_ast", "code"}
+        }
+        if owned_loads and not (
+            statement.value is compiled
+            or isinstance(statement, ast.Assign)
+            and len(statement.targets) == 1
+            and ast.unparse(statement.targets[0]) == "module.body"
+            and ast.unparse(value) == "[func_ast]"
+        ):
+            return False
+    return True
+
+
+def _source_built_ast_initial_mutations_closed(tree):
+    module_ast_imports = [
+        item
+        for item in tree.body
+        if isinstance(item, ast.Import)
+        and any(alias.name == "ast" and alias.asname is None for alias in item.names)
+    ]
+    if len(module_ast_imports) != 1:
+        return False
+    if any(
+        isinstance(item, ast.Name)
+        and item.id in {"ast", "compile", "exec"}
+        and isinstance(item.ctx, (ast.Store, ast.Del))
+        for item in ast.walk(tree)
+    ):
+        return False
+    if any(
+        isinstance(item, ast.Attribute)
+        and item.attr
+        in {
+            "parse",
+            "walk",
+            "FunctionDef",
+            "arg",
+            "Call",
+            "Name",
+            "Constant",
+            "Load",
+            "Return",
+            "Tuple",
+            "JoinedStr",
+            "If",
+        }
+        and isinstance(item.ctx, (ast.Store, ast.Del))
+        for item in ast.walk(tree)
+    ):
+        return False
+    if any(
+        isinstance(item, ast.Attribute)
+        and isinstance(item.ctx, (ast.Store, ast.Del))
+        and (
+            isinstance(item.value, ast.Name)
+            and item.value.id == "ast"
+            or isinstance(item.value, ast.Name)
+            and item.value.id == "func_ast"
+            and item.attr not in {"name", "args", "body"}
+            or isinstance(item.value, ast.Name)
+            and item.value.id == "module"
+            and item.attr != "body"
+            or isinstance(item.value, ast.Name)
+            and item.value.id == "ret"
+            and item.attr != "args"
+        )
+        for item in ast.walk(tree)
+    ):
+        return False
+    return True
+
+
+def _source_built_ast_prefix_closed(tree):
+    prefix = [
+        item
+        for item in ast.walk(tree)
+        if isinstance(item, ast.FunctionDef) and item.name == "_prefix_names"
+    ]
+    expected_prefix = ast.parse('''
+def _prefix_names(src: str, expected_type: type[_ASTT]) -> _ASTT:
+    """ast parse and prefix names with `.` to avoid collision with user vars"""
+    tree: ast.AST = ast.parse(src).body[0]
+    if isinstance(tree, ast.Expr):
+        tree = tree.value
+    if not isinstance(tree, expected_type):
+        raise TypeError(f"AST node is of type {type(tree).__name__}, not {expected_type.__name__}")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            node.id = f".{node.id}"
+    return tree
+''').body[0]
+    if len(prefix) != 1 or ast.dump(prefix[0], include_attributes=False) != ast.dump(
+        expected_prefix, include_attributes=False
+    ):
+        return False
+    prefix_calls = [
+        item
+        for item in ast.walk(tree)
+        if isinstance(item, ast.Call) and ast.unparse(item.func) == "_prefix_names"
+    ]
+    expected_prefix_calls = {
+        "_prefix_names(_IF_KWARGS_URL_ENCODE_CODE, ast.If)",
+        "_prefix_names('q', ast.Name)",
+        "_prefix_names('params', ast.Name)",
+        "_prefix_names(_CALL_CONVERTER_CODE_FMT.format(elem=elem), ast.Call)",
+        "_prefix_names('def _(): pass', ast.FunctionDef)",
+    }
+    if (
+        len(prefix_calls) != len(expected_prefix_calls)
+        or {ast.unparse(item) for item in prefix_calls} != expected_prefix_calls
+    ):
+        return False
+    return True
+
+
+def _source_built_ast_builder_conforms(tree, builder, parents):
+    nested = [item for item in builder.body if isinstance(item, ast.FunctionDef)]
+    if {item.name for item in nested} != {"_convert", "_parts", "_join"} or len(
+        nested
+    ) != 3:
+        return False
+    if any(
+        item.decorator_list
+        or item.args.defaults
+        or item.args.kw_defaults
+        or item.args.kwarg is not None
+        or item.args.vararg is not None
+        or not _source_built_ast_annotations_static(item)
+        for item in nested
+    ):
+        return False
+    body_assignments = [
+        item
+        for item in ast.walk(builder)
+        if isinstance(item, ast.Assign)
+        and len(item.targets) == 1
+        and isinstance(item.targets[0], ast.Name)
+        and item.targets[0].id == "body"
+    ]
+    if len(body_assignments) != 2 or {
+        ast.unparse(item) for item in body_assignments
+    } != {
+        "body = []",
+        "body = [_IF_KWARGS_URL_ENCODE_AST]",
+    }:
+        return False
+    if not any(
+        isinstance(item, ast.Assign)
+        and len(item.targets) == 1
+        and isinstance(item.targets[0], ast.Attribute)
+        and ast.unparse(item.targets[0]) == "func_ast.body"
+        and ast.unparse(item.value) == "body"
+        for item in ast.walk(builder)
+    ):
+        return False
+    if not any(
+        isinstance(item, ast.Assign)
+        and len(item.targets) == 1
+        and isinstance(item.targets[0], ast.Attribute)
+        and ast.unparse(item.targets[0]) == "func_ast.args.kwarg"
+        and ast.unparse(item.value) == "ast.arg('.kwargs', None)"
+        for item in ast.walk(builder)
+    ):
+        return False
+    if not any(
+        isinstance(item, ast.Assign)
+        and len(item.targets) == 1
+        and isinstance(item.targets[0], ast.Attribute)
+        and ast.unparse(item.targets[0]) == "func_ast.name"
+        and ast.unparse(item.value) == "f'<builder:{self.rule!r}>'"
+        for item in ast.walk(builder)
+    ):
+        return False
+    generated_defaults = [
+        item
+        for item in ast.walk(builder)
+        if isinstance(item, ast.Call)
+        and ast.unparse(item.func) == "func_ast.args.defaults.append"
+    ]
+    if (
+        len(generated_defaults) != 1
+        or ast.unparse(generated_defaults[0])
+        != "func_ast.args.defaults.append(ast.Constant(''))"
+    ):
+        return False
+    generated_args = [
+        item
+        for item in ast.walk(builder)
+        if isinstance(item, ast.Call)
+        and ast.unparse(item.func) == "func_ast.args.args.append"
+    ]
+    if {ast.unparse(item) for item in generated_args} != {
+        "func_ast.args.args.append(ast.arg('.self', None))",
+        "func_ast.args.args.append(ast.arg(arg, None))",
+    } or len(generated_args) != 2:
+        return False
+    return True
+
+
+def _source_built_ast_workspace_contract(tree, builder, parents):
+    for global_name in {"_IF_KWARGS_URL_ENCODE_AST", "_URL_ENCODE_AST_NAMES"}:
+        writes = [
+            item
+            for item in ast.walk(tree)
+            if isinstance(item, ast.Name)
+            and item.id == global_name
+            and isinstance(item.ctx, (ast.Store, ast.Del))
+        ]
+        if len(writes) != 1 or not isinstance(parents.get(writes[0]), ast.Assign):
+            return False
+    parse_calls = [
+        item
+        for item in ast.walk(tree)
+        if isinstance(item, ast.Call) and ast.unparse(item.func) == "ast.parse"
+    ]
+    if {ast.unparse(item) for item in parse_calls} != {
+        "ast.parse(src)",
+        "ast.parse('')",
+    } or len(parse_calls) != 2:
+        return False
+    if (
+        len(
+            [
+                item
+                for item in ast.walk(tree)
+                if isinstance(item, ast.Call)
+                and isinstance(item.func, ast.Name)
+                and item.func.id == "exec"
+            ]
+        )
+        != 1
+    ):
+        return False
+    if (
+        len(
+            [
+                item
+                for item in ast.walk(tree)
+                if isinstance(item, ast.FunctionDef) and item.name == "_get_func_code"
+            ]
+        )
+        != 1
+    ):
+        return False
+    if any(
+        isinstance(item, ast.Attribute)
+        and item.attr in {"_get_func_code", "_compile_builder"}
+        and isinstance(item.ctx, (ast.Store, ast.Del))
+        for item in ast.walk(tree)
+    ):
+        return False
+    return True
+
+
+def _source_built_ast_effects_closed(tree, builder, sink, parents):
+    if not _source_built_ast_declaration_contract(tree):
+        return False
+    if not _source_built_ast_workspace_contract(tree, builder, parents):
+        return False
+    if not _source_built_ast_constants(tree, builder, parents):
+        return False
+    if not _source_built_ast_builder_conforms(tree, builder, parents):
+        return False
+    nested = [item for item in builder.body if isinstance(item, ast.FunctionDef)]
+    if any(
+        isinstance(item, ast.Call)
+        and ast.unparse(item.func) == "ast.parse"
+        and _source_built_ast_scope(item, parents) in {builder, *nested}
+        and ast.unparse(item) != "ast.parse('')"
+        for item in ast.walk(builder)
+    ):
+        return False
+    builder_scopes = {builder, *nested}
+    for item in ast.walk(builder):
+        if (
+            isinstance(item, ast.Call)
+            and _source_built_ast_scope(item, parents) in builder_scopes
+        ):
+            callee = ast.unparse(item.func)
+            if callee in {"compile", "self._get_func_code"}:
+                continue
+            if callee not in {
+                "_parts",
+                "_join",
+                "body.append",
+                "_prefix_names",
+                "ast.parse",
+                "ast.walk",
+                "ast.arg",
+                "func_ast.args.args.append",
+                "func_ast.args.defaults.append",
+                "ast.Constant",
+                "ast.Name",
+                "ast.Load",
+                "ast.JoinedStr",
+                "ast.Return",
+                "ast.Tuple",
+                "str",
+                "quote",
+                "self._converters[data].to_url",
+                "_CALL_CONVERTER_CODE_FMT.format",
+                "_convert",
+                "len",
+                "isinstance",
+                "opl.append",
+                "ret.append",
+                "url_parts.extend",
+            }:
+                return False
+    return True
+
+
+def _source_built_ast_declaration_contract(tree):
+    return _source_built_ast_initial_mutations_closed(
+        tree
+    ) and _source_built_ast_prefix_closed(tree)
+
+
+def _source_built_ast_annotations_static(function):
+    allowed = (
+        ast.Name,
+        ast.Attribute,
+        ast.Subscript,
+        ast.Tuple,
+        ast.Constant,
+        ast.Load,
+    )
+    annotations = [
+        arg.annotation
+        for arg in (
+            *function.args.posonlyargs,
+            *function.args.args,
+            *function.args.kwonlyargs,
+        )
+        if arg.annotation is not None
+    ]
+    annotations.extend(
+        item
+        for item in (function.args.vararg, function.args.kwarg)
+        if item is not None
+        for item in (item.annotation,)
+    )
+    annotations.extend(item for item in (function.returns,) if item is not None)
+    return all(
+        all(isinstance(node, allowed) for node in ast.walk(annotation))
+        for annotation in annotations
+    )
+
+
+def _source_built_ast_constants(tree, builder, parents):
+    values = {}
+    for item in tree.body:
+        if (
+            isinstance(item, ast.Assign)
+            and len(item.targets) == 1
+            and isinstance(item.targets[0], ast.Name)
+        ):
+            try:
+                values[item.targets[0].id] = ast.literal_eval(item.value)
+            except (ValueError, TypeError):
+                pass
+    if values.get("_CALL_CONVERTER_CODE_FMT") != "self._converters[{elem!r}].to_url()":
+        return False
+    expected = (
+        "if kwargs:\n"
+        "    params = self._encode_query_vars(kwargs)\n"
+        '    q = "?" if params else ""\n'
+        "else:\n"
+        '    q = params = ""\n'
+    )
+    if values.get("_IF_KWARGS_URL_ENCODE_CODE") != expected:
+        return False
+    if (
+        len(
+            [
+                item
+                for item in tree.body
+                if isinstance(item, ast.Assign)
+                and len(item.targets) == 1
+                and isinstance(item.targets[0], ast.Name)
+                and item.targets[0].id == "_CALL_CONVERTER_CODE_FMT"
+            ]
+        )
+        != 1
+    ):
+        return False
+    rule_re = next(
+        (
+            item
+            for item in tree.body
+            if isinstance(item, ast.Assign)
+            and len(item.targets) == 1
+            and isinstance(item.targets[0], ast.Name)
+            and item.targets[0].id == "_part_re"
+        ),
+        None,
+    )
+    if (
+        rule_re is None
+        or not isinstance(rule_re.value, ast.Call)
+        or ast.unparse(rule_re.value.func) != "re.compile"
+    ):
+        return False
+    pattern = rule_re.value.args[0] if rule_re.value.args else None
+    if (
+        not isinstance(pattern, ast.Constant)
+        or type(pattern.value) is not str
+        or not re.search(r"\(\?P<variable>\[a-zA-Z_\]\[a-zA-Z0-9_\]\*\)", pattern.value)
+    ):
+        return False
+    return True
+
+
+def _finite_template_piece(item, parameter):
+    if isinstance(item, ast.Constant) and type(item.value) is str:
+        return True, item.value, False
+    if (
+        isinstance(item, ast.FormattedValue)
+        and isinstance(item.value, ast.Name)
+        and item.value.id == parameter
+        and item.conversion == -1
+        and item.format_spec is None
+    ):
+        return True, None, True
+    return False, None, False
+
+
+def _finite_template_skeleton(template, parameter, values):
+    if not isinstance(template, ast.JoinedStr) or not isinstance(parameter, str):
+        return None
+    pieces, holes = [], 0
+    for item in template.values:
+        valid, piece, is_hole = _finite_template_piece(item, parameter)
+        if not valid:
+            return None
+        pieces.append(piece)
+        holes += is_hole
+    if holes != 1 or not 1 <= len(values) <= 64:
+        return None
+    return pieces
+
+
+def _finite_template_hash_rows(pieces, values):
+    hashes, skeleton = [], None
+    for value in values:
+        program = "".join(value if part is None else part for part in pieces)
+        result = _finite_template_program_hash(program, value)
+        if result is None or (skeleton is not None and result[1] != skeleton):
+            return None
+        hashes.append(result[0])
+        skeleton = result[1]
+    return hashlib.sha256(skeleton.encode()).hexdigest(), hashes
+
+
+def finite_template_program_hashes(template, parameter, values):
+    """Hash every bounded rendering after checking one fixed async-function grammar."""
+    pieces = _finite_template_skeleton(template, parameter, values)
+    if pieces is None:
+        return None
+    return _finite_template_hash_rows(pieces, values)

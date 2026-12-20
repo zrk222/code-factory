@@ -2830,6 +2830,7 @@ def _static_scan_engine_digest() -> str:
         "import_context.py",
         "import_context_audit_base.py",
         "intent_quality.py",
+        "late_binding_audit_base.py",
         "pickle_model_audit.py",
         "primitive_observation_binding.py",
         "pytest_collection_audit.py",

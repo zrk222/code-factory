@@ -16,8 +16,11 @@ from .database_context_audit import (
     _db_python_model_assumptions as _db_python_model_assumptions,
 )
 import hashlib
-import copy
-from dataclasses import dataclass, field as dataclass_field
+import copy as copy
+from dataclasses import (
+    dataclass as dataclass,
+)
+from dataclasses import field as dataclass_field  # noqa: F401 - helper inventories read this module binding
 from pathlib import (
     Path as Path,
 )
@@ -30,18 +33,20 @@ from contextlib import contextmanager
 from .finite_capture import finite_provider_mutation_index
 from .source_provenance import _ast_matches_source
 from .review_audits import (
-    _name as _name,
     _resolved_ast_name,
 )
+from .review_audits import _name as _name  # noqa: F401 - helper inventories read this module binding
 from .review_integrity import bind_source_call
-from urllib.parse import urlsplit
+from urllib.parse import (
+    urlsplit as urlsplit,
+)
 from functools import partial
 from . import (
     finite_capture,
     credential_role_constructor_provider as _constructor_provider,
     finite_capture as _finite_capture,
 )
-import json
+import json as json
 from .finite_capture import _provider_call_argument, _provider_paths
 from importlib import import_module
 from .credential_role_constructor_provider_audit_base import (
@@ -96,20 +101,69 @@ from .credential_role_constructor_provider_audit_base import (
     _terminal_mutation_overlaps as _terminal_mutation_overlaps,
     _overlaps as _overlaps,
 )
-
-DYNAMIC_HOOKS = set(
-    "__getattr__ __getattribute__ __setattr__ __delattr__ __dict__ __mro__ __bases__".split()
+from .credential_role_constructor_provider_audit_base import (
+    DYNAMIC_HOOKS as DYNAMIC_HOOKS,
+    _receiver as _receiver,
+    _class_bindings as _class_bindings,
+    _class_binding_statements as _class_binding_statements,
+    effective_method as effective_method,
+    _method_decorators_allowed as _method_decorators_allowed,
+    _decorator_name as _decorator_name,
+    resolve_class as resolve_class,
+    scope_class as scope_class,
+    instance_receiver as instance_receiver,
+    _direct_instance_method as _direct_instance_method,
+    _node_in_instance_body as _node_in_instance_body,
+    _self_keyword_bound as _self_keyword_bound,
+    module_literal_binding as module_literal_binding,
+    import_is_stable as import_is_stable,
+    declared_origins as declared_origins,
+    _name_origins as _name_origins,
+    _direct_origins as _direct_origins,
+    _imported_attribute as _imported_attribute,
+    _assigned_origins as _assigned_origins,
+    _container_origins as _container_origins,
+    _scope_bindings as _scope_bindings,
+    DeclarationFact as DeclarationFact,
+    declaration_fact as declaration_fact,
+    _valid_literal_assignment as _valid_literal_assignment,
+    _assignment_target as _assignment_target,
+    _target_member as _target_member,
+    _declaration_role as _declaration_role,
+    _fact as _fact,
+    _presentation_provider_facts as _presentation_provider_facts,
+    _presentation_active_statement as _presentation_active_statement,
+    _presentation_unique_binding as _presentation_unique_binding,
+    _presentation_local_uses as _presentation_local_uses,
+    _presentation_local_use as _presentation_local_use,
+    _presentation_member as _presentation_member,
+    _presentation_subscript as _presentation_subscript,
+    _presentation_secret_membership as _presentation_secret_membership,
+    _presentation_mask_restore as _presentation_mask_restore,
+    _presentation_assignment_name as _presentation_assignment_name,
+    _presentation_restore_flow as _presentation_restore_flow,
+    helper_epochs_valid as helper_epochs_valid,
+    _view as _view,
+    _captured_module_shadows_terminal as _captured_module_shadows_terminal,
+    _import_binding_is_exact as _import_binding_is_exact,
+    _class_ref as _class_ref,
+    url_use as url_use,
+    _literal_target as _literal_target,
+    auth_constructor_password as auth_constructor_password,
+    candidate_facts as candidate_facts,
+    _sink_expression_names as _sink_expression_names,
+    _hop as _hop,
+    build_hops as build_hops,
+    security_source_snapshots as security_source_snapshots,
+    _db_python_model as _db_python_model,
+    _db_python_unmutated_model_bases as _db_python_unmutated_model_bases,
 )
+
 
 _REFLECTION = set(
     "getattr setattr delattr vars builtins.getattr builtins.setattr builtins.delattr "
     "builtins.vars object.__getattribute__ object.__setattr__ object.__delattr__".split()
 )
-
-
-def _receiver(method):
-    args = [*method.args.posonlyargs, *method.args.args]
-    return args[0].arg if args else None
 
 
 def _method_mutated(graph, path, method, member):
@@ -268,22 +322,6 @@ def _class_chain(graph, path, name):
     return None
 
 
-def _class_bindings(statement, audit):
-    names = audit._bound_names(statement)
-    if isinstance(
-        statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-    ):
-        return names
-    pending = list(ast.iter_child_nodes(statement))
-    while pending:
-        node = pending.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
-        else:
-            pending.extend(ast.iter_child_nodes(node))
-    return names
-
-
 def _methods(chain, audit):
     effective = {}
     for path, name, owner in reversed(chain):
@@ -397,53 +435,6 @@ def member_reads(graph, path, class_name, member):
     return {"reads": list(result.values()), "unresolved_reason": None}
 
 
-def _class_binding_statements(owner, name):
-    return binding_occurrences(owner.body, name)
-
-
-def effective_method(chain, name, allowed_decorators=()):
-    """Return the first effective inherited method with exactly the permitted decorator set."""
-    allowed = set(allowed_decorators)
-    for path, _, owner in chain:
-        bindings = _class_binding_statements(owner, name)
-        if not bindings:
-            continue
-        rows = [
-            node
-            for node in owner.body
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name == name
-        ]
-        if len(bindings) != 1 or len(rows) != 1 or bindings[0] is not rows[0]:
-            return None
-        row = rows[0]
-        if not _method_decorators_allowed(row, allowed):
-            return None
-        return path, row
-    return None
-
-
-def _method_decorators_allowed(row, allowed):
-    decorators = {_decorator_name(item) for item in row.decorator_list}
-    if row.decorator_list and (
-        any(not isinstance(item, ast.Name) for item in row.decorator_list)
-        or None in decorators
-        or decorators != allowed
-    ):
-        return False
-    return not (decorators - allowed)
-
-
-def _decorator_name(node):
-    if isinstance(node, ast.Call):
-        node = node.func
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        return node.attr
-    return None
-
-
 def class_attribute(chain, name):
     """Resolve a unique simple class attribute from the first class in the inheritance chain that binds it."""
     for path, _, owner in chain:
@@ -472,102 +463,6 @@ def _class_attribute_values(owner, name):
         ):
             values.append(statement.value)
     return values
-
-
-def resolve_class(path, expression, imports, classes):
-    """Resolve a class name or one-level imported class attribute from the current source and import maps."""
-    if isinstance(expression, ast.Name):
-        imported = imports.get(path, {}).get(expression.id)
-        if imported:
-            return imported if imported[1] else None
-        return (path, expression.id) if (path, expression.id) in classes else None
-    if isinstance(expression, ast.Attribute) and isinstance(expression.value, ast.Name):
-        imported = imports.get(path, {}).get(expression.value.id)
-        if imported and imported[1] is None:
-            return imported[0], expression.attr
-    return None
-
-
-def scope_class(node, index, path):
-    """Find the nearest enclosing class node through the validated parent map."""
-    current = node
-    while current is not None:
-        current = index.parents[path].get(id(current))
-        if isinstance(current, ast.ClassDef):
-            return current
-    return None
-
-
-def instance_receiver(node, function, owner, index, path):
-    """Only bind self.FIELD in a direct, unshadowed instance method."""
-    if function is None or owner is None:
-        return False
-    parents = index.parents[path]
-    if parents.get(id(function)) is not owner:
-        return False
-    return _direct_instance_method(node, function, parents)
-
-
-def _direct_instance_method(node, function, parents):
-    args = function.args
-    positional = [*args.posonlyargs, *args.args]
-    if not positional or positional[0].arg != "self":
-        return False
-    if function.decorator_list or binding_occurrences(function.body, "self"):
-        return False
-    return _node_in_instance_body(node, function, parents) and not _self_keyword_bound(
-        args
-    )
-
-
-def _node_in_instance_body(node, function, parents):
-    current = node
-    while current is not function:
-        current = parents.get(id(current))
-        if current is None or isinstance(current, _COMPREHENSIONS + (ast.Lambda,)):
-            return False
-    return True
-
-
-def _self_keyword_bound(args):
-    return any(item.arg == "self" for item in args.kwonlyargs) or bool(
-        (args.vararg and args.vararg.arg == "self")
-        or (args.kwarg and args.kwarg.arg == "self")
-    )
-
-
-def module_literal_binding(fact, path, index, node, audit):
-    """Confirm that a source fact is the unique matching module-level literal declaration and that the name refers to it."""
-    if (
-        fact.owner != "<module>"
-        or fact.source_role != "module_literal"
-        or path != index.root / fact.path
-    ):
-        return False
-    tree = index.snapshots[path]
-    statements = [item for item in tree.body if fact.member in audit._bound_names(item)]
-    if len(statements) != 1 or not isinstance(
-        statements[0], (ast.Assign, ast.AnnAssign)
-    ):
-        return False
-
-    statement = statements[0]
-    return bool(
-        _literal_target(statement) == fact.member
-        and statement.value.value == fact._literal
-        and node.id == fact.member
-    )
-
-
-def import_is_stable(path, name, index, audit):
-    """Confirm a name has exactly one top-level import binding."""
-    tree = index.snapshots.get(path)
-    if not isinstance(tree, ast.Module):
-        return False
-    statements = [item for item in tree.body if name in audit._bound_names(item)]
-    return len(statements) == 1 and isinstance(
-        statements[0], (ast.Import, ast.ImportFrom)
-    )
 
 
 def match_name(fact, path, node, function, index, imports, classes, audit, seen):
@@ -616,84 +511,6 @@ def _imported_fact_match(fact, path, name, index, imports, audit):
         and fact.owner == "<module>"
         and imported == (index.root / fact.path, fact.member)
     )
-
-
-def declared_origins(path, node, index, imports, classes, seen=()):
-    """Resolve declared class origins through local and imported bindings."""
-    key = (path, id(node))
-    if key in seen or len(seen) > 12 or not index.validate(path):
-        return set()
-    seen = (*seen, key)
-    if isinstance(node, ast.Call):
-        return declared_origins(path, node.func, index, imports, classes, seen)
-    if isinstance(node, ast.Attribute):
-        return _imported_attribute(path, node, imports, classes)
-    if isinstance(node, (ast.List, ast.Tuple, ast.Set, ast.Dict, ast.Subscript)):
-        return _container_origins(path, node, index, imports, classes, seen)
-    if not isinstance(node, ast.Name):
-        return set()
-    return _name_origins(path, node, index, imports, classes, seen)
-
-
-def _name_origins(path, node, index, imports, classes, seen):
-    scope = _scope_scope_bindings(node, index.parents[path], index.snapshots[path])
-    if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-        args = [*scope.args.posonlyargs, *scope.args.args, *scope.args.kwonlyargs]
-        args.extend(a for a in (scope.args.vararg, scope.args.kwarg) if a)
-        if any(a.arg == node.id for a in args):
-            return set()
-        statements = _scope_bindings(scope, node.id)
-        if statements:
-            return _assigned_origins(path, statements, index, imports, classes, seen)
-    tree = index.snapshots[path]
-    statements = binding_statements(tree.body, node.id)
-    origins = _assigned_origins(path, statements, index, imports, classes, seen)
-    origins.update(_direct_origins(path, node.id, imports, classes))
-    return origins
-
-
-def _direct_origins(path, name, imports, classes):
-    origins = {(path, name)} if (path, name) in classes else set()
-    imported = imports.get(path, {}).get(name)
-    if imported and imported in classes:
-        origins.add(imported)
-    return origins
-
-
-def _imported_attribute(path, node, imports, classes):
-    if isinstance(node.value, ast.Name):
-        imported = imports.get(path, {}).get(node.value.id)
-        if imported and imported[1] is None and (imported[0], node.attr) in classes:
-            return {(imported[0], node.attr)}
-    return set()
-
-
-def _assigned_origins(path, statements, index, imports, classes, seen):
-    result = set()
-    for statement in statements:
-        for n in ast.walk(statement):
-            if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None:
-                result.update(
-                    declared_origins(path, n.value, index, imports, classes, seen)
-                )
-    return result
-
-
-def _container_origins(path, node, index, imports, classes, seen):
-    values = (
-        [node.value]
-        if isinstance(node, ast.Subscript)
-        else (node.values if isinstance(node, ast.Dict) else node.elts)
-    )
-    result = set()
-    for value in values:
-        result.update(declared_origins(path, value, index, imports, classes, seen))
-    return result
-
-
-def _scope_bindings(scope, name):
-    suite = scope.body if isinstance(scope.body, list) else [scope.body]
-    return binding_statements(suite, name)
 
 
 class _SourceBuiltAstWorkspace:
@@ -954,159 +771,6 @@ def _record_session_assignment(statement, aliases, canonical, assigned):
         and canonical(statement.value, aliases) == "requests.Session"
     ):
         assigned.append(targets[0].id)
-
-
-@dataclass(frozen=True)
-class DeclarationFact:
-    path: str
-    member: str
-    owner: str
-    source_role: str
-    source_sha256: str
-    value_sha256: str
-    line: int
-    column: int
-    end_line: int
-    end_column: int
-    _literal: str = dataclass_field(repr=False)
-
-    def public_facts(self):
-        """Expose allowlisted declaration provenance fields while omitting literal values."""
-        return {
-            key: getattr(self, key)
-            for key in (
-                "path",
-                "member",
-                "owner",
-                "source_role",
-                "source_sha256",
-                "value_sha256",
-                "line",
-                "column",
-                "end_line",
-                "end_column",
-            )
-        }
-
-
-def declaration_fact(index, path, node):
-    """Bind one direct string assignment to its exact source span and hash."""
-    if not _valid_literal_assignment(index, path, node):
-        return None
-    target, value = _assignment_target(node), node.value
-    member = _target_member(target)
-    if member is None:
-        return None
-    owner, source_role = _declaration_role(index, path, node, target)
-    return _fact(index, path, node, member, owner, source_role, value.value)
-
-
-def _valid_literal_assignment(index, path, node):
-    return bool(
-        index.validate(path)
-        and isinstance(node, (ast.Assign, ast.AnnAssign))
-        and len(node.targets if isinstance(node, ast.Assign) else [node.target]) == 1
-        and isinstance(getattr(node, "value", None), ast.Constant)
-        and isinstance(node.value.value, str)
-    )
-
-
-def _assignment_target(node):
-    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-    return targets[0]
-
-
-def _target_member(target):
-    if isinstance(target, ast.Name):
-        return target.id
-    if (
-        isinstance(target, ast.Attribute)
-        and isinstance(target.value, ast.Name)
-        and target.value.id == "self"
-    ):
-        return target.attr
-    return None
-
-
-def _declaration_role(index, path, node, target):
-    current = index.parents[path].get(id(node))
-    function = owner = None
-    direct = True
-    while current is not None:
-        if (
-            isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and function is None
-        ):
-            function = current
-            direct = index.parents[path].get(id(node)) is current
-        if isinstance(current, ast.ClassDef) and owner is None:
-            owner = current
-        current = index.parents[path].get(id(current))
-    if function is not None:
-        if isinstance(target, ast.Attribute) and owner is not None:
-            role = "instance_literal" if direct else "conditional_instance_literal"
-            return owner.name, role
-        return f"<local:{function.name}>", "local_literal"
-    if owner is not None:
-        direct = index.parents[path].get(id(node)) is owner
-        role = "class_literal" if direct else "conditional_class_literal"
-        return owner.name, role
-    direct = index.parents[path].get(id(node)) is index.snapshots[path]
-    return "<module>", "module_literal" if direct else "conditional_module_literal"
-
-
-def _fact(index, path, node, member, owner, source_role, value):
-    try:
-        value_hash = hashlib.sha256(value.encode("utf-8")).hexdigest()
-    except UnicodeEncodeError:
-        return None
-    relative = index.relative(path)
-    if relative is None:
-        return None
-    return DeclarationFact(
-        relative,
-        member,
-        owner,
-        source_role,
-        hashlib.sha256(index.source_bytes[path]).hexdigest(),
-        value_hash,
-        node.lineno,
-        node.col_offset,
-        getattr(node, "end_lineno", node.lineno),
-        getattr(node, "end_col_offset", node.col_offset),
-        value,
-    )
-
-
-def _presentation_provider_facts(tree, nodes, parents, audit):
-    """Index canonical provider changes once, including nested import aliases."""
-    aliases = audit._module_security_aliases(tree)
-    mutation_aliases, mutations = dict(aliases), set()
-    for node in nodes:
-        if isinstance(node, (ast.Import, ast.ImportFrom)) and node not in tree.body:
-            for name, canonical in audit._module_security_aliases(
-                ast.Module(body=[node], type_ignores=[])
-            ).items():
-                prior = mutation_aliases.get(name)
-                if prior is not None and prior != canonical:
-                    mutations.update(((prior, "*"), (canonical, "*")))
-                else:
-                    mutation_aliases[name] = canonical
-    mutations.update(
-        finite_provider_mutation_index(nodes, mutation_aliases, audit, parents)
-    )
-    if any(
-        audit._resolved_ast_name(node, mutation_aliases) == "sys.modules"
-        for node in nodes
-        if isinstance(node, ast.Attribute)
-    ):
-        mutations.add(("sys.modules", "*"))
-    star_imports = any(
-        isinstance(node, ast.ImportFrom)
-        and any(alias.name == "*" for alias in node.names)
-        for node in nodes
-    )
-    return aliases, mutations, star_imports
 
 
 class PresentationRoleIndex:
@@ -1577,98 +1241,6 @@ def _presentation_schema_title(node, function, parents):
     )
 
 
-def _presentation_active_statement(statement, function):
-    if statement not in function.body:
-        return False
-    return not any(
-        isinstance(row, (ast.Return, ast.Raise))
-        for row in function.body[: function.body.index(statement)]
-    )
-
-
-def _presentation_unique_binding(function, name, statement):
-    bindings = binding_occurrences(function.body, name)
-    return len(bindings) == 1 and _presentation_assignment_name(statement) == name
-
-
-def _presentation_local_uses(function, name, parents, mode):
-    return all(
-        _presentation_local_use(node, parents, mode)
-        for node in ast.walk(function)
-        if isinstance(node, ast.Name)
-        and node.id == name
-        and isinstance(node.ctx, ast.Load)
-    )
-
-
-def _presentation_local_use(node, parents, mode):
-    parent = parents.get(id(node))
-    if isinstance(parent, ast.Return) and parent.value is node:
-        return mode != "restore"
-    if isinstance(parent, ast.For) and parent.iter is node:
-        return mode == "mask"
-    if isinstance(parent, ast.Assign) and parent.value is node:
-        return (
-            mode == "restore"
-            and len(parent.targets) == 1
-            and _presentation_member(parent.targets[0]) == ["self", "_config"]
-        )
-    if not isinstance(parent, ast.Subscript) or parent.value is not node:
-        return False
-    if mode in {"mask", "restore"}:
-        return isinstance(parent.ctx, ast.Store)
-    return (
-        isinstance(parent.ctx, ast.Store)
-        and isinstance(parent.slice, ast.Constant)
-        and parent.slice.value == "required"
-    )
-
-
-def _presentation_member(node):
-    if isinstance(node, ast.Name):
-        return [node.id]
-    if isinstance(node, ast.Attribute):
-        base = _presentation_member(node.value)
-        return [*base, node.attr] if base else None
-    return None
-
-
-def _presentation_subscript(node):
-    return (
-        (node.value.id, node.slice.id)
-        if (
-            isinstance(node, ast.Subscript)
-            and isinstance(node.value, ast.Name)
-            and isinstance(node.slice, ast.Name)
-        )
-        else None
-    )
-
-
-def _presentation_secret_membership(node, name):
-    if (
-        not isinstance(node, ast.Compare)
-        or len(node.ops) != 1
-        or not isinstance(node.ops[0], ast.In)
-    ):
-        return False
-    if not isinstance(node.left, ast.Name) or node.left.id != name:
-        return False
-    schema = node.comparators[0]
-    if isinstance(schema, ast.Subscript) and isinstance(schema.slice, ast.Constant):
-        return schema.slice.value == "secret" and _presentation_member(
-            schema.value
-        ) == ["self", "schema"]
-    return (
-        isinstance(schema, ast.Call)
-        and _presentation_member(schema.func) == ["self", "schema", "get"]
-        and len(schema.args) in {1, 2}
-        and not schema.keywords
-        and isinstance(schema.args[0], ast.Constant)
-        and schema.args[0].value == "secret"
-    )
-
-
 def _presentation_mask_output(node, parents):
     statement = parents.get(id(node))
     if (
@@ -1704,58 +1276,6 @@ def _presentation_mask_output(node, parents):
     return "MASK_OUTPUT"
 
 
-def _presentation_mask_restore(node, parents):
-    compare = parents.get(id(node))
-    if not (
-        isinstance(compare, ast.Compare)
-        and len(compare.ops) == 1
-        and isinstance(compare.ops[0], ast.Eq)
-        and len(compare.comparators) == 1
-    ):
-        return None
-    value = compare.left if compare.comparators[0] is node else compare.comparators[0]
-    if not isinstance(value, ast.Name):
-        return None
-    condition = parents.get(id(compare))
-    guard = parents.get(id(condition))
-    if not (
-        isinstance(condition, ast.BoolOp)
-        and isinstance(condition.op, ast.And)
-        and isinstance(guard, ast.If)
-        and guard.test is condition
-        and len(guard.body) == 1
-        and len(condition.values) == 2
-    ):
-        return None
-    assignment = guard.body[0]
-    if not isinstance(assignment, ast.Assign) or len(assignment.targets) != 1:
-        return None
-    target = _presentation_subscript(assignment.targets[0])
-    old = _presentation_subscript(assignment.value)
-    if target is None or old != ("self", target[1]):
-        return None
-    if not any(
-        _presentation_secret_membership(test, target[1]) for test in condition.values
-    ):
-        return None
-    loop = parents.get(id(guard))
-    if (
-        not isinstance(loop, ast.For)
-        or not isinstance(loop.target, ast.Tuple)
-        or len(loop.target.elts) != 2
-    ):
-        return None
-    if not all(isinstance(item, ast.Name) for item in loop.target.elts):
-        return None
-    if [item.id for item in loop.target.elts] != [target[1], value.id]:
-        return None
-    return (
-        "PRESERVE_PREVIOUS_VALUE"
-        if _presentation_restore_flow(loop, target[0], parents)
-        else None
-    )
-
-
 def _presentation_output_copy(function, name, parents):
     bindings = binding_occurrences(function.body, name)
     rows = [row for row in function.body if _presentation_assignment_name(row) == name]
@@ -1781,16 +1301,6 @@ def _presentation_output_copy(function, name, parents):
     )
 
 
-def _presentation_assignment_name(node):
-    if isinstance(node, ast.Assign) and len(node.targets) == 1:
-        target = node.targets[0]
-    elif isinstance(node, ast.AnnAssign):
-        target = node.target
-    else:
-        return None
-    return target.id if isinstance(target, ast.Name) else None
-
-
 def _presentation_global_match(fact, path, node, source, audit, imports=None):
     if (
         isinstance(node, ast.Attribute)
@@ -1812,58 +1322,6 @@ def _presentation_global_match(fact, path, node, source, audit, imports=None):
     if function is not None and function_bindings(function, node.id, audit) != []:
         return False
     return module_literal_binding(fact, path, source, node, audit)
-
-
-def _presentation_restore_flow(loop, name, parents):
-    function = parents.get(id(loop))
-    if not isinstance(function, ast.FunctionDef) or not _presentation_active_statement(
-        loop, function
-    ):
-        return False
-    iterator = loop.iter
-    if not (
-        isinstance(iterator, ast.Call)
-        and not iterator.args
-        and not iterator.keywords
-        and isinstance(iterator.func, ast.Attribute)
-        and iterator.func.attr == "items"
-        and isinstance(iterator.func.value, ast.Name)
-    ):
-        return False
-    incoming = iterator.func.value.id
-    args = [*function.args.posonlyargs, *function.args.args]
-    if incoming not in {arg.arg for arg in args[1:]} or binding_occurrences(
-        function.body, incoming
-    ):
-        return False
-    rows = [row for row in function.body if _presentation_assignment_name(row) == name]
-    if len(rows) != 1 or not isinstance(rows[0].value, ast.Dict) or rows[0].value.keys:
-        return False
-    # The published mapping cannot be read, aliased, mutated or replaced here.
-    writes = [
-        node
-        for node in ast.walk(function)
-        if isinstance(node, ast.Attribute)
-        and _presentation_member(node) == ["self", "_config"]
-    ]
-    if len(writes) != 1:
-        return False
-    publication = parents.get(id(writes[0]))
-    if not (
-        isinstance(publication, ast.Assign)
-        and publication in function.body
-        and len(publication.targets) == 1
-        and publication.targets[0] is writes[0]
-        and isinstance(publication.value, ast.Name)
-        and publication.value.id == name
-        and publication.lineno > loop.end_lineno
-    ):
-        return False
-    return (
-        _presentation_active_statement(rows[0], function)
-        and _presentation_unique_binding(function, name, rows[0])
-        and _presentation_local_uses(function, name, parents, "restore")
-    )
 
 
 def _presentation_namespace_binding(source, path, alias, binding):
@@ -1929,18 +1387,6 @@ def _current_cache_epoch(state, key, helper_epoch, before):
         return prior[1]
     state.helper_epoch[key] = (helper_epoch, None)
     return before
-
-
-def helper_epochs_valid(epochs):
-    """Check that cached helper epochs still match the current helper snapshots."""
-    return all(
-        snapshot is not None and _same_helper_epoch(_helper_snapshot(epoch), snapshot)
-        for epoch, snapshot in epochs.values()
-    )
-
-
-def _view(imports, classes):
-    return (copy.deepcopy(imports), {key: id(value) for key, value in classes.items()})
 
 
 def _receiver_calls(tree):
@@ -2250,27 +1696,6 @@ def _external_class_terminal(index, path, expression, imports, audit, contracts)
     return None, canonical
 
 
-def _captured_module_shadows_terminal(index, path, statement, canonical):
-    try:
-        from .import_context import captured_import_inventory, import_source_bases
-
-        module_parts = canonical.rpartition(".")[0].split(".")
-        inventory = captured_import_inventory(index)
-        captured = inventory.paths
-        for base in import_source_bases(
-            index.root, path, statement, captured_inventory=inventory
-        ):
-            for size in range(1, len(module_parts) + 1):
-                target = base.joinpath(*module_parts[:size])
-                if target.with_suffix(".py") in captured:
-                    return True
-                if target.joinpath("__init__.py") in captured:
-                    return True
-        return False
-    except (AttributeError, TypeError, ValueError):
-        return True
-
-
 def django_user_identifier_contract(index):
     """Model default User identifiers independently of its password value.
 
@@ -2480,38 +1905,6 @@ def _c3_merge(sequences):
         if len(result) >= 16 and any(sequences):
             return None
     return result
-
-
-def _import_binding_is_exact(index, path, name, imported):
-    if not index.validate(path):
-        return False
-
-    definitions = binding_occurrences(index.snapshots[path].body, name)
-    if len(definitions) != 1:
-        return False
-    binding = definitions[0]
-    if isinstance(binding, ast.ImportFrom):
-        rows = [
-            alias for alias in binding.names if (alias.asname or alias.name) == name
-        ]
-        return bool(
-            len(rows) == 1
-            and imported[1] == rows[0].name
-            and imported[0] in index.snapshots
-        )
-    if isinstance(binding, ast.Import):
-        rows = [
-            alias
-            for alias in binding.names
-            if (alias.asname or alias.name.split(".")[0]) == name
-        ]
-        return bool(
-            len(rows) == 1
-            and imported[1] is None
-            and len(imported[0:1]) == 1
-            and imported[0] in index.snapshots
-        )
-    return False
 
 
 def class_binding(owner, name, parents):
@@ -3068,33 +2461,6 @@ def _metadata_overlap(provider, attribute, canonical, owners):
     )
 
 
-def _class_ref(path, node, imports, classes, audit, index=None):
-    name = audit._name(node) if isinstance(node, (ast.Name, ast.Attribute)) else ""
-    if not name:
-        return None
-    parts = name.split(".")
-    imported = imports.get(path, {}).get(parts[0])
-    if imported:
-        if index is not None and not _import_binding_is_exact(
-            index, path, parts[0], imported
-        ):
-            return None
-        target, symbol = imported
-        if symbol:
-            return (target, symbol) if len(parts) == 1 else None
-        return (target, parts[1]) if len(parts) == 2 else None
-    if len(parts) == 1 and (path, parts[0]) in classes:
-        if index is None:
-            return path, parts[0]
-
-        if index.validate(path):
-            owner = classes[(path, parts[0])]
-            definitions = binding_occurrences(index.snapshots[path].body, parts[0])
-            if len(definitions) == 1 and definitions[0] is owner:
-                return path, parts[0]
-    return None
-
-
 def class_chain(index, path, name, imports, classes, audit):
     """Resolve and memoize a class inheritance chain only while the import, class, and audit views still match."""
     memo = getattr(index, "class_chain_memo", None)
@@ -3198,97 +2564,6 @@ def _match_attribute(fact, path, node, owner, index, imports, classes, audit):
         and (index.root / fact.path, fact.owner)
         in {(p, name) for p, name, _ in ancestry}
     )
-
-
-def url_use(fact, record, evidence, publications):
-    """Record URL user-info as an authentication use, matched publications as sanitized witnesses, and unmatched URLs as unknown links."""
-    parsed = urlsplit(fact._literal)
-    if parsed.username and parsed.password:
-        record["slot"] = "http_url_userinfo"
-        evidence["known_auth_uses"].append(record)
-    elif fact._literal in publications:
-        publication = dict(publications[fact._literal])
-        publication.pop("value", None)
-        record["publication"] = publication
-        evidence["url_witnesses"].append(record)
-    else:
-        evidence["linked_unknown_uses"].append(
-            {**record, "reason": "endpoint_publication_unmatched"}
-        )
-
-
-def _literal_target(node):
-    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-    value = getattr(node, "value", None)
-    if (
-        len(targets) != 1
-        or not isinstance(value, ast.Constant)
-        or not isinstance(value.value, str)
-    ):
-        return None
-    target = targets[0]
-    if isinstance(target, ast.Name):
-        return target.id
-    if (
-        isinstance(target, ast.Attribute)
-        and isinstance(target.value, ast.Name)
-        and target.value.id == "self"
-    ):
-        return target.attr
-    return None
-
-
-def auth_constructor_password(call, path, aliases):
-    """Return the password expression only for the supported requests or httpx basic-auth constructor forms."""
-    from .security_configuration import _canonical
-
-    if _canonical(call, aliases[path]) not in {
-        "requests.auth.HTTPBasicAuth",
-        "httpx.BasicAuth",
-    }:
-        return None
-    if len(call.args) == 2 and not call.keywords:
-        return call.args[1]
-    if not call.args and sorted(item.arg for item in call.keywords) == [
-        "password",
-        "username",
-    ]:
-        return next(item.value for item in call.keywords if item.arg == "password")
-    return None
-
-
-def candidate_facts(index, snapshots, sink_rows, publications):
-    """Collect literal declaration facts whose member names or values occur in sink expressions or endpoint publications."""
-    names = _sink_expression_names(sink_rows)
-    facts = []
-    for path, tree in snapshots.items():
-        if not isinstance(tree, ast.Module):
-            continue
-        for node in ast.walk(tree):
-            if (
-                not isinstance(node, (ast.Assign, ast.AnnAssign))
-                or _literal_target(node) is None
-            ):
-                continue
-            fact = declaration_fact(index, path, node)
-            if fact and (fact.member in names or fact._literal in publications):
-                facts.append(fact)
-    return facts
-
-
-def _sink_expression_names(sink_rows):
-    return {
-        part
-        for _, _, _, _, expr, *_ in sink_rows
-        for node in ast.walk(expr)
-        for part in (
-            (node.id,)
-            if isinstance(node, ast.Name)
-            else (node.attr,)
-            if isinstance(node, ast.Attribute)
-            else ()
-        )
-    }
 
 
 def constructor_provider_bindings_inert(chain, index, imports):
@@ -3444,7 +2719,7 @@ def constructor_provider_helper_epoch():
     from .finite_capture import _provider_mutation_for_node
     from .review_audits import (  # noqa: F811 - read the live review helpers
         _module_security_aliases,
-        _name,
+        _name,  # noqa: F811 - keep the module binding
         _resolved_ast_name,
     )
     from .review_audits import _security_aliases
@@ -4063,24 +3338,6 @@ def _function_alias(expression, function, source_name, use_line):
     )
 
 
-def _hop(index, path, node, role):
-    if not index.validate(path):
-        return None
-    relative = index.relative(path)
-    if relative is None:
-        return None
-    raw = index.source_bytes[path]
-    return {
-        "path": relative,
-        "line": node.lineno,
-        "column": node.col_offset,
-        "end_line": getattr(node, "end_lineno", node.lineno),
-        "end_column": getattr(node, "end_col_offset", node.col_offset),
-        "source_sha256": hashlib.sha256(raw).hexdigest(),
-        "role": role,
-    }
-
-
 def constructor_url_hops(
     fact, sink_path, call, expression, index, imports, classes, audit, integrity
 ):
@@ -4288,57 +3545,6 @@ def _enclosing_function(node, index, path):
     return None
 
 
-def build_hops(
-    fact,
-    index,
-    client_path,
-    client_expr,
-    client_attr,
-    ctor_call,
-    factory,
-    ctor,
-    assignment,
-    sink,
-    param,
-    factory_path,
-    ctor_path,
-    sink_path,
-):
-    """Build source-hashed provenance hops from the literal declaration through client selection and constructor binding to the HTTP sink."""
-    fact_path = index.root / fact.path
-    fact_node = next(
-        (
-            node
-            for node in ast.walk(index.snapshots[fact_path])
-            if isinstance(node, (ast.Assign, ast.AnnAssign))
-            and getattr(node, "lineno", 0) == fact.line
-            and getattr(node, "value", None) is not None
-            and isinstance(node.value, ast.Constant)
-            and node.value.value == fact._literal
-        ),
-        None,
-    )
-    param_node = next((node for node in ctor.args.args if node.arg == param), None)
-    value_argument = next(
-        (
-            arg
-            for arg in ctor_call.args
-            if isinstance(arg, ast.Attribute) and arg.attr == fact.member
-        ),
-        None,
-    )
-    nodes = [
-        (fact_path, fact_node, "declared_literal"),
-        (client_path, client_expr, "client_class_selection"),
-        (factory_path, value_argument, "constructor_argument"),
-        (ctor_path, param_node, "constructor_parameter"),
-        (ctor_path, assignment.targets[0], "constructor_field_binding"),
-        (sink_path, sink, "canonical_http_url_consumer"),
-    ]
-    hops = [_hop(index, path, node, role) for path, node, role in nodes]
-    return hops if all(hops) else None
-
-
 def security_snapshot_model(root, snapshots, sources, fingerprints, *, existing=None):
     """Own the producer maps; reject trees whose captured structure changed."""
     from .review_audits import _oracle_tree_fingerprint
@@ -4432,41 +3638,6 @@ def verified_security_tree(
             workspace, {path: tree}, {path: data}, {path: digest}
         )
     return tree
-
-
-def security_source_snapshots(audit, root, files, source_bytes, source_bindings):
-    """Validate one source-owned AST generation for cold scans and cached contexts."""
-    snapshots = audit.contracts.bound_snapshots(
-        root, files, source_bytes, source_bindings
-    )
-    file_paths = set(files)
-    source_hashes = {
-        root / binding["path"]: binding["sha256"] for binding in source_bindings
-    }
-    for path, tree in tuple(snapshots.items()):
-        if path not in file_paths:
-            snapshots.pop(path)
-            continue
-        if isinstance(tree, ast.Module) and getattr(
-            tree, "_oracle_source_sha256", None
-        ) == source_hashes.get(path):
-            continue
-        snapshots.pop(path)
-        snapshots.update(
-            audit.contracts._oracle_source_snapshots(
-                root,
-                [path],
-                source_bytes,
-                audit._security_source_bytes,
-                audit._measure_parse,
-                audit.RuntimeAuditError,
-                audit.MAX_BYTES,
-            )
-        )
-    snapshot_fingerprints = {
-        path: audit._oracle_tree_fingerprint(tree) for path, tree in snapshots.items()
-    }
-    return snapshots, snapshot_fingerprints
 
 
 def consume_cached_security_snapshots(
@@ -4692,111 +3863,6 @@ def bind_flask_model_exports(unique):
     iq._db_python_local_reexports(unique)
     _db_python_flask_mutation_closure(unique, iq._db_python_import_module)
     iq._db_python_local_reexports(unique)
-
-
-def _db_python_model(
-    node,
-    table_name,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    exp,
-    tables,
-    gaps,
-    *,
-    model_bases,
-):
-    """Project a source-owned ORM class, its model identity, and declared fields."""
-    from .intent_quality import (
-        _db_empty_table,
-        _db_merge_python_column,
-        _db_python_annotated,
-        _db_python_column,
-        _db_python_duplicate_table,
-        _db_python_is_mapped_annotation,
-    )
-
-    if _db_python_duplicate_table(tables, table_name, path):
-        gaps.append("duplicate_orm_table_declaration:" + table_name)
-        return
-    model_identity = {
-        "path": path,
-        "sha256": digest,
-        "line": node.lineno,
-        "class": node.name,
-    }
-    table = tables.setdefault(table_name, _db_empty_table(table_name))
-    table.setdefault("models", []).append(
-        {
-            "class": node.name,
-            "source": {
-                "path": path,
-                "sha256": digest,
-                "line": node.lineno,
-                "kind": "sqlalchemy_declarative",
-            },
-            "identity": model_identity,
-            "api_contract_assumptions": _db_python_model_assumptions(node, model_bases),
-        }
-    )
-    for child in node.body:
-        if (
-            isinstance(child, ast.Assign)
-            and len(child.targets) == 1
-            and isinstance(child.targets[0], ast.Name)
-        ):
-            if child.targets[0].id == "__table_args__":
-                gaps.append("unsupported_orm_table_args:" + path)
-                continue
-            column = _db_python_column(
-                child.value, child.targets[0].id, symbols, shadowed
-            )
-            if column:
-                column["field_identity"] = {
-                    "model": model_identity,
-                    "attribute": child.targets[0].id,
-                    "column": column["name"],
-                }
-                _db_merge_python_column(table, column, path, digest, child.lineno)
-            elif isinstance(child.value, ast.Call) and child.targets[0].id not in {
-                "__tablename__",
-                "__table_args__",
-            }:
-                gaps.append("unsupported_orm_column:" + path)
-        elif isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name):
-            column = _db_python_annotated(
-                child.annotation, child.value, child.target.id, symbols, shadowed
-            )
-            if column:
-                column["field_identity"] = {
-                    "model": model_identity,
-                    "attribute": child.target.id,
-                    "column": column["name"],
-                }
-                _db_merge_python_column(table, column, path, digest, child.lineno)
-            elif child.value or _db_python_is_mapped_annotation(
-                child.annotation, symbols, shadowed
-            ):
-                gaps.append("unsupported_orm_annotation:" + path)
-    table["columns"].sort(key=lambda column: column["name"])
-    table["primary_key"] = sorted(set(table["primary_key"]))
-    table["unique"] = sorted(
-        {
-            json.dumps(item, separators=(",", ":")): item for item in table["unique"]
-        }.values(),
-        key=lambda item: json.dumps(item),
-    )
-    table["foreign_keys"].sort(key=lambda item: json.dumps(item, sort_keys=True))
-
-
-def _db_python_unmutated_model_bases(tree, model_bases, shadowed):
-    return {
-        name: value
-        for name, value in model_bases.items()
-        if name not in shadowed and not _db_python_flask_mutated(tree, name)
-    }
 
 
 def credential_scope_api_contract(
