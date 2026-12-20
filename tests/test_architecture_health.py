@@ -2177,3 +2177,84 @@ def test_module_helpers_read_live_namespaces_with_reflection_filters(monkeypatch
     assert module_values(probe, ("missing",), None) == (None,)
     with pytest.raises(KeyError):
         module_values(probe, ("missing",))
+
+
+def _reference_module_helpers(
+    modules,
+    prefix=(),
+    *,
+    names=(),
+    own=False,
+    ordered=False,
+    kind=callable,
+    form="values",
+):
+    """The original per-entry reflection loop the inventory primitive replaced."""
+    if isinstance(modules, (str, types.ModuleType)):
+        modules = (modules,)
+    found = []
+    for module in modules:
+        if isinstance(module, str):
+            module = sys.modules[module]
+        namespace = vars(module)
+        entries = sorted(namespace.items()) if ordered else list(namespace.items())
+        for key, value in entries:
+            if (prefix or names) and not (
+                prefix and key.startswith(prefix) or key in names
+            ):
+                continue
+            if kind is callable and not callable(value):
+                continue
+            if isinstance(kind, type) and not isinstance(value, kind):
+                continue
+            if own and getattr(value, "__module__", None) != module.__name__:
+                continue
+            found.append((key, value))
+    if form == "items":
+        return tuple(found)
+    return tuple(key if form == "names" else value for key, value in found)
+
+
+def test_module_helpers_match_the_reference_loop_for_every_filter(monkeypatch):
+    first = types.ModuleType("cf_equiv_first")
+    second = types.ModuleType("cf_equiv_second")
+    for module, tag in ((first, "first"), (second, "second")):
+        exec(
+            "import json\nfrom json import dumps\n"
+            "def _b_helper(): pass\ndef _a_helper(): pass\ndef plain(): pass\n"
+            "class _a_Kind: pass\n_a_value = 3\n_b_data = []\n",
+            vars(module),
+        )
+        vars(module)["_z_" + tag] = len
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    prefixes = ((), "_a", ("_b", "_z"))
+    name_sets = ((), {"plain", "dumps", "_b_data", "absent"})
+    kinds = (callable, None, types.FunctionType)
+    sources = (
+        lambda: first,
+        lambda: "cf_equiv_second",
+        lambda: (second, first),
+        lambda: (m for m in ("cf_equiv_first", second)),
+    )
+    checked = 0
+    for source in sources:
+        for prefix in prefixes:
+            for names in name_sets:
+                for own in (False, True):
+                    for ordered in (False, True):
+                        for kind in kinds:
+                            for form in ("values", "names", "items"):
+                                options = dict(
+                                    names=names,
+                                    own=own,
+                                    ordered=ordered,
+                                    kind=kind,
+                                    form=form,
+                                )
+                                expected = _reference_module_helpers(
+                                    source(), prefix, **options
+                                )
+                                actual = module_helpers(source(), prefix, **options)
+                                assert actual == expected, (prefix, options)
+                                checked += 1
+    assert checked == 4 * 3 * 2 * 2 * 2 * 3 * 3
