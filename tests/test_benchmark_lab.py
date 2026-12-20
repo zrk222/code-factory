@@ -1453,6 +1453,27 @@ def test_pair_metrics_expose_fixed_residuals_and_control_denominators():
     assert receipt["observation_provenance"] == "supplied; execution not verified"
 
 
+def test_metric_aggregation_does_not_mutate_case_totals():
+    from factoryline.benchmark_lab import _metrics
+
+    totals = {
+        "stateful_invariant": {
+            "cases": 1,
+            "correct_cases": 0,
+            "fixed_residuals": 1,
+            "tp": 1,
+            "fn": 0,
+            "tn": 0,
+            "fp": 0,
+        }
+    }
+    original = {category: dict(counts) for category, counts in totals.items()}
+
+    _metrics(totals)
+
+    assert totals == original
+
+
 def test_manifest_rejects_urls_duplicates_and_unknown_category():
     base = {
         "schema": SCHEMA,
