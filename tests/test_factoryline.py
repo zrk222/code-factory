@@ -3489,3 +3489,109 @@ def test_cached_which_looks_up_once_and_never_caches_a_miss(tmp_path, monkeypatc
     os.remove(exe)
     assert protocol.cached_which("toolx") == str(exe)
     assert calls[-1] == "toolx"
+
+
+def test_trace_default_root_does_not_trust_embedded_workspace(tmp_path, monkeypatch):
+    from factoryline import proof
+
+    local = tmp_path / "local"
+    outside = tmp_path / "outside"
+    trace = _write_proof_fixture(outside)
+    target = local / trace["trace_path"]
+    target.parent.mkdir(parents=True)
+    target.write_bytes((outside / trace["trace_path"]).read_bytes())
+    monkeypatch.setattr(
+        proof, "_sha256", lambda path: pytest.fail(f"unexpected hash: {path}")
+    )
+    monkeypatch.setattr(
+        proof,
+        "assert_build_metadata_locations",
+        lambda path: pytest.fail(f"unexpected scan: {path}"),
+    )
+    assert not verify_trace(target)["valid"]
+    assert not verify_trace(target, root=local)["valid"]
+
+
+@pytest.mark.parametrize("kind", ["receipt", "artifact"])
+@pytest.mark.parametrize("escape", ["absolute", "traversal", "symlink"])
+def test_trace_escapes_rejected_before_hashing(tmp_path, monkeypatch, kind, escape):
+    from factoryline import proof
+
+    root = tmp_path / "workspace"
+    trace = _write_proof_fixture(root)
+    path = root / trace["trace_path"]
+    outside = tmp_path / "outside.txt"
+    outside.write_text("local fixture")
+    if escape == "absolute":
+        escaped = str(outside)
+    elif escape == "traversal":
+        escaped = "../outside.txt"
+    else:
+        link = root / "escape.txt"
+        try:
+            link.symlink_to(outside)
+        except OSError as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+        escaped = link.name
+    if kind == "receipt":
+        trace["nodes"][0]["receipt_path"] = escaped
+    else:
+        trace["nodes"][-1]["artifacts"][0]["path"] = escaped
+    path.write_text(json.dumps(trace))
+    original = proof._sha256
+
+    def check_hash(candidate):
+        assert candidate.resolve().is_relative_to(root.resolve())
+        return original(candidate)
+
+    monkeypatch.setattr(proof, "_sha256", check_hash)
+    assert not verify_trace(path, root=root)["valid"]
+
+
+def test_trace_rejects_old_receipt_with_omitted_declared_input(tmp_path):
+    from factoryline import proof
+
+    trace = _write_proof_fixture(tmp_path)
+    path = tmp_path / trace.pop("trace_path")
+    node = trace["nodes"][-1]
+    receipt_path = tmp_path / node["receipt_path"]
+    receipt = json.loads(receipt_path.read_text())
+    receipt["inputs"] = {"paths": ["missing-input.py"]}
+    receipt_path.write_text(json.dumps(receipt))
+    node["receipt_sha256"] = proof._sha256(receipt_path)
+    node["node_sha256"] = proof._sha256_bytes(
+        proof._canonical(proof._node_core(node, node["previous_hash"]))
+    )
+    trace["chain_head"] = node["node_sha256"]
+    trace.pop("trace_sha256")
+    trace["trace_sha256"] = proof._sha256_bytes(proof._canonical(trace))
+    path.write_text(json.dumps(trace))
+    assert not verify_trace(path, root=tmp_path)["valid"]
+    with pytest.raises(ValueError, match="missing.*input"):
+        build_trace(tmp_path, "f")
+
+
+def test_trace_binds_existing_local_absolute_and_nested_inputs(tmp_path):
+    ensure_layout(tmp_path)
+    source = tmp_path / "input.py"
+    source.write_text("local input")
+    Receipt(
+        "specline",
+        "strict",
+        "f",
+        True,
+        inputs={"artifacts": [{"path": str(source)}]},
+    ).write(tmp_path)
+    trace = build_trace(tmp_path, "f")
+    assert trace["nodes"][0]["artifacts"] == [
+        {
+            "kind": "input",
+            "path": "input.py",
+            "sha256": sha256(source.read_bytes()).hexdigest(),
+        }
+    ]
+    path = tmp_path / trace["trace_path"]
+    assert verify_trace(path)["valid"]
+    assert verify_trace(path, root=tmp_path)["valid"]
+    source.unlink()
+    assert not verify_trace(path)["valid"]
