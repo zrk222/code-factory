@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Workspace scans can reuse authenticated Python results when all source and policy inputs match. Long scans report progress on stderr and include timing and reuse counts in JSON.
+- Report exact test-key placeholders in Python test configurations at INFO. Other credential-like literals retain their original severity. Installation guidance now calls out the Python 3.10 ceiling.
+
 - Live retries brief Windows file locks when recording activity. Assembly can validate an existing feature without replacing its files when `FACTORY_FORGE_ADOPT_EXISTING` names that exact feature.
 
 - Live shows the latest host token increase and compares each audit brief with its full report. Measured tokens and byte sizes stay separate from matched runs and billing.

@@ -1350,6 +1350,15 @@ def _literal_assignment_diagnostic(
         return None
     if captured_noncredential_assignment(node, target, aliases or {}):
         return None
+    if _fixture_secret_key(relative, node, target):
+        return _security_finding(
+            "SECURITY_TEST_KEY_PLACEHOLDER",
+            relative,
+            node,
+            "Test-only key placeholder. Keep this configuration out of deployments.",
+            "INFO",
+            name=target.id,
+        )
     return _security_finding(
         "SECURITY_HARDCODED_SECRET",
         relative,
@@ -1358,6 +1367,18 @@ def _literal_assignment_diagnostic(
         "CRITICAL",
         name=target.id,
         **_credential_role_witness(node, target, aliases or {}),
+    )
+
+
+def _fixture_secret_key(relative, node, target):
+    path = Path(relative)
+    return (
+        "tests" in path.parts[:-1]
+        and (path.name == "conftest.py" or path.name.startswith("test_"))
+        and isinstance(target, ast.Name)
+        and target.id == "SECRET_KEY"
+        and isinstance(node.value, ast.Constant)
+        and node.value.value in {"test key", "test-key", "test_key"}
     )
 
 

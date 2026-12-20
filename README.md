@@ -14,6 +14,7 @@ challenge the implementation and give reviewers evidence tied to the code they s
 
 **Start with one check.** Stage a change, then run
 `uvx --from factoryline-code-factory factory check --staged`.
+Use Python 3.11+ for current releases. Python 3.10 can silently select 0.54.0.
 It checks the staged bytes locally. Keep your tests and language-specific
 linters in CI. [Pick a test to challenge](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md) when you want to
 see whether it catches a regression. The private RED-TEAM service is optional.
@@ -139,7 +140,7 @@ Start with First Proof. For a full mission, SpecLine records intent, ForgeLine
 checks the build against it, HSF compiles recurring decisions, Prestige checks
 design, and FactoryLine ties the evidence together. AppForge packages the
 delivery evidence for app and mobile releases.
-Source builds now require Python 3.11+. Published 0.54.0 still supports core-only use on 3.10. The full `[factory]` install requires Python 3.11+.
+**Use Python 3.11 or newer.** On Python 3.10 an unpinned install silently stops at core 0.54.0. To require 0.54.2 or later, use `python3.11 -m pip install -U "factoryline-code-factory>=0.54.2"` and check `factory --version`. The full `[factory]` install also requires Python 3.11+.
 The [offline application bundle](docs/RELEASE_CHANNELS.md#install-all-six-bricks-offline)
 installs FactoryLine and all five companions together.
 
