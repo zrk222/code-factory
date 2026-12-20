@@ -560,12 +560,12 @@ def _review_command(args):
     return 0
 
 
-def architecture_brief_directory(root):
-    """Return only the directory of this viewer’s running architecture command."""
+def architecture_brief_directory(root, action="architecture"):
+    """Return only the directory of this viewer’s matching live command."""
     from . import live_activity as live
 
     try:
-        path = live._result_path(root, "architecture")
+        path = live._result_path(root, action)
         return path.parent if path else None
     except (OSError, ValueError):
         return None

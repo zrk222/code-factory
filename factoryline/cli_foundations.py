@@ -1076,7 +1076,7 @@ def _run_architecture(args: Any) -> int:
     )
     print(text)
     if record := getattr(args, "record_brief", None):
-        record(result, text)
+        record(result, _architecture_summary(result) if args.json else text)
     return 1 if result.get("decision") == "BLOCKED" else 0
 
 
@@ -1963,31 +1963,30 @@ def _doctor_failures(checks: list) -> list:
     ]
 
 
-def _doctor_json(checks: list, strict: bool, live: dict) -> int:
+def _doctor_report(checks: list, live: dict, record=None) -> dict:
     installation_ok = live["ok"] and all(item[0].ok for item in checks)
     workflow_ok = all(item[1]["ok"] for item in checks)
     provenance_ok = all(item[1].get("provenance_ok", False) for item in checks)
-    print(
-        json.dumps(
-            {
-                "ok": installation_ok and workflow_ok and provenance_ok,
-                "installation_ok": installation_ok,
-                "workflow_ok": workflow_ok,
-                "provenance_ok": provenance_ok,
-                "live": live,
-                "worker_setup": "factory adopt --verify-workers",
-                "modules": [
-                    check.__dict__
-                    | {
-                        "installation_ok": check.ok,
-                        "binary": workflow.get("binary"),
-                        "version_mismatch": workflow.get("version_mismatch", False),
-                        "workflow": workflow,
-                    }
-                    for check, workflow in checks
-                ],
-            },
-            indent=2,
-        )
-    )
-    return int(bool(_doctor_failures(checks)) or (strict and not live["ok"]))
+    report = {
+        "ok": installation_ok and workflow_ok and provenance_ok,
+        "installation_ok": installation_ok,
+        "workflow_ok": workflow_ok,
+        "provenance_ok": provenance_ok,
+        "live": live,
+        "worker_setup": "factory adopt --verify-workers",
+        "modules": [
+            check.__dict__
+            | {
+                "installation_ok": check.ok,
+                "binary": workflow.get("binary"),
+                "version_mismatch": workflow.get("version_mismatch", False),
+                "workflow": workflow,
+            }
+            for check, workflow in checks
+        ],
+    }
+    if record:
+        brief = {k: v for k, v in report.items() if k == "ok" or k.endswith("_ok")}
+        brief["failed"] = [item.module for item in _doctor_failures(checks)]
+        record(report, brief)
+    return report

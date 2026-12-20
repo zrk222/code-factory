@@ -22,6 +22,20 @@ from threading import RLock
 from typing import Any
 
 
+def bind_meter_cache(env):
+    """Keep an IDE's redirected TEMP from hiding installed offline ranks."""
+    if {"TIKTOKEN_CACHE_DIR", "DATA_GYM_CACHE_DIR"} & env.keys():
+        return
+    if env.get("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
+        return
+    try:
+        folder = Path.home() / "AppData/Local/Temp/data-gym-cache"
+        if (folder / "fb374d419588a4632f3f557e76b4b70aebbca790").is_file():
+            env["TIKTOKEN_CACHE_DIR"] = str(folder)
+    except (OSError, RuntimeError):
+        return
+
+
 @lru_cache(maxsize=1)
 def _cached_tokenizer():
     """Use only a preinstalled tokenizer with verified local ranks."""
@@ -330,6 +344,16 @@ def _observed_meter(folder, app, amount, reply, window):
     return install_totals(folder, app, amount, reply=reply)
 
 
+def _meter_window(folder):
+    # Other CLI processes can add comparisons while the host counter is idle.
+    try:
+        return (folder / "usage-v1.sqlite3").stat().st_mtime_ns, int(
+            time.monotonic()
+        ) // 2
+    except OSError:
+        return None
+
+
 def _native_totals(app, native):
     reply = native.pop("reply", None)
     if native["source"] == "claude" and not reply:
@@ -340,25 +364,44 @@ def _native_totals(app, native):
         app,
         None if idle else int(native["tokens"]),
         None if idle else reply,
-        int(time.monotonic()) // 2,
+        _meter_window(Path.home() / ".factoryline"),
     )
     if idle and (not totals or totals["session"] is None):
         return None
     return totals
 
 
+def _session_reports(app):
+    host = app.partition("-")[0]
+    variable = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID"}.get(
+        host
+    )
+    session = variable and os.getenv(variable)
+    if not session or app != host + "-" + sha256(session.encode()).hexdigest()[:12]:
+        return None
+    folder = Path.home() / ".factoryline"
+    window = _meter_window(folder)
+    if not window:
+        return None
+    return _observed_meter(folder, app, None, None, window)
+
+
 def project_usage(app, views):
     """Keep cumulative host growth separate from individually observed Claude replies."""
-    native = views.get("native_usage")
-    if not native or native["source"] not in ("codex", "claude"):
+    if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
         return
-    views["native_usage"] = native.copy()
-    totals = _native_totals(app, views["native_usage"])
+    native = views.get("native_usage")
+    if native and native["source"] in ("codex", "claude"):
+        views["native_usage"] = native.copy()
+        totals = _native_totals(app, views["native_usage"])
+    else:
+        totals = _session_reports(app)
     if not totals:
         return
     views["meter_totals"] = totals
     views["context_comparison"] = totals["comparison"]
-    views["session_tokens"] = totals["session"]
+    if native or totals["session"] is not None:
+        views["session_tokens"] = totals["session"]
 
 
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
