@@ -62,6 +62,9 @@ steps without giving the connector access to your checkout.
 
 ## Follow the work in your editor
 
+<!-- cf-live-sample -->
+**More room for code in your prompt.** In one Codex session and one Claude Code session, 29 distinct reports used **291,394 tokens** in full. Their briefs used **7,324**. That's [284,070 fewer tokens (97.5%)](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#codex-and-claude-code) for the reports alone.
+
 **35,253 fewer input tokens across three reports.**
 In a [tracked Code Factory session](SAVINGS_TRACKER.md#tracked-session),
 the briefs used 871 tokens instead of 36,124. The shortest route to a

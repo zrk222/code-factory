@@ -1715,6 +1715,52 @@ def test_muse_prestige_input_matches_the_public_page():
     )
 
 
+def test_editor_brief_sample_reconciles_shared_reports_and_public_copy():
+    sample = json.loads((ROOT / "docs/CF_CONTEXT_SAMPLE.json").read_bytes())["editors"]
+    assert sample["schema"] == "factory.live-report-sample.v1"
+    assert sample["whole_session_tokens_saved"] is sample["cost_saved_usd"] is None
+    assert sample["observed_at_utc"].endswith("Z")
+    rows, totals = sample["pairs"], sample["summary"]
+    assert set(totals) == {"Codex", "Claude Code", "Shared", "Combined"}
+    for row in rows:
+        assert set(row) == {"editors", "full_tokens", "brief_tokens"}
+        assert row["editors"] in (["Codex"], ["Claude Code"], ["Codex", "Claude Code"])
+        assert min(row["full_tokens"], row["brief_tokens"]) > 0
+    for name, total in totals.items():
+        selected = [
+            r
+            for r in rows
+            if name == "Combined"
+            or name in r["editors"]
+            or (name == "Shared" and len(r["editors"]) == 2)
+        ]
+        full = sum(r["full_tokens"] for r in selected)
+        brief = sum(r["brief_tokens"] for r in selected)
+        assert total == dict(
+            reports=len(selected),
+            full_tokens=full,
+            brief_tokens=brief,
+            tokens_omitted=full - brief,
+            reduction_percent=round(100 * (full - brief) / full, 1),
+        )
+    unique = totals["Combined"]
+    assert unique["tokens_omitted"] == (
+        totals["Codex"]["tokens_omitted"]
+        + totals["Claude Code"]["tokens_omitted"]
+        - totals["Shared"]["tokens_omitted"]
+    )
+    for filename in (
+        "README.md",
+        "docs/OVERVIEW.md",
+        "docs/PREVIEW.md",
+        "docs/SAVINGS_TRACKER.md",
+        "deploy/huggingface/README.md",
+    ):
+        copy = (ROOT / filename).read_text(encoding="utf-8")
+        assert f"{unique['tokens_omitted']:,}" in copy
+        assert f"{unique['reduction_percent']:.1f}%" in copy
+
+
 def test_context_sample_reconciles_unique_reports_and_public_previews():
     sample = json.loads((ROOT / "docs/CF_CONTEXT_SAMPLE.json").read_bytes())
     rows = sample["reports"]

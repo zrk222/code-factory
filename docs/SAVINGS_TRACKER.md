@@ -3,6 +3,24 @@
 Code Factory 0.22 records exact baseline-versus-Factory observations and
 computes signed savings without filling in missing measurements.
 
+<!-- cf-live-sample -->
+## Codex and Claude Code
+
+**284,070 fewer tokens (97.5%) across 29 distinct reports.** During work on Code Factory 0.55.0, one Codex session and one Claude Code session produced 291,394 tokens of compact JSON. The corresponding briefs took 7,324.
+
+| Editor | Reports | Full JSON | CF brief | Tokens saved | Reduction |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Codex | 21 | 235,419 | 5,077 | 230,342 | 97.8% |
+| Claude Code | 10 | 58,602 | 2,297 | 56,305 | 96.1% |
+| Overlap between editors | 2 | 2,627 | 50 | 2,577 | 98.1% |
+| **Distinct reports** | 29 | 291,394 | 7,324 | 284,070 | 97.5% |
+
+The editors shared 2 report pairs. Adding the two editor totals would count 2,577 saved tokens twice. We counted each unique pair of full report and brief once across both sessions. The reduction is the difference divided by the full JSON total.
+
+**Try it in your editor.** Run a check through Code Factory Live. Start with the brief to decide what to do next. Open the full report when you need the exact finding, missing evidence or recovery step. The original verdict stays in the report.
+
+**How we counted.** On 2026-12-20 at 19:56 UTC, we read the two current-session counters together. The meter counts compact JSON and brief tokens locally with `o200k_base`. It deduplicates pairs by content digest. The [anonymous counts](CF_CONTEXT_SAMPLE.json) under `editors.pairs` let you recalculate every row without source code, prompts or account identifiers. The sample measures the difference in report size. It does not establish a change in total model usage, time or charges.
+
 ## Tracked session
 
 | Report | Compact JSON | CF brief | Tokens saved | Verdict retained |

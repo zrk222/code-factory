@@ -24,6 +24,9 @@ You can **audit a change**, [**assemble a feature**](https://github.com/zrk222/c
 
 [10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers) · [Choose a workflow](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md#choose-a-workflow)
 
+<!-- cf-live-sample -->
+**More room for code in your prompt.** In one Codex session and one Claude Code session, 29 distinct reports used **291,394 tokens** in full. Their briefs used **7,324**. That's [284,070 fewer tokens (97.5%)](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#codex-and-claude-code) for the reports alone.
+
 **Start with one check.** To try it without installing a tool, run
 `uvx --from factoryline-code-factory factory check --staged`.
 Use Python 3.11+ for current releases. Python 3.10 can silently select 0.54.0.

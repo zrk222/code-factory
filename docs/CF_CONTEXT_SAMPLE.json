@@ -48,5 +48,250 @@
     "tokens_omitted": 35253
   },
   "whole_session_tokens_saved": null,
-  "cost_saved_usd": null
+  "cost_saved_usd": null,
+  "editors": {
+    "schema": "factory.live-report-sample.v1",
+    "observed_at_utc": "2026-12-20T19:56:53Z",
+    "scope": "One current session per editor. Count each distinct full report and brief pair once across editors.",
+    "tokenizer": "o200k_base",
+    "summary": {
+      "Codex": {
+        "reports": 21,
+        "full_tokens": 235419,
+        "brief_tokens": 5077,
+        "tokens_omitted": 230342,
+        "reduction_percent": 97.8
+      },
+      "Claude Code": {
+        "reports": 10,
+        "full_tokens": 58602,
+        "brief_tokens": 2297,
+        "tokens_omitted": 56305,
+        "reduction_percent": 96.1
+      },
+      "Shared": {
+        "reports": 2,
+        "full_tokens": 2627,
+        "brief_tokens": 50,
+        "tokens_omitted": 2577,
+        "reduction_percent": 98.1
+      },
+      "Combined": {
+        "reports": 29,
+        "full_tokens": 291394,
+        "brief_tokens": 7324,
+        "tokens_omitted": 284070,
+        "reduction_percent": 97.5
+      }
+    },
+    "pairs": [
+      {
+        "editors": [
+          "Codex"
+        ],
+        "full_tokens": 17610,
+        "brief_tokens": 250
+      },
+      {
+        "editors": [
+          "Codex"
+        ],
+        "full_tokens": 17610,
+        "brief_tokens": 250
+      },
+      {
+        "editors": [
+          "Codex",
+          "Claude Code"
+        ],
+        "full_tokens": 1317,
+        "brief_tokens": 25
+      },
+      {
+        "editors": [
+          "Codex"
+        ],
+        "full_tokens": 17590,
+        "brief_tokens": 249
+      },
+      {
+        "editors": [
+          "Codex"
+        ],
+        "full_tokens": 420,
+        "brief_tokens": 365
+      },
+      {
+        "editors": [
+          "Codex"
+        ],
+        "full_tokens": 1311,
+        "brief_tokens": 25
+      },
+      {
+        "editors": [
+          "Codex"
+        ],
+        "full_tokens": 17590,
+        "brief_tokens": 249
+      },
+      {
+        "editors": [
+          "Codex"
+        ],
+        "full_tokens": 17590,
+        "brief_tokens": 249
+      },
+      {
+        "editors": [
+          "Codex"
+        ],
+        "full_tokens": 425,
+        "brief_tokens": 366
+      },
+      {
+        "editors": [
+          "Codex"
+        ],
+        "full_tokens": 17593,
+        "brief_tokens": 249
+      },
+      {
+        "editors": [
+          "Codex"
+        ],
+        "full_tokens": 17520,
+        "brief_tokens": 249
+      },
+      {
+        "editors": [
+          "Codex"
+        ],
+        "full_tokens": 419,
+        "brief_tokens": 367
+      },
+      {
+        "editors": [
+          "Codex"
+        ],
+        "full_tokens": 17628,
+        "brief_tokens": 225
+      },
+      {
+        "editors": [
+          "Codex"
+        ],
+        "full_tokens": 17610,
+        "brief_tokens": 250
+      },
+      {
+        "editors": [
+          "Codex"
+        ],
+        "full_tokens": 17584,
+        "brief_tokens": 249
+      },
+      {
+        "editors": [
+          "Codex",
+          "Claude Code"
+        ],
+        "full_tokens": 1310,
+        "brief_tokens": 25
+      },
+      {
+        "editors": [
+          "Codex"
+        ],
+        "full_tokens": 17630,
+        "brief_tokens": 220
+      },
+      {
+        "editors": [
+          "Codex"
+        ],
+        "full_tokens": 422,
+        "brief_tokens": 361
+      },
+      {
+        "editors": [
+          "Codex"
+        ],
+        "full_tokens": 17619,
+        "brief_tokens": 231
+      },
+      {
+        "editors": [
+          "Codex"
+        ],
+        "full_tokens": 1011,
+        "brief_tokens": 373
+      },
+      {
+        "editors": [
+          "Codex"
+        ],
+        "full_tokens": 17610,
+        "brief_tokens": 250
+      },
+      {
+        "editors": [
+          "Claude Code"
+        ],
+        "full_tokens": 1234,
+        "brief_tokens": 383
+      },
+      {
+        "editors": [
+          "Claude Code"
+        ],
+        "full_tokens": 1230,
+        "brief_tokens": 391
+      },
+      {
+        "editors": [
+          "Claude Code"
+        ],
+        "full_tokens": 253,
+        "brief_tokens": 173
+      },
+      {
+        "editors": [
+          "Claude Code"
+        ],
+        "full_tokens": 251,
+        "brief_tokens": 179
+      },
+      {
+        "editors": [
+          "Claude Code"
+        ],
+        "full_tokens": 17552,
+        "brief_tokens": 249
+      },
+      {
+        "editors": [
+          "Claude Code"
+        ],
+        "full_tokens": 17558,
+        "brief_tokens": 249
+      },
+      {
+        "editors": [
+          "Claude Code"
+        ],
+        "full_tokens": 17558,
+        "brief_tokens": 250
+      },
+      {
+        "editors": [
+          "Claude Code"
+        ],
+        "full_tokens": 339,
+        "brief_tokens": 373
+      }
+    ],
+    "whole_session_tokens_saved": null,
+    "cost_saved_usd": null
+  }
 }
