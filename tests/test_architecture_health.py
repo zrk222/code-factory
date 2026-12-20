@@ -1784,6 +1784,34 @@ def test_coupling_counts_wrappers_in_the_package_initializer(tmp_path, body, cyc
     assert measured["largest_import_cycle"] == cycle
 
 
+@pytest.mark.parametrize(("helper", "cycle"), [(_WRAPPER, 2), ("", 1)])
+def test_alias_chains_resolve_each_name_once_per_depth(
+    tmp_path, monkeypatch, helper, cycle
+):
+    chain = "".join(
+        f"{target} = {source}\n" * 8 for source, target in zip("spqrt", "pqrtu")
+    )
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "a.py").write_text("from . import b\n")
+    (package / "b.py").write_text(f"from . import c as s\n{chain}X = u._late('a')\n")
+    (package / "c.py").write_text(helper)
+    calls = []
+    meaning = architecture_guard._meaning
+
+    def counted(*args):
+        calls.append(args)
+        return meaning(*args)
+
+    monkeypatch.setattr(architecture_guard, "_meaning", counted)
+    source = (package / "b.py").read_bytes()
+    architecture_guard._parse_module_imports(source, package / "b.py", "pkg")
+    assert len(calls) < 200  # 8 bindings per name over 5 links, not 8 ** 5
+    monkeypatch.setattr(architecture_guard, "_meaning", meaning)
+    measured = architecture_guard.measure_import_coupling(package)
+    assert measured["largest_import_cycle"] == cycle
+
+
 def test_module_comparison_blocks_grade_trades_and_new_debt(tmp_path):
     base = tmp_path / "old" / "demo"
     new = tmp_path / "new" / "demo"

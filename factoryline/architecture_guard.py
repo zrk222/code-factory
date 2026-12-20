@@ -581,6 +581,7 @@ class _Scope:
         self.parent, self.function, self.kind = parent, function, kind
         self.bindings: dict[str, list[tuple]] = {}
         self.declared: dict[str, str] = {}
+        self.meanings: dict[tuple[str, int], tuple | None] = {}  # (name, depth)
 
     def module(self) -> _Scope:
         return self if self.parent is None else self.parent.module()
@@ -766,13 +767,18 @@ def _meaning(expr: ast.expr | None, scope: _Scope, depth: int = 0) -> tuple | No
         owner = scope.owner(expr.id)
         if owner is None:
             return ("importer", "__import__") if expr.id == "__import__" else None
-        meanings = {
-            _meaning(v[1], v[2], depth + 1)
-            if v[0] == "expr"
-            else (v, None)[v == _OTHER]
-            for v in owner.bindings[expr.id]
-        }
-        return meanings.pop() if len(meanings) == 1 else None
+        # A name's meaning depends only on its bindings and remaining depth, so
+        # each is resolved once per depth; the depth bound stops alias cycles.
+        key = (expr.id, depth)
+        if key not in owner.meanings:
+            meanings = {
+                _meaning(v[1], v[2], depth + 1)
+                if v[0] == "expr"
+                else (v, None)[v == _OTHER]
+                for v in owner.bindings[expr.id]
+            }
+            owner.meanings[key] = meanings.pop() if len(meanings) == 1 else None
+        return owner.meanings[key]
     if isinstance(expr, ast.Attribute):  # ``pkg.mod.fn`` resolves link by link
         base = _meaning(expr.value, scope, depth + 1)
         if base == _IMPORTLIB and expr.attr == "import_module":
