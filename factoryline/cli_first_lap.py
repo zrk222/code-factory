@@ -2783,6 +2783,78 @@ def _update_scan_baseline(args: Any, result: dict, baseline, completed: bool) ->
     return _apply_scan_gate(result, args, baseline, completed)
 
 
+def _scan_heartbeat(stop, started, stats, *, interval=5):
+    """Give long jobs a heartbeat even when stdout is redirected."""
+    import time
+
+    while not stop.wait(interval):
+        try:
+            print(
+                f"Scanning · {time.perf_counter() - started:.0f}s · {stats['phase']} · "
+                f"{stats['python_files_reused']} Python files reused",
+                file=sys.stderr,
+                flush=True,
+            )
+        except (OSError, ValueError):
+            return
+
+
+@contextmanager
+def _scan_clock(args):
+    import threading
+    import time
+    from .context_efficiency import _SCAN_STATS
+
+    stats = dict(
+        python_ms=0,
+        python_files_reused=0,
+        phase="reading files",
+        reuse=not (
+            getattr(args, "staged", False)
+            or args.worker_config
+            or args.require_complete
+            or getattr(args, "partition", None)
+        ),
+    )
+    token = _SCAN_STATS.set(stats)
+    stop = threading.Event()
+    started = time.perf_counter()
+    worker = threading.Thread(
+        target=_scan_heartbeat, args=(stop, started, stats), daemon=True
+    )
+    try:
+        worker.start()
+        yield stats
+    finally:
+        stop.set()
+        _SCAN_STATS.reset(token)
+        stats["elapsed_ms"] = round((time.perf_counter() - started) * 1000)
+
+
+def _record_scan_timing(result, stats, staged):
+    from . import compat_sha
+
+    core = dict(result)
+    original = core.pop("run_receipt_sha256", None)
+    if not staged:
+        core.pop("fast_checks", None)
+        core.pop("gate", None)
+    # Never re-seal an opaque or inconsistent receipt as if it were ours.
+    if not original or compat_sha(core) != original:
+        return
+    python_ms = min(stats["elapsed_ms"], stats["python_ms"])
+    coverage = result.get("static_security", {}).get("audit_coverage", {})
+    files = coverage.get("python_ast_security", coverage).get("files_audited", 0)
+    result["timing"] = dict(
+        elapsed_ms=stats["elapsed_ms"],
+        python_ms=python_ms,
+        other_ms=stats["elapsed_ms"] - python_ms,
+        python_files_scanned=files,
+        python_files_reused=stats["python_files_reused"],
+    )
+    result["run_receipt_sha256"] = compat_sha({**core, "timing": result["timing"]})
+
+
 def _execute_scan_request(
     args: Any, interactive: bool, baseline=None
 ) -> tuple[dict, int, bool]:
@@ -2790,13 +2862,16 @@ def _execute_scan_request(
         _tty_status(f"Scanning {args.root} ...")
     try:
         staged = getattr(args, "staged", False)
-        result = _scan_staged(args) if staged else _workspace_scan(args)
-        if not staged:
-            if interactive:
-                _tty_status(f"Running fast checks on {args.root} ...")
-            _attach_fast_checks(result, args)
-        completed = _scan_execution_successful(result)
-        code = _apply_scan_gate(result, args, baseline, completed)
+        with _scan_clock(args) as stats:
+            result = _scan_staged(args) if staged else _workspace_scan(args)
+            if not staged:
+                stats["phase"] = "fast checks"
+                if interactive:
+                    _tty_status(f"Running fast checks on {args.root} ...")
+                _attach_fast_checks(result, args)
+            completed = _scan_execution_successful(result)
+            code = _apply_scan_gate(result, args, baseline, completed)
+        _record_scan_timing(result, stats, staged)
         return result, code, completed
     except (OSError, UnicodeError, ValueError) as exc:
         return (
@@ -3100,6 +3175,11 @@ def _print_repo_scan(
         result, code, lambda: _print_scan_findings(result, hidden)
     )
     _print_scan_elapsed(result, elapsed)
+    if stats := result.get("timing"):
+        print(
+            f"Python   : {stats['python_files_scanned']} files · {stats['python_files_reused']} reused · "
+            f"{stats['python_ms']} ms · other work {stats['other_ms']} ms"
+        )
     _print_staged_scope(result)
     _print_file_policy(result.get("file_policy"))
     assessment = result.get("assessment", {})

@@ -1,5 +1,7 @@
 # Code Factory Session Recorder for Claude Code
 
+For a shorter handoff, start with a local CF brief. In [three measured reports](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session), the briefs kept all three verdicts and used 35,253 fewer input tokens (36,124 to 871).
+
 This plugin records bounded, hash-chained `PreToolUse` and `Stop` envelopes for
 Claude Code sessions. It stores only a session-key hash, tool name, tool-input
 hash, time, and previous-event hash under `.factory/session-recorder/claude-hooks/`.

@@ -7797,6 +7797,112 @@ def test_local_worktree_binds_changed_bytes(tmp_path, capsys):
     assert all(a != b for a, b in zip(left, right))
 
 
+def test_python_scan_repeat_reuses_bound_work_and_records_timing(
+    tmp_path, capsys, monkeypatch
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(cache))
+    (repo / "sample.py").write_text("value = 42\n")
+    (repo / "consumer.py").write_text("from sample import value\n")
+    first, again = [_gate_scan(repo, capsys)[2] for _ in range(2)]
+    assert first["scan_sha256"] == again["scan_sha256"]
+    assert first["timing"]["python_files_reused"] == 0
+    timing = again["timing"]
+    assert timing["python_files_reused"] == timing["python_files_scanned"] == 2
+    assert timing["elapsed_ms"] >= timing["python_ms"] >= 0
+    assert timing["elapsed_ms"] == timing["python_ms"] + timing["other_ms"]
+    payload = {
+        k: v for k, v in again.items() if k not in {"gate", "run_receipt_sha256"}
+    }
+    assert _sha(payload) == again["run_receipt_sha256"]
+    records = list(cache.glob("python-*/*.bin"))
+    assert records
+    for record in records:
+        record.write_bytes(b"tampered")
+    assert _gate_scan(repo, capsys)[2]["timing"]["python_files_reused"] == 0
+    (repo / "pytest.ini").write_text("[pytest]\npython_files = other_*.py\n")
+    assert _gate_scan(repo, capsys)[2]["timing"]["python_files_reused"] == 0
+    (repo / "sample.py").write_text("SECRET_KEY = 'some-unreviewed-secret'\n")
+    code, gate, changed, _ = _gate_scan(repo, capsys)
+    assert code and gate["decision"] == "FAIL"
+    assert changed["timing"]["python_files_reused"] == 0
+    assert _gate_scan(repo, capsys)[0] == code
+    assert _gate_scan(repo, capsys, "--strict")[2]["timing"]["python_files_reused"] == 0
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", "off")
+    assert _gate_scan(repo, capsys)[2]["timing"]["python_files_reused"] == 0
+
+
+def test_scan_progress_is_limited_to_stderr(capsys):
+    from factoryline.cli_first_lap import _scan_heartbeat
+    from unittest.mock import Mock
+    import time
+
+    stop = Mock()
+    stop.wait.side_effect = [False, True]
+    _scan_heartbeat(
+        stop,
+        time.perf_counter(),
+        {"phase": "Python analysis", "python_files_reused": 0},
+    )
+    output = capsys.readouterr()
+    assert not output.out and "Python analysis" in output.err
+    assert stop.wait.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "relative,value,expected",
+    [
+        ("tests/conftest.py", "test key", "CRITICAL"),
+        ("tests/test_config.py", "test key", "CRITICAL"),
+        ("service/settings.py", "test key", "CRITICAL"),
+        ("tests/test_config.py", "test key plus private material", "CRITICAL"),
+        ("tests/test_config.py", "A91m2Zp8notAPlaceholder", "CRITICAL"),
+    ],
+)
+def test_python_fixture_key_does_not_exempt_real_credentials(
+    tmp_path, capsys, relative, value, expected
+):
+    src = tmp_path / relative
+    src.parent.mkdir()
+    src.write_text(f"SECRET_KEY = {value!r}\n")
+    code, gate, result, _ = _gate_scan(tmp_path, capsys)
+    assert code == (0 if expected == "INFO" else 2)
+    assert gate["new_counts"] == {expected: 1}
+    assert result["static_security"]["findings"][0]["severity"] == expected
+    assert value not in json.dumps(result)
+
+
+@pytest.mark.parametrize("exported", [False, True])
+def test_python_fixture_key_requires_scoped_fixture(tmp_path, capsys, exported):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_config.py").write_text(
+        "import pytest\n@pytest.fixture\ndef config():\n"
+        + ("    global SECRET_KEY\n" if exported else "")
+        + "    SECRET_KEY = 'test key'\n    return {'key': SECRET_KEY}\n"
+    )
+    code, gate, result, _ = _gate_scan(tmp_path, capsys)
+    assert code == (2 if exported else 0)
+    assert gate["new_counts"].get("CRITICAL", 0) == int(exported)
+    assert any(
+        row["severity"] == ("CRITICAL" if exported else "INFO")
+        for row in result["static_security"]["findings"]
+    )
+
+
+def test_python_fixture_key_imported_into_production_is_blocking(tmp_path, capsys):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_config.py").write_text("SECRET_KEY = 'test key'\n")
+    (tmp_path / "settings.py").write_text("from tests.test_config import SECRET_KEY\n")
+    (tmp_path / "pytest.ini").write_text("[pytest]\npython_files = check_*.py\n")
+    code, gate, _, _ = _gate_scan(tmp_path, capsys)
+    assert code == 2 and gate["new_counts"]["CRITICAL"] == 1
+
+
 def test_fixture_severity_is_only_a_display_choice(monkeypatch):
     from factoryline.security_sensors.fast_checks import format_fast_checks
 

@@ -19,6 +19,7 @@ import tempfile
 import threading
 import tokenize
 from contextlib import closing
+from contextvars import ContextVar
 from copy import deepcopy
 from datetime import datetime, timezone
 from math import ceil
@@ -720,6 +721,107 @@ def _read_bounded_workspace_source(workspace, relative, max_bytes, path_resolver
     return data
 
 
+_SCAN_STATS = ContextVar("python_scan_stats", default=None)
+
+
+def _scan_auth_key(workspace):
+    """Never trust a key in the checkout or in the configurable cache directory."""
+    home = Path.home().resolve() / ".factoryline"
+    if home.resolve() != home or home.is_relative_to(workspace):
+        return None
+    home.mkdir(mode=0o700, exist_ok=True, parents=True)
+    path = home / "python-scan-v1.key"
+    try:
+        with os.fdopen(
+            os.open(
+                path,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+                0o600,
+            ),
+            "wb",
+        ) as f:
+            f.write(os.urandom(32))
+    except FileExistsError:
+        pass
+    meta = path.lstat()
+    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or path.resolve() != path:
+        return None
+    if os.name != "nt" and (meta.st_uid != os.getuid() or meta.st_mode & 0o077):
+        return None
+    key = path.read_bytes() if meta.st_size == 32 else b""
+    return key if len(key) == 32 else None
+
+
+def _scan_input_key(root, options):
+    """Use all per-file bindings. A changed dependency invalidates the whole graph."""
+    from . import review_audits as audit
+    from .audit_action_refs import _static_scan_engine_digest
+
+    files = audit._security_source_files(root)
+    if not files or len(files) > audit._validate_source_file_limit(
+        options.get("max_files")
+    ):
+        return None
+    _, sources, manifest, safe = audit._oracle_source_inputs(root, files)
+    if not safe:
+        return None
+    _, collection = audit._pytest_collection_config(root, files, allow_unknown=False)
+    _, config, identity, valid, _ = audit.integrity.oracle_configuration(
+        root,
+        files,
+        audit._declared_typecheck_sources,
+        audit._security_source_bytes,
+        audit.MAX_BYTES,
+    )
+    sql, gaps = _database_sql_paths(root)
+    if not valid or gaps:
+        return None
+    db_config, binding = _database_configuration(
+        root, audit._security_source_bytes, gaps
+    )
+    if gaps:
+        return None
+    sql_bindings = [
+        (p, hashlib.sha256(audit._security_source_bytes(root, p)).hexdigest())
+        for p in sql
+    ]
+    snapshot = [
+        str(root),
+        sys.version,
+        sys.platform,
+        _static_scan_engine_digest(),
+        options,
+        manifest,
+        collection,
+        config,
+        identity,
+        db_config,
+        binding,
+        sql_bindings,
+    ]
+    return hashlib.sha256(
+        json.dumps(snapshot, sort_keys=True).encode()
+    ).digest(), sources
+
+
+def _scan_memo(workspace, options):
+    from .repo_coordination import _static_scan_cache_dir
+
+    folder = _static_scan_cache_dir()
+    if not folder or folder.resolve() != folder or folder.is_relative_to(workspace):
+        return None
+    scope = _scan_input_key(workspace, options)
+    if scope is None or not (key := _scan_auth_key(workspace)):
+        return None
+    shard = folder / (
+        "python-" + hashlib.sha256(str(workspace).encode()).hexdigest()[:24]
+    )
+    if shard.resolve() != shard:
+        return None
+    shard.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return shard / "observations.bin", key, scope
+
+
 def _dispatch_security_scan_jobs(
     audit,
     jobs,
@@ -815,6 +917,7 @@ def _consume_security_snapshots(
                         bind(context.get("captured_imports", {}), workspace, *state)
                     )
                 jobs.append((path, calls, bindings, context, tree))
+
             rows.update(
                 _dispatch_security_scan_jobs(
                     audit,

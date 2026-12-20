@@ -4,6 +4,8 @@ New to the project? Follow a finding from the active file to its next check. Rev
 
 [10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
 
+Share the verdict with Junie and open the full report for details. In a three-report CLI sample, CF briefs used [35,253 fewer input tokens](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session) (36,124 to 871) and kept every verdict.
+
 Your change is ready for a closer look. Open the current diff or active file,
 follow the local findings and evidence, and choose your next repair. Keep an
 agent handoff inside one selected Change List, then bring it back for review

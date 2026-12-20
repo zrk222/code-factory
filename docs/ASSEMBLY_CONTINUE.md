@@ -1,6 +1,27 @@
-# Assembly continuation
+# Assembly pipeline
 
-Code Factory 0.22 includes one state-aware entry point:
+## Build a feature
+
+Start with one behavior your user should be able to rely on. For example, orders
+of exactly $50 qualify for free shipping. Write examples on either side of
+the threshold. Preview the mission before running it in a trusted checkout.
+
+```sh
+uv tool install --python 3.11 'factoryline-code-factory[assembly]'
+factory init
+factory assemble free-shipping --dry-run
+```
+
+Follow the next step in the preview to supply any missing inputs. SpecLine
+records the examples, ForgeLine checks implementation against the plan,
+and HSF can test a decision table. Include Prestige for a screen change and
+AppForge for mobile evidence. Review the requested approvals and run
+`factory assemble free-shipping` when ready. The check describes what each
+stage covered. Publishing remains a separate decision.
+
+## Resume work
+
+Resume at the next step for a feature with the following command.
 
 ```console
 factory continue [feature] --root .

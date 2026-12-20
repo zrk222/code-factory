@@ -1644,6 +1644,30 @@ def test_context_sample_reconciles_unique_reports_and_public_previews():
         )
 
 
+def test_both_top_tens_and_release_copy_match_the_measured_context_sample():
+    sample = json.loads((ROOT / "docs/CF_CONTEXT_SAMPLE.json").read_bytes())
+    counts = sample["totals"]
+    saved = f"{counts['tokens_omitted']:,}"
+    url = "https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session"
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for audience in ("beginners", "senior engineers"):
+        section = readme.split(f"### 10 reasons for {audience}\n")[1].split("\n### ")[0]
+        assert re.findall(r"^(\d+)\. ", section, re.M) == [str(i) for i in range(1, 11)]
+        reasons = [line for line in section.splitlines() if saved in line]
+        assert len(reasons) == 1 and url in reasons[0]
+        assert "three" in reasons[0].lower() and "tokens" in reasons[0]
+    for path in (
+        "docs/RELEASE_CHANNELS.md",
+        "editors/intellij/src/main/resources/META-INF/plugin.xml",
+        "editors/vscode/README.md",
+        "deploy/huggingface/README.md",
+        "docs/MCP_REGISTRY.md",
+        "docs/T3_CODE.md",
+    ):
+        text = (ROOT / path).read_text(encoding="utf-8")
+        assert saved in text and url in text, path
+
+
 def test_codex_usage_sample_is_privacy_safe_and_does_not_invent_savings():
     sample = json.loads(
         (ROOT / "docs" / "CODEX_USAGE_SAMPLE.json").read_text(encoding="utf-8")

@@ -55,6 +55,16 @@ not turn a source merge into release approval.
 | Codex and Claude Code | Code Factory for LangGraph 2.0.0 | Local MCP plugin for core 0.54.2 | A local install does not establish directory approval |
 | Product Hunt | Product page, gallery, and YouTube link | Signed-in maker editor | Public page visibly reflects the new copy/media |
 
+### Review context sample for approved publications
+
+Use the [beginner](https://github.com/zrk222/code-factory#10-reasons-for-beginners) and [senior engineer](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers) lists for GitHub, PyPI and linked previews. When a channel has room for one example, use this excerpt.
+
+> Leave more room for code in your AI conversation. In one session, two architecture reports and one PR check took 36,124 input tokens. The three CF briefs took 871. That’s [35,253 fewer input tokens](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session) (97.6%). All three verdicts stayed visible, including the blocked check.
+
+This measures report size only. Whole-session savings and provider charges are unknown. Use the evidence link for short listings. For Muse, attribute the comparison to the local Code Factory CLI. The hosted connector reads existing summaries.
+
+At the next approved publication, verify the rendered links on GitHub, PyPI, the MCP Registry, Muse, Hugging Face, Zenodo, VS Code, Open VSX, JetBrains, Devin, OpenCode, Codex, Claude Code, DeepSeek Harness, T3 Code and Product Hunt. Keep each channel’s permissions and approval process intact.
+
 ### Install all six bricks offline
 
 Once published, download `code-factory-app-v0.54.2.zip` and its Sigstore bundle from the
