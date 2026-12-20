@@ -209,22 +209,46 @@ def package_version(package: str) -> str | None:
         return None
 
 
-_WHICH_CACHE: dict[tuple[object, ...], str] = {}
+_WHICH_CACHE: dict[tuple[object, ...], tuple[tuple, str]] = {}
+
+
+def _which_signature(name: str, path: str, hit: str) -> tuple:
+    directories = [os.getcwd(), *path.split(os.pathsep)]
+    stop = os.path.normcase(os.path.dirname(os.path.abspath(hit)))
+    signature = []
+    for directory in directories:
+        try:
+            stat = os.stat(directory or ".")
+            stamp = (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns)
+        except OSError:
+            stamp = None
+        candidate = os.path.join(directory, name)
+        executable = os.access(candidate, os.X_OK) if os.name != "nt" else None
+        signature.append((stamp, executable))
+        if os.path.normcase(os.path.abspath(directory or ".")) == stop:
+            break
+    return tuple(signature)
 
 
 def cached_which(name: str) -> str | None:
-    """``shutil.which`` once per executable, PATH and PATHEXT.
-
-    A cached hit is served only while the file still exists, and a miss is never
-    cached, so a binary installed or removed mid-run is seen on the next call.
-    """
-    key = (shutil.which, name, os.environ.get("PATH"), os.environ.get("PATHEXT"))
-    hit = _WHICH_CACHE.get(key)
-    if hit is not None and os.path.exists(hit):
-        return hit
+    """Reuse successful lookups until PATH contents or permissions change."""
+    path = os.environ.get("PATH", os.defpath)
+    key = (shutil.which, name, path, os.environ.get("PATHEXT"), os.getcwd())
+    cached = _WHICH_CACHE.get(key)
+    if cached is not None:
+        previous, hit = cached
+        if (
+            previous == _which_signature(name, path, hit)
+            and os.path.isfile(hit)
+            and os.access(hit, os.X_OK)
+        ):
+            return hit
+        _WHICH_CACHE.pop(key, None)
     found = shutil.which(name)
     if found:
-        _WHICH_CACHE[key] = found
+        if len(_WHICH_CACHE) >= 128:
+            _WHICH_CACHE.clear()
+        _WHICH_CACHE[key] = (_which_signature(name, path, found), found)
     return found
 
 

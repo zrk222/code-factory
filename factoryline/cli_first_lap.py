@@ -658,6 +658,9 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
         gaps.append(
             "Review text omissions. Check the file budget and TOML parser availability."
         )
+    launch = (scan.get("fast_checks") or {}).get("launch") or {}
+    if launch.get("state") in ("INCOMPLETE", "ERROR") or launch.get("omitted_count"):
+        gaps.append("Review Launch Check coverage and errors with factory scan --json.")
     if row["omitted"]:
         gaps.append("Inspect excluded, deleted or nonregular changed paths.")
     if _pattern_status(row) == "incomplete" or (row["leads"] and policy != "observe"):

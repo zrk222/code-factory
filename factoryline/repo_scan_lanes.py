@@ -1718,8 +1718,8 @@ def _polyglot_coverage(scan, error, file_inputs=()):
             path = row["path"]
             _, dot, extension = path.rpartition(".")
             suffix = dot + extension.lower()
-            if suffix in suffixes and "reason_code" not in row:
-                captured[suffix].append(path)
+            if suffix in suffixes and not row.get("directory"):
+                captured[suffix].append((path, "reason_code" not in row))
     return [
         _language_coverage(name, count, state, groups.get(name, {}), captured)
         for name, count in sorted(inventory["file_types"].items())
@@ -1739,9 +1739,10 @@ def _language_coverage(name, count, status, group, captured):
         or not all(isinstance(row, dict) for row in sources)
     ):
         return dict(language=name, sources=count, covered=covered, state=state)
-    expected = _unique_coverage_paths(
-        [path for suffix in POLYGLOT_SUFFIXES[name] for path in captured[suffix]]
-    )
+    # An unreadable path belongs in the inventory, but never earns coverage.
+    inputs = [pair for suffix in POLYGLOT_SUFFIXES[name] for pair in captured[suffix]]
+    expected = _unique_coverage_paths([path for path, _ in inputs])
+    readable = {path for path, valid in inputs if valid}
     paths = _unique_coverage_paths([row.get("path") for row in sources])
     observed = _unique_coverage_paths(group.get("covered_paths"))
     if (
@@ -1749,7 +1750,7 @@ def _language_coverage(name, count, status, group, captured):
         and len(expected) == count
         and paths == expected
         and observed is not None
-        and observed <= expected
+        and observed <= readable
         and type(measured) is int
         and measured == len(observed)
         and (group_state != "REVIEW_REQUIRED" or measured == count)

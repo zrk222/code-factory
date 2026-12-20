@@ -2039,6 +2039,21 @@ def test_repository_evidence_specialists_have_owned_contracts():
     )
 
 
+def test_import_cache_rejects_malformed_keys_edges_and_counts():
+    from factoryline.architecture_guard import _parse_disk_import_entry as parse
+
+    key = "pkg:" + "ab" * 32
+    good = [["child"], 1]
+    assert parse(key, good) == (
+        ("pkg", bytes.fromhex("ab" * 32)),
+        (frozenset({"child"}), 1),
+    )
+    for bad in ("pkg:00", "pkg:" + "gg" * 32, "pkg:" + "  " * 32, key[3:]):
+        assert parse(bad, good) is None
+    for bad_row in ([[None], 1], [[""], 0], [[], -1], [[], True]):
+        assert parse(key, bad_row) is None
+
+
 def test_import_coupling_disk_cache_reuses_and_invalidates_on_edit(
     tmp_path, monkeypatch
 ):

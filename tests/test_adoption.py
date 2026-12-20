@@ -803,6 +803,15 @@ def test_polyglot_coverage_requires_unique_current_inventory():
         scan["static_security"]["languages"] = [{**group, **damage}]
         assert _polyglot_coverage(scan, None, files)[0]["covered"] == 0
     scan["static_security"]["languages"] = [group]
+    partial = [files[0], {"path": "t.swift", "reason_code": "missing"}]
+    observation = _polyglot_coverage(scan, None, partial)[0]
+    assert observation["covered"] == 1 and observation["state"] == "INCOMPLETE"
+    assert (
+        _polyglot_coverage(
+            scan, None, [{"path": "s.swift", "reason_code": "missing"}, files[1]]
+        )[0]["covered"]
+        == 0
+    )
     assert _polyglot_coverage(scan, None)[0]["covered"] == 0
     assert _polyglot_coverage(scan, None, [files[0], files[0]])[0]["covered"] == 0
     assert _polyglot_coverage(scan, "source changed", files)[0]["covered"] == 0
@@ -4546,6 +4555,17 @@ def test_parse_diff_keeps_new_side_lines_only():
     assert _first_proof_parse_diff(diff) == {"a.py": {4, 5, 11}}
 
 
+def test_parse_diff_handles_git_quoted_paths_and_added_header_like_lines():
+    from factoryline.adoption import _first_proof_parse_diff
+
+    diff = (
+        'diff --git a/x b/x\n--- a/x\n+++ "b/caf\\303\\251\\tfile.py"\n'
+        "@@ -1 +2 @@\n-old\n+++ b/not-a-header.py\n"
+        "@@ -4 +5 @@\n-old\n+new\n"
+    )
+    assert _first_proof_parse_diff(diff) == {"caf\u00e9\tfile.py": {2, 5}}
+
+
 def test_first_proof_runner_never_caches_same_size_mutants(tmp_path):
     """Run two same-size edits with exactly the same timestamp through the real runner."""
     import os
@@ -5026,6 +5046,26 @@ def test_first_proof_changed_lines_uses_one_git_process_per_base(tmp_path, monke
     )
     assert adoption.first_proof_changed_lines(tmp_path, "HEAD") == {"a.py": {1}}
     assert len(calls) == 1
+
+
+def test_first_proof_changed_lines_ignores_prefix_config_and_preserves_paths(tmp_path):
+    from factoryline.adoption import first_proof_changed_lines
+
+    git, ident = _changed_lines_repo(tmp_path)
+    names = ("my app/b.py", "caf\u00e9.py")
+    (tmp_path / "my app").mkdir()
+    for name in names:
+        (tmp_path / name).write_bytes(b"x = 1\ny = 2\n")
+    git("add", "--", *names)
+    git(*ident, "commit", "-m", "paths")
+    for name in names:
+        (tmp_path / name).write_bytes(b"x = 1\ny = 3\n")
+    for config in ("diff.noprefix", "diff.mnemonicPrefix"):
+        git("config", config, "true")
+        assert first_proof_changed_lines(tmp_path, "HEAD") == {
+            name: {2} for name in names
+        }
+        git("config", config, "false")
 
 
 def test_first_proof_changed_lines_falls_back_without_a_merge_base(tmp_path):

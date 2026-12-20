@@ -11,6 +11,7 @@ from __future__ import annotations
 
 
 import ast
+import codecs
 import copy
 from collections import Counter
 from datetime import datetime
@@ -1755,7 +1756,7 @@ def first_proof_changed_lines(root: Path, since: str) -> dict[str, set[int]]:
             env=env,
         )
 
-    diff_args = ("-U0", "--no-color", "--no-ext-diff", "--no-textconv")
+    diff_args = _FIRST_PROOF_DIFF_ARGS
     if not since.startswith("-"):
         # One process: git resolves the revision and its merge base itself. An
         # unknown revision fails here at once; only a missing merge base falls
@@ -1791,12 +1792,33 @@ def _first_proof_base_unavailable(since: str) -> AdoptionError:
     )
 
 
+_FIRST_PROOF_DIFF_ARGS = (
+    "-U0",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+)
+
+
+def _first_proof_diff_path(header: str) -> str | None:
+    name = header.removesuffix("\t")
+    if name.startswith('"') and name.endswith('"'):
+        raw = name[1:-1].encode("utf-8", errors="surrogateescape")
+        name = codecs.escape_decode(raw)[0].decode("utf-8", errors="surrogateescape")
+    return name[2:] if name.startswith("b/") else None
+
+
 def _first_proof_parse_diff(diff: str) -> dict[str, set[int]]:
     changed: dict[str, set[int]] = {}
     path = None
-    for line in diff.splitlines():
-        if line.startswith("+++ "):
-            path = line[6:] if line.startswith("+++ b/") else None
+    in_header = True
+    for line in diff.split("\n"):
+        if line.startswith("diff --git "):
+            path, in_header = None, True
+        elif in_header and line.startswith("+++ "):
+            path, in_header = _first_proof_diff_path(line[4:]), False
         elif line.startswith("@@") and path is not None:
             match = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)
             if match:
@@ -2482,10 +2504,7 @@ def _t3_checkpoint_sources(
     diff = _janitor_git(
         root,
         "diff",
-        "-U0",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
+        *_FIRST_PROOF_DIFF_ARGS,
         base,
         candidate,
         "--",
