@@ -100,7 +100,7 @@ class FullStackUXSpecError(CodedMessageError):
     """Stable fail-closed error for an unavailable or unsafe SSAT source."""
 
 
-class _UniqueKeyLoader(yaml.SafeLoader):
+class _UniqueKeyLoader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
     """PyYAML loader that refuses ambiguous duplicate mapping keys."""
 
 

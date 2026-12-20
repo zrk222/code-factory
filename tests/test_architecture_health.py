@@ -1845,3 +1845,58 @@ def test_import_coupling_disk_cache_reuses_and_invalidates_on_edit(
     (pkg / "beta.py").write_text("from . import alpha\n", encoding="utf-8")
     third = ag.measure_import_coupling(pkg)
     assert third["largest_import_cycle"] == 2
+
+
+def test_tracked_file_sizes_is_the_single_stat_pass(tmp_path, monkeypatch):
+    from factoryline import architecture_health as health
+    from factoryline.architecture_guard import (
+        find_oversized_tracked_files,
+        tracked_file_sizes,
+    )
+
+    present = tmp_path / "a.py"
+    present.write_bytes(b"x" * 7)
+    missing = tmp_path / "gone.py"
+    sizes = tracked_file_sizes([present, missing])
+    assert sizes == {present: 7}
+
+    # Given sizes, neither consumer touches the disk again.
+    real_stat, real_exists = Path.stat, Path.exists
+
+    def guarded(real):
+        def inner(self, *args, **kwargs):
+            if tmp_path in self.parents:
+                raise AssertionError(f"unexpected disk access: {self}")
+            return real(self, *args, **kwargs)
+
+        return inner
+
+    monkeypatch.setattr(Path, "stat", guarded(real_stat))
+    monkeypatch.setattr(Path, "exists", guarded(real_exists))
+    assert health._relative_tracked_paths(tmp_path, [present, missing], sizes) == [
+        "a.py"
+    ]
+    assert find_oversized_tracked_files(
+        tmp_path, [present, missing], max_bytes=5, sizes=sizes
+    ) == [{"path": "a.py", "bytes": 7, "max_bytes": 5}]
+
+
+def test_hot_yaml_readers_use_the_libyaml_loaders():
+    import yaml
+
+    from factoryline import full_stack_ux_spec
+
+    root = Path(__file__).resolve().parents[1] / "factoryline"
+    for name in (
+        "appforge_eas",
+        "revenueforge",
+        "studio_evidence",
+        "workflow_audit",
+        "full_stack_ux_spec",
+    ):
+        source = (root / f"{name}.py").read_text(encoding="utf-8")
+        assert "yaml.safe_load(" not in source, name
+        assert "Loader=yaml.BaseLoader" not in source, name
+        assert "(yaml.SafeLoader)" not in source, name
+    if getattr(yaml, "__with_libyaml__", False):
+        assert issubclass(full_stack_ux_spec._UniqueKeyLoader, yaml.CSafeLoader)
