@@ -1604,6 +1604,14 @@ def test_zenodo_metadata_and_visual_evidence_are_publicly_archivable():
         assert f"prune {generated_tree}" in manifest
 
 
+def test_muse_prestige_input_matches_the_public_page():
+    page = ROOT / "public/meta-connector/index.html"
+    snapshot = ROOT / "smoke/meta-connector-rest-v1.ui"
+    assert snapshot.read_bytes() == page.read_bytes(), (
+        "Refresh the Prestige snapshot from public/meta-connector/index.html"
+    )
+
+
 def test_context_sample_reconciles_unique_reports_and_public_previews():
     sample = json.loads((ROOT / "docs/CF_CONTEXT_SAMPLE.json").read_bytes())
     rows = sample["reports"]
