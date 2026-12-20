@@ -2,7 +2,9 @@ import pytest
 from factoryline.runtime_audit_stateful import evaluate_stateful
 from factoryline.runtime_audit_recovery import evaluate_recovery
 from factoryline.runtime_audit_common import canonical_bytes, sha256_bytes
-from hypothesis import settings
+import string
+from factoryline.enterprise_receipts import canonical_json
+from hypothesis import HealthCheck, given, settings, strategies as st
 from hypothesis.stateful import (
     RuleBasedStateMachine,
     invariant,
@@ -5244,3 +5246,47 @@ def test_polyglot_input_walk_rejects_special_files_before_read(
     )
     with pytest.raises(ValueError, match="regular file or directory"):
         process._polyglot_entry_size(tmp_path / "special")
+
+
+UNICODE_TEXT = st.text(
+    alphabet=string.ascii_letters + string.digits + " -_./", max_size=24
+)
+JSON_SCALARS = st.one_of(
+    st.none(),
+    st.booleans(),
+    st.integers(min_value=-(10**12), max_value=10**12),
+    st.floats(
+        min_value=-1_000_000.0,
+        max_value=1_000_000.0,
+        allow_nan=False,
+        allow_infinity=False,
+        width=32,
+    ),
+    UNICODE_TEXT,
+)
+JSON_VALUES = st.recursive(
+    JSON_SCALARS,
+    lambda children: st.one_of(
+        st.lists(children, max_size=3),
+        st.dictionaries(UNICODE_TEXT, children, max_size=3),
+    ),
+    max_leaves=4,
+)
+
+
+@given(JSON_VALUES)
+@settings(suppress_health_check=[HealthCheck.too_slow])
+def test_canonical_json_round_trip_is_byte_identical(value: object) -> None:
+    first = canonical_json(value)
+    parsed = json.loads(first)
+
+    assert canonical_json(parsed) == first
+
+
+@given(st.dictionaries(UNICODE_TEXT, JSON_VALUES, max_size=12))
+def test_canonical_json_ignores_dictionary_insertion_order(
+    value: dict[str, object],
+) -> None:
+    reversed_value = dict(reversed(list(value.items())))
+
+    assert canonical_json(value) == canonical_json(reversed_value)

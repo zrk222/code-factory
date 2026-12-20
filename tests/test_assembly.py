@@ -103,8 +103,6 @@ from factoryline.cdte import (
     resolve_conflict,
 )
 import math
-import string
-from hypothesis import HealthCheck, given, settings, strategies as st
 from factoryline.enterprise_receipts import EnterpriseReceiptError, canonical_json
 import textwrap
 from factoryline.capability_evidence import (
@@ -5113,50 +5111,6 @@ def test_receipt_stage_keeps_spec_and_plan_proof_keys_distinct():
     assert receipt_stage("specline", ["gate", "spec", "feature"]) == "gate-spec"
     assert receipt_stage("specline", ["gate", "plan", "feature"]) == "gate-plan"
     assert receipt_stage("forgeline", ["arch_gate", "feature"]) == "arch-gate"
-
-
-UNICODE_TEXT = st.text(
-    alphabet=string.ascii_letters + string.digits + " -_./", max_size=24
-)
-JSON_SCALARS = st.one_of(
-    st.none(),
-    st.booleans(),
-    st.integers(min_value=-(10**12), max_value=10**12),
-    st.floats(
-        min_value=-1_000_000.0,
-        max_value=1_000_000.0,
-        allow_nan=False,
-        allow_infinity=False,
-        width=32,
-    ),
-    UNICODE_TEXT,
-)
-JSON_VALUES = st.recursive(
-    JSON_SCALARS,
-    lambda children: st.one_of(
-        st.lists(children, max_size=3),
-        st.dictionaries(UNICODE_TEXT, children, max_size=3),
-    ),
-    max_leaves=4,
-)
-
-
-@given(JSON_VALUES)
-@settings(suppress_health_check=[HealthCheck.too_slow])
-def test_canonical_json_round_trip_is_byte_identical(value: object) -> None:
-    first = canonical_json(value)
-    parsed = json.loads(first)
-
-    assert canonical_json(parsed) == first
-
-
-@given(st.dictionaries(UNICODE_TEXT, JSON_VALUES, max_size=12))
-def test_canonical_json_ignores_dictionary_insertion_order(
-    value: dict[str, object],
-) -> None:
-    reversed_value = dict(reversed(list(value.items())))
-
-    assert canonical_json(value) == canonical_json(reversed_value)
 
 
 @pytest.mark.parametrize(
