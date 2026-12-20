@@ -16,7 +16,7 @@ from factoryline.combine import (
     seal_combine_task,
     verify_combine_scoreboard,
 )
-from test_agent_license import AGENT, _passport, _record
+from test_agentic_control import AGENT, _passport, _record
 
 
 def test_changed_production_sources_limits_to_python_and_local_changes(

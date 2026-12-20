@@ -4,7 +4,6 @@ import subprocess
 import json
 import hashlib
 from pathlib import Path
-
 import pytest
 from factoryline.cli import main
 from factoryline.agentic_control import (
@@ -52,6 +51,55 @@ from factoryline.agentic_control import (
     create_orchestrator_plan,
     verify_orchestrator_plan,
 )
+from hashlib import sha256
+from factoryline.agent_contract import (
+    AgentContractError,
+    validate_agent_contract,
+    validate_verifier_attestation,
+)
+from factoryline.agui import (
+    AguiError,
+    build_release_completed_event,
+    build_release_interrupt_event,
+    build_review_events,
+    validate_agui_events,
+)
+from factoryline.mcp_mrt import release_gate_input_required
+from datetime import datetime, timedelta, timezone
+from factoryline.agent_license import (
+    AgentLicenseError,
+    admission_license_decision,
+    derive_license,
+    issue_license,
+    license_projection,
+    load_governed_runs,
+    normalize_agent_identity,
+    record_bound_governed_event,
+    record_governed_run,
+    seal_license,
+    verify_license,
+)
+from factoryline.loop_passport import build_loop_passport, init_loop, load_manifest
+from factoryline.run_admission import AdmissionError, prepare_admission
+import copy
+import sys
+from factoryline.agent_proof_bridge import (
+    BOUND_MARKER,
+    MCP_MARKER,
+    AgentProofBridgeError,
+    agent_handoff_brief,
+    agent_proof_projection,
+    import_external_review_claims,
+    import_agent_proof,
+    _external_predicate_identity,
+    provider_template,
+    verify_agent_proof,
+    _mark_external_case_outcome_conflicts,
+)
+from factoryline.graph_ops import graph_ops_snapshot
+from factoryline.oracle_firewall import capture_intent_handoff, seal_oracle_contract
+from factoryline.semantic_authority import seal_authority_lease, seal_semantic_handoff
+from test_intake_admission import _intake
 
 
 def _coordinator_identity(nonce="a" * 32, pid=123):
@@ -3589,3 +3637,1554 @@ def test_stop_gate_blocks_done_while_hollow_mutants_survive(
     monkeypatch.setattr(cda, "_lane_merge_base", lambda root, base: (base, "abc"))
     run["survivors"] = []
     assert _stop_gate(tmp_path, capsys, monkeypatch, transcript) == {}
+
+
+# Consolidated tests from tests/test_agentic_control.py
+
+
+def test_trace_evaluation_native_mcp_and_current_dashboard_projection(tmp_path):
+    from test_analysis_evidence import _span_fixture
+
+    from factoryline.analysis_evidence import trace_evaluation_status
+    from factoryline.mcp import dispatch
+    from factoryline.runtime_audit_common import canonical_bytes
+
+    request, _ = _span_fixture(tmp_path)
+    raw = canonical_bytes(request)
+    (tmp_path / "request.json").write_bytes(raw)
+    response = dispatch(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "factory.evaluate_trace",
+                "arguments": {
+                    "request_path": "request.json",
+                    "request_sha256": sha256(raw).hexdigest(),
+                    "kind": "spans",
+                },
+            },
+        },
+        tmp_path,
+    )
+    result = json.loads(response["result"]["content"][0]["text"])
+    assert result["state"] == "PASS"
+    assert result["authority"] == "none"
+    receipt = canonical_bytes(result)
+    (tmp_path / "evaluation.json").write_bytes(receipt)
+    directory = tmp_path / ".factory" / "trace-evaluation"
+    directory.mkdir(parents=True)
+    manifest = {
+        "schema": "factory.trace-evaluation-manifest.v1",
+        "kind": "spans",
+        "request": {"path": "request.json", "sha256": sha256(raw).hexdigest()},
+        "receipt": {"path": "evaluation.json", "sha256": sha256(receipt).hexdigest()},
+    }
+    (directory / "latest.json").write_bytes(canonical_bytes(manifest))
+    projection = trace_evaluation_status(tmp_path)
+    assert projection["state"] == "PASS"
+    assert projection["metrics"]["span_count"] == 1
+    assert projection["metrics"]["actual_cost_usd"] is None
+    (tmp_path / "src" / "sample.py").write_text("VALUE = 2\n")
+    stale = trace_evaluation_status(tmp_path)
+    assert stale["state"] == "INCOMPLETE"
+    assert stale["metrics"] == {}
+
+
+def test_trace_evaluation_ui_and_junie_preserve_unknowns_and_boundaries(tmp_path):
+    from factoryline.analysis_evidence import trace_evaluation_status
+    from factoryline.studio import _studio_html
+
+    assert trace_evaluation_status(tmp_path)["state"] == "MISSING"
+    html = _studio_html("local-test-token")
+    assert "Trace evaluation: evidence and gaps" in html
+    assert "renderTraceEvaluation(payload.trace_evaluation)" in html
+    assert "renderTraceEvaluation({state:'UNAVAILABLE',metrics:{}" in html
+    manifest = json.loads(
+        (Path(__file__).parents[1] / "factoryline/data/junie_pack.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert manifest["trace_evaluation"]["native_tool"] == "factory.evaluate_trace"
+    assert (
+        "cannot clear deterministic failures" in manifest["trace_evaluation"]["limits"]
+    )
+
+
+def _contract():
+    digest = "a" * 64
+    return {
+        "schema": "factory.agent-contract.v2",
+        "id": "planner-v2",
+        "role": "planner",
+        "context": {
+            "recipe_id": "recipe.plan",
+            "digest": digest,
+            "max_tokens": 12000,
+            "sources": ["spec", "policy"],
+        },
+        "model": {
+            "id": "model-balanced",
+            "tier": "balanced",
+            "max_latency_ms": 5000,
+            "max_cost_usd": 0.5,
+            "capabilities": ["json"],
+            "privacy_class": "restricted",
+        },
+        "prompt": {"id": "planner", "version": "2", "digest": digest},
+        "tools": {"allow": ["read_repo"], "deny": ["network"]},
+        "harness": {
+            "context_wall": "isolated",
+            "subagents": [],
+            "permissions": ["read"],
+        },
+        "handoff": {
+            "input_schema": "factory.plan.input.v1",
+            "output_schema": "factory.plan.output.v1",
+        },
+    }
+
+
+def test_contract_is_canonical_and_hash_bound(tmp_path: Path):
+    result = validate_agent_contract(_contract())
+    assert result["markers"] == ["AGENT_CONTRACT_BOUND"]
+    assert len(result["contract_digest"]) == 64
+    path = tmp_path / "agent.json"
+    import json
+
+    path.write_text(json.dumps(result), encoding="utf-8")
+    assert validate_agent_contract(path)["contract_digest"] == result["contract_digest"]
+
+
+@pytest.mark.parametrize(
+    "field", ["model", "context", "prompt", "tools", "harness", "handoff"]
+)
+def test_contract_rejects_missing_core5_seam(field: str):
+    value = _contract()
+    value.pop(field)
+    with pytest.raises(AgentContractError, match="AGENT_CONTRACT_INVALID"):
+        validate_agent_contract(value)
+
+
+def test_contract_rejects_rails_and_secrets():
+    value = _contract()
+    value["model"]["max_latency_ms"] = 5001
+    with pytest.raises(AgentContractError, match="AGENT_CONTRACT_RAILS_ENFORCED"):
+        validate_agent_contract(value)
+    value = _contract()
+    value["model"]["api_key"] = "secret"
+    with pytest.raises(AgentContractError, match="AGENT_CONTRACT_SECRET_FIELD"):
+        validate_agent_contract(value)
+
+
+def test_verifier_attestation_requires_distinct_fresh_isolated_adapter():
+    value = {
+        "schema": "factory.verifier-attestation.v1",
+        "mission_digest": "b" * 64,
+        "contract_digest": "c" * 64,
+        "creator_id": "creator-1",
+        "verifier_id": "verifier-1",
+        "verifier_context": ["mission.json", "candidate_diff", "evidence_manifest"],
+        "fresh_session": True,
+        "context_wall": "isolated",
+        "evidence_digest": "d" * 64,
+        "adapter_id": "adapter-local",
+    }
+    result = validate_verifier_attestation(
+        value, mission_digest="b" * 64, contract_digest="c" * 64
+    )
+    assert result["markers"] == ["VERIFIER_ADAPTER_ATTESTED"]
+    value["verifier_id"] = value["creator_id"]
+    with pytest.raises(AgentContractError, match="VERIFIER_IDENTITY_DISTINCT"):
+        validate_verifier_attestation(value)
+
+
+def test_studio_journey_ui_and_junie_exact_action_boundaries():
+    from factoryline.studio import _studio_html
+
+    html = _studio_html("local-test-token")
+    assert "Check current stages" in html
+    assert "Review build command" in html
+    assert "Review verification command" in html
+    assert "Run separately approved repair" in html
+    assert "plan_sha256:plan.plan_sha256" in html
+    assert "command_index:Number(command.value)" in html
+    assert "frame.setAttribute('sandbox','allow-scripts')" in html
+    assert "frame.setAttribute('referrerpolicy','no-referrer')" in html
+    assert "if(frame){frame.remove();frame=null;}" in html
+    assert "Agent connection details (your coding agent supplies these)" in html
+    manifest = json.loads(
+        (Path(__file__).parents[1] / "factoryline/data/junie_pack.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    actions = manifest["beginner_acceptance_workflow"]["studio_actions"]
+    assert actions["endpoint"] == "/api/journey"
+    assert actions["actions"] == ["status", "plan", "execute", "preview", "repair"]
+    assert "A passing command is not an application verdict" in actions["limits"]
+
+
+def test_studio_journey_wrapper_rejects_missing_locator_and_preserves_backend_result(
+    tmp_path, monkeypatch
+):
+    from factoryline import app_builder
+    from factoryline.studio import StudioRequestError, journey_from_studio
+
+    with pytest.raises(StudioRequestError, match="JOURNEY_REQUEST_INVALID"):
+        journey_from_studio(tmp_path, {"action": "execute"})
+    calls = []
+
+    def backend(root, payload):
+        calls.append(payload)
+        return {"stage": "verification", "ok": False, "cleanup_confirmed": True}
+
+    monkeypatch.setattr(app_builder, "studio_journey", backend)
+    request = {"action": "status", "binding_path": "bound.json", "owner": "owner"}
+    assert journey_from_studio(tmp_path, request)["ok"] is False
+    assert calls == [request]
+
+
+def test_review_events_are_deterministic_and_ordered() -> None:
+    status = {
+        "state": "INITIALIZED",
+        "marker": "FIRST_LAP_INITIALIZED",
+        "receipt_path": ".factory/first-lap/init.json",
+        "receipt_sha256": "a" * 64,
+        "stale_paths": [],
+        "next_actions": ["factory first-lap calibrate cases.json --root ."],
+        "claim_boundary": "Local metadata only.",
+        "authority": {"execution": False, "approval": False},
+    }
+    first = build_review_events(status, run_id="run-01", surface="mission_control")
+    assert first == build_review_events(
+        status, run_id="run-01", surface="mission_control"
+    )
+    assert [event["type"] for event in first] == [
+        "RUN_STARTED",
+        "STATE_SNAPSHOT",
+        "REVIEW_CARD",
+        "RUN_FINISHED",
+    ]
+    assert [event["sequence"] for event in first] == [0, 1, 2, 3]
+
+
+def test_review_events_reject_sensitive_fields() -> None:
+    with pytest.raises(AguiError) as error:
+        validate_agui_events(
+            [
+                {
+                    "schema": "factory.agui.events.v1",
+                    "runId": "run-01",
+                    "sequence": 0,
+                    "type": "RUN_STARTED",
+                    "payload": {"token": "secret"},
+                    "eventId": "bad",
+                    "payloadSha256": "bad",
+                },
+            ]
+        )
+    assert error.value.code in {"E_AGUI_SENSITIVE", "E_AGUI_HASH", "E_AGUI_BOUNDS"}
+
+
+def test_release_gate_interrupt_is_human_owned_and_bounded() -> None:
+    envelope = release_gate_input_required(
+        {
+            "feature": "checkout",
+            "state": "BLOCKED",
+            "classification": "proof_debt",
+            "blockers": [
+                {
+                    "lane": "failure_recovery",
+                    "code": "RETRY_NOT_PROVEN",
+                    "severity": "HIGH",
+                }
+            ],
+            "next_action": {"action": "inspect_receipt"},
+        }
+    )
+    event = build_release_interrupt_event(envelope, run_id="gate-01")
+    assert event["type"] == "INTERRUPT"
+    assert event["payload"]["humanOwned"] is True
+    assert event["payload"]["authority"]["release"] is False
+    assert "prompt" not in event["payload"]
+
+
+def test_release_completed_event_does_not_grant_release_authority() -> None:
+    event = build_release_completed_event(
+        {
+            "type": "completed",
+            "toolCallId": "release-gate:abc",
+            "status": "RELEASE_APPROVED",
+            "receiptHash": "sha256:" + "b" * 64,
+            "summary": "Local decision sealed.",
+        }
+    )
+    assert event["type"] == "RUN_FINISHED"
+    assert event["payload"]["humanOwned"] is True
+    assert event["payload"]["authority"]["release"] is False
+
+
+# Consolidated tests from tests/test_agentic_control.py
+
+AGENT = {
+    "schema": "factory.agent-identity.v1",
+    "subject": "agent-alpha",
+    "provider": "deepseek",
+    "model": "reasoner",
+}
+
+
+def test_declared_agent_identity_is_stable_and_rejects_digest_drift():
+    normalized = normalize_agent_identity(AGENT)
+    assert normalize_agent_identity(normalized) == normalized
+    with pytest.raises(AgentLicenseError, match="identity_sha256"):
+        normalize_agent_identity({**normalized, "identity_sha256": "0" * 64})
+
+
+def test_empty_governed_ledger_cannot_project_an_available_license(tmp_path: Path):
+    assert load_governed_runs(tmp_path, agent=AGENT) == []
+    projection = license_projection(tmp_path)
+    assert projection["available"] is False
+    assert projection["licenses"] == []
+    assert all(value is False for value in projection["authority"].values())
+
+
+def _passport(root: Path, autonomy: str = "human_controlled") -> Path:
+    manifest = Path(init_loop(root, "agent-license-loop", "platform-team")["path"])
+    if autonomy != "human_controlled":
+        payload = load_manifest(manifest)
+        payload["autonomy"] = autonomy
+        if autonomy == "supervised":
+            payload["validators"] = {"pre": ["pre"], "post": ["post"], "invariant": []}
+        if autonomy == "autonomous":
+            payload["workspace"]["mode"] = "ephemeral"
+            payload["validators"] = {
+                "pre": ["pre"],
+                "post": ["post"],
+                "invariant": ["invariant"],
+            }
+        manifest.write_text(json.dumps(payload), encoding="utf-8")
+    return Path(build_loop_passport(root, manifest)["paths"]["json"])
+
+
+def _request(root: Path, identity: dict[str, str], identifier: str) -> Path:
+    path = root / ".factory" / "requests" / f"{identifier}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "schema": "factory.run-admission.request.v1",
+                "id": identifier,
+                "valid_until": (
+                    datetime.now(timezone.utc) + timedelta(minutes=30)
+                ).isoformat(),
+                "trigger": {"type": "manual"},
+                "actions": ["read_repository"],
+                "paths": ["."],
+                "budget": {
+                    "max_iterations": 1,
+                    "max_wall_seconds": 900,
+                    "max_tokens": 0,
+                    "max_cost_usd": 0,
+                },
+                "approvals": [],
+                "agent": identity,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _record(
+    root: Path,
+    passport: Path,
+    identity: dict[str, str],
+    identifier: str,
+    *,
+    passed: bool = True,
+    failures: list[str] | None = None,
+    task_id: str | None = None,
+) -> dict:
+    request = _request(root, identity, identifier)
+    admission = prepare_admission(root, passport, request)
+    receipt_dir = root / ".factory" / "license-fixtures"
+    receipt_dir.mkdir(parents=True, exist_ok=True)
+    result = receipt_dir / f"{identifier}-result.json"
+    verifier = receipt_dir / f"{identifier}-verifier.json"
+    result.write_text(
+        json.dumps({"marker": "WORKER_RESULT", "id": identifier}), encoding="utf-8"
+    )
+    verifier.write_text(
+        json.dumps({"marker": "INDEPENDENT_VERIFICATION", "id": identifier}),
+        encoding="utf-8",
+    )
+    event = receipt_dir / f"{identifier}-event.json"
+    event.write_text(
+        json.dumps(
+            {
+                "schema": "factory.agent-run.v1",
+                "id": identifier,
+                "agent": identity,
+                "task_id": task_id,
+                "admission": admission["path"],
+                "result_receipt": str(result.relative_to(root)),
+                "verification": {
+                    "subject": "reviewer-beta",
+                    "receipt": str(verifier.relative_to(root)),
+                },
+                "passed": passed,
+                "failure_classes": failures or [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return record_governed_run(root, event)
+
+
+def test_clean_current_governed_runs_earn_scoped_autonomy_and_hash_verify(
+    tmp_path: Path,
+):
+    passport = _passport(tmp_path)
+    for index in range(20):
+        _record(tmp_path, passport, AGENT, f"run-{index:02d}")
+
+    derived = derive_license(tmp_path, AGENT)
+    issued = issue_license(tmp_path, AGENT)
+
+    assert derived["tier"] == "autonomous"
+    assert derived["allowed_paths"] == ["."]
+    assert derived["evidence"]["current_governed_event_count"] == 20
+    assert verify_license(Path(issued["path"]))["ok"] is True
+    assert derived["identity_provenance"] == "declared_in_admission_packet"
+
+
+def test_record_bound_governed_event_is_idempotent_for_exact_admission_binding(
+    tmp_path: Path,
+):
+    passport = _passport(tmp_path)
+    recorded = _record(tmp_path, passport, AGENT, "bound-run")
+
+    replay = record_bound_governed_event(tmp_path, recorded["event"])
+
+    assert replay["marker"] == "AGENT_LICENSE_EVENT_ALREADY_RECORDED"
+    assert replay["event"]["event_sha256"] == recorded["event"]["event_sha256"]
+
+
+def test_admission_license_decision_returns_declared_cap_and_rejects_unknown_autonomy(
+    tmp_path: Path,
+):
+    request = {"agent": AGENT}
+
+    decision = admission_license_decision(
+        tmp_path, {"autonomy": "human_controlled"}, request
+    )
+
+    assert decision is not None and decision["tier"] == "human_controlled"
+    assert admission_license_decision(tmp_path, {}, {}) is None
+    with pytest.raises(AgentLicenseError) as error:
+        admission_license_decision(tmp_path, {"autonomy": "unbounded"}, request)
+    assert error.value.code == "E_LICENSE_EXCEEDED"
+
+
+def test_seal_license_requires_verified_license_and_binds_receipt_v2(tmp_path: Path):
+    passport = _passport(tmp_path)
+    for index in range(3):
+        _record(tmp_path, passport, AGENT, f"seal-run-{index}")
+    issued = issue_license(tmp_path, AGENT)
+    from factoryline.enterprise_receipts import generate_key_material
+
+    keys = generate_key_material(
+        out_dir=tmp_path / "seal-keys",
+        keyid="license-seal",
+        identity="https://example.test/license-workflow",
+        issuer="https://issuer.example.test",
+    )
+
+    sealed = seal_license(
+        Path(issued["path"]),
+        private_key_path=Path(keys["private_key"]),
+        keyid=keys["keyid"],
+        identity=keys["identity"],
+        issuer=keys["issuer"],
+        tenant_id="tenant-a",
+        out=tmp_path / "sealed-license.dsse.json",
+    )
+
+    assert sealed["marker"] == "AGENT_LICENSE_SEALED"
+    assert sealed["authority"]["signing"] is True
+    assert Path(sealed["path"]).is_file()
+
+
+def test_severe_failure_writes_incident_and_demotes_immediately(tmp_path: Path):
+    passport = _passport(tmp_path)
+    for index in range(20):
+        _record(tmp_path, passport, AGENT, f"run-{index:02d}")
+    severe = _record(
+        tmp_path, passport, AGENT, "run-99", passed=False, failures=["hollow_test"]
+    )
+
+    derived = derive_license(tmp_path, AGENT)
+
+    assert severe["incident_path"]
+    assert Path(severe["incident_path"]).is_file()
+    assert derived["tier"] == "human_controlled"
+    assert derived["reason"] == "SEVERE_FAILURE_DEMOTION"
+
+
+def test_record_requires_independent_verifier_without_writing_event(tmp_path: Path):
+    passport = _passport(tmp_path)
+    request = _request(tmp_path, AGENT, "run-one")
+    admission = prepare_admission(tmp_path, passport, request)
+    fixture = tmp_path / ".factory" / "fixture.json"
+    fixture.write_text("{}", encoding="utf-8")
+    event = tmp_path / ".factory" / "event.json"
+    event.write_text(
+        json.dumps(
+            {
+                "schema": "factory.agent-run.v1",
+                "id": "run-one",
+                "agent": AGENT,
+                "task_id": None,
+                "admission": admission["path"],
+                "result_receipt": ".factory/fixture.json",
+                "verification": {
+                    "subject": "agent-alpha",
+                    "receipt": ".factory/fixture.json",
+                },
+                "passed": True,
+                "failure_classes": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(AgentLicenseError) as raised:
+        record_governed_run(tmp_path, event)
+
+    assert raised.value.code == "E_LICENSE_VERIFIER_NOT_INDEPENDENT"
+    assert (
+        not list((tmp_path / ".factory" / "agent-licenses" / "events").glob("*.json"))
+        if (tmp_path / ".factory" / "agent-licenses" / "events").exists()
+        else True
+    )
+
+
+def test_admission_caps_declared_agent_autonomy_by_license(tmp_path: Path):
+    passport = _passport(tmp_path, "autonomous")
+    with pytest.raises(AdmissionError) as raised:
+        prepare_admission(
+            tmp_path, passport, _request(tmp_path, AGENT, "autonomy-request")
+        )
+
+    assert raised.value.code == "E_LICENSE_EXCEEDED"
+
+
+# Consolidated tests from tests/test_agentic_control.py
+
+AGENT_agent_proof_bridge = {
+    "schema": "factory.agent-identity.v1",
+    "subject": "portable-worker",
+    "provider": "declared",
+    "model": "declared-model",
+}
+
+
+def _sha(value: object) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _write(path: Path, value: object) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2), encoding="utf-8")
+    return path
+
+
+def _contract_agent_proof_bridge(root: Path) -> Path:
+    existing = root / ".factory" / "oracles" / "contracts" / "bridge-checkout.json"
+    if existing.is_file():
+        return existing
+    intent = root / "briefs" / "intent.md"
+    source = root / "src" / "checkout.py"
+    intent.parent.mkdir(parents=True, exist_ok=True)
+    source.parent.mkdir(parents=True, exist_ok=True)
+    intent.write_text(
+        "Checkout completes valid orders and never exposes private account data.\n",
+        encoding="utf-8",
+    )
+    source.write_text(
+        "def checkout(order):\n    return bool(order)\n", encoding="utf-8", newline="\n"
+    )
+    handoff = capture_intent_handoff(
+        root,
+        intent,
+        AGENT_agent_proof_bridge,
+        "bridge-intake",
+        Path(".factory/oracles/handoffs/bridge-intake.json"),
+    )
+    payload = {
+        "schema": "factory.oracle-contract-input.v1",
+        "id": "bridge-checkout",
+        "version": 1,
+        "approved_by": "Release Owner",
+        "approval_rationale": "Original intent and negative boundary reviewed.",
+        "scope_paths": ["src"],
+        "handoff": handoff["path"],
+        "sources": [],
+        "requirements": [
+            {
+                "id": "complete",
+                "statement": "Valid checkout completes.",
+                "origin": "human_confirmed",
+                "effect": "blocking",
+                "source_id": "original-intent",
+                "critical": True,
+            }
+        ],
+        "forbidden_behaviors": [
+            {
+                "id": "private",
+                "statement": "Private account data is never exposed.",
+                "origin": "human_confirmed",
+                "effect": "blocking",
+                "source_id": "original-intent",
+                "critical": True,
+            }
+        ],
+        "gates": [
+            {
+                "id": "quality",
+                "statement": "Quality reaches approved threshold.",
+                "origin": "trusted_source",
+                "effect": "blocking",
+                "source_id": "original-intent",
+                "critical": True,
+                "comparison": "gte",
+                "value": 95,
+            }
+        ],
+        "exceptions": [
+            {
+                "id": "offline",
+                "statement": "Offline evidence remains advisory until review.",
+                "origin": "human_confirmed",
+                "effect": "advisory",
+                "source_id": "original-intent",
+                "critical": False,
+            }
+        ],
+        "negative_cases": [
+            {
+                "id": "bad-order",
+                "statement": "Invalid order does not complete.",
+                "origin": "human_confirmed",
+                "effect": "blocking",
+                "source_id": "original-intent",
+                "critical": True,
+            }
+        ],
+        "invariants": [
+            {
+                "id": "scope",
+                "statement": "Only sealed scope changes.",
+                "origin": "trusted_source",
+                "effect": "blocking",
+                "source_id": "original-intent",
+                "critical": True,
+            }
+        ],
+        "tests": [
+            {
+                "id": "checkout-test",
+                "statement": "Rejected-order path is tested.",
+                "origin": "human_confirmed",
+                "effect": "blocking",
+                "source_id": "original-intent",
+                "critical": True,
+                "path": "tests/test_checkout.py",
+            }
+        ],
+    }
+    return (
+        root
+        / seal_oracle_contract(
+            root,
+            _write(root / "oracle-input.json", payload),
+            Path(".factory/oracles/contracts/bridge-checkout.json"),
+        )["path"]
+    )
+
+
+def _workflow() -> dict[str, object]:
+    nodes = [
+        {"id": "plan", "kind": "planner"},
+        {"id": "build", "kind": "worker"},
+        {"id": "verify", "kind": "validator"},
+    ]
+    edges = [{"from": "plan", "to": "build"}, {"from": "build", "to": "verify"}]
+    return {
+        "id": "portable-checkout",
+        "definition_sha256": _digest("definition"),
+        "topology_sha256": _sha(
+            {
+                "nodes": sorted(nodes, key=lambda item: item["id"]),
+                "edges": sorted(edges, key=lambda item: (item["from"], item["to"])),
+            }
+        ),
+        "nodes": nodes,
+        "edges": edges,
+    }
+
+
+def _profile(provider: str) -> dict[str, object]:
+    value: dict[str, object] = {
+        "session_id": "session-1",
+        "runtime_sha256": _digest("runtime"),
+        "tool_manifest_sha256": _digest("tools"),
+    }
+    if provider == "eve":
+        value.update(
+            {
+                "workflow_id": "eve-flow",
+                "checkpoint_id": "checkpoint-1",
+                "checkpoint_sha256": _digest("checkpoint-1"),
+                "deployment_commit_sha": "a" * 40,
+            }
+        )
+    elif provider == "junie":
+        value.update(
+            {
+                "mission_sha256": _digest("mission"),
+                "action_policy_sha256": _digest("actions"),
+                "change_list_sha256": _digest("change-list"),
+            }
+        )
+    elif provider == "grok_build":
+        value.update(
+            {
+                "stream_sha256": _digest("stream"),
+                "mode": "headless",
+                "permission_policy_sha256": _digest("policy"),
+            }
+        )
+    elif provider == "coderabbit":
+        value.update(
+            {
+                "review_output_sha256": _digest("review-jsonl"),
+                "review_mode": "agent",
+                "base_commit_sha": "b" * 40,
+                "head_commit_sha": "c" * 40,
+                "finding_count": 2,
+            }
+        )
+    elif provider == "devin":
+        value.update(
+            {
+                "task_sha256": _digest("task"),
+                "result_sha256": _digest("result"),
+                "base_commit_sha": "d" * 40,
+                "head_commit_sha": "e" * 40,
+                "permission_profile_sha256": _digest("permissions"),
+            }
+        )
+    return value
+
+
+def _envelope(
+    root: Path, *, provider: str = "eve", run_id: str = "run-1", surface: str = "visual"
+) -> dict[str, object]:
+    contract = _contract_agent_proof_bridge(root)
+    value = json.loads(contract.read_text(encoding="utf-8"))
+    before, after = (
+        root / ".factory" / "evidence" / f"{run_id}-before.txt",
+        root / ".factory" / "evidence" / f"{run_id}-after.txt",
+    )
+    before.parent.mkdir(parents=True, exist_ok=True)
+    before.write_text("before\n", encoding="utf-8")
+    after.write_text("after\n", encoding="utf-8")
+    return {
+        "schema": "factory.agent-proof-envelope.v1",
+        "envelope_id": f"envelope-{run_id}",
+        "provider": provider,
+        "run_id": run_id,
+        "status": "completed",
+        "agent": AGENT_agent_proof_bridge,
+        "autonomy": "supervised",
+        "isolation": "declared_worktree",
+        "scope_paths": ["src"],
+        "surface": surface,
+        "oracle": {
+            "contract_path": contract.relative_to(root).as_posix(),
+            "contract_sha256": value["contract_sha256"],
+        },
+        "workflow": _workflow(),
+        "source_preconditions": [
+            {
+                "path": "src/checkout.py",
+                "sha256": _digest("def checkout(order):\n    return bool(order)\n"),
+            }
+        ],
+        "evidence_pairs": [
+            {
+                "id": "before-after",
+                "kind": "visual" if surface == "visual" else "logic",
+                "before_path": before.relative_to(root).as_posix(),
+                "after_path": after.relative_to(root).as_posix(),
+                "before_sha256": hashlib.sha256(before.read_bytes()).hexdigest(),
+                "after_sha256": hashlib.sha256(after.read_bytes()).hexdigest(),
+                "claim_sha256": _digest("claim"),
+            }
+        ],
+        "provider_receipt": _profile(provider),
+    }
+
+
+def _import(
+    root: Path, envelope: dict[str, object], filename: str = "envelope.json"
+) -> dict[str, object]:
+    source = _write(root / filename, envelope)
+    return import_agent_proof(root, source.relative_to(root))
+
+
+def _semantic_binding(root: Path, suffix: str = "bridge") -> dict[str, str]:
+    contract = _contract_agent_proof_bridge(root)
+    contract_value = json.loads(contract.read_text(encoding="utf-8"))
+    handoff_input = _write(
+        root / "semantic-handoff-input.json",
+        {
+            "schema": "factory.semantic-handoff-input.v1",
+            "id": "bridge-handoff",
+            "oracle_contract": contract.relative_to(root).as_posix(),
+            "sender": AGENT_agent_proof_bridge,
+            "receiver": AGENT_agent_proof_bridge,
+            "performative": "REQUEST",
+            "goal": "Inspect the exact checkout evidence envelope.",
+            "context_urn": "urn:factory:checkout:v1",
+            "context_source_id": "original-intent",
+            "scope_paths": ["src"],
+            "allowed_actions": ["inspect"],
+            "epistemic": {
+                "known": [
+                    {
+                        "id": "intent",
+                        "statement": "The source-bound contract forbids private-data exposure.",
+                        "source_id": "original-intent",
+                    }
+                ],
+                "unknown": [
+                    {
+                        "id": "provider",
+                        "statement": "Provider runtime state is not in the local receipt.",
+                        "impact": "No provider claim.",
+                        "blocking": False,
+                    }
+                ],
+                "uncertain": [
+                    {
+                        "id": "sandbox",
+                        "statement": "Declared isolation is not verified sandbox proof.",
+                        "impact": "Keep runtime proof separate.",
+                    }
+                ],
+                "capability_limits": [
+                    "This local envelope reader cannot call the provider or release code."
+                ],
+            },
+        },
+    )
+    handoff = seal_semantic_handoff(
+        root, handoff_input, Path(f".factory/semantic-authority/handoffs/{suffix}.json")
+    )
+    lease_input = _write(
+        root / "semantic-lease-input.json",
+        {
+            "schema": "factory.authority-lease-input.v1",
+            "id": "bridge-lease",
+            "handoff": handoff["path"],
+            "delegatee": AGENT_agent_proof_bridge,
+            "scope_paths": ["src"],
+            "allowed_actions": ["inspect"],
+            "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=30))
+            .replace(microsecond=0)
+            .isoformat()
+            .replace("+00:00", "Z"),
+            "approval_origin": "human_confirmed",
+            "approved_by": "Release Owner",
+            "rationale": "Bound evidence intake only.",
+        },
+    )
+    lease = seal_authority_lease(
+        root, lease_input, Path(f".factory/semantic-authority/leases/{suffix}.json")
+    )
+    assert (
+        lease["handoff"]["oracle_contract_sha256"] == contract_value["contract_sha256"]
+    )
+    return {
+        "lease_path": lease["path"],
+        "lease_sha256": lease["lease_sha256"],
+        "action_id": "inspect-envelope",
+        "action": "inspect",
+        "context_urn": "urn:factory:checkout:v1",
+    }
+
+
+@pytest.mark.parametrize(
+    "provider", ["eve", "junie", "grok_build", "coderabbit", "devin", "generic"]
+)
+def test_profiles_bind_hash_only_portable_evidence(
+    provider: str, tmp_path: Path
+) -> None:
+    receipt = _import(tmp_path, _envelope(tmp_path, provider=provider))
+    assert receipt["marker"] == BOUND_MARKER
+    assert receipt["provider"] == provider
+    assert all(value is False for value in receipt["authority"].values())
+    assert verify_agent_proof(tmp_path, Path(receipt["path"]))["ok"] is True
+    projection = agent_proof_projection(tmp_path)
+    assert projection["marker"] == MCP_MARKER
+    assert projection["providers"][provider] == 1
+
+
+def test_bridge_can_require_an_authoritative_intake_binding(tmp_path: Path) -> None:
+    intake_path, _ = _intake(tmp_path, scope=["src"])
+    intake = json.loads(intake_path.read_text(encoding="utf-8"))
+    envelope = _envelope(tmp_path, provider="junie", run_id="intake-bound")
+    envelope["intake_parameters"] = {
+        "path": intake_path.relative_to(tmp_path).as_posix(),
+        "parameter_sha256": intake["parameter_sha256"],
+    }
+
+    receipt = _import(tmp_path, envelope, "intake-bound.json")
+
+    assert (
+        receipt["intake_parameters"]["parameter_sha256"] == intake["parameter_sha256"]
+    )
+    assert verify_agent_proof(tmp_path, Path(receipt["path"]))["ok"] is True
+
+
+def test_bridge_rejects_advisory_intake_binding(tmp_path: Path) -> None:
+    intake_path, _ = _intake(tmp_path, scope=["src"], advisory=True)
+    intake = json.loads(intake_path.read_text(encoding="utf-8"))
+    envelope = _envelope(tmp_path, provider="junie", run_id="advisory-intake")
+    envelope["intake_parameters"] = {
+        "path": intake_path.relative_to(tmp_path).as_posix(),
+        "parameter_sha256": intake["parameter_sha256"],
+    }
+
+    with pytest.raises(AgentProofBridgeError) as raised:
+        _import(tmp_path, envelope, "advisory-intake.json")
+    assert raised.value.code == "E_INTAKE_BINDING_ADVISORY"
+
+
+def test_graph_ops_projects_agent_bridge_as_read_only_handoff_evidence(
+    tmp_path: Path,
+) -> None:
+    _import(tmp_path, _envelope(tmp_path, provider="junie"))
+
+    snapshot = graph_ops_snapshot(tmp_path)
+
+    assert snapshot["agent_proof_bridge"]["bound_count"] == 1
+    assert snapshot["facts"]["agent_bridge_bound_count"] == 1
+    assert "GRAPH_OPS_AGENT_PROOF_BRIDGE_READ_ONLY" in snapshot["markers"]
+    kinds = {node["kind"] for node in snapshot["nodes"]}
+    assert {
+        "agent_contract",
+        "agent_provider",
+        "agent_workflow",
+        "agent_run",
+        "agent_evidence",
+    } <= kinds
+    assert all(
+        node["facts"]["authority"]["execution"] is False
+        for node in snapshot["nodes"]
+        if node["kind"].startswith("agent_")
+    )
+
+
+def test_agent_bridge_can_bind_imported_evidence_to_an_active_semantic_lease(
+    tmp_path: Path,
+) -> None:
+    envelope = _envelope(tmp_path, provider="junie")
+    envelope["semantic_authority"] = _semantic_binding(tmp_path)
+    receipt = _import(tmp_path, envelope)
+    assert receipt["semantic_authority"]["bound"] is True
+    assert agent_proof_projection(tmp_path)["semantic_authority_bound_count"] == 1
+
+    invalid = _envelope(tmp_path, provider="junie", run_id="invalid")
+    binding = _semantic_binding(tmp_path, "invalid")
+    binding["action"] = "repair"
+    invalid["semantic_authority"] = binding
+    with pytest.raises(AgentProofBridgeError) as rejected:
+        _import(tmp_path, invalid, "invalid-semantic.json")
+    assert rejected.value.code == "E_AGENT_BRIDGE_SEMANTIC_AUTHORITY"
+
+
+def test_agent_bridge_rejects_a_receipt_when_its_semantic_lease_is_expired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    envelope = _envelope(tmp_path, provider="junie")
+    envelope["semantic_authority"] = _semantic_binding(tmp_path)
+    receipt = _import(tmp_path, envelope)
+    assert verify_agent_proof(tmp_path, Path(receipt["path"]))["ok"] is True
+    import factoryline.semantic_authority as semantic_module
+
+    future = datetime.now(timezone.utc) + timedelta(hours=1)
+    monkeypatch.setattr(semantic_module, "_now", lambda: future)
+    checked = verify_agent_proof(tmp_path, Path(receipt["path"]))
+    assert checked["ok"] is False
+    assert checked["reason"] == "semantic_authority_stale"
+
+
+def test_bridge_fails_closed_for_private_content_scope_and_visual_proof_gaps(
+    tmp_path: Path,
+) -> None:
+    envelope = _envelope(tmp_path)
+    envelope["raw_prompt"] = "not allowed"
+    with pytest.raises(AgentProofBridgeError) as raised:
+        _import(tmp_path, envelope)
+    assert raised.value.code == "E_AGENT_BRIDGE_PRIVATE_FIELD"
+
+    envelope = _envelope(tmp_path)
+    envelope["scope_paths"] = ["admin"]
+    with pytest.raises(AgentProofBridgeError) as raised:
+        _import(tmp_path, envelope)
+    assert raised.value.code == "E_AGENT_BRIDGE_SCOPE_ESCAPE"
+
+    envelope = _envelope(tmp_path)
+    envelope["evidence_pairs"][0]["kind"] = "logic"
+    with pytest.raises(AgentProofBridgeError) as raised:
+        _import(tmp_path, envelope)
+    assert raised.value.code == "E_AGENT_BRIDGE_EVIDENCE_UNVERIFIED"
+    assert not (tmp_path / ".factory" / "agent-bridges").exists()
+
+
+def test_bridge_rejects_missing_or_hash_mismatched_before_after_artifacts(
+    tmp_path: Path,
+) -> None:
+    envelope = _envelope(tmp_path)
+    envelope["evidence_pairs"][0]["after_path"] = "evidence/missing.png"
+    with pytest.raises(AgentProofBridgeError) as raised:
+        _import(tmp_path, envelope)
+    assert raised.value.code == "E_AGENT_BRIDGE_EVIDENCE_UNVERIFIED"
+
+    envelope = _envelope(tmp_path, run_id="changed")
+    (tmp_path / envelope["evidence_pairs"][0]["after_path"]).write_text(
+        "tampered\n", encoding="utf-8"
+    )
+    with pytest.raises(AgentProofBridgeError) as raised:
+        _import(tmp_path, envelope)
+    assert raised.value.code == "E_AGENT_BRIDGE_EVIDENCE_UNVERIFIED"
+
+
+def test_eve_resume_requires_exact_provider_checkpoint_and_oracle_binding(
+    tmp_path: Path,
+) -> None:
+    first = _import(
+        tmp_path, _envelope(tmp_path, provider="eve", run_id="run-1"), "first.json"
+    )
+    resumed = _envelope(tmp_path, provider="eve", run_id="run-2")
+    profile = resumed["provider_receipt"]
+    resumed["resume"] = {
+        "prior_receipt": first["path"],
+        "prior_run_id": "run-1",
+        "checkpoint_id": profile["checkpoint_id"],
+        "checkpoint_sha256": profile["checkpoint_sha256"],
+        "provider_receipt_sha256": _sha(first["provider_receipt"]),
+    }
+    receipt = _import(tmp_path, resumed, "resumed.json")
+    assert receipt["resume"]["recovery_action"] == "human_reviewed_fork"
+
+    divergent = copy.deepcopy(resumed)
+    divergent["run_id"] = "run-3"
+    divergent["envelope_id"] = "envelope-run-3"
+    divergent["resume"]["checkpoint_sha256"] = _digest("other")
+    with pytest.raises(AgentProofBridgeError) as raised:
+        _import(tmp_path, divergent, "divergent.json")
+    assert raised.value.code == "E_AGENT_BRIDGE_RESUME_DIVERGENCE"
+
+
+def test_templates_are_secret_free_and_no_provider_runtime_dependency() -> None:
+    for provider in ("eve", "junie", "grok_build", "coderabbit", "devin", "generic"):
+        template = provider_template(provider)
+        assert template["provider"] == provider
+        assert all(value is False for value in template["authority"].values())
+    source = (
+        Path(__file__).parents[1] / "factoryline" / "agent_proof_bridge.py"
+    ).read_text(encoding="utf-8")
+    for forbidden in (
+        "import subprocess",
+        "import requests",
+        "import httpx",
+        "import socket",
+    ):
+        assert forbidden not in source
+
+
+def test_handoff_brief_replays_sealed_intent_for_worker_and_human_without_authority(
+    tmp_path: Path,
+) -> None:
+    contract = _contract_agent_proof_bridge(tmp_path)
+    brief = agent_handoff_brief(tmp_path, contract.relative_to(tmp_path))
+
+    assert brief["marker"] == "AGENT_HANDOFF_BRIEF_READ_ONLY"
+    assert (
+        brief["contract"]["contract_sha256"]
+        == json.loads(contract.read_text(encoding="utf-8"))["contract_sha256"]
+    )
+    assert brief["intended_outcomes"][0]["id"] == "complete"
+    assert brief["forbidden_outcomes"][0]["id"] == "private"
+    assert brief["negative_cases"][0]["id"] == "bad-order"
+    assert all(value is False for value in brief["authority"].values())
+
+
+@pytest.mark.parametrize("provider", ["CodeRabbit", "Devin", "Blitzy"])
+def test_local_review_claims_preserve_provenance_and_only_normalize_claims(
+    tmp_path: Path, provider: str
+) -> None:
+    source = tmp_path / "src" / "checkout.py"
+    source.parent.mkdir()
+    source.write_text("def checkout(): return True\n", encoding="utf-8")
+    source_sha = _digest(source.read_text(encoding="utf-8"))
+    repeated = {
+        "source_path": "src/checkout.py",
+        "source_sha256": source_sha,
+        "rule": "RISK-1",
+        "statement": "Checkout omits a required guard.",
+        "claim_type": "unsupported_prose",
+        "case_binding": None,
+        "evidence_refs": [{"path": "evidence/fake.json", "sha256": "a" * 64}],
+    }
+    report = _write(
+        tmp_path / "review.json",
+        {
+            "schema": "factory.external-review-claims.input.v1",
+            "provider": provider,
+            "claims": [
+                {
+                    **repeated,
+                    "external_id": "issue-a",
+                    "claimed_disposition": "confirmed",
+                },
+                {
+                    **repeated,
+                    "external_id": "issue-b",
+                    "claimed_disposition": "rejected",
+                },
+            ],
+        },
+    )
+    receipt = import_external_review_claims(
+        report.relative_to(tmp_path).as_posix(), tmp_path, "normalized.json"
+    )
+
+    assert receipt["provider"] == provider.casefold()
+    assert receipt["provider_label"] == provider
+    assert receipt["provider_identity"] == "declared label only; not authenticated"
+    assert (
+        receipt["report"]["sha256"] == hashlib.sha256(report.read_bytes()).hexdigest()
+    )
+    assert len(receipt["findings"]) == 1
+    finding = receipt["findings"][0]
+    assert finding["disposition"] == "unverified"
+    assert finding["disagreement"] is True
+    assert finding["claimed_dispositions"] == ["confirmed", "rejected"]
+    assert {row["external_id"] for row in finding["occurrences"]} == {
+        "issue-a",
+        "issue-b",
+    }
+    assert all(row["disposition"] == "unverified" for row in finding["occurrences"])
+    assert all(
+        row["claimed_evidence_refs"][0]["sha256"] == "a" * 64
+        for row in finding["occurrences"]
+    )
+    assert (tmp_path / "normalized.json").is_file()
+    existing = tmp_path / "preserve.json"
+    existing.write_bytes(b"existing evidence\n")
+    with pytest.raises(AgentProofBridgeError, match="new workspace file"):
+        import_external_review_claims(
+            report.relative_to(tmp_path).as_posix(),
+            tmp_path,
+            existing.relative_to(tmp_path).as_posix(),
+        )
+    assert existing.read_bytes() == b"existing evidence\n"
+
+
+def test_local_review_claims_enforce_report_and_item_limits(tmp_path: Path) -> None:
+    report = _write(
+        tmp_path / "too-many.json",
+        {
+            "schema": "factory.external-review-claims.input.v1",
+            "provider": "Blitzy",
+            "claims": [{}] * 65,
+        },
+    )
+    with pytest.raises(AgentProofBridgeError, match="0-64 entries"):
+        import_external_review_claims(
+            report.relative_to(tmp_path).as_posix(), tmp_path, "normalized.json"
+        )
+    large_report = tmp_path / "large.json"
+    large_report.write_bytes(b" " * (1_048_577))
+    with pytest.raises(AgentProofBridgeError, match="exceeds 1 MiB"):
+        import_external_review_claims("large.json", tmp_path, "normalized.json")
+
+
+def test_case_outcome_conflicts_link_only_the_same_native_case() -> None:
+    def finding(
+        finding_id: str, case_id: str, outcome: str, mission_sha256: str = "a" * 64
+    ) -> dict[str, object]:
+        return {
+            "finding_id": finding_id,
+            "case_predicate": {
+                "mission_id": "mission-1",
+                "mission_sha256": mission_sha256,
+                "candidate_sha256": "b" * 64,
+                "criterion_id": "gate:unit",
+                "case_id": case_id,
+                "polarity": "positive",
+                "observed_outcome": outcome,
+            },
+            "case_outcome_disagreement": False,
+        }
+
+    reproduced = finding(
+        "reproduced", "case-1", "baseline_assertion_pass_mutant_assertion_fail"
+    )
+    contradicted = finding(
+        "contradicted", "case-1", "baseline_assertion_pass_mutant_assertion_pass"
+    )
+    separate_case = finding(
+        "separate-case", "case-2", "baseline_assertion_pass_mutant_assertion_pass"
+    )
+    separate_revision = finding(
+        "separate-revision",
+        "case-1",
+        "baseline_assertion_pass_mutant_assertion_pass",
+        mission_sha256="c" * 64,
+    )
+    identity = _external_predicate_identity(
+        {
+            "claim_type": "declared_case_outcome",
+            "case_binding": reproduced["case_predicate"],
+        }
+    )
+
+    findings = _mark_external_case_outcome_conflicts(
+        [reproduced, contradicted, separate_case, separate_revision]
+    )
+
+    assert findings[0]["case_outcome_disagreement"] is True
+    assert findings[0]["case_outcome_conflicts_with"] == ["contradicted"]
+    assert findings[1]["case_outcome_disagreement"] is True
+    assert findings[1]["case_outcome_conflicts_with"] == ["reproduced"]
+    assert identity["mission_sha256"] == "a" * 64
+    assert all(
+        row["case_outcome_disagreement"] is False
+        and row.get("case_outcome_conflicts_with", []) == []
+        for row in findings[2:]
+    )
+
+
+def test_local_review_claim_verdict_binds_a_current_native_case(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from factoryline import product_missions
+    from factoryline.product_missions import (
+        close_mission,
+        compile_product_prd,
+        create_mission,
+    )
+    from factoryline.pytest_readiness import (
+        _challenge_source_inventory,
+        main as probe_main,
+    )
+    from test_product_missions import _local_mutation_daily_contract, _validation_for
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    prd = root / "PRD.md"
+    prd.write_text(
+        "# Record Service\n\n## Actors\n- Record service: serializes records.\n\n"
+        "## Outcomes\n- Produce a stable record.\n\n## Jobs and pains\n"
+        "- Job: serialize a record.\n\n## Journeys and business rules\n"
+        "- Journey: serialize a record with identity, state, and trace.\n"
+        "- Business rule: identity and trace remain stable.\n\n"
+        "## Data ownership and trust boundaries\n- Data ownership: service.\n"
+        "- Trust boundary: record input remains local.\n\n"
+        "## External effects and approvals\n- External effect: none.\n- Approval: none.\n\n"
+        "## Success events\n- record_serialized.\n\n## Requirements\n"
+        "- REQ-RECORD: The service shall return a record with a stable identity.\n\n"
+        "## Acceptance\nScenario: Serialize a stable record\n"
+        "  Given a signal record\n  When the service serializes it\n"
+        "  Then identity, state, and trace are present\n",
+        encoding="utf-8",
+    )
+    graph = compile_product_prd(prd, root, project="record-service")
+    slices = product_missions.plan_value_slices(Path(graph["path"]), root, 1)
+    mission = create_mission(
+        Path(slices["path"]), slices["slices"][0]["id"], root, "owner"
+    )
+    production = root / "app.py"
+    test_file = root / "test_app.py"
+    production.write_text(
+        'def value():\n    return {"record_id": "signal-17", "state": "ready", "trace": "trace-1"}\n\n'
+        "def healthy_control():\n    return True\n",
+        encoding="utf-8",
+    )
+    assertions = {
+        "requirement:REQ-RECORD": 'assert app.value()["record_id"] == "signal-17"',
+        "acceptance:AC-001": 'assert app.value() == {"record_id": "signal-17", "state": "ready", "trace": "trace-1"}',
+        "gate:unit": 'assert isinstance(app.value(), dict) and set(app.value()) == {"record_id", "state", "trace"} and app.value()["record_id"] == "signal-17"',
+        "gate:requirement-mutation": 'assert app.value()["state"] == "ready"',
+        "gate:receipt-trace": 'assert app.value()["trace"] == "trace-1"',
+    }
+    lines = ["import app", ""]
+    selectors = []
+    for index, criterion in enumerate(mission["completion_contract"]["criteria"]):
+        target_name, control_name = f"test_target_{index}", f"test_control_{index}"
+        target_line = len(lines) + 2
+        lines.extend(
+            [f"def {target_name}():", f"    {assertions[criterion['id']]}", ""]
+        )
+        control_line = len(lines) + 2
+        lines.extend([f"def {control_name}():", "    assert app.healthy_control()", ""])
+        selectors.append(
+            (criterion["id"], target_name, target_line, control_name, control_line)
+        )
+    test_file.write_text("\n".join(lines), encoding="utf-8")
+    source_map = _challenge_source_inventory(root)
+    source_rows = [
+        {"path": key, "sha256": value} for key, value in sorted(source_map.items())
+    ]
+    candidate_sha = product_missions._sha_bytes(
+        product_missions._canonical(source_rows)
+    )
+    input_paths = ["app.py", "test_app.py"]
+    input_sha = product_missions._sha_bytes(
+        product_missions._canonical(
+            [{"path": path, "sha256": source_map[path]} for path in input_paths]
+        )
+    )
+    daily = _local_mutation_daily_contract(
+        mission, source_rows, candidate_sha, input_paths, input_sha
+    )
+    daily_path = root / "daily.json"
+    daily_path.write_text(json.dumps(daily), encoding="utf-8")
+    for index, (criterion, target, target_line, control, control_line) in enumerate(
+        selectors
+    ):
+        rc = probe_main(
+            [
+                "--root",
+                str(root),
+                "--kind",
+                "production-mutation",
+                "--nodeid",
+                f"test_app.py::{target}",
+                "--line",
+                str(target_line),
+                "--production-path",
+                "app.py",
+                "--production-symbol",
+                "value",
+                "--mutation-before",
+                'return {"record_id": "signal-17", "state": "ready", "trace": "trace-1"}',
+                "--mutation-after",
+                'return {"record_id": "signal-0", "state": "broken", "trace": "trace-0"}',
+                "--evidence",
+                f".factory/local-capture/case-{index}",
+                "--mission-path",
+                mission["path"],
+                "--daily-contract",
+                str(daily_path),
+                "--criterion-id",
+                criterion,
+                "--target-case-id",
+                f"{criterion}:positive",
+                "--control-nodeid",
+                f"test_app.py::{control}",
+                "--control-line",
+                str(control_line),
+                "--control-case-id",
+                f"{criterion}:negative",
+                "--timeout",
+                "20",
+                "--python",
+                sys.executable,
+            ]
+        )
+        captured = capsys.readouterr().out
+        assert rc == 0, captured
+        assert json.loads(captured)["status"] == "OBSERVED"
+    validation_evidence = _write(root / "validation.json", {"passed": True})
+    validation = _validation_for(mission, "worker", "verifier", validation_evidence)
+    current_daily = json.loads(daily_path.read_text(encoding="utf-8"))
+    criteria_by_id = {row["criterion_id"]: row for row in current_daily["criteria"]}
+    for row in validation["criteria"]:
+        positive = next(
+            case
+            for case in criteria_by_id[row["id"]]["cases"]
+            if case["polarity"] == "positive"
+        )
+        row["evidence"] = [str(root / positive["evidence"]["path"])]
+    validation["daily_verification"] = current_daily
+    validation_path = _write(root / "validation-with-cases.json", validation)
+    completion = close_mission(Path(mission["path"]), validation_path, root)
+    completion_path = Path(completion["path"])
+    verified = product_missions.verify_mission_completion(completion_path)
+    assert verified["complete"] is True
+    case = next(
+        row
+        for row in verified["daily_verification"]["criteria"]
+        if row["criterion_id"] == "gate:unit"
+    )["cases"][0]
+    source_sha = hashlib.sha256(production.read_bytes()).hexdigest()
+    binding = {
+        "completion_path": completion_path.relative_to(root).as_posix(),
+        "completion_sha256": hashlib.sha256(completion_path.read_bytes()).hexdigest(),
+        "mission_id": mission["id"],
+        "mission_sha256": next(
+            row["native_gate_observation"]["mission_sha256"]
+            for row in verified["daily_verification"]["criteria"]
+            if row["criterion_id"] == "gate:unit"
+        ),
+        "candidate_sha256": candidate_sha,
+        "criterion_id": "gate:unit",
+        "case_id": case["case_id"],
+        "polarity": case["polarity"],
+        "observed_outcome": case["observed_outcome"],
+    }
+    claims = []
+    for external_id, statement, outcome in (
+        ("matched", "Unit case outcome is recorded.", case["observed_outcome"]),
+        (
+            "mismatched",
+            "A conflicting case outcome was reported.",
+            "baseline_assertion_pass_mutant_assertion_pass",
+        ),
+        ("stale", "A stale completion must remain unknown.", case["observed_outcome"]),
+        (
+            "arbitrary-hash",
+            "A supplied arbitrary hash is not proof.",
+            case["observed_outcome"],
+        ),
+        ("prose", "The checkout is generally safe.", None),
+        (
+            "same-prose-matched-case",
+            "The checkout is generally safe.",
+            case["observed_outcome"],
+        ),
+        (
+            "same-prose-other-case",
+            "The checkout is generally safe.",
+            case["observed_outcome"],
+        ),
+    ):
+        claims.append(
+            {
+                "external_id": external_id,
+                "source_path": "app.py",
+                "source_sha256": source_sha,
+                "rule": "RISK-CASE",
+                "statement": statement,
+                "claimed_disposition": "supported",
+                "claim_type": "declared_case_outcome"
+                if outcome is not None
+                else "prose",
+                "case_binding": {**binding, "observed_outcome": outcome}
+                if outcome is not None
+                else None,
+                "evidence_refs": (
+                    [{"path": "evidence/opaque.json", "sha256": "b" * 64}]
+                    if external_id == "arbitrary-hash"
+                    else []
+                ),
+            }
+        )
+    next(claim for claim in claims if claim["external_id"] == "same-prose-other-case")[
+        "case_binding"
+    ]["case_id"] = "different-native-case"
+    next(claim for claim in claims if claim["external_id"] == "stale")["case_binding"][
+        "completion_sha256"
+    ] = "c" * 64
+    report = _write(
+        root / "review.json",
+        {
+            "schema": "factory.external-review-claims.input.v1",
+            "provider": "Devin",
+            "claims": claims,
+        },
+    )
+    completion_bytes = completion_path.read_bytes()
+    with pytest.raises(AgentProofBridgeError, match="new workspace file"):
+        import_external_review_claims(
+            report.relative_to(root).as_posix(),
+            root,
+            completion_path.relative_to(root).as_posix(),
+        )
+    assert completion_path.read_bytes() == completion_bytes
+    assert (
+        product_missions.verify_mission_completion(completion_path)["complete"] is True
+    )
+    receipt = import_external_review_claims(
+        report.relative_to(root).as_posix(), root, "normalized.json"
+    )
+    statuses = {row["statement"]: row["disposition"] for row in receipt["findings"]}
+    assert statuses["Unit case outcome is recorded."] == "unverified"
+    assert statuses["A conflicting case outcome was reported."] == "unverified"
+    assert statuses["A stale completion must remain unknown."] == "unverified"
+    assert statuses["A supplied arbitrary hash is not proof."] == "unverified"
+    assert statuses["The checkout is generally safe."] == "unverified"
+    general = [
+        row
+        for row in receipt["findings"]
+        if row["statement"] == "The checkout is generally safe."
+    ]
+    assert len(general) == 3
+    prose_only = next(row for row in general if row["case_predicate"] is None)
+    assert prose_only["disposition"] == "unverified"
+    matched_case = next(
+        row
+        for row in general
+        if row["case_predicate"] is not None
+        and row["case_predicate"]["case_id"] == case["case_id"]
+    )
+    assert matched_case["disposition"] == "unverified"
+    assert matched_case["occurrences"][0]["disposition"] == "unverified"
+    assert (
+        matched_case["occurrences"][0]["case_outcome_assessment"]["disposition"]
+        == "reproduced"
+    )
+    assert matched_case["case_predicate"] == {
+        "mission_id": mission["id"],
+        "mission_sha256": binding["mission_sha256"],
+        "candidate_sha256": candidate_sha,
+        "criterion_id": "gate:unit",
+        "case_id": case["case_id"],
+        "polarity": case["polarity"],
+        "observed_outcome": case["observed_outcome"],
+    }
+    mismatch = next(
+        row
+        for row in receipt["findings"]
+        if row["statement"] == "A conflicting case outcome was reported."
+    )
+    assert (
+        mismatch["occurrences"][0]["case_outcome_assessment"]["disposition"]
+        == "contradicted"
+    )
+    other_case = next(
+        row
+        for row in general
+        if row["case_predicate"] is not None
+        if row["case_predicate"]["case_id"] == "different-native-case"
+    )
+    assert other_case["disagreement"] is False
+    assert other_case["occurrences"][0]["case_outcome_assessment"]["disposition"] == (
+        "unverified"
+    )

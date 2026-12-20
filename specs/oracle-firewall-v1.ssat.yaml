@@ -104,8 +104,8 @@ invariants:
 tests:
   - path: tests/test_oracle_firewall.py
     command: py -3.11 -m pytest -q tests/test_oracle_firewall.py
-  - path: tests/test_agent_license.py
-    command: py -3.11 -m pytest -q tests/test_agent_license.py
+  - path: tests/test_agentic_control.py
+    command: py -3.11 -m pytest -q tests/test_agentic_control.py
   - path: tests/test_graph_ops.py
     command: py -3.11 -m pytest -q tests/test_graph_ops.py
   - path: tests/test_appforge_submission_assurance.py

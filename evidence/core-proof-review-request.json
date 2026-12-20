@@ -1278,7 +1278,7 @@
         "factoryline/session_recorder.py",
         "factoryline/agent_contract.py",
         "factoryline/cli_first_lap.py",
-        "tests/test_agent_contract.py",
+        "tests/test_agentic_control.py",
         "tests/test_evidence_supply_line.py",
         "tests/test_cli_bootstrap.py"
       ],

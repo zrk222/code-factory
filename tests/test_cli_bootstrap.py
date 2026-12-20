@@ -4441,7 +4441,7 @@ def test_agent_wrap_and_daily_share_real_hsf_seals(tmp_path, monkeypatch, capsys
         cli_wrap,
         session_recorder,
     )
-    from test_agent_contract import _contract
+    from test_agentic_control import _contract
     from test_evidence_supply_line import _validators
 
     scaffold = pytest.importorskip("hsf.harness.scaffold")
