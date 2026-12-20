@@ -31,6 +31,8 @@ from .prd_grill import (
 )
 from . import database_context_audit, migration
 from .database_context_audit import (
+    _DB_PROJECTION,
+    _db_module_nodes,
     _db_alter,
     _db_alter_action,
     _db_apply_column_constraint,
@@ -3684,7 +3686,7 @@ def _oracle_source_snapshots(
 def _clear_analysis_sidecars(tree):
     """Remove transient oracle and security annotations before tree reuse."""
     preserved = {"_oracle_source_lines", "_oracle_source_sha256"}
-    prefixes = ("_oracle_", "_scan_", "_security_", "_implementation_")
+    prefixes = ("_oracle_", "_scan_", "_security_", "_implementation_", "_db_")
     ast_cls, list_cls = ast.AST, list
     pending = [tree]
     while pending:
@@ -3743,7 +3745,7 @@ def _database_structure(sources, dialect, migration_order, python_trees=None):
     cached = _db_cache_read(cache_key)
     if cached is not None:
         return cached
-    tables, operations, queries = _db_extract(
+    tables, operations, queries = _db_project_sources(
         inputs, sqlglot, exp, dialect_key, python_trees, gaps
     )
     _db_migration_order_gaps(inputs, operations, normalized_order, gaps)
@@ -3887,6 +3889,8 @@ def _db_code_identity(inspect, digest_fn):
         _db_apply_migration_order,
         _db_load_parser,
         _db_code_identity,
+        _db_project_sources,
+        _db_module_nodes,
         _db_cache_key,
         _db_cache_read,
         _db_cache_write,
@@ -4092,6 +4096,18 @@ def _db_cache_write(key, serialized):
             _DB_CACHE_BYTES -= len(removed)
         _DB_CACHE[key] = serialized
         _DB_CACHE_BYTES += len(serialized)
+
+
+def _db_project_sources(inputs, sqlglot, exp, dialect, python_trees, gaps):
+    """Keep at most 3M node references (~23 MiB on 64-bit) for this projection."""
+    scope = SimpleNamespace(nodes={}, symbols={}, remaining=3_000_000)
+    token = _DB_PROJECTION.set(scope)
+    try:
+        return _db_extract(inputs, sqlglot, exp, dialect, python_trees, gaps)
+    finally:
+        _DB_PROJECTION.reset(token)
+        scope.nodes.clear()
+        scope.symbols.clear()
 
 
 def _db_extract(inputs, sqlglot, exp, dialect, python_trees, gaps):
@@ -4408,7 +4424,7 @@ def _db_python_has_unimplemented_migration(tree):
         and isinstance(node.func, ast.Attribute)
         and node.func.attr
         in {"create_table", "add_column", "drop_table", "create_index"}
-        for node in ast.walk(tree)
+        for node in _db_module_nodes(tree)
     )
 
 
@@ -4503,7 +4519,7 @@ def _db_python_check_calls(tree, path, symbols, shadowed, gaps):
         "sqlalchemy.orm.declarative_base",
         "sqlalchemy.ext.declarative.declarative_base",
     }
-    for node in ast.walk(tree):
+    for node in _db_module_nodes(tree):
         if not isinstance(node, ast.Call):
             continue
         resolved = _db_python_resolve(node.func, symbols, shadowed)

@@ -1101,6 +1101,52 @@ def test_oracle_source_input_facade_matches_bound_helper(tmp_path):
     assert review_audits._oracle_source_inputs(tmp_path, [path]) == expected
 
 
+def test_database_symbols_ignore_stale_sidecars_and_recheck_mutations():
+    import ast
+
+    from factoryline import intent_quality as db
+
+    tree = ast.parse("import sqlite3")
+    tree._oracle_source_sha256 = "a" * 64
+    assert db._db_python_symbols(tree) == ({"sqlite3": "sqlite3"}, set())
+    tree.body.extend(ast.parse("sqlite3.connect = fake").body)
+    assert db._db_python_symbols(tree)[1] == {"sqlite3"}
+    tree.body.pop()
+    tree.body[0].names[0].asname = "local"
+    tree._db_python_symbols_cache = ("a" * 64, {"forged": "sqlite3"}, set())
+    assert db._db_python_symbols(tree) == ({"local": "sqlite3"}, set())
+    db._clear_analysis_sidecars(tree)
+    assert not hasattr(tree, "_db_python_symbols_cache")
+
+
+def test_db_projection_keeps_walk_local_and_bounded_even_on_error(monkeypatch):
+    import ast
+    from factoryline import intent_quality as db
+
+    tree = ast.parse("import sqlite3")
+    seen = []
+
+    def project(*args):
+        state = db._DB_PROJECTION.get()
+        seen.append(state)
+        nodes = db._db_module_nodes(tree)
+        assert nodes == tuple(ast.walk(tree))
+        assert db._db_module_nodes(tree) is nodes
+        db._db_python_symbols(tree)[0].clear()
+        assert db._db_python_symbols(tree)[0] == {"sqlite3": "sqlite3"}
+        state.remaining = 0
+        other = ast.parse("import sqlite3 as local")
+        assert db._db_python_symbols(other)[0] == {"local": "sqlite3"}
+        assert other not in state.nodes and other not in state.symbols
+        raise RuntimeError("projection interrupted")
+
+    monkeypatch.setattr(db, "_db_extract", project)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        db._db_project_sources({}, None, None, "postgres", {}, [])
+    assert db._DB_PROJECTION.get() is None
+    assert not seen[0].nodes and not seen[0].symbols
+
+
 def test_oracle_database_projection_reuses_only_fresh_owned_tree(tmp_path, monkeypatch):
     import ast
 
