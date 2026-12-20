@@ -3482,6 +3482,24 @@ def test_stop_gate_never_loops_and_reports_what_it_could_not_check(
     assert _stop_gate(tmp_path, capsys, monkeypatch, transcript) == {}
 
 
+def test_stop_gate_skips_the_transcript_when_the_last_message_claims_nothing(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    # Most stops claim nothing; reading a long transcript for them only adds delay.
+    gone = tmp_path / "gone.jsonl"
+    quiet = _stop_gate(
+        tmp_path, capsys, monkeypatch, gone, last_assistant_message="Here is a summary."
+    )
+    assert quiet == {}
+    claimed = _stop_gate(
+        tmp_path, capsys, monkeypatch, gone, last_assistant_message="All tests pass."
+    )
+    assert (
+        set(claimed) == {"systemMessage"}
+        and "could not read" in claimed["systemMessage"]
+    )
+
+
 def test_stop_gate_install_merges_project_settings_once(tmp_path, capsys) -> None:
     settings = tmp_path / ".claude" / "settings.json"
     settings.parent.mkdir()

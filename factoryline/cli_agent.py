@@ -505,6 +505,9 @@ def _stop_gate_decision(event: dict[str, Any]) -> dict[str, Any]:
     """Return the Claude Code Stop hook response for one Stop event."""
     if os.environ.get("FACTORY_STOP_GATE", "").lower() in {"off", "0", "false"}:
         return {}
+    latest = event.get("last_assistant_message")
+    if isinstance(latest, str) and not _claims(latest):
+        return {}  # nothing is claimed, so the transcript need not be read
     try:
         rows = _read_session(event.get("transcript_path"))
     except OSError:
@@ -512,7 +515,6 @@ def _stop_gate_decision(event: dict[str, Any]) -> dict[str, Any]:
             "systemMessage": "Code Factory stop gate could not read this session's "
             "transcript, so no completion claim was checked."
         }
-    latest = event.get("last_assistant_message")
     claims = _claims(latest if isinstance(latest, str) else _final_text(rows))
     root = Path(str(event.get("cwd") or ".")).resolve()
     problem = (
