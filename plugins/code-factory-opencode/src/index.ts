@@ -174,8 +174,10 @@ function invalidate(state: State): void {
   state.automatic?.controller.abort();
 }
 
-function isSourceFile(file: string): boolean {
-  const normalized = file.replace(/\\/g, "/");
+function isSourceFile(root: string, file: string): boolean {
+  const normalized = (isAbsolute(file) ? relative(root, file) : file).replace(/\\/g, "/");
+  // A counter flush must not invalidate the audit it measured.
+  if (normalized === ".factory/opencode-usage.json" || normalized === "./.factory/opencode-usage.json") return false;
   if (/(?:^|\/)\.(?:factory|forge)\/(?:[^/]+\.(?:json|toml|yaml|yml)|operator\/.*)$/.test(normalized)) return true;
   return !/(?:^|\/)(?:\.factory|\.forge|\.git|node_modules|dist|build|\.opencode)(?:\/|$)/.test(
     normalized,
@@ -618,13 +620,13 @@ async function onEvent(
 }
 
 function invalidateForFileEvent(state: State, event: any): void {
-  if (!isSourceEditEvent(event)) return;
+  if (!isSourceEditEvent(state.root, event)) return;
   invalidate(state);
 }
 
-function isSourceEditEvent(event: any): boolean {
+function isSourceEditEvent(root: string, event: any): boolean {
   const sourceEvent = event.type === "file.edited" || event.type === "file.watcher.updated";
-  return sourceEvent && typeof event.properties?.file === "string" && isSourceFile(event.properties.file);
+  return sourceEvent && typeof event.properties?.file === "string" && isSourceFile(root, event.properties.file);
 }
 
 function recordDiffEvent(state: State, event: any): void {

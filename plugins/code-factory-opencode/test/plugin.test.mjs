@@ -113,6 +113,11 @@ test("idle requests drain after a manual audit, without repeating the same revis
   const evidence = sessionID => hooks.tool.cf_evidence.execute({}, {...context, sessionID});
   assert.match(await evidence("b"), /ForgeLine repository inventory: UNAVAILABLE/);
   assert.match(await evidence("gone"), /NOT_RUN/);
+  for (const file of [".factory/opencode-usage.json", path.join(root, ".factory", "opencode-usage.json"),
+    ".factory\\opencode-usage.json"]) {
+    await hooks.event({ event: { type: "file.watcher.updated", properties: { file } } });
+    assert.doesNotMatch(await evidence("b"), /STALE/);
+  }
   await hooks.event({event:{type:"file.edited",properties:{file:".factory/review-audits.json"}}});
   assert.match(await evidence("b"), /STALE/);
 });
