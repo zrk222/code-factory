@@ -3726,8 +3726,11 @@ def test_cached_which_reflects_path_changes(tmp_path, monkeypatch, change):
         assert protocol.cached_which(name) is None
     else:
         earlier = first / name
+        before = first.stat()
         if change == "permission":
             earlier.chmod(0o755)
         else:
             earlier.touch(mode=0o755)
+            # A write in the same clock tick leaves the directory time unchanged.
+            os.utime(first, ns=(before.st_atime_ns, before.st_mtime_ns))
         assert protocol.cached_which(name) == str(earlier)
