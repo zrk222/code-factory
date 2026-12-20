@@ -23,6 +23,7 @@ from .attribution import rollup_attributions
 from .contract import LAYOUT, MODULES, Receipt, ensure_layout
 from .contract import feature_receipt_paths, invalidated_stages
 from .meter import summarize
+from .contract import manual_gate_phase, verify_manual_gate
 from .protocol import (
     CHALLENGE_SCHEMA,
     DEFAULT_CHAIN,
@@ -392,28 +393,26 @@ def execute_replay(plan: dict, *, root: Path) -> dict:
     """Execute a replay plan after the caller has verified the trace."""
     results = []
     for item in plan.get("commands", []):
-        command = item.get("command")
-        if not command:
-            results.append(
-                {**item, "status": "skipped", "reason": "no executable command"}
+        argv = (item.get("command") or "").split()
+        if not argv:
+            outcome = {"status": "skipped", "reason": "no executable command"}
+        elif phase := manual_gate_phase(Path(argv[0]).stem.lower(), argv[1:]):
+            evidence = verify_manual_gate(root.resolve(), plan["feature"], phase)
+            outcome = {
+                "status": "ok" if evidence else "blocked",
+                "approval_verification": evidence,
+            }
+        else:
+            proc = subprocess.run(
+                argv, cwd=str(root), capture_output=True, text=True, timeout=300
             )
-            continue
-        proc = subprocess.run(
-            command.split(),
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
-        results.append(
-            {
-                **item,
+            outcome = {
                 "status": "ok" if proc.returncode == 0 else "failed",
                 "returncode": proc.returncode,
                 "log_tail": (proc.stdout + proc.stderr)[-1200:],
             }
-        )
-        if proc.returncode != 0:
+        results.append({**item, **outcome})
+        if outcome["status"] in {"failed", "blocked"}:
             break
     return {
         "feature": plan["feature"],
