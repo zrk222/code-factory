@@ -11311,3 +11311,15 @@ def test_live_launch_check_endpoint_and_three_mode_senior_ui(tmp_path):
         finally:
             server.shutdown()
             thread.join(timeout=2)
+
+
+def test_live_tab_tells_the_user_to_reattach_when_its_viewer_is_gone():
+    html = (Path(__file__).parents[1] / "factoryline/studio_live.html").read_text(
+        encoding="utf-8"
+    )
+    refresh = html[html.index("async function refreshSessionToken") :][:1400]
+    assert "viewerMoved = true; return false;" in refresh
+    assert "viewerMoved = false;" in refresh
+    offline = html[html.index('signal("offline", "Disconnected");') :][:900]
+    assert "viewerMoved || failures >= 10" in offline
+    assert "factory-live --root <workspace> --attach" in offline

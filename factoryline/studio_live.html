@@ -2823,6 +2823,7 @@
     const viewerBinding = "__LIVE_BINDING__";
     let token = __FACTORY_TOKEN__;
     let tokenRefreshPromise = null;
+    let viewerMoved = false;
     async function refreshSessionToken(owns = () => true) {
       const revision = streamRevision, generation = checkGeneration, epoch = agentEpoch;
       const pending = tokenRefreshPromise ??= (async () => {
@@ -2836,7 +2837,8 @@
           const html = await res.text();
           // A replacement process may have reused the port for a different project.
           const binding = /const viewerBinding = "([a-f0-9]{64})";/.exec(html);
-          if (!binding || binding[1] !== viewerBinding) return false;
+          if (!binding || binding[1] !== viewerBinding) { viewerMoved = true; return false; }
+          viewerMoved = false;
           const match = /\b(?:let|const)\s+token\s*=\s*("(?:[^"\\]|\\.)*")/.exec(html);
           if (!match) return false;
           return JSON.parse(match[1]);
@@ -6559,7 +6561,10 @@
             seenCommands = undefined;
             signal("offline", "Disconnected");
             pilotCheck.disabled=true;
-            pilotNode("prepare-note").textContent="Auto-retrying local Code Factory Live connection…";
+            // A stale tab must say so: another viewer took this port, or none answers.
+            pilotNode("prepare-note").textContent = viewerMoved || failures >= 10
+              ? "This tab lost its viewer. Run factory-live --root <workspace> --attach and open the new URL."
+              : "Auto-retrying local Code Factory Live connection…";
             if (!controls.hidden) {
               keyJobs = 0;
               reportRequest?.abort();
