@@ -1069,11 +1069,14 @@ def _run_architecture(args: Any) -> int:
         }
         print(json.dumps(error, indent=2, sort_keys=True), file=sys.stderr)
         return 2
-    print(
+    text = (
         json.dumps(result, indent=2, sort_keys=True)
         if args.json
         else _architecture_summary(result)
     )
+    print(text)
+    if record := getattr(args, "record_brief", None):
+        record(result, text)
     return 1 if result.get("decision") == "BLOCKED" else 0
 
 

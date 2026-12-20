@@ -529,7 +529,8 @@ def test_representation_policy_changes_native_cache_key(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "binding", ["_declaration_bindings", "_exact_source_call", "canonical_bytes"]
+    "binding",
+    ["_declaration_bindings", "_exact_source_call", "_native_span", "canonical_bytes"],
 )
 def test_program_proof_cache_changes_with_actual_import_binding(
     tmp_path, monkeypatch, binding
@@ -543,6 +544,19 @@ def test_program_proof_cache_changes_with_actual_import_binding(
     monkeypatch.setattr(xonsh_program_audit, binding, lambda *_args: ())
     second = _oracle_context_cache_key(tmp_path, [], {})
     assert len({original, first, second}) == 3
+
+
+def test_declaration_proof_cache_changes_with_injected_source_stage(
+    tmp_path, monkeypatch
+):
+    from factoryline import audit_action_refs
+    from factoryline.review_audits import _oracle_context_cache_key
+
+    original = _oracle_context_cache_key(tmp_path, [], {})
+    monkeypatch.setattr(
+        audit_action_refs, "_declaration_source_stage", lambda *_args: None
+    )
+    assert _oracle_context_cache_key(tmp_path, [], {}) != original
 
 
 def evidence(tmp_path, source, filename="test_scope.py"):

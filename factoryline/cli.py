@@ -2388,6 +2388,15 @@ _ROUTE_GROUP_INDEX: dict[str | None, str] = {
 
 
 def _dispatch_routes(a, capture_command, p):
+    if a.cmd == "architecture" and not a.json and os.getenv("FACTORY_LIVE_OPERATION"):
+        from .cli_review_surfaces import architecture_brief_directory
+
+        if directory := architecture_brief_directory(Path(a.root)):
+            from functools import partial
+
+            a.record_brief = partial(
+                _lazy_import("savings", "record_context"), directory
+            )
     if a.cmd in _DIRECT_ROUTES:
         module, symbol = _DIRECT_ROUTES[a.cmd]
         return getattr(import_module("." + module, __package__), symbol)(a)
@@ -3503,26 +3512,6 @@ def _savings_record_error(a, exc: Exception) -> int:
     return 2
 
 
-def _print_savings_record(a, payload: dict) -> None:
-    if a.json:
-        print(json.dumps(payload, indent=2))
-        return
-    values = payload["savings"]
-    print("factory paired savings")
-    print(f"pair          : {payload['pair_id']}")
-    print(f"time saved    : {values['time_saved_ms']} ms")
-    print(
-        f"tokens saved  : {values['tokens_saved'] if values['tokens_saved'] is not None else 'unknown'}"
-    )
-    print(
-        f"cost saved    : {values['cost_saved_usd'] if values['cost_saved_usd'] is not None else 'unknown'}"
-    )
-    print(
-        f"productivity  : {values['productivity_gain_rate'] if values['productivity_gain_rate'] is not None else 'unknown'}"
-    )
-    print(f"receipt       : {payload['receipt']}")
-
-
 def _savings_record(a) -> int:
     baseline = {
         "elapsed_ms": a.baseline_elapsed_ms,
@@ -3548,7 +3537,7 @@ def _savings_record(a) -> int:
         )
     except (_lazy_import("savings", "SavingsError"), OSError) as exc:
         return _savings_record_error(a, exc)
-    _print_savings_record(a, payload)
+    _lazy_import("savings", "_print_savings_record")(a, payload)
     return 0
 
 

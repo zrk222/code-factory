@@ -1,0 +1,52 @@
+{
+  "schema": "factory.context-comparison.sample.v1",
+  "period_utc": [
+    "2026-12-20T10:56:16.443Z",
+    "2026-12-20T12:44:31.196Z"
+  ],
+  "tokenizer": "o200k_base",
+  "tiktoken": "0.12.0",
+  "basis": "Distinct compact JSON reports and their CF briefs. Local paths were normalized for the first architecture input. No provider or billing attribution.",
+  "reports": [
+    {
+      "report": "architecture_redacted",
+      "created_at": "2026-12-20T11:14:44.670896+00:00",
+      "full_tokens": 17520,
+      "brief_tokens": 249,
+      "tokens_omitted": 17271,
+      "full_sha256": "41d9319fb5e23a29300a73ba209d68db0d29b729a261bf89bf4a58f6339b3578",
+      "brief_sha256": "bdfb7859b8a7822ab84d18d01d020d716ba4fb098a2ef50529e6826079de330c",
+      "verdict": "HEALTHY",
+      "commit": "93d26b99679dbc0b96ba0dfc5d4c714ad583ebd1"
+    },
+    {
+      "report": "architecture",
+      "created_at": "2026-12-20T12:40:40.459476+00:00",
+      "full_tokens": 17593,
+      "brief_tokens": 249,
+      "tokens_omitted": 17344,
+      "full_sha256": "e921085f349e11c95835630f20ec0895a8f1204e019efd7348ccfeafcd09f9fe",
+      "brief_sha256": "f062de7e53f3949b2895ec7eb96328b9e165e53ac2258e1de26e1dd44e7ff0fb",
+      "verdict": "HEALTHY",
+      "commit": "ea93645aa4dc69cd318106a5ce7a87fd291900d1"
+    },
+    {
+      "report": "pr_check",
+      "created_at": "2026-12-20T12:44:05.000154+00:00",
+      "full_tokens": 1011,
+      "brief_tokens": 373,
+      "tokens_omitted": 638,
+      "full_sha256": "d1b2a035d351406bb0910fec7bcf4e6d1c31368c56010b6aa13094ee7d65f94d",
+      "brief_sha256": "6a3424c235e2afd07d3636755372cdd7af9451c8298bcaa22450b2be02ca7f31",
+      "verdict": "BLOCK",
+      "commit": "ea93645aa4dc69cd318106a5ce7a87fd291900d1"
+    }
+  ],
+  "totals": {
+    "full_tokens": 36124,
+    "brief_tokens": 871,
+    "tokens_omitted": 35253
+  },
+  "whole_session_tokens_saved": null,
+  "cost_saved_usd": null
+}

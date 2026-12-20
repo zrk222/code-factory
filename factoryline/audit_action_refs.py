@@ -17,6 +17,7 @@ from typing import Any
 from pathlib import Path
 
 from .runtime_audit_common import canonical_bytes
+from .import_context import _declaration_bindings
 from .repo_coordination import (
     _STATIC_SCAN_DISK_MAX_ENTRIES,
     _static_scan_cache_dir,
@@ -1479,20 +1480,6 @@ def _without_provisional_rows(rows, keys, primitive):
     return [row for row in rows if primitive._native_surface_identity(row) not in keys]
 
 
-def _declaration_bindings(nodes, names):
-    from .import_context import _binding_name
-
-    return {
-        node
-        for node in nodes
-        if _binding_name(node) in names
-        or isinstance(node, ast.alias)
-        and (node.asname or node.name.split(".")[0]) in names
-        or isinstance(node, (ast.Global, ast.Nonlocal))
-        and names.intersection(node.names)
-    }
-
-
 def _declaration_record_field(node, owner):
     match node:
         case ast.Subscript(
@@ -1754,9 +1741,16 @@ def with_captured_declaration_proof(relative, node, row):
         case {"code": "SECURITY_DYNAMIC_EXECUTION", "severity": "HIGH"}, ast.Call(
             func=ast.Name(id="eval"), args=[ast.Attribute(), ast.Name()], keywords=[]
         ):
+            from .finite_capture import _fixed_eval_builtin_provider_risk
             from .xonsh_program_audit import stage_xonsh_program_refutation
 
-            stage_xonsh_program_refutation(relative, node, row)
+            stage_xonsh_program_refutation(
+                relative,
+                node,
+                row,
+                _declaration_source_stage,
+                _fixed_eval_builtin_provider_risk,
+            )
             return row
         case {"code": "SECURITY_DYNAMIC_EXECUTION", "severity": "HIGH"}, ast.Call(
             func=ast.Name(id="exec"), args=[ast.Subscript(), ast.Name()], keywords=[]
@@ -1765,11 +1759,8 @@ def with_captured_declaration_proof(relative, node, row):
         case _:
             return _with_captured_operand_proof(relative, node, row)
     from .captured_security_audit import _native_span
-    from .pytest_collection_audit import _captured_pytest_inputs
-    from .semantic_credential_sensor import _security_helper_source_context
 
-    module, index, path = _security_helper_source_context(node, None)
-    stage = getattr(_captured_pytest_inputs(module)[1], "provisional_exclusions", None)
+    index, path, stage = _declaration_source_stage(node)
     if type(stage) is not set or path is None or len(index.snapshots) > 128:
         return row
     try:
@@ -1782,6 +1773,16 @@ def with_captured_declaration_proof(relative, node, row):
     except (ValueError, SyntaxError, TypeError, RecursionError, MemoryError):
         pass
     return row
+
+
+def _declaration_source_stage(node):
+    """Return the source index, path and provisional exclusions bound to a node."""
+    from .pytest_collection_audit import _captured_pytest_inputs
+    from .semantic_credential_sensor import _security_helper_source_context
+
+    module, index, path = _security_helper_source_context(node, None)
+    staged = getattr(_captured_pytest_inputs(module)[1], "provisional_exclusions", None)
+    return index, path, staged
 
 
 def _captured_operand_prover(code, node):
@@ -2818,6 +2819,7 @@ def _static_scan_engine_digest() -> str:
     h = hashlib.sha256(b"cf.static-scan-engine.v1\0")
     for name in (
         "adoption.py",
+        "repo_scan_lanes.py",
         "audit_action_refs.py",
         "audit_log_flow.py",
         "captured_security_audit.py",

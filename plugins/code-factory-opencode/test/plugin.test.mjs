@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { copyFile, link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -232,4 +233,48 @@ test("host-selected persisted progress respects native permission and stays pass
   await writeFile(result, JSON.stringify({state: "not_started"}));
   assert.match(await runManual(), /not_started/);
   assert.equal(messages.length, 1);
+});
+
+test("authorized readiness is reused in the evidence handoff without another command", async (t) => {
+  const folder = await mkdtemp(path.join(tmpdir(), "cf-opencode-readiness-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const worktree = await realpath(folder);
+  const data = {
+    schema: "factory.project-readiness.v1", attempted: 3, caught: 2, active_days: 1,
+    time_to_second_seconds: 4, repeat_proof: true, coverage_verified: false,
+    release_approval: false, independent_review_required: true,
+    focus_brick: "factory", situation: "GAPS", next_action: "INSPECT_LAST_CHECK",
+    worker_state: "MISSING", worker_scope: null, worker_stage: null, operator_check: false,
+  };
+  const receipt_sha256 = createHash("sha256").update(JSON.stringify(data, Object.keys(data).sort())).digest("hex");
+  const calls = path.join(folder, "calls");
+  await writeFile(path.join(folder, "mcp"), [
+    "const fs = require('node:fs');",
+    "fs.appendFileSync(" + JSON.stringify(calls) + ", 'read\\n');",
+    "setTimeout(() => console.log(" + JSON.stringify(JSON.stringify({ ...data, receipt_sha256 })) + "), 100);",
+  ].join("\n"));
+  const hooks = await FactoryLinePlugin({ client, directory: worktree, worktree },
+    { autoAudit: false, notifications: false, factoryCommand: process.execPath });
+  const context = { sessionID: "ready", directory: worktree, worktree,
+    abort: new AbortController().signal, ask: async () => {}, metadata: () => {} };
+  assert.doesNotMatch(await hooks.tool.cf_evidence.execute({}, context), /INSPECT_LAST_CHECK/);
+  const outcomes = await Promise.all([hooks.tool.cf_readiness.execute({}, context), hooks.tool.cf_readiness.execute({}, context)]);
+  assert.deepEqual(outcomes.map(value => JSON.parse(value).caught), [2, 2]);
+  assert.equal(await readFile(calls, "utf8"), "read\n");
+  const text = await hooks.tool.cf_evidence.execute({}, context);
+  assert.match(text, /recent local proof history: 2\/3 caught/i);
+  assert.match(text, /INSPECT_LAST_CHECK/);
+  assert(text.includes(receipt_sha256));
+  assert.match(text, /current changes.*release approval/i);
+  const compact = { context: [] };
+  await hooks["experimental.session.compacting"](context, compact);
+  assert.match(compact.context[0], /INSPECT_LAST_CHECK/);
+  assert.equal(await readFile(calls, "utf8"), "read\n");
+  assert.doesNotMatch(await hooks.tool.cf_evidence.execute({}, { ...context, sessionID: "other" }), /INSPECT_LAST_CHECK/);
+  await hooks["tool.execute.before"]({ tool: "edit", sessionID: context.sessionID }, {});
+  assert.match(await hooks.tool.cf_evidence.execute({}, context), /Recent local proof history: STALE/i);
+  assert.equal(await readFile(calls, "utf8"), "read\n");
+  await hooks.tool.cf_readiness.execute({}, context);
+  assert.match(await hooks.tool.cf_evidence.execute({}, context), /INSPECT_LAST_CHECK/);
+  assert.equal(await readFile(calls, "utf8"), "read\nread\n");
 });

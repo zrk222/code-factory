@@ -48,7 +48,7 @@ from factoryline.first_lap import (
     verify_observed_first_lap,
     verify_verifier_calibration,
 )
-from factoryline.grill_engine import (
+from factoryline.cli_governance import (
     answer_question,
     confirm_grill,
     next_question,
@@ -1149,6 +1149,13 @@ def test_grill_is_one_question_at_a_time_and_requires_confirmation(
     source = tmp_path / "PRD.md"
     source.write_text("A bounded audit workflow for a developer.", encoding="utf-8")
     started = start_grill(tmp_path, "audit-slice", source)
+    raw = source.read_bytes()
+    assert started["source"] == {
+        "path": "PRD.md",
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "bytes": len(raw),
+    }
+    assert start_grill(tmp_path, "no-source")["source"] is None
     assert started["next"]["id"] == "intent"
     assert next_question(tmp_path, "audit-slice")["status"] == "QUESTION_REQUIRED"
     for question in started["questions"]:

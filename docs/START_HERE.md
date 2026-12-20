@@ -6,6 +6,11 @@ Check an edit with one command. To build from a brief, choose Assembly. In Live,
 
 ## Choose a workflow
 
+For an approved feature with existing ForgeLine targets, set
+`FACTORY_FORGE_ADOPT_EXISTING` to the exact feature name for that Assembly
+invocation. ForgeLine validates the existing files and scaffolds missing
+ones. Review the dry run first. Approval and verification gates still apply.
+
 | Goal | Run from the Git root | What happens |
 | --- | --- | --- |
 | Check changes while you edit | `factoryd --panel` | Open the printed local link. Save feedback is advisory. Stage a change to check the actual index. Pause, resume or recheck from this tab. |
@@ -236,8 +241,8 @@ an advisory service. Review any additional evidence the policy requires.
   original and retry receipt IDs before handing a repair back to an agent.
 - **Mission control** shows the worker budget, recent verified outcomes,
   recurring review priorities and the package evidence check. Only a human
-  can approve a checkpoint. A passing retry can resolve an issue without
-  earning repair XP.
+  can approve a checkpoint. A passing retry clears the matching issue while
+  preserving the failed attempt in its history.
 
 In **Mission control → Last 7 days**, expand **Last verified retry** to
 compare the last unsuccessful check with its verified repair. Select either
@@ -262,7 +267,22 @@ These are historical observations. Recheck after changing inputs.
 The token meter separates host usage from Assembly. Cache reads, cache
 writes and reasoning tokens are subsets. A subtotal or USD figure is shown
 only when every included session supplied it. Costs cannot be attributed to
-a particular repair from workspace totals. Savings require matched runs.
+a particular repair from workspace totals. **Current session** measures the
+change from the Live viewer's first reading. Reloading the tab keeps the
+same baseline. **Lifetime** covers the indicated source, such as the current
+Codex thread or the workspace's recorded sessions. A single Claude reply
+stays labelled as one reply. A green increase is the last change in the host
+counter. With CF and Without CF compare matched runs in that workspace.
+When there are no matched runs, **CF brief** and **Full** compare the Live
+summary with compact JSON for the same check, scan or architecture report.
+The meter counts each distinct report once. It displays bytes by default
+and uses tokens when measured by a tokenizer. The percentage covers the
+displayed report history. It measures input size, not provider charges.
+Full reports retain the details omitted from the brief. Set
+`FACTORY_AUTO_USAGE=off` to disable automatic context measurement.
+A dash means no measurement,
+zero is a reading, and negative savings mean CF used more. Select **Details**
+for the counts on narrow screens. Cache hits alone earn no savings credit.
 
 ### Measure scan time
 

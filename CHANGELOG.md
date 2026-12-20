@@ -2,7 +2,15 @@
 
 ## Unreleased
 
-- Factory mode brings XP, live checks, progress and token counts together above the bricks. Select a step for a short explanation or jump straight to local check settings. Factory Studio now follows the bricks.
+- Live retries brief Windows file locks when recording activity. Assembly can validate an existing feature without replacing its files when `FACTORY_FORGE_ADOPT_EXISTING` names that exact feature.
+
+- Live shows the latest host token increase and compares each audit brief with its full report. Measured tokens and byte sizes stay separate from matched runs and billing.
+
+- Muse gets a read-only OpenAPI document and access disclosures for the January 2027 hosted audit cutoff. The operator API keeps upload and deletion separate.
+
+- Live puts checks and token performance above the bricks. Current session and lifetime rows separate usage from matched comparisons. Open Proof trail below the bricks for receipts and timing. Header controls now include motion and settings. Handoffs cross idle cards without obscuring the active cards.
+- First Proof can export a selected set of test results as an offline badge and receipt. Python, JavaScript and Go verifiers check the same bytes and optional Ed25519 witness. The registered benchmark table excludes unverified runs from ranking.
+- T3 can project a checkpoint without rerunning it. OpenCode shares concurrent readiness reads, JetBrains reopens its loaded panel, and Muse and local MCP clients can show scoped proof counts.
 - Live shows Codex thread totals, the latest Claude Code reply or observed OpenCode usage automatically. Token alerts use current counters and label their scope. Writing an OpenCode usage snapshot no longer invalidates the active audit.
 - Saved checks invalidate stale engine and rule selections. Unchanged scans avoid redundant cache writes. Live and daily checks surface incomplete Launch Check coverage, and partial native checks keep only matched evidence.
 - First Proof follows Git paths with spaces, quoting and custom prefixes. CLI tool lookup refreshes after PATH changes. A malformed UTF-8 message no longer interrupts the next MCP request.

@@ -5441,29 +5441,25 @@ def content_addressed_writer(request):
 def test_content_addressed_writer_does_not_publish_while_temp_is_incomplete(
     tmp_path, monkeypatch, content_addressed_writer
 ):
-    import threading
-
     from factoryline import deep_audit
 
     writer, payload, relative_directory = content_addressed_writer
     original_fsync = deep_audit.os.fsync
-    writing = threading.Event()
-    resume = threading.Event()
+    directory = tmp_path / relative_directory
+    observed = []
 
-    def paused_fsync(descriptor):
-        writing.set()
-        assert resume.wait(5)
-        return original_fsync(descriptor)
+    def inspect_fsync(descriptor):
+        # Observe the exact durability boundary, independent of runner scheduling.
+        assert not list(directory.glob("*.json"))
+        original_fsync(descriptor)
+        assert not list(directory.glob("*.json"))
+        observed.append(True)
 
-    monkeypatch.setattr(deep_audit.os, "fsync", paused_fsync)
-    thread = threading.Thread(target=writer, args=(tmp_path, payload))
-    thread.start()
-    assert writing.wait(5)
-    assert list((tmp_path / relative_directory).glob("*.json")) == []
-    resume.set()
-    thread.join(5)
-    assert not thread.is_alive()
-    assert len(list((tmp_path / relative_directory).glob("*.json"))) == 1
+    monkeypatch.setattr(deep_audit.os, "fsync", inspect_fsync)
+    path = writer(tmp_path, payload)
+    assert observed
+    assert list(directory.glob("*.json")) == [path]
+    assert path.read_bytes() == deep_audit.canonical_bytes(payload)
 
 
 def test_content_addressed_writer_identical_race_is_idempotent(

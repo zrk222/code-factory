@@ -93,9 +93,15 @@ function usageObserver(root: string) {
     await writes;
   };
 }
+type ReadinessObservation = {
+  revision: number;
+  pending?: Promise<ReturnType<typeof readinessReport>>;
+  report?: ReturnType<typeof readinessReport>;
+};
 type State = {
   root: string;
   observations: Map<string, Observation>;
+  readiness: Map<string, ReadinessObservation>;
   running: Set<string>;
   pending: Set<string>;
   idle: Set<string>;
@@ -144,6 +150,7 @@ function makeState(root: string): State {
   return {
     root,
     observations: new Map(),
+    readiness: new Map(),
     running: new Set(),
     pending: new Set(),
     idle: new Set(),
@@ -157,10 +164,17 @@ function makeState(root: string): State {
 function makeText(state: State) {
   return (sessionID: string): string => {
     const observation = state.observations.get(sessionID);
-    return summary(
+    const auditSummary = summary(
       observation?.results || [],
       observation ? observation.revision !== state.revision : false,
     );
+    const readiness = state.readiness.get(sessionID);
+    if (!readiness) return auditSummary;
+    if (readiness.revision !== state.revision) return auditSummary + "\nRecent local proof history: STALE.";
+    const report = readiness.report;
+    if (report?.schema !== "factory.project-readiness.v1") return auditSummary + "\nRecent local proof history: INCOMPLETE.";
+    return `${auditSummary}\nRecent local proof history: ${report.caught}/${report.attempted} caught; next: ${report.next_action}; readiness receipt: ${report.receipt_sha256}. ` +
+      "Historical observations do not establish verification of current changes or release approval.";
   };
 }
 
@@ -247,7 +261,7 @@ async function runAutomaticAudit(
 function evidenceTool(textFor: ReturnType<typeof makeText>) {
   return tool({
     description:
-      "Read this session's CF and ForgeLine observations without running commands. Reports missing or stale evidence. Call before the final build summary.",
+      "Read this session's CF and ForgeLine observations and last authorized readiness without running commands. Reports missing or stale evidence. Call before the final build summary.",
     args: {},
     async execute(_args, context) {
       return textFor(context.sessionID);
@@ -346,10 +360,21 @@ function readinessTool(state: State, options: Options) {
         metadata: { workspace: root, scope: "readiness" },
       });
       const revision = state.revision;
-      const run = await runCommand(commandFor(options, "factoryCommand", "factory"),
-        [...readinessArgs, root], { root, liveHost: "opencode", signal: context.abort, timeoutMs: 10000, maxBytes: 16384 });
+      const sessionID = context.sessionID;
+      let observation = state.readiness.get(sessionID);
+      if (!observation?.pending || observation.revision !== revision) {
+        if (!observation && state.readiness.size >= 100) state.readiness.delete(state.readiness.keys().next().value!);
+        observation = { revision };
+        observation.pending = runCommand(commandFor(options, "factoryCommand", "factory"),
+          [...readinessArgs, root], { root, liveHost: "opencode", signal: context.abort, timeoutMs: 10000, maxBytes: 16384 }).then(run =>
+          readinessReport(run.state === "OBSERVED" ? run.exitCode : null, run.stdout));
+        state.readiness.set(sessionID, observation);
+      }
+      const report = await observation.pending;
+      delete observation.pending;
       if (revision !== state.revision) return JSON.stringify({ status: "STALE", release_approval: false });
-      return JSON.stringify(readinessReport(run.state === "OBSERVED" ? run.exitCode : null, run.stdout));
+      observation.report = report;
+      return JSON.stringify(report);
     },
   });
 }
@@ -538,6 +563,7 @@ function deleteSession(state: State, sessionID: string): void {
   if (state.automatic?.sessionID === sessionID) state.automatic.controller.abort();
   state.idle.delete(sessionID);
   state.observations.delete(sessionID);
+  state.readiness.delete(sessionID);
   state.notifications.delete(sessionID);
   state.pending.delete(sessionID);
   state.fingerprints.delete(sessionID);

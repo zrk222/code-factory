@@ -158,6 +158,34 @@ def _approved_spec(monkeypatch):
     monkeypatch.setattr("factoryline.assembly._current_spec_gate", lambda *_: True)
 
 
+def test_assembly_existing_targets_require_named_opt_in_and_keep_gates(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+    from factoryline.assembly import _plan_assembly_stage
+
+    def plan(action):
+        return _plan_assembly_stage(
+            tmp_path,
+            "sample",
+            "forgeline",
+            [action, "{f}", "{f}.ssat.yaml"],
+            {"forgeline": SimpleNamespace(installed=True)},
+            None,
+            None,
+        )
+
+    monkeypatch.delenv("FACTORY_FORGE_ADOPT_EXISTING", raising=False)
+    default = plan("architect")
+    monkeypatch.setenv("FACTORY_FORGE_ADOPT_EXISTING", "other")
+    assert plan("architect").args == default.args
+    monkeypatch.setenv("FACTORY_FORGE_ADOPT_EXISTING", "sample")
+    adopted = plan("architect")
+    assert adopted.args == [*default.args, "--adopt-existing"]
+    assert adopted.required == default.required
+    assert "--adopt-existing" not in plan("review").args
+
+
 def _forge_challenge_line(caught=True):
     row = {
         "phase": "verify_tests",

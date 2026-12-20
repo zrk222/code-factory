@@ -165,6 +165,13 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
         }
     }.getOrDefault(false)
 
+    /** Return to the existing Live view without starting another CLI command. */
+    fun reopenLoaded(): Boolean {
+        val url = loadedUrl ?: return false
+        if (browser == null) return false
+        return show(url)
+    }
+
     /** Select the interactive Live content without activating the window or editor focus. */
     fun show(url: String, manual: Boolean = true): Boolean {
         val validUrl = StudioUrl.activity(url.substringBefore('?')) ?: return false

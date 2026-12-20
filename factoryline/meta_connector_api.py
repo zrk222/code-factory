@@ -503,6 +503,10 @@ def _openapi_operation(path: str, method: str) -> dict[str, Any]:
             "404": {"description": "Unknown resource or account-owned audit"},
         },
     }
+    if path.startswith("/v1/audits") and method in {"get", "post"}:
+        operation["responses"]["402"] = {
+            "description": f"ENTITLEMENT_REQUIRED from {PAID_CUTOFF.date()} at 00:00 UTC"
+        }
     if "{id}" in path:
         operation["parameters"] = [
             {
@@ -826,8 +830,8 @@ class MetaConnectorAPI:
             with self._db() as db:
                 db.execute("SELECT 1").fetchone()
             return "200 OK", {"schema": "factory.meta.ready.v1", "ok": True}
-        if method == "GET" and path == "/openapi.json":
-            return "200 OK", self.openapi()
+        if method == "GET" and path in {"/openapi.json", "/openapi/muse.json"}:
+            return "200 OK", self.openapi(muse=path == "/openapi/muse.json")
         if method == "GET" and path == "/.well-known/oauth-protected-resource":
             if not self.public_base_url:
                 raise ConnectorError(
@@ -1380,7 +1384,7 @@ class MetaConnectorAPI:
             }
         raise ConnectorError("404 Not Found", "NOT_FOUND", "route not found")
 
-    def openapi(self) -> dict[str, Any]:
+    def openapi(self, *, muse: bool = False) -> dict[str, Any]:
         """Return the public OpenAPI contract for account-linked audit resource queries."""
         paths = {
             "/health": ["get"],
@@ -1503,6 +1507,24 @@ class MetaConnectorAPI:
             ]["scopes"]["cf.audit.link"] = "Relink after a fresh OAuth authorization"
         if self.public_base_url:
             specification["servers"] = [{"url": self.public_base_url}]
+        if muse:
+            # Explicit opt-in keeps future operator routes out of model discovery.
+            specification["paths"] = {
+                path: {"get": specification["paths"][path]["get"]}
+                for path in (
+                    "/v1/capabilities",
+                    "/v1/account",
+                    "/v1/audits",
+                    "/v1/audits/{id}",
+                    "/v1/audits/{id}/findings",
+                    "/v1/audits/{id}/coverage",
+                    "/v1/audits/{id}/repair-plan",
+                )
+            }
+            components = specification["components"]
+            del components["schemas"]
+            flow = components["securitySchemes"]["oauth"]["flows"]["authorizationCode"]
+            flow["scopes"] = {"cf.audit.read": flow["scopes"]["cf.audit.read"]}
         return specification
 
     def _receipted_read(self, method: str, path: str, environ: Mapping[str, Any]):

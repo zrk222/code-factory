@@ -4100,6 +4100,124 @@ def test_hollow_test_detected_without_touching_caller_files(tmp_path):
     assert "pricing" not in json.dumps(card)
 
 
+def test_mutation_registry_canonical_scope_and_witness():
+    from hashlib import sha256
+    from factoryline.proof_delta_telemetry import (
+        emit_mutations,
+        verify_mutations,
+        compare_mutations,
+        sign_mutations,
+        verify_mutation_witness,
+    )
+
+    trial = ["a" * 64, "b" * 64, "CAUGHT"]
+    gap = ["c" * 64, "d" * 64, "SURVIVED"]
+    raw = emit_mutations([gap, trial])
+    pin = sha256(raw).hexdigest()
+    assert pin == "2e411b9e8e4e0effb0cde2c7cd345f9883fd3fb313e55a5d8d02181566a637b7"
+    assert json.loads(raw)["entries"] == [trial, gap]
+    assert verify_mutations(raw, pin) == {"caught": 1, "total": 2}
+    assert compare_mutations(
+        raw, pin, emit_mutations([trial]), sha256(emit_mutations([trial])).hexdigest()
+    ) == {
+        "added": 0,
+        "removed": 1,
+        "regressed": 0,
+        "repaired": 0,
+        "retained": 1,
+    }
+    for rows in (
+        [],
+        [trial] * 2,
+        [trial, [gap[0], trial[1], "SURVIVED"]],
+        [[*trial[:2], True]],
+        [trial[:2]],
+        [trial] * 1001,
+    ):
+        with pytest.raises(ValueError):
+            emit_mutations(rows)
+    for invalid in (
+        raw + b" ",
+        raw.replace(b'"entries":', b'"entries":[],"entries":'),
+        raw.replace(b"CAUGHT", b"SKIPPED"),
+    ):
+        with pytest.raises(ValueError):
+            verify_mutations(invalid, sha256(invalid).hexdigest())
+    with pytest.raises(ValueError):
+        verify_mutations(raw, "f" * 64)
+    ed = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519")
+    signer = ed.Ed25519PrivateKey.from_private_bytes(bytes([1]) * 32)
+    signature = sign_mutations(raw, pin, signer)
+    assert signature.hex() == (
+        "0bc4e87eb73c722937c557045f08deb9ce0d306db29fcf528493bac853888712"
+        "1504883c2d3c69599e37290322a0334c3c21220a593e1c790ed6505b8e226c02"
+    )
+    key = signer.public_key().public_bytes_raw()
+    assert verify_mutation_witness(raw, pin, key, signature)["caught"] == 1
+    for wrong in (b"X" * 32, key[:-1]):
+        with pytest.raises(ValueError):
+            verify_mutation_witness(raw, pin, wrong, signature)
+
+
+def test_mutation_registry_verifies_selected_first_proof_before_export(
+    tmp_path, capsys
+):
+    from factoryline import compat_sha
+
+    root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_HOLLOW)
+    run = run_first_proof_on_repo(root, python=sys.executable)
+    activation = Path(run["activation_path"])
+    args = [
+        "proof-card",
+        str(activation),
+        "--root",
+        str(root),
+        "--mutation-badge",
+        "--json",
+    ]
+    assert main(args) == 0
+    data = json.loads(capsys.readouterr().out)
+    folder = root / ".factory" / "share" / data["sha256"]
+    from factoryline.adoption import export_first_proof_pairs
+    from factoryline.live_activity import linked_first_proof
+    from factoryline.proof_delta_telemetry import activation_binding
+    from factoryline.receipt_index import export_mutations
+
+    _, record, proof = linked_first_proof(activation.parent)
+    assert activation_binding(record) == (proof["receipt_sha256"], proof["marker"])
+    assert export_first_proof_pairs(root, [activation], folder.parent) == data
+    with pytest.raises(ValueError, match="Select 1 to 1000"):
+        export_mutations(root, [], folder.parent, read_pair=None)
+    assert data["total"] == 1 and data["caught"] == 0 and "learning" not in data
+    assert "0/1" in (folder / "badge.svg").read_text(encoding="utf-8")
+    assert data["sha256"] in (folder / "index.html").read_text(encoding="utf-8")
+    assert "pricing" not in (folder / "receipt.json").read_text()
+    assert main([*args, "--learn-locally"]) == 0
+    assert (
+        json.loads(capsys.readouterr().out)["learning"]["triagePriority"]
+        == "comparison"
+    )
+    assert main([*args, "--include-activation", str(activation)]) == 2
+    assert main([*args, "--local-details"]) == 2
+    assert main([*args, "--include-activation", "../outside"]) == 2
+    act = json.loads(activation.read_bytes())
+    act.pop("receipt_sha256")
+    for change in (
+        {"demo": True},
+        {"marker": "TEST_CAUGHT_BREAK"},
+        {"tried": []},
+        {"subject": {}},
+        {"proof_card_sha256": "e" * 64},
+    ):
+        body = {**act, **change}
+        activation.write_text(json.dumps({**body, "receipt_sha256": compat_sha(body)}))
+        assert main(args) == 2
+    activation.write_text(json.dumps(run["activation"]))
+    (folder / "badge.svg").write_text("forged")
+    assert main(args) == 2
+    assert (folder / "badge.svg").read_text() == "forged"
+
+
 def test_strong_test_reports_caught(tmp_path):
     root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_STRONG)
     result = run_first_proof_on_repo(root, python=sys.executable)
@@ -7716,3 +7834,46 @@ def test_worker_setup_precedes_scan_summary(tmp_path, capsys):
     text = capsys.readouterr().out
     assert text.index("factory adopt --verify-workers") < text.index("result   :")
     assert "javascript" in text and "NOT_RUN" in text
+
+
+def test_native_usage_refreshes_next_second_without_recounting_cache(
+    tmp_path, monkeypatch
+):
+    import hashlib
+    from factoryline import savings
+
+    session = "meter-refresh-test"
+    app = "codex-" + hashlib.sha256(session.encode()).hexdigest()[:12]
+    monkeypatch.setenv("CODEX_THREAD_ID", session)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    clock = [100.1]
+    counter = [10]
+    reads = []
+    monkeypatch.setattr(savings.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(savings.time, "time", lambda: 1_700_000_000)
+
+    def read_counter(root, home, selected):
+        reads.append(selected)
+        return counter[0], 1_699_999_999
+
+    monkeypatch.setattr(savings, "_codex_total", read_counter)
+    savings._native_snapshot.cache_clear()
+    try:
+        first = savings.native_usage(tmp_path, app)
+        assert first == {
+            "source": "codex",
+            "tokens": "10",
+            "age": "current",
+            "reported_at": 1_699_999_999,
+        }
+        counter[0] = 25
+        assert savings.native_usage(tmp_path, app) == first
+        assert len(reads) == 1
+        clock[0] = 101.1
+        assert savings.native_usage(tmp_path, app)["tokens"] == "25"
+        assert len(reads) == 2
+        monkeypatch.setenv("FACTORY_AUTO_USAGE", "off")
+        assert savings.native_usage(tmp_path, app) is None
+    finally:
+        savings._native_snapshot.cache_clear()

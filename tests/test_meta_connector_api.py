@@ -506,6 +506,71 @@ def test_openapi_and_capability_boundary(tmp_path):
     )
 
 
+def test_muse_discovery_is_read_only_even_when_operator_relink_enabled(tmp_path):
+    app = _app(tmp_path, _claims(scopes="cf.audit.read"))
+    status, schema, _ = _call(app, "GET", "/openapi/muse.json", token="")
+    assert status == "200 OK"
+    mapping = json.loads(
+        (
+            Path(__file__).resolve().parents[1]
+            / "deploy/meta-connector/meta-onboarding.example.json"
+        ).read_bytes()
+    )
+    assert mapping["openapi_url"].endswith("/openapi/muse.json")
+    assert {ops["get"]["operationId"] for ops in schema["paths"].values()} == set(
+        mapping["assistant_operations"]
+    )
+    for path, methods in schema["paths"].items():
+        assert list(methods) == ["get"]
+        operation = methods["get"]
+        if path != "/v1/capabilities":
+            assert operation["security"] == [{"oauth": ["cf.audit.read"]}]
+        assert ("402" in operation["responses"]) == path.startswith("/v1/audits")
+    text = json.dumps(schema)
+    assert "cf.audit.write" not in text and "cf.audit.link" not in text
+    assert "AuditSnapshot" not in text and "2027-01-01" in text
+    assert "post" in app.openapi()["paths"]["/v1/audits"]
+    assert _call(app, "DELETE", "/v1/account")[0] == "403 Forbidden"
+    assert _call(app, "POST", "/v1/audits", _snapshot())[0] == "403 Forbidden"
+
+
+def test_onboarding_discloses_connector_availability_and_privacy_boundary(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    mapping = json.loads(
+        (root / "deploy/meta-connector/meta-onboarding.example.json").read_text()
+    )
+    availability = mapping["availability"]
+    cutoff = datetime.fromisoformat(
+        availability["audit_access_requires_entitlement_from"].replace("Z", "+00:00")
+    )
+    assert cutoff == meta_connector_api.PAID_CUTOFF
+    assert (
+        "No automatic paid enrollment or live connector checkout"
+        in (availability["description"])
+    )
+    for key in ("privacy_url", "terms_url"):
+        assert mapping[key] == (
+            "https://cf.wizeme.app/meta-connector/" + key.removesuffix("_url") + ".html"
+        )
+    for page in ("index.html", "terms.html"):
+        content = (root / "public/meta-connector" / page).read_text(encoding="utf-8")
+        assert "January 1, 2027 at 00:00 UTC" in content
+        assert "No automatic paid enrollment or live connector checkout" in content
+
+    app = _cutoff_app(tmp_path, datetime(2026, 12, 31, tzinfo=timezone.utc))
+    assert _call(app, "POST", "/v1/audits", _snapshot())[0] == "201 Created"
+    assert _call(app, "DELETE", "/v1/account")[0] == "200 OK"
+    with sqlite3.connect(tmp_path / "meta.sqlite") as db:
+        assert db.execute("SELECT count(*) FROM meta_audits").fetchone() == (0,)
+        row = db.execute(
+            "SELECT tenant, subject, revoked_at FROM meta_accounts"
+        ).fetchone()
+        assert row[:2] == ("team", "one") and row[2] is not None
+    notice = (root / "public/meta-connector/privacy.html").read_text(encoding="utf-8")
+    assert "tenant and subject identifiers and revocation timestamp" in notice
+    assert "relative finding paths and line numbers" in notice
+
+
 def test_documented_production_environment_accepts_non_url_audience(
     tmp_path, monkeypatch
 ):

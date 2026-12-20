@@ -242,6 +242,8 @@ def test_release_integrity_rejects_unlisted_studio_asset(tmp_path: Path) -> None
     project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     for asset in (
         "studio_audit.js",
+        "mutation_registry.html",
+        "mutation_proof.mjs",
         "studio_live.html",
         "studio_integrations.html",
         "appforge_gallery.html",
@@ -1600,6 +1602,46 @@ def test_zenodo_metadata_and_visual_evidence_are_publicly_archivable():
         "editors/intellij/build",
     ):
         assert f"prune {generated_tree}" in manifest
+
+
+def test_muse_prestige_input_matches_the_public_page():
+    page = ROOT / "public/meta-connector/index.html"
+    snapshot = ROOT / "smoke/meta-connector-rest-v1.ui"
+    assert snapshot.read_bytes() == page.read_bytes(), (
+        "Refresh the Prestige snapshot from public/meta-connector/index.html"
+    )
+
+
+def test_context_sample_reconciles_unique_reports_and_public_previews():
+    sample = json.loads((ROOT / "docs/CF_CONTEXT_SAMPLE.json").read_bytes())
+    rows = sample["reports"]
+    assert sample["whole_session_tokens_saved"] is sample["cost_saved_usd"] is None
+    assert len({r["full_sha256"] for r in rows}) == len(rows) == 3
+    assert [row["verdict"] for row in rows] == ["HEALTHY", "HEALTHY", "BLOCK"]
+    start, end = sample["period_utc"]
+    for row in rows:
+        assert start < row["created_at"] < end
+        assert row["full_tokens"] - row["brief_tokens"] == row["tokens_omitted"]
+        assert all(
+            re.fullmatch("[0-9a-f]{64}", row[k])
+            for k in ("full_sha256", "brief_sha256")
+        )
+    totals = sample["totals"]
+    assert totals == {
+        k: sum(r[k] for r in rows)
+        for k in ("full_tokens", "brief_tokens", "tokens_omitted")
+    }
+    for name in (
+        "README.md",
+        "docs/PREVIEW.md",
+        "docs/OVERVIEW.md",
+        "docs/SAVINGS_TRACKER.md",
+    ):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        assert f"{totals['tokens_omitted']:,}" in text
+        assert (
+            "SAVINGS_TRACKER.md#tracked-session" in text or "## Tracked session" in text
+        )
 
 
 def test_codex_usage_sample_is_privacy_safe_and_does_not_invent_savings():

@@ -11,6 +11,11 @@
 
 ## What you get from a change
 
+**A shorter handoff.** In [one tracked session](SAVINGS_TRACKER.md#tracked-session),
+two architecture reports and one PR check took 36,124 tokens in compact JSON.
+Their briefs took 871, saving **35,253 input tokens**. The PR brief still
+flagged the missing evidence. Open the full report to investigate.
+
 - **Before coding**, turn a requirement into an acceptance check with SpecLine.
   Ask ForgeLine to challenge a patch against that scope. For business rules,
   HSF records the source table, compiled artifact and tested boundary cases.

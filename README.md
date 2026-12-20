@@ -453,8 +453,10 @@ current test environment. Temporary copies do not restrict test permissions.
 For durable fleet checks add `--resume --state-key PATH` with an independent
 32-byte key outside the workspaces. Read authenticated results with
 `factory controls fleet --root . --manifest controls/fleet.json --history --state-key PATH`.
-Live shows measured proof outcomes and timing. Token comparisons require
-paired runs with equivalent results.
+Live shows proof outcomes, timing and token use. In one tracked session,
+three CF briefs took **871 tokens** against **36,124** for the full reports.
+That saved [35,253 tokens of review context](docs/SAVINGS_TRACKER.md#tracked-session).
+Whole-task comparisons require paired runs with equivalent results.
 
 Fleet mode reads the existing `factory.control-fleet.v1` manifest. Each
 repository needs `id`, `path` and `policy`. Optional `risk` orders work from

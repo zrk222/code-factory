@@ -11,6 +11,7 @@ from math import isfinite
 import os
 from pathlib import Path
 import re
+from threading import Lock
 import time
 from typing import Any
 
@@ -63,6 +64,26 @@ def register_savings_cli(commands) -> None:
     report.add_argument("--root", default=".")
     report.add_argument("--out")
     report.add_argument("--json", action="store_true")
+
+
+def _print_savings_record(a, payload: dict) -> None:
+    if a.json:
+        print(json.dumps(payload, indent=2))
+        return
+    values = payload["savings"]
+    print("factory paired savings")
+    print(f"pair          : {payload['pair_id']}")
+    print(f"time saved    : {values['time_saved_ms']} ms")
+    print(
+        f"tokens saved  : {values['tokens_saved'] if values['tokens_saved'] is not None else 'unknown'}"
+    )
+    print(
+        f"cost saved    : {values['cost_saved_usd'] if values['cost_saved_usd'] is not None else 'unknown'}"
+    )
+    print(
+        f"productivity  : {values['productivity_gain_rate'] if values['productivity_gain_rate'] is not None else 'unknown'}"
+    )
+    print(f"receipt       : {payload['receipt']}")
 
 
 def _positive_elapsed(value: dict[str, Any], label: str) -> int:
@@ -400,8 +421,14 @@ def load_savings_pairs(root: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def equivalent_token_counts(row: dict[str, Any]) -> tuple[int, int] | None:
-    """Read observed token counts only when the ledger records equivalence."""
+def weekly_delta(row, age_days):
+    """Count positive timings only for matched pairs from the last seven days."""
+    counts = _equivalent_counts(row, "elapsed_ms") if 0 <= age_days <= 6 else None
+    return counts[0] - counts[1] if counts and min(counts) > 0 else None
+
+
+def _equivalent_counts(row, key):
+    """Read a matched metric only for two runs backed by an equivalence digest."""
     equivalence = row.get("equivalence")
     if not isinstance(equivalence, dict) or equivalence.get("asserted") is not True:
         return None
@@ -409,11 +436,16 @@ def equivalent_token_counts(row: dict[str, Any]) -> tuple[int, int] | None:
     if not isinstance(evidence, str) or not re.fullmatch(r"[a-f0-9]{64}", evidence):
         return None
     try:
-        before = _optional_tokens(row["baseline"]["tokens"], "baseline")
-        after = _optional_tokens(row["factory"]["tokens"], "factory")
+        before = _optional_tokens(row["baseline"][key], "baseline")
+        after = _optional_tokens(row["factory"][key], "factory")
     except (KeyError, TypeError, SavingsError):
         return None
     return (before, after) if before is not None and after is not None else None
+
+
+def equivalent_token_counts(row: dict[str, Any]) -> tuple[int, int] | None:
+    """Read observed token counts only when the ledger records equivalence."""
+    return _equivalent_counts(row, "tokens")
 
 
 def equivalent_token_delta(row: dict[str, Any]) -> int | None:
@@ -501,12 +533,205 @@ def export_public_savings_report(root: Path, output: Path) -> Path:
     return destination
 
 
+class _LiveMeter:
+    """A viewer's baseline survives reconnects without writing usage to the repo."""
+
+    def __init__(self):
+        self.started = datetime.now(timezone.utc).timestamp()
+        self._lock = Lock()
+        self._samples = {}
+
+    def observe(self, source, amount):
+        with self._lock:
+            start, last = self._samples.get(source, (amount, amount))
+            if amount < last:
+                start = None  # A reset or lost receipt breaks session continuity.
+            self._samples[source] = (start, amount)
+            return str(amount - start) if start is not None else None
+
+    def usage(self, views):
+        host = views["host_usage"]
+        native = views.get("native_usage")
+        if host["action"] == "reported":
+            return self.observe(
+                "host", int(host["tokens_in"]) + int(host["tokens_out"])
+            )
+        if native and native["source"] != "claude":
+            return self.observe(native["source"], int(native["tokens"]))
+        return None
+
+
+@lru_cache(maxsize=32)
+def live_meter(root, app):
+    """Keep concurrent worktrees and host scopes separate, including on reload."""
+    return _LiveMeter()
+
+
+class LivePairs:
+    """Count actual paired receipts in one pass. Never subtract two ledger snapshots."""
+
+    def __init__(self, started):
+        self.started, self.now = started, time.time()
+        self._all = [0, 0, 0]
+        self._session = [0, 0, 0]
+
+    def add(self, counts, created):
+        """Accumulate each pair once and attribute dated observations to this viewer."""
+        self._add(self._all, counts)
+        try:
+            if self.started <= _usage_time(created) <= self.now:
+                self._add(self._session, counts)
+        except (ValueError, TypeError, OverflowError, OSError):
+            pass  # Undated historical pairs cannot be assigned to this session.
+
+    @staticmethod
+    def _add(totals, counts):
+        totals[0] += 1
+        totals[1] += counts[0]
+        totals[2] += counts[1]
+
+    @staticmethod
+    def _summary(count, baseline, factory):
+        return dict(
+            pairs=count,
+            without_factory_tokens=str(baseline) if count else None,
+            with_factory_tokens=str(factory) if count else None,
+            saved_tokens=str(baseline - factory) if count else None,
+        )
+
+    def all_pairs(self):
+        """Return exact totals for all matched pairs recorded in this workspace."""
+        return self._summary(*self._all)
+
+    def session_pairs(self):
+        """Return totals restricted to pairs measured since the viewer started."""
+        return self._summary(*self._session)
+
+
+def _context_directory(directory):
+    folder = directory / "context"
+    if (
+        folder.resolve() != folder
+        or getattr(folder.lstat(), "st_file_attributes", 0) & 0x400
+    ):
+        raise ValueError("Refusing linked context history")
+    return folder
+
+
+def _compact(value):
+    return json.dumps(value, separators=(",", ":"), sort_keys=True, allow_nan=False)
+
+
+def _context_digest(value):
+    return hashlib.sha256(_compact(value).encode()).hexdigest()
+
+
+def _context_created(path, count):
+    if not path.exists():
+        return datetime.now(timezone.utc).isoformat()
+    if count is None or path.is_symlink() or path.stat().st_size > 1024:
+        return None
+    existing = json.loads(path.read_bytes())
+    if not isinstance(existing, dict) or not _context_values(existing, path.stem):
+        return None
+    return existing["created_at"] if existing["unit"] == "bytes" else None
+
+
+def record_context(directory, report, brief, *, count=None):
+    """Measure a report projection locally. Persist only lengths and content hashes."""
+    if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
+        return
+    try:
+        full = _compact(report)
+        short = brief if isinstance(brief, str) else _compact(brief)
+        key = _context_digest(
+            [hashlib.sha256(s.encode()).hexdigest() for s in (full, short)]
+        )
+        if directory.resolve() != directory:
+            return
+        (directory / "context").mkdir(exist_ok=True)
+        path = _context_directory(directory) / (key + ".json")
+        created = _context_created(path, count)
+        if not created:
+            return
+        size = count or (lambda text: len(text.encode()))
+        row = dict(
+            schema="factory.context-size.v1",
+            key=key,
+            created_at=created,
+            unit="tokens" if count else "bytes",
+            full=size(full),
+            brief=size(short),
+        )
+        _atomic_json(path, dict(row, sha256=_context_digest(row)))
+    except (OSError, TypeError, ValueError, KeyError, RecursionError, RuntimeError):
+        return  # Optional measurements must never change the underlying check.
+
+
+def _context_values(row, stem):
+    digest = row.pop("sha256", None)
+    if row.get("schema") != "factory.context-size.v1" or row.get("key") != stem:
+        return False
+    return (
+        row.get("unit") in ("tokens", "bytes")
+        and all(
+            type(row.get(k)) is int and 0 < row[k] <= 2**40 for k in ("brief", "full")
+        )
+        and digest == _context_digest(row)
+    )
+
+
+def context_comparison(directory, started, read, window=None):
+    """Compare unique compact reports against their own full JSON, never host usage."""
+    if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
+        return None
+    if window is None:
+        return _context_totals(directory, started, read)
+    return _cached_context(directory, started, read, window)
+
+
+@lru_cache(maxsize=16)
+def _cached_context(directory, started, read, window):
+    return _context_totals(directory, started, read)
+
+
+def _context_totals(directory, started, read):
+    from itertools import islice
+
+    groups = {unit: LivePairs(started) for unit in ("tokens", "bytes")}
+    try:
+        paths = _context_directory(directory).glob("*.json")
+        for path in islice(paths, MAX_PAIRS):
+            row = read(path)
+            if _context_values(row, path.stem):
+                groups[row["unit"]].add(
+                    (row["full"], row["brief"]), row.get("created_at")
+                )
+    except (OSError, ValueError, TypeError, RecursionError, RuntimeError):
+        return None
+    if not groups["tokens"]._session[0] and groups["bytes"]._session[0]:
+        groups.pop("tokens")
+    for unit, group in groups.items():
+        if group._all[0]:
+            return dict(
+                unit=unit,
+                lifetime=_context_period(group._all),
+                session=_context_period(group._session),
+            )
+    return None
+
+
+def _context_period(totals):
+    pairs, full, brief = totals
+    return dict(pairs=pairs, full=str(full), brief=str(brief))
+
+
 def native_usage(root: Path, app: str) -> dict | None:
     """Project only counters for the active host. Never search other sessions."""
     if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
         return None
     if app == "opencode":
-        return _native_snapshot(root, app, "", root, int(time.monotonic()) // 5)
+        return _native_snapshot(root, app, "", root, int(time.monotonic()))
     for host, key, folder in (
         ("codex", "CODEX_THREAD_ID", "CODEX_HOME"),
         ("claude", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR"),
@@ -516,9 +741,7 @@ def native_usage(root: Path, app: str) -> dict | None:
             continue
         if app == host + "-" + hashlib.sha256(session.encode()).hexdigest()[:12]:
             home = Path(os.getenv(folder) or Path.home() / ("." + host))
-            return _native_snapshot(
-                root, host, session, home, int(time.monotonic()) // 5
-            )
+            return _native_snapshot(root, host, session, home, int(time.monotonic()))
     return None
 
 
@@ -539,6 +762,7 @@ def _native_snapshot(root, host, session, home, window):
                 source=host,
                 tokens=str(total),
                 age="current" if elapsed <= 300 else "history",
+                reported_at=int(stamp),
             )
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RuntimeError):
         pass

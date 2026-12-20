@@ -371,7 +371,7 @@ _IMPORT_CACHE: OrderedDict[tuple[str, bytes], tuple[frozenset[str], int]] = (
 _IMPORT_LOCK = Lock()
 _DISK_CACHE_LOADED = False
 _DISK_CACHE_DIRTY = False
-_DISK_CACHE_SCHEMA = f"cf.arch-imports.v4.py{sys.version_info[0]}.{sys.version_info[1]}"
+_DISK_CACHE_SCHEMA = f"cf.arch-imports.v6.py{sys.version_info[0]}.{sys.version_info[1]}"
 
 
 def _import_disk_cache_path() -> Path:
@@ -492,7 +492,7 @@ def _parse_module_imports(
     except SyntaxError as exc:
         raise ValueError(f"Cannot measure imports in {path.name}: {exc.msg}") from exc
     edges: set[str] = set()
-    bound: dict[str, str] = {}
+    binds_package = False
     local_count = 0
     body = _import_time_body(tree)
     pending = [(body, False)]
@@ -501,7 +501,9 @@ def _parse_module_imports(
         for node in statements:
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 edges.update(_package_imports(node, pkg))
-                bound.update(_package_bindings(node, pkg))
+                binds_package = binds_package or any(
+                    _alias_path(node, alias, pkg) is not None for alias in node.names
+                )
                 local_count += int(local)
                 continue
             # Only suites contain import statements. Avoid rewalking expressions
@@ -511,43 +513,25 @@ def _parse_module_imports(
                 suite = getattr(node, field, None)
                 if suite:
                     pending.append((suite, nested))
-    if b"import_module" in source or b"__import__" in source:
+    # Any call that reaches a package wrapper goes through a bound package name.
+    if binds_package or b"import_module" in source or b"__import__" in source:
         edges.update(_dynamic_package_imports(body, pkg))
-    else:
-        edges.update(_MAYBE_MARK + origin for origin in _literal_callees(source, bound))
     return frozenset(edges), local_count
 
 
-def _package_bindings(node: ast.Import | ast.ImportFrom, pkg: str) -> dict[str, str]:
-    """Local names an import binds to package objects, with their package paths."""
-    root = pkg.partition(".")[0] + "."
-    if isinstance(node, ast.Import):
-        names = [a for a in node.names if a.asname and a.name.startswith(root)]
-        return {a.asname: a.name[len(root) :] for a in names}
-    base = _import_base(node, pkg)
-    if base is None:
-        return {}
-    return {a.asname or a.name: f"{base}.{a.name}".lstrip(".") for a in node.names}
-
-
-_CALLEE = rb"(?<![\w.])([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))?"
-_CANDIDATES = (  # a literal call, and an alias that may be called later
-    re.compile(_CALLEE + rb"[\s\\]*\((?:[\s\\(]|#[^\n]*)*[rRuU]?['\"]"),
-    re.compile(rb"=[\s\\]*" + _CALLEE + rb"[ \t]*(?:[\n;#),]|$)"),
-)
-_ANY_CALL = re.compile(_CALLEE + rb"[\s\\]*\(")
-_NAME_KEYWORD = re.compile(rb"\bname\s*=\s*[rRuU]?['\"]")
-
-
-def _literal_callees(source: bytes, bound: dict[str, str]) -> set[str]:
-    """Package paths a module may call with a literal (a text superset; rescanned exactly)."""
-    patterns = [*_CANDIDATES, *([_ANY_CALL] if _NAME_KEYWORD.search(source) else [])]
-    found = set()
-    for pattern in patterns if bound else ():
-        for head, attr in pattern.findall(source):
-            if path := bound.get(head.decode()):
-                found.add(f"{path}.{attr.decode()}" if attr else path)
-    return found
+def _alias_path(
+    node: ast.Import | ast.ImportFrom, alias: ast.alias, pkg: str
+) -> str | None:
+    """The package path one import alias binds; unaliased ``import pkg.x`` binds ``pkg``."""
+    if isinstance(node, ast.ImportFrom):
+        base = _import_base(node, pkg)
+        if base is None or alias.name == "*":
+            return None
+        return f"{base}.{alias.name}".lstrip(".")
+    top, _, rest = alias.name.partition(".")
+    if top != pkg.partition(".")[0]:
+        return None
+    return rest if alias.asname else ""
 
 
 def _import_time_body(tree: ast.Module) -> list[ast.stmt]:
@@ -574,7 +558,7 @@ def _main_guard(node: ast.stmt) -> bool | None:
 
 _MODULE_LITERAL = re.compile(r"\.*[A-Za-z_][\w.]*")
 # Markers in a module's parsed edge set, resolved once every wrapper is known.
-_WRAPPER_MARK, _CALL_MARK, _MAYBE_MARK = "@wrapper:", "@call:", "@maybe:"
+_WRAPPER_MARK, _CALL_MARK = "@wrapper:", "@call:"
 _OTHER, _IMPORTLIB = ("other",), ("importlib",)
 _MAX_ALIAS_DEPTH = 8
 
@@ -598,6 +582,7 @@ class _Scope:
         self.parent, self.function, self.kind = parent, function, kind
         self.bindings: dict[str, list[tuple]] = {}
         self.declared: dict[str, str] = {}
+        self.meanings: dict[tuple[str, int], tuple | None] = {}  # (name, depth)
 
     def module(self) -> _Scope:
         return self if self.parent is None else self.parent.module()
@@ -678,27 +663,33 @@ class _ScopeScan:
         return visits + [(part, inner) for part in parts]
 
     def _import(self, node, scope):
-        root = self.pkg.partition(".")[0] + "."
+        final = {}  # one statement binds left to right: the last alias wins
         for alias in node.names:
             name = alias.asname or alias.name.partition(".")[0]
             if alias.name == "importlib" or (not alias.asname and name == "importlib"):
-                scope.bind(name, _IMPORTLIB)
-            elif alias.asname and alias.name.startswith(root):
-                scope.bind(name, ("object", alias.name[len(root) :]))
+                final[name] = _IMPORTLIB
             else:
-                scope.bind(name, _OTHER)
+                final[name] = self._object(node, alias)
+        for name, value in final.items():
+            scope.bind(name, value)
         return []
 
     def _import_from(self, node, scope):
-        paths = _package_bindings(node, self.pkg)
+        final = {}
         importlib = node.module == "importlib" and not node.level
         for alias in (alias for alias in node.names if alias.name != "*"):
             name = alias.asname or alias.name
             if importlib and alias.name == "import_module":
-                scope.bind(name, ("importer", "import_module"))
+                final[name] = ("importer", "import_module")
             else:
-                scope.bind(name, ("object", paths[name]) if name in paths else _OTHER)
+                final[name] = self._object(node, alias)
+        for name, value in final.items():
+            scope.bind(name, value)
         return []
+
+    def _object(self, node, alias):
+        path = _alias_path(node, alias, self.pkg)
+        return _OTHER if path is None else ("object", path)
 
     def _assign(self, node, scope):
         value = getattr(node, "value", None)
@@ -777,19 +768,24 @@ def _meaning(expr: ast.expr | None, scope: _Scope, depth: int = 0) -> tuple | No
         owner = scope.owner(expr.id)
         if owner is None:
             return ("importer", "__import__") if expr.id == "__import__" else None
-        meanings = {
-            _meaning(v[1], v[2], depth + 1)
-            if v[0] == "expr"
-            else (v, None)[v == _OTHER]
-            for v in owner.bindings[expr.id]
-        }
-        return meanings.pop() if len(meanings) == 1 else None
-    if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+        # A name's meaning depends only on its bindings and remaining depth, so
+        # each is resolved once per depth; the depth bound stops alias cycles.
+        key = (expr.id, depth)
+        if key not in owner.meanings:
+            meanings = {
+                _meaning(v[1], v[2], depth + 1)
+                if v[0] == "expr"
+                else (v, None)[v == _OTHER]
+                for v in owner.bindings[expr.id]
+            }
+            owner.meanings[key] = meanings.pop() if len(meanings) == 1 else None
+        return owner.meanings[key]
+    if isinstance(expr, ast.Attribute):  # ``pkg.mod.fn`` resolves link by link
         base = _meaning(expr.value, scope, depth + 1)
         if base == _IMPORTLIB and expr.attr == "import_module":
             return ("importer", "import_module")
         if base and base[0] == "object":
-            return ("object", f"{base[1]}.{expr.attr}")
+            return ("object", f"{base[1]}.{expr.attr}".lstrip("."))
     return None
 
 
@@ -843,36 +839,31 @@ def _dynamic_package_imports(body: list[ast.stmt], pkg: str) -> set[str]:
     return {_call_edge(node, scope, pkg) for node, scope in scan.calls} - {""}
 
 
+def _qualified(module: str, function: str) -> str:
+    """A function's package path; the root initializer's are package attributes."""
+    return f"{module}.{function}".removeprefix("__init__.")
+
+
 def _graph_with_wrapper_calls(
     parsed: dict[str, frozenset[str]], modules: dict[str, Path], root: Path
 ) -> dict[str, set[str]]:
     """Resolve edges, counting literal calls bound to a package import wrapper's def."""
     wrappers = {
-        f"{name}.{edge.removeprefix(_WRAPPER_MARK)}"
+        _qualified(name, edge.removeprefix(_WRAPPER_MARK))
         for name, edges in parsed.items()
         for edge in edges
         if edge.startswith(_WRAPPER_MARK)
     }
     graph: dict[str, set[str]] = {}
     for name, edges in parsed.items():
-        maybe = {
-            e.removeprefix(_MAYBE_MARK) for e in edges if e.startswith(_MAYBE_MARK)
-        }
-        if maybe & wrappers:
-            edges = edges | _rescan(modules[name], root)
         plain = {edge for edge in edges if not edge.startswith("@")}
         for edge in (e for e in edges if e.startswith(_CALL_MARK)):
             origin, _, module = edge.removeprefix(_CALL_MARK).partition("|")
-            if (name + origin if origin.startswith(".") else origin) in wrappers:
+            local = origin.startswith(".")
+            if (_qualified(name, origin[1:]) if local else origin) in wrappers:
                 plain.add(module.removeprefix(root.name + ".").lstrip("."))
         graph[name] = _resolved_edges(plain, modules, name)
     return graph
-
-
-def _rescan(path: Path, root: Path) -> set[str]:
-    package = ".".join((root.name, *path.parent.relative_to(root).parts))
-    tree = ast.parse(path.read_bytes().decode("utf-8-sig"), filename=str(path))
-    return _dynamic_package_imports(_import_time_body(tree), package)
 
 
 # Inclusive upper bounds. The weakest dimension sets the module grade.

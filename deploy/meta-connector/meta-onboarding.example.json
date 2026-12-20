@@ -5,7 +5,7 @@
   "description": "Ask Muse what passed, what remains unverified and which repair to check next. Compare the commit in your linked Code Factory audit with the change under review. Reads submitted summaries only. No repository execution or release approval.",
   "preview_url": "https://cf.wizeme.app/meta-connector/",
   "api_base_url": "https://connector.example.com",
-  "openapi_url": "https://connector.example.com/openapi.json",
+  "openapi_url": "https://connector.example.com/openapi/muse.json",
   "account_linking": {
     "flow": "OAuth 2.0 authorization code with PKCE S256",
     "authorization_url": "https://identity.example.com/oauth/authorize",
@@ -32,5 +32,11 @@
     "Find the latest submitted audit for this repository. Which commit does it cover?",
     "Which checks were skipped or incomplete, and how does that affect the result?",
     "Show the highest severity finding, its proposed repair and the check to rerun."
-  ]
+  ],
+  "availability": {
+    "audit_access_requires_entitlement_from": "2027-01-01T00:00:00Z",
+    "description": "Hosted audit reads and uploads are free through December 31, 2026. From January 1, 2027 at 00:00 UTC, they require an account entitlement provisioned by Code Factory. No automatic paid enrollment or live connector checkout is available. Public metadata and account deletion remain available."
+  },
+  "privacy_url": "https://cf.wizeme.app/meta-connector/privacy.html",
+  "terms_url": "https://cf.wizeme.app/meta-connector/terms.html"
 }

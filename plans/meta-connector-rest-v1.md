@@ -13,11 +13,11 @@ Architect verdict: PASS
 
 ## Tasks (atomic)
 
-- [ ] T1 | slice=factoryline | files=factoryline/meta_connector_api.py,tests/test_meta_connector_api.py | verify=`python -m pytest -q tests/test_meta_connector_api.py -k "authenticated_account_matrix or tenant_and_subject_isolation or vercel_retention"` | Check OAuth claims, revocation and data isolation.
-- [ ] T2 | slice=api | files=api/index.py,tests/test_meta_connector_api.py | verify=`python -m pytest -q tests/test_meta_connector_api.py -k commerce` | Verify order ownership, recovery, payment matching, report delivery and subscription lifecycle.
-- [ ] T3 | slice=deploy | files=deploy/meta-connector/checkout.mjs,deploy/meta-connector/checkout.test.mjs,deploy/meta-connector/env.example | verify=`node --test deploy/meta-connector/checkout.test.mjs` | Check consent, concurrent clicks and rejection of live quotes. Review the payment terms and sandbox keys separately.
-- [ ] T4 | slice=factoryline | files=factoryline/hosted_control.py,tests/test_hosted_control.py | verify=`python -m pytest -q tests/test_hosted_control.py -k isolation` | Verify the pinned tenant suite and reject unsafe test destinations.
-- [ ] T5 | slice=evidence | files=evidence/core-proof-review-request.json,tests/test_github_proof_review.py | verify=`python -m pytest -q tests/test_github_proof_review.py -k core_proof_review` | Confirm the current proof graph.
+- [x] T1 | slice=factoryline | files=factoryline/meta_connector_api.py,tests/test_meta_connector_api.py | verify=`python -m pytest -q tests/test_meta_connector_api.py -k "authenticated_account_matrix or tenant_and_subject_isolation or vercel_retention"` | Check OAuth claims, revocation and data isolation.
+- [x] T2 | slice=api | files=api/index.py,tests/test_meta_connector_api.py | verify=`python -m pytest -q tests/test_meta_connector_api.py -k commerce` | Verify order ownership, recovery, payment matching, report delivery and subscription lifecycle.
+- [x] T3 | slice=deploy | files=deploy/meta-connector/checkout.mjs,deploy/meta-connector/checkout.test.mjs,deploy/meta-connector/env.example | verify=`node --test deploy/meta-connector/checkout.test.mjs` | Check consent, concurrent clicks and rejection of live quotes. Review the payment terms and sandbox keys separately.
+- [x] T4 | slice=factoryline | files=factoryline/hosted_control.py,tests/test_hosted_control.py | verify=`python -m pytest -q tests/test_hosted_control.py -k isolation` | Verify the pinned tenant suite and reject unsafe test destinations.
+- [x] T5 | slice=evidence | files=evidence/core-proof-review-request.json,tests/test_github_proof_review.py | verify=`python -m pytest -q tests/test_github_proof_review.py -k core_proof_review` | Confirm the current proof graph.
 
 ## Release conditions
 

@@ -35,6 +35,13 @@ function validBoundary(data) {
     (data.worker_state === 'BLOCKED' ? ['configuration', 'manifest', 'authorization'].includes(data.worker_stage) : data.worker_stage === null);
 }
 
+function proofAction(data) {
+  if (!data.attempted) return 'Run a local First Proof check when ready.';
+  if (data.caught < data.attempted) return 'Inspect the last local proof result and determine why it was not caught.';
+  return data.repeat_proof ? 'Review the local proof receipts independently.' :
+    'Repeat the local proof on another change before treating the pattern as established.';
+}
+
 export function readinessReport(exitCode, stdout) {
   try {
     if (exitCode !== 0 || typeof stdout !== 'string' || stdout.length > 8192) throw new Error();
@@ -42,7 +49,15 @@ export function readinessReport(exitCode, stdout) {
     const keys = Object.keys(data).sort();
     if (keys.join(' ') !== fields || !validCounts(data) || !validBoundary(data)) throw new Error();
     if (createHash('sha256').update(JSON.stringify(data, keys)).digest('hex') !== pin) throw new Error();
-    return { ...data, receipt_sha256: pin };
+    const proofSummary = {
+      attempted: data.attempted,
+      caught: data.caught,
+      unresolved: data.attempted - data.caught,
+      repeatProof: data.repeat_proof,
+      basis: 'validated local readiness receipt; attempted minus caught is not a survived mutation count',
+      nextStep: proofAction(data),
+    };
+    return { ...data, receipt_sha256: pin, proofSummary };
   } catch {
     return { status: 'INCOMPLETE', release_approval: false,
       reason: 'Check the installed Code Factory version and run factory mcp status --readiness --json locally.' };

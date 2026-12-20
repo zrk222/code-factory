@@ -971,6 +971,12 @@ def _plan_assembly_stage(
     args = [arg.replace("{f}", feature) for arg in args_tmpl]
     if module == "forgeline" and len(args) > 2 and args[2] == f"{feature}.ssat.yaml":
         args[2] = str(_ssat_contract(root, feature).relative_to(root))
+        if (
+            args[0] == "architect"
+            and os.getenv("FACTORY_FORGE_ADOPT_EXISTING") == feature
+        ):
+            if "--adopt-existing" not in args and "--force" not in args:
+                args.append("--adopt-existing")
     name = _receipt_stage(module, args)
     stage_id = f"{module}:{name}"
     if stage_id == "hsf:compile" and decision_source(root, feature) == "decision_table":

@@ -125,6 +125,46 @@ receipt bytes. `INVALID_RECEIPT` covers invalid payload or source pins, and
 `UNVERIFIED` covers a failed attestation check. `VERIFIER_UNAVAILABLE` indicates
 a missing local verification dependency. The result carries no release authority.
 
+## Share a selected First Proof result
+
+Pick a real run's activation file. Add another only for a distinct trial.
+
+```sh
+factory proof-card path/to/activation.json --mutation-badge --out-dir .factory/share --json
+```
+
+The command checks the linked records and writes a folder named by SHA-256.
+Review the three files before sharing. Link `badge.svg` to `index.html#<digest>`
+and keep `receipt.json` alongside it. The page works offline. Get the expected
+digest separately before relying on it. The link by itself can be replaced.
+Use `--include-activation path/to/another/activation.json` to include a second
+pair. `--learn-locally` returns a local practice suggestion outside the shared files.
+
+For independent checks, pass the receipt bytes and expected digest to Python
+`factoryline.proof_delta_telemetry.verify_mutations`, the
+[JavaScript verifier](../factoryline/mutation_proof.mjs) or the
+[Go example](../examples/mutation-proof/go/). Each checks the same canonical
+rows of trial digest, receipt digest and outcome. Python's `compare_mutations`
+counts removed trials separately from repairs.
+
+An independent reviewer can use `sign_mutations(raw, digest, signer)` with
+their own Ed25519 key. Check the detached signature against a separately
+trusted public key in the page or SDK. The witness signs the selected results.
+Ask for the original receipts to assess execution and test coverage.
+
+### Compare registered benchmark runs
+
+From a checkout, run the following with an unused output path. Repeat the last
+three arguments for each additional candidate.
+
+```sh
+node examples/registered-recall/leaderboard.mjs reference.json rankings.json score.json rules.yml captures/
+```
+
+The table ranks verified runs on the exposed 161-case cohort, retains the
+full denominator and reports rejected runs with no rank. A rejection exits 2.
+Labelled precision remains unknown. This comparison gives no held-out credit.
+
 ## Scope
 
 This release authenticates existing receipts. It does not yet implement the

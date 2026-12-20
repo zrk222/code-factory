@@ -54,6 +54,22 @@ def add_parser(sub: Any) -> None:
         "receipt",
         help="workspace-contained E2E receipt, or mission completion with --local-details",
     )
+    proof_card.add_argument(
+        "--mutation-badge",
+        action="store_true",
+        help="build a local registry entry from a First Proof activation.json",
+    )
+    proof_card.add_argument(
+        "--include-activation",
+        action="append",
+        default=[],
+        help="include another activation in the same mutation set",
+    )
+    proof_card.add_argument(
+        "--learn-locally",
+        action="store_true",
+        help="suggest the most useful next test, kept out of the shared files",
+    )
     proof_card.add_argument("--root", default=".")
     proof_card.add_argument(
         "--out-dir",
@@ -189,69 +205,68 @@ def add_parser(sub: Any) -> None:
     resilience_verify.add_argument("--json", action="store_true")
 
 
+def _review_error(args, kind, exc, fallback, title=None):
+    code = getattr(exc, "code", fallback)
+    error = dict(schema=f"factory.{kind}.error.v1", code=code, message=str(exc))
+    message = f"{title or kind} failed: {code}: {exc}"
+    print(
+        json.dumps(error, indent=2, sort_keys=True) if args.json else message,
+        file=sys.stderr,
+    )
+    return 2
+
+
 def _handle_proof_card(args):
-    if getattr(args, "local_details", False):
-        return _handle_completion_card(args)
     from .adoption import (
         AdoptionError,
+        completion_card_from_receipt,
+        export_first_proof_pairs,
         proof_card_from_receipt,
         record_adoption_event,
     )
 
-    workspace = Path(args.root).resolve()
+    root, source = Path(args.root).resolve(), Path(args.receipt)
     try:
-        result = proof_card_from_receipt(
-            workspace, Path(args.receipt), Path(args.out_dir or ".factory/share")
-        )
-        record_adoption_event(
-            workspace,
-            "proof_card_saved",
-            evidence_sha256=result["card"]["card_sha256"],
-        )
-    except (AdoptionError, OSError) as exc:
-        code = getattr(exc, "code", "E_PROOF_CARD_FAILED")
-        error = {
-            "schema": "factory.proof-card.error.v1",
-            "code": code,
-            "message": str(exc),
-        }
-        print(
-            json.dumps(error, indent=2, sort_keys=True)
-            if args.json
-            else f"proof card failed: {code}: {exc}",
-            file=sys.stderr,
-        )
-        return 2
-    if args.json:
-        print(json.dumps(result, indent=2, sort_keys=True))
-    else:
-        print("factory proof-card")
-        print("=" * 44)
-        print(f"outcome  : {result['card']['outcome']}")
-        print(f"card     : {result['paths']['svg']}")
-        print(
-            "privacy  : no commands, paths, repository name, prompts, logs, or user identity"
-        )
-    return 0
-
-
-def _handle_completion_card(args):
-    from .adoption import AdoptionError, completion_card_from_receipt
-
-    try:
-        result = completion_card_from_receipt(
-            Path(args.root),
-            Path(args.receipt),
-            Path(args.out_dir or ".factory/completion-details"),
-        )
-    except (AdoptionError, OSError) as exc:
-        print(f"local completion summary failed: {exc}", file=sys.stderr)
-        return 2
-    if args.json:
-        print(json.dumps(result, indent=2, sort_keys=True))
-    else:
-        print(result["markdown"])
-        print(f"Saved locally: {result['paths']['markdown']}")
+        if args.mutation_badge and not args.local_details:
+            result = export_first_proof_pairs(
+                root,
+                [source, *args.include_activation],
+                args.out_dir or ".factory/share",
+                learn=args.learn_locally,
+            )
+            message = (
+                f"Selected breaks caught {result['caught']}/{result['total']}\n"
+                f"Verify {result['paths']['index.html']}#{result['sha256']}\nBadge {result['paths']['badge.svg']}"
+            )
+            if args.learn_locally:
+                message += "\n" + result["learning"]["recommendedAction"]
+        elif args.mutation_badge or args.learn_locally or args.include_activation:
+            raise ValueError(
+                "Use --mutation-badge without --local-details for selected First Proof pairs"
+            )
+        elif args.local_details:
+            result = completion_card_from_receipt(
+                root, source, Path(args.out_dir or ".factory/completion-details")
+            )
+            message = (
+                f"{result['markdown']}\nSaved locally: {result['paths']['markdown']}"
+            )
+        else:
+            result = proof_card_from_receipt(
+                root, source, Path(args.out_dir or ".factory/share")
+            )
+            record_adoption_event(
+                root, "proof_card_saved", evidence_sha256=result["card"]["card_sha256"]
+            )
+            message = (
+                f"factory proof-card\n{'=' * 44}\noutcome  : {result['card']['outcome']}\n"
+                f"card     : {result['paths']['svg']}\n"
+                "privacy  : no commands, paths, repository name, prompts, logs, or user identity"
+            )
+    except (AdoptionError, OSError, ValueError) as exc:
+        title = "local completion summary" if args.local_details else "proof card"
+        return _review_error(args, "proof-card", exc, "E_PROOF_CARD_FAILED", title)
+    print(json.dumps(result, indent=2, sort_keys=True) if args.json else message)
     return 0
 
 
@@ -274,19 +289,7 @@ def _handle_adoption(args):
         else:
             result = adoption_status(workspace)
     except (AdoptionError, OSError) as exc:
-        code = getattr(exc, "code", "E_ADOPTION_FAILED")
-        error = {
-            "schema": "factory.adoption.error.v1",
-            "code": code,
-            "message": str(exc),
-        }
-        print(
-            json.dumps(error, indent=2, sort_keys=True)
-            if args.json
-            else f"adoption failed: {code}: {exc}",
-            file=sys.stderr,
-        )
-        return 2
+        return _review_error(args, "adoption", exc, "E_ADOPTION_FAILED")
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
@@ -348,18 +351,7 @@ def _handle_counterexample(args):
             plan = _workspace_path(workspace, args.plan)
             payload = verify_counterexample_plan(workspace, plan)
     except CounterexampleError as exc:
-        error = {
-            "schema": "factory.counterexample.error.v1",
-            "code": exc.code,
-            "message": str(exc),
-        }
-        print(
-            json.dumps(error, indent=2, sort_keys=True)
-            if args.json
-            else f"counterexample failed: {exc.code}: {exc}",
-            file=sys.stderr,
-        )
-        return 2
+        return _review_error(args, "counterexample", exc, exc.code)
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
@@ -405,18 +397,7 @@ def _handle_guardrail(args):
                 json.loads(Path(args.evaluation).read_text(encoding="utf-8"))
             )
     except (GuardrailError, ContinuityError, OSError, json.JSONDecodeError) as exc:
-        error = {
-            "schema": "factory.guardrail.error.v1",
-            "code": getattr(exc, "code", "GUARDRAIL_INPUT_INVALID"),
-            "message": str(exc),
-        }
-        print(
-            json.dumps(error, indent=2, sort_keys=True)
-            if args.json
-            else f"guardrail failed: {error['code']}: {exc}",
-            file=sys.stderr,
-        )
-        return 2
+        return _review_error(args, "guardrail", exc, "GUARDRAIL_INPUT_INVALID")
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
@@ -457,18 +438,7 @@ def _handle_resilience(args):
             plan = _workspace_path(workspace, args.plan)
             payload = verify_temporal_resilience_plan(workspace, plan)
     except ResilienceError as exc:
-        error = {
-            "schema": "factory.temporal-resilience.error.v1",
-            "code": exc.code,
-            "message": str(exc),
-        }
-        print(
-            json.dumps(error, indent=2, sort_keys=True)
-            if args.json
-            else f"resilience failed: {exc.code}: {exc}",
-            file=sys.stderr,
-        )
-        return 2
+        return _review_error(args, "temporal-resilience", exc, exc.code, "resilience")
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
@@ -588,6 +558,17 @@ def _review_command(args):
         print(f"{args.cmd} refused: {_display_value(exc)}", file=sys.stderr)
         return 2
     return 0
+
+
+def architecture_brief_directory(root):
+    """Return only the directory of this viewer’s running architecture command."""
+    from . import live_activity as live
+
+    try:
+        path = live._result_path(root, "architecture")
+        return path.parent if path else None
+    except (OSError, ValueError):
+        return None
 
 
 def record_cli_check(root, report):

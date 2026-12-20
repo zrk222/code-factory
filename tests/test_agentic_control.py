@@ -3397,7 +3397,11 @@ def test_stop_gate_allows_a_claim_verified_after_the_last_edit(
         *_tool("t2", "Bash", "12 passed in 0.4s", command="python -m pytest -q"),
         _said("Fixed the bug; all tests pass."),
     )
-    assert _stop_gate(tmp_path, capsys, monkeypatch, transcript) == {}
+    confirmed = _stop_gate(tmp_path, capsys, monkeypatch, transcript)
+    assert confirmed == {
+        "systemMessage": "\u2713 Code Factory checked this claim: "
+        "`python -m pytest -q` passed after the last code edit."
+    }
 
 
 @pytest.mark.parametrize(
@@ -3480,6 +3484,24 @@ def test_stop_gate_never_loops_and_reports_what_it_could_not_check(
     )
     monkeypatch.setenv("FACTORY_STOP_GATE", "off")
     assert _stop_gate(tmp_path, capsys, monkeypatch, transcript) == {}
+
+
+def test_stop_gate_skips_the_transcript_when_the_last_message_claims_nothing(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    # Most stops claim nothing; reading a long transcript for them only adds delay.
+    gone = tmp_path / "gone.jsonl"
+    quiet = _stop_gate(
+        tmp_path, capsys, monkeypatch, gone, last_assistant_message="Here is a summary."
+    )
+    assert quiet == {}
+    claimed = _stop_gate(
+        tmp_path, capsys, monkeypatch, gone, last_assistant_message="All tests pass."
+    )
+    assert (
+        set(claimed) == {"systemMessage"}
+        and "could not read" in claimed["systemMessage"]
+    )
 
 
 def test_stop_gate_install_merges_project_settings_once(tmp_path, capsys) -> None:
@@ -3608,6 +3630,17 @@ def test_stop_gate_claim_and_tool_classifiers_directly(tmp_path) -> None:
     events = [("edit", "Edit app.py", "app.py"), ("verify", "`pytest`", False)]
     assert "failed" in cli_agent._unverified(events, root)
     assert cli_agent._unverified([*events, ("verify", "`pytest`", True)], root) is None
+    # The confirmation names the passing check after the latest code edit only.
+    assert cli_agent._verified_by(events, root) is None
+    passed = [*events, ("verify", "`pytest -q`", True)]
+    assert cli_agent._verified_by(passed, root) == "`pytest -q`"
+    assert (
+        cli_agent._verified_by([*passed, ("edit", "Edit app.py", "app.py")], root)
+        is None
+    )
+    assert cli_agent._verified_by([("verify", "`pytest`", True)], root) is None
+    docs_only = [("edit", "Edit README.md", "README.md"), ("verify", "`pytest`", True)]
+    assert cli_agent._verified_by(docs_only, root) is None
 
 
 def test_stop_gate_blocks_done_while_hollow_mutants_survive(

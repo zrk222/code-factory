@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="See a passing checkout test miss a broken rule. Learn how Code Factory brings test evidence, coverage gaps and the next check to Muse.">
+<title>Code Factory for Muse · Review a change</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#10253b;--blue:#154ed4;--line:#d4dfea;--grey:#465c72;--green:#076749}
+body{margin:0;color:var(--ink);font:17px/1.65 system-ui,sans-serif;background:#fbfcff}
+main,header,footer{max-width:1190px;margin:auto;padding-inline:5%}
+header,nav,footer,.brand,.actions{display:flex;align-items:center;gap:20px;flex-wrap:wrap}
+header,footer{justify-content:space-between;padding-block:22px;font-size:16px}
+.brand{font-size:18px;font-weight:800;letter-spacing:-.04em;gap:10px}
+.brand span{font-weight:500;color:var(--grey)}
+a{color:var(--blue);font-weight:650;text-underline-offset:4px}
+a:hover{text-decoration-thickness:3px}
+a:focus-visible,summary:focus-visible,input:focus-visible+label{outline:3px solid #935c00;outline-offset:4px}
+nav a,footer a{display:inline-flex;align-items:center;min-height:44px}
+.hero{display:grid;grid-template-columns:1fr 1fr;gap:6%;align-items:center;padding-block:clamp(42px,7vw,90px)}
+h1,h2,h3,p{margin:0 0 16px}
+h1{font-size:clamp(44px,5vw,73px);line-height:1.02;letter-spacing:-.064em}
+h1 span{color:var(--blue)}
+h2{font-size:clamp(29px,3.4vw,43px);line-height:1.12;letter-spacing:-.047em}
+h3{font-size:21px;letter-spacing:-.025em}
+p{color:var(--grey);max-width:62ch}
+small,.label{font-size:16px;color:var(--grey)}
+.label{font-weight:750;letter-spacing:.09em;color:var(--blue);text-transform:uppercase}
+.primary{padding:13px 20px;color:white;background:var(--blue);border-radius:10px;text-decoration:none;box-shadow:0 4px 0 #103699}
+.primary:hover{background:#103da7}
+.actions{margin:26px 0 18px}
+code{font: 16px/1.6 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+.preview{background:white;border:1px solid var(--line);border-radius:22px;box-shadow:0 16px 55px #153d7612;padding:clamp(18px,2.2vw,30px);min-width:0}
+.preview h2{font-size:26px}
+.preview p{font-size:16px}
+fieldset{margin:0;padding:0;border:none;min-width:0;display:grid;grid-template-columns:1fr 1fr}
+legend{font-size:16px;color:var(--grey);margin-bottom:8px}
+input{position:absolute;width:1px;height:1px;opacity:0}
+label{font-weight:650;font-size:16px;cursor:pointer;background:#f0f4fa;text-align:center;padding:12px 6px}
+label:first-of-type{border-radius:9px 0 0 9px}
+label:last-of-type{border-radius:0 9px 9px 0}
+input:checked+label{background:#173660;color:#fff}
+.result{display:none;grid-column:1/-1;margin-top:17px}
+#before:checked~.miss,#after:checked~.caught{display:block}
+.result code{display:block;background:#f3f6fb;padding:12px;border-radius:8px;font-size:16px}
+.result strong{display:block;color:#944000;margin:14px 0 4px}
+.caught strong{color:var(--green)}
+.result p{margin-bottom:6px}
+section:not(.hero),footer{border-top:1px solid var(--line);padding:52px 0}
+.duo{display:grid;grid-template-columns:1fr 1fr;gap:6%;margin-top:26px}
+details{border-bottom:1px solid var(--line)}
+summary{cursor:pointer;padding:15px 0;font-weight:650;letter-spacing:-.015em}
+summary:hover,summary::marker{color:var(--blue)}
+details p{margin-left:20px}
+summary b{display:inline-block;min-width:150px;color:var(--blue)}
+.steps{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}
+.steps code{background:#e8efff;padding:5px 10px;color:#183d97;border-radius:5px}
+footer{padding-inline:5%;color:var(--grey)}
+@media(max-width:780px){.hero,.duo{grid-template-columns:1fr;gap:28px}.hero{padding-top:30px}header,nav,footer,.actions{gap:14px}header{padding-block:14px}summary b{min-width:0;margin-right:10px}section:not(.hero){padding-block:32px}}
+@media(prefers-reduced-motion:no-preference){a,label{transition:background-color .14s ease,color .14s ease}.result{animation:arrive .18s ease-out}@keyframes arrive{from{opacity:.3;transform:translateY(4px)}}}
+</style>
+</head>
+<body>
+<header>
+<div class="brand"><svg width="35" height="35" viewBox="0 0 36 36" aria-hidden="true"><rect fill="#154ed4" width="36" height="36" rx="11"/><path d="m9 18 6 6 12-13" stroke="white" stroke-width="4" fill="none"/></svg>Code Factory <span>for Muse</span></div>
+<nav aria-label="Preview"><a href="#outcomes">Seven bricks</a><a href="#setup">Setup</a><a href="https://github.com/zrk222/code-factory">GitHub ↗</a></nav>
+</header>
+<main>
+<section class="hero">
+<div>
+<p class="label">Muse Code plugin · 2.0.1</p>
+<h1>The test passed.<br><span>Would it catch a real bug?</span></h1>
+<p>Ask Muse what a change actually proved. Get the findings, the checks still missing and one concrete next step, tied to the code you reviewed.</p>
+<div class="actions"><a class="primary" href="https://github.com/zrk222/code-factory/releases/download/v0.54.2/code-factory-build-audit-2.0.1.zip" download>Get the plugin · ZIP</a><a href="https://zrk222.github.io/code-factory/sidecourt/">Watch the build · 88s</a></div>
+<small>Local Git workspace · Six tools · You decide what ships</small>
+</div>
+<article class="preview" aria-labelledby="case">
+<p class="label">First Proof · Illustrative example</p>
+<h2 id="case">Free shipping starts at $50.</h2>
+<p>Imagine a change that charges $5 on a $50 order. Both tests pass on the original code. Which one catches the change?</p>
+<fieldset>
+<legend>Compare the two assertions</legend>
+<input type="radio" id="before" name="test" checked><label for="before">Original test</label>
+<input type="radio" id="after" name="test"><label for="after">Stronger test</label>
+<div class="result miss"><code>assert shipping(50) &gt;= 0</code><strong>Missed · The broken code passes</strong><p>Both $0 and $5 are nonnegative. Check the exact fee at the threshold.</p></div>
+<div class="result caught"><code>assert shipping(50) == 0</code><strong>Caught · The broken code fails</strong><p>The test expected $0 and saw $5. Next, check the fee just below $50.</p></div>
+</fieldset>
+</article>
+</section>
+<section id="review">
+<p class="label">From code to review</p>
+<h2>One change. Two ways to inspect it.</h2>
+<div class="duo">
+<div><h3>In Muse Code</h3>
+<p>Run <code>/verify-work</code> in your trusted checkout. A current brief shows the commit, receipt fingerprint, expiry, reported and retained findings, and missing checks. If the workspace changes, refresh the audit.</p>
+<p>Start with readiness. Reuse an existing result or run a bounded check. Open the findings, inspect coverage and take the brief into review.</p></div>
+<div><h3>In the linked Meta connector</h3>
+<p>Ask “Which commit did we check, what did we miss and what should we rerun?” Muse can read a summary you submitted, list findings, inspect coverage and retrieve a repair plan.</p>
+<p>The connector cannot run code or open your repository. Compare the recorded commit with your branch before relying on the answer.</p>
+<p>Hosted audit reads and uploads are free through December 31, 2026. From January 1, 2027 at 00:00 UTC, they require a Code Factory-provisioned account entitlement. No automatic paid enrollment or live connector checkout is available. Local auditing stays free.</p></div>
+</div>
+</section>
+<section aria-labelledby="daily">
+<h2 id="daily">What do you need to decide today?</h2>
+<div class="duo">
+<div><h3>Is my first fix ready?</h3><p>Ask which test would catch the bug. Check what the audit covered, then rerun the missing check in your project.</p><a href="https://github.com/zrk222/code-factory#10-reasons-for-beginners">10 reasons for beginners</a></div>
+<div><h3>Which changes need review?</h3><p>Compare the receipt with the commit, check coverage gaps and inspect the repair plan. Use the local CLI for Assembly and approvals.</p><a href="https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers">10 reasons for senior engineers</a></div>
+</div>
+</section>
+<section id="outcomes">
+<p class="label">The wider Code Factory workflow</p>
+<h2>What each brick delivers</h2>
+<p>Expand a brick to see its evidence. Each runs separately when configured.</p>
+<details open><summary><b>SpecLine</b>Acceptance criteria you can test</summary><p>Define the exact threshold, edge cases and exclusions. Trace the requirement to an assertion and flag changes outside the agreed scope.</p></details>
+<details><summary><b>ForgeLine</b>A patch challenged against the plan</summary><p>Review the proposed change, the failure it should catch and the evidence from a targeted recheck. Keep human decisions explicit.</p></details>
+<details><summary><b>HSF</b>Business rules that match the table</summary><p>Compare the decision table, compiled logic and boundary results. A changed price or entitlement needs a fresh proof.</p></details>
+<details><summary><b>FactoryLine</b>Findings and a test that catches the break</summary><p>Review staged changes, scan coverage and First Proof results. A missed mutation identifies the behavior the test left unprotected.</p></details>
+<details><summary><b>Prestige</b>A design critique with visible evidence</summary><p>Compare the rendered screen with the intended task. Inspect contrast, layout and interaction gaps. <a href="https://github.com/zrk222/code-factory/blob/main/docs/assets/prestige-design-review.pdf">Read the three-page critique</a>.</p></details>
+<details><summary><b>AppForge</b>Build and device evidence</summary><p>Match the mobile build to its device test and submission checklist. Missing runs stay visible.</p></details>
+<details><summary><b>RED-TEAM</b>Authorized security review and retest</summary><p>The optional RED-TEAM bridge connects to a private 25-tool MCP security suite. Compare authorized reports before and after repair. Separate access is required. Muse does not launch security probes.</p></details>
+</section>
+<section id="setup">
+<p class="label">Get started</p>
+<h2>Bring a real change to Muse Code</h2>
+<p>Download the native plugin and unpack it. From the parent folder, inspect the package before installing it. Use Muse Code, Node.js and a trusted Git checkout with Code Factory, ForgeLine and RTK installed.</p>
+<div class="actions"><a href="https://github.com/zrk222/code-factory/releases/download/v0.54.2/code-factory-build-audit-2.0.1.zip" download>Download 2.0.1 · ZIP</a><a href="https://github.com/zrk222/code-factory/blob/main/docs/MCP_REGISTRY.md">Installation guide</a></div>
+<div class="steps"><code>muse plugins validate ./code-factory-build-audit</code><code>muse plugins install ./code-factory-build-audit --scope user</code></div>
+<p>Inspect the hooks and tool permissions. Once enabled, start a new session and run <code>/verify-work</code>. The plugin has its own version and leaves the installed CLI unchanged.</p>
+<p><small>Local checks have limits. Python syntax checks, inventory checks and missing full-depth evidence are reported separately. A receipt records the work performed. It cannot approve a release.</small></p>
+</section>
+</main>
+<footer>Code Factory Audit Evidence<nav aria-label="Policies"><a href="/meta-connector/privacy.html">Privacy</a><a href="/meta-connector/terms.html">Terms</a><a href="mailto:rick@sudhi.app">Support</a></nav></footer>
+</body>
+</html>

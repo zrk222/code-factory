@@ -28,6 +28,7 @@ import shlex
 import tokenize
 from .captured_operand_audit import REACH_CODES, cookie_name_trace
 from dataclasses import replace
+from .security_effect_audit import _native_span as _native_span
 from importlib import import_module
 from importlib.util import resolve_name
 from types import SimpleNamespace
@@ -4051,21 +4052,6 @@ class _CapturedHTTPSignatureFlow:
         )
 
 
-def _native_span(node):
-    span = [
-        getattr(node, key, None)
-        for key in ("lineno", "col_offset", "end_lineno", "end_col_offset")
-    ]
-    if (
-        any(type(value) is not int for value in span)
-        or span[0] < 1
-        or min(span[1], span[3]) < 0
-        or tuple(span[:2]) > tuple(span[2:])
-    ):
-        return None
-    return span
-
-
 def _captured_sink_failure(schema, code, reason, base=None):
     return {
         **(base or {"schema": schema, "status": "INCOMPLETE"}),
@@ -5933,6 +5919,9 @@ def argument_role_proof_helpers():
         http_fixture_token_proof_helpers,
         validation_marker_proof_helpers,
     )
+    from .finite_capture import _fixed_eval_builtin_provider_risk
+    from .pytest_collection_audit import _captured_pytest_inputs
+    from .semantic_credential_sensor import _security_helper_source_context
     from .xonsh_program_audit import xonsh_program_role_helpers
 
     return (
@@ -5977,6 +5966,10 @@ def argument_role_proof_helpers():
         captured_local_serialization_proof,
         *captured_operand_audit.captured_local_representation_helpers(),
         *xonsh_program_role_helpers(),
+        audit_action_refs._declaration_source_stage,
+        _fixed_eval_builtin_provider_risk,
+        _captured_pytest_inputs,
+        _security_helper_source_context,
         _registry_roles_closed,
         _COOKIE_NAME_PROVIDERS,
         *(
