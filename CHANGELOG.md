@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Live comparisons** — Codex and Claude Code update the report comparison after a wrapped doctor or architecture check, including JSON output. Each distinct full report and its compact summary count once. The difference measures report size, not billed usage.
+
 - **Claude Code Live** — The optional `code-factory-live` plugin sets up the local workflow at session start. The Stop hook names the successful check in a green CF stamp. It withholds the stamp for timeouts, incomplete results, background jobs and edits made after the last check.
 
 ### Upgrade notes
