@@ -17,6 +17,8 @@
 
 ### Daily checks and proof
 
+- **Repeat scans** — Cache lookups now hash test files and `conftest.py` without parsing them a second time. Changes to those files or the selected pytest configuration still invalidate the cached scan.
+
 - A completed baseline pass now exits 0 with `scan --detailed-exit-codes`. Receipts retain the findings. Strict completeness and budget checks still apply. Ruff diagnostics retain the rule, path and line (#872).
 - Workspace scans reuse authenticated Python results only when the inputs match. Engine or rule changes invalidate stale observations. Long scans report progress on stderr and include timing and reuse counts in JSON (#877, #883).
 - Recognized local pytest fixture placeholders are reported at INFO. Global credentials, importable settings and other credential-like values keep their original severity (#883).

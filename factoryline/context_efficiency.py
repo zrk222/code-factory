@@ -765,7 +765,11 @@ def _scan_input_key(root, options):
     _, sources, manifest, safe = audit._oracle_source_inputs(root, files)
     if not safe:
         return None
-    _, collection = audit._pytest_collection_config(root, files, allow_unknown=False)
+    # The manifest binds every test and conftest byte. The cache key needs the
+    # selected configuration too, but only the actual scan needs to parse hooks.
+    _, collection = audit._pytest_collection_config(root, (), allow_unknown=False)
+    if collection.get("path") and not collection.get("sha256"):
+        return None
     _, config, identity, valid, _ = audit.integrity.oracle_configuration(
         root,
         files,
