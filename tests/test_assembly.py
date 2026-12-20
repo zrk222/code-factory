@@ -263,6 +263,12 @@ def test_assembly_manual_gates_verify_existing_approvals_without_signing(
         },
     )
     approved_bytes = approval.read_bytes()
+    progress.write_text("# Review history", encoding="utf-8")
+    plan_only = assemble(tmp_path, "f", chain=chain)
+    assert plan_only["paused_at"] == "spec_approval"
+    assert approval.read_bytes() == approved_bytes
+    assert not calls
+    progress.write_bytes(history)
     for _ in range(2):
         result = assemble(tmp_path, "f", chain=chain)
         assert result.get("paused_at") is None and result.get("halted_at") is None
@@ -289,23 +295,15 @@ def test_assembly_manual_gates_verify_existing_approvals_without_signing(
 
 
 def test_assembly_rechecks_spec_gate_before_forge_dispatch(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
     _installed(monkeypatch, spec_gate=False)
     spec = tmp_path / "specs" / "feature.md"
     spec.parent.mkdir()
     spec.write_text("Approved draft", encoding="utf-8")
     progress = tmp_path / "context" / "PROGRESS.md"
     progress.parent.mkdir()
-    progress.write_text(hashlib.sha256(spec.read_bytes()).hexdigest(), encoding="utf-8")
-    monkeypatch.setitem(
-        sys.modules,
-        "specline.gates",
-        SimpleNamespace(
-            spec_gate_current=lambda *_: hashlib.sha256(spec.read_bytes()).hexdigest()
-            == progress.read_text(encoding="utf-8")
-        ),
-    )
+    digest = hashlib.sha256(spec.read_bytes()).hexdigest()[:16]
+    spec_signoff = f"- [2026-01-01 00:00] GATE spec feature approver=Alice strict=True sha={digest}"
+    progress.write_text(spec_signoff, encoding="utf-8")
     calls = []
     monkeypatch.setattr(
         "factoryline.assembly.run_cli_detailed",
@@ -317,10 +315,22 @@ def test_assembly_rechecks_spec_gate_before_forge_dispatch(tmp_path, monkeypatch
         == "forgeline:verify-tests"
     )
     assert calls == ["forge"]
+    progress.write_text(
+        f"- [2026-01-01 00:00] GATE plan feature approver=Bob tasks=1 sha={digest}",
+        encoding="utf-8",
+    )
+    assert (
+        assemble(tmp_path, "feature", chain=chain)["halted_at"] == "specline:gate-spec"
+    )
+    assert calls == ["forge"]
+    progress.write_text(spec_signoff, encoding="utf-8")
     spec.write_text("Changed draft", encoding="utf-8")
     blocked = assemble(tmp_path, "feature", chain=chain)
     assert blocked["halted_at"] == "specline:gate-spec"
-    assert blocked["next_command"] == "specline gate spec feature --root ."
+    assert (
+        blocked["next_command"]
+        == "specline gate spec feature --approver <reviewer> --root ."
+    )
     assert calls == ["forge"]
 
 

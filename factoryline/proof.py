@@ -22,11 +22,10 @@ from .attribution import rollup_attributions
 from .contract import LAYOUT, MODULES, Receipt, ensure_layout
 from .contract import feature_receipt_paths, invalidated_stages
 from .meter import summarize
+from .contract import manual_gate_phase, verify_manual_gate
 from .protocol import (
     CHALLENGE_SCHEMA,
     DEFAULT_CHAIN,
-    manual_gate_phase,
-    verify_manual_gate,
     receipt_stage,
     PASSPORT_SCHEMA,
     assembly_stage_order as _stage_order,
