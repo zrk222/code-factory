@@ -114,15 +114,15 @@ def _record_reports(db, key, reports):
         )
 
 
-def _observed_reply(db, key, reply, amount):
-    """Record only replies with a stable identity. A repeated partial update replaces its peak."""
+def _observed_replies(db, key, readings):
+    """Repeated chunks of the same reply update its peak only."""
     db.execute(
         "CREATE TABLE IF NOT EXISTS replies (session TEXT, digest TEXT, tokens INTEGER, PRIMARY KEY(session, digest))"
     )
-    db.execute(
+    db.executemany(
         "INSERT INTO replies VALUES (?,?,?) ON CONFLICT(session,digest) "
         "DO UPDATE SET tokens=excluded.tokens WHERE excluded.tokens > replies.tokens",
-        (key, reply, amount),
+        ((key, digest, count) for digest, count in readings),
     )
     total = db.execute(
         "SELECT SUM(tokens) FROM replies WHERE session=?", (key,)
@@ -133,8 +133,97 @@ def _observed_reply(db, key, reply, amount):
 
 def _measurement(db, key, amount, reply):
     if reply:
-        return _observed_reply(db, key, reply, amount)
-    return _meter_counter(db, key, amount) if amount is not None else None
+        return _observed_replies(db, key, [(reply, amount)])
+    if amount is not None:
+        return _meter_counter(db, key, amount)
+    row = db.execute(
+        "SELECT peak-base FROM counters WHERE session=?", (key,)
+    ).fetchone()
+    return str(row[0]) if row else None
+
+
+def _reply_page(stream, offset, decode):
+    """Advance only over complete rows. Bound both backlog work and row size."""
+    stream.seek(offset)
+    if offset:
+        stream.seek(offset - 1)
+        if stream.read(1) != b"\n":
+            stream.readline(2**20)
+    start = stream.tell()
+    rows = []
+    while stream.tell() - start < 2**20:
+        before = stream.tell()
+        line = stream.readline(2**20)
+        if not line.endswith(b"\n"):
+            # Retry partial writes. Continue past oversized records in bounded slices.
+            return (before if len(line) < 2**20 else stream.tell()), rows
+        if b'"usage"' not in line or b'"assistant"' not in line:
+            continue
+        try:
+            row = decode(line)
+            if row and 0 <= row[0] < 2**63 and row[1] <= time.time():
+                rows.append(row)
+        except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
+            continue
+    return stream.tell(), rows
+
+
+def _reply_cursor(db, key):
+    return db.execute(
+        "SELECT file_id, position, tokens, stamp, digest FROM reply_offsets WHERE session=?",
+        (key,),
+    ).fetchone()
+
+
+def _sync_replies(db, key, stream, decode):
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS reply_offsets (session TEXT PRIMARY KEY, "
+        "file_id TEXT, position INTEGER, tokens INTEGER, stamp REAL, digest TEXT)"
+    )
+    info = os.fstat(stream.fileno())
+    uid = f"{info.st_dev}:{info.st_ino}"
+    prior = _reply_cursor(db, key)
+    resume = prior and prior[0] == uid and prior[1] <= info.st_size
+    offset = prior[1] if resume else max(0, info.st_size - 262144)
+    if resume and offset == info.st_size:
+        return prior[2:]
+    end, rows = _reply_page(stream, offset, decode)
+    latest = next((row for row in reversed(rows) if row[2]), None)
+    if latest is None:
+        if not resume:
+            return rows[-1] if rows else None
+        latest = prior[2:]
+        if offset == end:
+            return latest
+    db.execute("BEGIN IMMEDIATE")
+    if _reply_cursor(db, key) != prior:
+        return _reply_cursor(db, key)[2:]
+    readings = [
+        (r, n) for n, stamp, r in rows if r and (resume or time.time() - stamp <= 300)
+    ]
+    if readings:
+        _observed_replies(db, key, readings)
+    db.execute(
+        "INSERT OR REPLACE INTO reply_offsets VALUES (?,?,?,?,?,?)",
+        (key, uid, end, *latest),
+    )
+    return latest
+
+
+def read_reply_window(path, session, decode):
+    """Catch up only the pinned Claude file. Never persist paths or message content."""
+    if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
+        return None
+    app = "claude-" + sha256(session.encode()).hexdigest()[:12]
+    key = sha256(app.encode()).hexdigest()
+    with path.open("rb") as stream:
+        try:
+            with closing(_private_meter(Path.home() / ".factoryline")) as db, db:
+                _meter_schema(db)
+                return _sync_replies(db, key, stream, decode)
+        except (sqlite3.Error, OSError, OverflowError, ValueError):
+            _, rows = _reply_page(stream, max(0, stream.seek(0, 2) - 262144), decode)
+            return rows[-1] if rows else None
 
 
 def install_totals(folder, app, amount, reports=(), *, reply=None):
@@ -165,29 +254,36 @@ def _observed_meter(folder, app, amount, reply, window):
     return install_totals(folder, app, amount, reply=reply)
 
 
+def _native_totals(app, native):
+    reply = native.pop("reply", None)
+    if native["source"] == "claude" and not reply:
+        return None
+    idle = reply and native["age"] != "current"
+    totals = _observed_meter(
+        Path.home() / ".factoryline",
+        app,
+        None if idle else int(native["tokens"]),
+        None if idle else reply,
+        int(time.monotonic()) // 2,
+    )
+    if idle and (not totals or totals["session"] is None):
+        return None
+    return totals
+
+
 def project_usage(app, views):
     """Keep cumulative host growth separate from individually observed Claude replies."""
     native = views.get("native_usage")
     if not native or native["source"] not in ("codex", "claude"):
         return
-    reply = None
-    if native["source"] == "claude":
-        views["native_usage"] = native = native.copy()
-        reply = native.pop("reply", None)
-        if not reply or native["age"] != "current":
-            return
-    totals = _observed_meter(
-        Path.home() / ".factoryline",
-        app,
-        int(native["tokens"]),
-        reply,
-        int(time.monotonic()) // 2,
-    )
-    views["meter_totals"] = totals or {}
-    if totals and totals["comparison"]:
+    views["native_usage"] = native.copy()
+    totals = _native_totals(app, views["native_usage"])
+    if not totals:
+        return
+    views["meter_totals"] = totals
+    if totals["comparison"]:
         views["context_comparison"] = totals["comparison"]
-    if totals:
-        views["session_tokens"] = totals["session"]
+    views["session_tokens"] = totals["session"]
 
 
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:

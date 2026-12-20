@@ -3851,7 +3851,7 @@
       document.getElementById("cf-bar").setAttribute("aria-label",short+" · "+(unit||"tokens"));
       document.getElementById("baseline-bar").setAttribute("aria-label",full+" · "+(unit||"tokens"));
       document.getElementById("usage-comparison").title=unit?"Full JSON minus the CF brief in "+unit:"Without CF minus with CF. Negative means more tokens used.";
-      const tracked=totals?.install!=null && !savings?.pairs && (!unit || totals.comparison?.unit===unit);
+      const tracked=totals?.install!=null;
       document.getElementById("meter-period").textContent=tracked?"Since install":"Workspace";
       document.getElementById("meter-definition").textContent=(tracked?"Current session follows this IDE session across tabs and restarts. Since install sums observed sessions on this device. Codex counts increases after the first reading. Claude counts only distinct replies seen by Live. Earlier or missed activity is unknown. ":"Current session starts when Live opens. ")+(unit?"Used counts host tokens. Other columns compare each distinct CF brief against its full JSON in "+unit+". Smaller reports do not measure billing.":runDefinition);
       paintComparison(unit?context.lifetime:savings, "lifetime",unit);
@@ -3932,16 +3932,17 @@
       meterCell("session-used", session);
       meterCell("lifetime-used", typeof installed==="string" && /^\d+$/.test(installed)?BigInt(installed):installed===undefined && valid && source!=="Codex"?amount:null);
       const time=Number.isFinite(stamp) ? meterClock.format(stamp) : "";
-      const prior=current && valid && meterReading?.source===source ? meterReading : null;
-      const gain=prior && amount>prior.amount ? amount-prior.amount : prior?.amount===amount ? prior.gain : null;
-      const note=source==="Claude" && amount!==null ? countFormat.format(amount)+" last reply" :
+      const reading=source==="Claude" ? session : valid ? amount : null;
+      const prior=current && reading!==null && meterReading?.source===source ? meterReading : null;
+      const gain=prior && reading>prior.amount ? reading-prior.amount : prior?.amount===reading ? prior.gain : null;
+      const note=source==="Claude" && amount!==null && !gain ? countFormat.format(amount)+" last reply"+(current?"":" · idle") :
         current ? (gain?"+"+countFormat.format(gain)+" · ":"")+time : amount!==null && valid ? "history" : "";
       change.dataset.live=String(Boolean(gain));
       change.title=gain?"Tokens added since the previous host reading":"Last host reading";
       change.hidden=!note;
       if(change.textContent!==note) change.textContent=note;
-      const fresh=prior && amount>prior.amount;
-      meterReading=current && valid ? {source,amount,gain} : null;
+      const fresh=prior && reading>prior.amount;
+      meterReading=reading!==null ? {source,amount:reading,gain} : null;
       signal.dataset.active=String(current);
       if (fresh && !document.hidden && !paused && !matchMedia("(prefers-reduced-motion: reduce)").matches)
         signal.animate([{transform:"scale(1)"},{transform:"scale(1.65)"},{transform:"scale(1)"}],{duration:360});

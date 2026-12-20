@@ -780,8 +780,8 @@ def _native_snapshot(root, host, session, home, window):
             total, stamp = _codex_total(root, home, session)
         elif host == "claude":
             total, stamp, reply = _claude_latest(root, home, session)
-            if isinstance(reply, str) and 0 < len(reply) <= 512:
-                identity["reply"] = hashlib.sha256(reply.encode()).hexdigest()
+            if reply:
+                identity["reply"] = reply
         else:
             total, stamp = _opencode_latest(root)
         elapsed = time.time() - stamp
@@ -841,35 +841,35 @@ def _usage_time(value):
 
 
 def _claude_latest(root, home, session):
-    # Only the last complete assistant response. A tail is never a session total.
+    from .telemetry import read_reply_window
+
     project = re.sub(r"[^a-zA-Z0-9]", "-", str(root))
     path = home / "projects" / project / (session + ".jsonl")
-    with _meter_file(home, path).open("rb") as stream:
-        offset = max(0, stream.seek(0, 2) - 262144)
-        stream.seek(offset)
-        lines = stream.read(262144).split(b"\n")[int(bool(offset)) : -1]
-    for line in reversed(lines):
-        if b'"usage"' not in line or b'"assistant"' not in line:
-            continue
+
+    def decode(line):
         row = json.loads(line)
         if (
             not isinstance(row, dict)
             or row.get("type") != "assistant"
             or row.get("isSidechain")
+            or row.get("sessionId") != session
+            or _counter_path(row["cwd"]) != root
         ):
-            continue
-        if row.get("sessionId") != session or _counter_path(row["cwd"]) != root:
-            raise ValueError("Different session")
+            return None
         message = row["message"]
         if not isinstance(message, dict) or message.get("role") != "assistant":
-            raise ValueError("Missing assistant counter")
+            return None
         usage = _provider_usage({"provider": "anthropic", "usage": message["usage"]})
+        identifier = message.get("id")
+        if not isinstance(identifier, str) or not 0 < len(identifier) <= 512:
+            identifier = None
         return (
             usage["tokens_in"] + usage["tokens_out"],
             _usage_time(row["timestamp"]),
-            message.get("id"),
+            hashlib.sha256(identifier.encode()).hexdigest() if identifier else None,
         )
-    raise ValueError("No recent reply")
+
+    return read_reply_window(_meter_file(home, path), session, decode)
 
 
 def _opencode_latest(root):

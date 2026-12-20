@@ -5367,6 +5367,11 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
               paintTokenSavings(null,null,null,null,null,{...native,source:'claude',tokens:'5900'});
               check('5,900 tokens');
               if(cell('lifetime-used')!=='—'||cell('session-used')!=='—') throw Error('reply inflated into totals');
+              const claude={...native,source:'claude',tokens:'15',age:'history'};
+              paintTokenSavings(null,null,null,null,null,claude,'50',null,null,{install:'600'});
+              if(cell('session-used')!=='50'||!cell('usage-delta').includes('idle')) throw Error('Claude lost idle totals');
+              paintTokenSavings(null,null,null,null,null,{...claude,age:'current',tokens:'4'},'54',null,null,{install:'604'});
+              if(cell('lifetime-used')!=='604'||!cell('usage-delta').includes('+4')) throw Error('Claude reply delta');
               paintTokenSavings({pairs:1,saved_tokens:'5',with_factory_tokens:'9',without_factory_tokens:'10'},null,host,local);
               if(cell('pair-count')!=='Check pair data'||cell('lifetime-saved')!=='—') throw Error('inconsistent savings shown');
               if(document.getElementById("xp"))throw Error("points should be removed");
@@ -7410,6 +7415,97 @@ def test_project_usage_counts_observed_claude_replies_once(tmp_path, monkeypatch
         telemetry.install_totals(tmp_path / ".factoryline", first, 155)["install"]
         == "72"
     )
+
+
+def test_read_reply_window_recovers_rotation_and_anonymous_tail(tmp_path, monkeypatch):
+    import time
+    from factoryline import telemetry
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    session = "rotation"
+    app = "claude-" + hashlib.sha256(session.encode()).hexdigest()[:12]
+    path = tmp_path / "sample.jsonl"
+    stamp = time.time()
+    line = b'{"type":"assistant","usage":1}\n'
+
+    def decode(raw):
+        count = json.loads(raw)["usage"]
+        return count, stamp, str(count) * 64 if count else None
+
+    path.write_bytes(line + line.replace(b":1", b":0"))
+    assert telemetry.read_reply_window(path, session, decode)[0] == 1
+    path.write_bytes(line.replace(b":1", b":2"))
+    assert telemetry.read_reply_window(path, session, decode)[0] == 2
+    assert (
+        telemetry.install_totals(tmp_path / ".factoryline", app, None)["session"] == "3"
+    )
+
+
+def test_claude_live_replays_bursts_after_idle_and_restart(tmp_path, monkeypatch):
+    import re
+    from datetime import datetime, timezone
+    from factoryline import savings, telemetry, live_activity as live
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sample")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / ".claude"))
+    directory = (
+        tmp_path / ".claude/projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(tmp_path))
+    )
+    directory.mkdir(parents=True)
+    path = directory / "sample.jsonl"
+    now = datetime.now(timezone.utc).isoformat()
+
+    def reply(key, amount, **extra):
+        event = dict(
+            type="assistant",
+            sessionId="sample",
+            cwd=str(tmp_path),
+            timestamp=now,
+            message=dict(
+                id=key,
+                role="assistant",
+                content="PRIVATE",
+                usage=dict(input_tokens=amount, output_tokens=1),
+            ),
+        )
+        return json.dumps({**event, **extra}) + "\n"
+
+    def read():
+        savings._native_snapshot.cache_clear()
+        telemetry._observed_meter.cache_clear()
+        with live.app_scope("claude-" + hashlib.sha256(b"sample").hexdigest()[:12]):
+            view = live._usage_views(tmp_path)
+        assert "PRIVATE" not in json.dumps(view)
+        return view["meter_totals"]["session"]
+
+    path.write_text(reply("first", 3), encoding="utf8")
+    assert read() == "4"
+    end = reply("last", 5)
+    with path.open("a", encoding="utf8") as stream:
+        stream.write(reply("first", 4) + reply("second", 6))
+        stream.write(
+            reply("foreign", 70, sessionId="other") + reply("sub", 80, isSidechain=True)
+        )
+        stream.write(reply("different", 90, cwd=str(tmp_path.parent)))
+        stream.write(
+            "bad json\n" + json.dumps({"type": "user", "body": "x" * 300000}) + "\n"
+        )
+        stream.write(end[:-2])
+    assert read() == "12"
+    with path.open("a", encoding="utf8") as stream:
+        stream.write(end[-2:])
+    assert read() == read() == "18"
+    clock = savings.time.time()
+    monkeypatch.setattr(savings.time, "time", lambda: clock + 400)
+    assert read() == "18"
+    with path.open("a", encoding="utf8") as stream:
+        stream.write(reply("missed", 7))
+    assert read() == "26"
+    monkeypatch.setenv("FACTORY_AUTO_USAGE", "off")
+    assert savings.native_usage(tmp_path, live.client_app("claude")) is None
 
 
 def test_live_meter_separates_lifetime_from_current_session(tmp_path):
