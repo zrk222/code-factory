@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import sys
+import types
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -8,6 +10,7 @@ import pytest
 
 import factoryline.architecture_health as architecture_health
 import factoryline.architecture_guard as architecture_guard
+from factoryline import module_helpers, module_values
 from factoryline.architecture_guard import (
     SIZE_COVERAGE_MAX_BYTES,
     SIZE_COVERAGE_MAX_LINES,
@@ -2140,3 +2143,27 @@ def test_hot_yaml_readers_use_the_libyaml_loaders():
         assert "(yaml.SafeLoader)" not in source, name
     if getattr(yaml, "__with_libyaml__", False):
         assert issubclass(full_stack_ux_spec._UniqueKeyLoader, yaml.CSafeLoader)
+
+
+def test_module_helpers_read_live_namespaces_with_reflection_filters(monkeypatch):
+    probe = types.ModuleType("factoryline_inventory_probe")
+    source = "def _app_b(): pass\ndef _app_a(): pass\n_app_flag = 1\ndef other(): pass\n"
+    exec(source, probe.__dict__)
+    probe.dumps = json.dumps
+    monkeypatch.setitem(sys.modules, probe.__name__, probe)
+
+    assert module_helpers(probe.__name__, "_app_", form="names") == ("_app_b", "_app_a")
+    assert module_helpers(probe, "_app_", ordered=True, form="names") == ("_app_a", "_app_b")
+    assert "_app_flag" in module_helpers(probe, "_app_", kind=None, form="names")
+    assert module_helpers(probe, names={"other"}, form="items") == (("other", probe.other),)
+    assert "dumps" in module_helpers(probe, form="names")
+    assert "dumps" not in module_helpers(probe, own=True, form="names")
+    assert module_helpers((probe, probe), "_app_a", form="names") == ("_app_a", "_app_a")
+
+    patched = lambda: None  # noqa: E731
+    monkeypatch.setattr(probe, "_app_a", patched)
+    assert patched in module_helpers(probe, "_app_")
+    assert module_values(probe, ("other", "_app_a")) == (probe.other, patched)
+    assert module_values(probe, ("missing",), None) == (None,)
+    with pytest.raises(KeyError):
+        module_values(probe, ("missing",))
