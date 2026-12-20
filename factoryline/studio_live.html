@@ -1589,7 +1589,7 @@
     html[data-cf-mode="senior"] .controls {gap:6px}
     html[data-cf-mode="senior"] .controls button {padding-inline:8px}
     html[data-cf-mode="senior"] #view-hint {margin:2px 0 8px}
-    html[data-cf-mode="senior"] #senior-strip {
+    html:is([data-cf-mode="senior"],[data-cf-mode="balanced"]) #senior-strip {
       position:sticky;top:0;z-index:6;display:grid;align-items:center;gap:6px 12px;
       grid-template-columns:minmax(135px,2fr) 1.1fr .7fr .8fr 1.1fr .9fr .75fr auto;
       background:var(--panel);border:1px solid var(--border-strong);border-radius:12px;
@@ -1604,11 +1604,11 @@
     #senior-next {padding:6px 10px;min-width:0;font-size:.82rem}
     html[data-cf-mode="senior"] main :is(button,summary,input,select,a) {scroll-margin-top:160px}
     @media(max-width:980px) {
-      html[data-cf-mode="senior"] #senior-strip {grid-template-columns:1.45fr 1fr 1fr 1fr;gap:4px 8px;padding:8px}
+      html:is([data-cf-mode="senior"],[data-cf-mode="balanced"]) #senior-strip {grid-template-columns:1.45fr 1fr 1fr 1fr;gap:4px 8px;padding:8px}
     }
     @media(max-width:560px) {
       html[data-cf-mode="senior"] main {padding-inline:8px!important}
-      html[data-cf-mode="senior"] #senior-strip {grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+      html:is([data-cf-mode="senior"],[data-cf-mode="balanced"]) #senior-strip {grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
       #senior-strip div:first-child {grid-column:span 3}
       #senior-strip b,#senior-next {font-size:.78rem}
       #senior-next {grid-column:span 3;padding:2px 6px}
@@ -1676,6 +1676,42 @@
     #open-live {margin:12vh auto;width:min(92%,36rem);padding:1.5rem;border:1px solid var(--line);border-radius:18px;background:var(--surface)}
     #open-live code {display:block;padding:1rem;border-left:3px solid var(--accent);overflow-wrap:anywhere}
     /* Factory puts the live line before setup. Other layouts keep the full toolbar. */
+    /* Keep operational data above setup on narrow IDE screens. */
+    html:not([data-cf-mode="factory"]) :is(#view-hint,#audit-steps,#audit-run,#audit-loop) {display:none}
+    html:not([data-cf-mode="factory"]) #auto-audit {margin:6px 0;padding:6px 10px;gap:3px}
+    html:not([data-cf-mode="factory"]) #auto-audit:has(#audit-launch:not([open])):has(#audit-decision[hidden]):has(#audit-details[hidden]):has(#audit-assembly[hidden]) {grid-template-columns:1fr auto;align-items:center}
+    html:not([data-cf-mode="factory"]) #auto-audit:has(#audit-launch:not([open])):has(#audit-decision[hidden]):has(#audit-details[hidden]):has(#audit-assembly[hidden]) :is(#audit-guide,#audit-guidance) {display:none}
+    html:not([data-cf-mode="factory"]) :is(#audit-launch,#audit-transport) {margin:0}
+    html:not([data-cf-mode="factory"]) #audit-launch > summary {color:var(--accent)}
+    html:not([data-cf-mode="factory"]) .summary .stat-card {padding:5px 7px;min-height:0}
+    html:not([data-cf-mode="factory"]) .stat-card:not(.stat-tokens) .stat-sub {display:none}
+    html:not([data-cf-mode="factory"]) .summary {margin:6px 0;gap:5px}
+    html:not([data-cf-mode="factory"]) .bar {gap:5px}
+    html:not([data-cf-mode="factory"]) .controls button {min-height:36px;padding:3px 7px}
+    html:not([data-cf-mode="factory"]) #theme-toggle .report-track {display:none}
+    html[data-cf-mode="senior"] #senior-deck {margin:5px 0;padding:7px 9px;gap:5px}
+    #senior-settings summary {cursor:pointer;color:var(--accent);font-size:.83rem;font-weight:650;padding:6px 0}
+    #senior-settings summary:focus-visible {outline:2px solid var(--accent)}
+    #senior-deck .senior-stats {gap:4px}
+    #senior-deck .senior-stat {min-width:0;gap:1px;padding:3px 7px;line-height:1.5}
+    #senior-deck .senior-stat .v {font-size:.81rem;overflow-wrap:anywhere}
+    #senior-deck .senior-stat .k {font-size:.71rem;letter-spacing:.03em}
+    #senior-deck .senior-title {font-size:.78rem;text-transform:none;letter-spacing:0}
+    #senior-deck .senior-stat:last-child {grid-column:span 1}
+    #sr-updated {font-size:.75rem;color:var(--muted);font-weight:500}
+    @media(max-width:900px) {
+      #senior-deck .senior-stat:last-child {grid-column:1/-1;display:flex;align-items:baseline;gap:7px}
+      #senior-deck .senior-stat:last-child .s {min-width:0}
+    }
+    @media(max-width:560px) {
+      html:not([data-cf-mode="factory"]) #senior-strip {grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;padding:6px 8px}
+      #senior-strip div:first-child {grid-column:span 2}
+      #senior-strip div:nth-child(2) {grid-column:span 2;text-align:right}
+      #senior-strip span {font-size:.72rem}
+      #senior-strip b {line-height:1.5}
+      html:not([data-cf-mode="factory"]) .controls {gap:4px}
+      html:not([data-cf-mode="factory"]) #appforge-gallery span {display:none}
+    }
     #factory-tools, #factory-reward {display:none}
     [data-cf-mode="factory"] #factory-tools {display:inline-flex;align-items:center;gap:6px}
     #factory-tools::after {content:"+"}
@@ -1854,7 +1890,7 @@
     </section>
     <section id="senior-deck" aria-label="Senior Engineer Deck">
       <div class="senior-head">
-        <span class="senior-title">Senior Engineer Deck · <span id="turbo-settings-summary">Comfortable</span></span>
+        <span class="senior-title">Runtime <span id="sr-updated" role="status">Loading</span></span>
         <div class="ops-strip-group">
           <button type="button" id="senior-refresh" class="chip">Refresh telemetry</button>
         </div>
@@ -1866,6 +1902,7 @@
         <div class="senior-stat"><span class="k">Brick Scope</span><span class="v" id="sr-scope">—</span><span class="s" id="sr-scope-sub">7-brick diff router</span></div>
         <div class="senior-stat"><span class="k">Hygiene</span><span class="v" id="sr-janitor">—</span><span class="s" id="sr-janitor-sub">Workspace janitor</span></div>
       </div>
+      <details id="senior-settings"><summary>Display &amp; permissions · <span id="turbo-settings-summary">Comfortable</span></summary>
       <div class="senior-controls-grid">
         <div class="senior-box">
           <div class="senior-box-head"><span>Live display</span><span id="sr-pace-ms">350ms refresh</span></div>
@@ -1894,6 +1931,7 @@
           </div>
         </div>
       </div>
+      </details>
     </section>
 
     <details class="panel-coach" open>
@@ -5105,7 +5143,7 @@
       finally { auditNode("run").disabled=false; }
     });
     function paintSenior(data,ctx=scopeData) {
-      if (!data || document.documentElement.dataset.cfMode!=="senior") return;
+      if (!data || document.documentElement.dataset.cfMode==="factory") return;
       const set=(id,text,tone="")=>{
         const node=pilotNode("senior-"+id);
         if(node.textContent!==text) node.title=node.textContent=text;
@@ -5127,9 +5165,11 @@
       const proof=observed && use.first_proof;
       set("project",data.project || "Workspace");
       set("ref",[ctx?.head?.slice(0,8),ctx?.branch||data.assembly?.feature].filter(Boolean).join(" · ")||"Git unavailable");
-      set("scope",use.scope==="pr"?"PR":use.scope==="staged"?"Staged":use.scope==="save"?"Save only":"Auto-audit");
-      set("verdict",state==="NO_CHANGES"?"No diff":state,bad?"bad":warn?"warn":state==="PASS"?"good":"");
-      set("files",observed?count(use.files):"—");
+      const stagedOnly=state==="OFF" && data.ops && !data.ops.factoryd;
+      const queue=stagedOnly && (data.ops.circuit_breaker?.open?"Stopped":data.ops.paused?"Paused":data.assistant?.state==="CHECKING"?"Checking":data.ops.resolution_mode==="auto_resolve_safe"?"Waiting":"Manual");
+      set("scope",stagedOnly?"Staged":use.scope==="pr"?"PR":use.scope==="staged"?"Staged":use.scope==="save"?"Save only":"Auto-audit");
+      set("verdict",state==="NO_CHANGES"?"No diff":queue||state,bad||queue==="Stopped"?"bad":warn||queue==="Paused"?"warn":state==="PASS"?"good":"");
+      set("files",observed?count(use.files):stagedOnly?count(ctx?.count):"—");
       set("findings",observed?count(use.security_findings):"—",observed&&use.security_findings>0?"warn":"");
       set("proof",proof?proof.replaceAll("_"," "):"—",proof==="HOLLOW"?"bad":proof==="CAUGHT"?"good":"");
       set("time",observed&&Number.isFinite(use.elapsed_ms)?use.elapsed_ms+" ms":"—");
@@ -5137,7 +5177,7 @@
       const [action,label]=paused?["resume","Resume"]:failures?["connect","Reconnect"]:
         bad||warn?(fallback?["check","Review check"]:["audit","Review audit"]):open>0?["issues","Review issues"]:
         data.assembly?.status==="waiting_for_human"?["assembly","Review step"]:fallback?["check","View check"]:
-        ["audit",state==="OFF"?"Start here":"View audit"];
+        ["audit",stagedOnly?"Settings":state==="OFF"?"Start here":"View audit"];
       pilotNode("senior-next").dataset.action=action;
       set("next",label);
     }
@@ -5159,7 +5199,6 @@
       const row=input || {state:"OFF"};
       const key=JSON.stringify(row);
       if (key===lastAuditKey) return;
-      const wasOff=!lastAuditKey || auditNode("state").textContent==="OFF";
       lastAuditKey=key;
       const saveState=auditState(row.state);
       const prior = row.scope==="save" ? row.staged : null;
@@ -5186,7 +5225,6 @@
       auditNode("metrics").hidden=off || !metrics;
       auditNode("metrics").textContent=metrics;
       auditNode("details").hidden=off;
-      if (document.documentElement.dataset.cfMode!=="factory" && off!==wasOff) auditNode("launch").open=off;
       auditNode("facts").textContent=elapsed+(row.reused_scan===true ? " · Reused scan" : row.reused_scan===false ? " · Fresh scan" : "");
       auditNode("receipt").textContent="Receipt SHA-256 · "+receipt;
       const staged=row.scope==="save" && row.staged;
@@ -6400,12 +6438,11 @@
         rootEl.dataset.cfMode = state.mode;
         if (state.mode !== lastLayout) {
           const factory = state.mode === "factory";
-          auditNode("launch").open=!factory && (!latestLive?.auto_audit || latestLive.auto_audit.state==="OFF");
+          auditNode("launch").open=false;
           auditNode("launch").querySelector("summary").textContent=factory?"Change settings":"Choose your workflow";
           (factory ? auditPanel : lineHome).before(floor);
           const status = document.getElementById("connection");
-          if (factory) document.querySelector(".bar .brand").append(status);
-          else document.getElementById("stream-badge").before(status);
+          document.querySelector(".bar .brand").append(status);
           toolsToggle.setAttribute("aria-expanded", "false");
           if (factory && rootEl.dataset.view==="guided") auditNode("options").open=false;
         }
@@ -6440,6 +6477,8 @@
       async function refreshSeniorTelemetry() {
         if (healthPending || document.hidden || paused) return;
         healthPending = true;
+        const updated=pilotNode("sr-updated");
+        updated.textContent="Updating…";
         seniorRefresh.disabled = true;
         const read = async (resource) => {
           const response = await fetch("/api/live/" + resource, {
@@ -6451,6 +6490,9 @@
         const [health, route] = await Promise.allSettled([read("ops-health"), read("brick-router")]);
         healthPending = false;
         seniorRefresh.disabled = false;
+        const loaded=[health,route].filter(r=>r.status==="fulfilled").length;
+        const at=new Date().toLocaleTimeString(undefined,{hour:"2-digit",minute:"2-digit",second:"2-digit"});
+        updated.textContent=loaded===2?"· "+at:loaded?"Partial · "+at:"Unavailable";
         const ops = health.value;
         const c = ops?.scan_cache;
         const leases = ops?.agent_leases;

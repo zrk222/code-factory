@@ -9502,7 +9502,24 @@ def test_auto_audit_live_progressive_disclosure(tmp_path):
             page.locator("#factory-tools").press("Enter")
             expect(page.locator("#ops-drawer-btn")).to_be_visible()
             page.locator("#factory-tools").press("Enter")
-            page.locator('[data-cf-set-mode="senior"]').click()
+            for layout in ("balanced", "senior"):
+                page.locator(f'[data-cf-set-mode="{layout}"]').click()
+                expect(page.locator("#senior-strip")).to_be_visible()
+                expect(page.locator("#audit-paths")).to_be_hidden()
+                # Sample both fields in one paint before a real poll can replace the fixture.
+                assert page.evaluate("""() => {
+                    paintSenior({project:"Current",auto_audit:{state:"OFF"},
+                        ops:{resolution_mode:"auto_resolve_safe",paused:false}}, {count:0});
+                    return ["senior-verdict","senior-next"].map(id=>document.getElementById(id).textContent);
+                }""") == ["Waiting", "Settings"]
+                page.set_viewport_size({"width": 483, "height": 686})
+                expect(page.locator("#senior-next")).to_be_in_viewport(ratio=1)
+                if layout == "senior":
+                    expect(page.locator("#sr-janitor")).to_be_in_viewport(ratio=1)
+                    expect(page.locator("#sr-perm-status")).to_be_hidden()
+                    page.locator("#senior-settings > summary").press("Enter")
+                    expect(page.locator("#sr-perm-status")).to_be_visible()
+                    page.locator("#senior-settings > summary").press("Enter")
             expect(page.locator("#factory-reward")).to_be_hidden()
             expect(page.locator("#ops-drawer-btn")).to_be_visible()
             page.locator('[data-cf-set-mode="factory"]').click()

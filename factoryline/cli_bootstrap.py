@@ -243,7 +243,9 @@ def _local_client(values, host, panel=None):
             _live_action(values),
             lambda: _run_command(values),
             arguments=values,
-            workspace=_root_from_argv if values[:1] in (["scan"], ["check"]) else None,
+            workspace=_root_from_argv
+            if panel and values[:1] in (["scan"], ["check"])
+            else None,
             scan_scope=_static_scan_scope,
             panel=(
                 lambda root, directory: present_live(
