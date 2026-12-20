@@ -5376,6 +5376,18 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
               if(cell('session-used')!=='50'||!cell('usage-delta').includes('idle')) throw Error('Claude lost idle totals');
               paintTokenSavings(null,null,null,null,null,{...claude,age:'current',tokens:'4'},'54',null,null,{install:'604'});
               if(cell('lifetime-used')!=='604'||!cell('usage-delta').includes('+4')) throw Error('Claude reply delta');
+              for (const editor of ['claude','codex']) {
+                const latest={full:'125',brief:'50',sequence:1,at_ms:Date.now(),repeated:false};
+                const paint=()=>paintTokenSavings(null,null,null,null,null,null,null,null,null,{editor,install:null,comparison:{...context,latest}});
+                paint();
+                if(!cell('brief-event').includes('75 fewer')||!document.querySelector('#manual-pair').hidden) throw Error('missing live comparison');
+                latest.repeated=true; latest.sequence++;
+                paint();
+                if(!cell('brief-event').includes('Repeat')||cell('session-saved')!=='75') throw Error('recounted duplicate');
+                latest.full='10';latest.brief='15';latest.repeated=false;latest.sequence++;
+                paint();
+                if(!cell('brief-event').includes('5 more')) throw Error('negative savings hidden');
+              }
               paintTokenSavings({pairs:1,saved_tokens:'9',with_factory_tokens:'1',without_factory_tokens:'10'},null,null,null,null,claude,'54',null,context,{editor:'claude',install:'54',comparison:null});
               if(cell('lifetime-used')!=='54'||cell('lifetime-saved')!=='—'||cell('pair-count')!=='No Claude reports yet') throw Error('cross-editor totals');
               paintTokenSavings({pairs:1,saved_tokens:'5',with_factory_tokens:'9',without_factory_tokens:'10'},null,host,local);
@@ -7321,10 +7333,18 @@ def test_live_meter_tracks_json_checks_without_waiting_for_host_tokens(
 
     active("doctor")
     assert readings() is None
-    for _ in range(2):
+    for attempt in range(2):
         assert cli._doctor(strict=True, as_json=True) == 0
         assert json.loads(capsys.readouterr().out)["ok"]
         assert readings()["session"]["pairs"] == 1
+        pulse = readings()["latest"]
+        assert pulse["sequence"] == attempt + 1
+        assert pulse["repeated"] is bool(attempt)
+        assert pulse["full"] == readings()["session"]["full"]
+        assert pulse["brief"] == readings()["session"]["brief"]
+        assert pulse["at_ms"] > 0
+        assert "digest" not in pulse
+        assert readings()["latest"] == pulse
     active("architecture")
     report = {
         "decision": "HEALTHY",

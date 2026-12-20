@@ -634,7 +634,8 @@ def _context_created(path, count):
     existing = json.loads(path.read_bytes())
     if not isinstance(existing, dict) or not _context_values(existing, path.stem):
         return None
-    return existing["created_at"] if existing["unit"] == "bytes" else None
+    # False denotes an already counted comparison. None means unavailable.
+    return existing["created_at"] if existing["unit"] == "bytes" else False
 
 
 def _context_host(directory):
@@ -677,7 +678,8 @@ def _write_context(path, full, short, count, app):
     from .telemetry import _cached_tokenizer, install_totals
 
     count = count or (app and _cached_tokenizer())
-    if created := _context_created(path, count):
+    created = _context_created(path, count)
+    if created or (created is False and app and count):
         size = count or (lambda text: len(text.encode()))
         row = dict(
             schema="factory.context-size.v1",
@@ -687,10 +689,13 @@ def _write_context(path, full, short, count, app):
             full=size(full),
             brief=size(short),
         )
-        _atomic_json(path, dict(row, sha256=_context_digest(row)))
+        if created:
+            _atomic_json(path, dict(row, sha256=_context_digest(row)))
         if app and count:
             pair = path.stem, row["full"], row["brief"]
-            install_totals(Path.home() / ".factoryline", app, None, [pair])
+            install_totals(
+                Path.home() / ".factoryline", app, None, [pair], live_event=True
+            )
 
 
 def _context_values(row, stem):

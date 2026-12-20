@@ -1781,6 +1781,9 @@
     #meter-signal[data-active=true] {background:var(--accent)}
     #usage-delta[data-live=true] {color:var(--accent);font-weight:650}
     #pair-count {font-variant-numeric:tabular-nums}
+    #brief-event {font-size:clamp(11px,2.65cqi,.8rem);font-weight:650;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
+    #brief-event[data-tone="saved"] {color:var(--accent)}
+    #brief-event[data-tone="more"] {color:var(--warm)}
     @container(max-width:390px) {#meter-source:has(+ #usage-delta[data-live=true]) {display:none}}
     @container(max-width:410px) {
       #meter-table {font-size:clamp(.71rem,3.45cqi,.83rem)}
@@ -2281,6 +2284,7 @@
           <span id="pair-count">No matched runs</span>
           <button id="meter-open" type="button" aria-controls="token-lab" aria-label="Usage details">Details</button>
         </div>
+        <div id="brief-event" role="status" aria-atomic="true" hidden></div>
         <span id="meter-warning" role="status" hidden></span>
       </article>
     </section>
@@ -2762,6 +2766,7 @@
         <button type="button" class="chip" id="clear-limits">Clear limits</button>
       </fieldset>
       <p id="meter-help">Usage appears automatically. Only matched runs measure savings.</p>
+      <div id="manual-pair" hidden>
       <p>Compare the same task with and without Code Factory. Counts stay in this tab. A preview never changes your measured savings.</p>
       <div class="pair-inputs" id="pair-counts">
         <label>Without CF · tokens<input class="search" id="base-count" inputmode="numeric" maxlength="18" autocomplete="off"></label>
@@ -2778,6 +2783,7 @@
         <summary>Use provider receipts instead</summary>
         <p>Save exact Assembly receipts or Code Factory provider usage exports as baseline.json and factory.json in the workspace. Enter the measured durations and confirm the outcome above. Leave both token fields blank to import usage from the files.</p>
       </details>
+      </div>
     </details>
 
     <section class="panel panel-full" aria-labelledby="operations-title">
@@ -3868,7 +3874,9 @@
       document.getElementById("cf-bar").setAttribute("aria-label",short+" · "+(unit||"tokens"));
       document.getElementById("baseline-bar").setAttribute("aria-label",full+" · "+(unit||"tokens"));
       document.getElementById("usage-comparison").title=unit?"Full JSON minus the CF brief in "+unit:"Without CF minus with CF. Negative means more tokens used.";
-      const tracked=totals?.install!=null;
+      const tracked=totals?.install!=null || Boolean(editor);
+      document.getElementById("manual-pair").hidden=Boolean(editor || native);
+      paintBriefEvent(editor,context);
       document.getElementById("meter-period").textContent=tracked?"Since install":"Workspace";
       document.getElementById("meter-definition").textContent=(tracked?"Current session follows this IDE session across tabs and restarts. Since install includes only observed sessions in this editor. Codex counts increases after the first reading. Claude counts distinct replies including cached input. Earlier or missed activity is unknown. ":"Current session starts when Live opens. ")+(unit?"Used counts host tokens. Other columns compare each distinct CF brief against its full JSON in "+unit+". Smaller reports do not measure billing.":runDefinition);
       paintComparison(unit?context.lifetime:savings, "lifetime",unit);
@@ -3939,6 +3947,33 @@
         "Counts update automatically and can include work outside Code Factory. Run a local check or scan to see its summary size. Only matched runs measure end-to-end savings.";
     }
     const meterClock=new Intl.DateTimeFormat([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
+    function paintBriefEvent(editor,context) {
+      const el=document.getElementById("brief-event"), sample=context?.latest;
+      const valid=editor && context?.unit==="tokens" && Number.isSafeInteger(sample?.sequence) &&
+        sample.sequence>0 && Number.isSafeInteger(sample.at_ms) && sample.at_ms>0 && sample.at_ms<8640000000000000 &&
+        [sample.full,sample.brief].every(v=>typeof v==="string" && /^[1-9]\d{0,39}$/.test(v));
+      el.hidden=!editor;
+      if(!editor) {el.textContent="";delete el.dataset.sample;return}
+      if(!valid) {
+        el.dataset.tone="";
+        const idle=context?.session?.pairs ? "Tracking new reports · repeats count once" : "Waiting for a report · run a check";
+        if(el.textContent!==idle) el.textContent=idle;
+        el.removeAttribute("title");
+        delete el.dataset.sample;
+        return;
+      }
+      const key=editor+"-"+sample.sequence+"-"+sample.at_ms;
+      if(el.dataset.sample===key) return;
+      const fresh=el.dataset.sample!==undefined;
+      el.dataset.sample=key;
+      const diff=BigInt(sample.full)-BigInt(sample.brief);
+      const change=diff===0n?"equal size":countFormat.format(diff>0n?diff:-diff)+(diff>0n?" fewer":" more")+" tokens";
+      el.dataset.tone=diff>0n?"saved":diff<0n?"more":"";
+      el.textContent=(sample.repeated?"Repeat · ":"Last brief · ")+change+" · "+meterClock.format(sample.at_ms);
+      el.title=sample.repeated?"Already included in this session. Totals are unchanged.":"Full report minus CF brief. This does not estimate a bill.";
+      if(fresh && !document.hidden && !paused && !matchMedia("(prefers-reduced-motion: reduce)").matches)
+        el.animate([{opacity:.35},{opacity:1}],{duration:420});
+    }
     function meterCell(id, number, tone="") {
       const cell=document.getElementById(id);
       const text=number===null ? "—" : countFormat.format(number);
