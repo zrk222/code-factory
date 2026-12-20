@@ -1,8 +1,4 @@
-"""Manifest-bound real-defect benchmark evaluation for senior review.
-
-This adapter evaluates results from an external test engine. It never claims to
-have generated a defect corpus or executed the replay commands itself.
-"""
+"""Evaluate external observations or run the separate public seeded corpus."""
 
 from __future__ import annotations
 
@@ -15,6 +11,7 @@ from typing import Any
 from urllib.parse import urlparse
 from importlib.metadata import PackageNotFoundError, version
 
+from . import read_bounded
 from .contract import load_json_object
 from .runtime_audit_common import (
     canonical_bytes,
@@ -106,23 +103,19 @@ def _validate_case(case: object, index: int, seen: set[str]) -> dict[str, Any]:
         raise BenchmarkError(
             "E_BENCHMARK_CATEGORY", f"unsupported category for {case_id}"
         )
+    digests = {
+        key: require_digest(case.get(key), f"case[{index}].{key}")
+        for key in ("source_sha256", "buggy_sha256", "fixed_sha256")
+    }
     return {
         "id": case_id,
         "category": category,
         "source": _validate_source(case.get("source")),
-        "source_sha256": require_digest(
-            case.get("source_sha256"), f"case[{index}].source_sha256"
-        ),
+        **digests,
         "expected_finding": _nonempty(
             case.get("expected_finding"), f"case[{index}].expected_finding", 512
         ),
         "replay_argv": _argv(case.get("replay_argv"), f"case[{index}].replay_argv"),
-        "buggy_sha256": require_digest(
-            case.get("buggy_sha256"), f"case[{index}].buggy_sha256"
-        ),
-        "fixed_sha256": require_digest(
-            case.get("fixed_sha256"), f"case[{index}].fixed_sha256"
-        ),
     }
 
 
@@ -318,39 +311,41 @@ def load_benchmark_json(path: Path) -> dict[str, Any]:
     return load_json_object(path, BenchmarkError, "E_BENCHMARK_JSON")
 
 
-def _public_cases(corpus: Path, payload: bytes | None = None) -> tuple[dict, list]:
+def _public_cases(corpus: Path):
     try:
-        raw = payload if payload is not None else corpus.read_bytes()
-        data = json.loads(raw.decode("utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        with corpus.open("rb") as stream:
+            raw = read_bounded(stream, 16 << 20)
+        if len(raw) > 16 << 20:
+            raise ValueError("corpus exceeds 16 MiB")
+        data = json.loads(raw.decode())
+    except (OSError, ValueError, RecursionError) as exc:
         raise BenchmarkError("E_BENCHMARK_CORPUS", str(exc)) from exc
     cases = data.get("cases") if isinstance(data, dict) else None
     if not isinstance(cases, list) or not cases:
         raise BenchmarkError("E_BENCHMARK_CORPUS", "corpus requires cases")
-    return data, cases
+    if len({_public_case(c, i)[0] for i, c in enumerate(cases)}) != len(cases):
+        raise BenchmarkError("E_BENCHMARK_CORPUS", "duplicate case id")
+    return data, cases, hashlib.sha256(raw).hexdigest()
 
 
 def _public_case(case: object, index: int) -> tuple[str, str]:
     if not isinstance(case, dict) or case.get("category") not in CATEGORIES:
         raise BenchmarkError("E_BENCHMARK_CORPUS", f"invalid case {index}")
     cid = case.get("id")
-    if not isinstance(cid, str) or not cid:
+    if not isinstance(cid, str) or not cid or cid.strip() != cid:
         raise BenchmarkError("E_BENCHMARK_CORPUS", f"invalid case id {index}")
     if not all(
-        isinstance(case.get(key), str)
+        isinstance(case.get(key), str) and case[key].strip()
         for key in ("source", "fixed_source", "expected_finding")
     ):
         raise BenchmarkError("E_BENCHMARK_CORPUS", f"invalid source in case {index}")
     return cid, case["category"]
 
 
-def _public_pair(
-    root: Path, case: dict, index: int, scanner
-) -> tuple[list, list, list]:
+def _public_pair(root, case, index, scanner):
     observed, hashes, sources = [], [], []
     for label, source in (("buggy", case["source"]), ("fixed", case["fixed_source"])):
-        # Each observation gets exactly its own bytes. Reusing a growing root
-        # rescans previous cases and leaks the opposite side into the result.
+        # Isolate each side so its counterpart cannot leak into the result.
         workspace = root / f"{index}_{label}"
         workspace.mkdir()
         path = workspace / f"test_{index}_{label}.py"
@@ -359,9 +354,20 @@ def _public_pair(
         digest = hashlib.sha256(payload).hexdigest()
         hashes.append(digest)
         result = scanner(workspace)
-        observed.append(
-            sorted({f["code"] for f in result["findings"] if f["path"] == path.name})
-        )
+        binding = dict(path=path.name, sha256=digest, bytes=len(payload))
+        findings = result.get("findings")
+        if (
+            result.get("audit_coverage", {}).get("complete") is not True
+            or result.get("sources") != [binding]
+            or not isinstance(findings, list)
+        ):
+            raise BenchmarkError("E_BENCHMARK_RESULT", f"incomplete {index} {label}")
+        codes = set()
+        for row in findings:
+            if not isinstance(row, dict) or row.get("path") != path.name:
+                raise BenchmarkError("E_BENCHMARK_RESULT", "unbound finding")
+            codes.add(_nonempty(row.get("code"), "code"))
+        observed.append(sorted(codes))
         sources.append({"case": case["id"], "side": label, "sha256": digest})
     return observed, hashes, sources
 
@@ -371,9 +377,7 @@ def _public_observations(cases: list, totals: dict) -> tuple[list, list]:
     from .review_audits import security_scan
 
     rows, sources = [], []
-    # A tenant boundary is a declared requirement, not something inferred from
-    # a method name. Apply one fixed contract to every buggy and clean input;
-    # the scanner never receives a case label or its expected finding.
+    # Use one tenant contract for both sides. Keep labels out of the scanner.
     scanner = partial(
         security_scan,
         tenant_read_calls=("db.get",),
@@ -381,7 +385,7 @@ def _public_observations(cases: list, totals: dict) -> tuple[list, list]:
     )
     with tempfile.TemporaryDirectory(prefix="factory-public-benchmark-") as tmp:
         for index, case in enumerate(cases):
-            cid, cat = _public_case(case, index)
+            cid, cat = case["id"], case["category"]
             pair, hashes, bindings = _public_pair(Path(tmp), case, index, scanner)
             sources.extend(bindings)
             clean = case["expected_finding"] == CLEAN_FINDING
@@ -419,11 +423,11 @@ def _public_agent_actions(
             if row["category"] in {"tenant_isolation", "stateful_invariant"}
             else "specialty_ai_test_reviewer",
             "category": row["category"],
-            "action": f"Investigate the {'false negative' if not row['buggy_correct'] else 'fixed-case false positive'} in seeded case {row['id']}; improve detection without changing public labels.",
-            "evidence_to_attach": "Scanner, case and corpus hashes; findings and rerun receipt.",
+            "action": f"Review seeded case {row['id']} and rerun with unchanged labels.",
+            "evidence_to_attach": "Scanner, case and corpus hashes, findings and rerun receipt.",
             "case_sha256": row["buggy_sha256"],
             "corpus_sha256": corpus_sha256,
-            "stop_condition": "Keep BLOCKED if a required seeded case is missed or a fixed control is falsely flagged.",
+            "stop_condition": "Block on misses or false positives.",
         }
         for row in rows
         if not (row["buggy_correct"] and row["fixed_clean"])
@@ -433,19 +437,16 @@ def _public_agent_actions(
 def run_public_benchmark(corpus: Path | None = None) -> dict[str, Any]:
     """Scan the public seeded corpus with review_audits.security_scan."""
     corpus = corpus or Path(__file__).parent / "data" / "public_defect_corpus.json"
-    corpus_bytes = Path(corpus).read_bytes()
-    corpus_sha256 = hashlib.sha256(corpus_bytes).hexdigest()
-    data, cases = _public_cases(Path(corpus), corpus_bytes)
+    data, cases, corpus_sha256 = _public_cases(Path(corpus))
     totals = {c: {"tp": 0, "fp": 0, "tn": 0, "fn": 0} for c in CATEGORIES}
     rows, sources = _public_observations(cases, totals)
     metrics = {cat: _public_metrics(counts) for cat, counts in totals.items()}
-    overall = {
-        key: sum(m[key] for m in totals.values()) for key in ("tp", "fp", "tn", "fn")
-    }
-    metrics["overall"] = _public_metrics(overall)
+    metrics["overall"] = _public_metrics(
+        {k: sum(m[k] for m in totals.values()) for k in ("tp", "fp", "tn", "fn")}
+    )
     measured_unsupported_behaviors = {
         category: {
-            "state": "MEASURED",
+            "state": "MEASURED" if metrics[category]["n_positive"] else "UNMEASURED",
             "positive_cases": metrics[category]["n_positive"],
             "true_positives": metrics[category]["tp"],
             "false_negatives": metrics[category]["fn"],
@@ -503,15 +504,11 @@ def main() -> int:
     import argparse
 
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--launch",
-        action="store_true",
-        help="score the pinned Launch Check regression corpus",
-    )
+    parser.add_argument("--launch", action="store_true", help="Score Launch Check")
     launch = parser.parse_args().launch
     receipt = run_launch_benchmark() if launch else run_public_benchmark()
     print(json.dumps(receipt, indent=2, sort_keys=True))
-    return int(launch and receipt["decision"] != "PASS")
+    return int(receipt["decision"] != "PASS")
 
 
 if __name__ == "__main__":

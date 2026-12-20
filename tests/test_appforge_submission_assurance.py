@@ -917,6 +917,29 @@ def test_submission_packet_replays_store_quality_privacy_and_matrix(
         assurance_module.appforge_submission_packet(tmp_path, out, expected_root=pin)
 
 
+def test_mobile_prestige_rejects_empty_capture_with_matching_hash(tmp_path):
+    binaries = {"ios": "a" * 64, "android": "b" * 64}
+    design, observation, report = _prestige_packet_inputs(tmp_path, binaries)
+    capture = tmp_path / "native-motion-export.json"
+    capture.write_bytes(b"")
+    row = json.loads(observation.read_bytes())
+    row["artifact"] = _dossier_binding(tmp_path, capture)
+    _write_appforge_submission_assurance(observation, row)
+    report["rules"]["reduce-motion"]["evidence"] = _dossier_binding(
+        tmp_path, observation
+    )
+    with pytest.raises(RevenueForgeError, match="empty"):
+        assurance_module._verify_mobile_prestige(
+            tmp_path,
+            report,
+            json.loads(design.read_bytes()),
+            _sha_appforge_submission_assurance(design),
+            CANDIDATE_appforge_submission_assurance,
+            binaries,
+            None,
+        )
+
+
 def test_mobile_prestige_requires_passing_observation_or_current_trusted_waiver(
     tmp_path,
 ):
