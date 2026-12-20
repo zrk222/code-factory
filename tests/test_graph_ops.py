@@ -171,6 +171,7 @@ def test_daily_schedule_plan_is_bounded_read_only_and_candidate_bound(
     assert result["execution"] == "NOT_RUN"
     assert result["primary_action"]["id"] == "run_required_checks"
     assert result["candidate"]["manifest_sha256"] == planned["manifest_sha256"]
+    assert result["candidate"]["manifest_binding"] == "SUPPLIED_DIGEST_ONLY"
     assert str(tmp_path) not in json.dumps(result)
     assert not (tmp_path / ".factory" / "proof-plans").exists()
     rejected = daily_schedule_plan(tmp_path, "../outside.json")
@@ -181,6 +182,17 @@ def test_daily_schedule_plan_is_bounded_read_only_and_candidate_bound(
 
     with pytest.raises(ValueError, match="hashes"):
         project_daily_action({"state": "supervised_only", "blockers": {}}, forged)
+
+    detached = json.loads(json.dumps(planned))
+    detached["manifest_sha256"] = "0" * 64
+    detached["runner"] = {"state": "PASS", "identity": "substituted"}
+    projected = project_daily_action(
+        {"state": "evidence_missing", "blockers": {}}, detached
+    )
+    assert projected["audit_state"] == "PLAN_ONLY"
+    assert projected["execution"] == "NOT_RUN"
+    assert projected["freshness"] == "PLAN_INPUTS_ONLY"
+    assert projected["candidate"]["manifest_binding"] == "SUPPLIED_DIGEST_ONLY"
 
 
 def test_daily_schedule_stability_uses_windows_cross_api_identity(tmp_path):
