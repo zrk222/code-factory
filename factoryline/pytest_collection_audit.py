@@ -1,6 +1,7 @@
 """Pytest collection configuration and source-bound collection-hook admission."""
 
 from __future__ import annotations
+from . import module_helpers, module_values
 
 import ast
 import configparser
@@ -4165,11 +4166,7 @@ _UNMODELED_BUILTIN_COLLECTION = object()
 
 def captured_pytest_helpers():
     """Bind live parser predicates and immutable policies into cache epochs."""
-    return tuple(
-        value
-        for name, value in globals().items()
-        if callable(value) and getattr(value, "__module__", None) == __name__
-    ) + (
+    return module_helpers(__name__, own=True) + (
         _PYTEST_CACHE_DISABLE,
         _PYTEST_ARGUMENT_EFFECTS,
         DJANGO_IMPLICIT_KEY_EFFECTS,
@@ -5111,7 +5108,7 @@ def validation_marker_proof_helpers():
 
     return (
         captured_validation_marker_context,
-        *(globals()[name] for name in _MARKER_CONTEXT_HELPERS),
+        *module_values(__name__, _MARKER_CONTEXT_HELPERS),
         binding_occurrences,
         captured_pytest_documents,
         captured_pytest_function_selected,
@@ -5120,9 +5117,7 @@ def validation_marker_proof_helpers():
     )
 
 
-_MARKER_CONTEXT_HELPERS = tuple(
-    name for name in globals() if name.startswith("_marker_")
-)
+_MARKER_CONTEXT_HELPERS = module_helpers(__name__, "_marker_", kind=None, form="names")
 
 
 # Published access_token response example in GitHub's OAuth authorization docs.
@@ -5888,7 +5883,7 @@ def http_fixture_token_proof_helpers():
 
     return (
         captured_http_fixture_token_proof,
-        *(globals()[name] for name in _HTTP_FIXTURE_HELPERS),
+        *module_values(__name__, _HTTP_FIXTURE_HELPERS),
         _HTTP_FIXTURE_PUBLIC_SAMPLE_SHA256,
         _HTTP_FIXTURE_PUBLIC_SOURCE,
         _marker_literal_assignment,
@@ -5913,6 +5908,4 @@ def http_fixture_token_proof_helpers():
     )
 
 
-_HTTP_FIXTURE_HELPERS = tuple(
-    name for name in globals() if name.startswith("_http_fixture_")
-)
+_HTTP_FIXTURE_HELPERS = module_helpers(__name__, "_http_fixture_", kind=None, form="names")

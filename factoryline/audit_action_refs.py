@@ -1,6 +1,7 @@
 """Resolve agent work references without promoting report text to instructions."""
 
 from __future__ import annotations
+from . import module_helpers
 import weakref
 import hashlib
 
@@ -837,8 +838,8 @@ def _security_scan_verification_state(audit, core, captured, primitive):
                 primitive.closed_shell_binding,
                 *(
                     value
-                    for name, value in vars(finite_capture).items()
-                    if "shell" in name and callable(value)
+                    for name, value in module_helpers(finite_capture, form="items")
+                    if "shell" in name
                 ),
                 *(getattr(primitive, k) for k in functions),
             )

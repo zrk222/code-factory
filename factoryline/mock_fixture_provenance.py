@@ -1,6 +1,7 @@
 """Bind mock fixture credit to retained source snapshots."""
 
 from __future__ import annotations
+from . import module_helpers
 
 import ast
 import configparser
@@ -5815,11 +5816,7 @@ _APP_SECRET_INVENTORY_CACHE_TOKEN = _AppSecretInventoryCacheToken()
 
 
 CACHE_HELPERS = (
-    tuple(
-        value
-        for name, value in sorted(globals().items())
-        if callable(value) and getattr(value, "__module__", None) == __name__
-    )
+    module_helpers(__name__, own=True, ordered=True)
     + MOCK_VALUE_HELPERS
     + _app_known_credential_cache_dependencies()
 )

@@ -1,6 +1,7 @@
 """Admit endpoint proof from fresh source, publication, and fixture evidence."""
 
 import ast
+from . import module_helpers
 from collections import OrderedDict
 from copy import deepcopy
 import hashlib
@@ -17,7 +18,6 @@ from .security_effect_audit import (
     SECURITY_EFFECT_CONTRACTS as SECURITY_EFFECT_CONTRACTS,
     SECURITY_EFFECT_WITNESS_SCHEMA as SECURITY_EFFECT_WITNESS_SCHEMA,
 )
-from importlib import import_module
 
 _WORKSPACES = OrderedDict()
 _LOCK = threading.RLock()
@@ -208,13 +208,7 @@ def endpoint_admission_helpers():
         "security_configuration",
         "semantic_credential_sensor",
     )
-    helpers = tuple(
-        value
-        for name in role_names
-        for module in [import_module(f".{name}", __package__)]
-        for value in vars(module).values()
-        if callable(value)
-    )
+    helpers = module_helpers(tuple(f"{__package__}.{name}" for name in role_names))
     from .credential_role_method_use_getter_audit import RecordProjectionIndex
 
     return (
@@ -230,17 +224,13 @@ def endpoint_admission_helpers():
 
 def catalog_callable_helpers(*, complete=False):
     """Return catalog callables, optionally covering every module callable."""
-    names = (
-        globals()
-        if complete
-        else (
-            "urlsplit _unique_object _public_https endpoint_metadata "
-            "matches_endpoint_declaration _catalog_digest _entry _reviewed_entry "
-            "_declaration _read _catalog_bytes catalog_content_digest "
-            "endpoint_publications endpoint_publication"
-        ).split()
-    )
-    return tuple(globals()[name] for name in sorted(names) if callable(globals()[name]))
+    names = () if complete else frozenset((
+        "urlsplit _unique_object _public_https endpoint_metadata "
+        "matches_endpoint_declaration _catalog_digest _entry _reviewed_entry "
+        "_declaration _read _catalog_bytes catalog_content_digest "
+        "endpoint_publications endpoint_publication"
+    ).split())
+    return module_helpers(__name__, names=names, ordered=True)
 
 
 def validation_helpers():

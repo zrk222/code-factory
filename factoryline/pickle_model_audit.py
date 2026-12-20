@@ -1,6 +1,7 @@
 """Source-bound pickle provider models and reconstruction analysis."""
 
 import ast
+from . import module_helpers, module_values
 import copy
 import hashlib
 from dataclasses import dataclass
@@ -112,7 +113,7 @@ def _cache_member_callables(member):
 
 def cache_helpers():
     """Return model-owned callables and the executable members of its classes."""
-    owned = tuple(globals().get(name) for name in _CACHE_HELPER_NAMES)
+    owned = module_values(__name__, _CACHE_HELPER_NAMES, None)
     return (
         owned
         + (
@@ -5932,8 +5933,4 @@ def _reference_provider_inventory(index, test_name, proof):
     return True
 
 
-_CACHE_HELPER_NAMES = tuple(
-    name
-    for name, value in globals().items()
-    if callable(value) and getattr(value, "__module__", None) == __name__
-)
+_CACHE_HELPER_NAMES = module_helpers(__name__, own=True, form="names")

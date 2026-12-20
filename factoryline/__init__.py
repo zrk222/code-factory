@@ -3,8 +3,11 @@ __version__ = "0.54.2"
 import ast
 import hashlib
 import json as _json
+import sys as _sys
 from datetime import datetime as _datetime, timezone as _timezone
+from importlib import import_module as _import_module
 from pathlib import Path as _Path
+from types import ModuleType as _ModuleType
 
 
 SCAN_LEGEND = """Scan scope · Python static analysis, advisory local patterns and configured workers.
@@ -340,3 +343,53 @@ def _bind_source_call(
 
 def _source_binding_helpers():
     return (_source_call_signature, _bind_source_call)
+
+
+def _namespaces(modules):
+    if isinstance(modules, (str, _ModuleType)):
+        modules = (modules,)
+    for module in modules:
+        if isinstance(module, str):
+            module = _sys.modules.get(module) or _import_module(module)
+        yield module.__name__, vars(module)
+
+
+def module_helpers(
+    modules, prefix=(), *, names=(), own=False, ordered=False, kind=callable, form="values"
+):
+    """Read a helper inventory from live module namespaces.
+
+    Cache epochs list the helpers whose patching must invalidate a cache. The
+    namespace is read on every call, so monkeypatches stay visible, and each
+    inventory names its modules here, so a refactor that moves a helper can see
+    and update the inventory instead of silently dropping the helper from it.
+    kind is callable, a type for isinstance, or None for no value filter;
+    form is "values", "names" or "items".
+    """
+    found = []
+    for module, namespace in _namespaces(modules):
+        entries = sorted(namespace.items()) if ordered else list(namespace.items())
+        for key, value in entries:
+            if (prefix or names) and not (prefix and key.startswith(prefix) or key in names):
+                continue
+            if kind is callable and not callable(value):
+                continue
+            if isinstance(kind, type) and not isinstance(value, kind):
+                continue
+            if own and getattr(value, "__module__", None) != module:
+                continue
+            found.append((key, value))
+    if form == "items":
+        return tuple(found)
+    return tuple(key if form == "names" else value for key, value in found)
+
+
+_REQUIRED = object()
+
+
+def module_values(module, names, default=_REQUIRED):
+    """Resolve named helpers in a live module namespace on every call."""
+    namespace = next(_namespaces(module))[1]
+    if default is _REQUIRED:
+        return tuple(namespace[name] for name in names)
+    return tuple(namespace.get(name, default) for name in names)

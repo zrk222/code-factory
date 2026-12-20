@@ -1,6 +1,7 @@
 """Native source evidence and credential provenance."""
 
 from __future__ import annotations
+from . import module_helpers, module_values
 
 import ast
 import hashlib
@@ -4168,11 +4169,7 @@ def _oauth_template_namespace_escape(node, protected_module, protected_member, p
     return False
 
 
-_OAUTH_TEMPLATE_HELPER_NAMES = tuple(
-    name
-    for name, value in globals().items()
-    if name.startswith("_oauth_template_") and callable(value)
-)
+_OAUTH_TEMPLATE_HELPER_NAMES = module_helpers(__name__, "_oauth_template_", form="names")
 
 
 def oauth_placeholder_proof_helpers():
@@ -4192,7 +4189,7 @@ def oauth_placeholder_proof_helpers():
         _OAUTH_TEMPLATE_NAMESPACE_NAMES,
         _OAUTH_TEMPLATE_NAMESPACE_MEMBERS,
         _OAUTH_TEMPLATE_UNMODELED_IMPORTS,
-        *[globals()[name] for name in _OAUTH_TEMPLATE_HELPER_NAMES],
+        *list(module_values(__name__, _OAUTH_TEMPLATE_HELPER_NAMES)),
         binding_occurrences,
         _captured_module_shadows_terminal,
         _captured_terminal_provider_mutation,
@@ -4883,11 +4880,7 @@ def _oauth_service_response_binding(function, body, response, parents):
     return None
 
 
-_OAUTH_SERVICE_HELPER_NAMES = tuple(
-    name
-    for name, value in globals().items()
-    if name.startswith("_oauth_service_") and callable(value)
-)
+_OAUTH_SERVICE_HELPER_NAMES = module_helpers(__name__, "_oauth_service_", form="names")
 
 
 def oauth_service_locator_proof_helpers():
@@ -4916,7 +4909,7 @@ def oauth_service_locator_proof_helpers():
         _OAUTH_SERVICE_MOCK_PROVIDER,
         _OAUTH_SERVICE_REFLECTION_NAMES,
         _OAUTH_SERVICE_REFLECTION_ATTRIBUTES,
-        *[globals()[name] for name in _OAUTH_SERVICE_HELPER_NAMES],
+        *list(module_values(__name__, _OAUTH_SERVICE_HELPER_NAMES)),
         capture._captured_call_provider,
         capture._captured_module_text_unchanged,
         capture._captured_named_provider_unchanged,

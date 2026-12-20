@@ -1,6 +1,7 @@
 """Shared bounded native import policy and captured source views."""
 
 from types import MappingProxyType, SimpleNamespace
+from . import module_helpers
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -1550,24 +1551,17 @@ def presentation_role_helpers():
     return (
         presentation_role_helpers,
         *captured_pytest_helpers(),
-        *(
-            helper
-            for name, helper in vars(paths).items()
-            if name.startswith("_presentation_local_api_url_")
-        ),
-        *(
-            helper
-            for name, helper in vars(transfer).items()
-            if name.startswith(
-                ("captured_value_use_", "_captured_value_", "_captured_call_scalar")
-            )
-            or name
-            in {
+        *module_helpers(paths, "_presentation_local_api_url_", kind=None),
+        *module_helpers(
+            transfer,
+            ("captured_value_use_", "_captured_value_", "_captured_call_scalar"),
+            names={
                 "_captured_field_successors",
                 "captured_call_scalar",
                 "_captured_unique_scalar_assignment",
                 "_INVALID_CAPTURED_SUCCESSORS",
-            }
+            },
+            kind=None,
         ),
         *(
             getattr(roles, name)

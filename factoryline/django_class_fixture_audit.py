@@ -1,6 +1,7 @@
 """Static source and workflow evidence for DRF account and unittest client fixtures."""
 
 import ast
+from . import module_helpers, module_values
 from copy import copy
 from functools import lru_cache
 import hashlib
@@ -1426,7 +1427,7 @@ def class_fixture_helpers():
         )
     )
     return (
-        *(globals()[name] for name in _FIXTURE_HELPER_NAMES),
+        *module_values(__name__, _FIXTURE_HELPER_NAMES),
         binding_occurrences,
         policy,
     )
@@ -1437,11 +1438,7 @@ def _fixture_policy_epoch(_contents):
     return object()
 
 
-_FIXTURE_HELPER_NAMES = tuple(
-    name
-    for name, value in globals().items()
-    if callable(value) and getattr(value, "__module__", None) == __name__
-)
+_FIXTURE_HELPER_NAMES = module_helpers(__name__, own=True, form="names")
 
 # Fixture provenance imports the verifier epoch during its own initialization.
 from . import mock_fixture_provenance as fixture  # noqa: E402

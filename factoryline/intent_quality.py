@@ -29,7 +29,7 @@ from .prd_grill import (
     normalize as normalize,
     require_clear as require_clear,
 )
-from . import database_context_audit, migration
+from . import database_context_audit, migration, module_helpers
 from .database_context_audit import (
     _db_alter,
     _db_alter_action,
@@ -4024,13 +4024,9 @@ def _db_code_identity(inspect, digest_fn):
 
     # Bind both the imported aliases and the leaf's actual call targets.
     bound = dict.fromkeys((*helpers, *flask_model_identity_functions()))
-    for owner in (database_context_audit, migration):
-        for name, fn in vars(owner).items():
-            if name.startswith("_db_") or name in {
-                "_DBPythonWriteCollector",
-                "_bind_source_call",
-            }:
-                bound[fn] = None
+    names = {"_DBPythonWriteCollector", "_bind_source_call"}
+    owners = (database_context_audit, migration)
+    bound.update(dict.fromkeys(module_helpers(owners, "_db_", names=names, kind=None)))
     key = (
         id(inspect),
         id(digest_fn),

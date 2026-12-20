@@ -1,6 +1,7 @@
 """Bounded source-only identity-effect summaries for selected object roots."""
 
 import ast
+from . import module_helpers, module_values
 import sys
 import hashlib
 from collections import deque
@@ -2552,9 +2553,7 @@ _APP_RECEIVER_HOOKS_CACHE_TOKEN = _AppReceiverHooksCacheToken()
 
 def _receiver_helper_epoch():
     return (
-        *(
-            globals()[name]
-            for name in (
+        *module_values(__name__, (
                 "_HOOKS",
                 "_local_receiver_stable",
                 "_safe_use",
@@ -2588,8 +2587,7 @@ def _receiver_helper_epoch():
                 "summarize_identity_effect",
                 "effective_method",
                 "binding_occurrences",
-            )
-        ),
+            )),
         _Analyzer.__init__,
         _Analyzer.run,
         _Analyzer._aliases,
@@ -5388,17 +5386,9 @@ def module_fixture_helper_epoch():
         _definition_effects_unknown,
         provider.constructor_provider_helper_epoch,
         *provider.constructor_provider_helper_epoch(),
-        *(
-            helper
-            for name, helper in globals().items()
-            if name.startswith("_app_") and callable(helper)
-        ),
+        *module_helpers(__name__, "_app_"),
         *application_audit.application_identity_helper_epoch(),
-        *(
-            helper
-            for name, helper in vars(fixture).items()
-            if name.startswith("_app_consumer_")
-        ),
+        *module_helpers(fixture, "_app_consumer_", kind=None),
         provider.effective_method,
         getter._member_mutated,
     )
@@ -5732,10 +5722,8 @@ def _module_function_binding_epoch(module):
     """Capture module bindings and code for functions and owned class methods."""
     from types import FunctionType
 
-    namespace = vars(module)
     bindings = []
-    for name in sorted(namespace):
-        value = namespace[name]
+    for _, value in module_helpers(module, kind=None, ordered=True, form="items"):
         if isinstance(value, FunctionType):
             bindings.append(value)
         if not isinstance(value, type) or value.__module__ != module.__name__:
@@ -5959,29 +5947,20 @@ def security_value_helper_epoch():
         _Analyzer._project_returns,
         _Effects.merge,
         _Effects.freeze,
-        *(
-            value
-            for name, value in globals().items()
-            if name.startswith("_structural_") and callable(value)
-        ),
-        *(
-            value
-            for name, value in vars(finite_capture).items()
-            if (
-                name.startswith(("security_structural_", "_security_structural_"))
-                or name
-                in {
-                    "_SecurityFlowState",
-                    "_security_store_structural_targets",
-                    "_security_merge_structural_states",
-                    "_security_source_path",
-                    "_structural_compat_value",
-                    "_legacy_security_value",
-                    "security_input_value_flow",
-                    "security_helper_return_value",
-                }
-            )
-            and callable(value)
+        *module_helpers(__name__, "_structural_"),
+        *module_helpers(
+            finite_capture,
+            ("security_structural_", "_security_structural_"),
+            names={
+                "_SecurityFlowState",
+                "_security_store_structural_targets",
+                "_security_merge_structural_states",
+                "_security_source_path",
+                "_structural_compat_value",
+                "_legacy_security_value",
+                "security_input_value_flow",
+                "security_helper_return_value",
+            },
         ),
     )
 

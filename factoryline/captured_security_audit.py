@@ -1,6 +1,7 @@
 """Source-bound captured security evidence shared by verification consumers."""
 
 import ast
+from . import module_helpers
 from functools import partial
 import hashlib
 from hashlib import sha256
@@ -5972,9 +5973,5 @@ def argument_role_proof_helpers():
         _security_helper_source_context,
         _registry_roles_closed,
         _COOKIE_NAME_PROVIDERS,
-        *(
-            value
-            for name, value in vars(captured_operand_audit).items()
-            if name.startswith("_registry_") and callable(value)
-        ),
+        *module_helpers(captured_operand_audit, "_registry_"),
     )

@@ -1,6 +1,7 @@
 """Values and exact text operations for the source-bound fixture model."""
 
 import ast
+from . import module_helpers, module_values
 import fnmatch
 import re
 from pathlib import Path
@@ -994,15 +995,11 @@ def _reference_source_owned_encoder(index, path):
     )
 
 
-_REFERENCE_FIXTURE_HELPERS = tuple(
-    name
-    for name, value in globals().items()
-    if name.startswith("_reference_") and callable(value)
-)
+_REFERENCE_FIXTURE_HELPERS = module_helpers(__name__, "_reference_", form="names")
 
 
 def _reference_fixture_cache_helpers():
-    return tuple(globals()[name] for name in _REFERENCE_FIXTURE_HELPERS)
+    return module_values(__name__, _REFERENCE_FIXTURE_HELPERS)
 
 
 _VALIDATION_BUILTINS = frozenset(
@@ -1714,11 +1711,7 @@ def _validation_format_call(call, state, tree):
     return None
 
 
-_PASSWORD_VALIDATION_HELPERS = tuple(
-    name
-    for name, value in globals().items()
-    if name.startswith("_validation_") and callable(value)
-)
+_PASSWORD_VALIDATION_HELPERS = module_helpers(__name__, "_validation_", form="names")
 
 
 def password_validation_proof_helpers():
@@ -1729,7 +1722,7 @@ def password_validation_proof_helpers():
 
     return (
         captured_password_validation_proof,
-        *(globals()[name] for name in _PASSWORD_VALIDATION_HELPERS),
+        *module_values(__name__, _PASSWORD_VALIDATION_HELPERS),
         _VALIDATION_BUILTINS,
         _VALIDATION_NAMESPACE_NAMES,
         _VALIDATION_OPAQUE_IMPORTS,
@@ -2532,11 +2525,7 @@ def _hash_fixture_patch_clear(call, member, canonical, providers):
             return False
 
 
-_HASH_FIXTURE_HELPERS = tuple(
-    name
-    for name, value in globals().items()
-    if name.startswith("_hash_fixture_") and callable(value)
-)
+_HASH_FIXTURE_HELPERS = module_helpers(__name__, "_hash_fixture_", form="names")
 
 
 def hash_fixture_proof_helpers():
@@ -2548,7 +2537,7 @@ def hash_fixture_proof_helpers():
 
     return (
         captured_hash_fixture_proof,
-        *(globals()[name] for name in _HASH_FIXTURE_HELPERS),
+        *module_values(__name__, _HASH_FIXTURE_HELPERS),
         _HashFixtureTrace,
         _HashFixtureTrace.__init__,
         _HashFixtureTrace.follow,

@@ -1,6 +1,7 @@
 """Source-bound operands for bounded Python security proofs."""
 
 from __future__ import annotations
+from . import module_helpers, module_values
 
 import ast
 from dataclasses import dataclass, field
@@ -2083,11 +2084,7 @@ def _command_alias_name(node, name):
     return isinstance(node, ast.alias) and node.name.rsplit(".", 1)[-1] == name
 
 
-_COMMAND_PROOF_FUNCTIONS = tuple(
-    name
-    for name, value in globals().items()
-    if name.startswith("_command_") and callable(value)
-)
+_COMMAND_PROOF_FUNCTIONS = module_helpers(__name__, "_command_", form="names")
 _COMMAND_PROOF_METHODS = tuple(
     name
     for name in vars(_CommandOperandProof)
@@ -2111,7 +2108,7 @@ def command_operand_proof_helpers():
         _COMMAND_DIRECTORY_MUTATORS,
         _COMMAND_CLASS_HOOKS,
         _argument_binding_is_parameter_or_external,
-        *(globals()[name] for name in _COMMAND_PROOF_FUNCTIONS),
+        *module_values(__name__, _COMMAND_PROOF_FUNCTIONS),
         *(getattr(_CommandOperandProof, name) for name in _COMMAND_PROOF_METHODS),
         provider.binding_occurrences,
         provider.binding_dominates,
@@ -2918,11 +2915,7 @@ def _representation_same_value(left, right):
 
 
 # Bind the exact proof implementation to the native verifier cache epoch.
-_LOCAL_REPRESENTATION_HELPERS = tuple(
-    name
-    for name in globals()
-    if name.startswith("_representation_") and callable(globals()[name])
-)
+_LOCAL_REPRESENTATION_HELPERS = module_helpers(__name__, "_representation_", form="names")
 _LOCAL_REPRESENTATION_METHODS = tuple(
     name for name, member in vars(_LocalRepresentation).items() if callable(member)
 )
@@ -2945,7 +2938,7 @@ def captured_local_representation_helpers():
         _REPRESENTATION_TERMS,
         _LocalRepresentation,
         _RepresentationValue,
-        *(globals()[name] for name in _LOCAL_REPRESENTATION_HELPERS),
+        *module_values(__name__, _LOCAL_REPRESENTATION_HELPERS),
         *(
             getattr(_LocalRepresentation, name)
             for name in _LOCAL_REPRESENTATION_METHODS

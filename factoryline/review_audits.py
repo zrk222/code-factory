@@ -5,6 +5,7 @@ certification. A declared guard must raise on denial and must not be rebound.
 """
 
 from __future__ import annotations
+from . import module_helpers, module_values
 
 import ast
 from .atomic_review_audit import (
@@ -3612,10 +3613,11 @@ def _oracle_context_cache_key(
         for helper in oracle_misuse.CALLBACK_HELPERS
         for module in (test_callback_closure, oracle_misuse, integrity)
     )
-    helpers += mock_fixture_provenance.CACHE_HELPERS + tuple(
-        vars(mock_fixture_provenance).get(getattr(helper, "__name__", ""))
-        for helper in mock_fixture_provenance.CACHE_HELPERS
-    )
+    helpers += mock_fixture_provenance.CACHE_HELPERS + module_values(
+            mock_fixture_provenance,
+            (getattr(helper, "__name__", "") for helper in mock_fixture_provenance.CACHE_HELPERS),
+            None,
+        )
     # The facade and each defining module can be rebound independently.
     helpers += tuple(
         helper.__globals__.get(helper.__name__)
@@ -3642,7 +3644,7 @@ def _oracle_context_cache_key(
         "credential_bindings": [
             (owner.__name__, name, id(value), id(getattr(value, "__code__", None)))
             for owner in (credential_endpoint_admission, security_effect_audit)
-            for name, value in sorted(vars(owner).items())
+            for name, value in module_helpers(owner, kind=None, ordered=True, form="items")
         ],
         "schema": integrity.credential_context_cache_schema(),
         "root": root.as_posix() if captured else root.resolve().as_posix(),

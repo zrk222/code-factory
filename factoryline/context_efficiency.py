@@ -3,6 +3,7 @@
 The packet is a read-only view of already-authorized local sources. It is not a gate, an approval token, or an instruction to execute anything. Sources are content-addressed and re-checked before use; cache reuse is exact and the token figure is explicitly an estimate (four UTF-8 bytes per token), never a usage claim."""
 
 from __future__ import annotations
+from . import module_helpers
 
 import ast
 from collections.abc import Mapping
@@ -393,11 +394,7 @@ def _cached_import_path(relative):
 
 def typecheck_cache_helpers(contracts):
     """Return the callable typecheck contract helpers whose implementations affect analysis reuse."""
-    return tuple(
-        value
-        for name, value in vars(contracts).items()
-        if name.startswith("_ty_") and callable(value)
-    )
+    return module_helpers(contracts, "_ty_")
 
 
 def _application_profile_bytes(
@@ -643,11 +640,7 @@ def provider_context_cache_helpers(contracts):
                 "_scope_bindings",
             )
         ),
-        *(
-            value
-            for name, value in vars(roles).items()
-            if name.startswith("_presentation_")
-        ),
+        *module_helpers(roles, "_presentation_", kind=None),
         *(
             value
             for owner in (

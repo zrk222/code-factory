@@ -1,6 +1,7 @@
 """Check captured constructor and selector providers without executing code."""
 
 import ast
+from . import module_helpers
 from collections import deque
 from .database_context_audit import (
     database_project_exports as database_project_exports,
@@ -4836,12 +4837,7 @@ def _constructor_provider_epoch():
             for name in ("credential_role_constructor_provider",)
         ),
     )
-    mutation_helpers = tuple(
-        helper
-        for module in modules
-        for _, helper in sorted(vars(module).items())
-        if callable(helper)
-    )
+    mutation_helpers = module_helpers(modules, ordered=True)
     helpers = (
         constructor_bindings_inert,
         _constructor_provider_epoch,

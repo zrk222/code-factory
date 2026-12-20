@@ -1,6 +1,7 @@
 """Runtime evidence joins, callback reconciliation, and advisory repair routing."""
 
 import ast
+from . import module_helpers, module_values
 from .import_context import (
     _exact_source_call as _exact_source_call,
     _full_repository_workspace_security_context as _full_repository_workspace_security_context,
@@ -444,7 +445,7 @@ def fixed_eval_workspace_helpers():
     )
     return (
         fixed_eval_workspace_helpers,
-        *(globals()[name] for name in names),
+        *module_values(__name__, names),
         *(getattr(_finite_capture, name) for name in names),
     )
 
@@ -997,11 +998,8 @@ def workspace_builtin_helpers():
         closed_local_pickle_flow,
         closed_local_pickle_origin,
         local_pickle_byte_origin,
-        *(
-            value
-            for name, value in sorted(globals().items())
-            if name.startswith(("_pickle_", "_local_pickle", "_conditional_"))
-            and callable(value)
+        *module_helpers(
+            __name__, ("_pickle_", "_local_pickle", "_conditional_"), ordered=True
         ),
         *pickle_model_audit.cache_helpers(),
     )
@@ -1565,18 +1563,12 @@ def credential_validation_helpers():
         *credential_endpoint_admission.validation_helpers(),
         *(
             getattr(semantic_credential_sensor, name)
-            for name, value in vars(security_effect_audit).items()
-            if callable(value)
-            and getattr(value, "__module__", None) == security_effect_audit.__name__
-            and hasattr(semantic_credential_sensor, name)
-            and getattr(semantic_credential_sensor, name) is not value
+            for name in module_helpers(security_effect_audit, own=True, form="names")
+            if hasattr(semantic_credential_sensor, name)
+            and getattr(semantic_credential_sensor, name)
+            is not getattr(security_effect_audit, name)
         ),
-        *(
-            value
-            for module in modules
-            for value in vars(module).values()
-            if callable(value) and getattr(value, "__module__", None) == module.__name__
-        ),
+        *module_helpers(modules, own=True),
     )
 
 

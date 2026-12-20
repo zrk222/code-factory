@@ -1,6 +1,7 @@
 """Source-bound protocol dispatch and its deterministic helper inventory."""
 
 from __future__ import annotations
+from . import module_helpers
 
 import ast
 import hashlib
@@ -711,11 +712,7 @@ def protocol_call_helpers():
     from .context_efficiency import protocol_call_context
     from . import test_oracle_misuse as oracle
 
-    helpers = tuple(
-        fn
-        for name, fn in sorted(globals().items())
-        if name.startswith("_protocol_") and callable(fn)
-    )
+    helpers = module_helpers(__name__, "_protocol_", ordered=True)
     return (
         protocol_call_context,
         protocol_call_helpers,

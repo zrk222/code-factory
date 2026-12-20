@@ -1,6 +1,7 @@
 """Bounded getter and reflective-use closure over validated source snapshots."""
 
 import ast
+from . import module_helpers
 from dataclasses import dataclass, replace
 import hashlib
 from .credential_role_identity_effects import (
@@ -2278,12 +2279,7 @@ def _record_helpers():
     from . import credential_role_constructor_provider as scopes
     from . import semantic_credential_sensor as sensor
 
-    values = tuple(
-        value
-        for module in (consumers, scopes, sensor)
-        for value in vars(module).values()
-        if callable(value)
-    )
+    values = module_helpers((consumers, scopes, sensor))
     return (
         *values,
         RecordProjectionIndex,
@@ -2537,12 +2533,7 @@ def _capability_helpers():
         _alias_loads_are_covered,
         reflective_member_use,
         _reflective_call_name,
-        *(
-            value
-            for module in (credential_role_scope_bindings,)
-            for value in vars(module).values()
-            if isinstance(value, FunctionType)
-        ),
+        *module_helpers(credential_role_scope_bindings, kind=FunctionType),
         credential_role_scope_bindings._SCOPES,
         credential_role_scope_bindings._COMPREHENSIONS,
     )
