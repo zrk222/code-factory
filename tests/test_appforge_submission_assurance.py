@@ -623,7 +623,7 @@ def test_ready_dossier_verifies_after_relocation(tmp_path, capsys):
         CANDIDATE as MOBILE,
         _mobile_release_workflow_fixture,
     )
-    from test_continuation import _release_contract_fixture
+    from test_continuity import _release_contract_fixture
 
     if shutil.which("hsf") is None:
         pytest.skip("native HSF is required to compile the dossier fixture")

@@ -906,7 +906,7 @@ def test_muse_release_gate_rejects_cross_account_and_missing_reads(
     from factoryline.assembly import _AssemblyStage, _assembly_release_evidence_blocked
     from factoryline.cli import main
     from factoryline.release_contract import verify_release_contract
-    from test_continuation import _release_contract_fixture
+    from test_continuity import _release_contract_fixture
 
     scope = _muse_scope_fixture(tmp_path, monkeypatch)
     if muse_cmd == "prove":
