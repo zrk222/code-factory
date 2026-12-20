@@ -1047,7 +1047,8 @@ class SourceSnapshotIndex:
         cached = self._validation_inputs.get(path)
         if cached and cached[0] is tree and cached[1] is raw and cached[2] == signature:
             return self.validated[path]
-        valid = self._matches_snapshot(path, tree, raw)
+        digest = hashlib.sha256(raw).hexdigest() if isinstance(raw, bytes) else None
+        valid = self._matches_snapshot(path, tree, raw, digest)
         self.validated[path] = valid
         self._validation_inputs[path] = tree, raw, signature
         self.parents.pop(path, None)
@@ -1064,7 +1065,7 @@ class SourceSnapshotIndex:
             self.parents[path] = parents_map
         return valid
 
-    def _matches_snapshot(self, path, tree, raw):
+    def _matches_snapshot(self, path, tree, raw, digest):
         if not (
             self.bounded
             and isinstance(tree, ast.Module)
@@ -1072,7 +1073,6 @@ class SourceSnapshotIndex:
             and len(raw) <= 1_000_000
         ):
             return False
-        digest = hashlib.sha256(raw).hexdigest()
         if (
             self.inventory.get(path) != digest
             or getattr(tree, "_oracle_source_sha256", None) != digest
@@ -2359,12 +2359,15 @@ class ClassChainMemo:
             self.index.inventory,
         )
         # This index only verifies freshness. No caller consumes its parent maps.
-        return fresh.bounded and all(
-            fresh._matches_snapshot(
-                path, fresh.snapshots.get(path), fresh.source_bytes.get(path)
-            )
-            for path in self.index.validated
-        )
+        if not fresh.bounded:
+            return False
+        for path in self.index.validated:
+            raw = fresh.source_bytes.get(path)
+            if raw is None or not fresh._matches_snapshot(
+                path, fresh.snapshots.get(path), raw, hashlib.sha256(raw).hexdigest()
+            ):
+                return False
+        return True
 
 
 def resolve_class_chain(index, path, name, imports, classes, audit):
@@ -5254,6 +5257,9 @@ def security_snapshot_model(root, snapshots, sources, fingerprints, *, existing=
     return _own_security_snapshot(root, snapshots, selected, fingerprints, existing)
 
 
+_DEFAULT_SNAPSHOT_MODEL = security_snapshot_model
+
+
 def _captured_security_snapshot_model(audit, root, snapshots, sources, *, own):
     """Fingerprint a just-captured generation once; own the model from those digests."""
     fingerprints = {
@@ -5262,6 +5268,10 @@ def _captured_security_snapshot_model(audit, root, snapshots, sources, *, own):
     selected = {path: sources.get(path) for path in snapshots}
     if not own or not all(isinstance(raw, bytes) for raw in selected.values()):
         return fingerprints, None
+    if security_snapshot_model is not _DEFAULT_SNAPSHOT_MODEL:
+        return fingerprints, security_snapshot_model(
+            root, snapshots, sources, fingerprints
+        )
     return fingerprints, _own_security_snapshot(root, snapshots, selected, fingerprints)
 
 

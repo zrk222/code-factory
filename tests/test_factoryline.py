@@ -2882,6 +2882,25 @@ def _stub_scanner_package(tmp_path, mode):
     return package, module
 
 
+def test_whole_workspace_collection_policy_is_confined_to_static_child(tmp_path):
+    import gc
+    import time
+    from factoryline.assembly_process import _spawn_check_child
+
+    def capture(_executable, args, _package, **kwargs):
+        assert args[:2] == ["-I", "-c"]
+        return args[2]
+
+    before = gc.get_threshold()
+    for flags in (("--static-only",), ("--staged",), ("--deep",)):
+        launch = _spawn_check_child(
+            tmp_path, time.monotonic() + 30, "scan", flags, tmp_path, capture
+        )
+        assert ("gc.set_threshold" in launch) == (flags == ("--static-only",))
+        assert "gc.disable" not in launch
+    assert gc.get_threshold() == before
+
+
 def test_staged_worker_lock_respects_deadline(tmp_path):
     import time
     from factoryline.assembly_process import _StagedScanWorker
@@ -2995,6 +3014,92 @@ def test_wait_briefly_returns_when_the_child_exits():
     while child.poll() is None:
         _wait_briefly(child, [], quantum=5)
     assert time.monotonic() - started < 4
+
+
+@pytest.mark.parametrize("phase", ["launch", "observer"])
+def test_cli_deadline_includes_launch_and_observer(tmp_path, monkeypatch, phase):
+    import sys
+    import time
+    from types import SimpleNamespace
+
+    from factoryline import assembly_process as ap
+
+    offset = 0
+    monkeypatch.setattr(
+        ap,
+        "time",
+        SimpleNamespace(monotonic=lambda: time.monotonic() + offset, sleep=time.sleep),
+    )
+    launch = ap._launch
+
+    def delayed_launch(*args, **kwargs):
+        nonlocal offset
+        result = launch(*args, **kwargs)
+        if phase == "launch":
+            offset = 60
+        return result
+
+    def observer(_identity):
+        nonlocal offset
+        if phase == "observer":
+            offset = 60
+
+    monkeypatch.setattr(ap, "_launch", delayed_launch)
+    monkeypatch.setattr(ap, "_process_creation_identity", lambda _pid: "test identity")
+    result = ap.run_cli_detailed(
+        sys.executable, ["-c", "pass"], tmp_path, timeout=5, started_observer=observer
+    )
+    assert result["reason"] == "stage timed out"
+    assert result["ok"] is False
+    assert result["cleanup_confirmed"] is True
+
+
+def test_cli_monitor_rejects_late_exit_observation(monkeypatch):
+    from threading import Event
+    from types import SimpleNamespace
+
+    from factoryline import assembly_process as ap
+
+    now = 1.0
+
+    def poll():
+        nonlocal now
+        now = 3.0
+        return 0
+
+    monkeypatch.setattr(ap, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(ap, "_observe_descendants", lambda *_: None)
+    assert ap._monitor(SimpleNamespace(poll=poll), None, [], Event(), None, 2) == (
+        "stage timed out"
+    )
+
+
+def test_cli_reader_joins_share_cleanup_budget(monkeypatch):
+    from types import SimpleNamespace
+
+    from factoryline import assembly_process as ap
+
+    now = 10.0
+    waits = []
+
+    class Reader:
+        def join(self, timeout):
+            nonlocal now
+            waits.append(timeout)
+            now += timeout
+
+        def is_alive(self):
+            return True
+
+    monkeypatch.setattr(ap, "_stop", lambda *_: True)
+    monkeypatch.setattr(ap, "time", SimpleNamespace(monotonic=lambda: now))
+    result = ap._finish_result(
+        SimpleNamespace(returncode=0), None, [Reader(), Reader()], [b"", b""], ""
+    )
+    assert waits == [2, 0]
+    assert result["cleanup_confirmed"] is False
+    assert result["streams_closed"] is False
+    assert result["ok"] is False
 
 
 @pytest.mark.parametrize("planned, workers", [(1, 1), (2, 2), (2, 1)])

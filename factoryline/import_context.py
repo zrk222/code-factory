@@ -3396,10 +3396,10 @@ def _db_python_symbols(tree):
     if scope is not None and tree in scope.symbols:
         symbols, shadowed = scope.symbols[tree]
         return dict(symbols), set(shadowed)
-    symbols, seen, import_counts = _db_python_initial_symbols(tree)
-    if not symbols:
+    if not any(_db_import_bindings(stmt) for stmt in tree.body):
         return {}, set()
     nodes = _db_module_nodes(tree)
+    symbols, seen, import_counts = _db_python_initial_symbols(tree, nodes)
     bound = set()
     mutated_modules = set()
     if any(
@@ -3443,15 +3443,13 @@ def _db_python_symbols(tree):
     return symbols, mutated
 
 
-def _db_python_initial_symbols(tree):
+def _db_python_initial_symbols(tree, nodes):
     symbols, seen, import_counts = {}, {}, {}
     for node in tree.body:
         for local, qualified in _db_import_bindings(node):
             seen[local] = seen.get(local, 0) + 1
             symbols[local] = qualified
-    if not symbols:
-        return symbols, seen, import_counts
-    for node in _db_module_nodes(tree):
+    for node in nodes:
         if not isinstance(node, (ast.Import, ast.ImportFrom)):
             continue
         for local in _db_python_import_names(node):

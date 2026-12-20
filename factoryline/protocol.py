@@ -225,12 +225,16 @@ def _which_signature(name: str, path: str, hit: str) -> tuple:
     return tuple(signature)
 
 
+def _requires_native_lookup(name: str) -> bool:
+    """Defer default Windows suffixes, explicit paths and 8.3 aliases to Python."""
+    return os.name == "nt" and (
+        not os.getenv("PATHEXT") or bool(os.path.dirname(name)) or "~" in name
+    )
+
+
 def cached_which(name: str) -> str | None:
     """Reuse successful lookups until PATH contents or permissions change."""
-    if os.name == "nt" and (
-        not os.getenv("PATHEXT") or os.path.dirname(name) or "~" in name
-    ):
-        # Let Python handle its default suffixes, explicit paths and 8.3 aliases.
+    if _requires_native_lookup(name):
         return shutil.which(name)
     path = os.environ.get("PATH", os.defpath)
     key = (
