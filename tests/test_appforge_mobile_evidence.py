@@ -486,7 +486,7 @@ def test_mobile_target_cannot_omit_release_evidence_at_ship(tmp_path):
 
     from factoryline.assembly import _AssemblyStage, _assembly_release_evidence_blocked
     from factoryline.release_contract import verify_release_contract
-    from test_continuity import _release_contract_fixture
+    from test_continuation import _release_contract_fixture
 
     stage = _AssemblyStage(
         "forgeline", "forge", ["ship", "mobile"], "ship", "forgeline:ship", False, True
@@ -504,7 +504,7 @@ def test_mobile_target_cannot_omit_release_evidence_at_ship(tmp_path):
 
 def test_mobile_release_rejects_initialized_platform_drift(tmp_path):
     from factoryline.release_contract import _sha, verify_release_contract
-    from test_continuity import _release_contract_fixture
+    from test_continuation import _release_contract_fixture
 
     candidate, contract, evidence, _ = _mobile_release_workflow_fixture(tmp_path)
     setup = json.loads(candidate.read_bytes())
@@ -570,7 +570,7 @@ def test_mobile_evidence_fails_closed_when_a_source_report_changes(
 
 def test_release_contract_rejects_mobile_evidence_for_another_commit(tmp_path):
     from factoryline.release_contract import _sha as policy_sha, verify_release_contract
-    from test_continuity import _release_contract_fixture
+    from test_continuation import _release_contract_fixture
 
     stage = "appforge:mobile-evidence"
     evidence = Path(".factory/appforge/mobile-evidence.json")

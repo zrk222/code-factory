@@ -12,11 +12,11 @@ Architect verdict: PASS
 
 ## Tasks (atomic - each independently shippable)
 
-- [ ] T1 | slice=factoryline | files=factoryline/continuation.py,factoryline/assembly.py | verify=`python -m pytest -q tests/test_continuity.py` | Implement feature discovery, state-aware continuation, typed terminal results, and exact SSAT discovery.
-- [ ] T2 | slice=factoryline | files=factoryline/run_metrics.py | verify=`python -m pytest -q tests/test_continuity.py` | Write atomic run receipts, preserve unknown token and cost evidence, and export aggregate-safe metrics.
-- [ ] T3 | slice=factoryline | files=factoryline/cli.py | verify=`python -m pytest -q tests/test_factoryline.py tests/test_continuity.py` | Add concise continue and metrics CLI commands with distinct waiting exit status.
+- [ ] T1 | slice=factoryline | files=factoryline/continuation.py,factoryline/assembly.py | verify=`python -m pytest -q tests/test_continuation.py` | Implement feature discovery, state-aware continuation, typed terminal results, and exact SSAT discovery.
+- [ ] T2 | slice=factoryline | files=factoryline/run_metrics.py | verify=`python -m pytest -q tests/test_continuation.py` | Write atomic run receipts, preserve unknown token and cost evidence, and export aggregate-safe metrics.
+- [ ] T3 | slice=factoryline | files=factoryline/cli.py | verify=`python -m pytest -q tests/test_factoryline.py tests/test_continuation.py` | Add concise continue and metrics CLI commands with distinct waiting exit status.
 - [ ] T4 | slice=factoryline | files=factoryline/studio.py | verify=`python -m pytest -q tests/test_studio.py` | Add Assembly Studio mode and protected continuation endpoint without new external authority.
-- [ ] T5 | slice=tests | files=tests/test_continuity.py,tests/test_studio.py,tests/test_factoryline.py,tests/test_publication_metadata.py | verify=`python -m pytest -q` | Prove continuation, receipts, Studio containment, and release synchronization.
+- [ ] T5 | slice=tests | files=tests/test_continuation.py,tests/test_studio.py,tests/test_factoryline.py,tests/test_publication_metadata.py | verify=`python -m pytest -q` | Prove continuation, receipts, Studio containment, and release synchronization.
 - [ ] T6 | slice=editors/vscode | files=editors/vscode/package.json,editors/vscode/package-lock.json,editors/vscode/src/extension.ts | verify=`npm --prefix editors/vscode test` | Expose continuation in VS Code and synchronize its release version.
 - [ ] T7 | slice=editors/intellij | files=editors/intellij/build.gradle.kts,editors/intellij/src/main/kotlin/app/factoryline/intellij/FactoryLineCore.kt,editors/intellij/src/main/resources/META-INF/plugin.xml | verify=`editors/intellij/gradlew.bat test` | Expose continuation in JetBrains IDEs and synchronize its release version.
 - [ ] T8 | slice=docs | files=docs/ASSEMBLY_CONTINUE.md,docs/RELEASE_HISTORY_0.20-0.23.1.md,docs/CODEX_USAGE_SAMPLE.md,docs/CODEX_USAGE_SAMPLE.json | verify=`python -m pytest -q tests/test_publication_metadata.py` | Document state-aware continuation and publish the privacy-safe usage sample.
