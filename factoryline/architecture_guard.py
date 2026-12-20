@@ -383,19 +383,18 @@ def _parse_disk_import_entry(
 ) -> tuple[tuple[str, bytes], tuple[frozenset[str], int]] | None:
     if not (
         isinstance(hex_key, str)
-        and ":" in hex_key
+        and re.fullmatch(r"[^:]+:[0-9a-f]{64}", hex_key)
         and isinstance(pair, list)
         and len(pair) == 2
     ):
         return None
     pkg, digest_hex = hex_key.split(":", 1)
     edges, locals_n = pair
-    if not (isinstance(edges, list) and isinstance(locals_n, int)):
+    if type(locals_n) is not int or locals_n < 0:
         return None
-    try:
-        return (pkg, bytes.fromhex(digest_hex)), (frozenset(map(str, edges)), locals_n)
-    except ValueError:
+    if not isinstance(edges, list) or not all(isinstance(e, str) and e for e in edges):
         return None
+    return (pkg, bytes.fromhex(digest_hex)), (frozenset(edges), locals_n)
 
 
 def _load_import_disk_cache() -> None:
@@ -408,13 +407,15 @@ def _load_import_disk_cache() -> None:
     if not path.is_file() or path.is_symlink():
         return
     try:
+        if path.stat().st_size > 16 * 1024 * 1024:
+            return
         doc = json.loads(path.read_text(encoding="utf-8"))
         entries = (
             doc.get("entries")
             if isinstance(doc, dict) and doc.get("schema") == _DISK_CACHE_SCHEMA
             else None
         )
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         return
     if not isinstance(entries, dict):
         return
