@@ -1430,8 +1430,8 @@ def test_pair_metrics_expose_fixed_residuals_and_control_denominators():
     assert receipt["decision"] == "BLOCKED"
     assert receipt["metrics_scope"] == {
         "detection": "buggy",
-        "pair": "both correct",
-        "fixed_side": "fixed residuals",
+        "pair": "both pass",
+        "fixed_side": "fixed flags",
         "control_fpr": "buggy clean controls",
     }
     metrics = receipt["metrics"]["stateful_invariant"]

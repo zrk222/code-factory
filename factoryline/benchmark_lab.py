@@ -284,11 +284,11 @@ def evaluate_benchmark(
         "metrics": metrics,
         "metrics_scope": {
             "detection": "buggy",
-            "pair": "both correct",
-            "fixed_side": "fixed residuals",
+            "pair": "both pass",
+            "fixed_side": "fixed flags",
             "control_fpr": "buggy clean controls",
         },
-        "observation_provenance": "supplied",
+        "observation_provenance": "supplied; execution not verified",
         "decision": "PASS" if all(row["correct"] for row in rows) else "BLOCKED",
         "authority": "none",
         "release_approval": False,
@@ -494,7 +494,7 @@ def run_public_benchmark(corpus: Path | None = None) -> dict[str, Any]:
         else "BLOCKED",
         "authority": "none",
         "release_approval": False,
-        "claim_boundary": "Public seeded Python AST cases only; not held-out or production validation. Tenant binding is syntax-only.",
+        "claim_boundary": "Public seeded Python AST cases; not independently held out. Tenant binding is syntax-only.",
     }
     core["receipt_sha256"] = hashlib.sha256(canonical_bytes(core)).hexdigest()
     return core
