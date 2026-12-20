@@ -1404,6 +1404,76 @@ def test_wrong_finding_blocks_with_replay_data():
     assert receipt["metrics"]["stateful_invariant"]["fn"] == 1
 
 
+def test_pair_metrics_expose_fixed_residuals_and_control_denominators():
+    manifest = {
+        "schema": SCHEMA,
+        "benchmark_id": "paired-scope",
+        "version": "1",
+        "cases": [
+            _case("detected-but-not-fixed"),
+            _case("clean-control", clean=True, category="tenant_isolation"),
+        ],
+    }
+    observations = {
+        "detected-but-not-fixed": {
+            "buggy": {"state": "FAIL", "finding": "refund-over-capture"},
+            "fixed": {"state": "FAIL", "finding": "refund-over-capture"},
+        },
+        "clean-control": {
+            "buggy": {"state": "PASS", "finding": ""},
+            "fixed": {"state": "PASS", "finding": ""},
+        },
+    }
+
+    receipt = evaluate_benchmark(manifest, observations)
+
+    assert receipt["decision"] == "BLOCKED"
+    assert receipt["metrics_scope"] == {
+        "detection": "buggy",
+        "pair": "both pass",
+        "fixed_side": "fixed flags",
+        "control_fpr": "buggy clean controls",
+    }
+    metrics = receipt["metrics"]["stateful_invariant"]
+    assert metrics["detection"]["tp"] == 1
+    assert metrics["detection"]["recall"] == 1.0
+    assert metrics["pair"]["pass_count"] == 0
+    assert metrics["pair"]["denominator"] == 1
+    assert metrics["pair"]["pass_rate"] == 0.0
+    assert metrics["fixed_side"]["residual_count"] == 1
+    assert metrics["fixed_side"]["denominator"] == 1
+    assert metrics["fixed_side"]["residual_rate"] == 1.0
+    control = receipt["metrics"]["overall"]["control_fpr"]
+    assert control == {"false_positive_count": 0, "denominator": 1, "rate": 0.0}
+    assert receipt["metrics"]["failure_recovery"]["control_fpr"] == {
+        "false_positive_count": 0,
+        "denominator": 0,
+        "rate": None,
+    }
+    assert receipt["observation_provenance"] == "supplied; execution not verified"
+
+
+def test_metric_aggregation_does_not_mutate_case_totals():
+    from factoryline.benchmark_lab import _metrics
+
+    totals = {
+        "stateful_invariant": {
+            "cases": 1,
+            "correct_cases": 0,
+            "fixed_residuals": 1,
+            "tp": 1,
+            "fn": 0,
+            "tn": 0,
+            "fp": 0,
+        }
+    }
+    original = {category: dict(counts) for category, counts in totals.items()}
+
+    _metrics(totals)
+
+    assert totals == original
+
+
 def test_manifest_rejects_urls_duplicates_and_unknown_category():
     base = {
         "schema": SCHEMA,
