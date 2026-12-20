@@ -209,22 +209,48 @@ def package_version(package: str) -> str | None:
         return None
 
 
-_WHICH_CACHE: dict[tuple[object, ...], str] = {}
+_WHICH_CACHE: dict[str, tuple[tuple[object, ...], str]] = {}  # one entry per name
+
+
+def _search_signature() -> tuple[object, ...]:
+    """What ``shutil.which`` reads: PATH, PATHEXT and each searched directory's mtime.
+
+    Adding, removing or replacing an entry changes its directory's mtime, so a
+    tool installed earlier on PATH is seen on the next lookup.
+    """
+    path = os.environ.get("PATH", os.defpath)
+    dirs = path.split(os.pathsep)
+    if os.name == "nt":  # Windows also searches the current directory first
+        dirs = [os.curdir, *dirs]
+    stamps = []
+    for entry in dirs:
+        try:
+            stamps.append(os.stat(entry or os.curdir).st_mtime_ns)
+        except OSError:
+            stamps.append(None)
+    return (shutil.which, path, os.environ.get("PATHEXT"), os.getcwd(), *stamps)
+
+
+def _runnable(path: str) -> bool:
+    """The test ``shutil.which`` applies: an existing, executable, non-directory file."""
+    return os.path.exists(path) and os.access(path, os.X_OK) and not os.path.isdir(path)
 
 
 def cached_which(name: str) -> str | None:
-    """``shutil.which`` once per executable, PATH and PATHEXT.
+    """``shutil.which`` reused only while PATH and its directories are unchanged.
 
-    A cached hit is served only while the file still exists, and a miss is never
-    cached, so a binary installed or removed mid-run is seen on the next call.
+    A cached hit must still be runnable, and a miss is never cached, so a binary
+    installed, removed or replaced mid-run is seen on the next call.
     """
-    key = (shutil.which, name, os.environ.get("PATH"), os.environ.get("PATHEXT"))
-    hit = _WHICH_CACHE.get(key)
-    if hit is not None and os.path.exists(hit):
-        return hit
+    signature = _search_signature()
+    cached = _WHICH_CACHE.get(name)
+    if cached is not None and cached[0] == signature and _runnable(cached[1]):
+        return cached[1]
     found = shutil.which(name)
     if found:
-        _WHICH_CACHE[key] = found
+        _WHICH_CACHE[name] = (signature, found)
+    else:
+        _WHICH_CACHE.pop(name, None)
     return found
 
 

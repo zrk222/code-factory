@@ -3544,6 +3544,47 @@ def test_cached_which_looks_up_once_and_never_caches_a_miss(tmp_path, monkeypatc
     assert calls[-1] == "toolx"
 
 
+def _path_tool(folder, name="toolx"):
+    """A runnable ``name`` in ``folder`` as ``shutil.which`` finds it on this OS."""
+    import os
+    import sys
+
+    folder.mkdir(exist_ok=True)
+    tool = folder / (name + ".exe" if sys.platform == "win32" else name)
+    tool.write_text("x", encoding="utf-8")
+    os.chmod(tool, 0o755)
+    return tool
+
+
+def test_cached_which_sees_a_tool_added_earlier_on_path(tmp_path, monkeypatch):
+    import os
+
+    import factoryline.protocol as protocol
+
+    first, second = tmp_path / "A", tmp_path / "B"
+    first.mkdir()
+    later = _path_tool(second)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(first), str(second)]))
+    monkeypatch.setattr(protocol, "_WHICH_CACHE", {})
+    assert os.path.samefile(protocol.cached_which("toolx"), later)
+    earlier = _path_tool(first)
+    assert os.path.samefile(protocol.cached_which("toolx"), earlier)
+
+
+def test_cached_which_never_returns_a_directory(tmp_path, monkeypatch):
+    import os
+
+    import factoryline.protocol as protocol
+
+    tool = _path_tool(tmp_path / "B")
+    monkeypatch.setenv("PATH", str(tool.parent))
+    monkeypatch.setattr(protocol, "_WHICH_CACHE", {})
+    assert os.path.samefile(protocol.cached_which("toolx"), tool)
+    tool.unlink()
+    tool.mkdir()
+    assert protocol.cached_which("toolx") is None
+
+
 def test_trace_default_root_does_not_trust_embedded_workspace(tmp_path, monkeypatch):
     from factoryline import proof
 

@@ -107,6 +107,14 @@ def test_diff_keeps_only_changed_files_lines_and_functions(repo):
     assert changed == [(None, "sub", 5, 7)]
 
 
+@pytest.mark.parametrize("config", ["diff.noprefix", "diff.mnemonicPrefix"])
+def test_diff_lines_ignore_diff_prefix_config(repo, config):
+    _git(repo, "checkout", "-q", "feat")
+    _git(repo, "config", config, "true")
+    (repo / "app.py").write_text(APP_CHANGED, encoding="utf-8")
+    assert cda.lane_context(repo, "main")["lines"]["app.py"] == {6, 7}
+
+
 def test_unknown_base_is_a_clear_input_error(repo, capsys):
     assert cda.run_check_lanes(_args(repo, since="no-such-ref")) == 2
     error = json.loads(capsys.readouterr().err)

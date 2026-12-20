@@ -10,6 +10,7 @@ commands, prompts, logs, or user identifiers.
 from __future__ import annotations
 
 
+import codecs
 import ast
 import copy
 from collections import Counter, defaultdict
@@ -3496,7 +3497,16 @@ def first_proof_changed_lines(root: Path, since: str) -> dict[str, set[int]]:
             env=env,
         )
 
-    diff_args = ("-U0", "--no-color", "--no-ext-diff", "--no-textconv")
+    # Pin the header prefixes: diff.noprefix or diff.mnemonicPrefix would
+    # otherwise hide every path from the parser below.
+    diff_args = (
+        "-U0",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+    )
     if not since.startswith("-"):
         # One process: git resolves the revision and its merge base itself. An
         # unknown revision fails here at once; only a missing merge base falls
@@ -3537,7 +3547,7 @@ def _first_proof_parse_diff(diff: str) -> dict[str, set[int]]:
     path = None
     for line in diff.splitlines():
         if line.startswith("+++ "):
-            path = line[6:] if line.startswith("+++ b/") else None
+            path = _git_header_path(line[4:])
         elif line.startswith("@@") and path is not None:
             match = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)
             if match:
@@ -3545,6 +3555,20 @@ def _first_proof_parse_diff(diff: str) -> dict[str, set[int]]:
                 lines = range(start, start + max(count, 1))
                 changed.setdefault(path, set()).update(lines)
     return changed
+
+
+def _git_header_path(field: str) -> str | None:
+    """The ``b/`` path of a ``+++`` header, unquoted; Git ends names with spaces in a tab."""
+    name = _git_unquote(field.rstrip("\t"))
+    return name[2:] if name.startswith("b/") else None
+
+
+def _git_unquote(name: str) -> str:
+    """Undo Git's C-style quoting of names with quotes or control characters."""
+    if len(name) > 1 and name[0] == name[-1] == '"':
+        raw = codecs.escape_decode(name[1:-1].encode("utf-8", "surrogateescape"))[0]
+        return raw.decode("utf-8", "surrogateescape")
+    return name
 
 
 def first_proof_candidates_since(root: Path, since: str) -> list[dict[str, Any]]:

@@ -2351,27 +2351,19 @@ def _lane_git(root: Path, *args: str) -> str:
 
 def _lane_changed_lines(patch: str) -> dict[str, set[int]]:
     """Map each file in a ``git diff -U0`` patch to its added line numbers."""
+    from .adoption import _git_header_path
+
     changed: dict[str, set[int]] = {}
     current = None
     for line in patch.splitlines():
         if line.startswith("+++ "):
-            target = _lane_unquote(line[4:].rstrip("\t"))
-            current = target[2:] if target.startswith("b/") else None
+            current = _git_header_path(line[4:])
             if current:
                 changed.setdefault(current, set())
         elif current and (match := _LANE_HUNK.match(line)):
             start, count = int(match[1]), int(match[2] or 1)
             changed[current].update(range(start, start + count))
     return changed
-
-
-def _lane_unquote(name: str) -> str:
-    """Undo Git's C-style quoting of names with quotes or control characters."""
-    if len(name) > 1 and name[0] == name[-1] == '"':
-        import codecs
-
-        return codecs.escape_decode(name[1:-1].encode("utf-8"))[0].decode("utf-8")
-    return name
 
 
 def _lane_merge_base(root: Path, base: str) -> tuple[str, str]:
@@ -2395,7 +2387,9 @@ def _lane_diff(root: Path, base: str) -> dict:
     untracked = _lane_git(root, "ls-files", "-z", "--others", "--exclude-standard")
     names += untracked.split("\0")
     files = sorted({name for name in names if name and (root / name).is_file()})
-    lines = _lane_changed_lines(_lane_git(root, "diff", "-U0", *diff_args))
+    lines = _lane_changed_lines(
+        _lane_git(root, "diff", "-U0", "--src-prefix=a/", "--dst-prefix=b/", *diff_args)
+    )
     # A file missing from the patch is untracked, so new in full (None).
     return {
         "base": base,

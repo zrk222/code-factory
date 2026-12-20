@@ -5012,6 +5012,65 @@ def _changed_lines_repo(tmp_path):
     return git, ident
 
 
+@pytest.mark.parametrize("config", [None, "diff.noprefix", "diff.mnemonicPrefix"])
+@pytest.mark.parametrize("unrelated", [False, True], ids=["merge-base", "pinned"])
+def test_first_proof_changed_lines_ignore_diff_prefix_config(
+    tmp_path, config, unrelated
+):
+    import subprocess
+
+    from factoryline.adoption import first_proof_changed_lines
+
+    git, ident = _changed_lines_repo(tmp_path)
+    app = tmp_path / "my app"
+    app.mkdir()
+    (app / "b.py").write_bytes(b"a = 1\nb = 2\nc = 3\n")
+    git("add", "--", "my app/b.py")
+    git(*ident, "commit", "-m", "two")
+    since = "HEAD"
+    if unrelated:  # no merge base: the pinned comparison path
+        orphan = ["git", "-C", str(tmp_path), *ident, "commit-tree", "HEAD^{tree}"]
+        since = subprocess.run(
+            [*orphan, "-m", "orphan"], capture_output=True, check=True, text=True
+        ).stdout.strip()
+    if config:
+        git("config", config, "true")
+    (app / "b.py").write_bytes(b"a = 1\nb = 3\nc = 3\n")
+    assert first_proof_changed_lines(tmp_path, since) == {"my app/b.py": {2}}
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows file names cannot hold a quote"
+)
+def test_first_proof_changed_lines_read_git_quoted_names(tmp_path):
+    from factoryline.adoption import first_proof_changed_lines
+
+    git, ident = _changed_lines_repo(tmp_path)
+    quoted = tmp_path / 'q"x.py'
+    quoted.write_bytes(b"x = 1\ny = 2\n")
+    git("add", "--", quoted.name)
+    git(*ident, "commit", "-m", "two")
+    quoted.write_bytes(b"x = 1\ny = 3\n")
+    assert first_proof_changed_lines(tmp_path, "HEAD") == {'q"x.py': {2}}
+
+
+@pytest.mark.parametrize(
+    ("field", "path"),
+    [
+        ("b/my app/b.py\t", "my app/b.py"),
+        ('"b/q\\"x.py"', 'q"x.py'),
+        ('"b/a\\tb.py"', "a\tb.py"),
+        ('"b/caf\\303\\251 x.py"\t', "caf\u00e9 x.py"),
+        ("/dev/null", None),
+        ("w/a.py", None),
+    ],
+)
+def test_git_header_path_undoes_quoting_and_the_space_tab(field, path):
+    from factoryline.adoption import _git_header_path
+
+    assert _git_header_path(field) == path
+
+
 def test_first_proof_changed_lines_uses_one_git_process_per_base(tmp_path, monkeypatch):
     import subprocess
 
